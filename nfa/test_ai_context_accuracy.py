@@ -281,6 +281,67 @@ class EvidenceCoverageTests(unittest.TestCase):
         self.assertEqual(scoped["status"], "partial")
 
 
+class ScheduledSourceTests(unittest.TestCase):
+    """Sources that are not collected with the 10-minute pipeline."""
+
+    def judge(self, **record):
+        ns = load_symbols("SCHEDULED_SOURCE_MAX_AGE_SECONDS", "_scheduled_source_freshness")
+        base = {"required": False, "available": True, "current": False,
+                "age_seconds": 0, "complete": None}
+        base.update(record)
+        return ns["_scheduled_source_freshness"](base)
+
+    def test_configs_collected_this_morning_are_current(self):
+        self.assertIs(self.judge(age_seconds=7 * 3600)["current"], True)
+
+    def test_configs_older_than_a_day_are_stale(self):
+        self.assertIs(self.judge(age_seconds=30 * 3600)["current"], False)
+
+    def test_missing_or_incomplete_configs_stay_not_current(self):
+        self.assertIs(self.judge(available=False, age_seconds=None)["current"], False)
+        self.assertIs(self.judge(age_seconds=60, complete=False)["current"], False)
+
+
+class OpticalSourceTests(unittest.TestCase):
+    """A fabric without optics has no optical history; that is not a gap."""
+
+    def source(self, summary):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "summary").mkdir()
+            if summary is not None:
+                (root / "summary" / "optical-summary.json").write_text(json.dumps(summary))
+            ns = load_symbols("_optical_source_freshness", "_source_freshness",
+                              "_multi_file_source_freshness", "_nonnegative_int",
+                              "_max_collection_age_seconds", "_load_json_file",
+                              "_load_json_cached", "_JSON_MEMO")
+            ns.update({"os": os, "glob": __import__("glob"),
+                       "_mr_path": lambda *parts: str(root.joinpath(*parts)),
+                       "_max_collection_age_seconds": lambda: 1800})
+            return ns["_optical_source_freshness"]()
+
+    COMPLETE = {"collection_status": "complete", "coverage_expected": 55,
+                "coverage_current": 55, "total_ports": 0}
+
+    def test_complete_collection_without_modules_is_a_current_source(self):
+        record = self.source(self.COMPLETE)
+        self.assertIs(record["available"], True)
+        self.assertIs(record["current"], True)
+        self.assertIs(record["complete"], True)
+
+    def test_partial_collection_without_history_is_still_missing(self):
+        record = self.source(dict(self.COMPLETE, coverage_current=40))
+        self.assertIs(record["available"], False)
+
+    def test_modules_without_history_is_still_missing(self):
+        record = self.source(dict(self.COMPLETE, total_ports=12))
+        self.assertIs(record["available"], False)
+
+    def test_no_summary_is_missing(self):
+        self.assertIs(self.source(None)["available"], False)
+
+
 class CommandReferenceTests(unittest.TestCase):
     """The commands were run on Cumulus Linux 5.18; the old forms return an error there."""
 

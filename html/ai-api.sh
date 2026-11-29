@@ -1224,6 +1224,24 @@ def _reference_source_freshness(path):
     return record
 
 
+# One day plus an hour of slack: two missed 12-hour collections, or one
+# missed daily scan, make the data stale.
+SCHEDULED_SOURCE_MAX_AGE_SECONDS = 25 * 3600
+
+
+def _scheduled_source_freshness(record, max_age_seconds=SCHEDULED_SOURCE_MAX_AGE_SECONDS):
+    """Judge a source collected on its own daily schedule by that schedule."""
+    age = record.get('age_seconds')
+    if (
+        record.get('available') is True
+        and record.get('complete') is not False
+        and isinstance(age, (int, float))
+        and age <= max_age_seconds
+    ):
+        record['current'] = True
+    return record
+
+
 def _ansible_source_freshness():
     """Metadata-only freshness for the Ansible config files used in context."""
     ansible_dir = ''
@@ -1344,6 +1362,41 @@ def _pipeline_generation_state(inventory_hosts):
     return result
 
 
+def _optical_source_freshness():
+    """Freshness of the optical history, or of the optical collection itself
+    when it ran on every device and found no module to keep a history for.
+
+    A fabric cabled with DACs (or a virtual one) has no optical history at
+    all; without this an answer that looked at optics rated the collection
+    incomplete for good.
+    """
+    record = (
+        _multi_file_source_freshness(
+            os.path.join(_mr_path('optical-history'), '*.json'), required=False
+        )
+        if os.path.isdir(_mr_path('optical-history'))
+        else _source_freshness(_mr_path('optical_history.json'), required=False)
+    )
+    if record.get('available') is True:
+        return record
+    summary_path = _mr_path('summary', 'optical-summary.json')
+    summary_record = _source_freshness(summary_path, required=False)
+    summary = _load_json_cached(summary_path)
+    if (
+        summary_record.get('current') is True
+        and isinstance(summary, dict)
+        and summary.get('collection_status') == 'complete'
+        and _nonnegative_int(summary.get('coverage_expected'))
+        and _nonnegative_int(summary.get('coverage_current'), 0)
+        >= _nonnegative_int(summary.get('coverage_expected'))
+        and _nonnegative_int(summary.get('total_ports'), -1) == 0
+    ):
+        summary_record['complete'] = True
+        summary_record['no_modules'] = True
+        return summary_record
+    return record
+
+
 def build_collection_metadata(devices, device_health):
     """Describe source age and device coverage without claiming missing data is healthy."""
     sources = {
@@ -1368,13 +1421,7 @@ def build_collection_metadata(devices, device_health):
         'transceivers': _source_freshness(
             _mr_path('transceiver_inventory.json'), required=False
         ),
-        'optical': (
-            _multi_file_source_freshness(
-                os.path.join(_mr_path('optical-history'), '*.json'), required=False
-            )
-            if os.path.isdir(_mr_path('optical-history'))
-            else _source_freshness(_mr_path('optical_history.json'), required=False)
-        ),
+        'optical': _optical_source_freshness(),
         'ber': (
             _multi_file_source_freshness(
                 os.path.join(_mr_path('ber-history'), '*.json'), required=False
@@ -1407,12 +1454,15 @@ def build_collection_metadata(devices, device_health):
         'fabric_check': _source_freshness(
             _mr_path('summary', 'fabric-check-summary.json'), required=False
         ),
-        'running_configs': _multi_file_source_freshness(
+        # Device configs are collected every 12 hours and the configuration
+        # scan once a day, not with the 10-minute pipeline; its 30-minute
+        # limit rated every answer that read a config as incomplete.
+        'running_configs': _scheduled_source_freshness(_multi_file_source_freshness(
             os.path.join(WEB_ROOT, 'configs', '*.txt'), required=False
-        ),
-        'config': _source_freshness(
+        )),
+        'config': _scheduled_source_freshness(_source_freshness(
             os.path.join(WEB_ROOT, 'fabric-scan-cache.json'), required=False
-        ),
+        )),
         'ansible_config': _ansible_source_freshness(),
         'operator_memory': _reference_source_freshness(
             os.path.join(AI_STATE_DIR, 'learnings.json')

@@ -73,6 +73,13 @@ class FanStateTests(unittest.TestCase):
         result = evaluate_fan_health(raw, {'fan_rpm_critical': 3000, 'fan_rpm_warning': 4000})
         self.assertEqual(result['grade'], 'EXCELLENT')
 
+    def test_the_no_data_placeholder_of_a_fanless_platform_is_not_a_fan(self):
+        # A virtual switch answers the fan table with these two words.
+        result = evaluate_fan_health(fan_section('No Data'))
+        self.assertEqual(result['fans'], [])
+        self.assertIsNone(result['grade'])
+        self.assertEqual(result['collection_status'], 'unavailable')
+
     def test_partial_unrecognized_and_malformed_data_cannot_look_healthy(self):
         cases = [fan_section(HEALTHY_FANS, status='ERROR'), fan_section(HEALTHY_FANS, closed=False),
                  fan_section(''), fan_section('FAN1/1 mystery 9000 22000 2200 F2B'),

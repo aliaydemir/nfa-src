@@ -1130,7 +1130,7 @@
                 </div>
                 <div class="command-group-content">
                     <div class="command-buttons">
-                        <button class="cmd-btn" onclick="runCommand('sudo journalctl -n 50')">journalctl -n 50</button>
+                        <button class="cmd-btn" onclick="runCommand('sudo journalctl -n 50 --no-pager')">journalctl -n 50</button>
                         <button class="cmd-btn" onclick="runCommand('sudo dmesg -T')">dmesg</button>
                         <button class="cmd-btn" onclick="runCommand('sudo tail -n 50 /var/log/frr/frr.log')">FRR log</button>
                         <button class="cmd-btn" onclick="runCommand('sudo tail -n 50 /var/log/syslog')">syslog</button>
@@ -4570,10 +4570,12 @@
             logOutput.textContent = 'Loading logs...';
             
             // Map severity to journalctl priority
+            // A single journalctl priority means "that one and everything
+            // more severe": each card needs its own range.
             const priorityMap = {
                 'critical': '0..2',
-                'error': '3',
-                'warning': '4',
+                'error': '3..3',
+                'warning': '4..4',
                 'info': '5..6'
             };
             
@@ -4663,12 +4665,9 @@
             const vrf = document.getElementById('cmdVrfSelect').value;
             let cmd;
             if (vrf === 'all') {
-                // "all" not supported by nv show vrf - use nv show router bgp instead
-                if (suffix.includes('bgp neighbor')) {
-                    cmd = 'nv show router bgp neighbor';
-                } else {
-                    cmd = `${prefix} default ${suffix}`;
-                }
+                // NVUE has no "all VRFs" form and no command without a VRF
+                // ("nv show router bgp neighbor" is an error): show the default VRF.
+                cmd = `${prefix} default ${suffix}`;
             } else if (vrf) {
                 cmd = `${prefix} ${vrf} ${suffix}`;
             } else {

@@ -10985,6 +10985,10 @@ try:
         else:
             cmd_timeout = 120  # Default 2 minutes for long commands
 
+    # The command runs under a pseudo-terminal, where journalctl and systemctl
+    # open a pager and wait for a key until the timeout.
+    if re.match(r'(?:sudo\s+)?(?:journalctl|systemctl)\b', command) and '--no-pager' not in command:
+        command = re.sub(r'\b(journalctl|systemctl)\b', r'\1 --no-pager', command, count=1)
     execution_command = command
     if scoped_cleanup_kind == 'kill':
         # Avoid pkill matching the short-lived remote shell that contains the

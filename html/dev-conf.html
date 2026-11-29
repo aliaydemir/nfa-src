@@ -427,8 +427,8 @@
                 </div>
                 <div class="action-buttons">
                     <div class="format-selector" id="formatSelector" style="display: none;">
-                        <button class="format-btn active" data-format="txt" onclick="selectFormat('txt')">NV-SET</button>
-                        <button class="format-btn" data-format="yaml" onclick="selectFormat('yaml')">YAML</button>
+                        <button class="format-btn active" data-format="txt" onclick="selectFormat('txt')" title="Applied configuration: nv config show -o commands">NV-SET</button>
+                        <button class="format-btn" data-format="yaml" onclick="selectFormat('yaml')" title="Startup configuration: /etc/nvue.d/startup.yaml. It differs from NV-SET while an applied change is not saved.">YAML</button>
                     </div>
                     <button class="btn" onclick="window.location.href='/monitor-results/config-drift-analysis.html'" id="btn-drift" title="Config Drift Analysis - change history of collected configurations">
                         <svg viewBox="0 0 24 24" fill="currentColor">
@@ -903,7 +903,7 @@
 
             showLoading(`Loading ${fileName}...`);
 
-            fetch(`/configs/${fileName}`)
+            fetch(`/configs/${fileName}`, { cache: 'no-store' })
                 .then(response => {
                     if (!response.ok) throw new Error(`HTTP ${response.status}`);
                     return response.text();
@@ -1064,7 +1064,7 @@
             };
 
             formatFiles.forEach(filename => {
-                fetch(`/configs/${filename}`)
+                fetch(`/configs/${filename}`, { cache: 'no-store' })
                     .then(r => {
                         if (!r.ok) throw new Error(`HTTP ${r.status}`);
                         return r.text();

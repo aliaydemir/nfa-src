@@ -8,6 +8,7 @@ Copyright (c) 2024 LLDPq Project
 Licensed under MIT License - see LICENSE file for details
 """
 
+import ipaddress
 import hashlib
 import os
 import re
@@ -2452,7 +2453,17 @@ class BGPAnalyzer:
             display_hostname = html.escape(str(canonical(hostname)))
             device_key = html.escape(str(hostname), quote=True)
             display_neighbor = html.escape(str(neighbor_display))
-            display_interface = html.escape(str(neighbor.interface or 'N/A'))
+            # The summary names a peer "host(swp1)" when it is unnumbered and
+            # "host(192.0.2.1)" when it is not. Only the first is an interface;
+            # the second is the address of the peer.
+            peer_address, peer_interface = neighbor.neighbor_ip, neighbor.interface
+            try:
+                ipaddress.ip_address(str(peer_interface))
+            except ValueError:
+                pass
+            else:
+                peer_address, peer_interface = peer_interface, None
+            display_interface = html.escape(str(peer_interface or 'N/A'))
             display_vrf = html.escape(str(vrf), quote=True)
             display_address_family = html.escape(str(address_family), quote=True)
             display_uptime = html.escape(str(neighbor.uptime))
@@ -2487,7 +2498,7 @@ class BGPAnalyzer:
             row_details[row_id] = {
                 "device": str(canonical(hostname)),
                 "neighbor": neighbor_display,
-                "neighbor_ip": neighbor.neighbor_ip,
+                "neighbor_ip": peer_address,
                 "vrf": vrf,
                 "address_family": address_family,
                 "state": state_val.upper(),
@@ -2498,7 +2509,7 @@ class BGPAnalyzer:
                 "table_version": neighbor.table_version,
                 "uptime": neighbor.uptime,
                 "down_since": down_since_display,
-                "interface": neighbor.interface or "N/A",
+                "interface": peer_interface or "N/A",
                 "prefixes_received": neighbor.prefixes_received,
                 "prefixes_sent": neighbor.prefixes_sent,
                 "messages_received": neighbor.messages_received,

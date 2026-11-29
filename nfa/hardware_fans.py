@@ -147,6 +147,10 @@ cached lm-sensors RPM. Legacy files can still use current sensor readings.
         parts = line.split()
         if not parts or parts[0] == 'Name' or parts[0].startswith(('---', '__')):
             continue
+        # NVUE prints this instead of a table on a platform without fans
+        # (a virtual switch); it is not a fan called "No".
+        if [part.lower() for part in parts] == ['no', 'data']:
+            continue
         if len(parts) != 6:
             malformed = True
             if len(parts) < 2:

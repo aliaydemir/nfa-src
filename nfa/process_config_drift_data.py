@@ -418,7 +418,7 @@ class ConfigDriftAnalyzer:
                 "No collected configurations found &mdash; drift cannot be "
                 "evaluated. Configs are collected by <b>get-conf</b> "
                 "(every 12h by default); check the schedule or trigger "
-                "<i>Refresh Configs</i> from the Devices page.</div>"
+                "<i>Collect Configs</i> on the Configs page.</div>"
             )
         elif status == "partial":
             missing_shown = ", ".join(self.devices_missing[:6])
@@ -708,7 +708,7 @@ __COVERAGE_BANNER__
     <div class="modal-body">
       <h4>Data source</h4>
       <code>nv config show -o commands</code> per device, collected by <b>get-conf</b>
-      (default: every 12 hours; also on-demand via <i>Refresh Configs</i>). The collector keeps exactly one
+      (default: every 12 hours; also on-demand via <i>Collect Configs</i> on the Configs page). The collector keeps exactly one
       current file per device under <code>__CONFIGS_DIR__</code>, so this analyzer maintains its own
       baseline copy and diffs the current snapshot against it on every monitor cycle.
       <h4>Events</h4>
@@ -744,7 +744,7 @@ function sortTable(tid, col, numeric) {
 ['evt','devt'].forEach(function(tid){
   var t=document.getElementById(tid); if(!t) return;
   Array.prototype.forEach.call(t.tHead.rows[0].cells, function(th, i){
-    var num = /Added|Removed|Lines|7d|30d|Detected|Collected|Change/i.test(th.innerText);
+    var num = /Added|Removed|Lines|7d|30d|Detected|Collected|Last Change/i.test(th.innerText);
     th.addEventListener('click', function(){ sortTable(tid, i, num); });
   });
 });

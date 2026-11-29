@@ -362,5 +362,29 @@ class PredictiveScopeTests(unittest.TestCase):
                 self.assertFalse(row["recommended_action"].lower().startswith("no action"), row)
 
 
+
+class BgpPeerAddressTests(unittest.TestCase):
+    """"host(swp1)" names an interface, "host(192.0.2.1)" the peer's address."""
+
+    SUMMARY = """
+IPv4 Unicast Summary:
+BGP router identifier 10.0.0.1, local AS number 65001 vrf-id 0
+
+Neighbor                V         AS MsgRcvd MsgSent   TblVer  InQ OutQ  Up/Down State/PfxRcd   PfxSnt Desc
+leaf01(swp1)            4      65002     100     100        0    0    0 01:02:03            5        5 leaf01
+fw01(10.99.101.4)       4      65099     100     100        0    0    0 01:02:03            6       33 fw01
+"""
+
+    def test_a_numbered_peer_shows_its_address_not_an_interface(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        analyzer = BGPAnalyzer(tmp.name)
+        analyzer.update_bgp_stats("border-02", self.SUMMARY)
+        analyzer.export_bgp_data_for_web(str(Path(tmp.name) / "bgp-analysis.html"))
+        rows = json.loads((Path(tmp.name) / "export" / "bgp.json").read_text())["rows"]
+        by_neighbor = {row["neighbor"]: (row["neighbor_ip"], row["interface"]) for row in rows}
+        self.assertEqual(by_neighbor["fw01(10.99.101.4)"], ("10.99.101.4", "N/A"))
+        self.assertEqual(by_neighbor["leaf01(swp1)"], ("leaf01", "swp1"))
+
 if __name__ == "__main__":
     unittest.main()

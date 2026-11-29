@@ -97,6 +97,7 @@ export ANSIBLE_DIR
 
 python3 << 'PYTHON_END'
 import base64
+from contextlib import contextmanager
 import hashlib
 import fcntl
 import ipaddress
@@ -319,6 +320,17 @@ def prune_versions(kind):
             pass
 
 
+@contextmanager
+def publication_lock():
+    # monitor.sh locks this same inode across design staging and the web tree swap.
+    fd = os.open(WEB_ROOT, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def store_version(kind, filename, data, raw_bytes):
     directory = kind_dir(kind)
     ensure_dir(directory)
@@ -333,8 +345,9 @@ def store_version(kind, filename, data, raw_bytes):
         'summary': summarize(kind, data),
         'data': data,
     }
-    atomic_write(os.path.join(directory, version), json.dumps(wrapper, ensure_ascii=False))
-    prune_versions(kind)
+    with publication_lock():
+        atomic_write(os.path.join(directory, version), json.dumps(wrapper, ensure_ascii=False))
+        prune_versions(kind)
     return version, wrapper['summary']
 
 
@@ -554,7 +567,8 @@ def parse_design(kind, filename, filebytes):
 def publish_active(kind, wrapper):
     published = dict(wrapper.get('data') or {})
     published['_active_version'] = wrapper.get('version') or wrapper.get('sha', '')
-    published['_activated_at'] = int(time.time())
+    pointer = load_json(active_pointer_path(kind)) or {}
+    published['_activated_at'] = pointer.get('ts', wrapper.get('ts', 0))
     published['_source_file'] = wrapper.get('filename', '')
     text = json.dumps(published, ensure_ascii=False)
     target = os.path.join(MR_DIR, 'active-%s.json' % kind)
@@ -1091,7 +1105,11 @@ def main():
     handler = _ACTIONS.get(ACTION)
     if not handler:
         fail('unknown action: %s' % ACTION)
-    handler()
+    if ACTION in ('list', 'active-design', 'activate', 'delete'):
+        with publication_lock():
+            handler()
+    else:
+        handler()
 
 
 try:

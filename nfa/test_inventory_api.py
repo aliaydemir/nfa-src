@@ -9,6 +9,8 @@ mirroring the extract-heredoc pattern of test_nfa_config_write.py.
 import base64
 import json
 import os
+import select
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -17,6 +19,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 INVENTORY_API = ROOT / "html" / "inventory-api.sh"
+sys.path.insert(0, str(ROOT / "nfa"))
+from stage_inventory_designs import stage_active_designs
 
 
 def extract_heredoc(source: str, marker: str) -> str:
@@ -50,7 +54,7 @@ class InventoryApiTests(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
-    def run_api(self, action, **env_overrides):
+    def api_env(self, action, **env_overrides):
         env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "WEB_ROOT": str(self.web_root),
@@ -60,9 +64,12 @@ class InventoryApiTests(unittest.TestCase):
             "ACTION": action,
         }
         env.update({k: str(v) for k, v in env_overrides.items()})
+        return env
+
+    def run_api(self, action, **env_overrides):
         proc = subprocess.run(
             [sys.executable, str(self.script)],
-            env=env, capture_output=True, text=True, timeout=60,
+            env=self.api_env(action, **env_overrides), capture_output=True, text=True, timeout=60,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         try:
@@ -91,6 +98,119 @@ class InventoryApiTests(unittest.TestCase):
         (directory / "active.json").write_text(
             json.dumps({"active": name, "ts": 1}), encoding="utf-8"
         )
+
+    def test_first_report_publication_rebuilds_active_web_designs(self):
+        stage = self.web_root / "stage"
+        stage.mkdir()
+        inventory = self.state_dir / "inventory"
+        # A new, as-yet unconfigured instance can publish its first report.
+        stage_active_designs(inventory, stage)
+        self.assertEqual(list(stage.iterdir()), [])
+
+        version = "1700000001-aaaaaaaa.json"
+        designs = {
+            "p2p": {"connections": [{"seq": 1024}]},
+            "ipam": {"fabric": [{"hostname": "leaf01"}]},
+            "locations": {"locations": [{"hostname": "leaf01", "rack": "F01"}]},
+        }
+        for kind, data in designs.items():
+            self.seed_version(kind, version, data)
+            self.set_active(kind, version)
+        # There is no existing web generation and Inventory has not been opened.
+        stage_active_designs(inventory, stage)
+        for kind, data in designs.items():
+            actual = json.loads((stage / f"active-{kind}.json").read_text())
+            self.assertEqual(actual["_active_version"], version)
+            self.assertEqual(actual["_source_file"], "design.xlsx")
+            for key, value in data.items():
+                self.assertEqual(actual[key], value)
+
+    def test_stage_rejects_broken_or_unsafe_active_authority(self):
+        stage = self.web_root / "stage"
+        stage.mkdir()
+        directory = self.state_dir / "inventory" / "ipam"
+        self.set_active("ipam", "1700000001-aaaaaaaa.json")
+        version = directory / "1700000001-aaaaaaaa.json"
+        outside = self.root / "other.json"
+        outside.write_text(json.dumps({"kind": "ipam", "data": {"fabric": []}}))
+        for bad_reference in ("missing", "symlink", "traversal"):
+            with self.subTest(reference=bad_reference):
+                if bad_reference == "symlink":
+                    version.symlink_to(outside)
+                elif bad_reference == "traversal":
+                    version.unlink()
+                    self.set_active("ipam", "../../../other.json")
+                with self.assertRaises((OSError, ValueError)):
+                    stage_active_designs(directory.parent, stage)
+                self.assertFalse((stage / "active-ipam.json").exists())
+
+    @unittest.skipUnless(shutil.which("flock"), "monitor uses the flock utility")
+    def test_activation_during_report_swap_publishes_to_the_new_web_tree(self):
+        old = "1700000001-aaaaaaaa.json"
+        new = "1700000002-bbbbbbbb.json"
+        for version, hostname in ((old, "leaf01"), (new, "leaf02")):
+            self.seed_version("ipam", version, {"fabric": [{"hostname": hostname}]})
+        self.set_active("ipam", old)
+        destination = self.web_root / "monitor-results"
+        stage = self.web_root / "stage"
+        destination.mkdir()
+        stage.mkdir()
+        (stage / "new-report.txt").touch()
+
+        # Stop the actual monitor publisher at its last step, inside the lock.
+        monitor_source = (ROOT / "nfa/monitor.sh").read_text()
+        start = monitor_source.index("\npublish_monitor_results_stage()") + 1
+        function = monitor_source[start:monitor_source.index("\nnormalize_web_stage_permissions()", start)]
+        bash = '''
+NFA_PRIV=()
+activate_monitor_results_stage() {
+    echo ready-for-swap
+    cat >/dev/null
+    mv "$2" "$2.old" && mv "$1" "$2"
+}
+''' + function + '\npublish_monitor_results_stage "$WEB_ROOT/stage" "$WEB_ROOT/monitor-results"\n'
+        env = {**os.environ, "WEB_ROOT": str(self.web_root),
+               "AI_STATE_DIR": str(self.state_dir), "SCRIPT_DIR": str(ROOT / "nfa")}
+
+        # Expose the exact moment the real CGI attempts the same directory lock.
+        # An uncontested acquisition here is a regression, whether or not the
+        # process happens to finish before the monitor swaps the directories.
+        probe = '''
+import fcntl, os
+_flock = fcntl.flock
+def observed_flock(fd, operation):
+    if operation == fcntl.LOCK_EX and os.path.samestat(os.fstat(fd), os.stat(os.environ["WEB_ROOT"])):
+        try:
+            _flock(fd, operation | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("waiting-for-publisher", flush=True)
+        else:
+            raise RuntimeError("monitor is about to swap reports without the design publication lock")
+    return _flock(fd, operation)
+fcntl.flock = observed_flock
+'''
+        self.script.write_text(probe + self.block)
+        with subprocess.Popen(["bash", "-c", bash], env=env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True) as publisher:
+            self.assertTrue(select.select([publisher.stdout], [], [], 10)[0])
+            self.assertEqual(publisher.stdout.readline().strip(), "ready-for-swap")
+            self.assertEqual(json.loads((stage / "active-ipam.json").read_text())["_active_version"], old)
+            with subprocess.Popen([sys.executable, str(self.script)],
+                                  env=self.api_env("activate", KIND="ipam", QS_VERSION=new),
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as cgi:
+                try:
+                    self.assertTrue(select.select([cgi.stdout], [], [], 10)[0], "activation never attempted the lock")
+                    self.assertEqual(cgi.stdout.readline().strip(), "waiting-for-publisher")
+                finally:
+                    publisher.stdin.close()  # allow the swap and then the activation to finish
+                output, error = cgi.communicate(timeout=10)
+                self.assertEqual(cgi.returncode, 0, error)
+                self.assertTrue(json.loads(output)["published"])
+            self.assertEqual(publisher.wait(timeout=10), 0)
+        self.assertTrue((destination / "new-report.txt").exists())
+        published = json.loads((destination / "active-ipam.json").read_text())
+        self.assertEqual(published["_active_version"], new)
+        self.assertEqual(published["fabric"], [{"hostname": "leaf02"}])
 
     # ---- delete ----------------------------------------------------------
 

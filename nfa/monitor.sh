@@ -1427,6 +1427,19 @@ activate_monitor_results_stage() {
     return 0
 }
 
+# Inventory CGI writers flock the same stable directory. Finalize designs after
+# the reports are staged and keep that lock until the new web tree is active.
+publish_monitor_results_stage() (
+    local stage_dir=$1 destination_dir=$2
+    if ! flock -x 7 || ! python3 "$SCRIPT_DIR/stage_inventory_designs.py" \
+            "${AI_STATE_DIR:-/var/lib/nfa/ai}/inventory" "$stage_dir"; then
+        echo "Could not stage active inventory designs; keeping the published reports." >&2
+        "${NFA_PRIV[@]}" rm -rf -- "$stage_dir"
+        return 1
+    fi
+    activate_monitor_results_stage "$stage_dir" "$destination_dir"
+) 7<"$WEB_ROOT"
+
 normalize_web_stage_permissions() {
     local stage_dir=$1
     if ! "${NFA_PRIV[@]}" chown -R "${NFA_USER:-$(whoami)}:www-data" "$stage_dir" ||
@@ -1640,7 +1653,7 @@ EOF
         "${NFA_PRIV[@]}" rm -rf "$stage_dir" 2>/dev/null || true
         return 1
     fi
-    activate_monitor_results_stage "$stage_dir" "$destination_dir"
+    publish_monitor_results_stage "$stage_dir" "$destination_dir"
 }
 
 select_scope_web_overlays() {
@@ -1870,7 +1883,7 @@ PYTHON
         "${NFA_PRIV[@]}" rm -rf "$stage_dir" 2>/dev/null || true
         return 1
     fi
-    activate_monitor_results_stage "$stage_dir" "$destination_dir"
+    publish_monitor_results_stage "$stage_dir" "$destination_dir"
 }
 
 publish_monitor_results() {

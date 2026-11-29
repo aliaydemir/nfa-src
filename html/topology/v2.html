@@ -1,0 +1,1142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NFA</title>
+    <link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
+
+    <!-- Auth -->
+    <script src="/css/auth.js"></script>
+
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        :root {
+            --bg: #1b1e23;
+            --surface: #262a30;
+            --surface-2: #30353d;
+            --line: #3a4049;
+            --text: #e8eaed;
+            --muted: #9aa3ad;
+            --accent: #76b900;
+            --ok: #76b900;
+            --ok-soft: rgba(118, 185, 0, 0.42);
+            --missing: #ff5468;
+            --nolldp: #4fc3f7;
+            --unexpected: #ffd43b;
+            --path: #c9a6ff;
+            --node: #232830;
+            --node-stroke: #4b5563;
+            --node-down: rgba(255, 84, 104, 0.2);
+            --block: rgba(118, 185, 0, 0.035);
+            --pod: rgba(79, 195, 247, 0.05);
+        }
+
+        body {
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            overflow: hidden;
+        }
+
+        .toolbar {
+            background: #2a2a2a;
+            padding: 8px 16px;
+            display: flex;
+            gap: 10px 14px;
+            align-items: center;
+            flex-wrap: wrap;
+            border-bottom: 1px solid #3a3a3a;
+            font-size: 13px;
+        }
+        .toolbar .title { font-weight: 600; color: #fff; margin-right: 4px; }
+        .toolbar .title small { color: var(--accent); font-weight: 600; margin-left: 4px; }
+        .toolbar button, .toolbar select, .toolbar input[type="search"] {
+            background: #3a3a3a; color: #ddd; border: 1px solid transparent; border-radius: 4px;
+            padding: 6px 12px; font-size: 13px; font-family: inherit;
+        }
+        .toolbar button { cursor: pointer; }
+        .toolbar button:hover, .toolbar select:hover { background: #4a4a4a; }
+        .toolbar input[type="search"] { width: 190px; }
+        .toolbar input[type="search"]:focus, .toolbar select:focus, .toolbar button:focus-visible {
+            outline: none; border-color: var(--accent);
+        }
+        .toolbar .sep { width: 1px; align-self: stretch; background: #3a3a3a; }
+        .toggle { display: flex; align-items: center; gap: 6px; cursor: pointer; color: #aaa; user-select: none; }
+        .toggle:hover { color: #fff; }
+        .toggle input { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; }
+        .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; color: #aaa; }
+        .legend button {
+            display: flex; align-items: center; gap: 7px; background: none; padding: 4px 6px; color: inherit;
+        }
+        .legend button:hover { background: #333; color: #fff; }
+        .legend button.on { background: #3a3a3a; color: #fff; border-color: var(--line); }
+        .legend i { display: inline-block; width: 22px; height: 0; border-top: 3px solid var(--ok); }
+        .legend .missing i { border-top-color: var(--missing); }
+        .legend .nolldp i { border-top: 3px dashed var(--nolldp); }
+        .legend .unexpected i { border-top: 3px dotted var(--unexpected); }
+        .legend b { font-weight: 600; color: #ddd; }
+        .toolbar .spacer { flex: 1; }
+        .toolbar .status { color: #888; font-size: 12px; text-align: right; }
+
+        #stage { position: relative; flex: 1; min-height: 0; }
+        #topo { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; user-select: none; }
+        #topo.dragging { cursor: grabbing; }
+        #message {
+            position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+            color: var(--muted); font-size: 14px; text-align: center; padding: 24px; pointer-events: none;
+        }
+        #hint {
+            position: absolute; left: 14px; bottom: 12px; color: #6f7780; font-size: 11.5px; pointer-events: none;
+        }
+
+        /* Drawing */
+        .frame { fill: var(--block); stroke: var(--line); stroke-dasharray: 4 5; }
+        .frame.pod { fill: var(--pod); stroke: #46505c; stroke-dasharray: 2 5; }
+        .frame-label { fill: var(--muted); font-size: 11.5px; letter-spacing: .8px; text-transform: uppercase; }
+        .frame-label.pod { font-size: 10px; letter-spacing: .6px; }
+
+        .node { cursor: pointer; outline: none; transition: opacity .15s; }
+        .node .box { fill: var(--node); stroke: var(--node-stroke); stroke-width: 1.4; }
+        .node.sw .box { stroke: #5d7a2a; }
+        .node.ep .box { fill: #20242a; stroke: #414851; }
+        .node text {
+            fill: var(--text); font-size: 11.5px; text-anchor: middle; dominant-baseline: central;
+            pointer-events: none;
+        }
+        .node.ep text { fill: #b9c0c8; }
+        .node .ico { color: var(--muted); pointer-events: none; }
+        .node.sw .ico { color: var(--accent); }
+        .node .halo { fill: none; stroke-width: 2; opacity: 0; pointer-events: none; }
+        .node.warn .box { stroke: var(--unexpected); stroke-width: 2; }
+        .node.warn .halo { stroke: var(--unexpected); }
+        .node.crit .box { stroke: var(--missing); stroke-width: 2.2; }
+        .node.crit .halo { stroke: var(--missing); }
+        .node.down .box { fill: var(--node-down); }
+        .node:hover .box, .node:focus-visible .box { stroke: #fff; }
+        .node.sel .box { stroke: #fff; stroke-width: 2.6; filter: drop-shadow(0 0 6px rgba(118, 185, 0, .9)); }
+        .node.match .box { stroke: var(--accent); stroke-width: 2.6; }
+        .node.hop .box { stroke: var(--path); stroke-width: 2; }
+        .node.end .box { stroke: var(--path); stroke-width: 3.2; }
+        .node .badge circle { fill: var(--missing); }
+        .node .badge.warn circle { fill: var(--unexpected); }
+        .node .badge text { fill: #fff; font-size: 9px; font-weight: 700; }
+        .node .badge.warn text { fill: #3a2c00; }
+
+        .edge { cursor: pointer; transition: opacity .15s; }
+        .link { fill: none; stroke-linecap: round; pointer-events: none; }
+        .hit { fill: none; stroke: transparent; stroke-width: 11; pointer-events: stroke; }
+        .link.ok { stroke: var(--ok-soft); stroke-width: 1.2; }
+        .link.ok.fat { stroke-width: 2.4; }
+        .link.missing { stroke: var(--missing); stroke-width: 2.4; }
+        .link.nolldp { stroke: var(--nolldp); stroke-width: 1.9; stroke-dasharray: 6 5; }
+        .link.unexpected { stroke: var(--unexpected); stroke-width: 2; stroke-dasharray: 1 6; }
+        .edge:hover .link { stroke-width: 3; opacity: 1; }
+        .edge.sel .link { stroke-width: 3.2; filter: drop-shadow(0 0 4px rgba(255, 255, 255, .7)); }
+        .particle {
+            fill: none; stroke: #c8f06a; stroke-width: 3.6; stroke-linecap: round;
+            stroke-dasharray: 0.1 100; opacity: .95; pointer-events: none;
+        }
+
+        .focus .node:not(.on), .focus .edge:not(.on), .focus .particle { opacity: .1; }
+        .focus .frame, .focus .frame-label { opacity: .45; }
+        body[data-problems="on"] .edge.s-ok, body[data-problems="on"] .particle { display: none; }
+        body[data-problems="on"] .node.calm { opacity: .3; }
+
+        @keyframes flow { to { stroke-dashoffset: -24; } }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+        @keyframes blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: .15; } }
+        @keyframes creep { to { stroke-dashoffset: -22; } }
+        @keyframes travel { to { stroke-dashoffset: -100.1; } }
+        @keyframes march { to { stroke-dashoffset: -14; } }
+        @keyframes halo { 0% { opacity: .75; transform: scale(1); } 100% { opacity: 0; transform: scale(1.4); } }
+
+        /* Motion is CSS only; switching it off leaves a still drawing. */
+        body[data-motion="on"][data-style="flow"] .link.ok {
+            stroke: var(--ok); opacity: .62; stroke-dasharray: 2 10; animation: flow 1.6s linear infinite;
+        }
+        body[data-motion="on"] .particle { animation: travel 2.8s linear infinite; }
+        body[data-motion="off"] .particle { display: none; }
+        body[data-style="quiet"] .link.ok { opacity: .6; }
+        body[data-motion="on"] .link.missing { animation: pulse 1.1s ease-in-out infinite; }
+        body[data-motion="on"] .link.nolldp { animation: creep 1.8s linear infinite; }
+        body[data-motion="on"] .link.unexpected { animation: blink .9s steps(1) infinite; }
+        body[data-motion="on"] .node.crit .halo, body[data-motion="on"] .node.warn .halo {
+            animation: halo 1.8s ease-out infinite; transform-box: fill-box; transform-origin: center;
+        }
+        /* A traced path runs from the first device picked to the second. */
+        #world .edge.path .link {
+            stroke: var(--path); stroke-width: 3.2; stroke-dasharray: 8 6; opacity: 1; animation: none;
+        }
+        body[data-motion="on"] #world .edge.path .link { animation: march .8s linear infinite; }
+        body[data-motion="on"] #world .edge.path.rev .link { animation-direction: reverse; }
+
+        /* Tooltip and detail panel */
+        #tip {
+            position: absolute; z-index: 20; max-width: 320px; padding: 8px 10px; border-radius: 6px;
+            background: rgba(20, 22, 26, .96); border: 1px solid var(--line); font-size: 12px;
+            line-height: 1.5; pointer-events: none; display: none;
+        }
+        #tip b { color: #fff; }
+        #tip span { color: var(--muted); }
+        #panel {
+            position: absolute; top: 12px; right: 12px; bottom: 12px; width: 340px; max-width: calc(100% - 24px);
+            background: rgba(38, 42, 48, .97); border: 1px solid var(--line); border-radius: 8px;
+            display: none; flex-direction: column; z-index: 15; box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+        }
+        #panel.open { display: flex; }
+        #panel header {
+            display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line);
+        }
+        #panel header h2 { font-size: 15px; font-weight: 600; flex: 1; overflow-wrap: anywhere; }
+        #panel header button {
+            background: none; border: none; color: var(--muted); font-size: 20px; line-height: 1; cursor: pointer;
+            padding: 2px 6px; border-radius: 4px;
+        }
+        #panel header button:hover { background: var(--surface-2); color: #fff; }
+        #panel .body { padding: 12px 14px; overflow: auto; font-size: 12.5px; }
+        #panel dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin-bottom: 12px; }
+        #panel dt { color: var(--muted); }
+        #panel dd { overflow-wrap: anywhere; }
+        #panel a { color: var(--accent); text-decoration: none; }
+        #panel a:hover { text-decoration: underline; }
+        #panel h3 {
+            font-size: 11px; letter-spacing: .6px; text-transform: uppercase; color: var(--muted); margin: 14px 0 6px;
+        }
+        #panel table { width: 100%; border-collapse: collapse; font-size: 12px; }
+        #panel th { text-align: left; color: var(--muted); font-weight: 500; padding: 4px 6px 4px 0; }
+        #panel td { padding: 4px 6px 4px 0; border-top: 1px solid #333941; vertical-align: top; overflow-wrap: anywhere; }
+        #panel td button {
+            background: none; border: none; color: var(--accent); cursor: pointer; font: inherit; padding: 0;
+            text-align: left;
+        }
+        #panel td button:hover { text-decoration: underline; }
+        #panel .note { color: var(--muted); margin-top: 10px; line-height: 1.5; }
+        .st-ok { color: var(--ok); }
+        .st-missing { color: var(--missing); }
+        .st-nolldp { color: var(--nolldp); }
+        .st-unexpected { color: var(--unexpected); }
+        .st-na { color: var(--muted); }
+
+        @media (max-width: 760px) {
+            .toolbar .status, #hint { display: none; }
+            .toolbar input[type="search"] { width: 130px; }
+        }
+    </style>
+</head>
+<body data-motion="on" data-style="flow" data-problems="off">
+    <div class="toolbar">
+        <span class="title">Topology<small>v2</small></span>
+        <input type="search" id="search" placeholder="Find device…" autocomplete="off" spellcheck="false"
+               aria-label="Find device">
+        <button type="button" id="btn-fit" title="Fit the drawing to the window">Fit</button>
+        <button type="button" id="btn-full" title="Toggle fullscreen">Fullscreen</button>
+        <span class="sep"></span>
+        <label class="toggle" title="Animate links"><input type="checkbox" id="opt-motion" autocomplete="off"><span>Motion</span></label>
+        <select id="opt-style" title="How healthy links move" aria-label="Animation style" autocomplete="off">
+            <option value="flow">Flow</option>
+            <option value="particles">Particles</option>
+            <option value="quiet">Problems only move</option>
+        </select>
+        <label class="toggle" title="Show servers, hosts and firewalls"><input type="checkbox" id="opt-endpoints" autocomplete="off"><span>EndPoint</span></label>
+        <label class="toggle" title="Hide healthy links"><input type="checkbox" id="opt-problems" autocomplete="off"><span>Problems Only</span></label>
+        <span class="sep"></span>
+        <div class="legend" id="legend"></div>
+        <span class="spacer"></span>
+        <span class="status" id="status"></span>
+    </div>
+
+    <div id="stage">
+        <svg id="topo" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Fabric topology">
+            <defs>
+                <g id="ic-switch" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+                    <rect x="1.5" y="4.5" width="13" height="7" rx="1.5"/>
+                    <path d="M4.5 8h.01M8 8h.01M11.5 8h.01" stroke-width="2"/>
+                </g>
+                <g id="ic-router" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+                    <circle cx="8" cy="8" r="6"/><path d="M8 4.5v7M4.5 8h7"/>
+                </g>
+                <g id="ic-firewall" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round">
+                    <rect x="2" y="3" width="12" height="10" rx="1"/>
+                    <path d="M2 6.4h12M2 9.7h12M6 3v3.4M10 6.4v3.3M6 9.7V13"/>
+                </g>
+                <g id="ic-server" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round">
+                    <rect x="2.5" y="2.5" width="11" height="4.5" rx="1"/><rect x="2.5" y="9" width="11" height="4.5" rx="1"/>
+                    <path d="M5 4.8h.01M5 11.3h.01" stroke-width="2"/>
+                </g>
+                <g id="ic-host" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round">
+                    <rect x="2" y="3" width="12" height="8" rx="1"/><path d="M6 13.5h4M8 11v2.5"/>
+                </g>
+                <g id="ic-unknown" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round">
+                    <circle cx="8" cy="8" r="6"/>
+                    <path d="M6.4 6.6a1.6 1.6 0 1 1 2.4 1.4c-.5.3-.8.6-.8 1.2M8 11.4h.01"/>
+                </g>
+            </defs>
+            <g id="world"></g>
+        </svg>
+        <div id="message">Loading topology…</div>
+        <div id="hint">Drag to pan · scroll to zoom · click a device for details · Shift+click a second device to trace paths</div>
+        <div id="tip"></div>
+        <aside id="panel" aria-live="polite">
+            <header><h2 id="panel-title"></h2><button type="button" id="panel-close" title="Close" aria-label="Close">×</button></header>
+            <div class="body" id="panel-body"></div>
+        </aside>
+    </div>
+
+    <script>
+    (() => {
+        'use strict';
+
+        // Every device and port name in the data comes from LLDP or the topology
+        // files. They are only ever written as text, never as markup.
+        const SVG_NS = 'http://www.w3.org/2000/svg';
+        const PREFS_KEY = 'nfa_topology_v2';
+        const REFRESH_MS = 60000;
+        const STATES = ['ok', 'missing', 'nolldp', 'unexpected'];
+        const STATE_LABEL = { ok: 'Normal', missing: 'Missing', nolldp: 'No LLDP', unexpected: 'Unexpected' };
+        const STATE_RANK = { ok: 0, nolldp: 1, unexpected: 2, missing: 3 };
+        const ICONS = ['switch', 'router', 'firewall', 'server', 'host', 'unknown'];
+        const ENDPOINTS = new Set(['firewall', 'server', 'host', 'unknown']);
+        // More drawn links than this: healthy links stay still unless a style is chosen.
+        const ANIMATE_MAX = 600;
+        const GEO = {
+            nodeH: 26, charW: 6.7, padW: 34, minW: 74, maxW: 168, gapX: 10, lineGap: 14, wrap: 16,
+            tierGap: 88, tierGapMax: 190, blockPad: 16, blockTop: 34, blockTopPods: 54, blockBottom: 16,
+            podPad: 10, podGap: 24, blockGapX: 44, blockGapY: 40, margin: 20,
+        };
+
+        const $ = (id) => document.getElementById(id);
+        const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+        const natural = (a, b) => collator.compare(a, b);
+        const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+        const round = (v) => Math.round(v * 10) / 10;
+        const setAttrs = (node, attrs) => {
+            Object.keys(attrs || {}).forEach((key) => {
+                if (attrs[key] != null) node.setAttribute(key, attrs[key]);
+            });
+            return node;
+        };
+        const svg = (tag, attrs, text) => {
+            const node = setAttrs(document.createElementNS(SVG_NS, tag), attrs);
+            if (text != null) node.textContent = text;
+            return node;
+        };
+        const el = (tag, attrs, text) => {
+            const node = setAttrs(document.createElement(tag), attrs);
+            if (text != null) node.textContent = text;
+            return node;
+        };
+        const linkState = (value) =>
+            value === 'yes' ? 'missing' : value === 'fail' ? 'unexpected' : value === 'no_lldp' ? 'nolldp' : 'ok';
+        // "ew-p1-spine-01" -> "ew-p1": the name without its number and its role.
+        const family = (name) => {
+            const parts = String(name).split(/[-_]/);
+            while (parts.length > 1 && /^\d+$/.test(parts[parts.length - 1])) parts.pop();
+            if (parts.length > 1) parts.pop();
+            else return '';
+            return parts.join('-');
+        };
+
+        const S = {
+            raw: '', data: null, nodes: new Map(), edges: new Map(), adj: new Map(), pos: new Map(),
+            frames: [], size: { w: 0, h: 0 }, view: { x: 0, y: 0, k: 1 }, userView: false,
+            sel: null, hover: null, nodeEls: new Map(), edgeEls: new Map(),
+            prefs: { motion: true, style: '', endpoints: true },
+        };
+        const topo = $('topo'), world = $('world'), tip = $('tip'), panel = $('panel');
+
+        // ---------- preferences ----------
+        const loadPrefs = () => {
+            try {
+                const saved = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}');
+                if (typeof saved.motion === 'boolean') S.prefs.motion = saved.motion;
+                else if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) S.prefs.motion = false;
+                if (['flow', 'particles', 'quiet'].includes(saved.style)) S.prefs.style = saved.style;
+                if (typeof saved.endpoints === 'boolean') S.prefs.endpoints = saved.endpoints;
+            } catch (e) { /* storage is optional */ }
+        };
+        const savePrefs = () => {
+            try { localStorage.setItem(PREFS_KEY, JSON.stringify(S.prefs)); } catch (e) { /* optional */ }
+        };
+        const currentStyle = () => S.prefs.style || (S.edgeEls.size > ANIMATE_MAX ? 'quiet' : 'flow');
+        const applyPrefs = () => {
+            document.body.dataset.motion = S.prefs.motion ? 'on' : 'off';
+            document.body.dataset.style = currentStyle();
+            $('opt-motion').checked = S.prefs.motion;
+            $('opt-style').value = currentStyle();
+            $('opt-endpoints').checked = S.prefs.endpoints;
+        };
+
+        // ---------- model ----------
+        const buildModel = (data) => {
+            S.nodes = new Map();
+            S.edges = new Map();
+            (Array.isArray(data.nodes) ? data.nodes : []).forEach((n) => {
+                if (!n || typeof n.name !== 'string' || !n.name || S.nodes.has(n.name)) return;
+                const icon = ICONS.includes(n.icon) ? n.icon : 'unknown';
+                const layer = Number(n.layerSortPreference);
+                S.nodes.set(n.name, {
+                    name: n.name, icon, layer: Number.isFinite(layer) ? layer : 99,
+                    endpoint: ENDPOINTS.has(icon), unreachable: n.unreachable === true,
+                    ip: n.primaryIP, model: n.model, serial: n.serial_number, version: n.version,
+                    href: typeof n.dcimDeviceLink === 'string' && n.dcimDeviceLink.startsWith('/') ? n.dcimDeviceLink : '',
+                });
+            });
+            (Array.isArray(data.links) ? data.links : []).forEach((l) => {
+                if (!l || !S.nodes.has(l.srcDevice) || !S.nodes.has(l.tgtDevice) || l.srcDevice === l.tgtDevice) return;
+                const a = natural(l.srcDevice, l.tgtDevice) <= 0 ? l.srcDevice : l.tgtDevice;
+                const b = a === l.srcDevice ? l.tgtDevice : l.srcDevice;
+                const key = a + '\u0000' + b;
+                let edge = S.edges.get(key);
+                if (!edge) { edge = { key, a, b, cables: [], state: 'ok' }; S.edges.set(key, edge); }
+                const state = linkState(l.is_missing);
+                edge.cables.push({
+                    state,
+                    ends: {
+                        [l.srcDevice]: { port: l.srcIfName, status: l.srcPortStatus, speed: l.srcPortSpeed },
+                        [l.tgtDevice]: { port: l.tgtIfName, status: l.tgtPortStatus, speed: l.tgtPortSpeed },
+                    },
+                });
+                if (STATE_RANK[state] > STATE_RANK[edge.state]) edge.state = state;
+            });
+        };
+        const shown = (name) => {
+            const node = S.nodes.get(name);
+            return !!node && (S.prefs.endpoints || !node.endpoint);
+        };
+        const buildGraph = () => {
+            S.adj = new Map();
+            S.nodes.forEach((node, name) => { if (shown(name)) S.adj.set(name, []); });
+            S.edges.forEach((edge) => {
+                if (!S.adj.has(edge.a) || !S.adj.has(edge.b)) return;
+                S.adj.get(edge.a).push({ edge, other: edge.b });
+                S.adj.get(edge.b).push({ edge, other: edge.a });
+            });
+        };
+        const problemCount = (name) => (S.adj.get(name) || []).reduce(
+            (sum, item) => sum + item.edge.cables.filter((c) => c.state !== 'ok').length, 0);
+        const worstState = (name) => (S.adj.get(name) || []).reduce(
+            (worst, item) => (STATE_RANK[item.edge.state] > STATE_RANK[worst] ? item.edge.state : worst), 'ok');
+
+        // ---------- layout ----------
+        // A block is a decade of layer numbers (1-9, 10-19, ...): the layers of one
+        // fabric. Inside it every layer is a row; name families that span two or
+        // more rows ("ew-p1", "ew-p2") sit side by side as pods.
+        const layoutBlock = (block) => {
+            const G = GEO;
+            const longest = block.nodes.reduce((max, n) => Math.max(max, n.name.length), 0);
+            const nodeW = clamp(Math.round(longest * G.charW + G.padW), G.minW, G.maxW);
+            const tiers = Array.from(block.tiers.keys()).sort((x, y) => x - y);
+            const spans = new Map();
+            block.nodes.forEach((n) => {
+                const fam = family(n.name);
+                if (!fam) return;
+                if (!spans.has(fam)) spans.set(fam, new Set());
+                spans.get(fam).add(n.layer);
+            });
+            let podNames = Array.from(spans.keys()).filter((fam) => spans.get(fam).size >= 2).sort(natural);
+            if (podNames.length < 2) podNames = [];
+            const pods = podNames.map((name) => ({ name, rows: new Map(), w: 0, x: 0 }));
+            const shared = new Map();
+            const add = (map, key, item) => { if (map.has(key)) map.get(key).push(item); else map.set(key, [item]); };
+            tiers.forEach((tier) => {
+                block.tiers.get(tier).slice().sort((x, y) => natural(x.name, y.name)).forEach((n) => {
+                    const at = podNames.indexOf(family(n.name));
+                    if (at >= 0) add(pods[at].rows, tier, n); else add(shared, tier, n);
+                });
+            });
+            const dims = (count) => {
+                if (!count) return { lines: 0, per: 0, w: 0 };
+                const lines = Math.ceil(count / G.wrap), per = Math.ceil(count / lines);
+                return { lines, per, w: per * nodeW + (per - 1) * G.gapX };
+            };
+            pods.forEach((pod) => {
+                pod.w = Math.max(...Array.from(pod.rows.values()).map((list) => dims(list.length).w)) + 2 * G.podPad;
+            });
+            const podsW = pods.reduce((sum, pod) => sum + pod.w, 0) + Math.max(0, pods.length - 1) * G.podGap;
+            const sharedW = Math.max(0, ...Array.from(shared.values()).map((list) => dims(list.length).w));
+            // The label of the block: the first word most of its switches share.
+            const words = new Map();
+            block.nodes.forEach((n) => {
+                const word = n.name.split(/[-_]/)[0];
+                words.set(word, (words.get(word) || 0) + (n.endpoint ? 1 : 3));
+            });
+            const label = Array.from(words.entries()).sort((x, y) => y[1] - x[1] || natural(x[0], y[0]))[0];
+            block.label = label && block.nodes.length > 1 ? label[0] : '';
+            const innerW = Math.max(podsW, sharedW, block.label.length * 9 + 10);
+            let px = G.blockPad + (innerW - podsW) / 2;
+            pods.forEach((pod) => { pod.x = px; px += pod.w + G.podGap; });
+
+            const pos = new Map(), rows = new Map();
+            const place = (list, x0, width, top) => {
+                const d = dims(list.length);
+                list.forEach((n, i) => {
+                    const line = Math.floor(i / d.per), col = i % d.per;
+                    const inLine = Math.min(d.per, list.length - line * d.per);
+                    const lineW = inLine * nodeW + (inLine - 1) * G.gapX;
+                    pos.set(n.name, {
+                        x: x0 + (width - lineW) / 2 + col * (nodeW + G.gapX) + nodeW / 2,
+                        y: top + line * (G.nodeH + G.lineGap) + G.nodeH / 2, w: nodeW, h: G.nodeH,
+                    });
+                });
+            };
+            const height = (lines) => (lines ? lines * G.nodeH + (lines - 1) * G.lineGap : 0);
+            let y = pods.length ? G.blockTopPods : G.blockTop;
+            tiers.forEach((tier, i) => {
+                const podLines = Math.max(0, ...pods.map((pod) => dims((pod.rows.get(tier) || []).length).lines));
+                const sharedLines = dims((shared.get(tier) || []).length).lines;
+                pods.forEach((pod) => {
+                    if (pod.rows.has(tier)) place(pod.rows.get(tier), pod.x + G.podPad, pod.w - 2 * G.podPad, y);
+                });
+                const sharedTop = y + height(podLines) + (podLines && sharedLines ? G.lineGap : 0);
+                if (sharedLines) place(shared.get(tier), G.blockPad, innerW, sharedTop);
+                const bottom = sharedLines ? sharedTop + height(sharedLines) : y + height(podLines);
+                rows.set(tier, { top: y, podBottom: y + height(podLines), bottom });
+                // A dense mesh between two rows gets more height, so its links are not flat.
+                const mesh = block.mesh.get(tier + '|' + tiers[i + 1]) || 0;
+                const gap = clamp(G.tierGap + Math.max(0, mesh - 24) * 0.42, G.tierGap, G.tierGapMax);
+                y = bottom + (i < tiers.length - 1 ? gap : 0);
+            });
+            block.w = innerW + 2 * G.blockPad;
+            block.h = y + G.blockBottom;
+            block.pos = pos;
+            block.pods = pods.map((pod) => {
+                const own = Array.from(pod.rows.keys());
+                const top = Math.min(...own.map((tier) => rows.get(tier).top));
+                const bottom = Math.max(...own.map((tier) => rows.get(tier).podBottom));
+                return { label: pod.name, x: pod.x, y: top - 24, w: pod.w, h: bottom - top + 24 + 10 };
+            });
+        };
+
+        // The blocks keep their layer order and wrap into rows; the wrapping that
+        // lets the drawing be shown largest in the window wins.
+        const layout = () => {
+            const G = GEO;
+            const blocks = new Map();
+            S.nodes.forEach((node, name) => {
+                if (!shown(name)) return;
+                const id = Math.floor(node.layer / 10);
+                if (!blocks.has(id)) blocks.set(id, { id, nodes: [], tiers: new Map(), mesh: new Map() });
+                const block = blocks.get(id);
+                block.nodes.push(node);
+                if (!block.tiers.has(node.layer)) block.tiers.set(node.layer, []);
+                block.tiers.get(node.layer).push(node);
+            });
+            const list = Array.from(blocks.values()).sort((x, y) => x.id - y.id);
+            S.edges.forEach((edge) => {
+                if (!shown(edge.a) || !shown(edge.b)) return;
+                const la = S.nodes.get(edge.a).layer, lb = S.nodes.get(edge.b).layer;
+                const block = blocks.get(Math.floor(la / 10));
+                if (la === lb || block !== blocks.get(Math.floor(lb / 10))) return;
+                const key = Math.min(la, lb) + '|' + Math.max(la, lb);
+                block.mesh.set(key, (block.mesh.get(key) || 0) + 1);
+            });
+            list.forEach(layoutBlock);
+            const box = topo.getBoundingClientRect();
+            const viewW = Math.max(320, box.width), viewH = Math.max(240, box.height);
+            let best = null;
+            for (let mask = 0; mask < (1 << Math.max(0, list.length - 1)); mask++) {
+                const rows = [[]];
+                list.forEach((block, i) => {
+                    rows[rows.length - 1].push(block);
+                    if (i < list.length - 1 && (mask & (1 << i))) rows.push([]);
+                });
+                const sizes = rows.map((row) => ({
+                    w: row.reduce((sum, b) => sum + b.w, 0) + (row.length - 1) * G.blockGapX,
+                    h: Math.max(...row.map((b) => b.h)),
+                }));
+                const w = Math.max(...sizes.map((s) => s.w)) + 2 * G.margin;
+                const h = sizes.reduce((sum, s) => sum + s.h, 0) + (rows.length - 1) * G.blockGapY + 2 * G.margin;
+                const scale = Math.min(viewW / w, viewH / h);
+                if (!best || scale > best.scale) best = { rows, sizes, w, h, scale };
+                if (list.length > 12) break;       // too many blocks to try every wrapping: one row
+            }
+            S.pos = new Map();
+            S.frames = [];
+            S.size = { w: best ? best.w : 0, h: best ? best.h : 0 };
+            if (!best) return;
+            let y = G.margin;
+            best.rows.forEach((row, r) => {
+                let x = (best.w - best.sizes[r].w) / 2;
+                row.forEach((block) => {
+                    S.frames.push({ kind: 'block', label: block.label, x, y, w: block.w, h: block.h });
+                    block.pods.forEach((pod) => S.frames.push({
+                        kind: 'pod', label: pod.label, x: x + pod.x, y: y + pod.y, w: pod.w, h: pod.h }));
+                    block.pos.forEach((p, name) => S.pos.set(name, { x: x + p.x, y: y + p.y, w: p.w, h: p.h }));
+                    x += block.w + G.blockGapX;
+                });
+                y += best.sizes[r].h + G.blockGapY;
+            });
+        };
+
+        // The curve between two placed devices and the device it starts from.
+        const edgePath = (aName, bName) => {
+            const A = S.pos.get(aName), B = S.pos.get(bName);
+            if (Math.abs(A.y - B.y) < 2) {
+                // Same row: an arc over the row; neighbours get a short bridge.
+                const L = A.x <= B.x ? A : B, R = L === A ? B : A;
+                const near = (R.x - R.w / 2) - (L.x + L.w / 2) <= 44;
+                const x1 = near ? L.x + L.w / 2 - Math.min(14, L.w / 4) : L.x;
+                const x2 = near ? R.x - R.w / 2 + Math.min(14, R.w / 4) : R.x;
+                const lift = near ? 14 : Math.min(54, 16 + (R.x - L.x) * 0.05), y = A.y - A.h / 2;
+                return {
+                    d: 'M' + round(x1) + ',' + round(y) + ' Q' + round((x1 + x2) / 2) + ',' + round(y - 2 * lift)
+                        + ' ' + round(x2) + ',' + round(y),
+                    start: L === A ? aName : bName,
+                };
+            }
+            const top = A.y < B.y ? A : B, bot = top === A ? B : A;
+            const lean = (from, to) => from.x + clamp((to.x - from.x) / 520, -1, 1) * (from.w / 2 - 9);
+            const x1 = lean(bot, top), y1 = bot.y - bot.h / 2, x2 = lean(top, bot), y2 = top.y + top.h / 2;
+            const k = Math.min(60, (y1 - y2) * 0.3);
+            return {
+                d: 'M' + round(x1) + ',' + round(y1) + ' C' + round(x1) + ',' + round(y1 - k) + ' '
+                    + round(x2) + ',' + round(y2 + k) + ' ' + round(x2) + ',' + round(y2),
+                start: bot === A ? aName : bName,
+            };
+        };
+
+        // ---------- drawing ----------
+        const draw = () => {
+            world.textContent = '';
+            S.nodeEls = new Map();
+            S.edgeEls = new Map();
+            const frames = svg('g'), links = svg('g'), particles = svg('g', { id: 'particles' }), nodes = svg('g');
+            S.frames.forEach((f) => {
+                frames.appendChild(svg('rect', {
+                    class: 'frame ' + f.kind, x: round(f.x), y: round(f.y), width: round(f.w), height: round(f.h), rx: 10 }));
+                if (f.label) {
+                    frames.appendChild(svg('text', {
+                        class: 'frame-label ' + f.kind, x: round(f.x + 12), y: round(f.y + (f.kind === 'pod' ? 15 : 20)) }, f.label));
+                }
+            });
+            const edges = Array.from(S.edges.values()).filter((e) => S.pos.has(e.a) && S.pos.has(e.b))
+                .sort((x, y) => STATE_RANK[x.state] - STATE_RANK[y.state]);
+            edges.forEach((edge) => {
+                const path = edgePath(edge.a, edge.b);
+                edge.d = path.d;
+                edge.start = path.start;
+                const g = svg('g', { class: 'edge s-' + edge.state });
+                g.appendChild(svg('path', { class: 'link ' + edge.state + (edge.cables.length > 1 ? ' fat' : ''), d: path.d }));
+                g.appendChild(svg('path', { class: 'hit', d: path.d }));
+                g.__edge = edge;
+                links.appendChild(g);
+                S.edgeEls.set(edge.key, g);
+            });
+            S.pos.forEach((p, name) => {
+                const node = S.nodes.get(name), worst = worstState(name), problems = problemCount(name);
+                const cls = ['node', node.endpoint ? 'ep' : 'sw'];
+                if (node.unreachable || worst === 'missing') cls.push('crit');
+                else if (worst !== 'ok') cls.push('warn');
+                if (node.unreachable) cls.push('down');
+                if (!node.unreachable && worst === 'ok') cls.push('calm');
+                const g = svg('g', {
+                    class: cls.join(' '), transform: 'translate(' + round(p.x) + ',' + round(p.y) + ')',
+                    tabindex: 0, role: 'button', 'aria-label': name });
+                g.appendChild(svg('rect', { class: 'halo', x: -p.w / 2 - 4, y: -p.h / 2 - 4, width: p.w + 8, height: p.h + 8, rx: 9 }));
+                g.appendChild(svg('rect', { class: 'box', x: -p.w / 2, y: -p.h / 2, width: p.w, height: p.h, rx: 6 }));
+                g.appendChild(svg('use', { class: 'ico', href: '#ic-' + node.icon, x: -p.w / 2 + 7, y: -8, width: 16, height: 16 }));
+                const room = Math.floor((p.w - GEO.padW + 8) / GEO.charW);
+                const label = name.length > room ? name.slice(0, Math.max(1, room - 1)) + '…' : name;
+                g.appendChild(svg('text', { x: 9, y: 0.5 }, label));
+                if (problems || node.unreachable) {
+                    const badge = svg('g', {
+                        class: 'badge' + (cls.includes('crit') ? '' : ' warn'),
+                        transform: 'translate(' + round(p.w / 2 - 2) + ',' + round(-p.h / 2 + 2) + ')' });
+                    badge.appendChild(svg('circle', { r: 8 }));
+                    badge.appendChild(svg('text', { x: 0, y: 0.5 }, node.unreachable && !problems ? '!' : String(problems)));
+                    g.appendChild(badge);
+                }
+                g.__node = node;
+                nodes.appendChild(g);
+                S.nodeEls.set(name, g);
+            });
+            world.appendChild(frames);
+            world.appendChild(links);
+            world.appendChild(particles);
+            world.appendChild(nodes);
+            drawParticles();
+        };
+        // One travelling dot per healthy link; drawn only while that style is on.
+        const drawParticles = () => {
+            const layer = $('particles');
+            if (!layer) return;
+            layer.textContent = '';
+            if (currentStyle() !== 'particles') return;
+            S.edgeEls.forEach((g) => {
+                const edge = g.__edge;
+                if (edge.state !== 'ok') return;
+                const dot = svg('path', { class: 'particle', d: edge.d, pathLength: 100 });
+                dot.style.animationDelay = (-Math.random() * 2.8).toFixed(2) + 's';
+                dot.__edge = edge;
+                layer.appendChild(dot);
+            });
+        };
+
+        const renderLegend = () => {
+            const counts = { ok: 0, missing: 0, nolldp: 0, unexpected: 0 };
+            S.edgeEls.forEach((g) => g.__edge.cables.forEach((c) => { counts[c.state]++; }));
+            const legend = $('legend');
+            legend.textContent = '';
+            STATES.forEach((state) => {
+                const on = S.sel && S.sel.type === 'state' && S.sel.state === state;
+                const button = el('button', {
+                    type: 'button', class: state + (on ? ' on' : ''), 'data-state': state,
+                    title: 'Highlight ' + STATE_LABEL[state].toLowerCase() + ' links' });
+                button.appendChild(el('i'));
+                button.appendChild(el('span', null, STATE_LABEL[state]));
+                button.appendChild(el('b', null, String(counts[state])));
+                legend.appendChild(button);
+            });
+            let cables = 0;
+            S.edgeEls.forEach((g) => { cables += g.__edge.cables.length; });
+            $('status').textContent = S.nodeEls.size + ' devices · ' + cables + ' links'
+                + (S.data && S.data.timestamp ? ' · updated ' + String(S.data.timestamp).slice(0, 40) : '');
+        };
+
+        // ---------- view (pan, zoom) ----------
+        const applyView = () => {
+            world.setAttribute('transform',
+                'translate(' + round(S.view.x) + ',' + round(S.view.y) + ') scale(' + S.view.k.toFixed(4) + ')');
+        };
+        const fit = () => {
+            const box = topo.getBoundingClientRect();
+            if (!S.size.w || !box.width) return;
+            S.view.k = clamp(Math.min(box.width / S.size.w, box.height / S.size.h), 0.05, 1.6);
+            S.view.x = (box.width - S.size.w * S.view.k) / 2;
+            S.view.y = Math.max(0, (box.height - S.size.h * S.view.k) / 2);
+            S.userView = false;
+            applyView();
+        };
+        const centerOn = (name) => {
+            const p = S.pos.get(name), box = topo.getBoundingClientRect();
+            if (!p) return;
+            if (S.view.k < 0.75) S.view.k = 0.9;
+            S.view.x = box.width / 2 - p.x * S.view.k;
+            S.view.y = box.height / 2 - p.y * S.view.k;
+            S.userView = true;
+            applyView();
+        };
+
+        // ---------- focus, selection, path trace ----------
+        // All shortest paths between two devices over links that are not missing.
+        const tracePaths = (src, dst) => {
+            const usable = (edge) => edge.state !== 'missing';
+            const reach = (from) => {
+                const dist = new Map([[from, 0]]), queue = [from];
+                for (let i = 0; i < queue.length; i++) {
+                    (S.adj.get(queue[i]) || []).forEach((item) => {
+                        if (!usable(item.edge) || dist.has(item.other)) return;
+                        dist.set(item.other, dist.get(queue[i]) + 1);
+                        queue.push(item.other);
+                    });
+                }
+                return dist;
+            };
+            const fromSrc = reach(src), toDst = reach(dst);
+            if (!fromSrc.has(dst)) return null;
+            const hops = fromSrc.get(dst), edges = new Map(), nodes = new Set([src, dst]);
+            S.edges.forEach((edge) => {
+                if (!usable(edge) || !S.adj.has(edge.a) || !S.adj.has(edge.b)) return;
+                [[edge.a, edge.b], [edge.b, edge.a]].forEach((pair) => {
+                    if (fromSrc.has(pair[0]) && toDst.has(pair[1])
+                            && fromSrc.get(pair[0]) + 1 + toDst.get(pair[1]) === hops) {
+                        edges.set(edge.key, pair[0]);       // the device this link is left from
+                        nodes.add(pair[0]);
+                        nodes.add(pair[1]);
+                    }
+                });
+            });
+            const ways = new Map([[src, 1]]);
+            Array.from(nodes).sort((x, y) => fromSrc.get(x) - fromSrc.get(y)).forEach((name) => {
+                (S.adj.get(name) || []).forEach((item) => {
+                    if (edges.get(item.edge.key) === name) {
+                        ways.set(item.other, (ways.get(item.other) || 0) + (ways.get(name) || 0));
+                    }
+                });
+            });
+            const sample = [src];
+            while (sample[sample.length - 1] !== dst && sample.length <= hops + 1) {
+                const at = sample[sample.length - 1];
+                const next = (S.adj.get(at) || []).find((item) => edges.get(item.edge.key) === at);
+                if (!next) break;
+                sample.push(next.other);
+            }
+            return { hops, count: ways.get(dst) || 0, edges, nodes, sample };
+        };
+
+        const renderFocus = () => {
+            let nodes = null, edges = null;
+            const sel = S.sel;
+            const around = (name) => {
+                nodes = new Set([name]);
+                edges = new Set();
+                (S.adj.get(name) || []).forEach((item) => { nodes.add(item.other); edges.add(item.edge.key); });
+            };
+            if (sel && sel.type === 'node' && S.adj.has(sel.name)) around(sel.name);
+            else if (sel && sel.type === 'edge' && S.edgeEls.has(sel.key)) {
+                const edge = S.edges.get(sel.key);
+                nodes = new Set([edge.a, edge.b]);
+                edges = new Set([sel.key]);
+            } else if (sel && sel.type === 'path' && sel.trace) {
+                nodes = new Set(sel.trace.nodes);
+                edges = new Set(sel.trace.edges.keys());
+            } else if (sel && sel.type === 'state') {
+                nodes = new Set();
+                edges = new Set();
+                S.edgeEls.forEach((g, key) => {
+                    const edge = g.__edge;
+                    if (!edge.cables.some((c) => c.state === sel.state)) return;
+                    edges.add(key);
+                    nodes.add(edge.a);
+                    nodes.add(edge.b);
+                });
+            } else if (sel && sel.type === 'search') {
+                nodes = new Set(sel.names);
+                edges = new Set();
+            } else if (S.hover && S.hover.type === 'node' && S.adj.has(S.hover.name)) around(S.hover.name);
+            else if (S.hover && S.hover.type === 'edge' && S.edgeEls.has(S.hover.key)) {
+                const edge = S.edges.get(S.hover.key);
+                nodes = new Set([edge.a, edge.b]);
+                edges = new Set([S.hover.key]);
+            }
+            world.classList.toggle('focus', !!nodes);
+            const trace = sel && sel.type === 'path' ? sel.trace : null;
+            S.nodeEls.forEach((g, name) => {
+                g.classList.toggle('on', !!nodes && nodes.has(name));
+                g.classList.toggle('sel', !!sel && (sel.type === 'node' || sel.type === 'path') && sel.name === name);
+                g.classList.toggle('match', !!sel && sel.type === 'search' && sel.names.includes(name));
+                g.classList.toggle('end', !!trace && (name === sel.name || name === sel.to));
+                g.classList.toggle('hop', !!trace && trace.nodes.has(name) && name !== sel.name && name !== sel.to);
+            });
+            S.edgeEls.forEach((g, key) => {
+                g.classList.toggle('on', !!edges && edges.has(key));
+                g.classList.toggle('sel', !!sel && sel.type === 'edge' && sel.key === key);
+                const onPath = !!trace && trace.edges.has(key);
+                g.classList.toggle('path', onPath);
+                g.classList.toggle('rev', onPath && trace.edges.get(key) !== g.__edge.start);
+            });
+        };
+
+        const statusText = (end) => {
+            const speed = end.speed && end.speed !== 'N/A' ? end.speed : '';
+            const status = end.status && end.status !== 'N/A' ? end.status : '';
+            return [status, speed].filter(Boolean).join(' · ') || '—';
+        };
+        const info = (rows) => {
+            const dl = el('dl');
+            rows.forEach((row) => {
+                if (row[1] == null || row[1] === '') return;
+                dl.appendChild(el('dt', null, row[0]));
+                dl.appendChild(el('dd', null, String(row[1])));
+            });
+            return dl;
+        };
+        const deviceButton = (name) => {
+            const button = el('button', { type: 'button', 'data-device': name }, name);
+            return button;
+        };
+        const cableTable = (rows, heads) => {
+            const table = el('table'), head = el('tr');
+            heads.forEach((text) => head.appendChild(el('th', null, text)));
+            table.appendChild(head);
+            rows.forEach((cells) => {
+                const tr = el('tr');
+                cells.forEach((cell) => {
+                    const td = el('td');
+                    if (cell && cell.nodeType) td.appendChild(cell);
+                    else if (cell && cell.cls) { td.className = cell.cls; td.textContent = cell.text; }
+                    else td.textContent = cell == null ? '' : String(cell);
+                    tr.appendChild(td);
+                });
+                table.appendChild(tr);
+            });
+            return table;
+        };
+        const stateCell = (state) => ({ cls: 'st-' + state, text: STATE_LABEL[state] });
+
+        const renderPanel = () => {
+            const sel = S.sel, body = $('panel-body');
+            body.textContent = '';
+            if (!sel || sel.type === 'state' || sel.type === 'search') { panel.classList.remove('open'); return; }
+            if (sel.type === 'node') {
+                const node = S.nodes.get(sel.name);
+                if (!node || !S.adj.has(sel.name)) { panel.classList.remove('open'); return; }
+                $('panel-title').textContent = node.name;
+                body.appendChild(info([
+                    ['Type', node.icon + (node.unreachable ? ' · unreachable' : '')], ['Address', node.ip],
+                    ['Model', node.model], ['Version', node.version], ['Serial', node.serial], ['Layer', node.layer],
+                ]));
+                if (node.href) body.appendChild(el('a', { href: node.href, target: '_self' }, 'Open device page'));
+                const rows = [];
+                (S.adj.get(sel.name) || []).slice().sort((x, y) => natural(x.other, y.other)).forEach((item) => {
+                    item.edge.cables.forEach((cable) => {
+                        const here = cable.ends[sel.name] || {}, there = cable.ends[item.other] || {};
+                        rows.push([here.port, deviceButton(item.other), there.port, statusText(here), stateCell(cable.state)]);
+                    });
+                });
+                body.appendChild(el('h3', null, 'Links (' + rows.length + ')'));
+                body.appendChild(cableTable(rows, ['Port', 'Neighbour', 'Port', 'Local', 'State']));
+                body.appendChild(el('p', { class: 'note' }, 'Shift+click another device to trace the paths to it.'));
+            } else if (sel.type === 'edge') {
+                const edge = S.edges.get(sel.key);
+                if (!edge || !S.edgeEls.has(sel.key)) { panel.classList.remove('open'); return; }
+                $('panel-title').textContent = edge.a + ' ↔ ' + edge.b;
+                const rows = edge.cables.map((cable) => {
+                    const a = cable.ends[edge.a] || {}, b = cable.ends[edge.b] || {};
+                    return [a.port, statusText(a), b.port, statusText(b), stateCell(cable.state)];
+                });
+                const title = el('h3');
+                title.appendChild(deviceButton(edge.a));
+                title.appendChild(document.createTextNode('  ↔  '));
+                title.appendChild(deviceButton(edge.b));
+                body.appendChild(title);
+                body.appendChild(cableTable(rows, ['Port', 'Status', 'Port', 'Status', 'State']));
+            } else if (sel.type === 'path') {
+                $('panel-title').textContent = sel.name + ' → ' + sel.to;
+                if (!sel.trace) {
+                    body.appendChild(el('p', { class: 'note' }, 'No path over links that are up between these devices.'));
+                } else {
+                    body.appendChild(info([
+                        ['Hops', sel.trace.hops], ['Equal paths', sel.trace.count],
+                        ['Devices on them', sel.trace.nodes.size]]));
+                    body.appendChild(el('h3', null, 'One of the paths'));
+                    body.appendChild(cableTable(sel.trace.sample.map((name, i) => [i, deviceButton(name)]), ['Hop', 'Device']));
+                    body.appendChild(el('p', { class: 'note' },
+                        'Reachability by hop count over links that are not missing. This is the cabling, not the routing table.'));
+                }
+            }
+            panel.classList.add('open');
+        };
+        const select = (sel) => {
+            S.sel = sel;
+            renderFocus();
+            renderPanel();
+            renderLegend();
+        };
+
+        // ---------- tooltip ----------
+        const showTip = (lines, event) => {
+            tip.textContent = '';
+            lines.forEach((line, i) => {
+                const row = el(i ? 'div' : 'b', null, i ? null : line);
+                if (i) row.appendChild(el('span', null, line));
+                tip.appendChild(row);
+                if (!i) tip.appendChild(el('br'));
+            });
+            tip.style.display = 'block';
+            const stage = $('stage').getBoundingClientRect(), box = tip.getBoundingClientRect();
+            tip.style.left = clamp(event.clientX - stage.left + 14, 6, stage.width - box.width - 6) + 'px';
+            tip.style.top = clamp(event.clientY - stage.top + 16, 6, stage.height - box.height - 6) + 'px';
+        };
+        const hideTip = () => { tip.style.display = 'none'; };
+        const nodeTip = (node) => {
+            const links = (S.adj.get(node.name) || []).reduce((sum, item) => sum + item.edge.cables.length, 0);
+            const problems = problemCount(node.name);
+            return [node.name, [node.icon, node.ip].filter(Boolean).join(' · '),
+                [node.model, node.version].filter(Boolean).join(' · '),
+                links + ' links' + (problems ? ' · ' + problems + ' with a problem' : '')
+                    + (node.unreachable ? ' · unreachable' : '')].filter(Boolean);
+        };
+        const edgeTip = (edge) => {
+            const speeds = new Set();
+            edge.cables.forEach((c) => Object.values(c.ends).forEach((end) => {
+                if (end.speed && end.speed !== 'N/A') speeds.add(end.speed);
+            }));
+            return [edge.a + ' ↔ ' + edge.b,
+                edge.cables.length + (edge.cables.length === 1 ? ' link' : ' links') + ' · ' + STATE_LABEL[edge.state],
+                Array.from(speeds).join(', ')].filter(Boolean);
+        };
+
+        // ---------- scene ----------
+        const render = (keepView) => {
+            buildGraph();
+            layout();
+            draw();
+            applyPrefs();
+            drawParticles();
+            const sel = S.sel;
+            if (sel && ((sel.type === 'node' && !S.adj.has(sel.name)) || (sel.type === 'edge' && !S.edgeEls.has(sel.key))
+                    || (sel.type === 'path' && (!S.adj.has(sel.name) || !S.adj.has(sel.to))))) S.sel = null;
+            if (S.sel && S.sel.type === 'path') S.sel.trace = tracePaths(S.sel.name, S.sel.to);
+            if (S.sel && S.sel.type === 'search') S.sel.names = S.sel.names.filter((name) => S.adj.has(name));
+            renderLegend();
+            renderFocus();
+            renderPanel();
+            $('message').style.display = S.nodeEls.size ? 'none' : 'flex';
+            if (!S.nodeEls.size) $('message').textContent = 'The topology has no devices yet. Run an LLDP check first.';
+            if (keepView && S.userView) applyView(); else fit();
+        };
+        const load = async () => {
+            try {
+                const res = await fetch('topology.js?_=' + Date.now(), { credentials: 'same-origin', cache: 'no-store' });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const text = await res.text();
+                if (text === S.raw) return;
+                const from = text.indexOf('{'), to = text.lastIndexOf('}');
+                if (from < 0 || to <= from) throw new Error('not a topology document');
+                const data = JSON.parse(text.slice(from, to + 1));
+                const first = !S.data;
+                S.raw = text;
+                S.data = data;
+                buildModel(data);
+                render(!first);
+            } catch (error) {
+                if (S.data) return;                 // keep the drawing that is on screen
+                $('message').style.display = 'flex';
+                $('message').textContent = 'Topology data could not be loaded (' + String(error.message || error).slice(0, 80)
+                    + '). Trying again every minute.';
+            }
+        };
+
+        // ---------- events ----------
+        const targetOf = (event) => {
+            const at = event.target && event.target.closest ? event.target.closest('.node, .edge') : null;
+            if (!at) return null;
+            return at.__node ? { type: 'node', name: at.__node.name } : at.__edge ? { type: 'edge', key: at.__edge.key } : null;
+        };
+        let drag = null;
+        topo.addEventListener('pointerdown', (event) => {
+            if (event.button !== 0) return;
+            drag = { x: event.clientX, y: event.clientY, vx: S.view.x, vy: S.view.y, moved: false, on: targetOf(event) };
+            if (!drag.on) topo.setPointerCapture(event.pointerId);
+        });
+        topo.addEventListener('pointermove', (event) => {
+            if (drag && !drag.on) {
+                const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+                if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+                drag.moved = true;
+                topo.classList.add('dragging');
+                S.view.x = drag.vx + dx;
+                S.view.y = drag.vy + dy;
+                S.userView = true;
+                applyView();
+                hideTip();
+                return;
+            }
+            const at = targetOf(event);
+            const same = (at && S.hover && at.type === S.hover.type && at.name === S.hover.name && at.key === S.hover.key)
+                || (!at && !S.hover);
+            if (!same) { S.hover = at; if (!S.sel) renderFocus(); }
+            if (at && at.type === 'node') showTip(nodeTip(S.nodes.get(at.name)), event);
+            else if (at && at.type === 'edge') showTip(edgeTip(S.edges.get(at.key)), event);
+            else hideTip();
+        });
+        const endDrag = (event) => {
+            const was = drag;
+            drag = null;
+            topo.classList.remove('dragging');
+            if (!was || was.moved) return;
+            const at = targetOf(event);
+            if (!at) { select(null); return; }
+            if (at.type === 'node') {
+                const first = S.sel && (S.sel.type === 'node' || S.sel.type === 'path') ? S.sel.name : '';
+                if (event.shiftKey && first && first !== at.name) {
+                    select({ type: 'path', name: first, to: at.name, trace: tracePaths(first, at.name) });
+                } else select({ type: 'node', name: at.name });
+            } else select({ type: 'edge', key: at.key });
+        };
+        topo.addEventListener('pointerup', endDrag);
+        topo.addEventListener('pointercancel', () => { drag = null; topo.classList.remove('dragging'); });
+        topo.addEventListener('pointerleave', () => { if (S.hover) { S.hover = null; if (!S.sel) renderFocus(); } hideTip(); });
+        topo.addEventListener('wheel', (event) => {
+            event.preventDefault();
+            const box = topo.getBoundingClientRect();
+            const px = event.clientX - box.left, py = event.clientY - box.top;
+            const k = clamp(S.view.k * Math.exp(-event.deltaY * (event.ctrlKey ? 0.01 : 0.0015)), 0.05, 5);
+            S.view.x = px - (px - S.view.x) * (k / S.view.k);
+            S.view.y = py - (py - S.view.y) * (k / S.view.k);
+            S.view.k = k;
+            S.userView = true;
+            applyView();
+        }, { passive: false });
+        topo.addEventListener('dblclick', (event) => { if (!targetOf(event)) fit(); });
+        topo.addEventListener('keydown', (event) => {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            const at = targetOf(event);
+            if (!at || at.type !== 'node') return;
+            event.preventDefault();
+            select({ type: 'node', name: at.name });
+        });
+        document.addEventListener('keydown', (event) => {
+            if (event.key !== 'Escape') return;
+            $('search').value = '';
+            select(null);
+        });
+
+        $('panel-close').addEventListener('click', () => select(null));
+        $('panel-body').addEventListener('click', (event) => {
+            const button = event.target.closest ? event.target.closest('button[data-device]') : null;
+            if (!button) return;
+            const name = button.getAttribute('data-device');
+            if (!S.adj.has(name)) return;
+            select({ type: 'node', name });
+            centerOn(name);
+        });
+        $('legend').addEventListener('click', (event) => {
+            const button = event.target.closest ? event.target.closest('button[data-state]') : null;
+            if (!button) return;
+            const state = button.getAttribute('data-state');
+            select(S.sel && S.sel.type === 'state' && S.sel.state === state ? null : { type: 'state', state });
+        });
+        const search = () => {
+            const text = $('search').value.trim().toLowerCase();
+            if (!text) { if (S.sel && S.sel.type === 'search') select(null); return []; }
+            const names = Array.from(S.nodeEls.keys()).filter((name) => name.toLowerCase().includes(text)).sort(natural);
+            select({ type: 'search', names });
+            return names;
+        };
+        $('search').addEventListener('input', search);
+        $('search').addEventListener('keydown', (event) => {
+            if (event.key !== 'Enter') return;
+            const names = search();
+            if (!names.length) return;
+            select({ type: 'node', name: names[0] });
+            centerOn(names[0]);
+        });
+        $('btn-fit').addEventListener('click', fit);
+        $('btn-full').addEventListener('click', () => {
+            if (document.fullscreenElement) document.exitFullscreen();
+            else if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
+        });
+        $('opt-motion').addEventListener('change', (event) => {
+            S.prefs.motion = event.target.checked;
+            savePrefs();
+            applyPrefs();
+        });
+        $('opt-style').addEventListener('change', (event) => {
+            S.prefs.style = event.target.value;
+            savePrefs();
+            applyPrefs();
+            drawParticles();
+        });
+        $('opt-endpoints').addEventListener('change', (event) => {
+            S.prefs.endpoints = event.target.checked;
+            savePrefs();
+            if (S.data) render(false);
+        });
+        $('opt-problems').addEventListener('change', (event) => {
+            document.body.dataset.problems = event.target.checked ? 'on' : 'off';
+        });
+        let resizeTimer = null;
+        window.addEventListener('resize', () => {
+            clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(() => { if (S.data && !S.userView) render(false); }, 150);
+        });
+
+        // ---------- start ----------
+        (async () => {
+            loadPrefs();
+            applyPrefs();
+            if (typeof NFAAuth !== 'undefined' && NFAAuth.check) await NFAAuth.check();
+            await load();
+            setInterval(load, REFRESH_MS);
+        })();
+    })();
+    </script>
+</body>
+</html>

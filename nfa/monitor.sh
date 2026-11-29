@@ -4324,6 +4324,9 @@ EOF
         echo "===LOG_DATA_START==="
         if _nfa_scope_selected logs; then
         echo "=== COMPREHENSIVE SYSTEM LOGS ==="
+        # The device clock with its UTC offset: the journal lines below carry
+        # neither a year nor a timezone, so their age is read against it.
+        printf "__NFA_LOG_CLOCK__:%s\n" "$(date +%Y-%m-%dT%H:%M:%S%z)"
         _nfa_log_status() {
             printf "__NFA_LOG_SOURCE_STATUS__:%s:%s\n" "$1" "$2"
         }

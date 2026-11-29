@@ -401,6 +401,7 @@ for entry in mac_entries:
 # Parse NEXTHOPS table (ip nexthop show)
 # Format: "id 18578 via 10.10.10.4 dev vlan4063_l3 scope link proto zebra onlink"
 # Format: "id 40050 group 18578/18635/18652 proto zebra"
+# Format: "id 40051 group 18578,255/18635,255 proto zebra" (weighted: id,weight)
 nexthop_table = {}  # nhid -> {'via': ip, 'dev': iface} or {'group': [nhid1, nhid2, ...]}
 for line in sections.get('NEXTHOPS', []):
     line = line.strip()
@@ -415,7 +416,8 @@ for line in sections.get('NEXTHOPS', []):
         if p == 'id' and i+1 < len(parts): nhid = parts[i+1]
         if p == 'via' and i+1 < len(parts): via = parts[i+1]
         if p == 'dev' and i+1 < len(parts): dev = parts[i+1]
-        if p == 'group' and i+1 < len(parts): group_ids = parts[i+1].split('/')
+        if p == 'group' and i+1 < len(parts):
+            group_ids = [member.split(',', 1)[0] for member in parts[i+1].split('/')]
     if nhid:
         if group_ids:
             nexthop_table[nhid] = {'group': group_ids}

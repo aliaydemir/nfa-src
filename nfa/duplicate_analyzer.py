@@ -883,6 +883,10 @@ class DuplicateAnalyzer:
             vm = re.match(r'vlan(\d+)$', dev)
             vlan = vm.group(1) if vm else None
             if ip.startswith("169.254."):
+                # FRR pins 169.254.0.1 as a permanent neighbour on every BGP
+                # unnumbered port (RFC 5549 next hop). It is not an endpoint.
+                if re.search(r'\bPERMANENT\b', line) and re.search(r'\bproto\s+zebra\b', line):
+                    continue
                 ap["total"] += 1
                 self.apipa_ips.add(ip)
                 if vlan:

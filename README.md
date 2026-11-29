@@ -158,7 +158,8 @@ cd nfa-src
   whose running MTU differs from their explicit configured `link mtu`
   (warning, NVUE ranges like `swp1-48` are expanded; platform defaults are
   never inferred). Drivers that do not disclose their active FEC
-  ("Not-reported") are skipped instead of fabricating mismatches. An
+  ("Not-reported") are skipped instead of fabricating mismatches. A check
+  that compared no link shows N/A on its card instead of a clean zero. An
   informational fabric-wide MTU distribution table makes outliers obvious.
   VLAN sub-interfaces (`swp6.100`) are not ports: the LLDP stage leaves them
   out of the per-port status, speed, MTU and FEC/autoneg capture, so they
@@ -366,7 +367,7 @@ fabricated from the VLAN number.
 | **Active MAC mobility** | A per-observer sequence delta meets the switch's configured DAD moves/window policy; the fallback policy is 5 moves / 180 seconds |
 | **Historical mobility** | Below-threshold movement or an extreme but currently flat mobility sequence; shown separately and not counted as a confirmed MAC conflict |
 | **Possible loop** | A MAC that is not currently DAD-flagged, is not a confirmed MAC conflict, and does not participate in a current authoritative IP-DAD finding is classified as a loop candidate when it spans at least two endpoints and ten active-mobility or confirmed-conflict signals share that VLAN and endpoint set |
-| **APIPA / DHCP-failed** | IPv4 link-local (`169.254.0.0/16`) endpoints; the headline counts unique IPs fabric-wide while the table shows EVPN-synchronized sightings per switch/VLAN; 50 or more sightings in one switch/VLAN is critical |
+| **APIPA / DHCP-failed** | IPv4 link-local (`169.254.0.0/16`) endpoints; the headline counts unique IPs fabric-wide while the table shows EVPN-synchronized sightings per switch/VLAN; 50 or more sightings in one switch/VLAN is critical; the `169.254.0.1` next hop that FRR pins on BGP unnumbered ports is not an endpoint and is not counted |
 
 ### edge and transit ports
 

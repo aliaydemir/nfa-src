@@ -492,22 +492,27 @@ class FabricCheckAnalyzer:
             ) % (counts["devices_covered"], counts["devices_expected"],
                  html.escape(shown))
 
+        def check_card(bad_class, mismatches, compared, label, action):
+            # A check that compared nothing has no result; zero is not "clean".
+            if not compared:
+                return ("card-info", "N/A", label, action)
+            return (bad_class if mismatches else "card-excellent",
+                    mismatches, label, action)
+
         cards = [
             ("card-info", counts["links_checked"], "LINKS CHECKED", ""),
-            ("card-critical" if counts["mtu_mismatches"] else "card-excellent",
-             counts["mtu_mismatches"], "MTU MISMATCHES", "mtu"),
-            ("card-critical" if counts["speed_mismatches"] else
-             "card-excellent", counts["speed_mismatches"],
-             "SPEED MISMATCHES", "speed"),
-            ("card-critical" if counts["fec_mismatches"] else
-             "card-excellent", counts["fec_mismatches"],
-             "FEC MISMATCHES", "fec"),
-            ("card-warning" if counts["autoneg_mismatches"] else
-             "card-excellent", counts["autoneg_mismatches"],
-             "AUTONEG MISMATCHES", "autoneg"),
-            ("card-warning" if counts["config_mtu_mismatches"] else
-             "card-excellent", counts["config_mtu_mismatches"],
-             "CONFIG &ne; RUNNING MTU", "config"),
+            check_card("card-critical", counts["mtu_mismatches"],
+                       counts["links_mtu_compared"], "MTU MISMATCHES", "mtu"),
+            check_card("card-critical", counts["speed_mismatches"],
+                       counts["links_speed_compared"], "SPEED MISMATCHES", "speed"),
+            check_card("card-critical", counts["fec_mismatches"],
+                       counts["links_fec_compared"], "FEC MISMATCHES", "fec"),
+            check_card("card-warning", counts["autoneg_mismatches"],
+                       counts["links_autoneg_compared"], "AUTONEG MISMATCHES",
+                       "autoneg"),
+            check_card("card-warning", counts["config_mtu_mismatches"],
+                       counts["ports_config_compared"],
+                       "CONFIG &ne; RUNNING MTU", "config"),
             ("card-info", "%d/%d" % (counts["devices_covered"],
                                      counts["devices_expected"]),
              "DEVICES COVERED", ""),

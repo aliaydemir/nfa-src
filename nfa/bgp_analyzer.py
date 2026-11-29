@@ -136,6 +136,7 @@ class BGPNeighbor:
     address_family: str = "unknown"
     down_since: Optional[float] = None
     flaps_24h: int = 0
+    flaps_1h: int = 0
     flaps_estimated: bool = False
     msg_rcvd_per_min: Optional[float] = None
 
@@ -590,6 +591,10 @@ class BGPAnalyzer:
             )
             if ratio < ratio_threshold:
                 issues.append("message_ratio")
+        # A session that is up again after dropping is not healthy: the flap
+        # thresholds decide, the same ones the anomaly list uses.
+        if self.flap_severity(int(neighbor.flaps_1h or 0)):
+            issues.append("session_flaps")
         return issues
     
     def parse_uptime(self, uptime_str: str) -> Optional[timedelta]:
@@ -956,10 +961,15 @@ class BGPAnalyzer:
         return cycle_flaps
 
     def neighbor_flap_stats(self, hostname, vrf, neighbor_name,
-                            interface=None, now=None):
-        """(flaps_24h, any_estimated) for one session from stored events."""
+                            interface=None, now=None, window_seconds=None):
+        """(flaps, any_estimated) for one session from stored events.
+
+        The window is the retained history unless ``window_seconds`` is given.
+        """
         now = time.time() if now is None else now
-        cutoff = now - self.thresholds["history_retention_hours"] * 3600
+        if window_seconds is None:
+            window_seconds = self.thresholds["history_retention_hours"] * 3600
+        cutoff = now - window_seconds
         key = self.flap_peer_key(vrf, neighbor_name, interface)
         total = 0
         estimated = False
@@ -1073,6 +1083,11 @@ class BGPAnalyzer:
                     hostname, neighbor.vrf, neighbor.neighbor_name,
                     neighbor.interface, now=current_time,
                 )
+            # The flap thresholds are per hour; health is judged on that window.
+            neighbor.flaps_1h = self.neighbor_flap_stats(
+                hostname, neighbor.vrf, neighbor.neighbor_name,
+                neighbor.interface, now=current_time, window_seconds=3600,
+            )[0]
             # This cycle's msgRcvd inflow rate (None when not evaluable):
             # row-details display only, never a table column or export field.
             neighbor.msg_rcvd_per_min = self.cycle_msg_rates.get(

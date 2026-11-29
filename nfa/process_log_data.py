@@ -12,7 +12,7 @@ import re
 import json
 import html
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from collections import defaultdict
 import analysis_events
 from collection_freshness import (
@@ -87,6 +87,7 @@ class LogAnalyzer:
         self.log_counts = defaultdict(lambda: {"critical": 0, "warning": 0, "error": 0, "info": 0})
         self.seen_events = defaultdict(set)
         self.source_status = defaultdict(dict)
+        self.device_clocks = {}
         self.expected_devices = set()
         self.current_devices = set()
         self.collection_status = "current"
@@ -245,6 +246,12 @@ class LogAnalyzer:
         if priority_severity:
             return priority_severity
         
+        # rsyslog explains a closed forwarding connection in a long sentence
+        # ("... shuts down or aborts a connection ..."). It is about the remote
+        # log server, not a fabric link or peer, and journald files it as err.
+        if re.search(r'\brsyslogd\b.*\bom(?:fwd|relp)\b', line_lower):
+            return self._apply_section_floor('error', section)
+
         # Check critical patterns first (highest priority)
         for pattern in self.severity_patterns['critical']:
             if re.search(pattern, line_lower):
@@ -281,29 +288,69 @@ class LogAnalyzer:
                 return match.group(1)
         return None
     
-    def parse_timestamp_to_datetime(self, line):
-        """Return only an unambiguous, timezone-aware ISO timestamp.
+    SYSLOG_MONTHS = {name: number for number, name in enumerate(
+        ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct',
+         'Nov', 'Dec'), 1)}
+
+    def _record_device_clock(self, device_name, line):
+        """Keep the clock the device reported when its logs were collected."""
+        match = re.fullmatch(
+            r'__NFA_LOG_CLOCK__:(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{4})',
+            line.strip(),
+        )
+        if not match:
+            return False
+        try:
+            self.device_clocks[device_name] = datetime.strptime(
+                match.group(1), '%Y-%m-%dT%H:%M:%S%z')
+        except ValueError:
+            pass
+        return True
+
+    def parse_timestamp_to_datetime(self, line, clock=None):
+        """Return only an unambiguous, timezone-aware timestamp.
 
         Syslog month/day timestamps have no year or timezone, and bare times
         have neither.  Guessing their age can silently demote a fresh incident,
         especially around year rollover or when the switch timezone differs
-        from the report host.
+        from the report host.  A syslog timestamp at the start of the line is
+        therefore read only with ``clock``, the device's own clock at
+        collection, which supplies both.
         """
         match = re.search(
             r'(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}'
             r'(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2}))',
             line,
         )
-        if not match:
+        if match:
+            value = match.group(1).replace(',', '.')
+            if value.endswith('Z'):
+                value = value[:-1] + '+00:00'
+            value = re.sub(r'([+-]\d{2})(\d{2})$', r'\1:\2', value)
+            try:
+                parsed = datetime.fromisoformat(value)
+            except ValueError:
+                return None
+            return parsed if parsed.tzinfo is not None else None
+        if clock is None or clock.tzinfo is None:
             return None
-        value = match.group(1).replace(',', '.')
-        if value.endswith('Z'):
-            value = value[:-1] + '+00:00'
-        try:
-            parsed = datetime.fromisoformat(value)
-        except ValueError:
+        match = re.match(
+            r'\s*([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\b', line)
+        if not match or match.group(1) not in self.SYSLOG_MONTHS:
             return None
-        return parsed if parsed.tzinfo is not None else None
+        month = self.SYSLOG_MONTHS[match.group(1)]
+        day, hour, minute, second = (int(part) for part in match.groups()[1:])
+        # The newest year that does not put the event after the device clock:
+        # a December line read in January belongs to the year before.
+        for year in (clock.year, clock.year - 1):
+            try:
+                parsed = datetime(year, month, day, hour, minute, second,
+                                  tzinfo=clock.tzinfo)
+            except ValueError:
+                continue
+            if parsed <= clock + timedelta(days=1):
+                return parsed
+        return None
 
     @staticmethod
     def _normalized_event_line(line):
@@ -406,6 +453,8 @@ class LogAnalyzer:
                 # Source-status markers are coverage metadata, not events.
                 if self._record_source_status(device_name, line):
                     continue
+                if self._record_device_clock(device_name, line):
+                    continue
 
                 # Match exact section labels only. A real message such as
                 # "fatal error:" must remain available to the classifier.
@@ -439,7 +488,8 @@ class LogAnalyzer:
                     self.seen_events[device_name].add(normalized_line)
                     
                     timestamp = self.parse_timestamp(line)
-                    log_datetime = self.parse_timestamp_to_datetime(line)
+                    log_datetime = self.parse_timestamp_to_datetime(
+                        line, self.device_clocks.get(device_name))
                     
                     log_entry = {
                         'timestamp': timestamp,
@@ -1601,7 +1651,8 @@ class LogAnalyzer:
                     if not isinstance(entry, dict):
                         continue
                     stamp = self.parse_timestamp_to_datetime(
-                        str(entry.get("message") or ""))
+                        str(entry.get("message") or ""),
+                        self.device_clocks.get(device_name))
                     if stamp is None:
                         continue
                     timeline_events.append({

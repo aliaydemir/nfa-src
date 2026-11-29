@@ -941,7 +941,11 @@ execute_commands_optimized() {
         # a missing tool or unreadable port simply reports nothing.
         echo ''
         echo '===PORT_LINK_START==='
-        if command -v ethtool >/dev/null 2>&1; then
+        # A non-interactive SSH session on Cumulus has no /usr/sbin in PATH.
+        nfa_ethtool=\$(command -v ethtool 2>/dev/null || true)
+        if [ -z \"\$nfa_ethtool\" ] && [ -x /usr/sbin/ethtool ]; then nfa_ethtool=/usr/sbin/ethtool; fi
+        if [ -z \"\$nfa_ethtool\" ] && [ -x /sbin/ethtool ]; then nfa_ethtool=/sbin/ethtool; fi
+        if [ -n \"\$nfa_ethtool\" ]; then
             for port in /sys/class/net/*; do
                 [ -d \"\$port\" ] || continue
                 port_name=\$(basename \"\$port\")
@@ -958,8 +962,8 @@ execute_commands_optimized() {
                 fi
                 carrier=\$(cat \"\$port/carrier\" 2>/dev/null || echo '0')
                 [ \"\$carrier\" = '1' ] || continue
-                autoneg=\$(ethtool \"\$port_name\" 2>/dev/null | sed -n 's/^.*Auto-negotiation: *//p' | head -1 | tr ' ,' '--')
-                fec=\$(ethtool --show-fec \"\$port_name\" 2>/dev/null | sed -n 's/^Active FEC encodings*: *//p' | head -1 | tr ' ,' '--')
+                autoneg=\$(\"\$nfa_ethtool\" \"\$port_name\" 2>/dev/null | sed -n 's/^.*Auto-negotiation: *//p' | head -1 | tr ' ,' '--')
+                fec=\$(\"\$nfa_ethtool\" --show-fec \"\$port_name\" 2>/dev/null | sed -n 's/^Active FEC encodings*: *//p' | head -1 | tr ' ,' '--')
                 [ -n \"\$autoneg\" ] || autoneg='unknown'
                 [ -n \"\$fec\" ] || fec='unknown'
                 echo \"\$port_name fec=\$fec autoneg=\$autoneg\"

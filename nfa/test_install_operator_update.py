@@ -1,6 +1,8 @@
 """Exercise the native installer's cross-account update checks without sudo."""
 
 import os
+import runpy
+import shlex
 import shutil
 import subprocess
 import sys
@@ -163,6 +165,44 @@ class AdminRecoveryTests(unittest.TestCase):
 
 
 class OperatorUpdateTests(unittest.TestCase):
+    def test_native_update_round_trips_ai_settings_through_runtime_reader(self):
+        parse_config = runpy.run_path(str(ROOT / "bin/nfa-config"))["parse_config"]
+        save = INSTALL[INSTALL.index("    _SAVE_AI_PROVIDER="):INSTALL.index("    # Save Ansible dir")]
+        start = INSTALL.index('    render_ai_config \\\n        "$_SAVE_AI_PROVIDER"')
+        render = INSTALL[start:INSTALL.index(" | tee -a", start)]
+        with tempfile.TemporaryDirectory() as folder:
+            before, after = (Path(folder) / name for name in ("before.conf", "after.conf"))
+            marker = Path(folder) / "unexpected"
+            proxy = "http://proxy.test/p'ath?tag=a&name=b"
+            key = "key's spaces \\ literal $()"
+            before.write_text("\n".join((
+                "AI_PROVIDER='nvidia'",
+                "AI_PROXY_URL=" + shlex.quote(proxy),
+                "AI_API_KEY=" + shlex.quote(key),
+                "OLLAMA_URL=http://127.0.0.1:11434",
+                'AI_SEARCH_MODEL="my legacy model"',
+                "AI_SEARCH_URL=''",
+                "AI_SEARCH_KEY=$(touch " + str(marker) + ")",
+                "AI_CONTEXT_WINDOW_TOKENS=8000",
+                "AI_CONTEXT_WINDOW_TOKENS=16000",
+                "AI_FALLBACK_CONTEXT_WINDOW_TOKENS=legacy unquoted words",
+            )) + "\n")
+            expected = parse_config(before, required=True)
+            self.assertEqual(expected["AI_PROXY_URL"], proxy)
+            self.assertEqual(expected["AI_API_KEY"], key)
+            self.assertEqual(expected["AI_SEARCH_URL"], "")
+            result = installer_helper(
+                'INSTALL_MODE=update\nload_nfa_config "$1" || exit 1\n' + save + render + ' > "$2"',
+                str(before), str(after),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            observed = parse_config(after, required=True)
+            self.assertEqual({key: observed[key] for key in expected}, expected)
+            self.assertEqual(observed["AI_API_URL"], "https://inference-api.nvidia.com")
+            self.assertTrue(observed["AI_MODEL"])
+            self.assertTrue(observed["AI_FALLBACK_MODEL"])
+            self.assertFalse(marker.exists())
+
     def test_native_lifecycle_preserves_existing_lldpq_install(self):
         scripts = (
             ("install.sh", '\nif [[ "$ADMIN_UPDATE" == true ]]; then\n    for arg in "$@"; do'),

@@ -333,6 +333,7 @@ finally:
 # Every key this loader exports, so a clean install can drop the values it
 # inherited from the configuration it just deleted.
 declare -A NFA_CONFIG_LOADED_KEYS=()
+declare -A NFA_AI_CONFIG_RECORDS=()
 
 # Read legacy KEY=value configuration without executing it as shell code.  The
 # file is intentionally writable by the shared web/CLI group, so `source` would
@@ -341,6 +342,7 @@ load_nfa_config() {
     local config_file="${1:-/etc/nfa.conf}"
     local line key raw value config_lock_fd="" config_snapshot=""
 
+    NFA_AI_CONFIG_RECORDS=()
     [[ -f "$config_file" ]] || return 0
     if [[ ! -r "$config_file" ]] || \
        { [[ -e "${config_file}.lock" ]] && \
@@ -392,6 +394,12 @@ load_nfa_config() {
                 ;;
             *) continue ;;
         esac
+
+        # Preserve the spelling and order of each AI key's runtime records,
+        # including the adjacent quoted fragments Setup uses for apostrophes.
+        if [[ ( $key == AI_* || $key == OLLAMA_URL ) && $line == "$key="* ]]; then
+            NFA_AI_CONFIG_RECORDS[$key]+="$line"$'\n'
+        fi
 
         # Trim outer whitespace and the simple single/double quotes emitted by
         # older installers.  No command, parameter or backslash expansion is
@@ -905,22 +913,17 @@ enable_native_telemetry_stack() (
 )
 
 render_ai_config() {
-    local provider="$1" model="$2" api_key="$3" api_url="$4" ollama_url="$5"
-    local proxy_url="$6" search_model="$7" search_url="$8" search_key="$9"
-    local fallback_model="${10}"
-    local context_window="${11}" fallback_context_window="${12}"
-    printf 'AI_PROVIDER=%s\n' "$provider"
-    printf 'AI_MODEL=%s\n' "$model"
-    printf 'AI_FALLBACK_MODEL=%s\n' "$fallback_model"
-    printf 'AI_CONTEXT_WINDOW_TOKENS=%s\n' "$context_window"
-    printf 'AI_FALLBACK_CONTEXT_WINDOW_TOKENS=%s\n' "$fallback_context_window"
-    printf 'AI_API_KEY=%s\n' "$api_key"
-    printf 'AI_API_URL=%s\n' "$api_url"
-    printf 'OLLAMA_URL=%s\n' "$ollama_url"
-    printf 'AI_PROXY_URL=%s\n' "$proxy_url"
-    printf 'AI_SEARCH_MODEL=%s\n' "$search_model"
-    printf 'AI_SEARCH_URL=%s\n' "$search_url"
-    printf 'AI_SEARCH_KEY=%s\n' "$search_key"
+    local key
+    for key in AI_PROVIDER AI_MODEL AI_API_KEY AI_API_URL OLLAMA_URL AI_PROXY_URL \
+               AI_SEARCH_MODEL AI_SEARCH_URL AI_SEARCH_KEY AI_FALLBACK_MODEL \
+               AI_CONTEXT_WINDOW_TOKENS AI_FALLBACK_CONTEXT_WINDOW_TOKENS; do
+        if [[ ${INSTALL_MODE:-fresh} == update && -n ${NFA_AI_CONFIG_RECORDS[$key]+present} ]]; then
+            printf '%s' "${NFA_AI_CONFIG_RECORDS[$key]}"
+        else
+            printf '%s=%s\n' "$key" "$1"
+        fi
+        shift
+    done
 }
 
 render_runtime_tuning_config() {
@@ -6414,10 +6417,8 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
         "$_SAVE_TRANSCEIVER_FW_MAX_PARALLEL" \
         "$_SAVE_TRANSCEIVER_FW_MIN_INTERVAL" \
         "$_SAVE_TRANSCEIVER_FW_SSH_TIMEOUT" | tee -a "$_nfa_conf_render" > /dev/null
-    # Preserve AI settings. Values (API key, model like "openai/gpt-5.5", URLs) often
-    # contain '/', '|', '&' which break `sed s///` ("unknown option to s"), so delete
-    # the freshly-written default lines and re-append the preserved values with echo
-    # (safe for ANY value).
+    # Replace defaults with the registered AI records and provider-specific
+    # defaults for keys that were absent in older installations.
     sed -i '/^AI_PROVIDER=/d;/^AI_MODEL=/d;/^AI_FALLBACK_MODEL=/d;/^AI_CONTEXT_WINDOW_TOKENS=/d;/^AI_FALLBACK_CONTEXT_WINDOW_TOKENS=/d;/^AI_API_KEY=/d;/^AI_API_URL=/d;/^OLLAMA_URL=/d;/^AI_PROXY_URL=/d;/^AI_SEARCH_MODEL=/d;/^AI_SEARCH_URL=/d;/^AI_SEARCH_KEY=/d' "$_nfa_conf_render"
     render_ai_config \
         "$_SAVE_AI_PROVIDER" \

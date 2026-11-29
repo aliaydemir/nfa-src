@@ -1855,7 +1855,7 @@ def build_host_set(all_data, port_neighbors):
     hosts = set()
     # A scanned switch is never a host: an MLAG peer sits on the peerlink
     # bond, and counting it as one removes both peers from the fabric graph.
-    fabric_devices = {key.split(' ')[0] for key in all_data}
+    fabric_devices = {key.split(' ')[0].casefold() for key in all_data}
     
     for device_key, data in all_data.items():
         device_base = device_key.split(' ')[0] if ' ' in device_key else device_key
@@ -1887,7 +1887,7 @@ def build_host_set(all_data, port_neighbors):
         
         # Any LLDP neighbor on a bond port = host
         for port, neighbor in device_ports.items():
-            if port in bond_ports and neighbor not in fabric_devices:
+            if port in bond_ports and neighbor.casefold() not in fabric_devices:
                 hosts.add(neighbor)
     
     return hosts
@@ -1899,7 +1899,7 @@ def build_bond_peers(all_data, port_neighbors):
     the transit layers may climb through them. Only a bond named like a
     peerlink qualifies; a bonded uplink to a spine stays an ordinary link.
     """
-    fabric_devices = {key.split(' ')[0] for key in all_data}
+    fabric_devices = {key.split(' ')[0].casefold() for key in all_data}
     peers = {}
     for device_key, data in all_data.items():
         device = device_key.split(' ')[0]
@@ -1916,7 +1916,7 @@ def build_bond_peers(all_data, port_neighbors):
                 continue
             for member in members:
                 neighbor = ports.get(member)
-                if neighbor and neighbor in fabric_devices and neighbor != device:
+                if neighbor and neighbor.casefold() in fabric_devices and neighbor != device:
                     peers.setdefault(device, set()).add(neighbor)
                     peers.setdefault(neighbor, set()).add(device)
     return peers
@@ -2158,9 +2158,11 @@ try:
     known_hosts = build_host_set(all_data, lldp_port_neighbors)
     # Only switches are scanned, so an LLDP neighbor without a snapshot is an
     # endpoint (routed GPU server, firewall) even when it is not on a bond.
-    scanned_devices = {base(key) for key in all_data}
+    # Names are compared without case: a spelling difference must not turn a
+    # switch into a host.
+    scanned_devices = {base(key).casefold() for key in all_data}
     known_hosts |= {device for device in lldp_neighbors
-                    if device not in scanned_devices}
+                    if device.casefold() not in scanned_devices}
     bond_peers = build_bond_peers(all_data, lldp_port_neighbors)
     device_tiers = determine_tiers(
         {device: nbrs - bond_peers.get(device, set())

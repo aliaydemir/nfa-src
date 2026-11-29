@@ -422,6 +422,12 @@ class SearchApiFixesTests(unittest.TestCase):
         }
         self.assertEqual(build_host_set(all_data, port_neighbors), {"fw-1"})
 
+    def test_a_spelling_difference_does_not_turn_a_switch_into_a_host(self):
+        build_host_set = self._load_build_host_set()
+        all_data = {"Border-1": {"bonds": {"peerlink": ["swp31"]}}, "border-2": {"bonds": {}}}
+        port_neighbors = {"Border-1": {"swp31": "BORDER-2"}}
+        self.assertEqual(build_host_set(all_data, port_neighbors), set())
+
     def test_bond_peers_are_only_peerlink_neighbors(self):
         func = extract_heredoc_function(self.api, "trace_path_ip")
         source = extract_stdin_python_heredoc(func)

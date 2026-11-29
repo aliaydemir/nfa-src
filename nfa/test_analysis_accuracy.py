@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -233,6 +234,132 @@ class UnnumberedNextHopTests(unittest.TestCase):
             "169.254.10.8 dev vlan8 lladdr aa:bb:cc:dd:ee:08 extern_learn NOARP proto zebra")))
         summary = self.analyzer.summary()
         self.assertEqual((summary["apipa_total"], summary["apipa_sightings"]), (2, 2))
+
+
+
+class FlapEventFoldingTests(unittest.TestCase):
+    """A host that flaps a lot must not lose the older part of its 24h count."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.analyzer = BGPAnalyzer(tmp.name)
+        self.now = 1_800_000_000.0
+        # Two sessions, a drop every four minutes for 20 hours: 300 events.
+        self.events = [
+            {"ts": self.now - 72000 + index * 240, "vrf": "default",
+             "neighbor": "swp%d" % (1 + index % 2), "count": 1}
+            for index in range(300)]
+
+    def test_counts_inside_the_window_survive_the_cap(self):
+        bounded = self.analyzer._bounded_flap_events(list(self.events))
+        self.assertLessEqual(len(bounded), self.analyzer.FLAP_EVENTS_MAX_PER_HOST)
+        self.assertEqual(sum(event["count"] for event in bounded), 300)
+        self.assertEqual(bounded, sorted(bounded, key=lambda event: event["ts"]))
+        self.analyzer.flap_events["border-02"] = bounded
+        for neighbor in ("swp1", "swp2"):
+            self.assertEqual(self.analyzer.neighbor_flap_stats(
+                "border-02", "default", neighbor, now=self.now)[0], 150)
+
+    def test_folding_again_changes_nothing(self):
+        once = self.analyzer._bounded_flap_events(list(self.events))
+        twice = self.analyzer._bounded_flap_events([dict(event) for event in once])
+        self.assertEqual(once, twice)
+
+    def test_a_short_list_is_left_as_recorded(self):
+        self.assertEqual(self.analyzer._bounded_flap_events(self.events[:50]), self.events[:50])
+
+
+def interface_log_block():
+    """The interface section of the remote log collection in monitor.sh."""
+    monitor = (SCRIPT_DIR / "monitor.sh").read_text(encoding="utf-8")
+    start = monitor.index('        echo "NETWORK_INTERFACE_LOGS:"')
+    end = monitor.index('        echo "===LOG_DATA_END==="', start)
+    block = monitor[start:end].rstrip()
+    assert block.endswith("fi"), block[-40:]
+    return block[:block.rindex("fi")]          # the scope guard around all sections
+
+
+class InterfaceLogCollectionTests(unittest.TestCase):
+    KERNEL = "Nov 29 16:31:45 border-02 kernel: bond_fw01: (slave swp10): link status definitely down"
+    NOISE = ("Nov 29 18:50:07 border-02 sudo[812]:     nvue : PWD=/var/lib/nvue ; USER=root ; "
+             "COMMAND=/sbin/ethtool --json -S swp1")
+
+    def collect(self, kernel, daemons, status=0):
+        script = "\n".join((
+            '_nfa_run_bounded() { "$@"; }', 'sudo() { "$@"; }',
+            '_nfa_log_status() { echo "STATUS:$1:$2"; }',
+            'journalctl() { case " $* " in *" -k "*) printf "%s\\n" "$KERNEL"; return "$KERNEL_RC";; '
+            '*) printf "%s\\n" "$DAEMONS"; return "$DAEMON_RC";; esac; }',
+            interface_log_block()))
+        empty = "-- No entries --"
+        env = dict(os.environ, KERNEL=kernel or empty, DAEMONS=daemons or empty,
+                   KERNEL_RC=str(status if kernel else 1), DAEMON_RC=str(status if daemons else 1))
+        return subprocess.run(["bash", "-c", script], env=env, capture_output=True,
+                              text=True, timeout=10).stdout.splitlines()
+
+    def test_kernel_link_events_are_not_pushed_out_by_collection_noise(self):
+        lines = self.collect(self.KERNEL, "\n".join([self.NOISE] * 40))
+        self.assertIn("STATUS:NETWORK_INTERFACE:OK", lines)
+        self.assertIn(self.KERNEL, lines)
+        self.assertFalse([line for line in lines if "COMMAND=" in line])
+
+    def test_no_matching_entries_is_a_clean_result_not_an_error(self):
+        lines = self.collect("", "")
+        self.assertEqual(lines, ["NETWORK_INTERFACE_LOGS:", "STATUS:NETWORK_INTERFACE:OK",
+                                 "No interface state changes"])
+
+    def test_a_failing_journal_read_is_still_an_error(self):
+        lines = self.collect("journal unreadable", "", status=1)
+        self.assertIn("STATUS:NETWORK_INTERFACE:ERROR", lines)
+
+    def test_sudo_audit_lines_of_the_collection_are_not_events(self):
+        analyzer = process_log_data.LogAnalyzer()
+        self.assertIsNone(analyzer.categorize_log_line(self.NOISE))
+        self.assertIsNone(analyzer.categorize_log_line(
+            "Nov 29 18:50:07 leaf1 sudo:  cumulus : PWD=/home/cumulus ; USER=root ; "
+            "COMMAND=/sbin/ethtool -m swp1"))
+
+
+class PredictiveScopeTests(unittest.TestCase):
+    def analyze(self, counts, inventory):
+        import predictive_analyzer
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        now = datetime.now()
+        (root / "log_summary.json").write_text(json.dumps({
+            "generated_at": datetime.now(timezone.utc).isoformat(), "device_counts": counts}))
+        if inventory is not None:
+            (root / ".pipeline-inputs").mkdir()
+            (root / ".pipeline-inputs" / "assets.ini").write_text(
+                "Created on %s\n\n%s\n%s\n" % (
+                    now.strftime("%Y-%m-%d %H-%M-%S"),
+                    " ".join(("DEVICE-NAME", "IP", "ETH0-MAC", "SERIAL", "MODEL", "RELEASE",
+                              "UPTIME", "STATUS", "LAST-SEEN")),
+                    "\n".join("%s 192.0.2.%d aa:bb:cc:dd:ee:%02x SN%d VX 5.18.0 up-1-day OK %s"
+                              % (name, index, index, index, now.strftime("%Y-%m-%d_%H-%M-%S"))
+                              for index, name in enumerate(inventory, 1))))
+        with unittest.mock.patch.dict(os.environ, clear=False) as env:
+            env.pop("NFA_ASSETS_FILE", None)
+            predictive_analyzer.analyze_monitor_results(root, min_risk=0.0, include_info=True)
+        rows = json.loads((root / "export" / "predictive.json").read_text())["rows"]
+        return {row["device"]: row for row in rows}
+
+    def test_a_device_outside_the_inventory_is_not_scored(self):
+        counts = {"leaf1": {"critical": 0, "error": 40, "warning": 0},
+                  "retired-fw": {"critical": 3, "error": 40, "warning": 0}}
+        self.assertEqual(set(self.analyze(counts, ["leaf1"])), {"leaf1"})
+        self.assertEqual(set(self.analyze(counts, None)), {"leaf1", "retired-fw"})
+
+    def test_the_log_reason_names_what_was_seen(self):
+        rows = self.analyze({"leaf1": {"critical": 0, "error": 40, "warning": 0},
+                             "leaf2": {"critical": 2, "error": 40, "warning": 0}}, None)
+        self.assertIn("elevated syslog error / service restart volume", rows["leaf1"]["top_reasons"])
+        self.assertIn("elevated critical syslog (2)", rows["leaf2"]["top_reasons"])
+        for row in rows.values():
+            if row["severity"] in ("WARNING", "CRITICAL"):
+                self.assertFalse(row["recommended_action"].lower().startswith("no action"), row)
 
 
 if __name__ == "__main__":

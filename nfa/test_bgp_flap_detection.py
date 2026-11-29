@@ -291,9 +291,11 @@ class BgpFlapDetectionTests(unittest.TestCase):
         self.analyzer.cleanup_old_history()
 
         events = self.analyzer.flap_events["tor-a"]
-        self.assertEqual(200, len(events))
+        self.assertLessEqual(len(events), 200)
         self.assertTrue(all(now - event["ts"] <= 24 * 3600
                             for event in events))
+        # Past the cap older events are folded, so no drop in the window is lost.
+        self.assertEqual(250, sum(event["count"] for event in events))
         # Baselines for hosts whose history expired are dropped with them.
         self.assertNotIn("gone-host", self.analyzer.flap_baselines)
 

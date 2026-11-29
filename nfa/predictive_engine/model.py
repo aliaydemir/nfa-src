@@ -534,7 +534,17 @@ class DayOneAnomalyScorer:
 
         if syslog_vel >= 3.0:
             score += _clamp((syslog_vel - 2.0) * 4.5, 0.0, 28.0)
-            reasons.append("elevated critical syslog / watchdog daemon restart velocity")
+            # Name what was actually seen: error volume alone is not a
+            # critical message or a daemon restart.
+            drivers = []
+            if ctx.get("log_critical_count", 0) > 0:
+                drivers.append(f"critical syslog ({int(ctx['log_critical_count'])})")
+            if ctx.get("critical_service_restarts_24h", 0) > 0:
+                drivers.append(
+                    f"critical daemon restarts ({int(ctx['critical_service_restarts_24h'])} in 24h)")
+            reasons.append(
+                "elevated " + " / ".join(drivers) if drivers
+                else "elevated syslog error / service restart volume")
 
         score = _clamp(score, 0.0, 100.0)
         if role_cls == "localized_cooling_fault" and score >= 50.0:
@@ -1201,11 +1211,13 @@ class PredictiveRiskModel:
                         reasons.append(f"ML pattern driver: {fname.replace('_', ' ')} ({val:.2f})")
                 if not reasons:
                     reasons.append(f"ML ensemble anomaly score ({tier_scores.get('tier2_ml', 0.0):.1f}/100)")
-                if action.lower().startswith("no action required"):
-                    action = (
-                        "Review multi-feature telemetry trend on this entity during the next "
-                        "maintenance window; ML precursor model detected an off-baseline pattern."
-                    )
+            # Tier-1 picks its sentence from its own score; the blended score can
+            # still be elevated. That severity must not say nothing needs doing.
+            if severity in ("WARNING", "CRITICAL") and action.lower().startswith("no action required"):
+                action = (
+                    "Review multi-feature telemetry trend on this entity during the next "
+                    "maintenance window; ML precursor model detected an off-baseline pattern."
+                )
 
             # Confidence grows with multi-sample depth, peer group size, and Tier 1/2 agreement
             depth_factor = min(1.0, 0.45 + 0.11 * min(feat.sample_count, 5))

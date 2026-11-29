@@ -110,9 +110,11 @@ class LogAnalyzer:
         self.skip_patterns = [
             r'ethtool -m swp',               # Our optical monitoring commands
             r'cumulus.*sudo.*ethtool',       # sudo logs from our monitoring
-            r'cumulus.*COMMAND=.*ethtool',   # sudo command logs
-            r'cumulus.*COMMAND=.*l1-show',   # sudo l1-show commands
-            r'cumulus.*COMMAND=.*sensors',   # sudo sensors commands
+            # Matched against the lower-cased line.
+            r'cumulus.*command=.*ethtool',   # sudo command logs
+            r'cumulus.*command=.*l1-show',   # sudo l1-show commands
+            r'cumulus.*command=.*sensors',   # sudo sensors commands
+            r'sudo.*\bnvue\s*:.*command=',    # NVUE running our "nv show" calls
             r'pam_unix.*session opened',     # PAM session logs
             r'pam_unix.*session closed',     # PAM session logs
             r'connection collision resolution',  # Normal BGP behavior

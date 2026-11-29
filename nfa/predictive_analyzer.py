@@ -42,8 +42,19 @@ from predictive_engine import (  # noqa: E402
     PredictiveRiskSignal,
 )
 
+import collection_freshness  # noqa: E402
+
 SCHEMA_VERSION = 1
 DEFAULT_MODEL_PATH = SCRIPT_DIR / "predictive_model.json"
+
+
+def _inventory_devices(src_root: Path) -> set[str]:
+    """Hostnames of this run's inventory snapshot; empty when there is none."""
+    path = src_root / ".pipeline-inputs" / "assets.ini"
+    if not path.is_file():
+        return set()
+    statuses, _mtime, _available = collection_freshness.read_asset_snapshot(str(path))
+    return {str(name) for name in statuses}
 
 EXPORT_COLUMNS: tuple[str, ...] = (
     "entity_key",
@@ -455,6 +466,11 @@ def analyze_monitor_results(
         del snapshot
     signals = model.predict_features(features)
     del features
+    # Histories keep a retired device until they expire. Only the devices of
+    # this run's inventory belong to the fabric being scored.
+    inventory = _inventory_devices(src_root)
+    if inventory:
+        signals = [sig for sig in signals if not sig.device or sig.device in inventory]
 
     total_scored = len(signals)
     family_totals = {fam: 0 for fam in ALL_FAMILIES}

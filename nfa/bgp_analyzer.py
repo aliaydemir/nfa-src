@@ -182,8 +182,11 @@ class BGPAnalyzer:
     }
 
     # Flap events stay SPARSE (only non-zero deltas), 24h-windowed and capped
-    # per host so bgp_history.json keeps its counters-only scale.
+    # per host so bgp_history.json keeps its counters-only scale.  Past the
+    # cap older events are folded per session and hour, not dropped, so a
+    # 24h count is not cut short on a host that flaps a lot.
     FLAP_EVENTS_MAX_PER_HOST = 200
+    FLAP_EVENTS_HARD_MAX_PER_HOST = 2000
     # Uptime-fallback margin: a parsed uptime this close to the elapsed poll
     # interval is clock skew, not evidence of a session reset.
     FLAP_UPTIME_SKEW_SECONDS = 60
@@ -383,7 +386,9 @@ class BGPAnalyzer:
                     and current_time - float(event["ts"]) <= retention_seconds
                 ]
                 events.sort(key=lambda event: float(event["ts"]))
-                if len(events) > self.FLAP_EVENTS_MAX_PER_HOST:
+                if event_map is self.flap_events:
+                    events = self._bounded_flap_events(events)
+                elif len(events) > self.FLAP_EVENTS_MAX_PER_HOST:
                     events = events[-self.FLAP_EVENTS_MAX_PER_HOST:]
                 if events:
                     event_map[hostname] = events
@@ -663,6 +668,31 @@ class BGPAnalyzer:
         name = interface or neighbor_name
         return "%s|%s" % (vrf or "default", name)
 
+    def _bounded_flap_events(self, events):
+        """Bound one host's flap events without losing counts in the window.
+
+        The newest events stay as recorded.  Older ones are folded into one
+        event per session and hour, stamped with the last drop of that hour.
+        """
+        if len(events) <= self.FLAP_EVENTS_MAX_PER_HOST:
+            return events
+        keep = self.FLAP_EVENTS_MAX_PER_HOST // 2
+        folded = {}
+        for event in events[:-keep]:
+            ts = float(event["ts"])
+            key = (event.get("vrf"), event.get("neighbor"), int(ts // 3600))
+            bucket = folded.get(key)
+            if bucket is None:
+                folded[key] = dict(event)
+                continue
+            bucket["count"] = int(bucket.get("count") or 0) + int(event.get("count") or 0)
+            bucket["ts"] = max(bucket["ts"], event["ts"])
+            if event.get("estimated"):
+                bucket["estimated"] = True
+        bounded = sorted(folded.values(), key=lambda event: float(event["ts"]))
+        bounded.extend(events[-keep:])
+        return bounded[-self.FLAP_EVENTS_HARD_MAX_PER_HOST:]
+
     def flap_severity(self, count):
         """Map a flap count to critical/warning per thresholds, else None."""
         if count >= self.thresholds["bgp_flaps_critical"]:
@@ -939,8 +969,7 @@ class BGPAnalyzer:
             event for event in events
             if float(event.get("ts") or 0) >= now - retention_seconds
         ]
-        if len(events) > self.FLAP_EVENTS_MAX_PER_HOST:
-            del events[:len(events) - self.FLAP_EVENTS_MAX_PER_HOST]
+        events[:] = self._bounded_flap_events(events)
         if not events:
             self.flap_events.pop(hostname, None)
 

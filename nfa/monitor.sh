@@ -4531,13 +4531,22 @@ EOF
             _nfa_log_status DMESG ERROR
         fi
 
-        # Network interface state changes
+        # Network interface state changes.  The kernel reports carrier and
+        # bond changes; other daemons are read at notice and above, so the
+        # debug trail of the nv show calls made by this collection cannot fill
+        # the newest lines and push real link events out.
         echo "NETWORK_INTERFACE_LOGS:"
-        _source_output=$(_nfa_run_bounded sudo journalctl --since="3 hours ago" --grep="swp|bond|vlan|carrier|link.*up|link.*down|port.*up|port.*down" --no-pager --lines=40 2>/dev/null)
+        _nfa_interface_pattern="swp|bond|vlan|carrier|link.*up|link.*down|port.*up|port.*down"
+        _source_output=$(_nfa_run_bounded sudo journalctl -k --since="3 hours ago" --grep="$_nfa_interface_pattern" --no-pager --lines=40 2>/dev/null)
         _source_status=$?
-        if [ "$_source_status" -eq 0 ]; then
+        _source_daemons=$(_nfa_run_bounded sudo journalctl --since="3 hours ago" --priority=0..5 --grep="$_nfa_interface_pattern" --no-pager --lines=40 2>/dev/null)
+        _source_daemon_status=$?
+        # journalctl --grep exits 1 with this line when nothing matched.
+        if [ "$_source_output" = "-- No entries --" ]; then _source_status=0; fi
+        if [ "$_source_daemons" = "-- No entries --" ]; then _source_daemon_status=0; fi
+        if [ "$_source_status" -eq 0 ] && [ "$_source_daemon_status" -eq 0 ]; then
             _nfa_log_status NETWORK_INTERFACE OK
-            printf "%s\n" "$_source_output" | grep -v -E "(journalctl|monitor\.sh|sudo.*journalctl)" || echo "No interface state changes"
+            printf "%s\n%s\n" "$_source_output" "$_source_daemons" | grep -v -E "(journalctl|monitor\.sh|-- No entries --| sudo(\[[0-9]+\])?: )" | grep . || echo "No interface state changes"
         else
             _nfa_log_status NETWORK_INTERFACE ERROR
         fi

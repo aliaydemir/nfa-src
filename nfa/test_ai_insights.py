@@ -492,6 +492,67 @@ class AskAiInsightsTest(unittest.TestCase):
         self.assertIn("no retained flap events", flap["detail"])
         self.assertIn("No retained baseline", flap["detail"])
 
+    def test_history_pruned_at_its_retention_limit_covers_the_window(self):
+        # A 24 h history sampled every 10 minutes always starts a little
+        # inside a 24 h window; that is not a gap.
+        rows = [{"timestamp": NOW - 86400 + 600 + index * 600, "sample_status": "analyzed",
+                 "signal": "quiet", "loss_delta": 0} for index in range(143)]
+        rows.append({"timestamp": NOW - 30, "sample_status": "analyzed",
+                     "signal": "quiet", "loss_delta": 0})
+        self.write_monitor("pfc_ecn_history.json", {"history": {"leaf01:swp1": rows}})
+        timeline = build_timeline(
+            monitor_dir=self.monitor, web_root=self.web, window="24h", now=NOW
+        )
+        pfc = next(row for row in timeline["coverage"] if row["source"] == "pfc_ecn")
+        self.assertEqual(pfc["status"], "ok", pfc)
+        self.assertNotIn("window_limited", pfc)
+
+    def test_history_that_starts_hours_late_is_window_limited_not_failed(self):
+        rows = [{"timestamp": NOW - 7200 + index * 600, "sample_status": "analyzed",
+                 "signal": "quiet", "loss_delta": 0} for index in range(12)]
+        rows.append({"timestamp": NOW - 30, "sample_status": "analyzed",
+                     "signal": "quiet", "loss_delta": 0})
+        self.write_monitor("pfc_ecn_history.json", {"history": {"leaf01:swp1": rows}})
+        timeline = build_timeline(
+            monitor_dir=self.monitor, web_root=self.web, window="24h", now=NOW
+        )
+        pfc = next(row for row in timeline["coverage"] if row["source"] == "pfc_ecn")
+        self.assertEqual(pfc["status"], "partial")
+        self.assertIs(pfc["window_limited"], True)
+        self.assertIn("begins after the requested window", pfc["detail"])
+
+    def test_window_limited_history_gives_medium_confidence_not_low(self):
+        metadata = {"complete": True, "sources": {
+            "bgp": {"required": True, "available": True, "current": True,
+                    "complete": True, "age_seconds": 1},
+        }}
+        timeline = {
+            "window": "24h", "to": NOW, "events": [], "correlations": [], "truncated": False,
+            "coverage": [
+                {"source": "pfc_ecn", "status": "ok"},
+                {"source": "ber", "status": "partial", "window_limited": True},
+                {"source": "flaps", "status": "partial", "window_limited": True},
+                {"source": "optical", "status": "empty"},
+                {"source": "config", "status": "stale"},
+                {"source": "logs", "status": "unsupported"},
+            ],
+        }
+        confidence = build_evidence(metadata, timeline=timeline, now=NOW)["confidence"]
+        self.assertEqual(confidence["level"], "medium")
+        self.assertEqual(confidence["reason"], "Timeline coverage is incomplete.")
+
+    def test_a_fabric_without_optics_does_not_lower_confidence(self):
+        metadata = {"complete": True, "sources": {
+            "bgp": {"required": True, "available": True, "current": True,
+                    "complete": True, "age_seconds": 1},
+        }}
+        timeline = {
+            "window": "1h", "to": NOW, "events": [], "correlations": [], "truncated": False,
+            "coverage": [{"source": "bgp", "status": "ok"}, {"source": "optical", "status": "empty"}],
+        }
+        confidence = build_evidence(metadata, timeline=timeline, now=NOW)["confidence"]
+        self.assertEqual(confidence["level"], "high")
+
     def test_bounded_retention_marks_long_window_partial(self):
         self.write_monitor("bgp_history.json", {
             "bgp_history": {

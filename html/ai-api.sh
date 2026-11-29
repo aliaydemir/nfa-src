@@ -2501,7 +2501,12 @@ def _collection_for_evidence(
                 selected.add(mapped)
                 if not exempt:
                     relevant_optional.add(mapped)
-            if not exempt and status not in ('ok', 'empty'):
+            # A current source that only keeps less history than the window
+            # asks for (BER holds a few samples per port) limits the
+            # timeline, which the confidence reports as such; it is not a
+            # collection that failed.
+            window_limited = status == 'partial' and row.get('window_limited') is True
+            if not exempt and not window_limited and status not in ('ok', 'empty'):
                 timeline_bad = True
 
     metadata['sources'] = {
@@ -3573,7 +3578,7 @@ _DRILLDOWN_BUNDLES = {
     'BGP': ('nv show vrf default router bgp neighbor',
             "sudo vtysh -c 'show bgp l2vpn evpn summary'"),
     'EVPN': ('nv show evpn vni', "sudo vtysh -c 'show bgp l2vpn evpn summary'"),
-    'INTERFACE': ('nv show interface {port} link state', 'nv show interface'),
+    'INTERFACE': ('nv show interface {port} link', 'nv show interface'),
     'OPTICAL': ('nv show interface {port} transceiver', 'sudo l1-show {port}'),
     'BER': ('sudo l1-show {port}', 'nv show interface {port} counters'),
     'FLAP': ('nv show interface --view=carrier-stats',
@@ -4560,7 +4565,7 @@ Diagnostic:
 - nv show system — hostname, version, uptime, memory
 - nv show interface — all interfaces with status, speed, MTU
 - nv show interface swpN — specific port details
-- nv show interface swpN link state — up/down only
+- nv show interface swpN link — admin/oper status, last change, speed, MTU ("link state" is a set path, not a show path)
 - nv show interface --view=carrier-stats — up/down counts and last change per interface (flaps, bonds included)
 - nv show vrf default router bgp neighbor — all BGP neighbors of a VRF with state + prefixes (name the VRF; there is no form without it)
 - nv show vrf default router bgp neighbor IP — specific BGP neighbor detail
@@ -4592,7 +4597,7 @@ Linux:
 ## Link flap:
 1. Check flap count; >10/hour is a strong instability signal, not proof of a bad
    optic/cable. 2. Cross-check far-end, DOM and BER evidence before proposing a physical
-   cause. 3. Run: nv show interface PORT link state + nv show interface PORT transceiver (pluggable on older releases)
+   cause. 3. Run: nv show interface PORT link + nv show interface PORT transceiver (pluggable on older releases)
 
 ## Config consistency:
 1. Same-role devices should have same ASN, MTU (9216), VRFs, VLAN count, BGP peer count. Differences = misconfiguration.
@@ -5433,7 +5438,7 @@ symptom (replace <dev>/<port> with real names from the fabric):
 - BGP peer down / not established:
     [RUN: <dev> nv show vrf default router bgp neighbor]
     [RUN: <dev> sudo vtysh -c 'show bgp l2vpn evpn summary']
-    [RUN: <dev> nv show interface <port> link state]
+    [RUN: <dev> nv show interface <port> link]
 - Optic / BER / link quality:
     [RUN: <dev> nv show interface <port> transceiver]
     [RUN: <dev> sudo l1-show <port>]
@@ -5442,8 +5447,8 @@ symptom (replace <dev>/<port> with real names from the fabric):
     [PROMQL: topk(10, rate(cumulus_nvswitch_interface_if_out_discards[5m]))]
     [RUN: <dev> nv show interface <port> counters]
 - Flapping port:
-    [RUN: <dev> nv show interface <port> link state]
-    [RUN: <neighbor-dev> nv show interface <far-port> link state]
+    [RUN: <dev> nv show interface <port> link]
+    [RUN: <neighbor-dev> nv show interface <far-port> link]
     [RUN: <dev> journalctl --no-pager -n 200 -u switchd]
 - Reachability ("can A reach B"):
     [PATH: <source-device-or-ip> <dest-ip>]

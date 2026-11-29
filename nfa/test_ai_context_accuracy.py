@@ -260,6 +260,21 @@ class EvidenceCoverageTests(unittest.TestCase):
         self.assertIs(scoped["complete"], True)
         self.assertEqual(scoped["status"], "current")
 
+    def test_a_history_shorter_than_the_window_is_not_a_failed_collection(self):
+        # BER keeps a few samples per port and the flap history stores events
+        # only; neither can show 24 hours of coverage, on any fabric.
+        scoped = self.verdict([
+            {"source": "bgp", "status": "ok"},
+            {"source": "ber", "status": "partial", "window_limited": True},
+            {"source": "flaps", "status": "partial", "window_limited": True},
+            {"source": "optical", "status": "empty"},
+        ])
+        self.assertIs(scoped["complete"], True)
+
+    def test_a_history_with_missing_devices_still_is(self):
+        scoped = self.verdict([{"source": "flaps", "status": "partial"}])
+        self.assertIs(scoped["complete"], False)
+
     def test_a_stale_history_source_still_is(self):
         scoped = self.verdict([{"source": "bgp", "status": "stale"}, {"source": "config", "status": "stale"}])
         self.assertIs(scoped["complete"], False)
@@ -272,8 +287,12 @@ class CommandReferenceTests(unittest.TestCase):
     def test_the_prompts_name_commands_that_exist(self):
         self.assertNotRegex(PYTHON_TEXT, r"nv show router bgp neighbor")
         self.assertNotRegex(PYTHON_TEXT, r"nv show interface (?:<port>|PORT|\{port\}) pluggable\b(?! on)")
+        # "link state" is a path of nv set; nv show answers "The requested
+        # item does not exist", which the analysis counted as a failed check.
+        self.assertNotRegex(PYTHON_TEXT, r"nv show interface \S+ link state")
         for command in ("nv show vrf default router bgp neighbor", "nv show interface --view=carrier-stats",
-                        "nv show interface {port} transceiver", "nv show evpn —"):
+                        "nv show interface {port} transceiver", "nv show evpn —",
+                        "nv show interface {port} link'"):
             with self.subTest(command=command):
                 self.assertIn(command, PYTHON_TEXT)
 

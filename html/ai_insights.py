@@ -1164,20 +1164,32 @@ def _mark_history_window(
     if record.get("status") != "ok":
         return record
     reason = ""
+    window_limited = False
     if latest is not None and now - latest > max_source_age_seconds:
         record["status"] = "stale"
         reason = "Latest retained observation is older than the freshness limit"
     elif retention_seconds is not None and now - start > retention_seconds:
         reason = "Requested window exceeds source retention"
+        window_limited = True
     elif incomplete_series:
         reason = "One or more retained series lack a valid historical baseline"
     elif earliest is None and not event_only_zero_is_complete:
         reason = "No retained baseline proves full-window coverage"
-    elif earliest is not None and earliest > start + 1:
+        window_limited = True
+    # A history pruned at its retention limit always starts up to one
+    # collection interval inside the window, so the start gets the same
+    # slack as the end.
+    elif earliest is not None and earliest > start + max_source_age_seconds:
         reason = "Retained history begins after the requested window"
+        window_limited = True
     if reason:
         if record.get("status") == "ok":
             record["status"] = "partial"
+            # The source is current and sound; it just cannot show that it
+            # reaches back over the whole window (BER keeps a few samples
+            # per port, the flap history stores events only).
+            if window_limited:
+                record["window_limited"] = True
         existing = _bounded_text(record.get("detail"), MAX_FIELD_CHARS)
         record["detail"] = _bounded_text(
             (existing + "; " if existing else "") + reason,
@@ -2201,11 +2213,14 @@ def _confidence(
             # daily; its structural partial/stale status must not cap the
             # confidence of otherwise-current history sources.  It stays
             # visible in the coverage rows, like logs/unsupported.
+            # "empty" is a loaded source with nothing in it (a fabric
+            # without optics): it neither supports nor weakens the timeline.
             relevant = [
                 row for row in coverage
                 if isinstance(row, Mapping)
                 and not (row.get("source") == "logs" and row.get("status") == "unsupported")
                 and row.get("source") != "config"
+                and row.get("status") != "empty"
             ]
         current_history = sum(1 for row in relevant if row.get("status") == "ok")
         if relevant and current_history == len(relevant):

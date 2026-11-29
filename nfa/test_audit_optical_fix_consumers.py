@@ -134,7 +134,7 @@ class MarginReferenceTests(OpticalFileTestCase):
         events, coverage = ai_insights._extract_optical(
             self.root / "optical-history", now - 86400, now, 7 * 86400)
         # The shards were read: an unreadable store would also be silent.
-        self.assertIn(coverage.get("status"), ("loaded", "partial"), coverage)
+        self.assertIn(coverage.get("status"), ("ok", "partial"), coverage)
         self.assertEqual(
             coverage.get("samples"),
             sum(len(entries) for entries in self.shard()["history"].values()))

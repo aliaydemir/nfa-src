@@ -505,7 +505,7 @@ def check_connections(
                 'Port': expected_interface,
                 'interface': expected_interface,
                 'Status': status,
-                'Exp-Nbr': expected_neighbor_sys_name,
+                'Exp-Nbr': resolver.canonical(expected_neighbor_sys_name),
                 'Exp-Nbr-Port': expected_neighbor_port,
                 'Act-Nbr': active_neighbor.device if active_neighbor else 'None',
                 'Act-Nbr-Port': active_neighbor.remote_port if active_neighbor else 'None',

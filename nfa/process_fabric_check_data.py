@@ -28,6 +28,7 @@ Copyright (c) 2024 LLDPq Project - MIT License
 """
 
 import html
+import itertools
 import json
 import os
 import re
@@ -45,11 +46,16 @@ except ImportError:  # Source-tree imports used by unit tests.
 RESULT_DIR = "monitor-results"
 OUTPUT_HTML = "fabric-check-analysis.html"
 
-# `nv config show -o commands` compacts interface lists ("swp1-48,swp50");
-# expand the final numeric run of each comma segment.
+# `nv config show -o commands` compacts interface lists: "swp1-48,swp50",
+# "swp1-8,33-34" (a bare number inherits the name before it), "swp41-44s0"
+# (a range in front of the breakout suffix), "swp1-4s0-1" (two ranges).
 _NV_MTU_RE = re.compile(r"^nv set interface (\S+) link mtu (\d+)\s*$")
-_RANGE_RE = re.compile(r"^(.*?)(\d+)-(\d+)$")
+_RANGE_PART_RE = re.compile(r"(\d+)-(\d+)")
 _RANGE_EXPANSION_CAP = 4096
+# The LLDP stage republishes the sidecar with every pipeline run. Past this
+# age it has stopped (SKIP_LLDP, a failing stage), and the page would keep
+# presenting an old picture as the current one.
+WIRING_DATA_MAX_AGE_SEC = 2 * 3600
 
 
 def _atomic_write(path, content):
@@ -115,21 +121,30 @@ def load_managed_devices(script_dir):
 def expand_interface_spec(spec):
     """Expand an NVUE compacted interface list into individual port names."""
     ports = []
+    prefix = ""
     for token in str(spec).split(","):
         token = token.strip()
         if not token:
             continue
-        match = _RANGE_RE.match(token)
-        if not match:
+        if token[0].isdigit():
+            token = prefix + token
+        else:
+            prefix = re.match(r"\D*", token).group(0)
+        pieces, cursor, total = [], 0, 1
+        for match in _RANGE_PART_RE.finditer(token):
+            start, end = int(match.group(1)), int(match.group(2))
+            if end < start:
+                pieces = None
+                break
+            total *= end - start + 1
+            pieces.append([token[cursor:match.start()]])
+            pieces.append([str(number) for number in range(start, end + 1)])
+            cursor = match.end()
+        if not pieces or total > _RANGE_EXPANSION_CAP:
             ports.append(token)
             continue
-        prefix, start_text, end_text = match.groups()
-        start, end = int(start_text), int(end_text)
-        if end < start or (end - start) >= _RANGE_EXPANSION_CAP:
-            ports.append(token)
-            continue
-        ports.extend("%s%d" % (prefix, number)
-                     for number in range(start, end + 1))
+        pieces.append([token[cursor:]])
+        ports.extend("".join(parts) for parts in itertools.product(*pieces))
     return ports
 
 
@@ -195,6 +210,8 @@ class FabricCheckAnalyzer:
         self.devices_covered = set()
         self.mtu_distribution = {}
         self.sidecar_created = None
+        self.sidecar_age = None          # seconds since the sidecar was written
+        self.configs_oldest = None       # epoch of the oldest config export read
         self.sidecar_state = "missing"   # missing | legacy | ok
 
     # ------------------------------------------------------------------
@@ -211,6 +228,11 @@ class FabricCheckAnalyzer:
         neighbors = sidecar.get("neighbors")
         ports_map = sidecar.get("ports")
         self.sidecar_created = sidecar.get("created")
+        try:
+            self.sidecar_age = max(
+                0, self.now - int(os.path.getmtime(self.sidecar_path)))
+        except OSError:
+            self.sidecar_age = None
         if not isinstance(neighbors, dict):
             neighbors = {}
         if not isinstance(ports_map, dict):
@@ -351,8 +373,11 @@ class FabricCheckAnalyzer:
                 with open(config_path, encoding="utf-8",
                           errors="replace") as handle:
                     configured = parse_configured_mtus(handle.read())
+                    written = os.fstat(handle.fileno()).st_mtime
             except OSError:
                 continue
+            if self.configs_oldest is None or written < self.configs_oldest:
+                self.configs_oldest = written
             ports = ports_map.get(device)
             ports = ports if isinstance(ports, dict) else {}
             for port, attrs in sorted(ports.items()):
@@ -382,11 +407,18 @@ class FabricCheckAnalyzer:
     # ------------------------------------------------------------------
     # Persistence + report
     # ------------------------------------------------------------------
+    def wiring_data_stale(self):
+        return (self.sidecar_state == "ok" and self.sidecar_age is not None
+                and self.sidecar_age > WIRING_DATA_MAX_AGE_SEC)
+
     def collection_status(self):
         if self.sidecar_state != "ok":
             return "unavailable"
         if not self.devices_covered:
             return "unavailable"
+        if self.wiring_data_stale():
+            # Old inputs are not a current view of every device.
+            return "partial"
         missing = {name.casefold() for name in self.managed_devices} - \
             {str(name).casefold() for name in self.devices_covered}
         return "partial" if missing else "current"
@@ -459,6 +491,29 @@ class FabricCheckAnalyzer:
             counts["findings_total"],
         )
 
+        # "created" is the LLDP run's local wall clock, written 21-10-03.
+        wiring_text = str(self.sidecar_created or "N/A")
+        try:
+            wiring_text = time.strftime(
+                "%Y-%m-%d %H:%M:%S",
+                time.strptime(wiring_text, "%Y-%m-%d %H-%M-%S"))
+        except ValueError:
+            pass
+        inputs_text = "wiring data: %s" % wiring_text
+        if self.configs_oldest is not None:
+            inputs_text += " &middot; configs: %s" % time.strftime(
+                "%Y-%m-%d %H:%M:%S", time.localtime(self.configs_oldest))
+
+        stale_banner = ""
+        if self.wiring_data_stale():
+            stale_banner = (
+                "<div class='coverage-banner'>"
+                "The wiring data this page compares was collected at <b>%s</b> "
+                "(%d hours ago) and the LLDP stage has not published since. "
+                "The findings describe that moment, not the fabric now; "
+                "Run Analysis re-reads the same data.</div>"
+            ) % (html.escape(wiring_text), self.sidecar_age // 3600)
+
         coverage_banner = ""
         if status == "unavailable":
             if self.sidecar_state == "legacy":
@@ -484,13 +539,15 @@ class FabricCheckAnalyzer:
             shown = ", ".join(missing[:6])
             if len(missing) > 6:
                 shown += " (+%d more)" % (len(missing) - 6)
-            coverage_banner = (
-                "<div class='coverage-banner'>"
-                "Partial coverage &mdash; %d/%d managed devices in the LLDP "
-                "collection; links touching missing devices are not checked. "
-                "<span class='banner-detail'>[%s]</span></div>"
-            ) % (counts["devices_covered"], counts["devices_expected"],
-                 html.escape(shown))
+            if missing:
+                coverage_banner = (
+                    "<div class='coverage-banner'>"
+                    "Partial coverage &mdash; %d/%d managed devices in the LLDP "
+                    "collection; links touching missing devices are not checked. "
+                    "<span class='banner-detail'>[%s]</span></div>"
+                ) % (counts["devices_covered"], counts["devices_expected"],
+                     html.escape(shown))
+        coverage_banner = stale_banner + coverage_banner
 
         def check_card(bad_class, mismatches, compared, label, action):
             # A check that compared nothing has no result; zero is not "clean".
@@ -603,6 +660,7 @@ class FabricCheckAnalyzer:
         html_doc = html_doc.replace("__MACHINE_SUMMARY__", machine_summary)
         html_doc = html_doc.replace("__COVERAGE_BANNER__", coverage_banner)
         html_doc = html_doc.replace("__NOW__", html.escape(now_text))
+        html_doc = html_doc.replace("__INPUTS__", inputs_text)
         html_doc = html_doc.replace("__CARDS__", cards_html)
         html_doc = html_doc.replace("__FINDING_ROWS__", "\n".join(finding_html))
         html_doc = html_doc.replace("__MTU_ROWS__", "\n".join(mtu_html))
@@ -722,7 +780,7 @@ __MACHINE_SUMMARY__
 <div class="page-header">
   <div>
     <div class="page-title">Fabric Check Analysis</div>
-    <div class="last-updated">Last Updated: __NOW__</div>
+    <div class="last-updated">Last Updated: __NOW__ &middot; __INPUTS__</div>
   </div>
   <div class="action-buttons">
     <div class="device-search-container">

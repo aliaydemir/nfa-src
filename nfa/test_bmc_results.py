@@ -196,6 +196,18 @@ class BMCResultTests(unittest.TestCase):
         self.assertEqual(self.row()["status"], "MATCH")
         self.assertEqual(self.row()["last_seen"], CHECKED)
 
+    def test_results_are_dated_by_the_oldest_observation(self):
+        # The header must not present a comparison of old data as fresh.
+        self.configure(mapping(), mapping(switch="OOB-02", expected_mac=OTHER, hostname="server-02"))
+        self.snapshot()
+        self.snapshot(hostname="OOB-02", checked_at=OLD)
+        results = self.results()
+        self.assertEqual(results["observed_at"], OLD)
+        self.assertNotEqual(results["observed_at"], results["generated_at"])
+
+    def test_no_observation_has_no_observation_time(self):
+        self.assertIsNone(self.results()["observed_at"])
+
     def test_stale_other_switch_does_not_trigger_wrong_port(self):
         self.configure(mapping(), mapping(switch="OOB-02", expected_mac=OTHER, hostname="server-02"))
         self.snapshot(macs=[])

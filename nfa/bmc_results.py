@@ -243,7 +243,11 @@ def get_results(devices_path, bmc_path, tables_dir, *, now=None, max_age_seconds
         row.update(status=status, detail=detail)
         counts[status] += 1
         rows.append(row)
+    # The page dates itself by the oldest switch observation it compared, not
+    # by the moment the comparison ran.
+    observed = [item["checked_at"] for item in observations.values() if item["checked_at"]]
     return {"success": True, "revision": config["revision"], "rows": rows,
             "summary": {"total": len(rows), **counts},
+            "observed_at": min(observed, key=_timestamp) if observed else None,
             "generated_at": datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
             "max_age_seconds": max_age, "orphaned_switches": config["orphaned_switches"]}

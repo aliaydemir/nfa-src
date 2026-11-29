@@ -241,14 +241,32 @@
     }
 
     function updateLLDP() {
-        // Expanded detail panels are presentation rows, not port records.
-        var rows = scopedRows('#lldp-data > tr:not(.lldp-detail-row)');
         var counts = { success: 0, failed: 0, warning: 0, 'no info': 0 };
-        rows.forEach(function (row) {
-            var status = textAt(row, 7);
-            if (Object.prototype.hasOwnProperty.call(counts, status)) counts[status]++;
-        });
-        metric('#total-connections', rows.length);
+        var total = 0;
+        // The Results page renders only the rows of its active card/device
+        // filter. Counting those rows made a click on a card rewrite every
+        // card, so count the page's complete record set when it offers one.
+        var records = typeof window.nfaLLDPScopeRecords === 'function'
+            ? window.nfaLLDPScopeRecords() : null;
+        if (Array.isArray(records)) {
+            records.forEach(function (record) {
+                var hosts = new Set();
+                addKnownNames(record.device, hosts);
+                if (!hosts.size || !isSelected(hosts)) return;
+                total++;
+                var status = normalize(record.status);
+                if (Object.prototype.hasOwnProperty.call(counts, status)) counts[status]++;
+            });
+        } else {
+            // Expanded detail panels are presentation rows, not port records.
+            var rows = scopedRows('#lldp-data > tr:not(.lldp-detail-row)');
+            rows.forEach(function (row) {
+                var status = textAt(row, 7);
+                if (Object.prototype.hasOwnProperty.call(counts, status)) counts[status]++;
+            });
+            total = rows.length;
+        }
+        metric('#total-connections', total);
         metric('#success-connections', counts.success);
         metric('#failed-connections', counts.failed);
         metric('#warning-connections', counts.warning);

@@ -1225,7 +1225,19 @@ declare -A keep_files
 for i in {1..30}; do
     start_date=$(date -d "$i days ago" '+%Y-%m-%d 00:00:00')
     end_date=$(date -d "$((i - 1)) days ago" '+%Y-%m-%d 00:00:00')
-    file=$(find . -type f -name "*.ini" -newermt "$start_date" ! -newermt "$end_date" | sort | head -n 1)
+    # Keep a report that recorded problems when the day has one. The first
+    # archive of a day is the last report of the evening before, usually a
+    # clean one, so always keeping the first file threw the day's problem
+    # history away after 24 hours.
+    file=""
+    while IFS= read -r candidate; do
+        [ -n "$candidate" ] || continue
+        [ -n "$file" ] || file="$candidate"
+        if ! grep -q "Good news" "$candidate" 2>/dev/null; then
+            file="$candidate"
+            break
+        fi
+    done < <(find . -type f -name "*.ini" -newermt "$start_date" ! -newermt "$end_date" | sort)
     if [ -n "$file" ]; then
         keep_files["$file"]=1
     fi

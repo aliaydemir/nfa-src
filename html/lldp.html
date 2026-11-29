@@ -574,6 +574,15 @@
         // Filter state
         let currentFilter = 'ALL';
         let allConnections = [];
+        // The table holds only the rows of the active card/device filter, so
+        // the Analysis Scope (lifecycle-scope.js) recounts its cards from
+        // every record through this global.
+        function nfaLLDPScopeRecords() {
+            return allConnections.map(connection => ({
+                device: connection.localDevice,
+                status: determineLLDPStatus(connection).status
+            }));
+        }
         let currentSort = { column: -1, direction: 'asc', type: 'string' };
         const rowConnectionMap = new WeakMap();
         const LLDP_STATUS_PRIORITY = Object.freeze({

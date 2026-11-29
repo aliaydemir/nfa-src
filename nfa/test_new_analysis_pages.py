@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -302,17 +303,21 @@ class FabricCheckAnalyzerTests(unittest.TestCase):
         },
     }
 
-    def _run(self, tmp, sidecar_payload, config_lines=""):
+    NOW = 3_000_000_000
+
+    def _run(self, tmp, sidecar_payload, config_lines="", sidecar_age=60):
         sidecar_path = Path(tmp) / "lldp_neighbors.json"
         sidecar_path.write_text(json.dumps(sidecar_payload))
+        os.utime(sidecar_path, (self.NOW - sidecar_age,) * 2)
         configs = Path(tmp) / "configs"
         configs.mkdir(exist_ok=True)
         if config_lines:
             (configs / "Leaf1.txt").write_text(config_lines)
+            os.utime(configs / "Leaf1.txt", (self.NOW - 7200,) * 2)
         analyzer = fabric_check.FabricCheckAnalyzer(
             os.path.join(tmp, "monitor-results"),
             sidecar_path=str(sidecar_path), configs_dir=str(configs),
-            now=3_000_000_000)
+            now=self.NOW)
         analyzer.managed_devices = ["Leaf1", "Spine1", "Spine2"]
         analyzer.analyze()
         analyzer.export_html(
@@ -336,6 +341,44 @@ class FabricCheckAnalyzerTests(unittest.TestCase):
             page = (Path(tmp) / "monitor-results" /
                     "fabric-check-analysis.html").read_text()
             self.assertIn('data-analysis-summary="fabric-check"', page)
+
+    def test_page_dates_its_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._run(tmp, self.SIDECAR,
+                      config_lines="nv set interface swp49-50 link mtu 9000\n")
+            page = (Path(tmp) / "monitor-results" /
+                    "fabric-check-analysis.html").read_text()
+            self.assertIn("wiring data: 2026-07-31 09:12:33", page)
+            self.assertIn("configs: %s" % time.strftime(
+                "%Y-%m-%d %H:%M:%S", time.localtime(self.NOW - 7200)), page)
+            self.assertNotIn("has not published since", page)
+
+    def test_old_wiring_data_is_not_presented_as_current(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            analyzer = self._run(tmp, self.SIDECAR, sidecar_age=3 * 3600 + 5)
+            self.assertEqual(analyzer.collection_status(), "partial")
+            page = (Path(tmp) / "monitor-results" /
+                    "fabric-check-analysis.html").read_text()
+            self.assertIn("has not published since", page)
+            self.assertIn("(3 hours ago)", page)
+            # Every device is still in the data: no missing-device banner.
+            self.assertNotIn("Partial coverage", page)
+
+    def test_nvue_compacted_interface_lists_are_expanded(self):
+        expand = fabric_check.expand_interface_spec
+        self.assertEqual(expand("swp1-3,33-34"),
+                         ["swp1", "swp2", "swp3", "swp33", "swp34"])
+        self.assertEqual(expand("swp41-42s0"), ["swp41s0", "swp42s0"])
+        self.assertEqual(expand("swp1-2s0-1"),
+                         ["swp1s0", "swp1s1", "swp2s0", "swp2s1"])
+        self.assertEqual(expand("swp1-2,swp50,peerlink"),
+                         ["swp1", "swp2", "swp50", "peerlink"])
+        self.assertEqual(expand("uplink-1,swp9-3"), ["uplink-1", "swp9-3"])
+        self.assertEqual(
+            fabric_check.parse_configured_mtus(
+                "nv set interface swp5-6,25,31-32 link mtu 9000\n"),
+            {"swp5": 9000, "swp6": 9000, "swp25": 9000,
+             "swp31": 9000, "swp32": 9000})
 
     def test_legacy_sidecar_reports_unavailable(self):
         with tempfile.TemporaryDirectory() as tmp:

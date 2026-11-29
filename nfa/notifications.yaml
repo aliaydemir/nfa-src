@@ -70,8 +70,8 @@ thresholds:
     bgp_down_minutes: 5       # Minutes - BGP neighbor down threshold
     bgp_flaps_warning: 1      # Count - BGP session flaps in 1 hour (warning)
     bgp_flaps_critical: 3     # Count - BGP session flaps in 1 hour (critical)
-    bgp_update_storm_warning: 30   # Msgs/min - BGP updates received per session (warning; keepalive noise is ~0.2/min)
-    bgp_update_storm_critical: 120 # Msgs/min - BGP updates received per session (critical)
+    bgp_update_storm_warning: 30   # Msgs/min - BGP messages received per session above its quiet (keepalive) rate (warning)
+    bgp_update_storm_critical: 120 # Msgs/min - BGP messages received per session above its quiet (keepalive) rate (critical)
     link_flaps_per_hour: 10   # Count - Link flaps in 1 hour (warning)
     link_flaps_critical: 20   # Count - Link flaps in 1 hour (critical)
     optical_power_margin: 3   # dB - Minimum RX link margin (0-30) above the module's RX low alarm, or above -14 dBm when the module prints no limits

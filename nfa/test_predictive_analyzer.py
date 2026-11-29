@@ -562,6 +562,49 @@ class PredictiveAnalyzerTests(unittest.TestCase):
             self.assertGreater(fdict["temp_slope_24h"], 10.0)
             self.assertLess(fdict["fan_min_cohort_ratio"], 0.80)
 
+    def test_keepalive_traffic_recorded_as_storms_does_not_raise_bgp_risk(self):
+        """The BGP analyzer once logged 3 s keepalives plus ordinary churn as
+        update storms; those events must not score as storms for a day."""
+        now = 1_763_650_000
+
+        def storm(device, detail, age=600):
+            return {"ts": now - age, "severity": "warning", "device": device,
+                    "object": "swp1", "kind": "bgp-update-storm", "detail": detail}
+
+        legacy = "BGP update storm: %s vrf default swp1 (%.1f msgs/min received)"
+        current = ("BGP update storm: %s vrf default swp1 (%.1f msgs/min received, "
+                   "%.1f above its quiet rate)")
+        with tempfile.TemporaryDirectory() as tmp:
+            mr = Path(tmp) / "monitor-results"
+            _write_json(mr / "events" / "bgp.json", {
+                "version": 1, "domain": "bgp", "updated_at": now,
+                "events": [storm("dev-1", legacy % ("dev-1", 32.0), age=600 * i)
+                           for i in range(1, 9)]
+                          + [storm("dev-2", legacy % ("dev-2", 75.0))]
+                          + [storm("dev-3", current % ("dev-3", 55.0, 35.0))],
+            })
+            _write_json(mr / "bgp_history.json", {
+                "current_bgp_stats": {
+                    device: {"last_update": now, "total_neighbors": 2,
+                             "established_neighbors": 2, "neighbors": []}
+                    for device in ("dev-4", "dev-5")
+                },
+                "update_storms": {
+                    "dev-4": [{"ts": now - 300, "vrf": "default", "neighbor": "swp1",
+                               "rate": 36.0, "severity": "warning"}],
+                    "dev-5": [{"ts": now - 300, "vrf": "default", "neighbor": "swp1",
+                               "rate": 55.0, "above_quiet": 35.0, "severity": "warning"}],
+                },
+            })
+            snap = NFASnapshotLoader().load(mr)
+        storms = {device: max(sample.bgp_update_storms for sample in series)
+                  for device, series in snap.hardware_control.items()}
+        self.assertEqual(storms.get("dev-1", 0), 0)
+        self.assertEqual(storms.get("dev-2"), 1)
+        self.assertEqual(storms.get("dev-3"), 1)
+        self.assertEqual(storms.get("dev-4", 0), 0)
+        self.assertEqual(storms.get("dev-5"), 1)
+
     def test_ai_correlate_single_kind_classifies_predictive_as_device_local(self):
         kind = ai_correlate._single_kind([{"domain": "predictive", "device": "dev-1"}])
         self.assertEqual(kind, "device-local")

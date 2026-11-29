@@ -161,6 +161,20 @@ def _num(value: Any) -> float | None:
     return res if math.isfinite(res) else None
 
 
+# A session idling on 3 s keepalives receives 20 msgs/min, and the BGP
+# analyzer used to record that plus ordinary churn as an "update storm".
+# Storm events written since carry the rate above the session's quiet rate;
+# an older one counts only when it was at least 30 above those keepalives.
+_LEGACY_STORM_MIN_RATE = 50.0
+
+
+def _storm_above_keepalives(above_quiet: Any, rate: Any) -> bool:
+    if above_quiet is not None:
+        return True
+    value = _num(rate)
+    return value is not None and value >= _LEGACY_STORM_MIN_RATE
+
+
 def _int(value: Any) -> int | None:
     n = _num(value)
     if n is None:
@@ -1426,6 +1440,7 @@ class NFASnapshotLoader:
                         1
                         for ev in (storms.get(dev) or [])
                         if isinstance(ev, dict) and ref_now - (_num(ev.get("ts")) or 0.0) <= 86400
+                        and _storm_above_keepalives(ev.get("above_quiet"), ev.get("rate"))
                     ),
                 )
 
@@ -1479,7 +1494,13 @@ class NFASnapshotLoader:
                 devices.add(dev)
                 kind = str(ev.get("kind") or "").lower()
                 if "storm" in kind:
-                    storms_by_dev[dev] = storms_by_dev.get(dev, 0) + 1
+                    detail = str(ev.get("detail") or "")
+                    rate = re.search(r"\(([0-9.]+) msgs/min received", detail)
+                    if _storm_above_keepalives(
+                        True if "above its quiet rate" in detail else None,
+                        rate.group(1) if rate else None,
+                    ):
+                        storms_by_dev[dev] = storms_by_dev.get(dev, 0) + 1
                 elif "flap" in kind:
                     flaps_24h_by_dev[dev] = flaps_24h_by_dev.get(dev, 0) + 1
                     if age <= 3600:

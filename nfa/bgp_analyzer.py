@@ -140,6 +140,8 @@ class BGPNeighbor:
     flaps_1h: int = 0
     flaps_estimated: bool = False
     msg_rcvd_per_min: Optional[float] = None
+    # "Idle (Admin)": shut down on purpose, not a failed session.
+    admin_down: bool = False
 
 @dataclass
 class EVPNStats:
@@ -175,8 +177,10 @@ class BGPAnalyzer:
         "message_ratio_threshold": 0.0,
         "bgp_flaps_warning": 1,            # Session flaps in 1 hour (warning)
         "bgp_flaps_critical": 3,           # Session flaps in 1 hour (critical)
-        # Update-storm rates are msgs/min received per session; keepalive
-        # noise is ~0.2/min, so these are unambiguous.
+        # Update-storm rates are msgs/min received per session ABOVE the
+        # session's quiet rate. The received-message counter includes
+        # keepalives, and with the 3 s keepalive Cumulus configures an idle
+        # session already receives 20 msgs/min.
         "bgp_update_storm_warning": 30,
         "bgp_update_storm_critical": 120,
         "history_retention_hours": 24       # Keep 24 hours of historical data
@@ -194,6 +198,10 @@ class BGPAnalyzer:
     # Update-storm rates over a window shorter than this are dominated by
     # sampling noise (a single burst reads as a huge per-minute rate).
     STORM_MIN_ELAPSED_SECONDS = 120
+    # Quiet rate assumed for a session that has not been seen quiet yet: the
+    # keepalives of a 3 s timer. Its own lowest rate replaces this as soon as
+    # one is measured.
+    STORM_ASSUMED_QUIET_RATE = 20.0
 
     def __init__(self, data_dir="monitor-results"):
         self.data_dir = data_dir
@@ -452,7 +460,9 @@ class BGPAnalyzer:
                 if len(parts) >= 10:
 
                     try:
-                        neighbor_name = parts[0]
+                        # FRR marks a dynamic (listen-range) neighbor with a
+                        # leading "*"; the JSON summary names it without.
+                        neighbor_name = parts[0].lstrip("*") or parts[0]
                         version = int(parts[1])
                         neighbor_asn = int(parts[2])
                         msg_rcvd = int(parts[3])
@@ -464,12 +474,19 @@ class BGPAnalyzer:
                         
                         # Parse state and prefix count
                         state_pfx = parts[9] if len(parts) > 9 else "Unknown"
+                        # "Idle (Admin)" and "Idle (PfxCt)" carry the reason
+                        # as a token of its own, before PfxSnt.
+                        state_reason = ""
+                        after_state = 10
+                        if len(parts) > 10 and re.fullmatch(r"\([A-Za-z]+\)", parts[10]):
+                            state_reason = parts[10].strip("()").lower()
+                            after_state = 11
                         pfx_sent = 0
-                        description_start = 10
-                        if len(parts) > 10:
+                        description_start = after_state
+                        if len(parts) > after_state:
                             try:
-                                pfx_sent = int(parts[10])
-                                description_start = 11
+                                pfx_sent = int(parts[after_state])
+                                description_start = after_state + 1
                             except ValueError:
                                 # Older FRR output omits PfxSnt; token 10 is
                                 # already the optional description.
@@ -516,6 +533,7 @@ class BGPAnalyzer:
                             interface=interface,
                             vrf=current_vrf,
                             address_family=current_address_family,
+                            admin_down=state_reason == "admin",
                         )
                         
                         # A peer can legitimately appear in multiple VRFs and
@@ -550,6 +568,10 @@ class BGPAnalyzer:
             return BGPHealth.UNKNOWN
 
         if neighbor.state != BGPState.ESTABLISHED:
+            if neighbor.admin_down:
+                # An operator shut this session; however long ago, it is not
+                # an outage.
+                return BGPHealth.WARNING
             duration = (
                 None
                 if neighbor.uptime.lower() == "never"
@@ -929,20 +951,35 @@ class BGPAnalyzer:
                         msg_elapsed = now - float(baseline.get("ts") or now)
                     except (TypeError, ValueError):
                         msg_elapsed = 0.0
-                if (previous_msg is not None and flaps == 0
-                        and msg_elapsed >= self.STORM_MIN_ELAPSED_SECONDS
-                        and record["msg_rcvd"] >= previous_msg):
+                # The lowest rate this session has shown since it came up is
+                # its keepalive floor; a flap or a counter reset starts over.
+                quiet = None
+                same_session = (previous_msg is not None and flaps == 0
+                                and record["msg_rcvd"] >= previous_msg)
+                if same_session:
+                    try:
+                        quiet = float(baseline["msg_quiet"])
+                    except (KeyError, TypeError, ValueError):
+                        quiet = None
+                if (same_session
+                        and msg_elapsed >= self.STORM_MIN_ELAPSED_SECONDS):
                     rate = (record["msg_rcvd"] - previous_msg) \
                         / (msg_elapsed / 60.0)
                     self.cycle_msg_rates.setdefault(hostname, {})[key] = \
                         round(rate, 1)
-                    storm_severity = self.storm_severity(rate)
+                    quiet = min(
+                        self.STORM_ASSUMED_QUIET_RATE if quiet is None else quiet,
+                        rate,
+                    )
+                    excess = rate - quiet
+                    storm_severity = self.storm_severity(excess)
                     if storm_severity is not None:
                         storms.append({
                             "ts": int(now),
                             "vrf": vrf,
                             "neighbor": neighbor,
                             "rate": round(rate, 1),
+                            "above_quiet": round(excess, 1),
                             "severity": storm_severity,
                         })
                         self.cycle_events.append({
@@ -952,9 +989,13 @@ class BGPAnalyzer:
                             "object": neighbor,
                             "kind": "bgp-update-storm",
                             "detail": "BGP update storm: %s vrf %s %s "
-                                      "(%.1f msgs/min received)" % (
-                                          hostname, vrf, neighbor, rate),
+                                      "(%.1f msgs/min received, %.1f above "
+                                      "its quiet rate)" % (
+                                          hostname, vrf, neighbor, rate,
+                                          excess),
                         })
+                if quiet is not None:
+                    new_baseline["msg_quiet"] = round(quiet, 1)
             baselines[key] = new_baseline
 
         # Sessions that disappeared from this current collection are pruned
@@ -1551,7 +1592,11 @@ class BGPAnalyzer:
                             else "BGP_NEIGHBOR_TRANSIENT"
                         ),
                         "severity": severity,
-                        "message": f"BGP neighbor {neighbor.neighbor_name} is in {get_enum_value(neighbor.state).upper()} state",
+                        "message": (
+                            f"BGP neighbor {neighbor.neighbor_name} is administratively shut down"
+                            if neighbor.admin_down else
+                            f"BGP neighbor {neighbor.neighbor_name} is in {get_enum_value(neighbor.state).upper()} state"
+                        ),
                         "details": {
                             "state": get_enum_value(neighbor.state),
                             "uptime": neighbor.uptime,
@@ -1679,16 +1724,23 @@ class BGPAnalyzer:
                     continue
                 if ts < flap_cutoff or rate <= 0:
                     continue
+                # Events recorded before the quiet rate was tracked carry
+                # only the total rate; judge them against the assumed one.
+                try:
+                    above_quiet = float(event["above_quiet"])
+                except (KeyError, TypeError, ValueError):
+                    above_quiet = rate - self.STORM_ASSUMED_QUIET_RATE
                 session = (
                     str(event.get("vrf") or "default"),
                     str(event.get("neighbor") or "?"),
                 )
                 storm_sessions[session] = max(
-                    storm_sessions.get(session, 0.0), rate
+                    storm_sessions.get(session, (0.0, 0.0)),
+                    (above_quiet, rate),
                 )
             for (vrf, neighbor_name) in sorted(storm_sessions):
-                rate = storm_sessions[(vrf, neighbor_name)]
-                severity = self.storm_severity(rate)
+                above_quiet, rate = storm_sessions[(vrf, neighbor_name)]
+                severity = self.storm_severity(above_quiet)
                 if severity is None:
                     continue
                 anomalies.append({
@@ -1698,11 +1750,13 @@ class BGPAnalyzer:
                     "severity": severity,
                     "message": (
                         f"BGP update storm: {rate:g} msgs/min received "
-                        "between samples"
+                        f"between samples, {above_quiet:g} above the "
+                        "session's quiet rate"
                     ),
                     "details": {
                         "vrf": vrf,
                         "rate_per_min": rate,
+                        "above_quiet_per_min": above_quiet,
                         "window_seconds": flap_window_seconds,
                         "storm_warning":
                             self.thresholds["bgp_update_storm_warning"],
@@ -2644,7 +2698,7 @@ class BGPAnalyzer:
                 kvRow('Messages RX / TX', d.messages_received + ' / ' + d.messages_sent) +
                 kvRow('Queue In / Out', d.in_queue + ' / ' + d.out_queue) +
                 kvRow('Flaps (24h)', d.flaps_24h == null ? '0' : d.flaps_24h) +
-                kvRow('Updates RX (msgs/min)', d.msg_rate_per_min == null ? 'n/a' : d.msg_rate_per_min) +
+                kvRow('Messages RX (msgs/min, keepalives included)', d.msg_rate_per_min == null ? 'n/a' : d.msg_rate_per_min) +
                 kvRow('Description', d.description) +
                 '</div></div>';
         }
@@ -3400,14 +3454,17 @@ class BGPAnalyzer:
                 csvContent += `# Health Ratio: ${document.getElementById('health-ratio').textContent}\\n`;
                 // The summary totals above are full-fabric; the rows below reflect
                 // only what is currently visible, so annotate when a filter is on.
-                const filterActive =
+                // table-filter.js column funnels hide rows with the tf-hidden
+                // class instead of the display style.
+                const columnFilterActive = tbody.querySelector('tr.tf-hidden') !== null;
+                const filterActive = columnFilterActive ||
                     document.getElementById('filter-info').style.display === 'block';
                 csvContent += `# Rows exported: ${filterActive ? 'filtered/visible subset only' : 'all neighbors'}\\n`;
                 csvContent += `#\\n`;
 
                 // Process each visible row
                 rows.forEach(row => {
-                    if (row.style.display !== 'none') {
+                    if (row.style.display !== 'none' && !row.classList.contains('tf-hidden')) {
                         const cells = row.querySelectorAll('td');
                         if (cells.length >= 10) {
                             const rowData = [

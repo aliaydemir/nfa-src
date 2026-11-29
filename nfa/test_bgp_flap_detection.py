@@ -463,17 +463,26 @@ class BgpUpdateStormTests(unittest.TestCase):
                          **kwargs),
             now=time.time() - age)
 
+    def _quiet_sample(self, msg_rcvd, age=600):
+        """A later sample of the same session; its rate becomes the floor."""
+        self.analyzer.update_bgp_flap_stats(
+            "tor-a", summary_json(dropped=0, established=1, msg_rcvd=msg_rcvd),
+            now=time.time() - age)
+
     def test_rate_over_warning_records_storm_and_anomaly(self):
-        self._baseline(msg_rcvd=100, age=600)
-        # 360 messages over ~10 minutes = ~36/min: over warning (30),
+        # Seen quiet first (1 msg/min: 60 s keepalives), then 360 messages
+        # over ~10 minutes = ~36/min: 35 above quiet, over warning (30),
         # under critical (120).
+        self._baseline(msg_rcvd=100, age=1200)
+        self._quiet_sample(110)
         self.analyzer.update_bgp_stats(
             "tor-a", ESTABLISHED_SUMMARY,
             bgp_json_data=summary_json(dropped=0, established=1,
-                                       msg_rcvd=460))
+                                       msg_rcvd=470))
         (storm,) = self.analyzer.update_storms["tor-a"]
         self.assertEqual("warning", storm["severity"])
         self.assertAlmostEqual(36.0, storm["rate"], delta=0.5)
+        self.assertAlmostEqual(35.0, storm["above_quiet"], delta=0.5)
         self.assertEqual("default", storm["vrf"])
         self.assertEqual("swp1", storm["neighbor"])
 
@@ -490,6 +499,7 @@ class BgpUpdateStormTests(unittest.TestCase):
                              if e["kind"] == "bgp-update-storm"]
         self.assertEqual("warning", timeline_event["severity"])
         self.assertIn("msgs/min received", timeline_event["detail"])
+        self.assertIn("above its quiet rate", timeline_event["detail"])
 
         # The per-neighbor rate reaches the row-details panel only.
         neighbor = self.analyzer.current_bgp_stats["tor-a"]["neighbors"][0]
@@ -497,11 +507,13 @@ class BgpUpdateStormTests(unittest.TestCase):
 
     def test_rate_over_critical(self):
         self._baseline(msg_rcvd=0, age=600)
-        # 1300 messages over 10 minutes = 130/min: over the 120/min default.
+        # 1500 messages over 10 minutes = 150/min. The session has not been
+        # seen quiet, so the 3 s keepalive rate (20/min) is assumed: 130
+        # above it, over the 120/min default.
         self.analyzer.update_bgp_stats(
             "tor-a", ESTABLISHED_SUMMARY,
             bgp_json_data=summary_json(dropped=0, established=1,
-                                       msg_rcvd=1300))
+                                       msg_rcvd=1500))
         (storm,) = self.analyzer.update_storms["tor-a"]
         self.assertEqual("critical", storm["severity"])
         (anomaly,) = [a for a in self.analyzer.detect_bgp_anomalies()
@@ -517,6 +529,53 @@ class BgpUpdateStormTests(unittest.TestCase):
         self.assertAlmostEqual(
             0.2, self.analyzer.cycle_msg_rates["tor-a"]["default|swp1"],
             delta=0.1)
+
+    def test_keepalives_of_a_3_second_timer_are_not_a_storm(self):
+        # Cumulus sessions idle at 20 msgs/min; ordinary churn on top of
+        # that (here 12/min) used to cross the 30 msgs/min threshold.
+        self._baseline(msg_rcvd=1000, age=1200)
+        self._quiet_sample(1200)                       # 20 msgs/min
+        self.analyzer.update_bgp_flap_stats(
+            "tor-a", summary_json(dropped=0, established=1, msg_rcvd=1520))
+        self.assertNotIn("tor-a", self.analyzer.update_storms)
+        self.assertAlmostEqual(
+            32.0, self.analyzer.cycle_msg_rates["tor-a"]["default|swp1"],
+            delta=0.5)
+        self.assertAlmostEqual(
+            20.0,
+            self.analyzer.flap_baselines["tor-a"]["default|swp1"]["msg_quiet"],
+            delta=0.5)
+
+    def test_a_storm_on_a_3_second_timer_session_is_still_seen(self):
+        self._baseline(msg_rcvd=1000, age=1200)
+        self._quiet_sample(1200)                       # 20 msgs/min
+        self.analyzer.update_bgp_flap_stats(
+            "tor-a", summary_json(dropped=0, established=1, msg_rcvd=1750))
+        (storm,) = self.analyzer.update_storms["tor-a"]  # 55/min, 35 above
+        self.assertEqual("warning", storm["severity"])
+
+    def test_a_flap_forgets_the_quiet_rate(self):
+        self._baseline(msg_rcvd=1000, age=1200)
+        self._quiet_sample(1010)
+        self.assertIn(
+            "msg_quiet", self.analyzer.flap_baselines["tor-a"]["default|swp1"])
+        self.analyzer.update_bgp_flap_stats(
+            "tor-a", summary_json(dropped=1, established=2, msg_rcvd=1100))
+        self.assertNotIn(
+            "msg_quiet", self.analyzer.flap_baselines["tor-a"]["default|swp1"])
+
+    def test_storms_recorded_before_the_quiet_rate_are_judged_against_20(self):
+        now = time.time()
+        self.analyzer.current_bgp_stats["tor-a"] = {"neighbors": []}
+        self.analyzer.update_storms["tor-a"] = [
+            {"ts": int(now), "vrf": "default", "neighbor": "swp1",
+             "rate": 36.0, "severity": "warning"},
+            {"ts": int(now), "vrf": "default", "neighbor": "swp2",
+             "rate": 75.0, "severity": "warning"},
+        ]
+        storms = [a for a in self.analyzer.detect_bgp_anomalies()
+                  if a["type"] == "BGP_UPDATE_STORM"]
+        self.assertEqual(["swp2"], [a["neighbor"] for a in storms])
 
     def test_flap_cycle_skips_storm_evaluation(self):
         self._baseline(msg_rcvd=100, age=600)
@@ -599,7 +658,7 @@ class BgpUpdateStormTests(unittest.TestCase):
         self.analyzer.update_bgp_stats(
             "tor-a", ESTABLISHED_SUMMARY,
             bgp_json_data=summary_json(dropped=0, established=1,
-                                       msg_rcvd=1300))
+                                       msg_rcvd=1500))
         self.analyzer.save_bgp_history()
         saved = json.loads(
             (Path(self.tmp.name) / "bgp_history.json").read_text())
@@ -610,7 +669,7 @@ class BgpUpdateStormTests(unittest.TestCase):
         # the machine-export rows (the registry has no such column).
         self.analyzer.export_bgp_data_for_web(output_file)
         report = Path(output_file).read_text(encoding="utf-8")
-        self.assertIn("Updates RX (msgs/min)", report)
+        self.assertIn("Messages RX (msgs/min, keepalives included)", report)
         export = json.loads(
             (Path(self.tmp.name) / "export" / "bgp.json").read_text())
         self.assertNotIn("msg_rate_per_min", export["rows"][0])

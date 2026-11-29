@@ -155,6 +155,19 @@ def switch_names_from_ipam(ipam):
     return names
 
 
+def switch_count_from_ipam(ipam):
+    """Number of fabric records that map to a managed-switch role.
+
+    The name set above holds one or two keys per switch (the design label
+    and the live hostname are often the same), so it cannot be counted.
+    """
+    return sum(
+        1 for record in (ipam.get("fabric") if isinstance(ipam, dict) else []) or []
+        if _map_switch_role(record.get("role"),
+                            record.get("hostname") or record.get("device") or "") is not None
+    )
+
+
 def _is_switch_endpoint(dev, os_port, switch_names):
     if switch_names:
         return bool(ai_p2p._device_keys(dev) & switch_names)

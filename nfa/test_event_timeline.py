@@ -64,6 +64,34 @@ class PublishEventsTests(unittest.TestCase):
             self.assertLessEqual(severities,
                                  {"critical", "warning", "info"})
 
+    def test_cap_records_how_far_the_dropped_events_reach(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            analysis_events.publish_events(
+                tmp, "log", [_event(self.NOW - i) for i in range(10)],
+                cap=4, now=self.NOW)
+            payload = self._read(tmp, "log")
+            self.assertEqual([e["ts"] for e in payload["events"]],
+                             [self.NOW - 3, self.NOW - 2, self.NOW - 1, self.NOW])
+            self.assertEqual(payload["dropped_through"], self.NOW - 4)
+            # A quiet run drops nothing new but the gap is still there.
+            analysis_events.publish_events(tmp, "log", [], cap=4, now=self.NOW + 60)
+            self.assertEqual(self._read(tmp, "log")["dropped_through"], self.NOW - 4)
+
+    def test_nothing_dropped_is_reported_as_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            analysis_events.publish_events(
+                tmp, "flap", [_event(self.NOW - 5), _event(self.NOW)], now=self.NOW)
+            self.assertEqual(self._read(tmp)["dropped_through"], 0)
+
+    def test_dropped_mark_ages_out_with_the_retention_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            analysis_events.publish_events(
+                tmp, "log", [_event(self.NOW - i) for i in range(10)],
+                cap=4, now=self.NOW)
+            later = self.NOW + analysis_events.RETENTION_SEC + 3600
+            analysis_events.publish_events(tmp, "log", [_event(later)], cap=4, now=later)
+            self.assertEqual(self._read(tmp, "log")["dropped_through"], 0)
+
     def test_never_raises(self):
         with tempfile.TemporaryDirectory() as tmp:
             blocker = Path(tmp) / "blocker"
@@ -137,6 +165,15 @@ class TimelinePageTests(unittest.TestCase):
         self.assertIn("data-filterable", self.page)
         self.assertIn("table-filter.js?v=", self.page)
         self.assertIn('id="activitySvg"', self.page)
+
+    def test_page_says_when_a_domain_does_not_cover_the_range(self):
+        self.assertIn("payload.dropped_through", self.page)
+        self.assertIn('id="retentionBanner"', self.page)
+        self.assertIn("renderRetentionBanner();", self.page)
+
+    def test_every_published_bgp_and_hardware_kind_has_a_label(self):
+        for kind in ("bgp-session-flap", "bgp-update-storm", "device-reboot"):
+            self.assertIn("'%s':" % kind, self.page)
 
     def test_sparkline_helpers_embedded(self):
         routes_src = (ROOT / "nfa/process_routes_data.py").read_text(

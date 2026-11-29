@@ -94,6 +94,7 @@ table.tl-table { width:100%; border-collapse:collapse; font-size:13px; }
   </div>
 </div>
 <div class="coverage-banner" id="freshnessBanner" style="display:none"></div>
+<div class="coverage-banner" id="retentionBanner" style="display:none"></div>
 <div class="dashboard-section">
   <div class="section-header">Activity <span class="dim" id="activityLabel"></span></div>
   <div class="section-content">
@@ -136,10 +137,14 @@ var KIND_LABELS = {
   'config-modified': 'Config modified', 'link-flap': 'Link flap',
   'bgp-neighbors-down': 'BGP neighbors down',
   'bgp-neighbors-recovered': 'BGP neighbors recovered',
+  'bgp-session-flap': 'BGP session flap', 'bgp-update-storm': 'BGP update storm',
+  'device-reboot': 'Device reboot',
   'log-critical': 'Log critical', 'log-error': 'Log error'
 };
 var allEvents = [];
 var domainAvailable = {};
+// Per domain: time of the newest event the 500-event cap discarded (0 = none).
+var domainDroppedThrough = {};
 var activeDomains = new Set(EVENT_SOURCES.map(function(s){ return s.domain; }));
 var rangeSeconds = 604800;
 var deviceFilter = '';
@@ -168,6 +173,7 @@ async function loadEvents(){
       if (!response.ok) return null;
       var payload = await response.json();
       if (!payload || !Array.isArray(payload.events)) return null;
+      domainDroppedThrough[source.domain] = Number(payload.dropped_through) || 0;
       return payload.events.filter(function(event){
         return event && typeof event === 'object' && Number.isFinite(Number(event.ts));
       }).map(function(event){
@@ -224,8 +230,33 @@ function visibleEvents(){
   });
 }
 
+// Domains whose retained events do not reach back to the start of the range.
+function truncatedDomains(){
+  var cutoff = rangeSeconds > 0 ? (Date.now() / 1000) - rangeSeconds : 0;
+  return EVENT_SOURCES.filter(function(source){
+    var dropped = domainDroppedThrough[source.domain] || 0;
+    return domainAvailable[source.domain] && dropped > 0 && dropped >= cutoff;
+  });
+}
+
+function renderRetentionBanner(){
+  var banner = document.getElementById('retentionBanner');
+  var truncated = truncatedDomains();
+  if (!truncated.length) { banner.style.display = 'none'; return; }
+  banner.style.display = 'block';
+  banner.innerHTML = 'Only the newest events of each domain are kept, so this range is not ' +
+    'complete for: ' + truncated.map(function(source){
+      var oldest = Math.min.apply(null, allEvents.filter(function(event){
+        return event.domain === source.domain;
+      }).map(function(event){ return event.ts; }));
+      return '<b>' + esc(source.label) + '</b>' +
+        (Number.isFinite(oldest) ? ' (kept since ' + esc(fmtTime(oldest)) + ')' : '');
+    }).join(', ') + '. Earlier activity is not shown here; the analysis pages keep their own history.';
+}
+
 function render(){
   var events = visibleEvents();
+  renderRetentionBanner();
   renderCards();
   renderActivity(events);
   renderTable(events);
@@ -234,6 +265,7 @@ function render(){
 
 function renderCards(){
   var cutoff = rangeSeconds > 0 ? (Date.now() / 1000) - rangeSeconds : 0;
+  var truncated = truncatedDomains().map(function(source){ return source.domain; });
   var html = EVENT_SOURCES.map(function(source){
     var count = allEvents.filter(function(event){
       return event.domain === source.domain && event.ts >= cutoff &&
@@ -244,7 +276,8 @@ function renderCards(){
     if (!available) classes += ' nodata';
     else if (!activeDomains.has(source.domain)) classes += ' inactive';
     return "<div class='" + classes + "' data-domain='" + source.domain + "'>" +
-      "<div class='metric'>" + (available ? count.toLocaleString() : '—') + "</div>" +
+      "<div class='metric'>" + (available ? count.toLocaleString() +
+        (truncated.indexOf(source.domain) >= 0 && !deviceFilter ? '+' : '') : '—') + "</div>" +
       "<div class='metric-label'>" + esc(source.label.toUpperCase()) +
       (available ? '' : ' (NO DATA)') + "</div></div>";
   }).join('');

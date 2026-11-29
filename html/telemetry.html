@@ -2219,14 +2219,17 @@
             // Sort by combined throughput, highest first
             const list = Array.from(rows.values()).sort((a, b) => (b.tx + b.rx) - (a.tx + a.rx));
 
+            // Label values come from the switches; never insert them as markup.
+            const escapeHtml = value => String(value).replace(/[&<>"']/g, ch => (
+                {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch]));
             let html = '';
             for (const row of list) {
                 const txMbps = (row.tx * 8 / 1000000).toFixed(2);
                 const rxMbps = (row.rx * 8 / 1000000).toFixed(2);
                 html += `
                     <tr>
-                        <td>${row.device}</td>
-                        <td style="font-family: monospace;">${row.iface}</td>
+                        <td>${escapeHtml(row.device)}</td>
+                        <td style="font-family: monospace;">${escapeHtml(row.iface)}</td>
                         <td>${txMbps} Mbps</td>
                         <td>${rxMbps} Mbps</td>
                         <td>${row.errors.toFixed(1)}/s</td>

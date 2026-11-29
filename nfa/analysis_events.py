@@ -9,7 +9,8 @@ Contract (mirrors the lldp_neighbors.json sidecar): these files are
 best-effort display enrichment, deliberately OUTSIDE the analyzer rollback
 transaction — publish_events never raises, and a failed monitor run may leave
 events from a generation that never published. Files are capped so a
-fabric-wide fetch stays trivially small.
+fabric-wide fetch stays trivially small; "dropped_through" is the time of the
+newest event the cap has discarded (0 when nothing was discarded).
 
 Event shape:
     {"ts": <epoch int>, "severity": "critical|warning|info",
@@ -94,10 +95,16 @@ def publish_events(result_dir, domain, new_events, cap=EVENTS_CAP, now=None):
         path = os.path.join(os.path.abspath(result_dir), EVENTS_SUBDIR,
                             "%s.json" % domain)
         merged = {}
+        dropped_through = 0
         try:
             with open(path, encoding="utf-8") as handle:
                 payload = json.load(handle)
             existing = payload.get("events") if isinstance(payload, dict) else None
+            if isinstance(payload, dict):
+                try:
+                    dropped_through = int(payload.get("dropped_through") or 0)
+                except (TypeError, ValueError):
+                    dropped_through = 0
         except OSError:
             existing = None
         except ValueError as e:
@@ -123,14 +130,24 @@ def publish_events(result_dir, domain, new_events, cap=EVENTS_CAP, now=None):
                        normalized["object"], normalized["kind"])
                 merged[key] = normalized
         cutoff = now - RETENTION_SEC
-        events = sorted(
+        retained = sorted(
             (event for event in merged.values() if event["ts"] >= cutoff),
             key=lambda item: item["ts"],
-        )[-max(1, int(cap)):]
+        )
+        limit = max(1, int(cap))
+        events = retained[-limit:]
+        # The cap keeps the newest events only. Remember how far the dropped
+        # part reaches so the Timeline can say that a busy domain does not
+        # cover the whole range instead of showing a quiet past.
+        if len(retained) > limit:
+            dropped_through = max(dropped_through, retained[-limit - 1]["ts"])
+        if dropped_through < cutoff:
+            dropped_through = 0
         _atomic_write(path, json.dumps({
             "version": 1,
             "domain": domain,
             "updated_at": now,
+            "dropped_through": dropped_through,
             "events": events,
         }, separators=(",", ":")) + "\n")
         return True

@@ -3400,10 +3400,12 @@ async function loadMaintenance(){
         const d=await r.json().catch(()=>({}));
         if(!d.success){ setStatus('mt-status', d.error||'Failed to load','err'); return; }
         document.getElementById('mt-disk').textContent=d.disk||'\u2014';
-        document.getElementById('mt-monitor').textContent=(d.monitor_mb||0)+' MB';
-        document.getElementById('mt-backups').textContent=(d.backup_count||0)+' backup(s), '+(d.backup_mb||0)+' MB';
+        // A failed size probe returns null: unknown, not zero.
+        const mb=v=>(v==null?'\u2014':v+' MB');
+        document.getElementById('mt-monitor').textContent=mb(d.monitor_mb);
+        document.getElementById('mt-backups').textContent=(d.backup_count==null?'\u2014':d.backup_count+' backup(s), '+mb(d.backup_mb));
         const b=document.getElementById('mt-purge-btn'); if(b) b.disabled=!(d.backup_count>0);
-        setStatus('mt-status','','info');
+        setStatus('mt-status',d.probe_failed?'Sizes could not be measured':'',d.probe_failed?'err':'info');
     }catch(e){ setStatus('mt-status','Failed: '+e.message,'err'); }
 }
 

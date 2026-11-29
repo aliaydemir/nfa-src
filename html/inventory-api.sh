@@ -1020,11 +1020,14 @@ def action_generate_topology():
     # the port-form fallback heuristic). Optional: absent IPAM design degrades
     # to the heuristic.
     switch_names = set()
+    switch_count = 0
     if scope == 'sw-to-sw':
         try:
             ipam_wrapper, _ipam_ver = load_version('ipam', '')
             if ipam_wrapper:
                 switch_names = ai_generate.switch_names_from_ipam(
+                    ipam_wrapper.get('data') or {})
+                switch_count = ai_generate.switch_count_from_ipam(
                     ipam_wrapper.get('data') or {})
         except SystemExit:
             raise
@@ -1037,7 +1040,7 @@ def action_generate_topology():
     _, revision = read_generation_base(TOPOLOGY_FILE)
     stats = {'edges': content.count(' -- '), 'source_version': version,
              'scope': scope, 'include_mgmt': include_mgmt,
-             'switch_source': ('ipam (%d switches)' % (len(switch_names) // 2)
+             'switch_source': ('ipam (%d switches)' % switch_count
                                if switch_names else 'heuristic')}
     args = ['save-topology', '--managed-root', WEB_ROOT, '--managed-root', NFA_DIR]
     if os.path.exists(TOPOLOGY_EDGES):

@@ -242,6 +242,20 @@ class SwitchAuthorityTests(unittest.TestCase):
         self.assertIn("oob-01", names)      # design label spelling
         self.assertIn("oob sp-01", names)
 
+    def test_ipam_switch_count_is_one_per_switch(self):
+        # The name set holds one or two spellings per switch, so half its
+        # size is not the number of switches.
+        same_spelling = {"fabric": [
+            {"hostname": "leaf-%02d" % i, "device": "leaf-%02d" % i, "role": "leaf"}
+            for i in range(1, 6)
+        ]}
+        self.assertEqual(ai_generate.switch_count_from_ipam(same_spelling), 5)
+        self.assertEqual(
+            ai_generate.switch_count_from_ipam(self.ipam),
+            sum(1 for record in self.ipam["fabric"]
+                if ai_generate.switch_names_from_ipam({"fabric": [record]})))
+        self.assertEqual(ai_generate.switch_count_from_ipam({}), 0)
+
     def test_sw_to_sw_with_ipam_authority_drops_storage_appliances(self):
         names = ai_generate.switch_names_from_ipam(self.ipam)
         dot = ai_generate.p2p_to_topology_dot(

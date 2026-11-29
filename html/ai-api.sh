@@ -235,6 +235,7 @@ try:
     _context_spec.loader.exec_module(_context_module)
     _context_fit_messages = _context_module.fit_messages_to_budget
     _context_model_window = _context_module.model_context_window
+    _nvidia_context_windows = getattr(_context_module, 'NVIDIA_CONTEXT_WINDOWS', {})
     _context_input_budget = _context_module.context_input_budget
     _context_estimate_messages = _context_module.estimate_messages_tokens
     _context_estimate_content = _context_module.estimate_content_tokens
@@ -246,6 +247,7 @@ except Exception:
     sys.modules.pop('nfa_ai_context', None)
     _context_fit_messages = None
     _context_model_window = None
+    _nvidia_context_windows = {}
     _context_input_budget = None
     _context_estimate_messages = None
     _context_estimate_content = None
@@ -653,6 +655,10 @@ def _history_context_messages(history, limit=10):
 
 
 def _context_override_for_model(model):
+    # NVIDIA presets select their full window even if this slot previously
+    # held a custom route with a smaller override.
+    if AI_PROVIDER == 'nvidia' and model in _nvidia_context_windows:
+        return None
     if AI_FALLBACK_MODEL and model == AI_FALLBACK_MODEL and model != AI_MODEL:
         # The fallback model is budgeted against its own override, or its own
         # catalog entry when unset — never the primary model's window.
@@ -3482,7 +3488,7 @@ def run_search(query, timeout=70):
     if not query:
         return "Empty search query."
     import urllib.request
-    url = _chat_completions_url(AI_PROVIDER, AI_SEARCH_URL)
+    url = _openai_compatible_url(AI_PROVIDER, AI_SEARCH_URL, 'chat/completions')
     msgs = prepare_outbound_messages([
         {"role": "system", "content": "You are a network research assistant. Answer concisely "
          "using current web sources, focused on NVIDIA Cumulus Linux / networking known issues, "
@@ -4625,26 +4631,77 @@ def _record_provider_usage(provider, model, result):
         pass
 
 
-def _chat_completions_url(provider, base_url):
+def _openai_compatible_url(provider, base_url, endpoint):
     base_url = base_url.rstrip('/')
     if provider == 'nvidia' and base_url == 'https://inference-api.nvidia.com':
-        # The stock NVIDIA base URL omits the API version.
         base_url += '/v1'
-    return base_url + '/chat/completions'
+    return base_url + '/' + endpoint
 
 
-def _chat_completions_payload(provider, model, messages, url, max_output_tokens=None):
-    body = {"model": model, "messages": messages}
+def _openai_compatible_request(provider, model, messages, base_url, max_output_tokens=None):
+    responses_api = provider == 'nvidia' and model == 'openai/openai/gpt-6.2-sol'
+    wire_messages = []
+    for message in messages:
+        role = message['role']
+        content = message['content']
+        image = message.get('image')
+        if role == 'user' and isinstance(image, dict) and image.get('b64'):
+            image_url = 'data:%s;base64,%s' % (image.get('media_type') or 'image/png', image['b64'])
+            if responses_api:
+                content = [{"type": "input_image", "image_url": image_url},
+                           {"type": "input_text", "text": content}]
+            else:
+                content = [{"type": "image_url", "image_url": {"url": image_url}},
+                           {"type": "text", "text": content}]
+        wire_messages.append({"role": role, "content": content})
+
+    if responses_api:
+        url = _openai_compatible_url(provider, base_url, 'responses')
+        body = {"model": model, "input": wire_messages, "store": False,
+                "reasoning": {"effort": "max"}}
+        limit_key = 'max_output_tokens'
+    else:
+        url = _openai_compatible_url(provider, base_url, 'chat/completions')
+        body = {"model": model, "messages": wire_messages}
+        limit_key = 'max_completion_tokens' if 'api.openai.com' in url else 'max_tokens'
+        if provider == 'nvidia':
+            if model in ('openai/openai/gpt-6.2-astra', 'nvidia/moonshotai/kimi-k3.1-pro',
+                         'nvidia/deepseek-ai/deepseek-v4.1-flash-1017'):
+                body['reasoning_effort'] = 'max'
+            elif model in ('aws/anthropic/bedrock-claude-opus-5-5',
+                           'aws/anthropic/bedrock-claude-sonnet-5-5'):
+                body['output_config'] = {'effort': 'max'}
+            elif model == 'gcp/google/gemini-4-argon':
+                body['reasoning_effort'] = 'high'
     if max_output_tokens is not None:
-        # The direct OpenAI API and the NVIDIA gateway use different limit keys.
-        limit_key = "max_completion_tokens" if 'api.openai.com' in url else "max_tokens"
         body[limit_key] = max(1, int(max_output_tokens))
-    if provider == 'nvidia':
-        if model == 'openai/openai/gpt-6.2-astra':
-            body['reasoning_effort'] = 'max'
-        elif model == 'aws/anthropic/bedrock-claude-opus-5-5':
-            body['output_config'] = {'effort': 'max'}
-    return body
+    return url, json.dumps(body).encode()
+
+
+def _openai_compatible_reply(provider, result, url):
+    if url.endswith('/responses'):
+        status = result.get('status')
+        reason = (result.get('incomplete_details') or {}).get('reason')
+        if status == 'incomplete' and reason == 'max_output_tokens':
+            raise RuntimeError(f"{provider} response reached the configured output-token limit")
+        if status != 'completed':
+            raise RuntimeError(f"{provider} returned response status {status or 'unknown'}")
+        # Responses may put a reasoning item before the assistant's actual answer.
+        text = ''.join(
+            part['text'] for item in result.get('output', [])
+            if item.get('type') == 'message' and item.get('role') == 'assistant'
+            for part in item.get('content', [])
+            if part.get('type') == 'output_text' and isinstance(part.get('text'), str)
+        )
+    else:
+        choices = result.get('choices') or []
+        first = choices[0] if choices and isinstance(choices[0], dict) else {}
+        if str(first.get('finish_reason') or '').lower() in ('length', 'max_tokens', 'max_length'):
+            raise RuntimeError(f"{provider} response reached the configured output-token limit")
+        text = (first.get('message') or {}).get('content')
+    if not isinstance(text, str) or not text.strip():
+        raise RuntimeError(f"{provider} returned an empty response")
+    return text
 
 
 def _provider_request_once(
@@ -4738,27 +4795,9 @@ def _provider_request_once(
         ).encode()
         headers = {'Content-Type': 'application/json', 'x-goog-api-key': AI_API_KEY}
     else:
-        url = _chat_completions_url(AI_PROVIDER, AI_API_URL)
-        openai_msgs = []
-        for m in safe_messages:
-            image = _message_image(m)
-            if image and m['role'] == 'user':
-                # OpenAI-compatible vision contract (data-URL image_url);
-                # the NVIDIA inference proxy forwards it to Bedrock/Claude.
-                openai_msgs.append({"role": m['role'], "content": [
-                    {"type": "image_url", "image_url": {"url": (
-                        "data:%s;base64,%s" % (
-                            image.get('media_type') or 'image/png',
-                            image['b64'],
-                        )
-                    )}},
-                    {"type": "text", "text": m['content']},
-                ]})
-            else:
-                openai_msgs.append({"role": m['role'], "content": m['content']})
-        payload = json.dumps(_chat_completions_payload(
-            AI_PROVIDER, model, openai_msgs, url, max_output_tokens
-        )).encode()
+        url, payload = _openai_compatible_request(
+            AI_PROVIDER, model, safe_messages, AI_API_URL, max_output_tokens
+        )
         headers = {'Content-Type': 'application/json', 'Authorization': f'Bearer {AI_API_KEY}'}
 
     request = urllib.request.Request(url, data=payload, headers=headers)
@@ -4829,12 +4868,7 @@ def _provider_request_once(
         if not text and result.get('error'):
             raise RuntimeError(result.get('error', {}).get('message') or 'Gemini request failed')
     else:
-        choices = result.get('choices', [])
-        first = choices[0] if choices and isinstance(choices[0], dict) else {}
-        text = first.get('message', {}).get('content', '')
-        truncated = str(first.get('finish_reason') or '').lower() in (
-            'length', 'max_tokens', 'max_length',
-        )
+        return _openai_compatible_reply(AI_PROVIDER, result, url)
     if truncated:
         raise RuntimeError(
             f"{AI_PROVIDER} response reached the configured output-token limit"
@@ -8125,9 +8159,12 @@ def _probe_configured_secondary_models(provider):
         # The fallback always runs against the saved provider config, so the
         # probe reuses the production request path directly.
         try:
+            probe_tokens = (DEFAULT_LLM_MAX_OUTPUT_TOKENS
+                            if provider == 'nvidia' and AI_FALLBACK_MODEL in _nvidia_context_windows
+                            else 1024)
             _provider_request_once(
                 [{"role": "user", "content": "Test connection. Reply with: OK"}],
-                AI_FALLBACK_MODEL, 20, max_output_tokens=1024,
+                AI_FALLBACK_MODEL, 20, max_output_tokens=probe_tokens,
             )
             extras['fallback'] = {"model": AI_FALLBACK_MODEL, "ok": True}
         except Exception as error:
@@ -8247,10 +8284,10 @@ def action_test_connection():
                 payload = json.dumps({"model": model, "max_tokens": 1024, "messages": [{"role": "user", "content": "Test. Reply: OK"}]}).encode()
                 headers = {'Content-Type': 'application/json', 'x-api-key': api_key, 'anthropic-version': '2023-06-01'}
             else:
-                url = _chat_completions_url(provider, api_url)
-                payload = json.dumps(_chat_completions_payload(
-                    provider, model, messages, url
-                )).encode()
+                probe_tokens = (DEFAULT_LLM_MAX_OUTPUT_TOKENS
+                                if provider == 'nvidia' and model in _nvidia_context_windows
+                                else None)
+                url, payload = _openai_compatible_request(provider, model, messages, api_url, probe_tokens)
                 headers = {'Content-Type': 'application/json', 'Authorization': f'Bearer {api_key}'}
             req = urllib.request.Request(url, data=payload, headers=headers)
             resp = urllib.request.urlopen(req, timeout=30)
@@ -8271,6 +8308,8 @@ def action_test_connection():
                         "error": "Connected, but the model returned no text content",
                         "elapsed": round(time.time() - start, 1),
                     })
+            elif provider == 'nvidia':
+                reply = _openai_compatible_reply(provider, result, url)
             else:
                 reply = result.get('choices', [{}])[0].get('message', {}).get('content', '')
             elapsed = round(time.time() - start, 1)

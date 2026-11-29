@@ -42,6 +42,16 @@ MAX_CONTEXT_WINDOW_TOKENS = 2_000_000
 UNKNOWN_CLOUD_CONTEXT_WINDOW = 128_000
 OLLAMA_CONTEXT_WINDOW = 32_000
 
+NVIDIA_CONTEXT_WINDOWS = {
+    "openai/openai/gpt-6.2-astra": 922_000,
+    "openai/openai/gpt-6.2-sol": 922_000,
+    "nvidia/moonshotai/kimi-k3.1-pro": 1_000_000,
+    "nvidia/deepseek-ai/deepseek-v4.1-flash-1017": 1_048_576,
+    "gcp/google/gemini-4-argon": 1_048_576,
+    "aws/anthropic/bedrock-claude-sonnet-5-5": 1_000_000,
+    "aws/anthropic/bedrock-claude-opus-5-5": 1_000_000,
+}
+
 _ENV_WINDOW_KEYS = (
     "AI_CONTEXT_WINDOW_TOKENS",
     "ASK_AI_CONTEXT_WINDOW_TOKENS",
@@ -103,6 +113,12 @@ def _catalog_context_window(model: str, provider: Optional[str]) -> int:
     if "ollama" in route or provider_name in {"local", "localhost"}:
         return OLLAMA_CONTEXT_WINDOW
 
+    if provider_name in {"nvidia", ""} or model_name == "openai/openai/gpt-6.2-astra":
+        # Input limits of these exact deployments on the NVIDIA inference gateway.
+        window = NVIDIA_CONTEXT_WINDOWS.get(model_name)
+        if window is not None:
+            return window
+
     # Current 1M-window Anthropic models, matched by substring so both direct
     # names and bedrock-/vendor-prefixed routes resolve identically.  Unknown
     # Claude aliases (including haiku-4-5) keep the conservative 200K rule.
@@ -126,9 +142,6 @@ def _catalog_context_window(model: str, provider: Optional[str]) -> int:
     # input window.  Future/unknown Gemini aliases retain the cloud fallback.
     if re.search(r"(?:^|[/_-])gemini[-_ ]?[23](?:[.\-_/]|$)", route):
         return 1_000_000
-
-    if model_name == "openai/openai/gpt-6.2-astra":
-        return 922_000
 
     if "gpt-4o" in route:
         return 128_000

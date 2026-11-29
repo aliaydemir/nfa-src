@@ -28,6 +28,11 @@ class ContextWindowTest(unittest.TestCase):
     def test_primary_model_windows_and_conservative_fallbacks(self):
         cases = {
             "openai/openai/gpt-6.2-astra": 922_000,
+            "openai/openai/gpt-6.2-sol": 922_000,
+            "nvidia/moonshotai/kimi-k3.1-pro": 1_000_000,
+            "nvidia/deepseek-ai/deepseek-v4.1-flash-1017": 1_048_576,
+            "gcp/google/gemini-4-argon": 1_048_576,
+            "aws/anthropic/bedrock-claude-sonnet-5-5": 1_000_000,
             "aws/anthropic/bedrock-claude-opus-5-5": 1_000_000,
             "aws/anthropic/bedrock-claude-opus-5": 1_000_000,
             "claude/claude-opus-5": 1_000_000,

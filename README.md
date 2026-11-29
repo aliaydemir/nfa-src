@@ -504,22 +504,32 @@ context. A transactionally current report can be saved when some devices are
 explicitly unavailable; those devices stay `UNKNOWN`, and the trusted
 comparison snapshot advances only after complete coverage.
 
-Selecting **Nvidia (inference)** in Ask-AI settings fills in these models:
+In **Ask-AI → Settings**, select **Nvidia (inference)** to choose a primary
+and fallback model. GPT-6.2 Astra is the default primary and Claude Opus 5.5
+is the default fallback. Both menus offer the same seven models in this order.
 
-| Use | Model | Reasoning effort | Context window (tokens) |
-|-----|-------|------------------|-------------------------|
-| Primary | `openai/openai/gpt-6.2-astra` | max | 922,000 |
-| Fallback | `aws/anthropic/bedrock-claude-opus-5-5` | max | 1,000,000 |
+| Model | Gateway model ID | Highest reasoning effort | Gateway context (tokens) |
+|-------|------------------|--------------------------|--------------------------|
+| GPT-6.2 Astra | `openai/openai/gpt-6.2-astra` | `max` | 922,000 |
+| GPT-6.2 Sol | `openai/openai/gpt-6.2-sol` | `max` | 922,000 |
+| Kimi K3.1 Pro | `nvidia/moonshotai/kimi-k3.1-pro` | `max` | 1,000,000 |
+| DeepSeek V4.1 Flash 1017 | `nvidia/deepseek-ai/deepseek-v4.1-flash-1017` | `max` | 1,048,576 |
+| Gemini 4 Argon | `gcp/google/gemini-4-argon` | `high` | 1,048,576 |
+| Claude Sonnet 5.5 | `aws/anthropic/bedrock-claude-sonnet-5-5` | `max` | 1,000,000 |
+| Claude Opus 5.5 | `aws/anthropic/bedrock-claude-opus-5-5` | `max` | 1,000,000 |
 
-Ask-AI reserves space for the reply and fits the prompt to each model’s own window.
+Ask-AI uses the selected model’s full gateway context window and reserves room
+for the reply and token estimation. This applies to both primary and fallback
+requests. Select **None** to disable the fallback, or **Other model…** to enter
+a custom gateway model ID. Custom routes can use the context settings below.
 
 Additional AI settings are read from `/etc/nfa.conf` (the settings UI does
 not expose them):
 
 | Key | Purpose |
 |-----|---------|
-| `AI_CONTEXT_WINDOW_TOKENS` | Override the assumed context window (tokens) of the primary model |
-| `AI_FALLBACK_CONTEXT_WINDOW_TOKENS` | Same override for the fallback model |
+| `AI_CONTEXT_WINDOW_TOKENS` | Override the primary model’s assumed context (tokens) for routes outside the seven NVIDIA presets |
+| `AI_FALLBACK_CONTEXT_WINDOW_TOKENS` | Equivalent override for the fallback model |
 | `AI_SEARCH_URL` / `AI_SEARCH_KEY` | Separate endpoint and API key for the optional search model; they default to the main endpoint and its key when unset |
 
 `AI_SEARCH_MODEL` and `AI_PROXY_URL` are also stored in `/etc/nfa.conf` and

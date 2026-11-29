@@ -570,59 +570,179 @@ class AskAiApiContractTest(unittest.TestCase):
         self.assertIn(messages[-1], fitted)
 
     def test_nvidia_chat_and_connection_probe_use_the_selected_model_profile(self):
+        from ai_context import NVIDIA_CONTEXT_WINDOWS
         ns = load_symbols(
-            "DEFAULT_LLM_MAX_OUTPUT_TOKENS", "_chat_completions_url",
-            "_chat_completions_payload", "_provider_request_once",
+            "DEFAULT_LLM_MAX_OUTPUT_TOKENS", "_openai_compatible_url", "_openai_compatible_request",
+            "_openai_compatible_reply", "_provider_request_once",
             "_probe_configured_secondary_models", "action_test_connection",
         )
-        primary = "openai/openai/gpt-6.2-astra"
-        fallback = "aws/anthropic/bedrock-claude-opus-5-5"
+        astra = "openai/openai/gpt-6.2-astra"
+        sol = "openai/openai/gpt-6.2-sol"
+        opus = "aws/anthropic/bedrock-claude-opus-5-5"
         base = "https://inference-api.nvidia.com"
         messages = [{"role": "user", "content": "OK?"}]
         ns.update({
-            "AI_PROVIDER": "nvidia", "AI_MODEL": primary, "AI_FALLBACK_MODEL": fallback,
-            "AI_API_URL": base, "AI_API_KEY": "test-key", "AI_PROXY_URL": "",
-            "SEARCH_ENABLED": False, "POST_DATA": "{}",
+            "AI_PROVIDER": "nvidia", "AI_API_URL": base, "AI_API_KEY": "test-key",
+            "AI_PROXY_URL": "", "SEARCH_ENABLED": False, "POST_DATA": "{}",
+            "_nvidia_context_windows": NVIDIA_CONTEXT_WINDOWS,
             "prepare_outbound_messages": lambda messages, provider=None: messages,
             "result_json": mock.Mock(side_effect=SystemExit), "redact_secrets": str,
         })
-        response = json.dumps({"choices": [{"message": {"content": "OK"}}]}).encode()
-        with mock.patch("urllib.request.urlopen", side_effect=lambda *a, **kw: BytesIO(response)) as send:
-            with self.assertRaises(SystemExit):
-                ns["action_test_connection"]()
-            results = ns["result_json"].call_args.args[0]
-            self.assertTrue(results["success"])
-            self.assertTrue(results["fallback"]["ok"])
-            self.assertEqual(send.call_count, 2)
-            for call, expected in zip(send.call_args_list, (
-                {"model": primary, "reasoning_effort": "max"},
-                {"model": fallback, "output_config": {"effort": "max"}, "max_tokens": 1024},
-            )):
-                request = call.args[0]
-                self.assertEqual(request.full_url, base + "/v1/chat/completions")
-                payload = json.loads(request.data)
-                self.assertTrue(payload.pop("messages"))
-                self.assertEqual(payload, expected)
+        profiles = {
+            astra: {"reasoning_effort": "max"}, sol: {"reasoning": {"effort": "max"}},
+            opus: {"output_config": {"effort": "max"}},
+            "aws/anthropic/bedrock-claude-sonnet-5-5": {"output_config": {"effort": "max"}},
+            "nvidia/moonshotai/kimi-k3.1-pro": {"reasoning_effort": "max"},
+            "nvidia/deepseek-ai/deepseek-v4.1-flash-1017": {"reasoning_effort": "max"},
+            "gcp/google/gemini-4-argon": {"reasoning_effort": "high"},
+        }
+        self.assertEqual(set(profiles), set(NVIDIA_CONTEXT_WINDOWS))
+
+        def gateway(request, timeout):
+            if request.full_url.endswith('/responses'):
+                body = {"status": "completed", "output": [
+                    {"type": "reasoning", "summary": []},
+                    {"type": "message", "role": "assistant",
+                     "content": [{"type": "output_text", "text": "OK"}]},
+                ]}
+            else:
+                body = {"choices": [{"message": {"content": "OK"}}]}
+            return BytesIO(json.dumps(body).encode())
+
+        with mock.patch("urllib.request.urlopen", side_effect=gateway) as send:
+            # Exercise both API shapes in the primary probe and the fallback runtime path.
+            for primary, fallback in ((astra, opus), (astra, sol), (sol, astra)):
+                ns.update(AI_MODEL=primary, AI_FALLBACK_MODEL=fallback)
+                send.reset_mock()
+                with self.assertRaises(SystemExit):
+                    ns["action_test_connection"]()
+                results = ns["result_json"].call_args.args[0]
+                self.assertTrue(results["success"], results)
+                self.assertTrue(results["fallback"]["ok"], results)
+                self.assertEqual(send.call_count, 2)
+                for call, model in zip(send.call_args_list, (primary, fallback)):
+                    request = call.args[0]
+                    endpoint = 'responses' if model == sol else 'chat/completions'
+                    self.assertEqual(request.full_url, base + "/v1/" + endpoint)
+                    payload = json.loads(request.data)
+                    self.assertTrue(payload.pop("input" if model == sol else "messages"))
+                    expected = {"model": model, **profiles[model]}
+                    budget = ns['DEFAULT_LLM_MAX_OUTPUT_TOKENS']
+                    if model == sol:
+                        expected.update(store=False, max_output_tokens=budget)
+                    else:
+                        expected["max_tokens"] = budget
+                    self.assertEqual(payload, expected)
+
             for provider, model, effort in (
-                ("nvidia", primary, {"reasoning_effort": "max"}),
-                ("nvidia", fallback, {"output_config": {"effort": "max"}}),
-                ("nvidia", "other-model", {}),
-                ("custom", primary, {}),
+                *(("nvidia", model, effort) for model, effort in profiles.items()),
+                ("nvidia", "other-model", {}), ("custom", astra, {}), ("custom", sol, {}),
             ):
                 with self.subTest(provider=provider, model=model):
                     ns.update(AI_PROVIDER=provider, AI_API_URL="https://gateway.invalid/proxy")
                     self.assertEqual(ns["_provider_request_once"](messages, model, 5, 256), "OK")
                     request = send.call_args.args[0]
-                    self.assertEqual(request.full_url, "https://gateway.invalid/proxy/chat/completions")
-                    self.assertEqual(json.loads(request.data), {
-                        "model": model, "messages": messages, "max_tokens": 256, **effort,
-                    })
+                    is_responses = provider == "nvidia" and model == sol
+                    endpoint = "responses" if is_responses else "chat/completions"
+                    self.assertEqual(request.full_url, "https://gateway.invalid/proxy/" + endpoint)
+                    body = {"model": model, **effort}
+                    if is_responses:
+                        body.update(input=messages, store=False, max_output_tokens=256)
+                    else:
+                        body.update(messages=messages, max_tokens=256)
+                    self.assertEqual(json.loads(request.data), body)
+
+    def test_search_uses_its_configured_chat_endpoint_key_and_redacted_query(self):
+        ns = load_symbols("run_search", "_openai_compatible_url", "prepare_outbound_messages",
+                          "provider_is_cloud")
+        ns.update(SEARCH_ENABLED=True, AI_PROVIDER="nvidia", AI_SEARCH_MODEL="sonar",
+                  AI_MODEL="openai/openai/gpt-6.2-sol", AI_SEARCH_KEY="search-only",
+                  AI_API_KEY="main-only", redact_secrets=lambda s: s.replace("marker", "***"))
+        for base, endpoint in (("https://inference-api.nvidia.com/", "https://inference-api.nvidia.com/v1"),
+                               ("https://search.invalid/other/", "https://search.invalid/other")):
+            ns["AI_SEARCH_URL"] = base
+            result = {"choices": [{"message": {"content": "answer"}}]}
+            with self.subTest(endpoint=endpoint), mock.patch(
+                "urllib.request.urlopen", return_value=BytesIO(json.dumps(result).encode())
+            ) as send:
+                self.assertEqual(ns["run_search"]("Search marker"), "answer")
+                request = send.call_args.args[0]
+                self.assertEqual(request.full_url, endpoint + "/chat/completions")
+                self.assertEqual(request.get_header("Authorization"), "Bearer search-only")
+                body = json.loads(request.data)
+                self.assertEqual(set(body), {"model", "messages"})
+                self.assertEqual(body["model"], "sonar")
+                self.assertEqual(body["messages"][-1], {"role": "user", "content": "Search ***"})
+
+    def test_existing_chat_image_encoding_uses_only_user_images_and_sanitized_text(self):
+        ns = load_symbols("DEFAULT_LLM_MAX_OUTPUT_TOKENS", "_openai_compatible_url",
+                          "_openai_compatible_request", "_openai_compatible_reply", "_provider_request_once",
+                          "provider_is_cloud", "prepare_outbound_messages")
+        ns.update(AI_PROVIDER="custom", AI_API_URL="https://gateway.invalid/v1", AI_API_KEY="test",
+                  redact_secrets=lambda s: s.replace("marker", "***"))
+        messages = [
+            {"role": "assistant", "content": "prior", "image": {"b64": "ignored"}, "private": "discard"},
+            {"role": "user", "content": "marker", "image": {"b64": "AAAA"}},
+            {"role": "user", "content": "no image", "image": {"b64": ""}},
+        ]
+        result = {"choices": [{"message": {"content": "OK"}}]}
+        with mock.patch("urllib.request.urlopen", return_value=BytesIO(json.dumps(result).encode())) as send:
+            self.assertEqual(ns["_provider_request_once"](messages, "custom-model", 5), "OK")
+        self.assertEqual(json.loads(send.call_args.args[0].data)["messages"], [
+            {"role": "assistant", "content": "prior"},
+            {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+                                         {"type": "text", "text": "***"}]},
+            {"role": "user", "content": "no image"},
+        ])
+
+    def test_nvidia_responses_keeps_images_and_rejects_reasoning_only_or_incomplete(self):
+        ns = load_symbols("_openai_compatible_url", "_openai_compatible_request", "_openai_compatible_reply")
+        url, raw = ns["_openai_compatible_request"](
+            "nvidia", "openai/openai/gpt-6.2-sol",
+            [{"role": "system", "content": "rules"},
+             {"role": "user", "content": "question", "image": {"b64": "AAAA", "media_type": "image/jpeg"}}],
+            "https://gateway.invalid/v1", 1024,
+        )
+        self.assertEqual(json.loads(raw)["input"], [
+            {"role": "system", "content": "rules"},
+            {"role": "user", "content": [{"type": "input_image", "image_url": "data:image/jpeg;base64,AAAA"},
+                                         {"type": "input_text", "text": "question"}]},
+        ])
+        for response, error in (
+            ({"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}, "output-token limit"),
+            ({"status": "incomplete", "incomplete_details": {"reason": "content_filter"}}, "incomplete"),
+            ({"status": "completed", "output": [{"type": "reasoning", "summary": []}]}, "empty response"),
+        ):
+            with self.subTest(response=response), self.assertRaisesRegex(RuntimeError, error):
+                ns["_openai_compatible_reply"]("nvidia", response, url)
+
+    def test_nvidia_presets_use_their_own_window_after_switching_either_slot(self):
+        from ai_context import NVIDIA_CONTEXT_WINDOWS, context_input_budget
+        ns = load_symbols("_context_override_for_model", "_current_input_budget")
+        ns.update({
+            "AI_PROVIDER": "nvidia", "AI_CONTEXT_WINDOW_TOKENS": "16000",
+            "AI_FALLBACK_CONTEXT_WINDOW_TOKENS": "32000", "_nvidia_context_windows": NVIDIA_CONTEXT_WINDOWS,
+            "_context_input_budget": context_input_budget, "_context_safety_for_model": lambda *_: 8192,
+        })
+        models = list(NVIDIA_CONTEXT_WINDOWS)
+        for index, model in enumerate(models):
+            fallback = models[(index + 1) % len(models)]
+            ns.update(AI_MODEL=model, AI_FALLBACK_MODEL=fallback)
+            for selected in (model, fallback):
+                self.assertEqual(ns["_current_input_budget"](selected, 4096),
+                                 NVIDIA_CONTEXT_WINDOWS[selected] - 4096 - 8192)
+        ns.update(AI_MODEL="custom-main", AI_FALLBACK_MODEL="custom-alternate")
+        self.assertEqual(ns["_context_override_for_model"]("custom-main"), 16_000)
+        self.assertEqual(ns["_context_override_for_model"]("custom-alternate"), 32_000)
+        ns.update(AI_PROVIDER="custom", AI_MODEL=models[0], AI_FALLBACK_MODEL=models[1])
+        self.assertEqual(ns["_context_override_for_model"](models[0]), 16_000)
+        self.assertEqual(ns["_context_override_for_model"](models[1]), 32_000)
 
     def test_provider_output_limit_is_not_accepted_as_complete(self):
         ns = load_symbols(
             "DEFAULT_LLM_MAX_OUTPUT_TOKENS",
             "_build_gemini_payload",
-            "_chat_completions_url", "_chat_completions_payload",
+            "_openai_compatible_url", "_openai_compatible_request", "_openai_compatible_reply",
             "_provider_request_once",
         )
         ns.update({

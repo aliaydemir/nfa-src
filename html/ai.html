@@ -103,6 +103,7 @@
         .settings-field { margin-bottom: 18px; }
         .settings-field label { display: block; font-size: 11px; color: #888; text-transform: uppercase; margin-bottom: 5px; }
         .settings-field input, .settings-field select { width: 100%; padding: 8px 12px; background: #1a1a1a; border: 1px solid #555; border-radius: 4px; color: #d4d4d4; font-size: 13px; font-family: inherit; }
+        .settings-field select:not([hidden]) + input:not([hidden]) { margin-top: 6px; }
         .settings-field input:focus, .settings-field select:focus { outline: none; border-color: #76b900; }
         .settings-footer { padding: 15px 20px; border-top: 1px solid #3c3c3c; display: flex; gap: 10px; justify-content: flex-end; }
 
@@ -298,12 +299,14 @@
                 <input type="password" id="cfgApiKey" placeholder="sk-... or key-..." autocomplete="off">
             </div>
             <div style="margin-top: 10px;">
-                <label>Model</label>
-                <input type="text" id="cfgModelCloud" placeholder="claude-opus-5 / gpt-5.6-sol">
+                <label for="cfgModelCloud" id="cfgModelCloudLabel">Model</label>
+                <select id="cfgNvidiaModel" data-input="cfgModelCloud" onchange="chooseNvidiaModel(this)" hidden></select>
+                <input type="text" aria-label="Model ID" id="cfgModelCloud" placeholder="claude-opus-5 / gpt-5.6-sol">
             </div>
             <div style="margin-top: 10px;">
-                <label>Fallback Model</label>
-                <input type="text" id="cfgFallbackModel" placeholder="optional — scan/fallback model" autocomplete="off">
+                <label for="cfgFallbackModel" id="cfgFallbackModelLabel">Fallback Model</label>
+                <select id="cfgNvidiaFallback" data-input="cfgFallbackModel" onchange="chooseNvidiaModel(this)" hidden></select>
+                <input type="text" aria-label="Fallback model ID" id="cfgFallbackModel" placeholder="optional — scan/fallback model" autocomplete="off">
             </div>
             <div style="margin-top: 10px;">
                 <label>Search model (optional) — enables [SEARCH:] web research</label>
@@ -752,6 +755,43 @@ function updateProviderBadge(provider, model) {
     badge.textContent = `${short} on ${provider}`;
 }
 
+const NVIDIA_PRIMARY_MODEL = 'openai/openai/gpt-6.2-astra';
+const NVIDIA_FALLBACK_MODEL = 'aws/anthropic/bedrock-claude-opus-5-5';
+const NVIDIA_MODELS = [
+    [NVIDIA_PRIMARY_MODEL, 'GPT-6.2 Astra'],
+    ['openai/openai/gpt-6.2-sol', 'GPT-6.2 Sol'],
+    ['nvidia/moonshotai/kimi-k3.1-pro', 'Kimi K3.1 Pro'],
+    ['nvidia/deepseek-ai/deepseek-v4.1-flash-1017', 'DeepSeek V4.1 Flash 1017'],
+    ['gcp/google/gemini-4-argon', 'Gemini 4 Argon'],
+    ['aws/anthropic/bedrock-claude-sonnet-5-5', 'Claude Sonnet 5.5 (Bedrock)'],
+    [NVIDIA_FALLBACK_MODEL, 'Claude Opus 5.5 (Bedrock)'],
+];
+
+function renderNvidiaModelSelect(selectId, isNvidia) {
+    const select = document.getElementById(selectId);
+    const input = document.getElementById(select.dataset.input);
+    document.getElementById(input.id + 'Label').htmlFor = isNvidia ? select.id : input.id;
+    select.hidden = !isNvidia;
+    input.hidden = false;
+    if (!isNvidia) return;
+
+    const options = NVIDIA_MODELS.map(([id, name]) => new Option(name, id));
+    if (select.id === 'cfgNvidiaFallback') options.unshift(new Option('None', ''));
+    options.push(new Option('Other model…', '__custom__'));
+    select.replaceChildren(...options);
+    const known = options.some(option => option.value === input.value && option.value !== '__custom__');
+    select.value = known ? input.value : '__custom__';
+    input.hidden = known;
+}
+
+function chooseNvidiaModel(select) {
+    const input = document.getElementById(select.dataset.input);
+    const custom = select.value === '__custom__';
+    input.hidden = !custom;
+    input.value = custom ? '' : select.value;
+    if (custom) input.focus();
+}
+
 // userInitiated=true when the operator changes the provider dropdown (so we apply
 // sensible defaults); false/undefined when called from loadConfig (keep saved values).
 function onProviderChange(userInitiated) {
@@ -780,15 +820,16 @@ function onProviderChange(userInitiated) {
     } else if (provider === 'nvidia') {
         if (userInitiated || !apiUrl.value) apiUrl.value = 'https://inference-api.nvidia.com';
         apiUrl.disabled = true;
-        const primary = 'openai/openai/gpt-6.2-astra';
-        cloudModel.placeholder = primary;
-        if (userInitiated || !cloudModel.value) cloudModel.value = primary;
+        cloudModel.placeholder = 'Model ID';
+        if (userInitiated || !cloudModel.value) cloudModel.value = NVIDIA_PRIMARY_MODEL;
         if (userInitiated) {
-            document.getElementById('cfgFallbackModel').value = 'aws/anthropic/bedrock-claude-opus-5-5';
+            document.getElementById('cfgFallbackModel').value = NVIDIA_FALLBACK_MODEL;
         }
         const search = document.getElementById('cfgSearchModel');
         if (userInitiated || !search.value) search.value = 'perplexity/perplexity/sonar-pro';
     }
+    renderNvidiaModelSelect('cfgNvidiaModel', provider === 'nvidia');
+    renderNvidiaModelSelect('cfgNvidiaFallback', provider === 'nvidia');
 }
 
 async function saveSettings() {

@@ -161,6 +161,40 @@ class SearchApiFixesTests(unittest.TestCase):
 
     # ── live get-mac alignment with the cached fabric-scan parser ──
 
+    def test_live_mac_limit_keeps_local_entries_ahead_of_remote_ones(self):
+        remote = "".join(
+            "aa:bb:cc:00:%02x:%02x dev vxlan48 vlan 100 master br_default\n" % (i // 256, i % 256)
+            for i in range(400)
+        )
+        payload = remote + "aa:bb:cc:dd:ee:01 dev swp5 vlan 200 master br_default\n"
+        data = self._run_mac_parser(payload)
+        self.assertTrue(data["truncated"])
+        self.assertEqual(data["entries"][0]["interface"], "swp5")
+
+    def test_cached_mac_limit_keeps_local_entries_from_every_device(self):
+        func = extract_heredoc_function(self.api, "search_cached_tables")
+        parser = extract_stdin_python_heredoc(func)
+        with tempfile.TemporaryDirectory() as tmp:
+            tables = Path(tmp) / "monitor-results" / "fabric-tables"
+            tables.mkdir(parents=True)
+            for device in ("leaf-1", "leaf-2", "leaf-3"):
+                remote = [{"mac": "aa:bb:cc:00:%02x:%02x" % (i // 256, i % 256),
+                           "interface": "vxlan48", "vlan": "100"} for i in range(300)]
+                local = [{"mac": "00:00:00:00:00:%02x" % i, "interface": "swp%d" % i,
+                          "vlan": "10"} for i in range(1, 6)]
+                (tables / (device + ".json")).write_text(
+                    json.dumps({"mac": remote + local, "arp": []}), encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, "-", "mac", ""], input=parser, capture_output=True,
+                text=True, check=False, env=dict(os.environ, NFA_DIR=tmp),
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(result.stdout)
+        self.assertTrue(data["truncated"], data.get("error"))
+        local = [e for e in data["entries"] if not e["interface"].startswith("vxlan")]
+        self.assertEqual(len(local), 15)
+        self.assertEqual({e["device"] for e in local}, {"leaf-1", "leaf-2", "leaf-3"})
+
     def test_live_mac_parser_keeps_physical_permanent_as_static(self):
         payload = (
             "aa:bb:cc:dd:ee:01 dev swp7 vlan 100 master br_default permanent\n"
@@ -273,6 +307,43 @@ class SearchApiFixesTests(unittest.TestCase):
         # Codes without a route_codes mapping are kept as-is, not dropped.
         self.assertEqual(routes["10.8.8.8/32"]["protocol"], "F")
 
+    def test_route_age_under_a_day_is_read(self):
+        payload = (
+            "VRF default:\n"
+            "B>* 10.0.0.0/24 [20/0] via 10.1.1.1, swp1, weight 1, 01:17:51\n"
+            "C>* 10.1.1.0/31 is directly connected, swp1, 01:17:55\n"
+            "B>* 10.0.1.0/24 [20/0] via 10.1.1.1, swp1, weight 1, 01w0d01h\n"
+        )
+        routes = {r["prefix"]: r for r in self._run_route_parser(payload)["vrf_tables"]["default"]}
+        self.assertEqual(routes["10.0.0.0/24"]["age"], "01:17:51")
+        self.assertEqual(routes["10.1.1.0/31"]["age"], "01:17:55")
+        self.assertEqual(routes["10.0.1.0/24"]["age"], "01w0d01h")
+
+    def test_best_match_is_the_selected_route_not_the_first_listed(self):
+        # FRR lists the losing BGP path before the connected route that forwards.
+        payload = (
+            "VRF default:\n"
+            "B   10.99.101.0/29 [20/0] via 10.99.101.4 inactive, weight 1, 01:17:51\n"
+            "                          via 10.99.104.4, vlan2004, weight 1, 01:17:51\n"
+            "C * 10.99.101.0/29 [0/1024] is directly connected, vlan2001-v0, 01:17:55\n"
+            "C>* 10.99.101.0/29 is directly connected, vlan2001, 01:17:55\n"
+        )
+        data = self._run_route_parser(payload, "10.99.101.2")
+        best = data["best_matches"]["default"]
+        self.assertEqual(best["protocol"], "connected")
+        self.assertEqual(best["interface"], "vlan2001")
+        self.assertTrue(best["selected"])
+
+    def test_inactive_next_hop_is_shown_as_inactive(self):
+        payload = (
+            "VRF default:\n"
+            "B   10.99.101.0/29 [20/0] via 10.99.101.4 inactive, weight 1, 01:17:51\n"
+        )
+        route = self._run_route_parser(payload)["vrf_tables"]["default"][0]
+        self.assertEqual(route["nexthop"], "10.99.101.4 (inactive)")
+        self.assertEqual(route["interface"], "-")
+        self.assertFalse(route["selected"])
+
     # ── legacy trace-path nexthop VRF scoping ──
 
     def _load_find_device_by_nexthop(self):
@@ -338,6 +409,34 @@ class SearchApiFixesTests(unittest.TestCase):
         # leaf-1 has no LLDP section; leaf-10 must NOT be borrowed for it.
         port_neighbors = {"leaf-10": {"swp31": "spine-1", "swp32": "spine-2"}}
         self.assertEqual(build_host_set(all_data, port_neighbors), set())
+
+    def test_build_host_set_does_not_take_an_mlag_peer_for_a_host(self):
+        build_host_set = self._load_build_host_set()
+        all_data = {
+            "border-1": {"bonds": {"peerlink": ["swp31", "swp32"], "bond_fw": ["swp10"]}},
+            "border-2": {"bonds": {"peerlink": ["swp31", "swp32"]}},
+        }
+        port_neighbors = {
+            "border-1": {"swp31": "border-2", "swp32": "border-2", "swp10": "fw-1"},
+            "border-2": {"swp31": "border-1", "swp32": "border-1"},
+        }
+        self.assertEqual(build_host_set(all_data, port_neighbors), {"fw-1"})
+
+    def test_bond_peers_are_only_peerlink_neighbors(self):
+        func = extract_heredoc_function(self.api, "trace_path_ip")
+        source = extract_stdin_python_heredoc(func)
+        namespace = {}
+        exec(extract_python_def(source, "build_bond_peers"), namespace)
+        all_data = {
+            "leaf-1": {"bonds": {"peerlink": "swp49 swp50", "uplink": ["swp51"]}},
+            "leaf-2": {"bonds": {}},
+            "spine-1": {"bonds": {}},
+        }
+        port_neighbors = {"leaf-1": {"swp49": "leaf-2", "swp51": "spine-1", "swp1": "srv-1"}}
+        self.assertEqual(
+            namespace["build_bond_peers"](all_data, port_neighbors),
+            {"leaf-1": {"leaf-2"}, "leaf-2": {"leaf-1"}},
+        )
 
     def test_build_host_set_exact_match_still_finds_hosts(self):
         build_host_set = self._load_build_host_set()

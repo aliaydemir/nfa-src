@@ -202,7 +202,7 @@ collect_device_data() {
             printf "%s\n" "$_vrf_output"
         fi
         echo "===IFACEVRF==="
-        for i in /sys/class/net/vlan*/master /sys/class/net/eth*/master; do
+        for i in /sys/class/net/*/master; do
             n=$(basename $(dirname $i) 2>/dev/null)
             m=$(readlink $i 2>/dev/null | xargs basename 2>/dev/null)
             [ -n "$m" ] && echo "$n $m"
@@ -323,6 +323,8 @@ for line in sections.get('IFACEVRF', []):
         iface_vrf[parts[0]] = parts[1]
 
 # Parse ARP
+NEIGHBOR_STATES = ('REACHABLE', 'STALE', 'DELAY', 'PROBE', 'FAILED',
+                   'PERMANENT', 'NOARP', 'INCOMPLETE')
 arp_entries = []
 for line in sections.get('ARP', []):
     if not line.strip():
@@ -335,8 +337,9 @@ for line in sections.get('ARP', []):
     for i, p in enumerate(parts):
         if p == 'dev' and i+1 < len(parts): iface = parts[i+1]
         if p == 'lladdr' and i+1 < len(parts): mac = parts[i+1]
-    if parts[-1] in ['REACHABLE', 'STALE', 'DELAY', 'PROBE', 'FAILED', 'PERMANENT']:
-        state = parts[-1]
+    # The state is not always the last word: "PERMANENT proto zebra",
+    # "extern_learn NOARP proto zebra".
+    state = next((p for p in reversed(parts) if p in NEIGHBOR_STATES), '')
     if mac and not re.search(r'-v\d+$', iface):
         vrf = iface_vrf.get(iface, 'default')
         arp_entries.append({'ip': ip_addr, 'mac': mac, 'interface': iface, 'vrf': vrf, 'state': state})
@@ -554,8 +557,8 @@ result = {
     'lldp': [],  # Skip LLDP for now to keep it simple
     '_collection': {
         'status': 'current',
-        'checked_at': datetime.now().isoformat(),
-        'last_success': datetime.now().isoformat(),
+        'checked_at': datetime.now().astimezone().isoformat(),
+        'last_success': datetime.now().astimezone().isoformat(),
         'error': None,
         'address': address,
     },
@@ -732,10 +735,10 @@ if collection.get('status') == 'unavailable' and not any(
     raise ValueError('BMC-only cache has no last-known-good fabric snapshot')
 last_success = collection.get('last_success') or collection.get('checked_at')
 if not last_success:
-    last_success = datetime.fromtimestamp(os.path.getmtime(source)).isoformat()
+    last_success = datetime.fromtimestamp(os.path.getmtime(source)).astimezone().isoformat()
 collection.update({
     'status': 'stale',
-    'checked_at': datetime.now().isoformat(),
+    'checked_at': datetime.now().astimezone().isoformat(),
     'last_success': last_success,
     'error': reason,
 })
@@ -761,7 +764,7 @@ from datetime import datetime
 
 inventory_file, status_dir, staged_dir, output_dir, summary_file = sys.argv[1:6]
 summary = {
-    'timestamp': datetime.now().isoformat(),
+    'timestamp': datetime.now().astimezone().isoformat(),
     'complete': True,
     'status_counts': {'current': 0, 'stale': 0, 'unavailable': 0},
     'devices': [],

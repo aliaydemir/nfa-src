@@ -252,6 +252,9 @@ if parse_candidates and parsed_count == 0:
     print(json.dumps({"success": False, "error": "Unable to parse MAC table response"}))
 else:
     limit = 200
+    # The page hides remote EVPN entries (vxlan), which usually outnumber
+    # the local ones; rank local entries first so the limit cannot drop them.
+    entries.sort(key=lambda entry: entry["interface"].startswith("vxlan"))
     returned = entries[:limit]
     print(json.dumps({
         "success": True,
@@ -380,8 +383,11 @@ for line in arp_lines:
     if not iface:
         malformed_count += 1
         continue
-    if parts[-1] in ["REACHABLE", "STALE", "DELAY", "PROBE", "FAILED", "PERMANENT"]:
-        state = parts[-1]
+    # The state is not always the last word: "PERMANENT proto zebra",
+    # "extern_learn NOARP proto zebra".
+    state = next((p for p in reversed(parts) if p in (
+        "REACHABLE", "STALE", "DELAY", "PROBE", "FAILED",
+        "PERMANENT", "NOARP", "INCOMPLETE")), "")
 
     # FAILED/INCOMPLETE neighbor rows legitimately have no MAC and are not
     # useful search results, but they are not parser failures.
@@ -643,6 +649,7 @@ for line in output.strip().split('\n'):
         route_match_simple = re.match(r'^([A-Za-z])([>*\s]+)\s*(\d+\.\d+\.\d+\.\d+(?:/\d+)?)\s+', line)
         if route_match_simple:
             code = route_match_simple.group(1)
+            flags = route_match_simple.group(2)
             prefix = route_match_simple.group(3)
             ad = "0"
             metric = "0"
@@ -650,6 +657,7 @@ for line in output.strip().split('\n'):
             continue
     else:
         code = route_match.group(1)
+        flags = route_match.group(2)
         prefix = route_match.group(3)
         ad = route_match.group(4)  # Administrative distance
         metric = route_match.group(5)
@@ -664,7 +672,8 @@ for line in output.strip().split('\n'):
     age = ""
     
     # Parse "via X, interface, ..." or "is directly connected, interface"
-    via_match = re.search(r'via\s+(\S+),\s*(\S+)', line)
+    # An unusable next hop has no interface: "via 10.0.0.4 inactive, weight 1".
+    via_match = re.search(r'via\s+([^\s,]+)(\s+inactive)?,\s*(\S+)', line)
     if via_match:
         nh = via_match.group(1)
         # Skip IPv6 link-local as nexthop, use interface instead
@@ -672,7 +681,10 @@ for line in output.strip().split('\n'):
             nexthop = "link-local"
         else:
             nexthop = nh.rstrip(',')
-        iface = via_match.group(2).rstrip(',')
+        if via_match.group(2):
+            nexthop += " (inactive)"
+        else:
+            iface = via_match.group(3).rstrip(',')
     
     connected_match = re.search(r'directly connected,\s*(\S+)', line)
     if connected_match:
@@ -683,8 +695,8 @@ for line in output.strip().split('\n'):
     if 'unreachable' in line:
         nexthop = "unreachable"
     
-    # Extract age if present (e.g., 01w6d20h)
-    age_match = re.search(r',\s*(\d+[wdhms]\d*[wdhms]*\d*[wdhms]*)$', line)
+    # Extract age if present (01w6d20h, or 01:17:51 for a route under a day old)
+    age_match = re.search(r',\s*(\d+[wdhms]\d*[wdhms]*\d*[wdhms]*|\d{2}:\d{2}:\d{2})$', line)
     if age_match:
         age = age_match.group(1)
     
@@ -705,7 +717,10 @@ for line in output.strip().split('\n'):
         "ad": ad,
         "metric": metric,
         "age": age or "-",
-        "ecmp": 1  # ECMP path count
+        "ecmp": 1,  # ECMP path count
+        # FRR marks the route it selected with ">" and the one in the FIB with "*".
+        "selected": ">" in flags,
+        "installed": "*" in flags,
     }
     
     if current_vrf not in vrf_data:
@@ -733,16 +748,19 @@ except ipaddress.AddressValueError:
 if search_ip is not None:
     for vrf, routes in vrf_data.items():
         best_route = None
-        best_prefixlen = -1
+        best_rank = (-1, False, False)
         for route in routes:
             try:
                 network = ipaddress.IPv4Network(route['prefix'], strict=False)
             except (ipaddress.AddressValueError, ipaddress.NetmaskValueError, KeyError, ValueError):
                 continue
-            if search_ip in network and network.prefixlen > best_prefixlen:
+            # Among equally long prefixes the selected, installed route is
+            # the one that forwards; a losing BGP path may be listed first.
+            rank = (network.prefixlen, bool(route.get('selected')), bool(route.get('installed')))
+            if search_ip in network and rank > best_rank:
                 best_route = dict(route)
                 best_route['vrf'] = vrf
-                best_prefixlen = network.prefixlen
+                best_rank = rank
         if best_route is None:
             best_route = {
                 'prefix': 'No Route',
@@ -1424,6 +1442,7 @@ def prefix_match(ip, prefix):
 
 try:
     vrfs_found = set()
+    loopback_owned = False
     
     if os.path.exists(tables_dir):
         for filename in os.listdir(tables_dir):
@@ -1435,24 +1454,34 @@ try:
                 with open(filepath) as f:
                     data = json.load(f)
                 
+                # A switch loopback is reported by its owner. EVPN also
+                # installs it as a neighbor on every other VTEP (L3 VNI
+                # next hop), which says nothing about where it lives.
+                if search_ip in (data.get('loopbacks') or []):
+                    loopback_owned = True
+
                 # Check ARP entries
                 for arp in data.get('arp', []):
                     if arp.get('ip') == search_ip:
                         vrf = arp.get('vrf', 'default')
                         vrfs_found.add(vrf if vrf else 'default')
                 
-                # Check routes for connected networks
+                # Check routes for connected networks. A default route
+                # (mgmt has a kernel one) matches every address and is not
+                # a connected subnet.
                 routes = data.get('routes', {})
                 for vrf, vrf_routes in routes.items():
                     for route in vrf_routes:
                         prefix = route.get('prefix', '')
                         protocol = route.get('protocol', '')
                         if protocol in ['kernel', 'connected', 'local']:
-                            if prefix and prefix_match(search_ip, prefix) >= 0:
+                            if prefix and prefix_match(search_ip, prefix) > 0:
                                 vrfs_found.add(vrf)
             except:
                 pass
     
+    if loopback_owned:
+        vrfs_found = {'default'}
     result_vrfs = sorted(list(vrfs_found)) if vrfs_found else []
     # Sort: mgmt at the end so tenant/production VRFs get selected first
     def vrf_sort_key(v):
@@ -1824,6 +1853,9 @@ def build_host_set(all_data, port_neighbors):
     A neighbor on a bond port = host. A neighbor on a non-bond port = fabric switch.
     """
     hosts = set()
+    # A scanned switch is never a host: an MLAG peer sits on the peerlink
+    # bond, and counting it as one removes both peers from the fabric graph.
+    fabric_devices = {key.split(' ')[0] for key in all_data}
     
     for device_key, data in all_data.items():
         device_base = device_key.split(' ')[0] if ' ' in device_key else device_key
@@ -1855,10 +1887,39 @@ def build_host_set(all_data, port_neighbors):
         
         # Any LLDP neighbor on a bond port = host
         for port, neighbor in device_ports.items():
-            if port in bond_ports:
+            if port in bond_ports and neighbor not in fabric_devices:
                 hosts.add(neighbor)
     
     return hosts
+
+def build_bond_peers(all_data, port_neighbors):
+    """MLAG peers: scanned switches that face each other over a peerlink bond.
+
+    They are same-tier neighbors, not uplinks, so neither the tier walk nor
+    the transit layers may climb through them. Only a bond named like a
+    peerlink qualifies; a bonded uplink to a spine stays an ordinary link.
+    """
+    fabric_devices = {key.split(' ')[0] for key in all_data}
+    peers = {}
+    for device_key, data in all_data.items():
+        device = device_key.split(' ')[0]
+        ports = port_neighbors.get(device) or {}
+        bonds = data.get('bonds') or {}
+        if not isinstance(bonds, dict):
+            continue
+        for bond_name, members in bonds.items():
+            if 'peer' not in str(bond_name).lower():
+                continue
+            if isinstance(members, str):
+                members = members.split()
+            if not isinstance(members, list):
+                continue
+            for member in members:
+                neighbor = ports.get(member)
+                if neighbor and neighbor in fabric_devices and neighbor != device:
+                    peers.setdefault(device, set()).add(neighbor)
+                    peers.setdefault(neighbor, set()).add(device)
+    return peers
 
 def determine_tiers(neighbors, hosts):
     """Determine Clos tiers using degree-based leaf identification + BFS.
@@ -2095,7 +2156,17 @@ try:
             invalid_rows=lldp_quality['invalid_rows'],
         )
     known_hosts = build_host_set(all_data, lldp_port_neighbors)
-    device_tiers = determine_tiers(lldp_neighbors, known_hosts)
+    # Only switches are scanned, so an LLDP neighbor without a snapshot is an
+    # endpoint (routed GPU server, firewall) even when it is not on a bond.
+    scanned_devices = {base(key) for key in all_data}
+    known_hosts |= {device for device in lldp_neighbors
+                    if device not in scanned_devices}
+    bond_peers = build_bond_peers(all_data, lldp_port_neighbors)
+    device_tiers = determine_tiers(
+        {device: nbrs - bond_peers.get(device, set())
+         for device, nbrs in lldp_neighbors.items()},
+        known_hosts,
+    )
     
     # ─── Find device by IP (prefer leaf tier) ───
     
@@ -2107,8 +2178,26 @@ try:
             if base(d) == b: return t
         return 999
     
+    def loopback_owners(ip):
+        return [hostname for hostname in sorted(all_data)
+                if ip in (all_data[hostname].get('loopbacks') or [])]
+
+    def fabric_degree(hostname):
+        return len([n for n in lldp_neighbors.get(base(hostname), set())
+                    if n not in known_hosts])
+
     def find_device_prefer_leaf(ip, prefer_vrf=None, require_vrf=False,
                                 allow_route_fallback=True):
+        # A switch loopback/VTEP address belongs to the switch that reports
+        # it on lo (default VRF). EVPN installs the same address as a
+        # neighbor on every other VTEP, so ARP evidence would pick whichever
+        # device sorts first instead of the owner.
+        owners = loopback_owners(ip)
+        if owners:
+            if require_vrf and prefer_vrf and prefer_vrf != 'default':
+                return None, None
+            owners.sort(key=lambda h: (fabric_degree(h), base(h), h))
+            return owners[0], 'default'
         candidates = []
         for hostname in sorted(all_data):
             data = all_data[hostname]
@@ -2125,7 +2214,7 @@ try:
                     has_connected = False
                     for route in data.get('routes', {}).get(v, []):
                         if route.get('protocol') in ('connected', 'kernel', 'local'):
-                            if route.get('prefix') and prefix_match(ip, route['prefix']) >= 0:
+                            if route.get('prefix') and prefix_match(ip, route['prefix']) > 0:
                                 has_connected = True
                                 break
                     is_local = 0 if has_connected else 1
@@ -2144,7 +2233,7 @@ try:
                     vr = data.get('routes', {}).get(v, [])
                     for r in vr:
                         if r.get('protocol') in ['kernel', 'connected', 'local']:
-                            if r.get('prefix') and prefix_match(ip, r['prefix']) >= 0:
+                            if r.get('prefix') and prefix_match(ip, r['prefix']) > 0:
                                 b = base(hostname)
                                 fab_degree = len([n for n in lldp_neighbors.get(b, set())
                                                  if n not in known_hosts])
@@ -2218,11 +2307,16 @@ try:
             b = base(d)
             return any(base(k) == b for k in all_data)
         
+        #   - NOT its MLAG peer (same tier, reached over the peerlink)
+        src_peers = bond_peers.get(base(src_device), set())
+        dst_peers = bond_peers.get(base(dst_device), set())
         src_spines = sorted([d for d in src_nbrs
                             if d not in known_hosts and get_tier(d) != -1
+                            and d not in src_peers
                             and d != dst_device and is_fabric_device(d)])
         dst_spines = sorted([d for d in dst_nbrs
                             if d not in known_hosts and get_tier(d) != -1
+                            and d not in dst_peers
                             and d != src_device and is_fabric_device(d)])
 
         # A layer is only on-path when both leaf sides have an active LLDP
@@ -2261,7 +2355,38 @@ try:
             if src_spines:
                 layers.append({"tier": 1, "devices": src_spines, "label": "Spine"})
             if not cores:
-                return []
+                # One side hangs off the layer above the other side's spines
+                # (a border leaf on the super spines):
+                # leaf → spines → super spines → border, no third layer.
+                if base(dst_device) in {base(d) for d in src_nbrs}:
+                    return []
+                src_side = sorted(s for s in src_spines
+                                  if get_lldp_neighbors(s) & dst_spines_set)
+                dst_side = sorted(d for d in dst_spines
+                                  if get_lldp_neighbors(d) & set(src_spines))
+                if not src_side or not dst_side:
+                    return []
+
+                # The upper layer is the one with no host-facing switch
+                # below it apart from the two ends of this segment.
+                ends = ({base(src_device), base(dst_device)}
+                        | src_peers | dst_peers)
+
+                def serves_leaves(devices):
+                    return any(
+                        get_lldp_neighbors(n) & known_hosts
+                        for d in devices for n in get_lldp_neighbors(d)
+                        if n not in ends and n not in known_hosts
+                    )
+
+                src_lower, dst_lower = serves_leaves(src_side), serves_leaves(dst_side)
+
+                def attachment_layer(devices, upper):
+                    return {"tier": 2 if upper else 1, "devices": devices,
+                            "label": "Core" if upper else "Spine"}
+
+                return [attachment_layer(src_side, dst_lower and not src_lower),
+                        attachment_layer(dst_side, src_lower and not dst_lower)]
             layers.append({"tier": 2, "devices": sorted(cores), "label": "Core"})
             if dst_spines and dst_spines != src_spines:
                 layers.append({"tier": 1, "devices": dst_spines, "label": "Spine"})
@@ -2282,6 +2407,10 @@ try:
         source_ip, vrf_hint, require_vrf=bool(vrf_hint)
     )
     if not source_leaf:
+        if loopback_owners(source_ip):
+            emit_trace_error(
+                f"Source IP {source_ip} is a switch loopback in VRF default, not in VRF {vrf_hint}."
+            )
         emit_trace_error(f"Source IP {source_ip} not found in any device.")
 
     # VRF resolution starts with the source. Destination lookup must use the
@@ -2295,10 +2424,13 @@ try:
     # any device and that's OK.
     destination_vrfs = set()
     connected_destination_vrfs = set()
+    destination_is_loopback = bool(loopback_owners(dest_ip))
+    if destination_is_loopback:
+        destination_vrfs.add('default')
     for hn in sorted(all_data):
         dd = all_data[hn]
         for arp in dd.get('arp', []):
-            if arp.get('ip') == dest_ip:
+            if arp.get('ip') == dest_ip and not destination_is_loopback:
                 destination_vrfs.add(arp.get('vrf', 'default') or 'default')
         for route_vrf, routes in dd.get('routes', {}).items():
             for route in routes:
@@ -3114,6 +3246,14 @@ try:
     warnings = sorted(set(warnings))
     expected_device_count = len(summary_devices) if summary_devices else candidate_file_count
     limit = 500
+    # The page hides remote EVPN entries (vxlan), which usually outnumber the
+    # local ones; rank local entries first so the limit cannot drop them. The
+    # device order also keeps a truncated view the same between requests
+    # (os.listdir order is arbitrary).
+    entries.sort(key=lambda entry: (
+        str(entry.get('interface') or '').startswith('vxlan'),
+        str(entry.get('device') or ''),
+    ))
     returned = entries[:limit]
     print(json.dumps({
         "success": True,

@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""What fabric-scan.sh records about neighbors: VRF, state and scan time."""
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+FABRIC_SCAN = (SCRIPT_DIR / "fabric-scan.sh").read_text(encoding="utf-8")
+
+
+def fabric_scan_parser():
+    """The device parser fabric-scan.sh pipes into python3."""
+    start = FABRIC_SCAN.index('"$hostname" "$ip" <<\'PYEOF\'\n')
+    start = FABRIC_SCAN.index("\n", start) + 1
+    return FABRIC_SCAN[start:FABRIC_SCAN.index("\nPYEOF", start)]
+
+
+RAW = "\n".join((
+    "===ARP===",
+    "10.99.110.2 dev swp11 lladdr aa:bb:cc:00:00:01 REACHABLE",
+    "10.1.1.1 dev vlan10 lladdr aa:bb:cc:00:00:02 PERMANENT proto zebra",
+    "10.0.0.2 dev vlan4001_l3 lladdr aa:bb:cc:00:00:03 extern_learn NOARP proto zebra",
+    "10.2.2.2 dev bond7 lladdr aa:bb:cc:00:00:04 STALE",
+    "10.3.3.3 dev swp1 lladdr aa:bb:cc:00:00:05 REACHABLE",
+    "===VRFMAP===",
+    "Name              Table",
+    "-----------------------",
+    "mgmt              1001",
+    "edge              1002",
+    "red               1003",
+    "===IFACEVRF===",
+    "swp11 edge",
+    "vlan10 red",
+    "vlan4001_l3 red",
+    "bond7 red",
+    "swp1 br_default",
+    "swp49 peerlink",
+)) + "\n"
+
+
+def scan(raw=RAW):
+    with tempfile.TemporaryDirectory() as tmp:
+        raw_file, output = Path(tmp) / "raw", Path(tmp) / "out.json"
+        raw_file.write_text(raw, encoding="utf-8")
+        subprocess.run(
+            [sys.executable, "-c", fabric_scan_parser(), str(raw_file),
+             str(output), "leaf1", "192.0.2.1"],
+            check=True, capture_output=True, text=True, timeout=30)
+        return json.loads(output.read_text())
+
+
+class NeighborVrfTests(unittest.TestCase):
+    def test_every_interface_reports_its_master(self):
+        # A routed switch port or a bond can sit in a VRF just like an SVI.
+        self.assertIn("for i in /sys/class/net/*/master; do", FABRIC_SCAN)
+        self.assertNotIn("/sys/class/net/vlan*/master", FABRIC_SCAN)
+
+    def test_routed_port_and_bond_keep_their_vrf(self):
+        by_ip = {entry["ip"]: entry for entry in scan()["arp"]}
+        self.assertEqual(by_ip["10.99.110.2"]["vrf"], "edge")
+        self.assertEqual(by_ip["10.2.2.2"]["vrf"], "red")
+        self.assertEqual(by_ip["10.1.1.1"]["vrf"], "red")
+
+    def test_bridge_and_bond_members_are_not_vrfs(self):
+        by_ip = {entry["ip"]: entry for entry in scan()["arp"]}
+        self.assertEqual(by_ip["10.3.3.3"]["vrf"], "default")
+
+
+class NeighborStateTests(unittest.TestCase):
+    def test_state_is_read_wherever_it_stands_on_the_line(self):
+        by_ip = {entry["ip"]: entry["state"] for entry in scan()["arp"]}
+        self.assertEqual(by_ip["10.99.110.2"], "REACHABLE")
+        self.assertEqual(by_ip["10.1.1.1"], "PERMANENT")
+        self.assertEqual(by_ip["10.0.0.2"], "NOARP")
+
+
+class ScanTimeTests(unittest.TestCase):
+    def test_collection_times_carry_their_utc_offset(self):
+        # A browser in another time zone reads an offset-less time as its own.
+        collection = scan()["_collection"]
+        for field in ("checked_at", "last_success"):
+            with self.subTest(field=field):
+                self.assertIsNotNone(datetime.fromisoformat(collection[field]).tzinfo)
+
+    def test_no_writer_leaves_the_offset_out(self):
+        self.assertNotIn("datetime.now().isoformat()", FABRIC_SCAN)
+
+
+if __name__ == "__main__":
+    unittest.main()

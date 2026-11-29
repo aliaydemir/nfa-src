@@ -1559,6 +1559,13 @@ publish the archive and its checksum before the new `VERSION` file: the web
 UI's update notice follows `VERSION`, and an operator who fetches the archive
 too early gets the image that is already running.
 
+Builds that publish the same archive coordinate through
+`~/.local/state/nfa-build-docker/nfa-<arch>.tar.gz.publish.flock`. Keep this
+file in place between builds. The operating system releases the lock when
+its holders exit. When switching from a checkout that keeps the lock beside
+the archive, let its builds finish and update any automation that locks the
+archive to use the new path before starting another build.
+
 Before an image is released, check it once on a Cumulus switch. The check
 needs the switch's TCP/80 and the console port, so no NFA container may be
 running there. Copy the archive and `docker/test-mgmt-vrf-switch.sh` to the

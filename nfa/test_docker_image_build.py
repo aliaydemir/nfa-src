@@ -43,9 +43,10 @@ class ArchivePublicationTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.archive = self.root / 'nfa-amd64.tar.gz'
         self.checksum = self.archive.with_name(self.archive.name + '.sha256')
+        self.state = self.root / '.local/state/nfa-build-docker'
         self.bin = self.root / 'bin'
         self.bin.mkdir()
-        for name in ('mktemp', 'rm', 'chmod', 'du', 'awk', 'gzip', 'ln', 'mv'):
+        for name in ('mktemp', 'rm', 'chmod', 'du', 'awk', 'gzip', 'ln', 'mv', 'mkdir'):
             (self.bin / name).symlink_to(shutil.which(name))
         lock_tool = 'flock' if shutil.which('flock') else 'perl'
         (self.bin / lock_tool).symlink_to(shutil.which(lock_tool))
@@ -63,10 +64,11 @@ class ArchivePublicationTests(unittest.TestCase):
         name = 'sha256sum' if shutil.which('sha256sum') else 'shasum'
         (self.bin / name).symlink_to(shutil.which(name))
 
-    def run_export(self, save_rc=0):
+    def run_export(self, save_rc=0, archive=None):
         return subprocess.run([shutil.which('bash'), '-c',
             'set -euo pipefail\nGREEN= YELLOW= NC= IMAGE_NAME=nfa IMAGE_TAG=latest VERSION=0.1.0\n' + EXPORT_STEP],
-            env=dict(os.environ, PATH=str(self.bin), OUTPUT_FILE=str(self.archive),
+            env=dict(os.environ, PATH=str(self.bin), HOME=str(self.root),
+                     XDG_STATE_HOME=str(self.root / 'custom-state'), OUTPUT_FILE=str(archive or self.archive),
                      IMAGE_BYTES=str(self.input), SAVE_ARGS=str(self.root / 'args'), SAVE_RC=str(save_rc)),
             capture_output=True, text=True, timeout=20)
 
@@ -78,6 +80,19 @@ class ArchivePublicationTests(unittest.TestCase):
         digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
         self.assertEqual(self.checksum.read_text(), f'{digest}  {self.archive.name}\n')
         self.assertIn('nfa:latest nfa:0.1.0', (self.root / 'args').read_text())
+        self.assertTrue((self.state / 'nfa-amd64.tar.gz.publish.flock').is_file())
+        self.assertEqual(self.state.stat().st_uid, os.getuid())
+        self.assertEqual(self.state.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(list(self.root.glob('*.publish.flock')), [])
+
+    def test_unavailable_lock_directory_keeps_previous_pair(self):
+        self.checksum_tool()
+        self.archive.write_bytes(b'previous archive')
+        self.checksum.write_text('previous checksum')
+        (self.root / '.local').touch()
+        self.assertNotEqual(self.run_export().returncode, 0)
+        self.assertEqual(self.archive.read_bytes(), b'previous archive')
+        self.assertEqual(self.checksum.read_text(), 'previous checksum')
 
     def test_failed_export_or_hash_keeps_previous_verified_pair(self):
         self.archive.write_bytes(b'previous archive')
@@ -119,8 +134,9 @@ class ArchivePublicationTests(unittest.TestCase):
 
     def test_next_build_can_publish_after_lock_holder_is_killed(self):
         self.checksum_tool()
-        lock_step = EXPORT_STEP[EXPORT_STEP.index("exec 9>>"):EXPORT_STEP.index('if [[ -d "$OUTPUT_FILE"')]
-        lock_path = self.archive.with_name(self.archive.name + '.publish.flock')
+        lock_step = EXPORT_STEP[EXPORT_STEP.index("publish_state_dir="):EXPORT_STEP.index('if [[ -d "$OUTPUT_FILE"')]
+        lock_path = self.state / (self.archive.name + '.publish.flock')
+        arm_archive = self.root / 'nfa-arm64.tar.gz'
         for lock_tool in ('flock', 'perl'):
             if not shutil.which(lock_tool):
                 continue
@@ -130,7 +146,7 @@ class ArchivePublicationTests(unittest.TestCase):
                 (self.bin / lock_tool).symlink_to(shutil.which(lock_tool))
                 with subprocess.Popen(
                     [shutil.which('bash'), '-ec', lock_step + '\necho locked\nread -r line'],
-                    env=dict(os.environ, PATH=str(self.bin), OUTPUT_FILE=str(self.archive)),
+                    env=dict(os.environ, PATH=str(self.bin), HOME=str(self.root), archive_name=self.archive.name),
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                 ) as holder:
                     try:
@@ -138,6 +154,10 @@ class ArchivePublicationTests(unittest.TestCase):
                         self.assertEqual(holder.stdout.readline(), 'locked\n')
                         with lock_path.open('a') as probe, self.assertRaises(BlockingIOError):
                             fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        result = self.run_export(archive=arm_archive)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(gzip.decompress(arm_archive.read_bytes()), ARCHIVE)
+                        self.assertTrue((self.state / 'nfa-arm64.tar.gz.publish.flock').is_file())
                     finally:
                         holder.kill()
                         holder.wait(timeout=5)

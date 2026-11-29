@@ -85,7 +85,9 @@ fi
 # archive changes, so an interrupted publication never advertises a stale sum.
 # The lock follows the open file description. Keep its inode across builds:
 # concurrent waiters and new publishers must always lock the same file.
-exec 9>>"${OUTPUT_FILE}.publish.flock"
+publish_state_dir="$HOME/.local/state/nfa-build-docker"
+mkdir -p -m 700 "$publish_state_dir"
+exec 9>>"$publish_state_dir/$archive_name.publish.flock"
 if command -v flock >/dev/null; then
     flock -x 9
 else

@@ -1946,7 +1946,7 @@ def generate_hardware_html(collection_unavailable=False):
             const rows = [
                 ['CPU Temperature', fmtNum(d.cpu_temp, '°C')],
                 ['ASIC Temperature', fmtNum(d.asic_temp, '°C')],
-                ['Memory Usage', fmtNum(d.memory, '%')],
+                ['Memory Usage', fmtNum(typeof d.memory === 'number' ? Math.round(d.memory * 10) / 10 : d.memory, '%')],
                 ['CPU Load (raw)', fmtNum(d.load_raw)],
                 ['CPU Load (per core)', d.load_per_core === null || d.load_per_core === undefined
                     ? '—' : hwEsc(d.load_per_core) + '/core' + (d.cores ? ' (' + hwEsc(d.cores) + ' cores)' : '')],

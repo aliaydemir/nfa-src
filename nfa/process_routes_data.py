@@ -600,12 +600,15 @@ class RoutesAnalyzer:
                      "vrf-disappeared": "VRF disappeared"}.get(kind, kind)
             event_html.append(
                 "<tr data-devices='%s'>"
-                "<td data-sort='%d'>%s</td><td>%s</td>"
+                # data-filter: the column funnel lists the time, not the
+                # epoch the column sorts by.
+                "<td data-sort='%d' data-filter='%s'>%s</td><td>%s</td>"
                 "<td class='mono'>%s</td><td>%s</td>"
                 "<td data-sort='%d'>%s</td><td data-sort='%d'>%s</td></tr>" % (
                     html.escape(str(event.get("host") or "").lower(),
                                 quote=True),
                     int(event.get("ts") or 0),
+                    html.escape(_iso(event.get("ts")), quote=True),
                     html.escape(_iso(event.get("ts"))),
                     html.escape(str(event.get("host") or "")),
                     html.escape(str(event.get("vrf") or "")),

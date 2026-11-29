@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>..::LLDPQ::..</title>
-    <link rel="shortcut icon" href="/png/favicon.ico">
+    <title>NFA</title>
+    <link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
     <script src="/css/auth.js"></script>
     <script src="/css/jszip.min.js"></script>
     <script src="/css/ui-dialogs.js"></script>
@@ -1192,7 +1192,7 @@
 
         // Initialize
         window.onload = async () => {
-            const ok = await LLDPqAuth.check();
+            const ok = await NFAAuth.check();
             if (!ok) return;
             listFiles();
             applyRoleAwareControls();

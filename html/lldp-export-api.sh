@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Public LLDP wiring-results export (JSON / CSV).
 # Served at /lldp_results/export_json and /lldp_results/export_csv; the format
-# is selected by the LLDPQ_EXPORT_FORMAT fastcgi param set in the nginx site.
+# is selected by the NFA_EXPORT_FORMAT fastcgi param set in the nginx site.
 #
 # DELIBERATELY UNAUTHENTICATED (no auth-guard.sh): both endpoints are derived
 # views of /lldp_results.ini, which nginx already serves statically without a
@@ -34,7 +34,7 @@ case "${REQUEST_METHOD:-GET}" in
     *) json_error "405 Method Not Allowed" "GET method required" ;;
 esac
 
-FORMAT="${LLDPQ_EXPORT_FORMAT:-json}"
+FORMAT="${NFA_EXPORT_FORMAT:-json}"
 case "$FORMAT" in
     json|csv) ;;
     *) json_error "500 Internal Server Error" "Unsupported export format" ;;
@@ -55,18 +55,18 @@ fi
 
 # Load allowlisted config data through the fixed, root-owned parser.  A partial
 # upgrade must fail explicitly instead of guessing paths.
-LLDPQ_CONFIG_HELPER="${LLDPQ_CONFIG_HELPER:-/usr/local/bin/lldpq-config}"
-if [[ ! -x "$LLDPQ_CONFIG_HELPER" ]]; then
-    json_error "500 Internal Server Error" "LLDPq runtime configuration is unavailable"
+NFA_CONFIG_HELPER="${NFA_CONFIG_HELPER:-/usr/local/bin/nfa-config}"
+if [[ ! -x "$NFA_CONFIG_HELPER" ]]; then
+    json_error "500 Internal Server Error" "NFA runtime configuration is unavailable"
 fi
-if ! LLDPQ_CONFIG_ASSIGNMENTS=$("$LLDPQ_CONFIG_HELPER" --require-config \
-    --require-key LLDPQ_DIR --require-key WEB_ROOT 2>/dev/null); then
-    json_error "500 Internal Server Error" "LLDPq runtime configuration is unavailable"
+if ! NFA_CONFIG_ASSIGNMENTS=$("$NFA_CONFIG_HELPER" --require-config \
+    --require-key NFA_DIR --require-key WEB_ROOT 2>/dev/null); then
+    json_error "500 Internal Server Error" "NFA runtime configuration is unavailable"
 fi
-if ! eval "$LLDPQ_CONFIG_ASSIGNMENTS"; then
-    json_error "500 Internal Server Error" "LLDPq runtime configuration is invalid"
+if ! eval "$NFA_CONFIG_ASSIGNMENTS"; then
+    json_error "500 Internal Server Error" "NFA runtime configuration is invalid"
 fi
-unset LLDPQ_CONFIG_ASSIGNMENTS
+unset NFA_CONFIG_ASSIGNMENTS
 
 REPORT_FILE="$WEB_ROOT/lldp_results.ini"
 if [[ ! -r "$REPORT_FILE" ]]; then
@@ -81,9 +81,9 @@ fi
 P2P_DESIGN_FILE="$WEB_ROOT/monitor-results/active-p2p.json"
 LOCATION_DESIGN_FILE="$WEB_ROOT/monitor-results/active-locations.json"
 ALIAS_FILE="$WEB_ROOT/display-aliases.json"
-AI_STATE_DIR="${AI_STATE_DIR:-/var/lib/lldpq/ai}"
+AI_STATE_DIR="${AI_STATE_DIR:-/var/lib/nfa/ai}"
 export REPORT_FILE P2P_DESIGN_FILE LOCATION_DESIGN_FILE ALIAS_FILE AI_STATE_DIR FORMAT P2P_ALIASES
-PYTHONPATH="$LLDPQ_DIR:$WEB_ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PYTHON'
+PYTHONPATH="$NFA_DIR:$WEB_ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PYTHON'
 import json
 import os
 import re
@@ -181,7 +181,7 @@ except (LLDPReportError, OSError, UnicodeError) as exc:
     raise SystemExit(0)
 
 created = lldp_export.created_stamp(report)
-common = [NO_STORE, f"X-LLDPQ-Report-Created: {created}"]
+common = [NO_STORE, f"X-NFA-Report-Created: {created}"]
 
 try:
     if os.environ.get("FORMAT") == "csv":

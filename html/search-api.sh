@@ -8,34 +8,34 @@ require_auth
 # Load allowlisted config data through the fixed, root-owned parser.  A partial
 # upgrade must fail explicitly: silently falling back to the CGI user's HOME
 # makes every device lookup use the wrong inventory while still returning 200.
-LLDPQ_CONFIG_HELPER="${LLDPQ_CONFIG_HELPER:-/usr/local/bin/lldpq-config}"
+NFA_CONFIG_HELPER="${NFA_CONFIG_HELPER:-/usr/local/bin/nfa-config}"
 config_bootstrap_error() {
     echo "Status: 500 Internal Server Error"
     echo "Content-Type: application/json"
     echo ""
-    printf '%s\n' '{"success": false, "error": "LLDPq runtime configuration is unavailable; complete or repair the installation"}'
+    printf '%s\n' '{"success": false, "error": "NFA runtime configuration is unavailable; complete or repair the installation"}'
     exit 0
 }
-if [[ ! -x "$LLDPQ_CONFIG_HELPER" ]]; then
+if [[ ! -x "$NFA_CONFIG_HELPER" ]]; then
     config_bootstrap_error
 fi
-if ! LLDPQ_CONFIG_ASSIGNMENTS=$("$LLDPQ_CONFIG_HELPER" --require-config \
-    --require-key LLDPQ_DIR --require-key LLDPQ_USER --require-key WEB_ROOT \
+if ! NFA_CONFIG_ASSIGNMENTS=$("$NFA_CONFIG_HELPER" --require-config \
+    --require-key NFA_DIR --require-key NFA_USER --require-key WEB_ROOT \
     2>/dev/null); then
     config_bootstrap_error
 fi
-if ! eval "$LLDPQ_CONFIG_ASSIGNMENTS"; then
+if ! eval "$NFA_CONFIG_ASSIGNMENTS"; then
     config_bootstrap_error
 fi
-unset LLDPQ_CONFIG_ASSIGNMENTS
+unset NFA_CONFIG_ASSIGNMENTS
 
 # Set defaults (use $HOME for portable fallback)
-LLDPQ_DIR="${LLDPQ_DIR:-$HOME/lldpq}"
-LLDPQ_USER="${LLDPQ_USER:-$(whoami)}"
+NFA_DIR="${NFA_DIR:-$HOME/nfa}"
+NFA_USER="${NFA_USER:-$(whoami)}"
 SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
 
 # Export for Python scripts
-export LLDPQ_DIR LLDPQ_USER WEB_ROOT
+export NFA_DIR NFA_USER WEB_ROOT
 
 # Output JSON header
 echo "Content-Type: application/json"
@@ -80,8 +80,8 @@ print(params.get(sys.argv[1], [""])[0])
 # canonical parser here keeps type normalization, legacy usernames (for
 # example DOMAIN\user and user+tag), validation and error handling identical.
 inventory_json() {
-    local parser="$LLDPQ_DIR/parse_devices.py"
-    local inventory="$LLDPQ_DIR/devices.yaml"
+    local parser="$NFA_DIR/parse_devices.py"
+    local inventory="$NFA_DIR/devices.yaml"
     [[ -f "$parser" && -f "$inventory" ]] || return 1
     python3 "$parser" --format json --file "$inventory"
 }
@@ -147,14 +147,14 @@ get_mac_table() {
         return
     fi
     
-    # SSH to device using LLDPQ user's SSH keys
+    # SSH to device using NFA user's SSH keys
     local ssh_target
     if ! ssh_target=$(get_ssh_target "$device"); then
         echo '{"success": false, "error": "Invalid or unknown device"}'
         return
     fi
     local ssh_output
-    ssh_output=$(sudo -u "$LLDPQ_USER" timeout 30 ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 -o BatchMode=yes "$ssh_target" '
+    ssh_output=$(sudo -u "$NFA_USER" timeout 30 ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 -o BatchMode=yes "$ssh_target" '
         # Get bridge FDB (MAC table)
         if ! /usr/sbin/bridge fdb show 2>/dev/null; then
             exit 41
@@ -202,7 +202,7 @@ malformed_count = 0
 for line in output.strip().split('\n'):
     if not line.strip():
         continue
-    # Same rule as the cached parser (lldpq/fabric-scan.sh MAC section):
+    # Same rule as the cached parser (nfa/fabric-scan.sh MAC section):
     # drop only the switch's own bridge addresses; permanent entries on
     # physical ports stay and are tagged static below.
     if "permanent" in line and "dev br" in line:
@@ -226,7 +226,7 @@ for line in output.strip().split('\n'):
             continue
         parsed_count += 1
         # Skip bridge interface entries (switch's own MACs) — same rule as
-        # lldpq/fabric-scan.sh, so live and cached results agree.
+        # nfa/fabric-scan.sh, so live and cached results agree.
         if iface.startswith("br"):
             continue
 
@@ -285,7 +285,7 @@ get_arp_table() {
         return
     fi
     local ssh_output
-    ssh_output=$(sudo -u "$LLDPQ_USER" timeout 30 ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 -o BatchMode=yes "$ssh_target" '
+    ssh_output=$(sudo -u "$NFA_USER" timeout 30 ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 -o BatchMode=yes "$ssh_target" '
         # Get ARP table (single query, no duplicates)
         if ! /usr/sbin/ip neigh show 2>/dev/null; then
             exit 41
@@ -437,7 +437,7 @@ get_vtep_table() {
         return
     fi
     local ssh_output
-    ssh_output=$(sudo -u "$LLDPQ_USER" timeout 30 ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 -o BatchMode=yes "$ssh_target" '
+    ssh_output=$(sudo -u "$NFA_USER" timeout 30 ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 -o BatchMode=yes "$ssh_target" '
         /usr/sbin/bridge fdb show 2>/dev/null
     ' 2>/dev/null)
     
@@ -568,7 +568,7 @@ get_route_table() {
         return
     fi
     local ssh_output
-    ssh_output=$(sudo -u "$LLDPQ_USER" timeout 45 ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 -o BatchMode=yes "$ssh_target" '
+    ssh_output=$(sudo -u "$NFA_USER" timeout 45 ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 -o BatchMode=yes "$ssh_target" '
         sudo vtysh -c "show ip route vrf all" 2>/dev/null
     ' 2>/dev/null)
     
@@ -868,7 +868,7 @@ get_lldp_neighbors() {
         return
     fi
     local ssh_output
-    ssh_output=$(sudo -u "$LLDPQ_USER" timeout 30 ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 -o BatchMode=yes "$ssh_target" '
+    ssh_output=$(sudo -u "$NFA_USER" timeout 30 ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 -o BatchMode=yes "$ssh_target" '
         sudo lldpctl -f json 2>/dev/null
     ' 2>/dev/null)
     
@@ -980,8 +980,8 @@ import json
 import os
 from datetime import datetime
 
-lldpq_dir = os.environ.get('LLDPQ_DIR', os.path.expanduser('~/lldpq'))
-summary_file = f"{lldpq_dir}/monitor-results/fabric-tables/summary.json"
+nfa_dir = os.environ.get('NFA_DIR', os.path.expanduser('~/nfa'))
+summary_file = f"{nfa_dir}/monitor-results/fabric-tables/summary.json"
 
 def parse_timestamp(value):
     if not value or not isinstance(value, str):
@@ -1095,8 +1095,8 @@ PYTHON
 
 # Trigger fabric scan
 run_fabric_scan() {
-    local lldpq_dir="${LLDPQ_DIR:-$HOME/lldpq}"
-    local scan_script="$lldpq_dir/fabric-scan.sh"
+    local nfa_dir="${NFA_DIR:-$HOME/nfa}"
+    local scan_script="$nfa_dir/fabric-scan.sh"
     # Word-boundary + end anchor: match live scan processes only (web launch
     # "bash /path/fabric-scan.sh", cron launch "bash ./fabric-scan.sh"), not
     # the cron sh -c wrapper sleeping before its dispatch, editors, or the
@@ -1117,11 +1117,11 @@ run_fabric_scan() {
     # Run scan in background. The explicit operator action overrides a
     # configured SKIP_FABRIC_SCAN and the min-interval freshness gate (the
     # script self-gates on both unless forced).
-    if ! cd "$lldpq_dir"; then
-        echo '{"success": false, "error": "LLDPq directory is unavailable"}'
+    if ! cd "$nfa_dir"; then
+        echo '{"success": false, "error": "NFA directory is unavailable"}'
         return
     fi
-    sudo -u "$LLDPQ_USER" nohup env LLDPQ_FABRIC_SCAN_FORCE=1 bash "$scan_script" > /tmp/fabric-scan.log 2>&1 &
+    sudo -u "$NFA_USER" nohup env NFA_FABRIC_SCAN_FORCE=1 bash "$scan_script" > /tmp/fabric-scan.log 2>&1 &
     local scan_pid=$!
 
     # Watch the launcher briefly: alive after the probe window means the scan
@@ -1145,7 +1145,7 @@ run_fabric_scan() {
     elif [[ "$scan_rc" -eq 75 ]]; then
         # fabric-scan.sh exits 75 when the pipeline lock or another scan is
         # active: a self-gated no-op, not a launch failure.
-        echo '{"success": false, "started": false, "reason": "busy", "error": "Fabric scan skipped: LLDPq collection or another scan is currently running; try again in a few minutes"}'
+        echo '{"success": false, "started": false, "reason": "busy", "error": "Fabric scan skipped: NFA collection or another scan is currently running; try again in a few minutes"}'
     else
         echo '{"success": false, "started": false, "reason": "launch-failed", "error": "Fabric scan failed to launch; check /tmp/fabric-scan.log on the server"}'
     fi
@@ -1161,8 +1161,8 @@ import json
 import os
 import sys
 
-lldpq_dir = os.environ.get('LLDPQ_DIR', os.path.expanduser('~/lldpq'))
-tables_dir = f"{lldpq_dir}/monitor-results/fabric-tables"
+nfa_dir = os.environ.get('NFA_DIR', os.path.expanduser('~/nfa'))
+tables_dir = f"{nfa_dir}/monitor-results/fabric-tables"
 summary_file = os.path.join(tables_dir, "summary.json")
 search_text = sys.argv[1].strip()
 
@@ -1369,8 +1369,8 @@ get_vrfs() {
 import json
 import os
 
-lldpq_dir = os.environ.get('LLDPQ_DIR', os.path.expanduser('~/lldpq'))
-tables_dir = f"{lldpq_dir}/monitor-results/fabric-tables"
+nfa_dir = os.environ.get('NFA_DIR', os.path.expanduser('~/nfa'))
+tables_dir = f"{nfa_dir}/monitor-results/fabric-tables"
 
 vrfs = set(['default'])
 
@@ -1409,8 +1409,8 @@ import sys
 
 search_ip = sys.argv[1]
 
-lldpq_dir = os.environ.get('LLDPQ_DIR', os.path.expanduser('~/lldpq'))
-tables_dir = f"{lldpq_dir}/monitor-results/fabric-tables"
+nfa_dir = os.environ.get('NFA_DIR', os.path.expanduser('~/nfa'))
+tables_dir = f"{nfa_dir}/monitor-results/fabric-tables"
 
 def prefix_match(ip, prefix):
     try:
@@ -1487,8 +1487,8 @@ dest_ip = sys.argv[2]
 vrf_hint = sys.argv[3]
 dst_vrf_hint = sys.argv[4]
 
-lldpq_dir = os.environ.get('LLDPQ_DIR', os.path.expanduser('~/lldpq'))
-tables_dir = f"{lldpq_dir}/monitor-results/fabric-tables"
+nfa_dir = os.environ.get('NFA_DIR', os.path.expanduser('~/nfa'))
+tables_dir = f"{nfa_dir}/monitor-results/fabric-tables"
 web_root = os.environ.get('WEB_ROOT', '/var/www/html')
 lldp_file = os.path.join(web_root, 'lldp_results.ini')
 local_timezone = datetime.now().astimezone().tzinfo
@@ -2748,8 +2748,8 @@ dest_ip = sys.argv[1]
 vrf = sys.argv[2] or "default"
 source_device = sys.argv[3]
 
-lldpq_dir = os.environ.get('LLDPQ_DIR', os.path.expanduser('~/lldpq'))
-tables_dir = f"{lldpq_dir}/monitor-results/fabric-tables"
+nfa_dir = os.environ.get('NFA_DIR', os.path.expanduser('~/nfa'))
+tables_dir = f"{nfa_dir}/monitor-results/fabric-tables"
 
 def prefix_match(ip, prefix):
     """Check if IP matches prefix and return prefix length."""
@@ -2973,8 +2973,8 @@ import os
 import re
 import sys
 
-lldpq_dir = os.environ.get('LLDPQ_DIR', os.path.expanduser('~/lldpq'))
-tables_dir = f"{lldpq_dir}/monitor-results/fabric-tables"
+nfa_dir = os.environ.get('NFA_DIR', os.path.expanduser('~/nfa'))
+tables_dir = f"{nfa_dir}/monitor-results/fabric-tables"
 summary_file = os.path.join(tables_dir, "summary.json")
 table_type = sys.argv[1]
 search = sys.argv[2].lower()

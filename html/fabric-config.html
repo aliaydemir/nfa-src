@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>..::LLDPQ::..</title>
-    <link rel="shortcut icon" href="/png/favicon.ico">
+    <title>NFA</title>
+    <link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
     <script src="/css/auth.js"></script>
     <style>
         /* Prevent browser autofill from changing input background */
@@ -1211,11 +1211,11 @@
         // Initialize
         async function init() {
             // Check auth
-            const isAuth = await LLDPqAuth.check();
+            const isAuth = await NFAAuth.check();
             if (!isAuth) return;
             
             // Only admin can access
-            if (!LLDPqAuth.isAdmin()) {
+            if (!NFAAuth.isAdmin()) {
                 document.body.innerHTML = '<div style="display: flex; align-items: center; justify-content: center; height: 100vh; color: #888;">Access denied. Admin only.</div>';
                 return;
             }

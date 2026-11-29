@@ -13,6 +13,7 @@ let currentLayout = 'dagre-tb'; // Default to Vertical layout
 const LINK_COLORS = {
     normal: '#aaaaaa',   // Light gray for normal links
     missing: '#FF0000',  // Red for missing (LLDP down)
+    no_lldp: '#4FC3F7',
     fail: '#FFED29',     // Yellow for unexpected
     dead: '#E40039',     // Dark red for dead
     new: '#148D09'       // Green for new
@@ -53,6 +54,13 @@ function escapeHtml(value) {
         .replace(/'/g, '&#39;');
 }
 
+function linkType(state) {
+    if (state === 'yes') return 'missing';
+    if (state === 'fail') return 'unexpected';
+    if (state === 'no_lldp') return 'no_lldp';
+    return 'normal';
+}
+
 /**
  * Get link color based on status
  */
@@ -61,14 +69,15 @@ function getLinkColor(link) {
     if (link.is_new === 'yes') return LINK_COLORS.new;
     if (link.is_missing === 'yes') return LINK_COLORS.missing;
     if (link.is_missing === 'fail') return LINK_COLORS.fail;
+    if (link.is_missing === 'no_lldp') return LINK_COLORS.no_lldp;
     return LINK_COLORS.normal;
 }
 
 /**
- * Get link style (dashed for dead links)
+ * Get link style for the topology canvas
  */
 function getLinkStyle(link) {
-    if (link.is_dead === 'yes') return 'dashed';
+    if (link.is_dead === 'yes' || link.is_missing === 'no_lldp') return 'dashed';
     return 'solid';
 }
 
@@ -1128,6 +1137,9 @@ function contextDetails() {
             if (isMissing) {
                 statusClass = 'status-missing';
                 statusText = '✗ Missing';
+            } else if (edgeData.is_missing === 'no_lldp') {
+                statusClass = 'status-no-lldp';
+                statusText = 'No LLDP';
             } else if (isUnexpected) {
                 statusClass = 'status-unexpected';
                 statusText = '⚠ Unexpected';
@@ -1138,7 +1150,7 @@ function contextDetails() {
                     <td>${escapeHtml(localPort || 'N/A')}</td>
                     <td class="${portStateClass}">${escapeHtml(portStateText)}</td>
                     <td class="${speedClass}">${escapeHtml(portSpeed)}</td>
-                    <td>${escapeHtml(remoteLabel)}</td>
+                    <td>${edgeData.is_missing === 'no_lldp' ? 'Expected: ' : ''}${escapeHtml(remoteLabel)}</td>
                     <td>${escapeHtml(remotePort || 'N/A')}</td>
                     <td class="${statusClass}">${statusText}</td>
                 </tr>
@@ -1389,9 +1401,7 @@ function applyFilters() {
         cy.edges().forEach(edge => {
             let visible = edge.source().data('_baseVisible') && edge.target().data('_baseVisible');
             if (visible && showProblemsOnly) {
-                const isMissing = edge.data('is_missing') === 'yes';
-                const isUnexpected = edge.data('is_missing') === 'fail';
-                visible = isMissing || isUnexpected;
+                visible = linkType(edge.data('is_missing')) !== 'normal';
             }
             edge.style('display', visible ? 'element' : 'none');
         });
@@ -1421,7 +1431,7 @@ function toggleEndpoints(show) {
 }
 
 /**
- * Highlight links by type (normal, missing, unexpected)
+ * Highlight links of the selected legend type
  * Click on legend item to highlight all links of that type
  */
 let highlightedLinkType = null;
@@ -1438,20 +1448,12 @@ function highlightLinkType(type) {
     highlightedLinkType = type;
     
     cy.batch(function() {
-        // Dim all elements first
-        cy.elements().addClass('dimmed');
+        // Clear the previous legend selection before highlighting the next type.
+        cy.elements().removeClass('highlighted').addClass('dimmed');
         
         // Highlight edges of the selected type
         cy.edges().forEach(edge => {
-            const isMissing = edge.data('is_missing') === 'yes';
-            const isUnexpected = edge.data('is_missing') === 'fail';
-            
-            let shouldHighlight = false;
-            if (type === 'normal' && !isMissing && !isUnexpected) shouldHighlight = true;
-            if (type === 'missing' && isMissing) shouldHighlight = true;
-            if (type === 'unexpected' && isUnexpected) shouldHighlight = true;
-            
-            if (shouldHighlight) {
+            if (linkType(edge.data('is_missing')) === type) {
                 edge.removeClass('dimmed').addClass('highlighted');
                 // Also highlight connected nodes
                 edge.source().removeClass('dimmed').addClass('highlighted');
@@ -1471,7 +1473,7 @@ function highlightLinkType(type) {
     });
 
     // Show notification
-    const typeLabels = { 'normal': 'Normal', 'missing': 'Missing', 'unexpected': 'Unexpected' };
+    const typeLabels = { 'normal': 'Normal', 'missing': 'Missing', 'no_lldp': 'No LLDP', 'unexpected': 'Unexpected' };
     showNotification(`Highlighting ${typeLabels[type]} links. Click again to clear.`);
 }
 
@@ -1488,7 +1490,7 @@ function clearLinkHighlight() {
 }
 
 /**
- * Toggle problems only filter - show only missing/unexpected links
+ * Toggle visibility of normal links
  */
 function toggleProblems(show) {
     if (!cy) return;
@@ -1502,8 +1504,8 @@ function toggleProblems(show) {
 /**
  * Run LLDP check
  */
-const TOPOLOGY_LLDP_JOB_KEY = 'lldpq.activeLldpJobToken';
-const TOPOLOGY_LLDP_LEGACY_JOB_KEY = 'lldpq_topology_lldp_job';
+const TOPOLOGY_LLDP_JOB_KEY = 'nfa.activeLldpJobToken';
+const TOPOLOGY_LLDP_LEGACY_JOB_KEY = 'nfa_topology_lldp_job';
 let topologyLLDPJobToken = null;
 let topologyLLDPPollGeneration = 0;
 let topologyLLDPPollTimer = null;
@@ -1563,7 +1565,7 @@ function setTopologyLLDPButton(state, enabled) {
         button.style.background = '#f44336';
         button.style.color = '#111';
     } else {
-        buttonText.textContent = 'Run LLDPq';
+        buttonText.textContent = 'Run NFA';
         button.style.removeProperty('background');
         button.style.removeProperty('color');
     }
@@ -1677,7 +1679,7 @@ async function pollTopologyLLDPJob(token, generation) {
             topologyLLDPPollGeneration += 1;
             setTopologyLLDPButton('failure', true);
             updateTopologyLLDPNotification('failure', 'LLDP Job Is No Longer Available',
-                data.message, 'Start a new LLDPq run to create a fresh tracked request.');
+                data.message, 'Start a new NFA run to create a fresh tracked request.');
             return;
         }
         if (!response.ok || data.status === 'error') {
@@ -1917,7 +1919,7 @@ async function resumeTopologyLLDPJob() {
         setTopologyLLDPButton('failure', true);
         updateTopologyLLDPNotification('failure', 'Saved LLDP Jobs Are No Longer Available',
             'Neither saved request exists on the server.',
-            'Start a new LLDPq run to create a fresh tracked request.');
+            'Start a new NFA run to create a fresh tracked request.');
         return;
     }
 
@@ -1999,7 +2001,7 @@ function closeConfigEditorModal() {
 }
 
 /**
- * Save config only (no LLDPq run)
+ * Save config only (no NFA run)
  */
 function saveConfigOnly() {
     const status = document.getElementById('configEditorStatus');
@@ -2031,7 +2033,7 @@ function saveConfigOnly() {
 }
 
 /**
- * Save config and run LLDPq
+ * Save config and run NFA
  */
 function saveConfig() {
     const content = configEditorCM ? configEditorCM.getValue() : '';
@@ -2052,7 +2054,7 @@ function saveConfig() {
     .then(data => {
         if (data.success) {
             configEditorRevision = data.revision || configEditorRevision;
-            status.textContent = 'Saved! Running LLDPq...';
+            status.textContent = 'Saved! Running NFA...';
             closeConfigEditorModal();
             runLLDPCheck();
         } else {
@@ -2217,17 +2219,12 @@ function initCytoscape() {
     }
     
     // Update legend counts
-    let normalCount = 0, missingCount = 0, unexpectedCount = 0;
-    topologyData.links.forEach(link => {
-        if (link.is_missing === 'yes') missingCount++;
-        else if (link.is_missing === 'fail') unexpectedCount++;
-        else normalCount++;
-    });
-    
-    document.getElementById('count-normal').textContent = normalCount > 0 ? `[${normalCount}]` : '';
-    document.getElementById('count-missing').textContent = missingCount > 0 ? `[${missingCount}]` : '';
-    document.getElementById('count-unexpected').textContent = unexpectedCount > 0 ? `[${unexpectedCount}]` : '';
-    
+    const linkCounts = {normal: 0, missing: 0, no_lldp: 0, unexpected: 0};
+    topologyData.links.forEach(link => { linkCounts[linkType(link.is_missing)]++; });
+    for (const [type, count] of Object.entries(linkCounts)) {
+        document.getElementById('count-' + type).textContent = count ? `[${count}]` : '';
+    }
+
     // Node hover - show tooltip and highlight neighbors
     cy.on('mouseover', 'node', function(event) {
         const node = event.target;
@@ -2260,6 +2257,7 @@ function initCytoscape() {
         let status = 'Normal';
         let statusColor = '#76b900';
         if (data.is_missing === 'yes') { status = 'Missing'; statusColor = '#FF0000'; }
+        else if (data.is_missing === 'no_lldp') { status = 'No LLDP on an up port'; statusColor = LINK_COLORS.no_lldp; }
         else if (data.is_missing === 'fail') { status = 'Unexpected'; statusColor = '#FFED29'; }
         else if (data.is_dead === 'yes') { status = 'Dead'; statusColor = '#E40039'; }
         else if (data.is_new === 'yes') { status = 'New'; statusColor = '#76b900'; }
@@ -2269,7 +2267,7 @@ function initCytoscape() {
         const speedColor = (speed === 'N/A') ? '#FF0000' : statusColor;
         
         const content = `
-            <h4 style="color:${statusColor}">Link</h4>
+            <h4 style="color:${statusColor}">${data.is_missing === 'no_lldp' ? 'Expected link' : 'Link'}</h4>
             <p><strong>${escapeHtml(data.srcDevice)}</strong> : ${escapeHtml(data.srcIfName)}</p>
             <p>↕</p>
             <p><strong>${escapeHtml(data.tgtDevice)}</strong> : ${escapeHtml(data.tgtIfName)}</p>

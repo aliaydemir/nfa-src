@@ -1,4 +1,4 @@
-# Alertmanager Configuration for LLDPq
+# Alertmanager Configuration for NFA
 # Configure your notification channels below
 
 global:
@@ -36,7 +36,7 @@ receivers:
     # Email
     # email_configs:
     #   - to: 'network-team@example.com'
-    #     from: 'lldpq-alerts@example.com'
+    #     from: 'nfa-alerts@example.com'
     #     smarthost: 'smtp.example.com:587'
     #     auth_username: 'alerter'
     #     auth_password: 'password'

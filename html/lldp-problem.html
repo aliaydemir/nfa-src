@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>..::LLDPQ::..</title>
-    <link rel="shortcut icon" href="/png/favicon.ico">
+    <title>NFA</title>
+    <link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
     <script src="/css/auth.js"></script>
     <style>
         * {
@@ -265,10 +265,10 @@
         }
 
         window.onload = async function () {
-            if (!await LLDPqAuth.checkWithRetry()) {
-                if (LLDPqAuth.lastCheckTransient) {
+            if (!await NFAAuth.checkWithRetry()) {
+                if (NFAAuth.lastCheckTransient) {
                     document.getElementById('metinAlani-1').textContent =
-                        LLDPqAuth.lastCheckMessage();
+                        NFAAuth.lastCheckMessage();
                 }
                 return;
             }

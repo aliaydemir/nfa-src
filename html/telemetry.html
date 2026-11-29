@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="icon" type="image/x-icon" href="/png/favicon.ico">
-    <title>Streaming Telemetry - LLDPq</title>
+    <link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
+    <title>Streaming Telemetry - NFA</title>
     <script src="/css/chart.js"></script>
     <script src="/css/auth.js"></script>
     <style>
@@ -860,7 +860,7 @@
         <div class="placeholder-steps">
             <h4>To enable telemetry:</h4>
             <ol>
-                <li>Run <code>./install.sh --enable-telemetry</code> in lldpq-src directory</li>
+                <li>Run <code>./install.sh --enable-telemetry</code> in nfa-src directory</li>
                 <li>Refresh this page</li>
                 <li>Click <strong>Enable Telemetry</strong> to configure switches</li>
             </ol>
@@ -1437,12 +1437,12 @@
         // Load devices and initialize on page load
         document.addEventListener('DOMContentLoaded', async () => {
             // Check authentication
-            if (!await LLDPqAuth.check()) {
+            if (!await NFAAuth.check()) {
                 return; // Redirects to login
             }
             
             // Hide telemetry config buttons for operators (admin only)
-            if (LLDPqAuth.isOperator()) {
+            if (NFAAuth.isOperator()) {
                 // Hide config buttons
                 document.getElementById('configButtons').style.display = 'none';
                 // Hide Configuration tab entirely
@@ -1738,7 +1738,7 @@
                     stopAutoRefresh();
                     statusEl.className = 'connection-status disconnected';
                     statusEl.innerHTML = '<span class="dot"></span><span>Session expired</span>';
-                    LLDPqAuth.redirectToLogin();
+                    NFAAuth.redirectToLogin();
                     return;
                 }
 
@@ -2640,7 +2640,7 @@
 
             if (showDocker) {
                 addLogEntry('', 'info');
-                addLogEntry('To remove Docker completely, run these on the LLDPq host:', 'info');
+                addLogEntry('To remove Docker completely, run these on the NFA host:', 'info');
                 [
                     'sudo systemctl disable --now docker docker.socket containerd',
                     'sudo apt-get purge -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker.io docker-compose',
@@ -2757,7 +2757,7 @@
                                && !result.error.includes('nothing was changed')) {
                         errorCount++;
                         // The backend has already detached the change it staged itself
-                        addLogEntry(`Failed: ${result.error} - LLDPq detached its own staged change, retry`, 'error', result.device);
+                        addLogEntry(`Failed: ${result.error} - NFA detached its own staged change, retry`, 'error', result.device);
                     } else {
                         errorCount++;
                         addLogEntry(`Failed: ${result.error || 'Unknown error'}`, 'error', result.device);

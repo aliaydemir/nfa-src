@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AI Assistant - LLDPq</title>
-    <link rel="shortcut icon" href="/png/favicon.ico">
+    <title>AI Assistant - NFA</title>
+    <link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
     <script src="/css/auth.js"></script>
     <style>
         input:-webkit-autofill,
@@ -359,7 +359,7 @@ let requestGeneration = 0;
 let chatRequestController = null;
 let analysisRequestController = null;
 let pendingImage = null; // {b64: string, type: string, dataUrl: string}
-const STORAGE_KEY = 'lldpq_ai_chat_history';
+const STORAGE_KEY = 'nfa_ai_chat_history';
 const MAX_STORED_CHAT_CHARS = 1500000;
 // Keep these request limits in lockstep with ai-api.sh. The browser trims only
 // the outbound copy: full answers remain visible and persisted for the operator.
@@ -606,10 +606,10 @@ function loadChatFromStorage() {
 // ===================== INIT =====================
 document.addEventListener('DOMContentLoaded', async () => {
     // AI Assistant is admin-only — block operators (and unauthenticated users)
-    if (window.LLDPqAuth) {
-        const isAuth = await LLDPqAuth.check();
+    if (window.NFAAuth) {
+        const isAuth = await NFAAuth.check();
         if (!isAuth) return;
-        if (!LLDPqAuth.isAdmin()) {
+        if (!NFAAuth.isAdmin()) {
             document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;color:#888;font-family:sans-serif;">Access denied. Admin only.</div>';
             return;
         }
@@ -630,12 +630,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     const savedJob = loadSavedChatJob();
     if (savedJob) resumeChatJob(savedJob);
 
-    // "Ask AI about this" deep-link: ?ask=<prompt> (or sessionStorage lldpq_ai_ask)
+    // "Ask AI about this" deep-link: ?ask=<prompt> (or sessionStorage nfa_ai_ask)
     // preloads the input and auto-sends — lets other pages hand context to Ask AI.
     try {
         const params = new URLSearchParams(window.location.search);
         let ask = params.get('ask');
-        if (!ask) { ask = sessionStorage.getItem('lldpq_ai_ask'); if (ask) sessionStorage.removeItem('lldpq_ai_ask'); }
+        if (!ask) { ask = sessionStorage.getItem('nfa_ai_ask'); if (ask) sessionStorage.removeItem('nfa_ai_ask'); }
         if (ask) {
             history.replaceState(null, '', window.location.pathname);
             document.getElementById('chatInput').value = ask;
@@ -706,7 +706,7 @@ function removeTypingIndicator() {
 
 function exportChat() {
     if (chatHistory.length === 0) { showToast('No chat to export', 'error'); return; }
-    let md = `# LLDPq AI Chat Export\n# ${new Date().toLocaleString()}\n\n`;
+    let md = `# NFA AI Chat Export\n# ${new Date().toLocaleString()}\n\n`;
     chatHistory.forEach(msg => {
         if (msg.role === 'user') md += `## User\n${msg.content}\n\n`;
         else md += `## AI Assistant\n${msg.content}\n\n---\n\n`;
@@ -715,7 +715,7 @@ function exportChat() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `lldpq-ai-chat-${new Date().toISOString().slice(0,10)}.md`;
+    a.download = `nfa-ai-chat-${new Date().toISOString().slice(0,10)}.md`;
     a.click();
     URL.revokeObjectURL(url);
     showToast('Chat exported', 'success');
@@ -1819,7 +1819,7 @@ function renderChatOutcome(data) {
 
 // The active background job survives a page reload: its id + question are kept
 // in localStorage while the job runs and removed on every terminal outcome.
-const CHAT_JOB_KEY = 'lldpq_ai_chat_job';
+const CHAT_JOB_KEY = 'nfa_ai_chat_job';
 
 function saveActiveChatJob(jobId, question, kind) {
     try {

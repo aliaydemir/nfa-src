@@ -1,4 +1,4 @@
-# LLDPq Docker Compose - Linux host-network provisioning mode
+# NFA Docker Compose - Linux host-network provisioning mode
 #
 # Use this file INSTEAD OF docker-compose.yml when this container must provide
 # DHCP/ONIE services on a physical L2 interface:
@@ -10,72 +10,72 @@
 # must already be assigned to DHCP_INTERFACE. Port 80 on the host must be free.
 
 services:
-  lldpq:
+  nfa:
     build:
       context: ..
       dockerfile: docker/Dockerfile
-    image: lldpq:latest
-    container_name: lldpq
+    image: nfa:latest
+    container_name: nfa
     privileged: true
     network_mode: host
     volumes:
-      - lldpq-app-config:/home/lldpq/lldpq/config
-      - lldpq-system-config:/home/lldpq/lldpq/system-config
-      - lldpq-ssh:/home/lldpq/.ssh
-      - lldpq-ansible:/home/lldpq/ansible
-      - lldpq-data:/home/lldpq/lldpq/monitor-results
-      - lldpq-lldp-data:/home/lldpq/lldpq/lldp-results
-      - lldpq-alert-state:/home/lldpq/lldpq/alert-states
-      - lldpq-lldp-jobs:/var/lib/lldpq/lldp-jobs
-      - lldpq-assets-jobs:/var/lib/lldpq/assets-jobs
-      - lldpq-upgrade-jobs:/var/lib/lldpq/upgrade-jobs
-      - lldpq-ai-state:/var/lib/lldpq/ai
-      - lldpq-provision-jobs:/var/lib/lldpq/provision-jobs
-      - lldpq-provision-state:/var/lib/lldpq/provision-state
-      - lldpq-dhcp-state:/var/lib/dhcp
-      - lldpq-configs:/var/www/html/configs
-      - lldpq-hstr:/var/www/html/hstr
-      - lldpq-generated-configs:/var/www/html/generated_config_folder
-      - lldpq-provision-files:/var/www/html/provision-uploads
+      - nfa-app-config:/home/nfa/nfa/config
+      - nfa-system-config:/home/nfa/nfa/system-config
+      - nfa-ssh:/home/nfa/.ssh
+      - nfa-ansible:/home/nfa/ansible
+      - nfa-data:/home/nfa/nfa/monitor-results
+      - nfa-lldp-data:/home/nfa/nfa/lldp-results
+      - nfa-alert-state:/home/nfa/nfa/alert-states
+      - nfa-lldp-jobs:/var/lib/nfa/lldp-jobs
+      - nfa-assets-jobs:/var/lib/nfa/assets-jobs
+      - nfa-upgrade-jobs:/var/lib/nfa/upgrade-jobs
+      - nfa-ai-state:/var/lib/nfa/ai
+      - nfa-provision-jobs:/var/lib/nfa/provision-jobs
+      - nfa-provision-state:/var/lib/nfa/provision-state
+      - nfa-dhcp-state:/var/lib/dhcp
+      - nfa-configs:/var/www/html/configs
+      - nfa-hstr:/var/www/html/hstr
+      - nfa-generated-configs:/var/www/html/generated_config_folder
+      - nfa-provision-files:/var/www/html/provision-uploads
     restart: unless-stopped
     environment:
       TZ: "${TZ:-UTC}"
-      LLDPQ_DHCP_MODE: host
+      NFA_DHCP_MODE: host
       DHCP_INTERFACE: "${DHCP_INTERFACE:?Set DHCP_INTERFACE to the physical provisioning interface}"
-      PROVISION_SERVER_IP: "${PROVISION_SERVER_IP:?Set PROVISION_SERVER_IP to the LLDPq address on DHCP_INTERFACE}"
+      PROVISION_SERVER_IP: "${PROVISION_SERVER_IP:?Set PROVISION_SERVER_IP to the NFA address on DHCP_INTERFACE}"
       # First-container preference only. Provision UI Start/Stop is persisted
-      # in lldpq-provision-state and takes precedence on later recreations.
+      # in nfa-provision-state and takes precedence on later recreations.
       DHCP_AUTOSTART: "${DHCP_AUTOSTART:-false}"
-      # ANSIBLE_DIR: /home/lldpq/ansible
+      # ANSIBLE_DIR: /home/nfa/ansible
       # Host with a "mgmt" VRF whose DHCP/ONIE clients are in-band: keep the
       # services in the default VRF (see "Management VRF" in DOCKER.md).
-      # LLDPQ_ENTER_MGMT_VRF: "no"
+      # NFA_ENTER_MGMT_VRF: "no"
       # Keep the container's SSH service off. With host networking it listens
       # on TCP/2033 of the host itself; "docker exec" still gives a shell.
-      # LLDPQ_SSHD: "no"
+      # NFA_SSHD: "no"
       # Serve the web UI over HTTPS as well, on this TCP port of the host (it
       # must be free). Port 80 stays plain HTTP for ONIE/ZTP clients. Your own
       # certificate: mount a directory holding tls.crt and tls.key (PEM) at
-      # /etc/lldpq-tls; without it a self-signed one is kept in
-      # lldpq-system-config.
-      # LLDPQ_HTTPS_PORT: "8443"
+      # /etc/nfa-tls; without it a self-signed one is kept in
+      # nfa-system-config.
+      # NFA_HTTPS_PORT: "8443"
 
 volumes:
-  lldpq-data:
-  lldpq-lldp-data:
-  lldpq-alert-state:
-  lldpq-lldp-jobs:
-  lldpq-assets-jobs:
-  lldpq-upgrade-jobs:
-  lldpq-ai-state:
-  lldpq-provision-jobs:
-  lldpq-provision-state: # Provision state + direct-file editor recovery journals
-  lldpq-dhcp-state:
-  lldpq-configs:
-  lldpq-hstr:
-  lldpq-generated-configs:
-  lldpq-provision-files:
-  lldpq-system-config:
-  lldpq-app-config:
-  lldpq-ssh:
-  lldpq-ansible:
+  nfa-data:
+  nfa-lldp-data:
+  nfa-alert-state:
+  nfa-lldp-jobs:
+  nfa-assets-jobs:
+  nfa-upgrade-jobs:
+  nfa-ai-state:
+  nfa-provision-jobs:
+  nfa-provision-state: # Provision state + direct-file editor recovery journals
+  nfa-dhcp-state:
+  nfa-configs:
+  nfa-hstr:
+  nfa-generated-configs:
+  nfa-provision-files:
+  nfa-system-config:
+  nfa-app-config:
+  nfa-ssh:
+  nfa-ansible:

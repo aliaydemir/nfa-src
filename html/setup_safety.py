@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Validation and durable-write helpers for the Setup CGI endpoints.
 
-The CGI scripts deliberately invoke the write commands as ``LLDPQ_USER``.  That
+The CGI scripts deliberately invoke the write commands as ``NFA_USER``.  That
 user owns the managed configuration directories, which lets us stage and rename
 in the destination directory instead of truncating a live file through ``tee``.
 """
@@ -45,8 +45,8 @@ WEB_SERVED_BASENAMES = frozenset(
 MAX_DIRECT_MOUNT_JOURNAL_BYTES = 16 * 1024 * 1024
 DIRECT_MOUNT_JOURNAL_VERSION = 1
 DIRECT_MOUNT_JOURNAL_ROOT = os.environ.get(
-    "LLDPQ_DIRECT_WRITE_STATE_DIR",
-    "/var/lib/lldpq/provision-state/config-write-journals",
+    "NFA_DIRECT_WRITE_STATE_DIR",
+    "/var/lib/nfa/provision-state/config-write-journals",
 )
 DIRECT_MOUNT_JOURNAL_STAGE_RE = re.compile(
     r"^\.(?P<journal>[0-9a-f]{64}\.json)(?:\.divergent)?\.tmp\.[0-9a-f]{24}$"
@@ -63,7 +63,7 @@ ALIAS_LIMITS = {
 # into the nginx timeout instead of returning a JSON busy refusal.
 try:
     INVENTORY_LOCK_WAIT_SECONDS = float(
-        os.environ.get("LLDPQ_INVENTORY_LOCK_WAIT_SECONDS", "30")
+        os.environ.get("NFA_INVENTORY_LOCK_WAIT_SECONDS", "30")
     )
 except ValueError:
     INVENTORY_LOCK_WAIT_SECONDS = 30.0
@@ -141,13 +141,13 @@ def parse_editor_request(content: str):
     return request["content"], expected_revision
 
 
-def acquire_global_configuration_lock(path="/etc/lldpq.conf.lock") -> int:
+def acquire_global_configuration_lock(path="/etc/nfa.conf.lock") -> int:
     """Serialize Setup saves with backup restore's global transaction lock."""
     try:
         metadata = os.lstat(path)
     except OSError as exc:
         raise SetupSafetyError(
-            "Global configuration lock is missing; repair the LLDPq installation"
+            "Global configuration lock is missing; repair the NFA installation"
         ) from exc
     if (
         not stat.S_ISREG(metadata.st_mode)
@@ -261,7 +261,7 @@ def validate_devices(content: str, parser_path: str) -> None:
         if not isinstance(endpoint_hosts, list) or any(not isinstance(v, str) for v in endpoint_hosts):
             raise SetupSafetyError("devices.yaml 'endpoint_hosts' must be a list of strings")
     if not os.path.isfile(parser_path):
-        raise SetupSafetyError("Canonical device parser is missing; repair the LLDPq installation")
+        raise SetupSafetyError("Canonical device parser is missing; repair the NFA installation")
     fd, candidate = tempfile.mkstemp(prefix=".devices.validate.", suffix=".yaml")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as target:
@@ -298,7 +298,7 @@ def validate_topology_dot(content: str, topology_parser_path: str = None) -> Non
     if topology_parser_path:
         if not os.path.isfile(topology_parser_path):
             raise SetupSafetyError(
-                "Shared topology parser is missing; repair the LLDPq installation"
+                "Shared topology parser is missing; repair the NFA installation"
             )
         try:
             semantic = subprocess.run(
@@ -536,7 +536,7 @@ def render_notifications(existing_text: Optional[str], payload: dict) -> str:
         raise SetupSafetyError("Notifications request must be an object")
     try:
         from ruamel.yaml import YAML
-    except ImportError as exc:  # installed for LLDPQ_USER by install.sh
+    except ImportError as exc:  # installed for NFA_USER by install.sh
         raise SetupSafetyError(
             "ruamel.yaml is required to preserve notifications.yaml comments"
         ) from exc
@@ -573,8 +573,8 @@ def render_notifications(existing_text: Optional[str], payload: dict) -> str:
     if webhook and not webhook.startswith("https://hooks.slack.com/"):
         raise SetupSafetyError("webhook must be an https://hooks.slack.com/ URL")
     slack["webhook"] = webhook
-    slack["channel"] = _notification_text(payload, "channel", "#lldpq", 128) or "#lldpq"
-    slack.setdefault("username", "LLDPq Bot")
+    slack["channel"] = _notification_text(payload, "channel", "#nfa", 128) or "#nfa"
+    slack.setdefault("username", "NFA Bot")
     slack.setdefault("icon_emoji", ":warning:")
 
     alert_types = sub(cfg, "alert_types")
@@ -634,7 +634,7 @@ def render_notifications(existing_text: Optional[str], payload: dict) -> str:
     body = output.getvalue()
     if existing_text is None:
         return (
-            "# LLDPq Notification Configuration — managed via the Setup page (Notifications).\n"
+            "# NFA Notification Configuration — managed via the Setup page (Notifications).\n"
             "# Slack incoming-webhook guide: https://api.slack.com/messaging/webhooks\n"
             + body
         )
@@ -725,7 +725,7 @@ def _require_managed_target(path: str, managed_roots) -> None:
     except ValueError:
         managed = False
     if not managed:
-        raise SetupSafetyError("Configuration link points outside managed LLDPq directories")
+        raise SetupSafetyError("Configuration link points outside managed NFA directories")
 
 
 def _configuration_size_limit(resolved_path: str) -> int:
@@ -927,7 +927,7 @@ def _open_direct_mount_journal_root(
         if parent_metadata is None:
             raise SetupSafetyError(
                 "Persistent direct-write recovery storage is unavailable; ensure "
-                "/var/lib/lldpq/provision-state is mounted and retry"
+                "/var/lib/nfa/provision-state is mounted and retry"
             )
         try:
             os.mkdir(root, 0o700)
@@ -1017,7 +1017,7 @@ def _publish_direct_mount_journal(
     if not _journal_storage_is_persistent(DIRECT_MOUNT_JOURNAL_ROOT):
         raise SetupSafetyError(
             "Legacy direct-file editing requires persistent recovery storage; mount "
-            "lldpq-provision-state at /var/lib/lldpq/provision-state and retry"
+            "nfa-provision-state at /var/lib/nfa/provision-state and retry"
         )
     opened_root = _open_direct_mount_journal_root(create=True)
     if opened_root is None:  # Defensive; create=True either returns or raises.
@@ -1343,21 +1343,21 @@ def _retire_orphan_direct_mount_journal_stage(
 
 
 def recover_all_managed_writes(
-    lldpq_dir: str, web_root: str, result_info: Optional[dict] = None
+    nfa_dir: str, web_root: str, result_info: Optional[dict] = None
 ) -> list[str]:
     """Recover only the fixed set of Setup-managed configuration targets."""
-    lldpq_dir = os.path.abspath(lldpq_dir)
+    nfa_dir = os.path.abspath(nfa_dir)
     web_root = os.path.abspath(web_root)
-    for label, root in (("LLDPq", lldpq_dir), ("web", web_root)):
+    for label, root in (("NFA", nfa_dir), ("web", web_root)):
         if not os.path.isabs(root) or not os.path.isdir(root):
             raise SetupSafetyError(f"Managed {label} root is unavailable")
 
     targets = (
-        (os.path.join(lldpq_dir, "devices.yaml"), (lldpq_dir,)),
-        (os.path.join(web_root, "topology.dot"), (web_root, lldpq_dir)),
-        (os.path.join(web_root, "topology_config.yaml"), (web_root, lldpq_dir)),
-        (os.path.join(lldpq_dir, "notifications.yaml"), (lldpq_dir,)),
-        (os.path.join(web_root, "display-aliases.json"), (web_root, lldpq_dir)),
+        (os.path.join(nfa_dir, "devices.yaml"), (nfa_dir,)),
+        (os.path.join(web_root, "topology.dot"), (web_root, nfa_dir)),
+        (os.path.join(web_root, "topology_config.yaml"), (web_root, nfa_dir)),
+        (os.path.join(nfa_dir, "notifications.yaml"), (nfa_dir,)),
+        (os.path.join(web_root, "display-aliases.json"), (web_root, nfa_dir)),
     )
     allowed_journals = {}
     recovered = []
@@ -1650,7 +1650,7 @@ def _main() -> int:
         "save-notifications", "save-text",
     ))
     parser.add_argument("--target")
-    parser.add_argument("--lldpq-dir")
+    parser.add_argument("--nfa-dir")
     parser.add_argument("--web-root")
     parser.add_argument("--parser")
     parser.add_argument("--topology-parser")
@@ -1702,11 +1702,11 @@ def _main() -> int:
                          else INVENTORY_LOCK_WAIT_SECONDS),
             )
         if args.command == "recover-all":
-            if not args.lldpq_dir or not args.web_root:
-                raise SetupSafetyError("Managed LLDPq and web roots are required")
+            if not args.nfa_dir or not args.web_root:
+                raise SetupSafetyError("Managed NFA and web roots are required")
             recover_info = {}
             recovered = recover_all_managed_writes(
-                args.lldpq_dir, args.web_root, result_info=recover_info
+                args.nfa_dir, args.web_root, result_info=recover_info
             )
             print(json.dumps({
                 "success": True,

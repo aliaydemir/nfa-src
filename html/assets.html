@@ -2,8 +2,8 @@
 <html>
 <head>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="shortcut icon" href="/png/favicon.ico">
-    <title>..::LLDPQ::..</title>
+    <link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
+    <title>NFA</title>
     <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
     <link rel="stylesheet" type="text/css" href="/css/select2.min.css">
     <link rel="stylesheet" type="text/css" href="/css/table-filter.css?v=20260716-tf-3">
@@ -1073,9 +1073,9 @@
         assetsStatusNotification.append(document.createElement('br'), action);
     }
 
-    const assetsJob = window.LLDPqJobPoll.create({
+    const assetsJob = window.NFAJobPoll.create({
         triggerUrl: '/trigger-assets',
-        storageKey: 'lldpq.activeAssetsJobToken',
+        storageKey: 'nfa.activeAssetsJobToken',
         jobLabel: 'Assets',
         jobNotFoundMessage: 'Assets job was not found',
         waitingReason: 'Waiting for Assets status',
@@ -1164,8 +1164,8 @@
     function canonicalAssetCellText(cell) {
         if (!cell) return '';
         if (cell.dataset?.csvValue !== undefined) return cell.dataset.csvValue;
-        if (window.LLDPqP2P && typeof window.LLDPqP2P.canonicalText === 'function') {
-            return window.LLDPqP2P.canonicalText(cell).trim();
+        if (window.NFAP2P && typeof window.NFAP2P.canonicalText === 'function') {
+            return window.NFAP2P.canonicalText(cell).trim();
         }
         return cell.textContent.trim();
     }
@@ -1552,8 +1552,8 @@
 <script src="/css/auth.js"></script>
 <script>
     (async function() {
-        await LLDPqAuth.check();
-        if (LLDPqAuth.isAdmin()) {
+        await NFAAuth.check();
+        if (NFAAuth.isAdmin()) {
             document.getElementById('edit-devices').style.display = 'flex';
             document.getElementById('ssh-setup-btn').style.display = 'flex';
         }

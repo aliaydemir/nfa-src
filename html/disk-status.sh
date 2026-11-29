@@ -19,18 +19,18 @@ echo ""
 # Load allowlisted config data through the fixed, root-owned parser. A missing
 # helper is a broken/partial installation; guessing paths would measure the
 # wrong filesystem and warn about a disk the installation does not use.
-if [[ ! -x /usr/local/bin/lldpq-config ]]; then
+if [[ ! -x /usr/local/bin/nfa-config ]]; then
     echo '{"success": false, "error": "Required runtime config helper is missing; run install.sh to repair this installation."}'
     exit 0
 fi
-if ! LLDPQ_CONFIG_ASSIGNMENTS=$(/usr/local/bin/lldpq-config --require-config \
-    --require-key LLDPQ_DIR --require-key WEB_ROOT 2>/dev/null); then
+if ! NFA_CONFIG_ASSIGNMENTS=$(/usr/local/bin/nfa-config --require-config \
+    --require-key NFA_DIR --require-key WEB_ROOT 2>/dev/null); then
     echo '{"success": false, "error": "Runtime configuration is missing or unreadable; run install.sh to repair this installation."}'
     exit 0
 fi
-eval "$LLDPQ_CONFIG_ASSIGNMENTS"
+eval "$NFA_CONFIG_ASSIGNMENTS"
 
-export LLDPQ_DIR="${LLDPQ_DIR:-/home/lldpq/lldpq}"
+export NFA_DIR="${NFA_DIR:-/home/nfa/nfa}"
 export WEB_ROOT="${WEB_ROOT:-/var/www/html}"
 
 python3 <<'PYEOF'
@@ -44,7 +44,7 @@ import subprocess
 DEFAULT_WARNING = 85
 DEFAULT_CRITICAL = 95
 
-lldpq_dir = os.environ.get('LLDPQ_DIR', '/home/lldpq/lldpq')
+nfa_dir = os.environ.get('NFA_DIR', '/home/nfa/nfa')
 web_root = os.environ.get('WEB_ROOT', '/var/www/html')
 
 
@@ -67,7 +67,7 @@ def read_thresholds():
     the UI when outbound alerting is switched off.
     """
     warning, critical = DEFAULT_WARNING, DEFAULT_CRITICAL
-    path = os.path.join(lldpq_dir, 'notifications.yaml')
+    path = os.path.join(nfa_dir, 'notifications.yaml')
     try:
         import yaml
         with open(path) as fh:
@@ -136,7 +136,7 @@ warning, critical = read_thresholds()
 # times would read as three separate problems.
 mounts = []
 by_mount = {}
-for path in (lldpq_dir, web_root, '/'):
+for path in (nfa_dir, web_root, '/'):
     record = probe(path)
     if record is None:
         continue

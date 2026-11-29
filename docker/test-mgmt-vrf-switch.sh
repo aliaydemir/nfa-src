@@ -1,5 +1,5 @@
 #!/bin/bash
-# Release check for the LLDPq image on a Cumulus Linux switch.
+# Release check for the NFA image on a Cumulus Linux switch.
 # Usage: sudo bash docker/test-mgmt-vrf-switch.sh [image-tag]
 #
 # Run it ON a switch (or any host with a management VRF) after loading the
@@ -10,16 +10,16 @@
 # a snapshot taken before the start.
 #
 # Nothing on the host is configured by this script. It refuses to start while
-# another LLDPq container (or anything else) holds the ports the image needs.
+# another NFA container (or anything else) holds the ports the image needs.
 #
 # Settings (environment):
-#   IMAGE             image to test, same as the argument   (lldpq:latest)
+#   IMAGE             image to test, same as the argument   (nfa:latest)
 #   CONSOLE_PTY_PORT  free loopback port for the console bridge     (18765)
 #   MGMT_VRF          name of the management VRF                     (mgmt)
 #   INBAND_ADDR       an in-band IPv4 address of this switch (SVI, loopback);
 #                     when set, the switch pings it while the container runs
 #   INBAND_VRF        VRF that owns INBAND_ADDR            (the default VRF)
-#   EXTRA_ARGS        further "docker run" arguments, e.g. "-e LLDPQ_SSHD=no"
+#   EXTRA_ARGS        further "docker run" arguments, e.g. "-e NFA_SSHD=no"
 #   READY_TIMEOUT     seconds to wait for the ready line              (180)
 #   HEALTH_TIMEOUT    seconds to wait for the health check            (150)
 #   KEEP=1            leave the container running for inspection
@@ -32,7 +32,7 @@
 
 set -uo pipefail
 
-IMAGE="${1:-${IMAGE:-lldpq:latest}}"
+IMAGE="${1:-${IMAGE:-nfa:latest}}"
 CONSOLE_PTY_PORT="${CONSOLE_PTY_PORT:-18765}"
 MGMT_VRF="${MGMT_VRF:-mgmt}"
 INBAND_ADDR="${INBAND_ADDR:-}"
@@ -43,9 +43,9 @@ HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-150}"
 KEEP="${KEEP:-0}"
 LEGACY_RULE="${LEGACY_RULE:-0}"
 
-NAME="lldpq-vrf-check-$$-$RANDOM"
-LABEL="com.lldpq.regression-test=mgmt-vrf-$NAME"
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/lldpq-vrf-check.XXXXXX") || exit 2
+NAME="nfa-vrf-check-$$-$RANDOM"
+LABEL="com.nfa.regression-test=mgmt-vrf-$NAME"
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/nfa-vrf-check.XXXXXX") || exit 2
 
 failures=0
 checks=0
@@ -166,7 +166,7 @@ wait_for_log_line() {
     local waited=0
 
     while [ "$waited" -lt "$READY_TIMEOUT" ]; do
-        if docker logs "$NAME" 2>&1 | grep -q 'LLDPq is ready'; then
+        if docker logs "$NAME" 2>&1 | grep -q 'NFA is ready'; then
             return 0
         fi
         if [ "$(docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" != true ]; then
@@ -200,7 +200,7 @@ case "$mgmt_table" in
 esac
 for port in 80 "$CONSOLE_PTY_PORT"; do
     if port_in_use "$port"; then
-        cannot_run "TCP port $port is in use (stop the running LLDPq container first)"
+        cannot_run "TCP port $port is in use (stop the running NFA container first)"
     fi
 done
 if legacy_rule_present; then
@@ -229,7 +229,7 @@ fi
 if ! docker run -d --name "$NAME" --label "$LABEL" \
         --privileged --restart no --network host \
         -e CONSOLE_PTY_PORT="$CONSOLE_PTY_PORT" \
-        -e LLDPQ_DHCP_MODE=disabled -e DHCP_AUTOSTART=false \
+        -e NFA_DHCP_MODE=disabled -e DHCP_AUTOSTART=false \
         $EXTRA_ARGS "$IMAGE" >/dev/null; then
     fail "the container starts"
     exit 1
@@ -264,7 +264,7 @@ else
     ok "host: no unscoped pref-100 rule to the $MGMT_VRF table"
 fi
 
-marker=$(docker exec "$NAME" cat /run/lldpq-service-vrf 2>/dev/null)
+marker=$(docker exec "$NAME" cat /run/nfa-service-vrf 2>/dev/null)
 if [ "$marker" = "$MGMT_VRF" ]; then ok "container: service VRF record says $MGMT_VRF"
 else fail "container: service VRF record says '$marker', expected $MGMT_VRF"; fi
 
@@ -291,8 +291,8 @@ else fail "container: curl started with docker exec got HTTP '$code', expected 2
 
 check "container: the readiness probe of the update steps passes" \
     docker exec "$NAME" sh -c '
-        if command -v lldpq-vrf >/dev/null 2>&1; then
-            exec lldpq-vrf curl -fsS http://127.0.0.1/login.html
+        if command -v nfa-vrf >/dev/null 2>&1; then
+            exec nfa-vrf curl -fsS http://127.0.0.1/login.html
         fi
         exec curl -fsS http://127.0.0.1/login.html'
 

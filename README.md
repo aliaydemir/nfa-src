@@ -1,23 +1,10 @@
-![](html/png/lldpq-banner.png)
+# NFA · Network Fabric Assistant
 
-```
-╔══════════════════════════════════════════════════════════╗
-║                                                          ║
-║     ██╗      ██╗      ██████╗   ██████╗    ██████╗       ║
-║     ██║      ██║      ██╔══██╗  ██╔══██╗  ██╔═══██╗      ║
-║     ██║      ██║      ██║  ██║  ██████╔╝  ██║   ██║      ║
-║     ██║      ██║      ██║  ██║  ██╔═══╝   ██║▄▄ ██║      ║
-║     ██████╗  ██████╗  ██████╔╝  ██║        ╚██████╔╝     ║
-║     ╚═════╝  ╚═════╝  ╚═════╝   ╚═╝         ╚══▀▀═╝      ║
-║                                                          ║
-║      Network Monitoring for Cumulus Linux Switches       ║
-║                                                          ║
-╚══════════════════════════════════════════════════════════╝
-```
+![NFA](html/png/nfa-banner.png)
 
-simple network monitoring tool for Cumulus Linux switches 
+NFA validates LLDP cabling and monitors Cumulus Linux switch fabrics.
 
-> *LLDPq is an independent project. It does not contain, derive from, or incorporate any code from any NVIDIA product.*
+> *NFA is an independent project. It does not contain, derive from, or incorporate any code from any NVIDIA product.*
 >
 > *This software is provided "as is" without warranty. Always test in a lab environment before deploying to production networks.*
 
@@ -28,16 +15,16 @@ streaming telemetry, rollback boundaries, and removal, see the
 [Docker deployment guide](DOCKER.md).
 
 Current images normalize the private Provision/config-write journal to
-`lldpq:www-data:700` on first start and preserve that ownership across volume
+`nfa:www-data:700` on first start and preserve that ownership across volume
 recreation. An immediate restart loop with
 `could not secure persistent config-write journal directory` indicates an
 older image or an incompatible host bind mount; update the image and use the
-documented `lldpq-provision-state` volume.
+documented `nfa-provision-state` volume.
 
-Published images from 2.2.3 (built on or after 2026-02-11) through 4.2.4 add
-a routing rule to a Cumulus switch that runs them with host networking, and
-the switch then stops answering on its in-band IPv4 addresses; 4.2.5 and
-later do not. The version is not the definitive check: run
+LLDPq images from 2.2.3 (built on or after 2026-02-11) through 4.2.4 add
+a routing rule to a Cumulus switch when run with host networking. The switch
+then stops answering on its in-band IPv4 addresses. LLDPq 4.2.5 fixed this
+issue. NFA 0.1.0 includes that fix. To check a switch that ran LLDPq, run
 `ip -4 rule show | grep '^100:'` on the switch and look for
 `outbound via mgmt` in the container log, as described under
 [Management VRF](DOCKER.md#management-vrf).
@@ -47,7 +34,7 @@ later do not. The version is not the definitive check: run
 - **Ubuntu Server** 22.04+ (tested on 22.04, 24.04) — Python 3.9+ required
 - **NVIDIA Cumulus Linux 5.x switches** reachable through their management IPs
 - SSH key authentication to all switches (Setup can distribute the key)
-- passwordless sudo for the LLDPq service account and the switch login account
+- passwordless sudo for the NFA service account and the switch login account
 
 `install.sh` installs the normal runtime services and OS packages. Air-gapped
 package details are covered under
@@ -92,8 +79,8 @@ package details are covered under
 ## [00] quick start  
 
 ``` 
-git clone https://github.com/aliaydemir/lldpq-src.git
-cd lldpq-src
+git clone https://github.com/aliaydemir/nfa-src.git
+cd nfa-src
 ./install.sh 
 ```
 
@@ -102,10 +89,10 @@ cd lldpq-src
 - validates LLDP and monitors switches every 10 minutes
 - collects BGP/EVPN, EVPN multi-homing, optical, BER, PFC/ECN, link-flap,
   hardware-health and system-log data
-- shows network topology with lldp
+- shows the full LLDP topology by default. **No LLDP** marks an expected link with a blue dashed line when an up port was successfully scanned and reported no neighbor. The legend counts each physical link once.
 - auto-refreshing, generation-consistent web dashboard snapshots
 - live network tables (MAC, ARP, VTEP, Routes, LLDP neighbors)
-- imports versioned P2P/IPAM design workbooks and generates LLDPq bootstrap files
+- imports versioned P2P/IPAM design workbooks and generates NFA bootstrap files
 - tracepath: visual path tracing between any two IPs (intra-VRF, inter-VRF, external)
 - device details page with command runner
 - responsive web UI with an off-canvas mobile navigation sidebar
@@ -432,7 +419,7 @@ If MAC rows read
 `Seen on N switches (FDB only): edge ports not verified, no LLDP neighbor data`,
 the LLDP check has not published `lldp-results/lldp_neighbors.json`. The LLDP
 stage writes the file only after `topology.dot` has been read without error,
-so fix the topology file and run the full `lldpq` pipeline once before
+so fix the topology file and run the full `nfa` pipeline once before
 `./monitor.sh --only duplicate`. With `SKIP_LLDP=true` nothing refreshes the
 file: after 24 hours the rows read `LLDP neighbor data is stale`, and a
 duplicate MAC on two host ports stays in this WARNING class instead of
@@ -507,8 +494,8 @@ findings trigger a targeted per-device drill-down. The scan stage uses
 `AI_FALLBACK_MODEL` automatically when configured; single-model setups use
 the same `AI_MODEL` for the scan — savings come from skipping calls, not from
 requiring a second model. AI memory, analyses, and snapshots are stored under
-`/var/lib/lldpq/ai`; Docker deployments should persist the
-`lldpq-ai-state` volume.
+`/var/lib/nfa/ai`; Docker deployments should persist the
+`nfa-ai-state` volume.
 
 The active P2P/IPAM design selected on the admin **Inventory** page is also
 used to enrich autonomous incident candidates with intended physical
@@ -517,7 +504,7 @@ context. A transactionally current report can be saved when some devices are
 explicitly unavailable; those devices stay `UNKNOWN`, and the trusted
 comparison snapshot advances only after complete coverage.
 
-Additional AI settings are read from `/etc/lldpq.conf` (the settings UI does
+Additional AI settings are read from `/etc/nfa.conf` (the settings UI does
 not expose them):
 
 | Key | Purpose |
@@ -526,7 +513,7 @@ not expose them):
 | `AI_FALLBACK_CONTEXT_WINDOW_TOKENS` | Same override for the fallback model |
 | `AI_SEARCH_URL` / `AI_SEARCH_KEY` | Separate endpoint and API key for the optional search model; they default to the main endpoint and its key when unset |
 
-`AI_SEARCH_MODEL` and `AI_PROXY_URL` are also stored in `/etc/lldpq.conf` and
+`AI_SEARCH_MODEL` and `AI_PROXY_URL` are also stored in `/etc/nfa.conf` and
 correspond to the search model and proxy fields in the settings UI. The Gemini
 provider sends its API key in the `x-goog-api-key` request header, not in the
 URL; a proxy that filters request headers has to let that header through.
@@ -576,7 +563,7 @@ rather than displayed unscoped.
 ## [02h] interactive Console (admin only)
 
 The Console provides simultaneous interactive sessions to inventory devices
-and the LLDPq host. It supports multiple tabs, session reattachment within the
+and the NFA host. It supports multiple tabs, session reattachment within the
 browser session, search, copy buffer, session-log download, and sending
 selected output to Ask-AI. A device can be opened directly with
 `/console.html?target=<hostname>`.
@@ -588,7 +575,7 @@ selected output to Ask-AI. A device can be opened directly with
 
 > **Privilege warning:** Console is an unrestricted interactive shell, not the
 > allowlisted Device Details command runner. Input is forwarded directly to a
-> login shell or switch SSH PTY and can change the LLDPq host or a device with
+> login shell or switch SSH PTY and can change the NFA host or a device with
 > the connected account's privileges.
 
 ## [02i] fleet Commands (admin only)
@@ -607,7 +594,7 @@ auto-executes: the administrator must review and click **Run**.
 
 ## [02j] machine-readable exports (public API)
 
-LLDPq publishes a versioned, machine-first view of every current analysis
+NFA publishes a versioned, machine-first view of every current analysis
 domain, plus LLDP wiring, transceiver inventory and the latest Ask-AI report.
 These endpoints are designed for `curl`, `jq`, scripts and external monitoring
 systems; no browser session is required.
@@ -615,7 +602,7 @@ systems; no browser session is required.
 > **Public-data boundary:** every endpoint in this section is deliberately
 > unauthenticated. Exports can contain device names, neighbors, addresses,
 > interfaces, serial numbers, log messages and AI-generated operational
-> analysis. Restrict the LLDPq web service with network ACLs/TLS, or remove the
+> analysis. Restrict the NFA web service with network ACLs/TLS, or remove the
 > export nginx locations if this disclosure is not acceptable. No CORS headers
 > are added, so cross-origin browser JavaScript is not enabled by default.
 
@@ -663,7 +650,7 @@ The index payload is:
 |---|---|
 | `success` | `true` when the discovery document was generated |
 | `schema_version` | Index schema version (currently `1`) |
-| `service` | `lldpq-export` |
+| `service` | `nfa-export` |
 | `generated_at` | UTC ISO-8601 time when the index request was served |
 | `monitor.status` | Current monitor manifest status |
 | `monitor.completed_at` | Time of the last published full monitor generation |
@@ -795,7 +782,7 @@ problems-first order (`FAILED`, `NO INFO`, `WARNING`, `SUCCESS`):
 ```
 
 `created` is the original timezone-less local `Created on ...` value retained
-for page compatibility; `generated_at` is that value interpreted in the LLDPq
+for page compatibility; `generated_at` is that value interpreted in the NFA
 process timezone and converted to Unix epoch (the example assumes UTC).
 Missing expected/actual values are `null` in JSON and render as `N/A` in CSV.
 
@@ -980,8 +967,8 @@ The complete version-1 registry is:
   holds nothing but digits, signs, dots and blanks (for example
   `-1.2 -0.9 -1.5`); any other text that merely looks numeric keeps the
   guard, as on the LLDP page.
-- Monitor CSV downloads use `lldpq_<domain>_export.csv`; transceiver uses
-  `lldpq_transceiver_export.csv`; LLDP uses
+- Monitor CSV downloads use `nfa_<domain>_export.csv`; transceiver uses
+  `nfa_transceiver_export.csv`; LLDP uses
   `LLDP_Report_<report-created>.csv`, or
   `LLDP_Report_P2P_<report-created>.csv` for `?p2p=1`.
 
@@ -1093,7 +1080,7 @@ exports; they always describe the globally published current generation.
   `lldp_results.ini`; it does not initiate collection.
 - AI JSON streams the atomically replaced latest `analysis.json`; it does not
   run a new model request.
-- LLDP and AI responses carry `X-LLDPQ-Report-Created`. Static monitor-domain
+- LLDP and AI responses carry `X-NFA-Report-Created`. Static monitor-domain
   and transceiver responses expose freshness through JSON `generated_at` and
   the discovery index's `updated` value.
 - JSON/CSV artifacts are mode `0664` and have SHA256 sidecars internally for
@@ -1181,13 +1168,13 @@ nondefault values.
 edit these files:
 
 ```
-~/lldpq/devices.yaml             # add your switches (required) - used by pping, zzh, send-cmd, get-conf
-~/lldpq/tracking.yaml            # lifecycle state overrides and transition metadata
-~/lldpq/bmc.yaml                 # expected BMC switch/port/MAC/hostname mappings
-~/lldpq/topology.dot             # expected cable connections
-~/lldpq/topology_config.yaml      # optional: customize device layers/icons (supports regex patterns)
-~/lldpq/notifications.yaml        # optional: slack alerts + thresholds
-~/lldpq/commands                 # optional: commands for send-cmd
+~/nfa/devices.yaml             # add your switches (required) - used by pping, zzh, send-cmd, get-conf
+~/nfa/tracking.yaml            # lifecycle state overrides and transition metadata
+~/nfa/bmc.yaml                 # expected BMC switch/port/MAC/hostname mappings
+~/nfa/topology.dot             # expected cable connections
+~/nfa/topology_config.yaml      # optional: customize device layers/icons (supports regex patterns)
+~/nfa/notifications.yaml        # optional: slack alerts + thresholds
+~/nfa/commands                 # optional: commands for send-cmd
 ```
 
 ### devices.yaml format
@@ -1384,7 +1371,7 @@ Both the page's Download CSV button and `/lldp_results/export_csv` use this
 layout. The P2P columns remain blank when only a rack mapping is supplied.
 
 The selected mapping is stored with the Inventory versions in
-`/var/lib/lldpq/ai/inventory/locations/` and published as `active-locations.json`.
+`/var/lib/nfa/ai/inventory/locations/` and published as `active-locations.json`.
 Results and the CSV export use the stored selection, so report regeneration
 does not remove the mapping. It adds location
 information to results and exports; it does not generate `topology.dot`, infer
@@ -1404,15 +1391,15 @@ Admin-only **Setup** page (`http://<server>/setup.html`) — a guided, 11-step w
 | 5 | Display Aliases | Optional — edit device/interface P2P and field display names |
 | 6 | Integrate Ansible | Optional — point to the Ansible dir for VLAN/VRF reports, Fabric Config/Editor/Migration/Deploy and Fabric Exit |
 | 7 | Notifications | Slack alerts — webhook, channel, alert types, thresholds, Test button |
-| 8 | Run LLDPq | Collect data & validate, with live streaming output |
+| 8 | Run NFA | Collect data & validate, with live streaming output |
 | 9 | Backup & Restore | Export / import a portable Setup configuration bundle |
 | 10 | Maintenance | Disk-usage report & safe cleanup of old update backups |
-| 11 | Update LLDPq | Online Git update or validated offline tarball update, with live output |
+| 11 | Update NFA | Online Git update or validated offline tarball update, with live output |
 
-Step 8 also exposes the update-safe dashboard instance name. `LLDPQ_HOSTNAME`
-defaults to `lldpq` and changes only the title above the main dashboard logo;
+Step 8 also exposes the update-safe dashboard instance name. `NFA_HOSTNAME`
+defaults to `nfa` and changes only the title above the main dashboard logo;
 it does not modify the operating-system hostname. The value is stored in
-`/etc/lldpq.conf`, survives native and Docker updates, and is included in the
+`/etc/nfa.conf`, survives native and Docker updates, and is included in the
 portable Setup preferences.
 
 The same step edits collection/get-config schedules and the Monitor, LLDP,
@@ -1459,7 +1446,7 @@ The editor supports structured rows, bulk paste
 presentation only; collected source data and topology validation remain
 unchanged.
 
-The same alias editor remains available from the LLDP page. Saving either editor reloads the server-normalized mapping and notifies other open LLDPq tabs.
+The same alias editor remains available from the LLDP page. Saving either editor reloads the server-normalized mapping and notifies other open NFA tabs.
 
 ### Notifications (step 7)
 
@@ -1478,10 +1465,10 @@ Changes are validated and written atomically; existing comments and unrelated YA
 ### Backup & Restore (step 9)
 
 Export a portable Setup configuration bundle (`.tar.gz`) and re-import it on
-an installed LLDPq host. This is a configuration-migration bundle, not a
+an installed NFA host. This is a configuration-migration bundle, not a
 complete runtime or bare-metal backup.
 
-- **Included:** `devices.yaml`, `tracking.yaml`, `bmc.yaml`, `topology.dot`, `topology_config.yaml`, `notifications.yaml`, `display-aliases.json`, and a whitelist of **portable** `/etc/lldpq.conf` preferences (schedules, parallelism, feature toggles, AI settings)
+- **Included:** `devices.yaml`, `tracking.yaml`, `bmc.yaml`, `topology.dot`, `topology_config.yaml`, `notifications.yaml`, `display-aliases.json`, and a whitelist of **portable** `/etc/nfa.conf` preferences (schedules, parallelism, feature toggles, AI settings)
 - **Empty inventory:** `devices.yaml` is left out of the bundle while its
   `devices:` mapping is empty (a new Docker deployment). The reply of the
   export lists `devices.yaml was left out of the bundle: it has no devices.`
@@ -1490,19 +1477,19 @@ complete runtime or bare-metal backup.
 - **Excluded from portable prefs:** host-specific paths and secrets (e.g. the
   AI API key), plus host-bound telemetry collector IP/port/VRF settings
 - **SSH key** (optional checkbox, on by default): includes the collector key pair so the restored install can reach devices immediately. Bundles can already contain notification webhooks; always store them securely, especially when the private key is included.
-- **Not included:** monitoring/config history, DHCP leases and full DHCP configuration, uploaded OS images, generated provisioning files, LLDPq users/sessions, private Ask-AI analysis/learnings, or active job state.
-- **Import** restores every file to the right location, merges the portable prefs into `/etc/lldpq.conf`, and applies any schedule changes to cron.
+- **Not included:** monitoring/config history, DHCP leases and full DHCP configuration, uploaded OS images, generated provisioning files, NFA users/sessions, private Ask-AI analysis/learnings, or active job state.
+- **Import** restores every file to the right location, merges the portable prefs into `/etc/nfa.conf`, and applies any schedule changes to cron.
 - **Transactional restore:** every included file is validated and staged before activation. Restore is all-or-rollback; native systemd recovery and Docker startup recovery consume retained rollback authority after an interruption.
 - **Optical margin:** a restored `notifications.yaml` is held to the same range as the Setup form: `thresholds.network.optical_power_margin` must be between 0 and 30 (dB), otherwise the restore is refused.
 - **Size limits:** `topology.dot` supports 10 MiB; other individual configuration
   files support 2 MiB. The compressed bundle and its total expanded contents
   each support up to 32 MiB.
-- After a successful restore, run step 8 (**Run LLDPq**) to refresh derived data with the restored configuration.
+- After a successful restore, run step 8 (**Run NFA**) to refresh derived data with the restored configuration.
 
 ### Maintenance (step 10)
 
 - **Disk usage** report for `monitor-results/` and the old update backups, plus total free space
-- **Safe purge** removes only completed `~/lldpq-backup-*` directories that
+- **Safe purge** removes only completed `~/nfa-backup-*` directories that
   contain a non-empty `COMPLETE` marker. These directories exist only when
   `./install.sh --backup` or the Setup **Take a full backup** checkbox was
   explicitly selected; ordinary updates do not create a permanent backup.
@@ -1514,23 +1501,27 @@ complete runtime or bare-metal backup.
 
 ### Online and offline update (step 11)
 
-The native online update uses the configured `LLDPQ_SRC` Git checkout, or
-clones the public repository into the LLDPq service account's home when no
+The native online update uses the configured `NFA_SRC` Git checkout, or
+clones the public repository into the NFA service account's home when no
 checkout exists. It requires access to `github.com` and passwordless `sudo` for
-the LLDPq service account. nginx and fcgiwrap restart during installation, so
+the NFA service account. nginx and fcgiwrap restart during installation, so
 the page may disconnect briefly; the detached update continues and Setup
 reconnects to its log.
 
 For an air-gapped native host:
 
-1. On a machine with internet access, download
-   `https://aliaydemir.com/lldpq-src.tar.gz`.
-2. Open **Setup → Update LLDPq → No internet on this host?**
+1. From the root of a reviewed NFA checkout, package the committed revision you want to install.
+
+   ```bash
+   git archive --format=tar.gz --prefix=nfa-src/ -o nfa-src.tar.gz HEAD
+   ```
+
+2. Transfer `nfa-src.tar.gz` to the machine you use to access the web UI. Open **Setup → Update NFA → No internet on this host?**.
 3. Optionally select **Take a full backup**, choose the tarball, then click
    **Upload & update**.
 
 The offline path validates archive paths, types, and size before extraction
-and runs `install.sh` with `LLDPQ_OFFLINE_UPDATE=1`. It does not use apt, pip,
+and runs `install.sh` with `NFA_OFFLINE_UPDATE=1`. It does not use apt, pip,
 or GitHub; all required runtime dependencies must already be installed. Do not
 manually extract an update archive over the live installation.
 
@@ -1538,11 +1529,11 @@ Both web update methods are for native installations. Docker images must be
 updated from the Docker host using the [Docker update
 procedure](DOCKER.md#updating).
 
-### Uninstall LLDPq (Danger Zone)
+### Uninstall NFA (Danger Zone)
 
 Uninstall is deliberately **not** a numbered wizard step. It appears in a
 separate Danger Zone after step 11 because a successful uninstall removes the
-LLDPq nginx route, Setup API and web files; there is no next page for the
+NFA nginx route, Setup API and web files; there is no next page for the
 wizard to open. Losing the Setup connection after the detached uninstall has
 started is therefore expected.
 
@@ -1558,7 +1549,7 @@ second time. This uninstall API accepts only the root-owned gateway's fixed
 rather than caller-selected executable paths or command-line arguments.
 The default **Keep selected data** option maps to `uninstall.sh --keep-data`.
 It first copies the retained items into
-`$LLDPQ_INSTALL_DIR/uninstall-kept-data/`, then removes their former live/web
+`$NFA_INSTALL_DIR/uninstall-kept-data/`, then removes their former live/web
 locations. The retained set is exactly:
 
 - Setup configuration: `devices.yaml`, `tracking.yaml`, `bmc.yaml`, `notifications.yaml`, `topology.dot`,
@@ -1567,35 +1558,35 @@ locations. The retained set is exactly:
 - history: collected `configs/`, command-history `hstr/`, and the web
   `monitor-results/` tree.
 
-It does not retain `/etc/lldpq.conf`, LLDPq users/sessions,
+It does not retain `/etc/nfa.conf`, NFA users/sessions,
 generated/provisioning files, or `assets.ini`. Collector SSH keys in the
 service user's `~/.ssh/` are outside the managed uninstall targets and remain
-on disk regardless of this checkbox. Timestamped `~/lldpq-backup-*` snapshots
+on disk regardless of this checkbox. Timestamped `~/nfa-backup-*` snapshots
 and data in separately configured Ansible/project directories are likewise
 outside the uninstall targets. The native telemetry stack is stopped with its
 Compose volumes removed even when selected data is kept.
 
-The advanced **Remove the `LLDPQ_SRC` source checkout** option is independent
+The advanced **Remove the `NFA_SRC` source checkout** option is independent
 of the data choice and is off by default. When explicitly selected, the
 dry-run shows the exact path plus its Git/working-tree state; the real uninstall
 then removes that checkout, including Git history, committed files, local
 changes and untracked files. Recursive removal is authorized by a root-owned
 source identity written by the installer and is refused if the path, inode,
 ownership, source layout or safety boundaries no longer match. In particular,
-the checkout must be a strict child of the LLDPq service user's home and must
+the checkout must be a strict child of the NFA service user's home and must
 not overlap the home itself, the live install/web trees or configured external
 project directories.
 
-Normal native uninstall also removes LLDPq's dedicated transient/runtime
-directories, including the service user's `~/.lldpq-state/`, `/var/lib/lldpq/`
-and `/var/log/lldpq/`, plus the fixed Ansible CGI runtime roots
-`/tmp/ansible-{www,tmp,cache}` and known LLDPq lock/state files under `/run`
+Normal native uninstall also removes NFA's dedicated transient/runtime
+directories, including the service user's `~/.nfa-state/`, `/var/lib/nfa/`
+and `/var/log/nfa/`, plus the fixed Ansible CGI runtime roots
+`/tmp/ansible-{www,tmp,cache}` and known NFA lock/state files under `/run`
 and `/tmp`. Shared parent directories are not recursively removed. This
 cleanup is separate from the retained-data copy described above and never
-includes `~/.ssh/`, `~/lldpq-backup-*` or external Ansible/project data.
+includes `~/.ssh/`, `~/nfa-backup-*` or external Ansible/project data.
 
 Optional package-removal controls are off by default and affect the whole
-host, not just LLDPq: removing DHCP deletes the ISC DHCP configuration and
+host, not just NFA: removing DHCP deletes the ISC DHCP configuration and
 leases, removing nginx also removes fcgiwrap, and removing Docker purges the
 Docker/containerd packages plus all data under `/var/lib/docker` and
 `/var/lib/containerd`. Review the dry-run carefully before enabling any of
@@ -1604,7 +1595,7 @@ exposed by the web UI.
 
 The CLI and web flow execute the same `uninstall.sh` cleanup engine. Use a
 dry-run first; interactive CLI confirmation also requires the exact word
-`UNINSTALL`. To remove all LLDPq-owned data including the verified source
+`UNINSTALL`. To remove all NFA-owned data including the verified source
 checkout, or to additionally purge the explicitly selected host-wide
 dependencies, use:
 
@@ -1617,16 +1608,16 @@ dependencies, use:
 ```
 
 The host-wide flags remain independent and off by default because those
-services and their data may be shared by workloads unrelated to LLDPq.
+services and their data may be shared by workloads unrelated to NFA.
 
 ## [03c] IPv6 support
 
-LLDPq supports IPv6 for switch management connections, monitoring, discovery,
+NFA supports IPv6 for switch management connections, monitoring, discovery,
 manual Base Config deployment and OS upgrades of existing switches.
 IPv4 and IPv6 devices use the same inventory, pages and collection workflows.
 The collector must already have IPv6 connectivity to each target, working SSH
 credentials and the usual switch-side permissions. For Docker, connectivity
-and interface names must be valid **inside the LLDPq container**. LLDPq does not
+and interface names must be valid **inside the NFA container**. NFA does not
 configure the collector's IPv6 addresses or routes automatically.
 
 ### What is supported
@@ -1724,7 +1715,7 @@ assignment actions, even when those toggles are enabled for IPv4 devices.
 ### Example: Console and IPv6 diagnostic commands
 
 Select the device by hostname in **Console**, **Commands** or **Device Details**;
-LLDPq uses its configured management address. The diagnostic command runner
+NFA uses its configured management address. The diagnostic command runner
 accepts read-only commands such as:
 
 ```text
@@ -1751,7 +1742,7 @@ per-device progress table. SSH/SCP handles the IPv6 address formatting.
 
 For generated NVUE configurations, upload `<hostname>.yaml` or `<hostname>.yml`
 under **ZTP → Generated Configs**, refresh discovery to verify the device identity
-and explicitly deploy the matching configuration. For IPv6 targets, LLDPq sends
+and explicitly deploy the matching configuration. For IPv6 targets, NFA sends
 the file through SSH, then runs NVUE replace/apply/save. No HTTP download server
 is required for this transfer. These are manual actions; IPv6 discovery still
 does not run automatic post-provision deployment.
@@ -1760,7 +1751,7 @@ does not run automatic post-provision deployment.
 
 Upload the Cumulus image and save a supported post-install script with the
 matching target version and SSH public key in the **ZTP** tab, as for an IPv4
-upgrade. LLDPq uses its saved access settings to generate a separate upgrade
+upgrade. NFA uses its saved access settings to generate a separate upgrade
 hook. This hook restores SSH access locally; it does not fetch serial mappings,
 apply generated NVUE configurations or reinstall the OS. The full new-device
 ZTP script stays unchanged.
@@ -1769,35 +1760,35 @@ In **Provision → Upgrade**, select the image, IPv6 inventory devices and batch
 size. The **Image Server IP** field starts with the saved ZTP/detected server,
 but can be edited for this upgrade. Enter an address or hostname, not a full URL:
 
-| Server input | Example image URL built by LLDPq |
+| Server input | Example image URL built by NFA |
 |---|---|
 | `2001:db8:100::250` | `http://[2001:db8:100::250]/cumulus-linux-5.14.0-mlx-amd64.bin` |
 | `[2001:db8:100::250]:8080` | `http://[2001:db8:100::250]:8080/cumulus-linux-5.14.0-mlx-amd64.bin` |
 | `images.example.net:8080` | `http://images.example.net:8080/cumulus-linux-5.14.0-mlx-amd64.bin` |
 
 Use your actual image name and a server that serves both the selected image and
-LLDPq's job-specific post-install script. An IPv6 port requires brackets.
+NFA's job-specific post-install script. An IPv6 port requires brackets.
 The override applies only to this upgrade job; it does not change the
 saved site-wide ZTP script or DHCP settings. The packaged web server listens on
 IPv6 when available; Docker networking and any published ports must also expose
 that listener to the switches.
 
-Run **Precheck**, review the results, then start the upgrade. LLDPq checks image
+Run **Precheck**, review the results, then start the upgrade. NFA checks image
 HTTP access from each switch and checks both image and post-install script
 access again before installation. The IPv6 recovery check compares the actual
 SSH address with the saved interface, prefix and VRF, and checks for a saved
 connected or static return path to the collector. An unsupported or missing
 recovery path blocks installation with a reason in the device row.
 
-Precheck is read-only. At launch, LLDPq saves NVUE and repeats the recovery
+Precheck is read-only. At launch, NFA saves NVUE and repeats the recovery
 validation. It stages a checksum-verified copy of the approved IPv6 startup
 configuration for `onie-install`, then tracks reboot, installed version and
-optional Base Config deployment. Job state survives LLDPq service/container
+optional Base Config deployment. Job state survives NFA service/container
 restarts.
 
 For this upgrade path, the management IPv6 address must be **static and saved
 in NVUE**, together with its prefix, interface/VRF and required return route.
-LLDPq passes the saved configuration to `onie-install -t` so the new OS can
+NFA passes the saved configuration to `onie-install -t` so the new OS can
 restore it. No DHCPv6 server or full new-device ZTP workflow is required for
 this static-address path. An address in `devices.yaml` alone does not configure
 the switch. Temporary Linux addresses and configurations maintained outside
@@ -1817,27 +1808,27 @@ reinstall still needs validation on the target switch/OS combination.
 | **Link-local HTTP download servers** | Upgrade image/hook servers require a global/ULA IPv6 address, IPv4 address or DNS name. Interface scopes cannot be shared across collector, switch and boot environment. Scoped link-local SSH targets remain supported. |
 | **IPv6 route/path analysis** | Dedicated Routes/Tracepath analysis for IPv6 networks is not included in this stage. |
 | **Inbound IPv6 telemetry** | IPv6 listeners for receiving streaming telemetry are not included in this stage. |
-| **Automatic IPv4/IPv6 failover** | One management address is selected per device; LLDPq does not retry another address family automatically. |
+| **Automatic IPv4/IPv6 failover** | One management address is selected per device; NFA does not retry another address family automatically. |
 
 ## [04] cron jobs (auto setup)
 
-LLDPq owns a single `/etc/cron.d/lldpq` file. The default native-install
+NFA owns a single `/etc/cron.d/nfa` file. The default native-install
 schedule is:
 
 | Schedule | Job | Purpose |
 |----------|-----|---------|
-| `*/10 * * * *` | `lldpq` | complete monitoring pipeline and alert evaluation |
+| `*/10 * * * *` | `nfa` | complete monitoring pipeline and alert evaluation |
 | `0 */12 * * *` | `get-conf` | configuration backup |
-| `* * * * *` | `lldpq-trigger` | singleton daemon for web refresh requests |
-| `* * * * *` | `lldpq-provision-scheduler` | discovery scheduling and upgrade resume |
+| `* * * * *` | `nfa-trigger` | singleton daemon for web refresh requests |
+| `* * * * *` | `nfa-provision-scheduler` | discovery scheduling and upgrade resume |
 | `* * * * *` + 30s | `fabric-scan.sh` | cached topology/search data; delayed so the full collector has lock priority |
 | `0 0 * * *` | Git auto-commit | daily configuration-history commit |
 | `33 3 * * *` | `fabric-scan-cron.sh` | optional Ansible diff check when Ansible is configured |
 
-`LLDPQ_CRON` and `GETCONF_CRON` can override the first two schedules. Docker
+`NFA_CRON` and `GETCONF_CRON` can override the first two schedules. Docker
 installs run the operational jobs but omit native-host Git and optional
 Ansible maintenance jobs. During an upgrade, only legacy entries that invoke
-recognized LLDPq command paths or backup patterns are removed from
+recognized NFA command paths or backup patterns are removed from
 `/etc/crontab`.
 
 Scheduled full collectors wait up to five minutes for an active cache-only
@@ -1846,17 +1837,17 @@ older full collector publishes during that wait, the queued schedule is
 discarded instead of starting a back-to-back duplicate generation.
 
 Ask-AI analysis is not a separate fixed-time cron entry. After a full
-generation and its Fabric Scan publish successfully, `lldpq` launches
-`lldpq-ai-analyze --if-due` in the background. Attempts are throttled to at
+generation and its Fabric Scan publish successfully, `nfa` launches
+`nfa-ai-analyze --if-due` in the background. Attempts are throttled to at
 most one per hour by default; a recent manual Analyze report also suppresses
 an immediate duplicate autonomous call.
 
 A standalone scheduled Fabric Scan uses the same global pipeline lock and
 exits `75` without waiting when a full collection owns it. The Fabric Scan
-invoked inside `lldpq` inherits the already-held lock and runs sequentially
+invoked inside `nfa` inherits the already-held lock and runs sequentially
 after report publication.
 
-The `lldpq-trigger` daemon processes token-specific LLDP validation and Assets
+The `nfa-trigger` daemon processes token-specific LLDP validation and Assets
 refresh jobs, full or page-scoped monitoring analysis, configuration
 collection requests, and the separate on-demand transceiver firmware scan.
 Failed LLDP, Assets, monitor, and configuration requests remain pending and
@@ -1865,10 +1856,12 @@ minimum interval.
 
 ## [05] update
 
+Install NFA on a separate host if LLDPq is already installed natively. Both products manage the host's nginx web root and provisioning services. For a Docker bridge deployment on a shared host, use separate volumes and set `NFA_PORT` to a free host port. Host-network provisioning requires a separate host if these services are already running.
+
 `install.sh` handles both fresh install and updates automatically. It detects existing installations and runs in update mode:
 
 ```
-cd lldpq-src
+cd nfa-src
 git pull                    # get latest code
 ./install.sh                # auto-detects: fresh install or update
 ```
@@ -1890,9 +1883,9 @@ root-controlled path and clone the release there as the operator. For example:
 (
   set -e
   umask 022
-  release_dir=$(sudo mktemp -d /opt/lldpq-admin.XXXXXXXX)
+  release_dir=$(sudo mktemp -d /opt/nfa-admin.XXXXXXXX)
   sudo chown "$(id -u):$(id -g)" "$release_dir"
-  git clone https://github.com/aliaydemir/lldpq-src.git "$release_dir/src"
+  git clone https://github.com/aliaydemir/nfa-src.git "$release_dir/src"
   cd "$release_dir/src"
   cat VERSION
   pwd
@@ -1904,8 +1897,8 @@ command above. The runtime's filesystem must also have a root-controlled
 parent directory for the rollback snapshot.
 
 `--admin-update` uses the account, runtime directory and web root recorded
-in `/etc/lldpq.conf` and verifies them against the installed, root-owned
-`lldpq-recovery.service`. A missing registration or a mismatch stops the
+in `/etc/nfa.conf` and verifies them against the installed, root-owned
+`nfa-recovery.service`. A missing registration or a mismatch stops the
 update. The service account keeps its existing privileges. Cron and systemd
 continue to use that account, and future web updates keep their registered
 source checkout. The optional `--backup` saves the service account's SSH keys
@@ -1921,7 +1914,7 @@ recovery service cover SIGKILL, reboot and power-loss interruptions that cannot
 run the installer's normal EXIT handler.
 
 Before replacing Provision code, the updater also reconciles expired upgrade
-records left by older LLDPq releases. It takes the scheduler/job locks, verifies
+records left by older NFA releases. It takes the scheduler/job locks, verifies
 the current inventory and device identity, and uses read-only SSH evidence
 (running ONIE process, installed version and deployment markers) before making
 an old record terminal. The byte-exact original JSON is retained beside the
@@ -1936,20 +1929,20 @@ verified.
 
 An optional, scoped recovery snapshot can be requested with
 `./install.sh --backup` and is created at
-`~/lldpq-backup-YYYY-MM-DD_HH-MM-SS/`. A `COMPLETE` marker is written only
+`~/nfa-backup-YYYY-MM-DD_HH-MM-SS/`. A `COMPLETE` marker is written only
 after every requested copy succeeds; any copy failure aborts before the live
 installation is stopped.
 
 This directory is not a complete bare-metal image and cannot be uploaded to
-the Setup portable-import form. It excludes `/var/lib/lldpq` sessions, private
+the Setup portable-import form. It excludes `/var/lib/nfa` sessions, private
 Ask-AI state, and refresh/provision/upgrade job state. It does include
-sensitive material such as `/etc/lldpq.conf`, password hashes, notification
+sensitive material such as `/etc/nfa.conf`, password hashes, notification
 webhooks, and SSH private keys; store it with restricted access.
 
 ### what gets backed up & preserved:
 - **config files**: devices.yaml, tracking.yaml, bmc.yaml, notifications.yaml, topology.dot, topology_config.yaml
 - **monitoring data**: assets.ini, monitor-results/, lldp-results/, alert-states/
-- **system configs**: /etc/lldpq.conf, /etc/lldpq-users.conf
+- **system configs**: /etc/nfa.conf, /etc/nfa-users.conf
 - **DHCP configs**: /etc/dhcp/dhcpd.conf, /etc/dhcp/dhcpd.hosts
 - **provisioning state**: DHCP leases, ZTP/serial/display-alias settings,
   generated NVUE configs, uploaded OS images and ONIE aliases
@@ -1958,12 +1951,12 @@ webhooks, and SSH private keys; store it with restricted access.
 
 Use `./install.sh --help` for all options. Use `./install.sh -y` for non-interactive mode (CI/scripts).
 
-If `/etc/dhcp/dhcpd.conf` already exists and was not generated by LLDPq, the
+If `/etc/dhcp/dhcpd.conf` already exists and was not generated by NFA, the
 installer preserves it—even with `-y`. To replace it deliberately, use
 `./install.sh --replace-dhcp-config`; the replacement requires a successful
 `dhcpd -t` validation (and is refused if the validator is unavailable), then
 the original is saved beside it as a timestamped
-`.pre-lldpq-*.bak` file before activation.
+`.pre-nfa-*.bak` file before activation.
 
 A freshly rendered `dhcpd.conf` holds one pool, `Pool-1`, with a default ZTP
 provision URL. Further pools are added from
@@ -1975,9 +1968,9 @@ without recursively deleting an unrecognized install directory. After
 verifying that guarded path manually, `./uninstall.sh --force-partial` also
 removes the remaining partial tree.
 
-### after updating from 4.2.x or earlier
+### LLDPq 4.2.x upgrade notes
 
-These apply to native and Docker installations alike:
+These notes describe existing LLDPq installations that were upgraded from 4.2.x or earlier. NFA 0.1.0 includes the later behavior from its first installation.
 
 - **ZTP script**: a script saved by 4.2.x still carries the `cumulus` password
   in clear text. Open **Provision → ZTP** and press **Save** once to store it
@@ -1985,22 +1978,13 @@ These apply to native and Docker installations alike:
 - **Ask-AI with Ollama**: the report published at `/ai/export_json` stays as
   the earlier version wrote it, unmasked, until the next saved analysis. Run
   **Analyze** once.
-- **Ask-AI job files**: job files written by the earlier version under
-  `/var/lib/lldpq/ai/jobs/` can hold the session cookie of the admin who
-  started them. They are deleted 24 hours later at the next chat or analysis;
-  to remove them at once, run
-  `sudo sh -c 'rm -rf /var/lib/lldpq/ai/jobs/*'` (in Docker:
-  `sudo docker exec lldpq sh -c 'rm -rf /var/lib/lldpq/ai/jobs/*'`), which
-  also drops a chat that is still running. Logging that admin out ends the
-  session the cookie belongs to.
+- **Ask-AI job files**: job files created by older LLDPq releases could retain the admin's session cookie for 24 hours. Logging out invalidates the session.
 - **Scripts that read `/configs/`, `/hstr/` or `/monitor-results/`** without
   a login now get HTTP 401; see [authentication](#10-authentication).
 
-### after updating from 4.3.1 or earlier
+### LLDPq 4.3.1 upgrade notes
 
-These apply to native and Docker installations alike. Nothing has to be
-changed by hand; this is what an operator notices on the first runs after
-the update:
+Operators upgrading existing LLDPq history from 4.3.1 or earlier saw these changes on the first collection runs. A fresh NFA 0.1.0 installation starts with the updated analyzers.
 
 - **Optical grading**: ports whose module prints a valid limit table are
   graded by the module's own limits (see
@@ -2090,8 +2074,8 @@ packages `python3-yaml` (PyYAML), `python3-ruamel.yaml`, and
 than `pip --user`.
 
 Native installation configures four CGI workers through
-`/etc/systemd/system/fcgiwrap.service.d/lldpq-workers.conf`, so a slow request
-does not occupy the sole web API worker. Uninstall removes this LLDPq-specific
+`/etc/systemd/system/fcgiwrap.service.d/nfa-workers.conf`, so a slow request
+does not occupy the sole web API worker. Uninstall removes this NFA-specific
 override. Fabric edits and Ansible jobs share a lock and return a busy response
 when another operation owns the inventory.
 
@@ -2109,8 +2093,8 @@ PFC/ECN prune time-windowed history, while current HTML reports remain until a
 new generation replaces them.
 
 ```
-~/lldpq/monitor-results/     # analysis reports, current data and bounded histories
-~/lldpq/lldp-results/        # LLDP topology data + observed-neighbor sidecar
+~/nfa/monitor-results/     # analysis reports, current data and bounded histories
+~/nfa/lldp-results/        # LLDP topology data + observed-neighbor sidecar
 /var/www/html/configs/        # varies  device config backups (get-conf)
 /var/www/html/hstr/          # ~5MB    historical data
 ```
@@ -2141,10 +2125,10 @@ safely removes only completed update backups.
 ### CLI (bare metal install)
 
 ```
-cd ~/lldpq && ./send-key.sh             # distributes SSH key + sets up passwordless sudo
-cd ~/lldpq && ./send-key.sh --no-sudo   # key distribution only
-cd ~/lldpq && ./send-key.sh --sudo-only # sudo setup only
-cd ~/lldpq && ./send-key.sh -p "pass"   # non-interactive mode
+cd ~/nfa && ./send-key.sh             # distributes SSH key + sets up passwordless sudo
+cd ~/nfa && ./send-key.sh --no-sudo   # key distribution only
+cd ~/nfa && ./send-key.sh --sudo-only # sudo setup only
+cd ~/nfa && ./send-key.sh -p "pass"   # non-interactive mode
 ```
 
 ## [09] cli tools
@@ -2173,7 +2157,7 @@ pping -f /path/to/devices.yaml     # use custom devices.yaml
 pping -h                           # show help
 
 # send commands to devices
-send-cmd                           # run commands from ~/lldpq/commands file
+send-cmd                           # run commands from ~/nfa/commands file
 send-cmd -c "nv show system"       # run single command on all devices
 send-cmd -c "uptime" -c "hostname" # run multiple commands
 send-cmd -r spine -c "uptime"      # run only on @spine devices
@@ -2196,35 +2180,35 @@ get-conf                           # backup configs from all devices (quiet)
 get-conf -                         # backup configs from all devices and show output
 
 # complete pipeline
-lldpq                              # assets + outage pre-check + LLDP + monitor + fabric scan + alerts
-lldpq -                            # same pipeline with visible output
-lldpq -s                           # skip periodic optical DOM collection
-lldpq - -s                         # visible output + skip periodic optical DOM collection
+nfa                              # assets + outage pre-check + LLDP + monitor + fabric scan + alerts
+nfa -                            # same pipeline with visible output
+nfa -s                           # skip periodic optical DOM collection
+nfa - -s                         # visible output + skip periodic optical DOM collection
 
 # direct/scoped monitoring
-cd ~/lldpq && ./monitor.sh --help
-cd ~/lldpq && ./monitor.sh --only bgp
-cd ~/lldpq && ./monitor.sh --only evpn-mh
-cd ~/lldpq && ./monitor.sh --only duplicate
-cd ~/lldpq && ./monitor.sh --only flap
-cd ~/lldpq && ./monitor.sh --only optical
-cd ~/lldpq && ./monitor.sh --only ber
-cd ~/lldpq && ./monitor.sh --only pfc-ecn
-cd ~/lldpq && ./monitor.sh --only hardware
-cd ~/lldpq && ./monitor.sh --only logs
+cd ~/nfa && ./monitor.sh --help
+cd ~/nfa && ./monitor.sh --only bgp
+cd ~/nfa && ./monitor.sh --only evpn-mh
+cd ~/nfa && ./monitor.sh --only duplicate
+cd ~/nfa && ./monitor.sh --only flap
+cd ~/nfa && ./monitor.sh --only optical
+cd ~/nfa && ./monitor.sh --only ber
+cd ~/nfa && ./monitor.sh --only pfc-ecn
+cd ~/nfa && ./monitor.sh --only hardware
+cd ~/nfa && ./monitor.sh --only logs
 ```
 
 **Command safety:** `send-cmd` refuses high-impact commands such as `mlxlink`,
 `onie-install`, reboot/shutdown, ZTP, and NVUE configuration
 apply/replace/save operations by default. Set
-`LLDPQ_ALLOW_DANGEROUS_COMMANDS=true` only for an explicit maintenance window.
+`NFA_ALLOW_DANGEROUS_COMMANDS=true` only for an explicit maintenance window.
 
 A scoped `monitor.sh --only <scope>` run collects and regenerates only the
 selected analysis. It uses the same global monitor lock as a full run, leaves
 the full-pipeline manifest unchanged, and requires a current inventory plus a
 recent successful full-run web baseline.
 
-**Skip optical:** `lldpq -s`, `monitor.sh -s`, and `SKIP_OPTICAL=true` skip the
+**Skip optical:** `nfa -s`, `monitor.sh -s`, and `SKIP_OPTICAL=true` skip the
 periodic `ethtool -m` DOM collection and optical report refresh. They do not
 control transceiver firmware collection.
 
@@ -2266,11 +2250,11 @@ analysis itself). The run manifest records them under
 is replaced by a "skipped" placeholder, and alert summaries state "Skipped by
 configuration". Scoped re-runs (`monitor.sh --only <name>`) refuse a disabled
 analyzer with exit code 2. All of these are editable from **Setup → Run
-LLDPq → Collection options**.
+NFA → Collection options**.
 
 To skip predictive analysis on full CLI and scheduled runs, set
-`SKIP_PREDICTIVE=true` in `/etc/lldpq.conf`, or select **Skip predictive analysis**
-under **Setup → Run LLDPq → Collection options** and click **Save collection options**.
+`SKIP_PREDICTIVE=true` in `/etc/nfa.conf`, or select **Skip predictive analysis**
+under **Setup → Run NFA → Collection options** and click **Save collection options**.
 The next run uses the saved setting. Predictive analysis runs by default when the
 setting is absent or `false`. An explicit `SKIP_PREDICTIVE=true` on the command
 line still skips that run. If you used this prefix in cron, remove it once the
@@ -2278,7 +2262,7 @@ setting is saved to let Setup control future runs.
 
 **Pipeline stage skip toggles:** `SKIP_ASSETS`, `SKIP_LLDP`, `SKIP_MONITOR`,
 `SKIP_FABRIC_SCAN` and `SKIP_ALERTS` (all `false` by default) skip whole
-stages of the scheduled `lldpq` pipeline. `SKIP_FABRIC_SCAN` also stops the
+stages of the scheduled `nfa` pipeline. `SKIP_FABRIC_SCAN` also stops the
 one-minute standalone fabric-scan cron; the Search page's explicit "scan now"
 button still works. `SKIP_ALERTS` silences both the fabric-availability
 pre-check and the post-run alert checks. **`SKIP_ASSETS`, `SKIP_LLDP` and
@@ -2287,7 +2271,7 @@ are enabled the run publishes under the incomplete-pipeline contract (or not
 at all), so dashboard pages go stale, aggregate alert summaries refuse to
 send, and autonomous AI reports pause until the stage is re-enabled. The
 toggles are orthogonal — skipping monitor does not imply skipping alerts.
-The web **Run Now** button (`lldpq-trigger`) intentionally ignores stage
+The web **Run Now** button (`nfa-trigger`) intentionally ignores stage
 skips: an explicit operator action always runs the full pipeline.
 
 **Collection consistency and timeout behavior:** each switch's selected
@@ -2318,7 +2302,7 @@ The following optional values tune bounded collection:
 - `LLDP_MAX_PARALLEL=100` — concurrent LLDP SSH workers
 - `ASSETS_MAX_PARALLEL=100` — concurrent asset-discovery SSH workers
 - `GET_CONFIGS_MAX_PARALLEL=100` — concurrent config-backup workers
-- `LLDPQ_MONITOR_LOCK_WAIT_SECONDS=300` — scheduled full-pipeline lock wait
+- `NFA_MONITOR_LOCK_WAIT_SECONDS=300` — scheduled full-pipeline lock wait
   injected by cron; direct/manual runs default to non-blocking (`0`), and the
   wrapper caps explicit waits at 600 seconds
 - `MONITOR_COMMAND_TIMEOUT_SECONDS=20` — timeout for otherwise-unbounded remote category commands (`1..120`)
@@ -2369,9 +2353,9 @@ below `OPTICAL_PORT_TIMEOUT_SECONDS` is not taken as the module's timeout:
 the sub-port that was read reports the timeout, its siblings are reported as
 unvisited.
 
-Verbose `lldpq -` runs also print one lightweight **Analyzer timings
+Verbose `nfa -` runs also print one lightweight **Analyzer timings
 (parallel)** block with the elapsed time of every analyzer. This is always
-measured and does not require `MONITOR_TIMING`; normal `lldpq` runs remain
+measured and does not require `MONITOR_TIMING`; normal `nfa` runs remain
 quiet. `MONITOR_TIMING=true` is the deeper diagnostic mode for per-device SSH,
 bundle parsing, and individual collection-section timings.
 
@@ -2618,11 +2602,11 @@ worker is busy the request waits, and it answers 500 when no worker has
 answered the check within 60 seconds. The **Commands** page and the Verify
 step of **Fabric Migration** run three device commands at a time, so they
 leave one of the four default workers free; with fewer workers (Docker:
-`LLDPQ_FCGI_WORKERS` set to 1-3) they can still occupy the whole pool.
+`NFA_FCGI_WORKERS` set to 1-3) they can still occupy the whole pool.
 
 A login that arrives over TLS gets the session cookie with the `Secure` flag,
 and the client then sends it to `https://` addresses only; a login over plain
-HTTP is unchanged. The Docker image has a TLS listener when `LLDPQ_HTTPS_PORT`
+HTTP is unchanged. The Docker image has a TLS listener when `NFA_HTTPS_PORT`
 is set (see [HTTPS](DOCKER.md#https)); a native installation has one only
 where the operator added it to nginx.
 
@@ -2639,10 +2623,10 @@ checks, pages and the health check are not.
 Successful logins count as well. An attempt over the limit gets HTTP 429 with
 `Retry-After: 10` and the body
 `{"success": false, "error": "Too many login attempts. Wait a few seconds and try again."}`,
-and nginx writes a `limiting requests ... by zone "lldpq_login_client"` (or
-`"lldpq_login_all"`) line to its error log. No account is locked and nothing
+and nginx writes a `limiting requests ... by zone "nfa_login_client"` (or
+`"nfa_login_all"`) line to its error log. No account is locked and nothing
 is stored: the limit lifts by itself once the attempts stop. The values are
-fixed in the nginx site file (`etc/nginx/sites-available/lldpq`); there is no
+fixed in the nginx site file (`etc/nginx/sites-available/nfa`); there is no
 setting for them. Behind a reverse proxy or NAT all users arrive from one
 address and share its limit. An integration should reuse its session cookie
 instead of logging in for every call.
@@ -2697,7 +2681,7 @@ Summary times are configured directly in `notifications.yaml`.
 ### manual (CLI)
 
 ```
-cd ~/lldpq
+cd ~/nfa
 nano notifications.yaml                               # add webhook URLs + enable alerts
 python3 verify_alerts.py                             # test configuration
 ```
@@ -2724,17 +2708,17 @@ python3 verify_alerts.py                             # test configuration
 - **BER and optics in the summary**: BER ports that are idle (no traffic and no errors: unused or down) or still collecting a traffic sample are shown as `Idle` and `Awaiting Sample` in the BER block; neither raises an issue or turns the summary into a warning. Unplugged optics are counted per port (`N ports with an expected module unplugged`), so one module pulled from a 4x breakout cage reads as 4 ports.
 - **immediate mode, optical**: a link-down, unplugged or unreadable port does not hide a degrading one on the same switch. A warning that appears next to such a port is sent at once as `Optical Warning` (`a warning condition; a monitored optical link is also down`, `...; an expected optical module is also unplugged` or `...; current diagnostics are also incomplete or unknown`). When it clears, `Optical Warning Cleared` (after a critical: `Optical Critical Cleared`) reports that the other condition is still there. This recovery is sent only when every port that was degraded is healthy again and no other port failed; if the degraded port itself went down, stopped answering or was pulled, the normal warning for that condition is sent instead. A port that keeps going down, unreadable or unplugged next to a lasting warning raises this `Optical Warning` again when it reappears, at most once per minimum repeat interval. A critical condition still outranks everything.
 - **immediate mode, BER**: idle ports do not grade a switch, so an unused port does not keep it in `BER Warning`. While idle ports are left ungraded, the recovery reads `no warning or critical condition; N idle ports are not graded` instead of `healthy`.
-- **default 10-minute evaluation**: scheduled alerts run as part of the complete `lldpq` pipeline; a total-fabric outage/recovery pre-check runs after Assets collection, followed by the normal alert evaluation after monitoring reports are published
+- **default 10-minute evaluation**: scheduled alerts run as part of the complete `nfa` pipeline; a total-fabric outage/recovery pre-check runs after Assets collection, followed by the normal alert evaluation after monitoring reports are published
 - **customizable**: adjust thresholds in notifications.yaml. `thresholds.network.optical_power_margin` is in dB. A value that is negative or not a number is ignored: the optical analysis keeps the 3 dB default and says so once per run in its output
 - **state tracking**: prevents duplicate alerts, tracks recovery
 
 Alerts start after both the master notifications switch and Slack are enabled
-and a valid webhook is configured. Check `~/lldpq/alert-states/` for alert
+and a valid webhook is configured. Check `~/nfa/alert-states/` for alert
 history.
 
-After an update, summary mode sends one extra summary and immediate mode can
-send one `BER Recovered` or `Optical Warning` per switch; see
-[after updating from 4.3.1 or earlier](#after-updating-from-431-or-earlier).
+Upgrades of LLDPq 4.3.1 or earlier could send one extra summary or one
+`BER Recovered` or `Optical Warning` per switch when the analyzers first processed
+old history. See the [LLDPq 4.3.1 upgrade notes](#lldpq-431-upgrade-notes).
 
 ## [12] streaming telemetry
 
@@ -2762,7 +2746,7 @@ the file and the Docker service are left alone and one line says so:
 `vfs` is needed only on a host without overlay support. To set it yourself,
 add `"storage-driver": "vfs"` to `/etc/docker/daemon.json` and run
 `sudo systemctl restart docker`: the images and containers that exist then
-are no longer shown, and `vfs` stores every layer as a full copy. Versions up
+are no longer shown, and `vfs` stores every layer as a full copy. LLDPq versions up
 to 4.2.x wrote the file also for a Docker installation that was already there
 and had none. On such a host the file stays; to return to the default driver,
 delete it and restart Docker (the telemetry images are then pulled again).
@@ -2777,7 +2761,7 @@ delete it and restart Docker (the telemetry images are then pulled again).
 **option 3: Docker deployment**
 
 Docker deployments use a separate host-side telemetry stack and do not
-require LLDPq container recreation. Follow the [Docker streaming telemetry
+require NFA container recreation. Follow the [Docker streaming telemetry
 guide](DOCKER.md#streaming-telemetry) for bridge/host-network addressing,
 persistent configuration, enable/disable, and metrics-retention behavior.
 
@@ -2786,7 +2770,7 @@ persistent configuration, enable/disable, and metrics-retention behavior.
 | Action | Tool | What Happens |
 |--------|------|--------------|
 | Install stack (native) | CLI: `./install.sh --enable-telemetry` | Docker installed, stack started |
-| Install stack (LLDPq in Docker) | Host workflow in `DOCKER.md` | Hardened separate telemetry stack started without recreating LLDPq |
+| Install stack (NFA in Docker) | Host workflow in `DOCKER.md` | Hardened separate telemetry stack started without recreating NFA |
 | Enable on switches | Web UI: Enable Telemetry | Selected switches configured, metrics flow |
 | Disable on switches | Web UI: Disable Telemetry | Selected switches unconfigured |
 | Remove native stack | CLI: `./install.sh --disable-telemetry` | Containers, volumes, and metrics history deleted |
@@ -2803,7 +2787,7 @@ from the web UI (admin only):
 
 **note**: operators can view the dashboard but cannot enable/disable telemetry.
 
-Before it prepares anything on a switch, LLDPq runs `nv config diff` there
+Before it prepares anything on a switch, NFA runs `nv config diff` there
 with the device SSH account (`username` in `devices.yaml`, `cumulus` by
 default). A switch that has pending, un-applied NVUE changes is left
 untouched and counted as failed, while the other switches continue:
@@ -2818,13 +2802,13 @@ pending revision, not only the telemetry settings. Look at the change with
 **Disable Telemetry** is guarded the same way; there is no setting that turns
 the check off.
 
-When one of LLDPq's own `nv set`/`nv unset` commands or its
-`nv config apply -y` fails, LLDPq runs `nv config detach` in the same session
+When one of NFA's own `nv set`/`nv unset` commands or its
+`nv config apply -y` fails, NFA runs `nv config detach` in the same session
 and shows NVUE's error, so its half-prepared change does not block the next
 attempt. When that error contains `Stale revision`, the line ends in
-`- LLDPq detached its own staged change, retry`. Limits of the check:
+`- NFA detached its own staged change, retry`. Limits of the check:
 
-- it sees only the pending revision of the SSH account LLDPq uses
+- it sees only the pending revision of the SSH account NFA uses
 - a change prepared with that account in the seconds between the check and
   the apply is still applied together with the telemetry settings
 - if the 120-second timeout strikes during the apply, nothing is detached;
@@ -2847,9 +2831,9 @@ attempt. When that error contains `Stale revision`, the line ends in
 
 ### configuration files
 
-Native installs use `~/lldpq/telemetry/`. The [Docker telemetry
+Native installs use `~/nfa/telemetry/`. The [Docker telemetry
 procedure](DOCKER.md#streaming-telemetry) copies the same tree to
-`$HOME/lldpq-telemetry/` on the Docker host:
+`$HOME/nfa-telemetry/` on the Docker host:
 
 ```
 telemetry-directory/
@@ -2863,7 +2847,7 @@ telemetry-directory/
 └── README.md                     # detailed setup guide
 ```
 
-### lldpq.conf options
+### nfa.conf options
 
 ```bash
 TELEMETRY_ENABLED=true              # feature enabled
@@ -2893,7 +2877,7 @@ TELEMETRY_COLLECTOR_VRF=mgmt         # saved VRF
 ### safe disable behavior
 
 when disabling via web UI:
-- only LLDPq telemetry config is removed from selected switches
+- only NFA telemetry config is removed from selected switches
 - other telemetry configurations (if any) are preserved
 - docker stack continues running (manage via CLI)
 - metrics history is preserved
@@ -2907,28 +2891,28 @@ when disabling via CLI (`--disable-telemetry`):
 
 ```bash
 # check if cron is running
-cat /etc/cron.d/lldpq
+cat /etc/cron.d/nfa
 
 # check if trigger daemon is running
-pgrep -af lldpq-trigger
+pgrep -af nfa-trigger
 
 # run the complete pipeline with diagnostics
-/usr/local/bin/lldpq -
+/usr/local/bin/nfa -
 
 # check current/stale generation metadata and failure reasons
-ls -la ~/lldpq/monitor-results/.lldpq-current.json \
-       ~/lldpq/monitor-results/.lldpq-stale \
-       ~/lldpq/monitor-results/.pipeline-inputs/collection_status.json
-tail -50 ~/lldpq/monitor-failures.log
+ls -la ~/nfa/monitor-results/.nfa-current.json \
+       ~/nfa/monitor-results/.nfa-stale \
+       ~/nfa/monitor-results/.pipeline-inputs/collection_status.json
+tail -50 ~/nfa/monitor-failures.log
 
 # check published reports
 ls -la /var/www/html/monitor-results/
 
 # check trigger logs
-cat /tmp/lldpq-trigger.log
+cat /tmp/nfa-trigger.log
 
 # check the most recent autonomous AI attempt/result
-tail -50 /var/lib/lldpq/ai/lldpq-ai-analyze.log
+tail -50 /var/lib/nfa/ai/nfa-ai-analyze.log
 
 # check telemetry stack
 cd telemetry && ./start.sh status
@@ -2942,12 +2926,12 @@ pipeline lock (or a queued scheduled run was superseded by a newer completed
 generation); it is not an analyzer failure. A stale marker reason beginning
 with `disk_full:` means publication staging was refused before collection due
 to insufficient web-filesystem space. In Docker, run the same checks with
-`sudo docker exec -u lldpq lldpq ...`; persistent-volume and fresh-start
+`sudo docker exec -u nfa nfa ...`; persistent-volume and fresh-start
 permission guidance is in [DOCKER.md](DOCKER.md). On a Cumulus switch the
-services run inside the management VRF. `lldpq`, `get-conf`, `send-cmd`,
+services run inside the management VRF. `nfa`, `get-conf`, `send-cmd`,
 `pping`, `curl` and an interactive `bash` join it by themselves; prefix every
 other command that needs the network or a service on `localhost` with
-`lldpq-vrf` (see [Management VRF](DOCKER.md#management-vrf)).
+`nfa-vrf` (see [Management VRF](DOCKER.md#management-vrf)).
 
 ## [14] Provision (ZTP & Device Management)
 
@@ -3011,11 +2995,11 @@ verified completion state:
 
 | Action | Verified state on the switch |
 |---|---|
-| Deploy Base Config | `/etc/lldpq-base-config.sha256` matches the deployed manifest |
-| Disable ZTP | `/etc/lldpq-ztp-disabled` and live ZTP state agree |
-| Set hostname | `/etc/lldpq-hostname-target` and the running hostname match the inventory target |
+| Deploy Base Config | `/etc/nfa-base-config.sha256` matches the deployed manifest |
+| Disable ZTP | `/etc/nfa-ztp-disabled` and live ZTP state agree |
+| Set hostname | `/etc/nfa-hostname-target` and the running hostname match the inventory target |
 
-The legacy `/etc/lldpq-base-deployed` marker remains compatible, but new work
+The legacy `/etc/nfa-base-deployed` marker remains compatible, but new work
 does not rely on one aggregate marker. A later Base Config manifest change is
 not silently rolled out by discovery; deploy it explicitly from **Base
 Config**. Failed or unverifiable work stays visible for retry rather than
@@ -3068,18 +3052,18 @@ every save, including saves made while the DHCP service is stopped, because
 move pool 1 off the listen interface's subnet is rejected.
 
 Pools 2 to 8 are relayed pools: they serve clients in a different VLAN/subnet. A
-DHCP broadcast in another VLAN never reaches LLDPq's untagged listen interface,
+DHCP broadcast in another VLAN never reaches NFA's untagged listen interface,
 so such a pool only works when the gateway/SVI serving that subnet is configured
-with a DHCP relay (helper address) pointing at LLDPq's address. `dhcpd` then
+with a DHCP relay (helper address) pointing at NFA's address. `dhcpd` then
 selects the pool by matching the relay's `giaddr` against that pool's sibling
 `subnet` declaration.
 
-LLDPq does not configure and does not verify that relay; it is an external
+NFA does not configure and does not verify that relay; it is an external
 prerequisite. Each relayed pool card carries a persistent "Relayed pool /
-external relay required" callout with the derived LLDPq target address and an
+external relay required" callout with the derived NFA target address and an
 explicit "Relay status is not verified" label, and never reports a verified
 relay state. The pool's `option routers` and the relay's `giaddr` are usually
-the same SVI, but the DHCP protocol does not require it and LLDPq does not force
+the same SVI, but the DHCP protocol does not require it and NFA does not force
 them to match.
 
 Provisioning is per pool and is switched by the provision URL alone. An empty
@@ -3087,7 +3071,7 @@ ZTP provision URL means that pool advertises none of DHCP option 239
 (`cumulus-provision-url`), option 72 (`www-server`) or option 114
 (`default-url`). Options 72 and 114 drive ONIE's network-install discovery, so
 they are withheld together with 239; otherwise an ONIE device in a
-non-provisioning subnet would try to install from the LLDPq server. A newly
+non-provisioning subnet would try to install from the NFA server. A newly
 added pool starts with an empty URL, so provisioning is off. Only pool 1 gets a
 default provision URL, and only when a fresh install or the Docker entrypoint
 renders the initial template; a URL that was emptied explicitly is preserved by
@@ -3095,14 +3079,14 @@ later saves and is never auto-refilled.
 
 `dhcpd.conf` remains the single source of truth. Pools are written as sibling
 top-level `subnet` blocks, each preceded by a machine-written marker comment
-`#LLDPQ pool name="..."` that carries the pool's display name; a block without
+`#NFA pool name="..."` that carries the pool's display name; a block without
 that marker gets a positional name (`Pool-1`, `Pool-2`, ...). Pools are
 deliberately not wrapped in a `shared-network`, which would tell `dhcpd` the
 subnets share one wire and could hand out a lease from the wrong subnet. The
 legacy `shared-network OOB { subnet ... }` wrapper that every pre-multi-pool
 installation has is read and unwrapped automatically on the first save. If an
 existing `shared-network` block holds more than one subnet, or carries options
-at shared-network scope, LLDPq refuses to rewrite the file and asks for manual
+at shared-network scope, NFA refuses to rewrite the file and asks for manual
 review rather than silently flattening a shape that can carry real same-L2
 semantics.
 
@@ -3135,7 +3119,7 @@ second range scanned, add it to the existing Discovery Range field, which
 already accepts comma-separated ranges within the existing 1500-address total
 limit.
 
-Not supported in this release: configuring the relay on the gateway from LLDPq,
+Not supported in this release: configuring the relay on the gateway from NFA,
 multiple DHCP listen interfaces or 802.1Q trunk mode, several IP subnets on the
 same L2 (ISC `shared-network` semantics), IPv6 (`subnet6`), and a per-pool
 discovery range.
@@ -3166,7 +3150,7 @@ stores the `cumulus` password as a SHA-512 crypt hash, not in clear text:
 echo 'cumulus:$6$<salt>$<hash>' | chpasswd -e
 ```
 
-The hash is produced inside LLDPq with `openssl passwd -6`. It can still be
+The hash is produced inside NFA with `openssl passwd -6`. It can still be
 attacked offline by anyone who can fetch the script, so choose a strong
 password (at most 128 characters). If the hash cannot be produced, the script
 is not saved and the message begins `ZTP script was not saved:`. The same
@@ -3183,17 +3167,17 @@ crypt hash; the message then continues
   **Apply to Script**. **Save** without it stores the script that is in the
   editor, keeps the typed password in the field and reports
   `ZTP script saved, but the typed password was NOT applied: click Apply to Script, then Save`.
-- **After an upgrade from 4.2.x** the saved script keeps working and still
-  carries the password in clear text until **Save** is pressed once; the
+- **Scripts saved by LLDPq 4.2.x** continue to work and still
+  carry the password in clear text until **Save** is pressed once; the
   password need not be typed again. Check with
-  `curl -s http://<lldpq>/cumulus-ztp.sh | grep -n chpasswd`: the line has to
+  `curl -s http://<nfa>/cumulus-ztp.sh | grep -n chpasswd`: the line has to
   end in `chpasswd -e`. A script that was never saved serves the packaged
   template with the built-in default password in clear text until then.
 - **Device upgrades** started from a hashed script use a hook that carries
   the hash. Started from a clear-text script, the hook published under
   `/provision-uploads/ztp-artifacts/` carries the password in clear text, so
   save the script once before starting an upgrade.
-- **After a rollback to a 4.2.x image** a hashed script is still served to
+- **After a rollback to an LLDPq 4.2.x image** a hashed script is still served to
   switches unchanged. The 4.2.x page cannot change that password line with
   **Apply to Script** (a typed password is silently not applied); where it
   offers to regenerate the template, a blank password field writes the
@@ -3218,7 +3202,7 @@ and network prerequisites.
 
 The workflow stages each switch's `/etc/nvue.d/startup.yaml` with the image for
 restoration by the new OS. A separate upgrade hook restores SSH access without
-applying generated NVUE configurations. LLDPq verifies the installed version
+applying generated NVUE configurations. NFA verifies the installed version
 and can optionally deploy Base Config after verification. It can stop the queue
 on the first failure, cancel queued work, and resume after service/container
 restart from persisted job state. IPv6 upgrades require the saved static
@@ -3234,10 +3218,10 @@ does not change the full ZTP workflow used to provision new devices. Automated
 regression tests cover the IPv4 path; a real switch reinstall has not yet been
 validated for these changes.
 
-Jobs saved by older LLDPq versions with a full provisioning script cannot start
+Jobs saved by older NFA versions with a full provisioning script cannot start
 additional devices after this update; create a new job for the remaining
 devices. Already-dispatched devices continue to be monitored, and their pinned
-artifacts are retained. LLDPq does not automatically relaunch an uncertain old
+artifacts are retained. NFA does not automatically relaunch an uncertain old
 installation with the previous provisioning script.
 
 ### Base Config Tab
@@ -3278,12 +3262,12 @@ New switch powers on
 
 ## [15] Ansible Integration
 
-LLDPq's Ansible features (Fabric Editor, Fabric Config, Fabric Migration,
+NFA's Ansible features (Fabric Editor, Fabric Config, Fabric Migration,
 Fabric Deploy, VLAN/VRF reports and Fabric Exit) are designed for a specific
 **Cumulus Linux NVUE automation structure**. They are not a generic Ansible UI.
 The Ansible menu is automatically hidden when `$ANSIBLE_DIR` is not configured.
 
-**Core LLDPq features (LLDP, monitoring, search, tracepath, telemetry, provisioning) work without Ansible.**
+**Core NFA features (LLDP, monitoring, search, tracepath, telemetry, provisioning) work without Ansible.**
 
 ### Required Directory Structure
 
@@ -3393,13 +3377,13 @@ bgp_profiles:
     ...
 ```
 
-Key conventions used by LLDPq:
+Key conventions used by NFA:
 - **Fabric Exit peer groups** — shown on the Fabric Exit page for external BGP peer management. Two ways to mark a peer group:
   1. Name it `External` (auto-detected, no extra config needed)
   2. Add `fabric_exit: true` to any peer group with a custom name (e.g. `Juniper_Underlay`, `WAN_Peers`)
 - Profiles prefixed with `VxLAN_UNDERLAY` — automatically excluded from user-facing lists
 - `ipv4_unicast_af.route_import.from_vrf` — used for inter-VRF route leaking management
-- The `fabric_exit` tag is ignored by Ansible — it only affects LLDPq's Fabric Exit UI
+- The `fabric_exit` tag is ignored by Ansible — it only affects NFA's Fabric Exit UI
 - **Fabric Exit interface lists** — in **Add External Peer** the parent
   interface list comes from the device's `host_vars` `interfaces` keys (`swpN`
   and breakout children `swpNsM`), not from the live switch. Breakout parents

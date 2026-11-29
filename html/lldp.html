@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>..::LLDPQ::..</title>
-    <link rel="shortcut icon" href="/png/favicon.ico">
+    <title>NFA</title>
+    <link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
     <script src="/css/auth.js"></script>
     <link rel="stylesheet" type="text/css" href="/css/select2.min.css">
     <link rel="stylesheet" type="text/css" href="/css/table-filter.css?v=20260716-tf-3">
@@ -619,7 +619,7 @@
         let aliasEditorFilling = false;
         let aliasEditorRevision = null;
         let aliasEditorReady = false;
-        let p2pNamesOn = localStorage.getItem('lldpq_port_alias_on') !== 'false'; // default ON
+        let p2pNamesOn = localStorage.getItem('nfa_port_alias_on') !== 'false'; // default ON
 
         // Build case-INSENSITIVE lookup maps. This decouples aliasing from the
         // server-side canonical casing (device_names.py rewrites device cells to the
@@ -680,20 +680,20 @@
         }
         function togglePortAliases() {
             p2pNamesOn = !p2pNamesOn;
-            localStorage.setItem('lldpq_port_alias_on', p2pNamesOn ? 'true' : 'false');
+            localStorage.setItem('nfa_port_alias_on', p2pNamesOn ? 'true' : 'false');
             updateP2pToggleUI();
             filterTable(); // re-render current view with new labels
         }
         // Live sync if the P2P toggle is flipped on another page/tab (shared localStorage key).
         window.addEventListener('storage', function(e){
-            if (e.key === 'lldpq_port_alias_on') {
+            if (e.key === 'nfa_port_alias_on') {
                 p2pNamesOn = (e.newValue !== 'false');
                 updateP2pToggleUI();
                 filterTable();
-            } else if (e.key === 'lldpq_aliases_revision') refreshDisplayAliases();
+            } else if (e.key === 'nfa_aliases_revision') refreshDisplayAliases();
         });
         try {
-            const aliasChannel = new BroadcastChannel('lldpq-aliases');
+            const aliasChannel = new BroadcastChannel('nfa-aliases');
             aliasChannel.onmessage = e => { if (e && e.data && e.data.type === 'updated') refreshDisplayAliases(); };
         } catch (e) { /* storage events are the compatibility fallback */ }
 
@@ -824,9 +824,9 @@
             markAliasEditorDirty();
         }
         function publishLldpAliasUpdate() {
-            try { localStorage.setItem('lldpq_aliases_revision', 'legacy:' + Date.now()); } catch (e) {}
+            try { localStorage.setItem('nfa_aliases_revision', 'legacy:' + Date.now()); } catch (e) {}
             try {
-                const channel = new BroadcastChannel('lldpq-aliases');
+                const channel = new BroadcastChannel('nfa-aliases');
                 channel.postMessage({ type:'updated' }); channel.close();
             } catch (e) {}
         }
@@ -2408,9 +2408,9 @@
             lldpStatusNotification.append(document.createElement('br'), action);
         }
 
-        const lldpJob = window.LLDPqJobPoll.create({
+        const lldpJob = window.NFAJobPoll.create({
             triggerUrl: '/trigger-lldp',
-            storageKey: 'lldpq.activeLldpJobToken',
+            storageKey: 'nfa.activeLldpJobToken',
             jobLabel: 'LLDP',
             jobNotFoundMessage: 'LLDP job was not found',
             waitingReason: 'Waiting for LLDP status',
@@ -3031,7 +3031,7 @@
                     <div>
                         <button onclick="closeTopologyEditorModal()" style="background: #555; color: white; border: none; padding: 8px 16px; border-radius: 4px; cursor: pointer; margin-right: 10px;">Cancel</button>
                         <button onclick="saveTopologyOnly()" style="background: #607d8b; color: white; border: none; padding: 8px 16px; border-radius: 4px; cursor: pointer; margin-right: 10px;">Save</button>
-                        <button onclick="saveTopologyAndRun()" style="background: #76b900; color: #000; border: none; padding: 8px 16px; border-radius: 4px; cursor: pointer; font-weight: bold;">Save & Run LLDPq</button>
+                        <button onclick="saveTopologyAndRun()" style="background: #76b900; color: #000; border: none; padding: 8px 16px; border-radius: 4px; cursor: pointer; font-weight: bold;">Save & Run NFA</button>
                     </div>
                 </div>
             </div>
@@ -3078,8 +3078,8 @@
     <!-- Show edit button only for admin -->
     <script>
         (async function() {
-            await LLDPqAuth.check();
-            if (LLDPqAuth.isAdmin()) {
+            await NFAAuth.check();
+            if (NFAAuth.isAdmin()) {
                 const editBtn = document.getElementById('edit-topology');
                 if (editBtn) editBtn.style.display = 'flex';
                 const aliasBtn = document.getElementById('port-alias-btn');

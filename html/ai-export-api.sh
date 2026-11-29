@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Public export of the latest AI analysis report: /ai/export_json.
 #
-# Streams /var/lib/lldpq/ai/analysis.json verbatim (the "analysis" field is
+# Streams /var/lib/nfa/ai/analysis.json verbatim (the "analysis" field is
 # the markdown report body; jq -r .analysis renders it).  Only the latest
 # report exists — the AI pipeline overwrites this file each run.  Before the
 # first run the file is a seeded {} (install.sh / docker), reported as 503
@@ -29,13 +29,13 @@ case "${REQUEST_METHOD:-GET}" in
     *) json_error "405 Method Not Allowed" "GET method required" ;;
 esac
 
-# Same resolution as html/ai-api.sh and bin/lldpq-ai-analyze.
-AI_STATE_DIR="${AI_STATE_DIR:-/var/lib/lldpq/ai}"
+# Same resolution as html/ai-api.sh and bin/nfa-ai-analyze.
+AI_STATE_DIR="${AI_STATE_DIR:-/var/lib/nfa/ai}"
 ANALYSIS_FILE="$AI_STATE_DIR/analysis.json"
 
 # Check directory traversability first: an untraversable state dir would make
 # the -e test below fail and misreport a permissions problem as "no report".
-# /var/lib/lldpq and /var/lib/lldpq/ai need g+x for www-data (install.sh
+# /var/lib/nfa and /var/lib/nfa/ai need g+x for www-data (install.sh
 # guarantees this; a tightened deployment lands here instead of a wrong 404).
 if [[ -d "$AI_STATE_DIR" && ! -x "$AI_STATE_DIR" ]]; then
     json_error "500 Internal Server Error" "AI state directory is not accessible by the web service"
@@ -84,7 +84,7 @@ MTIME_UTC=$(date -u -r "$ANALYSIS_FILE" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo 
 printf 'Status: 200 OK\n'
 printf 'Content-Type: application/json; charset=UTF-8\n'
 printf 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0\n'
-printf 'X-LLDPQ-Report-Created: %s\n\n' "$MTIME_UTC"
+printf 'X-NFA-Report-Created: %s\n\n' "$MTIME_UTC"
 # The AI pipeline replaces analysis.json atomically, so a plain cat cannot
 # observe a torn write; no validating double-read needed.
 cat "$ANALYSIS_FILE"

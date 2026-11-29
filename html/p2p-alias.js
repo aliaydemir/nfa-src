@@ -1,7 +1,7 @@
 /*
  * p2p-alias.js — shared "P2P / field names" display toggle.
  *
- * Drop-in for any LLDPq report page (analysis pages, transceiver, assets, ...):
+ * Drop-in for any NFA report page (analysis pages, transceiver, assets, ...):
  *   <script src="/p2p-alias.js"></script>
  *
  * What it does:
@@ -16,16 +16,16 @@
  *     column name does not make the namespace clear.
  *     The canonical value is retained so toggling OFF and CSV exports remain stable.
  *   - Re-applies after client-side table rebuilds (MutationObserver, debounced).
- *   - State lives in localStorage ('lldpq_port_alias_on') so it is shared across every
+ *   - State lives in localStorage ('nfa_port_alias_on') so it is shared across every
  *     page and persists; a 'storage' listener keeps other open tabs in sync live.
  *
  * Display-only: never touches the underlying data, sorting or filtering. CSV code can
- * use data-csv-value or LLDPqP2P.canonicalText(element) to read canonical values even
+ * use data-csv-value or NFAP2P.canonicalText(element) to read canonical values even
  * while aliases are visible.
  */
 (function () {
     'use strict';
-    var KEY = 'lldpq_port_alias_on';
+    var KEY = 'nfa_port_alias_on';
     var on = true;                                  // default ON
     try { on = localStorage.getItem(KEY) !== 'false'; } catch (e) {}
     var deviceMap = {};                              // lower(realName) -> device alias
@@ -378,11 +378,11 @@
     // Live sync across tabs/pages sharing the same browser.
     window.addEventListener('storage', function (e) {
         if (e.key === KEY) { on = (e.newValue !== 'false'); updateBtn(); apply(); }
-        else if (e.key === 'lldpq_aliases_revision') reloadAliases();
+        else if (e.key === 'nfa_aliases_revision') reloadAliases();
     });
-    window.addEventListener('lldpq-aliases-updated', reloadAliases);
+    window.addEventListener('nfa-aliases-updated', reloadAliases);
     try {
-        var aliasChannel = new BroadcastChannel('lldpq-aliases');
+        var aliasChannel = new BroadcastChannel('nfa-aliases');
         aliasChannel.onmessage = function (e) {
             if (e && e.data && e.data.type === 'updated') reloadAliases();
         };
@@ -390,7 +390,7 @@
 
     // Stable public hook for CSV/table exporters. It deliberately returns canonical
     // text without toggling the visible page or the persisted user preference.
-    window.LLDPqP2P = {
+    window.NFAP2P = {
         canonicalText: canonicalText,
         isEnabled: function () { return on; },
         apply: apply,

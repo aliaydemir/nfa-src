@@ -16,15 +16,15 @@ require_auth
 ACTION=$(python3 -c 'import os,urllib.parse; print(urllib.parse.parse_qs(os.environ.get("QUERY_STRING", "")).get("action", ["results"])[0])') || json_bootstrap_error
 [[ "$ACTION" != save ]] || require_admin
 
-LLDPQ_CONFIG_HELPER="${LLDPQ_CONFIG_HELPER:-/usr/local/bin/lldpq-config}"
-[[ -x "$LLDPQ_CONFIG_HELPER" ]] || json_bootstrap_error
-if ! LLDPQ_CONFIG_ASSIGNMENTS=$("$LLDPQ_CONFIG_HELPER" --require-config --require-key LLDPQ_DIR 2>/dev/null); then
+NFA_CONFIG_HELPER="${NFA_CONFIG_HELPER:-/usr/local/bin/nfa-config}"
+[[ -x "$NFA_CONFIG_HELPER" ]] || json_bootstrap_error
+if ! NFA_CONFIG_ASSIGNMENTS=$("$NFA_CONFIG_HELPER" --require-config --require-key NFA_DIR 2>/dev/null); then
     json_bootstrap_error
 fi
-eval "$LLDPQ_CONFIG_ASSIGNMENTS" || json_bootstrap_error
-unset LLDPQ_CONFIG_ASSIGNMENTS
+eval "$NFA_CONFIG_ASSIGNMENTS" || json_bootstrap_error
+unset NFA_CONFIG_ASSIGNMENTS
 WEB_ROOT="${WEB_ROOT:-$(cd "$(dirname "$0")" && pwd)}"
-export LLDPQ_DIR WEB_ROOT
+export NFA_DIR WEB_ROOT
 
 python3 /dev/fd/3 "$ACTION" 3<<'PYTHON'
 from contextlib import contextmanager
@@ -45,7 +45,7 @@ def respond(status, payload):
     raise SystemExit(0)
 
 
-root = Path(os.environ['LLDPQ_DIR'])
+root = Path(os.environ['NFA_DIR'])
 sys.path.insert(0, str(root))
 try:
     from bmc_config import (BMCConfigError, BMCConflictError, BMCValidationError,
@@ -53,7 +53,7 @@ try:
     from bmc_results import get_results
 except ImportError:
     respond('503 Service Unavailable', {'success': False, 'error':
-            'BMC support is not installed; complete the LLDPq update'})
+            'BMC support is not installed; complete the NFA update'})
 
 action = sys.argv[1]
 method = os.environ.get('REQUEST_METHOD', 'GET').upper()
@@ -122,7 +122,7 @@ try:
             respond('400 Bad Request', {'success': False, 'error': 'JSON object required'})
         with inventory_lock():
             result = save_config(devices, config, body.get('mappings'), body.get('revision'),
-                                 file_group=os.environ.get('LLDPQ_BMC_FILE_GROUP', 'www-data'))
+                                 file_group=os.environ.get('NFA_BMC_FILE_GROUP', 'www-data'))
 except BMCConflictError as exc:
     respond('409 Conflict', {'success': False, 'conflict': True,
             'error': str(exc), 'revision': exc.revision})

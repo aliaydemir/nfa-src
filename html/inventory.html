@@ -2,8 +2,8 @@
 <html>
 <head>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="shortcut icon" href="/png/favicon.ico">
-    <title>..::LLDPQ:: Inventory</title>
+    <link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
+    <title>NFA Inventory</title>
     <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
     <script src="/css/auth.js"></script>
     <style>
@@ -119,7 +119,7 @@
             <svg viewBox="0 0 24 24"><path d="M19,5V7H15V5H19M9,5V11H5V5H9M19,13V19H15V13H19M9,17V19H5V17H9M21,3H13V9H21V3M11,3H3V13H11V3M21,11H13V21H21V11M11,15H3V21H11V15Z"/></svg>
             Inventory &amp; Bootstrap
         </div>
-        <div class="su-sub">Upload P2P cabling, IP allocation and device rack/unit information. Validate the design, enrich LLDP results and preview generated LLDPq install files before applying them.</div>
+        <div class="su-sub">Upload P2P cabling, IP allocation and device rack/unit information. Validate the design, enrich LLDP results and preview generated NFA install files before applying them.</div>
     </div>
 
     <div class="inv-wrap">
@@ -800,9 +800,9 @@ async function probeAdvisor() {
 document.addEventListener('DOMContentLoaded', async function () {
     // Admin-only page: the server (nginx admin-page gate) already enforces this,
     // but check on the client too for a graceful redirect instead of a raw 403.
-    if (!await LLDPqAuth.check()) return;  // redirects to login
-    if (!LLDPqAuth.isAdmin()) {
-        LLDPqAuth.redirectToLogin();
+    if (!await NFAAuth.check()) return;  // redirects to login
+    if (!NFAAuth.isAdmin()) {
+        NFAAuth.redirectToLogin();
         return;
     }
     loadVersions();

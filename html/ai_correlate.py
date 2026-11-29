@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic cross-domain correlation for LLDPq Analysis v2.
+"""Deterministic cross-domain correlation for NFA Analysis v2.
 
 This module joins per-domain anomalies persisted under ``monitor-results``
 into evidence-bundled incident candidates, so the hourly LLM analysis can
@@ -799,7 +799,7 @@ def load_expected_links(topology_path=None, mr_dir=None):
     if topology_path:
         candidates.append(str(topology_path))
     if mr_dir:
-        # topology.dot lives next to monitor-results in the LLDPq tree, and
+        # topology.dot lives next to monitor-results in the NFA tree, and
         # some deployments sync a copy into the results directory itself.
         candidates.append(os.path.join(str(mr_dir), os.pardir, "topology.dot"))
         candidates.append(os.path.join(str(mr_dir), "topology.dot"))

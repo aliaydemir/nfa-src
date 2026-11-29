@@ -4,9 +4,9 @@
 
 set -euo pipefail
 
-IMAGE="${1:-lldpq:latest}"
-NAME="lldpq-fcgiwrap-restart-test-$$-$RANDOM"
-LABEL="com.lldpq.regression-test=fcgiwrap-restart-$NAME"
+IMAGE="${1:-nfa:latest}"
+NAME="nfa-fcgiwrap-restart-test-$$-$RANDOM"
+LABEL="com.nfa.regression-test=fcgiwrap-restart-$NAME"
 
 cleanup() {
     local owned_container
@@ -32,12 +32,12 @@ wait_for_dynamic_api() {
             '\'')
             [ "$(wc -w <<< "$master")" -eq 1 ]
             [ -z "$1" ] || [ "$master" != "$1" ]
-            if [ "${LLDPQ_FCGI_WORKERS:-4}" -gt 1 ]; then
+            if [ "${NFA_FCGI_WORKERS:-4}" -gt 1 ]; then
                 workers=$(ps -eo ppid=,pgid=,stat=,comm= | awk -v master="$master" '\''
                     $1 == master && $2 == master && $3 !~ /^[ZX]/ && $4 ~ /(^|\/)fcgiwrap$/ { count++ }
                     END { print count + 0 }
                 '\'')
-                [ "$workers" -eq "${LLDPQ_FCGI_WORKERS:-4}" ]
+                [ "$workers" -eq "${NFA_FCGI_WORKERS:-4}" ]
             fi
             [ -S /var/run/fcgiwrap.socket ]
             [ "$(stat -c "%U:%G:%a" /var/run/fcgiwrap.socket)" = "www-data:www-data:660" ]
@@ -65,7 +65,7 @@ docker run -d \
     --privileged \
     --restart=no \
     --network none \
-    -e LLDPQ_DHCP_MODE=disabled \
+    -e NFA_DHCP_MODE=disabled \
     -e DHCP_AUTOSTART=false \
     "$IMAGE" >/dev/null
 

@@ -1,12 +1,12 @@
-// LLDPq Authentication Module
+// NFA Authentication Module
 // Include this in all protected pages
 
-// Ensure the shared dark-themed dialogs (lldpqToast / lldpqConfirm / lldpqPrompt) are available
+// Ensure the shared dark-themed dialogs (nfaToast / nfaConfirm / nfaPrompt) are available
 // on every page that loads auth.js. Loaded from the same directory as this script so it works
 // from sub-directory pages too. This also routes any native alert() through our dark UI.
 (function () {
-    if (window.__lldpqDialogsLoaded || window.__lldpqDialogsRequested) return;
-    window.__lldpqDialogsRequested = true;
+    if (window.__nfaDialogsLoaded || window.__nfaDialogsRequested) return;
+    window.__nfaDialogsRequested = true;
     try {
         var base = 'css/';
         var cur = document.currentScript;
@@ -17,10 +17,10 @@
     } catch (e) {}
 })();
 
-const LLDPqAuth = {
+const NFAAuth = {
     user: null,
     role: null,
-    hostname: 'lldpq',
+    hostname: 'nfa',
     lastCheckTransient: false,
     lastCheckStatus: 0,
     lastCheckReason: '',
@@ -51,10 +51,10 @@ const LLDPqAuth = {
             this.user = data.username;
             this.role = data.role;
             this.hostname = (
-                typeof data.lldpq_hostname === 'string' &&
-                /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(data.lldpq_hostname)
-            ) ? data.lldpq_hostname : 'lldpq';
-            try { localStorage.setItem('lldpq_role', data.role || ''); } catch (e) {}
+                typeof data.nfa_hostname === 'string' &&
+                /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(data.nfa_hostname)
+            ) ? data.nfa_hostname : 'nfa';
+            try { localStorage.setItem('nfa_role', data.role || ''); } catch (e) {}
             return true;
         } else {
             // Server explicitly returned authenticated:false — redirect to login.
@@ -83,7 +83,7 @@ const LLDPqAuth = {
     // or an unreachable server. Name the failing link instead, the way the
     // Console pre-open probe reports its own admission failures.
     describeCheckFailure(status) {
-        if (!status) return 'Cannot reach the LLDPq web server';
+        if (!status) return 'Cannot reach the NFA web server';
         if (status === 502 || status === 503) {
             return `The web server cannot reach the CGI backend (HTTP ${status}) — ` +
                 'fcgiwrap is stopped, or its socket is unreachable by nginx';
@@ -93,7 +93,7 @@ const LLDPqAuth = {
         }
         if (status === 404) {
             return 'The web server has no route for /auth-api (HTTP 404) — ' +
-                'the LLDPq nginx site is not enabled, or a proxy strips the path';
+                'the NFA nginx site is not enabled, or a proxy strips the path';
         }
         if (status === 403) {
             return 'The web server refused /auth-api (HTTP 403) — ' +
@@ -108,7 +108,7 @@ const LLDPqAuth = {
 
     // Sentence for a page to display once checkWithRetry() has given up.
     lastCheckMessage() {
-        return `${this.lastCheckReason || 'Cannot reach the LLDPq web server'}. Reload the page to retry.`;
+        return `${this.lastCheckReason || 'Cannot reach the NFA web server'}. Reload the page to retry.`;
     },
 
     // Redirect to login page (break out of iframe to avoid nested app shell)
@@ -152,7 +152,7 @@ const LLDPqAuth = {
         // Preserve reconnectable Console SIDs when logout did not actually happen. The
         // normal redirect remains unchanged, and a later successful logout will clear them.
         if (logoutSucceeded) this.clearConsoleSessionState();
-        try { localStorage.removeItem('lldpq_role'); } catch (e) {}
+        try { localStorage.removeItem('nfa_role'); } catch (e) {}
         this.getTopWindow().location.href = '/login.html';
     },
 
@@ -168,11 +168,11 @@ const LLDPqAuth = {
         stores.forEach(store => {
             try {
                 // Explicit removal also supports small storage mocks without key()/length.
-                store.removeItem('lldpq_console_tabs');
+                store.removeItem('nfa_console_tabs');
                 const keys = [];
                 for (let i = 0; i < store.length; i += 1) {
                     const key = store.key(i);
-                    if (key && key.indexOf('lldpq_console_') === 0) keys.push(key);
+                    if (key && key.indexOf('nfa_console_') === 0) keys.push(key);
                 }
                 keys.forEach(key => store.removeItem(key));
             } catch (e) {}
@@ -209,14 +209,14 @@ const LLDPqAuth = {
     createUserMenu() {
         const menuHtml = `
             <div class="user-menu" id="user-menu">
-                <div class="user-menu-trigger" onclick="LLDPqAuth.toggleMenu()">
+                <div class="user-menu-trigger" onclick="NFAAuth.toggleMenu()">
                     <span class="user-icon">&#9679;</span>
                     <span class="user-name">${this.user}</span>
                 </div>
                 <div class="user-dropdown" id="user-dropdown">
-                    ${this.isAdmin() ? '<a href="#" onclick="LLDPqAuth.showUserManagementModal(); return false;">User Management</a>' : ''}
-                    ${this.isAdmin() ? '<a href="#" onclick="LLDPqAuth.showPasswordModal(); return false;">Change Passwords</a>' : ''}
-                    <a href="#" onclick="LLDPqAuth.logout(); return false;">Logout</a>
+                    ${this.isAdmin() ? '<a href="#" onclick="NFAAuth.showUserManagementModal(); return false;">User Management</a>' : ''}
+                    ${this.isAdmin() ? '<a href="#" onclick="NFAAuth.showPasswordModal(); return false;">Change Passwords</a>' : ''}
+                    <a href="#" onclick="NFAAuth.logout(); return false;">Logout</a>
                 </div>
             </div>
         `;
@@ -273,7 +273,7 @@ const LLDPqAuth = {
                 <div class="modal-content">
                     <div class="modal-header">
                         <h3>Change Password</h3>
-                        <span class="modal-close" onclick="LLDPqAuth.hidePasswordModal()">&times;</span>
+                        <span class="modal-close" onclick="NFAAuth.hidePasswordModal()">&times;</span>
                     </div>
                     <div class="modal-body">
                         <div class="form-group">
@@ -295,8 +295,8 @@ const LLDPqAuth = {
                         <div id="pw-success" class="success-text" style="display: none;"></div>
                     </div>
                     <div class="modal-footer">
-                        <button class="btn-cancel" onclick="LLDPqAuth.hidePasswordModal()">Cancel</button>
-                        <button class="btn-save" onclick="LLDPqAuth.handlePasswordChange()">Change Password</button>
+                        <button class="btn-cancel" onclick="NFAAuth.hidePasswordModal()">Cancel</button>
+                        <button class="btn-save" onclick="NFAAuth.handlePasswordChange()">Change Password</button>
                     </div>
                 </div>
             </div>
@@ -382,7 +382,7 @@ const LLDPqAuth = {
                             <span class="user-list-name">${user.username}</span>
                             <span class="user-list-role ${user.role}">${user.role}</span>
                         </div>
-                        ${user.username !== 'admin' ? `<button class="btn-delete-user" onclick="LLDPqAuth.deleteUser('${user.username}')">Delete</button>` : '<span class="protected-badge">Protected</span>'}
+                        ${user.username !== 'admin' ? `<button class="btn-delete-user" onclick="NFAAuth.deleteUser('${user.username}')">Delete</button>` : '<span class="protected-badge">Protected</span>'}
                     </div>
                 `).join('');
                 
@@ -456,9 +456,9 @@ const LLDPqAuth = {
     // Delete user (dark confirm modal, then perform)
     deleteUser(username) {
         const run = () => this._performDeleteUser(username);
-        if (window.lldpqConfirm) {
+        if (window.nfaConfirm) {
             const safe = String(username).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-            lldpqConfirm('Delete User', `Delete user <strong>${safe}</strong>? This cannot be undone.`, run);
+            nfaConfirm('Delete User', `Delete user <strong>${safe}</strong>? This cannot be undone.`, run);
         } else {
             run();
         }
@@ -500,7 +500,7 @@ const LLDPqAuth = {
                 <div class="modal-content" style="max-width: 500px;">
                     <div class="modal-header">
                         <h3>User Management</h3>
-                        <span class="modal-close" onclick="LLDPqAuth.hideUserManagementModal()">&times;</span>
+                        <span class="modal-close" onclick="NFAAuth.hideUserManagementModal()">&times;</span>
                     </div>
                     <div class="modal-body">
                         <div class="um-section">
@@ -519,13 +519,13 @@ const LLDPqAuth = {
                                 <label>Password</label>
                                 <input type="password" id="um-new-password" placeholder="Enter password (min 6 chars)">
                             </div>
-                            <button class="btn-create-user" onclick="LLDPqAuth.createUser()">Create User</button>
+                            <button class="btn-create-user" onclick="NFAAuth.createUser()">Create User</button>
                         </div>
                         <div id="um-error" class="error-text" style="display: none;"></div>
                         <div id="um-success" class="success-text" style="display: none;"></div>
                     </div>
                     <div class="modal-footer">
-                        <button class="btn-cancel" onclick="LLDPqAuth.hideUserManagementModal()">Close</button>
+                        <button class="btn-cancel" onclick="NFAAuth.hideUserManagementModal()">Close</button>
                     </div>
                 </div>
             </div>
@@ -873,10 +873,10 @@ const LLDPqAuth = {
 };
 
 // A top-level const lives in the global lexical scope and never becomes a
-// window property, so every `if (window.LLDPqAuth)` guard in the pages silently
+// window property, so every `if (window.NFAAuth)` guard in the pages silently
 // evaluated to false -- including the admin-only gates on Console, Ask-AI and
 // Commands. Publish it explicitly so that idiom means what it reads as.
-window.LLDPqAuth = LLDPqAuth;
+window.NFAAuth = NFAAuth;
 
 // Close dropdown when clicking outside
 document.addEventListener('click', function(e) {

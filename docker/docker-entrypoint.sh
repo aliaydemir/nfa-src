@@ -1,26 +1,26 @@
 #!/bin/bash
-# LLDPq Docker Entrypoint
+# NFA Docker Entrypoint
 # Self-healing startup: ensures all required files/dirs exist with correct permissions
 # Starts: nginx + fcgiwrap + cron
 
 set -e
 
-BACKUP_IMPORT_HELPER=/usr/local/libexec/lldpq-backup-import.py
-INSTALL_LIBRARY=/usr/local/libexec/lldpq-install-library.sh
-SETUP_SAFETY_HELPER=/usr/local/libexec/lldpq-setup-safety.py
+BACKUP_IMPORT_HELPER=/usr/local/libexec/nfa-backup-import.py
+INSTALL_LIBRARY=/usr/local/libexec/nfa-install-library.sh
+SETUP_SAFETY_HELPER=/usr/local/libexec/nfa-setup-safety.py
 
 # The entrypoint re-runs itself once inside the management VRF (see below);
 # print the banner only on the first pass.
-if [ -z "${LLDPQ_VRF_REEXEC:-}" ]; then
+if [ -z "${NFA_VRF_REEXEC:-}" ]; then
     echo "╔══════════════════════════════════════╗"
-    echo "║      LLDPq Network Monitoring        ║"
+    echo "║      NFA Network Monitoring        ║"
     echo "║      Docker Container v$(cat /var/www/html/VERSION 2>/dev/null || echo '?')         ║"
     echo "╚══════════════════════════════════════╝"
 fi
 
 # ─── VRF Setup (Cumulus switch only) ───
 # With --network host on a Cumulus switch the container shares the switch's
-# network namespace but starts in the default VRF, while the devices LLDPq has
+# network namespace but starts in the default VRF, while the devices NFA has
 # to reach are behind the management VRF. Re-run this entrypoint inside that
 # VRF so every service started below (cron, fcgiwrap, sshd, console-pty, nginx)
 # opens its sockets there.
@@ -31,13 +31,13 @@ fi
 # local rules, so the switch resolved its own in-band IPv4 addresses through
 # the mgmt table and stopped answering ARP and ping on them.
 #
-# LLDPQ_ENTER_MGMT_VRF=no keeps the services in the default VRF (for a host
+# NFA_ENTER_MGMT_VRF=no keeps the services in the default VRF (for a host
 # whose devices or clients are reached in-band); the old rule is still removed.
-LLDPQ_MGMT_VRF=mgmt
-# The VRF the services run in, when they run in one. Read by lldpq-vrf.
-LLDPQ_SERVICE_VRF_FILE="${LLDPQ_SERVICE_VRF_FILE:-/run/lldpq-service-vrf}"
+NFA_MGMT_VRF=mgmt
+# The VRF the services run in, when they run in one. Read by nfa-vrf.
+NFA_SERVICE_VRF_FILE="${NFA_SERVICE_VRF_FILE:-/run/nfa-service-vrf}"
 # Where the kernel publishes each network device's ifindex.
-LLDPQ_SYS_CLASS_NET="${LLDPQ_SYS_CLASS_NET:-/sys/class/net}"
+NFA_SYS_CLASS_NET="${NFA_SYS_CLASS_NET:-/sys/class/net}"
 # ifindex of the VRF device the services were started in; empty when they run
 # in the default VRF. The services' sockets stay bound to that one device, so
 # the watchdog at the end of this file reports when the VRF is replaced.
@@ -46,8 +46,8 @@ MGMT_VRF_IFINDEX=""
 MGMT_VRF_STATUS=""
 # Set while the rule of an earlier image is still on the host; repeated there
 # too. The first pass hands it to the re-run through the environment.
-MGMT_RULE_WARNING="${LLDPQ_MGMT_RULE_WARNING:-}"
-unset LLDPQ_MGMT_RULE_WARNING
+MGMT_RULE_WARNING="${NFA_MGMT_RULE_WARNING:-}"
+unset NFA_MGMT_RULE_WARNING
 
 # Run inside the VRF before committing to it: a listener on 127.0.0.1 must be
 # reachable from a second socket in the same VRF. The services depend on
@@ -91,19 +91,19 @@ _remove_legacy_mgmt_rule() {
     [ "$legacy" -gt 0 ] || return 0
     # Each warning is one line, so a grep of the log shows all of it.
     if [ "$other" -ne 0 ]; then
-        MGMT_RULE_WARNING="⚠ an earlier LLDPq image left an unscoped $vrf VRF rule (pref 100) on this host; it was not removed because other pref-100 rules use the same table. Review on the host: ip -4 rule show"
+        MGMT_RULE_WARNING="⚠ an earlier NFA image left an unscoped $vrf VRF rule (pref 100) on this host; it was not removed because other pref-100 rules use the same table. Review on the host: ip -4 rule show"
         echo "$MGMT_RULE_WARNING" >&2
         return 0
     fi
     while [ "$legacy" -gt 0 ]; do
         if ! ip -4 rule del pref 100 table "$table" 2>/dev/null; then
-            MGMT_RULE_WARNING="⚠ an earlier LLDPq image left an unscoped $vrf VRF rule (pref 100) on this host and it could not be removed. Run on the host: sudo ip rule del pref 100 table $table"
+            MGMT_RULE_WARNING="⚠ an earlier NFA image left an unscoped $vrf VRF rule (pref 100) on this host and it could not be removed. Run on the host: sudo ip rule del pref 100 table $table"
             echo "$MGMT_RULE_WARNING" >&2
             return 0
         fi
         legacy=$((legacy - 1))
     done
-    echo "✓ removed the unscoped $vrf VRF rule (pref 100) left by an earlier LLDPq image"
+    echo "✓ removed the unscoped $vrf VRF rule (pref 100) left by an earlier NFA image"
 }
 
 # $1 VRF, $2 why it was not entered, $3 what the failed command printed
@@ -113,37 +113,37 @@ _mgmt_vrf_not_entered() {
 }
 
 _enter_mgmt_vrf() {
-    local vrf="$LLDPQ_MGMT_VRF" table enter probe_error reason
+    local vrf="$NFA_MGMT_VRF" table enter probe_error reason
     # A restarted container keeps its writable layer: never trust an old marker.
     # Only a file the entrypoint could have written is removed.
-    if [ -f "$LLDPQ_SERVICE_VRF_FILE" ] || [ -L "$LLDPQ_SERVICE_VRF_FILE" ]; then
-        rm -f -- "$LLDPQ_SERVICE_VRF_FILE" 2>/dev/null || true
+    if [ -f "$NFA_SERVICE_VRF_FILE" ] || [ -L "$NFA_SERVICE_VRF_FILE" ]; then
+        rm -f -- "$NFA_SERVICE_VRF_FILE" 2>/dev/null || true
     fi
     table=$(_mgmt_vrf_table "$vrf")
     [ -n "$table" ] || return 0
     if [ "$(ip vrf identify 2>/dev/null)" = "$vrf" ]; then
-        [ -e "$LLDPQ_SERVICE_VRF_FILE" ] ||
-            printf '%s\n' "$vrf" > "$LLDPQ_SERVICE_VRF_FILE" 2>/dev/null || true
-        MGMT_VRF_IFINDEX=$(cat "$LLDPQ_SYS_CLASS_NET/$vrf/ifindex" 2>/dev/null) || MGMT_VRF_IFINDEX=""
+        [ -e "$NFA_SERVICE_VRF_FILE" ] ||
+            printf '%s\n' "$vrf" > "$NFA_SERVICE_VRF_FILE" 2>/dev/null || true
+        MGMT_VRF_IFINDEX=$(cat "$NFA_SYS_CLASS_NET/$vrf/ifindex" 2>/dev/null) || MGMT_VRF_IFINDEX=""
         case "$MGMT_VRF_IFINDEX" in *[!0-9]*) MGMT_VRF_IFINDEX="" ;; esac
         MGMT_VRF_STATUS="✓ $vrf VRF detected (table $table) — services run inside it"
         echo "$MGMT_VRF_STATUS"
         return 0
     fi
     _remove_legacy_mgmt_rule "$vrf" "$table"
-    enter=$(printf '%s' "${LLDPQ_ENTER_MGMT_VRF:-yes}" | tr '[:upper:]' '[:lower:]')
+    enter=$(printf '%s' "${NFA_ENTER_MGMT_VRF:-yes}" | tr '[:upper:]' '[:lower:]')
     case "$enter" in
         no|false|off|0)
-            MGMT_VRF_STATUS="✓ $vrf VRF detected (table $table) — LLDPQ_ENTER_MGMT_VRF=$LLDPQ_ENTER_MGMT_VRF, services stay in the default VRF"
+            MGMT_VRF_STATUS="✓ $vrf VRF detected (table $table) — NFA_ENTER_MGMT_VRF=$NFA_ENTER_MGMT_VRF, services stay in the default VRF"
             echo "$MGMT_VRF_STATUS"
             return 0
             ;;
         yes|true|on|1) ;;
         *)
-            echo "⚠ LLDPQ_ENTER_MGMT_VRF=$LLDPQ_ENTER_MGMT_VRF is not understood (use yes or no); entering the $vrf VRF" >&2
+            echo "⚠ NFA_ENTER_MGMT_VRF=$NFA_ENTER_MGMT_VRF is not understood (use yes or no); entering the $vrf VRF" >&2
             ;;
     esac
-    if [ -n "${LLDPQ_VRF_REEXEC:-}" ]; then
+    if [ -n "${NFA_VRF_REEXEC:-}" ]; then
         _mgmt_vrf_not_entered "$vrf" "the entrypoint is still outside it after re-running"
         return 0
     fi
@@ -174,39 +174,39 @@ _enter_mgmt_vrf() {
         _mgmt_vrf_not_entered "$vrf" "$reason" "$probe_error"
         return 0
     fi
-    [ -z "$MGMT_RULE_WARNING" ] || export LLDPQ_MGMT_RULE_WARNING="$MGMT_RULE_WARNING"
-    export LLDPQ_VRF_REEXEC=1
+    [ -z "$MGMT_RULE_WARNING" ] || export NFA_MGMT_RULE_WARNING="$MGMT_RULE_WARNING"
+    export NFA_VRF_REEXEC=1
     exec ip vrf exec "$vrf" /bin/bash "$0" "$@"
 }
 _enter_mgmt_vrf "$@"
 
 # ─── SSH Key Setup ───
 # Support mounting host SSH keys as read-only volume
-mkdir -p /home/lldpq/.ssh
-if [ -d /home/lldpq/.ssh-mount ]; then
+mkdir -p /home/nfa/.ssh
+if [ -d /home/nfa/.ssh-mount ]; then
     # Copy mounted keys (read-only mount → writable .ssh)
-    cp -n /home/lldpq/.ssh-mount/id_* /home/lldpq/.ssh/ 2>/dev/null || true
-    cp -n /home/lldpq/.ssh-mount/known_hosts /home/lldpq/.ssh/ 2>/dev/null || true
+    cp -n /home/nfa/.ssh-mount/id_* /home/nfa/.ssh/ 2>/dev/null || true
+    cp -n /home/nfa/.ssh-mount/known_hosts /home/nfa/.ssh/ 2>/dev/null || true
 fi
 # Named-volume imports performed through `docker cp` commonly arrive owned by
 # root. Normalize every startup, not only the legacy read-only mount path.
-chown -R lldpq:lldpq /home/lldpq/.ssh/
-chmod 700 /home/lldpq/.ssh
-chmod 600 /home/lldpq/.ssh/id_* 2>/dev/null || true
-chmod 644 /home/lldpq/.ssh/known_hosts 2>/dev/null || true
+chown -R nfa:nfa /home/nfa/.ssh/
+chmod 700 /home/nfa/.ssh
+chmod 600 /home/nfa/.ssh/id_* 2>/dev/null || true
+chmod 644 /home/nfa/.ssh/known_hosts 2>/dev/null || true
 
 # The default named volume and `docker cp` imports can both arrive root-owned.
 # The web workflows need group access to inventory/playbooks while Ansible runs
-# as the lldpq service user.
-mkdir -p /home/lldpq/ansible
-chown -R lldpq:www-data /home/lldpq/ansible
-chmod 775 /home/lldpq/ansible
+# as the nfa service user.
+mkdir -p /home/nfa/ansible
+chown -R nfa:www-data /home/nfa/ansible
+chmod 775 /home/nfa/ansible
 
-if [ -f /home/lldpq/.ssh/id_rsa ] || [ -f /home/lldpq/.ssh/id_ed25519 ]; then
+if [ -f /home/nfa/.ssh/id_rsa ] || [ -f /home/nfa/.ssh/id_ed25519 ]; then
     echo "✓ SSH keys found"
 else
     echo "⚠ No SSH keys — use SSH Setup from web UI, or mount keys:"
-    echo "  docker run ... -v ~/.ssh:/home/lldpq/.ssh-mount:ro ..."
+    echo "  docker run ... -v ~/.ssh:/home/nfa/.ssh-mount:ro ..."
 fi
 
 # ─── Persistent system configuration ───
@@ -218,9 +218,9 @@ if ! command -v mountpoint >/dev/null 2>&1; then
     echo "ERROR: mountpoint (util-linux) is required for safe volume migration; rebuild the image" >&2
     exit 1
 fi
-SYSTEM_CONFIG_DIR="${LLDPQ_SYSTEM_CONFIG_DIR:-/home/lldpq/lldpq/system-config}"
+SYSTEM_CONFIG_DIR="${NFA_SYSTEM_CONFIG_DIR:-/home/nfa/nfa/system-config}"
 mkdir -p "$SYSTEM_CONFIG_DIR" /etc/dhcp /etc/default
-chown lldpq:www-data "$SYSTEM_CONFIG_DIR" 2>/dev/null || true
+chown nfa:www-data "$SYSTEM_CONFIG_DIR" 2>/dev/null || true
 chmod 2770 "$SYSTEM_CONFIG_DIR" 2>/dev/null || true
 
 _is_direct_mount() {
@@ -296,7 +296,7 @@ PYTHON
 # Prepare config-write recovery authority early.  Recovery runs after the core
 # runtime identity is loaded, but before application-config seeding/consumers.
 # Normalize this mounted state once; later broad permission repair skips it.
-PROVISION_STATE_DIR="${LLDPQ_PROVISION_STATE_DIR:-/var/lib/lldpq/provision-state}"
+PROVISION_STATE_DIR="${NFA_PROVISION_STATE_DIR:-/var/lib/nfa/provision-state}"
 while [ "$PROVISION_STATE_DIR" != "/" ] && \
       [ "${PROVISION_STATE_DIR%/}" != "$PROVISION_STATE_DIR" ]; do
     PROVISION_STATE_DIR="${PROVISION_STATE_DIR%/}"
@@ -308,47 +308,47 @@ case "$PROVISION_STATE_DIR" in
         exit 1
         ;;
 esac
-if [ "$PROVISION_STATE_DIR" = "/" ] || [ "$PROVISION_STATE_DIR" = "/var/lib/lldpq" ]; then
+if [ "$PROVISION_STATE_DIR" = "/" ] || [ "$PROVISION_STATE_DIR" = "/var/lib/nfa" ]; then
     echo "ERROR: persistent Provision state path is too broad: $PROVISION_STATE_DIR" >&2
     exit 1
 fi
-export LLDPQ_PROVISION_STATE_DIR="$PROVISION_STATE_DIR"
+export NFA_PROVISION_STATE_DIR="$PROVISION_STATE_DIR"
 if [ -L "$PROVISION_STATE_DIR" ] || \
    { [ -e "$PROVISION_STATE_DIR" ] && [ ! -d "$PROVISION_STATE_DIR" ]; }; then
     echo "ERROR: unsafe persistent Provision state path: $PROVISION_STATE_DIR" >&2
     exit 1
 fi
 mkdir -p "$PROVISION_STATE_DIR"
-chown lldpq:www-data "$PROVISION_STATE_DIR" 2>/dev/null || true
+chown nfa:www-data "$PROVISION_STATE_DIR" 2>/dev/null || true
 chmod 2770 "$PROVISION_STATE_DIR" 2>/dev/null || true
 
 CONFIG_WRITE_JOURNAL_DIR="$PROVISION_STATE_DIR/config-write-journals"
-export LLDPQ_DIRECT_WRITE_STATE_DIR="$CONFIG_WRITE_JOURNAL_DIR"
+export NFA_DIRECT_WRITE_STATE_DIR="$CONFIG_WRITE_JOURNAL_DIR"
 if [ -L "$CONFIG_WRITE_JOURNAL_DIR" ] || \
    { [ -e "$CONFIG_WRITE_JOURNAL_DIR" ] && [ ! -d "$CONFIG_WRITE_JOURNAL_DIR" ]; }; then
     echo "ERROR: unsafe persistent config-write journal path: $CONFIG_WRITE_JOURNAL_DIR" >&2
     exit 1
 fi
 mkdir -p "$CONFIG_WRITE_JOURNAL_DIR"
-chown lldpq:www-data "$CONFIG_WRITE_JOURNAL_DIR"
+chown nfa:www-data "$CONFIG_WRITE_JOURNAL_DIR"
 # GNU chmod preserves setgid on directories unless the numeric mode has an
 # extra leading zero. This child is created under a 2770 parent, so use 00700
 # to clear the inherited bit on a fresh Docker volume/writable layer.
 chmod 00700 "$CONFIG_WRITE_JOURNAL_DIR"
 if [ "$(stat -c '%U:%G:%a' -- "$CONFIG_WRITE_JOURNAL_DIR" 2>/dev/null || true)" != \
-     "lldpq:www-data:700" ]; then
+     "nfa:www-data:700" ]; then
     echo "ERROR: could not secure persistent config-write journal directory" >&2
     exit 1
 fi
 
-_persist_system_file lldpq.conf /etc/lldpq.conf lldpq:www-data 660
-_persist_system_file dhcpd.conf /etc/dhcp/dhcpd.conf lldpq:www-data 664
-_persist_system_file dhcpd.hosts /etc/dhcp/dhcpd.hosts lldpq:www-data 664
-_persist_system_file isc-dhcp-server /etc/default/isc-dhcp-server lldpq:www-data 664
-_prepare_shared_lock_files /etc/lldpq.conf.lock /etc/lldpq-users.conf.lock
+_persist_system_file nfa.conf /etc/nfa.conf nfa:www-data 660
+_persist_system_file dhcpd.conf /etc/dhcp/dhcpd.conf nfa:www-data 664
+_persist_system_file dhcpd.hosts /etc/dhcp/dhcpd.hosts nfa:www-data 664
+_persist_system_file isc-dhcp-server /etc/default/isc-dhcp-server nfa:www-data 664
+_prepare_shared_lock_files /etc/nfa.conf.lock /etc/nfa-users.conf.lock
 
-# A killed Setup restore may have left /etc/lldpq.conf only partly activated.
-# Recover from the persistent, hashed authority before asking lldpq-config to
+# A killed Setup restore may have left /etc/nfa.conf only partly activated.
+# Recover from the persistent, hashed authority before asking nfa-config to
 # parse that file. Arguments are fixed image paths; no config data is trusted.
 if [ -L "$BACKUP_IMPORT_HELPER" ] || [ ! -f "$BACKUP_IMPORT_HELPER" ] || \
    [ "$(stat -c '%u:%g:%a' -- "$BACKUP_IMPORT_HELPER" 2>/dev/null || true)" != "0:0:755" ]; then
@@ -356,36 +356,36 @@ if [ -L "$BACKUP_IMPORT_HELPER" ] || [ ! -f "$BACKUP_IMPORT_HELPER" ] || \
     exit 1
 fi
 if ! python3 "$BACKUP_IMPORT_HELPER" recover \
-    --lldpq-dir /home/lldpq/lldpq \
-    --user lldpq \
+    --nfa-dir /home/nfa/nfa \
+    --user nfa \
     --web-root /var/www/html; then
-    echo "ERROR: retained LLDPq backup import could not be recovered; startup stopped" >&2
+    echo "ERROR: retained NFA backup import could not be recovered; startup stopped" >&2
     exit 1
 fi
 
-if [ ! -x /usr/local/bin/lldpq-config ]; then
-    echo "ERROR: required /usr/local/bin/lldpq-config helper is missing; rebuild the image" >&2
+if [ ! -x /usr/local/bin/nfa-config ]; then
+    echo "ERROR: required /usr/local/bin/nfa-config helper is missing; rebuild the image" >&2
     exit 1
 fi
-if ! /usr/local/bin/lldpq-config --require-config \
-    --require-key LLDPQ_DIR --require-key LLDPQ_USER --require-key WEB_ROOT \
+if ! /usr/local/bin/nfa-config --require-config \
+    --require-key NFA_DIR --require-key NFA_USER --require-key WEB_ROOT \
     >/dev/null 2>&1; then
-    echo "ERROR: persistent /etc/lldpq.conf is missing or lacks core runtime settings" >&2
+    echo "ERROR: persistent /etc/nfa.conf is missing or lacks core runtime settings" >&2
     exit 1
 fi
-LLDPQ_CONF_REAL=$(readlink -f /etc/lldpq.conf 2>/dev/null || echo /etc/lldpq.conf)
+NFA_CONF_REAL=$(readlink -f /etc/nfa.conf 2>/dev/null || echo /etc/nfa.conf)
 
-_set_lldpq_conf_value() {
+_set_nfa_conf_value() {
     local key="$1" value="$2" only_if_missing="${3:-false}" direct_mount=false
-    if _is_direct_mount /etc/lldpq.conf; then
+    if _is_direct_mount /etc/nfa.conf; then
         direct_mount=true
     fi
     # Never truncate a live single-file bind mount.  Docker rejects replacing
     # that mountpoint with rename(2), and an in-place rewrite has no crash-safe
     # rollback boundary.  Normal system-config targets are updated under the
     # shared lock with a same-directory, durably staged atomic replacement.
-    python3 - "$LLDPQ_CONF_REAL" "$key" "$value" "$direct_mount" \
-        "$only_if_missing" /etc/lldpq.conf.lock <<'PYTHON_SET_LLDPQ_CONF'
+    python3 - "$NFA_CONF_REAL" "$key" "$value" "$direct_mount" \
+        "$only_if_missing" /etc/nfa.conf.lock <<'PYTHON_SET_NFA_CONF'
 import fcntl
 import os
 import pathlib
@@ -409,7 +409,7 @@ temporary = None
 try:
     lock_metadata = os.fstat(lock_descriptor)
     if not stat.S_ISREG(lock_metadata.st_mode):
-        raise SystemExit("LLDPq configuration lock is not a regular file")
+        raise SystemExit("NFA configuration lock is not a regular file")
     fcntl.flock(lock_descriptor, fcntl.LOCK_EX)
 
     original = path.read_text(encoding="utf-8")
@@ -438,8 +438,8 @@ try:
         raise SystemExit(
             f"ERROR: {path} is a legacy single-file Docker mount and {key} "
             "requires a change. The live file was not modified. Remove that "
-            "file mount and use the lldpq-system-config directory/named volume "
-            "at /home/lldpq/lldpq/system-config, then restart."
+            "file mount and use the nfa-system-config directory/named volume "
+            "at /home/nfa/nfa/system-config, then restart."
         )
 
     metadata = path.stat()
@@ -462,7 +462,7 @@ try:
         finally:
             os.close(directory_descriptor)
         if path.read_text(encoding="utf-8") != content:
-            raise SystemExit("LLDPq configuration readback mismatch")
+            raise SystemExit("NFA configuration readback mismatch")
     except Exception:
         raise
 finally:
@@ -472,7 +472,7 @@ finally:
         except FileNotFoundError:
             pass
     os.close(lock_descriptor)
-PYTHON_SET_LLDPQ_CONF
+PYTHON_SET_NFA_CONF
 }
 
 _read_isc_dhcp_interface() {
@@ -518,8 +518,8 @@ if direct_mount:
     raise SystemExit(
         "ERROR: /etc/default/isc-dhcp-server is a legacy single-file Docker "
         "mount and requires a change. The live file was not modified. Remove "
-        "that file mount and use the lldpq-system-config directory/named volume "
-        "at /home/lldpq/lldpq/system-config, then restart."
+        "that file mount and use the nfa-system-config directory/named volume "
+        "at /home/nfa/nfa/system-config, then restart."
     )
 
 metadata = path.stat()
@@ -556,23 +556,23 @@ PYTHON_SET_ISC_DHCP_DEFAULT
 
 # ─── Ansible Directory Setup ───
 if [ -n "$ANSIBLE_DIR" ] && [ "$ANSIBLE_DIR" != "NoNe" ] && [ -d "$ANSIBLE_DIR" ]; then
-    _set_lldpq_conf_value ANSIBLE_DIR "$ANSIBLE_DIR"
-    chown -R lldpq:www-data "$ANSIBLE_DIR" 2>/dev/null || true
+    _set_nfa_conf_value ANSIBLE_DIR "$ANSIBLE_DIR"
+    chown -R nfa:www-data "$ANSIBLE_DIR" 2>/dev/null || true
     echo "  ✓ Ansible directory: $ANSIBLE_DIR"
 fi
 
 # ─── Editor Root Setup ───
 if [ -n "$EDITOR_ROOT" ] && [ -d "$EDITOR_ROOT" ]; then
-    _set_lldpq_conf_value EDITOR_ROOT "$EDITOR_ROOT"
+    _set_nfa_conf_value EDITOR_ROOT "$EDITOR_ROOT"
 fi
-echo "  ✓ Fabric Editor: $(grep '^EDITOR_ROOT=' /etc/lldpq.conf | cut -d= -f2)"
+echo "  ✓ Fabric Editor: $(grep '^EDITOR_ROOT=' /etc/nfa.conf | cut -d= -f2)"
 
 # ─── Shared config permissions ───
-usermod -aG lldpq www-data 2>/dev/null || true
-usermod -aG www-data lldpq 2>/dev/null || true
-chown lldpq:www-data /etc/lldpq.conf
-chmod 660 /etc/lldpq.conf
-_prepare_shared_lock_files /etc/lldpq.conf.lock /etc/lldpq-users.conf.lock
+usermod -aG nfa www-data 2>/dev/null || true
+usermod -aG www-data nfa 2>/dev/null || true
+chown nfa:www-data /etc/nfa.conf
+chmod 660 /etc/nfa.conf
+_prepare_shared_lock_files /etc/nfa.conf.lock /etc/nfa-users.conf.lock
 
 # Resolve any killed legacy direct-file editor transaction before config
 # seeding, devices parsing, upgrade reconciliation, or cron startup.  The
@@ -584,9 +584,9 @@ if [ -L "$SETUP_SAFETY_HELPER" ] || [ ! -f "$SETUP_SAFETY_HELPER" ] || \
     echo "ERROR: root-owned setup recovery helper is missing or unsafe; rebuild the image" >&2
     exit 1
 fi
-if ! CONFIG_WRITE_RECOVERY=$(sudo -n -H -u lldpq /usr/bin/python3 \
+if ! CONFIG_WRITE_RECOVERY=$(sudo -n -H -u nfa /usr/bin/python3 \
     "$SETUP_SAFETY_HELPER" recover-all \
-    --lldpq-dir /home/lldpq/lldpq \
+    --nfa-dir /home/nfa/nfa \
     --web-root /var/www/html \
     --inventory-lock /var/www/html/.inventory.lock \
     --direct-write-state-dir "$CONFIG_WRITE_JOURNAL_DIR" 2>&1); then
@@ -598,13 +598,13 @@ echo "✓ Persistent config-write recovery checked"
 
 # ─── Single config directory (optional, backward compatible) ───
 # Manage ALL user config from ONE mounted dir (like monitor-results):
-#   -v /host/configs:/home/lldpq/lldpq/config
+#   -v /host/configs:/home/nfa/nfa/config
 # When mounted: missing files self-seed from baked-in defaults, then the
 # app-expected paths are symlinked into the dir so edits persist to the host.
 # When NOT mounted: legacy individual-file mounts / baked-in files keep working.
-CONFIG_DIR=/home/lldpq/lldpq/config
+CONFIG_DIR=/home/nfa/nfa/config
 mkdir -p "$CONFIG_DIR"
-chown lldpq:www-data "$CONFIG_DIR" 2>/dev/null || true
+chown nfa:www-data "$CONFIG_DIR" 2>/dev/null || true
 chmod 775 "$CONFIG_DIR" 2>/dev/null || true
 if [ ! -f /var/www/html/serial-mapping.txt ]; then
     printf '# Serial → Hostname mapping for ZTP config resolution\n# Format: SERIAL_NUMBER  HOSTNAME\n\n' \
@@ -630,20 +630,20 @@ if command -v mountpoint >/dev/null 2>&1 && mountpoint -q "$CONFIG_DIR" 2>/dev/n
             chmod "$mode" "$src" 2>/dev/null || true
         fi
     }
-    _setup_config_file devices.yaml         /home/lldpq/lldpq/devices.yaml      lldpq:www-data    664
-    _setup_config_file tracking.yaml        /home/lldpq/lldpq/tracking.yaml     lldpq:www-data    664
-    _setup_config_file bmc.yaml             /home/lldpq/lldpq/bmc.yaml          lldpq:www-data    664
-    _setup_config_file topology.dot         /var/www/html/topology.dot          lldpq:www-data    664
-    _setup_config_file topology_config.yaml /var/www/html/topology_config.yaml  lldpq:www-data    664
-    _setup_config_file lldpq-users.conf     /etc/lldpq-users.conf               www-data:www-data 600
-    _setup_config_file notifications.yaml   /home/lldpq/lldpq/notifications.yaml lldpq:www-data   664
-    _setup_config_file inventory.json       /var/www/html/inventory.json        lldpq:www-data    664
-    _setup_config_file cumulus-ztp.sh       /var/www/html/cumulus-ztp.sh        lldpq:www-data    775
-    _setup_config_file serial-mapping.txt   /var/www/html/serial-mapping.txt    lldpq:www-data    664
-    _setup_config_file display-aliases.json /var/www/html/display-aliases.json  lldpq:www-data    664
-    # Scripts read topology files from the lldpq dir → keep those symlinks valid
-    ln -sf /var/www/html/topology.dot /home/lldpq/lldpq/topology.dot 2>/dev/null || true
-    ln -sf /var/www/html/topology_config.yaml /home/lldpq/lldpq/topology_config.yaml 2>/dev/null || true
+    _setup_config_file devices.yaml         /home/nfa/nfa/devices.yaml      nfa:www-data    664
+    _setup_config_file tracking.yaml        /home/nfa/nfa/tracking.yaml     nfa:www-data    664
+    _setup_config_file bmc.yaml             /home/nfa/nfa/bmc.yaml          nfa:www-data    664
+    _setup_config_file topology.dot         /var/www/html/topology.dot          nfa:www-data    664
+    _setup_config_file topology_config.yaml /var/www/html/topology_config.yaml  nfa:www-data    664
+    _setup_config_file nfa-users.conf     /etc/nfa-users.conf               www-data:www-data 600
+    _setup_config_file notifications.yaml   /home/nfa/nfa/notifications.yaml nfa:www-data   664
+    _setup_config_file inventory.json       /var/www/html/inventory.json        nfa:www-data    664
+    _setup_config_file cumulus-ztp.sh       /var/www/html/cumulus-ztp.sh        nfa:www-data    775
+    _setup_config_file serial-mapping.txt   /var/www/html/serial-mapping.txt    nfa:www-data    664
+    _setup_config_file display-aliases.json /var/www/html/display-aliases.json  nfa:www-data    664
+    # Scripts read topology files from the nfa dir → keep those symlinks valid
+    ln -sf /var/www/html/topology.dot /home/nfa/nfa/topology.dot 2>/dev/null || true
+    ln -sf /var/www/html/topology_config.yaml /home/nfa/nfa/topology_config.yaml 2>/dev/null || true
     echo "✓ Persistent application configuration directory active: $CONFIG_DIR"
 fi
 
@@ -651,85 +651,85 @@ fi
 # a default introduced or changed in a newer image would never reach it. Run
 # after the symlink is in place: the helper writes through the link and only
 # moves keys the operator has never touched.
-if [ -x /usr/local/libexec/lldpq-config-provenance.py ] && \
-   [ -f /usr/local/libexec/lldpq-notifications-shipped.yaml ] && \
-   [ -f /home/lldpq/lldpq/notifications.yaml ]; then
-    python3 /usr/local/libexec/lldpq-config-provenance.py merge \
-        --target /home/lldpq/lldpq/notifications.yaml \
-        --shipped /usr/local/libexec/lldpq-notifications-shipped.yaml \
-        --lock /etc/lldpq.conf.lock || true
+if [ -x /usr/local/libexec/nfa-config-provenance.py ] && \
+   [ -f /usr/local/libexec/nfa-notifications-shipped.yaml ] && \
+   [ -f /home/nfa/nfa/notifications.yaml ]; then
+    python3 /usr/local/libexec/nfa-config-provenance.py merge \
+        --target /home/nfa/nfa/notifications.yaml \
+        --shipped /usr/local/libexec/nfa-notifications-shipped.yaml \
+        --lock /etc/nfa.conf.lock || true
     echo "✓ Notification defaults reconciled"
 fi
 
 # Normalize the baked-in, legacy-bind, and single-config-volume layouts alike.
 # chown/chmod follow the managed symlink when CONFIG_DIR is mounted.
-chown lldpq:www-data /var/www/html/display-aliases.json 2>/dev/null || true
+chown nfa:www-data /var/www/html/display-aliases.json 2>/dev/null || true
 chmod 664 /var/www/html/display-aliases.json 2>/dev/null || true
 
 # monitor-results is a persistent volume in both Compose modes. If a container
 # is recreated before the next collection, restore the last fully published
 # Assets input so direct analyzer/AI consumers retain the same last-known-good
 # inventory as the authenticated Assets API.
-PIPELINE_ASSETS_SNAPSHOT=/home/lldpq/lldpq/monitor-results/.pipeline-inputs/assets.ini
-if [ ! -s /home/lldpq/lldpq/assets.ini ] && [ -s "$PIPELINE_ASSETS_SNAPSHOT" ]; then
-    cp -p "$PIPELINE_ASSETS_SNAPSHOT" /home/lldpq/lldpq/assets.ini
-    chown lldpq:www-data /home/lldpq/lldpq/assets.ini
-    chmod 664 /home/lldpq/lldpq/assets.ini
+PIPELINE_ASSETS_SNAPSHOT=/home/nfa/nfa/monitor-results/.pipeline-inputs/assets.ini
+if [ ! -s /home/nfa/nfa/assets.ini ] && [ -s "$PIPELINE_ASSETS_SNAPSHOT" ]; then
+    cp -p "$PIPELINE_ASSETS_SNAPSHOT" /home/nfa/nfa/assets.ini
+    chown nfa:www-data /home/nfa/nfa/assets.ini
+    chmod 664 /home/nfa/nfa/assets.ini
     echo "✓ Restored last-known-good Assets snapshot from persistent monitor data"
 fi
 
 # ─── devices.yaml Setup ───
-if [ -f /home/lldpq/lldpq/devices.yaml ]; then
-    chown lldpq:www-data /home/lldpq/lldpq/devices.yaml
-    chmod 664 /home/lldpq/lldpq/devices.yaml
+if [ -f /home/nfa/nfa/devices.yaml ]; then
+    chown nfa:www-data /home/nfa/nfa/devices.yaml
+    chmod 664 /home/nfa/nfa/devices.yaml
     # grep -c prints the 0 itself when nothing matches.
-    echo "✓ devices.yaml loaded ($(grep -c '^\s*[0-9]' /home/lldpq/lldpq/devices.yaml 2>/dev/null || true) devices)"
+    echo "✓ devices.yaml loaded ($(grep -c '^\s*[0-9]' /home/nfa/nfa/devices.yaml 2>/dev/null || true) devices)"
     # The image ships an empty inventory; nothing is collected until it has devices.
-    if grep -qx 'devices: {}' /home/lldpq/lldpq/devices.yaml 2>/dev/null; then
-        echo "  No devices defined yet — add them under Assets → Edit Devices (sample: /home/lldpq/lldpq/devices.yaml.example)"
+    if grep -qx 'devices: {}' /home/nfa/nfa/devices.yaml 2>/dev/null; then
+        echo "  No devices defined yet — add them under Assets → Edit Devices (sample: /home/nfa/nfa/devices.yaml.example)"
     fi
 else
     echo "⚠ No devices.yaml found"
-    echo "  Mount with: -v /path/to/devices.yaml:/home/lldpq/lldpq/devices.yaml"
+    echo "  Mount with: -v /path/to/devices.yaml:/home/nfa/nfa/devices.yaml"
 fi
 
 # ─── Switch lifecycle tracking ───
-if [ ! -f /home/lldpq/lldpq/tracking.yaml ]; then
+if [ ! -f /home/nfa/nfa/tracking.yaml ]; then
     printf 'version: 1\ndefault_state: commissioning\nswitches: {}\n' \
-        > /home/lldpq/lldpq/tracking.yaml
+        > /home/nfa/nfa/tracking.yaml
 fi
-chown lldpq:www-data /home/lldpq/lldpq/tracking.yaml
-chmod 664 /home/lldpq/lldpq/tracking.yaml
+chown nfa:www-data /home/nfa/nfa/tracking.yaml
+chmod 664 /home/nfa/nfa/tracking.yaml
 
 # Expected BMC cabling is operator configuration, never scan-generated data.
-if [ ! -f /home/lldpq/lldpq/bmc.yaml ]; then
-    printf 'version: 1\nmappings: []\n' > /home/lldpq/lldpq/bmc.yaml
+if [ ! -f /home/nfa/nfa/bmc.yaml ]; then
+    printf 'version: 1\nmappings: []\n' > /home/nfa/nfa/bmc.yaml
 fi
-chown lldpq:www-data /home/lldpq/lldpq/bmc.yaml
-chmod 664 /home/lldpq/lldpq/bmc.yaml
+chown nfa:www-data /home/nfa/nfa/bmc.yaml
+chmod 664 /home/nfa/nfa/bmc.yaml
 
 # ─── Topology files Setup ───
-# Real files in web root (editable from web UI), symlinks in lldpq dir (used by scripts)
+# Real files in web root (editable from web UI), symlinks in nfa dir (used by scripts)
 for f in topology.dot topology_config.yaml; do
     # If file exists in web root (baked in or volume-mounted), ensure symlink
-    if [ -f "/var/www/html/$f" ] && [ ! -L "/home/lldpq/lldpq/$f" ]; then
-        rm -f "/home/lldpq/lldpq/$f"
-        ln -sf "/var/www/html/$f" "/home/lldpq/lldpq/$f"
+    if [ -f "/var/www/html/$f" ] && [ ! -L "/home/nfa/nfa/$f" ]; then
+        rm -f "/home/nfa/nfa/$f"
+        ln -sf "/var/www/html/$f" "/home/nfa/nfa/$f"
     fi
-    # If file only exists in lldpq dir (not a symlink), move to web root
-    if [ -f "/home/lldpq/lldpq/$f" ] && [ ! -L "/home/lldpq/lldpq/$f" ] && [ ! -f "/var/www/html/$f" ]; then
-        mv "/home/lldpq/lldpq/$f" "/var/www/html/$f"
-        ln -sf "/var/www/html/$f" "/home/lldpq/lldpq/$f"
+    # If file only exists in nfa dir (not a symlink), move to web root
+    if [ -f "/home/nfa/nfa/$f" ] && [ ! -L "/home/nfa/nfa/$f" ] && [ ! -f "/var/www/html/$f" ]; then
+        mv "/home/nfa/nfa/$f" "/var/www/html/$f"
+        ln -sf "/var/www/html/$f" "/home/nfa/nfa/$f"
     fi
     if [ -f "/var/www/html/$f" ]; then
-        chown lldpq:www-data "/var/www/html/$f"
+        chown nfa:www-data "/var/www/html/$f"
         chmod 664 "/var/www/html/$f"
     fi
 done
 echo "✓ Topology files ready"
 
 # ─── Persistent data directories ───
-MONITOR_SOURCE_DIR=/home/lldpq/lldpq/monitor-results
+MONITOR_SOURCE_DIR=/home/nfa/nfa/monitor-results
 MONITOR_WEB_DIR=/var/www/html/monitor-results
 MONITOR_WEB_PARENT=$(dirname "$MONITOR_WEB_DIR")
 MONITOR_SEED_BACKUP="$MONITOR_WEB_PARENT/.monitor-results.seed-backup"
@@ -796,7 +796,7 @@ if [ -L "$MONITOR_WEB_DIR" ]; then
     fi
 fi
 mkdir -p "$MONITOR_SOURCE_DIR" "$MONITOR_WEB_DIR"
-if [ ! -f "$MONITOR_WEB_DIR/.lldpq-current.json" ] && \
+if [ ! -f "$MONITOR_WEB_DIR/.nfa-current.json" ] && \
    find "$MONITOR_SOURCE_DIR" -mindepth 1 -maxdepth 1 ! -name .gitkeep \
        -print -quit 2>/dev/null | grep -q .; then
     if ! _seed_monitor_web_tree "$MONITOR_SOURCE_DIR" "$MONITOR_WEB_DIR"; then
@@ -809,28 +809,28 @@ fi
 # publish atomically by creating a temporary sibling directly inside it, which
 # needs write permission on the directory. Keeps the container at parity with
 # install.sh, where a bind-mounted web root arrives owned by the host.
-install -d -o lldpq -g www-data -m 775 /var/www/html
+install -d -o nfa -g www-data -m 775 /var/www/html
 
 for dir in "$MONITOR_SOURCE_DIR" \
-           /home/lldpq/lldpq/monitor-results/fabric-tables \
-           /home/lldpq/lldpq/lldp-results \
-           /home/lldpq/lldpq/alert-states \
+           /home/nfa/nfa/monitor-results/fabric-tables \
+           /home/nfa/nfa/lldp-results \
+           /home/nfa/nfa/alert-states \
            /var/www/html/hstr \
            /var/www/html/configs \
            /var/www/html/monitor-results \
            /var/www/html/topology; do
     mkdir -p "$dir"
-    chown -R lldpq:www-data "$dir"
+    chown -R nfa:www-data "$dir"
     chmod 775 "$dir"
 done
 
-# Device-command and Fabric API locks are shared by the lldpq CLI/AI process
+# Device-command and Fabric API locks are shared by the nfa CLI/AI process
 # and the www-data CGI worker. setgid preserves www-data on newly created lock
 # inodes; normalize legacy 0600/0640 files on every container start.
 FABRIC_LOCK_DIR=/var/www/html/.locks
-install -d -o lldpq -g www-data -m 2770 "$FABRIC_LOCK_DIR"
+install -d -o nfa -g www-data -m 2770 "$FABRIC_LOCK_DIR"
 find "$FABRIC_LOCK_DIR" -mindepth 1 -maxdepth 1 -type f -name '*.lock' \
-    -exec chown lldpq:www-data {} +
+    -exec chown nfa:www-data {} +
 find "$FABRIC_LOCK_DIR" -mindepth 1 -maxdepth 1 -type f -name '*.lock' \
     -exec chmod 660 {} +
 
@@ -838,7 +838,7 @@ find "$FABRIC_LOCK_DIR" -mindepth 1 -maxdepth 1 -type f -name '*.lock' \
 GENERATED_CONFIGS_DIR=/var/www/html/generated_config_folder
 PROVISION_UPLOAD_DIR=/var/www/html/provision-uploads
 mkdir -p "$GENERATED_CONFIGS_DIR" "$PROVISION_UPLOAD_DIR"
-chown -R lldpq:www-data "$GENERATED_CONFIGS_DIR" "$PROVISION_UPLOAD_DIR"
+chown -R nfa:www-data "$GENERATED_CONFIGS_DIR" "$PROVISION_UPLOAD_DIR"
 find "$GENERATED_CONFIGS_DIR" "$PROVISION_UPLOAD_DIR" -type d -exec chmod 775 {} +
 find "$GENERATED_CONFIGS_DIR" -type f -exec chmod 664 {} +
 find "$PROVISION_UPLOAD_DIR" -type f -exec chmod 664 {} +
@@ -910,7 +910,7 @@ for stored_image in "$PROVISION_UPLOAD_DIR"/*.bin \
     _publish_provision_link "$(basename "$stored_image")"
 done
 
-# ─── Cache files (assets.sh, fabric-scan.sh, provision, AI need these writable by lldpq) ───
+# ─── Cache files (assets.sh, fabric-scan.sh, provision, AI need these writable by nfa) ───
 # The discovery cache is operational Provision state rather than image content.
 # Keep it in its own named volume while retaining a legacy direct bind mount.
 
@@ -927,7 +927,7 @@ _write_dhcp_desired_state() {
     esac
     temporary=$(mktemp "$PROVISION_STATE_DIR/.dhcp-desired-state.XXXXXXXX")
     printf '%s\n' "$state" > "$temporary"
-    chown lldpq:www-data "$temporary" 2>/dev/null || true
+    chown nfa:www-data "$temporary" 2>/dev/null || true
     chmod 660 "$temporary"
     mv -f "$temporary" "$DHCP_DESIRED_STATE_FILE"
 }
@@ -951,9 +951,9 @@ case "$DHCP_DESIRED_STATE" in
         _write_dhcp_desired_state stopped
         ;;
 esac
-chown lldpq:www-data "$DHCP_DESIRED_STATE_FILE" 2>/dev/null || true
+chown nfa:www-data "$DHCP_DESIRED_STATE_FILE" 2>/dev/null || true
 chmod 660 "$DHCP_DESIRED_STATE_FILE" 2>/dev/null || true
-export LLDPQ_DHCP_DESIRED_STATE_FILE="$DHCP_DESIRED_STATE_FILE"
+export NFA_DHCP_DESIRED_STATE_FILE="$DHCP_DESIRED_STATE_FILE"
 
 _persist_provision_state_file() {
     local name="$1" app_path="$2" default_content="$3"
@@ -977,7 +977,7 @@ _persist_provision_state_file() {
     fi
     rm -f "$app_path"
     ln -s "$persistent" "$app_path"
-    chown lldpq:www-data "$persistent" 2>/dev/null || true
+    chown nfa:www-data "$persistent" 2>/dev/null || true
     chmod 664 "$persistent" 2>/dev/null || true
 }
 
@@ -985,62 +985,62 @@ _persist_provision_state_file discovery-cache.json /var/www/html/discovery-cache
 
 for f in /var/www/html/device-cache.json /var/www/html/fabric-scan-cache.json /var/www/html/discovery-cache.json /var/www/html/inventory.json; do
     [ ! -f "$f" ] && echo '{}' > "$f"
-    chown lldpq:www-data "$f"
+    chown nfa:www-data "$f"
     chmod 664 "$f"
 done
 
 # ─── Generated configs dir + serial mapping (ZTP config resolution) ───
 mkdir -p /var/www/html/generated_config_folder
-chown lldpq:www-data /var/www/html/generated_config_folder
+chown nfa:www-data /var/www/html/generated_config_folder
 chmod 775 /var/www/html/generated_config_folder
 if [ ! -f /var/www/html/serial-mapping.txt ]; then
     printf '# Serial → Hostname mapping for ZTP config resolution\n# Format: SERIAL_NUMBER  HOSTNAME\n\n' > /var/www/html/serial-mapping.txt
 fi
-chown lldpq:www-data /var/www/html/serial-mapping.txt
+chown nfa:www-data /var/www/html/serial-mapping.txt
 chmod 664 /var/www/html/serial-mapping.txt
 
 # ─── Auth Setup (self-healing: recreate if missing) ───
-if [ ! -f /etc/lldpq-users.conf ]; then
+if [ ! -f /etc/nfa-users.conf ]; then
     echo "  Creating default users file..."
     ADMIN_HASH=$(echo -n "admin" | openssl dgst -sha256 | awk '{print $2}')
     OPERATOR_HASH=$(echo -n "operator" | openssl dgst -sha256 | awk '{print $2}')
-    echo "admin:$ADMIN_HASH:admin" > /etc/lldpq-users.conf
-    echo "operator:$OPERATOR_HASH:operator" >> /etc/lldpq-users.conf
+    echo "admin:$ADMIN_HASH:admin" > /etc/nfa-users.conf
+    echo "operator:$OPERATOR_HASH:operator" >> /etc/nfa-users.conf
     echo "  ⚠ Default credentials: admin/admin, operator/operator"
 fi
-chmod 600 /etc/lldpq-users.conf
-chown www-data:www-data /etc/lldpq-users.conf
-mkdir -p /var/lib/lldpq/sessions
-mkdir -p /var/lib/lldpq/upgrade-jobs
-mkdir -p /var/lib/lldpq/ai
-mkdir -p /var/lib/lldpq/provision-jobs
-mkdir -p /var/lib/lldpq/lldp-jobs
-mkdir -p /var/lib/lldpq/assets-jobs
-mkdir -p /var/lib/lldpq/triggers
+chmod 600 /etc/nfa-users.conf
+chown www-data:www-data /etc/nfa-users.conf
+mkdir -p /var/lib/nfa/sessions
+mkdir -p /var/lib/nfa/upgrade-jobs
+mkdir -p /var/lib/nfa/ai
+mkdir -p /var/lib/nfa/provision-jobs
+mkdir -p /var/lib/nfa/lldp-jobs
+mkdir -p /var/lib/nfa/assets-jobs
+mkdir -p /var/lib/nfa/triggers
 # Keep the persistent Provision state out of the broad runtime-state chown.
-# In particular, config-write recovery journals must retain their lldpq owner
+# In particular, config-write recovery journals must retain their nfa owner
 # across container recreation.  Do not recursively rewrite unrelated files in
 # the shared Provision volume.
-chown www-data:www-data /var/lib/lldpq
-for runtime_state in /var/lib/lldpq/*; do
+chown www-data:www-data /var/lib/nfa
+for runtime_state in /var/lib/nfa/*; do
     [ "$runtime_state" = "$PROVISION_STATE_DIR" ] && continue
     chown -R www-data:www-data "$runtime_state"
 done
-chown lldpq:www-data /var/lib/lldpq/upgrade-jobs
-chown lldpq:www-data /var/lib/lldpq/ai
-chown lldpq:www-data /var/lib/lldpq/provision-jobs
-chown lldpq:www-data /var/lib/lldpq/lldp-jobs
-chown lldpq:www-data /var/lib/lldpq/assets-jobs
-chown lldpq:www-data /var/lib/lldpq/triggers
-chmod 700 /var/lib/lldpq/sessions
-chmod 775 /var/lib/lldpq/upgrade-jobs
-chmod 2770 /var/lib/lldpq/ai
-chmod 2770 /var/lib/lldpq/provision-jobs
-chmod 2770 /var/lib/lldpq/lldp-jobs
-chmod 2770 /var/lib/lldpq/assets-jobs
-chmod 2770 /var/lib/lldpq/triggers
+chown nfa:www-data /var/lib/nfa/upgrade-jobs
+chown nfa:www-data /var/lib/nfa/ai
+chown nfa:www-data /var/lib/nfa/provision-jobs
+chown nfa:www-data /var/lib/nfa/lldp-jobs
+chown nfa:www-data /var/lib/nfa/assets-jobs
+chown nfa:www-data /var/lib/nfa/triggers
+chmod 700 /var/lib/nfa/sessions
+chmod 775 /var/lib/nfa/upgrade-jobs
+chmod 2770 /var/lib/nfa/ai
+chmod 2770 /var/lib/nfa/provision-jobs
+chmod 2770 /var/lib/nfa/lldp-jobs
+chmod 2770 /var/lib/nfa/assets-jobs
+chmod 2770 /var/lib/nfa/triggers
 
-_prepare_shared_lock_files /var/lib/lldpq/ssh-key.lock
+_prepare_shared_lock_files /var/lib/nfa/ssh-key.lock
 
 # A Docker image update replaces application code before the persistent
 # upgrade-jobs volume is mounted. Reconcile only expired pre-schema records
@@ -1050,11 +1050,11 @@ _prepare_shared_lock_files /var/lib/lldpq/ssh-key.lock
 # and must not bypass validation merely because `find -type f` ignores it.
 if [ -L "$INSTALL_LIBRARY" ] || [ ! -f "$INSTALL_LIBRARY" ] || \
    [ "$(stat -c '%u:%g:%a' -- "$INSTALL_LIBRARY" 2>/dev/null || true)" != "0:0:755" ]; then
-    echo "ERROR: root-owned LLDPq install library is missing or unsafe; rebuild the image" >&2
+    echo "ERROR: root-owned NFA install library is missing or unsafe; rebuild the image" >&2
     exit 1
 fi
 echo "  Checking persistent Provision upgrade state..."
-RECONCILE_DEVICES_FILE=/home/lldpq/lldpq/devices.yaml
+RECONCILE_DEVICES_FILE=/home/nfa/nfa/devices.yaml
 RECONCILE_INVENTORY_FILE=/var/www/html/inventory.json
 for reconcile_name in devices inventory; do
     if [ "$reconcile_name" = devices ]; then
@@ -1083,19 +1083,19 @@ for reconcile_name in devices inventory; do
     fi
 done
 if ! (
-    export LLDPQ_INSTALL_LIB_ONLY=true
-    export LLDPQ_TEST_NO_SUDO=true
-    export LLDPQ_RECONCILE_ALLOW_CURRENT_INCOMPLETE=true
-    export LLDPQ_INSTALL_DIR=/home/lldpq/lldpq
-    export LLDPQ_DIR=/home/lldpq/lldpq
-    export LLDPQ_USER=lldpq
+    export NFA_INSTALL_LIB_ONLY=true
+    export NFA_TEST_NO_SUDO=true
+    export NFA_RECONCILE_ALLOW_CURRENT_INCOMPLETE=true
+    export NFA_INSTALL_DIR=/home/nfa/nfa
+    export NFA_DIR=/home/nfa/nfa
+    export NFA_USER=nfa
     export WEB_ROOT=/var/www/html
-    export LLDPQ_RECONCILE_DEVICES_FILE="$RECONCILE_DEVICES_FILE"
-    export LLDPQ_RECONCILE_INVENTORY_FILE="$RECONCILE_INVENTORY_FILE"
+    export NFA_RECONCILE_DEVICES_FILE="$RECONCILE_DEVICES_FILE"
+    export NFA_RECONCILE_INVENTORY_FILE="$RECONCILE_INVENTORY_FILE"
     # shellcheck disable=SC1090
     source "$INSTALL_LIBRARY"
-    reconcile_stale_legacy_upgrade_jobs /var/lib/lldpq/upgrade-jobs || exit 1
-    verify_upgrade_jobs_runtime_compatible /var/lib/lldpq/upgrade-jobs || exit 1
+    reconcile_stale_legacy_upgrade_jobs /var/lib/nfa/upgrade-jobs || exit 1
+    verify_upgrade_jobs_runtime_compatible /var/lib/nfa/upgrade-jobs || exit 1
 ); then
     echo "ERROR: persistent Provision upgrade state is not compatible with this image" >&2
     echo "       Originals were retained; inspect the reported job before restarting." >&2
@@ -1110,7 +1110,7 @@ for ai_state_mapping in \
     "ai-learnings.json:learnings.json" \
     "ai-analysis-snapshot.json:analysis-snapshot.json"; do
     legacy_ai_state="/var/www/html/${ai_state_mapping%%:*}"
-    private_ai_state="/var/lib/lldpq/ai/${ai_state_mapping#*:}"
+    private_ai_state="/var/lib/nfa/ai/${ai_state_mapping#*:}"
     if [ -f "$legacy_ai_state" ] && {
         [ ! -s "$private_ai_state" ] ||
         grep -Eq '^[[:space:]]*(\{\}|\[\])[[:space:]]*$' "$private_ai_state" 2>/dev/null
@@ -1120,58 +1120,58 @@ for ai_state_mapping in \
         rm -f "$legacy_ai_state"
     fi
 done
-[ -f /var/lib/lldpq/ai/analysis.json ] || printf '{}\n' > /var/lib/lldpq/ai/analysis.json
-[ -f /var/lib/lldpq/ai/learnings.json ] || printf '[]\n' > /var/lib/lldpq/ai/learnings.json
-[ -f /var/lib/lldpq/ai/analysis-snapshot.json ] || printf '{}\n' > /var/lib/lldpq/ai/analysis-snapshot.json
-chown lldpq:www-data /var/lib/lldpq/ai/*.json
-chmod 660 /var/lib/lldpq/ai/*.json
+[ -f /var/lib/nfa/ai/analysis.json ] || printf '{}\n' > /var/lib/nfa/ai/analysis.json
+[ -f /var/lib/nfa/ai/learnings.json ] || printf '[]\n' > /var/lib/nfa/ai/learnings.json
+[ -f /var/lib/nfa/ai/analysis-snapshot.json ] || printf '{}\n' > /var/lib/nfa/ai/analysis-snapshot.json
+chown nfa:www-data /var/lib/nfa/ai/*.json
+chmod 660 /var/lib/nfa/ai/*.json
 echo "✓ Authentication ready"
 
 # ─── Cron Setup ───
-# lldpq = assets.sh + check-lldp.sh + monitor.sh + fabric-scan.sh + alerts
-# lldpq-trigger = web UI refresh buttons (Refresh Assets, Refresh LLDP, etc.)
-# Honor allowlisted schedules from persistent lldpq.conf.
-if ! LLDPQ_CONFIG_ASSIGNMENTS=$(/usr/local/bin/lldpq-config --require-config \
-    --require-key LLDPQ_DIR --require-key LLDPQ_USER --require-key WEB_ROOT); then
-    echo "ERROR: unable to load /etc/lldpq.conf through lldpq-config" >&2
+# nfa = assets.sh + check-lldp.sh + monitor.sh + fabric-scan.sh + alerts
+# nfa-trigger = web UI refresh buttons (Refresh Assets, Refresh LLDP, etc.)
+# Honor allowlisted schedules from persistent nfa.conf.
+if ! NFA_CONFIG_ASSIGNMENTS=$(/usr/local/bin/nfa-config --require-config \
+    --require-key NFA_DIR --require-key NFA_USER --require-key WEB_ROOT); then
+    echo "ERROR: unable to load /etc/nfa.conf through nfa-config" >&2
     exit 1
 fi
-eval "$LLDPQ_CONFIG_ASSIGNMENTS"
-LLDPQ_CRON="${LLDPQ_CRON:-*/10 * * * *}"
+eval "$NFA_CONFIG_ASSIGNMENTS"
+NFA_CRON="${NFA_CRON:-*/10 * * * *}"
 GETCONF_CRON="${GETCONF_CRON:-0 */12 * * *}"
-if ! /usr/local/bin/lldpq-config --validate-cron "$LLDPQ_CRON"; then
-    echo "ERROR: invalid LLDPQ_CRON schedule: $LLDPQ_CRON" >&2
+if ! /usr/local/bin/nfa-config --validate-cron "$NFA_CRON"; then
+    echo "ERROR: invalid NFA_CRON schedule: $NFA_CRON" >&2
     exit 1
 fi
-if ! /usr/local/bin/lldpq-config --validate-cron "$GETCONF_CRON"; then
+if ! /usr/local/bin/nfa-config --validate-cron "$GETCONF_CRON"; then
     echo "ERROR: invalid GETCONF_CRON schedule: $GETCONF_CRON" >&2
     exit 1
 fi
-cat > /etc/cron.d/lldpq << CRON
+cat > /etc/cron.d/nfa << CRON
 SHELL=/bin/sh
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-# LLDPq full run (assets + lldp + monitor + alerts)
-$LLDPQ_CRON lldpq LLDPQ_MONITOR_LOCK_WAIT_SECONDS=300 /usr/local/bin/lldpq > /dev/null 2>&1
+# NFA full run (assets + lldp + monitor + alerts)
+$NFA_CRON nfa NFA_MONITOR_LOCK_WAIT_SECONDS=300 /usr/local/bin/nfa > /dev/null 2>&1
 # Web trigger daemon (handles Refresh buttons from UI) - every minute
-* * * * * lldpq /usr/local/bin/lldpq-trigger > /dev/null 2>&1
-* * * * * www-data /usr/local/bin/lldpq-provision-scheduler > /dev/null 2>&1
+* * * * * nfa /usr/local/bin/nfa-trigger > /dev/null 2>&1
+* * * * * www-data /usr/local/bin/nfa-provision-scheduler > /dev/null 2>&1
 # Fabric scan (topology data for search) - every minute, after the full
 # collector has had 30 seconds to claim the shared pipeline lock.
-* * * * * lldpq /bin/sleep 30 && cd /home/lldpq/lldpq && ./fabric-scan.sh > /dev/null 2>&1
+* * * * * nfa /bin/sleep 30 && cd /home/nfa/nfa && ./fabric-scan.sh > /dev/null 2>&1
 # Config backup
-$GETCONF_CRON lldpq /usr/local/bin/get-conf > /dev/null 2>&1
+$GETCONF_CRON nfa /usr/local/bin/get-conf > /dev/null 2>&1
 CRON
 # Native-install parity: daily Ansible-diff scan, only when an Ansible
 # directory with playbooks/ is configured at container start.
 if [ -n "${ANSIBLE_DIR:-}" ] && [ "$ANSIBLE_DIR" != "NoNe" ] && \
    [ -d "$ANSIBLE_DIR" ] && [ -d "$ANSIBLE_DIR/playbooks" ]; then
-    chmod +x /home/lldpq/lldpq/fabric-scan-cron.sh 2>/dev/null || true
-    cat >> /etc/cron.d/lldpq << CRON
+    chmod +x /home/nfa/nfa/fabric-scan-cron.sh 2>/dev/null || true
+    cat >> /etc/cron.d/nfa << CRON
 # Fabric scan (Ansible diff check) - daily at 03:33
-33 3 * * * lldpq /home/lldpq/lldpq/fabric-scan-cron.sh > /dev/null 2>&1
+33 3 * * * nfa /home/nfa/nfa/fabric-scan-cron.sh > /dev/null 2>&1
 CRON
 fi
-chmod 644 /etc/cron.d/lldpq
+chmod 644 /etc/cron.d/nfa
 
 # ─── DHCP Server Setup ───
 # Ensure DHCP directories and files exist
@@ -1181,18 +1181,18 @@ chown root:www-data /var/lib/dhcp /var/lib/dhcp/dhcpd.leases
 chmod 775 /var/lib/dhcp
 chmod 664 /var/lib/dhcp/dhcpd.leases
 [ ! -f /etc/dhcp/dhcpd.hosts ] && touch /etc/dhcp/dhcpd.hosts
-chown lldpq:www-data /etc/dhcp/dhcpd.hosts
+chown nfa:www-data /etc/dhcp/dhcpd.hosts
 chmod 664 /etc/dhcp/dhcpd.hosts
 
-# Default display/post-provision settings in lldpq.conf (if not present)
-for key_val in "LLDPQ_HOSTNAME=lldpq" "AUTO_BASE_CONFIG=true" \
+# Default display/post-provision settings in nfa.conf (if not present)
+for key_val in "NFA_HOSTNAME=nfa" "AUTO_BASE_CONFIG=true" \
                "AUTO_ZTP_DISABLE=true" "AUTO_SET_HOSTNAME=true"; do
     key="${key_val%%=*}"
-    _set_lldpq_conf_value "$key" "${key_val#*=}" true
+    _set_nfa_conf_value "$key" "${key_val#*=}" true
 done
 
 _docker_dhcp_is_managed() {
-    grep -Eq '^# /etc/dhcp/dhcpd\.conf - Generated by LLDPq( Provision)?$' \
+    grep -Eq '^# /etc/dhcp/dhcpd\.conf - Generated by NFA( Provision)?$' \
         /etc/dhcp/dhcpd.conf 2>/dev/null
 }
 
@@ -1209,7 +1209,7 @@ _render_docker_dhcp_config() {
     subnet=$(echo "$server_ip" | sed 's/\.[0-9]*$/.0/')
     gateway=$(echo "$server_ip" | sed 's/\.[0-9]*$/.1/')
     cat > "$output" << DHCPEOF
-# /etc/dhcp/dhcpd.conf - Generated by LLDPq
+# /etc/dhcp/dhcpd.conf - Generated by NFA
 
 ddns-update-style none;
 authoritative;
@@ -1235,7 +1235,7 @@ class "onie-vendor-classes" {
   option vivso.iana 01:01:01;
 }
 
-#LLDPQ pool name="Pool-1"
+#NFA pool name="Pool-1"
 subnet ${subnet} netmask 255.255.255.0 {
   range ${subnet%.*}.210 ${subnet%.*}.249;
   option routers ${gateway};
@@ -1256,12 +1256,12 @@ _install_docker_dhcp_config() {
     local server_ip="$1" backup_existing="${2:-false}"
     local temp_file target_file staged_file backup_file
     # Ubuntu's dhcpd AppArmor profile can read /etc/dhcp but not /tmp.
-    temp_file=$(mktemp /etc/dhcp/.lldpq-dhcp-render.XXXXXXXX)
+    temp_file=$(mktemp /etc/dhcp/.nfa-dhcp-render.XXXXXXXX)
     _render_docker_dhcp_config "$temp_file" "$server_ip"
     # The rendered config is local, but its include may still resolve through
     # the persistent system-config volume. Use the guard's direct runtime
     # snapshot so path-confined dhcpd never follows that source symlink.
-    if ! /usr/local/libexec/lldpq-dhcpd-guard --lldpq-validate-only \
+    if ! /usr/local/libexec/nfa-dhcpd-guard --nfa-validate-only \
             -cf "$temp_file" >/dev/null 2>&1; then
         echo "ERROR: generated Docker DHCP configuration failed dhcpd -t" >&2
         rm -f "$temp_file"
@@ -1278,15 +1278,15 @@ _install_docker_dhcp_config() {
         fi
         echo "ERROR: /etc/dhcp/dhcpd.conf is a legacy single-file Docker mount and needs an update." >&2
         echo "       The live file was not modified. Remove that file mount and use the" >&2
-        echo "       lldpq-system-config directory/named volume at" >&2
-        echo "       /home/lldpq/lldpq/system-config, then restart." >&2
+        echo "       nfa-system-config directory/named volume at" >&2
+        echo "       /home/nfa/nfa/system-config, then restart." >&2
         rm -f "$temp_file"
         return 1
     fi
 
     target_file=$(readlink -f /etc/dhcp/dhcpd.conf 2>/dev/null || echo /etc/dhcp/dhcpd.conf)
     if [ "$backup_existing" = "true" ] && [ -s /etc/dhcp/dhcpd.conf ]; then
-        backup_file="$(dirname "$target_file")/dhcpd.conf.pre-lldpq-$(date +%Y%m%d-%H%M%S)-$$.bak"
+        backup_file="$(dirname "$target_file")/dhcpd.conf.pre-nfa-$(date +%Y%m%d-%H%M%S)-$$.bak"
         cp -p /etc/dhcp/dhcpd.conf "$backup_file" || {
             echo "ERROR: existing Docker DHCP config could not be backed up" >&2
             rm -f "$temp_file"
@@ -1298,12 +1298,12 @@ _install_docker_dhcp_config() {
     mkdir -p "$(dirname "$target_file")"
     staged_file=$(mktemp "$(dirname "$target_file")/.dhcpd.conf.new.XXXXXXXX")
     cp "$temp_file" "$staged_file"
-    chown lldpq:www-data "$staged_file"
+    chown nfa:www-data "$staged_file"
     chmod 664 "$staged_file"
     sync -f "$staged_file"
     mv -f "$staged_file" "$target_file"
     sync -f "$(dirname "$target_file")"
-    chown lldpq:www-data /etc/dhcp/dhcpd.conf 2>/dev/null || true
+    chown nfa:www-data /etc/dhcp/dhcpd.conf 2>/dev/null || true
     chmod 664 /etc/dhcp/dhcpd.conf
     rm -f "$temp_file"
 }
@@ -1463,11 +1463,11 @@ PYTHON
 
     # Validate both candidates from /etc/dhcp, which the packaged AppArmor
     # profile permits, before replacing either persistent target.
-    validation_candidate=$(mktemp /etc/dhcp/.lldpq-dhcp-validation.XXXXXXXX) || {
+    validation_candidate=$(mktemp /etc/dhcp/.nfa-dhcp-validation.XXXXXXXX) || {
         rm -f "$candidate" "$hosts_candidate"
         return 1
     }
-    validation_hosts=$(mktemp /etc/dhcp/.lldpq-dhcp-hosts-validation.XXXXXXXX) || {
+    validation_hosts=$(mktemp /etc/dhcp/.nfa-dhcp-hosts-validation.XXXXXXXX) || {
         rm -f "$candidate" "$hosts_candidate" "$validation_candidate"
         return 1
     }
@@ -1545,8 +1545,8 @@ PYTHON
     rm -f "$candidate" "$hosts_candidate"
 
     if [[ "$activation_failed" == "true" ]] || \
-        ! /usr/local/libexec/lldpq-dhcpd-guard \
-            --lldpq-validate-only -cf "$config" >/dev/null 2>&1; then
+        ! /usr/local/libexec/nfa-dhcpd-guard \
+            --nfa-validate-only -cf "$config" >/dev/null 2>&1; then
         if [[ "$config_changed" == "true" ]]; then
             if ! rollback_stage=$(mktemp "$directory/.dhcpd.conf.rollback.XXXXXXXX") || \
                ! cp -p "$backup" "$rollback_stage" || \
@@ -1579,9 +1579,9 @@ PYTHON
 # Docker bridge networking cannot deliver DHCP broadcasts to a physical L2.
 # Keep the default monitoring compose safe and require the Linux host-network
 # provisioning compose to opt in with an explicit interface and server IP.
-LLDPQ_DHCP_MODE="${LLDPQ_DHCP_MODE:-disabled}"
-export LLDPQ_DHCP_MODE
-DHCP_RUNTIME_DIR=/run/lldpq
+NFA_DHCP_MODE="${NFA_DHCP_MODE:-disabled}"
+export NFA_DHCP_MODE
+DHCP_RUNTIME_DIR=/run/nfa
 DHCP_RUNTIME_STATE="$DHCP_RUNTIME_DIR/docker-dhcp-runtime.env"
 mkdir -p "$DHCP_RUNTIME_DIR"
 chown root:root "$DHCP_RUNTIME_DIR"
@@ -1618,7 +1618,7 @@ _write_dhcp_runtime_state() {
 _configure_dhcp_runtime() {
     local interface="${DHCP_INTERFACE:-}" server_ip="${PROVISION_SERVER_IP:-}"
 
-    case "$LLDPQ_DHCP_MODE" in
+    case "$NFA_DHCP_MODE" in
         disabled)
             _write_dhcp_runtime_state false disabled
             DHCP_AUTOSTART=false
@@ -1665,22 +1665,22 @@ _configure_dhcp_runtime() {
             echo "✓ Docker DHCP host mode: $server_ip on $interface"
             ;;
         *)
-            echo "ERROR: LLDPQ_DHCP_MODE must be 'disabled' or 'host'" >&2
+            echo "ERROR: NFA_DHCP_MODE must be 'disabled' or 'host'" >&2
             return 1
             ;;
     esac
 }
 
-# Guard every LLDPq-controlled Docker start without replacing the distro
+# Guard every NFA-controlled Docker start without replacing the distro
 # executable. Keeping dhcpd at its packaged path preserves path-based AppArmor
 # attachment and the native `dhcpd` process name used by pgrep/pkill.
-_is_legacy_lldpq_dhcp_guard() {
+_is_legacy_nfa_dhcp_guard() {
     local candidate="$1"
     [ -f "$candidate" ] && [ ! -L "$candidate" ] || return 1
     grep -Fqx '#!/bin/bash' "$candidate" 2>/dev/null &&
-        grep -Fqx '# LLDPq Docker DHCP runtime guard. Generated by docker-entrypoint.sh.' \
+        grep -Fqx '# NFA Docker DHCP runtime guard. Generated by docker-entrypoint.sh.' \
             "$candidate" 2>/dev/null &&
-        grep -Fqx 'REAL_DHCPD=/usr/libexec/lldpq-dhcpd/dhcpd' \
+        grep -Fqx 'REAL_DHCPD=/usr/libexec/nfa-dhcpd/dhcpd' \
             "$candidate" 2>/dev/null &&
         grep -Fqx 'exec -a dhcpd "$REAL_DHCPD" "$@"' \
             "$candidate" 2>/dev/null
@@ -1698,11 +1698,11 @@ _is_elf_executable() {
 _render_dhcp_start_guard() {
     local output="$1"
     local real_dhcpd="${2:-/usr/sbin/dhcpd}"
-    local runtime_state="${3:-/run/lldpq/docker-dhcp-runtime.env}"
+    local runtime_state="${3:-/run/nfa/docker-dhcp-runtime.env}"
     local default_config="${4:-/etc/dhcp/dhcpd.conf}"
     local provisioning_hosts="${5:-/etc/dhcp/dhcpd.hosts}"
-    local runtime_config="${6:-/etc/dhcp/.lldpq-runtime.conf}"
-    local runtime_hosts="${7:-/etc/dhcp/.lldpq-runtime.hosts}"
+    local runtime_config="${6:-/etc/dhcp/.nfa-runtime.conf}"
+    local runtime_hosts="${7:-/etc/dhcp/.nfa-runtime.hosts}"
     local runtime_owner_uid="${8:-0}"
     local runtime_owner_gid="${9:-0}"
     # Provision caps inventory at 10,000 bounded records; 8 MiB leaves ample
@@ -1711,7 +1711,7 @@ _render_dhcp_start_guard() {
 
     {
         printf '%s\n' '#!/bin/bash'
-        printf '%s\n' '# LLDPq Docker DHCP start guard. Generated by docker-entrypoint.sh.'
+        printf '%s\n' '# NFA Docker DHCP start guard. Generated by docker-entrypoint.sh.'
         printf '%s\n' 'set -u'
         printf 'REAL_DHCPD=%q\n' "$real_dhcpd"
         printf 'RUNTIME_STATE=%q\n' "$runtime_state"
@@ -1725,7 +1725,7 @@ _render_dhcp_start_guard() {
         cat <<'GUARD'
 
 if [ ! -f "$REAL_DHCPD" ] || [ ! -x "$REAL_DHCPD" ]; then
-    echo "LLDPq: isc-dhcp-server binary is missing or not executable: $REAL_DHCPD" >&2
+    echo "NFA: isc-dhcp-server binary is missing or not executable: $REAL_DHCPD" >&2
     exit 78
 fi
 
@@ -1742,9 +1742,9 @@ for argument in "$@"; do
         continue
     fi
     case "$argument" in
-        --lldpq-validate-only)
+        --nfa-validate-only)
             if [ "$validate_only" = "true" ]; then
-                echo "LLDPq: duplicate guard validation flag." >&2
+                echo "NFA: duplicate guard validation flag." >&2
                 exit 78
             fi
             validate_only=true
@@ -1760,11 +1760,11 @@ for argument in "$@"; do
     esac
 done
 if [ "$expect_config" = "true" ]; then
-    echo "LLDPq: -cf requires a configuration path." >&2
+    echo "NFA: -cf requires a configuration path." >&2
     exit 78
 fi
 if [ "$config_count" -gt 1 ]; then
-    echo "LLDPq: multiple -cf options are not allowed." >&2
+    echo "NFA: multiple -cf options are not allowed." >&2
     exit 78
 fi
 if [ "$config_count" -eq 0 ]; then
@@ -1802,7 +1802,7 @@ try:
     owner_uid = int(sys.argv[6])
     owner_gid = int(sys.argv[7])
 except ValueError as exc:
-    raise SystemExit("LLDPq: invalid DHCP runtime snapshot settings") from exc
+    raise SystemExit("NFA: invalid DHCP runtime snapshot settings") from exc
 
 
 def read_bounded(path, label):
@@ -1939,10 +1939,10 @@ try:
         ):
             raise SnapshotError("runtime snapshot metadata mismatch")
 except SnapshotError as exc:
-    print(f"LLDPq: DHCP runtime snapshot failed: {exc}", file=sys.stderr)
+    print(f"NFA: DHCP runtime snapshot failed: {exc}", file=sys.stderr)
     raise SystemExit(1)
 except OSError:
-    print("LLDPq: DHCP runtime snapshot failed: I/O error", file=sys.stderr)
+    print("NFA: DHCP runtime snapshot failed: I/O error", file=sys.stderr)
     raise SystemExit(1)
 finally:
     for temporary in temporaries.values():
@@ -1959,7 +1959,7 @@ if [ "$validate_only" = "true" ]; then
         exit 78
     fi
     if ! "$REAL_DHCPD" -t -cf "$RUNTIME_CONFIG" >/dev/null 2>&1; then
-        echo "LLDPq: invalid DHCP configuration." >&2
+        echo "NFA: invalid DHCP configuration." >&2
         exit 78
     fi
     exit 0
@@ -1975,13 +1975,13 @@ if [ -r "$RUNTIME_STATE" ]; then
     . "$RUNTIME_STATE"
 fi
 if [ "$DHCP_RUNTIME_ENABLED" != "true" ] || [ "$DHCP_RUNTIME_MODE" != "host" ]; then
-    echo "LLDPq: DHCP is disabled in Docker bridge/monitoring mode." >&2
+    echo "NFA: DHCP is disabled in Docker bridge/monitoring mode." >&2
     echo "Use docker-compose.provisioning.yml with DHCP_INTERFACE and PROVISION_SERVER_IP." >&2
     exit 78
 fi
 
 if [ -z "$DHCP_RUNTIME_INTERFACE" ] || [ -z "$DHCP_RUNTIME_SERVER_IP" ]; then
-    echo "LLDPq: DHCP provisioning server state is incomplete." >&2
+    echo "NFA: DHCP provisioning server state is incomplete." >&2
     exit 78
 fi
 if [ "${#final_arguments[@]}" -eq 0 ]; then
@@ -1990,12 +1990,12 @@ else
     last_argument="${final_arguments[${#final_arguments[@]} - 1]}"
 fi
 if [ "$last_argument" != "$DHCP_RUNTIME_INTERFACE" ]; then
-    echo "LLDPq: refusing DHCP start on '$last_argument'; expected '$DHCP_RUNTIME_INTERFACE'." >&2
+    echo "NFA: refusing DHCP start on '$last_argument'; expected '$DHCP_RUNTIME_INTERFACE'." >&2
     exit 78
 fi
 if ! ip -o -4 addr show dev "$DHCP_RUNTIME_INTERFACE" 2>/dev/null | \
         awk '{sub(/\/.*/, "", $4); print $4}' | grep -Fqx -- "$DHCP_RUNTIME_SERVER_IP"; then
-    echo "LLDPq: provisioning IP $DHCP_RUNTIME_SERVER_IP is no longer assigned to $DHCP_RUNTIME_INTERFACE." >&2
+    echo "NFA: provisioning IP $DHCP_RUNTIME_SERVER_IP is no longer assigned to $DHCP_RUNTIME_INTERFACE." >&2
     exit 78
 fi
 
@@ -2003,7 +2003,7 @@ if ! _stage_runtime_snapshot; then
     exit 78
 fi
 if ! "$REAL_DHCPD" -t -cf "$RUNTIME_CONFIG" >/dev/null 2>&1; then
-    echo "LLDPq: refusing to start with an invalid DHCP configuration." >&2
+    echo "NFA: refusing to start with an invalid DHCP configuration." >&2
     exit 78
 fi
 # Both files may contain global, subnet, group or per-host overrides. Validate
@@ -2095,7 +2095,7 @@ try:
                 if expected not in url_addresses(value[1:-1]):
                     raise ValueError(f'{location}: {name} targets another server')
 except (OSError, ValueError) as exc:
-    print(f'LLDPq: invalid DHCP provisioning override: {exc}', file=sys.stderr)
+    print(f'NFA: invalid DHCP provisioning override: {exc}', file=sys.stderr)
     raise SystemExit(1)
 PYTHON
 then
@@ -2109,17 +2109,17 @@ GUARD
 
 _install_dhcp_start_guard() {
     local system_dhcpd="${1:-/usr/sbin/dhcpd}"
-    local guard_path="${2:-/usr/local/libexec/lldpq-dhcpd-guard}"
-    local legacy_real_dhcpd="${3:-/usr/libexec/lldpq-dhcpd/dhcpd}"
-    local runtime_state="${4:-/run/lldpq/docker-dhcp-runtime.env}"
+    local guard_path="${2:-/usr/local/libexec/nfa-dhcpd-guard}"
+    local legacy_real_dhcpd="${3:-/usr/libexec/nfa-dhcpd/dhcpd}"
+    local runtime_state="${4:-/run/nfa/docker-dhcp-runtime.env}"
     local default_config="${5:-/etc/dhcp/dhcpd.conf}"
     local provisioning_hosts="${6:-/etc/dhcp/dhcpd.hosts}"
     local system_directory helper_directory staged_restore staged_guard
 
     system_directory=$(dirname "$system_dhcpd")
-    if _is_legacy_lldpq_dhcp_guard "$system_dhcpd"; then
+    if _is_legacy_nfa_dhcp_guard "$system_dhcpd"; then
         if ! _is_elf_executable "$legacy_real_dhcpd"; then
-            echo "ERROR: legacy LLDPq dhcpd wrapper found, but its original ELF is not a regular executable: $legacy_real_dhcpd" >&2
+            echo "ERROR: legacy NFA dhcpd wrapper found, but its original ELF is not a regular executable: $legacy_real_dhcpd" >&2
             return 1
         fi
         staged_restore=$(mktemp "$system_directory/.dhcpd.restore.XXXXXXXX") || {
@@ -2132,12 +2132,12 @@ _install_dhcp_start_guard() {
            ! _is_elf_executable "$staged_restore" ||
            ! sync -f "$staged_restore"; then
             rm -f "$staged_restore"
-            echo "ERROR: legacy LLDPq dhcpd restoration could not be prepared; wrapper retained" >&2
+            echo "ERROR: legacy NFA dhcpd restoration could not be prepared; wrapper retained" >&2
             return 1
         fi
         if ! mv -f "$staged_restore" "$system_dhcpd"; then
             rm -f "$staged_restore"
-            echo "ERROR: legacy LLDPq dhcpd wrapper could not be replaced atomically" >&2
+            echo "ERROR: legacy NFA dhcpd wrapper could not be replaced atomically" >&2
             return 1
         fi
         sync -f "$system_directory"
@@ -2145,7 +2145,7 @@ _install_dhcp_start_guard() {
             echo "ERROR: restored isc-dhcp-server binary is invalid" >&2
             return 1
         fi
-        echo "✓ Restored distro dhcpd path from legacy LLDPq Docker layout"
+        echo "✓ Restored distro dhcpd path from legacy NFA Docker layout"
     elif [ -f "$system_dhcpd" ] &&
          [ "$(head -c 2 "$system_dhcpd" 2>/dev/null || true)" = "#!" ]; then
         echo "ERROR: refusing to replace unknown wrapper at $system_dhcpd" >&2
@@ -2164,7 +2164,7 @@ _install_dhcp_start_guard() {
     mkdir -p "$helper_directory"
     chown root:root "$helper_directory"
     chmod 0755 "$helper_directory"
-    staged_guard=$(mktemp "$helper_directory/.lldpq-dhcpd-guard.XXXXXXXX") || {
+    staged_guard=$(mktemp "$helper_directory/.nfa-dhcpd-guard.XXXXXXXX") || {
         echo "ERROR: could not stage Docker DHCP start guard" >&2
         return 1
     }
@@ -2191,114 +2191,114 @@ _install_dhcp_start_guard
 
 if _docker_dhcp_is_managed; then
     DHCP_MANAGED_REFERENCES_OK=true
-    if [ "$LLDPQ_DHCP_MODE" = "host" ] && \
+    if [ "$NFA_DHCP_MODE" = "host" ] && \
        ! _migrate_managed_dhcp_server_references "$PROVISION_SERVER_IP"; then
         DHCP_MANAGED_REFERENCES_OK=false
         DHCP_AUTOSTART=false
         echo "⚠ DHCP will stay stopped until its managed configuration is repaired" >&2
     fi
-    if ! /usr/local/libexec/lldpq-dhcpd-guard --lldpq-validate-only \
+    if ! /usr/local/libexec/nfa-dhcpd-guard --nfa-validate-only \
         -cf /etc/dhcp/dhcpd.conf >/dev/null 2>&1; then
-        echo "⚠ Existing LLDPq-managed DHCP config is invalid; DHCP will stay disabled until it is repaired" >&2
+        echo "⚠ Existing NFA-managed DHCP config is invalid; DHCP will stay disabled until it is repaired" >&2
         DHCP_AUTOSTART=false
     elif [ "$DHCP_MANAGED_REFERENCES_OK" = "true" ]; then
-        echo "✓ Existing LLDPq DHCP config validated"
+        echo "✓ Existing NFA DHCP config validated"
     else
         echo "⚠ DHCP syntax is valid, but its provisioning server references are not ready" >&2
     fi
-elif _docker_dhcp_is_packaged_sample && [ "$LLDPQ_DHCP_MODE" = "host" ]; then
+elif _docker_dhcp_is_packaged_sample && [ "$NFA_DHCP_MODE" = "host" ]; then
     DHCP_AUTOSTART=false
     echo "  DHCP: packaged sample retained; service will stay stopped"
     echo "        Save a validated network-specific config from Provision before starting DHCP."
 elif _docker_dhcp_is_packaged_sample; then
     echo "  DHCP config: packaged sample retained (monitoring mode)"
-elif [ "${LLDPQ_REPLACE_DHCP_CONFIG:-false}" = "true" ]; then
-    if [ "$LLDPQ_DHCP_MODE" != "host" ]; then
-        echo "ERROR: LLDPQ_REPLACE_DHCP_CONFIG requires Docker DHCP host mode" >&2
+elif [ "${NFA_REPLACE_DHCP_CONFIG:-false}" = "true" ]; then
+    if [ "$NFA_DHCP_MODE" != "host" ]; then
+        echo "ERROR: NFA_REPLACE_DHCP_CONFIG requires Docker DHCP host mode" >&2
         exit 1
     fi
     _install_docker_dhcp_config "$PROVISION_SERVER_IP" true
     echo "✓ Foreign DHCP config explicitly replaced after validation + backup"
 else
-    echo "⚠ Existing non-LLDPq DHCP config preserved. Set LLDPQ_REPLACE_DHCP_CONFIG=true to replace it explicitly."
+    echo "⚠ Existing non-NFA DHCP config preserved. Set NFA_REPLACE_DHCP_CONFIG=true to replace it explicitly."
 fi
 
 # Write a legacy default only outside explicit provisioning mode. The runtime
 # guard still blocks any actual bridge-mode start.
-if [ "$LLDPQ_DHCP_MODE" != "host" ] && [ -z "$(_read_isc_dhcp_interface)" ]; then
+if [ "$NFA_DHCP_MODE" != "host" ] && [ -z "$(_read_isc_dhcp_interface)" ]; then
     _set_isc_dhcp_interfaces eth0
 fi
 
-# ZTP script in web root (writable by lldpq)
+# ZTP script in web root (writable by nfa)
 if [ ! -f /var/www/html/cumulus-ztp.sh ]; then
     echo '#!/bin/bash' > /var/www/html/cumulus-ztp.sh
     echo '# CUMULUS-AUTOPROVISIONING' >> /var/www/html/cumulus-ztp.sh
     echo '# Edit this script from the Provision page' >> /var/www/html/cumulus-ztp.sh
 fi
-chown lldpq:www-data /var/www/html/cumulus-ztp.sh
+chown nfa:www-data /var/www/html/cumulus-ztp.sh
 chmod 775 /var/www/html/cumulus-ztp.sh
 
 # Base config files permissions
-if [ -d /home/lldpq/lldpq/sw-base ]; then
-    chown -R lldpq:lldpq /home/lldpq/lldpq/sw-base
-    chmod 755 /home/lldpq/lldpq/sw-base
-    find /home/lldpq/lldpq/sw-base -type f -exec chmod 644 {} +
+if [ -d /home/nfa/nfa/sw-base ]; then
+    chown -R nfa:nfa /home/nfa/nfa/sw-base
+    chmod 755 /home/nfa/nfa/sw-base
+    find /home/nfa/nfa/sw-base -type f -exec chmod 644 {} +
     # Binaries and scripts need execute
     for f in exa cmd nvc nvt motd.sh; do
-        [ -f "/home/lldpq/lldpq/sw-base/$f" ] && chmod 755 "/home/lldpq/lldpq/sw-base/$f"
+        [ -f "/home/nfa/nfa/sw-base/$f" ] && chmod 755 "/home/nfa/nfa/sw-base/$f"
     done
-    echo "✓ sw-base files ready ($(ls /home/lldpq/lldpq/sw-base/ 2>/dev/null | wc -l) files)"
+    echo "✓ sw-base files ready ($(ls /home/nfa/nfa/sw-base/ 2>/dev/null | wc -l) files)"
 fi
 
 # DHCP server: start only when the persistent desired state is running and a
 # network-specific config passed validation. DHCP_AUTOSTART seeds that state on
 # the first container run; subsequent UI Start/Stop choices take precedence.
 if [ "${DHCP_AUTOSTART:-false}" = "true" ] && [ -f /etc/dhcp/dhcpd.conf ]; then
-    if ! /usr/local/libexec/lldpq-dhcpd-guard --lldpq-validate-only \
+    if ! /usr/local/libexec/nfa-dhcpd-guard --nfa-validate-only \
         -cf /etc/dhcp/dhcpd.conf >/dev/null 2>&1; then
         echo "  DHCP: not started because dhcpd.conf failed validation" >&2
         DHCP_AUTOSTART=false
     fi
 fi
-mkdir -p /var/log/lldpq
-touch /var/log/lldpq/dhcpd.log
-chown www-data:www-data /var/log/lldpq/dhcpd.log
-chmod 664 /var/log/lldpq/dhcpd.log
+mkdir -p /var/log/nfa
+touch /var/log/nfa/dhcpd.log
+chown www-data:www-data /var/log/nfa/dhcpd.log
+chmod 664 /var/log/nfa/dhcpd.log
 if [ "${DHCP_AUTOSTART:-false}" = "true" ] && [ -f /etc/dhcp/dhcpd.conf ]; then
     DHCP_IFACE=$(_read_isc_dhcp_interface)
     DHCP_IFACE="${DHCP_IFACE:-eth0}"
-    mkdir -p /var/log/lldpq 2>/dev/null
+    mkdir -p /var/log/nfa 2>/dev/null
     # -d keeps dhcpd in the foreground logging to stderr; redirect to a file so the logs
     # survive (no syslog/journald in the container) and the Provision UI can tail them.
-    /usr/local/libexec/lldpq-dhcpd-guard -d -cf /etc/dhcp/dhcpd.conf "$DHCP_IFACE" >> /var/log/lldpq/dhcpd.log 2>&1 &
+    /usr/local/libexec/nfa-dhcpd-guard -d -cf /etc/dhcp/dhcpd.conf "$DHCP_IFACE" >> /var/log/nfa/dhcpd.log 2>&1 &
     sleep 1
     if pgrep -x dhcpd >/dev/null 2>&1; then
-        echo "✓ DHCP server started (interface: $DHCP_IFACE, log: /var/log/lldpq/dhcpd.log)"
+        echo "✓ DHCP server started (interface: $DHCP_IFACE, log: /var/log/nfa/dhcpd.log)"
     else
-        echo "  DHCP: not started (see /var/log/lldpq/dhcpd.log)"
+        echo "  DHCP: not started (see /var/log/nfa/dhcpd.log)"
     fi
 else
     echo "  DHCP: not started (start from Provision page or set DHCP_AUTOSTART=true)"
 fi
 
 # ─── SSH Server Setup ───
-# LLDPQ_SSHD=no: no SSH service on TCP/2033 and no known password on the lldpq
+# NFA_SSHD=no: no SSH service on TCP/2033 and no known password on the nfa
 # account (`docker exec` still gives a shell). Unset or yes: both as before.
 SSHD_ENABLED=true
-case "$(printf '%s' "${LLDPQ_SSHD:-yes}" | tr '[:upper:]' '[:lower:]')" in
+case "$(printf '%s' "${NFA_SSHD:-yes}" | tr '[:upper:]' '[:lower:]')" in
     no|false|off|0) SSHD_ENABLED=false ;;
     yes|true|on|1) ;;
     *)
-        echo "⚠ LLDPQ_SSHD=$LLDPQ_SSHD is not understood (use yes or no); starting the SSH service" >&2
+        echo "⚠ NFA_SSHD=$NFA_SSHD is not understood (use yes or no); starting the SSH service" >&2
         ;;
 esac
 if [ "$SSHD_ENABLED" = true ]; then
-    echo "lldpq:lldpq" | chpasswd 2>/dev/null
+    echo "nfa:nfa" | chpasswd 2>/dev/null
 else
     # The image ships the account without a password. Lock it all the same: a
     # writable layer that went through an SSH-enabled start holds the known one.
-    passwd -l lldpq >/dev/null 2>&1 ||
-        echo "⚠ the password of the lldpq account could not be locked" >&2
+    passwd -l nfa >/dev/null 2>&1 ||
+        echo "⚠ the password of the nfa account could not be locked" >&2
 fi
 
 # ─── Start Services ───
@@ -2315,14 +2315,14 @@ echo "  ✓ cron"
 # replacement process is alive and has created a real Unix socket.
 # Bound CGI concurrency independently of device SSH parallelism. A live table
 # query must not occupy the only worker used by auth, status and admin pages.
-LLDPQ_FCGI_WORKERS="${LLDPQ_FCGI_WORKERS:-4}"
-case "$LLDPQ_FCGI_WORKERS" in
+NFA_FCGI_WORKERS="${NFA_FCGI_WORKERS:-4}"
+case "$NFA_FCGI_WORKERS" in
     ''|*[!0-9]*|0|0*)
-        echo "ERROR: LLDPQ_FCGI_WORKERS must be an integer from 1 to 32" >&2
+        echo "ERROR: NFA_FCGI_WORKERS must be an integer from 1 to 32" >&2
         exit 1 ;;
 esac
-if [ "${#LLDPQ_FCGI_WORKERS}" -gt 2 ] || [ "$LLDPQ_FCGI_WORKERS" -gt 32 ]; then
-    echo "ERROR: LLDPQ_FCGI_WORKERS must be an integer from 1 to 32" >&2
+if [ "${#NFA_FCGI_WORKERS}" -gt 2 ] || [ "$NFA_FCGI_WORKERS" -gt 32 ]; then
+    echo "ERROR: NFA_FCGI_WORKERS must be an integer from 1 to 32" >&2
     exit 1
 fi
 FCGIWRAP_SOCKET=/var/run/fcgiwrap.socket
@@ -2335,7 +2335,7 @@ _fcgiwrap_pool_healthy() {
     # -c 1 serves directly in the leader. Larger pools fork exactly N workers;
     # fcgiwrap does not replace workers that die, and orphan workers can keep
     # accepting requests after the master dies. Neither case is a healthy pool.
-    awk -v master="$FCGIWRAP_PID" -v expected="$LLDPQ_FCGI_WORKERS" '
+    awk -v master="$FCGIWRAP_PID" -v expected="$NFA_FCGI_WORKERS" '
         $3 == master && $4 !~ /^[ZX]/ && $5 ~ /(^|\/)fcgiwrap$/ {
             if ($1 == master) leader = 1
             if ($2 == master) workers++
@@ -2388,7 +2388,7 @@ _start_fcgiwrap() {
     # Refuse to overwrite ownership of a pool that has not been cleaned up.
     [ -z "$FCGIWRAP_PID" ] || return 1
     rm -f -- "$FCGIWRAP_SOCKET"
-    setsid /usr/sbin/fcgiwrap -f -c "$LLDPQ_FCGI_WORKERS" -s "unix:$FCGIWRAP_SOCKET" &
+    setsid /usr/sbin/fcgiwrap -f -c "$NFA_FCGI_WORKERS" -s "unix:$FCGIWRAP_SOCKET" &
     FCGIWRAP_PID=$!
     for attempt in {1..50}; do
         if _fcgiwrap_pool_healthy; then
@@ -2410,18 +2410,18 @@ _start_fcgiwrap() {
 if ! _start_fcgiwrap; then
     exit 1
 fi
-echo "  ✓ fcgiwrap ($LLDPQ_FCGI_WORKERS workers)"
+echo "  ✓ fcgiwrap ($NFA_FCGI_WORKERS workers)"
 
 # Start SSH server (port 2033)
 if [ "$SSHD_ENABLED" = true ]; then
     /usr/sbin/sshd 2>/dev/null && echo "  ✓ sshd (port 2033)" || echo "  ⚠ sshd failed to start"
 else
-    echo "  sshd: not started (LLDPQ_SSHD=$LLDPQ_SSHD)"
+    echo "  sshd: not started (NFA_SSHD=$NFA_SSHD)"
 fi
 
 # Console bridge lifecycle helpers. The supervisor owns and reaps each bridge
 # process, then restarts it if it exits while nginx keeps the container alive.
-CONSOLE_LOG_FILE=/var/log/lldpq/console.log
+CONSOLE_LOG_FILE=/var/log/nfa/console.log
 CONSOLE_RESTART_DELAY=1
 CONSOLE_READY_DELAY=0.2
 
@@ -2429,7 +2429,7 @@ CONSOLE_READY_DELAY=0.2
 # Match the native installer fallback so IPv4-only kernels still start nginx.
 if [ ! -r /proc/net/if_inet6 ]; then
     echo "  IPv6 not available — removing [::] listen directives from nginx config"
-    sed -i '/listen \[::]/d' /etc/nginx/sites-available/lldpq
+    sed -i '/listen \[::]/d' /etc/nginx/sites-available/nfa
 fi
 
 # Switch platforms already serve their own REST API on 8765, so a container
@@ -2451,7 +2451,7 @@ export CONSOLE_PTY_PORT
 # from whatever the file currently holds keeps a restart with a new value correct.
 if ! sed -i -E \
     "s|(proxy_pass http://127\.0\.0\.1:)[0-9]+(;)|\1${CONSOLE_PTY_PORT}\2|" \
-    /etc/nginx/sites-available/lldpq; then
+    /etc/nginx/sites-available/nfa; then
     echo "ERROR: could not point the console route at port $CONSOLE_PTY_PORT" >&2
     exit 1
 fi
@@ -2469,7 +2469,7 @@ _supervise_console_bridge() {
     trap 'exit 0' TERM INT
 
     while true; do
-        runuser -u www-data -- python3 /home/lldpq/lldpq/console-pty.py \
+        runuser -u www-data -- python3 /home/nfa/nfa/console-pty.py \
             >> "$CONSOLE_LOG_FILE" 2>&1 &
         console_bridge_pid=$!
         if wait "$console_bridge_pid"; then
@@ -2513,7 +2513,7 @@ _wait_for_console_bridge() {
 
 # Start the supervised Console bridge (web SSH terminal, admin-gated) as
 # www-data. Do not report the application ready until its TCP listener exists.
-mkdir -p /var/log/lldpq 2>/dev/null && chown www-data:www-data /var/log/lldpq 2>/dev/null || true
+mkdir -p /var/log/nfa 2>/dev/null && chown www-data:www-data /var/log/nfa 2>/dev/null || true
 if _console_port_ready; then
     echo "ERROR: console port 127.0.0.1:${CONSOLE_PTY_PORT} is already owned by another process" >&2
     echo "       Set CONSOLE_PTY_PORT to a free port, for example:" >&2
@@ -2598,13 +2598,13 @@ _supervise_services() {
         # while every socket opened so far stays bound to the old one. Nothing
         # is restarted from here: one line per change, the operator decides.
         if [ -n "$MGMT_VRF_IFINDEX" ]; then
-            vrf_ifindex=$(cat "$LLDPQ_SYS_CLASS_NET/$LLDPQ_MGMT_VRF/ifindex" 2>/dev/null) || vrf_ifindex=""
+            vrf_ifindex=$(cat "$NFA_SYS_CLASS_NET/$NFA_MGMT_VRF/ifindex" 2>/dev/null) || vrf_ifindex=""
             if [ "$vrf_ifindex" != "$vrf_ifindex_seen" ]; then
                 vrf_ifindex_seen=$vrf_ifindex
                 if [ -z "$vrf_ifindex" ]; then
-                    echo "CRITICAL: the $LLDPQ_MGMT_VRF VRF device the services were started in (ifindex $MGMT_VRF_IFINDEX) is gone; the services are still bound to that old device. When the VRF is back, restart the container: docker restart lldpq" >&2
+                    echo "CRITICAL: the $NFA_MGMT_VRF VRF device the services were started in (ifindex $MGMT_VRF_IFINDEX) is gone; the services are still bound to that old device. When the VRF is back, restart the container: docker restart nfa" >&2
                 elif [ "$vrf_ifindex" != "$MGMT_VRF_IFINDEX" ]; then
-                    echo "CRITICAL: the $LLDPQ_MGMT_VRF VRF was re-created (ifindex $MGMT_VRF_IFINDEX at start, now $vrf_ifindex); the services are still bound to the old device and do not use the new one. Restart the container: docker restart lldpq" >&2
+                    echo "CRITICAL: the $NFA_MGMT_VRF VRF was re-created (ifindex $MGMT_VRF_IFINDEX at start, now $vrf_ifindex); the services are still bound to the old device and do not use the new one. Restart the container: docker restart nfa" >&2
                 fi
             fi
         fi
@@ -2614,7 +2614,7 @@ _supervise_services() {
 _supervise_services &
 
 # ─── HTTPS (optional) ───
-# LLDPQ_HTTPS_PORT=<port> adds a TLS listener on that port to the same nginx
+# NFA_HTTPS_PORT=<port> adds a TLS listener on that port to the same nginx
 # server block, so every location answers there as well. Plain HTTP on port 80
 # stays exactly as it is: ONIE/ZTP clients and the health probes use it. Unset
 # or empty: no listener, no certificate, and the site file is not touched.
@@ -2628,12 +2628,12 @@ _supervise_services &
 # certificate it cannot load would stop the container and, with a restart
 # policy, loop. Whatever goes wrong here therefore ends in one warning line and
 # a container that serves HTTP only.
-HTTPS_SITE_FILE=/etc/nginx/sites-available/lldpq
-HTTPS_SUPPLIED_DIR=/etc/lldpq-tls
+HTTPS_SITE_FILE=/etc/nginx/sites-available/nfa
+HTTPS_SUPPLIED_DIR=/etc/nfa-tls
 HTTPS_GENERATED_DIR="$SYSTEM_CONFIG_DIR/tls"
 # Ends every line added to the site file. A restarted container keeps its
 # writable layer; the lines of the earlier start are found by it.
-HTTPS_SITE_MARK='# lldpq-https'
+HTTPS_SITE_MARK='# nfa-https'
 # One-line outcome, printed under the ready message.
 HTTPS_STATUS=""
 
@@ -2688,7 +2688,7 @@ _https_generate_pair() {
     local cert="$1" key="$2" directory name
     directory=$(dirname "$cert")
     name=$(hostname 2>/dev/null | tr -cd 'A-Za-z0-9.-' | cut -c1-63) || name=""
-    [ -n "$name" ] || name=lldpq
+    [ -n "$name" ] || name=nfa
     mkdir -p "$directory" && chown root:root "$directory" && chmod 700 "$directory" || return 1
     rm -f "$cert.new" "$key.new"
     if (umask 077 && openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 825 \
@@ -2705,11 +2705,11 @@ _https_generate_pair() {
 
 # $1 why
 _https_not_enabled() {
-    HTTPS_STATUS="⚠ HTTPS not enabled (LLDPQ_HTTPS_PORT=$LLDPQ_HTTPS_PORT): $1; the web UI is served over HTTP only"
+    HTTPS_STATUS="⚠ HTTPS not enabled (NFA_HTTPS_PORT=$NFA_HTTPS_PORT): $1; the web UI is served over HTTP only"
 }
 
 _setup_https() {
-    local port="${LLDPQ_HTTPS_PORT:-}" cert key kind listeners report
+    local port="${NFA_HTTPS_PORT:-}" cert key kind listeners report
     # First the lines of an earlier start, so that every return below leaves
     # the site file as the image ships it.
     if grep -q "$HTTPS_SITE_MARK\$" "$HTTPS_SITE_FILE" 2>/dev/null && ! _https_write_site 2>/dev/null; then
@@ -2751,8 +2751,8 @@ _setup_https() {
             return 0
         fi
     else
-        cert="$HTTPS_GENERATED_DIR/lldpq.crt"
-        key="$HTTPS_GENERATED_DIR/lldpq.key"
+        cert="$HTTPS_GENERATED_DIR/nfa.crt"
+        key="$HTTPS_GENERATED_DIR/nfa.key"
         kind="self-signed certificate $cert"
         if ! command -v openssl >/dev/null 2>&1; then
             _https_not_enabled "openssl is not available to create a certificate; mount one in $HTTPS_SUPPLIED_DIR (tls.crt, tls.key)"
@@ -2782,14 +2782,14 @@ _setup_https
 # Start nginx (foreground - keeps container alive)
 echo "  ✓ nginx (port 80)"
 echo ""
-# LLDPQ_PORT is normally a host-side compose variable and is not passed into
+# NFA_PORT is normally a host-side compose variable and is not passed into
 # the container; only print a URL when it is known. It may be 'port' or 'ip:port'.
-case "${LLDPQ_PORT:-}" in
-    "")  echo "LLDPq is ready! Web UI on container port 80 (use the host port published to it)" ;;
-    *:*) echo "LLDPq is ready! Access: http://${LLDPQ_PORT}" ;;
-    *)   echo "LLDPq is ready! Access: http://localhost:${LLDPQ_PORT}" ;;
+case "${NFA_PORT:-}" in
+    "")  echo "NFA is ready! Web UI on container port 80 (use the host port published to it)" ;;
+    *:*) echo "NFA is ready! Access: http://${NFA_PORT}" ;;
+    *)   echo "NFA is ready! Access: http://localhost:${NFA_PORT}" ;;
 esac
-# Only with LLDPQ_HTTPS_PORT: the TLS listener's port, or why there is none.
+# Only with NFA_HTTPS_PORT: the TLS listener's port, or why there is none.
 case "$HTTPS_STATUS" in
     "") ;;
     ⚠*) echo "  $HTTPS_STATUS" >&2 ;;
@@ -2798,7 +2798,7 @@ esac
 if [ "$SSHD_ENABLED" = true ]; then
     echo "  SSH: container port 2033 (reachable only if published or with host networking)"
 else
-    echo "  SSH: disabled (LLDPQ_SSHD=$LLDPQ_SSHD); use 'docker exec' for a shell"
+    echo "  SSH: disabled (NFA_SSHD=$NFA_SSHD); use 'docker exec' for a shell"
 fi
 # The VRF line is printed first thing; repeat it where the log is usually read.
 [ -z "$MGMT_VRF_STATUS" ] || echo "  $MGMT_VRF_STATUS"

@@ -35,7 +35,7 @@ fi
 
 # The request and status files live outside the replaceable application tree,
 # so an accepted browser request remains trackable through upgrades/restarts.
-ASSETS_JOB_DIR="${LLDPQ_ASSETS_JOB_DIR:-/var/lib/lldpq/assets-jobs}"
+ASSETS_JOB_DIR="${NFA_ASSETS_JOB_DIR:-/var/lib/nfa/assets-jobs}"
 if ! mkdir -p -m 2770 "$ASSETS_JOB_DIR" 2>/dev/null; then
     json_error "Assets job directory is unavailable"
 fi

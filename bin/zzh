@@ -1159,23 +1159,23 @@ class GlobalConfig:
     ConfigFilePath.append('/etc/' + ConfigFile)
         # ^ /etc/nccm.yml
 
-    # LLDPq devices.yaml integration
-    # devices.yaml is the primary source of connections for LLDPq
+    # NFA devices.yaml integration
+    # devices.yaml is the primary source of connections for NFA
     DevicesYamlPath = []
-    # Try to get LLDPQ_DIR from /etc/lldpq.conf
-    LldpqDir = str(pathlib.Path.home()) + '/lldpq'  # default (stored as class attribute)
-    if pathlib.Path('/etc/lldpq.conf').exists():
+    # Try to get NFA_DIR from /etc/nfa.conf
+    NfaDir = str(pathlib.Path.home()) + '/nfa'  # default (stored as class attribute)
+    if pathlib.Path('/etc/nfa.conf').exists():
         try:
-            with open('/etc/lldpq.conf', 'r') as f:
+            with open('/etc/nfa.conf', 'r') as f:
                 for line in f:
-                    if line.startswith('LLDPQ_DIR='):
-                        LldpqDir = line.split('=', 1)[1].strip().strip('"').strip("'")
+                    if line.startswith('NFA_DIR='):
+                        NfaDir = line.split('=', 1)[1].strip().strip('"').strip("'")
                         break
         except:
             pass
-    DevicesYamlPath.append(LldpqDir + '/devices.yaml')
-    if LldpqDir != str(pathlib.Path.home()) + '/lldpq':
-        DevicesYamlPath.append(str(pathlib.Path.home()) + '/lldpq/devices.yaml')
+    DevicesYamlPath.append(NfaDir + '/devices.yaml')
+    if NfaDir != str(pathlib.Path.home()) + '/nfa':
+        DevicesYamlPath.append(str(pathlib.Path.home()) + '/nfa/devices.yaml')
 
     # These vars remember the marker position after disconnecting from ssh
     #   so that the marker can be placed at the same position that was
@@ -1346,7 +1346,7 @@ class Connections:
         ImportNccmD = False     # Whether to import yml files from /etc/nccm.d/
 
         # Try to load nccm.yml (optional - defaults will be used if not found)
-        # LLDPq modification: nccm.yml is optional, devices.yaml is primary source
+        # NFA modification: nccm.yml is optional, devices.yaml is primary source
         FileLooper = None
         for FilePath in GlobalConfig.ConfigFilePath:
             if pathlib.Path(FilePath).exists():
@@ -1364,7 +1364,7 @@ class Connections:
                 LogWrite.warning('Error loading nccm.yml, using defaults: {}'.format(Exc))
                 self.LoadedServersDict = {}
         else:
-            # nccm.yml not found - this is OK for LLDPq, we'll load from devices.yaml
+            # nccm.yml not found - this is OK for NFA, we'll load from devices.yaml
             LogWrite.debug('No nccm.yml found, using defaults and loading from devices.yaml')
             self.LoadedServersDict = {}
 
@@ -1567,7 +1567,7 @@ class Connections:
         LogWrite.debug('Loaded {} config item:  self.KeyboardBindings == {}'
             .format(GlobalConfig.ConfigFile, self.KeyboardBindings))
 
-        # LLDPq modification: If keyboard bindings not found, use defaults
+        # NFA modification: If keyboard bindings not found, use defaults
         # This allows zzh to work without nccm.yml
         if not self.KeyboardBindings:
             LogWrite.debug('No nccm_keybindings found, using defaults')
@@ -1637,7 +1637,7 @@ class Connections:
                 'from {}'
                     .format(ImportNccmD, GlobalConfig.ConfigFileIncDir))
 
-        # LLDPq devices.yaml integration - import connections from devices.yaml
+        # NFA devices.yaml integration - import connections from devices.yaml
         DevicesYamlFile = None
         for DevPath in GlobalConfig.DevicesYamlPath:
             if pathlib.Path(DevPath).exists():
@@ -2004,7 +2004,7 @@ class Connections:
         ''' Get link to connect to '''
 
         ServerXSNum = int(ServerXSNum)
-        # LLDPq fix: Display uses 1-based numbering (ServerXSNum + 1), 
+        # NFA fix: Display uses 1-based numbering (ServerXSNum + 1),
         # but internal ServerXSNum is 0-based, so subtract 1
         ServerXSNum = ServerXSNum - 1
         PromptedUser = ''
@@ -2169,7 +2169,7 @@ class Connections:
             Line = ('{:<{ServerXSNumWidth}}    {:<{FriendlyNameWidth}}    '
                 '{:<{UserAddrWidth}}    {:<{CommentWidth}}'
                  .format(
-                    FSL.ServerXSNum + 1,  # LLDPq: 1-based numbering
+                    FSL.ServerXSNum + 1,  # NFA: 1-based numbering
                     FSL.FriendlyName,
                     FSL.UserAddr,
                     FSL.Comment,
@@ -2701,7 +2701,7 @@ def MainCursesFunction(stdscr):
     if GlobalConfig.FilterTextArg and GlobalConfig.HitCount == 1 and GlobalConfig.AutoConnect:
         # ^ User entered command line filter and there was only one match and we are on
         #       the first cycle - connect to it immediately.
-        # LLDPq fix: Use HitCount (total matches) instead of DisplayResultsCount (visible rows)
+        # NFA fix: Use HitCount (total matches) instead of DisplayResultsCount (visible rows)
         LogWrite.debug('GlobalConfig.FilterTextArg supplied and '
             'GlobalConfig.HitCount == 1 and '
             'GlobalConfig.AutoConnect == True . '
@@ -2924,7 +2924,7 @@ def MainCursesFunction(stdscr):
             and ActiveWindow == ConnBox
             and ConnBox.Text):
                 LogWrite.debug('Handle Enter key in ConnBox ...')
-                # LLDPq: 1-based numbering - user enters 1 for first item
+                # NFA: 1-based numbering - user enters 1 for first item
                 UserNum = int(ConnBox.Text)
                 if (UserNum >= 1
                     and UserNum <= len(ConnectionsList.FullServersList)):
@@ -3024,9 +3024,9 @@ def ParseArgs():
     global SecureLogging
 
     parser = argparse.ArgumentParser(
-        description = 'LLDPq SSH Connection Manager (based on nccm by Kenneth Aaron). '
-                      'Automatically loads devices from {}/devices.yaml'.format(GlobalConfig.LldpqDir),
-        epilog = 'Connections loaded from: {}/devices.yaml'.format(GlobalConfig.LldpqDir),
+        description = 'NFA SSH Connection Manager (based on nccm by Kenneth Aaron). '
+                      'Automatically loads devices from {}/devices.yaml'.format(GlobalConfig.NfaDir),
+        epilog = 'Connections loaded from: {}/devices.yaml'.format(GlobalConfig.NfaDir),
         #add_help = False )
             # ^ Bypass the built in argparse help generator and release
             #   the -h and --help args for our own use.

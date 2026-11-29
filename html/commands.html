@@ -2,8 +2,8 @@
 <html>
 <head>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="shortcut icon" href="/png/favicon.ico">
-    <title>..::LLDPQ:: Commands</title>
+    <link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
+    <title>NFA Commands</title>
     <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
     <script src="/css/auth.js"></script>
     <style>
@@ -175,10 +175,10 @@ function cmdTimeoutMs(cmd) {
 
 document.addEventListener('DOMContentLoaded', async () => {
     // Command Runner is admin-only (backend run-device-command requires admin)
-    if (window.LLDPqAuth) {
-        const ok = await LLDPqAuth.check();
+    if (window.NFAAuth) {
+        const ok = await NFAAuth.check();
         if (!ok) return;
-        if (!LLDPqAuth.isAdmin()) {
+        if (!NFAAuth.isAdmin()) {
             document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;color:#888;font-family:sans-serif;">Access denied. Admin only.</div>';
             return;
         }

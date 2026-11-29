@@ -2,7 +2,7 @@
 
 # Trigger script for collect-transceiver-fw.sh
 # Called by nginx/fcgiwrap to request an on-demand transceiver firmware scan.
-# This only writes an opaque token; lldpq-trigger (running as the LLDPq user)
+# This only writes an opaque token; nfa-trigger (running as the NFA user)
 # performs the actual collection. The collector enforces its own lock and
 # minimum interval, so this endpoint never runs mlxlink itself.
 
@@ -26,11 +26,11 @@ if [ "$REQUEST_METHOD" != "POST" ]; then
     exit 1
 fi
 
-# Create trigger file for lldpq-trigger -> collect-transceiver-fw.sh
-# The token lives under /var/lib/lldpq instead of sticky /tmp so an
+# Create trigger file for nfa-trigger -> collect-transceiver-fw.sh
+# The token lives under /var/lib/nfa instead of sticky /tmp so an
 # unprivileged local user cannot pre-create the fixed filename and pin the
 # rename below to EPERM.
-TRIGGER_DIR="/var/lib/lldpq/triggers"
+TRIGGER_DIR="/var/lib/nfa/triggers"
 if ! mkdir -p -m 2770 "$TRIGGER_DIR" 2>/dev/null; then
     echo '{"status": "error", "message": "Trigger directory is unavailable"}'
     exit 1

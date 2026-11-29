@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# LLDPq Network Monitoring - Parallel Ping Utility
+# NFA Network Monitoring - Parallel Ping Utility
 # Copyright (c) 2024 LLDPq Project - Licensed under MIT License
 #
 # Ali Aydemir
@@ -10,10 +10,10 @@
 # In the Docker image on a Cumulus switch the services run inside the
 # management VRF, but a command started with `docker exec` does not. Join them,
 # so a manual run reaches the devices the same way the scheduled one does.
-# Without the image's lldpq-vrf helper (a native install) this does nothing.
-if [ -z "${LLDPQ_IN_VRF:-}" ] && command -v lldpq-vrf >/dev/null 2>&1 &&
-   lldpq-vrf --pending 2>/dev/null && lldpq-vrf true 2>/dev/null; then
-    exec lldpq-vrf "$BASH" "$0" "$@"
+# Without the image's nfa-vrf helper (a native install) this does nothing.
+if [ -z "${NFA_IN_VRF:-}" ] && command -v nfa-vrf >/dev/null 2>&1 &&
+   nfa-vrf --pending 2>/dev/null && nfa-vrf true 2>/dev/null; then
+    exec nfa-vrf "$BASH" "$0" "$@"
 fi
 
 count=1      # quantity of send
@@ -33,17 +33,17 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# Find LLDPQ directory
-find_lldpq_dir() {
+# Find NFA directory
+find_nfa_dir() {
     # Try allowlisted config data first.
-    if [[ -x /usr/local/bin/lldpq-config ]]; then
-        eval "$(/usr/local/bin/lldpq-config 2>/dev/null)" || true
+    if [[ -x /usr/local/bin/nfa-config ]]; then
+        eval "$(/usr/local/bin/nfa-config 2>/dev/null)" || true
     fi
-    LLDPQ_DIR="${LLDPQ_DIR:-$HOME/lldpq}"
+    NFA_DIR="${NFA_DIR:-$HOME/nfa}"
 }
 
-# Initialize LLDPQ_DIR early for help message
-find_lldpq_dir
+# Initialize NFA_DIR early for help message
+find_nfa_dir
 
 show_usage() {
     echo -e "\e[95m┌────────────────────────────────────┐\e[0m"
@@ -63,7 +63,7 @@ show_usage() {
     echo -e "  \e[33m-h, --help\e[0m    Show this help message"
     echo ""
     echo -e "\e[96mDEFAULT:\e[0m"
-    echo -e "  Uses \e[33m$LLDPQ_DIR/devices.yaml\e[0m (fallback: ~/lldpq/devices.yaml)"
+    echo -e "  Uses \e[33m$NFA_DIR/devices.yaml\e[0m (fallback: ~/nfa/devices.yaml)"
     echo ""
     echo -e "\e[96mIP RANGE:\e[0m"
     echo -e "  Ping all IPs in a range:  \e[33mpping 192.168.100.10 192.168.100.240\e[0m"
@@ -147,13 +147,13 @@ generate_ip_range() {
 load_from_devices_yaml() {
     local role_filter="$1"
     local custom_file="$2"
-    find_lldpq_dir
-    local parser="$LLDPQ_DIR/parse_devices.py"
-    local yaml_file="${custom_file:-$LLDPQ_DIR/devices.yaml}"
+    find_nfa_dir
+    local parser="$NFA_DIR/parse_devices.py"
+    local yaml_file="${custom_file:-$NFA_DIR/devices.yaml}"
     
-    # Fallback: if not found, try ~/lldpq/devices.yaml
+    # Fallback: if not found, try ~/nfa/devices.yaml
     if [[ -z "$custom_file" && ! -f "$yaml_file" ]]; then
-        yaml_file="$HOME/lldpq/devices.yaml"
+        yaml_file="$HOME/nfa/devices.yaml"
     fi
     
     if [[ ! -f "$yaml_file" ]]; then
@@ -168,7 +168,7 @@ load_from_devices_yaml() {
     fi
     
     # Parse devices.yaml as data, never as generated shell code.
-    local loader="$LLDPQ_DIR/load_devices.sh"
+    local loader="$NFA_DIR/load_devices.sh"
     if [[ ! -f "$loader" ]]; then
         echo -e "\e[91mError: load_devices.sh not found at $loader\e[0m"
         exit 1
@@ -374,8 +374,8 @@ main() {
             exit 0
         fi
         if [[ "$arg" == "--roles" ]]; then
-            find_lldpq_dir
-            python3 "$LLDPQ_DIR/parse_devices.py" --list-roles
+            find_nfa_dir
+            python3 "$NFA_DIR/parse_devices.py" --list-roles
             exit 0
         fi
     done

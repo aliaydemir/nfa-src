@@ -2,8 +2,8 @@
 <html>
 <head>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="shortcut icon" href="/png/favicon.ico">
-    <title>..::LLDPQ::..</title>
+    <link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
+    <title>NFA</title>
     <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
     <script src="css/auth.js"></script>
     <style>
@@ -806,26 +806,26 @@
 
     // On-demand transceiver firmware scan. Confirms in a dark modal (explaining
     // that this is out-of-band vs periodic monitoring and which models are
-    // skipped), then POSTs the trigger; lldpq-trigger runs collect-transceiver-fw.sh.
+    // skipped), then POSTs the trigger; nfa-trigger runs collect-transceiver-fw.sh.
     function runTransceiverAnalysis() {
-        if (typeof lldpqConfirm !== 'function') { return; }
+        if (typeof nfaConfirm !== 'function') { return; }
         var message = "<span style=\"display:block;text-align:left;line-height:1.6\">" +
             "Runs an <b>on-demand transceiver firmware scan</b> (mlxlink) &mdash; this is <b>separate from</b> the periodic monitoring.<br><br>" +
             "<b>Skipped for safety</b> (mlxlink can reset the ASIC on these platforms): <code>SN2010</code>, <code>SN2100</code>, <code>SN2201</code>, <code>SN2210</code> &mdash; plus any model listed in <code>TRANSCEIVER_FW_SKIP_MODELS</code>.<br>" +
             "Devices with an <b>unknown model</b> are skipped by default (<code>TRANSCEIVER_FW_UNKNOWN_MODEL_POLICY</code>).<br>" +
             "Rate-limited to roughly once every 30&nbsp;minutes; it runs in the background and results appear here after it finishes.<br><br>" +
             "Run it now?</span>";
-        lldpqConfirm('Run Transceiver Analysis', message, function () {
+        nfaConfirm('Run Transceiver Analysis', message, function () {
             fetch('/trigger-transceiver', { method: 'POST', credentials: 'same-origin' })
                 .then(function (r) { return r.json().catch(function () { return {}; }); })
                 .then(function (d) {
                     if (d && d.status === 'success') {
-                        lldpqToast('Transceiver scan started — runs in the background; Refresh in a few minutes to see results.', 'success', 6000);
+                        nfaToast('Transceiver scan started — runs in the background; Refresh in a few minutes to see results.', 'success', 6000);
                     } else {
-                        lldpqToast('Could not start: ' + ((d && d.message) || 'request failed'), 'error');
+                        nfaToast('Could not start: ' + ((d && d.message) || 'request failed'), 'error');
                     }
                 })
-                .catch(function () { lldpqToast('Could not start transceiver analysis', 'error'); });
+                .catch(function () { nfaToast('Could not start transceiver analysis', 'error'); });
         }, { confirmText: 'Run analysis', danger: false });
     }
 </script>

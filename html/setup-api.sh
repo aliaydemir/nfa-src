@@ -10,27 +10,27 @@ require_admin
 # Load allowlisted config data through the fixed, root-owned parser. A missing
 # helper is a broken/partial installation; silently using Docker-style defaults
 # could make Setup operate on the wrong installation tree.
-if [[ ! -x /usr/local/bin/lldpq-config ]]; then
+if [[ ! -x /usr/local/bin/nfa-config ]]; then
     echo "Content-Type: application/json"
     echo ""
     echo '{"success": false, "error": "Required runtime config helper is missing; run install.sh to repair this installation."}'
     exit 0
 fi
-if ! LLDPQ_CONFIG_ASSIGNMENTS=$(/usr/local/bin/lldpq-config --require-config \
-    --require-key LLDPQ_DIR --require-key LLDPQ_USER --require-key WEB_ROOT \
+if ! NFA_CONFIG_ASSIGNMENTS=$(/usr/local/bin/nfa-config --require-config \
+    --require-key NFA_DIR --require-key NFA_USER --require-key WEB_ROOT \
     2>/dev/null); then
     echo "Content-Type: application/json"
     echo ""
     echo '{"success": false, "error": "Runtime configuration is missing or unreadable; run install.sh to repair this installation."}'
     exit 0
 fi
-eval "$LLDPQ_CONFIG_ASSIGNMENTS"
+eval "$NFA_CONFIG_ASSIGNMENTS"
 
-LLDPQ_DIR="${LLDPQ_DIR:-/home/lldpq/lldpq}"
-LLDPQ_USER="${LLDPQ_USER:-lldpq}"
+NFA_DIR="${NFA_DIR:-/home/nfa/nfa}"
+NFA_USER="${NFA_USER:-nfa}"
 WEB_ROOT="${WEB_ROOT:-/var/www/html}"
-LLDPQ_PROVISION_STATE_DIR="${LLDPQ_PROVISION_STATE_DIR:-/var/lib/lldpq/provision-state}"
-LLDPQ_DIRECT_WRITE_STATE_DIR="${LLDPQ_DIRECT_WRITE_STATE_DIR:-$LLDPQ_PROVISION_STATE_DIR/config-write-journals}"
+NFA_PROVISION_STATE_DIR="${NFA_PROVISION_STATE_DIR:-/var/lib/nfa/provision-state}"
+NFA_DIRECT_WRITE_STATE_DIR="${NFA_DIRECT_WRITE_STATE_DIR:-$NFA_PROVISION_STATE_DIR/config-write-journals}"
 SETUP_SAFETY="$(dirname "$0")/setup_safety.py"
 
 # ─── Fast path: raw tarball upload (Setup → Update → Offline). The request body IS the file
@@ -40,7 +40,7 @@ SETUP_SAFETY="$(dirname "$0")/setup_safety.py"
 # Retire abandoned uploads from interrupted browser sessions without touching
 # arbitrary /tmp files or a package currently moving through a normal update.
 find /tmp -maxdepth 1 -type f -uid "$(id -u)" \
-    -name 'lldpq-upload-src.*.tar.gz' -mmin +1440 -delete 2>/dev/null || true
+    -name 'nfa-upload-src.*.tar.gz' -mmin +1440 -delete 2>/dev/null || true
 case "$QUERY_STRING" in
   *action=upload-src*)
     echo "Content-Type: application/json"
@@ -49,7 +49,7 @@ case "$QUERY_STRING" in
     echo ""
     if [ "$REQUEST_METHOD" != "POST" ]; then echo '{"success": false, "error": "POST required"}'; exit 0; fi
     umask 027
-    UP_DEST=$(mktemp /tmp/lldpq-upload-src.XXXXXX.tar.gz) || {
+    UP_DEST=$(mktemp /tmp/nfa-upload-src.XXXXXX.tar.gz) || {
         echo '{"success": false, "error": "Could not create a private upload buffer"}'
         exit 0
     }
@@ -108,7 +108,7 @@ fi
 # Spool JSON privately instead of exporting it.  Environment export hits ARG_MAX
 # for backup bundles and exposes passwords/keys through the process environment.
 umask 077
-POST_DATA_FILE=$(mktemp /tmp/lldpq-setup-request.XXXXXX) || {
+POST_DATA_FILE=$(mktemp /tmp/nfa-setup-request.XXXXXX) || {
     echo '{"success": false, "error": "Could not create a private request buffer"}'
     exit 0
 }
@@ -141,8 +141,8 @@ else
 fi
 
 # Export for Python
-export LLDPQ_DIR LLDPQ_USER WEB_ROOT LLDPQ_PROVISION_STATE_DIR
-export LLDPQ_DIRECT_WRITE_STATE_DIR POST_DATA_FILE SETUP_SAFETY
+export NFA_DIR NFA_USER WEB_ROOT NFA_PROVISION_STATE_DIR
+export NFA_DIRECT_WRITE_STATE_DIR POST_DATA_FILE SETUP_SAFETY
 
 python3 << 'PYTHON'
 import json
@@ -163,11 +163,11 @@ import pwd
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-CRON_VALIDATOR = '/usr/local/bin/lldpq-config'
-BACKUP_IMPORT_HELPER = '/usr/local/libexec/lldpq-backup-import.py'
-UNINSTALL_WEB_HELPER = '/usr/local/libexec/lldpq-uninstall-web.py'
-LIFECYCLE_LOCK_FILE = '/etc/lldpq.lifecycle.lock'
-UNINSTALL_ACTIVE_MARKER = '/run/lldpq-uninstall.active'
+CRON_VALIDATOR = '/usr/local/bin/nfa-config'
+BACKUP_IMPORT_HELPER = '/usr/local/libexec/nfa-backup-import.py'
+UNINSTALL_WEB_HELPER = '/usr/local/libexec/nfa-uninstall-web.py'
+LIFECYCLE_LOCK_FILE = '/etc/nfa.lifecycle.lock'
+UNINSTALL_ACTIVE_MARKER = '/run/nfa-uninstall.active'
 SETUP_SAFETY = os.environ.get('SETUP_SAFETY', '')
 _CONFIG_LOCK_HANDLE = None
 _INVENTORY_LOCK_HANDLE = None
@@ -197,7 +197,7 @@ def load_setup_safety():
     """Load the helper shipped beside this CGI (pure validation/read helpers)."""
     if not SETUP_SAFETY or not os.path.isfile(SETUP_SAFETY):
         raise RuntimeError('Setup safety helper is missing; run install.sh to repair this installation.')
-    spec = importlib.util.spec_from_file_location('lldpq_setup_safety', SETUP_SAFETY)
+    spec = importlib.util.spec_from_file_location('nfa_setup_safety', SETUP_SAFETY)
     if spec is None or spec.loader is None:
         raise RuntimeError('Setup safety helper could not be loaded.')
     module = importlib.util.module_from_spec(spec)
@@ -207,10 +207,10 @@ def load_setup_safety():
 def service_atomic_write(command, target, content, *, expected_revision=None, parser=None):
     """Run the common validator/durable writer as the target-file owner."""
     argv = [SETUP_SAFETY, command, '--target', target]
-    for root in (os.environ.get('LLDPQ_DIR'), os.environ.get('WEB_ROOT')):
+    for root in (os.environ.get('NFA_DIR'), os.environ.get('WEB_ROOT')):
         if root:
             argv.extend(['--managed-root', root])
-    state_dir = os.environ.get('LLDPQ_DIRECT_WRITE_STATE_DIR')
+    state_dir = os.environ.get('NFA_DIRECT_WRITE_STATE_DIR')
     if state_dir:
         argv.extend(['--direct-write-state-dir', state_dir])
     if parser:
@@ -219,7 +219,7 @@ def service_atomic_write(command, target, content, *, expected_revision=None, pa
         argv.extend(['--expected-revision', expected_revision])
     try:
         result = subprocess.run(
-            ['sudo', '-n', '-H', '-u', os.environ.get('LLDPQ_USER', 'lldpq'),
+            ['sudo', '-n', '-H', '-u', os.environ.get('NFA_USER', 'nfa'),
              '/usr/bin/bash', '-c', 'exec python3 "$@"', '--'] + argv,
             input=content, capture_output=True, text=True, timeout=30,
         )
@@ -235,15 +235,15 @@ def service_atomic_write(command, target, content, *, expected_revision=None, pa
 def service_safe_read(target):
     """Recover a retained direct-mount journal and return one locked snapshot."""
     argv = [SETUP_SAFETY, 'read-text', '--target', target]
-    for root in (os.environ.get('LLDPQ_DIR'), os.environ.get('WEB_ROOT')):
+    for root in (os.environ.get('NFA_DIR'), os.environ.get('WEB_ROOT')):
         if root:
             argv.extend(['--managed-root', root])
-    state_dir = os.environ.get('LLDPQ_DIRECT_WRITE_STATE_DIR')
+    state_dir = os.environ.get('NFA_DIRECT_WRITE_STATE_DIR')
     if state_dir:
         argv.extend(['--direct-write-state-dir', state_dir])
     try:
         result = subprocess.run(
-            ['sudo', '-n', '-H', '-u', os.environ.get('LLDPQ_USER', 'lldpq'),
+            ['sudo', '-n', '-H', '-u', os.environ.get('NFA_USER', 'nfa'),
              '/usr/bin/bash', '-c', 'exec python3 "$@"', '--'] + argv,
             capture_output=True, text=True, timeout=30,
         )
@@ -257,16 +257,16 @@ def service_safe_read(target):
 
 def parse_completion_log(content):
     """Return cleaned log and the real exit status recorded by a detached runner."""
-    job_matches = list(re.finditer(r'(?m)^__LLDPQ_JOB__:([a-f0-9]{32})\s*$', content))
+    job_matches = list(re.finditer(r'(?m)^__NFA_JOB__:([a-f0-9]{32})\s*$', content))
     log_job_id = job_matches[-1].group(1) if job_matches else None
-    matches = list(re.finditer(r'(?m)^__LLDPQ_DONE__(?::(-?[0-9]+))?\s*$', content))
+    matches = list(re.finditer(r'(?m)^__NFA_DONE__(?::(-?[0-9]+))?\s*$', content))
     if not matches:
-        display = re.sub(r'(?m)^__LLDPQ_JOB__:[a-f0-9]{32}\s*\n?', '', content).rstrip()
+        display = re.sub(r'(?m)^__NFA_JOB__:[a-f0-9]{32}\s*\n?', '', content).rstrip()
         return display, False, None, False, log_job_id
     raw_code = matches[-1].group(1)
     exit_code = int(raw_code) if raw_code is not None else None
-    display = re.sub(r'(?m)^__LLDPQ_DONE__(?::(?:-?[0-9]+)?)?\s*\n?', '', content)
-    display = re.sub(r'(?m)^__LLDPQ_JOB__:[a-f0-9]{32}\s*\n?', '', display).rstrip()
+    display = re.sub(r'(?m)^__NFA_DONE__(?::(?:-?[0-9]+)?)?\s*\n?', '', content)
+    display = re.sub(r'(?m)^__NFA_JOB__:[a-f0-9]{32}\s*\n?', '', display).rstrip()
     return display, True, exit_code, exit_code == 0, log_job_id
 
 def load_backup_import_helper(module_name):
@@ -375,7 +375,7 @@ def setup_job_start_guard():
             except BlockingIOError as exc:
                 if time.monotonic() >= deadline:
                     raise RuntimeError(
-                        'Another LLDPq install, update or uninstall lifecycle operation is active'
+                        'Another NFA install, update or uninstall lifecycle operation is active'
                     ) from exc
                 time.sleep(0.05)
         if os.path.lexists(UNINSTALL_ACTIVE_MARKER):
@@ -384,7 +384,7 @@ def setup_job_start_guard():
                     or marker.st_gid != 0 or stat.S_IMODE(marker.st_mode) != 0o644
                     or marker.st_nlink != 1 or marker.st_size > 128):
                 raise RuntimeError('Uninstall lifecycle marker is unsafe; inspect the host')
-            raise RuntimeError('An LLDPq uninstall is already scheduled or running')
+            raise RuntimeError('An NFA uninstall is already scheduled or running')
         # The uninstaller removes its fixed gateway while holding this same
         # lock. A request that was already waiting on the now-unlinked lock
         # must still fail after the marker is retired; it may not launch work
@@ -392,11 +392,11 @@ def setup_job_start_guard():
         try:
             helper = os.lstat(UNINSTALL_WEB_HELPER)
         except OSError as exc:
-            raise RuntimeError('LLDPq uninstall/install lifecycle is no longer available') from exc
+            raise RuntimeError('NFA uninstall/install lifecycle is no longer available') from exc
         if (not stat.S_ISREG(helper.st_mode) or helper.st_uid != 0
                 or helper.st_gid != 0 or stat.S_IMODE(helper.st_mode) != 0o755
                 or helper.st_nlink != 1):
-            raise RuntimeError('LLDPq lifecycle helper has unsafe ownership or permissions')
+            raise RuntimeError('NFA lifecycle helper has unsafe ownership or permissions')
         yield
     finally:
         try:
@@ -405,11 +405,11 @@ def setup_job_start_guard():
             os.close(descriptor)
 
 def ensure_configuration_lock():
-    """Serialize all /etc/lldpq.conf + cron transactions in this CGI."""
+    """Serialize all /etc/nfa.conf + cron transactions in this CGI."""
     global _CONFIG_LOCK_HANDLE
     if _CONFIG_LOCK_HANDLE is not None:
         return
-    path = '/etc/lldpq.conf.lock'
+    path = '/etc/nfa.conf.lock'
     try:
         metadata = os.lstat(path)
     except OSError as exc:
@@ -458,8 +458,8 @@ def ensure_backup_locks():
     ensure_inventory_lock()
     if _BMC_LOCK_CONTEXT is None:
         import atexit
-        helper = load_backup_import_helper('lldpq_backup_lock_tools')
-        context = helper.bmc_configuration_lock(lldpq_dir)
+        helper = load_backup_import_helper('nfa_backup_lock_tools')
+        context = helper.bmc_configuration_lock(nfa_dir)
         context.__enter__()
         _BMC_LOCK_CONTEXT = context
         atexit.register(context.__exit__, None, None, None)
@@ -470,7 +470,7 @@ def ensure_ssh_key_lock():
     if _SSH_KEY_LOCK_HANDLE is not None:
         return
     ensure_configuration_lock()
-    path = '/var/lib/lldpq/ssh-key.lock'
+    path = '/var/lib/nfa/ssh-key.lock'
     try:
         metadata = os.lstat(path)
     except OSError as exc:
@@ -501,7 +501,7 @@ def release_configuration_lock():
 
     The ssh-key lock alone serializes key transactions; keeping the exclusive
     configuration lock across a many-minute SSH fan-out would stall every CGI
-    (including login) behind bin/lldpq-config's shared flock."""
+    (including login) behind bin/nfa-config's shared flock."""
     global _CONFIG_LOCK_HANDLE
     if _CONFIG_LOCK_HANDLE is None:
         return
@@ -570,7 +570,7 @@ def select_key_devices(devices, request, devices_yaml):
 
     addressing_path = os.path.join(os.path.dirname(devices_yaml), 'addressing.py')
     try:
-        spec = importlib.util.spec_from_file_location('lldpq_setup_addressing', addressing_path)
+        spec = importlib.util.spec_from_file_location('nfa_setup_addressing', addressing_path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
     except Exception as exc:
@@ -587,7 +587,7 @@ def select_key_devices(devices, request, devices_yaml):
 
 def _as_service(argv, *, input_text=None, timeout=10):
     return subprocess.run(
-        ['sudo', '-n', '-u', os.environ.get('LLDPQ_USER', 'lldpq')] + argv,
+        ['sudo', '-n', '-u', os.environ.get('NFA_USER', 'nfa')] + argv,
         input=input_text, capture_output=True, text=True, timeout=timeout,
     )
 
@@ -601,7 +601,7 @@ def _read_service_file(path):
 def cleanup_uploaded_tarball(path):
     """Delete only a regular upload buffer created by this CGI principal."""
     if not isinstance(path, str) or not re.fullmatch(
-            r'/tmp/lldpq-upload-src\.[A-Za-z0-9]{6}\.tar\.gz', path):
+            r'/tmp/nfa-upload-src\.[A-Za-z0-9]{6}\.tar\.gz', path):
         return False
     try:
         metadata = os.lstat(path)
@@ -614,7 +614,7 @@ def cleanup_uploaded_tarball(path):
     except OSError:
         return False
 
-PENDING_UPLOAD_MARKER = '/tmp/lldpq-upload-src.pending'
+PENDING_UPLOAD_MARKER = '/tmp/nfa-upload-src.pending'
 
 def record_pending_upload(path):
     """Remember an upload buffer so it can be deleted once the offline update
@@ -622,7 +622,7 @@ def record_pending_upload(path):
     www-data-owned file from sticky /tmp, so the CGI principal cleans it up on
     the update-log 'done' poll instead of leaking it until the 24h sweeper."""
     if not isinstance(path, str) or not re.fullmatch(
-            r'/tmp/lldpq-upload-src\.[A-Za-z0-9]{6}\.tar\.gz', path):
+            r'/tmp/nfa-upload-src\.[A-Za-z0-9]{6}\.tar\.gz', path):
         return
     try:
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0)
@@ -677,9 +677,9 @@ def validate_ssh_key_pair(private_path):
     except Exception as exc:
         return None, str(exc)
 
-def ensure_ssh_key(lldpq_user):
+def ensure_ssh_key(nfa_user):
     """Return a validated collector public key path, generating only if none exists."""
-    ssh_dir = os.path.expanduser(f'~{lldpq_user}/.ssh')
+    ssh_dir = os.path.expanduser(f'~{nfa_user}/.ssh')
     invalid = []
     any_key_material = False
     for key_name in ('id_ed25519', 'id_rsa'):
@@ -717,7 +717,7 @@ def ensure_ssh_key(lldpq_user):
     except Exception as exc:
         return None, False, str(exc)
 
-def setup_device(device, password, ssh_key_path, lldpq_user):
+def setup_device(device, password, ssh_key_path, nfa_user):
     """Run send-key + sudo-fix for a single device. Returns result dict."""
     ip = device['ip']
     username = device['username']
@@ -736,7 +736,7 @@ def setup_device(device, password, ssh_key_path, lldpq_user):
     # Step 1: Check if key already works
     priv_key = ssh_key_path[:-4] if ssh_key_path.endswith('.pub') else ssh_key_path
     ssh_base = [
-        'sudo', '-n', '-u', lldpq_user, 'ssh',
+        'sudo', '-n', '-u', nfa_user, 'ssh',
         '-i', priv_key, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
         '-o', 'ConnectTimeout=5', '-o', 'StrictHostKeyChecking=no',
         '-q', f'{username}@{ip}',
@@ -755,7 +755,7 @@ def setup_device(device, password, ssh_key_path, lldpq_user):
         # Key not configured - send it
         try:
             send = subprocess.run(
-                ['sudo', '-n', '-u', lldpq_user, '/usr/bin/bash', '-c',
+                ['sudo', '-n', '-u', nfa_user, '/usr/bin/bash', '-c',
                  'IFS= read -r SSHPASS || exit 2; export SSHPASS; exec sshpass -e ssh-copy-id "$@"',
                  '--', '-o', 'StrictHostKeyChecking=no',
                  '-o', 'IdentitiesOnly=yes', '-i', ssh_key_path,
@@ -789,10 +789,10 @@ def setup_device(device, password, ssh_key_path, lldpq_user):
                 # interpolated into a local or remote shell command.
                 remote = (
                     "sudo -S -p '' /bin/sh -c '"
-                    "umask 077; t=$(mktemp /etc/sudoers.d/.10_lldpq_collector.XXXXXX) || exit 1; "
+                    "umask 077; t=$(mktemp /etc/sudoers.d/.10_nfa_collector.XXXXXX) || exit 1; "
                     "cat >\"$t\" || { rm -f \"$t\"; exit 1; }; chmod 440 \"$t\" || exit 1; "
                     "if command -v visudo >/dev/null 2>&1; then visudo -cf \"$t\" >/dev/null || { rm -f \"$t\"; exit 1; }; fi; "
-                    "mv -f \"$t\" /etc/sudoers.d/10_lldpq_collector'"
+                    "mv -f \"$t\" /etc/sudoers.d/10_nfa_collector'"
                 )
                 payload = password + '\n' + username + ' ALL=(ALL) NOPASSWD:ALL\n'
                 sudo = subprocess.run(
@@ -875,17 +875,17 @@ if not isinstance(post_data, dict):
     print(json.dumps({'success': False, 'error': 'JSON request must be an object'}))
     sys.exit(0)
 
-lldpq_user = os.environ.get('LLDPQ_USER', 'lldpq')
-lldpq_dir = os.environ.get('LLDPQ_DIR', '/home/lldpq/lldpq')
+nfa_user = os.environ.get('NFA_USER', 'nfa')
+nfa_dir = os.environ.get('NFA_DIR', '/home/nfa/nfa')
 web_root = os.environ.get('WEB_ROOT', '/var/www/html')
-config_owner = f'{lldpq_user}:www-data'
-devices_yaml = os.path.join(lldpq_dir, 'devices.yaml')
+config_owner = f'{nfa_user}:www-data'
+devices_yaml = os.path.join(nfa_dir, 'devices.yaml')
 
-# /etc/lldpq.conf values safe to carry in a portable bundle: the user-defined
+# /etc/nfa.conf values safe to carry in a portable bundle: the user-defined
 # dashboard label plus tunable knobs. Never include OS account/path identity
-# (LLDPQ_DIR/USER/SRC, WEB_ROOT, *_DIR, DHCP_*, DISCOVERY_RANGE) or secrets.
-LLDPQ_PREF_KEYS = (
-    'LLDPQ_HOSTNAME', 'LLDPQ_CRON', 'GETCONF_CRON', 'SCAN_INTERVAL',
+# (NFA_DIR/USER/SRC, WEB_ROOT, *_DIR, DHCP_*, DISCOVERY_RANGE) or secrets.
+NFA_PREF_KEYS = (
+    'NFA_HOSTNAME', 'NFA_CRON', 'GETCONF_CRON', 'SCAN_INTERVAL',
     'SKIP_OPTICAL', 'SKIP_L1', 'SKIP_DUPLICATE', 'SKIP_EVPN_MH', 'SKIP_PFC_ECN',
     'SKIP_CONFIG_DRIFT', 'SKIP_ROUTES', 'SKIP_FABRIC_CHECK', 'SKIP_PREDICTIVE',
     'SKIP_ASSETS', 'SKIP_LLDP', 'SKIP_MONITOR', 'SKIP_FABRIC_SCAN', 'SKIP_ALERTS',
@@ -906,15 +906,15 @@ LLDPQ_PREF_KEYS = (
     'AI_FALLBACK_CONTEXT_WINDOW_TOKENS', 'AI_PROXY_URL', 'AI_SEARCH_MODEL',
     'AI_SEARCH_URL',
 )
-LLDPQ_HOSTNAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+NFA_HOSTNAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 action = post_data.get('action', 'setup')
 
 def read_conf():
-    """Read /etc/lldpq.conf into a dict (group-readable by www-data)."""
+    """Read /etc/nfa.conf into a dict (group-readable by www-data)."""
     ensure_configuration_lock()
     conf = {}
     try:
-        with open('/etc/lldpq.conf') as fh:
+        with open('/etc/nfa.conf') as fh:
             for line in fh:
                 line = line.strip()
                 if line and not line.startswith('#') and '=' in line:
@@ -931,7 +931,7 @@ def install_text_as_root(content, target, temp_name, mode='644', owner='root:roo
         user_name, group_name = owner.split(':', 1)
         uid = int(user_name) if user_name.isdigit() else pwd.getpwnam(user_name).pw_uid
         gid = int(group_name) if group_name.isdigit() else grp.getgrnam(group_name).gr_gid
-        helper = load_backup_import_helper('lldpq_root_atomic_write')
+        helper = load_backup_import_helper('nfa_root_atomic_write')
         helper._install_bytes_as_root(
             content.encode('utf-8'), target, int(mode, 8), uid, gid,
         )
@@ -942,7 +942,7 @@ def install_text_as_root(content, target, temp_name, mode='644', owner='root:roo
 def write_conf(pairs):
     """Update allowlisted key=value pairs without nested sudo shells.
 
-    Returns True on success, False on failure with /etc/lldpq.conf safely
+    Returns True on success, False on failure with /etc/nfa.conf safely
     restored to its original bytes, or None on failure where the rollback ALSO
     failed and the file may now hold the new values (diverged). Callers that
     also mutate a paired artifact (e.g. cron) must not roll that artifact back
@@ -951,7 +951,7 @@ def write_conf(pairs):
         return True
     ensure_configuration_lock()
     try:
-        original = open('/etc/lldpq.conf').read()
+        original = open('/etc/nfa.conf').read()
     except Exception:
         return False
     current = original.splitlines()
@@ -978,14 +978,14 @@ def write_conf(pairs):
         return '"' + v.replace('"', '\\"') + '"'
     output.extend('%s=%s' % (key, _fmt_val(value)) for key, value in pairs.items())
     if install_text_as_root(
-        '\n'.join(output) + '\n', '/etc/lldpq.conf', '.lldpq.conf.setup.tmp',
+        '\n'.join(output) + '\n', '/etc/nfa.conf', '.nfa.conf.setup.tmp',
         '660', config_owner
     ):
         return True
     # A copy can succeed before a later chmod/chown failure. Restore the exact
     # original bytes before reporting failure so callers get a transaction.
     rolled_back = install_text_as_root(
-        original, '/etc/lldpq.conf', '.lldpq.conf.setup.rollback.tmp',
+        original, '/etc/nfa.conf', '.nfa.conf.setup.rollback.tmp',
         '660', config_owner
     )
     return False if rolled_back else None
@@ -993,7 +993,7 @@ def write_conf(pairs):
 # Shared error for the None (diverged) write_conf outcome above.
 WRITE_CONF_DIVERGED_ERROR = (
     'Failed to write config and automatic rollback also failed; '
-    '/etc/lldpq.conf may already hold the new values (config state diverged). '
+    '/etc/nfa.conf may already hold the new values (config state diverged). '
     'Verify it or save these settings again.')
 
 def reserve_background_job(state_dir, kind, log_path):
@@ -1038,10 +1038,10 @@ fi
 printf '%s\n' "$job" > "$active/job_id" || exit 76
 date +%s > "$active/created" || exit 76
 printf '%s\n' "$job" > "${active%.active}.last-job" || exit 76
-printf '__LLDPQ_JOB__:%s\n' "$job" > "$logfile" || exit 76
+printf '__NFA_JOB__:%s\n' "$job" > "$logfile" || exit 76
 '''
     result = subprocess.run(
-        ['sudo', '-n', '-u', lldpq_user, '/usr/bin/bash', '-c', script,
+        ['sudo', '-n', '-u', nfa_user, '/usr/bin/bash', '-c', script,
          '--', active, pid_path, job_id, log_path],
         capture_output=True, text=True, timeout=10,
     )
@@ -1058,7 +1058,7 @@ def release_background_job(state_dir, kind, expected_job_id=None):
     active = os.path.join(state_dir, kind + '.active')
     pid_path = os.path.join(state_dir, kind + '.pid')
     subprocess.run(
-         ['sudo', '-n', '-u', lldpq_user, '/usr/bin/bash', '-c',
+         ['sudo', '-n', '-u', nfa_user, '/usr/bin/bash', '-c',
          'exec 9>"${1%.active}.start.lock" || exit 1; flock -x 9 || exit 1; '
          'current=$(cat "$1/job_id" 2>/dev/null || true); '
          'if [ -z "$current" ] || [ "$current" = "$3" ]; then '
@@ -1140,9 +1140,9 @@ def background_job_status(state_dir, kind, raw_done, log_job_id):
 
 def active_setup_job_names():
     """Return active collector/update jobs that must not race an uninstall."""
-    state_dir = os.path.join(os.path.expanduser('~' + lldpq_user), '.lldpq-state')
+    state_dir = os.path.join(os.path.expanduser('~' + nfa_user), '.nfa-state')
     jobs = (
-        ('run', os.path.join(lldpq_dir, '.run.log')),
+        ('run', os.path.join(nfa_dir, '.run.log')),
         ('update', os.path.join(state_dir, 'update.log')),
     )
     active = []
@@ -1223,7 +1223,7 @@ if action in ('uninstall-preview', 'uninstall-start'):
         response = {
             'success': False,
             'docker': True,
-            'error': ('Docker deployment: uninstall LLDPq from the Docker host with '
+            'error': ('Docker deployment: uninstall NFA from the Docker host with '
                       'docker compose down and remove the host deployment files there.'),
         }
         if action == 'uninstall-start':
@@ -1333,7 +1333,7 @@ if action == 'save-key':
     }))
     sys.exit(0)
 
-# ─── Action: Export the collector PRIVATE key (back up / migrate LLDPq to another host) ───
+# ─── Action: Export the collector PRIVATE key (back up / migrate NFA to another host) ───
 if action == 'get-private-key':
     try:
         ensure_ssh_key_lock()
@@ -1343,7 +1343,7 @@ if action == 'get-private-key':
     private_key = ''
     key_file = ''
     for key_name in ('id_ed25519', 'id_rsa'):
-        p = os.path.expanduser(f'~{lldpq_user}/.ssh/{key_name}')
+        p = os.path.expanduser(f'~{nfa_user}/.ssh/{key_name}')
         try:
             canonical, pair_error = validate_ssh_key_pair(p)
             candidate = _read_service_file(p)
@@ -1356,7 +1356,7 @@ if action == 'get-private-key':
     if private_key:
         print(json.dumps({'success': True, 'private_key': private_key, 'key_file': key_file}))
     else:
-        print(json.dumps({'success': False, 'error': f'No private key found for {lldpq_user}'}))
+        print(json.dumps({'success': False, 'error': f'No private key found for {nfa_user}'}))
     sys.exit(0)
 
 # ─── Action: List devices eligible for SSH-key operations (no device contact) ───
@@ -1384,7 +1384,7 @@ if action == 'verify':
     except ValueError as exc:
         print(json.dumps({'success': False, 'error': str(exc)}))
         sys.exit(0)
-    ssh_key_path, key_generated, key_error = ensure_ssh_key(lldpq_user)
+    ssh_key_path, key_generated, key_error = ensure_ssh_key(nfa_user)
     if key_error:
         print(json.dumps({'success': False, 'error': 'SSH key error: ' + key_error}))
         sys.exit(0)
@@ -1399,7 +1399,7 @@ if action == 'verify':
         username = device['username']
         res = {'hostname': device['hostname'], 'ip': ip, 'username': username,
                'trusted': False, 'msg': '', 'sudo_ok': False, 'sudo_msg': ''}
-        base = ['sudo', '-n', '-u', lldpq_user, 'ssh', '-i', private_key_path,
+        base = ['sudo', '-n', '-u', nfa_user, 'ssh', '-i', private_key_path,
                 '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
                 '-o', 'ConnectTimeout=5', '-o', 'StrictHostKeyChecking=no',
                 '-q', f'{username}@{ip}']
@@ -1453,18 +1453,18 @@ if action == 'verify':
                       'public_key': public_key.strip(), 'results': results}))
     sys.exit(0)
 
-# ─── Action: Run the full LLDPq pipeline verbosely (lldpq -) into a log we can tail ───
+# ─── Action: Run the full NFA pipeline verbosely (nfa -) into a log we can tail ───
 if action == 'run':
-    log_path = os.path.join(lldpq_dir, '.run.log')
-    state_dir = os.path.join(os.path.expanduser('~' + lldpq_user), '.lldpq-state')
-    subprocess.run(['sudo', '-n', '-u', lldpq_user, '/usr/bin/mkdir', '-p', state_dir],
+    log_path = os.path.join(nfa_dir, '.run.log')
+    state_dir = os.path.join(os.path.expanduser('~' + nfa_user), '.nfa-state')
+    subprocess.run(['sudo', '-n', '-u', nfa_user, '/usr/bin/mkdir', '-p', state_dir],
                    capture_output=True, text=True, timeout=10)
     try:
         with setup_job_start_guard():
             job_id, job_error = reserve_background_job(state_dir, 'run', log_path)
     except Exception as exc:
         print(json.dumps({'success': False, 'conflict': True,
-                          'error': 'Could not reserve the LLDPq run: ' + str(exc)[:200]}))
+                          'error': 'Could not reserve the NFA run: ' + str(exc)[:200]}))
         sys.exit(0)
     if job_error:
         print(json.dumps({'success': False, 'conflict': True, 'error': job_error}))
@@ -1484,19 +1484,19 @@ if action == 'run':
         f'if [[ "$START_TIME" =~ ^[1-9][0-9]*$ ]]; then printf "%s %s %s\\n" "$JOB_ID" "$$" "$START_TIME"; '
         f'else printf "%s %s\\n" "$JOB_ID" "$$"; fi > {shlex.quote(pid_path)}; '
         f'trap {shlex.quote(cleanup)} EXIT; '
-        f'cd {shlex.quote(lldpq_dir)} || {{ echo "ERROR: LLDPq directory is unavailable" >> {shlex.quote(log_path)}; '
-        f'printf "__LLDPQ_DONE__:10\\n" >> {shlex.quote(log_path)}; exit 10; }}; '
+        f'cd {shlex.quote(nfa_dir)} || {{ echo "ERROR: NFA directory is unavailable" >> {shlex.quote(log_path)}; '
+        f'printf "__NFA_DONE__:10\\n" >> {shlex.quote(log_path)}; exit 10; }}; '
         # Wait up to 300s for the shared pipeline lock, matching the cron entry
-        # install.sh renders (install.sh render_lldpq_cron_file). Without this a
+        # install.sh renders (install.sh render_nfa_cron_file). Without this a
         # manual run collides with the minute-interval fabric-scan/collection,
         # defaults to a non-blocking flock, and exits 75 as a spurious failure.
-        f'LLDPQ_MONITOR_LOCK_WAIT_SECONDS=300 /usr/local/bin/lldpq - >> {shlex.quote(log_path)} 2>&1; '
-        f'rc=$?; printf "__LLDPQ_DONE__:%s\\n" "$rc" >> {shlex.quote(log_path)}; '
+        f'NFA_MONITOR_LOCK_WAIT_SECONDS=300 /usr/local/bin/nfa - >> {shlex.quote(log_path)} 2>&1; '
+        f'rc=$?; printf "__NFA_DONE__:%s\\n" "$rc" >> {shlex.quote(log_path)}; '
         f'exit "$rc"'
     )
     try:
         launch = f'nohup setsid bash -c {shlex.quote(runner)} >/dev/null 2>&1 &'
-        launcher = subprocess.Popen(['sudo', '-u', lldpq_user, 'bash', '-c', launch],
+        launcher = subprocess.Popen(['sudo', '-u', nfa_user, 'bash', '-c', launch],
                                     start_new_session=True, stdin=subprocess.DEVNULL,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
@@ -1505,9 +1505,9 @@ if action == 'run':
             launcher_rc = None
         if launcher_rc not in (None, 0):
             release_background_job(state_dir, 'run', job_id)
-            print(json.dumps({'success': False, 'error': 'Detached LLDPq launch failed immediately'}))
+            print(json.dumps({'success': False, 'error': 'Detached NFA launch failed immediately'}))
             sys.exit(0)
-        print(json.dumps({'success': True, 'message': 'LLDPq run started', 'job_id': job_id}))
+        print(json.dumps({'success': True, 'message': 'NFA run started', 'job_id': job_id}))
     except Exception as e:
         release_background_job(state_dir, 'run', job_id)
         print(json.dumps({'success': False, 'error': str(e)}))
@@ -1515,13 +1515,13 @@ if action == 'run':
 
 # ─── Action: Tail the run log started by action=run ───
 if action == 'run-log':
-    log_path = os.path.join(lldpq_dir, '.run.log')
-    state_dir = os.path.join(os.path.expanduser('~' + lldpq_user), '.lldpq-state')
+    log_path = os.path.join(nfa_dir, '.run.log')
+    state_dir = os.path.join(os.path.expanduser('~' + nfa_user), '.nfa-state')
     pid_path = os.path.join(state_dir, 'run.pid')
     active_path = os.path.join(state_dir, 'run.active')
     content = ''
     try:
-        r = subprocess.run(['sudo', '-u', lldpq_user, 'cat', log_path],
+        r = subprocess.run(['sudo', '-u', nfa_user, 'cat', log_path],
                            capture_output=True, text=True, timeout=10)
         if r.returncode == 0:
             content = r.stdout
@@ -1563,7 +1563,7 @@ if action == 'get-ansible':
             warnings.append('EDITOR_ROOT differs from ANSIBLE_DIR; save this step to synchronize them')
         if not os.path.isdir(os.path.join(path, 'playbooks')):
             warnings.append('playbooks/ was not found; editor browsing may work but playbook actions will not')
-    home = os.path.expanduser('~' + lldpq_user)
+    home = os.path.expanduser('~' + nfa_user)
     candidates = []
     try:
         for name in sorted(os.listdir(home)):
@@ -1628,9 +1628,9 @@ if action == 'set-ansible':
 
 # ─── Action: read dashboard instance name ───
 if action == 'get-hostname':
-    value = read_conf().get('LLDPQ_HOSTNAME', 'lldpq').strip()
-    if not LLDPQ_HOSTNAME_RE.fullmatch(value):
-        value = 'lldpq'
+    value = read_conf().get('NFA_HOSTNAME', 'nfa').strip()
+    if not NFA_HOSTNAME_RE.fullmatch(value):
+        value = 'nfa'
     print(json.dumps({'success': True, 'hostname': value}))
     sys.exit(0)
 
@@ -1641,13 +1641,13 @@ if action == 'set-hostname':
         print(json.dumps({'success': False, 'error': 'Hostname must be a string'}))
         sys.exit(0)
     value = value.strip()
-    if not LLDPQ_HOSTNAME_RE.fullmatch(value):
+    if not NFA_HOSTNAME_RE.fullmatch(value):
         print(json.dumps({
             'success': False,
             'error': 'Use 1-64 letters, numbers, dots, underscores or hyphens',
         }))
         sys.exit(0)
-    conf_status = write_conf({'LLDPQ_HOSTNAME': value})
+    conf_status = write_conf({'NFA_HOSTNAME': value})
     if conf_status:
         print(json.dumps({'success': True, 'hostname': value}))
     elif conf_status is None:
@@ -1674,7 +1674,7 @@ if action == 'get-parallel':
 # ─── Action: set collection parallelism ───
 if action == 'set-parallel':
     # Accept any integer in the same 1-1000 range the backup importer allows
-    # (lldpq/backup_import.py _PORTABLE_INTEGER_RANGES) so a persisted custom
+    # (nfa/backup_import.py _PORTABLE_INTEGER_RANGES) so a persisted custom
     # value the UI shows as the current option can always be saved back.
     keymap = {'monitor': 'MONITOR_MAX_PARALLEL', 'lldp': 'LLDP_MAX_PARALLEL',
               'assets': 'ASSETS_MAX_PARALLEL', 'getconfigs': 'GET_CONFIGS_MAX_PARALLEL'}
@@ -1770,7 +1770,7 @@ if action == 'get-transceiver-fw':
     sys.exit(0)
 
 if action == 'set-transceiver-fw':
-    # Ranges mirror lldpq/backup_import.py _PORTABLE_INTEGER_RANGES so a saved
+    # Ranges mirror nfa/backup_import.py _PORTABLE_INTEGER_RANGES so a saved
     # value always round-trips through backup export/import unchanged.
     skip_models = post_data.get('skip_models')
     if not isinstance(skip_models, str) or len(skip_models) > 512:
@@ -1823,7 +1823,7 @@ if action == 'env':
     print(json.dumps({'success': True, 'docker': os.path.exists('/.dockerenv')}))
     sys.exit(0)
 
-# ─── Action: Update LLDPq (git pull + ./install.sh -y [--backup]) into a tailable log ───
+# ─── Action: Update NFA (git pull + ./install.sh -y [--backup]) into a tailable log ───
 if action == 'update':
     # Docker: a container can't replace its own image. Update is a host operation
     # (docker load + docker compose up); refuse here and let the UI show the host command.
@@ -1835,16 +1835,16 @@ if action == 'update':
     if not isinstance(backup, bool):
         print(json.dumps({'success': False, 'error': 'backup must be true or false'}))
         sys.exit(0)
-    url = 'https://github.com/aliaydemir/lldpq-src.git'
-    # Stage the runner + log in ~/.lldpq-state, NOT inside lldpq_dir: install.sh wipes/
-    # replaces the lldpq dir during an update (that's why it preserves data), which would
+    url = 'https://github.com/aliaydemir/nfa-src.git'
+    # Stage the runner + log in ~/.nfa-state, NOT inside nfa_dir: install.sh wipes/
+    # replaces the nfa dir during an update (that's why it preserves data), which would
     # delete the log mid-run. A dedicated hidden dir in HOME survives the install and keeps
     # the home directory tidy.
-    home_dir = os.path.expanduser('~' + lldpq_user)
-    state_dir = os.path.join(home_dir, '.lldpq-state')
+    home_dir = os.path.expanduser('~' + nfa_user)
+    state_dir = os.path.join(home_dir, '.nfa-state')
     try:
         prepared = subprocess.run(
-            ['sudo', '-u', lldpq_user, 'mkdir', '-p', state_dir],
+            ['sudo', '-u', nfa_user, 'mkdir', '-p', state_dir],
             capture_output=True, text=True, timeout=10,
         )
         if prepared.returncode != 0:
@@ -1877,22 +1877,22 @@ else
 fi
 cleanup_update_job() { rc=$?; exec 8>"${ACTIVE%.active}.start.lock"; if flock -x 8; then current=$(cat "$ACTIVE/job_id" 2>/dev/null || true); if [ "$current" = "$JOB_ID" ]; then rm -f "$PIDFILE" "$ACTIVE/job_id" "$ACTIVE/created"; rmdir "$ACTIVE" 2>/dev/null || true; fi; fi; trap - EXIT; exit "$rc"; }
 trap cleanup_update_job EXIT
-if [[ -x /usr/local/bin/lldpq-config ]]; then
-    eval "$(/usr/local/bin/lldpq-config 2>/dev/null)" || true
+if [[ -x /usr/local/bin/nfa-config ]]; then
+    eval "$(/usr/local/bin/nfa-config 2>/dev/null)" || true
 fi
-SRC="${LLDPQ_SRC:-}"
-HOMESRC="$HOME/lldpq-src"
+SRC="${NFA_SRC:-}"
+HOMESRC="$HOME/nfa-src"
 URL="__URL__"
 LOG="__LOG__"
 : # log already initialized with the job marker by the reservation transaction
 (
-  echo "=== LLDPq Update $(date) ==="
+  echo "=== NFA Update $(date) ==="
   if [ -n "$SRC" ] && [ -d "$SRC/.git" ]; then
     cd "$SRC" || { echo "ERROR: cannot enter source repo: $SRC"; exit 10; }
   elif [ -d "$HOMESRC/.git" ]; then
     cd "$HOMESRC" || { echo "ERROR: cannot enter source repo: $HOMESRC"; exit 10; }
   else
-    echo "Source repo not found (LLDPQ_SRC=$SRC); cloning $URL -> $HOMESRC"
+    echo "Source repo not found (NFA_SRC=$SRC); cloning $URL -> $HOMESRC"
     rm -rf "$HOMESRC"
     git clone "$URL" "$HOMESRC" || { echo "ERROR: git clone failed"; exit 11; }
     cd "$HOMESRC" || { echo "ERROR: cannot enter cloned source repo"; exit 10; }
@@ -1911,7 +1911,7 @@ LOG="__LOG__"
   exit "$install_rc"
 ) >> "$LOG" 2>&1
 rc=$?
-printf '__LLDPQ_DONE__:%s\\n' "$rc" >> "$LOG"
+printf '__NFA_DONE__:%s\\n' "$rc" >> "$LOG"
 exit "$rc"
 '''
     script = (SCRIPT.replace('__URL__', url)
@@ -1921,7 +1921,7 @@ exit "$rc"
               .replace('__PID__', pid_path)
               .replace('__JOB__', job_id))
     try:
-        w = subprocess.run(['sudo', '-u', lldpq_user, 'tee', script_path],
+        w = subprocess.run(['sudo', '-u', nfa_user, 'tee', script_path],
                            input=script, capture_output=True, text=True, timeout=10)
         if w.returncode != 0:
             release_background_job(state_dir, 'update', job_id)
@@ -1933,11 +1933,11 @@ exit "$rc"
         # cgroup) and gets killed mid-update. A transient unit is cgroup-independent and
         # survives. Fall back to nohup/setsid if systemd-run is unavailable.
         launch = ('if sudo systemd-run --no-block --collect '
-                  '--uid=' + shlex.quote(lldpq_user) + ' '
+                  '--uid=' + shlex.quote(nfa_user) + ' '
                   '--setenv=HOME=' + shlex.quote(home_dir) + ' '
                   '/bin/bash ' + shlex.quote(script_path) + ' 2>/dev/null; then :; '
                   'else nohup setsid /bin/bash ' + shlex.quote(script_path) + ' >/dev/null 2>&1 & fi')
-        launcher = subprocess.Popen(['sudo', '-u', lldpq_user, 'bash', '-c', launch],
+        launcher = subprocess.Popen(['sudo', '-u', nfa_user, 'bash', '-c', launch],
                                     start_new_session=True, stdin=subprocess.DEVNULL,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
@@ -1956,7 +1956,7 @@ exit "$rc"
 
 # ─── Action: Offline Update (apply a source tarball already on the host; no network/GitHub) ───
 if action == 'update-offline':
-    raw_tarball = post_data.get('path') or '/tmp/lldpq-src.tar.gz'
+    raw_tarball = post_data.get('path') or '/tmp/nfa-src.tar.gz'
     if not isinstance(raw_tarball, str):
         print(json.dumps({'success': False, 'error': 'Offline update path must be a string'}))
         sys.exit(0)
@@ -1976,13 +1976,13 @@ if action == 'update-offline':
     # runner script below, so this also prevents shell injection).
     if not re.match(r'^/[A-Za-z0-9._/-]+$', tarball) or '..' in tarball:
         cleanup_uploaded_tarball(tarball)
-        print(json.dumps({'success': False, 'error': 'Enter a simple absolute path like /tmp/lldpq-src.tar.gz (letters, digits, . _ - / only).'}))
+        print(json.dumps({'success': False, 'error': 'Enter a simple absolute path like /tmp/nfa-src.tar.gz (letters, digits, . _ - / only).'}))
         sys.exit(0)
-    home_dir = os.path.expanduser('~' + lldpq_user)
-    state_dir = os.path.join(home_dir, '.lldpq-state')
+    home_dir = os.path.expanduser('~' + nfa_user)
+    state_dir = os.path.join(home_dir, '.nfa-state')
     try:
         prepared = subprocess.run(
-            ['sudo', '-u', lldpq_user, 'mkdir', '-p', state_dir],
+            ['sudo', '-u', nfa_user, 'mkdir', '-p', state_dir],
             capture_output=True, text=True, timeout=10,
         )
         if prepared.returncode != 0:
@@ -2020,16 +2020,16 @@ if [[ "$START_TIME" =~ ^[1-9][0-9]*$ ]]; then
 else
     printf '%s %s\\n' "$JOB_ID" "$$" > "$PIDFILE"
 fi
-cleanup_update_job() { rc=$?; case "${TARBALL:-}" in /tmp/lldpq-upload-src.*.tar.gz) rm -f -- "$TARBALL";; esac; exec 8>"${ACTIVE%.active}.start.lock"; if flock -x 8; then current=$(cat "$ACTIVE/job_id" 2>/dev/null || true); if [ "$current" = "$JOB_ID" ]; then rm -f "$PIDFILE" "$ACTIVE/job_id" "$ACTIVE/created"; rmdir "$ACTIVE" 2>/dev/null || true; fi; fi; trap - EXIT; exit "$rc"; }
+cleanup_update_job() { rc=$?; case "${TARBALL:-}" in /tmp/nfa-upload-src.*.tar.gz) rm -f -- "$TARBALL";; esac; exec 8>"${ACTIVE%.active}.start.lock"; if flock -x 8; then current=$(cat "$ACTIVE/job_id" 2>/dev/null || true); if [ "$current" = "$JOB_ID" ]; then rm -f "$PIDFILE" "$ACTIVE/job_id" "$ACTIVE/created"; rmdir "$ACTIVE" 2>/dev/null || true; fi; fi; trap - EXIT; exit "$rc"; }
 trap cleanup_update_job EXIT
 TARBALL="__TARBALL__"
-DEST="$HOME/lldpq-src"
+DEST="$HOME/nfa-src"
 LOG="__LOG__"
 : # log already initialized with the job marker by the reservation transaction
 (
   TMP=""
   trap '[ -z "$TMP" ] || rm -rf "$TMP"' EXIT
-  echo "=== LLDPq Offline Update $(date) ==="
+  echo "=== NFA Offline Update $(date) ==="
   echo "--- tarball: $TARBALL ---"
   if [ ! -f "$TARBALL" ]; then echo "ERROR: tarball not found (or not readable by $(whoami)): $TARBALL"; exit 1; fi
   TMP="$(mktemp -d)"
@@ -2125,13 +2125,13 @@ PYSAFE
   fi
   chmod +x ./install.sh 2>/dev/null
   echo "--- ./install.sh -y __BACKUP__ (offline) ---"
-  LLDPQ_OFFLINE_UPDATE=1 ./install.sh -y __BACKUP__ 2>&1
+  NFA_OFFLINE_UPDATE=1 ./install.sh -y __BACKUP__ 2>&1
   install_rc=$?
   echo "--- install finished (exit $install_rc) ---"
   exit "$install_rc"
 ) >> "$LOG" 2>&1
 rc=$?
-printf '__LLDPQ_DONE__:%s\\n' "$rc" >> "$LOG"
+printf '__NFA_DONE__:%s\\n' "$rc" >> "$LOG"
 exit "$rc"
 '''
     script = (SCRIPT.replace('__TARBALL__', tarball)
@@ -2141,7 +2141,7 @@ exit "$rc"
               .replace('__PID__', pid_path)
               .replace('__JOB__', job_id))
     try:
-        w = subprocess.run(['sudo', '-u', lldpq_user, 'tee', script_path],
+        w = subprocess.run(['sudo', '-u', nfa_user, 'tee', script_path],
                            input=script, capture_output=True, text=True, timeout=10)
         if w.returncode != 0:
             release_background_job(state_dir, 'update', job_id)
@@ -2149,11 +2149,11 @@ exit "$rc"
             print(json.dumps({'success': False, 'error': 'Could not stage update script'}))
             sys.exit(0)
         launch = ('if sudo systemd-run --no-block --collect '
-                  '--uid=' + shlex.quote(lldpq_user) + ' '
+                  '--uid=' + shlex.quote(nfa_user) + ' '
                   '--setenv=HOME=' + shlex.quote(home_dir) + ' '
                   '/bin/bash ' + shlex.quote(script_path) + ' 2>/dev/null; then :; '
                   'else nohup setsid /bin/bash ' + shlex.quote(script_path) + ' >/dev/null 2>&1 & fi')
-        launcher = subprocess.Popen(['sudo', '-u', lldpq_user, 'bash', '-c', launch],
+        launcher = subprocess.Popen(['sudo', '-u', nfa_user, 'bash', '-c', launch],
                                     start_new_session=True, stdin=subprocess.DEVNULL,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
@@ -2177,13 +2177,13 @@ exit "$rc"
 
 # ─── Action: Tail the update log started by action=update ───
 if action == 'update-log':
-    state_dir = os.path.join(os.path.expanduser('~' + lldpq_user), '.lldpq-state')
+    state_dir = os.path.join(os.path.expanduser('~' + nfa_user), '.nfa-state')
     log_path = os.path.join(state_dir, 'update.log')
     active_path = os.path.join(state_dir, 'update.active')
     pid_path = os.path.join(state_dir, 'update.pid')
     content = ''
     try:
-        r = subprocess.run(['sudo', '-u', lldpq_user, 'cat', log_path],
+        r = subprocess.run(['sudo', '-u', nfa_user, 'cat', log_path],
                            capture_output=True, text=True, timeout=10)
         if r.returncode == 0:
             content = r.stdout
@@ -2207,18 +2207,18 @@ if action == 'update-log':
 def cron_command(parts):
     """Command token of a system-crontab line: first token after the user
     field that is not a NAME=value environment assignment (install.sh may
-    prefix the command with env vars, e.g. LLDPQ_MONITOR_LOCK_WAIT_SECONDS)."""
+    prefix the command with env vars, e.g. NFA_MONITOR_LOCK_WAIT_SECONDS)."""
     for tok in parts[6:]:
         if '=' not in tok:
             return tok
     return ''
 
 
-# ─── Action: Read cron schedules for lldpq (auto-run) and get-conf (config collection) ───
+# ─── Action: Read cron schedules for nfa (auto-run) and get-conf (config collection) ───
 if action == 'get-schedules':
     ensure_configuration_lock()
-    cron_file = '/etc/cron.d/lldpq' if os.path.exists('/etc/cron.d/lldpq') else '/etc/crontab'
-    lldpq_expr = ''
+    cron_file = '/etc/cron.d/nfa' if os.path.exists('/etc/cron.d/nfa') else '/etc/crontab'
+    nfa_expr = ''
     getconf_expr = ''
     try:
         with open(cron_file) as f:
@@ -2226,8 +2226,8 @@ if action == 'get-schedules':
                 if line.lstrip().startswith('#'):
                     continue
                 parts = line.split()
-                if len(parts) >= 7 and cron_command(parts) == '/usr/local/bin/lldpq':
-                    lldpq_expr = ' '.join(parts[:5])
+                if len(parts) >= 7 and cron_command(parts) == '/usr/local/bin/nfa':
+                    nfa_expr = ' '.join(parts[:5])
                 elif len(parts) >= 7 and cron_command(parts) == '/usr/local/bin/get-conf':
                     getconf_expr = ' '.join(parts[:5])
     except Exception:
@@ -2244,54 +2244,54 @@ if action == 'get-schedules':
         return 24 if e == '0 0 * * *' else None
 
     print(json.dumps({'success': True, 'cron_file': cron_file,
-                      'lldpq_minutes': _mins(lldpq_expr), 'lldpq_cron': lldpq_expr,
+                      'nfa_minutes': _mins(nfa_expr), 'nfa_cron': nfa_expr,
                       'getconf_hours': _hours(getconf_expr), 'getconf_cron': getconf_expr}))
     sys.exit(0)
 
-# ─── Action: Change cron schedules (presets only) + persist to lldpq.conf ───
+# ─── Action: Change cron schedules (presets only) + persist to nfa.conf ───
 if action == 'set-schedules':
     ensure_configuration_lock()
-    LLDPQ_PRESETS = {5: '*/5 * * * *', 10: '*/10 * * * *', 15: '*/15 * * * *', 20: '*/20 * * * *', 30: '*/30 * * * *'}
+    NFA_PRESETS = {5: '*/5 * * * *', 10: '*/10 * * * *', 15: '*/15 * * * *', 20: '*/20 * * * *', 30: '*/30 * * * *'}
     GETCONF_PRESETS = {6: '0 */6 * * *', 12: '0 */12 * * *', 24: '0 0 * * *'}
     try:
-        mins = int(post_data.get('lldpq_minutes'))
+        mins = int(post_data.get('nfa_minutes'))
         hours = int(post_data.get('getconf_hours'))
     except Exception:
         print(json.dumps({'success': False, 'error': 'Invalid interval'}))
         sys.exit(0)
-    if mins not in LLDPQ_PRESETS or hours not in GETCONF_PRESETS:
+    if mins not in NFA_PRESETS or hours not in GETCONF_PRESETS:
         print(json.dumps({'success': False, 'error': 'Unsupported interval'}))
         sys.exit(0)
-    lldpq_cron = LLDPQ_PRESETS[mins]
+    nfa_cron = NFA_PRESETS[mins]
     getconf_cron = GETCONF_PRESETS[hours]
-    if not valid_cron_schedule(lldpq_cron) or not valid_cron_schedule(getconf_cron):
+    if not valid_cron_schedule(nfa_cron) or not valid_cron_schedule(getconf_cron):
         print(json.dumps({'success': False, 'error': 'Generated cron schedule failed validation'}))
         sys.exit(0)
-    cron_file = '/etc/cron.d/lldpq' if os.path.exists('/etc/cron.d/lldpq') else '/etc/crontab'
+    cron_file = '/etc/cron.d/nfa' if os.path.exists('/etc/cron.d/nfa') else '/etc/crontab'
     try:
         with open(cron_file) as f:
             orig = f.readlines()
     except Exception as e:
         print(json.dumps({'success': False, 'error': 'Cannot read ' + cron_file + ': ' + str(e)}))
         sys.exit(0)
-    # Rebuild only the lldpq + get-conf lines (preserve every other line byte-for-byte).
+    # Rebuild only the nfa + get-conf lines (preserve every other line byte-for-byte).
     out = []
-    found_lldpq = False
+    found_nfa = False
     found_getconf = False
     for line in orig:
         parts = line.split()
-        if (not line.lstrip().startswith('#')) and len(parts) >= 7 and cron_command(parts) == '/usr/local/bin/lldpq':
-            out.append(lldpq_cron + ' ' + ' '.join(parts[5:]) + '\n')
-            found_lldpq = True
+        if (not line.lstrip().startswith('#')) and len(parts) >= 7 and cron_command(parts) == '/usr/local/bin/nfa':
+            out.append(nfa_cron + ' ' + ' '.join(parts[5:]) + '\n')
+            found_nfa = True
         elif (not line.lstrip().startswith('#')) and len(parts) >= 7 and cron_command(parts) == '/usr/local/bin/get-conf':
             out.append(getconf_cron + ' ' + ' '.join(parts[5:]) + '\n')
             found_getconf = True
         else:
             out.append(line)
-    if not found_lldpq or not found_getconf:
+    if not found_nfa or not found_getconf:
         missing = []
-        if not found_lldpq:
-            missing.append('/usr/local/bin/lldpq')
+        if not found_nfa:
+            missing.append('/usr/local/bin/nfa')
         if not found_getconf:
             missing.append('/usr/local/bin/get-conf')
         print(json.dumps({
@@ -2312,12 +2312,12 @@ if action == 'set-schedules':
             print(json.dumps({'success': False, 'error': error}))
             sys.exit(0)
         conf_status = write_conf({
-            'LLDPQ_CRON': lldpq_cron,
+            'NFA_CRON': nfa_cron,
             'GETCONF_CRON': getconf_cron,
         })
         if conf_status is not True:
             if conf_status is False:
-                # /etc/lldpq.conf was safely restored to the old schedule, so
+                # /etc/nfa.conf was safely restored to the old schedule, so
                 # roll the live cron back too to keep the two in sync.
                 rolled_back = install_text_as_root(
                     ''.join(orig), cron_file, '.cron.rollback.tmp', '644'
@@ -2326,16 +2326,16 @@ if action == 'set-schedules':
                          if rolled_back else
                          'Cron updated but config persistence failed, and automatic cron rollback failed')
             else:
-                # conf_status is None: /etc/lldpq.conf may already hold the NEW
+                # conf_status is None: /etc/nfa.conf may already hold the NEW
                 # schedule. Leave the live cron on the new schedule so the two
                 # stay consistent instead of re-introducing a cron/conf split
                 # that the next install.sh would silently resolve toward conf.
                 error = ('Schedule applied to cron but config persistence was uncertain; '
-                         'the live cron was left on the new schedule to match /etc/lldpq.conf. '
+                         'the live cron was left on the new schedule to match /etc/nfa.conf. '
                          'Run install.sh to reconcile if needed.')
             print(json.dumps({'success': False, 'error': error}))
             sys.exit(0)
-        print(json.dumps({'success': True, 'lldpq_cron': lldpq_cron, 'getconf_cron': getconf_cron}))
+        print(json.dumps({'success': True, 'nfa_cron': nfa_cron, 'getconf_cron': getconf_cron}))
     except Exception as e:
         print(json.dumps({'success': False, 'error': str(e)}))
     sys.exit(0)
@@ -2343,7 +2343,7 @@ if action == 'set-schedules':
 # ─── Action: Read notifications.yaml (Slack/alerting config) ───
 if action == 'get-notifications':
     import yaml
-    notif_yaml = os.path.join(lldpq_dir, 'notifications.yaml')
+    notif_yaml = os.path.join(nfa_dir, 'notifications.yaml')
     snapshot = service_safe_read(notif_yaml)
     if not snapshot.get('success'):
         print(json.dumps({'success': False,
@@ -2387,7 +2387,7 @@ if action == 'get-notifications':
         'server_url': n.get('server_url', '') or '',
         'slack_enabled': bool(slack.get('enabled', False)),
         'webhook': slack.get('webhook', '') or '',
-        'channel': slack.get('channel', '#lldpq') or '#lldpq',
+        'channel': slack.get('channel', '#nfa') or '#nfa',
         'mode': strat.get('mode', 'summary') or 'summary',
         'min_interval': freq.get('min_interval_minutes', 30),
         't_hardware': bool(at.get('hardware_alerts', True)),
@@ -2411,7 +2411,7 @@ if action == 'get-notifications':
 
 # ─── Action: Write notifications.yaml (preserve unrelated keys; UI-managed) ───
 if action == 'set-notifications':
-    notif_yaml = os.path.join(lldpq_dir, 'notifications.yaml')
+    notif_yaml = os.path.join(nfa_dir, 'notifications.yaml')
     expected_revision = post_data.get('expected_revision', post_data.get('revision'))
     if expected_revision is not None and not isinstance(expected_revision, str):
         print(json.dumps({'success': False, 'error': 'revision must be a string'}))
@@ -2435,7 +2435,7 @@ if action == 'test-alert':
         try:
             import yaml
             notification_snapshot = service_safe_read(
-                os.path.join(lldpq_dir, 'notifications.yaml')
+                os.path.join(nfa_dir, 'notifications.yaml')
             )
             if not notification_snapshot.get('success'):
                 raise RuntimeError(notification_snapshot.get('error', 'safe read failed'))
@@ -2447,7 +2447,7 @@ if action == 'test-alert':
         print(json.dumps({'success': False, 'error': 'Enter a valid Slack webhook URL (https://hooks.slack.com/…) first.'}))
         sys.exit(0)
     import urllib.request
-    payload = {'text': ':white_check_mark: LLDPq test alert — your Slack webhook is working.'}
+    payload = {'text': ':white_check_mark: NFA test alert — your Slack webhook is working.'}
     if channel:
         payload['channel'] = channel
     try:
@@ -2470,10 +2470,10 @@ if action == 'backup-export':
     if not isinstance(include_key, bool):
         print(json.dumps({'success': False, 'error': 'include_key must be true or false'}))
         sys.exit(0)
-    wanted = [('devices.yaml', lldpq_dir), ('tracking.yaml', lldpq_dir),
-              ('bmc.yaml', lldpq_dir),
-              ('topology.dot', lldpq_dir),
-              ('topology_config.yaml', lldpq_dir), ('notifications.yaml', lldpq_dir),
+    wanted = [('devices.yaml', nfa_dir), ('tracking.yaml', nfa_dir),
+              ('bmc.yaml', nfa_dir),
+              ('topology.dot', nfa_dir),
+              ('topology_config.yaml', nfa_dir), ('notifications.yaml', nfa_dir),
               ('display-aliases.json', web_root)]
     buf = io.BytesIO()
     added = []
@@ -2484,13 +2484,13 @@ if action == 'backup-export':
         ensure_backup_locks()
         if include_key:
             ensure_ssh_key_lock()
-        backup_tools = load_backup_import_helper('lldpq_backup_tools')
+        backup_tools = load_backup_import_helper('nfa_backup_tools')
         # Native and Docker installs intentionally expose several config files
         # through symlinks. Read their resolved bytes under a managed root and
         # create regular tar members; path-based archive insertion would preserve
         # the link itself and produce a bundle the fail-closed importer rejects.
         config_files = backup_tools.collect_managed_config_files(
-            wanted, (lldpq_dir, web_root)
+            wanted, (nfa_dir, web_root)
         )
         with tarfile.open(fileobj=buf, mode='w:gz') as tar:
             for fn, content in config_files:
@@ -2512,7 +2512,7 @@ if action == 'backup-export':
                 # reject during restore. This catches hand-edited/legacy drift
                 # across every managed config, not only display aliases.
                 backup_tools.validate_config_for_bundle(
-                    fn, content, lldpq_dir=lldpq_dir
+                    fn, content, nfa_dir=nfa_dir
                 )
                 if fn == 'display-aliases.json':
                     try:
@@ -2540,11 +2540,11 @@ if action == 'backup-export':
             # restore reach the switches immediately (true "move to another host" bundle).
             if include_key:
                 for key_name in ('id_ed25519', 'id_rsa'):
-                    kp = os.path.expanduser('~%s/.ssh/%s' % (lldpq_user, key_name))
-                    r = subprocess.run(['sudo', '-u', lldpq_user, 'cat', kp], capture_output=True, timeout=5)
+                    kp = os.path.expanduser('~%s/.ssh/%s' % (nfa_user, key_name))
+                    r = subprocess.run(['sudo', '-u', nfa_user, 'cat', kp], capture_output=True, timeout=5)
                     if r.returncode == 0 and b'PRIVATE KEY' in r.stdout:
                         derived = subprocess.run(
-                            ['sudo', '-u', lldpq_user, 'ssh-keygen', '-y', '-f', kp],
+                            ['sudo', '-u', nfa_user, 'ssh-keygen', '-y', '-f', kp],
                             capture_output=True, timeout=10
                         )
                         if derived.returncode != 0 or not derived.stdout.strip():
@@ -2568,26 +2568,26 @@ if action == 'backup-export':
                     raise RuntimeError(
                         'No collector private key (id_ed25519 or id_rsa) was found to '
                         'include; generate or import a key in the SSH Keys step first.')
-            # Portable preferences from /etc/lldpq.conf: ONLY tunable knobs (schedules, parallelism,
-            # toggles, AI provider/model). Deliberately excludes host paths/identity (LLDPQ_DIR,
-            # LLDPQ_USER, WEB_ROOT, *_DIR, DHCP_*, DISCOVERY_RANGE) and secrets (AI_API_KEY).
-            PREF_KEYS = LLDPQ_PREF_KEYS
+            # Portable preferences from /etc/nfa.conf: ONLY tunable knobs (schedules, parallelism,
+            # toggles, AI provider/model). Deliberately excludes host paths/identity (NFA_DIR,
+            # NFA_USER, WEB_ROOT, *_DIR, DHCP_*, DISCOVERY_RANGE) and secrets (AI_API_KEY).
+            PREF_KEYS = NFA_PREF_KEYS
             ensure_configuration_lock()
             try:
-                conf_lines = open('/etc/lldpq.conf').read().splitlines()
+                conf_lines = open('/etc/nfa.conf').read().splitlines()
             except Exception:
                 conf_lines = []
             pref_lines = [s.strip() for s in conf_lines
                           if s.strip() and not s.strip().startswith('#') and '=' in s
                           and s.split('=', 1)[0].strip() in PREF_KEYS]
             if pref_lines:
-                pdata = ('# LLDPq portable preferences — schedules / parallelism / toggles.\n'
+                pdata = ('# NFA portable preferences — schedules / parallelism / toggles.\n'
                          '# No host paths, no secrets. Re-applied by key on restore.\n'
                          + '\n'.join(pref_lines) + '\n').encode()
                 backup_tools.add_regular_tar_member(
-                    tar, 'prefs/lldpq.conf', pdata, mode=0o600
+                    tar, 'prefs/nfa.conf', pdata, mode=0o600
                 )
-                added.append('prefs/lldpq.conf')
+                added.append('prefs/nfa.conf')
     except Exception as e:
         print(json.dumps({'success': False, 'error': 'Bundle failed: ' + str(e)}))
         sys.exit(0)
@@ -2595,7 +2595,7 @@ if action == 'backup-export':
         print(json.dumps({'success': False,
                           'error': ' '.join(['No config files found to back up.'] + left_out)}))
         sys.exit(0)
-    name = ('lldpq-backup-%s.tar.gz' if has_key else 'lldpq-config-%s.tar.gz') % _t.strftime('%Y%m%d-%H%M%S')
+    name = ('nfa-backup-%s.tar.gz' if has_key else 'nfa-config-%s.tar.gz') % _t.strftime('%Y%m%d-%H%M%S')
     print(json.dumps({'success': True, 'filename': name, 'files': added, 'has_key': has_key,
                       'sensitive': bool(sensitive_files), 'sensitive_files': sensitive_files,
                       'warnings': left_out,
@@ -2610,10 +2610,10 @@ if action == 'backup-import':
         print(json.dumps({'success': False, 'error': 'No file data'}))
         sys.exit(0)
     try:
-        importer = load_backup_import_helper('lldpq_backup_import')
+        importer = load_backup_import_helper('nfa_backup_import')
         result = importer.restore_bundle(
-            b64, lldpq_user=lldpq_user, lldpq_dir=lldpq_dir, web_root=web_root,
-            pref_keys=LLDPQ_PREF_KEYS, validate_cron=valid_cron_schedule,
+            b64, nfa_user=nfa_user, nfa_dir=nfa_dir, web_root=web_root,
+            pref_keys=NFA_PREF_KEYS, validate_cron=valid_cron_schedule,
             acquire_lock=ensure_restore_locks,
         )
     except Exception as exc:
@@ -2635,9 +2635,9 @@ if action == 'get-maintenance':
         # printing a usable total; only an empty failure is a dead probe.
         return out if (r.returncode == 0 or out) else None
     probe_failed = False
-    mr = os.path.join(lldpq_dir, 'monitor-results')
+    mr = os.path.join(nfa_dir, 'monitor-results')
     # monitor-results is group-readable by www-data ($USER:www-data, 775/664), so du runs directly
-    # as the CGI user. (Going through `sudo -u LLDPQ_USER du` fails: du is not in the sudoers
+    # as the CGI user. (Going through `sudo -u NFA_USER du` fails: du is not in the sudoers
     # whitelist, which only allows bash/ssh/tee/etc.)
     mon_mb = 0
     if os.path.isdir(mr):
@@ -2649,8 +2649,8 @@ if action == 'get-maintenance':
             # for a probe that never answered.
             mon_mb = None
             probe_failed = True
-    info = _run(['sudo', '-n', '-u', lldpq_user, '/usr/bin/bash', '-c',
-                 'shopt -s nullglob; f=(); for d in ~/lldpq-backup-*; do '
+    info = _run(['sudo', '-n', '-u', nfa_user, '/usr/bin/bash', '-c',
+                 'shopt -s nullglob; f=(); for d in ~/nfa-backup-*; do '
                  '[ -d "$d" ] && [ -s "$d/COMPLETE" ] && f+=("$d"); done; '
                  'echo -n "${#f[@]} "; if [ ${#f[@]} -gt 0 ]; then '
                  'du -scm "${f[@]}" 2>/dev/null | tail -1 | cut -f1; else echo 0; fi'])
@@ -2662,7 +2662,7 @@ if action == 'get-maintenance':
         bk_count = None
         bk_mb = None
         probe_failed = True
-    disk = _run(['bash', '-c', 'df -h ' + shlex.quote(lldpq_dir) +
+    disk = _run(['bash', '-c', 'df -h ' + shlex.quote(nfa_dir) +
                  " | tail -1 | awk '{print $4\" free of \"$2\" (\"$5\" used)\"}'"])
     if not disk:
         disk = None
@@ -2672,16 +2672,16 @@ if action == 'get-maintenance':
                       'probe_failed': probe_failed}))
     sys.exit(0)
 
-# ─── Action: Purge old update backups (~/lldpq-backup-*) — safe, service-user owned only ───
+# ─── Action: Purge old update backups (~/nfa-backup-*) — safe, service-user owned only ───
 if action == 'purge-data':
     if post_data.get('target') != 'update_backups':
         print(json.dumps({'success': False, 'error': 'Unknown purge target'}))
         sys.exit(0)
     try:
-        r = subprocess.run(['sudo', '-n', '-u', lldpq_user, '/usr/bin/bash', '-c',
-                            'set -o pipefail; state="$HOME/.lldpq-state"; if [ -d "$state/update.active" ]; then '
+        r = subprocess.run(['sudo', '-n', '-u', nfa_user, '/usr/bin/bash', '-c',
+                            'set -o pipefail; state="$HOME/.nfa-state"; if [ -d "$state/update.active" ]; then '
                             'echo "ACTIVE"; exit 75; fi; shopt -s nullglob; f=(); '
-                            'for d in ~/lldpq-backup-*; do [ -d "$d" ] && [ -s "$d/COMPLETE" ] && f+=("$d"); done; '
+                            'for d in ~/nfa-backup-*; do [ -d "$d" ] && [ -s "$d/COMPLETE" ] && f+=("$d"); done; '
                             'n=${#f[@]}; m=0; if [ $n -gt 0 ]; then '
                             'm=$(du -scm "${f[@]}" 2>/dev/null | tail -1 | cut -f1) || exit 2; '
                             'rm -rf -- "${f[@]}" || exit 3; fi; echo "$n ${m:-0}"'],
@@ -2735,7 +2735,7 @@ except ValueError as exc:
     sys.exit(0)
 
 # Ensure SSH key exists
-ssh_key_path, key_generated, key_error = ensure_ssh_key(lldpq_user)
+ssh_key_path, key_generated, key_error = ensure_ssh_key(nfa_user)
 if key_error:
     print(json.dumps({'success': False, 'error': f'SSH key error: {key_error}'}))
     sys.exit(0)
@@ -2746,7 +2746,7 @@ release_configuration_lock()
 results = []
 with ThreadPoolExecutor(max_workers=20) as executor:
     futures = {
-        executor.submit(setup_device, device, password, ssh_key_path, lldpq_user): device
+        executor.submit(setup_device, device, password, ssh_key_path, nfa_user): device
         for device in all_devices
     }
     for future in as_completed(futures):

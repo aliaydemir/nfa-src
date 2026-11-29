@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# LLDPq Uninstaller — removes everything install.sh sets up
+# NFA Uninstaller — removes everything install.sh sets up
 #
 # Usage:
 #   ./uninstall.sh            # interactive (requires exact UNINSTALL confirmation)
@@ -7,62 +7,62 @@
 #   ./uninstall.sh --dry-run  # show what would be removed, do nothing
 #   ./uninstall.sh --keep-data  # retain six Setup configs + selected runtime/history
 #   ./uninstall.sh --force-partial # also remove an unrecognized partial install tree
-#   ./uninstall.sh --remove-source # also remove the provenance-bound LLDPQ_SRC checkout
+#   ./uninstall.sh --remove-source # also remove the provenance-bound NFA_SRC checkout
 #   ./uninstall.sh --remove-nginx  # also remove nginx + fcgiwrap packages
 #   ./uninstall.sh --remove-docker # also remove Docker packages and data
 #   ./uninstall.sh --remove-dhcp   # also remove isc-dhcp-server package/config
 #   ./uninstall.sh --yes --remove-source --remove-nginx --remove-dhcp --remove-docker
-#                              # full LLDPq + explicitly selected host packages/data
+#                              # full NFA + explicitly selected host packages/data
 #
 # What it removes:
-#   - LLDPq cron entries (/etc/crontab + /etc/cron.d/lldpq)
-#   - lldpq-trigger daemon process
+#   - NFA cron entries (/etc/crontab + /etc/cron.d/nfa)
+#   - nfa-trigger daemon process
 #   - Console PTY bridge systemd service
 #   - retained-import recovery systemd service + path watcher
 #   - root-owned backup/import helper and validated native recovery remnants
-#   - /usr/local/bin/{lldpq, lldpq-config, lldpq-trigger, lldpq-ai-analyze, zzh, pping, send-cmd, get-conf}
+#   - /usr/local/bin/{nfa, nfa-config, nfa-trigger, nfa-ai-analyze, zzh, pping, send-cmd, get-conf}
 #   - /var/www/html web content (nginx + fcgiwrap site removed)
-#   - $LLDPQ_INSTALL_DIR (default ~/lldpq)
-#   - /etc/lldpq.conf, /etc/lldpq.conf.lock, /etc/lldpq-users.conf
-#   - /var/lib/lldpq, /var/log/lldpq and the service user's ~/.lldpq-state
-#   - fixed LLDPq/Ansible CGI /tmp state, locks and console-audit fallback log
-#   - /etc/lldpq-source.json after a complete recognized uninstall
-#     (and, with --remove-source, its bound LLDPQ_SRC)
-#   - /etc/sudoers.d/{www-data-lldpq, www-data-provision}
-#   - /etc/nginx/sites-{available,enabled}/lldpq + reload nginx
-#   - LLDPq DHCP config markers (does NOT touch dhcp service itself unless --remove-dhcp)
+#   - $NFA_INSTALL_DIR (default ~/nfa)
+#   - /etc/nfa.conf, /etc/nfa.conf.lock, /etc/nfa-users.conf
+#   - /var/lib/nfa, /var/log/nfa and the service user's ~/.nfa-state
+#   - fixed NFA/Ansible CGI /tmp state, locks and console-audit fallback log
+#   - /etc/nfa-source.json after a complete recognized uninstall
+#     (and, with --remove-source, its bound NFA_SRC)
+#   - /etc/sudoers.d/{www-data-nfa, www-data-provision}
+#   - /etc/nginx/sites-{available,enabled}/nfa + reload nginx
+#   - NFA DHCP config markers (does NOT touch dhcp service itself unless --remove-dhcp)
 #   - Telemetry docker stack + volumes (always)
-#   - User www-data from $LLDPQ_USER group (best effort)
+#   - User www-data from $NFA_USER group (best effort)
 
 set -u
 set -o pipefail
 
-LLDPQ_BACKUP_IMPORT_HELPER="/usr/local/libexec/lldpq-backup-import.py"
-LLDPQ_AUTH_USERS_HELPER="/usr/local/libexec/lldpq-auth-users.py"
-LLDPQ_UPDATE_RECOVERY_HELPER="/usr/local/libexec/lldpq-update-recovery.py"
-LLDPQ_UNINSTALL_HELPER="/usr/local/libexec/lldpq-uninstall.sh"
-LLDPQ_UNINSTALL_GATEWAY="/usr/local/libexec/lldpq-uninstall-web.py"
-LLDPQ_UNINSTALL_SUDOERS="/etc/sudoers.d/www-data-lldpq-uninstall"
-LLDPQ_UNINSTALL_RUN_DIR="/run/lldpq-uninstall"
-LLDPQ_LIFECYCLE_LOCK="/etc/lldpq.lifecycle.lock"
-LLDPQ_UNINSTALL_ACTIVE_MARKER="/run/lldpq-uninstall.active"
-LLDPQ_SOURCE_PROVENANCE="/etc/lldpq-source.json"
-LLDPQ_UNINSTALL_JOB_ID="${LLDPQ_UNINSTALL_JOB_ID:-}"
-LLDPQ_UPDATE_RECOVERY_SERVICE="/etc/systemd/system/lldpq-update-recovery.service"
-LLDPQ_UPDATE_RECOVERY_STATE="/var/lib/lldpq/update-rollback"
-LLDPQ_UPDATE_RECOVERY_MARKER="$LLDPQ_UPDATE_RECOVERY_STATE/active.json"
+NFA_BACKUP_IMPORT_HELPER="/usr/local/libexec/nfa-backup-import.py"
+NFA_AUTH_USERS_HELPER="/usr/local/libexec/nfa-auth-users.py"
+NFA_UPDATE_RECOVERY_HELPER="/usr/local/libexec/nfa-update-recovery.py"
+NFA_UNINSTALL_HELPER="/usr/local/libexec/nfa-uninstall.sh"
+NFA_UNINSTALL_GATEWAY="/usr/local/libexec/nfa-uninstall-web.py"
+NFA_UNINSTALL_SUDOERS="/etc/sudoers.d/www-data-nfa-uninstall"
+NFA_UNINSTALL_RUN_DIR="/run/nfa-uninstall"
+NFA_LIFECYCLE_LOCK="/etc/nfa.lifecycle.lock"
+NFA_UNINSTALL_ACTIVE_MARKER="/run/nfa-uninstall.active"
+NFA_SOURCE_PROVENANCE="/etc/nfa-source.json"
+NFA_UNINSTALL_JOB_ID="${NFA_UNINSTALL_JOB_ID:-}"
+NFA_UPDATE_RECOVERY_SERVICE="/etc/systemd/system/nfa-update-recovery.service"
+NFA_UPDATE_RECOVERY_STATE="/var/lib/nfa/update-rollback"
+NFA_UPDATE_RECOVERY_MARKER="$NFA_UPDATE_RECOVERY_STATE/active.json"
 UNINSTALL_UPDATE_LOCK_FD=""
 UNINSTALL_CONFIG_COLLECTION_LOCK_FD=""
 UNINSTALL_UPDATE_LOCK_PATH=""
 
-if [[ -n "$LLDPQ_UNINSTALL_JOB_ID" && \
-      ! "$LLDPQ_UNINSTALL_JOB_ID" =~ ^[a-f0-9]{32}$ ]]; then
-    echo "Refusing invalid LLDPQ_UNINSTALL_JOB_ID" >&2
+if [[ -n "$NFA_UNINSTALL_JOB_ID" && \
+      ! "$NFA_UNINSTALL_JOB_ID" =~ ^[a-f0-9]{32}$ ]]; then
+    echo "Refusing invalid NFA_UNINSTALL_JOB_ID" >&2
     exit 1
 fi
 
-load_lldpq_uninstall_config() {
-    local config_file="${1:-/etc/lldpq.conf}"
+load_nfa_uninstall_config() {
+    local config_file="${1:-/etc/nfa.conf}"
     local line key raw value
 
     [[ -f "$config_file" ]] || return 0
@@ -72,7 +72,7 @@ load_lldpq_uninstall_config() {
         [[ "$line" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=(.*)$ ]] || continue
         key="${BASH_REMATCH[1]}"
         case "$key" in
-            LLDPQ_DIR|LLDPQ_USER|LLDPQ_SRC|WEB_ROOT|ANSIBLE_DIR|EDITOR_ROOT|PROJECT_DIR) ;;
+            NFA_DIR|NFA_USER|NFA_SRC|WEB_ROOT|ANSIBLE_DIR|EDITOR_ROOT|PROJECT_DIR) ;;
             *) continue ;;
         esac
         raw="${BASH_REMATCH[2]}"
@@ -158,31 +158,31 @@ guard_preserved_source_from_cleanup() {
     local source_path="$1" install_dir="$2" web_root="$3" state_dir="$4"
     local canonical_source canonical_state index
     local -a labels=(
-        "LLDPQ_DIR" "WEB_ROOT" "service .lldpq-state"
-        "private /var/lib/lldpq state" "dedicated /var/log/lldpq logs"
+        "NFA_DIR" "WEB_ROOT" "service .nfa-state"
+        "private /var/lib/nfa state" "dedicated /var/log/nfa logs"
     )
     local -a targets=(
         "$install_dir" "$web_root" "$state_dir"
-        "/var/lib/lldpq" "/var/log/lldpq"
+        "/var/lib/nfa" "/var/log/nfa"
     )
 
     [[ -n "$source_path" ]] || return 0
     if [[ "$source_path" != /* || "$source_path" == *$'\n'* || \
           "$source_path" == *$'\r'* ]]; then
-        echo "Refusing uninstall: configured LLDPQ_SRC is not one safe absolute path: '$source_path'" >&2
+        echo "Refusing uninstall: configured NFA_SRC is not one safe absolute path: '$source_path'" >&2
         return 1
     fi
     canonical_source=$(canonical_path "$source_path") || {
-        echo "Refusing uninstall: configured LLDPQ_SRC could not be canonicalized" >&2
+        echo "Refusing uninstall: configured NFA_SRC could not be canonicalized" >&2
         return 1
     }
     if [[ "$source_path" != "$canonical_source" ]]; then
-        echo "Refusing uninstall: configured LLDPQ_SRC is not canonical: '$source_path'" >&2
-        echo "Repair LLDPQ_SRC to its canonical checkout path before retrying." >&2
+        echo "Refusing uninstall: configured NFA_SRC is not canonical: '$source_path'" >&2
+        echo "Repair NFA_SRC to its canonical checkout path before retrying." >&2
         return 1
     fi
     canonical_state=$(canonical_path "$state_dir") || {
-        echo "Refusing uninstall: service .lldpq-state path could not be canonicalized" >&2
+        echo "Refusing uninstall: service .nfa-state path could not be canonicalized" >&2
         return 1
     }
     targets[2]="$canonical_state"
@@ -193,8 +193,8 @@ guard_preserved_source_from_cleanup() {
 
     for ((index = 0; index < ${#targets[@]}; index++)); do
         if paths_overlap "$canonical_source" "${targets[$index]}"; then
-            echo "Refusing uninstall: LLDPQ_SRC overlaps ${labels[$index]}: $canonical_source" >&2
-            echo "Move the source checkout outside managed LLDPq trees (or repair LLDPQ_SRC) before retrying." >&2
+            echo "Refusing uninstall: NFA_SRC overlaps ${labels[$index]}: $canonical_source" >&2
+            echo "Move the source checkout outside managed NFA trees (or repair NFA_SRC) before retrying." >&2
             return 1
         fi
     done
@@ -207,7 +207,7 @@ source_provenance_operation() {
     local project_dir="$9"
 
     [[ "$action" == "validate" || "$action" == "remove" ]] || return 1
-    sudo python3 - "$action" "$LLDPQ_SOURCE_PROVENANCE" "$source_path" \
+    sudo python3 - "$action" "$NFA_SOURCE_PROVENANCE" "$source_path" \
         "$user" "$user_home" "$install_dir" "$web_root" "$ansible_dir" \
         "$editor_root" "$project_dir" <<'PYTHON_SOURCE_PROVENANCE'
 import json
@@ -332,13 +332,13 @@ def regular_sentinel(root, relative, expected_device, expected_uid):
     try:
         metadata = os.lstat(candidate)
     except OSError:
-        fail("LLDPq source sentinel is missing: " + relative)
+        fail("NFA source sentinel is missing: " + relative)
     if (
         not stat.S_ISREG(metadata.st_mode)
         or metadata.st_dev != expected_device
         or metadata.st_uid != expected_uid
     ):
-        fail("LLDPq source sentinel is unsafe: " + relative)
+        fail("NFA source sentinel is unsafe: " + relative)
 
 
 def directory_sentinel(root, relative, expected_device, expected_uid):
@@ -346,13 +346,13 @@ def directory_sentinel(root, relative, expected_device, expected_uid):
     try:
         metadata = os.lstat(candidate)
     except OSError:
-        fail("LLDPq source sentinel is missing: " + relative)
+        fail("NFA source sentinel is missing: " + relative)
     if (
         not stat.S_ISDIR(metadata.st_mode)
         or metadata.st_dev != expected_device
         or metadata.st_uid != expected_uid
     ):
-        fail("LLDPq source sentinel is unsafe: " + relative)
+        fail("NFA source sentinel is unsafe: " + relative)
 
 
 def validate_context(manifest, configured_source, user, declared_home,
@@ -360,9 +360,9 @@ def validate_context(manifest, configured_source, user, declared_home,
     try:
         account = pwd.getpwnam(user)
     except KeyError:
-        fail("configured LLDPq service account does not exist")
+        fail("configured NFA service account does not exist")
     if account.pw_dir != declared_home:
-        fail("configured LLDPq service-account home changed during uninstall")
+        fail("configured NFA service-account home changed during uninstall")
     home = os.path.normpath(declared_home)
     if (
         not os.path.isabs(home)
@@ -370,13 +370,13 @@ def validate_context(manifest, configured_source, user, declared_home,
         or os.path.realpath(home) != home
         or "\x00" in home
     ):
-        fail("configured LLDPq service-account home is unsafe")
+        fail("configured NFA service-account home is unsafe")
     try:
         home_metadata = os.lstat(home)
     except OSError:
-        fail("configured LLDPq service-account home is unavailable")
+        fail("configured NFA service-account home is unavailable")
     if not stat.S_ISDIR(home_metadata.st_mode) or home_metadata.st_uid != account.pw_uid:
-        fail("configured LLDPq service-account home failed its ownership check")
+        fail("configured NFA service-account home failed its ownership check")
 
     source = manifest["path"]
     if (
@@ -389,12 +389,12 @@ def validate_context(manifest, configured_source, user, declared_home,
     ):
         fail("provenance source path is not one canonical absolute directory")
     if configured_source != source:
-        fail("LLDPQ_SRC no longer exactly matches its root-owned provenance")
+        fail("NFA_SRC no longer exactly matches its root-owned provenance")
     try:
         if os.path.commonpath((home, source)) != home or source == home:
-            fail("LLDPQ_SRC must be a strict descendant of the service-account home")
+            fail("NFA_SRC must be a strict descendant of the service-account home")
     except ValueError:
-        fail("LLDPQ_SRC is outside the service-account home")
+        fail("NFA_SRC is outside the service-account home")
 
     # Source checkout removal must never consume the dedicated lifecycle state,
     # SSH identity, or installer-created top-level backups.  The lexical first-
@@ -402,26 +402,26 @@ def validate_context(manifest, configured_source, user, declared_home,
     # backup path; the safe home listing additionally catches an existing backup
     # symlink whose resolved target overlaps the source checkout.
     for label, candidate in (
-        ("service lifecycle state", os.path.join(home, ".lldpq-state")),
+        ("service lifecycle state", os.path.join(home, ".nfa-state")),
         ("service SSH directory", os.path.join(home, ".ssh")),
     ):
         candidate = os.path.realpath(candidate)
         if overlaps(source, candidate):
-            fail("LLDPQ_SRC overlaps protected " + label + ": " + candidate)
+            fail("NFA_SRC overlaps protected " + label + ": " + candidate)
     relative_source = os.path.relpath(source, home)
     first_component = relative_source.split(os.sep, 1)[0]
-    if first_component.startswith("lldpq-backup-"):
-        fail("LLDPQ_SRC is inside a protected top-level LLDPq backup")
+    if first_component.startswith("nfa-backup-"):
+        fail("NFA_SRC is inside a protected top-level NFA backup")
     try:
         home_entries = os.listdir(home)
     except OSError:
         fail("service-account home could not be listed for backup protection")
     for name in home_entries:
-        if not name.startswith("lldpq-backup-"):
+        if not name.startswith("nfa-backup-"):
             continue
         backup = os.path.realpath(os.path.join(home, name))
         if overlaps(source, backup):
-            fail("LLDPQ_SRC overlaps protected LLDPq backup: " + backup)
+            fail("NFA_SRC overlaps protected NFA backup: " + backup)
 
     for label, raw_path in protected_paths:
         if raw_path in ("", "NoNe"):
@@ -432,11 +432,11 @@ def validate_context(manifest, configured_source, user, declared_home,
             fail("configured " + label + " path is unsafe")
         candidate = os.path.realpath(os.path.normpath(raw_path))
         if overlaps(source, candidate):
-            fail("LLDPQ_SRC overlaps configured " + label + ": " + candidate)
+            fail("NFA_SRC overlaps configured " + label + ": " + candidate)
 
     for point in mount_points():
         if point == source or point.startswith(source + "/"):
-            fail("LLDPQ_SRC contains or is a mount point: " + point)
+            fail("NFA_SRC contains or is a mount point: " + point)
 
     is_git = manifest["git_device"] != 0
     try:
@@ -449,7 +449,7 @@ def validate_context(manifest, configured_source, user, declared_home,
         # selected.  A dangling symlink is not "absent" (lstat succeeds below).
         return account, source, None, is_git, True
     except OSError:
-        fail("provenance-bound LLDPQ_SRC cannot be inspected safely")
+        fail("provenance-bound NFA_SRC cannot be inspected safely")
     if (
         not stat.S_ISDIR(source_metadata.st_mode)
         or source_metadata.st_dev != manifest["device"]
@@ -457,15 +457,15 @@ def validate_context(manifest, configured_source, user, declared_home,
         or source_metadata.st_uid != manifest["uid"]
         or source_metadata.st_uid != account.pw_uid
     ):
-        fail("LLDPQ_SRC identity no longer matches root-owned provenance")
+        fail("NFA_SRC identity no longer matches root-owned provenance")
 
-    for relative in ("lldpq", "html", "bin", "etc"):
+    for relative in ("nfa", "html", "bin", "etc"):
         directory_sentinel(
             source, relative, source_metadata.st_dev, source_metadata.st_uid
         )
     for relative in (
         "install.sh", "uninstall.sh", "README.md", "VERSION",
-        "lldpq/monitor.sh", "html/setup.html", "bin/lldpq-config",
+        "nfa/monitor.sh", "html/setup.html", "bin/nfa-config",
     ):
         regular_sentinel(
             source, relative, source_metadata.st_dev, source_metadata.st_uid
@@ -498,11 +498,11 @@ def validate_context(manifest, configured_source, user, declared_home,
                 fail(".git/worktrees is not a real directory")
             try:
                 if os.listdir(worktrees):
-                    fail("linked Git worktrees are registered; remove them before deleting LLDPQ_SRC")
+                    fail("linked Git worktrees are registered; remove them before deleting NFA_SRC")
             except OSError:
                 fail("linked Git worktree metadata could not be inspected")
     elif os.path.lexists(git_path):
-        fail("non-Git source provenance no longer matches LLDPQ_SRC")
+        fail("non-Git source provenance no longer matches NFA_SRC")
 
     return account, source, source_metadata, is_git, False
 
@@ -525,27 +525,27 @@ def verify_opened(metadata, descriptor_metadata):
 def validate_tree(directory_fd, expected_device, expected_uid, budget):
     for name in os.listdir(directory_fd):
         if name in (".", "..") or "/" in name or "\x00" in name:
-            fail("LLDPQ_SRC contains an invalid directory entry")
+            fail("NFA_SRC contains an invalid directory entry")
         budget[0] += 1
         if budget[0] > 2_000_000:
-            fail("LLDPQ_SRC contains too many entries for bounded removal")
+            fail("NFA_SRC contains too many entries for bounded removal")
         metadata = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
         if metadata.st_dev != expected_device or metadata.st_uid != expected_uid:
-            fail("LLDPQ_SRC contains a cross-device or foreign-owned entry: " + name)
+            fail("NFA_SRC contains a cross-device or foreign-owned entry: " + name)
         if stat.S_ISDIR(metadata.st_mode):
             try:
                 child_fd = open_directory(name, dir_fd=directory_fd)
             except OSError:
-                fail("LLDPQ_SRC directory changed during validation: " + name)
+                fail("NFA_SRC directory changed during validation: " + name)
             try:
                 opened = os.fstat(child_fd)
                 if not verify_opened(metadata, opened):
-                    fail("LLDPQ_SRC directory identity changed during validation: " + name)
+                    fail("NFA_SRC directory identity changed during validation: " + name)
                 validate_tree(child_fd, expected_device, expected_uid, budget)
             finally:
                 os.close(child_fd)
         elif not (stat.S_ISREG(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode)):
-            fail("LLDPQ_SRC contains an unsupported special file: " + name)
+            fail("NFA_SRC contains an unsupported special file: " + name)
 
 
 def remove_tree(directory_fd, expected_device, expected_uid, budget):
@@ -555,10 +555,10 @@ def remove_tree(directory_fd, expected_device, expected_uid, budget):
             break
         for name in names:
             if name in (".", "..") or "/" in name or "\x00" in name:
-                fail("LLDPQ_SRC contains an invalid directory entry")
+                fail("NFA_SRC contains an invalid directory entry")
             budget[0] += 1
             if budget[0] > 2_000_000:
-                fail("LLDPQ_SRC contains too many entries for bounded removal")
+                fail("NFA_SRC contains too many entries for bounded removal")
             try:
                 metadata = os.stat(
                     name, dir_fd=directory_fd, follow_symlinks=False
@@ -566,16 +566,16 @@ def remove_tree(directory_fd, expected_device, expected_uid, budget):
             except FileNotFoundError:
                 continue
             if metadata.st_dev != expected_device or metadata.st_uid != expected_uid:
-                fail("LLDPQ_SRC contains a cross-device or foreign-owned entry: " + name)
+                fail("NFA_SRC contains a cross-device or foreign-owned entry: " + name)
             if stat.S_ISDIR(metadata.st_mode):
                 try:
                     child_fd = open_directory(name, dir_fd=directory_fd)
                 except OSError:
-                    fail("LLDPQ_SRC directory changed while it was opened: " + name)
+                    fail("NFA_SRC directory changed while it was opened: " + name)
                 try:
                     opened = os.fstat(child_fd)
                     if not verify_opened(metadata, opened):
-                        fail("LLDPQ_SRC directory identity changed: " + name)
+                        fail("NFA_SRC directory identity changed: " + name)
                     remove_tree(child_fd, expected_device, expected_uid, budget)
                 finally:
                     os.close(child_fd)
@@ -583,17 +583,17 @@ def remove_tree(directory_fd, expected_device, expected_uid, budget):
                     name, dir_fd=directory_fd, follow_symlinks=False
                 )
                 if (current.st_dev, current.st_ino) != (metadata.st_dev, metadata.st_ino):
-                    fail("LLDPQ_SRC directory was replaced during removal: " + name)
+                    fail("NFA_SRC directory was replaced during removal: " + name)
                 os.rmdir(name, dir_fd=directory_fd)
             elif stat.S_ISREG(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode):
                 current = os.stat(
                     name, dir_fd=directory_fd, follow_symlinks=False
                 )
                 if (current.st_dev, current.st_ino) != (metadata.st_dev, metadata.st_ino):
-                    fail("LLDPQ_SRC entry was replaced during removal: " + name)
+                    fail("NFA_SRC entry was replaced during removal: " + name)
                 os.unlink(name, dir_fd=directory_fd)
             else:
-                fail("LLDPQ_SRC contains an unsupported special file: " + name)
+                fail("NFA_SRC contains an unsupported special file: " + name)
     os.fsync(directory_fd)
 
 
@@ -603,11 +603,11 @@ def open_source_for_guarded_walk(account, source, source_metadata):
     try:
         home_metadata = os.fstat(home_fd)
         if not stat.S_ISDIR(home_metadata.st_mode) or home_metadata.st_uid != account.pw_uid:
-            fail("service-account home changed while opening LLDPQ_SRC")
+            fail("service-account home changed while opening NFA_SRC")
         relative = os.path.relpath(source, account.pw_dir)
         parts = relative.split(os.sep)
         if not parts or any(part in ("", ".", "..") for part in parts):
-            fail("LLDPQ_SRC is not a safe child of the service-account home")
+            fail("NFA_SRC is not a safe child of the service-account home")
         current_fd = home_fd
         parent_fd = None
         source_fd = None
@@ -618,17 +618,17 @@ def open_source_for_guarded_walk(account, source, source_metadata):
                 )
                 child_fd = open_directory(part, dir_fd=current_fd)
             except OSError:
-                fail("LLDPQ_SRC path changed while it was opened")
+                fail("NFA_SRC path changed while it was opened")
             opened = os.fstat(child_fd)
             if not verify_opened(metadata, opened):
                 os.close(child_fd)
-                fail("LLDPQ_SRC path identity changed while it was opened")
+                fail("NFA_SRC path identity changed while it was opened")
             if metadata.st_uid != account.pw_uid:
                 os.close(child_fd)
-                fail("LLDPQ_SRC path contains a foreign-owned directory")
+                fail("NFA_SRC path contains a foreign-owned directory")
             if index < len(parts) - 1 and stat.S_IMODE(metadata.st_mode) & 0o022:
                 os.close(child_fd)
-                fail("LLDPQ_SRC parent directory is group/world writable")
+                fail("NFA_SRC parent directory is group/world writable")
             descriptors.append(child_fd)
             parent_fd = current_fd
             current_fd = child_fd
@@ -637,7 +637,7 @@ def open_source_for_guarded_walk(account, source, source_metadata):
         if (opened_source.st_dev, opened_source.st_ino, opened_source.st_uid) != (
             source_metadata.st_dev, source_metadata.st_ino, source_metadata.st_uid
         ):
-            fail("LLDPQ_SRC root changed during guarded inspection")
+            fail("NFA_SRC root changed during guarded inspection")
         return descriptors, parent_fd, source_fd, parts
     except Exception:
         for descriptor in reversed(descriptors):
@@ -679,13 +679,13 @@ def remove_source(account, source, source_metadata):
         if (current.st_dev, current.st_ino) != (
             source_metadata.st_dev, source_metadata.st_ino
         ):
-            fail("LLDPQ_SRC root was replaced before final removal")
+            fail("NFA_SRC root was replaced before final removal")
         os.rmdir(parts[-1], dir_fd=parent_fd)
         os.fsync(parent_fd)
     finally:
         close_descriptors(descriptors)
     if os.path.lexists(source):
-        fail("LLDPQ_SRC still exists after guarded removal")
+        fail("NFA_SRC still exists after guarded removal")
 
 
 try:
@@ -702,7 +702,7 @@ try:
         user,
         declared_home,
         (
-            ("LLDPQ_DIR", install_dir),
+            ("NFA_DIR", install_dir),
             ("WEB_ROOT", web_root),
             ("ANSIBLE_DIR", ansible_dir),
             ("EDITOR_ROOT", editor_root),
@@ -718,10 +718,10 @@ try:
         remove_source(account, source, source_metadata)
         print("git" if is_git else "non-git")
 except SourceSafetyError as exc:
-    print("Refusing LLDPQ_SRC removal: " + str(exc), file=sys.stderr)
+    print("Refusing NFA_SRC removal: " + str(exc), file=sys.stderr)
     raise SystemExit(1)
 except Exception as exc:
-    print("Refusing LLDPQ_SRC removal: unexpected safety-check failure: " + str(exc), file=sys.stderr)
+    print("Refusing NFA_SRC removal: unexpected safety-check failure: " + str(exc), file=sys.stderr)
     raise SystemExit(1)
 PYTHON_SOURCE_PROVENANCE
 }
@@ -736,33 +736,33 @@ inspect_source_git_state() {
         git) ;;
         non-git|git-absent|non-git-absent) return 0 ;;
         *)
-            echo "Refusing LLDPQ_SRC removal: unsupported source kind" >&2
+            echo "Refusing NFA_SRC removal: unsupported source kind" >&2
             return 1
             ;;
     esac
     git_bin=$(command -v git 2>/dev/null || true)
     [[ -n "$git_bin" && "$git_bin" == /* ]] || {
-        echo "Refusing LLDPQ_SRC removal: git is required to inspect this source checkout" >&2
+        echo "Refusing NFA_SRC removal: git is required to inspect this source checkout" >&2
         return 1
     }
     top=$(sudo -H -u "$user" env GIT_OPTIONAL_LOCKS=0 LC_ALL=C \
         "$git_bin" -C "$source_path" rev-parse --show-toplevel 2>/dev/null) || {
-        echo "Refusing LLDPQ_SRC removal: Git worktree root could not be verified" >&2
+        echo "Refusing NFA_SRC removal: Git worktree root could not be verified" >&2
         return 1
     }
     top=$(canonical_path "$top") || return 1
     [[ "$top" == "$source_path" ]] || {
-        echo "Refusing LLDPQ_SRC removal: Git top-level differs from provenance path" >&2
+        echo "Refusing NFA_SRC removal: Git top-level differs from provenance path" >&2
         return 1
     }
     git_dir=$(sudo -H -u "$user" env GIT_OPTIONAL_LOCKS=0 LC_ALL=C \
         "$git_bin" -C "$source_path" rev-parse --absolute-git-dir 2>/dev/null) || {
-        echo "Refusing LLDPQ_SRC removal: Git metadata directory could not be verified" >&2
+        echo "Refusing NFA_SRC removal: Git metadata directory could not be verified" >&2
         return 1
     }
     git_dir=$(canonical_path "$git_dir") || return 1
     [[ "$git_dir" == "$source_path/.git" ]] || {
-        echo "Refusing LLDPQ_SRC removal: linked/external Git metadata is not supported" >&2
+        echo "Refusing NFA_SRC removal: linked/external Git metadata is not supported" >&2
         return 1
     }
     counts=$(sudo -H -u "$user" env GIT_OPTIONAL_LOCKS=0 LC_ALL=C \
@@ -770,7 +770,7 @@ inspect_source_git_state() {
         --untracked-files=all 2>/dev/null | \
         awk 'length($0) >= 2 { if (substr($0,1,2) == "??") u++; else t++ }
              END { printf "%d %d\n", t+0, u+0 }') || {
-        echo "Refusing LLDPQ_SRC removal: Git dirty/untracked state could not be inspected" >&2
+        echo "Refusing NFA_SRC removal: Git dirty/untracked state could not be inspected" >&2
         return 1
     }
     read -r SOURCE_GIT_TRACKED_CHANGES SOURCE_GIT_UNTRACKED <<< "$counts"
@@ -778,23 +778,23 @@ inspect_source_git_state() {
        "$SOURCE_GIT_UNTRACKED" =~ ^[0-9]+$ ]]
 }
 
-assert_lldpq_install_tree() {
+assert_nfa_install_tree() {
     local path="$1"
     [[ -d "$path" ]] || return 0
     [[ -f "$path/devices.yaml" && -f "$path/monitor.sh" ]] || {
-        echo "Unrecognized or partial LLDPq directory: '$path'" >&2
+        echo "Unrecognized or partial NFA directory: '$path'" >&2
         return 1
     }
 }
 
-filter_legacy_lldpq_crontab() {
+filter_legacy_nfa_crontab() {
     local input_file="$1" output_file="$2" install_dir="$3"
     awk -v install_dir="$install_dir" '
         function owned(line) {
-            return line ~ /\/usr\/local\/bin\/lldpq([[:space:]]|$)/ ||
-                   line ~ /\/usr\/local\/bin\/lldpq-trigger([[:space:]]|$)/ ||
-                   line ~ /\/usr\/local\/bin\/lldpq-ai-analyze([[:space:]]|$)/ ||
-                   line ~ /\/usr\/local\/bin\/lldpq-provision-scheduler([[:space:]]|$)/ ||
+            return line ~ /\/usr\/local\/bin\/nfa([[:space:]]|$)/ ||
+                   line ~ /\/usr\/local\/bin\/nfa-trigger([[:space:]]|$)/ ||
+                   line ~ /\/usr\/local\/bin\/nfa-ai-analyze([[:space:]]|$)/ ||
+                   line ~ /\/usr\/local\/bin\/nfa-provision-scheduler([[:space:]]|$)/ ||
                    line ~ /\/usr\/local\/bin\/get-conf([[:space:]]|$)/ ||
                    index(line, install_dir "/fabric-scan.sh") > 0 ||
                    (index(line, install_dir) > 0 && index(line, "./fabric-scan.sh") > 0) ||
@@ -810,7 +810,7 @@ native_recovery_namespace_present() {
     local user="$1" home state
     home=$(getent passwd "$user" 2>/dev/null | cut -d: -f6)
     [[ -n "$home" && "$home" == /* && "$home" != "/" ]] || return 0
-    state="$home/.lldpq-state"
+    state="$home/.nfa-state"
     [[ ! -L "$state" ]] || return 0
     [[ -d "$state" ]] || return 1
     sudo find -P "$state" -mindepth 1 -maxdepth 1 \
@@ -821,7 +821,7 @@ native_recovery_namespace_present() {
         -print -quit 2>/dev/null | grep -q .
 }
 
-if [[ "${LLDPQ_UNINSTALL_LIB_ONLY:-false}" == "true" ]]; then
+if [[ "${NFA_UNINSTALL_LIB_ONLY:-false}" == "true" ]]; then
     return 0 2>/dev/null || exit 0
 fi
 
@@ -855,6 +855,12 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
+# Uninstall also cleans shared services when the NFA install tree is partial.
+if ! $DRY_RUN && [[ -e /etc/lldpq.conf || -L /etc/lldpq.conf ]]; then
+    echo "[!] Existing LLDPq installation detected at /etc/lldpq.conf. Shared native services must be preserved." >&2
+    exit 1
+fi
+
 # ─── Colors ────────────────────────────────────────────────────────────
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; CYAN='\033[0;36m'; NC='\033[0m'
 
@@ -870,7 +876,7 @@ emit_uninstall_exit_marker() {
         rollback_keep_data_quiesce || true
     fi
     if ! $DRY_RUN; then
-        printf '__LLDPQ_UNINSTALL_DONE__:%s\n' "$rc"
+        printf '__NFA_UNINSTALL_DONE__:%s\n' "$rc"
     fi
     exit "$rc"
 }
@@ -899,7 +905,7 @@ record_cleanup_failure() {
 
 report_cleanup_failures() {
     echo "" >&2
-    echo "[!] LLDPq uninstall is incomplete; mandatory cleanup failures:" >&2
+    echo "[!] NFA uninstall is incomplete; mandatory cleanup failures:" >&2
     local failure
     for failure in "${UNINSTALL_FAILURE_MESSAGES[@]}"; do
         echo "    - $failure" >&2
@@ -928,7 +934,7 @@ verify_absent() {
     done
 }
 
-remove_native_lldpq_state() {
+remove_native_nfa_state() {
     local user="$1"
     local action="remove"
     $DRY_RUN && action="validate"
@@ -970,11 +976,11 @@ def validate_metadata(metadata, account, device, name, *, directory=False):
         stat.S_ISREG(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode)
     )
     if not expected_type:
-        raise RuntimeError("unsupported special entry in .lldpq-state: " + name)
+        raise RuntimeError("unsupported special entry in .nfa-state: " + name)
     if metadata.st_dev != device:
-        raise RuntimeError(".lldpq-state crosses a filesystem boundary: " + name)
+        raise RuntimeError(".nfa-state crosses a filesystem boundary: " + name)
     if metadata.st_uid != account.pw_uid:
-        raise RuntimeError("foreign-owned entry in .lldpq-state: " + name)
+        raise RuntimeError("foreign-owned entry in .nfa-state: " + name)
     # An interior symlink is never followed and is removed with unlinkat(2).
     # Linux reports symlink modes as 0777, so applying the writable-bit rule to
     # the link itself would reject every otherwise safe link.  GID is likewise
@@ -982,16 +988,16 @@ def validate_metadata(metadata, account, device, name, *, directory=False):
     # setgid home/team group. UID ownership plus non-writable real entries is
     # the stable native contract.
     if not stat.S_ISLNK(metadata.st_mode) and stat.S_IMODE(metadata.st_mode) & 0o022:
-        raise RuntimeError("group/world-writable entry in .lldpq-state: " + name)
+        raise RuntimeError("group/world-writable entry in .nfa-state: " + name)
 
 
 def validate_tree(directory_fd, account, device, budget):
     for name in os.listdir(directory_fd):
         if name in (".", "..") or "/" in name or "\x00" in name:
-            raise RuntimeError("invalid .lldpq-state entry")
+            raise RuntimeError("invalid .nfa-state entry")
         budget[0] += 1
         if budget[0] > 1_000_000:
-            raise RuntimeError(".lldpq-state contains too many entries")
+            raise RuntimeError(".nfa-state contains too many entries")
         metadata = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
         if stat.S_ISDIR(metadata.st_mode):
             validate_metadata(metadata, account, device, name, directory=True)
@@ -1001,7 +1007,7 @@ def validate_tree(directory_fd, account, device, budget):
                 if (opened.st_dev, opened.st_ino) != (
                     metadata.st_dev, metadata.st_ino
                 ):
-                    raise RuntimeError(".lldpq-state directory changed: " + name)
+                    raise RuntimeError(".nfa-state directory changed: " + name)
                 validate_tree(child_fd, account, device, budget)
             finally:
                 os.close(child_fd)
@@ -1016,10 +1022,10 @@ def remove_tree(directory_fd, account, device, budget):
             break
         for name in names:
             if name in (".", "..") or "/" in name or "\x00" in name:
-                raise RuntimeError("invalid .lldpq-state entry")
+                raise RuntimeError("invalid .nfa-state entry")
             budget[0] += 1
             if budget[0] > 1_000_000:
-                raise RuntimeError(".lldpq-state contains too many entries")
+                raise RuntimeError(".nfa-state contains too many entries")
             try:
                 metadata = os.stat(
                     name, dir_fd=directory_fd, follow_symlinks=False
@@ -1034,7 +1040,7 @@ def remove_tree(directory_fd, account, device, budget):
                     if (opened.st_dev, opened.st_ino) != (
                         metadata.st_dev, metadata.st_ino
                     ):
-                        raise RuntimeError(".lldpq-state directory changed: " + name)
+                        raise RuntimeError(".nfa-state directory changed: " + name)
                     remove_tree(child_fd, account, device, budget)
                 finally:
                     os.close(child_fd)
@@ -1044,7 +1050,7 @@ def remove_tree(directory_fd, account, device, budget):
                 if (current.st_dev, current.st_ino) != (
                     metadata.st_dev, metadata.st_ino
                 ):
-                    raise RuntimeError(".lldpq-state directory was replaced: " + name)
+                    raise RuntimeError(".nfa-state directory was replaced: " + name)
                 os.rmdir(name, dir_fd=directory_fd)
             else:
                 validate_metadata(metadata, account, device, name)
@@ -1054,14 +1060,14 @@ def remove_tree(directory_fd, account, device, budget):
                 if (current.st_dev, current.st_ino) != (
                     metadata.st_dev, metadata.st_ino
                 ):
-                    raise RuntimeError(".lldpq-state entry was replaced: " + name)
+                    raise RuntimeError(".nfa-state entry was replaced: " + name)
                 os.unlink(name, dir_fd=directory_fd)
     os.fsync(directory_fd)
 
 
 action, user = sys.argv[1:]
 if action not in ("validate", "remove"):
-    raise RuntimeError("unsupported .lldpq-state cleanup action")
+    raise RuntimeError("unsupported .nfa-state cleanup action")
 account = pwd.getpwnam(user)
 home = account.pw_dir
 if (
@@ -1078,46 +1084,46 @@ try:
     if not stat.S_ISDIR(home_metadata.st_mode) or home_metadata.st_uid != account.pw_uid:
         raise RuntimeError("untrusted service-account home")
     try:
-        state_fd = open_directory(".lldpq-state", dir_fd=home_fd)
+        state_fd = open_directory(".nfa-state", dir_fd=home_fd)
     except FileNotFoundError:
         raise SystemExit(0)
     try:
         state_metadata = os.fstat(state_fd)
         validate_metadata(
             state_metadata, account, state_metadata.st_dev,
-            ".lldpq-state", directory=True,
+            ".nfa-state", directory=True,
         )
-        state_path = os.path.join(home, ".lldpq-state")
+        state_path = os.path.join(home, ".nfa-state")
         for point in mount_points():
             if point == state_path or point.startswith(state_path + "/"):
-                raise RuntimeError("mount point below .lldpq-state: " + point)
+                raise RuntimeError("mount point below .nfa-state: " + point)
         validate_tree(state_fd, account, state_metadata.st_dev, [0])
         if action == "remove":
             remove_tree(state_fd, account, state_metadata.st_dev, [0])
     finally:
         os.close(state_fd)
     if action == "remove":
-        current = os.stat(".lldpq-state", dir_fd=home_fd, follow_symlinks=False)
+        current = os.stat(".nfa-state", dir_fd=home_fd, follow_symlinks=False)
         if (current.st_dev, current.st_ino) != (
             state_metadata.st_dev, state_metadata.st_ino
         ):
-            raise RuntimeError(".lldpq-state was replaced before final removal")
-        os.rmdir(".lldpq-state", dir_fd=home_fd)
+            raise RuntimeError(".nfa-state was replaced before final removal")
+        os.rmdir(".nfa-state", dir_fd=home_fd)
         os.fsync(home_fd)
 finally:
     os.close(home_fd)
 PYTHON_REMOVE_NATIVE_STATE
 
     if $DRY_RUN; then
-        echo "DRY-RUN  validated safe removal of the dedicated ~${user}/.lldpq-state tree"
+        echo "DRY-RUN  validated safe removal of the dedicated ~${user}/.nfa-state tree"
     fi
 }
 
-remove_native_lldpq_fixed_tree() {
+remove_native_nfa_fixed_tree() {
     local user="$1" target="$2"
     local action="remove"
     case "$target" in
-        /var/log/lldpq|/var/lib/lldpq|/tmp/ansible-www|/tmp/ansible-tmp|/tmp/ansible-cache) ;;
+        /var/log/nfa|/var/lib/nfa|/tmp/ansible-www|/tmp/ansible-tmp|/tmp/ansible-cache) ;;
         *) return 1 ;;
     esac
     $DRY_RUN && action="validate"
@@ -1154,13 +1160,13 @@ def mount_points():
 def validate_tree(directory_fd, device, allowed_uids, budget):
     for name in os.listdir(directory_fd):
         if name in (".", "..") or "/" in name or "\x00" in name:
-            raise RuntimeError("invalid LLDPq tree entry")
+            raise RuntimeError("invalid NFA tree entry")
         budget[0] += 1
         if budget[0] > 1_000_000:
-            raise RuntimeError("LLDPq tree contains too many entries")
+            raise RuntimeError("NFA tree contains too many entries")
         metadata = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
         if metadata.st_dev != device or metadata.st_uid not in allowed_uids:
-            raise RuntimeError("foreign/cross-device LLDPq tree entry: " + name)
+            raise RuntimeError("foreign/cross-device NFA tree entry: " + name)
         if stat.S_ISDIR(metadata.st_mode):
             child_fd = open_directory(name, dir_fd=directory_fd)
             try:
@@ -1168,12 +1174,12 @@ def validate_tree(directory_fd, device, allowed_uids, budget):
                 if (opened.st_dev, opened.st_ino) != (
                     metadata.st_dev, metadata.st_ino
                 ):
-                    raise RuntimeError("LLDPq tree directory changed: " + name)
+                    raise RuntimeError("NFA tree directory changed: " + name)
                 validate_tree(child_fd, device, allowed_uids, budget)
             finally:
                 os.close(child_fd)
         elif not (stat.S_ISREG(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode)):
-            raise RuntimeError("unsafe non-regular LLDPq tree entry: " + name)
+            raise RuntimeError("unsafe non-regular NFA tree entry: " + name)
 
 
 def remove_tree(directory_fd, device, allowed_uids, budget):
@@ -1183,10 +1189,10 @@ def remove_tree(directory_fd, device, allowed_uids, budget):
             break
         for name in names:
             if name in (".", "..") or "/" in name or "\x00" in name:
-                raise RuntimeError("invalid LLDPq tree entry")
+                raise RuntimeError("invalid NFA tree entry")
             budget[0] += 1
             if budget[0] > 1_000_000:
-                raise RuntimeError("LLDPq tree contains too many entries")
+                raise RuntimeError("NFA tree contains too many entries")
             try:
                 metadata = os.stat(
                     name, dir_fd=directory_fd, follow_symlinks=False
@@ -1194,7 +1200,7 @@ def remove_tree(directory_fd, device, allowed_uids, budget):
             except FileNotFoundError:
                 continue
             if metadata.st_dev != device or metadata.st_uid not in allowed_uids:
-                raise RuntimeError("foreign/cross-device LLDPq tree entry: " + name)
+                raise RuntimeError("foreign/cross-device NFA tree entry: " + name)
             if stat.S_ISDIR(metadata.st_mode):
                 child_fd = open_directory(name, dir_fd=directory_fd)
                 try:
@@ -1202,7 +1208,7 @@ def remove_tree(directory_fd, device, allowed_uids, budget):
                     if (opened.st_dev, opened.st_ino) != (
                         metadata.st_dev, metadata.st_ino
                     ):
-                        raise RuntimeError("LLDPq tree directory changed: " + name)
+                        raise RuntimeError("NFA tree directory changed: " + name)
                     remove_tree(child_fd, device, allowed_uids, budget)
                 finally:
                     os.close(child_fd)
@@ -1212,7 +1218,7 @@ def remove_tree(directory_fd, device, allowed_uids, budget):
                 if (current.st_dev, current.st_ino) != (
                     metadata.st_dev, metadata.st_ino
                 ):
-                    raise RuntimeError("LLDPq tree directory was replaced: " + name)
+                    raise RuntimeError("NFA tree directory was replaced: " + name)
                 os.rmdir(name, dir_fd=directory_fd)
             elif stat.S_ISREG(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode):
                 current = os.stat(
@@ -1221,10 +1227,10 @@ def remove_tree(directory_fd, device, allowed_uids, budget):
                 if (current.st_dev, current.st_ino) != (
                     metadata.st_dev, metadata.st_ino
                 ):
-                    raise RuntimeError("LLDPq tree file was replaced: " + name)
+                    raise RuntimeError("NFA tree file was replaced: " + name)
                 os.unlink(name, dir_fd=directory_fd)
             else:
-                raise RuntimeError("unsafe non-regular LLDPq tree entry: " + name)
+                raise RuntimeError("unsafe non-regular NFA tree entry: " + name)
     os.fsync(directory_fd)
 
 
@@ -1233,10 +1239,10 @@ if action not in ("validate", "remove"):
     raise RuntimeError("unsupported fixed-tree cleanup action")
 runtime_user = pwd.getpwnam(user)
 if target not in (
-    "/var/log/lldpq", "/var/lib/lldpq",
+    "/var/log/nfa", "/var/lib/nfa",
     "/tmp/ansible-www", "/tmp/ansible-tmp", "/tmp/ansible-cache",
 ):
-    raise RuntimeError("unexpected fixed LLDPq tree")
+    raise RuntimeError("unexpected fixed NFA tree")
 parent_path = os.path.dirname(target)
 leaf = os.path.basename(target)
 allowed_uids = {0, runtime_user.pw_uid}
@@ -1294,21 +1300,21 @@ PYTHON_REMOVE_NATIVE_TREE
     fi
 }
 
-remove_fixed_lldpq_temp_files() {
+remove_fixed_nfa_temp_files() {
     local user="$1" phase="${2:-all}"
     local action="remove"
     local -a paths=(
-        /tmp/lldpq-monitor.lock
-        /tmp/lldpq-get-configs.lock
-        /tmp/lldpq-fabric-scan.lock
-        /tmp/lldpq-trigger-daemon.lock
-        /tmp/lldpq-console-audit.log
+        /tmp/nfa-monitor.lock
+        /tmp/nfa-get-configs.lock
+        /tmp/nfa-fabric-scan.lock
+        /tmp/nfa-trigger-daemon.lock
+        /tmp/nfa-console-audit.log
         /tmp/ansible-gitconfig
         /tmp/.monitor_web_trigger
         /tmp/.configs_web_trigger
         /tmp/.transceiver_web_trigger
         /tmp/.assets_refresh_trigger
-        /tmp/lldp_trigger_daemon.pid
+        /tmp/nfa_trigger_daemon.pid
         /tmp/configs_running.lock
         /tmp/fabric-scan.log
     )
@@ -1353,12 +1359,12 @@ try:
     paths = list(sys.argv[4:])
     dynamic_artifact = re.compile(
         r"(?:"
-        r"lldpq-(?:start-clsupport|run-device-command)-"
+        r"nfa-(?:start-clsupport|run-device-command)-"
         r"[A-Za-z0-9_-]{0,48}_[0-9a-f]{16}\.lock|"
         r"\.(?:monitor|configs|transceiver)_web_trigger\.tmp\.[0-9]+\.[0-9]+|"
-        r"lldp_trigger_daemon\.pid\.tmp\.[0-9]+|"
-        r"lldpq-setup-request\.[A-Za-z0-9]{6}|"
-        r"lldpq-upload-src\.[A-Za-z0-9]{6}\.tar\.gz"
+        r"nfa_trigger_daemon\.pid\.tmp\.[0-9]+|"
+        r"nfa-setup-request\.[A-Za-z0-9]{6}|"
+        r"nfa-upload-src\.[A-Za-z0-9]{6}\.tar\.gz"
         r")\Z"
     )
     if phase != "monitor-only":
@@ -1367,7 +1373,7 @@ try:
                 paths.append("/tmp/" + name)
     validated = []
     for path in paths:
-        is_monitor = path == "/tmp/lldpq-monitor.lock"
+        is_monitor = path == "/tmp/nfa-monitor.lock"
         if phase == "monitor-only" and not is_monitor:
             continue
         if os.path.dirname(path) != "/tmp":
@@ -1378,19 +1384,19 @@ try:
         except FileNotFoundError:
             continue
         if metadata.st_uid not in allowed_uids:
-            raise RuntimeError("foreign-owned LLDPq temp artifact: " + path)
+            raise RuntimeError("foreign-owned NFA temp artifact: " + path)
         if stat.S_ISREG(metadata.st_mode):
             if metadata.st_nlink != 1:
-                raise RuntimeError("hard-linked LLDPq temp artifact: " + path)
+                raise RuntimeError("hard-linked NFA temp artifact: " + path)
         elif not stat.S_ISLNK(metadata.st_mode):
-            raise RuntimeError("unexpected LLDPq temp artifact type: " + path)
+            raise RuntimeError("unexpected NFA temp artifact type: " + path)
         validated.append((path, name, (
             metadata.st_dev, metadata.st_ino, metadata.st_uid,
             stat.S_IFMT(metadata.st_mode), metadata.st_nlink,
         )))
     if action == "remove":
         for path, name, expected in validated:
-            is_monitor = path == "/tmp/lldpq-monitor.lock"
+            is_monitor = path == "/tmp/nfa-monitor.lock"
             if phase == "defer-monitor" and is_monitor:
                 continue
             current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
@@ -1399,15 +1405,15 @@ try:
                 stat.S_IFMT(current.st_mode), current.st_nlink,
             )
             if identity != expected:
-                raise RuntimeError("LLDPq temp artifact changed before removal: " + path)
+                raise RuntimeError("NFA temp artifact changed before removal: " + path)
         for path, name, _expected in validated:
-            is_monitor = path == "/tmp/lldpq-monitor.lock"
+            is_monitor = path == "/tmp/nfa-monitor.lock"
             if not (phase == "defer-monitor" and is_monitor):
                 os.unlink(name, dir_fd=parent_fd)
         if phase != "monitor-only" and any(
             dynamic_artifact.fullmatch(name) for name in os.listdir(parent_fd)
         ):
-            raise RuntimeError("dynamic LLDPq temporary artifact reappeared during cleanup")
+            raise RuntimeError("dynamic NFA temporary artifact reappeared during cleanup")
         os.fsync(parent_fd)
 finally:
     os.close(parent_fd)
@@ -1415,10 +1421,10 @@ PYTHON_REMOVE_TEMP_FILES
 
     if $DRY_RUN; then
         if [[ "$phase" == "monitor-only" ]]; then
-            echo "DRY-RUN  validated safe removal of fixed LLDPq temp artifact: /tmp/lldpq-monitor.lock"
+            echo "DRY-RUN  validated safe removal of fixed NFA temp artifact: /tmp/nfa-monitor.lock"
         else
-            printf 'DRY-RUN  validated safe removal of fixed LLDPq temp artifact: %s\n' "${paths[@]}"
-            echo "DRY-RUN  validated matching LLDPq request stages and per-device locks under /tmp"
+            printf 'DRY-RUN  validated safe removal of fixed NFA temp artifact: %s\n' "${paths[@]}"
+            echo "DRY-RUN  validated matching NFA request stages and per-device locks under /tmp"
         fi
     fi
 }
@@ -1558,7 +1564,7 @@ stage_pattern = re.compile(
 )
 download_pattern = re.compile(
     r"(?:\.download-[A-Za-z0-9._-]{1,220}|"
-    r"lldpq-[A-Za-z0-9._-]{1,220}\.(?:tar\.xz|tar\.gz|pcap|txz))\Z"
+    r"nfa-[A-Za-z0-9._-]{1,220}\.(?:tar\.xz|tar\.gz|pcap|txz))\Z"
 )
 mounts = tuple(mount_points())
 
@@ -1872,16 +1878,16 @@ step() {
 }
 
 acquire_uninstall_update_lock() {
-    local lock_file="${LLDPQ_MONITOR_LOCK_FILE:-/tmp/lldpq-monitor.lock}"
-    local wait_seconds="${LLDPQ_UNINSTALL_LOCK_TIMEOUT:-600}"
+    local lock_file="${NFA_MONITOR_LOCK_FILE:-/tmp/nfa-monitor.lock}"
+    local wait_seconds="${NFA_UNINSTALL_LOCK_TIMEOUT:-600}"
     local path_metadata fd_metadata final_metadata link_count
     UNINSTALL_UPDATE_LOCK_PATH="$lock_file"
     if $DRY_RUN; then
-        echo "DRY-RUN  wait for and hold LLDPq update/collection lock: $lock_file"
+        echo "DRY-RUN  wait for and hold NFA update/collection lock: $lock_file"
         return 0
     fi
     [[ "$lock_file" == /* && "$lock_file" != *$'\n'* && "$lock_file" != *$'\r'* ]] || {
-        echo "[!] Unsafe LLDPq update lock path: $lock_file" >&2
+        echo "[!] Unsafe NFA update lock path: $lock_file" >&2
         return 1
     }
     case "$wait_seconds" in
@@ -1889,7 +1895,7 @@ acquire_uninstall_update_lock() {
     esac
     if [[ -e "$lock_file" || -L "$lock_file" ]]; then
         [[ -f "$lock_file" && ! -L "$lock_file" ]] || {
-            echo "[!] Refusing unsafe LLDPq update lock type: $lock_file" >&2
+            echo "[!] Refusing unsafe NFA update lock type: $lock_file" >&2
             return 1
         }
     fi
@@ -1904,13 +1910,13 @@ acquire_uninstall_update_lock() {
     link_count="${path_metadata##*:}"
     if [[ -z "$path_metadata" || "$path_metadata" != "$fd_metadata" || \
           "$link_count" != "1" || -L "$lock_file" || ! -f "$lock_file" ]]; then
-        echo "[!] LLDPq update lock changed or is unsafe while opening: $lock_file" >&2
+        echo "[!] NFA update lock changed or is unsafe while opening: $lock_file" >&2
         exec {UNINSTALL_UPDATE_LOCK_FD}>&-
         UNINSTALL_UPDATE_LOCK_FD=""
         return 1
     fi
     if ! flock -w "$wait_seconds" "$UNINSTALL_UPDATE_LOCK_FD"; then
-        echo "[!] Timed out waiting for an active LLDPq update" >&2
+        echo "[!] Timed out waiting for an active NFA update" >&2
         exec {UNINSTALL_UPDATE_LOCK_FD}>&-
         UNINSTALL_UPDATE_LOCK_FD=""
         return 1
@@ -1918,7 +1924,7 @@ acquire_uninstall_update_lock() {
     final_metadata=$(stat -c '%d:%i:%h' -- "$lock_file" 2>/dev/null || true)
     if [[ "$final_metadata" != "$path_metadata" || -L "$lock_file" || \
           ! -f "$lock_file" ]]; then
-        echo "[!] LLDPq update lock changed while waiting: $lock_file" >&2
+        echo "[!] NFA update lock changed while waiting: $lock_file" >&2
         exec {UNINSTALL_UPDATE_LOCK_FD}>&-
         UNINSTALL_UPDATE_LOCK_FD=""
         return 1
@@ -1926,13 +1932,13 @@ acquire_uninstall_update_lock() {
 }
 
 acquire_uninstall_config_collection_lock() {
-    local lock_file="/tmp/lldpq-get-configs.lock"
-    local wait_seconds="${LLDPQ_UNINSTALL_LOCK_TIMEOUT:-600}"
+    local lock_file="/tmp/nfa-get-configs.lock"
+    local wait_seconds="${NFA_UNINSTALL_LOCK_TIMEOUT:-600}"
     local expected_uid before_metadata after_metadata fd_metadata
     local lock_uid lock_links tmp_uid tmp_mode
 
     if $DRY_RUN; then
-        echo "DRY-RUN  wait for and hold LLDPq config-collection lock: $lock_file"
+        echo "DRY-RUN  wait for and hold NFA config-collection lock: $lock_file"
         return 0
     fi
     command -v flock >/dev/null 2>&1 || {
@@ -1961,21 +1967,21 @@ acquire_uninstall_config_collection_lock() {
     if [[ ! -e "$lock_file" && ! -L "$lock_file" ]]; then
         # Publish a service-user-owned inode atomically. The uninstaller may be
         # run by root/an administrator; creating this path with shell redirection
-        # would leave a 0600 lock that restored LLDPQ_USER cron jobs cannot open.
+        # would leave a 0600 lock that restored NFA_USER cron jobs cannot open.
         # A prepared hard link appears at the public name only after ownership
         # and mode are final; EEXIST is a harmless get-configs creation race.
-        if ! sudo python3 - "$lock_file" "$LLDPQ_USER" <<'PYTHON_CREATE_CONFIG_LOCK'
+        if ! sudo python3 - "$lock_file" "$NFA_USER" <<'PYTHON_CREATE_CONFIG_LOCK'
 import os
 import pwd
 import sys
 import tempfile
 
 path, user = sys.argv[1:]
-if path != "/tmp/lldpq-get-configs.lock":
+if path != "/tmp/nfa-get-configs.lock":
     raise SystemExit("unexpected config-collection lock path")
 account = pwd.getpwnam(user)
 descriptor, temporary = tempfile.mkstemp(
-    prefix=".lldpq-get-configs.lock.", dir="/tmp"
+    prefix=".nfa-get-configs.lock.", dir="/tmp"
 )
 published = False
 try:
@@ -2016,7 +2022,7 @@ PYTHON_CREATE_CONFIG_LOCK
         return 1
     }
     before_metadata=$(stat -c '%d:%i:%u:%h' -- "$lock_file" 2>/dev/null) || return 1
-    expected_uid=$(id -u "$LLDPQ_USER" 2>/dev/null) || return 1
+    expected_uid=$(id -u "$NFA_USER" 2>/dev/null) || return 1
     IFS=: read -r _ _ lock_uid lock_links <<< "$before_metadata"
     if [[ "$lock_links" != "1" || "$lock_uid" != "$expected_uid" ]]; then
         echo "[!] Config-collection lock has unsafe ownership/link count" >&2
@@ -2043,24 +2049,24 @@ PYTHON_CREATE_CONFIG_LOCK
 }
 
 recover_interrupted_update_before_uninstall() {
-    [[ -e "$LLDPQ_UPDATE_RECOVERY_MARKER" || \
-       -L "$LLDPQ_UPDATE_RECOVERY_MARKER" ]] || return 0
+    [[ -e "$NFA_UPDATE_RECOVERY_MARKER" || \
+       -L "$NFA_UPDATE_RECOVERY_MARKER" ]] || return 0
     if $DRY_RUN; then
-        echo "DRY-RUN  recover active interrupted LLDPq update before uninstall"
+        echo "DRY-RUN  recover active interrupted NFA update before uninstall"
         return 0
     fi
     local helper_metadata
     helper_metadata=$(sudo stat -c '%u:%g:%a' -- \
-        "$LLDPQ_UPDATE_RECOVERY_HELPER" 2>/dev/null || true)
-    if [[ ! -f "$LLDPQ_UPDATE_RECOVERY_HELPER" || \
-          -L "$LLDPQ_UPDATE_RECOVERY_HELPER" || \
+        "$NFA_UPDATE_RECOVERY_HELPER" 2>/dev/null || true)
+    if [[ ! -f "$NFA_UPDATE_RECOVERY_HELPER" || \
+          -L "$NFA_UPDATE_RECOVERY_HELPER" || \
           "$helper_metadata" != "0:0:755" ]]; then
         echo "[!] Active update recovery marker exists but its root-owned helper is unsafe or missing" >&2
         return 1
     fi
-    sudo "$LLDPQ_UPDATE_RECOVERY_HELPER" || return 1
-    if [[ -e "$LLDPQ_UPDATE_RECOVERY_MARKER" || \
-          -L "$LLDPQ_UPDATE_RECOVERY_MARKER" ]]; then
+    sudo "$NFA_UPDATE_RECOVERY_HELPER" || return 1
+    if [[ -e "$NFA_UPDATE_RECOVERY_MARKER" || \
+          -L "$NFA_UPDATE_RECOVERY_MARKER" ]]; then
         echo "[!] Interrupted update recovery did not clear its authority; uninstall stopped" >&2
         return 1
     fi
@@ -2075,50 +2081,50 @@ if ! acquire_uninstall_update_lock || \
 fi
 
 # ─── Detect install paths ─────────────────────────────────────────────
-LLDPQ_INSTALL_DIR=""
-LLDPQ_USER=""
-LLDPQ_SRC=""
+NFA_INSTALL_DIR=""
+NFA_USER=""
+NFA_SRC=""
 WEB_ROOT="/var/www/html"
 ANSIBLE_DIR=""
 EDITOR_ROOT=""
 PROJECT_DIR=""
 
-LLDPQ_CONFIG_FILE="${LLDPQ_CONFIG_FILE:-/etc/lldpq.conf}"
-load_lldpq_uninstall_config "$LLDPQ_CONFIG_FILE"
-LLDPQ_INSTALL_DIR="${LLDPQ_DIR:-}"
-LLDPQ_USER="${LLDPQ_USER:-}"
-LLDPQ_SOURCE_DIR="${LLDPQ_SRC:-}"
+NFA_CONFIG_FILE="${NFA_CONFIG_FILE:-/etc/nfa.conf}"
+load_nfa_uninstall_config "$NFA_CONFIG_FILE"
+NFA_INSTALL_DIR="${NFA_DIR:-}"
+NFA_USER="${NFA_USER:-}"
+NFA_SOURCE_DIR="${NFA_SRC:-}"
 WEB_ROOT="${WEB_ROOT:-/var/www/html}"
 
-if [[ -z "$LLDPQ_INSTALL_DIR" ]]; then
+if [[ -z "$NFA_INSTALL_DIR" ]]; then
     if [[ $EUID -eq 0 ]]; then
-        LLDPQ_INSTALL_DIR="/opt/lldpq"
+        NFA_INSTALL_DIR="/opt/nfa"
     else
-        LLDPQ_INSTALL_DIR="$HOME/lldpq"
+        NFA_INSTALL_DIR="$HOME/nfa"
     fi
 fi
 
-[[ -z "$LLDPQ_USER" ]] && LLDPQ_USER="$(whoami)"
+[[ -z "$NFA_USER" ]] && NFA_USER="$(whoami)"
 
 if [[ -L "$WEB_ROOT" || ( -e "$WEB_ROOT" && ! -d "$WEB_ROOT" ) ]]; then
     echo "Refusing unsafe symlink/non-directory WEB_ROOT: '$WEB_ROOT'" >&2
     exit 1
 fi
-LLDPQ_INSTALL_DIR=$(guard_destructive_path "LLDPq install" "$LLDPQ_INSTALL_DIR" 2) || exit 1
+NFA_INSTALL_DIR=$(guard_destructive_path "NFA install" "$NFA_INSTALL_DIR" 2) || exit 1
 WEB_ROOT=$(guard_destructive_path "web root" "$WEB_ROOT" 2) || exit 1
-LLDPQ_INSTALL_DIR=$(guard_recursive_target "LLDPq install" "$LLDPQ_INSTALL_DIR" false) || exit 1
+NFA_INSTALL_DIR=$(guard_recursive_target "NFA install" "$NFA_INSTALL_DIR" false) || exit 1
 WEB_ROOT=$(guard_recursive_target "web root" "$WEB_ROOT" true) || exit 1
-if paths_overlap "$LLDPQ_INSTALL_DIR" "$WEB_ROOT"; then
-    echo "Refusing uninstall: LLDPQ_DIR and WEB_ROOT overlap" >&2
+if paths_overlap "$NFA_INSTALL_DIR" "$WEB_ROOT"; then
+    echo "Refusing uninstall: NFA_DIR and WEB_ROOT overlap" >&2
     exit 1
 fi
 PARTIAL_INSTALL_TREE=false
-if ! assert_lldpq_install_tree "$LLDPQ_INSTALL_DIR"; then
+if ! assert_nfa_install_tree "$NFA_INSTALL_DIR"; then
     PARTIAL_INSTALL_TREE=true
     if $FORCE_PARTIAL; then
         echo "  [!] --force-partial: the guarded partial install tree will be removed" >&2
     else
-        echo "  [!] Known LLDPq system components will be cleaned, but this directory will be left in place." >&2
+        echo "  [!] Known NFA system components will be cleaned, but this directory will be left in place." >&2
         echo "      Re-run with --force-partial only after verifying the path." >&2
     fi
 fi
@@ -2127,48 +2133,48 @@ if $REMOVE_SOURCE && $PARTIAL_INSTALL_TREE && ! $FORCE_PARTIAL; then
     echo "Repair the installation or explicitly verify it with --force-partial first." >&2
     exit 1
 fi
-if [[ ! "$LLDPQ_USER" =~ ^[a-zA-Z0-9_][a-zA-Z0-9._-]*[$]?$ ]]; then
-    echo "Refusing invalid LLDPQ_USER: '$LLDPQ_USER'" >&2
+if [[ ! "$NFA_USER" =~ ^[a-zA-Z0-9_][a-zA-Z0-9._-]*[$]?$ ]]; then
+    echo "Refusing invalid NFA_USER: '$NFA_USER'" >&2
     exit 1
 fi
-LLDPQ_USER_HOME=$(getent passwd "$LLDPQ_USER" 2>/dev/null | cut -d: -f6)
-if [[ -z "$LLDPQ_USER_HOME" || "$LLDPQ_USER_HOME" != /* || \
-      "$LLDPQ_USER_HOME" == "/" || "$LLDPQ_USER_HOME" == *$'\n'* || \
-      "$LLDPQ_USER_HOME" == *$'\r'* ]]; then
-    echo "Refusing uninstall: could not resolve a safe home for $LLDPQ_USER" >&2
+NFA_USER_HOME=$(getent passwd "$NFA_USER" 2>/dev/null | cut -d: -f6)
+if [[ -z "$NFA_USER_HOME" || "$NFA_USER_HOME" != /* || \
+      "$NFA_USER_HOME" == "/" || "$NFA_USER_HOME" == *$'\n'* || \
+      "$NFA_USER_HOME" == *$'\r'* ]]; then
+    echo "Refusing uninstall: could not resolve a safe home for $NFA_USER" >&2
     exit 1
 fi
 
 # Keeping the source checkout is the default. Enforce that promise before any
 # uninstall mutation: no recursively cleaned managed tree may contain the
 # configured source, and the source may not contain one of those trees.
-if [[ -n "$LLDPQ_SOURCE_DIR" ]]; then
-    LLDPQ_SOURCE_DIR=$(guard_preserved_source_from_cleanup \
-        "$LLDPQ_SOURCE_DIR" "$LLDPQ_INSTALL_DIR" "$WEB_ROOT" \
-        "$LLDPQ_USER_HOME/.lldpq-state") || exit 1
+if [[ -n "$NFA_SOURCE_DIR" ]]; then
+    NFA_SOURCE_DIR=$(guard_preserved_source_from_cleanup \
+        "$NFA_SOURCE_DIR" "$NFA_INSTALL_DIR" "$WEB_ROOT" \
+        "$NFA_USER_HOME/.nfa-state") || exit 1
 fi
 
-LLDPQ_SOURCE_KIND=""
+NFA_SOURCE_KIND=""
 SOURCE_GIT_TRACKED_CHANGES=0
 SOURCE_GIT_UNTRACKED=0
 if $REMOVE_SOURCE; then
-    if [[ -z "$LLDPQ_SOURCE_DIR" ]]; then
-        echo "Refusing --remove-source: LLDPQ_SRC is not configured" >&2
+    if [[ -z "$NFA_SOURCE_DIR" ]]; then
+        echo "Refusing --remove-source: NFA_SRC is not configured" >&2
         exit 1
     fi
-    LLDPQ_SOURCE_KIND=$(source_provenance_operation validate \
-        "$LLDPQ_SOURCE_DIR" "$LLDPQ_USER" "$LLDPQ_USER_HOME" \
-        "$LLDPQ_INSTALL_DIR" "$WEB_ROOT" "${ANSIBLE_DIR:-}" \
+    NFA_SOURCE_KIND=$(source_provenance_operation validate \
+        "$NFA_SOURCE_DIR" "$NFA_USER" "$NFA_USER_HOME" \
+        "$NFA_INSTALL_DIR" "$WEB_ROOT" "${ANSIBLE_DIR:-}" \
         "${EDITOR_ROOT:-}" "${PROJECT_DIR:-}") || exit 1
     inspect_source_git_state \
-        "$LLDPQ_SOURCE_DIR" "$LLDPQ_USER" "$LLDPQ_SOURCE_KIND" || exit 1
+        "$NFA_SOURCE_DIR" "$NFA_USER" "$NFA_SOURCE_KIND" || exit 1
 fi
 
 # ─── Banner ───────────────────────────────────────────────────────────
-echo -e "${YELLOW}LLDPq Uninstall${NC}"
+echo -e "${YELLOW}NFA Uninstall${NC}"
 echo "================================================"
-echo "Install dir:    $LLDPQ_INSTALL_DIR"
-echo "Install user:   $LLDPQ_USER"
+echo "Install dir:    $NFA_INSTALL_DIR"
+echo "Install user:   $NFA_USER"
 echo "Web root:       $WEB_ROOT"
 echo "Dry run:        $DRY_RUN"
 echo "Keep data:      $KEEP_DATA"
@@ -2176,8 +2182,8 @@ echo "Remove DHCP:    $REMOVE_DHCP"
 echo "Remove nginx:   $REMOVE_NGINX_PKG"
 echo "Remove docker:  $REMOVE_DOCKER_PKG"
 if $REMOVE_SOURCE; then
-    echo "Remove source:  true ($LLDPQ_SOURCE_DIR)"
-    case "$LLDPQ_SOURCE_KIND" in
+    echo "Remove source:  true ($NFA_SOURCE_DIR)"
+    case "$NFA_SOURCE_KIND" in
         git)
             echo "Source Git:     tracked changes=$SOURCE_GIT_TRACKED_CHANGES, untracked files=$SOURCE_GIT_UNTRACKED"
             ;;
@@ -2194,7 +2200,7 @@ fi
 echo "================================================"
 
 if ! $AUTO_YES && ! $DRY_RUN; then
-    echo -e "${RED}This will permanently remove LLDPq from this system.${NC}"
+    echo -e "${RED}This will permanently remove NFA from this system.${NC}"
     read -p "Type 'UNINSTALL' to continue: " confirm
     if [[ "$confirm" != "UNINSTALL" ]]; then
         echo "Aborted."
@@ -2223,7 +2229,7 @@ valid_keep_data_snapshot() {
 }
 
 if $KEEP_DATA && ! $DRY_RUN; then
-    QUIESCE_ROLLBACK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/lldpq-uninstall-quiesce-rollback.XXXXXX") || exit 1
+    QUIESCE_ROLLBACK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/nfa-uninstall-quiesce-rollback.XXXXXX") || exit 1
     chmod 700 "$QUIESCE_ROLLBACK_DIR" || exit 1
     if [[ -f /etc/crontab ]]; then
         QUIESCE_HAD_CRONTAB=true
@@ -2233,11 +2239,11 @@ if $KEEP_DATA && ! $DRY_RUN; then
             exit 1
         }
     fi
-    if [[ -f /etc/cron.d/lldpq ]]; then
+    if [[ -f /etc/cron.d/nfa ]]; then
         QUIESCE_HAD_CRON_D=true
-        sudo cp -a -- /etc/cron.d/lldpq "$QUIESCE_ROLLBACK_DIR/cron.d-lldpq" || {
+        sudo cp -a -- /etc/cron.d/nfa "$QUIESCE_ROLLBACK_DIR/cron.d-nfa" || {
             sudo rm -rf -- "$QUIESCE_ROLLBACK_DIR"
-            echo "[!] Could not snapshot /etc/cron.d/lldpq before keep-data staging" >&2
+            echo "[!] Could not snapshot /etc/cron.d/nfa before keep-data staging" >&2
             exit 1
         }
     fi
@@ -2295,7 +2301,7 @@ rollback_keep_data_quiesce() {
         fi
         if $QUIESCE_HAD_CRON_D; then
             sudo install -d -o root -g root -m 0755 /etc/cron.d || failed=true
-            sudo cp -a -- "$QUIESCE_ROLLBACK_DIR/cron.d-lldpq" /etc/cron.d/lldpq || failed=true
+            sudo cp -a -- "$QUIESCE_ROLLBACK_DIR/cron.d-nfa" /etc/cron.d/nfa || failed=true
         fi
     fi
     if $FCGIWRAP_SOCKET_WAS_ACTIVE; then
@@ -2314,21 +2320,21 @@ rollback_keep_data_quiesce() {
 }
 
 # ─── 1. Stop running processes ────────────────────────────────────────
-step "Stopping LLDPq processes..."
+step "Stopping NFA processes..."
 # Disable cron first so a once-per-minute Provision scheduler cannot recreate a
 # detached worker between pkill and state removal. This is intentionally early
 # and fail-closed; the later generic cron section remains idempotent.
 if [[ -f /etc/crontab ]]; then
     if $DRY_RUN; then
-        echo "DRY-RUN  disable LLDPq cron sources before worker quiesce"
+        echo "DRY-RUN  disable NFA cron sources before worker quiesce"
     else
-        _quiesce_cron_tmp=$(mktemp "${TMPDIR:-/tmp}/lldpq-uninstall-quiesce.XXXXXX")
-        filter_legacy_lldpq_crontab /etc/crontab "$_quiesce_cron_tmp" "$LLDPQ_INSTALL_DIR"
+        _quiesce_cron_tmp=$(mktemp "${TMPDIR:-/tmp}/nfa-uninstall-quiesce.XXXXXX")
+        filter_legacy_nfa_crontab /etc/crontab "$_quiesce_cron_tmp" "$NFA_INSTALL_DIR"
         if ! cmp -s /etc/crontab "$_quiesce_cron_tmp"; then
             if ! sudo install -o root -g root -m 644 \
                 "$_quiesce_cron_tmp" /etc/crontab; then
                 rm -f "$_quiesce_cron_tmp"
-                echo "[!] Could not disable legacy LLDPq cron entries" >&2
+                echo "[!] Could not disable legacy NFA cron entries" >&2
                 if $KEEP_DATA && ! $DRY_RUN; then rollback_keep_data_quiesce || true; fi
                 exit 1
             fi
@@ -2336,26 +2342,26 @@ if [[ -f /etc/crontab ]]; then
         rm -f "$_quiesce_cron_tmp"
     fi
 fi
-if ! run "sudo rm -f /etc/cron.d/lldpq"; then
-    echo "[!] Could not disable /etc/cron.d/lldpq" >&2
+if ! run "sudo rm -f /etc/cron.d/nfa"; then
+    echo "[!] Could not disable /etc/cron.d/nfa" >&2
     if $KEEP_DATA && ! $DRY_RUN; then rollback_keep_data_quiesce || true; fi
     exit 1
 fi
-if ! $DRY_RUN && [[ -e /etc/cron.d/lldpq ]]; then
+if ! $DRY_RUN && [[ -e /etc/cron.d/nfa ]]; then
     echo "[!] Provision scheduler cron source is still present" >&2
     if $KEEP_DATA && ! $DRY_RUN; then rollback_keep_data_quiesce || true; fi
     exit 1
 fi
 if ! $DRY_RUN && [[ -f /etc/crontab ]]; then
-    if grep -qE '/usr/local/bin/(lldpq|lldpq-trigger|lldpq-ai-analyze|lldpq-provision-scheduler|get-conf)([[:space:]]|$)' /etc/crontab || \
-       grep -Fq -- "$LLDPQ_INSTALL_DIR/fabric-scan.sh" /etc/crontab || \
-       grep -Fq -- "$LLDPQ_INSTALL_DIR/fabric-scan-cron.sh" /etc/crontab || \
-       awk -v install_dir="$LLDPQ_INSTALL_DIR" '
+    if grep -qE '/usr/local/bin/(nfa|nfa-trigger|nfa-ai-analyze|nfa-provision-scheduler|get-conf)([[:space:]]|$)' /etc/crontab || \
+       grep -Fq -- "$NFA_INSTALL_DIR/fabric-scan.sh" /etc/crontab || \
+       grep -Fq -- "$NFA_INSTALL_DIR/fabric-scan-cron.sh" /etc/crontab || \
+       awk -v install_dir="$NFA_INSTALL_DIR" '
            index($0, install_dir) > 0 &&
            $0 ~ /\.\/fabric-scan(-cron)?\.sh([[:space:]]|$)/ { found=1 }
            END { exit(found ? 0 : 1) }
        ' /etc/crontab; then
-        echo "[!] An LLDPq scheduled writer remains in /etc/crontab" >&2
+        echo "[!] An NFA scheduled writer remains in /etc/crontab" >&2
         if $KEEP_DATA && ! $DRY_RUN; then rollback_keep_data_quiesce || true; fi
         exit 1
     fi
@@ -2363,41 +2369,41 @@ fi
 
 # Kill only processes anchored to the installed absolute paths; an unrelated
 # host process whose cmdline merely contains a generic script name is spared.
-for proc in lldpq-trigger lldpq-ai-analyze lldpq-provision-scheduler fabric-scan-cron.sh fabric-scan.sh collect-transceiver-fw.sh monitor.sh check-lldp.sh assets.sh; do
+for proc in nfa-trigger nfa-ai-analyze nfa-provision-scheduler fabric-scan-cron.sh fabric-scan.sh collect-transceiver-fw.sh monitor.sh check-lldp.sh assets.sh; do
     if pgrep -f "/usr/local/bin/$proc" >/dev/null 2>&1 || \
-       pgrep -f "$LLDPQ_INSTALL_DIR/$proc" >/dev/null 2>&1; then
+       pgrep -f "$NFA_INSTALL_DIR/$proc" >/dev/null 2>&1; then
         run "sudo pkill -f '/usr/local/bin/$proc' 2>/dev/null || true"
-        run "sudo pkill -f '$LLDPQ_INSTALL_DIR/$proc' 2>/dev/null || true"
+        run "sudo pkill -f '$NFA_INSTALL_DIR/$proc' 2>/dev/null || true"
         echo "  killed $proc"
     fi
 done
 
-quiesce_lldpq_writers() {
+quiesce_nfa_writers() {
     local pattern pid remaining=false
     # Generic script names are anchored to their installed absolute paths so an
     # unrelated host process with a matching basename is neither killed nor able
     # to keep this quiesce loop from converging.
     local -a patterns=(
-        "lldpq-trigger"
-        "lldpq-provision-scheduler"
+        "nfa-trigger"
+        "nfa-provision-scheduler"
         "$WEB_ROOT/provision-api.sh --discovery-worker"
         "$WEB_ROOT/provision-api.sh --discovery-schedule"
         "$WEB_ROOT/provision-api.sh --upgrade-worker"
         "$WEB_ROOT/provision-api.sh --upgrade-resume"
-        "$LLDPQ_INSTALL_DIR/fabric-scan-cron.sh"
-        "$LLDPQ_INSTALL_DIR/fabric-scan.sh"
-        # The installer's cron line spawns 'sh -c "cd $LLDPQ_INSTALL_DIR &&
+        "$NFA_INSTALL_DIR/fabric-scan-cron.sh"
+        "$NFA_INSTALL_DIR/fabric-scan.sh"
+        # The installer's cron line spawns 'sh -c "cd $NFA_INSTALL_DIR &&
         # ./fabric-scan.sh ..."' whose cmdline never contains the absolute
         # path; matching the wrapper kills its relative-path child with the
         # tree and lets the recheck loop see an in-flight cron scan.
-        "cd $LLDPQ_INSTALL_DIR && \./fabric-scan\.sh"
-        "lldpq-ai-analyze"
+        "cd $NFA_INSTALL_DIR && \./fabric-scan\.sh"
+        "nfa-ai-analyze"
         "$WEB_ROOT/ai-api.sh"
-        "$LLDPQ_INSTALL_DIR/collect-transceiver-fw.sh"
-        "/usr/local/bin/lldpq([[:space:]]|$)"
-        "$LLDPQ_INSTALL_DIR/monitor.sh"
-        "$LLDPQ_INSTALL_DIR/check-lldp.sh"
-        "$LLDPQ_INSTALL_DIR/assets.sh"
+        "$NFA_INSTALL_DIR/collect-transceiver-fw.sh"
+        "/usr/local/bin/nfa([[:space:]]|$)"
+        "$NFA_INSTALL_DIR/monitor.sh"
+        "$NFA_INSTALL_DIR/check-lldp.sh"
+        "$NFA_INSTALL_DIR/assets.sh"
     )
     terminate_process_tree() {
         local parent="$1" child
@@ -2434,11 +2440,11 @@ quiesce_lldpq_writers() {
         $remaining || return 0
         sleep 0.1
     done
-    echo "[!] LLDPq background writers did not quiesce" >&2
+    echo "[!] NFA background writers did not quiesce" >&2
     return 1
 }
 
-if ! quiesce_lldpq_writers; then
+if ! quiesce_nfa_writers; then
     if $KEEP_DATA && ! $DRY_RUN; then rollback_keep_data_quiesce || true; fi
     exit 1
 fi
@@ -2456,13 +2462,13 @@ fi
 # Close request creation before taking the retained copy.  Console and every
 # recovery/helper authority still exist at this point, so a staging failure can
 # restore the shared CGI service and exact cron snapshots without leaving a
-# half-dismantled LLDPq installation.
+# half-dismantled NFA installation.
 systemctl is-active --quiet fcgiwrap.service 2>/dev/null && \
     FCGIWRAP_SERVICE_WAS_ACTIVE=true
 systemctl is-active --quiet fcgiwrap.socket 2>/dev/null && \
     FCGIWRAP_SOCKET_WAS_ACTIVE=true
-echo "  [i] fcgiwrap is shared: LLDPq CGI execution will be paused during cleanup."
-echo "      Previously active units will be restored after the LLDPq route and CGI files are removed."
+echo "  [i] fcgiwrap is shared: NFA CGI execution will be paused during cleanup."
+echo "      Previously active units will be restored after the NFA route and CGI files are removed."
 # Tolerate absent/purged units so a retried uninstall is not dead-ended; the
 # is-active verification below still fails closed if a unit refused to stop.
 run "sudo systemctl stop fcgiwrap.socket fcgiwrap.service 2>/dev/null || true"
@@ -2478,16 +2484,16 @@ fi
 # tick could have launched fabric-scan-cron.sh during the
 # short interval between the initial process pass and stopping the shared
 # socket. With request creation now closed, make one final verified pass.
-if ! quiesce_lldpq_writers; then
-    echo "[!] LLDPq background writers are still active; retained data was not staged" >&2
+if ! quiesce_nfa_writers; then
+    echo "[!] NFA background writers are still active; retained data was not staged" >&2
     if $KEEP_DATA && ! $DRY_RUN; then rollback_keep_data_quiesce || true; fi
     exit 1
 fi
 
 # ─── Preserve explicitly selected operator data ──────────────────────
-KEEP_DATA_ROOT="$LLDPQ_INSTALL_DIR/uninstall-kept-data"
-KEEP_DATA_STAGE="$LLDPQ_INSTALL_DIR/.uninstall-kept-data.$$.staging"
-KEEP_DATA_PREVIOUS="$LLDPQ_INSTALL_DIR/.uninstall-kept-data.$$.previous"
+KEEP_DATA_ROOT="$NFA_INSTALL_DIR/uninstall-kept-data"
+KEEP_DATA_STAGE="$NFA_INSTALL_DIR/.uninstall-kept-data.$$.staging"
+KEEP_DATA_PREVIOUS="$NFA_INSTALL_DIR/.uninstall-kept-data.$$.previous"
 
 keep_data_abort() {
     $DRY_RUN || rollback_keep_data_quiesce || true
@@ -2547,14 +2553,14 @@ if $KEEP_DATA; then
         keep_data_abort
     fi
 
-    run "sudo install -d -o '$LLDPQ_USER' -g www-data -m 0750 '$KEEP_DATA_STAGE' '$KEEP_DATA_STAGE/setup' '$KEEP_DATA_STAGE/runtime' '$KEEP_DATA_STAGE/history'" || keep_data_abort
+    run "sudo install -d -o '$NFA_USER' -g www-data -m 0750 '$KEEP_DATA_STAGE' '$KEEP_DATA_STAGE/setup' '$KEEP_DATA_STAGE/runtime' '$KEEP_DATA_STAGE/history'" || keep_data_abort
 
     # The exact six Setup configuration files. Private SSH keys are excluded.
-    preserve_keep_file "$LLDPQ_INSTALL_DIR/devices.yaml" \
+    preserve_keep_file "$NFA_INSTALL_DIR/devices.yaml" \
         "$KEEP_DATA_STAGE/setup/devices.yaml" "devices.yaml" || keep_data_abort
-    preserve_keep_file "$LLDPQ_INSTALL_DIR/tracking.yaml" \
+    preserve_keep_file "$NFA_INSTALL_DIR/tracking.yaml" \
         "$KEEP_DATA_STAGE/setup/tracking.yaml" "tracking.yaml" || keep_data_abort
-    preserve_keep_file "$LLDPQ_INSTALL_DIR/notifications.yaml" \
+    preserve_keep_file "$NFA_INSTALL_DIR/notifications.yaml" \
         "$KEEP_DATA_STAGE/setup/notifications.yaml" "notifications.yaml" || keep_data_abort
     preserve_keep_file "$WEB_ROOT/topology.dot" \
         "$KEEP_DATA_STAGE/setup/topology.dot" "topology.dot" || keep_data_abort
@@ -2562,11 +2568,11 @@ if $KEEP_DATA; then
         "$KEEP_DATA_STAGE/setup/topology_config.yaml" "topology_config.yaml" || keep_data_abort
     preserve_keep_file "$WEB_ROOT/display-aliases.json" \
         "$KEEP_DATA_STAGE/setup/display-aliases.json" "display-aliases.json" || keep_data_abort
-    preserve_keep_dir "$LLDPQ_INSTALL_DIR/monitor-results" \
+    preserve_keep_dir "$NFA_INSTALL_DIR/monitor-results" \
         "$KEEP_DATA_STAGE/runtime/monitor-results" "monitor-results" || keep_data_abort
-    preserve_keep_dir "$LLDPQ_INSTALL_DIR/lldp-results" \
+    preserve_keep_dir "$NFA_INSTALL_DIR/lldp-results" \
         "$KEEP_DATA_STAGE/runtime/lldp-results" "lldp-results" || keep_data_abort
-    preserve_keep_dir "$LLDPQ_INSTALL_DIR/alert-states" \
+    preserve_keep_dir "$NFA_INSTALL_DIR/alert-states" \
         "$KEEP_DATA_STAGE/runtime/alert-states" "alert-states" || keep_data_abort
     preserve_keep_dir "$WEB_ROOT/configs" \
         "$KEEP_DATA_STAGE/history/configs" "collected configs" || keep_data_abort
@@ -2636,63 +2642,63 @@ fi
 # Stop and remove the native Console bridge before its executable tree goes
 # away. Keep every mutation behind run() so --dry-run remains side-effect free.
 step "Removing Console service..."
-run "sudo systemctl disable --now lldpq-console.service 2>/dev/null || true"
-if ! $DRY_RUN && systemctl is-active --quiet lldpq-console.service 2>/dev/null; then
+run "sudo systemctl disable --now nfa-console.service 2>/dev/null || true"
+if ! $DRY_RUN && systemctl is-active --quiet nfa-console.service 2>/dev/null; then
     echo "[!] Console service is still active; cleanup stopped" >&2
     exit 1
 fi
-if ! run "sudo rm -f '/etc/systemd/system/lldpq-console.service' '/etc/systemd/system/multi-user.target.wants/lldpq-console.service'"; then
+if ! run "sudo rm -f '/etc/systemd/system/nfa-console.service' '/etc/systemd/system/multi-user.target.wants/nfa-console.service'"; then
     echo "[!] Could not remove Console service unit" >&2
     exit 1
 fi
 run "sudo systemctl daemon-reload 2>/dev/null || true"
 echo "  Console service removed"
 verify_absent "Console service unit" \
-    /etc/systemd/system/lldpq-console.service \
-    /etc/systemd/system/multi-user.target.wants/lldpq-console.service || true
+    /etc/systemd/system/nfa-console.service \
+    /etc/systemd/system/multi-user.target.wants/nfa-console.service || true
 
 # The shared update/collection lock is held for the entire uninstall, so no new
 # update authority can appear after the preflight recovery check. Remove the
 # boot guard only after verifying the marker is gone.
 step "Removing interrupted-update recovery guard..."
 if ! $DRY_RUN && \
-   { [[ -e "$LLDPQ_UPDATE_RECOVERY_MARKER" ]] || \
-     [[ -L "$LLDPQ_UPDATE_RECOVERY_MARKER" ]]; }; then
+   { [[ -e "$NFA_UPDATE_RECOVERY_MARKER" ]] || \
+     [[ -L "$NFA_UPDATE_RECOVERY_MARKER" ]]; }; then
     echo "[!] Active update recovery authority remains; cleanup stopped" >&2
     exit 1
 fi
-run "sudo systemctl disable --now lldpq-update-recovery.service 2>/dev/null || true"
+run "sudo systemctl disable --now nfa-update-recovery.service 2>/dev/null || true"
 if ! $DRY_RUN && \
-   systemctl is-active --quiet lldpq-update-recovery.service 2>/dev/null; then
+   systemctl is-active --quiet nfa-update-recovery.service 2>/dev/null; then
     echo "[!] Interrupted-update recovery service is still active" >&2
     exit 1
 fi
-if ! run "sudo rm -f '$LLDPQ_UPDATE_RECOVERY_SERVICE' '/etc/systemd/system/multi-user.target.wants/lldpq-update-recovery.service' '$LLDPQ_UPDATE_RECOVERY_HELPER'"; then
+if ! run "sudo rm -f '$NFA_UPDATE_RECOVERY_SERVICE' '/etc/systemd/system/multi-user.target.wants/nfa-update-recovery.service' '$NFA_UPDATE_RECOVERY_HELPER'"; then
     echo "[!] Could not remove interrupted-update recovery guard" >&2
     exit 1
 fi
-if ! run "sudo rm -rf '$LLDPQ_UPDATE_RECOVERY_STATE'"; then
+if ! run "sudo rm -rf '$NFA_UPDATE_RECOVERY_STATE'"; then
     echo "[!] Could not remove inactive update recovery state" >&2
     exit 1
 fi
 run "sudo systemctl daemon-reload 2>/dev/null || true"
 echo "  interrupted-update recovery guard removed"
 verify_absent "Interrupted-update recovery authority" \
-    "$LLDPQ_UPDATE_RECOVERY_SERVICE" "$LLDPQ_UPDATE_RECOVERY_HELPER" \
-    "$LLDPQ_UPDATE_RECOVERY_STATE" || true
+    "$NFA_UPDATE_RECOVERY_SERVICE" "$NFA_UPDATE_RECOVERY_HELPER" \
+    "$NFA_UPDATE_RECOVERY_STATE" || true
 
 # Stop the watcher before removing either the lock or the executable tree. An
 # authority published by an interrupted import must not start a now-orphaned
 # recovery process while uninstall is in progress.
 step "Removing retained-import recovery units..."
-run "sudo systemctl disable --now lldpq-recovery.path lldpq-recovery.service 2>/dev/null || true"
+run "sudo systemctl disable --now nfa-recovery.path nfa-recovery.service 2>/dev/null || true"
 if ! $DRY_RUN && \
-   { sudo systemctl is-active --quiet lldpq-recovery.path 2>/dev/null || \
-     sudo systemctl is-active --quiet lldpq-recovery.service 2>/dev/null; }; then
+   { sudo systemctl is-active --quiet nfa-recovery.path 2>/dev/null || \
+     sudo systemctl is-active --quiet nfa-recovery.service 2>/dev/null; }; then
     echo "[!] Retained-import recovery units are still active; cleanup stopped" >&2
     exit 1
 fi
-for unit in lldpq-recovery.path lldpq-recovery.service; do
+for unit in nfa-recovery.path nfa-recovery.service; do
     if ! run "sudo rm -f '/etc/systemd/system/$unit' '/etc/systemd/system/multi-user.target.wants/$unit'"; then
         echo "[!] Could not remove retained-import recovery unit: $unit" >&2
         exit 1
@@ -2701,80 +2707,80 @@ done
 run "sudo systemctl daemon-reload 2>/dev/null || true"
 echo "  retained-import recovery service + path watcher removed"
 verify_absent "Retained-import recovery unit" \
-    /etc/systemd/system/lldpq-recovery.path \
-    /etc/systemd/system/lldpq-recovery.service \
-    /etc/systemd/system/multi-user.target.wants/lldpq-recovery.path \
-    /etc/systemd/system/multi-user.target.wants/lldpq-recovery.service || true
+    /etc/systemd/system/nfa-recovery.path \
+    /etc/systemd/system/nfa-recovery.service \
+    /etc/systemd/system/multi-user.target.wants/nfa-recovery.path \
+    /etc/systemd/system/multi-user.target.wants/nfa-recovery.service || true
 
 # Purge only the helper's reserved, validated recovery directories. The helper
-# resolves the passwd home, opens it and .lldpq-state with O_NOFOLLOW, validates
+# resolves the passwd home, opens it and .nfa-state with O_NOFOLLOW, validates
 # ownership/modes/names, and deletes through directory file descriptors.
 if $DRY_RUN; then
-    echo "DRY-RUN  sudo '$LLDPQ_BACKUP_IMPORT_HELPER' purge-native-state --user '$LLDPQ_USER'"
+    echo "DRY-RUN  sudo '$NFA_BACKUP_IMPORT_HELPER' purge-native-state --user '$NFA_USER'"
 else
     _backup_helper_metadata=$(sudo stat -c '%u:%g:%a' -- \
-        "$LLDPQ_BACKUP_IMPORT_HELPER" 2>/dev/null || true)
-    if [[ -f "$LLDPQ_BACKUP_IMPORT_HELPER" ]] && \
-       [[ ! -L "$LLDPQ_BACKUP_IMPORT_HELPER" ]] && \
+        "$NFA_BACKUP_IMPORT_HELPER" 2>/dev/null || true)
+    if [[ -f "$NFA_BACKUP_IMPORT_HELPER" ]] && \
+       [[ ! -L "$NFA_BACKUP_IMPORT_HELPER" ]] && \
        [[ "$_backup_helper_metadata" == "0:0:755" ]]; then
-        if ! sudo "$LLDPQ_BACKUP_IMPORT_HELPER" purge-native-state \
-            --user "$LLDPQ_USER"; then
+        if ! sudo "$NFA_BACKUP_IMPORT_HELPER" purge-native-state \
+            --user "$NFA_USER"; then
             echo "[!] Native backup-import recovery state was not safely removed; uninstall stopped" >&2
             exit 1
         fi
-    elif native_recovery_namespace_present "$LLDPQ_USER"; then
+    elif native_recovery_namespace_present "$NFA_USER"; then
         echo "[!] Recovery remnants exist but the root-owned cleanup helper is missing or unsafe" >&2
         echo "    Repair the installation before uninstalling so old snapshots cannot survive." >&2
         exit 1
     fi
 fi
-if [[ -d "$LLDPQ_BACKUP_IMPORT_HELPER" ]] && \
-   [[ ! -L "$LLDPQ_BACKUP_IMPORT_HELPER" ]]; then
-    echo "[!] Refusing to recursively remove unexpected helper directory: $LLDPQ_BACKUP_IMPORT_HELPER" >&2
+if [[ -d "$NFA_BACKUP_IMPORT_HELPER" ]] && \
+   [[ ! -L "$NFA_BACKUP_IMPORT_HELPER" ]]; then
+    echo "[!] Refusing to recursively remove unexpected helper directory: $NFA_BACKUP_IMPORT_HELPER" >&2
     exit 1
 fi
-run "sudo rm -f '$LLDPQ_BACKUP_IMPORT_HELPER'"
+run "sudo rm -f '$NFA_BACKUP_IMPORT_HELPER'"
 if ! $DRY_RUN && \
-   { [[ -e "$LLDPQ_BACKUP_IMPORT_HELPER" ]] || [[ -L "$LLDPQ_BACKUP_IMPORT_HELPER" ]]; }; then
+   { [[ -e "$NFA_BACKUP_IMPORT_HELPER" ]] || [[ -L "$NFA_BACKUP_IMPORT_HELPER" ]]; }; then
     echo "[!] Root-owned backup/import helper could not be removed" >&2
     exit 1
 fi
 echo "  root-owned backup/import helper removed"
 
-if [[ -d "$LLDPQ_AUTH_USERS_HELPER" ]] && [[ ! -L "$LLDPQ_AUTH_USERS_HELPER" ]]; then
-    echo "[!] Refusing to recursively remove unexpected auth helper directory: $LLDPQ_AUTH_USERS_HELPER" >&2
+if [[ -d "$NFA_AUTH_USERS_HELPER" ]] && [[ ! -L "$NFA_AUTH_USERS_HELPER" ]]; then
+    echo "[!] Refusing to recursively remove unexpected auth helper directory: $NFA_AUTH_USERS_HELPER" >&2
     exit 1
 fi
-run "sudo rm -f '$LLDPQ_AUTH_USERS_HELPER'"
+run "sudo rm -f '$NFA_AUTH_USERS_HELPER'"
 if ! $DRY_RUN && \
-   { [[ -e "$LLDPQ_AUTH_USERS_HELPER" ]] || [[ -L "$LLDPQ_AUTH_USERS_HELPER" ]]; }; then
+   { [[ -e "$NFA_AUTH_USERS_HELPER" ]] || [[ -L "$NFA_AUTH_USERS_HELPER" ]]; }; then
     echo "[!] Root-owned authentication users helper could not be removed" >&2
     exit 1
 fi
 echo "  root-owned authentication users helper removed"
 
 # ─── 2. Telemetry stack ───────────────────────────────────────────────
-# Remove only LLDPq's worker override before the shared CGI service is
+# Remove only NFA's worker override before the shared CGI service is
 # restored. Other applications' service drop-ins remain untouched.
-run_required "LLDPq CGI worker override could not be removed" \
-    "sudo rm -f '/etc/systemd/system/fcgiwrap.service.d/lldpq-workers.conf'"
+run_required "NFA CGI worker override could not be removed" \
+    "sudo rm -f '/etc/systemd/system/fcgiwrap.service.d/nfa-workers.conf'"
 run "sudo rmdir '/etc/systemd/system/fcgiwrap.service.d' 2>/dev/null || true"
 run_required "Could not reload systemd after removing the CGI override" \
     "sudo systemctl daemon-reload"
 
 step "Removing telemetry stack..."
-if [[ -f "$LLDPQ_INSTALL_DIR/telemetry/docker-compose.yaml" ]]; then
+if [[ -f "$NFA_INSTALL_DIR/telemetry/docker-compose.yaml" ]]; then
     TELEMETRY_REMOVED=false
     if $DRY_RUN; then
-        echo "DRY-RUN  stop LLDPq telemetry compose project and remove its volumes"
+        echo "DRY-RUN  stop NFA telemetry compose project and remove its volumes"
         TELEMETRY_REMOVED=true
     elif command -v docker >/dev/null 2>&1 && \
-         { (cd "$LLDPQ_INSTALL_DIR/telemetry" && docker compose down -v) || \
-           (cd "$LLDPQ_INSTALL_DIR/telemetry" && sudo docker compose down -v); }; then
+         { (cd "$NFA_INSTALL_DIR/telemetry" && docker compose down -v) || \
+           (cd "$NFA_INSTALL_DIR/telemetry" && sudo docker compose down -v); }; then
         TELEMETRY_REMOVED=true
     elif command -v docker-compose >/dev/null 2>&1 && \
-         { (cd "$LLDPQ_INSTALL_DIR/telemetry" && docker-compose down -v) || \
-           (cd "$LLDPQ_INSTALL_DIR/telemetry" && sudo docker-compose down -v); }; then
+         { (cd "$NFA_INSTALL_DIR/telemetry" && docker-compose down -v) || \
+           (cd "$NFA_INSTALL_DIR/telemetry" && sudo docker-compose down -v); }; then
         TELEMETRY_REMOVED=true
     fi
     if $TELEMETRY_REMOVED; then
@@ -2789,22 +2795,22 @@ fi
 # the irreversible deletion until every ordinary cleanup step has succeeded.
 # The runtime config, provenance and web/lifecycle authority therefore remain
 # available if validation or any later ordinary cleanup reports a problem.
-step "Validating LLDPq source checkout..."
+step "Validating NFA source checkout..."
 if $REMOVE_SOURCE; then
     _source_kind_now=$(source_provenance_operation validate \
-        "$LLDPQ_SOURCE_DIR" "$LLDPQ_USER" "$LLDPQ_USER_HOME" \
-        "$LLDPQ_INSTALL_DIR" "$WEB_ROOT" "${ANSIBLE_DIR:-}" \
+        "$NFA_SOURCE_DIR" "$NFA_USER" "$NFA_USER_HOME" \
+        "$NFA_INSTALL_DIR" "$WEB_ROOT" "${ANSIBLE_DIR:-}" \
         "${EDITOR_ROOT:-}" "${PROJECT_DIR:-}") || {
-        echo "[!] LLDPQ_SRC failed its final provenance check; config/provenance retained" >&2
+        echo "[!] NFA_SRC failed its final provenance check; config/provenance retained" >&2
         exit 1
     }
     inspect_source_git_state \
-        "$LLDPQ_SOURCE_DIR" "$LLDPQ_USER" "$_source_kind_now" || {
-        echo "[!] LLDPQ_SRC Git state failed its final safety check; config/provenance retained" >&2
+        "$NFA_SOURCE_DIR" "$NFA_USER" "$_source_kind_now" || {
+        echo "[!] NFA_SRC Git state failed its final safety check; config/provenance retained" >&2
         exit 1
     }
-    LLDPQ_SOURCE_KIND="$_source_kind_now"
-    case "$LLDPQ_SOURCE_KIND" in
+    NFA_SOURCE_KIND="$_source_kind_now"
+    case "$NFA_SOURCE_KIND" in
         git)
             echo "  source checkout validated; late removal will include tracked changes=$SOURCE_GIT_TRACKED_CHANGES, untracked files=$SOURCE_GIT_UNTRACKED"
             ;;
@@ -2820,34 +2826,34 @@ else
 fi
 
 # ─── 3. Cron jobs ─────────────────────────────────────────────────────
-step "Removing LLDPq cron jobs..."
+step "Removing NFA cron jobs..."
 if [[ -f /etc/crontab ]]; then
     if $DRY_RUN; then
-        echo "DRY-RUN  remove only legacy LLDPq command paths from /etc/crontab"
+        echo "DRY-RUN  remove only legacy NFA command paths from /etc/crontab"
     else
-        _legacy_cron_tmp=$(mktemp "${TMPDIR:-/tmp}/lldpq-uninstall-cron.XXXXXX")
-        filter_legacy_lldpq_crontab /etc/crontab "$_legacy_cron_tmp" "$LLDPQ_INSTALL_DIR"
+        _legacy_cron_tmp=$(mktemp "${TMPDIR:-/tmp}/nfa-uninstall-cron.XXXXXX")
+        filter_legacy_nfa_crontab /etc/crontab "$_legacy_cron_tmp" "$NFA_INSTALL_DIR"
         if ! cmp -s /etc/crontab "$_legacy_cron_tmp"; then
             sudo install -o root -g root -m 644 "$_legacy_cron_tmp" /etc/crontab || \
-                record_cleanup_failure "Legacy LLDPq crontab entries could not be removed"
+                record_cleanup_failure "Legacy NFA crontab entries could not be removed"
         fi
         rm -f "$_legacy_cron_tmp"
     fi
-    echo "  legacy LLDPq entries removed from /etc/crontab"
+    echo "  legacy NFA entries removed from /etc/crontab"
 fi
-if [[ -f /etc/cron.d/lldpq ]]; then
+if [[ -f /etc/cron.d/nfa ]]; then
     run_required "Provision cron source could not be removed" \
-        "sudo rm -f /etc/cron.d/lldpq" && echo "  /etc/cron.d/lldpq removed"
+        "sudo rm -f /etc/cron.d/nfa" && echo "  /etc/cron.d/nfa removed"
 fi
 if ! $DRY_RUN && [[ -f /etc/crontab ]] && \
-   grep -qE '/usr/local/bin/(lldpq|lldpq-trigger|lldpq-ai-analyze|lldpq-provision-scheduler|get-conf)([[:space:]]|$)' /etc/crontab; then
-    record_cleanup_failure "Legacy LLDPq entries remain in /etc/crontab"
+   grep -qE '/usr/local/bin/(nfa|nfa-trigger|nfa-ai-analyze|nfa-provision-scheduler|get-conf)([[:space:]]|$)' /etc/crontab; then
+    record_cleanup_failure "Legacy NFA entries remain in /etc/crontab"
 fi
-verify_absent "Provision cron source" /etc/cron.d/lldpq || true
+verify_absent "Provision cron source" /etc/cron.d/nfa || true
 
 # ─── 4. Bin scripts ───────────────────────────────────────────────────
 step "Removing CLI tools..."
-BIN_TOOLS=(lldpq lldpq-config lldpq-trigger lldpq-ai-analyze lldpq-provision-scheduler zzh pping send-cmd get-conf)
+BIN_TOOLS=(nfa nfa-config nfa-trigger nfa-ai-analyze nfa-provision-scheduler zzh pping send-cmd get-conf)
 for bin in "${BIN_TOOLS[@]}"; do
     if [[ -e "/usr/local/bin/$bin" || -L "/usr/local/bin/$bin" ]]; then
         run_required "CLI tool could not be removed: /usr/local/bin/$bin" \
@@ -2860,47 +2866,47 @@ done
 
 # ─── 5. Sudoers ───────────────────────────────────────────────────────
 step "Removing sudoers files..."
-for f in www-data-lldpq www-data-provision www-data-lldpq-auth; do
+for f in www-data-nfa www-data-provision www-data-nfa-auth; do
     if [[ -e "/etc/sudoers.d/$f" || -L "/etc/sudoers.d/$f" ]]; then
         run_required "Sudoers policy could not be removed: /etc/sudoers.d/$f" \
             "sudo rm -f '/etc/sudoers.d/$f'" && echo "  removed /etc/sudoers.d/$f"
     fi
 done
-verify_absent "LLDPq sudoers policy" \
-    /etc/sudoers.d/www-data-lldpq /etc/sudoers.d/www-data-provision \
-    /etc/sudoers.d/www-data-lldpq-auth || true
+verify_absent "NFA sudoers policy" \
+    /etc/sudoers.d/www-data-nfa /etc/sudoers.d/www-data-provision \
+    /etc/sudoers.d/www-data-nfa-auth || true
 
 # ─── 6. Auth + sessions + config ──────────────────────────────────────
 step "Removing config + auth files..."
 for f in \
-    /etc/lldpq.conf.lock /etc/lldpq-users.conf.lock /etc/lldpq-users.conf \
-    /etc/lldpq.conf.lldpq-root-stage /etc/crontab.lldpq-root-stage \
-    /etc/cron.d/lldpq.lldpq-root-stage \
-    /etc/dhcp/dhcpd.conf.lldpq-root-stage \
-    /etc/dhcp/dhcpd.hosts.lldpq-root-stage \
-    /etc/dhcp/dhcpd.host.lldpq-root-stage \
-    /etc/dhcp/.lldpq-validate.conf /etc/dhcp/.lldpq-validate.hosts \
-    /etc/default/isc-dhcp-server.lldpq-root-stage \
-    /etc/rsyslog.d/10-lldpq-dhcp.conf; do
+    /etc/nfa.conf.lock /etc/nfa-users.conf.lock /etc/nfa-users.conf \
+    /etc/nfa.conf.nfa-root-stage /etc/crontab.nfa-root-stage \
+    /etc/cron.d/nfa.nfa-root-stage \
+    /etc/dhcp/dhcpd.conf.nfa-root-stage \
+    /etc/dhcp/dhcpd.hosts.nfa-root-stage \
+    /etc/dhcp/dhcpd.host.nfa-root-stage \
+    /etc/dhcp/.nfa-validate.conf /etc/dhcp/.nfa-validate.hosts \
+    /etc/default/isc-dhcp-server.nfa-root-stage \
+    /etc/rsyslog.d/10-nfa-dhcp.conf; do
     if [[ -e "$f" || -L "$f" ]]; then
         run_required "Config/auth file could not be removed: $f" \
             "sudo rm -f '$f'" && echo "  removed $f"
     fi
 done
 # install.sh copies etc/* to /etc/, which installs /etc/tmux.conf host-wide.
-# Prefer the installer's pre-LLDPq backup; otherwise remove the file only when
+# Prefer the installer's pre-NFA backup; otherwise remove the file only when
 # it is byte-identical to the shipped copy so an operator-edited config stays.
-if [[ -f /etc/tmux.conf.pre-lldpq && ! -L /etc/tmux.conf.pre-lldpq ]]; then
-    run_required "Pre-LLDPq tmux configuration could not be restored" \
-        "sudo mv -f -- /etc/tmux.conf.pre-lldpq /etc/tmux.conf" && \
-        echo "  restored pre-LLDPq /etc/tmux.conf"
+if [[ -f /etc/tmux.conf.pre-nfa && ! -L /etc/tmux.conf.pre-nfa ]]; then
+    run_required "Pre-NFA tmux configuration could not be restored" \
+        "sudo mv -f -- /etc/tmux.conf.pre-nfa /etc/tmux.conf" && \
+        echo "  restored pre-NFA /etc/tmux.conf"
 elif [[ -e /etc/tmux.conf || -L /etc/tmux.conf ]]; then
     _shipped_tmux_conf=""
     _uninstall_self_dir=$(cd -- "$(dirname -- "$0")" 2>/dev/null && pwd) || \
         _uninstall_self_dir=""
     for _tmux_candidate in \
         "${_uninstall_self_dir:+$_uninstall_self_dir/etc/tmux.conf}" \
-        "${LLDPQ_SOURCE_DIR:+$LLDPQ_SOURCE_DIR/etc/tmux.conf}"; do
+        "${NFA_SOURCE_DIR:+$NFA_SOURCE_DIR/etc/tmux.conf}"; do
         if [[ -n "$_tmux_candidate" && -f "$_tmux_candidate" && \
               "$_tmux_candidate" != /etc/tmux.conf ]]; then
             _shipped_tmux_conf="$_tmux_candidate"
@@ -2909,82 +2915,82 @@ elif [[ -e /etc/tmux.conf || -L /etc/tmux.conf ]]; then
     done
     if [[ -f /etc/tmux.conf && ! -L /etc/tmux.conf && -n "$_shipped_tmux_conf" ]] && \
        cmp -s /etc/tmux.conf "$_shipped_tmux_conf"; then
-        run_required "LLDPq tmux configuration could not be removed" \
+        run_required "NFA tmux configuration could not be removed" \
             "sudo rm -f /etc/tmux.conf" && echo "  removed /etc/tmux.conf"
     else
-        echo "  [i] kept /etc/tmux.conf (no pre-LLDPq backup; not verifiably the shipped LLDPq copy)"
+        echo "  [i] kept /etc/tmux.conf (no pre-NFA backup; not verifiably the shipped NFA copy)"
     fi
 fi
 unset _shipped_tmux_conf _uninstall_self_dir _tmux_candidate
 if $PARTIAL_INSTALL_TREE && ! $FORCE_PARTIAL; then
-    echo "  kept /etc/lldpq.conf so a verified --force-partial rerun retains the custom paths"
+    echo "  kept /etc/nfa.conf so a verified --force-partial rerun retains the custom paths"
 else
-    echo "  retained /etc/lldpq.conf until the final uninstall commit"
+    echo "  retained /etc/nfa.conf until the final uninstall commit"
 fi
 if systemctl is-active --quiet rsyslog 2>/dev/null && \
    ! run "sudo systemctl restart rsyslog"; then
-    record_cleanup_failure "rsyslog could not be restarted after removing LLDPq routing"
+    record_cleanup_failure "rsyslog could not be restarted after removing NFA routing"
 fi
-if ! remove_native_lldpq_fixed_tree "$LLDPQ_USER" /var/log/lldpq; then
-    record_cleanup_failure "Dedicated LLDPq log tree could not be removed safely"
+if ! remove_native_nfa_fixed_tree "$NFA_USER" /var/log/nfa; then
+    record_cleanup_failure "Dedicated NFA log tree could not be removed safely"
 elif $DRY_RUN; then
-    echo "  /var/log/lldpq is safe to remove"
+    echo "  /var/log/nfa is safe to remove"
 else
-    echo "  removed /var/log/lldpq"
+    echo "  removed /var/log/nfa"
 fi
-verify_absent "Dedicated LLDPq log tree" /var/log/lldpq || true
-if [[ -e /var/lib/lldpq || -L /var/lib/lldpq ]]; then
-    if remove_native_lldpq_fixed_tree "$LLDPQ_USER" /var/lib/lldpq; then
+verify_absent "Dedicated NFA log tree" /var/log/nfa || true
+if [[ -e /var/lib/nfa || -L /var/lib/nfa ]]; then
+    if remove_native_nfa_fixed_tree "$NFA_USER" /var/lib/nfa; then
         if $DRY_RUN; then
-            echo "  /var/lib/lldpq is safe to remove"
+            echo "  /var/lib/nfa is safe to remove"
         else
-            echo "  removed /var/lib/lldpq"
+            echo "  removed /var/lib/nfa"
         fi
     else
-        record_cleanup_failure "Private LLDPq state could not be removed safely"
+        record_cleanup_failure "Private NFA state could not be removed safely"
     fi
 fi
-verify_absent "LLDPq auth/lock/staging" \
-    /etc/lldpq.conf.lock /etc/lldpq-users.conf \
-    /etc/lldpq.conf.lldpq-root-stage /etc/crontab.lldpq-root-stage \
-    /etc/cron.d/lldpq.lldpq-root-stage \
-    /etc/dhcp/dhcpd.conf.lldpq-root-stage \
-    /etc/dhcp/dhcpd.hosts.lldpq-root-stage \
-    /etc/dhcp/dhcpd.host.lldpq-root-stage \
-    /etc/dhcp/.lldpq-validate.conf /etc/dhcp/.lldpq-validate.hosts \
-    /etc/default/isc-dhcp-server.lldpq-root-stage \
-    /etc/rsyslog.d/10-lldpq-dhcp.conf || true
-verify_absent "Private LLDPq state" /var/lib/lldpq || true
+verify_absent "NFA auth/lock/staging" \
+    /etc/nfa.conf.lock /etc/nfa-users.conf \
+    /etc/nfa.conf.nfa-root-stage /etc/crontab.nfa-root-stage \
+    /etc/cron.d/nfa.nfa-root-stage \
+    /etc/dhcp/dhcpd.conf.nfa-root-stage \
+    /etc/dhcp/dhcpd.hosts.nfa-root-stage \
+    /etc/dhcp/dhcpd.host.nfa-root-stage \
+    /etc/dhcp/.nfa-validate.conf /etc/dhcp/.nfa-validate.hosts \
+    /etc/default/isc-dhcp-server.nfa-root-stage \
+    /etc/rsyslog.d/10-nfa-dhcp.conf || true
+verify_absent "Private NFA state" /var/lib/nfa || true
 
 # ─── 7. nginx site ────────────────────────────────────────────────────
 step "Removing nginx site..."
-if [[ -L /etc/nginx/sites-enabled/lldpq ]] || [[ -f /etc/nginx/sites-enabled/lldpq ]]; then
-    run_required "Enabled nginx LLDPq site could not be removed" \
-        "sudo rm -f /etc/nginx/sites-enabled/lldpq" && echo "  removed sites-enabled/lldpq"
+if [[ -L /etc/nginx/sites-enabled/nfa ]] || [[ -f /etc/nginx/sites-enabled/nfa ]]; then
+    run_required "Enabled nginx NFA site could not be removed" \
+        "sudo rm -f /etc/nginx/sites-enabled/nfa" && echo "  removed sites-enabled/nfa"
 fi
-if [[ -e /etc/nginx/sites-available/lldpq || -L /etc/nginx/sites-available/lldpq ]]; then
-    run_required "Available nginx LLDPq site could not be removed" \
-        "sudo rm -f /etc/nginx/sites-available/lldpq" && echo "  removed sites-available/lldpq"
+if [[ -e /etc/nginx/sites-available/nfa || -L /etc/nginx/sites-available/nfa ]]; then
+    run_required "Available nginx NFA site could not be removed" \
+        "sudo rm -f /etc/nginx/sites-available/nfa" && echo "  removed sites-available/nfa"
 fi
 # install.sh unconditionally disabled the stock default site when it enabled
-# the LLDPq route. Re-enable it only when nginx is kept, the default vhost is
+# the NFA route. Re-enable it only when nginx is kept, the default vhost is
 # still available and no other site remains enabled, so port 80 serves again.
 if ! $REMOVE_NGINX_PKG && [[ -f /etc/nginx/sites-available/default ]] && \
    [[ -d /etc/nginx/sites-enabled ]] && \
-   ! find /etc/nginx/sites-enabled -mindepth 1 -maxdepth 1 ! -name lldpq -print -quit 2>/dev/null | grep -q .; then
+   ! find /etc/nginx/sites-enabled -mindepth 1 -maxdepth 1 ! -name nfa -print -quit 2>/dev/null | grep -q .; then
     run "sudo ln -s /etc/nginx/sites-available/default /etc/nginx/sites-enabled/default 2>/dev/null || true"
     echo "  re-enabled nginx default site"
 fi
 if command -v nginx >/dev/null 2>&1; then
     if ! run "sudo nginx -t >/dev/null 2>&1"; then
-        record_cleanup_failure "nginx validation failed after removing the LLDPq site"
+        record_cleanup_failure "nginx validation failed after removing the NFA site"
     elif systemctl is-active --quiet nginx 2>/dev/null && \
          ! run "sudo systemctl reload nginx"; then
-        record_cleanup_failure "nginx reload failed after removing the LLDPq site"
+        record_cleanup_failure "nginx reload failed after removing the NFA site"
     fi
 fi
-verify_absent "nginx LLDPq site" \
-    /etc/nginx/sites-enabled/lldpq /etc/nginx/sites-available/lldpq || true
+verify_absent "nginx NFA site" \
+    /etc/nginx/sites-enabled/nfa /etc/nginx/sites-available/nfa || true
 
 # ─── 8. Web content ───────────────────────────────────────────────────
 step "Removing web content under $WEB_ROOT..."
@@ -3014,7 +3020,7 @@ WEB_TARGETS=(
     "$WEB_ROOT/ai_generate.py" "$WEB_ROOT/ai_correlate.py"
     "$WEB_ROOT/ai_p2p.py" "$WEB_ROOT/ai_ipam.py"
     "$WEB_ROOT/assets-api.sh" "$WEB_ROOT/setup_safety.py"
-    "$WEB_ROOT/lldpq_config_write.py"
+    "$WEB_ROOT/nfa_config_write.py"
     "$WEB_ROOT/provision.html" "$WEB_ROOT/provision-api.sh" "$WEB_ROOT/admin-page.sh" \
     "$WEB_ROOT/lifecycle-scope.js"
     "$WEB_ROOT/handover.html" "$WEB_ROOT/tracking-api.sh"
@@ -3025,7 +3031,7 @@ WEB_TARGETS=(
     "$WEB_ROOT/timeline.html"
     "$WEB_ROOT/tracepath.html" "$WEB_ROOT/transceiver.html"
     "$WEB_ROOT/vlan-report.html" "$WEB_ROOT/vrf-report.html"
-    "$WEB_ROOT/lldpq-ztp-new-device-flow.html"
+    "$WEB_ROOT/nfa-ztp-new-device-flow.html"
     "$WEB_ROOT/trigger-assets.sh" "$WEB_ROOT/trigger-configs.sh"
     "$WEB_ROOT/trigger-lldp.sh" "$WEB_ROOT/trigger-monitor.sh"
     "$WEB_ROOT/trigger-transceiver.sh" "$WEB_ROOT/p2p-alias.js"
@@ -3078,7 +3084,7 @@ if $WEB_ROOT_CLEANABLE; then
            -o -name '.assets.ini.rollback.*' \
            -o -name '.device-cache.json.rollback.*' \) -delete" || true
 
-    if ! remove_managed_web_runtime_residue "$LLDPQ_USER" "$WEB_ROOT"; then
+    if ! remove_managed_web_runtime_residue "$NFA_USER" "$WEB_ROOT"; then
         record_cleanup_failure "Managed support downloads/monitor stages could not be removed safely"
     fi
     for d in "${WEB_DIRS[@]}"; do
@@ -3089,8 +3095,8 @@ if $WEB_ROOT_CLEANABLE; then
                 "sudo rm -rf '$d'" && echo "  removed $d"
         fi
     done
-    verify_absent "LLDPq web artifact" "${WEB_TARGETS[@]}" || true
-    verify_absent "LLDPq web directory" "${WEB_DIRS[@]}" || true
+    verify_absent "NFA web artifact" "${WEB_TARGETS[@]}" || true
+    verify_absent "NFA web directory" "${WEB_DIRS[@]}" || true
     verify_managed_provision_root_artifacts_absent
     if ! $DRY_RUN && sudo find -P "$WEB_ROOT" -mindepth 1 -maxdepth 1 \
         \( -name '.topology.dot.*' -o -name '.topology_config.yaml.*' \
@@ -3108,7 +3114,7 @@ if $WEB_ROOT_CLEANABLE; then
     fi
 fi
 
-# The LLDPq nginx route and CGI files are now gone, so reactivating a shared
+# The NFA nginx route and CGI files are now gone, so reactivating a shared
 # fcgiwrap unit cannot enqueue another backup import. Restore only what was
 # active before uninstall; --remove-nginx intentionally leaves it stopped for
 # the package-removal phase below.
@@ -3134,7 +3140,7 @@ elif $FCGIWRAP_SOCKET_WAS_ACTIVE || $FCGIWRAP_SERVICE_WAS_ACTIVE; then
         fi
     fi
     if $FCGIWRAP_RESTORE_FAILED; then
-        echo "[!] LLDPq was removed, but the previously active shared fcgiwrap unit could not be restored" >&2
+        echo "[!] NFA was removed, but the previously active shared fcgiwrap unit could not be restored" >&2
         echo "    Restore it manually with: sudo systemctl start fcgiwrap.socket fcgiwrap.service" >&2
         exit 1
     fi
@@ -3143,31 +3149,31 @@ fi
 
 # ─── 9. Install directory ─────────────────────────────────────────────
 step "Removing install directory..."
-if [[ -d "$LLDPQ_INSTALL_DIR" ]]; then
+if [[ -d "$NFA_INSTALL_DIR" ]]; then
     if $PARTIAL_INSTALL_TREE && ! $FORCE_PARTIAL; then
-        echo "  left unrecognized partial directory in place: $LLDPQ_INSTALL_DIR"
+        echo "  left unrecognized partial directory in place: $NFA_INSTALL_DIR"
     elif $KEEP_DATA; then
         # All retained files were copied into this single non-web directory.
         # Delete the live application tree and its former writable locations.
         run_required "Live install tree could not be removed around retained data" \
-            "find '$LLDPQ_INSTALL_DIR' -mindepth 1 -maxdepth 1 ! -name 'uninstall-kept-data' -exec sudo rm -rf -- {} +" || true
-        echo "  cleaned $LLDPQ_INSTALL_DIR (selected data kept in uninstall-kept-data/)"
+            "find '$NFA_INSTALL_DIR' -mindepth 1 -maxdepth 1 ! -name 'uninstall-kept-data' -exec sudo rm -rf -- {} +" || true
+        echo "  cleaned $NFA_INSTALL_DIR (selected data kept in uninstall-kept-data/)"
     else
-        run_required "LLDPq install directory could not be removed" \
-            "sudo rm -rf '$LLDPQ_INSTALL_DIR'" && echo "  removed $LLDPQ_INSTALL_DIR"
+        run_required "NFA install directory could not be removed" \
+            "sudo rm -rf '$NFA_INSTALL_DIR'" && echo "  removed $NFA_INSTALL_DIR"
     fi
 fi
 if ! $DRY_RUN && { ! $PARTIAL_INSTALL_TREE || $FORCE_PARTIAL; } && $KEEP_DATA; then
     if [[ ! -d "$KEEP_DATA_ROOT" || -L "$KEEP_DATA_ROOT" ]] || \
-       find "$LLDPQ_INSTALL_DIR" -mindepth 1 -maxdepth 1 ! -name 'uninstall-kept-data' -print -quit | grep -q .; then
+       find "$NFA_INSTALL_DIR" -mindepth 1 -maxdepth 1 ! -name 'uninstall-kept-data' -print -quit | grep -q .; then
         record_cleanup_failure "Install-tree residue remains outside uninstall-kept-data"
     fi
 elif ! $DRY_RUN && { ! $PARTIAL_INSTALL_TREE || $FORCE_PARTIAL; } && \
-     [[ -e "$LLDPQ_INSTALL_DIR" || -L "$LLDPQ_INSTALL_DIR" ]]; then
-    record_cleanup_failure "LLDPq install directory remains: $LLDPQ_INSTALL_DIR"
+     [[ -e "$NFA_INSTALL_DIR" || -L "$NFA_INSTALL_DIR" ]]; then
+    record_cleanup_failure "NFA install directory remains: $NFA_INSTALL_DIR"
 fi
 
-# ─── 10. DHCP config (LLDPq markers only) ────────────────────────────
+# ─── 10. DHCP config (NFA markers only) ────────────────────────────
 step "Cleaning DHCP markers..."
 if $REMOVE_DHCP; then
     if systemctl is-active --quiet isc-dhcp-server 2>/dev/null; then
@@ -3199,8 +3205,8 @@ fi
 # ─── 11. Group membership cleanup ─────────────────────────────────────
 step "Cleaning group memberships..."
 if id www-data >/dev/null 2>&1; then
-    run "sudo gpasswd -d www-data '$LLDPQ_USER' 2>/dev/null || true"
-    run "sudo gpasswd -d '$LLDPQ_USER' www-data 2>/dev/null || true"
+    run "sudo gpasswd -d www-data '$NFA_USER' 2>/dev/null || true"
+    run "sudo gpasswd -d '$NFA_USER' www-data 2>/dev/null || true"
     echo "  removed group cross-membership"
 fi
 
@@ -3252,18 +3258,18 @@ if $REMOVE_DOCKER_PKG; then
     # so any other content belongs to the operator and is left in place.
     if [[ -f /etc/docker/daemon.json && ! -L /etc/docker/daemon.json ]] && \
        [[ "$(cat /etc/docker/daemon.json 2>/dev/null)" == '{"storage-driver": "vfs"}' ]]; then
-        run_required "LLDPq Docker daemon config could not be removed" \
+        run_required "NFA Docker daemon config could not be removed" \
             "sudo rm -f /etc/docker/daemon.json" && \
-            echo "  removed LLDPq-written /etc/docker/daemon.json"
+            echo "  removed NFA-written /etc/docker/daemon.json"
     elif [[ -e /etc/docker/daemon.json || -L /etc/docker/daemon.json ]]; then
-        echo "  [i] kept /etc/docker/daemon.json (not the LLDPq-written vfs marker)"
+        echo "  [i] kept /etc/docker/daemon.json (not the NFA-written vfs marker)"
     fi
     # install.sh downloads this binary only when docker-compose was absent;
     # without a marker its origin cannot be proven, so never delete it blindly.
     if [[ -e /usr/local/bin/docker-compose || -L /usr/local/bin/docker-compose ]]; then
         echo "  [i] kept /usr/local/bin/docker-compose (cannot prove install.sh downloaded it; remove manually if unwanted)"
     fi
-    run "sudo gpasswd -d '$LLDPQ_USER' docker 2>/dev/null || true"
+    run "sudo gpasswd -d '$NFA_USER' docker 2>/dev/null || true"
     run "sudo gpasswd -d www-data docker 2>/dev/null || true"
     if ! $DRY_RUN; then
         for package in "${DOCKER_PACKAGE_CANDIDATES[@]}"; do
@@ -3274,67 +3280,67 @@ if $REMOVE_DOCKER_PKG; then
 fi
 
 # ─── 13. Private lifecycle state ──────────────────────────────────────
-step "Removing LLDPq Ansible CGI temporary state..."
+step "Removing NFA Ansible CGI temporary state..."
 for _ansible_temp_root in \
     /tmp/ansible-www /tmp/ansible-tmp /tmp/ansible-cache; do
     if [[ -e "$_ansible_temp_root" || -L "$_ansible_temp_root" ]]; then
-        if remove_native_lldpq_fixed_tree "$LLDPQ_USER" "$_ansible_temp_root"; then
+        if remove_native_nfa_fixed_tree "$NFA_USER" "$_ansible_temp_root"; then
             if $DRY_RUN; then
                 echo "  $_ansible_temp_root is safe to remove"
             else
                 echo "  removed $_ansible_temp_root"
             fi
         else
-            record_cleanup_failure "LLDPq Ansible CGI temp tree could not be removed safely: $_ansible_temp_root"
+            record_cleanup_failure "NFA Ansible CGI temp tree could not be removed safely: $_ansible_temp_root"
         fi
     fi
 done
-verify_absent "LLDPq Ansible CGI temporary state" \
+verify_absent "NFA Ansible CGI temporary state" \
     /tmp/ansible-www /tmp/ansible-tmp /tmp/ansible-cache || true
 unset _ansible_temp_root
 
-# This is a dedicated LLDPq namespace. Its complete tree is validated and
+# This is a dedicated NFA namespace. Its complete tree is validated and
 # removed without following symlinks or crossing a filesystem boundary.
-step "Removing old LLDPq lifecycle state..."
-LLDPQ_USER_STATE="$LLDPQ_USER_HOME/.lldpq-state"
-if [[ -e "$LLDPQ_USER_STATE" || -L "$LLDPQ_USER_STATE" ]]; then
-    if remove_native_lldpq_state "$LLDPQ_USER"; then
+step "Removing old NFA lifecycle state..."
+NFA_USER_STATE="$NFA_USER_HOME/.nfa-state"
+if [[ -e "$NFA_USER_STATE" || -L "$NFA_USER_STATE" ]]; then
+    if remove_native_nfa_state "$NFA_USER"; then
         if $DRY_RUN; then
-            echo "  dedicated .lldpq-state tree is safe to remove"
+            echo "  dedicated .nfa-state tree is safe to remove"
         else
-            echo "  dedicated .lldpq-state tree removed"
+            echo "  dedicated .nfa-state tree removed"
         fi
     else
-        record_cleanup_failure "Dedicated .lldpq-state tree could not be removed safely"
+        record_cleanup_failure "Dedicated .nfa-state tree could not be removed safely"
     fi
 fi
-verify_absent "Private LLDPq lifecycle state" "$LLDPQ_USER_STATE" || true
+verify_absent "Private NFA lifecycle state" "$NFA_USER_STATE" || true
 
 # The collectors are stopped, cron/API/CLI entry points are gone and both lock
 # descriptors remain held by this shell. It is now safe to unlink their fixed
-# public names; no new LLDPq worker can split onto a replacement lock inode.
-step "Removing fixed LLDPq temporary state..."
-if remove_fixed_lldpq_temp_files "$LLDPQ_USER" defer-monitor; then
+# public names; no new NFA worker can split onto a replacement lock inode.
+step "Removing fixed NFA temporary state..."
+if remove_fixed_nfa_temp_files "$NFA_USER" defer-monitor; then
     if $DRY_RUN; then
-        echo "  fixed LLDPq temp locks/log fallback are safe to remove"
+        echo "  fixed NFA temp locks/log fallback are safe to remove"
     else
-        echo "  fixed LLDPq temp locks/log fallback removed (update lock held for final commit)"
+        echo "  fixed NFA temp locks/log fallback removed (update lock held for final commit)"
     fi
 else
-    record_cleanup_failure "Fixed LLDPq temporary artifacts could not be removed safely"
+    record_cleanup_failure "Fixed NFA temporary artifacts could not be removed safely"
 fi
-verify_absent "Fixed LLDPq temporary artifact" \
-    /tmp/lldpq-get-configs.lock /tmp/lldpq-fabric-scan.lock \
-    /tmp/lldpq-trigger-daemon.lock \
-    /tmp/lldpq-console-audit.log /tmp/ansible-gitconfig \
+verify_absent "Fixed NFA temporary artifact" \
+    /tmp/nfa-get-configs.lock /tmp/nfa-fabric-scan.lock \
+    /tmp/nfa-trigger-daemon.lock \
+    /tmp/nfa-console-audit.log /tmp/ansible-gitconfig \
     /tmp/.monitor_web_trigger /tmp/.configs_web_trigger \
     /tmp/.transceiver_web_trigger /tmp/.assets_refresh_trigger \
-    /tmp/lldp_trigger_daemon.pid /tmp/configs_running.lock \
+    /tmp/nfa_trigger_daemon.pid /tmp/configs_running.lock \
     /tmp/fabric-scan.log || true
 
 # ─── 14. Final destructive commit ─────────────────────────────────────
 # No optional source tree is touched while an ordinary cleanup failure exists.
-# Keep /etc/lldpq.conf, source provenance and the installed lifecycle authority
+# Keep /etc/nfa.conf, source provenance and the installed lifecycle authority
 # until this point so a selected-source validation/removal failure is repairable
 # and a retry has the exact same root-owned deletion authority.
 if $UNINSTALL_INCOMPLETE; then
@@ -3345,17 +3351,17 @@ fi
 
 if $PARTIAL_INSTALL_TREE && ! $FORCE_PARTIAL; then
     step "Retaining partial-install recovery authority..."
-    echo "  kept /etc/lldpq.conf and $LLDPQ_SOURCE_PROVENANCE"
+    echo "  kept /etc/nfa.conf and $NFA_SOURCE_PROVENANCE"
     echo "  use --force-partial after manually verifying the retained install tree"
 else
     # Reject impossible authority shapes before the optional source commit. A
     # symlink is safe to unlink as a link; a directory at either fixed file path
     # is not silently removed.
-    if [[ -d /etc/lldpq.conf && ! -L /etc/lldpq.conf ]]; then
-        record_cleanup_failure "Refused unexpected configuration directory: /etc/lldpq.conf"
+    if [[ -d /etc/nfa.conf && ! -L /etc/nfa.conf ]]; then
+        record_cleanup_failure "Refused unexpected configuration directory: /etc/nfa.conf"
     fi
-    if [[ -d "$LLDPQ_SOURCE_PROVENANCE" && ! -L "$LLDPQ_SOURCE_PROVENANCE" ]]; then
-        record_cleanup_failure "Refused unexpected source-provenance directory: $LLDPQ_SOURCE_PROVENANCE"
+    if [[ -d "$NFA_SOURCE_PROVENANCE" && ! -L "$NFA_SOURCE_PROVENANCE" ]]; then
+        record_cleanup_failure "Refused unexpected source-provenance directory: $NFA_SOURCE_PROVENANCE"
     fi
     if $UNINSTALL_INCOMPLETE; then
         echo "[!] Final uninstall commit was not attempted; runtime config, source provenance and lifecycle authority were retained." >&2
@@ -3363,25 +3369,25 @@ else
         exit 1
     fi
 
-    step "Committing optional LLDPq source removal..."
+    step "Committing optional NFA source removal..."
     if $REMOVE_SOURCE; then
         _source_kind_now=$(source_provenance_operation validate \
-            "$LLDPQ_SOURCE_DIR" "$LLDPQ_USER" "$LLDPQ_USER_HOME" \
-            "$LLDPQ_INSTALL_DIR" "$WEB_ROOT" "${ANSIBLE_DIR:-}" \
+            "$NFA_SOURCE_DIR" "$NFA_USER" "$NFA_USER_HOME" \
+            "$NFA_INSTALL_DIR" "$WEB_ROOT" "${ANSIBLE_DIR:-}" \
             "${EDITOR_ROOT:-}" "${PROJECT_DIR:-}") || {
-            echo "[!] LLDPQ_SRC failed its commit-time provenance check; config/provenance/lifecycle retained" >&2
+            echo "[!] NFA_SRC failed its commit-time provenance check; config/provenance/lifecycle retained" >&2
             exit 1
         }
         inspect_source_git_state \
-            "$LLDPQ_SOURCE_DIR" "$LLDPQ_USER" "$_source_kind_now" || {
-            echo "[!] LLDPQ_SRC Git state failed its commit-time safety check; config/provenance/lifecycle retained" >&2
+            "$NFA_SOURCE_DIR" "$NFA_USER" "$_source_kind_now" || {
+            echo "[!] NFA_SRC Git state failed its commit-time safety check; config/provenance/lifecycle retained" >&2
             exit 1
         }
         if $DRY_RUN; then
             if [[ "$_source_kind_now" == *-absent ]]; then
-                echo "DRY-RUN  provenance-bound LLDPQ_SRC is already absent: $LLDPQ_SOURCE_DIR"
+                echo "DRY-RUN  provenance-bound NFA_SRC is already absent: $NFA_SOURCE_DIR"
             else
-                echo "DRY-RUN  remove provenance-bound LLDPQ_SRC: $LLDPQ_SOURCE_DIR"
+                echo "DRY-RUN  remove provenance-bound NFA_SRC: $NFA_SOURCE_DIR"
                 if [[ "$_source_kind_now" == "git" ]]; then
                     echo "DRY-RUN  Git summary: tracked changes=$SOURCE_GIT_TRACKED_CHANGES, untracked files=$SOURCE_GIT_UNTRACKED"
                 else
@@ -3389,28 +3395,28 @@ else
                 fi
             fi
         elif [[ "$_source_kind_now" == *-absent ]]; then
-            if [[ -e "$LLDPQ_SOURCE_DIR" || -L "$LLDPQ_SOURCE_DIR" ]]; then
-                echo "[!] LLDPQ_SRC reappeared after its absence check; config/provenance/lifecycle retained" >&2
+            if [[ -e "$NFA_SOURCE_DIR" || -L "$NFA_SOURCE_DIR" ]]; then
+                echo "[!] NFA_SRC reappeared after its absence check; config/provenance/lifecycle retained" >&2
                 exit 1
             fi
-            echo "  provenance-bound LLDPQ_SRC is already absent: $LLDPQ_SOURCE_DIR"
+            echo "  provenance-bound NFA_SRC is already absent: $NFA_SOURCE_DIR"
         else
             cd / || {
                 echo "[!] Could not leave the source working directory; config/provenance/lifecycle retained" >&2
                 exit 1
             }
             if ! _removed_source_kind=$(source_provenance_operation remove \
-                "$LLDPQ_SOURCE_DIR" "$LLDPQ_USER" "$LLDPQ_USER_HOME" \
-                "$LLDPQ_INSTALL_DIR" "$WEB_ROOT" "${ANSIBLE_DIR:-}" \
+                "$NFA_SOURCE_DIR" "$NFA_USER" "$NFA_USER_HOME" \
+                "$NFA_INSTALL_DIR" "$WEB_ROOT" "${ANSIBLE_DIR:-}" \
                 "${EDITOR_ROOT:-}" "${PROJECT_DIR:-}"); then
-                echo "[!] LLDPQ_SRC removal failed; config/provenance/lifecycle retained for inspection" >&2
+                echo "[!] NFA_SRC removal failed; config/provenance/lifecycle retained for inspection" >&2
                 exit 1
             fi
-            if [[ -e "$LLDPQ_SOURCE_DIR" || -L "$LLDPQ_SOURCE_DIR" ]]; then
-                echo "[!] LLDPQ_SRC remains after guarded removal; config/provenance/lifecycle retained" >&2
+            if [[ -e "$NFA_SOURCE_DIR" || -L "$NFA_SOURCE_DIR" ]]; then
+                echo "[!] NFA_SRC remains after guarded removal; config/provenance/lifecycle retained" >&2
                 exit 1
             fi
-            echo "  removed provenance-bound LLDPQ_SRC: $LLDPQ_SOURCE_DIR"
+            echo "  removed provenance-bound NFA_SRC: $NFA_SOURCE_DIR"
         fi
     else
         echo "  source checkout kept by request"
@@ -3424,18 +3430,18 @@ fi
 # is removed; the still-public monitor lock serializes that short final window.
 step "Removing uninstall web authority..."
 if $DRY_RUN; then
-    echo "DRY-RUN  hold $LLDPQ_LIFECYCLE_LOCK and remove the matching marker, web authority and lifecycle lock"
+    echo "DRY-RUN  hold $NFA_LIFECYCLE_LOCK and remove the matching marker, web authority and lifecycle lock"
 else
-    if ! sudo -n /usr/bin/flock -x "$LLDPQ_LIFECYCLE_LOCK" \
-        /bin/bash -s -- "$LLDPQ_UNINSTALL_JOB_ID" <<'ROOT_UNINSTALL_CLEANUP'
+    if ! sudo -n /usr/bin/flock -x "$NFA_LIFECYCLE_LOCK" \
+        /bin/bash -s -- "$NFA_UNINSTALL_JOB_ID" <<'ROOT_UNINSTALL_CLEANUP'
 set -u
 expected_job_id="$1"
-marker=/run/lldpq-uninstall.active
-sudoers=/etc/sudoers.d/www-data-lldpq-uninstall
-run_dir=/run/lldpq-uninstall
-gateway=/usr/local/libexec/lldpq-uninstall-web.py
-uninstaller=/usr/local/libexec/lldpq-uninstall.sh
-lifecycle=/etc/lldpq.lifecycle.lock
+marker=/run/nfa-uninstall.active
+sudoers=/etc/sudoers.d/www-data-nfa-uninstall
+run_dir=/run/nfa-uninstall
+gateway=/usr/local/libexec/nfa-uninstall-web.py
+uninstaller=/usr/local/libexec/nfa-uninstall.sh
+lifecycle=/etc/nfa.lifecycle.lock
 
 if [[ -e "$marker" || -L "$marker" ]]; then
     [[ -f "$marker" && ! -L "$marker" ]] || exit 82
@@ -3472,12 +3478,12 @@ ROOT_UNINSTALL_CLEANUP
     fi
 fi
 if ! $DRY_RUN && {
-    [[ -e "$LLDPQ_UNINSTALL_ACTIVE_MARKER" || -L "$LLDPQ_UNINSTALL_ACTIVE_MARKER" ]] ||
-    [[ -e "$LLDPQ_UNINSTALL_SUDOERS" || -L "$LLDPQ_UNINSTALL_SUDOERS" ]] ||
-    [[ -e "$LLDPQ_UNINSTALL_RUN_DIR" || -L "$LLDPQ_UNINSTALL_RUN_DIR" ]] ||
-    [[ -e "$LLDPQ_UNINSTALL_GATEWAY" || -L "$LLDPQ_UNINSTALL_GATEWAY" ]] ||
-    [[ -e "$LLDPQ_UNINSTALL_HELPER" || -L "$LLDPQ_UNINSTALL_HELPER" ]] ||
-    [[ -e "$LLDPQ_LIFECYCLE_LOCK" || -L "$LLDPQ_LIFECYCLE_LOCK" ]]
+    [[ -e "$NFA_UNINSTALL_ACTIVE_MARKER" || -L "$NFA_UNINSTALL_ACTIVE_MARKER" ]] ||
+    [[ -e "$NFA_UNINSTALL_SUDOERS" || -L "$NFA_UNINSTALL_SUDOERS" ]] ||
+    [[ -e "$NFA_UNINSTALL_RUN_DIR" || -L "$NFA_UNINSTALL_RUN_DIR" ]] ||
+    [[ -e "$NFA_UNINSTALL_GATEWAY" || -L "$NFA_UNINSTALL_GATEWAY" ]] ||
+    [[ -e "$NFA_UNINSTALL_HELPER" || -L "$NFA_UNINSTALL_HELPER" ]] ||
+    [[ -e "$NFA_LIFECYCLE_LOCK" || -L "$NFA_LIFECYCLE_LOCK" ]]
 }; then
     echo "[!] Residual uninstall web authority remains; uninstall cannot be reported successful" >&2
     exit 1
@@ -3496,29 +3502,29 @@ fi
 # are removed. A web-authority failure above leaves both config and provenance
 # intact, so the same source-removal request remains diagnosable/retryable.
 if ! $PARTIAL_INSTALL_TREE || $FORCE_PARTIAL; then
-    step "Removing final LLDPq configuration authority..."
-    if [[ -e /etc/lldpq.conf || -L /etc/lldpq.conf ]]; then
-        if ! run_required "LLDPq configuration could not be removed" \
-            "sudo rm -f '/etc/lldpq.conf'"; then
+    step "Removing final NFA configuration authority..."
+    if [[ -e /etc/nfa.conf || -L /etc/nfa.conf ]]; then
+        if ! run_required "NFA configuration could not be removed" \
+            "sudo rm -f '/etc/nfa.conf'"; then
             report_cleanup_failures
             exit 1
         fi
         if $DRY_RUN; then
-            echo "  /etc/lldpq.conf would be removed at final commit"
+            echo "  /etc/nfa.conf would be removed at final commit"
         else
-            echo "  removed /etc/lldpq.conf"
+            echo "  removed /etc/nfa.conf"
         fi
     fi
-    verify_absent "LLDPq configuration" /etc/lldpq.conf || true
+    verify_absent "NFA configuration" /etc/nfa.conf || true
     if $UNINSTALL_INCOMPLETE; then
         report_cleanup_failures
         exit 1
     fi
 
     step "Removing source provenance..."
-    if [[ -e "$LLDPQ_SOURCE_PROVENANCE" || -L "$LLDPQ_SOURCE_PROVENANCE" ]]; then
+    if [[ -e "$NFA_SOURCE_PROVENANCE" || -L "$NFA_SOURCE_PROVENANCE" ]]; then
         if ! run_required "Source provenance could not be removed" \
-            "sudo rm -f '$LLDPQ_SOURCE_PROVENANCE'"; then
+            "sudo rm -f '$NFA_SOURCE_PROVENANCE'"; then
             report_cleanup_failures
             exit 1
         fi
@@ -3528,7 +3534,7 @@ if ! $PARTIAL_INSTALL_TREE || $FORCE_PARTIAL; then
             echo "  source provenance removed"
         fi
     fi
-    verify_absent "Source provenance" "$LLDPQ_SOURCE_PROVENANCE" || true
+    verify_absent "Source provenance" "$NFA_SOURCE_PROVENANCE" || true
     if $UNINSTALL_INCOMPLETE; then
         report_cleanup_failures
         exit 1
@@ -3536,19 +3542,19 @@ if ! $PARTIAL_INSTALL_TREE || $FORCE_PARTIAL; then
 fi
 
 # Retire the public lock name only after all source/config/provenance commits.
-# The held descriptor remains locked until this shell exits, while no LLDPq
+# The held descriptor remains locked until this shell exits, while no NFA
 # lifecycle authority or mutable configuration remains for a new worker to use.
-step "Removing final LLDPq update lock..."
-if remove_fixed_lldpq_temp_files "$LLDPQ_USER" monitor-only; then
+step "Removing final NFA update lock..."
+if remove_fixed_nfa_temp_files "$NFA_USER" monitor-only; then
     if $DRY_RUN; then
-        echo "  fixed LLDPq update lock is safe to remove at final commit"
+        echo "  fixed NFA update lock is safe to remove at final commit"
     else
-        echo "  fixed LLDPq update lock removed"
+        echo "  fixed NFA update lock removed"
     fi
 else
-    record_cleanup_failure "Fixed LLDPq update lock could not be removed safely"
+    record_cleanup_failure "Fixed NFA update lock could not be removed safely"
 fi
-verify_absent "Fixed LLDPq update lock" /tmp/lldpq-monitor.lock || true
+verify_absent "Fixed NFA update lock" /tmp/nfa-monitor.lock || true
 
 if $UNINSTALL_INCOMPLETE; then
     report_cleanup_failures
@@ -3560,19 +3566,19 @@ echo ""
 if $DRY_RUN; then
     echo -e "${YELLOW}Dry run complete. No changes were made.${NC}"
 else
-    echo -e "${GREEN}LLDPq has been uninstalled.${NC}"
+    echo -e "${GREEN}NFA has been uninstalled.${NC}"
 fi
 echo ""
 echo "Verify with:"
 if $PARTIAL_INSTALL_TREE && ! $FORCE_PARTIAL; then
-    echo "  ls /etc/lldpq* 2>/dev/null   # config + source provenance are intentionally retained"
-    echo "  inspect $LLDPQ_INSTALL_DIR manually (partial tree intentionally retained)"
+    echo "  ls /etc/nfa* 2>/dev/null   # config + source provenance are intentionally retained"
+    echo "  inspect $NFA_INSTALL_DIR manually (partial tree intentionally retained)"
 elif $KEEP_DATA; then
-    echo "  ls /etc/lldpq* 2>/dev/null   # should be empty"
+    echo "  ls /etc/nfa* 2>/dev/null   # should be empty"
     echo "  find '$KEEP_DATA_ROOT' -maxdepth 3 -print  # retained data only"
 else
-    echo "  ls /etc/lldpq* 2>/dev/null   # should be empty"
-    echo "  ls $LLDPQ_INSTALL_DIR 2>/dev/null  # should not exist"
+    echo "  ls /etc/nfa* 2>/dev/null   # should be empty"
+    echo "  ls $NFA_INSTALL_DIR 2>/dev/null  # should not exist"
 fi
 echo "  systemctl status nginx       # nginx state (if you kept it)"
-echo "  crontab -l; cat /etc/crontab # no LLDPq lines"
+echo "  crontab -l; cat /etc/crontab # no NFA lines"

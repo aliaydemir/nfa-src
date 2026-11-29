@@ -6,18 +6,18 @@ source "$(dirname "$0")/auth-guard.sh"
 require_admin
 
 # Load config with fallback
-if [[ -x /usr/local/bin/lldpq-config ]]; then
-    eval "$(/usr/local/bin/lldpq-config 2>/dev/null)" || true
+if [[ -x /usr/local/bin/nfa-config ]]; then
+    eval "$(/usr/local/bin/nfa-config 2>/dev/null)" || true
 fi
 WEB_ROOT="${WEB_ROOT:-/var/www/html}"
-LLDPQ_DIR="${LLDPQ_DIR:-/home/lldpq/lldpq}"
-LLDPQ_USER="${LLDPQ_USER:-lldpq}"
-PROVISION_STATE_DIR="${LLDPQ_PROVISION_STATE_DIR:-/var/lib/lldpq/provision-state}"
-DIRECT_WRITE_STATE_DIR="${LLDPQ_DIRECT_WRITE_STATE_DIR:-$PROVISION_STATE_DIR/config-write-journals}"
+NFA_DIR="${NFA_DIR:-/home/nfa/nfa}"
+NFA_USER="${NFA_USER:-nfa}"
+PROVISION_STATE_DIR="${NFA_PROVISION_STATE_DIR:-/var/lib/nfa/provision-state}"
+DIRECT_WRITE_STATE_DIR="${NFA_DIRECT_WRITE_STATE_DIR:-$PROVISION_STATE_DIR/config-write-journals}"
 SETUP_SAFETY="$(dirname "$0")/setup_safety.py"
 
 # topology.dot is stored in web root for www-data access
-# A symlink in ~/lldpq/topology.dot points to this file
+# A symlink in ~/nfa/topology.dot points to this file
 TOPOLOGY_FILE="$WEB_ROOT/topology.dot"
 
 # Read request method
@@ -35,9 +35,9 @@ if [ "$METHOD" = "GET" ]; then
         exit 0
     fi
     ARGS=("$SETUP_SAFETY" read-text --target "$TOPOLOGY_FILE" \
-        --managed-root "$WEB_ROOT" --managed-root "$LLDPQ_DIR" \
+        --managed-root "$WEB_ROOT" --managed-root "$NFA_DIR" \
         --direct-write-state-dir "$DIRECT_WRITE_STATE_DIR")
-    RESULT=$(sudo -n -H -u "$LLDPQ_USER" /usr/bin/bash -c \
+    RESULT=$(sudo -n -H -u "$NFA_USER" /usr/bin/bash -c \
         'exec python3 "$@"' -- "${ARGS[@]}" 2>/dev/null)
     if [ -n "$RESULT" ]; then
         echo "$RESULT"
@@ -50,15 +50,15 @@ elif [ "$METHOD" = "POST" ]; then
         echo '{"success": false, "error": "Setup safety helper is missing; repair the installation"}'
         exit 0
     fi
-    ARGS=("$SETUP_SAFETY" save-topology --request-json --target "$TOPOLOGY_FILE" --managed-root "$WEB_ROOT" --managed-root "$LLDPQ_DIR" --direct-write-state-dir "$DIRECT_WRITE_STATE_DIR")
+    ARGS=("$SETUP_SAFETY" save-topology --request-json --target "$TOPOLOGY_FILE" --managed-root "$WEB_ROOT" --managed-root "$NFA_DIR" --direct-write-state-dir "$DIRECT_WRITE_STATE_DIR")
     # Newer installs provide a shared semantic parser. Keep Setup compatible
     # with older installs by treating it as an additive check when present.
-    if [ -f "$LLDPQ_DIR/topology_edges.py" ]; then
-        ARGS+=(--topology-parser "$LLDPQ_DIR/topology_edges.py")
+    if [ -f "$NFA_DIR/topology_edges.py" ]; then
+        ARGS+=(--topology-parser "$NFA_DIR/topology_edges.py")
     fi
     # Pass the FastCGI request stream straight to the helper's bounded reader.
     # Byte-at-a-time dd and a shell copy made large topologies needlessly slow.
-    RESULT=$(sudo -n -H -u "$LLDPQ_USER" /usr/bin/bash -c 'exec python3 "$@"' -- "${ARGS[@]}" 2>/dev/null)
+    RESULT=$(sudo -n -H -u "$NFA_USER" /usr/bin/bash -c 'exec python3 "$@"' -- "${ARGS[@]}" 2>/dev/null)
     if [ -z "$RESULT" ]; then
         echo '{"success": false, "error": "Failed to validate or atomically save topology.dot"}'
     else

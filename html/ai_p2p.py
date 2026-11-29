@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P2P (point-to-point cabling design) workbook parser for LLDPq Ask-AI.
+"""P2P (point-to-point cabling design) workbook parser for NFA Ask-AI.
 
 Parses real-world P2P cabling workbooks (.xlsx/.xlsm, one row per cable:
 source rack/RU/host/port/transceiver <-> destination) into a canonical JSON
@@ -35,7 +35,7 @@ import zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-CANONICAL_FORMAT = "lldpq-p2p-v1"
+CANONICAL_FORMAT = "nfa-p2p-v1"
 
 _M = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _R_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
@@ -765,7 +765,7 @@ def _breakout_step(count):
 # The LLDP stage rewrites its neighbour sidecar on every run. Past this age
 # the stage has stopped publishing and the port list no longer describes the
 # switches; a stamp further ahead than the second value is a clock fault and
-# the file time dates the file instead (the rule lldpq/duplicate_analyzer.py
+# the file time dates the file instead (the rule nfa/duplicate_analyzer.py
 # applies to the same file).
 LIVE_PORTS_MAX_AGE_SEC = 24 * 3600
 LIVE_PORTS_MAX_AHEAD_SEC = 2 * 3600
@@ -833,7 +833,7 @@ def _breakout_device_key(names):
     when that bare label is itself a known device or when no other known
     name shares the label, so 'leaf-01.example.com' and 'LEAF-01' are one
     switch while 'leaf-01.site-a' and 'leaf-01.site-b' stay two (the
-    DeviceNameResolver rule of lldpq/topology_edges.py). '' = unusable name.
+    DeviceNameResolver rule of nfa/topology_edges.py). '' = unusable name.
     """
     bare, claims = set(), {}
     for name in names:

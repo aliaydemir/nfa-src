@@ -8,12 +8,12 @@
 (function () {
     'use strict';
 
-    if (window.LLDPqLifecycleScope) return;
+    if (window.NFALifecycleScope) return;
 
-    var STORAGE_KEY = 'lldpq_tracking_view';
+    var STORAGE_KEY = 'nfa_tracking_view';
     var VALID_SCOPES = new Set(['all', 'commissioning', 'handed_over']);
-    var HIDDEN_CLASS = 'lldpq-lifecycle-hidden';
-    var GLOBAL_CLASS = 'lldpq-lifecycle-global-only';
+    var HIDDEN_CLASS = 'nfa-lifecycle-hidden';
+    var GLOBAL_CLASS = 'nfa-lifecycle-global-only';
     var state = {
         scope: 'all', devices: [], byName: new Map(), selected: new Set(),
         observer: null, timer: null, applying: false
@@ -479,8 +479,8 @@
             option.removeAttribute('data-lifecycle-hidden-original');
             option.removeAttribute('data-lifecycle-disabled-original');
         });
-        document.body.classList.remove('lldpq-lifecycle-failed');
-        document.getElementById('lldpq-lifecycle-error')?.remove();
+        document.body.classList.remove('nfa-lifecycle-failed');
+        document.getElementById('nfa-lifecycle-error')?.remove();
     }
 
     function isDownloadControl(target) {
@@ -571,15 +571,15 @@
     }
 
     function failClosed(error) {
-        document.body.classList.add('lldpq-lifecycle-failed');
-        if (!document.getElementById('lldpq-lifecycle-error')) {
+        document.body.classList.add('nfa-lifecycle-failed');
+        if (!document.getElementById('nfa-lifecycle-error')) {
             var warning = document.createElement('div');
-            warning.id = 'lldpq-lifecycle-error';
+            warning.id = 'nfa-lifecycle-error';
             warning.setAttribute('role', 'alert');
             warning.textContent = 'Analysis Scope could not be verified. Report data is hidden to prevent an unfiltered view. Refresh the page or choose All Switches.';
             document.body.insertBefore(warning, document.body.firstChild);
         }
-        console.warn('LLDPq lifecycle scope was not applied:', error);
+        console.warn('NFA lifecycle scope was not applied:', error);
     }
 
     function applyNow() {
@@ -628,8 +628,8 @@
             state.selected = new Set(state.devices.filter(function (device) {
                 return device.state === state.scope;
             }).map(function (device) { return String(device.hostname).toLowerCase(); }));
-            document.body.classList.remove('lldpq-lifecycle-failed');
-            document.getElementById('lldpq-lifecycle-error')?.remove();
+            document.body.classList.remove('nfa-lifecycle-failed');
+            document.getElementById('nfa-lifecycle-error')?.remove();
             applyNow();
             state.observer = new MutationObserver(scheduleApply);
             state.observer.observe(document.body, { childList: true, subtree: true });
@@ -641,13 +641,13 @@
     var style = document.createElement('style');
     style.textContent =
         '.' + HIDDEN_CLASS + ',.' + GLOBAL_CLASS + '{display:none!important}' +
-        '#lldpq-lifecycle-error{margin:14px;padding:12px 14px;color:#ffcc80;background:#332b20;' +
+        '#nfa-lifecycle-error{margin:14px;padding:12px 14px;color:#ffcc80;background:#332b20;' +
         'border:1px solid #8a5b19;border-left:4px solid #ff9800;border-radius:4px;font:13px/1.45 sans-serif}' +
-        '.lldpq-lifecycle-failed>*:not(#lldpq-lifecycle-error):not(script):not(style),' +
-        '.lldpq-lifecycle-failed .dashboard-section,.lldpq-lifecycle-failed .table-container{' +
+        '.nfa-lifecycle-failed>*:not(#nfa-lifecycle-error):not(script):not(style),' +
+        '.nfa-lifecycle-failed .dashboard-section,.nfa-lifecycle-failed .table-container{' +
         'display:none!important}';
     document.head.appendChild(style);
     document.addEventListener('click', prepareScopedCSV, true);
-    window.LLDPqLifecycleScope = { apply: scheduleApply, applyNow: applyNow, currentScope: currentScope };
+    window.NFALifecycleScope = { apply: scheduleApply, applyNow: applyNow, currentScope: currentScope };
     load();
 }());

@@ -1,4 +1,4 @@
-# Prometheus Configuration for LLDPq Telemetry Dashboard
+# Prometheus Configuration for NFA Telemetry Dashboard
 
 global:
   scrape_interval: 15s

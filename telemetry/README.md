@@ -1,6 +1,6 @@
-# LLDPq Streaming Telemetry
+# NFA Streaming Telemetry
 
-This directory contains the Docker Compose configuration for running the LLDPq telemetry stack.
+This directory contains the Docker Compose configuration for running the NFA telemetry stack.
 
 ## Components
 
@@ -64,7 +64,7 @@ The stack runs continuously once started. Enabling/disabling telemetry on device
 
 ## Enabling Telemetry on Switches
 
-From the LLDPq web interface:
+From the NFA web interface:
 1. Navigate to **Telemetry** page
 2. Click **Enable Telemetry**
 3. Enter the OTEL Collector IP (this server's IP)
@@ -85,9 +85,9 @@ nv set system telemetry interface-stats sample-interval 30
 nv config apply -y
 ```
 
-## LLDPq Configuration
+## NFA Configuration
 
-Add Prometheus URL to `/etc/lldpq.conf`:
+Add Prometheus URL to `/etc/nfa.conf`:
 
 ```bash
 PROMETHEUS_URL=http://localhost:9090
@@ -109,7 +109,7 @@ PROMETHEUS_URL=http://localhost:9090
 
 ```bash
 # Check OTEL collector logs
-docker logs lldpq-otel-collector
+docker logs nfa-otel-collector
 
 # Query Prometheus for metrics
 curl 'http://localhost:9090/api/v1/query?query=up'

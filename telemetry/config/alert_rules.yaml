@@ -7,7 +7,7 @@
 # interface labels).
 #
 # Note: BGP session state and platform CPU/fan sensors are not emitted by the
-# Cumulus interface-stats / ai-ethernet-stats OTEL stream; LLDPq monitors those
+# Cumulus interface-stats / ai-ethernet-stats OTEL stream; NFA monitors those
 # via check_alerts.py.
 
 groups:

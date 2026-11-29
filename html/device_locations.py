@@ -15,7 +15,7 @@ import zipfile
 
 import ai_p2p
 
-FORMAT = 'lldpq-locations-v1'
+FORMAT = 'nfa-locations-v1'
 MAX_ROWS = 100000
 MAX_WORKBOOK_BYTES = 128 * 1024 * 1024
 _DATE_CELL = object()

@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>..::LLDPQ::..</title>
-    <link rel="shortcut icon" href="/png/favicon.ico">
+    <title>NFA · Network Fabric Assistant</title>
+    <link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
     <script src="/css/auth.js"></script>
     <style>
         * {
@@ -24,7 +24,7 @@
 
         /* Admin shortcuts stay fail-closed until the authenticated role is known. */
         .admin-only-tool { display: none; }
-        body.lldpq-admin .admin-only-tool { display: block; }
+        body.nfa-admin .admin-only-tool { display: block; }
         
         .dashboard-container {
             max-width: 1400px;
@@ -49,11 +49,11 @@
             text-shadow: 0 0 10px rgba(118,185,0,0.4), 0 0 30px rgba(118,185,0,0.15);
         }
         
-        .lldpq-logo {
+        .nfa-logo {
             margin: 15px 0;
         }
         
-        .lldpq-logo img {
+        .nfa-logo img {
             max-width: 280px;
             border-radius: 8px;
             opacity: 0.9;
@@ -321,9 +321,9 @@
     <div class="dashboard-container">
         <!-- Page Header -->
         <div class="page-header">
-            <h1 class="main-title" id="lldpq-dashboard-title">lldpq</h1>
-            <div class="lldpq-logo">
-                <img src="/png/lldpq-banner.png" alt="LLDPq">
+            <h1 class="main-title" id="nfa-dashboard-title">NFA</h1>
+            <div class="nfa-logo">
+                <img src="/png/nfa-wordmark.svg" alt="Network Fabric Assistant">
             </div>
             <div class="last-updated">
                 Last Updated: <span id="last-updated-time"></span>
@@ -976,7 +976,7 @@
             const requiredAnalyses = [
                 'bgp', 'flap', 'ber', 'hardware', 'log'
             ];
-            // These analyzers can be disabled per-run via lldpq.conf skip
+            // These analyzers can be disabled per-run via nfa.conf skip
             // toggles; a manifest is valid when each is either completed or
             // recorded as skipped.
             const skippableAnalyses = ['optical', 'duplicate', 'evpn-mh', 'pfc-ecn'];
@@ -1069,7 +1069,7 @@
             let marker = null;
             let markerReadSuccessful = false;
             try {
-                const response = await fetch(noCacheUrl('monitor-results/.lldpq-stale'), { cache: 'no-store' });
+                const response = await fetch(noCacheUrl('monitor-results/.nfa-stale'), { cache: 'no-store' });
                 if (response.status === 404) {
                     markerReadSuccessful = true;
                 } else if (response.ok) {
@@ -1089,7 +1089,7 @@
             let manifestReadSuccessful = false;
             let serverNowMs = null;
             try {
-                const response = await fetch(noCacheUrl('monitor-results/.lldpq-current.json'), { cache: 'no-store' });
+                const response = await fetch(noCacheUrl('monitor-results/.nfa-current.json'), { cache: 'no-store' });
                 // Reference the server clock, not the viewer's, for the freshness check.
                 const serverDate = Date.parse(response.headers.get('Date') || '');
                 if (Number.isFinite(serverDate)) serverNowMs = serverDate;
@@ -1261,7 +1261,7 @@
                     console.warn('Ignoring malformed duplicate summary metadata:', error);
                 }
             });
-            const summaryMeta = doc.querySelector('meta[name="lldpq-duplicate-summary"]');
+            const summaryMeta = doc.querySelector('meta[name="nfa-duplicate-summary"]');
             if (summaryMeta) {
                 try {
                     const parsed = JSON.parse(summaryMeta.getAttribute('content') || '{}');
@@ -2129,7 +2129,7 @@
                     // baseline, reset and status-precedence semantics.
                     // EVPN-MH, PFC/ECN and the local analyzers (config-drift,
                     // routes, fabric-check) can be disabled per-run via
-                    // lldpq.conf; the card dataType 'pfc' maps to 'pfc-ecn'.
+                    // nfa.conf; the card dataType 'pfc' maps to 'pfc-ecn'.
                     const manifestSkipName = {
                         'evpn-mh': 'evpn-mh', 'pfc': 'pfc-ecn',
                         'config-drift': 'config-drift', 'routes': 'routes',
@@ -3045,18 +3045,18 @@
         // Initialize dashboard
         document.addEventListener('DOMContentLoaded', async function() {
             try {
-                const authenticated = await LLDPqAuth.checkWithRetry();
+                const authenticated = await NFAAuth.checkWithRetry();
                 if (!authenticated) {
-                    if (LLDPqAuth.lastCheckTransient) {
+                    if (NFAAuth.lastCheckTransient) {
                         const updated = document.getElementById('last-updated-time');
-                        if (updated) updated.textContent = LLDPqAuth.lastCheckMessage();
+                        if (updated) updated.textContent = NFAAuth.lastCheckMessage();
                     }
                     return;
                 }
-                const dashboardTitle = LLDPqAuth.hostname || 'lldpq';
-                document.getElementById('lldpq-dashboard-title').textContent = dashboardTitle;
-                document.title = dashboardTitle + ' - LLDPq';
-                if (LLDPqAuth.isAdmin()) document.body.classList.add('lldpq-admin');
+                const dashboardTitle = NFAAuth.hostname && NFAAuth.hostname !== 'nfa' ? NFAAuth.hostname : 'NFA';
+                document.getElementById('nfa-dashboard-title').textContent = dashboardTitle;
+                document.title = dashboardTitle === 'NFA' ? 'NFA · Network Fabric Assistant' : dashboardTitle + ' · NFA';
+                if (NFAAuth.isAdmin()) document.body.classList.add('nfa-admin');
             } catch (error) {
                 console.warn('Could not resolve dashboard role:', error);
             }

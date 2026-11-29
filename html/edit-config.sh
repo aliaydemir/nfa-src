@@ -6,14 +6,14 @@ source "$(dirname "$0")/auth-guard.sh"
 require_admin
 
 # Load config with fallback
-if [[ -x /usr/local/bin/lldpq-config ]]; then
-    eval "$(/usr/local/bin/lldpq-config 2>/dev/null)" || true
+if [[ -x /usr/local/bin/nfa-config ]]; then
+    eval "$(/usr/local/bin/nfa-config 2>/dev/null)" || true
 fi
 WEB_ROOT="${WEB_ROOT:-/var/www/html}"
-LLDPQ_DIR="${LLDPQ_DIR:-/opt/lldpq}"
-LLDPQ_USER="${LLDPQ_USER:-lldpq}"
-PROVISION_STATE_DIR="${LLDPQ_PROVISION_STATE_DIR:-/var/lib/lldpq/provision-state}"
-DIRECT_WRITE_STATE_DIR="${LLDPQ_DIRECT_WRITE_STATE_DIR:-$PROVISION_STATE_DIR/config-write-journals}"
+NFA_DIR="${NFA_DIR:-/opt/nfa}"
+NFA_USER="${NFA_USER:-nfa}"
+PROVISION_STATE_DIR="${NFA_PROVISION_STATE_DIR:-/var/lib/nfa/provision-state}"
+DIRECT_WRITE_STATE_DIR="${NFA_DIRECT_WRITE_STATE_DIR:-$PROVISION_STATE_DIR/config-write-journals}"
 SETUP_SAFETY="$(dirname "$0")/setup_safety.py"
 # NoNe = explicitly disabled, treat as empty
 if [[ "$ANSIBLE_DIR" == "NoNe" ]]; then
@@ -53,7 +53,7 @@ if [ "$ACTION" = "get-inventory" ]; then
     fi
 
     # Fallback: devices.yaml
-    DEVICES_YAML="$LLDPQ_DIR/devices.yaml"
+    DEVICES_YAML="$NFA_DIR/devices.yaml"
 
     export INVENTORY_FILE
     export DEVICES_YAML
@@ -106,7 +106,7 @@ if not groups and devices_yaml and os.path.isfile(devices_yaml):
                 hostname = None
                 role = None
                 if isinstance(device_config, str):
-                    # Role charset must match the canonical grammar in lldpq/parse_devices.py
+                    # Role charset must match the canonical grammar in nfa/parse_devices.py
                     match = re.match(r'^(.+?)\s+@([A-Za-z0-9_.-]+)$', device_config.strip())
                     if match:
                         hostname = match.group(1).strip()
@@ -143,7 +143,7 @@ if [ "$ACTION" = "validate" ]; then
         echo '{"success": false, "error": "Ansible not configured. Validation requires Ansible inventory."}'
         exit 0
     fi
-    VALIDATE_SCRIPT="$LLDPQ_DIR/nv-validate.py"
+    VALIDATE_SCRIPT="$NFA_DIR/nv-validate.py"
     CONFIG_DIR="$ANSIBLE_DIR/files/generated_config_folder"
     
     # Parse devices parameter (comma-separated list)
@@ -303,9 +303,9 @@ if [ "$METHOD" = "GET" ]; then
         exit 0
     fi
     ARGS=("$SETUP_SAFETY" read-text --target "$CONFIG_FILE" \
-        --managed-root "$WEB_ROOT" --managed-root "$LLDPQ_DIR" \
+        --managed-root "$WEB_ROOT" --managed-root "$NFA_DIR" \
         --direct-write-state-dir "$DIRECT_WRITE_STATE_DIR")
-    RESULT=$(sudo -n -H -u "$LLDPQ_USER" /usr/bin/bash -c \
+    RESULT=$(sudo -n -H -u "$NFA_USER" /usr/bin/bash -c \
         'exec python3 "$@"' -- "${ARGS[@]}" 2>/dev/null)
     if [ -n "$RESULT" ]; then
         echo "$RESULT"
@@ -325,8 +325,8 @@ elif [ "$METHOD" = "POST" ]; then
         echo '{"success": false, "error": "Setup safety helper is missing; repair the installation"}'
         exit 0
     fi
-    ARGS=("$SETUP_SAFETY" save-topology-config --request-json --target "$CONFIG_FILE" --managed-root "$WEB_ROOT" --managed-root "$LLDPQ_DIR" --direct-write-state-dir "$DIRECT_WRITE_STATE_DIR")
-    RESULT=$(printf '%s' "$POST_DATA" | sudo -n -H -u "$LLDPQ_USER" /usr/bin/bash -c 'exec python3 "$@"' -- "${ARGS[@]}" 2>/dev/null)
+    ARGS=("$SETUP_SAFETY" save-topology-config --request-json --target "$CONFIG_FILE" --managed-root "$WEB_ROOT" --managed-root "$NFA_DIR" --direct-write-state-dir "$DIRECT_WRITE_STATE_DIR")
+    RESULT=$(printf '%s' "$POST_DATA" | sudo -n -H -u "$NFA_USER" /usr/bin/bash -c 'exec python3 "$@"' -- "${ARGS[@]}" 2>/dev/null)
     if [ -z "$RESULT" ]; then
         echo '{"success": false, "error": "Failed to validate or atomically save topology_config.yaml"}'
     else

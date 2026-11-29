@@ -28,25 +28,25 @@ json_error() {
 [[ "${REQUEST_METHOD:-GET}" == "GET" ]] || \
     json_error "405 Method Not Allowed" "GET method required"
 
-LLDPQ_CONFIG_HELPER="${LLDPQ_CONFIG_HELPER:-/usr/local/bin/lldpq-config}"
-if [[ -x "$LLDPQ_CONFIG_HELPER" ]]; then
-    if ! LLDPQ_CONFIG_ASSIGNMENTS=$("$LLDPQ_CONFIG_HELPER" --require-config \
-        --require-key LLDPQ_DIR 2>/dev/null); then
+NFA_CONFIG_HELPER="${NFA_CONFIG_HELPER:-/usr/local/bin/nfa-config}"
+if [[ -x "$NFA_CONFIG_HELPER" ]]; then
+    if ! NFA_CONFIG_ASSIGNMENTS=$("$NFA_CONFIG_HELPER" --require-config \
+        --require-key NFA_DIR 2>/dev/null); then
         json_error "500 Internal Server Error" \
             "Runtime configuration is missing or unreadable"
     fi
-    eval "$LLDPQ_CONFIG_ASSIGNMENTS" || \
+    eval "$NFA_CONFIG_ASSIGNMENTS" || \
         json_error "500 Internal Server Error" "Runtime configuration is invalid"
-    unset LLDPQ_CONFIG_ASSIGNMENTS
-elif [[ -z "${LLDPQ_DIR:-}" ]]; then
+    unset NFA_CONFIG_ASSIGNMENTS
+elif [[ -z "${NFA_DIR:-}" ]]; then
     json_error "500 Internal Server Error" \
         "Required runtime configuration helper is missing"
 fi
 
-DEVICES_FILE="${LLDPQ_DEVICES_FILE:-$LLDPQ_DIR/devices.yaml}"
-TRACKING_FILE="${LLDPQ_TRACKING_FILE:-$LLDPQ_DIR/tracking.yaml}"
+DEVICES_FILE="${NFA_DEVICES_FILE:-$NFA_DIR/devices.yaml}"
+TRACKING_FILE="${NFA_TRACKING_FILE:-$NFA_DIR/tracking.yaml}"
 
-if ! payload=$(PYTHONPATH="$LLDPQ_DIR${PYTHONPATH:+:$PYTHONPATH}" \
+if ! payload=$(PYTHONPATH="$NFA_DIR${PYTHONPATH:+:$PYTHONPATH}" \
     python3 - "$DEVICES_FILE" "$TRACKING_FILE" <<'PYTHON'
 import json
 import sys

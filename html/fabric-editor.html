@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>..::LLDPQ::..</title>
-    <link rel="shortcut icon" href="/png/favicon.ico">
+    <title>NFA</title>
+    <link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
     <!-- Codicons - VS Code icon set -->
     <link rel="stylesheet" href="/css/codicon.css">
     <!-- No syntax highlighting - it breaks monospace alignment for ASCII art -->
@@ -1491,7 +1491,7 @@
                     return;
                 }
                 if (data.role !== 'admin') {
-                    if (window.lldpqToast) lldpqToast('Access denied — admin privileges required', 'error');
+                    if (window.nfaToast) nfaToast('Access denied — admin privileges required', 'error');
                     setTimeout(function () { _topWindow().location.href = '/'; }, 1200);
                     return;
                 }
@@ -2503,7 +2503,7 @@
             
             // Folders and files to hide from the tree (at root level)
             const hiddenFolders = state.isDocker
-                ? ['lldpq']
+                ? ['nfa']
                 : ['assets', 'configs', 'files', 'scripts', 'srv-configs'];
             const hiddenFiles = ['.gitignore', 'ansible.cfg'];
             
@@ -3613,7 +3613,7 @@
                     }, 2000);
                 } catch (err) {
                     console.error('Copy failed:', err);
-                    if (window.lldpqToast) lldpqToast('Copy failed', 'error'); else alert('Copy failed');
+                    if (window.nfaToast) nfaToast('Copy failed', 'error'); else alert('Copy failed');
                 }
                 
                 document.body.removeChild(textarea);
@@ -4295,11 +4295,11 @@
             return showConfirmModal(title, message);
         }
 
-        // Dark-themed text prompt (wraps the shared lldpqPrompt) — resolves to entered value or null.
+        // Dark-themed text prompt (wraps the shared nfaPrompt) — resolves to entered value or null.
         function promptAsync(title, label, defaultValue) {
             return new Promise(function (resolve) {
-                if (window.lldpqPrompt) {
-                    lldpqPrompt(title, label, defaultValue, function (v) { resolve(v); }, { onCancel: function () { resolve(null); } });
+                if (window.nfaPrompt) {
+                    nfaPrompt(title, label, defaultValue, function (v) { resolve(v); }, { onCancel: function () { resolve(null); } });
                 } else {
                     resolve(null);
                 }

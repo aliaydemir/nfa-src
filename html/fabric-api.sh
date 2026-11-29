@@ -5,42 +5,42 @@
 # Auth guard. Most actions are admin-only; a few read-only ones (used by sidebar
 # and operator-visible pages) are open to any authenticated user.
 source "$(dirname "$0")/auth-guard.sh"
-LLDPQ_CONFIG_WRITE_HELPER="${LLDPQ_CONFIG_WRITE_HELPER:-$(dirname "$0")/lldpq_config_write.py}"
-export LLDPQ_CONFIG_WRITE_HELPER
+NFA_CONFIG_WRITE_HELPER="${NFA_CONFIG_WRITE_HELPER:-$(dirname "$0")/nfa_config_write.py}"
+export NFA_CONFIG_WRITE_HELPER
 # Shared perm-floor helper for the inventory YAML writers in the python
 # heredocs below: mkstemp defaults to 0600; preserve the target's mode with a
 # 0644 read floor so git/backup/ansible sweeps keep read access (same fix as
 # the plan/pattern JSON writers).
-LLDPQ_MODE_FLOOR_DEF='def _lldpq_mode_floor(_ffd, _fdst):
+NFA_MODE_FLOOR_DEF='def _nfa_mode_floor(_ffd, _fdst):
     # mkstemp defaults to 0600; keep inventory readable for git/backup sweeps
     import os as _fos
     _fmode = ((_fos.stat(_fdst).st_mode & 0o777) if _fos.path.exists(_fdst) else 0) | 0o644
     _fos.fchmod(_ffd, _fmode)'
 # Recoverable multi-file commit. acquire_lock recovers interrupted writes
 # before any reader builds a new inventory mutation.
-LLDPQ_ATOMIC_WRITE_DEF='def _atomic_write_many(_yaml, _writes):
+NFA_ATOMIC_WRITE_DEF='def _atomic_write_many(_yaml, _writes):
     import os as _aos
     import sys as _asys
-    _asys.path.insert(0, _aos.environ.get("LLDPQ_DIR", ""))
+    _asys.path.insert(0, _aos.environ.get("NFA_DIR", ""))
     try:
         from fabric_transactions import atomic_write_many
     except ModuleNotFoundError:
-        from lldpq.fabric_transactions import atomic_write_many
+        from nfa.fabric_transactions import atomic_write_many
     atomic_write_many(_yaml, _writes, _aos.environ["ANSIBLE_DIR"])'
 # Shared last-resort error trap for the mutation heredocs below: an uncaught
 # exception must still produce a JSON error body instead of an empty CGI
 # response (the traceback keeps going to stderr for the nginx error log).
-LLDPQ_JSON_EXCEPTHOOK_DEF='import sys as _hsys
-def _lldpq_json_excepthook(_etype, _evalue, _etb):
+NFA_JSON_EXCEPTHOOK_DEF='import sys as _hsys
+def _nfa_json_excepthook(_etype, _evalue, _etb):
     import json as _hjson
     import traceback as _htb
     _htb.print_exception(_etype, _evalue, _etb, file=_hsys.stderr)
     print(_hjson.dumps({"success": False, "error": "{}: {}".format(_etype.__name__, _evalue)}))
-_hsys.excepthook = _lldpq_json_excepthook'
+_hsys.excepthook = _nfa_json_excepthook'
 # Shared input validators for the inventory-mutating python heredocs below.
 # Every free-form value that a template renders raw must pass one of these
 # before any file is written (returns None/False on invalid input).
-LLDPQ_VALIDATORS_DEF='def _v_int_range(_val, _lo, _hi):
+NFA_VALIDATORS_DEF='def _v_int_range(_val, _lo, _hi):
     # Strict integer (rejects bool/float/garbage strings) within [_lo, _hi]
     if isinstance(_val, bool):
         return None
@@ -136,7 +136,7 @@ def _v_unknown_devices(_names):
 # ONE walk over every inventory var file the templates read (host_vars
 # *.yaml/*.yml + recursive group_vars) plus the ownership/selection guards
 # built on top of it, so the delete/rename cascades never diverge on coverage.
-LLDPQ_REF_SCAN_DEF='def _iter_inventory_var_files(_inventory_base, _include_group_vars=True, _exclude=()):
+NFA_REF_SCAN_DEF='def _iter_inventory_var_files(_inventory_base, _include_group_vars=True, _exclude=()):
     # host_vars *.yaml/*.yml plus (optionally) recursive group_vars
     import glob as _rglob
     import os as _ros
@@ -235,8 +235,8 @@ def _find_leak_profiles(_profiles, _leak_from_vrf):
     return _tenant, _shared'
 # Shared device-name pattern for the telemetry actions below (same charset as
 # the download-file/start-clsupport/start-live-capture validators).
-LLDPQ_DEVICE_NAME_RE='[A-Za-z0-9][A-Za-z0-9_.()-]{0,252}'
-export LLDPQ_DEVICE_NAME_RE
+NFA_DEVICE_NAME_RE='[A-Za-z0-9][A-Za-z0-9_.()-]{0,252}'
+export NFA_DEVICE_NAME_RE
 _FABRIC_ACTION=$(echo "$QUERY_STRING" | grep -oP 'action=\K[^&]*' | head -1)
 case "$_FABRIC_ACTION" in
     ansible-status|list-devices|get-telemetry-config|get-active-telemetry-devices|prometheus-query|prometheus-query-range)
@@ -247,26 +247,26 @@ esac
 
 # Use the same data parser as Setup/Ansible Editor. Setup saves quoted values;
 # treating those quotes as part of the directory breaks every inventory path.
-if [[ ! -x /usr/local/bin/lldpq-config ]]; then
+if [[ ! -x /usr/local/bin/nfa-config ]]; then
     echo "Content-Type: application/json"
     echo ""
     echo '{"success": false, "error": "Required runtime config helper is missing; run install.sh to repair this installation."}'
     exit 0
 fi
-if ! LLDPQ_CONFIG_ASSIGNMENTS=$(/usr/local/bin/lldpq-config --require-config 2>/dev/null); then
+if ! NFA_CONFIG_ASSIGNMENTS=$(/usr/local/bin/nfa-config --require-config 2>/dev/null); then
     echo "Content-Type: application/json"
     echo ""
     echo '{"success": false, "error": "Runtime configuration is missing or unreadable; run install.sh to repair this installation."}'
     exit 0
 fi
-eval "$LLDPQ_CONFIG_ASSIGNMENTS"
+eval "$NFA_CONFIG_ASSIGNMENTS"
 # NoNe = explicitly disabled, treat as empty
 if [[ "$ANSIBLE_DIR" == "NoNe" ]]; then
     ANSIBLE_DIR=""
 fi
 
 # Export for Python scripts
-export ANSIBLE_DIR LLDPQ_DIR
+export ANSIBLE_DIR NFA_DIR
 
 # Serialize concurrent YAML read-modify-write across admin edits.
 # A single process-wide advisory lock (held on fd 9 until this CGI process
@@ -275,7 +275,7 @@ export ANSIBLE_DIR LLDPQ_DIR
 # Ansible Editor also holds this lock for edits/git/deploy/diff/generate,
 # including the lifetime of detached jobs that inherit fd 9.
 # Lock files live in a private setgid directory instead of world-writable /tmp
-# (same idea as $WEB_ROOT/.inventory.lock). Both the LLDPq CLI/AI user and the
+# (same idea as $WEB_ROOT/.inventory.lock). Both the NFA CLI/AI user and the
 # www-data CGI worker execute this API, so the directory must retain group
 # traversal/write access and every lock must inherit the shared web group.
 # Acquisition fails CLOSED: proceeding without the lock would silently
@@ -306,8 +306,8 @@ acquire_lock() {
         echo '{"success": false, "locked": true, "error": "Another config edit or Ansible job is running; please retry when it finishes"}'
         exit 0
     fi
-    if [[ -f "$ANSIBLE_DIR/.lldpq-write-journal.json" ]] &&
-       ! python3 "$LLDPQ_DIR/fabric_transactions.py" "$ANSIBLE_DIR" >&2; then
+    if [[ -f "$ANSIBLE_DIR/.nfa-write-journal.json" ]] &&
+       ! python3 "$NFA_DIR/fabric_transactions.py" "$ANSIBLE_DIR" >&2; then
         echo '{"success": false, "error": "Interrupted config write could not be recovered; inventory is locked for repair"}'
         exit 0
     fi
@@ -368,12 +368,12 @@ list_devices() {
     fi
 
     # Fallback: devices.yaml
-    local lldpq_dir=""
-    if [[ -f /etc/lldpq.conf ]]; then
-        lldpq_dir=$(grep "^LLDPQ_DIR=" /etc/lldpq.conf | cut -d= -f2)
+    local nfa_dir=""
+    if [[ -f /etc/nfa.conf ]]; then
+        nfa_dir=$(grep "^NFA_DIR=" /etc/nfa.conf | cut -d= -f2)
     fi
-    lldpq_dir="${lldpq_dir:-/home/lldpq/lldpq}"
-    local devices_yaml="$lldpq_dir/devices.yaml"
+    nfa_dir="${nfa_dir:-/home/nfa/nfa}"
+    local devices_yaml="$nfa_dir/devices.yaml"
 
     export INVENTORY_FILE="$hosts_file"
     export DEVICES_YAML="$devices_yaml"
@@ -685,9 +685,9 @@ bulk_create_vlans() {
     read_post_body
     export POST_DATA
     python3 << PYTHON
-$LLDPQ_JSON_EXCEPTHOOK_DEF
-$LLDPQ_MODE_FLOOR_DEF
-$LLDPQ_VALIDATORS_DEF
+$NFA_JSON_EXCEPTHOOK_DEF
+$NFA_MODE_FLOOR_DEF
+$NFA_VALIDATORS_DEF
 import json
 from ruamel.yaml import YAML
 yaml = YAML()
@@ -772,7 +772,7 @@ existing['vlan_profiles'] = vlan_profiles
 
 # Write back (full config, not just vlan_profiles)
 _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(vlan_file), suffix='.tmp')
-_lldpq_mode_floor(_tmp_fd, vlan_file)
+_nfa_mode_floor(_tmp_fd, vlan_file)
 try:
     with os.fdopen(_tmp_fd, 'w') as _tmp_f:
         yaml.dump(existing, _tmp_f)
@@ -900,11 +900,11 @@ create_vrf() {
     read_post_body
     export POST_DATA
     python3 << PYTHON
-$LLDPQ_JSON_EXCEPTHOOK_DEF
-$LLDPQ_MODE_FLOOR_DEF
-$LLDPQ_ATOMIC_WRITE_DEF
-$LLDPQ_VALIDATORS_DEF
-$LLDPQ_REF_SCAN_DEF
+$NFA_JSON_EXCEPTHOOK_DEF
+$NFA_MODE_FLOOR_DEF
+$NFA_ATOMIC_WRITE_DEF
+$NFA_VALIDATORS_DEF
+$NFA_REF_SCAN_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -1077,11 +1077,11 @@ create_vrf_bulk() {
     read_post_body
     export POST_DATA
     python3 << PYTHON
-$LLDPQ_JSON_EXCEPTHOOK_DEF
-$LLDPQ_MODE_FLOOR_DEF
-$LLDPQ_ATOMIC_WRITE_DEF
-$LLDPQ_VALIDATORS_DEF
-$LLDPQ_REF_SCAN_DEF
+$NFA_JSON_EXCEPTHOOK_DEF
+$NFA_MODE_FLOOR_DEF
+$NFA_ATOMIC_WRITE_DEF
+$NFA_VALIDATORS_DEF
+$NFA_REF_SCAN_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -1243,7 +1243,7 @@ for device in devices:
         # Write back
         target_file = host_file if os.path.exists(host_file) else os.path.join(host_vars_dir, f'{device}.yaml')
         _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(target_file), suffix='.tmp')
-        _lldpq_mode_floor(_tmp_fd, target_file)
+        _nfa_mode_floor(_tmp_fd, target_file)
         try:
             with os.fdopen(_tmp_fd, 'w') as _tmp_f:
                 yaml.dump(host_data, _tmp_f)
@@ -1305,9 +1305,9 @@ assign_vrfs() {
     read_post_body
     export POST_DATA
     python3 << PYTHON
-$LLDPQ_JSON_EXCEPTHOOK_DEF
-$LLDPQ_MODE_FLOOR_DEF
-$LLDPQ_VALIDATORS_DEF
+$NFA_JSON_EXCEPTHOOK_DEF
+$NFA_MODE_FLOOR_DEF
+$NFA_VALIDATORS_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -1434,7 +1434,7 @@ for vrf_name in vrf_names:
 
 # Write back
 _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
-_lldpq_mode_floor(_tmp_fd, host_file)
+_nfa_mode_floor(_tmp_fd, host_file)
 try:
     with os.fdopen(_tmp_fd, 'w') as _tmp_f:
         yaml.dump(host_data, _tmp_f)
@@ -1453,9 +1453,9 @@ unassign_vrf() {
     read_post_body
     export POST_DATA
     python3 << PYTHON
-$LLDPQ_JSON_EXCEPTHOOK_DEF
-$LLDPQ_MODE_FLOOR_DEF
-$LLDPQ_REF_SCAN_DEF
+$NFA_JSON_EXCEPTHOOK_DEF
+$NFA_MODE_FLOOR_DEF
+$NFA_REF_SCAN_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -1514,7 +1514,7 @@ del host_data['vrfs'][vrf_name]
 
 # Write back host_vars
 _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
-_lldpq_mode_floor(_tmp_fd, host_file)
+_nfa_mode_floor(_tmp_fd, host_file)
 try:
     with os.fdopen(_tmp_fd, 'w') as _tmp_f:
         yaml.dump(host_data, _tmp_f)
@@ -1566,7 +1566,7 @@ if remaining_devices == 0 and not group_vars_refs:
             
             if modified:
                 _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(bgp_profiles_file), suffix='.tmp')
-                _lldpq_mode_floor(_tmp_fd, bgp_profiles_file)
+                _nfa_mode_floor(_tmp_fd, bgp_profiles_file)
                 try:
                     with os.fdopen(_tmp_fd, 'w') as _tmp_f:
                         yaml.dump(bgp_data, _tmp_f)
@@ -1596,9 +1596,9 @@ delete_vrf_global() {
     read_post_body
     export POST_DATA
     python3 << PYTHON
-$LLDPQ_JSON_EXCEPTHOOK_DEF
-$LLDPQ_MODE_FLOOR_DEF
-$LLDPQ_REF_SCAN_DEF
+$NFA_JSON_EXCEPTHOOK_DEF
+$NFA_MODE_FLOOR_DEF
+$NFA_REF_SCAN_DEF
 import json
 from ruamel.yaml import YAML
 yaml = YAML()
@@ -1640,7 +1640,7 @@ for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os
         if 'vrfs' in host_data and vrf_name in host_data['vrfs']:
             del host_data['vrfs'][vrf_name]
             _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
-            _lldpq_mode_floor(_tmp_fd, host_file)
+            _nfa_mode_floor(_tmp_fd, host_file)
             try:
                 with os.fdopen(_tmp_fd, 'w') as _tmp_f:
                     yaml.dump(host_data, _tmp_f)
@@ -1691,7 +1691,7 @@ try:
 
         if modified:
             _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(bgp_profiles_file), suffix='.tmp')
-            _lldpq_mode_floor(_tmp_fd, bgp_profiles_file)
+            _nfa_mode_floor(_tmp_fd, bgp_profiles_file)
             try:
                 with os.fdopen(_tmp_fd, 'w') as _tmp_f:
                     yaml.dump(bgp_data, _tmp_f)
@@ -2035,7 +2035,7 @@ create_bgp_profile() {
     read_post_body
     export POST_DATA
     python3 << PYTHON
-$LLDPQ_MODE_FLOOR_DEF
+$NFA_MODE_FLOOR_DEF
 import json
 import os
 import re
@@ -2105,7 +2105,7 @@ try:
     config['bgp_profiles'][profile_name] = profile_entry
     
     _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(bgp_file), suffix='.tmp')
-    _lldpq_mode_floor(_tmp_fd, bgp_file)
+    _nfa_mode_floor(_tmp_fd, bgp_file)
     try:
         with os.fdopen(_tmp_fd, 'w') as _tmp_f:
             yaml.dump(config, _tmp_f)
@@ -2133,8 +2133,8 @@ update_bgp_profile() {
     read_post_body
     export POST_DATA
     python3 << PYTHON
-$LLDPQ_MODE_FLOOR_DEF
-$LLDPQ_REF_SCAN_DEF
+$NFA_MODE_FLOOR_DEF
+$NFA_REF_SCAN_DEF
 import json
 import os
 import re
@@ -2261,7 +2261,7 @@ try:
     config['bgp_profiles'][profile_name] = profile_entry
 
     _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(bgp_file), suffix='.tmp')
-    _lldpq_mode_floor(_tmp_fd, bgp_file)
+    _nfa_mode_floor(_tmp_fd, bgp_file)
     try:
         with os.fdopen(_tmp_fd, 'w') as _tmp_f:
             yaml.dump(config, _tmp_f)
@@ -2297,7 +2297,7 @@ try:
                             changed = True
             if changed:
                 _hfd, _hpath = tempfile.mkstemp(dir=os.path.dirname(hv), suffix='.tmp')
-                _lldpq_mode_floor(_hfd, hv)
+                _nfa_mode_floor(_hfd, hv)
                 try:
                     with os.fdopen(_hfd, 'w') as _hf:
                         yaml.dump(hv_cfg, _hf)
@@ -2333,8 +2333,8 @@ delete_bgp_profile() {
     read_post_body
     export POST_DATA
     python3 << PYTHON
-$LLDPQ_MODE_FLOOR_DEF
-$LLDPQ_REF_SCAN_DEF
+$NFA_MODE_FLOOR_DEF
+$NFA_REF_SCAN_DEF
 import json
 import os
 import sys
@@ -2383,7 +2383,7 @@ try:
     del config['bgp_profiles'][profile_name]
     
     _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(bgp_file), suffix='.tmp')
-    _lldpq_mode_floor(_tmp_fd, bgp_file)
+    _nfa_mode_floor(_tmp_fd, bgp_file)
     try:
         with os.fdopen(_tmp_fd, 'w') as _tmp_f:
             yaml.dump(config, _tmp_f)
@@ -2411,9 +2411,9 @@ create_port_profile() {
     read_post_body
     export POST_DATA
     python3 << PYTHON
-$LLDPQ_JSON_EXCEPTHOOK_DEF
-$LLDPQ_MODE_FLOOR_DEF
-$LLDPQ_VALIDATORS_DEF
+$NFA_JSON_EXCEPTHOOK_DEF
+$NFA_MODE_FLOOR_DEF
+$NFA_VALIDATORS_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -2497,7 +2497,7 @@ elif sw_port_mode == 'trunk':
 config['sw_port_profiles'][profile_name] = profile_entry
 
 _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(port_file), suffix='.tmp')
-_lldpq_mode_floor(_tmp_fd, port_file)
+_nfa_mode_floor(_tmp_fd, port_file)
 try:
     with os.fdopen(_tmp_fd, 'w') as _tmp_f:
         yaml.dump(config, _tmp_f)
@@ -2516,10 +2516,10 @@ update_port_profile() {
     read_post_body
     export POST_DATA
     python3 << PYTHON
-$LLDPQ_JSON_EXCEPTHOOK_DEF
-$LLDPQ_MODE_FLOOR_DEF
-$LLDPQ_VALIDATORS_DEF
-$LLDPQ_REF_SCAN_DEF
+$NFA_JSON_EXCEPTHOOK_DEF
+$NFA_MODE_FLOOR_DEF
+$NFA_VALIDATORS_DEF
+$NFA_REF_SCAN_DEF
 import json
 import re
 import glob
@@ -2648,7 +2648,7 @@ if original_name != profile_name:
 config['sw_port_profiles'][profile_name] = profile_entry
 
 _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(port_file), suffix='.tmp')
-_lldpq_mode_floor(_tmp_fd, port_file)
+_nfa_mode_floor(_tmp_fd, port_file)
 try:
     with os.fdopen(_tmp_fd, 'w') as _tmp_f:
         yaml.dump(config, _tmp_f)
@@ -2683,7 +2683,7 @@ if original_name != profile_name:
                     changed = True
         if changed:
             _hfd, _hpath = tempfile.mkstemp(dir=os.path.dirname(hv), suffix='.tmp')
-            _lldpq_mode_floor(_hfd, hv)
+            _nfa_mode_floor(_hfd, hv)
             try:
                 with os.fdopen(_hfd, 'w') as _hf:
                     yaml.dump(hv_cfg, _hf)
@@ -2709,9 +2709,9 @@ delete_port_profile() {
     read_post_body
     export POST_DATA
     python3 << PYTHON
-$LLDPQ_JSON_EXCEPTHOOK_DEF
-$LLDPQ_MODE_FLOOR_DEF
-$LLDPQ_REF_SCAN_DEF
+$NFA_JSON_EXCEPTHOOK_DEF
+$NFA_MODE_FLOOR_DEF
+$NFA_REF_SCAN_DEF
 import json
 from ruamel.yaml import YAML
 yaml = YAML()
@@ -2760,7 +2760,7 @@ if in_use:
 del config['sw_port_profiles'][profile_name]
 
 _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(port_file), suffix='.tmp')
-_lldpq_mode_floor(_tmp_fd, port_file)
+_nfa_mode_floor(_tmp_fd, port_file)
 try:
     with os.fdopen(_tmp_fd, 'w') as _tmp_f:
         yaml.dump(config, _tmp_f)
@@ -2781,9 +2781,9 @@ create_vlan() {
     export POST_DATA
 
     python3 << PYTHON
-$LLDPQ_MODE_FLOOR_DEF
-$LLDPQ_ATOMIC_WRITE_DEF
-$LLDPQ_VALIDATORS_DEF
+$NFA_MODE_FLOOR_DEF
+$NFA_ATOMIC_WRITE_DEF
+$NFA_VALIDATORS_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -2992,10 +2992,10 @@ delete_vlan() {
     export POST_DATA
 
     python3 << PYTHON
-$LLDPQ_JSON_EXCEPTHOOK_DEF
-$LLDPQ_MODE_FLOOR_DEF
-$LLDPQ_ATOMIC_WRITE_DEF
-$LLDPQ_REF_SCAN_DEF
+$NFA_JSON_EXCEPTHOOK_DEF
+$NFA_MODE_FLOOR_DEF
+$NFA_ATOMIC_WRITE_DEF
+$NFA_REF_SCAN_DEF
 import json
 import glob
 from ruamel.yaml import YAML
@@ -3103,7 +3103,7 @@ for hv in _iter_inventory_var_files(inventory_base, _exclude=(vlan_profiles_file
     while profile_name in templates:
         templates.remove(profile_name)
     _hfd, _hpath = tempfile.mkstemp(dir=os.path.dirname(hv), suffix='.tmp')
-    _lldpq_mode_floor(_hfd, hv)
+    _nfa_mode_floor(_hfd, hv)
     try:
         with os.fdopen(_hfd, 'w') as _hf:
             yaml.dump(hv_cfg, _hf)
@@ -3136,8 +3136,8 @@ assign_vlans() {
     export POST_DATA
 
     python3 << PYTHON
-$LLDPQ_JSON_EXCEPTHOOK_DEF
-$LLDPQ_MODE_FLOOR_DEF
+$NFA_JSON_EXCEPTHOOK_DEF
+$NFA_MODE_FLOOR_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -3197,7 +3197,7 @@ for vlan in vlans:
 
 # Save host_vars
 _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_vars_file), suffix='.tmp')
-_lldpq_mode_floor(_tmp_fd, host_vars_file)
+_nfa_mode_floor(_tmp_fd, host_vars_file)
 try:
     with os.fdopen(_tmp_fd, 'w') as _tmp_f:
         yaml.dump(host_config, _tmp_f)
@@ -3222,8 +3222,8 @@ unassign_vlan() {
     export POST_DATA
 
     python3 << PYTHON
-$LLDPQ_JSON_EXCEPTHOOK_DEF
-$LLDPQ_MODE_FLOOR_DEF
+$NFA_JSON_EXCEPTHOOK_DEF
+$NFA_MODE_FLOOR_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -3282,7 +3282,7 @@ host_config['vlan_templates'].remove(vlan)
 
 # Save host_vars
 _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_vars_file), suffix='.tmp')
-_lldpq_mode_floor(_tmp_fd, host_vars_file)
+_nfa_mode_floor(_tmp_fd, host_vars_file)
 try:
     with os.fdopen(_tmp_fd, 'w') as _tmp_f:
         yaml.dump(host_config, _tmp_f)
@@ -3306,9 +3306,9 @@ update_vlan() {
     export POST_DATA
 
     python3 << PYTHON
-$LLDPQ_MODE_FLOOR_DEF
-$LLDPQ_VALIDATORS_DEF
-$LLDPQ_REF_SCAN_DEF
+$NFA_MODE_FLOOR_DEF
+$NFA_VALIDATORS_DEF
+$NFA_REF_SCAN_DEF
 import json
 import re
 import glob
@@ -3465,7 +3465,7 @@ try:
 
     # Save
     _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(vlan_profiles_file), suffix='.tmp')
-    _lldpq_mode_floor(_tmp_fd, vlan_profiles_file)
+    _nfa_mode_floor(_tmp_fd, vlan_profiles_file)
     try:
         with os.fdopen(_tmp_fd, 'w') as _tmp_f:
             yaml.dump(vlan_config, _tmp_f)
@@ -3498,7 +3498,7 @@ try:
                     changed = True
             if changed:
                 _hfd, _hpath = tempfile.mkstemp(dir=os.path.dirname(hv), suffix='.tmp')
-                _lldpq_mode_floor(_hfd, hv)
+                _nfa_mode_floor(_hfd, hv)
                 try:
                     with os.fdopen(_hfd, 'w') as _hf:
                         yaml.dump(hv_cfg, _hf)
@@ -3546,7 +3546,7 @@ migrate_port_profiles() {
     export POST_DATA_FILE
 
     python3 << 'PYTHON'
-def _lldpq_mode_floor(_ffd, _fdst):
+def _nfa_mode_floor(_ffd, _fdst):
     # mkstemp defaults to 0600; keep inventory readable for git/backup sweeps
     import os as _fos
     _fmode = ((_fos.stat(_fdst).st_mode & 0o777) if _fos.path.exists(_fdst) else 0) | 0o644
@@ -3773,11 +3773,11 @@ if total_applied and not dry_run:
         }
         writes.append((json.dumps(plan_record, indent=2).encode('utf-8'),
                        os.path.join(plans_dir, plan_id + '.json')))
-        sys.path.insert(0, os.environ.get('LLDPQ_DIR', ''))
+        sys.path.insert(0, os.environ.get('NFA_DIR', ''))
         try:
             from fabric_transactions import atomic_write_bytes
         except ModuleNotFoundError:
-            from lldpq.fabric_transactions import atomic_write_bytes
+            from nfa.fabric_transactions import atomic_write_bytes
         atomic_write_bytes(writes, ansible_dir)
     except Exception as exc:
         fail(f'Migration was not committed: {exc}')
@@ -3985,19 +3985,19 @@ try:
 except Exception as e:
     fail(f'P2P module unavailable: {e}')
 
-lldpq_dir = ''
+nfa_dir = ''
 try:
-    with open('/etc/lldpq.conf') as f:
+    with open('/etc/nfa.conf') as f:
         for line in f:
-            if line.startswith('LLDPQ_DIR='):
-                lldpq_dir = line.strip().split('=', 1)[1].strip('"\'')
+            if line.startswith('NFA_DIR='):
+                nfa_dir = line.strip().split('=', 1)[1].strip('"\'')
                 break
 except OSError:
     pass
-lldpq_dir = lldpq_dir or '/home/lldpq/lldpq'
+nfa_dir = nfa_dir or '/home/nfa/nfa'
 
 design_path = None
-for base in (os.path.join(lldpq_dir, 'monitor-results'),
+for base in (os.path.join(nfa_dir, 'monitor-results'),
              os.path.join(web_root, 'monitor-results')):
     p = os.path.join(base, 'active-p2p.json')
     if os.path.isfile(p):
@@ -4041,7 +4041,7 @@ for record in ai_p2p._records_of(conns):
 # alone then decides, as before.
 try:
     live_ports = ai_p2p.load_live_ports(
-        os.path.join(lldpq_dir, 'lldp-results', 'lldp_neighbors.json'), alias_rev)
+        os.path.join(nfa_dir, 'lldp-results', 'lldp_neighbors.json'), alias_rev)
 except Exception:
     live_ports = None
 resolved = ai_p2p.resolve_port_map(conns, live_ports)
@@ -4097,7 +4097,7 @@ PYTHON
 }
 
 # Per-device live-state table (ARP/MAC/routes per VRF) collected by
-# fabric-scan.sh into $LLDPQ_DIR/monitor-results/fabric-tables — that tree is
+# fabric-scan.sh into $NFA_DIR/monitor-results/fabric-tables — that tree is
 # not under WEB_ROOT, so the Fabric Migration verify step reads it through
 # this action instead of a static fetch.
 get_fabric_table() {
@@ -4112,18 +4112,18 @@ if not re.match(r'^[A-Za-z0-9_.-]+$', hostname or ''):
     print(json.dumps({'success': False, 'error': 'Invalid hostname'}))
     raise SystemExit(0)
 
-lldpq_dir = ''
+nfa_dir = ''
 try:
-    with open('/etc/lldpq.conf') as f:
+    with open('/etc/nfa.conf') as f:
         for line in f:
-            if line.startswith('LLDPQ_DIR='):
-                lldpq_dir = line.strip().split('=', 1)[1].strip('"\'')
+            if line.startswith('NFA_DIR='):
+                nfa_dir = line.strip().split('=', 1)[1].strip('"\'')
                 break
 except OSError:
     pass
-lldpq_dir = lldpq_dir or '/home/lldpq/lldpq'
+nfa_dir = nfa_dir or '/home/nfa/nfa'
 
-path = os.path.join(lldpq_dir, 'monitor-results', 'fabric-tables', hostname + '.json')
+path = os.path.join(nfa_dir, 'monitor-results', 'fabric-tables', hostname + '.json')
 try:
     with open(path) as f:
         print(json.dumps({'success': True, 'table': json.load(f)}))
@@ -4496,9 +4496,9 @@ PYTHON
         read_post_body
         export POST_DATA
         python3 << PYTHON
-$LLDPQ_MODE_FLOOR_DEF
-$LLDPQ_ATOMIC_WRITE_DEF
-$LLDPQ_VALIDATORS_DEF
+$NFA_MODE_FLOOR_DEF
+$NFA_ATOMIC_WRITE_DEF
+$NFA_VALIDATORS_DEF
 import json
 from ruamel.yaml import YAML
 yaml = YAML()
@@ -4666,9 +4666,9 @@ PYTHON
         read_post_body
         export POST_DATA
         python3 << PYTHON
-$LLDPQ_MODE_FLOOR_DEF
-$LLDPQ_ATOMIC_WRITE_DEF
-$LLDPQ_VALIDATORS_DEF
+$NFA_MODE_FLOOR_DEF
+$NFA_ATOMIC_WRITE_DEF
+$NFA_VALIDATORS_DEF
 import json
 from ruamel.yaml import YAML
 yaml = YAML()
@@ -4783,8 +4783,8 @@ PYTHON
         read_post_body
         export POST_DATA
         python3 << PYTHON
-$LLDPQ_MODE_FLOOR_DEF
-$LLDPQ_VALIDATORS_DEF
+$NFA_MODE_FLOOR_DEF
+$NFA_VALIDATORS_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -4903,7 +4903,7 @@ try:
     
     # Write back
     _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
-    _lldpq_mode_floor(_tmp_fd, host_file)
+    _nfa_mode_floor(_tmp_fd, host_file)
     try:
         with os.fdopen(_tmp_fd, 'w') as _tmp_f:
             yaml.dump(host_data, _tmp_f)
@@ -4923,7 +4923,7 @@ PYTHON
         read_post_body
         export POST_DATA
         python3 << PYTHON
-$LLDPQ_MODE_FLOOR_DEF
+$NFA_MODE_FLOOR_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -4980,7 +4980,7 @@ try:
     
     # Write back
     _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
-    _lldpq_mode_floor(_tmp_fd, host_file)
+    _nfa_mode_floor(_tmp_fd, host_file)
     try:
         with os.fdopen(_tmp_fd, 'w') as _tmp_f:
             yaml.dump(host_data, _tmp_f)
@@ -5000,8 +5000,8 @@ PYTHON
         read_post_body
         export POST_DATA
         python3 << PYTHON
-$LLDPQ_MODE_FLOOR_DEF
-$LLDPQ_VALIDATORS_DEF
+$NFA_MODE_FLOOR_DEF
+$NFA_VALIDATORS_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -5062,7 +5062,7 @@ try:
     
     # Write back
     _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
-    _lldpq_mode_floor(_tmp_fd, host_file)
+    _nfa_mode_floor(_tmp_fd, host_file)
     try:
         with os.fdopen(_tmp_fd, 'w') as _tmp_f:
             yaml.dump(host_data, _tmp_f)
@@ -5082,7 +5082,7 @@ PYTHON
         read_post_body
         export POST_DATA
         python3 << PYTHON
-$LLDPQ_MODE_FLOOR_DEF
+$NFA_MODE_FLOOR_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -5130,7 +5130,7 @@ try:
     
     # Write back
     _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
-    _lldpq_mode_floor(_tmp_fd, host_file)
+    _nfa_mode_floor(_tmp_fd, host_file)
     try:
         with os.fdopen(_tmp_fd, 'w') as _tmp_f:
             yaml.dump(host_data, _tmp_f)
@@ -5150,7 +5150,7 @@ PYTHON
         read_post_body
         export POST_DATA
         python3 << PYTHON
-$LLDPQ_MODE_FLOOR_DEF
+$NFA_MODE_FLOOR_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -5240,7 +5240,7 @@ try:
     
     # Write back
     _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
-    _lldpq_mode_floor(_tmp_fd, host_file)
+    _nfa_mode_floor(_tmp_fd, host_file)
     try:
         with os.fdopen(_tmp_fd, 'w') as _tmp_f:
             yaml.dump(host_data, _tmp_f)
@@ -5260,7 +5260,7 @@ PYTHON
         read_post_body
         export POST_DATA
         python3 << PYTHON
-$LLDPQ_MODE_FLOOR_DEF
+$NFA_MODE_FLOOR_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -5319,7 +5319,7 @@ try:
         del host_data['bonds']
     
     _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
-    _lldpq_mode_floor(_tmp_fd, host_file)
+    _nfa_mode_floor(_tmp_fd, host_file)
     try:
         with os.fdopen(_tmp_fd, 'w') as _tmp_f:
             yaml.dump(host_data, _tmp_f)
@@ -5339,7 +5339,7 @@ PYTHON
         read_post_body
         export POST_DATA
         python3 << PYTHON
-$LLDPQ_MODE_FLOOR_DEF
+$NFA_MODE_FLOOR_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -5420,7 +5420,7 @@ try:
         sys.exit(0)
     
     _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
-    _lldpq_mode_floor(_tmp_fd, host_file)
+    _nfa_mode_floor(_tmp_fd, host_file)
     try:
         with os.fdopen(_tmp_fd, 'w') as _tmp_f:
             yaml.dump(host_data, _tmp_f)
@@ -5440,8 +5440,8 @@ PYTHON
         read_post_body
         export POST_DATA
         python3 << PYTHON
-$LLDPQ_MODE_FLOOR_DEF
-$LLDPQ_VALIDATORS_DEF
+$NFA_MODE_FLOOR_DEF
+$NFA_VALIDATORS_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -5804,7 +5804,7 @@ try:
 
     # Write back
     _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
-    _lldpq_mode_floor(_tmp_fd, host_file)
+    _nfa_mode_floor(_tmp_fd, host_file)
     try:
         with os.fdopen(_tmp_fd, 'w') as _tmp_f:
             yaml.dump(host_data, _tmp_f)
@@ -5826,9 +5826,9 @@ PYTHON
         read_post_body
         export POST_DATA
         python3 << PYTHON
-$LLDPQ_MODE_FLOOR_DEF
-$LLDPQ_ATOMIC_WRITE_DEF
-$LLDPQ_VALIDATORS_DEF
+$NFA_MODE_FLOOR_DEF
+$NFA_ATOMIC_WRITE_DEF
+$NFA_VALIDATORS_DEF
 import json
 import re
 import ipaddress
@@ -6102,9 +6102,9 @@ PYTHON
         read_post_body
         export POST_DATA
         python3 << PYTHON
-$LLDPQ_MODE_FLOOR_DEF
-$LLDPQ_ATOMIC_WRITE_DEF
-$LLDPQ_REF_SCAN_DEF
+$NFA_MODE_FLOOR_DEF
+$NFA_ATOMIC_WRITE_DEF
+$NFA_REF_SCAN_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -6313,10 +6313,10 @@ PYTHON
         read_post_body
         export POST_DATA
         python3 << PYTHON
-$LLDPQ_MODE_FLOOR_DEF
-$LLDPQ_ATOMIC_WRITE_DEF
-$LLDPQ_VALIDATORS_DEF
-$LLDPQ_REF_SCAN_DEF
+$NFA_MODE_FLOOR_DEF
+$NFA_ATOMIC_WRITE_DEF
+$NFA_VALIDATORS_DEF
+$NFA_REF_SCAN_DEF
 import json
 import re
 import ipaddress
@@ -6898,10 +6898,10 @@ PYTHON
         # Parse the query inside the quoted Python block.  Interpolating a
         # decoded device name into Python source made malformed query values a
         # code-injection and parser-confusion boundary.
-        if [[ -x /usr/local/bin/lldpq-config ]]; then
-            eval "$(/usr/local/bin/lldpq-config 2>/dev/null)" || true
+        if [[ -x /usr/local/bin/nfa-config ]]; then
+            eval "$(/usr/local/bin/nfa-config 2>/dev/null)" || true
         fi
-        # Freshness window honors /etc/lldpq.conf; export only when set so
+        # Freshness window honors /etc/nfa.conf; export only when set so
         # the heredoc's own default stays authoritative otherwise.
         if [[ -n "${MONITOR_DATA_MAX_AGE_MINUTES:-}" ]]; then
             export MONITOR_DATA_MAX_AGE_MINUTES
@@ -7086,7 +7086,7 @@ def valid_count(value):
 
 
 def read_pipeline_marker():
-    path = os.path.join(monitor_dir, '.lldpq-stale')
+    path = os.path.join(monitor_dir, '.nfa-stale')
     try:
         file_epoch = os.path.getmtime(path)
         with open(path, 'r', encoding='utf-8', errors='replace') as marker_file:
@@ -7114,7 +7114,7 @@ def read_pipeline_marker():
 
 
 def read_current_manifest():
-    path = os.path.join(monitor_dir, '.lldpq-current.json')
+    path = os.path.join(monitor_dir, '.nfa-current.json')
     try:
         with open(path, 'r', encoding='utf-8') as manifest_file:
             manifest = json.load(manifest_file)
@@ -7575,11 +7575,11 @@ if (
 ):
     fail('Invalid download filename')
 
-# Read config from lldpq.conf (same method as run-device-command)
-def read_lldpq_conf():
+# Read config from nfa.conf (same method as run-device-command)
+def read_nfa_conf():
     import shlex
     conf = {}
-    conf_paths = ['/etc/lldpq.conf', os.path.expanduser('~/lldpq.conf')]
+    conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
         if os.path.exists(conf_path):
             with open(conf_path, 'r') as f:
@@ -7587,7 +7587,7 @@ def read_lldpq_conf():
                     line = line.strip()
                     if line and not line.startswith('#') and '=' in line:
                         key, val = line.split('=', 1)
-                        # Decode the same quoted values lldpq-config emits.
+                        # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
@@ -7597,9 +7597,9 @@ def read_lldpq_conf():
             break
     return conf
 
-lldpq_conf = read_lldpq_conf()
-ansible_dir = lldpq_conf.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
-lldpq_user = lldpq_conf.get('LLDPQ_USER', os.environ.get('USER', 'root'))
+nfa_conf = read_nfa_conf()
+ansible_dir = nfa_conf.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
+nfa_user = nfa_conf.get('NFA_USER', os.environ.get('USER', 'root'))
 web_root = os.environ.get('WEB_ROOT', '/var/www/html')
 
 # Get device IP and username
@@ -7607,10 +7607,10 @@ web_root = os.environ.get('WEB_ROOT', '/var/www/html')
 device_ip = None
 ssh_user = 'cumulus'
 
-lldpq_dir = lldpq_conf.get('LLDPQ_DIR', os.path.expanduser('~/lldpq'))
+nfa_dir = nfa_conf.get('NFA_DIR', os.path.expanduser('~/nfa'))
 import yaml
 _devices_yaml_error = None
-for devices_path in [f"{lldpq_dir}/devices.yaml"]:
+for devices_path in [f"{nfa_dir}/devices.yaml"]:
     if os.path.exists(devices_path):
         try:
             with open(devices_path, 'r') as f:
@@ -7669,7 +7669,7 @@ try:
     _sweep_cutoff = time.time() - 60 * 60
     with os.scandir(download_dir) as _entries:
         for _entry in _entries:
-            if not (_entry.name.startswith('lldpq-') or _entry.name.startswith('.download-')):
+            if not (_entry.name.startswith('nfa-') or _entry.name.startswith('.download-')):
                 continue
             try:
                 if _entry.is_file(follow_symlinks=False) and _entry.stat(follow_symlinks=False).st_mtime < _sweep_cutoff:
@@ -7684,16 +7684,16 @@ storage_extension = next(
     if filename.endswith(extension)
 )
 storage_name = (
-    f'lldpq-{safe_device_component(device)}-'
+    f'nfa-{safe_device_component(device)}-'
     f'{secrets.token_hex(12)}{storage_extension}'
 )
 local_file = os.path.join(download_dir, storage_name)
 
-# Copy file using SSH + cat (uses same sudo -u lldpq_user as run-device-command)
+# Copy file using SSH + cat (uses same sudo -u nfa_user as run-device-command)
 temporary_file = None
 try:
     ssh_command = [
-        'sudo', '-u', lldpq_user,
+        'sudo', '-u', nfa_user,
         'ssh', '-o', 'StrictHostKeyChecking=no', '-o', 'ConnectTimeout=30', '-o', 'BatchMode=yes',
         f'{ssh_user}@{device_ip}',
         f'cat -- {shlex.quote(file_path)}'
@@ -7771,10 +7771,10 @@ import fcntl
 import hashlib
 import stat
 
-def read_lldpq_conf():
+def read_nfa_conf():
     import shlex
     conf = {}
-    conf_paths = ['/etc/lldpq.conf', os.path.expanduser('~/lldpq.conf')]
+    conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
         if os.path.exists(conf_path):
             with open(conf_path, 'r') as f:
@@ -7782,7 +7782,7 @@ def read_lldpq_conf():
                     line = line.strip()
                     if line and not line.startswith('#') and '=' in line:
                         key, val = line.split('=', 1)
-                        # Decode the same quoted values lldpq-config emits.
+                        # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
@@ -7820,18 +7820,18 @@ if (
 ):
     fail('Invalid device name format')
 
-lldpq_conf = read_lldpq_conf()
-ansible_dir = lldpq_conf.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
-lldpq_user = lldpq_conf.get('LLDPQ_USER', os.environ.get('USER', 'root'))
+nfa_conf = read_nfa_conf()
+ansible_dir = nfa_conf.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
+nfa_user = nfa_conf.get('NFA_USER', os.environ.get('USER', 'root'))
 
 # Get device IP and username from devices.yaml -> Ansible inventory fallback
 device_ip = None
 ssh_user = 'cumulus'
 
-lldpq_dir = lldpq_conf.get('LLDPQ_DIR', os.path.expanduser('~/lldpq'))
+nfa_dir = nfa_conf.get('NFA_DIR', os.path.expanduser('~/nfa'))
 import yaml
 _devices_yaml_error = None
-for devices_path in [f"{lldpq_dir}/devices.yaml"]:
+for devices_path in [f"{nfa_dir}/devices.yaml"]:
     if os.path.exists(devices_path):
         try:
             with open(devices_path, 'r') as f:
@@ -7879,7 +7879,7 @@ if not device_ip:
 
 try:
     lock_path = (
-        f'/tmp/lldpq-start-clsupport-{lock_device_key(device)}.lock'
+        f'/tmp/nfa-start-clsupport-{lock_device_key(device)}.lock'
     )
     if not hasattr(os, 'O_NOFOLLOW'):
         raise RuntimeError('Secure lock files are not supported on this host')
@@ -7901,7 +7901,7 @@ try:
         fcntl.flock(lock_file, fcntl.LOCK_EX)
 
         ssh_base = [
-            'sudo', '-u', lldpq_user,
+            'sudo', '-u', nfa_user,
             'ssh', '-o', 'StrictHostKeyChecking=no',
             '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes',
             f'{ssh_user}@{device_ip}',
@@ -7973,10 +7973,10 @@ import re
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-def read_lldpq_conf():
+def read_nfa_conf():
     import shlex
     conf = {}
-    conf_paths = ['/etc/lldpq.conf', os.path.expanduser('~/lldpq.conf')]
+    conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
         if os.path.exists(conf_path):
             with open(conf_path, 'r') as f:
@@ -7984,7 +7984,7 @@ def read_lldpq_conf():
                     line = line.strip()
                     if line and not line.startswith('#') and '=' in line:
                         key, val = line.split('=', 1)
-                        # Decode the same quoted values lldpq-config emits.
+                        # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
@@ -7996,16 +7996,16 @@ def read_lldpq_conf():
 
 _devices_yaml_errors = []
 
-def get_device_info(device, ansible_dir, lldpq_conf):
+def get_device_info(device, ansible_dir, nfa_conf):
     """Get device IP and SSH username from devices.yaml"""
     import yaml
     import re
     
     default_username = 'cumulus'
-    lldpq_dir = lldpq_conf.get('LLDPQ_DIR', '')
+    nfa_dir = nfa_conf.get('NFA_DIR', '')
     
-    if lldpq_dir:
-        devices_path = f"{lldpq_dir}/devices.yaml"
+    if nfa_dir:
+        devices_path = f"{nfa_dir}/devices.yaml"
         if os.path.exists(devices_path):
             try:
                 with open(devices_path, 'r') as f:
@@ -8042,14 +8042,14 @@ def get_device_info(device, ansible_dir, lldpq_conf):
     # Not found: never fall back to SSHing the raw client-supplied name
     return None
 
-def check_device(device, device_info, lldpq_user):
+def check_device(device, device_info, nfa_user):
     """Check if device supports telemetry export"""
     try:
         device_ip = device_info['ip']
         ssh_user = device_info['username']
         ssh_target = f"{ssh_user}@{device_ip}"
         ssh_cmd = [
-            'sudo', '-u', lldpq_user,
+            'sudo', '-u', nfa_user,
             'ssh',
             '-T',
             '-o', 'StrictHostKeyChecking=no',
@@ -8093,17 +8093,17 @@ if not devices:
     sys.exit()
 
 # Same device-name validation the other SSH-reaching actions enforce
-_device_name_re = os.environ.get('LLDPQ_DEVICE_NAME_RE') or r'[A-Za-z0-9][A-Za-z0-9_.()-]{0,252}'
+_device_name_re = os.environ.get('NFA_DEVICE_NAME_RE') or r'[A-Za-z0-9][A-Za-z0-9_.()-]{0,252}'
 for device in devices:
     if not isinstance(device, str) or not re.fullmatch(_device_name_re, device):
         print(json.dumps({'success': False, 'error': f'Invalid device name: {device}'}))
         sys.exit()
 
-lldpq_conf = read_lldpq_conf()
-ansible_dir = lldpq_conf.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
-lldpq_user = lldpq_conf.get('LLDPQ_USER', os.environ.get('USER', 'root'))
+nfa_conf = read_nfa_conf()
+ansible_dir = nfa_conf.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
+nfa_user = nfa_conf.get('NFA_USER', os.environ.get('USER', 'root'))
 try:
-    max_workers = int(lldpq_conf.get('TELEMETRY_MAX_PARALLEL', '25') or 25)
+    max_workers = int(nfa_conf.get('TELEMETRY_MAX_PARALLEL', '25') or 25)
 except ValueError:
     # A manual non-numeric conf edit must not kill the whole action
     max_workers = 25
@@ -8129,7 +8129,7 @@ def emit(result):
 with ThreadPoolExecutor(max_workers=max_workers) as executor:
     futures = {}
     for device in devices:
-        device_info = get_device_info(device, ansible_dir, lldpq_conf)
+        device_info = get_device_info(device, ansible_dir, nfa_conf)
         if device_info is None:
             # Device not found in devices.yaml/inventory - capability unknown
             if _devices_yaml_errors:
@@ -8138,7 +8138,7 @@ with ThreadPoolExecutor(max_workers=max_workers) as executor:
                 detail = 'Device not found in devices.yaml/inventory'
             emit({'device': device, 'status': 'error', 'detail': detail})
             continue
-        future = executor.submit(check_device, device, device_info, lldpq_user)
+        future = executor.submit(check_device, device, device_info, nfa_user)
         futures[future] = device
 
     for future in as_completed(futures):
@@ -8168,10 +8168,10 @@ import os
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-def read_lldpq_conf():
+def read_nfa_conf():
     import shlex
     conf = {}
-    conf_paths = ['/etc/lldpq.conf', os.path.expanduser('~/lldpq.conf')]
+    conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
         if os.path.exists(conf_path):
             with open(conf_path, 'r') as f:
@@ -8179,7 +8179,7 @@ def read_lldpq_conf():
                     line = line.strip()
                     if line and not line.startswith('#') and '=' in line:
                         key, val = line.split('=', 1)
-                        # Decode the same quoted values lldpq-config emits.
+                        # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
@@ -8191,18 +8191,18 @@ def read_lldpq_conf():
 
 _devices_yaml_errors = []
 
-def get_device_info(device, ansible_dir, lldpq_conf):
+def get_device_info(device, ansible_dir, nfa_conf):
     """Get device IP and SSH username from devices.yaml or inventory.ini"""
     import yaml
     
     default_username = 'cumulus'
     
     # First try devices.yaml (preferred source)
-    lldpq_dir = lldpq_conf.get('LLDPQ_DIR', '')
+    nfa_dir = nfa_conf.get('NFA_DIR', '')
     
     devices_paths = []
-    if lldpq_dir:
-        devices_paths.append(f"{lldpq_dir}/devices.yaml")
+    if nfa_dir:
+        devices_paths.append(f"{nfa_dir}/devices.yaml")
     
     for path in devices_paths:
         if os.path.exists(path):
@@ -8245,14 +8245,14 @@ def get_device_info(device, ansible_dir, lldpq_conf):
     # Not found: never fall back to SSHing the raw client-supplied name
     return None
 
-def run_on_device(device, device_info, combined_cmd, lldpq_user):
+def run_on_device(device, device_info, combined_cmd, nfa_user):
     """Run commands on a single device"""
     try:
         device_ip = device_info['ip']
         ssh_user = device_info['username']
         ssh_target = f"{ssh_user}@{device_ip}"
         ssh_cmd = [
-            'sudo', '-u', lldpq_user, 
+            'sudo', '-u', nfa_user,
             'ssh',
             '-T',  # Disable pseudo-tty (avoids stty errors from .bashrc)
             '-o', 'StrictHostKeyChecking=no', 
@@ -8291,7 +8291,7 @@ if not devices:
     sys.exit()
 
 # Same device-name validation the other SSH-reaching actions enforce
-_device_name_re = os.environ.get('LLDPQ_DEVICE_NAME_RE') or r'[A-Za-z0-9][A-Za-z0-9_.()-]{0,252}'
+_device_name_re = os.environ.get('NFA_DEVICE_NAME_RE') or r'[A-Za-z0-9][A-Za-z0-9_.()-]{0,252}'
 for device in devices:
     if not isinstance(device, str) or not re.fullmatch(_device_name_re, device):
         print(json.dumps({'success': False, 'error': f'Invalid device name: {device}'}))
@@ -8301,11 +8301,11 @@ if not commands:
     print(json.dumps({'success': False, 'error': 'Commands required'}))
     sys.exit()
 
-lldpq_conf = read_lldpq_conf()
-ansible_dir = lldpq_conf.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
-lldpq_user = lldpq_conf.get('LLDPQ_USER', os.environ.get('USER', 'root'))
+nfa_conf = read_nfa_conf()
+ansible_dir = nfa_conf.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
+nfa_user = nfa_conf.get('NFA_USER', os.environ.get('USER', 'root'))
 try:
-    max_workers = int(lldpq_conf.get('TELEMETRY_MAX_PARALLEL', '25') or 25)
+    max_workers = int(nfa_conf.get('TELEMETRY_MAX_PARALLEL', '25') or 25)
 except ValueError:
     # A manual non-numeric conf edit must not kill the whole action
     max_workers = 25
@@ -8353,7 +8353,7 @@ results = []
 with ThreadPoolExecutor(max_workers=max_workers) as executor:
     futures = {}
     for device in devices:
-        device_info = get_device_info(device, ansible_dir, lldpq_conf)
+        device_info = get_device_info(device, ansible_dir, nfa_conf)
         if device_info is None:
             if _devices_yaml_errors:
                 result = {'device': device, 'success': False, 'error': f'devices.yaml could not be parsed: {_devices_yaml_errors[0]}'}
@@ -8363,7 +8363,7 @@ with ThreadPoolExecutor(max_workers=max_workers) as executor:
             sys.stdout.write(json.dumps(result) + '\n')
             sys.stdout.flush()
             continue
-        future = executor.submit(run_on_device, device, device_info, combined_cmd, lldpq_user)
+        future = executor.submit(run_on_device, device, device_info, combined_cmd, nfa_user)
         futures[future] = device
     
     for future in as_completed(futures):
@@ -8396,10 +8396,10 @@ import urllib.request
 import urllib.parse
 import os
 
-def read_lldpq_conf():
+def read_nfa_conf():
     import shlex
     conf = {}
-    conf_paths = ['/etc/lldpq.conf', os.path.expanduser('~/lldpq.conf')]
+    conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
         if os.path.exists(conf_path):
             with open(conf_path, 'r') as f:
@@ -8407,7 +8407,7 @@ def read_lldpq_conf():
                     line = line.strip()
                     if line and not line.startswith('#') and '=' in line:
                         key, val = line.split('=', 1)
-                        # Decode the same quoted values lldpq-config emits.
+                        # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
@@ -8427,8 +8427,8 @@ if not query:
     print(json.dumps({'success': False, 'error': 'Query required'}))
     exit()
 
-lldpq_conf = read_lldpq_conf()
-prometheus_url = lldpq_conf.get('PROMETHEUS_URL', 'http://localhost:9090')
+nfa_conf = read_nfa_conf()
+prometheus_url = nfa_conf.get('PROMETHEUS_URL', 'http://localhost:9090')
 
 try:
     url = f"{prometheus_url}/api/v1/query?query={urllib.parse.quote(query)}"
@@ -8459,10 +8459,10 @@ import urllib.parse
 import os
 import time
 
-def read_lldpq_conf():
+def read_nfa_conf():
     import shlex
     conf = {}
-    conf_paths = ['/etc/lldpq.conf', os.path.expanduser('~/lldpq.conf')]
+    conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
         if os.path.exists(conf_path):
             with open(conf_path, 'r') as f:
@@ -8470,7 +8470,7 @@ def read_lldpq_conf():
                     line = line.strip()
                     if line and not line.startswith('#') and '=' in line:
                         key, val = line.split('=', 1)
-                        # Decode the same quoted values lldpq-config emits.
+                        # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
@@ -8506,8 +8506,8 @@ if not query:
     print(json.dumps({'success': False, 'error': 'Query required'}))
     exit()
 
-lldpq_conf = read_lldpq_conf()
-prometheus_url = lldpq_conf.get('PROMETHEUS_URL', 'http://localhost:9090')
+nfa_conf = read_nfa_conf()
+prometheus_url = nfa_conf.get('PROMETHEUS_URL', 'http://localhost:9090')
 
 try:
     duration_seconds = parse_duration(time_range)
@@ -8546,10 +8546,10 @@ import subprocess
 import fcntl
 import ipaddress
 
-def read_lldpq_conf():
+def read_nfa_conf():
     import shlex
     conf = {}
-    conf_paths = ['/etc/lldpq.conf', os.path.expanduser('~/lldpq.conf')]
+    conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
         if os.path.exists(conf_path):
             with open(conf_path, 'r') as f:
@@ -8557,7 +8557,7 @@ def read_lldpq_conf():
                     line = line.strip()
                     if line and not line.startswith('#') and '=' in line:
                         key, val = line.split('=', 1)
-                        # Decode the same quoted values lldpq-config emits.
+                        # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
@@ -8606,12 +8606,12 @@ def get_device_mgmt_ips(conf):
     import yaml
     mgmt_ips = []
     
-    # Get LLDPQ_DIR from config
-    lldpq_dir = conf.get('LLDPQ_DIR', '')
+    # Get NFA_DIR from config
+    nfa_dir = conf.get('NFA_DIR', '')
     
     devices_paths = []
-    if lldpq_dir:
-        devices_paths.append(f"{lldpq_dir}/devices.yaml")
+    if nfa_dir:
+        devices_paths.append(f"{nfa_dir}/devices.yaml")
     
     for path in devices_paths:
         if os.path.exists(path):
@@ -8641,17 +8641,17 @@ def find_matching_server_ip(server_ips, device_ips):
                 return server_ip
     return server_ips[0] if server_ips else ''
 
-lldpq_conf = read_lldpq_conf()
-prometheus_url = lldpq_conf.get('PROMETHEUS_URL', 'http://localhost:9090')
-telemetry_enabled = lldpq_conf.get('TELEMETRY_ENABLED', 'false').lower() == 'true'
-collector_ip = lldpq_conf.get('TELEMETRY_COLLECTOR_IP', '')
-collector_port = lldpq_conf.get('TELEMETRY_COLLECTOR_PORT', '4317')
-collector_vrf = lldpq_conf.get('TELEMETRY_COLLECTOR_VRF', 'mgmt')
+nfa_conf = read_nfa_conf()
+prometheus_url = nfa_conf.get('PROMETHEUS_URL', 'http://localhost:9090')
+telemetry_enabled = nfa_conf.get('TELEMETRY_ENABLED', 'false').lower() == 'true'
+collector_ip = nfa_conf.get('TELEMETRY_COLLECTOR_IP', '')
+collector_port = nfa_conf.get('TELEMETRY_COLLECTOR_PORT', '4317')
+collector_vrf = nfa_conf.get('TELEMETRY_COLLECTOR_VRF', 'mgmt')
 stack_running = check_stack_running(prometheus_url)
 
 # Get server IPs and find best match
 server_ips = get_server_ips()
-device_ips = get_device_mgmt_ips(lldpq_conf)
+device_ips = get_device_mgmt_ips(nfa_conf)
 suggested_ip = find_matching_server_ip(server_ips, device_ips) if not collector_ip else collector_ip
 
 print(json.dumps({
@@ -8677,10 +8677,10 @@ import os
 import urllib.request
 import urllib.parse
 
-def read_lldpq_conf():
+def read_nfa_conf():
     import shlex
     conf = {}
-    conf_paths = ['/etc/lldpq.conf', os.path.expanduser('~/lldpq.conf')]
+    conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
         if os.path.exists(conf_path):
             with open(conf_path, 'r') as f:
@@ -8688,7 +8688,7 @@ def read_lldpq_conf():
                     line = line.strip()
                     if line and not line.startswith('#') and '=' in line:
                         key, val = line.split('=', 1)
-                        # Decode the same quoted values lldpq-config emits.
+                        # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
@@ -8701,8 +8701,8 @@ def read_lldpq_conf():
 try:
     # Query Prometheus for active devices (honor PROMETHEUS_URL like the
     # prometheus-query/-range actions instead of hardcoding localhost)
-    lldpq_conf = read_lldpq_conf()
-    prometheus_url = lldpq_conf.get('PROMETHEUS_URL', 'http://localhost:9090')
+    nfa_conf = read_nfa_conf()
+    prometheus_url = nfa_conf.get('PROMETHEUS_URL', 'http://localhost:9090')
     query = 'count by (net_host_name) (cumulus_nvswitch_interface_if_out_octets)'
     url = f"{prometheus_url.rstrip('/')}/api/v1/query?query={urllib.parse.quote(query)}"
     
@@ -8741,16 +8741,16 @@ import os
 
 def load_config_writer():
     helper = os.environ.get(
-        'LLDPQ_CONFIG_WRITE_HELPER', '/var/www/html/lldpq_config_write.py'
+        'NFA_CONFIG_WRITE_HELPER', '/var/www/html/nfa_config_write.py'
     )
     if not os.path.isfile(helper):
         raise RuntimeError('configuration write helper is not installed')
-    spec = importlib.util.spec_from_file_location('lldpq_config_write', helper)
+    spec = importlib.util.spec_from_file_location('nfa_config_write', helper)
     if spec is None or spec.loader is None:
         raise RuntimeError('configuration write helper cannot be loaded')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.update_lldpq_config
+    return module.update_nfa_config
 
 try:
     data = json.loads(os.environ.get('POST_DATA', '{}'))
@@ -8802,22 +8802,22 @@ import json
 import os
 import subprocess
 
-# Read LLDPQ_DIR from config
-lldpq_dir = None
+# Read NFA_DIR from config
+nfa_dir = None
 try:
-    with open('/etc/lldpq.conf', 'r') as f:
+    with open('/etc/nfa.conf', 'r') as f:
         for line in f:
-            if line.startswith('LLDPQ_DIR='):
-                lldpq_dir = line.strip().split('=', 1)[1].strip('"\'')
+            if line.startswith('NFA_DIR='):
+                nfa_dir = line.strip().split('=', 1)[1].strip('"\'')
                 break
 except:
     pass
 
-if not lldpq_dir:
-    print(json.dumps({'success': False, 'error': 'LLDPQ_DIR not configured in /etc/lldpq.conf', 'installed': False}))
+if not nfa_dir:
+    print(json.dumps({'success': False, 'error': 'NFA_DIR not configured in /etc/nfa.conf', 'installed': False}))
     exit()
 
-telemetry_dir = f"{lldpq_dir}/telemetry"
+telemetry_dir = f"{nfa_dir}/telemetry"
 
 if not os.path.exists(f"{telemetry_dir}/docker-compose.yaml"):
     print(json.dumps({'success': False, 'error': 'Telemetry stack not installed', 'installed': False}))
@@ -8868,22 +8868,22 @@ import json
 import os
 import subprocess
 
-# Read LLDPQ_DIR from config
-lldpq_dir = None
+# Read NFA_DIR from config
+nfa_dir = None
 try:
-    with open('/etc/lldpq.conf', 'r') as f:
+    with open('/etc/nfa.conf', 'r') as f:
         for line in f:
-            if line.startswith('LLDPQ_DIR='):
-                lldpq_dir = line.strip().split('=', 1)[1].strip('"\'')
+            if line.startswith('NFA_DIR='):
+                nfa_dir = line.strip().split('=', 1)[1].strip('"\'')
                 break
 except:
     pass
 
-if not lldpq_dir:
-    print(json.dumps({'success': False, 'error': 'LLDPQ_DIR not configured'}))
+if not nfa_dir:
+    print(json.dumps({'success': False, 'error': 'NFA_DIR not configured'}))
     exit()
 
-telemetry_dir = f"{lldpq_dir}/telemetry"
+telemetry_dir = f"{nfa_dir}/telemetry"
 
 if not os.path.exists(f"{telemetry_dir}/docker-compose.yaml"):
     print(json.dumps({'success': False, 'error': 'Telemetry stack not found'}))
@@ -8933,38 +8933,38 @@ import subprocess
 
 def load_config_helper():
     helper = os.environ.get(
-        'LLDPQ_CONFIG_WRITE_HELPER', '/var/www/html/lldpq_config_write.py'
+        'NFA_CONFIG_WRITE_HELPER', '/var/www/html/nfa_config_write.py'
     )
     if not os.path.isfile(helper):
         raise RuntimeError('configuration write helper is not installed')
-    spec = importlib.util.spec_from_file_location('lldpq_config_write', helper)
+    spec = importlib.util.spec_from_file_location('nfa_config_write', helper)
     if spec is None or spec.loader is None:
         raise RuntimeError('configuration write helper cannot be loaded')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.read_lldpq_config, module.update_lldpq_config
+    return module.read_nfa_config, module.update_nfa_config
 
 conf_lines = []
-lldpq_dir = None
+nfa_dir = None
 try:
     read_config, update_config = load_config_helper()
     conf_lines = read_config()['content'].splitlines(keepends=True)
     for line in conf_lines:
-        if line.startswith('LLDPQ_DIR='):
-            lldpq_dir = line.strip().split('=', 1)[1].strip('"\'')
+        if line.startswith('NFA_DIR='):
+            nfa_dir = line.strip().split('=', 1)[1].strip('"\'')
             break
 except Exception as exc:
     print(json.dumps({
         'success': False,
-        'error': f'Cannot safely read LLDPq configuration: {exc}',
+        'error': f'Cannot safely read NFA configuration: {exc}',
     }))
     exit()
 
-if not lldpq_dir:
-    print(json.dumps({'success': False, 'error': 'LLDPQ_DIR not configured'}))
+if not nfa_dir:
+    print(json.dumps({'success': False, 'error': 'NFA_DIR not configured'}))
     exit()
 
-telemetry_dir = f"{lldpq_dir}/telemetry"
+telemetry_dir = f"{nfa_dir}/telemetry"
 removed = False
 last_error = ''
 
@@ -9017,10 +9017,10 @@ PYTHON_REMOVE_STACK
 import json
 import os
 
-def read_lldpq_conf():
+def read_nfa_conf():
     import shlex
     conf = {}
-    conf_paths = ['/etc/lldpq.conf', os.path.expanduser('~/lldpq.conf')]
+    conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
         if os.path.exists(conf_path):
             with open(conf_path, 'r') as f:
@@ -9028,7 +9028,7 @@ def read_lldpq_conf():
                     line = line.strip()
                     if line and not line.startswith('#') and '=' in line:
                         key, val = line.split('=', 1)
-                        # Decode the same quoted values lldpq-config emits.
+                        # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
@@ -9038,9 +9038,9 @@ def read_lldpq_conf():
             break
     return conf
 
-lldpq_conf = read_lldpq_conf()
-collector_ip = lldpq_conf.get('TELEMETRY_COLLECTOR_IP', '')
-collector_port = lldpq_conf.get('TELEMETRY_COLLECTOR_PORT', '4317')
+nfa_conf = read_nfa_conf()
+collector_ip = nfa_conf.get('TELEMETRY_COLLECTOR_IP', '')
+collector_port = nfa_conf.get('TELEMETRY_COLLECTOR_PORT', '4317')
 
 if not collector_ip:
     # No saved config, use generic unset (with warning)
@@ -9089,10 +9089,10 @@ import hashlib
 import secrets
 import shlex
 
-def read_lldpq_conf():
+def read_nfa_conf():
     import shlex
     conf = {}
-    conf_paths = ['/etc/lldpq.conf', os.path.expanduser('~/lldpq.conf')]
+    conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
         if os.path.exists(conf_path):
             with open(conf_path, 'r') as f:
@@ -9100,7 +9100,7 @@ def read_lldpq_conf():
                     line = line.strip()
                     if line and not line.startswith('#') and '=' in line:
                         key, val = line.split('=', 1)
-                        # Decode the same quoted values lldpq-config emits.
+                        # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
@@ -9202,18 +9202,18 @@ if filter_expr:
     if depth != 0:
         fail('Invalid filter expression')
 
-lldpq_conf = read_lldpq_conf()
-ansible_dir = lldpq_conf.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
-lldpq_user = lldpq_conf.get('LLDPQ_USER', os.environ.get('USER', 'root'))
+nfa_conf = read_nfa_conf()
+ansible_dir = nfa_conf.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
+nfa_user = nfa_conf.get('NFA_USER', os.environ.get('USER', 'root'))
 
 # Get device IP and username from devices.yaml -> Ansible inventory fallback
 device_ip = None
 ssh_user = 'cumulus'
 
-lldpq_dir = lldpq_conf.get('LLDPQ_DIR', os.path.expanduser('~/lldpq'))
+nfa_dir = nfa_conf.get('NFA_DIR', os.path.expanduser('~/nfa'))
 import yaml
 _devices_yaml_error = None
-for devices_path in [f"{lldpq_dir}/devices.yaml"]:
+for devices_path in [f"{nfa_dir}/devices.yaml"]:
     if os.path.exists(devices_path):
         try:
             with open(devices_path, 'r') as f:
@@ -9299,7 +9299,7 @@ remote_cmd = (
 )
 
 ssh_command = [
-    'sudo', '-u', lldpq_user,
+    'sudo', '-u', nfa_user,
     'ssh', '-o', 'StrictHostKeyChecking=no', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes',
     f'{ssh_user}@{device_ip}',
     remote_cmd
@@ -9347,17 +9347,17 @@ import hashlib
 import secrets
 import shlex
 
-def read_lldpq_conf():
+def read_nfa_conf():
     import shlex
     conf = {}
-    for conf_path in ['/etc/lldpq.conf', os.path.expanduser('~/lldpq.conf')]:
+    for conf_path in ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]:
         if os.path.exists(conf_path):
             with open(conf_path, 'r') as f:
                 for line in f:
                     line = line.strip()
                     if line and not line.startswith('#') and '=' in line:
                         key, val = line.split('=', 1)
-                        # Decode the same quoted values lldpq-config emits.
+                        # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
@@ -9439,17 +9439,17 @@ if keyword and (
 
 duration = parse_bounded_integer(data.get('duration', 60), 'Duration', 1, 300)
 
-lldpq_conf = read_lldpq_conf()
-ansible_dir = lldpq_conf.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
-lldpq_user = lldpq_conf.get('LLDPQ_USER', os.environ.get('USER', 'root'))
-lldpq_dir = lldpq_conf.get('LLDPQ_DIR', os.path.expanduser('~/lldpq'))
+nfa_conf = read_nfa_conf()
+ansible_dir = nfa_conf.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
+nfa_user = nfa_conf.get('NFA_USER', os.environ.get('USER', 'root'))
+nfa_dir = nfa_conf.get('NFA_DIR', os.path.expanduser('~/nfa'))
 
 device_ip = None
 ssh_user = 'cumulus'
 
 import yaml
 _devices_yaml_error = None
-for devices_path in [f"{lldpq_dir}/devices.yaml"]:
+for devices_path in [f"{nfa_dir}/devices.yaml"]:
     if os.path.exists(devices_path):
         try:
             with open(devices_path, 'r') as f:
@@ -9538,7 +9538,7 @@ remote_cmd = (
 )
 
 ssh_command = [
-    'sudo', '-u', lldpq_user,
+    'sudo', '-u', nfa_user,
     'ssh', '-o', 'StrictHostKeyChecking=no', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes',
     f'{ssh_user}@{device_ip}',
     remote_cmd
@@ -9590,10 +9590,10 @@ import hashlib
 import secrets
 import shlex
 
-def read_lldpq_conf():
+def read_nfa_conf():
     import shlex
     conf = {}
-    conf_paths = ['/etc/lldpq.conf', os.path.expanduser('~/lldpq.conf')]
+    conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
         if os.path.exists(conf_path):
             with open(conf_path, 'r') as f:
@@ -9601,7 +9601,7 @@ def read_lldpq_conf():
                     line = line.strip()
                     if line and not line.startswith('#') and '=' in line:
                         key, val = line.split('=', 1)
-                        # Decode the same quoted values lldpq-config emits.
+                        # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
@@ -9696,17 +9696,17 @@ if filter_expr:
     if depth != 0:
         fail('Invalid filter expression')
 
-lldpq_conf = read_lldpq_conf()
-ansible_dir = lldpq_conf.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
-lldpq_user = lldpq_conf.get('LLDPQ_USER', os.environ.get('USER', 'root'))
+nfa_conf = read_nfa_conf()
+ansible_dir = nfa_conf.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
+nfa_user = nfa_conf.get('NFA_USER', os.environ.get('USER', 'root'))
 
 device_ip = None
 ssh_user = 'cumulus'
 
-lldpq_dir = lldpq_conf.get('LLDPQ_DIR', os.path.expanduser('~/lldpq'))
+nfa_dir = nfa_conf.get('NFA_DIR', os.path.expanduser('~/nfa'))
 import yaml
 _devices_yaml_error = None
-for devices_path in [f"{lldpq_dir}/devices.yaml"]:
+for devices_path in [f"{nfa_dir}/devices.yaml"]:
     if os.path.exists(devices_path):
         try:
             with open(devices_path, 'r') as f:
@@ -9793,7 +9793,7 @@ remote_cmd = (
 )
 
 ssh_command = [
-    'sudo', '-u', lldpq_user,
+    'sudo', '-u', nfa_user,
     'ssh', '-o', 'StrictHostKeyChecking=no', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes',
     f'{ssh_user}@{device_ip}',
     remote_cmd
@@ -9840,10 +9840,10 @@ import re
 import os
 import shlex
 
-def read_lldpq_conf():
+def read_nfa_conf():
     import shlex
     conf = {}
-    conf_paths = ['/etc/lldpq.conf', os.path.expanduser('~/lldpq.conf')]
+    conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
         if os.path.exists(conf_path):
             with open(conf_path, 'r') as f:
@@ -9851,7 +9851,7 @@ def read_lldpq_conf():
                     line = line.strip()
                     if line and not line.startswith('#') and '=' in line:
                         key, val = line.split('=', 1)
-                        # Decode the same quoted values lldpq-config emits.
+                        # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
@@ -9896,17 +9896,17 @@ if (
 ):
     fail('Invalid PCAP path')
 
-lldpq_conf = read_lldpq_conf()
-ansible_dir = lldpq_conf.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
-lldpq_user = lldpq_conf.get('LLDPQ_USER', os.environ.get('USER', 'root'))
-lldpq_dir = lldpq_conf.get('LLDPQ_DIR', os.path.expanduser('~/lldpq'))
+nfa_conf = read_nfa_conf()
+ansible_dir = nfa_conf.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
+nfa_user = nfa_conf.get('NFA_USER', os.environ.get('USER', 'root'))
+nfa_dir = nfa_conf.get('NFA_DIR', os.path.expanduser('~/nfa'))
 
 device_ip = None
 ssh_user = 'cumulus'
 
 import yaml
 _devices_yaml_error = None
-for devices_path in [f"{lldpq_dir}/devices.yaml"]:
+for devices_path in [f"{nfa_dir}/devices.yaml"]:
     if os.path.exists(devices_path):
         try:
             with open(devices_path, 'r') as f:
@@ -9968,7 +9968,7 @@ remote_status = (
 )
 
 ssh_command = [
-    'sudo', '-u', lldpq_user,
+    'sudo', '-u', nfa_user,
     'ssh', '-o', 'StrictHostKeyChecking=no', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes',
     f'{ssh_user}@{device_ip}',
     remote_status
@@ -10146,7 +10146,7 @@ ALLOWED_PATTERNS = [
     r'^sudo clagctl$',
     r'^clagctl status$',
     r'^sudo clagctl status$',
-    # LLDPq on-switch colored interface view (read-only)
+    # NFA on-switch colored interface view (read-only)
     r'^nvt$',
     r'^/usr/local/bin/nvt$',
     # Hardware/sensors
@@ -10178,7 +10178,7 @@ ALLOWED_PATTERNS = [
     r'^sudo df\b',
     r'^ls -t /var/support/cl_support\*\.txz$',
     r'^pgrep\b',
-    # Process cleanup is limited to a quoted LLDPq-owned temp path. A later
+    # Process cleanup is limited to a quoted NFA-owned temp path. A later
     # device-bound validator ensures the path belongs to the selected device.
     r'^sudo pkill -f "/tmp/(?:capture_[A-Za-z0-9_.:-]+\.pcap|(?:live|tail)_[A-Za-z0-9_.:-]+)"$',
     r'^find /tmp -name "(?:capture_\*\.pcap|live_\*\.txt|tail_\*\.txt)"(?: -mmin \+[0-9]+ -delete)?$',
@@ -10849,11 +10849,11 @@ if (
     print(json.dumps({'success': False, 'error': 'Invalid device name format'}))
     exit()
 
-# Read config from lldpq.conf
-def read_lldpq_conf():
+# Read config from nfa.conf
+def read_nfa_conf():
     import shlex
     conf = {}
-    conf_paths = ['/etc/lldpq.conf', os.path.expanduser('~/lldpq.conf')]
+    conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
         if os.path.exists(conf_path):
             with open(conf_path, 'r') as f:
@@ -10861,7 +10861,7 @@ def read_lldpq_conf():
                     line = line.strip()
                     if line and not line.startswith('#') and '=' in line:
                         key, val = line.split('=', 1)
-                        # Decode the same quoted values lldpq-config emits.
+                        # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
@@ -10871,9 +10871,9 @@ def read_lldpq_conf():
             break
     return conf
 
-lldpq_conf = read_lldpq_conf()
-ansible_dir = lldpq_conf.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
-lldpq_user = lldpq_conf.get('LLDPQ_USER', os.environ.get('USER', 'root'))
+nfa_conf = read_nfa_conf()
+ansible_dir = nfa_conf.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
+nfa_user = nfa_conf.get('NFA_USER', os.environ.get('USER', 'root'))
 
 # Get device management IP and username
 # Priority: devices.yaml (always available) -> Ansible inventory (optional)
@@ -10881,10 +10881,10 @@ device_ip = None
 ssh_user = 'cumulus'
 
 # Try devices.yaml first
-lldpq_dir = lldpq_conf.get('LLDPQ_DIR', os.path.expanduser('~/lldpq'))
+nfa_dir = nfa_conf.get('NFA_DIR', os.path.expanduser('~/nfa'))
 import yaml
 _devices_yaml_error = None
-for devices_path in [f"{lldpq_dir}/devices.yaml"]:
+for devices_path in [f"{nfa_dir}/devices.yaml"]:
     if os.path.exists(devices_path):
         try:
             with open(devices_path, 'r') as f:
@@ -10962,10 +10962,10 @@ try:
     # of world-writable /tmp, so other local users cannot pre-create the
     # predictable path and wedge this device via the uid check below.
     _lock_dir = os.environ.get('FABRIC_LOCK_DIR') or '/tmp'
-    lock_path = f"{_lock_dir}/lldpq-run-device-command-{lock_device_key(device)}.lock"
+    lock_path = f"{_lock_dir}/nfa-run-device-command-{lock_device_key(device)}.lock"
     lock_fd = None
     # A long tcpdump owns the normal per-device command lock. Only a command
-    # already proven to target this device's LLDPq temp path may bypass it, so
+    # already proven to target this device's NFA temp path may bypass it, so
     # Stop can interrupt that process. Every other command keeps serialization.
     if scoped_cleanup_kind is None:
         lock_fd = open_owned_lock(lock_path)
@@ -10998,7 +10998,7 @@ try:
         )
     
     ssh_command = [
-        'sudo', '-u', lldpq_user,
+        'sudo', '-u', nfa_user,
         'ssh', '-tt',  # Force pseudo-tty for unbuffered output
         '-o', 'StrictHostKeyChecking=no',
         '-o', 'ConnectTimeout=10',
@@ -11148,11 +11148,11 @@ def open_owned_lock(path):
     return os.fdopen(descriptor, 'w')
 
 
-# Read config from lldpq.conf (same method as run-device-command)
-def read_lldpq_conf():
+# Read config from nfa.conf (same method as run-device-command)
+def read_nfa_conf():
     import shlex
     conf = {}
-    conf_paths = ['/etc/lldpq.conf', os.path.expanduser('~/lldpq.conf')]
+    conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
         if os.path.exists(conf_path):
             with open(conf_path, 'r') as f:
@@ -11160,7 +11160,7 @@ def read_lldpq_conf():
                     line = line.strip()
                     if line and not line.startswith('#') and '=' in line:
                         key, val = line.split('=', 1)
-                        # Decode the same quoted values lldpq-config emits.
+                        # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
@@ -11170,9 +11170,9 @@ def read_lldpq_conf():
             break
     return conf
 
-lldpq_conf = read_lldpq_conf()
-ansible_dir = lldpq_conf.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
-lldpq_user = lldpq_conf.get('LLDPQ_USER', os.environ.get('USER', 'root'))
+nfa_conf = read_nfa_conf()
+ansible_dir = nfa_conf.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
+nfa_user = nfa_conf.get('NFA_USER', os.environ.get('USER', 'root'))
 
 # Get device management IP and username
 # Priority: devices.yaml (always available) -> Ansible inventory (optional)
@@ -11180,10 +11180,10 @@ device_ip = None
 ssh_user = 'cumulus'
 
 # Try devices.yaml first
-lldpq_dir = lldpq_conf.get('LLDPQ_DIR', os.path.expanduser('~/lldpq'))
+nfa_dir = nfa_conf.get('NFA_DIR', os.path.expanduser('~/nfa'))
 import yaml
 _devices_yaml_error = None
-for devices_path in [f"{lldpq_dir}/devices.yaml"]:
+for devices_path in [f"{nfa_dir}/devices.yaml"]:
     if os.path.exists(devices_path):
         try:
             with open(devices_path, 'r') as f:
@@ -11236,7 +11236,7 @@ try:
     # of world-writable /tmp, so other local users cannot pre-create the
     # predictable path and wedge this device via the uid check below.
     _lock_dir = os.environ.get('FABRIC_LOCK_DIR') or '/tmp'
-    lock_path = f"{_lock_dir}/lldpq-run-device-command-{lock_device_key(device)}.lock"
+    lock_path = f"{_lock_dir}/nfa-run-device-command-{lock_device_key(device)}.lock"
     lock_fd = open_owned_lock(lock_path)
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -11249,7 +11249,7 @@ try:
     cmd_timeout = 60
 
     ssh_command = [
-        'sudo', '-u', lldpq_user,
+        'sudo', '-u', nfa_user,
         'ssh', '-tt',  # Force pseudo-tty for unbuffered output
         '-o', 'StrictHostKeyChecking=no',
         '-o', 'ConnectTimeout=10',
@@ -11331,14 +11331,14 @@ PYTHON
         else
             POST_DATA=$(cat)
         fi
-        if [[ -x /usr/local/bin/lldpq-config ]]; then
-            eval "$(/usr/local/bin/lldpq-config 2>/dev/null)" || true
+        if [[ -x /usr/local/bin/nfa-config ]]; then
+            eval "$(/usr/local/bin/nfa-config 2>/dev/null)" || true
         fi
         WEB_ROOT="${WEB_ROOT:-/var/www/html}"
-        LLDPQ_DIR="${LLDPQ_DIR:-/home/lldpq/lldpq}"
-        LLDPQ_USER="${LLDPQ_USER:-lldpq}"
-        PROVISION_STATE_DIR="${LLDPQ_PROVISION_STATE_DIR:-/var/lib/lldpq/provision-state}"
-        DIRECT_WRITE_STATE_DIR="${LLDPQ_DIRECT_WRITE_STATE_DIR:-$PROVISION_STATE_DIR/config-write-journals}"
+        NFA_DIR="${NFA_DIR:-/home/nfa/nfa}"
+        NFA_USER="${NFA_USER:-nfa}"
+        PROVISION_STATE_DIR="${NFA_PROVISION_STATE_DIR:-/var/lib/nfa/provision-state}"
+        DIRECT_WRITE_STATE_DIR="${NFA_DIRECT_WRITE_STATE_DIR:-$PROVISION_STATE_DIR/config-write-journals}"
         ALIAS_FILE="$WEB_ROOT/display-aliases.json"
         SETUP_SAFETY="$(dirname "$0")/setup_safety.py"
         if [[ ! -f "$SETUP_SAFETY" ]]; then
@@ -11349,15 +11349,15 @@ PYTHON
             "$SETUP_SAFETY" save-aliases
             --target "$ALIAS_FILE"
             --managed-root "$WEB_ROOT"
-            --managed-root "$LLDPQ_DIR"
+            --managed-root "$NFA_DIR"
             --direct-write-state-dir "$DIRECT_WRITE_STATE_DIR"
         )
         # Keep the helper's stderr: when sudo itself fails (missing sudoers
         # rule, askpass suppressed by -n) stdout is empty and stderr carries
         # the only real cause.
-        ALIAS_ERR_FILE=$(mktemp /tmp/lldpq-alias-stderr.XXXXXX 2>/dev/null) || ALIAS_ERR_FILE=''
+        ALIAS_ERR_FILE=$(mktemp /tmp/nfa-alias-stderr.XXXXXX 2>/dev/null) || ALIAS_ERR_FILE=''
         ALIAS_RESPONSE=$(printf '%s' "$POST_DATA" | \
-            sudo -n -H -u "$LLDPQ_USER" /usr/bin/bash -c \
+            sudo -n -H -u "$NFA_USER" /usr/bin/bash -c \
             'exec python3 "$@"' -- "${ALIAS_ARGS[@]}" 2>"${ALIAS_ERR_FILE:-/dev/null}")
         ALIAS_STATUS=$?
         ALIAS_STDERR=''
@@ -11366,7 +11366,7 @@ PYTHON
             rm -f "$ALIAS_ERR_FILE"
         fi
         if (( ALIAS_STATUS == 0 )); then
-            if ! sudo -n chown "${LLDPQ_USER:-lldpq}:www-data" "$ALIAS_FILE" 2>/dev/null || \
+            if ! sudo -n chown "${NFA_USER:-nfa}:www-data" "$ALIAS_FILE" 2>/dev/null || \
                ! sudo -n chmod 664 "$ALIAS_FILE" 2>/dev/null; then
                 echo '{"success": false, "error": "Aliases were saved but file permissions could not be normalized"}'
             else

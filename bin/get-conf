@@ -1,39 +1,39 @@
 #!/usr/bin/env bash
-# LLDPq Network Monitoring - Main execution script
+# NFA Network Monitoring - Main execution script
 # Copyright (c) 2024 LLDPq Project - Licensed under MIT License
 
 # In the Docker image on a Cumulus switch the services run inside the
 # management VRF, but a command started with `docker exec` does not. Join them,
 # so a manual run reaches the devices the same way the scheduled one does.
-# Without the image's lldpq-vrf helper (a native install) this does nothing.
-if [ -z "${LLDPQ_IN_VRF:-}" ] && command -v lldpq-vrf >/dev/null 2>&1 &&
-   lldpq-vrf --pending 2>/dev/null && lldpq-vrf true 2>/dev/null; then
-    exec lldpq-vrf "$BASH" "$0" "$@"
+# Without the image's nfa-vrf helper (a native install) this does nothing.
+if [ -z "${NFA_IN_VRF:-}" ] && command -v nfa-vrf >/dev/null 2>&1 &&
+   nfa-vrf --pending 2>/dev/null && nfa-vrf true 2>/dev/null; then
+    exec nfa-vrf "$BASH" "$0" "$@"
 fi
 
 # A scheduled collector must use the configured installation.  Falling back to
-# $HOME/lldpq after a partial upgrade silently runs the wrong tree on custom
-# installs, so treat the fixed helper and LLDPQ_DIR as required runtime state.
+# $HOME/nfa after a partial upgrade silently runs the wrong tree on custom
+# installs, so treat the fixed helper and NFA_DIR as required runtime state.
 get_conf_fatal() {
     printf 'get-conf: ERROR: %s\n' "$*" >&2
     exit 1
 }
-LLDPQ_CONFIG_HELPER="${LLDPQ_CONFIG_HELPER:-/usr/local/bin/lldpq-config}"
-[[ -x "$LLDPQ_CONFIG_HELPER" ]] || \
-    get_conf_fatal "required config helper is missing: $LLDPQ_CONFIG_HELPER"
-if ! LLDPQ_CONFIG_ASSIGNMENTS=$("$LLDPQ_CONFIG_HELPER" --require-config \
-    --require-key LLDPQ_DIR); then
+NFA_CONFIG_HELPER="${NFA_CONFIG_HELPER:-/usr/local/bin/nfa-config}"
+[[ -x "$NFA_CONFIG_HELPER" ]] || \
+    get_conf_fatal "required config helper is missing: $NFA_CONFIG_HELPER"
+if ! NFA_CONFIG_ASSIGNMENTS=$("$NFA_CONFIG_HELPER" --require-config \
+    --require-key NFA_DIR); then
     get_conf_fatal "required runtime configuration is missing or unreadable"
 fi
-eval "$LLDPQ_CONFIG_ASSIGNMENTS" || \
+eval "$NFA_CONFIG_ASSIGNMENTS" || \
     get_conf_fatal "runtime configuration could not be applied"
-unset LLDPQ_CONFIG_ASSIGNMENTS
-[[ -n "${LLDPQ_DIR:-}" ]] || get_conf_fatal "LLDPQ_DIR is empty"
+unset NFA_CONFIG_ASSIGNMENTS
+[[ -n "${NFA_DIR:-}" ]] || get_conf_fatal "NFA_DIR is empty"
 
 # get-configs.sh owns the process-wide flock. Calling it directly removes the
 # check-then-run race between cron, the web trigger and manual invocations, and
 # propagates partial/failure status to the scheduler.
-cd "$LLDPQ_DIR" || exit 1
+cd "$NFA_DIR" || exit 1
 if [[ "${1:-}" == "-" ]]; then
     exec ./get-configs.sh
 else

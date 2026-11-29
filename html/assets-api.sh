@@ -28,35 +28,35 @@ json_error() {
 [[ "${REQUEST_METHOD:-GET}" == "GET" ]] || \
     json_error "405 Method Not Allowed" "GET method required"
 
-LLDPQ_CONFIG_HELPER="${LLDPQ_CONFIG_HELPER:-/usr/local/bin/lldpq-config}"
-if [[ -x "$LLDPQ_CONFIG_HELPER" ]]; then
-    if ! LLDPQ_CONFIG_ASSIGNMENTS=$("$LLDPQ_CONFIG_HELPER" --require-config \
-        --require-key LLDPQ_DIR 2>/dev/null); then
+NFA_CONFIG_HELPER="${NFA_CONFIG_HELPER:-/usr/local/bin/nfa-config}"
+if [[ -x "$NFA_CONFIG_HELPER" ]]; then
+    if ! NFA_CONFIG_ASSIGNMENTS=$("$NFA_CONFIG_HELPER" --require-config \
+        --require-key NFA_DIR 2>/dev/null); then
         json_error "500 Internal Server Error" \
             "Runtime configuration is missing or unreadable"
     fi
-    eval "$LLDPQ_CONFIG_ASSIGNMENTS" || \
+    eval "$NFA_CONFIG_ASSIGNMENTS" || \
         json_error "500 Internal Server Error" "Runtime configuration is invalid"
-    unset LLDPQ_CONFIG_ASSIGNMENTS
-elif [[ -z "${LLDPQ_DIR:-}" ]]; then
+    unset NFA_CONFIG_ASSIGNMENTS
+elif [[ -z "${NFA_DIR:-}" ]]; then
     json_error "500 Internal Server Error" \
         "Required runtime configuration helper is missing"
 fi
 
 # Freshness policy inputs for the Python reader: the explicit operator ceiling
-# wins; otherwise it derives one from the collection cadence (LLDPQ_CRON).
+# wins; otherwise it derives one from the collection cadence (NFA_CRON).
 if [[ -n "${MONITOR_DATA_MAX_AGE_MINUTES:-}" ]]; then
     export MONITOR_DATA_MAX_AGE_MINUTES
 fi
-if [[ -n "${LLDPQ_CRON:-}" ]]; then
-    export LLDPQ_CRON
+if [[ -n "${NFA_CRON:-}" ]]; then
+    export NFA_CRON
 fi
 
-ASSETS_FILE="${LLDPQ_ASSETS_FILE:-$LLDPQ_DIR/assets.ini}"
-PIPELINE_ASSETS_FILE="${LLDPQ_PIPELINE_ASSETS_FILE:-$LLDPQ_DIR/monitor-results/.pipeline-inputs/assets.ini}"
-DEVICES_FILE="${LLDPQ_DEVICES_FILE:-$LLDPQ_DIR/devices.yaml}"
+ASSETS_FILE="${NFA_ASSETS_FILE:-$NFA_DIR/assets.ini}"
+PIPELINE_ASSETS_FILE="${NFA_PIPELINE_ASSETS_FILE:-$NFA_DIR/monitor-results/.pipeline-inputs/assets.ini}"
+DEVICES_FILE="${NFA_DEVICES_FILE:-$NFA_DIR/devices.yaml}"
 
-if ! payload=$(PYTHONPATH="$LLDPQ_DIR${PYTHONPATH:+:$PYTHONPATH}" \
+if ! payload=$(PYTHONPATH="$NFA_DIR${PYTHONPATH:+:$PYTHONPATH}" \
     python3 - "$ASSETS_FILE" "$PIPELINE_ASSETS_FILE" "$DEVICES_FILE" <<'PYTHON'
 import json
 from pathlib import Path

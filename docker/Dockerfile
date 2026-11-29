@@ -1,12 +1,12 @@
-# LLDPq - Network Monitoring for Cumulus Linux Switches
+# NFA - Network Monitoring for Cumulus Linux Switches
 # Single container: nginx + fcgiwrap + python3 + ssh + cron
 FROM ubuntu:22.04
 
 # docker/docker-build.sh sets this from the VERSION file.
-ARG LLDPQ_VERSION=unknown
-LABEL maintainer="ali@lldpq.dev"
-LABEL description="LLDPq Network Monitoring"
-LABEL version="${LLDPQ_VERSION}"
+ARG NFA_VERSION=unknown
+LABEL maintainer="ali@nfa.dev"
+LABEL description="NFA Network Monitoring"
+LABEL version="${NFA_VERSION}"
 
 # Prevent interactive prompts
 ENV DEBIAN_FRONTEND=noninteractive
@@ -42,42 +42,42 @@ COPY etc/tmux.conf /etc/tmux.conf
 RUN chmod 755 /usr/bin/exa && chmod 644 /etc/nanorc /etc/bash.bashrc /etc/tmux.conf && echo "UTC" > /etc/timezone
 
 # SSH server (port 2033 for container access). The entrypoint starts it unless
-# the container runs with LLDPQ_SSHD=no.
+# the container runs with NFA_SSHD=no.
 RUN mkdir -p /run/sshd && \
     sed -i 's/^#Port 22/Port 2033/' /etc/ssh/sshd_config && \
     sed -i 's/^#PasswordAuthentication yes/PasswordAuthentication yes/' /etc/ssh/sshd_config && \
     sed -i 's/^#PubkeyAuthentication yes/PubkeyAuthentication yes/' /etc/ssh/sshd_config
 
-# Create lldpq user (matches host user pattern)
-RUN useradd -m -s /bin/bash -G www-data lldpq \
-    && echo "lldpq ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/lldpq \
-    && rm -f /home/lldpq/.bashrc /home/lldpq/.profile /home/lldpq/.bash_logout \
+# Create nfa user (matches host user pattern)
+RUN useradd -m -s /bin/bash -G www-data nfa \
+    && echo "nfa ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/nfa \
+    && rm -f /home/nfa/.bashrc /home/nfa/.profile /home/nfa/.bash_logout \
     && rm -f /root/.bashrc /root/.profile /root/.bash_logout
 
 # Allow www-data to run only the commands needed by CGI workflows.
-RUN echo "www-data ALL=(lldpq) NOPASSWD: /usr/bin/timeout, /usr/bin/ssh, /usr/bin/scp, /usr/bin/mkdir, /usr/bin/rm, /usr/bin/tee, /usr/bin/cat, /usr/bin/ssh-keygen, /usr/bin/bash, /bin/bash" > /etc/sudoers.d/www-data-lldpq \
-    && echo "www-data ALL=(root) NOPASSWD: /usr/bin/systemctl start isc-dhcp-server, /usr/bin/systemctl stop isc-dhcp-server, /usr/bin/systemctl restart isc-dhcp-server, /usr/bin/systemctl disable isc-dhcp-server, /usr/bin/systemctl enable isc-dhcp-server, /usr/bin/tee /etc/dhcp/dhcpd.conf, /usr/bin/tee /etc/dhcp/dhcpd.hosts, /usr/bin/tee /etc/dhcp/.lldpq-validate.conf, /usr/bin/tee /etc/dhcp/.lldpq-validate.hosts, /usr/bin/tee /etc/default/isc-dhcp-server, /usr/bin/tee /etc/lldpq.conf, /usr/bin/cp, /usr/bin/mkdir, /usr/bin/rm, /usr/bin/mv -fT -- /etc/lldpq.conf.lldpq-root-stage /etc/lldpq.conf, /usr/bin/mv -fT -- /etc/dhcp/dhcpd.conf.lldpq-root-stage /etc/dhcp/dhcpd.conf, /usr/bin/mv -fT -- /etc/dhcp/dhcpd.hosts.lldpq-root-stage /etc/dhcp/dhcpd.hosts, /usr/bin/mv -fT -- /etc/dhcp/dhcpd.host.lldpq-root-stage /etc/dhcp/dhcpd.host, /usr/bin/mv -fT -- /etc/default/isc-dhcp-server.lldpq-root-stage /etc/default/isc-dhcp-server, /usr/bin/sync -f /etc/lldpq.conf.lldpq-root-stage, /usr/bin/sync -f /etc/dhcp/dhcpd.conf.lldpq-root-stage, /usr/bin/sync -f /etc/dhcp/dhcpd.hosts.lldpq-root-stage, /usr/bin/sync -f /etc/dhcp/dhcpd.host.lldpq-root-stage, /usr/bin/sync -f /etc/default/isc-dhcp-server.lldpq-root-stage, /usr/bin/sync -f /etc, /usr/bin/sync -f /etc/dhcp, /usr/bin/sync -f /etc/default, /usr/bin/mv -fT -- /etc/crontab.lldpq-root-stage /etc/crontab, /usr/bin/mv -fT -- /etc/cron.d/lldpq.lldpq-root-stage /etc/cron.d/lldpq, /usr/bin/pkill -x dhcpd, /usr/local/libexec/lldpq-dhcpd-guard, /usr/bin/cat /etc/dhcp/dhcpd.conf, /usr/bin/chmod, /usr/bin/chown" > /etc/sudoers.d/www-data-provision \
-    && echo 'www-data ALL=(root) NOPASSWD: /usr/local/libexec/lldpq-auth-users.py ""' > /etc/sudoers.d/www-data-lldpq-auth \
-    && chmod 440 /etc/sudoers.d/www-data-lldpq /etc/sudoers.d/www-data-provision /etc/sudoers.d/www-data-lldpq-auth
+RUN echo "www-data ALL=(nfa) NOPASSWD: /usr/bin/timeout, /usr/bin/ssh, /usr/bin/scp, /usr/bin/mkdir, /usr/bin/rm, /usr/bin/tee, /usr/bin/cat, /usr/bin/ssh-keygen, /usr/bin/bash, /bin/bash" > /etc/sudoers.d/www-data-nfa \
+    && echo "www-data ALL=(root) NOPASSWD: /usr/bin/systemctl start isc-dhcp-server, /usr/bin/systemctl stop isc-dhcp-server, /usr/bin/systemctl restart isc-dhcp-server, /usr/bin/systemctl disable isc-dhcp-server, /usr/bin/systemctl enable isc-dhcp-server, /usr/bin/tee /etc/dhcp/dhcpd.conf, /usr/bin/tee /etc/dhcp/dhcpd.hosts, /usr/bin/tee /etc/dhcp/.nfa-validate.conf, /usr/bin/tee /etc/dhcp/.nfa-validate.hosts, /usr/bin/tee /etc/default/isc-dhcp-server, /usr/bin/tee /etc/nfa.conf, /usr/bin/cp, /usr/bin/mkdir, /usr/bin/rm, /usr/bin/mv -fT -- /etc/nfa.conf.nfa-root-stage /etc/nfa.conf, /usr/bin/mv -fT -- /etc/dhcp/dhcpd.conf.nfa-root-stage /etc/dhcp/dhcpd.conf, /usr/bin/mv -fT -- /etc/dhcp/dhcpd.hosts.nfa-root-stage /etc/dhcp/dhcpd.hosts, /usr/bin/mv -fT -- /etc/dhcp/dhcpd.host.nfa-root-stage /etc/dhcp/dhcpd.host, /usr/bin/mv -fT -- /etc/default/isc-dhcp-server.nfa-root-stage /etc/default/isc-dhcp-server, /usr/bin/sync -f /etc/nfa.conf.nfa-root-stage, /usr/bin/sync -f /etc/dhcp/dhcpd.conf.nfa-root-stage, /usr/bin/sync -f /etc/dhcp/dhcpd.hosts.nfa-root-stage, /usr/bin/sync -f /etc/dhcp/dhcpd.host.nfa-root-stage, /usr/bin/sync -f /etc/default/isc-dhcp-server.nfa-root-stage, /usr/bin/sync -f /etc, /usr/bin/sync -f /etc/dhcp, /usr/bin/sync -f /etc/default, /usr/bin/mv -fT -- /etc/crontab.nfa-root-stage /etc/crontab, /usr/bin/mv -fT -- /etc/cron.d/nfa.nfa-root-stage /etc/cron.d/nfa, /usr/bin/pkill -x dhcpd, /usr/local/libexec/nfa-dhcpd-guard, /usr/bin/cat /etc/dhcp/dhcpd.conf, /usr/bin/chmod, /usr/bin/chown" > /etc/sudoers.d/www-data-provision \
+    && echo 'www-data ALL=(root) NOPASSWD: /usr/local/libexec/nfa-auth-users.py ""' > /etc/sudoers.d/www-data-nfa-auth \
+    && chmod 440 /etc/sudoers.d/www-data-nfa /etc/sudoers.d/www-data-provision /etc/sudoers.d/www-data-nfa-auth
 
 # Create directory structure
-RUN mkdir -p /home/lldpq/lldpq/monitor-results/fabric-tables \
-    && mkdir -p /home/lldpq/lldpq/lldp-results \
-    && mkdir -p /home/lldpq/lldpq/alert-states \
+RUN mkdir -p /home/nfa/nfa/monitor-results/fabric-tables \
+    && mkdir -p /home/nfa/nfa/lldp-results \
+    && mkdir -p /home/nfa/nfa/alert-states \
     && mkdir -p /var/www/html/hstr \
     && mkdir -p /var/www/html/configs \
     && mkdir -p /var/www/html/monitor-results \
     && mkdir -p /var/www/html/topology \
     && mkdir -p /var/www/html/generated_config_folder \
     && mkdir -p /var/www/html/provision-uploads \
-    && mkdir -p /home/lldpq/.ssh \
-    && mkdir -p /home/lldpq/ansible \
-    && chown lldpq:www-data /home/lldpq/ansible \
-    && chmod 775 /home/lldpq/ansible \
-    && touch /home/lldpq/ansible/NOTES.txt \
-    && chown lldpq:www-data /home/lldpq/ansible/NOTES.txt \
-    && chmod 664 /home/lldpq/ansible/NOTES.txt \
-    && chmod 700 /home/lldpq/.ssh
+    && mkdir -p /home/nfa/.ssh \
+    && mkdir -p /home/nfa/ansible \
+    && chown nfa:www-data /home/nfa/ansible \
+    && chmod 775 /home/nfa/ansible \
+    && touch /home/nfa/ansible/NOTES.txt \
+    && chown nfa:www-data /home/nfa/ansible/NOTES.txt \
+    && chmod 664 /home/nfa/ansible/NOTES.txt \
+    && chmod 700 /home/nfa/.ssh
 
 # Copy web content
 COPY html/ /var/www/html/
@@ -94,107 +94,107 @@ RUN MONACO_VERSION="0.45.0" && TMP_DIR=$(mktemp -d) && \
     curl -fsSL "https://cdn.jsdelivr.net/npm/js-yaml@4.1.0/dist/js-yaml.min.js" \
         -o /var/www/html/css/js-yaml.min.js
 
-# Copy lldpq scripts
-COPY lldpq/ /home/lldpq/lldpq/
+# Copy nfa scripts
+COPY nfa/ /home/nfa/nfa/
 COPY bin/ /usr/local/bin/
 
 # Copy nginx config
-COPY etc/nginx/sites-available/lldpq /etc/nginx/sites-available/lldpq
+COPY etc/nginx/sites-available/nfa /etc/nginx/sites-available/nfa
 RUN rm -f /etc/nginx/sites-enabled/default \
-    && ln -sf /etc/nginx/sites-available/lldpq /etc/nginx/sites-enabled/lldpq
+    && ln -sf /etc/nginx/sites-available/nfa /etc/nginx/sites-enabled/nfa
 
 # Set ALL permissions explicitly (never rely on host umask or chmod +x)
-# /var/www/html: lldpq:www-data, dirs=775, files=664, scripts=775
-RUN chown -R lldpq:www-data /var/www/html/ \
+# /var/www/html: nfa:www-data, dirs=775, files=664, scripts=775
+RUN chown -R nfa:www-data /var/www/html/ \
     && find /var/www/html -type d -exec chmod 775 {} \; \
     && find /var/www/html -type f -exec chmod 664 {} \; \
     && find /var/www/html -name '*.sh' -exec chmod 775 {} \;
 # /usr/local/bin: root-owned, readable+executable by ALL users (755)
 RUN chmod 755 /usr/local/bin/*
-# /home/lldpq: lldpq-owned, scripts=755
-RUN chown -R lldpq:lldpq /home/lldpq/ \
-    && find /home/lldpq/lldpq -name '*.sh' -exec chmod 755 {} \; \
-    && find /home/lldpq/lldpq -name '*.py' -exec chmod 755 {} \;
+# /home/nfa: nfa-owned, scripts=755
+RUN chown -R nfa:nfa /home/nfa/ \
+    && find /home/nfa/nfa -name '*.sh' -exec chmod 755 {} \; \
+    && find /home/nfa/nfa -name '*.py' -exec chmod 755 {} \;
 
 # Install the backup/import engine outside the service-user-writable app tree.
 # This COPY deliberately occurs after the recursive /home ownership change.
 RUN install -d -o root -g root -m 0755 /usr/local/libexec \
-    && rm -f /home/lldpq/lldpq/backup_import.py /home/lldpq/lldpq/auth_users.py \
-        /home/lldpq/lldpq/config_provenance.py
-COPY --chown=root:root lldpq/backup_import.py /usr/local/libexec/lldpq-backup-import.py
-COPY --chown=root:root lldpq/auth_users.py /usr/local/libexec/lldpq-auth-users.py
-COPY --chown=root:root install.sh /usr/local/libexec/lldpq-install-library.sh
-COPY --chown=root:root html/setup_safety.py /usr/local/libexec/lldpq-setup-safety.py
-COPY --chown=root:root lldpq/config_provenance.py /usr/local/libexec/lldpq-config-provenance.py
+    && rm -f /home/nfa/nfa/backup_import.py /home/nfa/nfa/auth_users.py \
+        /home/nfa/nfa/config_provenance.py
+COPY --chown=root:root nfa/backup_import.py /usr/local/libexec/nfa-backup-import.py
+COPY --chown=root:root nfa/auth_users.py /usr/local/libexec/nfa-auth-users.py
+COPY --chown=root:root install.sh /usr/local/libexec/nfa-install-library.sh
+COPY --chown=root:root html/setup_safety.py /usr/local/libexec/nfa-setup-safety.py
+COPY --chown=root:root nfa/config_provenance.py /usr/local/libexec/nfa-config-provenance.py
 # Pristine copy of the shipped defaults. The app-tree notifications.yaml becomes
 # a symlink into the mounted config directory at startup, which leaves no
 # reference to compare an upgraded image's defaults against.
-COPY --chown=root:root lldpq/notifications.yaml /usr/local/libexec/lldpq-notifications-shipped.yaml
-RUN chmod 0755 /usr/local/libexec/lldpq-backup-import.py \
-        /usr/local/libexec/lldpq-auth-users.py \
-        /usr/local/libexec/lldpq-install-library.sh \
-        /usr/local/libexec/lldpq-setup-safety.py \
-        /usr/local/libexec/lldpq-config-provenance.py \
-    && chmod 0644 /usr/local/libexec/lldpq-notifications-shipped.yaml \
-    && test ! -L /usr/local/libexec/lldpq-backup-import.py \
-    && test ! -L /usr/local/libexec/lldpq-auth-users.py \
-    && test ! -L /usr/local/libexec/lldpq-install-library.sh \
-    && test ! -L /usr/local/libexec/lldpq-setup-safety.py \
-    && test ! -L /usr/local/libexec/lldpq-config-provenance.py \
-    && test ! -L /usr/local/libexec/lldpq-notifications-shipped.yaml \
-    && test "$(stat -c '%u:%g:%a' /usr/local/libexec/lldpq-backup-import.py)" = "0:0:755" \
-    && test "$(stat -c '%u:%g:%a' /usr/local/libexec/lldpq-auth-users.py)" = "0:0:755" \
-    && test "$(stat -c '%u:%g:%a' /usr/local/libexec/lldpq-install-library.sh)" = "0:0:755" \
-    && test "$(stat -c '%u:%g:%a' /usr/local/libexec/lldpq-setup-safety.py)" = "0:0:755" \
-    && test "$(stat -c '%u:%g:%a' /usr/local/libexec/lldpq-config-provenance.py)" = "0:0:755" \
-    && test "$(stat -c '%u:%g:%a' /usr/local/libexec/lldpq-notifications-shipped.yaml)" = "0:0:644"
+COPY --chown=root:root nfa/notifications.yaml /usr/local/libexec/nfa-notifications-shipped.yaml
+RUN chmod 0755 /usr/local/libexec/nfa-backup-import.py \
+        /usr/local/libexec/nfa-auth-users.py \
+        /usr/local/libexec/nfa-install-library.sh \
+        /usr/local/libexec/nfa-setup-safety.py \
+        /usr/local/libexec/nfa-config-provenance.py \
+    && chmod 0644 /usr/local/libexec/nfa-notifications-shipped.yaml \
+    && test ! -L /usr/local/libexec/nfa-backup-import.py \
+    && test ! -L /usr/local/libexec/nfa-auth-users.py \
+    && test ! -L /usr/local/libexec/nfa-install-library.sh \
+    && test ! -L /usr/local/libexec/nfa-setup-safety.py \
+    && test ! -L /usr/local/libexec/nfa-config-provenance.py \
+    && test ! -L /usr/local/libexec/nfa-notifications-shipped.yaml \
+    && test "$(stat -c '%u:%g:%a' /usr/local/libexec/nfa-backup-import.py)" = "0:0:755" \
+    && test "$(stat -c '%u:%g:%a' /usr/local/libexec/nfa-auth-users.py)" = "0:0:755" \
+    && test "$(stat -c '%u:%g:%a' /usr/local/libexec/nfa-install-library.sh)" = "0:0:755" \
+    && test "$(stat -c '%u:%g:%a' /usr/local/libexec/nfa-setup-safety.py)" = "0:0:755" \
+    && test "$(stat -c '%u:%g:%a' /usr/local/libexec/nfa-config-provenance.py)" = "0:0:755" \
+    && test "$(stat -c '%u:%g:%a' /usr/local/libexec/nfa-notifications-shipped.yaml)" = "0:0:644"
 
-# Setup topology files: real files in web root, symlinks in lldpq dir
+# Setup topology files: real files in web root, symlinks in nfa dir
 # Same pattern as native install - web UI edits files in /var/www/html/
-# Scripts access them via symlink in /home/lldpq/lldpq/
-RUN mv /home/lldpq/lldpq/topology.dot /var/www/html/topology.dot \
-    && mv /home/lldpq/lldpq/topology_config.yaml /var/www/html/topology_config.yaml \
-    && ln -sf /var/www/html/topology.dot /home/lldpq/lldpq/topology.dot \
-    && ln -sf /var/www/html/topology_config.yaml /home/lldpq/lldpq/topology_config.yaml \
-    && chown lldpq:www-data /var/www/html/topology.dot /var/www/html/topology_config.yaml \
+# Scripts access them via symlink in /home/nfa/nfa/
+RUN mv /home/nfa/nfa/topology.dot /var/www/html/topology.dot \
+    && mv /home/nfa/nfa/topology_config.yaml /var/www/html/topology_config.yaml \
+    && ln -sf /var/www/html/topology.dot /home/nfa/nfa/topology.dot \
+    && ln -sf /var/www/html/topology_config.yaml /home/nfa/nfa/topology_config.yaml \
+    && chown nfa:www-data /var/www/html/topology.dot /var/www/html/topology_config.yaml \
     && chmod 664 /var/www/html/topology.dot /var/www/html/topology_config.yaml \
-    && chown lldpq:www-data /home/lldpq/lldpq/devices.yaml \
-    && chmod 664 /home/lldpq/lldpq/devices.yaml
+    && chown nfa:www-data /home/nfa/nfa/devices.yaml \
+    && chmod 664 /home/nfa/nfa/devices.yaml
 
-# A new deployment starts without devices. lldpq/devices.yaml in the repository
+# A new deployment starts without devices. nfa/devices.yaml in the repository
 # is a sample inventory; as the live file it would have cron poll the sample's
 # addresses from a container nobody has configured. Keep the sample next to the
 # live file, which gets the sample's header and defaults with an empty device map.
 # The web editor shows the file as it is: a comment says that the {} has to go.
-RUN cd /home/lldpq/lldpq \
+RUN cd /home/nfa/nfa \
     && mv devices.yaml devices.yaml.example \
     && awk -v hint='# No devices yet. To add some here, delete the {} below and list them under that line, indented by two spaces: IP: Hostname @role' \
         '/^devices:/ { print hint; print "devices: {}"; exit } { print }' devices.yaml.example > devices.yaml \
     && grep -qx 'devices: {}' devices.yaml \
-    && chown lldpq:www-data devices.yaml devices.yaml.example \
+    && chown nfa:www-data devices.yaml devices.yaml.example \
     && chmod 664 devices.yaml devices.yaml.example
 
 # Prepare DHCP server directories and config
 RUN mkdir -p /etc/dhcp /var/lib/dhcp /var/run \
     && touch /var/lib/dhcp/dhcpd.leases \
     && touch /etc/dhcp/dhcpd.hosts \
-    && chown lldpq:www-data /etc/dhcp/dhcpd.hosts \
+    && chown nfa:www-data /etc/dhcp/dhcpd.hosts \
     && chmod 664 /etc/dhcp/dhcpd.hosts
 
-# Create lldpq config
+# Create nfa config
 RUN printf '%s\n' \
-    '# LLDPq Configuration (Docker)' \
-    'LLDPQ_DIR=/home/lldpq/lldpq' \
-    'LLDPQ_USER=lldpq' \
-    'LLDPQ_HOSTNAME=lldpq' \
+    '# NFA Configuration (Docker)' \
+    'NFA_DIR=/home/nfa/nfa' \
+    'NFA_USER=nfa' \
+    'NFA_HOSTNAME=nfa' \
     'WEB_ROOT=/var/www/html' \
     'DHCP_HOSTS_FILE=/etc/dhcp/dhcpd.hosts' \
     'DHCP_CONF_FILE=/etc/dhcp/dhcpd.conf' \
     'DHCP_LEASES_FILE=/var/lib/dhcp/dhcpd.leases' \
     'ZTP_SCRIPT_FILE=/var/www/html/cumulus-ztp.sh' \
-    'BASE_CONFIG_DIR=/home/lldpq/lldpq/sw-base' \
+    'BASE_CONFIG_DIR=/home/nfa/nfa/sw-base' \
     'ANSIBLE_DIR=NoNe' \
-    'EDITOR_ROOT=/home/lldpq' \
+    'EDITOR_ROOT=/home/nfa' \
     'SKIP_L1=false' \
     'SKIP_PREDICTIVE=false' \
     'MONITOR_TIMING=false' \
@@ -218,50 +218,50 @@ RUN printf '%s\n' \
     'TRANSCEIVER_FW_SSH_TIMEOUT=300' \
     'TRANSCEIVER_FW_UNKNOWN_MODEL_POLICY=skip' \
     'AI_FALLBACK_MODEL=' \
-    > /etc/lldpq.conf
+    > /etc/nfa.conf
 
 # Create auth users file + sessions directory
 # Entrypoint also recreates these if missing (self-healing)
 RUN ADMIN_HASH=$(echo -n "admin" | openssl dgst -sha256 | awk '{print $2}') \
     && OPERATOR_HASH=$(echo -n "operator" | openssl dgst -sha256 | awk '{print $2}') \
-    && echo "admin:$ADMIN_HASH:admin" > /etc/lldpq-users.conf \
-    && echo "operator:$OPERATOR_HASH:operator" >> /etc/lldpq-users.conf \
-    && chmod 600 /etc/lldpq-users.conf \
-    && chown www-data:www-data /etc/lldpq-users.conf \
-    && mkdir -p /var/lib/lldpq/sessions /var/lib/lldpq/upgrade-jobs /var/lib/lldpq/ai \
-    && chown -R www-data:www-data /var/lib/lldpq \
-    && chown lldpq:www-data /var/lib/lldpq/upgrade-jobs /var/lib/lldpq/ai \
-    && chmod 700 /var/lib/lldpq/sessions \
-    && chmod 775 /var/lib/lldpq/upgrade-jobs \
-    && chmod 2770 /var/lib/lldpq/ai
+    && echo "admin:$ADMIN_HASH:admin" > /etc/nfa-users.conf \
+    && echo "operator:$OPERATOR_HASH:operator" >> /etc/nfa-users.conf \
+    && chmod 600 /etc/nfa-users.conf \
+    && chown www-data:www-data /etc/nfa-users.conf \
+    && mkdir -p /var/lib/nfa/sessions /var/lib/nfa/upgrade-jobs /var/lib/nfa/ai \
+    && chown -R www-data:www-data /var/lib/nfa \
+    && chown nfa:www-data /var/lib/nfa/upgrade-jobs /var/lib/nfa/ai \
+    && chmod 700 /var/lib/nfa/sessions \
+    && chmod 775 /var/lib/nfa/upgrade-jobs \
+    && chmod 2770 /var/lib/nfa/ai
 
 # Create public cache files with correct permissions. AI state is deliberately
-# kept outside the nginx document root under /var/lib/lldpq/ai.
+# kept outside the nginx document root under /var/lib/nfa/ai.
 RUN for f in device-cache.json fabric-scan-cache.json discovery-cache.json inventory.json; do \
         echo '{}' > /var/www/html/$f; \
     done \
-    && chown lldpq:www-data /var/www/html/device-cache.json /var/www/html/fabric-scan-cache.json \
+    && chown nfa:www-data /var/www/html/device-cache.json /var/www/html/fabric-scan-cache.json \
        /var/www/html/discovery-cache.json /var/www/html/inventory.json \
     && chmod 664 /var/www/html/device-cache.json /var/www/html/fabric-scan-cache.json \
        /var/www/html/discovery-cache.json /var/www/html/inventory.json \
-    && printf '{}\n' > /var/lib/lldpq/ai/analysis.json \
-    && printf '[]\n' > /var/lib/lldpq/ai/learnings.json \
-    && printf '{}\n' > /var/lib/lldpq/ai/analysis-snapshot.json \
-    && chown lldpq:www-data /var/lib/lldpq/ai/*.json \
-    && chmod 660 /var/lib/lldpq/ai/*.json
+    && printf '{}\n' > /var/lib/nfa/ai/analysis.json \
+    && printf '[]\n' > /var/lib/nfa/ai/learnings.json \
+    && printf '{}\n' > /var/lib/nfa/ai/analysis-snapshot.json \
+    && chown nfa:www-data /var/lib/nfa/ai/*.json \
+    && chmod 660 /var/lib/nfa/ai/*.json
 
 # Copy entrypoint
 COPY docker/docker-entrypoint.sh /docker-entrypoint.sh
 RUN chmod +x /docker-entrypoint.sh
 
 # On a Cumulus switch the entrypoint runs the services inside the management
-# VRF. lldpq-vrf runs a command in that same VRF; it is a plain pass-through
+# VRF. nfa-vrf runs a command in that same VRF; it is a plain pass-through
 # everywhere else.
-COPY --chown=root:root docker/lldpq-vrf /usr/local/bin/lldpq-vrf
+COPY --chown=root:root docker/nfa-vrf /usr/local/bin/nfa-vrf
 # The readiness probes of the documented update steps run curl through
 # `docker exec`, which starts outside that VRF; this curl joins it first.
 COPY --chown=root:root docker/curl-vrf /usr/local/bin/curl
-RUN chmod 0755 /usr/local/bin/lldpq-vrf /usr/local/bin/curl
+RUN chmod 0755 /usr/local/bin/nfa-vrf /usr/local/bin/curl
 
 EXPOSE 80 2033
 
@@ -270,8 +270,8 @@ EXPOSE 80 2033
 # a cookie, so a JSON body proves fcgiwrap serves CGI behind nginx. Probing
 # 127.0.0.1:80 works in both bridge and host-network compose modes. Docker
 # starts the probe outside the services' VRF, where their loopback listener is
-# not reachable, so it goes through lldpq-vrf.
+# not reachable, so it goes through nfa-vrf.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
-    CMD lldpq-vrf curl -fsS 'http://127.0.0.1:80/auth-api?action=check' | grep -q '"authenticated"' || exit 1
+    CMD nfa-vrf curl -fsS 'http://127.0.0.1:80/auth-api?action=check' | grep -q '"authenticated"' || exit 1
 
 ENTRYPOINT ["/docker-entrypoint.sh"]

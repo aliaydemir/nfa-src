@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Provision - ZTP & Base Config</title>
-    <link rel="shortcut icon" href="/png/favicon.ico">
+    <link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
     <script src="/css/auth.js"></script>
     <script src="/css/ip-address.js?v=20261021-1"></script>
     <style>
@@ -1465,7 +1465,7 @@
 <!-- ==================== TAB 6: GUIDE ==================== -->
 <div class="tab-content" id="tab-guide">
     <div style="overflow-y: auto; max-height: calc(100vh - 160px);">
-    <iframe src="/lldpq-ztp-new-device-flow.html" style="width:100%; height: calc(100vh - 180px); border: none; border-radius: 6px;"></iframe>
+    <iframe src="/nfa-ztp-new-device-flow.html" style="width:100%; height: calc(100vh - 180px); border: none; border-radius: 6px;"></iframe>
     </div>
 </div>
 
@@ -1591,9 +1591,9 @@ window.addEventListener('beforeunload', (e) => {
 
 // ===================== INIT =====================
 document.addEventListener('DOMContentLoaded', async () => {
-    const isAuth = await LLDPqAuth.check();
+    const isAuth = await NFAAuth.check();
     if (!isAuth) return;
-    if (!LLDPqAuth.isAdmin()) {
+    if (!NFAAuth.isAdmin()) {
         document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;color:#888;">Access denied. Admin only.</div>';
         return;
     }
@@ -1801,7 +1801,7 @@ function compareTrackingDevices(a, b) {
     if (!leftMissing && typeof left === 'number' && typeof right === 'number') {
         comparison = left - right;
     } else if (!leftMissing && trackingSortCol === 'ip') {
-        comparison = LLDPqIP.compare(left, right);
+        comparison = NFAIP.compare(left, right);
     } else if (!leftMissing) {
         comparison = String(left).localeCompare(String(right), undefined, {
             numeric: true,
@@ -2303,7 +2303,7 @@ function dhcpPoolCardHtml(index, pool) {
     const callout = isPrimary ? '' : `<div style="margin-bottom: 10px; padding: 10px 12px; background: #241c10; border: 1px solid #ff9800; border-radius: 4px;">
             <div style="font-size: 12px; font-weight: 600; color: #ff9800; margin-bottom: 4px;">Relayed pool / external relay required</div>
             <div data-field="relayLine" style="font-size: 11px; color: #ffb74d; line-height: 1.5;"></div>
-            <div style="font-size: 11px; color: #888; margin-top: 4px;">LLDPq neither configures nor checks that relay. <span style="color: #ff9800;">Relay status is not verified.</span></div>
+            <div style="font-size: 11px; color: #888; margin-top: 4px;">NFA neither configures nor checks that relay. <span style="color: #ff9800;">Relay status is not verified.</span></div>
         </div>`;
     const subnetHint = isPrimary
         ? 'Must contain an IPv4 address of the listen interface.'
@@ -2432,7 +2432,7 @@ function refreshDhcpRelayInfo() {
     const target = dhcpRelayTargetValue(candidates);
     let line, color;
     if (target) {
-        line = `Configure the gateway serving this subnet to relay (helper-address) DHCP requests to LLDPq at <strong style="font-family: monospace;">${escHtml(target)}</strong>.`;
+        line = `Configure the gateway serving this subnet to relay (helper-address) DHCP requests to NFA at <strong style="font-family: monospace;">${escHtml(target)}</strong>.`;
         color = '#ffb74d';
     } else if (candidates.length > 1) {
         line = 'The listen interface has several addresses inside pool 1. Choose the one relays must point at under RELAY TARGET above.';
@@ -2463,11 +2463,11 @@ function addDHCPPool() {
     }
     const target = dhcpRelayTargetValue();
     const where = target
-        ? `LLDPq at <strong style="font-family: monospace;">${escHtml(target)}</strong>`
-        : 'LLDPq &mdash; but the relay target cannot be derived yet, because pool 1 does not contain an IPv4 address of the selected listen interface';
+        ? `NFA at <strong style="font-family: monospace;">${escHtml(target)}</strong>`
+        : 'NFA &mdash; but the relay target cannot be derived yet, because pool 1 does not contain an IPv4 address of the selected listen interface';
     const message = 'This adds a pool for a <strong>different VLAN</strong>.<br><br>'
-        + `Clients in that VLAN can only reach LLDPq if the gateway serving the new subnet is configured to relay (helper-address) DHCP to ${where}.<br><br>`
-        + 'That relay lives outside LLDPq: LLDPq neither configures it nor verifies that it works.<br><br>'
+        + `Clients in that VLAN can only reach NFA if the gateway serving the new subnet is configured to relay (helper-address) DHCP to ${where}.<br><br>`
+        + 'That relay lives outside NFA: NFA neither configures it nor verifies that it works.<br><br>'
         + 'The new pool starts with provisioning disabled, because its ZTP provision URL is empty. Nothing is written until you press Save.';
     showConfirmModal('Add Relayed Pool', message, () => {
         const list = document.getElementById('dhcpPoolList');
@@ -2613,7 +2613,7 @@ function checkPrivateRange(rangeStr) {
     // Warn if range contains non-RFC1918 IPs (possible typo like 92.x instead of 192.x)
     if (!rangeStr) return '';
     const firstIp = rangeStr.split(/[-,/]/)[0].trim();
-    if (LLDPqIP.parse(firstIp)?.version !== 4) return '';
+    if (NFAIP.parse(firstIp)?.version !== 4) return '';
     const parts = firstIp.split('.');
     if (parts.length !== 4) return '';
     const first = parseInt(parts[0]), second = parseInt(parts[1]);
@@ -2623,7 +2623,7 @@ function checkPrivateRange(rangeStr) {
 
 async function saveDiscoverySettings() {
     const rangeVal = document.getElementById('discoveryRange').value.trim();
-    const error = LLDPqIP.discoveryError(rangeVal);
+    const error = NFAIP.discoveryError(rangeVal);
     if (error) { showToast(error, 'error'); return; }
     const rangeWarning = checkPrivateRange(rangeVal);
     if (rangeWarning) {
@@ -2709,7 +2709,7 @@ function downloadBindingsCSV() {
     // Format: hostname  MAC  IP (same as Bulk Import expects)
     const lines = allBindings
         .filter(b => b.hostname && b.ip)
-        .sort((a, b) => LLDPqIP.compare(a.ip, b.ip))
+        .sort((a, b) => NFAIP.compare(a.ip, b.ip))
         .map(b => `${b.hostname},${b.mac || '-'},${b.ip},${b.serial || ''},${b.role || ''}`);
     const header = 'Hostname,MAC,IP,Serial,Role';
     const content = header + '\n' + lines.join('\n') + '\n';
@@ -2744,7 +2744,7 @@ function parseBulkText(text) {
 
     const clean = v => (!v || v === '-') ? '' : v.trim();
     const isMAC = v => /^([0-9a-fx]{2}:){5}[0-9a-fx]{2}$/.test(v);
-    const isIP = v => !!LLDPqIP.parse(v);
+    const isIP = v => !!NFAIP.parse(v);
 
     lines.forEach((line, idx) => {
         // Skip CSV header row
@@ -2799,13 +2799,13 @@ function parseBulkText(text) {
             errors.push(`Line ${idx + 1}: invalid IP "${ip}". Link-local IPv6 requires %interface.`);
             return;
         }
-        if (ip) ip = LLDPqIP.parse(ip).canonical;
+        if (ip) ip = NFAIP.parse(ip).canonical;
 
         // Normalize: empty mac shows as '-'
         if (!mac) mac = '-';
 
         // IPv6 management entries never create DHCP reservations.
-        const dhcp = !LLDPqIP.isIPv6(ip) && !!(mac && mac !== '-');
+        const dhcp = !NFAIP.isIPv6(ip) && !!(mac && mac !== '-');
 
         entries.push({ hostname, mac, ip, serial, role: role.toLowerCase(), commented: false, dhcp, _provided: provided });
     });
@@ -2854,7 +2854,7 @@ function applyBulkImport() {
                 ip: provided.ip ? entry.ip : old.ip,
                 serial: provided.serial ? entry.serial : (old.serial || ''),
                 role: provided.role ? entry.role : (old.role || ''),
-                dhcp: LLDPqIP.isIPv6(provided.ip ? entry.ip : old.ip) ? false : (provided.mac ? entry.dhcp : old.dhcp),
+                dhcp: NFAIP.isIPv6(provided.ip ? entry.ip : old.ip) ? false : (provided.mac ? entry.dhcp : old.dhcp),
                 commented: false,
             };
             updated++;
@@ -2869,7 +2869,7 @@ function applyBulkImport() {
     const addresses = new Map();
     for (const binding of candidateBindings) {
         if (!binding.ip) continue;
-        const key = LLDPqIP.key(binding.ip);
+        const key = NFAIP.key(binding.ip);
         if (addresses.has(key)) {
             document.getElementById('bulkImportPreview').textContent = `Duplicate IP address for "${addresses.get(key)}" and "${binding.hostname}".`;
             return;
@@ -2920,7 +2920,7 @@ function renderBindings() {
     const filtered = allBindings.filter(b =>
         b.hostname.toLowerCase().includes(filter) ||
         b.mac.toLowerCase().includes(filter) ||
-        b.ip.toLowerCase().includes(filter) || (filter && LLDPqIP.key(b.ip) === LLDPqIP.key(filter)) ||
+        b.ip.toLowerCase().includes(filter) || (filter && NFAIP.key(b.ip) === NFAIP.key(filter)) ||
         (b.serial || '').toLowerCase().includes(filter) ||
         (b.role || '').toLowerCase().includes(filter) ||
         (b.inv_status || '').toLowerCase().includes(filter)
@@ -2931,7 +2931,7 @@ function renderBindings() {
         let va = a[bindSortCol] || '';
         let vb = b[bindSortCol] || '';
         if (bindSortCol === 'ip') {
-            return LLDPqIP.compare(va, vb) * (bindSortAsc ? 1 : -1);
+            return NFAIP.compare(va, vb) * (bindSortAsc ? 1 : -1);
         }
         if (bindSortCol === 'inv_status') {
             const order = {planned: 0, discovered: 1, active: 2};
@@ -2944,11 +2944,11 @@ function renderBindings() {
 
     // Stats — use discovery cache to show reachability breakdown
     const discByIpStats = {};
-    (allDiscovered || []).forEach(d => { if (d.ip) discByIpStats[LLDPqIP.key(d.ip)] = d; });
+    (allDiscovered || []).forEach(d => { if (d.ip) discByIpStats[NFAIP.key(d.ip)] = d; });
     
     let statActive = 0, statUnreachable = 0, statPlanned = 0, statDiscovered = 0;
     allBindings.forEach(b => {
-        const disc = discByIpStats[LLDPqIP.key(b.ip)];
+        const disc = discByIpStats[NFAIP.key(b.ip)];
         if (disc && disc.device_type === 'provisioned') statActive++;
         else if (disc && disc.device_type === 'not_provisioned') statDiscovered++;
         else if (disc && disc.device_type === 'unreachable') statUnreachable++;
@@ -2956,9 +2956,9 @@ function renderBindings() {
     });
     
     // Count devices in scan but NOT in inventory
-    const invIps = new Set(allBindings.map(b => LLDPqIP.key(b.ip)));
+    const invIps = new Set(allBindings.map(b => NFAIP.key(b.ip)));
     const noBinding = (allDiscovered || []).filter(
-        d => d.ip && !invIps.has(LLDPqIP.key(d.ip)) && isDiscoveredNotInInventory(d)
+        d => d.ip && !invIps.has(NFAIP.key(d.ip)) && isDiscoveredNotInInventory(d)
     ).length;
     
     const parts = [`${filtered.length} of ${allBindings.length} entries`];
@@ -2983,10 +2983,10 @@ function renderBindings() {
 
     // Build discovery lookup from cache (allDiscovered from subnet scan)
     const discByIp = {};
-    (allDiscovered || []).forEach(d => { if (d.ip) discByIp[LLDPqIP.key(d.ip)] = d; });
+    (allDiscovered || []).forEach(d => { if (d.ip) discByIp[NFAIP.key(d.ip)] = d; });
 
     document.getElementById('bindingsBody').innerHTML = filtered.map((b, i) => {
-        const disc = discByIp[LLDPqIP.key(b.ip)] || {};
+        const disc = discByIp[NFAIP.key(b.ip)] || {};
         const isAlive = disc.device_type && disc.device_type !== 'unreachable';
         
         let liveIcon;
@@ -3039,7 +3039,7 @@ function renderBindings() {
         // DHCP checkbox — disabled for entries without valid MAC (DHCP not applicable)
         const hasValidMac = b.mac && b.mac !== '-' && !b.mac.includes('x');
         const dhcpChecked = b.dhcp !== false ? 'checked' : '';
-        const dhcpHtml = LLDPqIP.isIPv6(b.ip)
+        const dhcpHtml = NFAIP.isIPv6(b.ip)
             ? '<span style="color:#444;font-size:11px;" title="DHCPv6 is not configured for IPv6 devices">—</span>'
             : hasValidMac
             ? `<input type="checkbox" ${dhcpChecked} onchange="toggleDhcp('${escAttr(b.hostname)}', this.checked)" style="cursor:pointer;" title="DHCP binding">`
@@ -3099,7 +3099,7 @@ function fillFromDiscovery(hostname, field, value) {
     
     // If filling MAC, also fill serial from discovery if available
     if (field === 'mac') {
-        const disc = (allDiscovered || []).find(d => LLDPqIP.key(d.ip) === LLDPqIP.key(b.ip));
+        const disc = (allDiscovered || []).find(d => NFAIP.key(d.ip) === NFAIP.key(b.ip));
         if (disc && disc.serial && !b.serial) {
             b.serial = disc.serial;
             showToast(`MAC + Serial filled from discovery`, 'success');
@@ -3108,7 +3108,7 @@ function fillFromDiscovery(hostname, field, value) {
         }
     } else if (field === 'serial') {
         // If filling serial, also fill MAC if available
-        const disc = (allDiscovered || []).find(d => LLDPqIP.key(d.ip) === LLDPqIP.key(b.ip));
+        const disc = (allDiscovered || []).find(d => NFAIP.key(d.ip) === NFAIP.key(b.ip));
         if (disc && disc.discovered_mac && (!b.mac || b.mac === '-')) {
             b.mac = disc.discovered_mac;
             showToast(`Serial + MAC filled from discovery`, 'success');
@@ -3122,7 +3122,7 @@ function fillFromDiscovery(hostname, field, value) {
 function toggleDhcp(hostname, checked) {
     const b = allBindings.find(x => x.hostname === hostname);
     if (b) {
-        b.dhcp = LLDPqIP.isIPv6(b.ip) ? false : checked;
+        b.dhcp = NFAIP.isIPv6(b.ip) ? false : checked;
         bindingsModified = true;
         document.getElementById('btnSaveBindings').style.display = '';
         document.getElementById('btnDiscardBindings').style.display = '';
@@ -3132,7 +3132,7 @@ function toggleDhcp(hostname, checked) {
 function toggleAllDhcp(checked) {
     allBindings.forEach(b => {
         const hasValidMac = b.mac && b.mac !== '-' && !b.mac.includes('x');
-        if (LLDPqIP.isIPv6(b.ip)) b.dhcp = false;
+        if (NFAIP.isIPv6(b.ip)) b.dhcp = false;
         else if (hasValidMac) b.dhcp = checked;
     });
     bindingsModified = true;
@@ -3446,7 +3446,7 @@ function saveBinding() {
     }
 
     // IP format validation
-    const address = LLDPqIP.parse(ip);
+    const address = NFAIP.parse(ip);
     if (!address) {
         showToast('Invalid IPv4/IPv6 address. Link-local IPv6 requires %interface, e.g. fe80::1%eth0.', 'error');
         return;
@@ -3456,7 +3456,7 @@ function saveBinding() {
     const duplicate = allBindings.find(x =>
         x.hostname !== origHostname && (
             x.hostname.toLowerCase() === hostname.toLowerCase() ||
-            (ip && LLDPqIP.key(x.ip) === LLDPqIP.key(ip)) ||
+            (ip && NFAIP.key(x.ip) === NFAIP.key(ip)) ||
             (mac !== '-' && x.mac && x.mac !== '-' && x.mac.toLowerCase() === mac) ||
             (serial && x.serial && x.serial.toLowerCase() === serial.toLowerCase())
         )
@@ -3748,11 +3748,11 @@ async function exportDiscoveredToDevicesYaml() {
                 candidateBindings.push({
                     hostname: d.hostname,
                     mac: d.discovered_mac || '-',
-                    ip: LLDPqIP.key(d.ip),
+                    ip: NFAIP.key(d.ip),
                     serial: d.serial || '',
                     role: d.role || '',
                     inv_status: 'active',
-                    dhcp: !LLDPqIP.isIPv6(d.ip) && !!(d.discovered_mac),
+                    dhcp: !NFAIP.isIPv6(d.ip) && !!(d.discovered_mac),
                 });
                 added++;
             }
@@ -3804,7 +3804,7 @@ async function runSubnetScan() {
 }
 
 function renderPostProvisionBadge(device) {
-    if (LLDPqIP.isIPv6(device.ip)) return '<span class="badge badge-info" style="font-size:10px;" title="Discovery does not deploy configuration to IPv6 devices automatically; use Base Config explicitly.">Manual</span>';
+    if (NFAIP.isIPv6(device.ip)) return '<span class="badge badge-info" style="font-size:10px;" title="Discovery does not deploy configuration to IPv6 devices automatically; use Base Config explicitly.">Manual</span>';
     const actionLabels = {
         base_config: 'Base Config',
         ztp_disable: 'Disable ZTP',
@@ -3901,7 +3901,7 @@ function renderDiscovered() {
             (d.discovered_mac || '').toLowerCase().includes(filter) ||
             (d.serial || '').toLowerCase().includes(filter) ||
             (d.role || '').toLowerCase().includes(filter) ||
-            (d.ip || '').toLowerCase().includes(filter) || LLDPqIP.key(d.ip) === LLDPqIP.key(filter)
+            (d.ip || '').toLowerCase().includes(filter) || NFAIP.key(d.ip) === NFAIP.key(filter)
         );
     }
 
@@ -3910,7 +3910,7 @@ function renderDiscovered() {
         let va = a[discSortCol] || '';
         let vb = b[discSortCol] || '';
         if (discSortCol === 'ip') {
-            return LLDPqIP.compare(va, vb) * (discSortAsc ? 1 : -1);
+            return NFAIP.compare(va, vb) * (discSortAsc ? 1 : -1);
         }
         const cmp = String(va).localeCompare(String(vb), undefined, { numeric: true, sensitivity: 'base' });
         return discSortAsc ? cmp : -cmp;
@@ -4012,7 +4012,7 @@ function downloadDiscoveredCSV() {
             (d.discovered_mac || '').toLowerCase().includes(searchFilter) ||
             (d.serial || '').toLowerCase().includes(searchFilter) ||
             (d.role || '').toLowerCase().includes(searchFilter) ||
-            (d.ip || '').toLowerCase().includes(searchFilter) || LLDPqIP.key(d.ip) === LLDPqIP.key(searchFilter)
+            (d.ip || '').toLowerCase().includes(searchFilter) || NFAIP.key(d.ip) === NFAIP.key(searchFilter)
         );
     }
 
@@ -4023,7 +4023,7 @@ function downloadDiscoveredCSV() {
 
     // Same column order as Bulk Import: Hostname, MAC, IP, Serial, Role
     const lines = filtered
-        .sort((a, b) => LLDPqIP.compare(a.ip, b.ip))
+        .sort((a, b) => NFAIP.compare(a.ip, b.ip))
         .map(d => [
             d.hostname || '-',
             d.discovered_mac || '-',
@@ -4046,7 +4046,7 @@ function downloadDiscoveredCSV() {
 function sameDiscoveredDevice(binding, device) {
     // Keep one management address per device when a dual-stack switch is seen
     // at both addresses. Never replace the operator's saved address on export.
-    if (binding.ip && device.ip && LLDPqIP.key(binding.ip) === LLDPqIP.key(device.ip)) return true;
+    if (binding.ip && device.ip && NFAIP.key(binding.ip) === NFAIP.key(device.ip)) return true;
     const knownMac = value => /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(value || '') ? value.toLowerCase() : '';
     const knownSerial = value => value && value !== '-' ? String(value).trim().toLowerCase() : '';
     const savedMac = knownMac(binding.mac), liveMac = knownMac(device.discovered_mac);
@@ -4383,7 +4383,7 @@ function renderOSImages(images) {
                 <svg viewBox="0 0 24 24" style="width:18px;height:18px;fill:#76b900;flex-shrink:0;"><path d="M14,2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V8L14,2M18,20H6V4H13V9H18V20Z"/></svg>
                 <span style="flex:1;font-family:monospace;font-size:12px;">${escHtml(img.name)}</span>
                 ${active ? '<span class="badge badge-success">Active ZTP</span>' : ''}
-                ${unserved ? '<span class="badge badge-warning" title="The image is stored but not reachable at http://&lt;image server&gt;/' + escAttr(img.name) + '. LLDPq could not publish the web-root link; check that the web root is writable by the install user and www-data.">Not served</span>' : ''}
+                ${unserved ? '<span class="badge badge-warning" title="The image is stored but not reachable at http://&lt;image server&gt;/' + escAttr(img.name) + '. NFA could not publish the web-root link; check that the web root is writable by the install user and www-data.">Not served</span>' : ''}
                 <span style="color:#888;font-size:11px;">${escHtml(normalizeImageSize(img))}</span>
                 ${version ? `<button class="btn btn-primary btn-sm" onclick="useImageForZTP('${escAttr(img.name)}')" style="padding:2px 8px;font-size:11px;">Use for ZTP</button>` : ''}
                 <button class="btn btn-danger btn-sm" onclick="deleteOSImage('${escAttr(img.name)}')" style="padding:2px 8px;font-size:11px;">Del</button>
@@ -4665,7 +4665,7 @@ const ZTP_TEMPLATE_VERSION = 3;
 
 function ztpTemplateNeedsUpgrade(content) {
     if (!content || !content.includes('CUMULUS_TARGET_RELEASE')) return false;
-    const match = content.match(/LLDPQ_ZTP_TEMPLATE_VERSION=(\d+)/);
+    const match = content.match(/NFA_ZTP_TEMPLATE_VERSION=(\d+)/);
     const version = match ? parseInt(match[1], 10) : 0;
     const requiredFunctions = [
         'get_current_release', 'is_valid_serial', 'select_hostname_from_mapping', 'resolve_hostname',
@@ -4797,8 +4797,8 @@ function generateZTPTemplate(os, pw, ip, key) {
 
 #
 # CUMULUS-AUTOPROVISIONING
-# Generated by LLDPq Provision
-# LLDPQ_ZTP_TEMPLATE_VERSION=3
+# Generated by NFA Provision
+# NFA_ZTP_TEMPLATE_VERSION=3
 #
 
 function ping_until_reachable(){
@@ -5085,7 +5085,7 @@ function main(){
     fi
     ZTP_URL=http://$IMAGE_SERVER_HOSTNAME/cumulus-ztp.sh
     IMAGE_SERVER_PING_TARGET=\${IMAGE_SERVER_HOSTNAME%%:*}
-    WORK_DIR=$(mktemp -d /tmp/lldpq-ztp.XXXXXX) || return 1
+    WORK_DIR=$(mktemp -d /tmp/nfa-ztp.XXXXXX) || return 1
     trap 'rm -rf -- "\${WORK_DIR-}"' EXIT
 
     MY_SERIAL=$(decode-syseeprom 2>/dev/null | awk '/Serial Number/ {print $NF; exit}')
@@ -5198,7 +5198,7 @@ let upgradeDetectedServerIP = '';
 let upgradeServerEdited = false;
 
 function rowIdFromIp(ip) {
-    const address = LLDPqIP.parse(String(ip || ''), false);
+    const address = NFAIP.parse(String(ip || ''), false);
     if (address && address.version === 4) return address.canonical.replace(/\./g, '-');
     // Keep scope punctuation distinct: eth0.100 and eth0-100 are different
     // collector interfaces, and each deployment needs its own progress row.
@@ -5216,17 +5216,17 @@ function upgradeImageServerRef(value) {
     let host = text, port = '';
     if (text.startsWith('[')) {
         const match = text.match(/^\[([^\]]+)\](?::([0-9]{1,5}))?$/);
-        if (!match || !LLDPqIP.isIPv6(match[1])) return '';
+        if (!match || !NFAIP.isIPv6(match[1])) return '';
         host = match[1];
         port = match[2] || '';
-    } else if (!LLDPqIP.isIPv6(text)) {
+    } else if (!NFAIP.isIPv6(text)) {
         const match = text.match(/^([A-Za-z0-9.-]+)(?::([0-9]{1,5}))?$/);
         if (!match) return '';
         host = match[1];
         port = match[2] || '';
     }
     if (port && (Number(port) < 1 || Number(port) > 65535)) return '';
-    const address = LLDPqIP.parse(host, false);
+    const address = NFAIP.parse(host, false);
     if (address) {
         if (address.scope || address.words.every(word => word === 0)) return '';
         if (address.version === 6) {
@@ -5412,7 +5412,7 @@ function compareUpgradeRows(a, b) {
     const col = upgradeSortCol;
     let av, bv;
     if (col === 'ip') {
-        return LLDPqIP.compare(a.ip, b.ip) * upgradeSortDir;
+        return NFAIP.compare(a.ip, b.ip) * upgradeSortDir;
     }
     if (col === 'startup_config') {
         av = a.startup_config ? 1 : 0;

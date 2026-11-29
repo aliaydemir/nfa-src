@@ -14,10 +14,10 @@ source "$(dirname "$0")/auth-guard.sh"
 require_admin
 
 # Load config with fallback
-if [[ -x /usr/local/bin/lldpq-config ]]; then
-    eval "$(/usr/local/bin/lldpq-config 2>/dev/null)" || true
+if [[ -x /usr/local/bin/nfa-config ]]; then
+    eval "$(/usr/local/bin/nfa-config 2>/dev/null)" || true
 fi
-LLDPQ_DIR="${LLDPQ_DIR:-$HOME/lldpq}"
+NFA_DIR="${NFA_DIR:-$HOME/nfa}"
 
 # EDITOR_ROOT: directory shown in Fabric Editor (falls back to ANSIBLE_DIR)
 EDITOR_ROOT="${EDITOR_ROOT:-$ANSIBLE_DIR}"
@@ -41,7 +41,7 @@ export ANSIBLE_LOCAL_TEMP="/tmp/ansible-tmp"
 export ANSIBLE_CACHE_PLUGIN_CONNECTION="/tmp/ansible-cache"
 # Project-owned collections survive Docker recreation with the mounted
 # ANSIBLE_DIR and let each automation repository declare its own versions
-# instead of coupling the LLDPq core image to a live Galaxy service.
+# instead of coupling the NFA core image to a live Galaxy service.
 _ansible_collection_root="${ANSIBLE_DIR:-$EDITOR_ROOT}"
 if [[ -n "$_ansible_collection_root" && "$_ansible_collection_root" != "NoNe" ]]; then
     export ANSIBLE_COLLECTIONS_PATH="$_ansible_collection_root/collections:${ANSIBLE_COLLECTIONS_PATH:-$ANSIBLE_HOME/collections:/usr/share/ansible/collections}"
@@ -118,8 +118,8 @@ acquire_deploy_lock() {
         json_response '{"success": false, "locked": true, "error": "Another config edit, deploy, diff, or generate is already running. Try again shortly."}'
         return 1
     fi
-    if [[ -f "$ANSIBLE_DIR/.lldpq-write-journal.json" ]] &&
-       ! python3 "$LLDPQ_DIR/fabric_transactions.py" "$ANSIBLE_DIR" >&2; then
+    if [[ -f "$ANSIBLE_DIR/.nfa-write-journal.json" ]] &&
+       ! python3 "$NFA_DIR/fabric_transactions.py" "$ANSIBLE_DIR" >&2; then
         json_response '{"success": false, "error": "Interrupted config write could not be recovered; inventory is locked for repair"}'
         return 1
     fi
@@ -504,7 +504,7 @@ start_ansible_job() {
 
     if [[ -n "$bounce_plan" ]]; then
         bounce_file="$DEPLOY_STATE_DIR/$job_id.bounce.json"
-        if ! python3 "$LLDPQ_DIR/migration_bounce.py" "$ANSIBLE_DIR" "$bounce_plan" "$limit" > "$bounce_file" 2> "$log_file"; then
+        if ! python3 "$NFA_DIR/migration_bounce.py" "$ANSIBLE_DIR" "$bounce_plan" "$limit" > "$bounce_file" 2> "$log_file"; then
             local error_json
             error_json=$(python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))' < "$log_file")
             rm -f "$bounce_file"
@@ -813,7 +813,7 @@ git_commit_push() {
 
     # Fix ownership and add safe directory
     export HOME="$ANSIBLE_HOME"
-    git config --global user.email "ansible-editor@lldpq.local" 2>/dev/null || true
+    git config --global user.email "ansible-editor@nfa.local" 2>/dev/null || true
     git config --global user.name "Ansible Editor" 2>/dev/null || true
     ensure_safe_directory
     

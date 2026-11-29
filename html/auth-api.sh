@@ -1,14 +1,14 @@
 #!/bin/bash
-# LLDPq Authentication API
+# NFA Authentication API
 # Handles login, logout, session management, and password changes
 
 # Configuration
-USERS_FILE="/etc/lldpq-users.conf"
-USERS_LOCK_FILE="/etc/lldpq-users.conf.lock"
-AUTH_USERS_HELPER="/usr/local/libexec/lldpq-auth-users.py"
-LLDPQ_CONFIG_FILE="/etc/lldpq.conf"
-LLDPQ_CONFIG_LOCK="/etc/lldpq.conf.lock"
-SESSIONS_DIR="/var/lib/lldpq/sessions"
+USERS_FILE="/etc/nfa-users.conf"
+USERS_LOCK_FILE="/etc/nfa-users.conf.lock"
+AUTH_USERS_HELPER="/usr/local/libexec/nfa-auth-users.py"
+NFA_CONFIG_FILE="/etc/nfa.conf"
+NFA_CONFIG_LOCK="/etc/nfa.conf.lock"
+SESSIONS_DIR="/var/lib/nfa/sessions"
 SESSION_TIMEOUT=28800  # 8 hours in seconds
 REMEMBER_TIMEOUT=604800  # 7 days in seconds
 
@@ -69,9 +69,9 @@ print(json.dumps(request, separators=(",", ":")))') || {
 # Function to get cookie
 get_cookie() {
     # Anchor to the exact cookie name and take the first match only, so a
-    # stale scoped cookie (e.g. old_lldpq_session or a Path-scoped duplicate)
+    # stale scoped cookie (e.g. old_nfa_session or a Path-scoped duplicate)
     # cannot pollute the extracted token.
-    echo "$HTTP_COOKIE" | tr ';' '\n' | grep -E '^[[:space:]]*lldpq_session=' | head -n1 | cut -d'=' -f2- | tr -d ' '
+    echo "$HTTP_COOKIE" | tr ';' '\n' | grep -E '^[[:space:]]*nfa_session=' | head -n1 | cut -d'=' -f2- | tr -d ' '
 }
 
 valid_token() {
@@ -82,24 +82,24 @@ json_escape() {
     python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().rstrip("\n")))'
 }
 
-get_lldpq_hostname() {
+get_nfa_hostname() {
     local value=""
-    if [ -r "$LLDPQ_CONFIG_FILE" ]; then
-        if [ -e "$LLDPQ_CONFIG_LOCK" ] && command -v flock >/dev/null 2>&1; then
-            value=$(flock -s "$LLDPQ_CONFIG_LOCK" awk -F= \
-                '$1 == "LLDPQ_HOSTNAME" { print substr($0, index($0, "=") + 1); exit }' \
-                "$LLDPQ_CONFIG_FILE" 2>/dev/null) || value=""
+    if [ -r "$NFA_CONFIG_FILE" ]; then
+        if [ -e "$NFA_CONFIG_LOCK" ] && command -v flock >/dev/null 2>&1; then
+            value=$(flock -s "$NFA_CONFIG_LOCK" awk -F= \
+                '$1 == "NFA_HOSTNAME" { print substr($0, index($0, "=") + 1); exit }' \
+                "$NFA_CONFIG_FILE" 2>/dev/null) || value=""
         else
             value=$(awk -F= \
-                '$1 == "LLDPQ_HOSTNAME" { print substr($0, index($0, "=") + 1); exit }' \
-                "$LLDPQ_CONFIG_FILE" 2>/dev/null) || value=""
+                '$1 == "NFA_HOSTNAME" { print substr($0, index($0, "=") + 1); exit }' \
+                "$NFA_CONFIG_FILE" 2>/dev/null) || value=""
         fi
     fi
     case "$value" in
         \"*\") value=${value#\"}; value=${value%\"} ;;
         \'*\') value=${value#\'}; value=${value%\'} ;;
     esac
-    [[ "$value" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || value=lldpq
+    [[ "$value" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || value=nfa
     printf '%s\n' "$value"
 }
 
@@ -259,7 +259,7 @@ case "$ACTION" in
             # Set cookie and return success
             USERNAME_JSON=$(printf '%s' "$USERNAME" | json_escape)
             ROLE_JSON=$(printf '%s' "$ROLE" | json_escape)
-            LLDPQ_HOSTNAME_JSON=$(get_lldpq_hostname | json_escape)
+            NFA_HOSTNAME_JSON=$(get_nfa_hostname | json_escape)
             # A session opened over TLS (nginx passes HTTPS=on) is never sent
             # over http:// again. A login over plain HTTP gets the header it
             # always got: port 80 has to keep working.
@@ -269,9 +269,9 @@ case "$ACTION" in
                 COOKIE_SECURE=""
             fi
             echo "Content-Type: application/json"
-            echo "Set-Cookie: lldpq_session=$TOKEN; Path=/; HttpOnly; SameSite=Strict; ${COOKIE_SECURE}$COOKIE_EXPIRY"
+            echo "Set-Cookie: nfa_session=$TOKEN; Path=/; HttpOnly; SameSite=Strict; ${COOKIE_SECURE}$COOKIE_EXPIRY"
             echo ""
-            echo "{\"success\": true, \"username\": $USERNAME_JSON, \"role\": $ROLE_JSON, \"lldpq_hostname\": $LLDPQ_HOSTNAME_JSON}"
+            echo "{\"success\": true, \"username\": $USERNAME_JSON, \"role\": $ROLE_JSON, \"nfa_hostname\": $NFA_HOSTNAME_JSON}"
         else
             release_users_read_lock
             json_response '{"success": false, "error": "Invalid username or password"}'
@@ -289,7 +289,7 @@ case "$ACTION" in
         echo "Content-Type: application/json"
         # No Secure here: a browser replaces a cookie by name and path, so over
         # TLS this line removes the Secure session cookie as well.
-        echo "Set-Cookie: lldpq_session=; Path=/; HttpOnly; Max-Age=0"
+        echo "Set-Cookie: nfa_session=; Path=/; HttpOnly; Max-Age=0"
         echo ""
         echo '{"success": true}'
         ;;
@@ -303,8 +303,8 @@ case "$ACTION" in
             ROLE=$(echo "$INFO" | tail -1)
             USERNAME_JSON=$(printf '%s' "$USERNAME" | json_escape)
             ROLE_JSON=$(printf '%s' "$ROLE" | json_escape)
-            LLDPQ_HOSTNAME_JSON=$(get_lldpq_hostname | json_escape)
-            json_response "{\"authenticated\": true, \"username\": $USERNAME_JSON, \"role\": $ROLE_JSON, \"lldpq_hostname\": $LLDPQ_HOSTNAME_JSON}"
+            NFA_HOSTNAME_JSON=$(get_nfa_hostname | json_escape)
+            json_response "{\"authenticated\": true, \"username\": $USERNAME_JSON, \"role\": $ROLE_JSON, \"nfa_hostname\": $NFA_HOSTNAME_JSON}"
         else
             json_response '{"authenticated": false}'
         fi

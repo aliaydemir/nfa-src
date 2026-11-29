@@ -15,7 +15,7 @@ source "$AUTH_GUARD" || guard_bootstrap_error
 declare -F require_auth >/dev/null 2>&1 || guard_bootstrap_error
 require_auth || guard_bootstrap_error
 
-if [[ "${LLDPQ_AUTH_ROLE:-}" != "admin" ]]; then
+if [[ "${NFA_AUTH_ROLE:-}" != "admin" ]]; then
     printf 'Status: 403 Forbidden\n'
     printf 'Content-Type: text/html; charset=UTF-8\n'
     printf 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0\n'
@@ -24,10 +24,10 @@ if [[ "${LLDPQ_AUTH_ROLE:-}" != "admin" ]]; then
     exit 0
 fi
 
-case "${LLDPQ_ADMIN_PAGE:-}" in
+case "${NFA_ADMIN_PAGE:-}" in
     /setup.html|/provision.html|/ai.html|/device.html|/console.html|/commands.html|\
     /inventory.html|/vlan-report.html|/vrf-report.html|/fabric-exit.html|/fabric-config.html|\
-    /fabric-editor.html|/fabric-deploy.html|/fabric-migration.html|/lldpq-ztp-new-device-flow.html|\
+    /fabric-editor.html|/fabric-deploy.html|/fabric-migration.html|/nfa-ztp-new-device-flow.html|\
     /fabric-scan-cache.json) ;;
     *)
         printf 'Status: 404 Not Found\n'
@@ -37,7 +37,7 @@ case "${LLDPQ_ADMIN_PAGE:-}" in
         ;;
 esac
 
-PAGE="$(dirname "$0")/${LLDPQ_ADMIN_PAGE#/}"
+PAGE="$(dirname "$0")/${NFA_ADMIN_PAGE#/}"
 if [[ ! -f "$PAGE" || -L "$PAGE" ]]; then
     printf 'Status: 404 Not Found\n'
     printf 'Content-Type: text/plain; charset=UTF-8\n\n'
@@ -45,7 +45,7 @@ if [[ ! -f "$PAGE" || -L "$PAGE" ]]; then
     exit 0
 fi
 
-if [[ "$LLDPQ_ADMIN_PAGE" == *.json ]]; then
+if [[ "$NFA_ADMIN_PAGE" == *.json ]]; then
     printf 'Content-Type: application/json; charset=UTF-8\n'
 else
     printf 'Content-Type: text/html; charset=UTF-8\n'

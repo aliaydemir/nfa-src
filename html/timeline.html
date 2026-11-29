@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Event Timeline</title>
-<link rel="shortcut icon" href="/png/favicon.ico">
+<link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
 <link rel="stylesheet" type="text/css" href="/css/select2.min.css">
 <link rel="stylesheet" type="text/css" href="/css/table-filter.css?v=20260716-tf-3">
 <style>
@@ -191,7 +191,7 @@ async function loadEvents(){
   allEvents.sort(function(a, b){ return b.ts - a.ts; });
 
   try {
-    var response = await fetch(noCacheUrl('/monitor-results/.lldpq-current.json'), {cache:'no-store'});
+    var response = await fetch(noCacheUrl('/monitor-results/.nfa-current.json'), {cache:'no-store'});
     if (response.ok) {
       var manifest = await response.json();
       if (manifest && manifest.completed_at) {

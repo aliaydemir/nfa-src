@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
-# LLDPq Send Commands - Wrapper script
+# NFA Send Commands - Wrapper script
 # Copyright (c) 2024 LLDPq Project - Licensed under MIT License
 #
-# Executes commands from ~/lldpq/commands on all devices in devices.yaml
-# Edit ~/lldpq/commands to specify which commands to run (uncomment lines)
+# Executes commands from ~/nfa/commands on all devices in devices.yaml
+# Edit ~/nfa/commands to specify which commands to run (uncomment lines)
 
 # In the Docker image on a Cumulus switch the services run inside the
 # management VRF, but a command started with `docker exec` does not. Join them,
 # so a manual run reaches the devices the same way the scheduled one does.
-# Without the image's lldpq-vrf helper (a native install) this does nothing.
-if [ -z "${LLDPQ_IN_VRF:-}" ] && command -v lldpq-vrf >/dev/null 2>&1 &&
-   lldpq-vrf --pending 2>/dev/null && lldpq-vrf true 2>/dev/null; then
-    exec lldpq-vrf "$BASH" "$0" "$@"
+# Without the image's nfa-vrf helper (a native install) this does nothing.
+if [ -z "${NFA_IN_VRF:-}" ] && command -v nfa-vrf >/dev/null 2>&1 &&
+   nfa-vrf --pending 2>/dev/null && nfa-vrf true 2>/dev/null; then
+    exec nfa-vrf "$BASH" "$0" "$@"
 fi
 
 # Load config
-if [[ -x /usr/local/bin/lldpq-config ]]; then
-    eval "$(/usr/local/bin/lldpq-config 2>/dev/null)" || true
+if [[ -x /usr/local/bin/nfa-config ]]; then
+    eval "$(/usr/local/bin/nfa-config 2>/dev/null)" || true
 fi
-LLDPQ_DIR="${LLDPQ_DIR:-$HOME/lldpq}"
+NFA_DIR="${NFA_DIR:-$HOME/nfa}"
 
 # Execute main script
-exec "$LLDPQ_DIR/send-cmd.sh" "$@"
+exec "$NFA_DIR/send-cmd.sh" "$@"

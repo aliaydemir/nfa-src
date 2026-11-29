@@ -25,23 +25,23 @@ case "${REQUEST_METHOD:-GET}" in
     *) json_error "405 Method Not Allowed" "GET method required" ;;
 esac
 
-LLDPQ_CONFIG_HELPER="${LLDPQ_CONFIG_HELPER:-/usr/local/bin/lldpq-config}"
-if [[ ! -x "$LLDPQ_CONFIG_HELPER" ]]; then
-    json_error "500 Internal Server Error" "LLDPq runtime configuration is unavailable"
+NFA_CONFIG_HELPER="${NFA_CONFIG_HELPER:-/usr/local/bin/nfa-config}"
+if [[ ! -x "$NFA_CONFIG_HELPER" ]]; then
+    json_error "500 Internal Server Error" "NFA runtime configuration is unavailable"
 fi
-if ! LLDPQ_CONFIG_ASSIGNMENTS=$("$LLDPQ_CONFIG_HELPER" --require-config \
-    --require-key LLDPQ_DIR --require-key WEB_ROOT 2>/dev/null); then
-    json_error "500 Internal Server Error" "LLDPq runtime configuration is unavailable"
+if ! NFA_CONFIG_ASSIGNMENTS=$("$NFA_CONFIG_HELPER" --require-config \
+    --require-key NFA_DIR --require-key WEB_ROOT 2>/dev/null); then
+    json_error "500 Internal Server Error" "NFA runtime configuration is unavailable"
 fi
-if ! eval "$LLDPQ_CONFIG_ASSIGNMENTS"; then
-    json_error "500 Internal Server Error" "LLDPq runtime configuration is invalid"
+if ! eval "$NFA_CONFIG_ASSIGNMENTS"; then
+    json_error "500 Internal Server Error" "NFA runtime configuration is invalid"
 fi
-unset LLDPQ_CONFIG_ASSIGNMENTS
+unset NFA_CONFIG_ASSIGNMENTS
 
-AI_STATE_DIR="${AI_STATE_DIR:-/var/lib/lldpq/ai}"
+AI_STATE_DIR="${AI_STATE_DIR:-/var/lib/nfa/ai}"
 export WEB_ROOT AI_STATE_DIR
 
-PYTHONPATH="$LLDPQ_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PYTHON'
+PYTHONPATH="$NFA_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PYTHON'
 import json
 import os
 import sys
@@ -86,8 +86,8 @@ try:
     monitor_dir = web_root / "monitor-results"
 
     # --- monitor pipeline freshness -------------------------------------
-    manifest = read_small_json(monitor_dir / ".lldpq-current.json") or {}
-    stale_marker = (monitor_dir / ".lldpq-stale").exists()
+    manifest = read_small_json(monitor_dir / ".nfa-current.json") or {}
+    stale_marker = (monitor_dir / ".nfa-stale").exists()
     completed_at = manifest.get("completed_at")
     max_age = manifest.get("max_age_seconds")
     aged_out = False
@@ -253,7 +253,7 @@ try:
         {
             "success": True,
             "schema_version": 1,
-            "service": "lldpq-export",
+            "service": "nfa-export",
             "generated_at": iso_utc(time.time()),
             "monitor": monitor,
             "reports": reports,

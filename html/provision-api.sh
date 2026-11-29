@@ -43,33 +43,33 @@ case "${1:-}" in
 esac
 
 # Load allowlisted config data through the fixed, root-owned parser.
-if [[ -x /usr/local/bin/lldpq-config ]]; then
-    eval "$(/usr/local/bin/lldpq-config 2>/dev/null)" || true
+if [[ -x /usr/local/bin/nfa-config ]]; then
+    eval "$(/usr/local/bin/nfa-config 2>/dev/null)" || true
 fi
 
 # FastCGI request environments need not retain the container's startup
 # variables. Recover only the root-owned Docker DHCP fields used by this API.
-DOCKER_DHCP_GUARD=/usr/local/libexec/lldpq-dhcpd-guard
-DOCKER_DHCP_RUNTIME_STATE=/run/lldpq/docker-dhcp-runtime.env
+DOCKER_DHCP_GUARD=/usr/local/libexec/nfa-dhcpd-guard
+DOCKER_DHCP_RUNTIME_STATE=/run/nfa/docker-dhcp-runtime.env
 if [[ -x "$DOCKER_DHCP_GUARD" && -r "$DOCKER_DHCP_RUNTIME_STATE" ]]; then
     # shellcheck disable=SC1090
     source "$DOCKER_DHCP_RUNTIME_STATE"
-    LLDPQ_DHCP_MODE="${DHCP_RUNTIME_MODE:-disabled}"
+    NFA_DHCP_MODE="${DHCP_RUNTIME_MODE:-disabled}"
     DHCP_INTERFACE="${DHCP_RUNTIME_INTERFACE:-}"
     PROVISION_SERVER_IP="${DHCP_RUNTIME_SERVER_IP:-}"
 fi
 
-LLDPQ_DIR="${LLDPQ_DIR:-/home/lldpq/lldpq}"
-LLDPQ_USER="${LLDPQ_USER:-lldpq}"
+NFA_DIR="${NFA_DIR:-/home/nfa/nfa}"
+NFA_USER="${NFA_USER:-nfa}"
 WEB_ROOT="${WEB_ROOT:-/var/www/html}"
 
 # DHCP config paths
 DHCP_HOSTS_FILE="${DHCP_HOSTS_FILE:-/etc/dhcp/dhcpd.hosts}"
 DHCP_CONF_FILE="${DHCP_CONF_FILE:-/etc/dhcp/dhcpd.conf}"
 DHCP_LEASES_FILE="${DHCP_LEASES_FILE:-/var/lib/dhcp/dhcpd.leases}"
-DHCP_LOG_FILE="${DHCP_LOG_FILE:-/var/log/lldpq/dhcpd.log}"
+DHCP_LOG_FILE="${DHCP_LOG_FILE:-/var/log/nfa/dhcpd.log}"
 ZTP_SCRIPT_FILE="${ZTP_SCRIPT_FILE:-${WEB_ROOT}/cumulus-ztp.sh}"
-BASE_CONFIG_DIR="${BASE_CONFIG_DIR:-${LLDPQ_DIR}/sw-base}"
+BASE_CONFIG_DIR="${BASE_CONFIG_DIR:-${NFA_DIR}/sw-base}"
 PROVISION_UPLOAD_DIR="${PROVISION_UPLOAD_DIR:-${WEB_ROOT}/provision-uploads}"
 
 POST_DATA=""
@@ -105,7 +105,7 @@ else
                 if [ "$CONTENT_LENGTH" -gt 65536 ]; then
                     # Bodies this large overflow the kernel per-string env limit
                     # (MAX_ARG_STRLEN) on exec; spool them to a temp file instead.
-                    POST_DATA_FILE=$(mktemp /tmp/lldpq-provision-request.XXXXXX) || POST_DATA_FILE=""
+                    POST_DATA_FILE=$(mktemp /tmp/nfa-provision-request.XXXXXX) || POST_DATA_FILE=""
                     if [ -n "$POST_DATA_FILE" ]; then
                         trap 'rm -f "$POST_DATA_FILE"' EXIT
                         head -c "$CONTENT_LENGTH" > "$POST_DATA_FILE"
@@ -125,9 +125,9 @@ AUTO_ZTP_DISABLE="${AUTO_ZTP_DISABLE:-true}"
 AUTO_SET_HOSTNAME="${AUTO_SET_HOSTNAME:-true}"
 
 # Export for Python
-export LLDPQ_DIR LLDPQ_USER WEB_ROOT
+export NFA_DIR NFA_USER WEB_ROOT
 export DHCP_HOSTS_FILE DHCP_CONF_FILE DHCP_LEASES_FILE DHCP_LOG_FILE ZTP_SCRIPT_FILE BASE_CONFIG_DIR
-export LLDPQ_DHCP_MODE DHCP_INTERFACE PROVISION_SERVER_IP
+export NFA_DHCP_MODE DHCP_INTERFACE PROVISION_SERVER_IP
 export PROVISION_UPLOAD_DIR
 export DISCOVERY_RANGE AUTO_BASE_CONFIG AUTO_ZTP_DISABLE AUTO_SET_HOSTNAME
 export POST_DATA POST_DATA_FILE ACTION LINES_PARAM UPGRADE_JOB_ID UPGRADE_WORKER_MODE
@@ -173,18 +173,18 @@ if not POST_DATA and POST_DATA_FILE:
             POST_DATA = post_fh.read()
     except OSError:
         POST_DATA = ''
-LLDPQ_DIR = os.environ.get('LLDPQ_DIR', '/home/lldpq/lldpq')
+NFA_DIR = os.environ.get('NFA_DIR', '/home/nfa/nfa')
 # Shared address handling is installed with the collector modules.
-sys.path.insert(0, LLDPQ_DIR)
-LLDPQ_USER = os.environ.get('LLDPQ_USER', 'lldpq')
+sys.path.insert(0, NFA_DIR)
+NFA_USER = os.environ.get('NFA_USER', 'nfa')
 WEB_ROOT = os.environ.get('WEB_ROOT', '/var/www/html')
 DHCP_HOSTS_FILE = os.environ.get('DHCP_HOSTS_FILE', '/etc/dhcp/dhcpd.hosts')
 DHCP_LEASES_FILE = os.environ.get('DHCP_LEASES_FILE', '/var/lib/dhcp/dhcpd.leases')
-DHCP_LOG_FILE = os.environ.get('DHCP_LOG_FILE', '/var/log/lldpq/dhcpd.log')
+DHCP_LOG_FILE = os.environ.get('DHCP_LOG_FILE', '/var/log/nfa/dhcpd.log')
 ISC_DHCP_DEFAULT_FILE = os.environ.get('ISC_DHCP_DEFAULT_FILE', '/etc/default/isc-dhcp-server')
-DOCKER_DHCP_GUARD = '/usr/local/libexec/lldpq-dhcpd-guard'
+DOCKER_DHCP_GUARD = '/usr/local/libexec/nfa-dhcpd-guard'
 ZTP_SCRIPT_FILE = os.environ.get('ZTP_SCRIPT_FILE', f'{WEB_ROOT}/cumulus-ztp.sh')
-BASE_CONFIG_DIR = os.environ.get('BASE_CONFIG_DIR', f'{LLDPQ_DIR}/sw-base')
+BASE_CONFIG_DIR = os.environ.get('BASE_CONFIG_DIR', f'{NFA_DIR}/sw-base')
 PROVISION_UPLOAD_DIR = os.environ.get('PROVISION_UPLOAD_DIR', f'{WEB_ROOT}/provision-uploads')
 ZTP_ARTIFACTS_DIR = os.environ.get(
     'ZTP_ARTIFACTS_DIR', os.path.join(PROVISION_UPLOAD_DIR, 'ztp-artifacts')
@@ -198,23 +198,23 @@ DISCOVERY_CACHE_FILE = f'{WEB_ROOT}/discovery-cache.json'
 INVENTORY_FILE = f'{WEB_ROOT}/inventory.json'
 SERIAL_MAPPING_FILE = f'{WEB_ROOT}/serial-mapping.txt'
 GENERATED_CONFIGS_DIR = f'{WEB_ROOT}/generated_config_folder'
-UPGRADE_JOBS_DIR = '/var/lib/lldpq/upgrade-jobs'
+UPGRADE_JOBS_DIR = '/var/lib/nfa/upgrade-jobs'
 UPGRADE_JOB_SCHEMA_VERSION = 2
 UPGRADE_JOB_ID_PATTERN = (
     r'[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}'
 )
-DISCOVERY_JOBS_DIR = '/var/lib/lldpq/provision-jobs'
+DISCOVERY_JOBS_DIR = '/var/lib/nfa/provision-jobs'
 UPGRADE_JOB_ID = os.environ.get('UPGRADE_JOB_ID', '')
 DISCOVERY_JOB_ID = os.environ.get('DISCOVERY_JOB_ID', '')
 DEPLOY_JOB_ID = os.environ.get('DEPLOY_JOB_ID', '')
 PROVISION_API_SCRIPT = os.path.abspath(os.environ.get('PROVISION_API_SCRIPT', 'provision-api.sh'))
 INVENTORY_LOCK_FILE = f'{WEB_ROOT}/.inventory.lock'
 PROVISION_TRANSACTION_FILE = os.environ.get(
-    'LLDPQ_PROVISION_TRANSACTION_FILE',
+    'NFA_PROVISION_TRANSACTION_FILE',
     os.path.join(DISCOVERY_JOBS_DIR, '.config-transaction.json'),
 )
 DHCP_OPERATION_LOCK_FILE = os.environ.get(
-    'LLDPQ_DHCP_OPERATION_LOCK_FILE', f'{WEB_ROOT}/.dhcp-operation.lock'
+    'NFA_DHCP_OPERATION_LOCK_FILE', f'{WEB_ROOT}/.dhcp-operation.lock'
 )
 # The validation candidates are staged beside the live DHCP configuration (see
 # validate_dhcp_config_candidate) and /etc/dhcp is root-owned, so www-data
@@ -222,10 +222,10 @@ DHCP_OPERATION_LOCK_FILE = os.environ.get(
 # a fixed path exactly, while a PID-derived one would need a wildcard grant.
 # install.sh lists both paths beside its other tee entries; renaming either
 # here without renaming it there breaks every save that validates DHCP.
-DHCP_VALIDATION_CONF_NAME = '.lldpq-validate.conf'
-DHCP_VALIDATION_HOSTS_NAME = '.lldpq-validate.hosts'
+DHCP_VALIDATION_CONF_NAME = '.nfa-validate.conf'
+DHCP_VALIDATION_HOSTS_NAME = '.nfa-validate.hosts'
 DHCP_VALIDATION_LOCK_FILE = os.environ.get(
-    'LLDPQ_DHCP_VALIDATION_LOCK_FILE', f'{WEB_ROOT}/.dhcp-validate.lock'
+    'NFA_DHCP_VALIDATION_LOCK_FILE', f'{WEB_ROOT}/.dhcp-validate.lock'
 )
 DHCP_VALIDATION_LOCK_WAIT_SECONDS = 10
 # CGI writers must not wait forever for .inventory.lock: detached discovery/
@@ -234,14 +234,14 @@ DHCP_VALIDATION_LOCK_WAIT_SECONDS = 10
 # would starve the request into the nginx 504 instead of a JSON refusal.
 try:
     INVENTORY_LOCK_WAIT_SECONDS = float(
-        os.environ.get('LLDPQ_INVENTORY_LOCK_WAIT_SECONDS', '30'))
+        os.environ.get('NFA_INVENTORY_LOCK_WAIT_SECONDS', '30'))
 except ValueError:
     INVENTORY_LOCK_WAIT_SECONDS = 30.0
 DHCP_DESIRED_STATE_FILE = os.environ.get(
-    'LLDPQ_DHCP_DESIRED_STATE_FILE',
-    '/var/lib/lldpq/provision-state/dhcp-desired-state',
+    'NFA_DHCP_DESIRED_STATE_FILE',
+    '/var/lib/nfa/provision-state/dhcp-desired-state',
 )
-LLDPQ_CONF_FILE = os.environ.get('LLDPQ_CONF_FILE', '/etc/lldpq.conf')
+NFA_CONF_FILE = os.environ.get('NFA_CONF_FILE', '/etc/nfa.conf')
 
 
 def _mountinfo_path(value):
@@ -274,7 +274,7 @@ def direct_file_mount_error(path):
     return OSError(
         'Provision cannot transactionally replace the legacy direct-file mount '
         f'{path}. Preserve the current file, remove its individual bind mount, '
-        'and mount /home/lldpq/lldpq/config as a directory or named volume.'
+        'and mount /home/nfa/nfa/config as a directory or named volume.'
     )
 
 def _read_text_with_privileged_fallback(path, missing_ok=False):
@@ -296,7 +296,7 @@ def _read_text_with_privileged_fallback(path, missing_ok=False):
         return result.stdout
 
 
-def update_lldpq_conf_values(updates):
+def update_nfa_conf_values(updates):
     """Atomically update a set of allowlisted-style key/value settings."""
     if not updates:
         return
@@ -312,7 +312,7 @@ def update_lldpq_conf_values(updates):
 
     with _exclusive_regular_lock(CONFIG_LOCK_FILE, DEFAULT_CONFIG_LOCK_FILE):
         original = _read_text_with_privileged_fallback(
-            LLDPQ_CONF_FILE, missing_ok=True
+            NFA_CONF_FILE, missing_ok=True
         )
         lines = []
         found = set()
@@ -328,8 +328,8 @@ def update_lldpq_conf_values(updates):
                 lines.append(f'{matched}={normalized[matched]}\n')
                 found.add(matched)
             # Drop later duplicates of updated keys, mirroring
-            # lldpq_config_write._render_updates: the runtime parser
-            # (bin/lldpq-config) is last-wins, so a kept duplicate would
+            # nfa_config_write._render_updates: the runtime parser
+            # (bin/nfa-config) is last-wins, so a kept duplicate would
             # shadow the newly saved value for every shell entrypoint.
         if lines and not lines[-1].endswith(('\n', '\r')):
             lines[-1] += '\n'
@@ -338,23 +338,23 @@ def update_lldpq_conf_values(updates):
                 lines.append(f'{key}={value}\n')
         content = ''.join(lines)
         try:
-            mode = stat.S_IMODE(os.stat(LLDPQ_CONF_FILE).st_mode)
+            mode = stat.S_IMODE(os.stat(NFA_CONF_FILE).st_mode)
         except OSError:
             mode = 0o660
-        atomic_write_text(LLDPQ_CONF_FILE, content, mode)
-        if _read_text_with_privileged_fallback(LLDPQ_CONF_FILE) != content:
-            raise OSError('lldpq.conf readback mismatch')
+        atomic_write_text(NFA_CONF_FILE, content, mode)
+        if _read_text_with_privileged_fallback(NFA_CONF_FILE) != content:
+            raise OSError('nfa.conf readback mismatch')
 
 
-def update_lldpq_conf(key, value):
-    update_lldpq_conf_values({key: value})
+def update_nfa_conf(key, value):
+    update_nfa_conf_values({key: value})
 
-def read_lldpq_conf_key(key, default=''):
-    """Read a single key from /etc/lldpq.conf (last duplicate wins,
-    matching the bin/lldpq-config runtime parser)."""
+def read_nfa_conf_key(key, default=''):
+    """Read a single key from /etc/nfa.conf (last duplicate wins,
+    matching the bin/nfa-config runtime parser)."""
     value = default
     try:
-        with open(LLDPQ_CONF_FILE, 'r') as f:
+        with open(NFA_CONF_FILE, 'r') as f:
             for line in f:
                 if line.startswith(f'{key}='):
                     value = line.strip().split('=', 1)[1]
@@ -584,17 +584,17 @@ def atomic_write_text(path, content, mode=0o664):
     if os.path.islink(logical_path):
         path = os.path.realpath(logical_path)
     normalized_path = os.path.abspath(path)
-    is_lldpq_config = logical_path == '/etc/lldpq.conf'
+    is_nfa_config = logical_path == '/etc/nfa.conf'
     expected_owner = None
-    if is_lldpq_config:
+    if is_nfa_config:
         mode = 0o660
         try:
             expected_owner = (
-                pwd.getpwnam(LLDPQ_USER).pw_uid,
+                pwd.getpwnam(NFA_USER).pw_uid,
                 grp.getgrnam('www-data').gr_gid,
             )
         except KeyError as exc:
-            raise OSError(f'Could not resolve LLDPq config ownership: {exc}') from exc
+            raise OSError(f'Could not resolve NFA config ownership: {exc}') from exc
     directory = os.path.dirname(path) or '.'
     encoded = content.encode('utf-8')
 
@@ -650,10 +650,10 @@ def atomic_write_text(path, content, mode=0o664):
         if tmp_path and os.path.exists(tmp_path):
             os.unlink(tmp_path)
         tmp_path = None
-        # Docker persists /etc/lldpq.conf through a symlink into a writable
+        # Docker persists /etc/nfa.conf through a symlink into a writable
         # system-config volume. Replacing the logical symlink through the
         # privileged fallback would sever persistence; fail instead.
-        if is_lldpq_config and logical_path != normalized_path:
+        if is_nfa_config and logical_path != normalized_path:
             raise
 
     # Root-owned compatibility path.  Never copy directly over the live file:
@@ -661,7 +661,7 @@ def atomic_write_text(path, content, mode=0o664):
     # partial config after power loss.  Only fixed, sudoers-allowlisted targets
     # may use this path; the final operation is a same-directory atomic rename.
     privileged_targets = {
-        '/etc/lldpq.conf',
+        '/etc/nfa.conf',
         '/etc/dhcp/dhcpd.conf',
         '/etc/dhcp/dhcpd.hosts',
         '/etc/dhcp/dhcpd.host',
@@ -677,8 +677,8 @@ def atomic_write_text(path, content, mode=0o664):
             f'A temporary file is staged in {directory} and renamed over the '
             f'target, so {directory} must be writable by this user.'
         ) from primary_error
-    root_stage = logical_path + '.lldpq-root-stage'
-    fd, staged = tempfile.mkstemp(prefix='lldpq-write-', suffix='.tmp')
+    root_stage = logical_path + '.nfa-root-stage'
+    fd, staged = tempfile.mkstemp(prefix='nfa-write-', suffix='.tmp')
     try:
         with os.fdopen(fd, 'wb') as handle:
             handle.write(encoded)
@@ -765,7 +765,7 @@ def ensure_managed_directory(path, mode=0o775):
         os.makedirs(path, mode=mode, exist_ok=True)
     except PermissionError:
         run_checked(['sudo', 'mkdir', '-p', path], timeout=10)
-    run_checked(['sudo', 'chown', f'{LLDPQ_USER}:www-data', path], timeout=5)
+    run_checked(['sudo', 'chown', f'{NFA_USER}:www-data', path], timeout=5)
     run_checked(['sudo', 'chmod', format(mode, 'o'), path], timeout=5)
 
 
@@ -773,7 +773,7 @@ def write_managed_text(path, content, mode=0o664):
     """Atomically write and verify a text artifact owned by the service user."""
     atomic_write_text(path, content, mode)
     run_checked(
-        ['sudo', 'chown', f'{LLDPQ_USER}:www-data', path], timeout=5
+        ['sudo', 'chown', f'{NFA_USER}:www-data', path], timeout=5
     )
     run_checked(['sudo', 'chmod', format(mode, 'o'), path], timeout=5)
     if _read_text_with_privileged_fallback(path) != content:
@@ -822,7 +822,7 @@ def _transaction_allowed_paths():
     paths = {
         os.path.abspath(INVENTORY_FILE),
         os.path.abspath(get_dhcp_hosts_path()),
-        os.path.abspath(os.path.join(LLDPQ_DIR, 'devices.yaml')),
+        os.path.abspath(os.path.join(NFA_DIR, 'devices.yaml')),
         os.path.abspath(os.environ.get('DHCP_CONF_FILE', '/etc/dhcp/dhcpd.conf')),
         os.path.abspath(ISC_DHCP_DEFAULT_FILE),
     }
@@ -1062,7 +1062,7 @@ def recover_pending_provision_transaction(bounded=False):
 def inventory_revision():
     digest = hashlib.sha256()
     for path in (INVENTORY_FILE, get_dhcp_hosts_path(),
-                 os.path.join(LLDPQ_DIR, 'devices.yaml')):
+                 os.path.join(NFA_DIR, 'devices.yaml')):
         digest.update(path.encode('utf-8') + b'\0')
         try:
             with open(path, 'rb') as handle:
@@ -1275,7 +1275,7 @@ if [ "$IDENTITY_MATCHES" -eq 0 ]; then
   echo 'Live device identity could not be verified' >&2
   exit 42
 fi
-echo LLDPQ_IDENTITY_OK'''
+echo NFA_IDENTITY_OK'''
 
 
 @contextmanager
@@ -1304,7 +1304,7 @@ def _devices_yaml_ssh_users():
     default_user = 'cumulus'
     by_ip = {}
     by_hostname = {}
-    path = os.path.join(LLDPQ_DIR, 'devices.yaml')
+    path = os.path.join(NFA_DIR, 'devices.yaml')
     try:
         import yaml
         with open(path, 'r', encoding='utf-8') as handle:
@@ -1369,9 +1369,9 @@ def resolve_device_ssh_username(hostname='', ip='', explicit='', user_map=None):
 
 
 def _devices_yaml_targets():
-    """(ip, hostname) for every device LLDPq monitors, from devices.yaml."""
+    """(ip, hostname) for every device NFA monitors, from devices.yaml."""
     targets = []
-    path = os.path.join(LLDPQ_DIR, 'devices.yaml')
+    path = os.path.join(NFA_DIR, 'devices.yaml')
     try:
         import yaml
         with open(path, 'r', encoding='utf-8') as handle:
@@ -1424,8 +1424,8 @@ def supplement_with_monitored_devices(canonical):
     """Give a DHCP-free fabric an identity source for the fail-closed guard.
 
     Upgrade and base-config targets are chosen from devices.yaml, but identity
-    used to come only from DHCP records, so a site that never used LLDPq's
-    DHCP/ZTP could not authorize any of the devices it monitors.  LLDPq's own
+    used to come only from DHCP records, so a site that never used NFA's
+    DHCP/ZTP could not authorize any of the devices it monitors.  NFA's own
     asset collection already reads each device's management MAC over SSH, which
     is the exact value remote_identity_guard_shell() re-checks on the box.
 
@@ -1609,7 +1609,7 @@ def generate_dhcp_hosts(bindings):
     belongs to and keep provisioning a pool whose ZTP URL is empty.
     """
     lines = [
-        '# /etc/dhcp/dhcpd.hosts - Generated by LLDPq',
+        '# /etc/dhcp/dhcpd.hosts - Generated by NFA',
         '# Reservation options come from the subnet that contains each address.',
         '',
     ]
@@ -1763,7 +1763,7 @@ def action_list_bindings():
     # Enrich with role from devices.yaml and serial from discovery cache
     roles = {}
     try:
-        devices_file = os.path.join(LLDPQ_DIR, 'devices.yaml')
+        devices_file = os.path.join(NFA_DIR, 'devices.yaml')
         if os.path.exists(devices_file):
             import yaml
             with open(devices_file, 'r') as f:
@@ -1864,7 +1864,7 @@ def action_list_bindings():
 def render_inventory_devices_yaml(bindings):
     """Render the existing grouped Inventory Export format without writing."""
     from addressing import address_sort_key
-    devices_file = os.path.join(LLDPQ_DIR, 'devices.yaml')
+    devices_file = os.path.join(NFA_DIR, 'devices.yaml')
     defaults_username = 'cumulus'
     endpoint_hosts = []
     if os.path.exists(devices_file):
@@ -1990,7 +1990,7 @@ def _action_save_bindings_locked():
     # Round-trip before entering the transaction.
     json.loads(inv_content)
 
-    devices_file = os.path.join(LLDPQ_DIR, 'devices.yaml')
+    devices_file = os.path.join(NFA_DIR, 'devices.yaml')
     devices_content = None
     devices_msg = ''
     rebuilt_active = None
@@ -2145,7 +2145,7 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True):
     - Preserves existing comments and structure using ruamel.yaml
     """
     from addressing import normalize_address
-    devices_file = os.path.join(LLDPQ_DIR, 'devices.yaml')
+    devices_file = os.path.join(NFA_DIR, 'devices.yaml')
     if not os.path.exists(devices_file):
         return 'devices.yaml not found'
     
@@ -2339,7 +2339,7 @@ def _discard_validation_file(path):
 def validate_dhcp_config_candidate(conf_content, hosts_content=None,
                                    live_hosts_path=None, require_binary=True):
     """Syntax-check a complete DHCP candidate without touching live files."""
-    docker_mode = os.environ.get('LLDPQ_DHCP_MODE', '').strip().lower()
+    docker_mode = os.environ.get('NFA_DHCP_MODE', '').strip().lower()
     if docker_mode in ('disabled', 'host'):
         dhcpd = '/usr/sbin/dhcpd'
     else:
@@ -2420,7 +2420,7 @@ def dhcp_is_running():
 
 
 def stop_dhcp_best_effort():
-    docker_dhcp_mode = os.environ.get('LLDPQ_DHCP_MODE', '').strip().lower()
+    docker_dhcp_mode = os.environ.get('NFA_DHCP_MODE', '').strip().lower()
     if docker_dhcp_mode not in ('disabled', 'host'):
         for svc in ('isc-dhcp-server', 'dhcpd'):
             try:
@@ -2439,7 +2439,7 @@ def stop_dhcp_best_effort():
 
 def persist_docker_dhcp_desired_state(running):
     """Persist the Docker DHCP lifecycle choice across container recreation."""
-    mode = os.environ.get('LLDPQ_DHCP_MODE', '').strip().lower()
+    mode = os.environ.get('NFA_DHCP_MODE', '').strip().lower()
     if mode not in ('disabled', 'host'):
         return
     atomic_write_text(
@@ -2451,7 +2451,7 @@ def persist_docker_dhcp_desired_state(running):
 
 def restart_dhcp():
     """Restart ISC DHCP server. Returns (success, message)."""
-    docker_dhcp_mode = os.environ.get('LLDPQ_DHCP_MODE', '').strip().lower()
+    docker_dhcp_mode = os.environ.get('NFA_DHCP_MODE', '').strip().lower()
     if docker_dhcp_mode == 'disabled':
         return False, ('DHCP is disabled in Docker bridge/monitoring mode; '
                        'use docker-compose.provisioning.yml on a Linux host')
@@ -2480,7 +2480,7 @@ def restart_dhcp():
         subprocess.run(kill_command, capture_output=True, timeout=5)
         # Find interface
         iface = read_isc_dhcp_interface() or 'eth0'
-        logpath = os.environ.get('DHCP_LOG_FILE', '/var/log/lldpq/dhcpd.log')
+        logpath = os.environ.get('DHCP_LOG_FILE', '/var/log/nfa/dhcpd.log')
         try:
             os.makedirs(os.path.dirname(logpath), exist_ok=True)
         except Exception:
@@ -2616,7 +2616,7 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None):
     from addressing import normalize_address, address_family
 
     # Get discovery range
-    disc_range = read_lldpq_conf_key('DISCOVERY_RANGE', DISCOVERY_RANGE)
+    disc_range = read_nfa_conf_key('DISCOVERY_RANGE', DISCOVERY_RANGE)
     if not disc_range:
         # Auto-detect from dhcpd.conf subnet
         conf_path = os.environ.get('DHCP_CONF_FILE', '/etc/dhcp/dhcpd.conf')
@@ -2655,7 +2655,7 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None):
     default_ssh_user = 'cumulus'
     ssh_user_re = re.compile(r'^[A-Za-z_][A-Za-z0-9_.-]{0,31}$')
     try:
-        devices_path = os.path.join(LLDPQ_DIR, 'devices.yaml')
+        devices_path = os.path.join(NFA_DIR, 'devices.yaml')
         if os.path.exists(devices_path):
             import yaml
             with open(devices_path, 'r') as f:
@@ -2832,44 +2832,44 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None):
     # Step 3: SSH probe candidates for classification + per-action state.
     def ssh_probe(ip):
         """Try SSH with key auth using the device's configured SSH user
-        (runs as LLDPQ_USER to use correct SSH keys).
+        (runs as NFA_USER to use correct SSH keys).
         Returns: probe dict with device_type, serial, and post-provision state."""
         binding = binding_by_ip.get(ip)
         probe_host = (binding.get('hostname', '') if binding else '') or devices_yaml.get(ip, '')
         probe_user = resolve_scan_ssh_user(ip=ip, hostname=probe_host)
         try:
             r = subprocess.run(
-                ['sudo', '-u', LLDPQ_USER, 'ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3',
+                ['sudo', '-u', NFA_USER, 'ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3',
                  '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null',
                  '-o', 'LogLevel=ERROR', f'{probe_user}@{ip}',
-                 "echo LLDPQ_OK; "
-                 "printf 'LLDPQ_SERIAL=%s\\n' \"$(sudo dmidecode -s system-serial-number 2>/dev/null | head -1)\"; "
-                 "printf 'LLDPQ_MGMT_MAC=%s\\n' \"$(cat /sys/class/net/eth0/address 2>/dev/null | head -1)\"; "
-                 f"printf 'LLDPQ_BASE_HASH=%s\\n' \"$(sudo head -n 1 {shlex.quote(BASE_STATE_FILE)} 2>/dev/null || true)\"; "
-                 f"test -f {LEGACY_BASE_MARKER} && echo LLDPQ_LEGACY_BASE=1 || echo LLDPQ_LEGACY_BASE=0; "
-                 f"test -f {ZTP_STATE_FILE} && echo LLDPQ_ZTP_DISABLED=1 || echo LLDPQ_ZTP_DISABLED=0; "
-                 "printf 'LLDPQ_HOSTNAME=%s\\n' \"$(hostname)\""],
+                 "echo NFA_OK; "
+                 "printf 'NFA_SERIAL=%s\\n' \"$(sudo dmidecode -s system-serial-number 2>/dev/null | head -1)\"; "
+                 "printf 'NFA_MGMT_MAC=%s\\n' \"$(cat /sys/class/net/eth0/address 2>/dev/null | head -1)\"; "
+                 f"printf 'NFA_BASE_HASH=%s\\n' \"$(sudo head -n 1 {shlex.quote(BASE_STATE_FILE)} 2>/dev/null || true)\"; "
+                 f"test -f {LEGACY_BASE_MARKER} && echo NFA_LEGACY_BASE=1 || echo NFA_LEGACY_BASE=0; "
+                 f"test -f {ZTP_STATE_FILE} && echo NFA_ZTP_DISABLED=1 || echo NFA_ZTP_DISABLED=0; "
+                 "printf 'NFA_HOSTNAME=%s\\n' \"$(hostname)\""],
                 capture_output=True, text=True, timeout=10
             )
-            if r.returncode == 0 and 'LLDPQ_OK' in r.stdout:
+            if r.returncode == 0 and 'NFA_OK' in r.stdout:
                 values = {}
                 for line in r.stdout.splitlines():
                     if '=' in line:
                         key, value = line.split('=', 1)
                         values[key.strip()] = value.strip()
-                serial = values.get('LLDPQ_SERIAL', '')
+                serial = values.get('NFA_SERIAL', '')
                 if not serial or serial.lower() in ('', 'na', 'n/a', 'not specified', 'none'):
                     serial = ''
                 return {
                     'ip': ip, 'device_type': 'provisioned', 'serial': serial,
                     'ssh_seen': True,
                     'management_mac': normalize_identity_mac(
-                        values.get('LLDPQ_MGMT_MAC', '')
+                        values.get('NFA_MGMT_MAC', '')
                     ),
-                    'base_hash': values.get('LLDPQ_BASE_HASH', ''),
-                    'legacy_base': values.get('LLDPQ_LEGACY_BASE') == '1',
-                    'ztp_disabled': values.get('LLDPQ_ZTP_DISABLED') == '1',
-                    'actual_hostname': values.get('LLDPQ_HOSTNAME', ''),
+                    'base_hash': values.get('NFA_BASE_HASH', ''),
+                    'legacy_base': values.get('NFA_LEGACY_BASE') == '1',
+                    'ztp_disabled': values.get('NFA_ZTP_DISABLED') == '1',
+                    'actual_hostname': values.get('NFA_HOSTNAME', ''),
                 }
             stderr = r.stderr.lower()
             if 'permission denied' in stderr:
@@ -2991,9 +2991,9 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None):
     # Step 5: Apply each requested post-provision action independently. Legacy
     # aggregate markers are treated as already complete to avoid surprising
     # mass redeployment during migration.
-    auto_base = read_lldpq_conf_key('AUTO_BASE_CONFIG', 'true') == 'true'
-    auto_ztp = read_lldpq_conf_key('AUTO_ZTP_DISABLE', 'true') == 'true'
-    auto_host = read_lldpq_conf_key('AUTO_SET_HOSTNAME', 'true') == 'true'
+    auto_base = read_nfa_conf_key('AUTO_BASE_CONFIG', 'true') == 'true'
+    auto_ztp = read_nfa_conf_key('AUTO_ZTP_DISABLE', 'true') == 'true'
+    auto_host = read_nfa_conf_key('AUTO_SET_HOSTNAME', 'true') == 'true'
     try:
         available_base_files, current_base_manifest = base_config_manifest(
             list(FILE_DEPLOY_MAP.keys())
@@ -3007,7 +3007,7 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None):
             # provisioning run.  A changed local sw-base manifest is an
             # upgrade concern and must not turn a routine Scan into a rollout
             # across every existing device.
-            # Legacy LLDPQ_LEGACY_BASE markers are trusted as-is; deployed
+            # Legacy NFA_LEGACY_BASE markers are trusted as-is; deployed
             # files are never re-verified or migrated to the manifest marker.
             base_complete = bool(
                 entry.get('base_manifest') or entry.get('legacy_base')
@@ -3093,7 +3093,7 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None):
                 changed = changed or result.get('success', False)
 
             ssh_base = [
-                'sudo', '-u', LLDPQ_USER, 'ssh', '-o', 'BatchMode=yes',
+                'sudo', '-u', NFA_USER, 'ssh', '-o', 'BatchMode=yes',
                 '-o', 'ConnectTimeout=5', '-o', 'StrictHostKeyChecking=no',
                 '-o', 'UserKnownHostsFile=/dev/null', '-o', 'LogLevel=ERROR',
                 f'{ssh_user}@{ip}'
@@ -3350,16 +3350,16 @@ def prune_discovery_jobs():
     """Bound completed history and reap old orphan lock/GC artifacts."""
     ensure_discovery_jobs_dir()
     keep_count = _bounded_env_int(
-        'LLDPQ_DISCOVERY_JOB_RETENTION_COUNT', 100, 10, 1000
+        'NFA_DISCOVERY_JOB_RETENTION_COUNT', 100, 10, 1000
     )
     keep_seconds = _bounded_env_int(
-        'LLDPQ_DISCOVERY_JOB_RETENTION_SECONDS', 7 * 86400, 3600, 90 * 86400
+        'NFA_DISCOVERY_JOB_RETENTION_SECONDS', 7 * 86400, 3600, 90 * 86400
     )
     recent_grace = _bounded_env_int(
-        'LLDPQ_DISCOVERY_JOB_RECENT_GRACE_SECONDS', 600, 60, 86400
+        'NFA_DISCOVERY_JOB_RECENT_GRACE_SECONDS', 600, 60, 86400
     )
     orphan_grace = _bounded_env_int(
-        'LLDPQ_DISCOVERY_JOB_ORPHAN_GRACE_SECONDS', 3600, 300, 7 * 86400
+        'NFA_DISCOVERY_JOB_ORPHAN_GRACE_SECONDS', 3600, 300, 7 * 86400
     )
     now = time.time()
     removed = 0
@@ -3607,7 +3607,7 @@ def action_discovery_active():
 
 def discovery_range_available():
     """True when a scan would have a range: DISCOVERY_RANGE or an active dhcpd subnet."""
-    if read_lldpq_conf_key('DISCOVERY_RANGE', DISCOVERY_RANGE):
+    if read_nfa_conf_key('DISCOVERY_RANGE', DISCOVERY_RANGE):
         return True
     conf_path = os.environ.get('DHCP_CONF_FILE', '/etc/dhcp/dhcpd.conf')
     try:
@@ -3621,7 +3621,7 @@ def discovery_range_available():
 def run_discovery_schedule():
     """Cheap once-per-minute due/resume check called outside the browser."""
     try:
-        interval = int(read_lldpq_conf_key('SCAN_INTERVAL', '300'))
+        interval = int(read_nfa_conf_key('SCAN_INTERVAL', '300'))
     except ValueError:
         interval = 300
     if interval <= 0:
@@ -3689,7 +3689,7 @@ def action_save_post_provision():
         updates['SCAN_INTERVAL'] = str(scan_interval)
 
     try:
-        update_lldpq_conf_values(updates)
+        update_nfa_conf_values(updates)
     except Exception as exc:
         result_json({
             'success': False,
@@ -3740,7 +3740,7 @@ def validate_ztp_script_content(content):
 
 def is_current_ztp_template(content):
     """Require executable v2 capabilities, not marker/helper substrings alone."""
-    version = re.search(r'LLDPQ_ZTP_TEMPLATE_VERSION=(\d+)', content or '')
+    version = re.search(r'NFA_ZTP_TEMPLATE_VERSION=(\d+)', content or '')
     if not version or int(version.group(1)) < 2:
         return False
     # v3 templates additionally carry the selected image filename; v2 scripts
@@ -4042,7 +4042,7 @@ def _action_dhcp_service_control_locked():
     
     # Keep native service management unchanged. Docker always uses the guarded
     # direct path so a functioning systemctl cannot bypass its lifecycle checks.
-    docker_dhcp_mode = os.environ.get('LLDPQ_DHCP_MODE', '').strip().lower()
+    docker_dhcp_mode = os.environ.get('NFA_DHCP_MODE', '').strip().lower()
     if docker_dhcp_mode not in ('disabled', 'host'):
         for svc in ['isc-dhcp-server', 'dhcpd']:
             try:
@@ -4107,13 +4107,13 @@ def action_dhcp_service_control():
 # single listen interface.  Pool 2..N serve clients in other VLANs and only
 # ever see a packet when an external DHCP relay on that VLAN's gateway forwards
 # it here; dhcpd then picks the pool by matching giaddr against the sibling
-# subnet declaration.  LLDPq neither configures nor verifies that relay.
+# subnet declaration.  NFA neither configures nor verifies that relay.
 
 MAX_DHCP_POOLS = 8
 DHCP_POOL_NAME_MAX_LENGTH = 64
-DHCP_POOL_NAME_MARKER = '#LLDPQ pool name='
+DHCP_POOL_NAME_MARKER = '#NFA pool name='
 DHCP_POOL_NAME_MARKER_PATTERN = re.compile(
-    r'^\s*#LLDPQ\s+pool\s+name="([^"\r\n]*)"\s*$'
+    r'^\s*#NFA\s+pool\s+name="([^"\r\n]*)"\s*$'
 )
 DHCP_POOL_NAME_CHARSET = re.compile(r'[A-Za-z0-9 ._-]+')
 DEFAULT_DHCP_LEASE_TIME = 172800
@@ -4242,7 +4242,7 @@ def _read_dhcp_subnet_block(plain, header, body_start, body_end):
 def parse_dhcp_pools(content):
     """Parse every DHCP pool out of a dhcpd.conf.  Returns (pools, error).
 
-    Every LLDPq installation written before multi-pool support nests its single
+    Every NFA installation written before multi-pool support nests its single
     subnet one level deeper, inside `shared-network OOB { ... }`.  That wrapper
     is a no-op only while it holds one subnet and carries no options of its
     own, and exactly that shape is unwrapped here.  Any other wrapper may carry
@@ -4296,7 +4296,7 @@ def parse_dhcp_pools(content):
             return [], (
                 f'This dhcpd.conf has a "{wrapper_name}" block holding '
                 f'{len(subnets)} subnet declaration(s). A shared-network means '
-                '"these subnets are on the same wire", which LLDPq cannot '
+                '"these subnets are on the same wire", which NFA cannot '
                 'express as separate pools. Review /etc/dhcp/dhcpd.conf by '
                 'hand and keep one subnet per pool before saving here.'
             )
@@ -4479,7 +4479,7 @@ def interface_ipv4_addresses(iface):
 def sanitize_dhcp_pool_name(value, fallback):
     """Validate a pool name for the marker comment it is written into.
 
-    The value lands in a `#LLDPQ pool name="..."` line, so an unescaped
+    The value lands in a `#NFA pool name="..."` line, so an unescaped
     newline would let an operator inject arbitrary dhcpd directives under it.
     """
     name = str(value or '').strip()
@@ -4658,7 +4658,7 @@ def validate_primary_pool_is_directly_attached(pools, iface):
         f'not contain any IPv4 address of the listen interface {iface} '
         f'({", ".join(str(address) for address in addresses)}). Pool 1 is the '
         'directly attached pool; add a relayed pool for subnets that reach '
-        'LLDPq through a DHCP relay.'
+        'NFA through a DHCP relay.'
     )
 
 
@@ -4794,7 +4794,7 @@ def validate_pool_protected_addresses(pools, hosts_content):
             )
 
 
-DHCP_CONF_PREAMBLE = """# /etc/dhcp/dhcpd.conf - Generated by LLDPq
+DHCP_CONF_PREAMBLE = """# /etc/dhcp/dhcpd.conf - Generated by NFA
 
 ddns-update-style none;
 authoritative;
@@ -4904,15 +4904,15 @@ def action_get_dhcp_config():
     except Exception:
         pass
     
-    # Read discovery range and post-provision settings from lldpq.conf
-    discovery_range = read_lldpq_conf_key('DISCOVERY_RANGE', '')
+    # Read discovery range and post-provision settings from nfa.conf
+    discovery_range = read_nfa_conf_key('DISCOVERY_RANGE', '')
     # Auto-generate default from subnet if empty
     if not discovery_range and config['subnet']:
         prefix = '.'.join(config['subnet'].split('.')[:3])
         discovery_range = f'{prefix}.10-{prefix}.249'
     
     # Scan interval (default 300 = 5 min)
-    scan_interval_str = read_lldpq_conf_key('SCAN_INTERVAL', '300')
+    scan_interval_str = read_nfa_conf_key('SCAN_INTERVAL', '300')
     try:
         scan_interval = int(scan_interval_str)
     except ValueError:
@@ -4925,9 +4925,9 @@ def action_get_dhcp_config():
         "config_error": config_error,
         "interfaces": interfaces,
         "discovery_range": discovery_range,
-        "auto_base_config": read_lldpq_conf_key('AUTO_BASE_CONFIG', 'true') == 'true',
-        "auto_ztp_disable": read_lldpq_conf_key('AUTO_ZTP_DISABLE', 'true') == 'true',
-        "auto_set_hostname": read_lldpq_conf_key('AUTO_SET_HOSTNAME', 'true') == 'true',
+        "auto_base_config": read_nfa_conf_key('AUTO_BASE_CONFIG', 'true') == 'true',
+        "auto_ztp_disable": read_nfa_conf_key('AUTO_ZTP_DISABLE', 'true') == 'true',
+        "auto_set_hostname": read_nfa_conf_key('AUTO_SET_HOSTNAME', 'true') == 'true',
         "scan_interval": scan_interval,
         **config
     })
@@ -4954,7 +4954,7 @@ def _action_save_dhcp_config_locked():
         if interface_names and iface not in interface_names:
             raise ValueError(f'DHCP interface does not exist: {iface}')
 
-        docker_dhcp_mode = os.environ.get('LLDPQ_DHCP_MODE', '').strip().lower()
+        docker_dhcp_mode = os.environ.get('NFA_DHCP_MODE', '').strip().lower()
         runtime_iface = os.environ.get('DHCP_INTERFACE', '').strip()
         runtime_server_ip = None
         if docker_dhcp_mode == 'host':
@@ -5130,7 +5130,7 @@ def _action_save_dhcp_config_locked():
     if 'auto_set_hostname' in data:
         related_updates['AUTO_SET_HOSTNAME'] = 'true' if data['auto_set_hostname'] else 'false'
     try:
-        update_lldpq_conf_values(related_updates)
+        update_nfa_conf_values(related_updates)
     except Exception as exc:
         result_json({
             'success': False,
@@ -5263,7 +5263,7 @@ def action_dhcp_log():
 def action_list_devices():
     """List devices from devices.yaml for base config deploy target selection."""
     from addressing import normalize_address
-    devices_file = os.path.join(LLDPQ_DIR, 'devices.yaml')
+    devices_file = os.path.join(NFA_DIR, 'devices.yaml')
     
     if not os.path.exists(devices_file):
         error_json(f"devices.yaml not found at {devices_file}")
@@ -5362,10 +5362,10 @@ FILE_DEPLOY_MAP = {
     ]
 }
 
-BASE_STATE_FILE = '/etc/lldpq-base-config.sha256'
-ZTP_STATE_FILE = '/etc/lldpq-ztp-disabled'
-HOSTNAME_STATE_FILE = '/etc/lldpq-hostname-target'
-LEGACY_BASE_MARKER = '/etc/lldpq-base-deployed'
+BASE_STATE_FILE = '/etc/nfa-base-config.sha256'
+ZTP_STATE_FILE = '/etc/nfa-ztp-disabled'
+HOSTNAME_STATE_FILE = '/etc/nfa-hostname-target'
+LEGACY_BASE_MARKER = '/etc/nfa-base-deployed'
 
 
 def base_config_manifest(files):
@@ -5423,12 +5423,12 @@ def _deploy_to_device(device, files, disable_ztp):
     except ValueError as exc:
         result['error'] = str(exc)
         return result
-    remote_dir = f'/tmp/lldpq-base-{uuid.uuid4().hex}'
+    remote_dir = f'/tmp/nfa-base-{uuid.uuid4().hex}'
     ssh_opts = ['-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=no', '-o', 'BatchMode=yes']
 
     def ssh_run(command, timeout=30, script_input=None):
         return subprocess.run(
-            ['sudo', '-u', LLDPQ_USER, 'ssh'] + ssh_opts +
+            ['sudo', '-u', NFA_USER, 'ssh'] + ssh_opts +
             [f'{username}@{ip}', command],
             input=script_input, capture_output=True, text=True, timeout=timeout
         )
@@ -5469,7 +5469,7 @@ def _deploy_to_device(device, files, disable_ztp):
         # SCP separates the host and path with ':', so IPv6 (including a
         # collector-local scope) must be bracketed. SSH targets stay bare.
         scp_host = f'[{ip}]' if ':' in ip else ip
-        scp_cmd = ['sudo', '-u', LLDPQ_USER, 'scp'] + ssh_opts + scp_files + [f'{username}@{scp_host}:{remote_dir}/']
+        scp_cmd = ['sudo', '-u', NFA_USER, 'scp'] + ssh_opts + scp_files + [f'{username}@{scp_host}:{remote_dir}/']
         scp_result = subprocess.run(scp_cmd, capture_output=True, text=True, timeout=60)
         if scp_result.returncode != 0:
             cleanup_remote_stage()
@@ -5506,14 +5506,14 @@ def _deploy_to_device(device, files, disable_ztp):
         f"printf '%s\\n' {shlex.quote(manifest)} | sudo tee {BASE_STATE_FILE} >/dev/null",
         f'sudo touch {LEGACY_BASE_MARKER}',
         f"test \"$(sudo cat {BASE_STATE_FILE})\" = {shlex.quote(manifest)}",
-        "echo LLDPQ_BASE_OK",
+        "echo NFA_BASE_OK",
     ])
     if disable_ztp:
         install_commands.extend([
             'sudo ztp -d',
             f"printf '%s\\n' disabled | sudo tee {ZTP_STATE_FILE} >/dev/null",
             f"test \"$(sudo cat {ZTP_STATE_FILE})\" = disabled",
-            'echo LLDPQ_ZTP_OK',
+            'echo NFA_ZTP_OK',
         ])
 
     remote_script = '\n'.join([
@@ -5527,8 +5527,8 @@ def _deploy_to_device(device, files, disable_ztp):
     ]) + '\n'
     try:
         ssh_result = ssh_run('bash -s', timeout=45, script_input=remote_script)
-        base_ok = 'LLDPQ_BASE_OK' in ssh_result.stdout
-        ztp_ok = not disable_ztp or 'LLDPQ_ZTP_OK' in ssh_result.stdout
+        base_ok = 'NFA_BASE_OK' in ssh_result.stdout
+        ztp_ok = not disable_ztp or 'NFA_ZTP_OK' in ssh_result.stdout
         if base_ok:
             result['steps']['files'] = 'success'
             result['steps']['state_write'] = 'success'
@@ -5562,7 +5562,7 @@ def _deploy_to_device(device, files, disable_ztp):
 
 @contextmanager
 def device_mutation_lock(ip):
-    """Serialize all LLDPq configuration mutations for one target IP."""
+    """Serialize all NFA configuration mutations for one target IP."""
     from addressing import normalize_address
     ip = normalize_address(str(ip or ''))
     os.makedirs(DISCOVERY_JOBS_DIR, exist_ok=True)
@@ -5779,7 +5779,7 @@ def publish_provision_root_link(name):
             shlex.quote(relative_target), shlex.quote(link)
         )
         result = subprocess.run(
-            ['sudo', '-u', LLDPQ_USER, 'bash', '-c', command],
+            ['sudo', '-u', NFA_USER, 'bash', '-c', command],
             capture_output=True, timeout=10,
         )
         # The upload transaction trusts this verdict, so confirm the link the
@@ -5859,7 +5859,7 @@ def publish_uploaded_image(stage, destination, filename, expected_size):
                 shlex.quote(source), shlex.quote(snapshot)
             )
             result = subprocess.run(
-                ['sudo', '-u', LLDPQ_USER, 'bash', '-c', command],
+                ['sudo', '-u', NFA_USER, 'bash', '-c', command],
                 capture_output=True, text=True, timeout=10,
             )
             if result.returncode != 0:
@@ -5878,7 +5878,7 @@ def publish_uploaded_image(stage, destination, filename, expected_size):
                 shlex.quote(snapshot), shlex.quote(target)
             )
             result = subprocess.run(
-                ['sudo', '-u', LLDPQ_USER, 'bash', '-c', command],
+                ['sudo', '-u', NFA_USER, 'bash', '-c', command],
                 capture_output=True, text=True, timeout=10,
             )
             if result.returncode != 0:
@@ -5922,7 +5922,7 @@ def publish_uploaded_image(stage, destination, filename, expected_size):
             try:
                 os.chmod(destination, 0o664)
             except PermissionError:
-                # The sudo fallback publishes an lldpq-owned stage that
+                # The sudo fallback publishes an nfa-owned stage that
                 # www-data cannot chmod; the privileged step already set 0664.
                 if stat.S_IMODE(os.stat(destination).st_mode) != 0o664:
                     raise
@@ -5961,7 +5961,7 @@ def publish_uploaded_image(stage, destination, filename, expected_size):
                     os.unlink(legacy_rollback_path)
                 except OSError:
                     subprocess.run(
-                        ['sudo', '-u', LLDPQ_USER, 'rm', '-f', legacy_rollback_path],
+                        ['sudo', '-u', NFA_USER, 'rm', '-f', legacy_rollback_path],
                         capture_output=True, timeout=10,
                     )
 
@@ -6019,13 +6019,13 @@ def get_device_version(device):
             "echo OK; "
             "(grep '^VERSION_ID=' /etc/os-release 2>/dev/null | cut -d= -f2 | tr -d '\"' || grep 'RELEASE' /etc/lsb-release 2>/dev/null | cut -d= -f2 || true); "
             "test -s /etc/nvue.d/startup.yaml && echo STARTUP_OK || echo STARTUP_MISSING; "
-            "test -f /etc/lldpq-base-deployed && echo BASE_DEPLOYED || echo BASE_PENDING; "
-            "test -s /tmp/lldpq-upgrade.operation && printf 'UPGRADE_OPERATION=%s\\n' \"$(cat /tmp/lldpq-upgrade.operation)\" || true; "
-            "test -s /tmp/lldpq-upgrade.exit && printf 'UPGRADE_EXIT=%s\\n' \"$(cat /tmp/lldpq-upgrade.exit)\" || true; "
-            "test -s /tmp/lldpq-upgrade.log && printf 'UPGRADE_LOG=%s\\n' \"$(tail -1 /tmp/lldpq-upgrade.log | tr '\\r\\n' '  ')\" || true"
+            "test -f /etc/nfa-base-deployed && echo BASE_DEPLOYED || echo BASE_PENDING; "
+            "test -s /tmp/nfa-upgrade.operation && printf 'UPGRADE_OPERATION=%s\\n' \"$(cat /tmp/nfa-upgrade.operation)\" || true; "
+            "test -s /tmp/nfa-upgrade.exit && printf 'UPGRADE_EXIT=%s\\n' \"$(cat /tmp/nfa-upgrade.exit)\" || true; "
+            "test -s /tmp/nfa-upgrade.log && printf 'UPGRADE_LOG=%s\\n' \"$(tail -1 /tmp/nfa-upgrade.log | tr '\\r\\n' '  ')\" || true"
         )
         r = subprocess.run(
-            ['sudo', '-u', LLDPQ_USER, 'ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5',
+            ['sudo', '-u', NFA_USER, 'ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5',
              '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null',
              '-o', 'LogLevel=ERROR', f'{username}@{ip}', cmd],
             capture_output=True, text=True, timeout=12
@@ -6064,7 +6064,7 @@ def action_upgrade_candidates():
     devices = []
     data_holder = {}
     # Reuse devices.yaml parsing logic from list-devices without emitting JSON.
-    devices_file = os.path.join(LLDPQ_DIR, 'devices.yaml')
+    devices_file = os.path.join(NFA_DIR, 'devices.yaml')
     if not os.path.exists(devices_file):
         error_json(f"devices.yaml not found at {devices_file}")
     try:
@@ -6126,17 +6126,17 @@ def check_upgrade_image_download(device, image_url):
         f'IMAGE_URL={shlex.quote(image_url)}',
         'curl --globoff --fail --silent --show-error --connect-timeout 5 '
         '--max-time 15 --head -- "$IMAGE_URL" >/dev/null',
-        'echo LLDPQ_HTTP_OK',
+        'echo NFA_HTTP_OK',
     ]) + '\n'
     try:
         result = subprocess.run(
-            ['sudo', '-u', LLDPQ_USER, 'ssh', '-o', 'BatchMode=yes',
+            ['sudo', '-u', NFA_USER, 'ssh', '-o', 'BatchMode=yes',
              '-o', 'ConnectTimeout=8', '-o', 'StrictHostKeyChecking=no',
              '-o', 'UserKnownHostsFile=/dev/null', '-o', 'LogLevel=ERROR',
              f"{device.get('username', 'cumulus')}@{device['ip']}", 'bash -s'],
             input=script, capture_output=True, text=True, timeout=25,
         )
-        if result.returncode == 0 and 'LLDPQ_HTTP_OK' in result.stdout:
+        if result.returncode == 0 and 'NFA_HTTP_OK' in result.stdout:
             return ''
         return (result.stderr or result.stdout or 'HTTP check failed').strip()[-300:]
     except Exception as exc:
@@ -6161,13 +6161,13 @@ def check_upgrade_management_recovery(device, operation_id='', image_url='', ztp
         ) + '\n'
         script += '\n'.join([
             'OPERATION_ID=' + shlex.quote(operation_id),
-            'current_operation="$(sudo cat /tmp/lldpq-upgrade.operation 2>/dev/null || true)"',
+            'current_operation="$(sudo cat /tmp/nfa-upgrade.operation 2>/dev/null || true)"',
             'if [ "$current_operation" = "$OPERATION_ID" ]; then',
-            "  if pgrep -f '/usr/cumulus/bin/onie-install' >/dev/null 2>&1 || [ -s /tmp/lldpq-upgrade.exit ]; then",
-            '    echo LLDPQ_UPGRADE_ALREADY_STARTED; exit 0',
+            "  if pgrep -f '/usr/cumulus/bin/onie-install' >/dev/null 2>&1 || [ -s /tmp/nfa-upgrade.exit ]; then",
+            '    echo NFA_UPGRADE_ALREADY_STARTED; exit 0',
             '  fi',
             "elif pgrep -f '/usr/cumulus/bin/onie-install' >/dev/null 2>&1; then",
-            '  echo "another LLDPq upgrade operation is already running" >&2; exit 75',
+            '  echo "another NFA upgrade operation is already running" >&2; exit 75',
             'fi',
             'for resource in ' + shlex.quote(image_url) + ' ' + shlex.quote(ztp_url) + '; do',
             '  curl --globoff --fail --silent --show-error --connect-timeout 5 --max-time 10 --head -- "$resource" >/dev/null',
@@ -6180,16 +6180,16 @@ def check_upgrade_management_recovery(device, operation_id='', image_url='', ztp
     script += probe_shell()
     try:
         result = subprocess.run(
-            ['sudo', '-u', LLDPQ_USER, 'ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8',
+            ['sudo', '-u', NFA_USER, 'ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8',
              '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null',
              '-o', 'LogLevel=ERROR', f"{device.get('username', 'cumulus')}@{device['ip']}", 'bash -s'],
             input=script, capture_output=True, text=True, timeout=55 if operation_id else 30,
         )
         if result.returncode != 0:
             raise ValueError((result.stderr or 'Could not read saved management configuration').strip()[-300:])
-        if operation_id and 'LLDPQ_UPGRADE_ALREADY_STARTED' in result.stdout.splitlines():
+        if operation_id and 'NFA_UPGRADE_ALREADY_STARTED' in result.stdout.splitlines():
             return {'already_started': True}
-        prefix = 'LLDPQ_MGMT_SNAPSHOT='
+        prefix = 'NFA_MGMT_SNAPSHOT='
         lines = [line[len(prefix):] for line in result.stdout.splitlines() if line.startswith(prefix)]
         if len(lines) != 1:
             raise ValueError('Management recovery probe did not return a complete snapshot')
@@ -6291,7 +6291,7 @@ def action_upgrade_precheck():
 def ensure_upgrade_jobs_dir():
     os.makedirs(UPGRADE_JOBS_DIR, exist_ok=True)
     try:
-        subprocess.run(['sudo', 'chown', f'{LLDPQ_USER}:www-data', UPGRADE_JOBS_DIR], capture_output=True, timeout=5)
+        subprocess.run(['sudo', 'chown', f'{NFA_USER}:www-data', UPGRADE_JOBS_DIR], capture_output=True, timeout=5)
         subprocess.run(['sudo', 'chmod', '775', UPGRADE_JOBS_DIR], capture_output=True, timeout=5)
     except Exception:
         pass
@@ -6671,7 +6671,7 @@ def cleanup_upgrade_ztp_artifact(job):
         return True
     except PermissionError:
         result = subprocess.run(
-            ['sudo', '-u', LLDPQ_USER, 'rm', '-f', path],
+            ['sudo', '-u', NFA_USER, 'rm', '-f', path],
             capture_output=True, text=True, timeout=10,
         )
         return result.returncode == 0 and not os.path.lexists(path)
@@ -6804,7 +6804,7 @@ def _start_upgrade_for_device(dev, image_url, ztp_url, operation_id):
     if recovery.get('error'):
         return False, recovery['error'], False
     if recovery.get('already_started'):
-        return True, 'LLDPQ_UPGRADE_ALREADY_STARTED', False
+        return True, 'NFA_UPGRADE_ALREADY_STARTED', False
     expected = recovery.get('expected')
     startup_argument = '/etc/nvue.d/startup.yaml'
     snapshot_env = snapshot_child_cleanup = snapshot_transfer = snapshot_failed_cleanup = ''
@@ -6815,17 +6815,17 @@ def _start_upgrade_for_device(dev, image_url, ztp_url, operation_id):
         # Pin the exact validated bytes: a later manual NVUE save cannot alter
         # the file consumed by the asynchronous installer.
         save_and_guard = ('test -s /etc/nvue.d/startup.yaml\n'
-                          'LLDPQ_STARTUP_FILE="$(\n' + probe_shell(expected, pin=True) + ')"\n' + r'''
+                          'NFA_STARTUP_FILE="$(\n' + probe_shell(expected, pin=True) + ')"\n' + r'''
 cleanup_startup_snapshot() {
-  sudo -n rm -f -- "$LLDPQ_STARTUP_FILE"
-  sudo -n rmdir -- "${LLDPQ_STARTUP_FILE%/*}" 2>/dev/null || true
+  sudo -n rm -f -- "$NFA_STARTUP_FILE"
+  sudo -n rmdir -- "${NFA_STARTUP_FILE%/*}" 2>/dev/null || true
 }
 trap cleanup_startup_snapshot EXIT
-echo LLDPQ_MGMT_GUARD_OK
+echo NFA_MGMT_GUARD_OK
 ''')
-        startup_argument = '"$LLDPQ_STARTUP_FILE"'
-        snapshot_env = ' LLDPQ_STARTUP_FILE="$LLDPQ_STARTUP_FILE"'
-        snapshot_child_cleanup = '  rm -f -- "$LLDPQ_STARTUP_FILE"\n  rmdir -- "${LLDPQ_STARTUP_FILE%/*}" 2>/dev/null || true\n'
+        startup_argument = '"$NFA_STARTUP_FILE"'
+        snapshot_env = ' NFA_STARTUP_FILE="$NFA_STARTUP_FILE"'
+        snapshot_child_cleanup = '  rm -f -- "$NFA_STARTUP_FILE"\n  rmdir -- "${NFA_STARTUP_FILE%/*}" 2>/dev/null || true\n'
         snapshot_transfer = 'trap - EXIT\n'
         snapshot_failed_cleanup = '  cleanup_startup_snapshot\n'
     else:
@@ -6843,20 +6843,20 @@ OPERATION_ID="$3"
 
 # A worker can die after the remote process starts but before local state is
 # committed.  Reusing the persisted operation ID makes that retry idempotent.
-current_operation="$(sudo cat /tmp/lldpq-upgrade.operation 2>/dev/null || true)"
+current_operation="$(sudo cat /tmp/nfa-upgrade.operation 2>/dev/null || true)"
 if [ "$current_operation" != "$OPERATION_ID" ]; then
   if pgrep -f '/usr/cumulus/bin/onie-install' >/dev/null 2>&1; then
-    echo "another LLDPq upgrade operation is already running" >&2
+    echo "another NFA upgrade operation is already running" >&2
     exit 75
   fi
   # Exit/log files belong to the previous operation. Keeping them would make
   # the new ID look "already started" before onie-install is dispatched.
-  sudo rm -f /tmp/lldpq-upgrade.exit /tmp/lldpq-upgrade.log
+  sudo rm -f /tmp/nfa-upgrade.exit /tmp/nfa-upgrade.log
 fi
 if [ "$current_operation" = "$OPERATION_ID" ]; then
   if pgrep -f '/usr/cumulus/bin/onie-install' >/dev/null 2>&1 || \
-     [ -s /tmp/lldpq-upgrade.exit ]; then
-    echo LLDPQ_UPGRADE_ALREADY_STARTED
+     [ -s /tmp/nfa-upgrade.exit ]; then
+    echo NFA_UPGRADE_ALREADY_STARTED
     exit 0
   fi
 fi
@@ -6867,40 +6867,40 @@ for resource in "$IMAGE_URL" "$ZTP_URL"; do
   curl --globoff --fail --silent --show-error --connect-timeout 5 \
     --max-time 10 --head -- "$resource" >/dev/null
 done
-__LLDPQ_SAVE_AND_MANAGEMENT_GUARD__
-sudo rm -f /tmp/lldpq-upgrade.exit /tmp/lldpq-upgrade.log
-printf '%s\n' "$OPERATION_ID" | sudo tee /tmp/lldpq-upgrade.operation >/dev/null
-echo LLDPQ_UPGRADE_DISPATCHING
-sudo -n env IMAGE_URL="$IMAGE_URL" ZTP_URL="$ZTP_URL"__LLDPQ_SNAPSHOT_ENV__ nohup bash -c '
-  /usr/cumulus/bin/onie-install -fa -i "$IMAGE_URL" -z "$ZTP_URL" -t __LLDPQ_STARTUP_ARGUMENT__
+__NFA_SAVE_AND_MANAGEMENT_GUARD__
+sudo rm -f /tmp/nfa-upgrade.exit /tmp/nfa-upgrade.log
+printf '%s\n' "$OPERATION_ID" | sudo tee /tmp/nfa-upgrade.operation >/dev/null
+echo NFA_UPGRADE_DISPATCHING
+sudo -n env IMAGE_URL="$IMAGE_URL" ZTP_URL="$ZTP_URL"__NFA_SNAPSHOT_ENV__ nohup bash -c '
+  /usr/cumulus/bin/onie-install -fa -i "$IMAGE_URL" -z "$ZTP_URL" -t __NFA_STARTUP_ARGUMENT__
   rc=$?
-__LLDPQ_SNAPSHOT_CHILD_CLEANUP__
+__NFA_SNAPSHOT_CHILD_CLEANUP__
   if [ "$rc" -eq 0 ]; then
     reboot
     rc=$?
   fi
-  printf "%s\n" "$rc" >/tmp/lldpq-upgrade.exit
+  printf "%s\n" "$rc" >/tmp/nfa-upgrade.exit
   exit "$rc"
-' >/tmp/lldpq-upgrade.log 2>&1 </dev/null &
+' >/tmp/nfa-upgrade.log 2>&1 </dev/null &
 pid=$!
-__LLDPQ_SNAPSHOT_TRANSFER__
+__NFA_SNAPSHOT_TRANSFER__
 sleep 1
 if ! kill -0 "$pid" 2>/dev/null; then
   wait "$pid" || true
-  tail -20 /tmp/lldpq-upgrade.log 2>/dev/null || true
-__LLDPQ_SNAPSHOT_FAILED_CLEANUP__
+  tail -20 /tmp/nfa-upgrade.log 2>/dev/null || true
+__NFA_SNAPSHOT_FAILED_CLEANUP__
   exit 1
 fi
-echo LLDPQ_UPGRADE_STARTED
-'''.replace('__LLDPQ_SAVE_AND_MANAGEMENT_GUARD__', save_and_guard)
-    remote = remote.replace('__LLDPQ_SNAPSHOT_ENV__', snapshot_env)
-    remote = remote.replace('__LLDPQ_STARTUP_ARGUMENT__', startup_argument)
-    remote = remote.replace('__LLDPQ_SNAPSHOT_CHILD_CLEANUP__', snapshot_child_cleanup)
-    remote = remote.replace('__LLDPQ_SNAPSHOT_TRANSFER__', snapshot_transfer)
-    remote = remote.replace('__LLDPQ_SNAPSHOT_FAILED_CLEANUP__', snapshot_failed_cleanup)
+echo NFA_UPGRADE_STARTED
+'''.replace('__NFA_SAVE_AND_MANAGEMENT_GUARD__', save_and_guard)
+    remote = remote.replace('__NFA_SNAPSHOT_ENV__', snapshot_env)
+    remote = remote.replace('__NFA_STARTUP_ARGUMENT__', startup_argument)
+    remote = remote.replace('__NFA_SNAPSHOT_CHILD_CLEANUP__', snapshot_child_cleanup)
+    remote = remote.replace('__NFA_SNAPSHOT_TRANSFER__', snapshot_transfer)
+    remote = remote.replace('__NFA_SNAPSHOT_FAILED_CLEANUP__', snapshot_failed_cleanup)
     try:
         r = subprocess.run(
-            ['sudo', '-u', LLDPQ_USER, 'ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8',
+            ['sudo', '-u', NFA_USER, 'ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8',
              '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null',
              '-o', 'LogLevel=ERROR', f'{username}@{ip}', 'bash -s --',
              shlex.quote(image_url), shlex.quote(ztp_url), operation_id],
@@ -6913,15 +6913,15 @@ echo LLDPQ_UPGRADE_STARTED
             stdout = stdout.decode('utf-8', 'replace')
         if isinstance(stderr, bytes):
             stderr = stderr.decode('utf-8', 'replace')
-        ambiguous = 'LLDPQ_UPGRADE_DISPATCHING' in stdout
+        ambiguous = 'NFA_UPGRADE_DISPATCHING' in stdout
         detail = (stderr or stdout or 'Upgrade launch timed out').strip()[:300]
         return False, detail, ambiguous
     except Exception as exc:
         return False, str(exc)[:300], False
     started = (
         r.returncode == 0 and
-        ('LLDPQ_UPGRADE_STARTED' in r.stdout or
-         'LLDPQ_UPGRADE_ALREADY_STARTED' in r.stdout)
+        ('NFA_UPGRADE_STARTED' in r.stdout or
+         'NFA_UPGRADE_ALREADY_STARTED' in r.stdout)
     )
     detail = (r.stderr or r.stdout).strip()[:300]
     # A normal remote non-zero exit is definitive (for example missing ONIE
@@ -6929,7 +6929,7 @@ echo LLDPQ_UPGRADE_STARTED
     # dispatch marker leaves the launch outcome uncertain.
     ambiguous = (
         not started and r.returncode == 255 and
-        'LLDPQ_UPGRADE_DISPATCHING' in r.stdout
+        'NFA_UPGRADE_DISPATCHING' in r.stdout
     )
     return started, detail, ambiguous
 
@@ -6953,29 +6953,29 @@ def _prepare_upgrade_operation(dev, operation_id):
         dev.get('expected_mac', ''), dev.get('expected_serial', '')
     ) + '\n' + r'''
 OPERATION_ID="$1"
-current_operation="$(sudo cat /tmp/lldpq-upgrade.operation 2>/dev/null || true)"
+current_operation="$(sudo cat /tmp/nfa-upgrade.operation 2>/dev/null || true)"
 if [ "$current_operation" != "$OPERATION_ID" ]; then
   if pgrep -f '/usr/cumulus/bin/onie-install' >/dev/null 2>&1; then
-    echo "another LLDPq upgrade operation is already running" >&2
+    echo "another NFA upgrade operation is already running" >&2
     exit 75
   fi
-  sudo rm -f /tmp/lldpq-upgrade.exit /tmp/lldpq-upgrade.log
+  sudo rm -f /tmp/nfa-upgrade.exit /tmp/nfa-upgrade.log
 fi
-printf '%s\n' "$OPERATION_ID" | sudo tee /tmp/lldpq-upgrade.operation >/dev/null
-test "$(sudo cat /tmp/lldpq-upgrade.operation)" = "$OPERATION_ID"
-echo LLDPQ_UPGRADE_PREPARED
+printf '%s\n' "$OPERATION_ID" | sudo tee /tmp/nfa-upgrade.operation >/dev/null
+test "$(sudo cat /tmp/nfa-upgrade.operation)" = "$OPERATION_ID"
+echo NFA_UPGRADE_PREPARED
 '''
     try:
         result = subprocess.run(
             [
-                'sudo', '-u', LLDPQ_USER, 'ssh', '-o', 'BatchMode=yes',
+                'sudo', '-u', NFA_USER, 'ssh', '-o', 'BatchMode=yes',
                 '-o', 'ConnectTimeout=8', '-o', 'StrictHostKeyChecking=no',
                 '-o', 'UserKnownHostsFile=/dev/null', '-o', 'LogLevel=ERROR',
                 f'{username}@{ip}', 'bash -s --', operation_id,
             ],
             input=remote, capture_output=True, text=True, timeout=20,
         )
-        ok = result.returncode == 0 and 'LLDPQ_UPGRADE_PREPARED' in result.stdout
+        ok = result.returncode == 0 and 'NFA_UPGRADE_PREPARED' in result.stdout
         return ok, (result.stderr or result.stdout).strip()[:300]
     except Exception as exc:
         return False, str(exc)[:300]
@@ -7466,7 +7466,7 @@ def _publish_symlink(path, target):
             shlex.quote(target), shlex.quote(path)
         )
         result = subprocess.run(
-            ['sudo', '-u', LLDPQ_USER, 'bash', '-c', command],
+            ['sudo', '-u', NFA_USER, 'bash', '-c', command],
             capture_output=True, text=True, timeout=10,
         )
         return result.returncode == 0 and os.path.islink(path) and \
@@ -7483,7 +7483,7 @@ def restore_onie_aliases(snapshot):
                         os.unlink(path)
                     except PermissionError:
                         result = subprocess.run(
-                            ['sudo', '-u', LLDPQ_USER, 'rm', '-f', path],
+                            ['sudo', '-u', NFA_USER, 'rm', '-f', path],
                             capture_output=True, text=True, timeout=10,
                         )
                         if result.returncode != 0 or os.path.lexists(path):
@@ -7540,7 +7540,7 @@ def ensure_onie_symlinks(image_name):
                     shlex.quote(image_name), shlex.quote(link)
                 )
                 rc = subprocess.run(
-                    ['sudo', '-u', LLDPQ_USER, 'bash', '-c', command],
+                    ['sudo', '-u', NFA_USER, 'bash', '-c', command],
                     capture_output=True, timeout=10,
                 )
                 if rc.returncode == 0 and publish_provision_root_link(n):
@@ -7557,7 +7557,7 @@ def ensure_onie_symlinks(image_name):
             # www-data may not own the web root -> create via the service user (bash is whitelisted)
             command = 'ln -sfn -- %s %s' % (shlex.quote(image_name), shlex.quote(link))
             rc = subprocess.run(
-                ['sudo', '-u', LLDPQ_USER, 'bash', '-c', command],
+                ['sudo', '-u', NFA_USER, 'bash', '-c', command],
                 capture_output=True, timeout=10,
             )
             if rc.returncode == 0:
@@ -7604,8 +7604,8 @@ def render_upgrade_preserve_hook(public_key, password, target_release, server_ip
     """Build the entire supported post-install program; site script code is never copied.
 
     hashed=True renders hook version 2: the Quick Settings line carried a crypt
-    hash, applied with "chpasswd -e". Version 1 (a clear-text password from a
-    script saved by an earlier release) stays byte-for-byte what 4.2 pinned.
+    hash, applied with "chpasswd -e". Version 1 handles clear-text input.
+    Keep each NFA hook format byte-stable for jobs that pin the rendered file.
     """
     from addressing import normalize_server_ref
     server_ip = normalize_server_ref(server_ip)
@@ -7630,7 +7630,7 @@ def render_upgrade_preserve_hook(public_key, password, target_release, server_ip
         version, set_password = '1', '"cumulus:$CUMULUS_PASSWORD" | chpasswd'
     return '''#!/bin/bash
 # CUMULUS-AUTOPROVISIONING
-# LLDPQ_UPGRADE_HOOK_VERSION=''' + version + '''
+# NFA_UPGRADE_HOOK_VERSION=''' + version + '''
 # Upgrade only: the installer restores the saved NVUE startup.yaml.
 # Only literal access settings are copied from the site's ZTP Quick Settings.
 ''' + settings + r'''
@@ -7701,9 +7701,9 @@ def validate_upgrade_preserve_hook_content(content):
     """Reject old provisioning hooks and modified/custom programs before dispatch."""
     # Version 2 carries a crypt hash for "chpasswd -e"; version 1 is the
     # clear-text form pinned by jobs that started from an older saved script.
-    hashed = isinstance(content, str) and '\n# LLDPQ_UPGRADE_HOOK_VERSION=2\n' in content
+    hashed = isinstance(content, str) and '\n# NFA_UPGRADE_HOOK_VERSION=2\n' in content
     if not isinstance(content, str) or not (
-            hashed or '\n# LLDPQ_UPGRADE_HOOK_VERSION=1\n' in content):
+            hashed or '\n# NFA_UPGRADE_HOOK_VERSION=1\n' in content):
         raise ValueError('Pinned upgrade hook predates config preservation; start a new upgrade job')
     secret = 'CUMULUS_PASSWORD_HASH' if hashed else 'CUMULUS_PASSWORD'
     actual = {name: upgrade_literal_assignment(content, name) for name in (
@@ -8112,13 +8112,13 @@ def action_upgrade_cancel():
 
 # ======================== SSH KEY ========================
 
-DEFAULT_CONFIG_LOCK_FILE = '/etc/lldpq.conf.lock'
-DEFAULT_SSH_KEY_LOCK_FILE = '/var/lib/lldpq/ssh-key.lock'
+DEFAULT_CONFIG_LOCK_FILE = '/etc/nfa.conf.lock'
+DEFAULT_SSH_KEY_LOCK_FILE = '/var/lib/nfa/ssh-key.lock'
 CONFIG_LOCK_FILE = os.environ.get(
-    'LLDPQ_CONFIG_LOCK_FILE', DEFAULT_CONFIG_LOCK_FILE
+    'NFA_CONFIG_LOCK_FILE', DEFAULT_CONFIG_LOCK_FILE
 )
 SSH_KEY_LOCK_FILE = os.environ.get(
-    'LLDPQ_SSH_KEY_LOCK_FILE', DEFAULT_SSH_KEY_LOCK_FILE
+    'NFA_SSH_KEY_LOCK_FILE', DEFAULT_SSH_KEY_LOCK_FILE
 )
 
 
@@ -8192,7 +8192,7 @@ def _run_key_command(command, *, input_text=None, timeout=15):
 def _as_collector(command, *, input_text=None, timeout=15):
     """Run a checked argv command as the configured collector account."""
     return _run_key_command(
-        ['sudo', '-n', '-u', LLDPQ_USER] + list(command),
+        ['sudo', '-n', '-u', NFA_USER] + list(command),
         input_text=input_text, timeout=timeout,
     )
 
@@ -8214,7 +8214,7 @@ def _validate_private_key_content(private_key):
     if '\x00' in private_key:
         raise RuntimeError('Private key contains NUL bytes')
 
-    with tempfile.TemporaryDirectory(prefix='lldpq-key-validate-') as temp_dir:
+    with tempfile.TemporaryDirectory(prefix='nfa-key-validate-') as temp_dir:
         candidate = os.path.join(temp_dir, 'candidate')
         with open(candidate, 'w', encoding='utf-8', newline='') as handle:
             handle.write(private_key)
@@ -8259,7 +8259,7 @@ def _install_collector_key_pair(private_key, public_key, key_name, ssh_dir=None)
             _validate_private_key_content(private_key)[2]):
         raise RuntimeError('SSH private/public key pair does not match')
 
-    ssh_dir = ssh_dir or os.path.join(os.path.expanduser(f'~{LLDPQ_USER}'), '.ssh')
+    ssh_dir = ssh_dir or os.path.join(os.path.expanduser(f'~{NFA_USER}'), '.ssh')
     private_path = os.path.join(ssh_dir, key_name)
     public_path = private_path + '.pub'
     other_key_name = 'id_rsa' if key_name == 'id_ed25519' else 'id_ed25519'
@@ -8375,7 +8375,7 @@ exit "$rollback_failed"
             _as_collector([
                 '/bin/bash', '-c',
                 'umask 077; mkdir -p -- "$1" && chmod 700 "$1"',
-                'lldpq-key-dir', ssh_dir,
+                'nfa-key-dir', ssh_dir,
             ])
             _as_collector(['/usr/bin/tee', staged_private], input_text=private_key)
             _as_collector(['/usr/bin/tee', staged_public], input_text=public_key)
@@ -8383,7 +8383,7 @@ exit "$rollback_failed"
                 '/bin/bash', '-c',
                 'chmod 600 "$1" && chmod 644 "$2"; '
                 'sync -f "$1" "$2" 2>/dev/null || true',
-                'lldpq-key-stage', staged_private, staged_public,
+                'nfa-key-stage', staged_private, staged_public,
             ])
 
             staged_derived = _as_collector([
@@ -8393,7 +8393,7 @@ exit "$rollback_failed"
                 raise RuntimeError('Staged SSH private/public key pair does not match')
 
             _as_collector([
-                '/bin/bash', '-c', activate_script, 'lldpq-key-activate',
+                '/bin/bash', '-c', activate_script, 'nfa-key-activate',
                 private_path, public_path, other_private_path, other_public_path,
                 staged_private, staged_public, backup_private, backup_public,
                 backup_other_private, backup_other_public,
@@ -8419,7 +8419,7 @@ exit "$rollback_failed"
             if activated:
                 try:
                     _as_collector([
-                        '/bin/bash', '-c', rollback_script, 'lldpq-key-rollback',
+                        '/bin/bash', '-c', rollback_script, 'nfa-key-rollback',
                         private_path, public_path, other_private_path,
                         other_public_path, backup_private, backup_public,
                         backup_other_private, backup_other_public,
@@ -8440,7 +8440,7 @@ exit "$rollback_failed"
 
 def get_ssh_key_info():
     """Return only an installed, readable and matching collector key pair."""
-    home = os.path.expanduser(f'~{LLDPQ_USER}')
+    home = os.path.expanduser(f'~{NFA_USER}')
     for key_type, key_name in [('ed25519', 'id_ed25519'), ('rsa', 'id_rsa')]:
         private_path = os.path.join(home, '.ssh', key_name)
         pub_path = os.path.join(home, '.ssh', f'{key_name}.pub')
@@ -8464,11 +8464,11 @@ def action_get_ssh_key():
 
 def action_generate_ssh_key():
     try:
-        with tempfile.TemporaryDirectory(prefix='lldpq-keygen-') as temp_dir:
+        with tempfile.TemporaryDirectory(prefix='nfa-keygen-') as temp_dir:
             candidate = os.path.join(temp_dir, 'id_ed25519')
             _run_key_command([
                 '/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '',
-                '-f', candidate, '-C', 'lldpq@provision',
+                '-f', candidate, '-C', 'nfa@provision',
             ], timeout=15)
             with open(candidate, encoding='utf-8') as handle:
                 private_key = handle.read()
@@ -8478,12 +8478,12 @@ def action_generate_ssh_key():
         key_type, key_name, derived = _validate_private_key_content(private_key)
         if _public_key_identity(generated_public) != _public_key_identity(derived):
             raise RuntimeError('Generated SSH key pair failed validation')
-        public_key = derived + f' {LLDPQ_USER}@provision\n'
+        public_key = derived + f' {NFA_USER}@provision\n'
         installed_public = _install_collector_key_pair(
             private_key, public_key, key_name,
         )
         pub_path = os.path.join(
-            os.path.expanduser(f'~{LLDPQ_USER}'), '.ssh', key_name + '.pub'
+            os.path.expanduser(f'~{NFA_USER}'), '.ssh', key_name + '.pub'
         )
         result_json({"success": True, "public_key": installed_public,
                      "key_type": key_type, "key_file": pub_path})
@@ -8492,7 +8492,7 @@ def action_generate_ssh_key():
 
 def action_import_ssh_key():
     """Import an existing private key (paste from another server/setup).
-    All file operations run as LLDPQ_USER via sudo to ensure correct ownership.
+    All file operations run as NFA_USER via sudo to ensure correct ownership.
     """
     try:
         data = json.loads(POST_DATA)
@@ -8509,12 +8509,12 @@ def action_import_ssh_key():
 
     try:
         key_type, key_name, derived = _validate_private_key_content(private_key)
-        public_key = derived + f' {LLDPQ_USER}@imported\n'
+        public_key = derived + f' {NFA_USER}@imported\n'
         installed_public = _install_collector_key_pair(
             private_key, public_key, key_name,
         )
         pub_path = os.path.join(
-            os.path.expanduser(f'~{LLDPQ_USER}'), '.ssh', key_name + '.pub'
+            os.path.expanduser(f'~{NFA_USER}'), '.ssh', key_name + '.pub'
         )
         result_json({"success": True, "public_key": installed_public,
                      "key_type": key_type, "key_file": pub_path})
@@ -8700,7 +8700,7 @@ def action_upload_os_image():
             ['sudo', 'mkdir', '-p', PROVISION_UPLOAD_DIR], capture_output=True, timeout=10
         )
         dir_chown_result = subprocess.run(
-            ['sudo', 'chown', f'{LLDPQ_USER}:www-data', PROVISION_UPLOAD_DIR],
+            ['sudo', 'chown', f'{NFA_USER}:www-data', PROVISION_UPLOAD_DIR],
             capture_output=True, timeout=5,
         ) if mkdir_result.returncode == 0 else mkdir_result
         dir_chmod_result = subprocess.run(
@@ -8716,7 +8716,7 @@ def action_upload_os_image():
             ['sudo', 'cp', body_temp_path, stage], capture_output=True, timeout=300
         )
         chown_result = subprocess.run(
-            ['sudo', 'chown', f'{LLDPQ_USER}:www-data', stage], capture_output=True, timeout=5
+            ['sudo', 'chown', f'{NFA_USER}:www-data', stage], capture_output=True, timeout=5
         ) if copy_result.returncode == 0 else copy_result
         chmod_result = subprocess.run(
             ['sudo', 'chmod', '664', stage], capture_output=True, timeout=5
@@ -8894,9 +8894,9 @@ def action_sync_generated_configs():
     """Copy generated configs from Ansible directory to web root."""
     ansible_dir = os.environ.get('ANSIBLE_DIR', '')
     if not ansible_dir:
-        # Try reading from lldpq.conf
+        # Try reading from nfa.conf
         try:
-            with open('/etc/lldpq.conf', 'r') as f:
+            with open('/etc/nfa.conf', 'r') as f:
                 for line in f:
                     if line.strip().startswith('ANSIBLE_DIR='):
                         ansible_dir = line.strip().split('=', 1)[1].strip('"').strip("'")
@@ -8905,7 +8905,7 @@ def action_sync_generated_configs():
             pass
 
     if not ansible_dir:
-        error_json("ANSIBLE_DIR not configured. Set it in /etc/lldpq.conf or configure Ansible directory in install.sh")
+        error_json("ANSIBLE_DIR not configured. Set it in /etc/nfa.conf or configure Ansible directory in install.sh")
 
     src_dir = os.path.join(ansible_dir, 'files', 'generated_config_folder')
     if not os.path.isdir(src_dir):
@@ -9014,7 +9014,7 @@ def deploy_config_to_device(device, server_ip="", config_bytes=None):
                     canonical.get('expected_mac', ''),
                     canonical.get('expected_serial', ''),
                 ),
-                'TMP="$(mktemp /tmp/lldpq-startup.XXXXXX.yaml)"',
+                'TMP="$(mktemp /tmp/nfa-startup.XXXXXX.yaml)"',
                 'cleanup() { rm -f -- "$TMP"; }',
                 'trap cleanup EXIT',
                 *download_commands,
@@ -9022,7 +9022,7 @@ def deploy_config_to_device(device, server_ip="", config_bytes=None):
                 'sudo nv config replace "$TMP"',
                 'sudo nv config apply -y',
                 'sudo nv config save',
-                'echo LLDPQ_CONFIG_OK',
+                'echo NFA_CONFIG_OK',
             ]) + '\n'
             username = resolve_device_ssh_username(
                 hostname=hostname,
@@ -9030,11 +9030,11 @@ def deploy_config_to_device(device, server_ip="", config_bytes=None):
                 explicit=canonical.get('username', '') or device.get('username', ''),
             )
             r = subprocess.run(
-                ['sudo', '-u', LLDPQ_USER, 'ssh'] + ssh_opts +
+                ['sudo', '-u', NFA_USER, 'ssh'] + ssh_opts +
                 [f'{username}@{ip}', 'bash -s'],
                 input=remote_script, capture_output=True, text=True, timeout=120
             )
-        if r.returncode == 0 and 'LLDPQ_CONFIG_OK' in r.stdout:
+        if r.returncode == 0 and 'NFA_CONFIG_OK' in r.stdout:
             return {'ip': ip, 'hostname': hostname, 'success': True, 'message': 'Config applied',
                     'config_sha256': config_sha256}
         detail = (r.stderr or r.stdout or 'Command failed').strip()[-300:]
@@ -9556,7 +9556,7 @@ def action_update_role():
         except ValueError:
             error_json("Invalid IP address")
 
-    devices_file = os.path.join(LLDPQ_DIR, 'devices.yaml')
+    devices_file = os.path.join(NFA_DIR, 'devices.yaml')
     if not os.path.exists(devices_file):
         error_json("devices.yaml not found")
 
@@ -9737,7 +9737,7 @@ def action_rebuild_devices_yaml():
         result_json({'success': False, 'error_code': 'inventory_conflict',
                      'error': 'Inventory changed on the server. Reload before rebuilding.',
                      'revision': initial_revision})
-    devices_file = os.path.join(LLDPQ_DIR, 'devices.yaml')
+    devices_file = os.path.join(NFA_DIR, 'devices.yaml')
     
     # Read existing file to preserve defaults, endpoint_hosts, and header
     defaults_username = 'cumulus'
@@ -9855,7 +9855,7 @@ def action_list_roles():
     """List all unique roles from devices.yaml for dropdown population."""
     roles = set()
     try:
-        devices_file = os.path.join(LLDPQ_DIR, 'devices.yaml')
+        devices_file = os.path.join(NFA_DIR, 'devices.yaml')
         if os.path.exists(devices_file):
             import yaml
             with open(devices_file, 'r') as f:
@@ -9892,9 +9892,9 @@ def action_list_roles():
 # ======================== HANDOVER TRACKING ========================
 
 def _load_tracking_support():
-    """Load the lifecycle helper from the configured LLDPq installation."""
-    if LLDPQ_DIR not in sys.path:
-        sys.path.insert(0, LLDPQ_DIR)
+    """Load the lifecycle helper from the configured NFA installation."""
+    if NFA_DIR not in sys.path:
+        sys.path.insert(0, NFA_DIR)
     try:
         from tracking_config import (
             TrackingConfigError,
@@ -9932,8 +9932,8 @@ def action_get_tracking():
         })
     try:
         payload = get_tracking_payload(
-            os.path.join(LLDPQ_DIR, 'devices.yaml'),
-            os.path.join(LLDPQ_DIR, 'tracking.yaml'),
+            os.path.join(NFA_DIR, 'devices.yaml'),
+            os.path.join(NFA_DIR, 'tracking.yaml'),
         )
         result_json(payload)
     except TrackingValidationError as exc:
@@ -9957,33 +9957,33 @@ def action_get_tracking():
 
 
 def _save_tracking_as_collector(request):
-    """Run the atomic writer as LLDPQ_USER, which owns the 0750 config dir."""
-    if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9._-]*[$]?', LLDPQ_USER):
-        raise RuntimeError('Configured LLDPq service user is invalid')
-    helper = os.path.join(LLDPQ_DIR, 'tracking_config.py')
+    """Run the atomic writer as NFA_USER, which owns the 0750 config dir."""
+    if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9._-]*[$]?', NFA_USER):
+        raise RuntimeError('Configured NFA service user is invalid')
+    helper = os.path.join(NFA_DIR, 'tracking_config.py')
     if not os.path.isfile(helper):
         raise RuntimeError('Tracking API support is unavailable')
     helper_arguments = [
         sys.executable,
         helper,
         'save-json',
-        '--devices', os.path.join(LLDPQ_DIR, 'devices.yaml'),
-        '--tracking', os.path.join(LLDPQ_DIR, 'tracking.yaml'),
-        '--changed-by', os.environ.get('LLDPQ_AUTH_USER', ''),
+        '--devices', os.path.join(NFA_DIR, 'devices.yaml'),
+        '--tracking', os.path.join(NFA_DIR, 'tracking.yaml'),
+        '--changed-by', os.environ.get('NFA_AUTH_USER', ''),
         '--file-group', 'www-data',
     ]
     try:
-        service_account = pwd.getpwnam(LLDPQ_USER)
+        service_account = pwd.getpwnam(NFA_USER)
     except KeyError as exc:
-        raise RuntimeError('Configured LLDPq service user is unavailable') from exc
+        raise RuntimeError('Configured NFA service user is unavailable') from exc
     if os.geteuid() == service_account.pw_uid:
         command = helper_arguments
     else:
-        # Native installs intentionally keep LLDPQ_DIR at 0750.  The existing
-        # sudoers policy permits this fixed bash launcher as LLDPQ_USER; all
+        # Native installs intentionally keep NFA_DIR at 0750.  The existing
+        # sudoers policy permits this fixed bash launcher as NFA_USER; all
         # variable values remain positional argv and are never shell-expanded.
         command = [
-            'sudo', '-n', '-H', '-u', LLDPQ_USER,
+            'sudo', '-n', '-H', '-u', NFA_USER,
             '/usr/bin/bash', '-c', 'exec "$@"', '--',
         ] + helper_arguments
     try:

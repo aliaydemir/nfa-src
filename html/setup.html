@@ -2,8 +2,8 @@
 <html>
 <head>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="shortcut icon" href="/png/favicon.ico">
-    <title>..::LLDPQ:: Setup</title>
+    <link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
+    <title>NFA Setup</title>
     <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
     <script src="/css/auth.js"></script>
     <link rel="stylesheet" href="/css/bmc.css?v=20261021-2">
@@ -167,7 +167,7 @@
                 <!-- Step 1: devices.yaml -->
                 <div class="su-panel" data-step-key="devices">
                     <h2>1. Inventory <span class="p-file">devices.yaml</span></h2>
-                    <p class="p-desc">Define every switch LLDPq should reach: management IPs (or hostnames), the default login username, and optional roles/groups. This is the source for collection, assets, key distribution and analysis.</p>
+                    <p class="p-desc">Define every switch NFA should reach: management IPs (or hostnames), the default login username, and optional roles/groups. This is the source for collection, assets, key distribution and analysis.</p>
                     <div class="p-toolbar">
                         <button class="btn secondary" onclick="document.getElementById('up-devices').click()" title="Upload from your computer"><svg viewBox="0 0 24 24"><use href="#i-upload"/></svg>Upload</button>
                         <input type="file" id="up-devices" style="display:none" onchange="uploadFile('devices', this)">
@@ -193,8 +193,8 @@
                         <textarea id="key-pub" class="su-ta key-pub" readonly spellcheck="false" placeholder="(no key yet — Generate or Import below)"></textarea>
                         <div class="p-toolbar">
                             <button class="btn secondary" onclick="copyKey()">Copy</button>
-                            <button class="btn secondary" onclick="downloadKey()" title="Download the PRIVATE key to back up / migrate LLDPq to another host">Backup key</button>
-                            <button class="btn secondary" onclick="document.getElementById('up-key').click()" title="Upload a private key file (e.g. from a previous LLDPq install)">Upload key&hellip;</button>
+                            <button class="btn secondary" onclick="downloadKey()" title="Download the PRIVATE key to back up / migrate NFA to another host">Backup key</button>
+                            <button class="btn secondary" onclick="document.getElementById('up-key').click()" title="Upload a private key file (e.g. from a previous NFA install)">Upload key&hellip;</button>
                             <input type="file" id="up-key" style="display:none" onchange="uploadKey(this)">
                             <button class="btn secondary" id="gen-btn" onclick="generateKey()">Generate</button>
                             <button class="btn secondary" onclick="toggleImport()">Import&hellip;</button>
@@ -274,7 +274,7 @@
                 <!-- Step 5: display-aliases.json -->
                 <div class="su-panel" data-step-key="aliases">
                     <h2>5. Display Aliases <span class="p-file">display-aliases.json</span></h2>
-                    <p class="p-desc">Map canonical device and interface names to the P2P / field labels shown in LLDPq. Aliases are display-only: collected source data and topology validation are not changed. This step is optional and can be revisited after discovery.</p>
+                    <p class="p-desc">Map canonical device and interface names to the P2P / field labels shown in NFA. Aliases are display-only: collected source data and topology validation are not changed. This step is optional and can be revisited after discovery.</p>
                     <div class="p-toolbar">
                         <button class="btn secondary" type="button" onclick="document.getElementById('up-aliases').click()" title="Upload display-aliases.json from your computer"><svg viewBox="0 0 24 24"><use href="#i-upload"/></svg>Upload</button>
                         <input type="file" id="up-aliases" accept=".json,application/json" style="display:none" onchange="uploadAliases(this)">
@@ -309,7 +309,7 @@
                 <!-- Step 6: Integrate Ansible -->
                 <div class="su-panel" data-step-key="ansible">
                     <h2>6. Integrate Ansible <span class="p-file">optional</span></h2>
-                    <p class="p-desc">LLDPq can read your Ansible inventory to power the <strong>Ansible</strong> menu (VLAN Report, VRF Report, Fabric Exit/Config/Editor/Deploy). If you don't use Ansible, disable it here and those menu items disappear.</p>
+                    <p class="p-desc">NFA can read your Ansible inventory to power the <strong>Ansible</strong> menu (VLAN Report, VRF Report, Fabric Exit/Config/Editor/Deploy). If you don't use Ansible, disable it here and those menu items disappear.</p>
                     <div class="key-card">
                         <div class="key-row"><span class="k">Status</span><span id="ans-state" class="badge gray">checking&hellip;</span></div>
                         <div class="key-row"><span class="k">Directory</span><span id="ans-path" class="mono">&mdash;</span></div>
@@ -326,25 +326,25 @@
                     <p class="p-desc" style="color:#888;">After saving, reload the app (or switch pages) to see the left menu update.</p>
                 </div>
 
-                <!-- Step 8: Run LLDPq -->
+                <!-- Step 8: Run NFA -->
                 <div class="su-panel" data-step-key="run">
-                    <h2>8. Run LLDPq</h2>
-                    <p class="p-desc">Run the full collection pipeline now (<code>lldpq -</code>: assets &rarr; LLDP check &rarr; monitor &rarr; fabric scan &rarr; alerts) and watch the live output. When it finishes, the Fabric, LLDP and Analysis pages are populated. It also runs automatically on the schedule below.</p>
+                    <h2>8. Run NFA</h2>
+                    <p class="p-desc">Run the full collection pipeline now (<code>nfa -</code>: assets &rarr; LLDP check &rarr; monitor &rarr; fabric scan &rarr; alerts) and watch the live output. When it finishes, the Fabric, LLDP and Analysis pages are populated. It also runs automatically on the schedule below.</p>
 
                     <div class="p-toolbar">
-                        <button class="btn primary" id="run-btn" onclick="runLLDPq()"><svg viewBox="0 0 24 24"><path d="M8,5.14V19.14L19,12.14L8,5.14Z"/></svg>Run LLDPq</button>
+                        <button class="btn primary" id="run-btn" onclick="runNFA()"><svg viewBox="0 0 24 24"><path d="M8,5.14V19.14L19,12.14L8,5.14Z"/></svg>Run NFA</button>
                         <div class="spacer"></div>
                         <button class="btn secondary" onclick="location.href='start.html'">Open Fabric</button>
                     </div>
                     <div class="status info" id="run-status"></div>
-                    <pre id="run-output" class="run-output">Click "Run LLDPq" to start a collection and stream the output here&hellip;</pre>
+                    <pre id="run-output" class="run-output">Click "Run NFA" to start a collection and stream the output here&hellip;</pre>
 
                     <div class="sched-card" style="margin-top:16px;">
                         <div class="key-row"><span class="k">Dashboard instance name</span></div>
-                        <label class="key-lbl" for="lldpq-hostname">Displayed above the main dashboard logo (does not change the operating-system hostname):</label>
-                        <input type="text" id="lldpq-hostname" class="sched-sel"
+                        <label class="key-lbl" for="nfa-hostname">Displayed above the main dashboard logo (does not change the operating-system hostname):</label>
+                        <input type="text" id="nfa-hostname" class="sched-sel"
                                style="width:100%; min-width:0;" maxlength="64"
-                               value="lldpq" autocomplete="off" spellcheck="false"
+                               value="nfa" autocomplete="off" spellcheck="false"
                                pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
                                onkeydown="if(event.key==='Enter'){event.preventDefault();saveHostname();}">
                         <div class="p-toolbar" style="margin-top:10px;">
@@ -355,8 +355,8 @@
 
                     <div class="sched-card">
                         <div class="key-row">
-                            <span class="k">Auto-run LLDPq (collection)</span>
-                            <select id="sched-lldpq" class="sched-sel">
+                            <span class="k">Auto-run NFA (collection)</span>
+                            <select id="sched-nfa" class="sched-sel">
                                 <option value="5">every 5 minutes</option>
                                 <option value="10" selected>every 10 minutes</option>
                                 <option value="15">every 15 minutes</option>
@@ -406,7 +406,7 @@
                             <label style="display:flex;align-items:center;gap:6px;color:#d4d4d4;font-size:13px;cursor:pointer;"><input type="checkbox" id="co-skip-fabric-check" style="width:15px;height:15px;accent-color:#76b900;"> Skip fabric check</label>
                             <label style="display:flex;align-items:center;gap:6px;color:#d4d4d4;font-size:13px;cursor:pointer;"><input type="checkbox" id="co-skip-predictive" style="width:15px;height:15px;accent-color:#76b900;"> Skip predictive analysis</label>
                         </div>
-                        <label class="key-lbl" style="margin-top:12px;">Pipeline stages &mdash; skip whole steps of the scheduled lldpq run:</label>
+                        <label class="key-lbl" style="margin-top:12px;">Pipeline stages &mdash; skip whole steps of the scheduled NFA run:</label>
                         <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:6px 16px;">
                             <label style="display:flex;align-items:center;gap:6px;color:#d4d4d4;font-size:13px;cursor:pointer;"><input type="checkbox" id="co-skip-assets" style="width:15px;height:15px;accent-color:#76b900;"> Skip assets</label>
                             <label style="display:flex;align-items:center;gap:6px;color:#ffb74d;font-size:13px;cursor:pointer;"><input type="checkbox" id="co-skip-lldp" style="width:15px;height:15px;accent-color:#f44336;"> Skip LLDP check</label>
@@ -447,39 +447,39 @@
 
                 </div>
 
-                <!-- Step 11: Update LLDPq -->
+                <!-- Step 11: Update NFA -->
                 <div class="su-panel" data-step-key="update">
-                    <h2>11. Update LLDPq</h2>
-                    <p class="p-desc">Pull the latest LLDPq and reinstall. Configs, keys and monitoring data are preserved across the update.</p>
+                    <h2>11. Update NFA</h2>
+                    <p class="p-desc">Pull the latest NFA and reinstall. Configs, keys and monitoring data are preserved across the update.</p>
 
                     <!-- Docker deployments: a container can't replace its own image — update on the host. -->
                     <div id="update-docker" style="display:none;">
-                        <div class="note">This is a <strong>Docker</strong> deployment. A container can't replace its own image, so update on the <strong>host</strong> that runs the container, with the steps under <strong>Updating</strong> in <a href="https://github.com/aliaydemir/lldpq-src/blob/main/DOCKER.md#updating" target="_blank" rel="noopener" style="color:#76b900;">DOCKER.md</a>. For a <strong>Compose</strong> deployment the short form is:</div>
-                        <pre id="docker-cmd" class="run-output" style="height:auto; min-height:0; padding:14px;">curl -fsSL https://aliaydemir.com/lldpq-amd64.tar.gz | gunzip | docker load &amp;&amp; docker compose up -d</pre>
+                        <div class="note">This is a <strong>Docker</strong> deployment. A container can't replace its own image, so update on the <strong>host</strong> that runs the container, with the steps under <strong>Updating</strong> in <a href="https://github.com/aliaydemir/nfa-src/blob/main/DOCKER.md#updating" target="_blank" rel="noopener" style="color:#76b900;">DOCKER.md</a>. Build the image on a machine with the target CPU architecture using <code>./docker/docker-build.sh</code> from a reviewed NFA checkout. Transfer the archive and checksum to the host and verify the checksum. For a <strong>Compose</strong> deployment, place the archive in your Compose directory and run</div>
+                        <pre id="docker-cmd" class="run-output" style="height:auto; min-height:0; padding:14px;">docker load -i nfa-amd64.tar.gz &amp;&amp; docker compose up -d</pre>
                         <div class="p-toolbar">
                             <button class="btn secondary" onclick="copyDockerCmd(this)"><svg viewBox="0 0 24 24"><path d="M19,21H8V7H19M19,5H8A2,2 0 0,0 6,7V21A2,2 0 0,0 8,23H19A2,2 0 0,0 21,21V7A2,2 0 0,0 19,5M16,1H4A2,2 0 0,0 2,3V17H4V3H16V1Z"/></svg>Copy command</button>
                         </div>
-                        <p class="p-desc">Compose only: loads the new image and recreates the service; named volumes (config &amp; monitoring data) persist. Run it from the directory containing your <code>docker-compose.yml</code>, with the same environment variables (such as <code>LLDPQ_PORT</code>) used to create it. A container created with <code>docker run</code>, as on a Cumulus switch, is not replaced by this command: the image is loaded and the old container keeps running.</p>
+                        <p class="p-desc">On ARM64 use <code>nfa-arm64.tar.gz</code>. Compose recreates the service with its existing named volumes. Run it from the directory containing your <code>docker-compose.yml</code>, with the same environment variables (such as <code>NFA_PORT</code>) used to create it. A container created with <code>docker run</code>, as on a Cumulus switch, is not replaced by this command: the image is loaded and the old container keeps running.</p>
                     </div>
 
                     <div id="update-bare">
-                    <div class="note">This online update needs <strong>internet access to <code>github.com</code></strong> &mdash; it runs <code>git pull</code> / <code>git clone</code> against the public LLDPq repository. On an air-gapped host (no internet / no GitHub access) this button won&rsquo;t work; use an offline update instead.</div>
-                    <div class="note">Heads up: the update reinstalls and <strong>restarts nginx &amp; fcgiwrap</strong>, so this page briefly disconnects and reconnects &mdash; the update keeps running in the background and the log resumes. Requires the LLDPq service account to have passwordless <code>sudo</code>.</div>
+                    <div class="note">This online update needs <strong>internet access to <code>github.com</code></strong> &mdash; it runs <code>git pull</code> / <code>git clone</code> against the public NFA repository. On an air-gapped host (no internet / no GitHub access) this button won&rsquo;t work; use an offline update instead.</div>
+                    <div class="note">Heads up: the update reinstalls and <strong>restarts nginx &amp; fcgiwrap</strong>, so this page briefly disconnects and reconnects &mdash; the update keeps running in the background and the log resumes. Requires the NFA service account to have passwordless <code>sudo</code>.</div>
                     <label style="display:flex; align-items:center; gap:8px; margin:6px 0 10px; color:#d4d4d4; font-size:13px; cursor:pointer;">
                         <input type="checkbox" id="update-backup" style="width:16px; height:16px; accent-color:#76b900;">
                         Take a full backup (configs / keys / data) before updating
                     </label>
                     <div class="p-toolbar">
-                        <button class="btn primary" id="update-btn" onclick="updateLLDPq()"><svg viewBox="0 0 24 24"><path d="M12,4V1L8,5L12,9V6A6,6 0 0,1 18,12C18,13.57 17.4,15 16.42,16.06L17.84,17.48C19.17,16.07 20,14.13 20,12A8,8 0 0,0 12,4M6.16,7.94L4.74,6.52C3.41,7.93 2.58,9.87 2.58,12A8,8 0 0,0 10.58,20V23L14.58,19L10.58,15V18A6,6 0 0,1 4.58,12C4.58,10.43 5.18,9 6.16,7.94Z"/></svg>Update LLDPq</button>
+                        <button class="btn primary" id="update-btn" onclick="updateNFA()"><svg viewBox="0 0 24 24"><path d="M12,4V1L8,5L12,9V6A6,6 0 0,1 18,12C18,13.57 17.4,15 16.42,16.06L17.84,17.48C19.17,16.07 20,14.13 20,12A8,8 0 0,0 12,4M6.16,7.94L4.74,6.52C3.41,7.93 2.58,9.87 2.58,12A8,8 0 0,0 10.58,20V23L14.58,19L10.58,15V18A6,6 0 0,1 4.58,12C4.58,10.43 5.18,9 6.16,7.94Z"/></svg>Update NFA</button>
                         <div class="spacer"></div>
                     </div>
                     <div class="status info" id="update-status"></div>
-                    <pre id="update-output" class="run-output">Click "Update LLDPq" to git pull + reinstall and stream the output here&hellip;</pre>
+                    <pre id="update-output" class="run-output">Click "Update NFA" to git pull + reinstall and stream the output here&hellip;</pre>
 
                     <details style="margin-top:16px; border-top:1px solid #333; padding-top:12px;">
                         <summary style="cursor:pointer; color:#76b900; font-size:13px; font-weight:600;">No internet on this host? Offline update &raquo;</summary>
                         <div style="margin-top:12px;">
-                            <div class="note">Update without GitHub access. On a machine <strong>with</strong> internet, download <a href="https://aliaydemir.com/lldpq-src.tar.gz" target="_blank" rel="noopener" style="color:#76b900;">lldpq-src.tar.gz</a> and upload it here. It runs <code>install.sh</code> in update mode (no apt/pip/GitHub).</div>
+                            <div class="note">From a reviewed NFA checkout, package the committed revision with <code>git archive --format=tar.gz --prefix=nfa-src/ -o nfa-src.tar.gz HEAD</code>. Transfer <code>nfa-src.tar.gz</code> to your browser workstation and upload it here. The NFA host must already have its runtime dependencies.</div>
                             <label style="display:flex; align-items:center; gap:8px; margin:6px 0 12px; color:#d4d4d4; font-size:13px; cursor:pointer;">
                                 <input type="checkbox" id="offline-backup" style="width:16px; height:16px; accent-color:#76b900;">
                                 Take a full backup (configs / keys / data) before updating
@@ -519,7 +519,7 @@
                         <label class="key-lbl">Webhook URL &mdash; <a href="https://api.slack.com/messaging/webhooks" target="_blank" rel="noopener" style="color:#76b900;">how to create one</a></label>
                         <input type="text" id="nf-webhook" class="sched-sel" style="width:100%;font-family:monospace;" placeholder="https://hooks.slack.com/services/T.../B.../..." autocomplete="off" spellcheck="false">
                         <div class="key-row" style="margin-top:8px;"><span class="k">Channel</span>
-                            <input type="text" id="nf-channel" class="sched-sel" style="width:200px;" placeholder="#lldpq" autocomplete="off" spellcheck="false"></div>
+                            <input type="text" id="nf-channel" class="sched-sel" style="width:200px;" placeholder="#nfa" autocomplete="off" spellcheck="false"></div>
                         <div class="p-toolbar"><button class="btn secondary" onclick="testAlert()"><svg viewBox="0 0 24 24"><path d="M2,21L23,12L2,3V10L17,12L2,14V21Z"/></svg>Send test alert</button><span class="status info" id="nf-test"></span></div>
                     </div>
 
@@ -562,7 +562,7 @@
                 <!-- Step 9: Backup & Restore -->
                 <div class="su-panel" data-step-key="backup">
                     <h2>9. Backup &amp; Restore <span class="p-file">config bundle</span></h2>
-                    <p class="p-desc">Export LLDPq config &mdash; <code>devices.yaml</code>, <code>tracking.yaml</code>, <code>bmc.yaml</code>, <code>topology.dot</code>, <code>topology_config.yaml</code>, <code>notifications.yaml</code>, <code>display-aliases.json</code> &mdash; plus your tunable <strong>settings</strong> (schedules, parallelism, toggles) and (optionally) the collector <strong>SSH key</strong>, as one <code>.tar.gz</code> to migrate LLDPq to another host or keep as a restore point. On restore, settings are merged back <em>by key</em> &mdash; host paths &amp; secrets (e.g. AI key) are never carried or overwritten.</p>
+                    <p class="p-desc">Export NFA config &mdash; <code>devices.yaml</code>, <code>tracking.yaml</code>, <code>bmc.yaml</code>, <code>topology.dot</code>, <code>topology_config.yaml</code>, <code>notifications.yaml</code>, <code>display-aliases.json</code> &mdash; plus your tunable <strong>settings</strong> (schedules, parallelism, toggles) and (optionally) the collector <strong>SSH key</strong>, as one <code>.tar.gz</code> to migrate NFA to another host or keep as a restore point. On restore, settings are merged back <em>by key</em> &mdash; host paths &amp; secrets (e.g. AI key) are never carried or overwritten.</p>
                     <div class="sched-card">
                         <label style="display:flex;align-items:center;gap:8px;color:#d4d4d4;font-size:13px;cursor:pointer;margin-bottom:10px;"><input type="checkbox" id="bk-include-key" checked style="width:16px;height:16px;accent-color:#76b900;"> Include the collector SSH key &mdash; complete set for migration <strong style="color:#ffb74d;">(adds the private key)</strong></label>
                         <div class="p-toolbar">
@@ -576,7 +576,7 @@
                             <input type="file" id="bk-file" accept=".tar.gz,.tgz,application/gzip,application/x-gzip" style="flex:1;min-width:240px;padding:8px;background:#1a1a1a;color:#d4d4d4;border:1px solid #404040;border-radius:6px;font-size:13px;">
                             <button class="btn secondary" id="bk-import-btn" onclick="backupImport()"><svg viewBox="0 0 24 24"><path d="M14,2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V8L14,2M13,13V18H10V13H7L12,8L17,13H13Z"/></svg>Upload &amp; restore</button>
                         </div>
-                        <div class="note">Bundles can contain notification webhooks and, optionally, the collector private key; always store them securely. Restore overwrites the config files (and the SSH key, if present) immediately &mdash; run Step&nbsp;8 (Run LLDPq) afterwards to apply.</div>
+                        <div class="note">Bundles can contain notification webhooks and, optionally, the collector private key; always store them securely. Restore overwrites the config files (and the SSH key, if present) immediately &mdash; run Step&nbsp;8 (Run NFA) afterwards to apply.</div>
                         <div class="status info" id="bk-import-msg"></div>
                     </div>
                 </div>
@@ -584,7 +584,7 @@
                 <!-- Step 10: Maintenance -->
                 <div class="su-panel" data-step-key="maintenance">
                     <h2>10. Maintenance <span class="p-file">disk &amp; cleanup</span></h2>
-                    <p class="p-desc">Disk usage and safe cleanup. Update backups (<code>~/lldpq-backup-*</code>) are created by the online/offline update and can pile up over time.</p>
+                    <p class="p-desc">Disk usage and safe cleanup. Update backups (<code>~/nfa-backup-*</code>) are created by the online/offline update and can pile up over time.</p>
                     <div class="sched-card">
                         <div class="key-row"><span class="k">Disk</span><span id="mt-disk" class="mono">&mdash;</span></div>
                         <div class="key-row"><span class="k">Monitoring data (monitor-results)</span><span id="mt-monitor" class="mono">&mdash;</span></div>
@@ -601,10 +601,10 @@
                 <!-- BMC inventory shares the editor with the BMC page. -->
                 <div class="su-panel" data-step-key="bmc">
                     <h2>BMC Mappings</h2>
-                    <p class="p-desc">Define the expected switch port, MAC address and hostname for each BMC, iDRAC or iLO connection. LLDPq compares these mappings with the MAC tables and port states collected from your inventory switches.</p>
+                    <p class="p-desc">Define the expected switch port, MAC address and hostname for each BMC, iDRAC or iLO connection. NFA compares these mappings with the MAC tables and port states collected from your inventory switches.</p>
                     <div class="key-card">
                         <div class="p-toolbar">
-                            <button class="btn primary" type="button" onclick="LLDPqBMC.openEditor()"><svg viewBox="0 0 24 24"><use href="#i-save"/></svg>Edit Mappings</button>
+                            <button class="btn primary" type="button" onclick="NFABMC.openEditor()"><svg viewBox="0 0 24 24"><use href="#i-save"/></svg>Edit Mappings</button>
                             <a href="bmc.html" class="btn secondary" style="text-decoration:none">View BMC</a>
                         </div>
                         <p class="p-desc" style="margin-bottom:0">Add or edit individual rows, import a CSV, or download the current mappings. This is the same editor available from the BMC page. Enter Switch, Port, Expected-MAC and Hostname. Saved mappings are checked automatically.</p>
@@ -614,8 +614,8 @@
 
                 <!-- Non-numbered Danger Zone: deliberately outside the 11-step wizard. -->
                 <div class="su-panel" data-step-key="uninstall">
-                    <h2>Uninstall LLDPq <span class="p-file" style="color:#ef7770;">danger zone</span></h2>
-                    <p class="p-desc">Remove LLDPq services, scheduled jobs, web files and managed system integration from this host. A dry-run preview is required before the destructive action can be enabled.</p>
+                    <h2>Uninstall NFA <span class="p-file" style="color:#ef7770;">danger zone</span></h2>
+                    <p class="p-desc">Remove NFA services, scheduled jobs, web files and managed system integration from this host. A dry-run preview is required before the destructive action can be enabled.</p>
 
                     <div id="uninstall-env-note" class="note">Verifying that this is a supported native installation&hellip;</div>
                     <div class="p-toolbar" id="uninstall-env-retry-row" style="display:none;">
@@ -623,21 +623,21 @@
                     </div>
 
                     <div id="uninstall-docker" style="display:none;">
-                        <div class="note danger-note"><strong>Browser uninstall is unavailable for Docker deployments.</strong> A container cannot safely remove its host deployment. Stop/remove LLDPq from the host that runs Docker, using the compose project or container management method used to install it.</div>
+                        <div class="note danger-note"><strong>Browser uninstall is unavailable for Docker deployments.</strong> A container cannot safely remove its host deployment. Stop/remove NFA from the host that runs Docker, using the compose project or container management method used to install it.</div>
                     </div>
 
                     <div id="uninstall-native" style="display:none;">
-                        <div class="note danger-note"><strong>This cannot be undone from the browser.</strong> LLDPq&rsquo;s web route is removed during uninstall, so this page is expected to disconnect before it can report a final result. Review the dry run and verify completion over SSH.</div>
+                        <div class="note danger-note"><strong>This cannot be undone from the browser.</strong> NFA&rsquo;s web route is removed during uninstall, so this page is expected to disconnect before it can report a final result. Review the dry run and verify completion over SSH.</div>
 
                         <div class="sched-card danger-card" id="uninstall-options-card">
-                            <label class="key-lbl">LLDPq data</label>
+                            <label class="key-lbl">NFA data</label>
                             <label class="danger-choice">
                                 <input type="radio" name="uninstall-data" id="uninstall-keep-data" value="keep" checked>
-                                <span><strong>Keep selected Setup configuration and file-based history (recommended)</strong><small>Preserves five Setup files plus selected results/history. It does not preserve <code>/etc/lldpq.conf</code>, <code>assets.ini</code> or telemetry volumes. The preview lists the exact retained paths.</small></span>
+                                <span><strong>Keep selected Setup configuration and file-based history (recommended)</strong><small>Preserves five Setup files plus selected results/history. It does not preserve <code>/etc/nfa.conf</code>, <code>assets.ini</code> or telemetry volumes. The preview lists the exact retained paths.</small></span>
                             </label>
                             <label class="danger-choice">
                                 <input type="radio" name="uninstall-data" id="uninstall-remove-data" value="remove">
-                                <span><strong>Remove LLDPq-managed configuration and monitoring data</strong><small>Permanently deletes the LLDPq data and configuration listed by the preview. A separate data-loss acknowledgement will be required.</small></span>
+                                <span><strong>Remove NFA-managed configuration and monitoring data</strong><small>Permanently deletes the NFA data and configuration listed by the preview. A separate data-loss acknowledgement will be required.</small></span>
                             </label>
 
                             <details class="danger-advanced">
@@ -645,7 +645,7 @@
                                 <label class="key-lbl" style="margin-top:12px;">Installation source</label>
                                 <label class="danger-choice">
                                     <input type="checkbox" id="uninstall-remove-source">
-                                    <span><strong>Remove the <code>LLDPQ_SRC</code> source checkout</strong><small>Deletes the complete source directory, including any Git history, uncommitted changes and untracked files. The exact verified path and source state are shown by the dry-run preview. This is never selected automatically.</small></span>
+                                    <span><strong>Remove the <code>NFA_SRC</code> source checkout</strong><small>Deletes the complete source directory, including any Git history, uncommitted changes and untracked files. The exact verified path and source state are shown by the dry-run preview. This is never selected automatically.</small></span>
                                 </label>
                                 <label class="key-lbl" style="margin-top:16px;">Host-wide packages</label>
                                 <div class="note danger-note">These packages may be shared by unrelated workloads. They are never selected automatically.</div>
@@ -655,11 +655,11 @@
                                 </label>
                                 <label class="danger-choice">
                                     <input type="checkbox" id="uninstall-remove-dhcp">
-                                    <span><strong>Remove ISC DHCP server and its configuration</strong><small>May interrupt DHCP service for clients unrelated to LLDPq.</small></span>
+                                    <span><strong>Remove ISC DHCP server and its configuration</strong><small>May interrupt DHCP service for clients unrelated to NFA.</small></span>
                                 </label>
                                 <label class="danger-choice">
                                     <input type="checkbox" id="uninstall-remove-docker">
-                                    <span><strong>Remove Docker engine, <code>/var/lib/docker</code> and <code>/var/lib/containerd</code></strong><small>Deletes all host containers, images and volumes, including workloads unrelated to LLDPq.</small></span>
+                                    <span><strong>Remove Docker engine, <code>/var/lib/docker</code> and <code>/var/lib/containerd</code></strong><small>Deletes all host containers, images and volumes, including workloads unrelated to NFA.</small></span>
                                 </label>
                             </details>
 
@@ -677,11 +677,11 @@
                                 <label class="key-lbl">Required acknowledgements</label>
                                 <label class="danger-choice">
                                     <input type="checkbox" id="uninstall-ack-disconnect">
-                                    <span>I understand that LLDPq&rsquo;s web interface will disconnect and the browser may not receive the final result.</span>
+                                    <span>I understand that NFA&rsquo;s web interface will disconnect and the browser may not receive the final result.</span>
                                 </label>
                                 <label class="danger-choice" id="uninstall-ack-data-loss-row" style="display:none;">
                                     <input type="checkbox" id="uninstall-ack-data-loss">
-                                    <span>I understand that the selected LLDPq configuration, monitoring data and/or source checkout will be permanently deleted.</span>
+                                    <span>I understand that the selected NFA configuration, monitoring data and/or source checkout will be permanently deleted.</span>
                                 </label>
                                 <label class="danger-choice" id="uninstall-ack-shared-row" style="display:none;">
                                     <input type="checkbox" id="uninstall-ack-shared-services">
@@ -691,7 +691,7 @@
                                 <label class="key-lbl" for="uninstall-confirm-text">Type <code>UNINSTALL</code> exactly to enable the final action:</label>
                                 <div class="key-input">
                                     <input type="text" id="uninstall-confirm-text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="UNINSTALL">
-                                    <button class="btn danger" type="button" id="uninstall-start-btn" onclick="startUninstall()" disabled><svg viewBox="0 0 24 24"><use href="#i-trash"/></svg>Permanently uninstall LLDPq</button>
+                                    <button class="btn danger" type="button" id="uninstall-start-btn" onclick="startUninstall()" disabled><svg viewBox="0 0 24 24"><use href="#i-trash"/></svg>Permanently uninstall NFA</button>
                                 </div>
                                 <div class="status info" id="uninstall-launch-status"></div>
                             </div>
@@ -718,10 +718,10 @@ const STEPS = [
     { key:'aliases',  label:'Display Aliases',  desc:'P2P / field display names', group:'Optional', optional:true },
     { key:'ansible',  label:'Integrate Ansible', desc:'VLAN/VRF/Fabric reports', optional:true },
     { key:'notifications', label:'Notifications', desc:'Slack alerts — webhook, types, thresholds', optional:true },
-    { key:'run',      label:'Run LLDPq',        desc:'Collect data & validate (live output)', group:'Operate' },
+    { key:'run',      label:'Run NFA',        desc:'Collect data & validate (live output)', group:'Operate' },
     { key:'backup',      label:'Backup & Restore', desc:'Export / import config bundle' },
     { key:'maintenance', label:'Maintenance',      desc:'Disk usage & safe cleanup' },
-    { key:'update',   label:'Update LLDPq',     desc:'git pull + reinstall (live output)' },
+    { key:'update',   label:'Update NFA',     desc:'git pull + reinstall (live output)' },
 ];
 const FILES = {
     devices:  { url:'/edit-devices',  file:'devices.yaml',          ta:'ta-devices',  st:'st-devices',  loaded:false, dirty:false, editVersion:0, loadSeq:0, opSeq:0, revision:null },
@@ -744,7 +744,7 @@ let keySelectedIps = new Set();
 let keyDevicesLoading = false;
 let keyRequestBusy = false;
 let keyDevicesRefreshPending = false;
-let runActive = false;       // an lldpq run is in progress (drives polling)
+let runActive = false;       // an nfa run is in progress (drives polling)
 let runLogShown = false;     // run log fetched once on entering the step
 let runPollTimer = null;
 let runJobId = null;
@@ -786,7 +786,7 @@ let uninstallStatusEpoch = 0;
 const UNINSTALL_STATUS_TIMEOUT_MS = 8000;
 const UNINSTALL_STATUS_MISSING_GRACE_MS = 60000;
 const UNINSTALL_STATUS_MISSING_CONFIRMATIONS = 3;
-const UNINSTALL_JOB_STORAGE_KEY = 'lldpq.setup.uninstall-job.v1';
+const UNINSTALL_JOB_STORAGE_KEY = 'nfa.setup.uninstall-job.v1';
 let aliasesLoaded = false;
 let aliasesDirty = false;
 let aliasesRevision = null;
@@ -804,13 +804,13 @@ let suppressNotifDirty = false;
 
 document.addEventListener('DOMContentLoaded', async () => {
     // Admin-only: hidden from operators in the menu, and refused here too.
-    if (typeof LLDPqAuth === 'undefined') {
+    if (typeof NFAAuth === 'undefined') {
         document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;color:#888;font-family:sans-serif;">Access denied. Authentication is unavailable.</div>';
         return;
     }
-    const ok = await LLDPqAuth.check();
+    const ok = await NFAAuth.check();
     if (!ok) return;
-    if (!LLDPqAuth.isAdmin()) {
+    if (!NFAAuth.isAdmin()) {
         document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;color:#888;font-family:sans-serif;">Access denied. Setup is admin only.</div>';
         return;
     }
@@ -901,8 +901,8 @@ function renderSteps() {
     const mark = document.createElement('div');
     mark.className = 'num'; mark.textContent = '!';
     const copy = document.createElement('div');
-    const label = document.createElement('div'); label.className = 'lbl'; label.textContent = 'Uninstall LLDPq';
-    const desc = document.createElement('div'); desc.className = 'desc'; desc.textContent = 'Remove LLDPq from this host';
+    const label = document.createElement('div'); label.className = 'lbl'; label.textContent = 'Uninstall NFA';
+    const desc = document.createElement('div'); desc.className = 'desc'; desc.textContent = 'Remove NFA from this host';
     copy.append(label, desc); danger.append(mark, copy); c.append(separator, danger);
 }
 
@@ -1022,7 +1022,7 @@ function initDirtyGuards() {
     if (ansInput) ansInput.addEventListener('input', function () { ansibleDirty = true; ansibleEditVersion++; });
     // Run-step cards save via explicit buttons, so their edits are unsaved DOM
     // state the navigation guard would otherwise ignore and silently discard.
-    ['lldpq-hostname', 'sched-lldpq', 'sched-getconf',
+    ['nfa-hostname', 'sched-nfa', 'sched-getconf',
      'par-monitor', 'par-lldp', 'par-assets', 'par-getconfigs',
      'co-skip-optical', 'co-skip-l1', 'co-skip-duplicate', 'co-skip-evpn-mh',
      'co-skip-pfc-ecn', 'co-skip-config-drift', 'co-skip-routes',
@@ -1070,7 +1070,7 @@ function initDirtyGuards() {
 }
 
 function hasUnsavedSetupChanges() {
-    return aliasesDirty || notifDirty || ansibleDirty || runSettingsDirty || (typeof LLDPqBMC !== 'undefined' && LLDPqBMC.hasUnsavedChanges()) || Object.keys(FILES).some(function (key) { return FILES[key].dirty; });
+    return aliasesDirty || notifDirty || ansibleDirty || runSettingsDirty || (typeof NFABMC !== 'undefined' && NFABMC.hasUnsavedChanges()) || Object.keys(FILES).some(function (key) { return FILES[key].dirty; });
 }
 
 function markDone(stepKey, isDone) {
@@ -1541,12 +1541,12 @@ function downloadAliases() {
 
 function publishAliasUpdate(revision) {
     const version = String(revision || 'updated') + ':' + Date.now();
-    try { localStorage.setItem('lldpq_aliases_revision', version); } catch (e) {}
+    try { localStorage.setItem('nfa_aliases_revision', version); } catch (e) {}
     try {
-        const channel = new BroadcastChannel('lldpq-aliases');
+        const channel = new BroadcastChannel('nfa-aliases');
         channel.postMessage({ type:'updated', revision:revision || null }); channel.close();
     } catch (e) {}
-    window.dispatchEvent(new CustomEvent('lldpq-aliases-updated', { detail:{ revision:revision || null } }));
+    window.dispatchEvent(new CustomEvent('nfa-aliases-updated', { detail:{ revision:revision || null } }));
 }
 
 /* ---- Step 2: SSH key info / generate / import / verify ---- */
@@ -1942,15 +1942,15 @@ async function distributeKeys(retryIps) {
     }
 }
 
-/* ---- Step 8: Run LLDPq (lldpq -) with live output ---- */
-async function runLLDPq() {
+/* ---- Step 8: Run NFA (nfa -) with live output ---- */
+async function runNFA() {
     const btn = document.getElementById('run-btn');
     const epoch = ++runPollEpoch;
     runJobId = null;
     if (runPollTimer) { clearTimeout(runPollTimer); runPollTimer = null; }
     btn.disabled = true;
     runActive = true;
-    setStatus('run-status', 'Starting LLDPq\u2026', 'info');
+    setStatus('run-status', 'Starting NFA\u2026', 'info');
     document.getElementById('run-output').textContent = 'Starting\u2026\n';
     try {
         const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'run' }) });
@@ -1967,7 +1967,7 @@ async function runLLDPq() {
     }
 }
 
-// bin/lldpq ends a run on an inventory without devices with this line and
+// bin/nfa ends a run on an inventory without devices with this line and
 // status 0: the run finished, but no page was refreshed.
 const RUN_COLLECTED_NOTHING = /^No devices in .* yet, so nothing was collected\./m;
 
@@ -2007,10 +2007,10 @@ async function pollRunLog(epoch = runPollEpoch) {
                     setStatus('run-status', 'Done \u2713 \u2014 Fabric / LLDP / Analysis pages are now up to date.', 'ok');
                     markDone('run', true);
                 } else if (!Number.isInteger(d.exit_code)) {
-                    setStatus('run-status', 'LLDPq run finished, but its exit status is unavailable \u2014 review the log above.', 'info');
+                    setStatus('run-status', 'NFA run finished, but its exit status is unavailable \u2014 review the log above.', 'info');
                     markDone('run', false);
                 } else {
-                    setStatus('run-status', `LLDPq run failed (exit ${d.exit_code}) \u2014 review the log above.`, 'err');
+                    setStatus('run-status', `NFA run failed (exit ${d.exit_code}) \u2014 review the log above.`, 'err');
                     markDone('run', false);
                 }
                 return;
@@ -2018,7 +2018,7 @@ async function pollRunLog(epoch = runPollEpoch) {
             if (!d.running && (d.log || d.pid_recorded)) {
                 runActive = false;
                 document.getElementById('run-btn').disabled = false;
-                setStatus('run-status', 'LLDPq run was interrupted before an exit status was recorded \u2014 review the log above.', 'err');
+                setStatus('run-status', 'NFA run was interrupted before an exit status was recorded \u2014 review the log above.', 'err');
                 markDone('run', false);
                 return;
             }
@@ -2035,7 +2035,7 @@ async function showRunLog() {
         const d = await r.json().catch(() => ({}));
         if (epoch !== runPollEpoch) return;
         if (!d.success) throw new Error(d.error || 'Run log is temporarily unavailable');
-        // An update replaces the LLDPq tree (and .run.log) but the last-job id
+        // An update replaces the NFA tree (and .run.log) but the last-job id
         // survives in the service state dir. A bare job id with no log, no
         // completion and no PID is not evidence of an interrupted run, so it
         // must not trigger the "interrupted" error or blank the log pane.
@@ -2074,7 +2074,7 @@ async function showRunLog() {
     }
 }
 
-/* ---- Step 11: Update LLDPq (git pull + ./install.sh) with live output ---- */
+/* ---- Step 11: Update NFA (git pull + ./install.sh) with live output ---- */
 function setUpdateButtons(disabled) {
     ['update-btn', 'offline-upload-btn'].forEach(function (id) { const b = document.getElementById(id); if (b) b.disabled = disabled; });
 }
@@ -2136,7 +2136,7 @@ function reloadUpdatedSetup(jobId) {
     }, 700);
 }
 
-async function updateLLDPq() {
+async function updateNFA() {
     const backup = document.getElementById('update-backup').checked;
     const epoch = ++updatePollEpoch;
     updateJobId = null;
@@ -2357,12 +2357,12 @@ async function loadHostname() {
         });
         const d = await r.json().catch(() => ({}));
         if (!d.success) throw new Error(d.error || 'could not read the current name');
-        if (d.hostname) document.getElementById('lldpq-hostname').value = d.hostname;
+        if (d.hostname) document.getElementById('nfa-hostname').value = d.hostname;
         runSettingsDirty = false;
         if (save) save.disabled = false;
         setStatus('hostname-status', '', 'info');
     } catch (e) {
-        // Don't let the hardcoded 'lldpq' default be saved over a real configured
+        // Don't let the hardcoded 'nfa' default be saved over a real configured
         // name: block Save and let re-entering the step retry the load.
         hostnameLoaded = false;
         if (save) save.disabled = true;
@@ -2371,7 +2371,7 @@ async function loadHostname() {
 }
 
 async function saveHostname() {
-    const input = document.getElementById('lldpq-hostname');
+    const input = document.getElementById('nfa-hostname');
     const save = document.getElementById('save-hostname-btn');
     if (save && save.disabled) {
         setStatus('hostname-status', 'Reopen this step to load the current name before saving.', 'err');
@@ -2408,11 +2408,11 @@ async function loadSchedules() {
         const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'get-schedules' }) });
         const d = await r.json().catch(() => ({}));
         if (!d.success) throw new Error(d.error || 'could not read the schedule');
-        const sl = document.getElementById('sched-lldpq');
+        const sl = document.getElementById('sched-nfa');
         const sg = document.getElementById('sched-getconf');
         const custom = [];
-        if (d.lldpq_minutes && sl && [...sl.options].some(o => +o.value === d.lldpq_minutes)) sl.value = String(d.lldpq_minutes);
-        else if (d.lldpq_cron) custom.push('collection "' + d.lldpq_cron + '"');
+        if (d.nfa_minutes && sl && [...sl.options].some(o => +o.value === d.nfa_minutes)) sl.value = String(d.nfa_minutes);
+        else if (d.nfa_cron) custom.push('collection "' + d.nfa_cron + '"');
         if (d.getconf_hours && sg && [...sg.options].some(o => +o.value === d.getconf_hours)) sg.value = String(d.getconf_hours);
         else if (d.getconf_cron) custom.push('get-conf "' + d.getconf_cron + '"');
         runSettingsDirty = false;
@@ -2434,13 +2434,13 @@ async function saveSchedules() {
         setStatus('sched-status', 'Reopen this step to load the current schedule before saving.', 'err');
         return;
     }
-    const mins = parseInt(document.getElementById('sched-lldpq').value, 10);
+    const mins = parseInt(document.getElementById('sched-nfa').value, 10);
     const hours = parseInt(document.getElementById('sched-getconf').value, 10);
     setStatus('sched-status', 'Saving\u2026', 'info');
     try {
-        const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'set-schedules', lldpq_minutes: mins, getconf_hours: hours }) });
+        const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'set-schedules', nfa_minutes: mins, getconf_hours: hours }) });
         const d = await r.json().catch(() => ({}));
-        if (d.success) { runSettingsDirty = false; setStatus('sched-status', 'Saved \u2713  (lldpq: ' + d.lldpq_cron + ', get-conf: ' + d.getconf_cron + ')', 'ok'); }
+        if (d.success) { runSettingsDirty = false; setStatus('sched-status', 'Saved \u2713  (NFA: ' + d.nfa_cron + ', get-conf: ' + d.getconf_cron + ')', 'ok'); }
         else setStatus('sched-status', d.error || 'Save failed', 'err');
     } catch (e) { setStatus('sched-status', 'Save failed: ' + e.message, 'err'); }
 }
@@ -2858,7 +2858,7 @@ async function backupExport(){
         const bin=atob(d.data||''); const arr=new Uint8Array(bin.length);
         for(let i=0;i<bin.length;i++) arr[i]=bin.charCodeAt(i);
         const blob=new Blob([arr],{type:'application/gzip'}); const url=URL.createObjectURL(blob);
-        const a=document.createElement('a'); a.href=url; a.download=d.filename||'lldpq-config.tar.gz';
+        const a=document.createElement('a'); a.href=url; a.download=d.filename||'nfa-config.tar.gz';
         document.body.appendChild(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(url); a.remove();},100);
         const notes=Array.isArray(d.warnings)?d.warnings:[];
         setStatus('bk-export-msg','Downloaded bundle \u2014 store it securely'+(d.has_key?'; it includes the collector private key':'')+' \u2713'+(notes.length?' \u2014 '+notes.join(' '):''),'ok');
@@ -2883,7 +2883,7 @@ async function backupImport(){
             var parts=(d.restored||[]).slice();
             if((d.keys||[]).length) parts.push('SSH key');
             if((d.prefs||[]).length) parts.push('settings ('+d.prefs.length+')');
-            setStatus('bk-import-msg','Restored: '+(parts.join(', ')||'nothing')+' \u2713 \u2014 run Step 8 (Run LLDPq) to apply.','ok');
+            setStatus('bk-import-msg','Restored: '+(parts.join(', ')||'nothing')+' \u2713 \u2014 run Step 8 (Run NFA) to apply.','ok');
             fi.value='';
         }
         else setStatus('bk-import-msg', d.error||'Restore failed','err');
@@ -2904,7 +2904,7 @@ function invalidateSetupCachesAfterRestore(){
     publishAliasUpdate(null);
 }
 
-/* ---- Non-numbered Danger Zone: Uninstall LLDPq ---- */
+/* ---- Non-numbered Danger Zone: Uninstall NFA ---- */
 function persistUninstallJobState(jobId){
     if (!/^[a-f0-9]{32}$/.test(jobId || '')) return false;
     try {
@@ -3228,7 +3228,7 @@ function newUninstallRequestId(){
 
 function markUninstallConnectionLost(message){
     clearUninstallStatusTimer();
-    const text = message || 'LLDPq\u2019s web endpoint is no longer reachable. This is expected after launch, but the browser cannot prove completion. Do not launch again; verify the result over SSH.';
+    const text = message || 'NFA\u2019s web endpoint is no longer reachable. This is expected after launch, but the browser cannot prove completion. Do not launch again; verify the result over SSH.';
     setStatus('uninstall-launch-status', text, 'info');
 }
 
@@ -3299,7 +3299,7 @@ async function startUninstall(){
         setUninstallControlsDisabled(true);
         const output = document.getElementById('uninstall-output');
         output.textContent = typeof d.log === 'string' && d.log ? d.log :
-            'Uninstall accepted. Waiting for the LLDPq web endpoint to close…\n';
+            'Uninstall accepted. Waiting for the NFA web endpoint to close…\n';
         output.scrollTop = output.scrollHeight;
         setStatus('uninstall-launch-status', 'Uninstall accepted. This page is expected to disconnect; do not submit it again. Verify completion over SSH.', 'ok');
         if (typeof d.job_id === 'string' && d.job_id && d.job_id !== requestId) {
@@ -3373,7 +3373,7 @@ async function pollUninstallStatus(epoch){
             clearPersistedUninstallJobState();
             const exitCode = Number.isInteger(d.exit_code) ? d.exit_code :
                 (Number.isInteger(d.exit_status) ? d.exit_status : (d.ok === true ? 0 : null));
-            if (d.ok === true && exitCode === 0) setStatus('uninstall-launch-status', 'LLDPq uninstall completed successfully. This page may stop responding now.', 'ok');
+            if (d.ok === true && exitCode === 0) setStatus('uninstall-launch-status', 'NFA uninstall completed successfully. This page may stop responding now.', 'ok');
             else if (exitCode === 0) setStatus('uninstall-launch-status', 'The uninstall exited with code 0 but the server could not verify a successful terminal state. Inspect the host over SSH.', 'err');
             else if (Number.isInteger(exitCode)) setStatus('uninstall-launch-status', 'Uninstall stopped with exit ' + exitCode + '. Review the log and inspect the host over SSH.', 'err');
             else setStatus('uninstall-launch-status', 'The uninstall stopped without a recorded exit status. Inspect the host over SSH.', 'err');
@@ -3419,7 +3419,7 @@ function disarmPurge(){
 async function purgeBackups(){
     if(!purgeArmed){
         purgeArmed=true; purgeArmedAt=Date.now();
-        setStatus('mt-status','This permanently deletes all ~/lldpq-backup-* directories. Click \u201cConfirm delete\u201d again within 5s to confirm.','err');
+        setStatus('mt-status','This permanently deletes all ~/nfa-backup-* directories. Click \u201cConfirm delete\u201d again within 5s to confirm.','err');
         let left=5;
         purgeButtonLabel('Confirm delete ('+left+'s)');
         purgeCountdownTimer=setInterval(function(){

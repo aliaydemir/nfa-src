@@ -1,4 +1,4 @@
-# OpenTelemetry Collector Configuration for LLDPq
+# OpenTelemetry Collector Configuration for NFA
 # Receives telemetry from Cumulus Linux devices and exports to Prometheus
 
 receivers:

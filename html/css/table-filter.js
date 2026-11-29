@@ -1,4 +1,4 @@
-/* table-filter.js - Excel-style per-column header filters for lldpq tables.
+/* table-filter.js - Excel-style per-column header filters for nfa tables.
  * Auto-attaches to any table containing th.sortable, plus table[data-filterable].
  * Hides rows only via the .tf-hidden class so it composes with page-level
  * filters that use row.style.display. Optional data-filter-label displays an

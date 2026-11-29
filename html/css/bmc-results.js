@@ -3,7 +3,7 @@
     'use strict';
     const api = factory(root);
     if (typeof module === 'object' && module.exports) module.exports = api;
-    else root.LLDPqBMCResults = api;
+    else root.NFABMCResults = api;
 }(typeof window === 'undefined' ? globalThis : window, function (root) {
     'use strict';
     const text = value => value == null ? '' : String(value);
@@ -56,7 +56,7 @@
         return { switches, hosts };
     }
     function displayedRows(table) {
-        return Array.from(table.tBodies[0]?.rows || []).filter(row => row._bmcRow && !row.hidden && row.style.display !== 'none' && !row.classList.contains('tf-hidden') && !row.classList.contains('lldpq-lifecycle-hidden')).map(row => row._bmcRow);
+        return Array.from(table.tBodies[0]?.rows || []).filter(row => row._bmcRow && !row.hidden && row.style.display !== 'none' && !row.classList.contains('tf-hidden') && !row.classList.contains('nfa-lifecycle-hidden')).map(row => row._bmcRow);
     }
 
     // This capture listener is registered before table-filter.js. A funnel
@@ -75,7 +75,7 @@
         const showError = message => { get('bmc-error').textContent = message; get('bmc-error').hidden = !message; };
         get('bmc-run').disabled = true;
         // Older auth.js bundles expose only a global lexical const.
-        const auth = typeof LLDPqAuth !== 'undefined' ? LLDPqAuth : root.LLDPqAuth;
+        const auth = typeof NFAAuth !== 'undefined' ? NFAAuth : root.NFAAuth;
         if (!auth || !await auth.checkWithRetry()) {
             get('bmc-loading').hidden = true;
             showError(auth ? auth.lastCheckMessage() : 'Authentication is unavailable.');
@@ -86,9 +86,9 @@
         let currentSort = { column:-1, descending:false }, pendingRender = null, generation = 0;
         let aliases = aliasMaps(), p2pNamesOn = true, alive = true, aliasChannel = null;
         const aliasGate = requestGate();
-        try { p2pNamesOn = root.localStorage.getItem('lldpq_port_alias_on') !== 'false'; } catch (_) {}
+        try { p2pNamesOn = root.localStorage.getItem('nfa_port_alias_on') !== 'false'; } catch (_) {}
         let scope = 'all', scopeHosts = null;
-        try { scope = root.sessionStorage.getItem('lldpq_tracking_view') || 'all'; } catch (_) {}
+        try { scope = root.sessionStorage.getItem('nfa_tracking_view') || 'all'; } catch (_) {}
         if (!['all','commissioning','handed_over'].includes(scope)) scope = 'all';
         const create = (tag, className, content) => {
             const element = doc.createElement(tag);
@@ -218,19 +218,19 @@
             if (loaded) render();
         }
         function aliasStorageChanged(event) {
-            if (event.key === 'lldpq_port_alias_on') {
+            if (event.key === 'nfa_port_alias_on') {
                 p2pNamesOn = event.newValue !== 'false'; updateP2pToggleUI(); if (loaded) render();
-            } else if (event.key === 'lldpq_aliases_revision') refreshAliases();
+            } else if (event.key === 'nfa_aliases_revision') refreshAliases();
         }
         get('p2p-toggle').addEventListener('click',() => {
             p2pNamesOn = !p2pNamesOn;
-            try { root.localStorage.setItem('lldpq_port_alias_on',String(p2pNamesOn)); } catch (_) {}
+            try { root.localStorage.setItem('nfa_port_alias_on',String(p2pNamesOn)); } catch (_) {}
             updateP2pToggleUI(); if (loaded) render();
         });
         root.addEventListener('storage',aliasStorageChanged);
-        root.addEventListener('lldpq-aliases-updated',refreshAliases);
+        root.addEventListener('nfa-aliases-updated',refreshAliases);
         try {
-            aliasChannel = new root.BroadcastChannel('lldpq-aliases');
+            aliasChannel = new root.BroadcastChannel('nfa-aliases');
             aliasChannel.onmessage = event => { if (event.data?.type === 'updated') refreshAliases(); };
         } catch (_) { /* Storage events remain available. */ }
         updateP2pToggleUI();
@@ -302,7 +302,7 @@
         });
         root.addEventListener('pagehide',() => {
             alive = false; clearTimeout(scanTimer); gate.invalidate(); aliasGate.invalidate(); generation++; pendingRender = null; observer.disconnect(); flushForFilter = null;
-            root.removeEventListener('storage',aliasStorageChanged); root.removeEventListener('lldpq-aliases-updated',refreshAliases); aliasChannel?.close();
+            root.removeEventListener('storage',aliasStorageChanged); root.removeEventListener('nfa-aliases-updated',refreshAliases); aliasChannel?.close();
         });
         root.TableFilter?.attach(table);
         await Promise.all([loadResults(),refreshAliases()]);

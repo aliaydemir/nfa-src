@@ -117,5 +117,5 @@
         return count ? '' : 'Enter a discovery address or range.';
     }
 
-    root.LLDPqIP = { parse, key, compare, isIPv6, discoveryError };
+    root.NFAIP = { parse, key, compare, isIPv6, discoveryError };
 })(globalThis);

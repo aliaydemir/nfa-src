@@ -6,20 +6,20 @@
 # If not running interactively, don't do anything
 [ -z "$PS1" ] && return
 
-# On a Cumulus switch the LLDPq services run inside the management VRF, while
+# On a Cumulus switch the NFA services run inside the management VRF, while
 # a `docker exec` shell starts outside it and cannot reach the devices. Move
-# interactive shells in as well. lldpq-vrf sets LLDPQ_IN_VRF for the shell it
+# interactive shells in as well. nfa-vrf sets NFA_IN_VRF for the shell it
 # starts, so this happens at most once.
-if [ -z "${LLDPQ_IN_VRF:-}" ] && command -v lldpq-vrf >/dev/null 2>&1 &&
-   lldpq-vrf --pending 2>/dev/null && lldpq-vrf true 2>/dev/null; then
+if [ -z "${NFA_IN_VRF:-}" ] && command -v nfa-vrf >/dev/null 2>&1 &&
+   nfa-vrf --pending 2>/dev/null && nfa-vrf true 2>/dev/null; then
     # The new shell stays interactive (and a login shell) whatever stdin is.
-    _lldpq_shell_mode=-i
-    shopt -q login_shell && _lldpq_shell_mode=-il
+    _nfa_shell_mode=-i
+    shopt -q login_shell && _nfa_shell_mode=-il
     if [ -n "${BASH_EXECUTION_STRING+x}" ]; then
         # `bash -ic '<command>'`: take the command and its arguments along.
-        exec lldpq-vrf "$BASH" "$_lldpq_shell_mode" -c "$BASH_EXECUTION_STRING" "$0" "$@"
+        exec nfa-vrf "$BASH" "$_nfa_shell_mode" -c "$BASH_EXECUTION_STRING" "$0" "$@"
     fi
-    exec lldpq-vrf "$BASH" "$_lldpq_shell_mode"
+    exec nfa-vrf "$BASH" "$_nfa_shell_mode"
 fi
 
 # check the window size after each command and, if necessary,
@@ -55,7 +55,7 @@ fi
 #    . /etc/bash_completion
 #  fi
 #fi
-BASE_PS1='\[\e[1;33m\][\[\e[0;31m\]LLDPq\[\e[1;33m\]] \[\e[1;35m\][\[\e[0;33m\]\W\[\e[1;35m\]] '
+BASE_PS1='\[\e[1;33m\][\[\e[0;31m\]NFA\[\e[1;33m\]] \[\e[1;35m\][\[\e[0;33m\]\W\[\e[1;35m\]] '
 
 if [ -f /usr/lib/git-core/git-sh-prompt ]; then
   . /usr/lib/git-core/git-sh-prompt

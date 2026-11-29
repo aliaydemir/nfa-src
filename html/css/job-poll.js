@@ -13,7 +13,7 @@
 (function () {
     'use strict';
 
-    if (window.LLDPqJobPoll) return;
+    if (window.NFAJobPoll) return;
 
     const TOKEN_RE = /^[a-f0-9]{32}$/;
 
@@ -123,7 +123,7 @@
                 const workerStalled = (data.status === 'running' && statusAge > thresholds.runStalledAfterS) ||
                     queueStalled || retryOverdue;
                 if (queueDelayed) {
-                    // lldpq-trigger serializes LLDP and Assets work.  An
+                    // nfa-trigger serializes LLDP and Assets work.  An
                     // earlier request may therefore keep a healthy token
                     // queued for more than two minutes; delay alone is not a
                     // job failure.
@@ -245,5 +245,5 @@
         return { submit, track, dismiss, stopTracking, retrackStored };
     }
 
-    window.LLDPqJobPoll = { create };
+    window.NFAJobPoll = { create };
 }());

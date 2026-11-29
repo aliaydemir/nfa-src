@@ -181,7 +181,7 @@ Fast isolation (operator step from a device shell; Ask-AI cannot run ping): `pin
         ),
         (),
         """### KB rail-topology — rail-optimized symmetry & uplink ratios (SpectrumX / GB300)
-Rail-optimized GPU fabric: every GPU rail (NIC index) attaches to the SAME leaf position across all compute nodes; rails must stay symmetric. lldpq LLDP + speed data makes this checkable.
+Rail-optimized GPU fabric: every GPU rail (NIC index) attaches to the SAME leaf position across all compute nodes; rails must stay symmetric. nfa LLDP + speed data makes this checkable.
 Checkable rules:
 - Rail symmetry: for a given rail/NIC index, every node's link should land on the matching leaf. An outlier node cabled to the wrong leaf breaks rail locality (extra spine hops, congestion). Compare neighbor leaf per rail across nodes.
 - Uplink-count symmetry: every leaf should have the SAME number of spine uplinks, each at the same speed. A leaf short an uplink (or slower) is oversubscribed vs its peers.

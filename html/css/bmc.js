@@ -3,7 +3,7 @@
     'use strict';
     const api = factory(root);
     if (typeof module === 'object' && module.exports) module.exports = api;
-    else root.LLDPqBMC = api;
+    else root.NFABMC = api;
 }(typeof window === 'undefined' ? globalThis : window, function (root) {
     'use strict';
     const COLUMNS = ['switch', 'port', 'expected_mac', 'hostname'];
@@ -138,7 +138,7 @@
                 ...(body === undefined ? {} : { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) })
             });
             if (response.status === 401) {
-                if (typeof LLDPqAuth !== 'undefined') LLDPqAuth.redirectToLogin();
+                if (typeof NFAAuth !== 'undefined') NFAAuth.redirectToLogin();
                 throw new Error('Your session has expired. Sign in again.');
             }
             const data = await response.json();
@@ -315,13 +315,13 @@
         return { isDirty: () => dirty, open: async selected => { focusReturn = root.document.activeElement; overlay.hidden = false; await load(selected); if (!overlay.hidden) closeButton.focus(); } };
     }
     async function openEditor(selected) {
-        if (typeof LLDPqAuth === 'undefined' || !LLDPqAuth.isAdmin()) return;
+        if (typeof NFAAuth === 'undefined' || !NFAAuth.isAdmin()) return;
         if (!editor) editor = createEditor();
         return editor.open(selected);
     }
 
     async function initResults() {
-        return root.LLDPqBMCResults.initResults(root.LLDPqBMC);
+        return root.NFABMCResults.initResults(root.NFABMC);
     }
     return { normalizeMac, parseCSV, toCSV, filterRows, summarize, mapping, statusOf, requestGate, paginate, openEditor, initResults, apiRequest, timestamp, download, hasUnsavedChanges: () => !!editor?.isDirty() };
 }));

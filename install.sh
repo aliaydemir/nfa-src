@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# LLDPq Installation & Update Script
+# NFA Installation & Update Script
 #
 # Copyright (c) 2024-2026 LLDPq Project
 # Licensed under MIT License - see LICENSE file for details
@@ -15,19 +15,19 @@
 #   --enable-telemetry  Enable streaming telemetry support (installs Docker)
 #   --disable-telemetry Disable streaming telemetry support
 #   --replace-dhcp-config
-#                       Replace a pre-existing non-LLDPq dhcpd.conf after
+#                       Replace a pre-existing non-NFA dhcpd.conf after
 #                       validating the replacement and taking a backup
 #
 # ALGORITHM:
 # ┌─────────────────────────────────────────────────────────┐
 # │ 1. Parse arguments (-y, --help, --enable/disable-tele.) │
 # │ 2. Telemetry-only mode? → handle Docker and exit        │
-# │ 3. Initial checks (no sudo wrapper, in lldpq-src dir)   │
-# │ 4. Detect LLDPQ_INSTALL_DIR from /etc/lldpq.conf        │
-# │    or default (~/lldpq for user, /opt/lldpq for root)   │
+# │ 3. Initial checks (no sudo wrapper, in nfa-src dir)   │
+# │ 4. Detect NFA_INSTALL_DIR from /etc/nfa.conf        │
+# │    or default (~/nfa for user, /opt/nfa for root)   │
 # ├──────────────────────────────────────────────────────────┤
 # │ MODE DETECTION:                                          │
-# │ /etc/lldpq.conf exists? ───┬── YES → UPDATE MODE        │
+# │ /etc/nfa.conf exists? ───┬── YES → UPDATE MODE        │
 # │                            └── NO  → FRESH MODE         │
 # │ (User can force clean install → switches to FRESH)       │
 # ├──────────────────────────────────────────────────────────┤
@@ -38,34 +38,34 @@
 # │   • apt install Python requests + ruamel.yaml            │
 # ├──────────────────────────────────────────────────────────┤
 # │ UPDATE MODE ONLY:                                        │
-# │   • Safely parse /etc/lldpq.conf → save existing settings│
+# │   • Safely parse /etc/nfa.conf → save existing settings│
 # │   • Optional full snapshot with --backup                 │
 # │   • Always preserve runtime/config data through update   │
-# │   • Stop running LLDPq processes                         │
+# │   • Stop running NFA processes                         │
 # │   • Preserve user configs + .git to temp dir             │
-# │   • Remove old lldpq directory                           │
+# │   • Remove old nfa directory                           │
 # ├──────────────────────────────────────────────────────────┤
 # │ COMMON (both modes):                                     │
 # │   • Copy etc/* → /etc/        (nginx config)             │
 # │   • Copy html/* → /var/www/html/  (web UI)               │
 # │   • Monaco + js-yaml check (download if missing)         │
 # │   • Copy bin/* → /usr/local/bin/  (CLI tools)            │
-# │   • Copy lldpq/* → $LLDPQ_INSTALL_DIR (core scripts)    │
+# │   • Copy nfa/* → $NFA_INSTALL_DIR (core scripts)    │
 # │   • Restore preserved configs + .git (update only)       │
 # │   • Copy telemetry stack                                 │
 # │   • Set permissions:                                     │
-# │     - Web: $LLDPQ_USER:www-data, 775/664, .sh +x        │
-# │     - LLDPq dir: 750, devices.yaml 664                  │
+# │     - Web: $NFA_USER:www-data, 775/664, .sh +x        │
+# │     - NFA dir: 750, devices.yaml 664                  │
 # │     - ACL for group read inheritance                     │
-# │   • Topology symlinks (lldpq/ → /var/www/html/)          │
+# │   • Topology symlinks (nfa/ → /var/www/html/)          │
 # │   • Ansible directory detection + permissions            │
-# │   • Write /etc/lldpq.conf (all vars + telemetry)         │
+# │   • Write /etc/nfa.conf (all vars + telemetry)         │
 # │   • Sudoers: www-data → SSH/SCP + DHCP/Provision         │
 # │   • DHCP directories + ZTP script placeholder            │
 # │   • Authentication (sessions dir, users file)            │
 # │   • Python packages verify (update only)                 │
 # │   • nginx config + restart + fcgiwrap restart            │
-# │   • Cron jobs (lldpq, get-conf, triggers, git commit)    │
+# │   • Cron jobs (nfa, get-conf, triggers, git commit)    │
 # ├──────────────────────────────────────────────────────────┤
 # │ UPDATE MODE POST:                                        │
 # │   • Restore monitoring data from backup                  │
@@ -89,17 +89,17 @@ export PATH
 set -e
 
 # Root/system services and the web backup/uninstall workflows must never
-# execute copies under LLDPQ_DIR: that tree is intentionally writable by the
+# execute copies under NFA_DIR: that tree is intentionally writable by the
 # service account.
-LLDPQ_BACKUP_IMPORT_HELPER="/usr/local/libexec/lldpq-backup-import.py"
-LLDPQ_AUTH_USERS_HELPER="/usr/local/libexec/lldpq-auth-users.py"
-LLDPQ_AUTH_USERS_SUDOERS="/etc/sudoers.d/www-data-lldpq-auth"
-LLDPQ_UNINSTALL_SCRIPT="/usr/local/libexec/lldpq-uninstall.sh"
-LLDPQ_UNINSTALL_WEB_GATEWAY="/usr/local/libexec/lldpq-uninstall-web.py"
-LLDPQ_UNINSTALL_SUDOERS="/etc/sudoers.d/www-data-lldpq-uninstall"
-LLDPQ_SOURCE_MANIFEST="/etc/lldpq-source.json"
-LLDPQ_LIFECYCLE_LOCK="/etc/lldpq.lifecycle.lock"
-LLDPQ_UNINSTALL_ACTIVE_MARKER="/run/lldpq-uninstall.active"
+NFA_BACKUP_IMPORT_HELPER="/usr/local/libexec/nfa-backup-import.py"
+NFA_AUTH_USERS_HELPER="/usr/local/libexec/nfa-auth-users.py"
+NFA_AUTH_USERS_SUDOERS="/etc/sudoers.d/www-data-nfa-auth"
+NFA_UNINSTALL_SCRIPT="/usr/local/libexec/nfa-uninstall.sh"
+NFA_UNINSTALL_WEB_GATEWAY="/usr/local/libexec/nfa-uninstall-web.py"
+NFA_UNINSTALL_SUDOERS="/etc/sudoers.d/www-data-nfa-uninstall"
+NFA_SOURCE_MANIFEST="/etc/nfa-source.json"
+NFA_LIFECYCLE_LOCK="/etc/nfa.lifecycle.lock"
+NFA_UNINSTALL_ACTIVE_MARKER="/run/nfa-uninstall.active"
 INSTALL_LIFECYCLE_LOCK_FD=""
 
 # Create shared transaction locks without ever following a pre-existing
@@ -143,7 +143,7 @@ PYTHON
 }
 
 acquire_install_lifecycle_lock() {
-    local current_uid temp_acl=false wait_seconds="${LLDPQ_UPDATE_LOCK_TIMEOUT:-600}"
+    local current_uid temp_acl=false wait_seconds="${NFA_UPDATE_LOCK_TIMEOUT:-600}"
     local lock_gid opened_identity path_identity lock_metadata gateway_metadata gateway_parent_metadata
     [[ -z "$INSTALL_LIFECYCLE_LOCK_FD" ]] || return 0
     case "$wait_seconds" in
@@ -154,25 +154,25 @@ acquire_install_lifecycle_lock() {
     # gateway.  Do not recreate it here: an uninstall may have removed the
     # gateway, marker and lock while this installer was entering the wait.
     # Recreating the lock would split the lifecycle transaction.
-    if [[ -L "$LLDPQ_LIFECYCLE_LOCK" || ! -f "$LLDPQ_LIFECYCLE_LOCK" ]]; then
-        echo "[!] LLDPq lifecycle lock disappeared; restart install/update after checking the host" >&2
+    if [[ -L "$NFA_LIFECYCLE_LOCK" || ! -f "$NFA_LIFECYCLE_LOCK" ]]; then
+        echo "[!] NFA lifecycle lock disappeared; restart install/update after checking the host" >&2
         return 1
     fi
     lock_gid=$(getent group www-data 2>/dev/null | awk -F: 'NR == 1 { print $3 }')
     [[ "$lock_gid" =~ ^[0-9]+$ ]] || return 1
     current_uid=$(id -u) || return 1
     if (( current_uid != 0 )); then
-        sudo setfacl -m "u:${current_uid}:rw" "$LLDPQ_LIFECYCLE_LOCK" || return 1
+        sudo setfacl -m "u:${current_uid}:rw" "$NFA_LIFECYCLE_LOCK" || return 1
         temp_acl=true
     fi
-    if ! exec {INSTALL_LIFECYCLE_LOCK_FD}<>"$LLDPQ_LIFECYCLE_LOCK"; then
-        $temp_acl && sudo setfacl -x "u:${current_uid}" "$LLDPQ_LIFECYCLE_LOCK" 2>/dev/null || true
+    if ! exec {INSTALL_LIFECYCLE_LOCK_FD}<>"$NFA_LIFECYCLE_LOCK"; then
+        $temp_acl && sudo setfacl -x "u:${current_uid}" "$NFA_LIFECYCLE_LOCK" 2>/dev/null || true
         INSTALL_LIFECYCLE_LOCK_FD=""
         return 1
     fi
-    $temp_acl && sudo setfacl -x "u:${current_uid}" "$LLDPQ_LIFECYCLE_LOCK" 2>/dev/null || true
+    $temp_acl && sudo setfacl -x "u:${current_uid}" "$NFA_LIFECYCLE_LOCK" 2>/dev/null || true
     if ! flock -w "$wait_seconds" "$INSTALL_LIFECYCLE_LOCK_FD"; then
-        echo "[!] Timed out waiting for the LLDPq lifecycle lock" >&2
+        echo "[!] Timed out waiting for the NFA lifecycle lock" >&2
         exec {INSTALL_LIFECYCLE_LOCK_FD}>&-
         INSTALL_LIFECYCLE_LOCK_FD=""
         return 1
@@ -183,19 +183,19 @@ acquire_install_lifecycle_lock() {
     # waiter can wake while holding an obsolete inode.  Re-resolve the path
     # after locking and require it to still name the exact opened inode.
     opened_identity=$(stat -Lc '%d:%i' "/proc/$$/fd/$INSTALL_LIFECYCLE_LOCK_FD" 2>/dev/null || true)
-    path_identity=$(stat -c '%d:%i' -- "$LLDPQ_LIFECYCLE_LOCK" 2>/dev/null || true)
+    path_identity=$(stat -c '%d:%i' -- "$NFA_LIFECYCLE_LOCK" 2>/dev/null || true)
     lock_metadata=$(stat -Lc '%u:%g:%a:%h' "/proc/$$/fd/$INSTALL_LIFECYCLE_LOCK_FD" 2>/dev/null || true)
     if [[ -z "$opened_identity" || "$opened_identity" != "$path_identity" || \
-          -L "$LLDPQ_LIFECYCLE_LOCK" || \
+          -L "$NFA_LIFECYCLE_LOCK" || \
           "$lock_metadata" != "0:${lock_gid}:660:1" ]]; then
-        echo "[!] LLDPq lifecycle lock was removed or replaced while waiting; install/update was not started" >&2
+        echo "[!] NFA lifecycle lock was removed or replaced while waiting; install/update was not started" >&2
         flock -u "$INSTALL_LIFECYCLE_LOCK_FD" 2>/dev/null || true
         exec {INSTALL_LIFECYCLE_LOCK_FD}>&-
         INSTALL_LIFECYCLE_LOCK_FD=""
         return 1
     fi
-    if [[ -e "$LLDPQ_UNINSTALL_ACTIVE_MARKER" || -L "$LLDPQ_UNINSTALL_ACTIVE_MARKER" ]]; then
-        echo "[!] LLDPq uninstall is scheduled or running; install/update was not started" >&2
+    if [[ -e "$NFA_UNINSTALL_ACTIVE_MARKER" || -L "$NFA_UNINSTALL_ACTIVE_MARKER" ]]; then
+        echo "[!] NFA uninstall is scheduled or running; install/update was not started" >&2
         flock -u "$INSTALL_LIFECYCLE_LOCK_FD" 2>/dev/null || true
         exec {INSTALL_LIFECYCLE_LOCK_FD}>&-
         INSTALL_LIFECYCLE_LOCK_FD=""
@@ -206,15 +206,15 @@ acquire_install_lifecycle_lock() {
     # lifecycle authority.  A waiter on an old lock must not continue after a
     # completed uninstall has removed them, even though the public marker is
     # already gone at that point.
-    gateway_metadata=$(stat -c '%u:%g:%a:%h' -- "$LLDPQ_UNINSTALL_WEB_GATEWAY" 2>/dev/null || true)
-    gateway_parent_metadata=$(stat -c '%u:%a' -- "${LLDPQ_UNINSTALL_WEB_GATEWAY%/*}" 2>/dev/null || true)
-    if [[ -L "$LLDPQ_UNINSTALL_WEB_GATEWAY" || \
-          ! -f "$LLDPQ_UNINSTALL_WEB_GATEWAY" || \
+    gateway_metadata=$(stat -c '%u:%g:%a:%h' -- "$NFA_UNINSTALL_WEB_GATEWAY" 2>/dev/null || true)
+    gateway_parent_metadata=$(stat -c '%u:%a' -- "${NFA_UNINSTALL_WEB_GATEWAY%/*}" 2>/dev/null || true)
+    if [[ -L "$NFA_UNINSTALL_WEB_GATEWAY" || \
+          ! -f "$NFA_UNINSTALL_WEB_GATEWAY" || \
           "$gateway_metadata" != "0:0:755:1" || \
-          -L "${LLDPQ_UNINSTALL_WEB_GATEWAY%/*}" || \
-          ! -d "${LLDPQ_UNINSTALL_WEB_GATEWAY%/*}" || \
+          -L "${NFA_UNINSTALL_WEB_GATEWAY%/*}" || \
+          ! -d "${NFA_UNINSTALL_WEB_GATEWAY%/*}" || \
           ! "$gateway_parent_metadata" =~ ^0:[0-7]?[0-7][0145][0145]$ ]]; then
-        echo "[!] LLDPq uninstall authority disappeared or became unsafe while waiting; install/update was not started" >&2
+        echo "[!] NFA uninstall authority disappeared or became unsafe while waiting; install/update was not started" >&2
         flock -u "$INSTALL_LIFECYCLE_LOCK_FD" 2>/dev/null || true
         exec {INSTALL_LIFECYCLE_LOCK_FD}>&-
         INSTALL_LIFECYCLE_LOCK_FD=""
@@ -234,11 +234,11 @@ release_install_lifecycle_lock() {
 # by the invoking shell (for example after an interrupted root-owned recovery,
 # or before a newly-added supplementary group is visible to that shell).  Never
 # extend this privileged read to a caller-supplied path.
-snapshot_system_lldpq_config() {
+snapshot_system_nfa_config() {
     local config_file="$1" snapshot lock_file="${1}.lock"
 
-    [[ "$config_file" == "/etc/lldpq.conf" ]] || return 1
-    snapshot=$(mktemp "${TMPDIR:-/tmp}/lldpq-config-read.XXXXXX") || return 1
+    [[ "$config_file" == "/etc/nfa.conf" ]] || return 1
+    snapshot=$(mktemp "${TMPDIR:-/tmp}/nfa-config-read.XXXXXX") || return 1
     chmod 600 "$snapshot" || { rm -f "$snapshot"; return 1; }
     if [[ -e "$lock_file" ]] && command -v flock >/dev/null 2>&1; then
         if ! sudo flock -s "$lock_file" cat -- "$config_file" > "$snapshot"; then
@@ -252,17 +252,17 @@ snapshot_system_lldpq_config() {
     printf '%s\n' "$snapshot"
 }
 
-normalize_installed_lldpq_config_access() {
-    local config_file="/etc/lldpq.conf" lock_file="/etc/lldpq.conf.lock" reader
+normalize_installed_nfa_config_access() {
+    local config_file="/etc/nfa.conf" lock_file="/etc/nfa.conf.lock" reader
     local current_uid runtime_uid
 
     [[ -f "$config_file" ]] || {
-        echo "[!] Installed LLDPq configuration is missing: $config_file" >&2
+        echo "[!] Installed NFA configuration is missing: $config_file" >&2
         return 1
     }
-    if [[ ! "${LLDPQ_USER:-}" =~ ^[a-zA-Z0-9_][a-zA-Z0-9._-]*[$]?$ ]] || \
-       ! runtime_uid=$(id -u "$LLDPQ_USER" 2>/dev/null); then
-        echo "[!] Invalid or unavailable LLDPq runtime user: '${LLDPQ_USER:-}'" >&2
+    if [[ ! "${NFA_USER:-}" =~ ^[a-zA-Z0-9_][a-zA-Z0-9._-]*[$]?$ ]] || \
+       ! runtime_uid=$(id -u "$NFA_USER" 2>/dev/null); then
+        echo "[!] Invalid or unavailable NFA runtime user: '${NFA_USER:-}'" >&2
         return 1
     fi
     current_uid=$(id -u) || return 1
@@ -270,37 +270,37 @@ normalize_installed_lldpq_config_access() {
     # the CLI immediately; www-data retains the intended web write access.
     # The stable lock inode stays root-owned and grants only this runtime UID a
     # named ACL. Atomic config replacements therefore need no ACL propagation.
-    sudo chown "$LLDPQ_USER:www-data" "$config_file" || return 1
+    sudo chown "$NFA_USER:www-data" "$config_file" || return 1
     sudo chmod 660 "$config_file" || return 1
     prepare_shared_lock_files "$lock_file" || return 1
     command -v setfacl >/dev/null 2>&1 || {
         echo "[!] setfacl is required to grant narrow runtime lock access" >&2
         return 1
     }
-    if [[ "$LLDPQ_USER" != "root" ]]; then
-        sudo setfacl -m "u:${LLDPQ_USER}:rw" "$lock_file" || return 1
-        sudo usermod -a -G www-data "$LLDPQ_USER" || return 1
+    if [[ "$NFA_USER" != "root" ]]; then
+        sudo setfacl -m "u:${NFA_USER}:rw" "$lock_file" || return 1
+        sudo usermod -a -G www-data "$NFA_USER" || return 1
     fi
-    if ! sudo -u "$LLDPQ_USER" /usr/local/bin/lldpq-config --require-config \
-       --require-key LLDPQ_DIR --require-key LLDPQ_USER --require-key WEB_ROOT \
+    if ! sudo -u "$NFA_USER" /usr/local/bin/nfa-config --require-config \
+       --require-key NFA_DIR --require-key NFA_USER --require-key WEB_ROOT \
        --config "$config_file" >/dev/null; then
-        echo "[!] Runtime user '$LLDPQ_USER' cannot read the installed LLDPq configuration" >&2
+        echo "[!] Runtime user '$NFA_USER' cannot read the installed NFA configuration" >&2
         return 1
     fi
     if (( current_uid == runtime_uid )) && \
-       ! /usr/local/bin/lldpq-config --require-config \
-           --require-key LLDPQ_DIR --require-key LLDPQ_USER --require-key WEB_ROOT \
+       ! /usr/local/bin/nfa-config --require-config \
+           --require-key NFA_DIR --require-key NFA_USER --require-key WEB_ROOT \
            --config "$config_file" >/dev/null; then
-        echo "[!] The current runtime shell still cannot read the installed LLDPq configuration" >&2
+        echo "[!] The current runtime shell still cannot read the installed NFA configuration" >&2
         return 1
     fi
-    if ! sudo -u www-data /usr/local/bin/lldpq-config --require-config \
-       --require-key LLDPQ_DIR --require-key LLDPQ_USER --require-key WEB_ROOT \
+    if ! sudo -u www-data /usr/local/bin/nfa-config --require-config \
+       --require-key NFA_DIR --require-key NFA_USER --require-key WEB_ROOT \
        --config "$config_file" >/dev/null; then
-        echo "[!] Web worker cannot read the installed LLDPq configuration" >&2
+        echo "[!] Web worker cannot read the installed NFA configuration" >&2
         return 1
     fi
-    for reader in "$LLDPQ_USER" www-data; do
+    for reader in "$NFA_USER" www-data; do
         if ! sudo -u "$reader" python3 -c '
 import os, stat, sys
 flags = os.O_RDWR | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -311,7 +311,7 @@ try:
 finally:
     os.close(descriptor)
 ' "$lock_file"; then
-            echo "[!] '$reader' cannot open the LLDPq configuration lock read-write" >&2
+            echo "[!] '$reader' cannot open the NFA configuration lock read-write" >&2
             return 1
         fi
     done
@@ -325,27 +325,27 @@ try:
 finally:
     os.close(descriptor)
 ' "$lock_file"; then
-        echo "[!] The current runtime shell still cannot open the LLDPq configuration lock" >&2
+        echo "[!] The current runtime shell still cannot open the NFA configuration lock" >&2
         return 1
     fi
 }
 
 # Every key this loader exports, so a clean install can drop the values it
 # inherited from the configuration it just deleted.
-declare -A LLDPQ_CONFIG_LOADED_KEYS=()
+declare -A NFA_CONFIG_LOADED_KEYS=()
 
 # Read legacy KEY=value configuration without executing it as shell code.  The
 # file is intentionally writable by the shared web/CLI group, so `source` would
 # turn a configuration write into arbitrary code execution during install.
-load_lldpq_config() {
-    local config_file="${1:-/etc/lldpq.conf}"
+load_nfa_config() {
+    local config_file="${1:-/etc/nfa.conf}"
     local line key raw value config_lock_fd="" config_snapshot=""
 
     [[ -f "$config_file" ]] || return 0
     if [[ ! -r "$config_file" ]] || \
        { [[ -e "${config_file}.lock" ]] && \
          { [[ ! -r "${config_file}.lock" ]] || [[ ! -w "${config_file}.lock" ]]; }; }; then
-        config_snapshot=$(snapshot_system_lldpq_config "$config_file") || return 1
+        config_snapshot=$(snapshot_system_nfa_config "$config_file") || return 1
         config_file="$config_snapshot"
     elif [[ -e "${config_file}.lock" ]] && command -v flock >/dev/null 2>&1; then
         exec {config_lock_fd}<>"${config_file}.lock" || return 1
@@ -365,10 +365,10 @@ load_lldpq_config() {
         key="${BASH_REMATCH[1]}"
         raw="${BASH_REMATCH[2]}"
 
-        # Only variables that LLDPq itself writes/consumes are accepted.  This
+        # Only variables that NFA itself writes/consumes are accepted.  This
         # also prevents assignment to shell internals such as PATH or BASH_ENV.
         case "$key" in
-            LLDPQ_DIR|LLDPQ_USER|LLDPQ_SRC|LLDPQ_HOSTNAME|LLDPQ_CRON|GETCONF_CRON|WEB_ROOT|\
+            NFA_DIR|NFA_USER|NFA_SRC|NFA_HOSTNAME|NFA_CRON|GETCONF_CRON|WEB_ROOT|\
             ANSIBLE_DIR|EDITOR_ROOT|PROJECT_DIR|DHCP_HOSTS_FILE|DHCP_CONF_FILE|\
             DHCP_LEASES_FILE|ZTP_SCRIPT_FILE|BASE_CONFIG_DIR|AUTO_BASE_CONFIG|\
             AUTO_ZTP_DISABLE|AUTO_SET_HOSTNAME|SKIP_OPTICAL|SKIP_L1|SKIP_DUPLICATE|\
@@ -406,7 +406,7 @@ load_lldpq_config() {
             fi
         fi
         printf -v "$key" '%s' "$value"
-        LLDPQ_CONFIG_LOADED_KEYS["$key"]=1
+        NFA_CONFIG_LOADED_KEYS["$key"]=1
     done < "$config_file"
     if [[ -n "$config_lock_fd" ]]; then
         flock -u "$config_lock_fd" || true
@@ -461,7 +461,7 @@ guard_recursive_target() {
         /home/*|/root/*)
             if [[ "$canonical" != "$canonical_home"/* ]]; then
                 echo "[!] Refusing $label under another user's home: '$canonical'" >&2
-                if [[ "$label" == "LLDPq install" ]]; then
+                if [[ "$label" == "NFA install" ]]; then
                     echo "    To update an existing service account's installation, use --admin-update from an administrator-controlled release checkout." >&2
                 fi
                 return 1
@@ -512,13 +512,13 @@ paths_overlap() {
 
 # Validate the exact source checkout used by this installer and, after the
 # update rollback authority is ready, publish a root-owned identity record for
-# the uninstaller.  /etc/lldpq.conf is deliberately writable by the runtime and
+# the uninstaller.  /etc/nfa.conf is deliberately writable by the runtime and
 # web accounts, so it must never be the sole authority for recursively deleting
-# LLDPQ_SRC.  The sidecar binds the canonical root directory (and .git when this
+# NFA_SRC.  The sidecar binds the canonical root directory (and .git when this
 # is a directly-owned Git checkout) to stable filesystem identities. Offline
 # tarballs and linked worktrees remain valid install sources but receive
 # zero-valued Git identities, so recursive source removal stays unavailable.
-manage_lldpq_source_manifest() {
+manage_nfa_source_manifest() {
     local mode="$1" source_path="$2"
     local -a python_runner=(python3)
 
@@ -526,12 +526,12 @@ manage_lldpq_source_manifest() {
         validate) ;;
         install) python_runner=(sudo python3) ;;
         *)
-            echo "[!] Invalid LLDPq source-manifest operation: $mode" >&2
+            echo "[!] Invalid NFA source-manifest operation: $mode" >&2
             return 1
             ;;
     esac
 
-    "${python_runner[@]}" - "$mode" "$source_path" "$LLDPQ_SOURCE_MANIFEST" <<'PYTHON'
+    "${python_runner[@]}" - "$mode" "$source_path" "$NFA_SOURCE_MANIFEST" <<'PYTHON'
 import json
 import os
 import stat
@@ -543,7 +543,7 @@ mode, source_value, target = sys.argv[1:]
 
 
 def fail(message):
-    raise SystemExit("LLDPq source provenance: " + message)
+    raise SystemExit("NFA source provenance: " + message)
 
 
 def required_node(source, relative, expected):
@@ -575,16 +575,16 @@ def source_payload(source):
     if source_metadata.st_dev <= 0 or source_metadata.st_ino <= 0:
         fail("source directory has an unusable filesystem identity")
 
-    for relative in ("lldpq", "html", "bin", "etc"):
+    for relative in ("nfa", "html", "bin", "etc"):
         required_node(source, relative, "directory")
     for relative in (
         "install.sh",
         "uninstall.sh",
         "README.md",
         "VERSION",
-        "lldpq/monitor.sh",
+        "nfa/monitor.sh",
         "html/setup.html",
-        "bin/lldpq-config",
+        "bin/nfa-config",
     ):
         required_node(source, relative, "file")
 
@@ -640,7 +640,7 @@ def source_payload(source):
 payload = source_payload(source_value)
 if mode == "validate":
     raise SystemExit(0)
-if mode != "install" or target != "/etc/lldpq-source.json":
+if mode != "install" or target != "/etc/nfa-source.json":
     fail("refusing an unsupported manifest destination")
 
 parent = os.path.dirname(target)
@@ -656,7 +656,7 @@ if len(encoded) > 4096:
 descriptor = -1
 temporary = None
 try:
-    descriptor, temporary = tempfile.mkstemp(prefix=".lldpq-source.", dir=parent)
+    descriptor, temporary = tempfile.mkstemp(prefix=".nfa-source.", dir=parent)
     os.fchmod(descriptor, 0o600)
     os.fchown(descriptor, 0, 0)
     with os.fdopen(descriptor, "wb", closefd=True) as output:
@@ -708,7 +708,7 @@ if installed != payload:
 PYTHON
 }
 
-assert_lldpq_install_tree() {
+assert_nfa_install_tree() {
     local path="$1"
     [[ -d "$path" ]] || return 0
     if [[ ! -f "$path/devices.yaml" || ! -f "$path/monitor.sh" ]]; then
@@ -719,7 +719,7 @@ assert_lldpq_install_tree() {
 
 validate_cron_schedule() {
     local schedule="$1"
-    local validator="${LLDPQ_CRON_VALIDATOR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/bin/lldpq-config}"
+    local validator="${NFA_CRON_VALIDATOR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/bin/nfa-config}"
     [[ -x "$validator" ]] || {
         echo "[!] Cron validator is missing or not executable: $validator" >&2
         return 1
@@ -732,16 +732,16 @@ shell_single_quote() {
     printf "'%s'" "${value//\'/\'\\\'\'}"
 }
 
-# Remove only commands installed by historical LLDPq releases.  Generic words
+# Remove only commands installed by historical NFA releases.  Generic words
 # such as "monitor" are deliberately not matched.
-filter_legacy_lldpq_crontab() {
+filter_legacy_nfa_crontab() {
     local input_file="$1" output_file="$2" install_dir="$3"
     awk -v install_dir="$install_dir" '
         function owned(line) {
-            return line ~ /\/usr\/local\/bin\/lldpq([[:space:]]|$)/ ||
-                   line ~ /\/usr\/local\/bin\/lldpq-trigger([[:space:]]|$)/ ||
-                   line ~ /\/usr\/local\/bin\/lldpq-provision-scheduler([[:space:]]|$)/ ||
-                   line ~ /\/usr\/local\/bin\/lldpq-ai-analyze([[:space:]]|$)/ ||
+            return line ~ /\/usr\/local\/bin\/nfa([[:space:]]|$)/ ||
+                   line ~ /\/usr\/local\/bin\/nfa-trigger([[:space:]]|$)/ ||
+                   line ~ /\/usr\/local\/bin\/nfa-provision-scheduler([[:space:]]|$)/ ||
+                   line ~ /\/usr\/local\/bin\/nfa-ai-analyze([[:space:]]|$)/ ||
                    line ~ /\/usr\/local\/bin\/get-conf([[:space:]]|$)/ ||
                    index(line, install_dir "/fabric-scan.sh") > 0 ||
                    (index(line, "cd " install_dir) > 0 && index(line, "./fabric-scan.sh") > 0) ||
@@ -752,17 +752,17 @@ filter_legacy_lldpq_crontab() {
     ' "$input_file" > "$output_file"
 }
 
-render_lldpq_cron_file() {
+render_nfa_cron_file() {
     local output_file="$1" user="$2" install_dir="$3" web_root="$4"
-    local lldpq_schedule="$5" getconf_schedule="$6" include_fabric_cron="$7"
+    local nfa_schedule="$5" getconf_schedule="$6" include_fabric_cron="$7"
     local q_install q_web
 
     [[ "$user" =~ ^[a-zA-Z0-9_][a-zA-Z0-9._-]*[$]?$ ]] || {
-        echo "[!] Invalid LLDPq cron user: '$user'" >&2
+        echo "[!] Invalid NFA cron user: '$user'" >&2
         return 1
     }
-    validate_cron_schedule "$lldpq_schedule" || {
-        echo "[!] Invalid LLDPQ_CRON schedule: '$lldpq_schedule'" >&2
+    validate_cron_schedule "$nfa_schedule" || {
+        echo "[!] Invalid NFA_CRON schedule: '$nfa_schedule'" >&2
         return 1
     }
     validate_cron_schedule "$getconf_schedule" || {
@@ -773,13 +773,13 @@ render_lldpq_cron_file() {
     q_web=$(shell_single_quote "$web_root")
 
     {
-        echo "# Managed by LLDPq. Local changes may be replaced by install.sh."
+        echo "# Managed by NFA. Local changes may be replaced by install.sh."
         echo "SHELL=/bin/sh"
         echo "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-        echo "$lldpq_schedule $user LLDPQ_MONITOR_LOCK_WAIT_SECONDS=300 /usr/local/bin/lldpq"
+        echo "$nfa_schedule $user NFA_MONITOR_LOCK_WAIT_SECONDS=300 /usr/local/bin/nfa"
         echo "$getconf_schedule $user /usr/local/bin/get-conf"
-        echo "* * * * * $user /usr/local/bin/lldpq-trigger"
-        echo "* * * * * www-data /usr/local/bin/lldpq-provision-scheduler"
+        echo "* * * * * $user /usr/local/bin/nfa-trigger"
+        echo "* * * * * www-data /usr/local/bin/nfa-provision-scheduler"
         # Give a full collector scheduled on the same minute enough time to
         # acquire the shared pipeline lock before this best-effort cache scan.
         echo "* * * * * $user /bin/sleep 30 && cd $q_install && ./fabric-scan.sh >/dev/null 2>&1"
@@ -790,7 +790,7 @@ render_lldpq_cron_file() {
     } > "$output_file"
 }
 
-validate_lldpq_cron_file() {
+validate_nfa_cron_file() {
     local cron_file="$1" line minute hour dom month dow user command job_count=0
     [[ -s "$cron_file" ]] || return 1
     while IFS= read -r line || [[ -n "$line" ]]; do
@@ -817,20 +817,20 @@ rollback_cron_target() {
 # Install the already-rendered/validated cron.d file first.  Only after that
 # succeeds are legacy /etc/crontab entries migrated.  Any migration failure
 # restores the previous cron.d state, preventing a half-applied schedule.
-install_lldpq_cron_transaction() {
+install_nfa_cron_transaction() {
     local rendered="$1" system_crontab="$2" cron_target="$3" install_dir="$4"
     local target_stage crontab_stage filtered backup had_previous=false
 
-    validate_lldpq_cron_file "$rendered" || {
-        echo "[!] Refusing invalid LLDPq cron file" >&2
+    validate_nfa_cron_file "$rendered" || {
+        echo "[!] Refusing invalid NFA cron file" >&2
         return 1
     }
-    backup=$(mktemp "${TMPDIR:-/tmp}/lldpq-cron-backup.XXXXXX")
+    backup=$(mktemp "${TMPDIR:-/tmp}/nfa-cron-backup.XXXXXX")
     if [[ -e "$cron_target" ]]; then
         root_run cp "$cron_target" "$backup" || { rm -f "$backup"; return 1; }
         had_previous=true
     fi
-    target_stage=$(root_run mktemp "$(dirname "$cron_target")/.lldpq-cron.XXXXXXXXXX") || {
+    target_stage=$(root_run mktemp "$(dirname "$cron_target")/.nfa-cron.XXXXXXXXXX") || {
         rm -f "$backup"; return 1;
     }
     if ! root_run cp "$rendered" "$target_stage" || \
@@ -842,14 +842,14 @@ install_lldpq_cron_transaction() {
     fi
 
     if [[ -f "$system_crontab" ]]; then
-        filtered=$(mktemp "${TMPDIR:-/tmp}/lldpq-crontab-filtered.XXXXXX")
-        if ! filter_legacy_lldpq_crontab "$system_crontab" "$filtered" "$install_dir"; then
+        filtered=$(mktemp "${TMPDIR:-/tmp}/nfa-crontab-filtered.XXXXXX")
+        if ! filter_legacy_nfa_crontab "$system_crontab" "$filtered" "$install_dir"; then
             rollback_cron_target "$cron_target" "$had_previous" "$backup" || true
             rm -f "$filtered" "$backup"
             return 1
         fi
         if ! cmp -s "$system_crontab" "$filtered"; then
-            crontab_stage=$(root_run mktemp "$(dirname "$system_crontab")/.lldpq-crontab.XXXXXXXXXX") || {
+            crontab_stage=$(root_run mktemp "$(dirname "$system_crontab")/.nfa-crontab.XXXXXXXXXX") || {
                 rollback_cron_target "$cron_target" "$had_previous" "$backup" || true
                 rm -f "$filtered" "$backup"
                 return 1
@@ -869,7 +869,7 @@ install_lldpq_cron_transaction() {
 }
 
 root_run() {
-    if [[ "${LLDPQ_TEST_NO_SUDO:-false}" == "true" ]]; then
+    if [[ "${NFA_TEST_NO_SUDO:-false}" == "true" ]]; then
         "$@"
     else
         sudo "$@"
@@ -896,7 +896,7 @@ render_ai_config() {
 }
 
 render_runtime_tuning_config() {
-    local lldpq_cron="$1" getconf_cron="$2" skip_optical="$3" skip_l1="$4"
+    local nfa_cron="$1" getconf_cron="$2" skip_optical="$3" skip_l1="$4"
     local monitor_parallel="$5" lldp_parallel="$6" assets_parallel="$7"
     local getconfigs_parallel="$8" send_parallel="$9" telemetry_parallel="${10}"
     local scan_interval="${11:-300}" getconfigs_ssh_timeout="${12:-60}"
@@ -911,7 +911,7 @@ render_runtime_tuning_config() {
         ''|*[!0-9]*|0) getconfigs_ssh_timeout=60 ;;
     esac
     # Fleet-wide like the other collectors, but read from the environment
-    # instead of a 20th positional: preserved on update by load_lldpq_config,
+    # instead of a 20th positional: preserved on update by load_nfa_config,
     # reset to the default by a clean install.
     local fabric_scan_parallel="${FABRIC_SCAN_MAX_PARALLEL:-100}"
     case "$fabric_scan_parallel" in
@@ -935,12 +935,12 @@ render_runtime_tuning_config() {
             fi
             ;;
     esac
-    printf 'LLDPQ_CRON="%s"\n' "$lldpq_cron"
+    printf 'NFA_CRON="%s"\n' "$nfa_cron"
     printf 'GETCONF_CRON="%s"\n' "$getconf_cron"
     printf 'SKIP_OPTICAL=%s\n' "$skip_optical"
     printf 'SKIP_L1=%s\n' "$skip_l1"
     # Collection skip toggles read from the ambient environment: preserved
-    # values arrive via load_lldpq_config on update, caller overrides via env.
+    # values arrive via load_nfa_config on update, caller overrides via env.
     # Preserve the effective runtime value when rewriting the config.
     local _skip_name _skip_value
     for _skip_name in SKIP_DUPLICATE SKIP_EVPN_MH SKIP_PFC_ECN \
@@ -993,7 +993,7 @@ render_default_dhcp_config() {
     gateway=$(sed 's/\.[0-9]*$/.1/' <<< "$server_ip")
 
     cat > "$output_file" <<DHCPEOF
-# /etc/dhcp/dhcpd.conf - Generated by LLDPq
+# /etc/dhcp/dhcpd.conf - Generated by NFA
 
 ddns-update-style none;
 authoritative;
@@ -1019,7 +1019,7 @@ class "onie-vendor-classes" {
   option vivso.iana 01:01:01;
 }
 
-#LLDPQ pool name="Pool-1"
+#NFA pool name="Pool-1"
 subnet ${subnet} netmask 255.255.255.0 {
   range ${subnet%.*}.210 ${subnet%.*}.249;
   option routers ${gateway};
@@ -1045,7 +1045,7 @@ validate_dhcp_candidate() {
     local validator="$1" candidate="$2" conf_dir="$3"
     local staged rc=0 output
 
-    staged="$conf_dir/.lldpq-validate.$$.conf"
+    staged="$conf_dir/.nfa-validate.$$.conf"
     if ! root_run mkdir -p "$conf_dir" || ! root_run cp "$candidate" "$staged"; then
         echo "  [!] Could not stage a DHCP config for validation under $conf_dir" >&2
         root_run rm -f "$staged" 2>/dev/null || true
@@ -1065,12 +1065,12 @@ discard_dhcp_validation_hosts() {
     root_run rm -f "$validation_hosts" 2>/dev/null || true
 }
 
-# Return codes: 0 = created/replaced, 10 = existing LLDPq config kept,
+# Return codes: 0 = created/replaced, 10 = existing NFA config kept,
 # 11 = existing foreign config preserved because no explicit opt-in was given.
-is_lldpq_managed_dhcp_config() {
+is_nfa_managed_dhcp_config() {
     local conf_file="$1"
     [[ -f "$conf_file" ]] && \
-        grep -Eq '^# /etc/dhcp/dhcpd\.conf - Generated by LLDPq( Provision)?$' "$conf_file"
+        grep -Eq '^# /etc/dhcp/dhcpd\.conf - Generated by NFA( Provision)?$' "$conf_file"
 }
 
 is_packaged_dhcp_sample() {
@@ -1078,7 +1078,7 @@ is_packaged_dhcp_sample() {
     [[ ! -s "$conf_file" ]] && return 0
     # Debian/Ubuntu's packaged sample has example.org defaults but no active
     # network declaration. It is safe to replace; an operator configuration is
-    # not inferred merely from an LLDPq-related option name.
+    # not inferred merely from an NFA-related option name.
     grep -Eq '^[[:space:]]*option[[:space:]]+domain-name[[:space:]]+"example\.org";' "$conf_file" || return 1
     ! grep -Eq '^[[:space:]]*(subnet|shared-network|host|include)[[:space:]]' "$conf_file"
 }
@@ -1090,7 +1090,7 @@ prepare_default_dhcp_config() {
 
     validator="${DHCPD_VALIDATOR:-dhcpd}"
 
-    if is_lldpq_managed_dhcp_config "$conf_file"; then
+    if is_nfa_managed_dhcp_config "$conf_file"; then
         if [[ ! -e "$hosts_file" ]]; then
             root_run mkdir -p "$(dirname "$hosts_file")" || return 12
             root_run touch "$hosts_file" || return 12
@@ -1100,30 +1100,30 @@ prepare_default_dhcp_config() {
             fi
         fi
         if ! command -v "$validator" >/dev/null 2>&1; then
-            echo "  [!] dhcpd validator not found; existing LLDPq config was not accepted" >&2
+            echo "  [!] dhcpd validator not found; existing NFA config was not accepted" >&2
             return 12
         fi
         if ! validate_dhcp_candidate "$validator" "$conf_file" "$(dirname "$conf_file")"; then
-            echo "  [!] Existing LLDPq DHCP config is invalid; leaving it unchanged" >&2
+            echo "  [!] Existing NFA DHCP config is invalid; leaving it unchanged" >&2
             return 12
         fi
-        echo "  DHCP config already managed by LLDPq, keeping"
+        echo "  DHCP config already managed by NFA, keeping"
         return 10
     fi
     if [[ -e "$conf_file" ]] && ! is_packaged_dhcp_sample "$conf_file" && \
        [[ "$replace_foreign" != "true" ]]; then
-        echo "  [!] Existing non-LLDPq DHCP config preserved: $conf_file"
+        echo "  [!] Existing non-NFA DHCP config preserved: $conf_file"
         echo "      Re-run with --replace-dhcp-config to validate, back up and replace it."
         return 11
     fi
 
-    temp_file=$(mktemp "${TMPDIR:-/tmp}/lldpq-dhcp.XXXXXX")
+    temp_file=$(mktemp "${TMPDIR:-/tmp}/nfa-dhcp.XXXXXX")
     # The candidate names its include by absolute path, and dhcpd must be able
     # to read that too, so a stand-in for a not-yet-created hosts file belongs
     # beside the real one rather than in /tmp.
     validation_hosts="$hosts_file"
     if [[ ! -e "$hosts_file" ]]; then
-        validation_hosts="$(dirname "$hosts_file")/.lldpq-validate-hosts.$$"
+        validation_hosts="$(dirname "$hosts_file")/.nfa-validate-hosts.$$"
         if ! root_run mkdir -p "$(dirname "$hosts_file")" || \
            ! root_run touch "$validation_hosts" || \
            ! root_run chmod 644 "$validation_hosts"; then
@@ -1175,7 +1175,7 @@ prepare_default_dhcp_config() {
     fi
 
     if [[ -e "$conf_file" ]]; then
-        backup_file="${conf_file}.pre-lldpq-$(date +%Y%m%d-%H%M%S)-$$.bak"
+        backup_file="${conf_file}.pre-nfa-$(date +%Y%m%d-%H%M%S)-$$.bak"
         if ! root_run cp -p "$conf_file" "$backup_file"; then
             echo "  [!] Could not back up existing DHCP config; replacement aborted" >&2
             rm -f "$temp_file"
@@ -1186,7 +1186,7 @@ prepare_default_dhcp_config() {
 
     # Stage beside the target and rename only after permissions are ready, so a
     # failed copy/chown cannot leave a truncated active configuration.
-    staged_file="${conf_file}.lldpq-new.$$"
+    staged_file="${conf_file}.nfa-new.$$"
     if ! root_run cp "$temp_file" "$staged_file" || \
        ! root_run chmod 664 "$staged_file"; then
         root_run rm -f "$staged_file" 2>/dev/null || true
@@ -1223,16 +1223,16 @@ UPDATE_PROCESS_LOCK_FD=""
 UPDATE_PROVISION_LOCK_FDS=()
 _UPDATE_WEB_QUIESCED=false
 _UPDATE_FINALIZE_IN_PROGRESS=false
-UPDATE_RECOVERY_STATE_DIR="/var/lib/lldpq/update-rollback"
+UPDATE_RECOVERY_STATE_DIR="/var/lib/nfa/update-rollback"
 UPDATE_RECOVERY_MARKER="$UPDATE_RECOVERY_STATE_DIR/active.json"
-UPDATE_RECOVERY_HELPER="/usr/local/libexec/lldpq-update-recovery.py"
-UPDATE_RECOVERY_SERVICE="/etc/systemd/system/lldpq-update-recovery.service"
+UPDATE_RECOVERY_HELPER="/usr/local/libexec/nfa-update-recovery.py"
+UPDATE_RECOVERY_SERVICE="/etc/systemd/system/nfa-update-recovery.service"
 
 write_update_recovery_marker() {
     local phase="$1" rollback_dir="${2:-}"
     [[ -n "${_DATA_PRESERVE:-}" ]] || return 1
     sudo python3 - "$UPDATE_RECOVERY_STATE_DIR" "$UPDATE_RECOVERY_MARKER" \
-        "$phase" "$LLDPQ_INSTALL_DIR" "$WEB_ROOT" "$_DATA_PRESERVE" \
+        "$phase" "$NFA_INSTALL_DIR" "$WEB_ROOT" "$_DATA_PRESERVE" \
         "$rollback_dir" "${ADMIN_UPDATE:-false}" <<'PYTHON'
 import json
 import os
@@ -1298,8 +1298,8 @@ clear_update_recovery_marker() {
 }
 
 acquire_update_config_lock() {
-    local lock_file="/etc/lldpq.conf.lock"
-    local wait_seconds="${LLDPQ_UPDATE_LOCK_TIMEOUT:-600}"
+    local lock_file="/etc/nfa.conf.lock"
+    local wait_seconds="${NFA_UPDATE_LOCK_TIMEOUT:-600}"
     local invoker_uid runtime_uid
     [[ -z "$UPDATE_CONFIG_LOCK_FD" ]] || return 0
     command -v flock >/dev/null 2>&1 || return 1
@@ -1307,7 +1307,7 @@ acquire_update_config_lock() {
         ''|*[!0-9]*|0) return 1 ;;
     esac
     invoker_uid=$(id -u) || return 1
-    runtime_uid=$(id -u "$LLDPQ_USER") || return 1
+    runtime_uid=$(id -u "$NFA_USER") || return 1
     # On a first upgrade the invoking shell may not yet see its newly-added
     # www-data supplementary group. Keep the canonical root:www-data metadata
     # intact and grant only this invoking UID temporary access to the stable
@@ -1359,7 +1359,7 @@ open_admin_process_lock() {
     local lock_file="$1" service_uid="$2" pinned pid input output opened=false
     if [[ ! -e "$lock_file" && ! -L "$lock_file" ]]; then
         # O_EXCL lets the normal collector win a simultaneous first open.
-        sudo -H -u "$LLDPQ_USER" python3 -I -c '
+        sudo -H -u "$NFA_USER" python3 -I -c '
 import os, sys
 try:
     fd = os.open(sys.argv[1], os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o644)
@@ -1372,17 +1372,17 @@ else:
     # Pin the directory entry without following symlinks or opening a FIFO
     # or device. Bash then opens the verified regular inode read-only. Linux
     # protected_regular can reject an O_CREAT open by root in sticky /tmp.
-    coproc LLDPQ_LOCK_PIN { python3 -I -c '
+    coproc NFA_LOCK_PIN { python3 -I -c '
 import os, stat, sys
 fd = os.open(sys.argv[1], os.O_PATH | os.O_NOFOLLOW)
 info = os.fstat(fd)
 if not stat.S_ISREG(info.st_mode) or info.st_uid != int(sys.argv[2]) or info.st_nlink != 1:
-    sys.exit("Unexpected LLDPq collection lock type, owner or link count")
+    sys.exit("Unexpected NFA collection lock type, owner or link count")
 print(f"/proc/{os.getpid()}/fd/{fd}", flush=True)
 sys.stdin.buffer.read(1)
 ' "$lock_file" "$service_uid"; }
     pid=$!
-    input=${LLDPQ_LOCK_PIN[0]:-} output=${LLDPQ_LOCK_PIN[1]:-}
+    input=${NFA_LOCK_PIN[0]:-} output=${NFA_LOCK_PIN[1]:-}
     if [[ -n "$input" && -n "$output" ]] && IFS= read -r pinned <&"$input" &&
        [[ "$pinned" =~ ^/proc/[0-9]+/fd/[0-9]+$ ]] &&
        exec {UPDATE_PROCESS_LOCK_FD}<"$pinned"; then
@@ -1393,7 +1393,7 @@ sys.stdin.buffer.read(1)
     if [[ "$opened" != "true" ]]; then
         [[ -z "$UPDATE_PROCESS_LOCK_FD" ]] || exec {UPDATE_PROCESS_LOCK_FD}>&-
         UPDATE_PROCESS_LOCK_FD=""
-        echo "[!] Could not open the collection lock for $LLDPQ_USER: $lock_file" >&2
+        echo "[!] Could not open the collection lock for $NFA_USER: $lock_file" >&2
         return 1
     fi
 }
@@ -1405,24 +1405,24 @@ admin_process_lock_matches() {
 }
 
 acquire_update_process_lock() {
-    local lock_file="${LLDPQ_MONITOR_LOCK_FILE:-/tmp/lldpq-monitor.lock}"
-    local wait_seconds="${LLDPQ_UPDATE_LOCK_TIMEOUT:-600}"
+    local lock_file="${NFA_MONITOR_LOCK_FILE:-/tmp/nfa-monitor.lock}"
+    local wait_seconds="${NFA_UPDATE_LOCK_TIMEOUT:-600}"
 
     [[ -z "$UPDATE_PROCESS_LOCK_FD" ]] || return 0
     command -v flock >/dev/null 2>&1 || {
-        echo "[!] flock is required to quiesce LLDPq during an update" >&2
+        echo "[!] flock is required to quiesce NFA during an update" >&2
         return 1
     }
     case "$wait_seconds" in
         ''|*[!0-9]*|0)
-            echo "[!] Invalid LLDPQ_UPDATE_LOCK_TIMEOUT: '$wait_seconds'" >&2
+            echo "[!] Invalid NFA_UPDATE_LOCK_TIMEOUT: '$wait_seconds'" >&2
             return 1
             ;;
     esac
 
     local service_uid
     if [[ "${ADMIN_UPDATE:-false}" == "true" ]]; then
-        service_uid=$(id -u "$LLDPQ_USER") || return 1
+        service_uid=$(id -u "$NFA_USER") || return 1
         open_admin_process_lock "$lock_file" "$service_uid" || return 1
         if ! admin_process_lock_matches "$lock_file" "$service_uid"; then
             echo "[!] The collection lock changed while opening $lock_file" >&2
@@ -1433,7 +1433,7 @@ acquire_update_process_lock() {
         exec {UPDATE_PROCESS_LOCK_FD}>"$lock_file" || return 1
     fi
     if ! flock -w "$wait_seconds" "$UPDATE_PROCESS_LOCK_FD"; then
-        echo "[!] Timed out waiting for the active LLDPq collection to finish; update was not started" >&2
+        echo "[!] Timed out waiting for the active NFA collection to finish; update was not started" >&2
         exec {UPDATE_PROCESS_LOCK_FD}>&-
         UPDATE_PROCESS_LOCK_FD=""
         return 1
@@ -1443,7 +1443,7 @@ acquire_update_process_lock() {
         release_update_process_lock
         return 1
     fi
-    echo "  LLDPq collection lock acquired; cron/web refreshes will stay out of the update"
+    echo "  NFA collection lock acquired; cron/web refreshes will stay out of the update"
 }
 
 release_update_process_lock() {
@@ -1465,25 +1465,25 @@ release_update_provision_locks() {
 
 reconcile_stale_legacy_upgrade_jobs() {
     local upgrade_dir="$1"
-    local stale_seconds="${LLDPQ_LEGACY_UPGRADE_STALE_SECONDS:-86400}"
-    local devices_file="${LLDPQ_RECONCILE_DEVICES_FILE:-${LLDPQ_INSTALL_DIR:-${LLDPQ_DIR:-}}/devices.yaml}"
-    local inventory_file="${LLDPQ_RECONCILE_INVENTORY_FILE:-${WEB_ROOT:-/var/www/html}/inventory.json}"
-    local service_user="${LLDPQ_USER:-$(id -un)}"
-    local allow_current_incomplete="${LLDPQ_RECONCILE_ALLOW_CURRENT_INCOMPLETE:-false}"
+    local stale_seconds="${NFA_LEGACY_UPGRADE_STALE_SECONDS:-86400}"
+    local devices_file="${NFA_RECONCILE_DEVICES_FILE:-${NFA_INSTALL_DIR:-${NFA_DIR:-}}/devices.yaml}"
+    local inventory_file="${NFA_RECONCILE_INVENTORY_FILE:-${WEB_ROOT:-/var/www/html}/inventory.json}"
+    local service_user="${NFA_USER:-$(id -un)}"
+    local allow_current_incomplete="${NFA_RECONCILE_ALLOW_CURRENT_INCOMPLETE:-false}"
     case "$stale_seconds" in
         ''|*[!0-9]*)
-            echo "[!] Invalid LLDPQ_LEGACY_UPGRADE_STALE_SECONDS: '$stale_seconds'" >&2
+            echo "[!] Invalid NFA_LEGACY_UPGRADE_STALE_SECONDS: '$stale_seconds'" >&2
             return 1
             ;;
     esac
     if ((stale_seconds < 3600 || stale_seconds > 2592000)); then
-        echo "[!] LLDPQ_LEGACY_UPGRADE_STALE_SECONDS must be between 3600 and 2592000" >&2
+        echo "[!] NFA_LEGACY_UPGRADE_STALE_SECONDS must be between 3600 and 2592000" >&2
         return 1
     fi
     case "$allow_current_incomplete" in
         true|false) ;;
         *)
-            echo "[!] Invalid LLDPQ_RECONCILE_ALLOW_CURRENT_INCOMPLETE: '$allow_current_incomplete'" >&2
+            echo "[!] Invalid NFA_RECONCILE_ALLOW_CURRENT_INCOMPLETE: '$allow_current_incomplete'" >&2
             return 1
             ;;
     esac
@@ -1966,7 +1966,7 @@ def load_authorized_targets():
     try:
         service_uid = pwd.getpwnam(service_user).pw_uid
     except KeyError as exc:
-        raise ValueError('configured LLDPq service user does not exist') from exc
+        raise ValueError('configured NFA service user does not exist') from exc
     if os.geteuid() != service_uid:
         sudo_binary = shutil.which('sudo')
         if not sudo_binary:
@@ -2080,20 +2080,20 @@ def authorize_probe_target(device, configured, bindings):
 
 
 remote_probe = r'''set +e
-printf 'LLDPQ_LEGACY_PROBE_V1_BEGIN\n'
+printf 'NFA_LEGACY_PROBE_V1_BEGIN\n'
 version="$(grep '^VERSION_ID=' /etc/os-release 2>/dev/null | head -1 | cut -d= -f2- | tr -d '\"' || true)"
 printf 'VERSION=%s\n' "$(printf '%s' "$version" | tr -cd 'A-Za-z0-9._+~:-' | head -c 100)"
 test -s /etc/nvue.d/startup.yaml && echo STARTUP=1 || echo STARTUP=0
-test -f /etc/lldpq-base-deployed && echo BASE=1 || echo BASE=0
+test -f /etc/nfa-base-deployed && echo BASE=1 || echo BASE=0
 if command -v pgrep >/dev/null 2>&1; then
   pgrep -f '[o]nie-install' >/dev/null 2>&1 && echo ONIE=active || echo ONIE=inactive
 else
   echo ONIE=unknown
 fi
-operation="$(cat /tmp/lldpq-upgrade.operation 2>/dev/null | tr -cd 'A-Za-z0-9._+~:-' | head -c 100 || true)"
+operation="$(cat /tmp/nfa-upgrade.operation 2>/dev/null | tr -cd 'A-Za-z0-9._+~:-' | head -c 100 || true)"
 printf 'OPERATION=%s\n' "$operation"
-if test -s /tmp/lldpq-upgrade.exit; then
-  upgrade_exit="$(cat /tmp/lldpq-upgrade.exit 2>/dev/null | tr -cd '0-9-' | head -c 12)"
+if test -s /tmp/nfa-upgrade.exit; then
+  upgrade_exit="$(cat /tmp/nfa-upgrade.exit 2>/dev/null | tr -cd '0-9-' | head -c 12)"
   test -n "$upgrade_exit" && printf 'EXIT=%s\n' "$upgrade_exit" || echo EXIT=invalid
 else
   echo EXIT=missing
@@ -2102,7 +2102,7 @@ mac="$(cat /sys/class/net/eth0/address 2>/dev/null | tr -cd '0-9A-Fa-f' | tr 'A-
 printf 'MAC=%s\n' "$mac"
 serial="$(sudo -n dmidecode -s system-serial-number 2>/dev/null | head -1 | tr -cd 'A-Za-z0-9._+~:-' | head -c 100 || true)"
 printf 'SERIAL=%s\n' "$serial"
-printf 'LLDPQ_LEGACY_PROBE_V1_END\n'
+printf 'NFA_LEGACY_PROBE_V1_END\n'
 '''
 
 
@@ -2119,11 +2119,11 @@ def probe_device(target):
     try:
         service_uid = pwd.getpwnam(service_user).pw_uid
     except KeyError:
-        return None, 'configured LLDPq service user does not exist'
+        return None, 'configured NFA service user does not exist'
     if os.geteuid() != service_uid:
         sudo_binary = shutil.which('sudo')
         if not sudo_binary:
-            return None, 'sudo is unavailable for the LLDPq service account probe'
+            return None, 'sudo is unavailable for the NFA service account probe'
         command = [sudo_binary, '-n', '-u', service_user, '--'] + command
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=15)
@@ -2131,8 +2131,8 @@ def probe_device(target):
         return None, f'SSH probe failed: {exc}'
     lines = [line.strip() for line in result.stdout.splitlines()]
     try:
-        begin = lines.index('LLDPQ_LEGACY_PROBE_V1_BEGIN')
-        end = lines.index('LLDPQ_LEGACY_PROBE_V1_END', begin + 1)
+        begin = lines.index('NFA_LEGACY_PROBE_V1_BEGIN')
+        end = lines.index('NFA_LEGACY_PROBE_V1_END', begin + 1)
     except ValueError:
         detail = (result.stderr or 'no authenticated probe response').strip()[:160]
         return None, f'SSH probe unavailable: {detail}'
@@ -2487,7 +2487,7 @@ try:
     # Phase 5: render everything in memory, then durably verify every original
     # backup before the first job file is replaced.
     reason = (
-        'Expired pre-v4 upgrade state was reconciled by the LLDPq update '
+        'Expired pre-v4 upgrade state was reconciled by the NFA update '
         'bootstrap using live read-only device evidence.'
     )
     for candidate in candidates:
@@ -2649,7 +2649,7 @@ PYTHON
 
 verify_no_active_upgrade_jobs() {
     local upgrade_dir="$1"
-    local legacy_stale_seconds="${LLDPQ_LEGACY_UPGRADE_STALE_SECONDS:-86400}"
+    local legacy_stale_seconds="${NFA_LEGACY_UPGRADE_STALE_SECONDS:-86400}"
     python3 - "$upgrade_dir" "$legacy_stale_seconds" <<'PYTHON'
 import fcntl
 import hashlib
@@ -2851,7 +2851,7 @@ PYTHON
 
 verify_upgrade_jobs_runtime_compatible() {
     local upgrade_dir="$1"
-    local legacy_stale_seconds="${LLDPQ_LEGACY_UPGRADE_STALE_SECONDS:-86400}"
+    local legacy_stale_seconds="${NFA_LEGACY_UPGRADE_STALE_SECONDS:-86400}"
     python3 - "$upgrade_dir" "$legacy_stale_seconds" <<'PYTHON'
 import ipaddress
 import json
@@ -3170,9 +3170,9 @@ PYTHON
 }
 
 acquire_update_provision_locks() {
-    local jobs_dir="${LLDPQ_PROVISION_JOBS_DIR:-/var/lib/lldpq/provision-jobs}"
-    local upgrade_dir="${LLDPQ_UPGRADE_JOBS_DIR:-/var/lib/lldpq/upgrade-jobs}"
-    local wait_seconds="${LLDPQ_UPDATE_LOCK_TIMEOUT:-600}"
+    local jobs_dir="${NFA_PROVISION_JOBS_DIR:-/var/lib/nfa/provision-jobs}"
+    local upgrade_dir="${NFA_UPGRADE_JOBS_DIR:-/var/lib/nfa/upgrade-jobs}"
+    local wait_seconds="${NFA_UPDATE_LOCK_TIMEOUT:-600}"
     local path label fd active_job active_status
     local -a lock_paths=()
 
@@ -3223,7 +3223,7 @@ acquire_update_provision_locks() {
         # until this update is installed. Promote that exact, lock-quiesced
         # format to v2; verify_no_active_upgrade_jobs independently rechecks
         # its byte-exact backup and worker/job locks before allowing takeover.
-        if ! LLDPQ_RECONCILE_ALLOW_CURRENT_INCOMPLETE=true \
+        if ! NFA_RECONCILE_ALLOW_CURRENT_INCOMPLETE=true \
                 reconcile_stale_legacy_upgrade_jobs "$upgrade_dir"; then
             release_update_provision_locks
             return 1
@@ -3238,7 +3238,7 @@ acquire_update_provision_locks() {
         else
             active_status=$?
             case "$active_status" in
-                10) echo "[!] Active device upgrade $active_job; LLDPq update was not started" >&2 ;;
+                10) echo "[!] Active device upgrade $active_job; NFA update was not started" >&2 ;;
                 *)  echo "[!] Could not verify upgrade job state: $active_job" >&2 ;;
             esac
             release_update_provision_locks
@@ -3264,7 +3264,7 @@ restore_update_web() {
 }
 
 quiesce_update_web() {
-    local wait_seconds="${LLDPQ_UPDATE_LOCK_TIMEOUT:-600}"
+    local wait_seconds="${NFA_UPDATE_LOCK_TIMEOUT:-600}"
     local deadline pid args web_cgi_running ancestor ancestor_pids=" " writer
     local -a state_writers=(
         setup-api.sh edit-devices.sh edit-topology.sh edit-config.sh
@@ -3285,7 +3285,7 @@ quiesce_update_web() {
     fi
 
     # Drain state-changing CGI processes after nginx is stopped. Starting this
-    # drain before taking /etc/lldpq.conf.lock avoids deadlocking a request that
+    # drain before taking /etc/nfa.conf.lock avoids deadlocking a request that
     # was already waiting for that lock. Exclude this installer's ancestor
     # launcher (Setup's detached update wrapper), which must remain alive while
     # the update runs. Internal Provision workers are handled by persisted job
@@ -3349,7 +3349,7 @@ restore_update_file() {
 snapshot_managed_tree() {
     local source_root="$1" target_root="$2" label="$3" exclude_runtime="${4:-false}"
     local manifest_tmp source_path relative target_path backup_path status
-    manifest_tmp=$(mktemp "${TMPDIR:-/tmp}/lldpq-rollback-manifest.XXXXXX") || return 1
+    manifest_tmp=$(mktemp "${TMPDIR:-/tmp}/nfa-rollback-manifest.XXXXXX") || return 1
     root_run mkdir -p "$UPDATE_ROLLBACK_DIR/trees/$label/files" || {
         rm -f "$manifest_tmp"; return 1;
     }
@@ -3394,7 +3394,7 @@ restore_managed_tree() {
     local target_root="$1" label="$2" status relative target_path backup_path
     local manifest_tmp restore_failed=false
     root_run test -f "$UPDATE_ROLLBACK_DIR/trees/$label/manifest" || return 0
-    manifest_tmp=$(mktemp "${TMPDIR:-/tmp}/lldpq-restore-manifest.XXXXXX") || return 1
+    manifest_tmp=$(mktemp "${TMPDIR:-/tmp}/nfa-restore-manifest.XXXXXX") || return 1
     if ! root_run cat "$UPDATE_ROLLBACK_DIR/trees/$label/manifest" > "$manifest_tmp"; then
         rm -f "$manifest_tmp"
         return 1
@@ -3426,32 +3426,32 @@ systemd_quote_value() {
     printf '"%s"' "$value"
 }
 
-lldpq_recovery_exec_start() {
-    printf 'ExecStart=/usr/bin/python3 %s recover --lldpq-dir %s --user %s --web-root %s\n' \
-        "$(systemd_quote_value "$LLDPQ_BACKUP_IMPORT_HELPER")" \
+nfa_recovery_exec_start() {
+    printf 'ExecStart=/usr/bin/python3 %s recover --nfa-dir %s --user %s --web-root %s\n' \
+        "$(systemd_quote_value "$NFA_BACKUP_IMPORT_HELPER")" \
         "$(systemd_quote_value "$2")" "$(systemd_quote_value "$1")" "$(systemd_quote_value "$3")"
 }
 
-render_lldpq_recovery_service() {
+render_nfa_recovery_service() {
     local output="$1" user="$2" install_dir="$3" web_root="$4"
     cat > "$output" <<EOF
 [Unit]
-Description=LLDPq retained backup-import recovery
+Description=NFA retained backup-import recovery
 After=local-fs.target
-Before=nginx.service fcgiwrap.service lldpq-console.service
+Before=nginx.service fcgiwrap.service nfa-console.service
 
 [Service]
 Type=oneshot
 TimeoutStartSec=0
 UMask=0077
-$(lldpq_recovery_exec_start "$user" "$install_dir" "$web_root")
+$(nfa_recovery_exec_start "$user" "$install_dir" "$web_root")
 
 [Install]
 WantedBy=multi-user.target
 EOF
 }
 
-render_lldpq_recovery_path() {
+render_nfa_recovery_path() {
     local output="$1" manifest_path="$2" manifest_unit
     # systemd path directives are not ExecStart argument lists.  Quoting the
     # whole value makes the quote character part of the path on systemd 255,
@@ -3466,19 +3466,19 @@ render_lldpq_recovery_path() {
     manifest_unit="${manifest_path//\%/%%}"
     cat > "$output" <<EOF
 [Unit]
-Description=Watch for retained LLDPq backup-import recovery authority
+Description=Watch for retained NFA backup-import recovery authority
 After=local-fs.target
 
 [Path]
 PathExists=$manifest_unit
-Unit=lldpq-recovery.service
+Unit=nfa-recovery.service
 
 [Install]
 WantedBy=multi-user.target
 EOF
 }
 
-resolve_lldpq_user_home() {
+resolve_nfa_user_home() {
     local user="$1" user_home
     user_home=$(getent passwd "$user" | cut -d: -f6)
     if [[ -z "$user_home" || "$user_home" != /* || \
@@ -3489,19 +3489,19 @@ resolve_lldpq_user_home() {
     printf '%s\n' "$user_home"
 }
 
-# The service and web accounts can edit lldpq.conf. For an administrator's
+# The service and web accounts can edit nfa.conf. For an administrator's
 # update, bind its target tuple to the recovery unit installed by root.
 validate_admin_update_install() {
     local user="$1" install_dir="$2" web_root="$3" unit="$4"
     local uid service_home path metadata protected installed_start expected_start
     if [[ ! "$user" =~ ^[a-zA-Z0-9_][a-zA-Z0-9._-]*[$]?$ ]] ||
-       ! uid=$(id -u "$user") || ! service_home=$(resolve_lldpq_user_home "$user"); then
-        echo "[!] Cannot identify the installed LLDPq service account: $user" >&2
+       ! uid=$(id -u "$user") || ! service_home=$(resolve_nfa_user_home "$user"); then
+        echo "[!] Cannot identify the installed NFA service account: $user" >&2
         return 1
     fi
     case "$service_home" in
         /|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/opt|/proc|/run|/sbin|/srv|/sys|/tmp|/usr|/var|/var/www)
-            echo "[!] Unsafe LLDPq service home: $service_home" >&2
+            echo "[!] Unsafe NFA service home: $service_home" >&2
             return 1 ;;
         /root)
             if [[ "$uid" != 0 ]]; then
@@ -3512,23 +3512,23 @@ validate_admin_update_install() {
     for path in "$service_home" "$install_dir" "$web_root"; do
         if [[ "$path" != /* || "$path" == *[[:cntrl:]]* || ! -d "$path" ||
               "$path" != "$(canonical_path "$path")" ]]; then
-            echo "[!] Expected an existing canonical LLDPq directory: $path" >&2
+            echo "[!] Expected an existing canonical NFA directory: $path" >&2
             return 1
         fi
     done
-    guard_managed_path "LLDPq install" "$install_dir" 2 >/dev/null &&
-        guard_recursive_target "LLDPq install" "$install_dir" false "$service_home" >/dev/null &&
+    guard_managed_path "NFA install" "$install_dir" 2 >/dev/null &&
+        guard_recursive_target "NFA install" "$install_dir" false "$service_home" >/dev/null &&
         guard_managed_path "web root" "$web_root" 2 >/dev/null &&
         guard_recursive_target "web root" "$web_root" true "$service_home" >/dev/null || return 1
     for path in "$install_dir" "$web_root"; do
         if [[ "$service_home" == "$path" || "$service_home" == "$path"/* ||
-              "$path" == "$service_home"/lldpq-backup-* ]]; then
-            echo "[!] Refusing LLDPq target overlapping the service home or a backup: $path" >&2
+              "$path" == "$service_home"/nfa-backup-* ]]; then
+            echo "[!] Refusing NFA target overlapping the service home or a backup: $path" >&2
             return 1
         fi
-        for protected in "$service_home/.ssh" "$service_home/.lldpq-state"; do
+        for protected in "$service_home/.ssh" "$service_home/.nfa-state"; do
             if paths_overlap "$path" "$protected"; then
-                echo "[!] Refusing LLDPq target overlapping preserved service data: $path" >&2
+                echo "[!] Refusing NFA target overlapping preserved service data: $path" >&2
                 return 1
             fi
         done
@@ -3538,11 +3538,11 @@ validate_admin_update_install() {
           ! -f "$install_dir/monitor.sh" || -L "$install_dir/monitor.sh" ||
           ! -f "$install_dir/devices.yaml" || -L "$install_dir/devices.yaml" ||
           ! -f "$web_root/setup.html" || -L "$web_root/setup.html" ]]; then
-        echo "[!] Cannot verify the installed LLDPq runtime and web trees for $user" >&2
+        echo "[!] Cannot verify the installed NFA runtime and web trees for $user" >&2
         return 1
     fi
     if [[ ! -f "$unit" || -L "$unit" || "$unit" != "$(canonical_path "$unit")" ]]; then
-        echo "[!] A root-owned, write-protected LLDPq recovery unit is required: $unit" >&2
+        echo "[!] A root-owned, write-protected NFA recovery unit is required: $unit" >&2
         return 1
     fi
     path=$unit
@@ -3560,7 +3560,7 @@ validate_admin_update_install() {
         /^[[:space:]]*\[/ { service = ($0 ~ /^[[:space:]]*\[Service\][[:space:]]*$/) }
         service && /^[[:space:]]*ExecStart[[:space:]]*=/ { print }
     ' "$unit") || return 1
-    expected_start=$(lldpq_recovery_exec_start "$user" "$install_dir" "$web_root") || return 1
+    expected_start=$(nfa_recovery_exec_start "$user" "$install_dir" "$web_root") || return 1
     if [[ -z "$expected_start" || "$installed_start" != "$expected_start" ]]; then
         echo "[!] Installed recovery unit does not confirm the configured service user, runtime and web root" >&2
         return 1
@@ -3606,7 +3606,7 @@ try:
     for name in ("install.sh", "uninstall.sh", "VERSION", "README.md"):
         if not stat.S_ISREG(check(source / name)):
             reject(source / name)
-    for name in ("bin", "etc", "html", "lldpq", "telemetry"):
+    for name in ("bin", "etc", "html", "nfa", "telemetry"):
         tree = source / name
         if not stat.S_ISDIR(check(tree)):
             reject(tree)
@@ -3669,19 +3669,19 @@ systemd-analyze systemd
 DEPENDENCIES
 
     if command -v python3 >/dev/null 2>&1; then
-        if ! sudo -H -u "$LLDPQ_USER" python3 -m pip --version >/dev/null 2>&1; then
+        if ! sudo -H -u "$NFA_USER" python3 -m pip --version >/dev/null 2>&1; then
             missing_commands+=" python3-pip"
             packages+=" python3-pip"
         fi
-        if ! sudo -H -u "$LLDPQ_USER" python3 -c 'import yaml' >/dev/null 2>&1; then
+        if ! sudo -H -u "$NFA_USER" python3 -c 'import yaml' >/dev/null 2>&1; then
             missing_commands+=" python3-yaml"
             packages+=" python3-yaml"
         fi
-        if ! sudo -H -u "$LLDPQ_USER" python3 -c 'import ruamel.yaml' >/dev/null 2>&1; then
+        if ! sudo -H -u "$NFA_USER" python3 -c 'import ruamel.yaml' >/dev/null 2>&1; then
             missing_commands+=" python3-ruamel.yaml"
             packages+=" python3-ruamel.yaml"
         fi
-        if ! sudo -H -u "$LLDPQ_USER" python3 -c 'import requests' >/dev/null 2>&1; then
+        if ! sudo -H -u "$NFA_USER" python3 -c 'import requests' >/dev/null 2>&1; then
             missing_commands+=" python3-requests"
             packages+=" python3-requests"
         fi
@@ -3692,7 +3692,7 @@ DEPENDENCIES
         return 0
     }
 
-    if [[ "${LLDPQ_OFFLINE_UPDATE:-0}" == "1" ]]; then
+    if [[ "${NFA_OFFLINE_UPDATE:-0}" == "1" ]]; then
         echo "[!] Offline update preflight: required runtime components are missing:${missing_commands}" >&2
         echo "    Install these packages before retrying:${packages}" >&2
         echo "    No package download was attempted and the existing runtime was not changed." >&2
@@ -3735,10 +3735,10 @@ setfacl acl
 dhcpd isc-dhcp-server
 systemd-analyze systemd
 DEPENDENCIES
-    sudo -H -u "$LLDPQ_USER" python3 -m pip --version >/dev/null 2>&1 || return 1
-    sudo -H -u "$LLDPQ_USER" python3 -c 'import yaml' >/dev/null 2>&1 || return 1
-    sudo -H -u "$LLDPQ_USER" python3 -c 'import ruamel.yaml' >/dev/null 2>&1 || return 1
-    sudo -H -u "$LLDPQ_USER" python3 -c 'import requests' >/dev/null 2>&1 || return 1
+    sudo -H -u "$NFA_USER" python3 -m pip --version >/dev/null 2>&1 || return 1
+    sudo -H -u "$NFA_USER" python3 -c 'import yaml' >/dev/null 2>&1 || return 1
+    sudo -H -u "$NFA_USER" python3 -c 'import ruamel.yaml' >/dev/null 2>&1 || return 1
+    sudo -H -u "$NFA_USER" python3 -c 'import requests' >/dev/null 2>&1 || return 1
     echo "  Required operating-system runtime dependencies installed and verified"
 }
 
@@ -3746,13 +3746,13 @@ install_update_recovery_guard() {
     [[ "$INSTALL_MODE" == "update" ]] || return 0
     local temporary_dir helper_tmp service_tmp verify_output
     local recovery_was_required=false
-    temporary_dir=$(mktemp -d "${TMPDIR:-/tmp}/lldpq-update-recovery.XXXXXX") || return 1
-    helper_tmp="$temporary_dir/lldpq-update-recovery.py"
-    service_tmp="$temporary_dir/lldpq-update-recovery.service"
+    temporary_dir=$(mktemp -d "${TMPDIR:-/tmp}/nfa-update-recovery.XXXXXX") || return 1
+    helper_tmp="$temporary_dir/nfa-update-recovery.py"
+    service_tmp="$temporary_dir/nfa-update-recovery.service"
 
     cat > "$helper_tmp" <<'PYTHON'
 #!/usr/bin/env python3
-"""Restore an LLDPq update interrupted by SIGKILL, reboot or power loss."""
+"""Restore an NFA update interrupted by SIGKILL, reboot or power loss."""
 
 import fcntl
 import json
@@ -3764,7 +3764,7 @@ import subprocess
 import sys
 import time
 
-STATE_DIR = Path("/var/lib/lldpq/update-rollback")
+STATE_DIR = Path("/var/lib/nfa/update-rollback")
 MARKER = STATE_DIR / "active.json"
 LOCK = STATE_DIR / "recovery.lock"
 RUNTIME_ITEMS = ("monitor-results", "lldp-results", "alert-states", "assets.ini",
@@ -3772,7 +3772,7 @@ RUNTIME_ITEMS = ("monitor-results", "lldp-results", "alert-states", "assets.ini"
 
 
 def fail(message):
-    print(f"lldpq-update-recovery: {message}", file=sys.stderr)
+    print(f"nfa-update-recovery: {message}", file=sys.stderr)
     raise RuntimeError(message)
 
 
@@ -3831,7 +3831,7 @@ def validate_paths(payload):
     install_dir = safe_absolute(payload, "install_dir")
     web_root = safe_absolute(payload, "web_root")
     preserve_dir = safe_absolute(payload, "preserve_dir")
-    if not preserve_dir.name.startswith(".lldpq-data-preserve."):
+    if not preserve_dir.name.startswith(".nfa-data-preserve."):
         fail("unexpected runtime preservation directory")
     snapshot_parent = install_dir.parent
     if payload.get("admin_staging") is True:
@@ -3850,7 +3850,7 @@ def validate_paths(payload):
             fail("unsafe rollback directory")
         rollback_dir = Path(rollback_value)
         if (rollback_dir.parent != snapshot_parent
-                or not rollback_dir.name.startswith(".lldpq-update-rollback.")):
+                or not rollback_dir.name.startswith(".nfa-update-rollback.")):
             fail("rollback directory is outside the managed snapshot parent")
         metadata = rollback_dir.lstat()
         if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != 0:
@@ -3914,29 +3914,29 @@ def restore_tree(snapshot, target_root, label):
 
 def restore_snapshot(snapshot, web_root):
     mappings = (
-        (Path("/etc/lldpq.conf"), "lldpq.conf"),
-        (Path("/etc/cron.d/lldpq"), "cron.d-lldpq"),
+        (Path("/etc/nfa.conf"), "nfa.conf"),
+        (Path("/etc/cron.d/nfa"), "cron.d-nfa"),
         (Path("/etc/crontab"), "crontab"),
         (Path("/etc/dhcp/dhcpd.conf"), "dhcpd.conf"),
         (Path("/etc/dhcp/dhcpd.hosts"), "dhcpd.hosts"),
         (Path("/etc/default/isc-dhcp-server"), "isc-dhcp-default"),
-        (Path("/usr/local/libexec/lldpq-backup-import.py"), "backup-import-helper"),
-        (Path("/usr/local/libexec/lldpq-auth-users.py"), "auth-users-helper"),
-        (Path("/usr/local/libexec/lldpq-uninstall.sh"), "uninstall-script"),
-        (Path("/usr/local/libexec/lldpq-uninstall-web.py"), "uninstall-web-gateway"),
-        (Path("/etc/sudoers.d/www-data-lldpq"), "sudoers-www-data-lldpq"),
+        (Path("/usr/local/libexec/nfa-backup-import.py"), "backup-import-helper"),
+        (Path("/usr/local/libexec/nfa-auth-users.py"), "auth-users-helper"),
+        (Path("/usr/local/libexec/nfa-uninstall.sh"), "uninstall-script"),
+        (Path("/usr/local/libexec/nfa-uninstall-web.py"), "uninstall-web-gateway"),
+        (Path("/etc/sudoers.d/www-data-nfa"), "sudoers-www-data-nfa"),
         (Path("/etc/sudoers.d/www-data-provision"), "sudoers-www-data-provision"),
-        (Path("/etc/sudoers.d/www-data-lldpq-auth"), "sudoers-www-data-lldpq-auth"),
-        (Path("/etc/sudoers.d/www-data-lldpq-uninstall"), "sudoers-www-data-lldpq-uninstall"),
-        (Path("/etc/nginx/sites-enabled/lldpq"), "nginx-enabled-lldpq"),
+        (Path("/etc/sudoers.d/www-data-nfa-auth"), "sudoers-www-data-nfa-auth"),
+        (Path("/etc/sudoers.d/www-data-nfa-uninstall"), "sudoers-www-data-nfa-uninstall"),
+        (Path("/etc/nginx/sites-enabled/nfa"), "nginx-enabled-nfa"),
         (Path("/etc/nginx/sites-enabled/default"), "nginx-enabled-default"),
         (web_root / "VERSION", "web-version"),
-        (Path("/etc/systemd/system/lldpq-console.service"), "console-service"),
-        (Path("/etc/systemd/system/lldpq-recovery.service"), "recovery-service"),
-        (Path("/etc/systemd/system/lldpq-recovery.path"), "recovery-path"),
-        (Path("/etc/systemd/system/multi-user.target.wants/lldpq-recovery.service"), "recovery-service-wants"),
-        (Path("/etc/systemd/system/multi-user.target.wants/lldpq-recovery.path"), "recovery-path-wants"),
-        (Path("/etc/rsyslog.d/10-lldpq-dhcp.conf"), "rsyslog-dhcp"),
+        (Path("/etc/systemd/system/nfa-console.service"), "console-service"),
+        (Path("/etc/systemd/system/nfa-recovery.service"), "recovery-service"),
+        (Path("/etc/systemd/system/nfa-recovery.path"), "recovery-path"),
+        (Path("/etc/systemd/system/multi-user.target.wants/nfa-recovery.service"), "recovery-service-wants"),
+        (Path("/etc/systemd/system/multi-user.target.wants/nfa-recovery.path"), "recovery-path-wants"),
+        (Path("/etc/rsyslog.d/10-nfa-dhcp.conf"), "rsyslog-dhcp"),
     )
     for target, label in mappings:
         restore_one(snapshot, target, label)
@@ -3946,7 +3946,7 @@ def restore_snapshot(snapshot, web_root):
     source_present = snapshot / "system" / "source-manifest.present"
     source_missing = snapshot / "system" / "source-manifest.missing"
     if source_present.is_file() or source_missing.is_file():
-        restore_one(snapshot, Path("/etc/lldpq-source.json"), "source-manifest")
+        restore_one(snapshot, Path("/etc/nfa-source.json"), "source-manifest")
     restore_tree(snapshot, Path("/etc"), "etc")
     restore_tree(snapshot, Path("/usr/local/bin"), "bin")
     restore_tree(snapshot, web_root, "web")
@@ -3965,7 +3965,7 @@ def recover():
     payload = read_marker()
     install_dir, web_root, preserve_dir, rollback_dir = validate_paths(payload)
     run(["systemctl", "stop", "nginx"], required=False)
-    run(["systemctl", "stop", "lldpq-recovery.path"], required=False)
+    run(["systemctl", "stop", "nfa-recovery.path"], required=False)
 
     if rollback_dir is not None:
         previous_install = rollback_dir / "install"
@@ -4033,15 +4033,15 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as error:
-        print(f"lldpq-update-recovery: recovery failed: {error}", file=sys.stderr)
+        print(f"nfa-update-recovery: recovery failed: {error}", file=sys.stderr)
         raise SystemExit(1)
 PYTHON
 
     cat > "$service_tmp" <<EOF
 [Unit]
-Description=LLDPq interrupted update recovery
+Description=NFA interrupted update recovery
 After=local-fs.target
-Before=nginx.service fcgiwrap.service lldpq-console.service cron.service
+Before=nginx.service fcgiwrap.service nfa-console.service cron.service
 ConditionPathExists=$UPDATE_RECOVERY_MARKER
 
 [Service]
@@ -4076,13 +4076,13 @@ EOF
     fi
     rm -rf "$temporary_dir"
     sudo systemctl daemon-reload || return 1
-    sudo systemctl enable lldpq-update-recovery.service >/dev/null 2>&1 || return 1
+    sudo systemctl enable nfa-update-recovery.service >/dev/null 2>&1 || return 1
     # Consume an authority retained by a previously killed update before this
     # invocation creates a new transaction.
     if sudo test -f "$UPDATE_RECOVERY_MARKER"; then
         recovery_was_required=true
     fi
-    sudo systemctl start lldpq-update-recovery.service || {
+    sudo systemctl start nfa-update-recovery.service || {
         echo "[!] A previous interrupted update could not be recovered" >&2
         return 1
     }
@@ -4090,7 +4090,7 @@ EOF
         # These calls run outside the Before= recovery unit, so they cannot
         # wait on the very oneshot that is issuing them.
         sudo systemctl try-restart fcgiwrap 2>/dev/null || true
-        sudo systemctl try-restart lldpq-console.service 2>/dev/null || true
+        sudo systemctl try-restart nfa-console.service 2>/dev/null || true
         sudo systemctl try-restart rsyslog 2>/dev/null || true
         if ! sudo systemctl start nginx; then
             echo "[!] Interrupted update was restored, but nginx could not be started" >&2
@@ -4100,14 +4100,14 @@ EOF
     echo "  Interrupted-update boot recovery guard verified"
 }
 
-ensure_ruamel_for_lldpq_user() {
-    # setup_safety.py is executed as LLDPQ_USER, so checking the interactive
+ensure_ruamel_for_nfa_user() {
+    # setup_safety.py is executed as NFA_USER, so checking the interactive
     # installer's Python environment can report a false success.
-    if sudo -H -u "$LLDPQ_USER" python3 -c 'import ruamel.yaml' 2>/dev/null; then
+    if sudo -H -u "$NFA_USER" python3 -c 'import ruamel.yaml' 2>/dev/null; then
         return 0
     fi
-    if [[ "$INSTALL_MODE" == "update" && "${LLDPQ_OFFLINE_UPDATE:-0}" == "1" ]]; then
-        echo "[!] Offline update preflight: ruamel.yaml is unavailable to $LLDPQ_USER" >&2
+    if [[ "$INSTALL_MODE" == "update" && "${NFA_OFFLINE_UPDATE:-0}" == "1" ]]; then
+        echo "[!] Offline update preflight: ruamel.yaml is unavailable to $NFA_USER" >&2
         echo "    Install the OS package before retrying: sudo apt-get install python3-ruamel.yaml" >&2
         echo "    No package download was attempted and the existing runtime was not changed." >&2
         return 1
@@ -4121,25 +4121,25 @@ ensure_ruamel_for_lldpq_user() {
         echo "[!] Could not install python3-ruamel.yaml" >&2
         return 1
     }
-    if ! sudo -H -u "$LLDPQ_USER" python3 -c 'import ruamel.yaml' 2>/dev/null; then
-        echo "[!] ruamel.yaml is unavailable to $LLDPQ_USER; Notifications cannot preserve comments safely" >&2
+    if ! sudo -H -u "$NFA_USER" python3 -c 'import ruamel.yaml' 2>/dev/null; then
+        echo "[!] ruamel.yaml is unavailable to $NFA_USER; Notifications cannot preserve comments safely" >&2
         echo "    The selected python3 does not expose the installed OS package" >&2
         return 1
     fi
 }
 
-preflight_lldpq_recovery_units() {
+preflight_nfa_recovery_units() {
     local user_home="$1" user="$2" install_dir="$3" web_root="$4"
     local verify_dir path_file service_file verify_output
-    verify_dir=$(mktemp -d "${TMPDIR:-/tmp}/lldpq-recovery-preflight.XXXXXX") || return 1
-    path_file="$verify_dir/lldpq-recovery.path"
-    service_file="$verify_dir/lldpq-recovery.service"
+    verify_dir=$(mktemp -d "${TMPDIR:-/tmp}/nfa-recovery-preflight.XXXXXX") || return 1
+    path_file="$verify_dir/nfa-recovery.path"
+    service_file="$verify_dir/nfa-recovery.service"
 
-    if ! render_lldpq_recovery_service \
+    if ! render_nfa_recovery_service \
         "$service_file" "$user" "$install_dir" "$web_root" || \
-       ! render_lldpq_recovery_path \
+       ! render_nfa_recovery_path \
         "$path_file" \
-        "$user_home/.lldpq-state/.backup-import-recovery/manifest.json"; then
+        "$user_home/.nfa-state/.backup-import-recovery/manifest.json"; then
         rm -rf "$verify_dir"
         return 1
     fi
@@ -4158,56 +4158,56 @@ preflight_lldpq_recovery_units() {
     rm -rf "$verify_dir"
 }
 
-show_lldpq_recovery_diagnostics() {
+show_nfa_recovery_diagnostics() {
     echo "  Recovery unit diagnostics:" >&2
-    sudo systemctl cat lldpq-recovery.service lldpq-recovery.path >&2 || true
+    sudo systemctl cat nfa-recovery.service nfa-recovery.path >&2 || true
     sudo systemd-analyze verify \
-        /etc/systemd/system/lldpq-recovery.service \
-        /etc/systemd/system/lldpq-recovery.path >&2 || true
-    sudo systemctl status lldpq-recovery.service lldpq-recovery.path \
+        /etc/systemd/system/nfa-recovery.service \
+        /etc/systemd/system/nfa-recovery.path >&2 || true
+    sudo systemctl status nfa-recovery.service nfa-recovery.path \
         --no-pager -l >&2 || true
     sudo journalctl -b --no-pager \
-        -u lldpq-recovery.service -u lldpq-recovery.path -n 40 >&2 || true
+        -u nfa-recovery.service -u nfa-recovery.path -n 40 >&2 || true
 }
 
 prepare_update_rollback() {
     local parent
-    parent=$(dirname "$LLDPQ_INSTALL_DIR")
+    parent=$(dirname "$NFA_INSTALL_DIR")
     if [[ "${ADMIN_UPDATE:-false}" == true ]]; then
         parent="${ADMIN_UPDATE_STAGE_PARENT:?}"
     fi
-    UPDATE_ROLLBACK_DIR=$(root_run mktemp -d "${parent%/}/.lldpq-update-rollback.XXXXXXXX") || return 1
-    # /etc/lldpq.conf.lock deliberately carries no data and is not snapshotted:
+    UPDATE_ROLLBACK_DIR=$(root_run mktemp -d "${parent%/}/.nfa-update-rollback.XXXXXXXX") || return 1
+    # /etc/nfa.conf.lock deliberately carries no data and is not snapshotted:
     # restore_update_file uses rm+cp, which would split concurrent flock users
     # across two inodes. prepare_shared_lock_files normalizes the stable inode.
     if ! root_run mkdir -p "$UPDATE_ROLLBACK_DIR/system" || \
-       ! snapshot_update_file /etc/lldpq.conf lldpq.conf || \
-       ! snapshot_update_file "$LLDPQ_SOURCE_MANIFEST" source-manifest || \
-       ! snapshot_update_file /etc/cron.d/lldpq cron.d-lldpq || \
+       ! snapshot_update_file /etc/nfa.conf nfa.conf || \
+       ! snapshot_update_file "$NFA_SOURCE_MANIFEST" source-manifest || \
+       ! snapshot_update_file /etc/cron.d/nfa cron.d-nfa || \
        ! snapshot_update_file /etc/crontab crontab || \
        ! snapshot_update_file /etc/dhcp/dhcpd.conf dhcpd.conf || \
        ! snapshot_update_file /etc/dhcp/dhcpd.hosts dhcpd.hosts || \
        ! snapshot_update_file /etc/default/isc-dhcp-server isc-dhcp-default || \
-       ! snapshot_update_file "$LLDPQ_BACKUP_IMPORT_HELPER" backup-import-helper || \
-       ! snapshot_update_file "$LLDPQ_AUTH_USERS_HELPER" auth-users-helper || \
-       ! snapshot_update_file "$LLDPQ_UNINSTALL_SCRIPT" uninstall-script || \
-       ! snapshot_update_file "$LLDPQ_UNINSTALL_WEB_GATEWAY" uninstall-web-gateway || \
-       ! snapshot_update_file /etc/sudoers.d/www-data-lldpq sudoers-www-data-lldpq || \
+       ! snapshot_update_file "$NFA_BACKUP_IMPORT_HELPER" backup-import-helper || \
+       ! snapshot_update_file "$NFA_AUTH_USERS_HELPER" auth-users-helper || \
+       ! snapshot_update_file "$NFA_UNINSTALL_SCRIPT" uninstall-script || \
+       ! snapshot_update_file "$NFA_UNINSTALL_WEB_GATEWAY" uninstall-web-gateway || \
+       ! snapshot_update_file /etc/sudoers.d/www-data-nfa sudoers-www-data-nfa || \
        ! snapshot_update_file /etc/sudoers.d/www-data-provision sudoers-www-data-provision || \
-       ! snapshot_update_file "$LLDPQ_AUTH_USERS_SUDOERS" sudoers-www-data-lldpq-auth || \
-       ! snapshot_update_file "$LLDPQ_UNINSTALL_SUDOERS" sudoers-www-data-lldpq-uninstall || \
-       ! snapshot_update_file /etc/nginx/sites-enabled/lldpq nginx-enabled-lldpq || \
+       ! snapshot_update_file "$NFA_AUTH_USERS_SUDOERS" sudoers-www-data-nfa-auth || \
+       ! snapshot_update_file "$NFA_UNINSTALL_SUDOERS" sudoers-www-data-nfa-uninstall || \
+       ! snapshot_update_file /etc/nginx/sites-enabled/nfa nginx-enabled-nfa || \
        ! snapshot_update_file /etc/nginx/sites-enabled/default nginx-enabled-default || \
        ! snapshot_update_file "$WEB_ROOT/VERSION" web-version || \
-       ! snapshot_update_file /etc/systemd/system/lldpq-console.service console-service || \
-       ! snapshot_update_file /etc/systemd/system/lldpq-recovery.service recovery-service || \
-       ! snapshot_update_file /etc/systemd/system/lldpq-recovery.path recovery-path || \
-       ! snapshot_update_file /etc/systemd/system/multi-user.target.wants/lldpq-recovery.service recovery-service-wants || \
-       ! snapshot_update_file /etc/systemd/system/multi-user.target.wants/lldpq-recovery.path recovery-path-wants || \
-       ! snapshot_update_file /etc/rsyslog.d/10-lldpq-dhcp.conf rsyslog-dhcp || \
-       ! snapshot_managed_tree "$LLDPQ_SRC_DIR/etc" /etc etc false || \
-       ! snapshot_managed_tree "$LLDPQ_SRC_DIR/bin" /usr/local/bin bin false || \
-       ! snapshot_managed_tree "$LLDPQ_SRC_DIR/html" "$WEB_ROOT" web true; then
+       ! snapshot_update_file /etc/systemd/system/nfa-console.service console-service || \
+       ! snapshot_update_file /etc/systemd/system/nfa-recovery.service recovery-service || \
+       ! snapshot_update_file /etc/systemd/system/nfa-recovery.path recovery-path || \
+       ! snapshot_update_file /etc/systemd/system/multi-user.target.wants/nfa-recovery.service recovery-service-wants || \
+       ! snapshot_update_file /etc/systemd/system/multi-user.target.wants/nfa-recovery.path recovery-path-wants || \
+       ! snapshot_update_file /etc/rsyslog.d/10-nfa-dhcp.conf rsyslog-dhcp || \
+       ! snapshot_managed_tree "$NFA_SRC_DIR/etc" /etc etc false || \
+       ! snapshot_managed_tree "$NFA_SRC_DIR/bin" /usr/local/bin bin false || \
+       ! snapshot_managed_tree "$NFA_SRC_DIR/html" "$WEB_ROOT" web true; then
         root_run rm -rf "$UPDATE_ROLLBACK_DIR" 2>/dev/null || true
         UPDATE_ROLLBACK_DIR=""
         return 1
@@ -4222,13 +4222,13 @@ prepare_update_rollback() {
         return 1
     fi
 
-    if [[ -d "$LLDPQ_INSTALL_DIR" ]]; then
+    if [[ -d "$NFA_INSTALL_DIR" ]]; then
         # Publish the rollback intent before the destructive rename. If the
         # installer receives TERM/HUP/INT while waiting for mv, the EXIT
         # handler must already know that the previous tree belongs here.
         UPDATE_ROLLBACK_HAD_INSTALL=true
         UPDATE_ROLLBACK_ACTIVE=true
-        if ! root_run mv "$LLDPQ_INSTALL_DIR" "$UPDATE_ROLLBACK_DIR/install"; then
+        if ! root_run mv "$NFA_INSTALL_DIR" "$UPDATE_ROLLBACK_DIR/install"; then
             UPDATE_ROLLBACK_ACTIVE=false
             UPDATE_ROLLBACK_HAD_INSTALL=false
             write_update_recovery_marker preserving "" || true
@@ -4243,7 +4243,7 @@ prepare_update_rollback() {
 
 rollback_failed_update() {
     [[ "$UPDATE_ROLLBACK_ACTIVE" == "true" && -n "$UPDATE_ROLLBACK_DIR" ]] || return 0
-    echo "[!] Update failed; restoring the previous LLDPq runtime and system configuration" >&2
+    echo "[!] Update failed; restoring the previous NFA runtime and system configuration" >&2
     UPDATE_ROLLBACK_CORE_RESTORED=false
     UPDATE_ROLLBACK_RESTORED_VERSION=""
     local rollback_restore_failed=false
@@ -4252,7 +4252,7 @@ rollback_failed_update() {
     if [[ "$UPDATE_ROLLBACK_HAD_INSTALL" == "true" ]]; then
         if root_run test -d "$UPDATE_ROLLBACK_DIR/install"; then
             rollback_install_available=true
-        elif root_run test -d "$LLDPQ_INSTALL_DIR"; then
+        elif root_run test -d "$NFA_INSTALL_DIR"; then
             # A signal may arrive after rollback intent is published but
             # before rename(2) executes. In that state the original tree is
             # already exactly where it belongs and must not be removed.
@@ -4275,9 +4275,9 @@ rollback_failed_update() {
                root_run test -e "$_DATA_PRESERVE/$runtime_dir"; then
                 continue
             fi
-            if root_run test -e "$LLDPQ_INSTALL_DIR/$runtime_dir" && \
+            if root_run test -e "$NFA_INSTALL_DIR/$runtime_dir" && \
                ! root_run test -e "$UPDATE_ROLLBACK_DIR/install/$runtime_dir"; then
-                if ! root_run mv "$LLDPQ_INSTALL_DIR/$runtime_dir" \
+                if ! root_run mv "$NFA_INSTALL_DIR/$runtime_dir" \
                     "$UPDATE_ROLLBACK_DIR/install/" 2>/dev/null; then
                     rollback_restore_failed=true
                 fi
@@ -4290,47 +4290,47 @@ rollback_failed_update() {
         # Keep the partial current tree in place when the previous install
         # copy itself is unexpectedly unavailable.
         :
-    elif ! root_run rm -rf "$LLDPQ_INSTALL_DIR" 2>/dev/null; then
+    elif ! root_run rm -rf "$NFA_INSTALL_DIR" 2>/dev/null; then
         rollback_restore_failed=true
     elif [[ "$rollback_install_available" == "true" ]] && \
-         ! root_run mv "$UPDATE_ROLLBACK_DIR/install" "$LLDPQ_INSTALL_DIR" 2>/dev/null; then
+         ! root_run mv "$UPDATE_ROLLBACK_DIR/install" "$NFA_INSTALL_DIR" 2>/dev/null; then
         rollback_restore_failed=true
     fi
-    root_run systemctl stop lldpq-recovery.path lldpq-recovery.service \
+    root_run systemctl stop nfa-recovery.path nfa-recovery.service \
         >/dev/null 2>&1 || true
-    restore_update_file /etc/lldpq.conf lldpq.conf || rollback_restore_failed=true
-    restore_update_file "$LLDPQ_SOURCE_MANIFEST" source-manifest || rollback_restore_failed=true
-    restore_update_file /etc/cron.d/lldpq cron.d-lldpq || rollback_restore_failed=true
+    restore_update_file /etc/nfa.conf nfa.conf || rollback_restore_failed=true
+    restore_update_file "$NFA_SOURCE_MANIFEST" source-manifest || rollback_restore_failed=true
+    restore_update_file /etc/cron.d/nfa cron.d-nfa || rollback_restore_failed=true
     restore_update_file /etc/crontab crontab || rollback_restore_failed=true
     restore_update_file /etc/dhcp/dhcpd.conf dhcpd.conf || rollback_restore_failed=true
     restore_update_file /etc/dhcp/dhcpd.hosts dhcpd.hosts || rollback_restore_failed=true
     restore_update_file /etc/default/isc-dhcp-server isc-dhcp-default || rollback_restore_failed=true
-    restore_update_file "$LLDPQ_BACKUP_IMPORT_HELPER" backup-import-helper || rollback_restore_failed=true
-    restore_update_file "$LLDPQ_AUTH_USERS_HELPER" auth-users-helper || rollback_restore_failed=true
-    restore_update_file "$LLDPQ_UNINSTALL_SCRIPT" uninstall-script || rollback_restore_failed=true
-    restore_update_file "$LLDPQ_UNINSTALL_WEB_GATEWAY" uninstall-web-gateway || rollback_restore_failed=true
-    restore_update_file /etc/sudoers.d/www-data-lldpq sudoers-www-data-lldpq || rollback_restore_failed=true
+    restore_update_file "$NFA_BACKUP_IMPORT_HELPER" backup-import-helper || rollback_restore_failed=true
+    restore_update_file "$NFA_AUTH_USERS_HELPER" auth-users-helper || rollback_restore_failed=true
+    restore_update_file "$NFA_UNINSTALL_SCRIPT" uninstall-script || rollback_restore_failed=true
+    restore_update_file "$NFA_UNINSTALL_WEB_GATEWAY" uninstall-web-gateway || rollback_restore_failed=true
+    restore_update_file /etc/sudoers.d/www-data-nfa sudoers-www-data-nfa || rollback_restore_failed=true
     restore_update_file /etc/sudoers.d/www-data-provision sudoers-www-data-provision || rollback_restore_failed=true
-    restore_update_file "$LLDPQ_AUTH_USERS_SUDOERS" sudoers-www-data-lldpq-auth || rollback_restore_failed=true
-    restore_update_file "$LLDPQ_UNINSTALL_SUDOERS" sudoers-www-data-lldpq-uninstall || rollback_restore_failed=true
-    restore_update_file /etc/nginx/sites-enabled/lldpq nginx-enabled-lldpq || rollback_restore_failed=true
+    restore_update_file "$NFA_AUTH_USERS_SUDOERS" sudoers-www-data-nfa-auth || rollback_restore_failed=true
+    restore_update_file "$NFA_UNINSTALL_SUDOERS" sudoers-www-data-nfa-uninstall || rollback_restore_failed=true
+    restore_update_file /etc/nginx/sites-enabled/nfa nginx-enabled-nfa || rollback_restore_failed=true
     restore_update_file /etc/nginx/sites-enabled/default nginx-enabled-default || rollback_restore_failed=true
     restore_update_file "$WEB_ROOT/VERSION" web-version || rollback_restore_failed=true
-    restore_update_file /etc/systemd/system/lldpq-console.service console-service || rollback_restore_failed=true
-    restore_update_file /etc/systemd/system/lldpq-recovery.service recovery-service || rollback_restore_failed=true
-    restore_update_file /etc/systemd/system/lldpq-recovery.path recovery-path || rollback_restore_failed=true
-    restore_update_file /etc/systemd/system/multi-user.target.wants/lldpq-recovery.service recovery-service-wants || rollback_restore_failed=true
-    restore_update_file /etc/systemd/system/multi-user.target.wants/lldpq-recovery.path recovery-path-wants || rollback_restore_failed=true
-    restore_update_file /etc/rsyslog.d/10-lldpq-dhcp.conf rsyslog-dhcp || rollback_restore_failed=true
+    restore_update_file /etc/systemd/system/nfa-console.service console-service || rollback_restore_failed=true
+    restore_update_file /etc/systemd/system/nfa-recovery.service recovery-service || rollback_restore_failed=true
+    restore_update_file /etc/systemd/system/nfa-recovery.path recovery-path || rollback_restore_failed=true
+    restore_update_file /etc/systemd/system/multi-user.target.wants/nfa-recovery.service recovery-service-wants || rollback_restore_failed=true
+    restore_update_file /etc/systemd/system/multi-user.target.wants/nfa-recovery.path recovery-path-wants || rollback_restore_failed=true
+    restore_update_file /etc/rsyslog.d/10-nfa-dhcp.conf rsyslog-dhcp || rollback_restore_failed=true
     restore_managed_tree /etc etc || rollback_restore_failed=true
     restore_managed_tree /usr/local/bin bin || rollback_restore_failed=true
     restore_managed_tree "$WEB_ROOT" web || rollback_restore_failed=true
     root_run systemctl daemon-reload 2>/dev/null || rollback_restore_failed=true
-    if root_run test -L /etc/systemd/system/multi-user.target.wants/lldpq-recovery.service; then
-        root_run systemctl start lldpq-recovery.service 2>/dev/null || rollback_restore_failed=true
+    if root_run test -L /etc/systemd/system/multi-user.target.wants/nfa-recovery.service; then
+        root_run systemctl start nfa-recovery.service 2>/dev/null || rollback_restore_failed=true
     fi
-    if root_run test -L /etc/systemd/system/multi-user.target.wants/lldpq-recovery.path; then
-        root_run systemctl start lldpq-recovery.path 2>/dev/null || rollback_restore_failed=true
+    if root_run test -L /etc/systemd/system/multi-user.target.wants/nfa-recovery.path; then
+        root_run systemctl start nfa-recovery.path 2>/dev/null || rollback_restore_failed=true
     fi
     # nginx stays stopped until runtime data is back and the rollback outcome
     # is final. Starting it here would expose a half-restored dashboard and
@@ -4339,7 +4339,7 @@ rollback_failed_update() {
         rollback_restore_failed=true
     fi
     root_run systemctl try-restart fcgiwrap 2>/dev/null || rollback_restore_failed=true
-    root_run systemctl try-restart lldpq-console.service 2>/dev/null || rollback_restore_failed=true
+    root_run systemctl try-restart nfa-console.service 2>/dev/null || rollback_restore_failed=true
     root_run systemctl try-restart rsyslog 2>/dev/null || rollback_restore_failed=true
 
     if [[ "$rollback_restore_failed" == "true" ]]; then
@@ -4389,9 +4389,9 @@ restore_preserved_runtime_data() {
             # keeps nginx fail-closed. Match the normal success-path restore:
             # remove only this known runtime target, then move its preserved
             # counterpart back atomically on the same filesystem.
-            if ! root_run rm -rf -- "$LLDPQ_INSTALL_DIR/$runtime_dir" 2>/dev/null || \
+            if ! root_run rm -rf -- "$NFA_INSTALL_DIR/$runtime_dir" 2>/dev/null || \
                ! root_run mv -- "$preserve_dir/$runtime_dir" \
-                    "$LLDPQ_INSTALL_DIR/" 2>/dev/null; then
+                    "$NFA_INSTALL_DIR/" 2>/dev/null; then
                 restore_failed=true
                 echo "[!] Preserved runtime data could not be restored: $preserve_dir/$runtime_dir" >&2
             fi
@@ -4438,7 +4438,7 @@ republish_provision_image_links() {
             continue
         fi
         if root_run ln -sfn -- "provision-uploads/$name" "$link"; then
-            root_run chown -h "$LLDPQ_USER:www-data" "$link" 2>/dev/null || true
+            root_run chown -h "$NFA_USER:www-data" "$link" 2>/dev/null || true
         else
             echo "[!] Image URL could not be published for $name" >&2
             failed=true
@@ -4448,7 +4448,7 @@ republish_provision_image_links() {
     return 0
 }
 
-lldpq_install_exit_handler() {
+nfa_install_exit_handler() {
     local status="$1"
     local disposition="${2:-exit}"
     local rollback_attempted=false
@@ -4575,10 +4575,10 @@ lldpq_install_exit_handler() {
     release_update_process_lock
     release_install_lifecycle_lock
     if (( status != 0 )) && [[ "${_UPDATE_PROCESSES_STOPPED:-false}" == "true" ]] && \
-       [[ -x /usr/local/bin/lldpq-trigger ]]; then
+       [[ -x /usr/local/bin/nfa-trigger ]]; then
         # The monitor run that was interrupted will be picked up by cron. Bring
         # the lightweight web-trigger daemon back immediately after rollback.
-        sudo -u "${LLDPQ_USER:-$(id -un)}" nohup /usr/local/bin/lldpq-trigger \
+        sudo -u "${NFA_USER:-$(id -un)}" nohup /usr/local/bin/nfa-trigger \
             >/dev/null 2>&1 &
     fi
     if [[ "$rollback_attempted" == "true" ]]; then
@@ -4604,7 +4604,7 @@ lldpq_install_exit_handler() {
 }
 
 # Test harnesses source the helpers without executing installer side effects.
-if [[ "${LLDPQ_INSTALL_LIB_ONLY:-false}" == "true" ]]; then
+if [[ "${NFA_INSTALL_LIB_ONLY:-false}" == "true" ]]; then
     return 0 2>/dev/null || exit 0
 fi
 
@@ -4623,8 +4623,8 @@ ADMIN_UPDATE=false
 ADMIN_UPDATE_STAGE_PARENT=""
 REPLACE_DHCP_CONFIG=false
 # Remember where we were installed FROM (the source repo) so the web "Update"
-# button can later git pull + reinstall from here (stored as LLDPQ_SRC in lldpq.conf).
-LLDPQ_SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# button can later git pull + reinstall from here (stored as NFA_SRC in nfa.conf).
+NFA_SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
 # Keep caller intent separate from values loaded from an existing config. A
 # clean install must not carry old skip preferences into the new config,
@@ -4664,13 +4664,19 @@ for arg in "$@"; do
             echo "  --admin-update      Update the registered native installation as an administrator,"
             echo "                      preserving its service account, paths and data."
             echo "  --replace-dhcp-config"
-            echo "                      Replace a non-LLDPq dhcpd.conf after validation + backup"
+            echo "                      Replace a non-NFA dhcpd.conf after validation + backup"
             echo "  --enable-telemetry  Enable streaming telemetry (requires Docker)"
             echo "  --disable-telemetry Disable streaming telemetry"
             exit 0
             ;;
     esac
 done
+
+# Both native products manage the same web root and provisioning services.
+if [[ -e /etc/lldpq.conf || -L /etc/lldpq.conf ]]; then
+    echo "[!] Existing LLDPq installation detected at /etc/lldpq.conf. Install NFA on a separate host." >&2
+    exit 1
+fi
 
 if [[ "$ADMIN_UPDATE" == true ]]; then
     for arg in "$@"; do
@@ -4679,68 +4685,68 @@ if [[ "$ADMIN_UPDATE" == true ]]; then
             *) echo "[!] $arg cannot be combined with --admin-update" >&2; exit 1 ;;
         esac
     done
-    if [[ ${LLDPQ_CONFIG_FILE:-/etc/lldpq.conf} != /etc/lldpq.conf ]]; then
-        echo "[!] --admin-update requires the installed /etc/lldpq.conf" >&2
+    if [[ ${NFA_CONFIG_FILE:-/etc/nfa.conf} != /etc/nfa.conf ]]; then
+        echo "[!] --admin-update requires the installed /etc/nfa.conf" >&2
         exit 1
     fi
     if (( EUID != 0 )); then
         echo "[!] Run sudo -H ./install.sh --admin-update from your own trusted release checkout." >&2
         exit 1
     fi
-    validate_admin_update_source "$LLDPQ_SRC_DIR" "${SUDO_UID:-0}" || exit 1
-    if [[ ! -f /etc/lldpq.conf || -L /etc/lldpq.conf ]]; then
-        echo "[!] --admin-update requires an existing native installation with a regular /etc/lldpq.conf" >&2
+    validate_admin_update_source "$NFA_SRC_DIR" "${SUDO_UID:-0}" || exit 1
+    if [[ ! -f /etc/nfa.conf || -L /etc/nfa.conf ]]; then
+        echo "[!] --admin-update requires an existing native installation with a regular /etc/nfa.conf" >&2
         exit 1
     fi
     # Read the configuration after any preceding lifecycle operation finishes.
     # Older releases without the uninstall gateway use the normal update locks.
-    if [[ -e "$LLDPQ_UNINSTALL_WEB_GATEWAY" || -L "$LLDPQ_UNINSTALL_WEB_GATEWAY" ||
-          -e "$LLDPQ_UNINSTALL_ACTIVE_MARKER" || -L "$LLDPQ_UNINSTALL_ACTIVE_MARKER" ]]; then
+    if [[ -e "$NFA_UNINSTALL_WEB_GATEWAY" || -L "$NFA_UNINSTALL_WEB_GATEWAY" ||
+          -e "$NFA_UNINSTALL_ACTIVE_MARKER" || -L "$NFA_UNINSTALL_ACTIVE_MARKER" ]]; then
         acquire_install_lifecycle_lock || exit 1
     fi
 fi
 
-LLDPQ_CONFIG_FILE="${LLDPQ_CONFIG_FILE:-/etc/lldpq.conf}"
-if ! load_lldpq_config "$LLDPQ_CONFIG_FILE"; then
-    echo "[!] Existing runtime configuration could not be read safely: $LLDPQ_CONFIG_FILE" >&2
+NFA_CONFIG_FILE="${NFA_CONFIG_FILE:-/etc/nfa.conf}"
+if ! load_nfa_config "$NFA_CONFIG_FILE"; then
+    echo "[!] Existing runtime configuration could not be read safely: $NFA_CONFIG_FILE" >&2
     exit 1
 fi
 
 if [[ "$ADMIN_UPDATE" == true ]]; then
-    for key in LLDPQ_USER LLDPQ_DIR WEB_ROOT; do
-        if [[ -z "${LLDPQ_CONFIG_LOADED_KEYS[$key]:-}" || -z "${!key}" ]]; then
-            echo "[!] Missing $key in /etc/lldpq.conf; cannot identify the existing installation." >&2
+    for key in NFA_USER NFA_DIR WEB_ROOT; do
+        if [[ -z "${NFA_CONFIG_LOADED_KEYS[$key]:-}" || -z "${!key}" ]]; then
+            echo "[!] Missing $key in /etc/nfa.conf; cannot identify the existing installation." >&2
             exit 1
         fi
     done
-    validate_admin_update_install "$LLDPQ_USER" "$LLDPQ_DIR" "$WEB_ROOT" \
-        /etc/systemd/system/lldpq-recovery.service || exit 1
-    ADMIN_UPDATE_STAGE_PARENT=$(admin_update_stage_parent "$LLDPQ_DIR") || exit 1
+    validate_admin_update_install "$NFA_USER" "$NFA_DIR" "$WEB_ROOT" \
+        /etc/systemd/system/nfa-recovery.service || exit 1
+    ADMIN_UPDATE_STAGE_PARENT=$(admin_update_stage_parent "$NFA_DIR") || exit 1
 fi
 
 # ============================================================================
 # TELEMETRY-ONLY MODE (early exit — no other changes needed)
 # ============================================================================
 if [[ "$ENABLE_TELEMETRY" == "true" ]] || [[ "$DISABLE_TELEMETRY" == "true" ]]; then
-    if [[ ! -f "$LLDPQ_CONFIG_FILE" ]] || \
-       [[ ! "${LLDPQ_USER:-}" =~ ^[a-zA-Z0-9_][a-zA-Z0-9._-]*[$]?$ ]] || \
-       ! id "$LLDPQ_USER" >/dev/null 2>&1; then
-        echo "[!] Telemetry-only mode requires a valid existing LLDPq installation" >&2
+    if [[ ! -f "$NFA_CONFIG_FILE" ]] || \
+       [[ ! "${NFA_USER:-}" =~ ^[a-zA-Z0-9_][a-zA-Z0-9._-]*[$]?$ ]] || \
+       ! id "$NFA_USER" >/dev/null 2>&1; then
+        echo "[!] Telemetry-only mode requires a valid existing NFA installation" >&2
         exit 1
     fi
-    # LLDPQ_DIR was loaded as data above; do not source the group-writable file.
-    LLDPQ_INSTALL_DIR="${LLDPQ_DIR:-}"
-    if [[ -z "$LLDPQ_INSTALL_DIR" ]]; then
+    # NFA_DIR was loaded as data above; do not source the group-writable file.
+    NFA_INSTALL_DIR="${NFA_DIR:-}"
+    if [[ -z "$NFA_INSTALL_DIR" ]]; then
         if [[ $EUID -eq 0 ]]; then
-            LLDPQ_INSTALL_DIR="/opt/lldpq"
+            NFA_INSTALL_DIR="/opt/nfa"
         else
-            LLDPQ_INSTALL_DIR="$HOME/lldpq"
+            NFA_INSTALL_DIR="$HOME/nfa"
         fi
     fi
-    LLDPQ_INSTALL_DIR=$(guard_managed_path "LLDPq install" "$LLDPQ_INSTALL_DIR" 2) || exit 1
-    LLDPQ_INSTALL_DIR=$(guard_recursive_target "LLDPq install" "$LLDPQ_INSTALL_DIR" false) || exit 1
-    if [[ -e "$LLDPQ_UNINSTALL_WEB_GATEWAY" || -L "$LLDPQ_UNINSTALL_WEB_GATEWAY" ||
-          -e "$LLDPQ_UNINSTALL_ACTIVE_MARKER" || -L "$LLDPQ_UNINSTALL_ACTIVE_MARKER" ]]; then
+    NFA_INSTALL_DIR=$(guard_managed_path "NFA install" "$NFA_INSTALL_DIR" 2) || exit 1
+    NFA_INSTALL_DIR=$(guard_recursive_target "NFA install" "$NFA_INSTALL_DIR" false) || exit 1
+    if [[ -e "$NFA_UNINSTALL_WEB_GATEWAY" || -L "$NFA_UNINSTALL_WEB_GATEWAY" ||
+          -e "$NFA_UNINSTALL_ACTIVE_MARKER" || -L "$NFA_UNINSTALL_ACTIVE_MARKER" ]]; then
         acquire_install_lifecycle_lock || exit 1
     fi
 
@@ -4762,7 +4768,7 @@ if [[ "$ENABLE_TELEMETRY" == "true" ]] || [[ "$DISABLE_TELEMETRY" == "true" ]]; 
             echo "Docker found: $(docker --version)"
         fi
 
-        # The web UI runs as www-data and lldpq scripts as the current user; both need
+        # The web UI runs as www-data and nfa scripts as the current user; both need
         # Docker socket access to (re)start the telemetry stack from the UI later.
         sudo usermod -aG docker www-data 2>/dev/null || true
         sudo usermod -aG docker "$(whoami)" 2>/dev/null || true
@@ -4772,7 +4778,7 @@ if [[ "$ENABLE_TELEMETRY" == "true" ]] || [[ "$DISABLE_TELEMETRY" == "true" ]]; 
             echo "Installing docker-compose..."
             # -f + temp staging: an HTTP error page must never land in PATH as
             # an executable.
-            _compose_tmp=$(mktemp "${TMPDIR:-/tmp}/lldpq-docker-compose.XXXXXX")
+            _compose_tmp=$(mktemp "${TMPDIR:-/tmp}/nfa-docker-compose.XXXXXX")
             if curl -fsSL "https://github.com/docker/compose/releases/latest/download/docker-compose-$(uname -s)-$(uname -m)" -o "$_compose_tmp"; then
                 sudo install -m 0755 -- "$_compose_tmp" /usr/local/bin/docker-compose
                 echo "docker-compose installed"
@@ -4782,19 +4788,19 @@ if [[ "$ENABLE_TELEMETRY" == "true" ]] || [[ "$DISABLE_TELEMETRY" == "true" ]]; 
             rm -f "$_compose_tmp"
         fi
 
-        # Serialize with Setup saves: every other /etc/lldpq.conf writer takes
+        # Serialize with Setup saves: every other /etc/nfa.conf writer takes
         # this lock, so an unlocked edit here could silently lose a concurrent
         # whole-file Setup save (or vice versa). Gate sed-vs-append on the file
         # itself, not on an environment-inherited variable.
         acquire_update_config_lock || exit 1
-        if grep -q "^TELEMETRY_ENABLED=" /etc/lldpq.conf 2>/dev/null; then
-            sudo sed -i 's/^TELEMETRY_ENABLED=.*/TELEMETRY_ENABLED=true/' /etc/lldpq.conf
+        if grep -q "^TELEMETRY_ENABLED=" /etc/nfa.conf 2>/dev/null; then
+            sudo sed -i 's/^TELEMETRY_ENABLED=.*/TELEMETRY_ENABLED=true/' /etc/nfa.conf
         else
-            echo "TELEMETRY_ENABLED=true" | sudo tee -a /etc/lldpq.conf > /dev/null
+            echo "TELEMETRY_ENABLED=true" | sudo tee -a /etc/nfa.conf > /dev/null
         fi
 
-        if ! grep -q "^PROMETHEUS_URL=" /etc/lldpq.conf 2>/dev/null; then
-            echo "PROMETHEUS_URL=http://localhost:9090" | sudo tee -a /etc/lldpq.conf > /dev/null
+        if ! grep -q "^PROMETHEUS_URL=" /etc/nfa.conf 2>/dev/null; then
+            echo "PROMETHEUS_URL=http://localhost:9090" | sudo tee -a /etc/nfa.conf > /dev/null
         fi
         release_update_config_lock
 
@@ -4813,10 +4819,10 @@ if [[ "$ENABLE_TELEMETRY" == "true" ]] || [[ "$DISABLE_TELEMETRY" == "true" ]]; 
             echo "[!] Docker was already installed: /etc/docker/daemon.json and the Docker service are left unchanged. On a host without overlay support, add \"storage-driver\": \"vfs\" to /etc/docker/daemon.json and run 'sudo systemctl restart docker' yourself (this hides the existing images and containers)."
         fi
 
-        if [[ -f "$LLDPQ_INSTALL_DIR/telemetry/docker-compose.yaml" ]]; then
+        if [[ -f "$NFA_INSTALL_DIR/telemetry/docker-compose.yaml" ]]; then
             echo ""
             echo "Starting telemetry stack..."
-            cd "$LLDPQ_INSTALL_DIR/telemetry"
+            cd "$NFA_INSTALL_DIR/telemetry"
             if docker compose up -d 2>&1; then
                 :
             elif docker-compose up -d 2>&1; then
@@ -4827,12 +4833,12 @@ if [[ "$ENABLE_TELEMETRY" == "true" ]] || [[ "$DISABLE_TELEMETRY" == "true" ]]; 
                 :
             else
                 echo "[!] Could not start stack. Try manually:"
-                echo "    cd $LLDPQ_INSTALL_DIR/telemetry && sudo docker compose up -d"
+                echo "    cd $NFA_INSTALL_DIR/telemetry && sudo docker compose up -d"
             fi
             cd - > /dev/null
 
             sleep 3
-            if docker ps --filter "name=lldpq-prometheus" --format "{{.Status}}" 2>/dev/null | grep -q "Up"; then
+            if docker ps --filter "name=nfa-prometheus" --format "{{.Status}}" 2>/dev/null | grep -q "Up"; then
                 echo ""
                 echo "Telemetry stack is running:"
                 echo "  - OTEL Collector: http://localhost:4317"
@@ -4852,8 +4858,8 @@ if [[ "$ENABLE_TELEMETRY" == "true" ]] || [[ "$DISABLE_TELEMETRY" == "true" ]]; 
         echo ""
         echo "This will completely remove the telemetry stack and all stored metrics."
 
-        if [[ -f "$LLDPQ_INSTALL_DIR/telemetry/docker-compose.yaml" ]]; then
-            cd "$LLDPQ_INSTALL_DIR/telemetry"
+        if [[ -f "$NFA_INSTALL_DIR/telemetry/docker-compose.yaml" ]]; then
+            cd "$NFA_INSTALL_DIR/telemetry"
             echo "Stopping and removing containers..."
             docker-compose down -v 2>/dev/null || docker compose down -v 2>/dev/null || true
             cd - > /dev/null
@@ -4862,28 +4868,28 @@ if [[ "$ENABLE_TELEMETRY" == "true" ]] || [[ "$DISABLE_TELEMETRY" == "true" ]]; 
 
         # Serialize with Setup saves; see the matching --enable-telemetry note.
         acquire_update_config_lock || exit 1
-        sudo sed -i '/^TELEMETRY_COLLECTOR_IP=/d' /etc/lldpq.conf 2>/dev/null || true
-        sudo sed -i '/^TELEMETRY_COLLECTOR_PORT=/d' /etc/lldpq.conf 2>/dev/null || true
-        sudo sed -i '/^TELEMETRY_COLLECTOR_VRF=/d' /etc/lldpq.conf 2>/dev/null || true
+        sudo sed -i '/^TELEMETRY_COLLECTOR_IP=/d' /etc/nfa.conf 2>/dev/null || true
+        sudo sed -i '/^TELEMETRY_COLLECTOR_PORT=/d' /etc/nfa.conf 2>/dev/null || true
+        sudo sed -i '/^TELEMETRY_COLLECTOR_VRF=/d' /etc/nfa.conf 2>/dev/null || true
 
-        if grep -q "^TELEMETRY_ENABLED=" /etc/lldpq.conf 2>/dev/null; then
-            sudo sed -i 's/^TELEMETRY_ENABLED=.*/TELEMETRY_ENABLED=false/' /etc/lldpq.conf
+        if grep -q "^TELEMETRY_ENABLED=" /etc/nfa.conf 2>/dev/null; then
+            sudo sed -i 's/^TELEMETRY_ENABLED=.*/TELEMETRY_ENABLED=false/' /etc/nfa.conf
         else
-            echo "TELEMETRY_ENABLED=false" | sudo tee -a /etc/lldpq.conf > /dev/null
+            echo "TELEMETRY_ENABLED=false" | sudo tee -a /etc/nfa.conf > /dev/null
         fi
         release_update_config_lock
 
         echo "Telemetry support disabled"
     fi
 
-    normalize_installed_lldpq_config_access || exit 1
+    normalize_installed_nfa_config_access || exit 1
     exit 0
 fi
 
 # Reject malformed schedules before update mode stops processes or replaces
 # any files. The same semantic validator is used by Docker startup.
-validate_cron_schedule "${LLDPQ_CRON:-*/10 * * * *}" || {
-    echo "[!] Invalid LLDPQ_CRON schedule: ${LLDPQ_CRON:-}" >&2
+validate_cron_schedule "${NFA_CRON:-*/10 * * * *}" || {
+    echo "[!] Invalid NFA_CRON schedule: ${NFA_CRON:-}" >&2
     exit 1
 }
 validate_cron_schedule "${GETCONF_CRON:-0 */12 * * *}" || {
@@ -4902,17 +4908,17 @@ if [[ "$ADMIN_UPDATE" == false && $EUID -eq 0 && -n "$SUDO_USER" && "$SUDO_USER"
     exit 1
 fi
 
-# Check if we're in the same canonical lldpq-src directory as this script. The
+# Check if we're in the same canonical nfa-src directory as this script. The
 # installer copies relative paths throughout, so recording BASH_SOURCE while
 # installing a different current directory would create false provenance.
-if [[ "$(pwd -P)" != "$LLDPQ_SRC_DIR" ]] || \
-   [[ ! -f "README.md" ]] || [[ ! -d "lldpq" ]]; then
-    echo "[!] Please run this script from the lldpq-src directory"
-    echo "    Make sure you're in the directory containing README.md and lldpq/"
+if [[ "$(pwd -P)" != "$NFA_SRC_DIR" ]] || \
+   [[ ! -f "README.md" ]] || [[ ! -d "nfa" ]]; then
+    echo "[!] Please run this script from the nfa-src directory"
+    echo "    Make sure you're in the directory containing README.md and nfa/"
     exit 1
 fi
-if ! manage_lldpq_source_manifest validate "$LLDPQ_SRC_DIR"; then
-    echo "[!] Refusing an unrecognized or unsafe LLDPq source checkout" >&2
+if ! manage_nfa_source_manifest validate "$NFA_SRC_DIR"; then
+    echo "[!] Refusing an unrecognized or unsafe NFA source checkout" >&2
     exit 1
 fi
 
@@ -4920,69 +4926,69 @@ fi
 # DIRECTORY SETUP
 # ============================================================================
 
-# Read LLDPQ_INSTALL_DIR from the safely parsed existing config (if available).
-LLDPQ_INSTALL_DIR="${LLDPQ_DIR:-}"
+# Read NFA_INSTALL_DIR from the safely parsed existing config (if available).
+NFA_INSTALL_DIR="${NFA_DIR:-}"
 
 # Default based on user
-if [[ -z "$LLDPQ_INSTALL_DIR" ]]; then
+if [[ -z "$NFA_INSTALL_DIR" ]]; then
     if [[ $EUID -eq 0 ]]; then
-        LLDPQ_INSTALL_DIR="/opt/lldpq"
+        NFA_INSTALL_DIR="/opt/nfa"
     else
-        LLDPQ_INSTALL_DIR="$HOME/lldpq"
+        NFA_INSTALL_DIR="$HOME/nfa"
     fi
 fi
 
-LLDPQ_USER="${LLDPQ_USER:-$(whoami)}"
+NFA_USER="${NFA_USER:-$(whoami)}"
 WEB_ROOT="${WEB_ROOT:-/var/www/html}"
 
 if [[ "$ADMIN_UPDATE" == false ]]; then
-    LLDPQ_INSTALL_DIR=$(guard_managed_path "LLDPq install" "$LLDPQ_INSTALL_DIR" 2) || exit 1
+    NFA_INSTALL_DIR=$(guard_managed_path "NFA install" "$NFA_INSTALL_DIR" 2) || exit 1
     WEB_ROOT=$(guard_managed_path "web root" "$WEB_ROOT" 2) || exit 1
-    LLDPQ_INSTALL_DIR=$(guard_recursive_target "LLDPq install" "$LLDPQ_INSTALL_DIR" false) || exit 1
+    NFA_INSTALL_DIR=$(guard_recursive_target "NFA install" "$NFA_INSTALL_DIR" false) || exit 1
     WEB_ROOT=$(guard_recursive_target "web root" "$WEB_ROOT" true) || exit 1
 fi
-if paths_overlap "$LLDPQ_INSTALL_DIR" "$WEB_ROOT"; then
-    echo "[!] LLDPQ_DIR and WEB_ROOT must not overlap" >&2
+if paths_overlap "$NFA_INSTALL_DIR" "$WEB_ROOT"; then
+    echo "[!] NFA_DIR and WEB_ROOT must not overlap" >&2
     exit 1
 fi
-if [[ ! "$LLDPQ_USER" =~ ^[a-zA-Z0-9_][a-zA-Z0-9._-]*[$]?$ ]]; then
-    echo "[!] Invalid LLDPQ_USER in configuration: '$LLDPQ_USER'" >&2
+if [[ ! "$NFA_USER" =~ ^[a-zA-Z0-9_][a-zA-Z0-9._-]*[$]?$ ]]; then
+    echo "[!] Invalid NFA_USER in configuration: '$NFA_USER'" >&2
     exit 1
 fi
-_SOURCE_PROTECT_HOME=$(resolve_lldpq_user_home "$LLDPQ_USER") || exit 1
+_SOURCE_PROTECT_HOME=$(resolve_nfa_user_home "$NFA_USER") || exit 1
 for _source_protected_path in \
-    "$LLDPQ_INSTALL_DIR" "$WEB_ROOT" \
-    "$_SOURCE_PROTECT_HOME/.lldpq-state" "$_SOURCE_PROTECT_HOME/.ssh"; do
-    if paths_overlap "$LLDPQ_SRC_DIR" "$_source_protected_path"; then
-        echo "[!] LLDPQ_SRC must not overlap a managed or preserved LLDPq path:" >&2
-        echo "    source:    $LLDPQ_SRC_DIR" >&2
+    "$NFA_INSTALL_DIR" "$WEB_ROOT" \
+    "$_SOURCE_PROTECT_HOME/.nfa-state" "$_SOURCE_PROTECT_HOME/.ssh"; do
+    if paths_overlap "$NFA_SRC_DIR" "$_source_protected_path"; then
+        echo "[!] NFA_SRC must not overlap a managed or preserved NFA path:" >&2
+        echo "    source:    $NFA_SRC_DIR" >&2
         echo "    protected: $_source_protected_path" >&2
         echo "    Move the source checkout and run install.sh again." >&2
         exit 1
     fi
 done
-case "$LLDPQ_SRC_DIR" in
-    "$_SOURCE_PROTECT_HOME"/lldpq-backup-*)
-        echo "[!] LLDPQ_SRC must not be inside a preserved ~/lldpq-backup-* snapshot" >&2
+case "$NFA_SRC_DIR" in
+    "$_SOURCE_PROTECT_HOME"/nfa-backup-*)
+        echo "[!] NFA_SRC must not be inside a preserved ~/nfa-backup-* snapshot" >&2
         echo "    Move the source checkout and run install.sh again." >&2
         exit 1
         ;;
 esac
 unset _SOURCE_PROTECT_HOME _source_protected_path
-if [[ -e "$LLDPQ_UNINSTALL_WEB_GATEWAY" || -L "$LLDPQ_UNINSTALL_WEB_GATEWAY" ||
-      -e "$LLDPQ_UNINSTALL_ACTIVE_MARKER" || -L "$LLDPQ_UNINSTALL_ACTIVE_MARKER" ]]; then
+if [[ -e "$NFA_UNINSTALL_WEB_GATEWAY" || -L "$NFA_UNINSTALL_WEB_GATEWAY" ||
+      -e "$NFA_UNINSTALL_ACTIVE_MARKER" || -L "$NFA_UNINSTALL_ACTIVE_MARKER" ]]; then
     acquire_install_lifecycle_lock || exit 1
 fi
 
 # Running as root advisory
 if [[ "$ADMIN_UPDATE" == true ]]; then
     printf 'Updating %s as administrator. Service account: %s. Web root: %s.\n' \
-        "$LLDPQ_INSTALL_DIR" "$LLDPQ_USER" "$WEB_ROOT"
+        "$NFA_INSTALL_DIR" "$NFA_USER" "$WEB_ROOT"
 elif [[ $EUID -eq 0 ]]; then
     echo ""
     echo "[!] Running as root"
-    echo "    Files will be installed in $LLDPQ_INSTALL_DIR"
-    echo "    Recommended: Install as a regular user (e.g., 'cumulus' or 'lldpq')"
+    echo "    Files will be installed in $NFA_INSTALL_DIR"
+    echo "    Recommended: Install as a regular user (e.g., 'cumulus' or 'nfa')"
     echo "    This allows better SSH key management and security."
     echo ""
     sleep 2
@@ -4991,11 +4997,11 @@ fi
 quiesce_recovery_units_for_fresh_install() {
     local unit clean_user_home
     # A clean/fresh install deliberately discards retained transactions. Stop
-    # their oneshots before deleting /var/lib/lldpq; otherwise an already
+    # their oneshots before deleting /var/lib/nfa; otherwise an already
     # running recovery process can keep nginx/fcgiwrap start jobs waiting even
     # after its marker directory has been removed.
-    for unit in lldpq-recovery.path lldpq-recovery.service \
-                lldpq-update-recovery.service; do
+    for unit in nfa-recovery.path nfa-recovery.service \
+                nfa-update-recovery.service; do
         if systemctl is-active --quiet "$unit" 2>/dev/null; then
             if ! sudo timeout 30s systemctl stop "$unit"; then
                 echo "[!] Could not stop stale recovery unit: $unit" >&2
@@ -5006,26 +5012,26 @@ quiesce_recovery_units_for_fresh_install() {
     done
     # Prevent the old cron/trigger generation from starting collectors while
     # the fresh tree and its locks are being rebuilt.
-    sudo rm -f /etc/cron.d/lldpq
-    pkill -f "$LLDPQ_INSTALL_DIR/monitor.sh" 2>/dev/null || true
-    pkill -f "/usr/local/bin/lldpq-trigger" 2>/dev/null || true
-    sudo systemctl stop lldpq-console.service 2>/dev/null || true
+    sudo rm -f /etc/cron.d/nfa
+    pkill -f "$NFA_INSTALL_DIR/monitor.sh" 2>/dev/null || true
+    pkill -f "/usr/local/bin/nfa-trigger" 2>/dev/null || true
+    sudo systemctl stop nfa-console.service 2>/dev/null || true
     sudo rm -f \
-        /etc/systemd/system/lldpq-recovery.path \
-        /etc/systemd/system/lldpq-recovery.service \
-        /etc/systemd/system/lldpq-update-recovery.service \
-        /etc/systemd/system/multi-user.target.wants/lldpq-recovery.path \
-        /etc/systemd/system/multi-user.target.wants/lldpq-recovery.service \
-        /etc/systemd/system/multi-user.target.wants/lldpq-update-recovery.service \
-        /usr/local/libexec/lldpq-update-recovery.py
+        /etc/systemd/system/nfa-recovery.path \
+        /etc/systemd/system/nfa-recovery.service \
+        /etc/systemd/system/nfa-update-recovery.service \
+        /etc/systemd/system/multi-user.target.wants/nfa-recovery.path \
+        /etc/systemd/system/multi-user.target.wants/nfa-recovery.service \
+        /etc/systemd/system/multi-user.target.wants/nfa-update-recovery.service \
+        /usr/local/libexec/nfa-update-recovery.py
     # A clean install must not leave a previous checkout identity authoritative
     # if this install stops before publishing its own validated manifest.
-    sudo rm -f -- "$LLDPQ_SOURCE_MANIFEST" || return 1
-    clean_user_home=$(resolve_lldpq_user_home "$LLDPQ_USER") || return 1
+    sudo rm -f -- "$NFA_SOURCE_MANIFEST" || return 1
+    clean_user_home=$(resolve_nfa_user_home "$NFA_USER") || return 1
     # Clean install means no retained transaction may replay old config/state
     # after the new files are written.  This also removes stale Setup upgrade
     # markers and config-collection state from the prior installation.
-    sudo rm -rf -- "$clean_user_home/.lldpq-state"
+    sudo rm -rf -- "$clean_user_home/.nfa-state"
     sudo systemctl daemon-reload
 }
 
@@ -5037,13 +5043,13 @@ BACKUP_DIR=""
 
 if [[ "$ADMIN_UPDATE" == true ]]; then
     INSTALL_MODE="update"
-elif [[ -f /etc/lldpq.conf ]] || [[ -f /etc/lldpq-users.conf ]] || [[ -d /var/lib/lldpq ]]; then
+elif [[ -f /etc/nfa.conf ]] || [[ -f /etc/nfa-users.conf ]] || [[ -d /var/lib/nfa ]]; then
     echo ""
-    echo "Existing LLDPq installation detected:"
-    [[ -f /etc/lldpq.conf ]] && echo "  • /etc/lldpq.conf"
-    [[ -f /etc/lldpq-users.conf ]] && echo "  • /etc/lldpq-users.conf (user credentials)"
-    [[ -d /var/lib/lldpq ]] && echo "  • /var/lib/lldpq/ (sessions)"
-    [[ -d "$LLDPQ_INSTALL_DIR" ]] && echo "  • $LLDPQ_INSTALL_DIR/ (scripts and configs)"
+    echo "Existing NFA installation detected:"
+    [[ -f /etc/nfa.conf ]] && echo "  • /etc/nfa.conf"
+    [[ -f /etc/nfa-users.conf ]] && echo "  • /etc/nfa-users.conf (user credentials)"
+    [[ -d /var/lib/nfa ]] && echo "  • /var/lib/nfa/ (sessions)"
+    [[ -d "$NFA_INSTALL_DIR" ]] && echo "  • $NFA_INSTALL_DIR/ (scripts and configs)"
     echo ""
     echo "  Options:"
     echo "  1. Update — preserve configs, backup existing data (default)"
@@ -5057,22 +5063,22 @@ elif [[ -f /etc/lldpq.conf ]] || [[ -f /etc/lldpq-users.conf ]] || [[ -d /var/li
         if [[ "$clean_response" =~ ^[Yy]$ ]]; then
             echo "  Cleaning existing installation..."
             quiesce_recovery_units_for_fresh_install || exit 1
-            sudo rm -f /etc/lldpq.conf
-            sudo rm -f /etc/lldpq-users.conf
-            sudo rm -rf /var/lib/lldpq
+            sudo rm -f /etc/nfa.conf
+            sudo rm -f /etc/nfa-users.conf
+            sudo rm -rf /var/lib/nfa
             # Remove the old telemetry tree: `cp -r telemetry` later would
             # otherwise nest into the pre-existing directory and leave the
             # stale docker-compose/config files authoritative.
-            sudo rm -rf "$LLDPQ_INSTALL_DIR/telemetry"
+            sudo rm -rf "$NFA_INSTALL_DIR/telemetry"
             echo "  Old installation files removed"
             INSTALL_MODE="fresh"
             # The deleted configuration is still live in this shell, so its
             # tuning values would be rendered straight back into the new file
             # and silently undo the reset.  Keep only where the install lives;
             # the caller's own SKIP_* overrides are restored by the loop below.
-            for _loaded_key in "${!LLDPQ_CONFIG_LOADED_KEYS[@]}"; do
+            for _loaded_key in "${!NFA_CONFIG_LOADED_KEYS[@]}"; do
                 case "$_loaded_key" in
-                    LLDPQ_DIR|LLDPQ_USER|LLDPQ_SRC|LLDPQ_HOSTNAME|WEB_ROOT|\
+                    NFA_DIR|NFA_USER|NFA_SRC|NFA_HOSTNAME|WEB_ROOT|\
                     ANSIBLE_DIR|EDITOR_ROOT|PROJECT_DIR) ;;
                     *) unset "$_loaded_key" ;;
                 esac
@@ -5095,10 +5101,10 @@ fi
 # Banner
 echo ""
 if [[ "$INSTALL_MODE" == "update" ]]; then
-    echo "LLDPq Update"
+    echo "NFA Update"
     echo "============"
 else
-    echo "LLDPq Fresh Installation"
+    echo "NFA Fresh Installation"
     echo "========================"
 fi
 if [[ "$AUTO_YES" == "true" ]]; then
@@ -5117,10 +5123,10 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
     step "Checking for conflicting services..."
     if systemctl is-active --quiet apache2 2>/dev/null; then
         echo "  [!] Apache2 is running on port 80!"
-        echo "  LLDPq uses nginx as web server."
+        echo "  NFA uses nginx as web server."
         echo ""
         echo "  Options:"
-        echo "  1. Stop Apache2 (recommended for LLDPq)"
+        echo "  1. Stop Apache2 (recommended for NFA)"
         echo "  2. Exit and resolve manually"
         echo ""
         if [[ "$AUTO_YES" == "true" ]]; then
@@ -5135,7 +5141,7 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
             echo "  Apache2 stopped and disabled"
         else
             echo "  [!] Please stop Apache2 or configure nginx to use a different port"
-            echo "  Edit /etc/nginx/sites-available/lldpq to change the port"
+            echo "  Edit /etc/nginx/sites-available/nfa to change the port"
             exit 1
         fi
     fi
@@ -5190,12 +5196,12 @@ ensure_update_runtime_dependencies || exit 1
 # Notifications is a comment-preserving editor, so a lossy PyYAML fallback is
 # not acceptable. Verify the exact account used by the CGI before update mode
 # stops processes or replaces any runtime files.
-ensure_ruamel_for_lldpq_user || exit 1
-echo "  Required Python package verified for $LLDPQ_USER (ruamel.yaml)"
+ensure_ruamel_for_nfa_user || exit 1
+echo "  Required Python package verified for $NFA_USER (ruamel.yaml)"
 if [[ "$INSTALL_MODE" == "update" ]] && \
-   ! sudo -H -u "$LLDPQ_USER" python3 -c 'import requests' 2>/dev/null; then
-    if [[ "${LLDPQ_OFFLINE_UPDATE:-0}" == "1" ]]; then
-        echo "[!] Offline update preflight: Python requests is unavailable to $LLDPQ_USER" >&2
+   ! sudo -H -u "$NFA_USER" python3 -c 'import requests' 2>/dev/null; then
+    if [[ "${NFA_OFFLINE_UPDATE:-0}" == "1" ]]; then
+        echo "[!] Offline update preflight: Python requests is unavailable to $NFA_USER" >&2
         echo "    Install it for that account before retrying; no download was attempted and the existing runtime was not changed." >&2
         exit 1
     fi
@@ -5208,8 +5214,8 @@ if [[ "$INSTALL_MODE" == "update" ]] && \
         echo "[!] Could not install python3-requests" >&2
         exit 1
     }
-    sudo -H -u "$LLDPQ_USER" python3 -c 'import requests' 2>/dev/null || {
-        echo "[!] Python requests remains unavailable to $LLDPQ_USER" >&2
+    sudo -H -u "$NFA_USER" python3 -c 'import requests' 2>/dev/null || {
+        echo "[!] Python requests remains unavailable to $NFA_USER" >&2
         exit 1
     }
 fi
@@ -5218,13 +5224,13 @@ fi
 # mutates permissions/configuration.  Fresh installs reach this point only
 # after the systemd package set has been installed.
 echo "  Preflighting retained-import recovery units..."
-LLDPQ_USER_HOME=$(resolve_lldpq_user_home "$LLDPQ_USER") || exit 1
-if ! preflight_lldpq_recovery_units \
-    "$LLDPQ_USER_HOME" "$LLDPQ_USER" "$LLDPQ_INSTALL_DIR" "$WEB_ROOT"; then
+NFA_USER_HOME=$(resolve_nfa_user_home "$NFA_USER") || exit 1
+if ! preflight_nfa_recovery_units \
+    "$NFA_USER_HOME" "$NFA_USER" "$NFA_INSTALL_DIR" "$WEB_ROOT"; then
     if [[ "$INSTALL_MODE" == "update" ]]; then
         echo "[!] Recovery unit preflight failed; update was not started and the existing runtime remains active" >&2
     else
-        echo "[!] Recovery unit preflight failed; LLDPq runtime files were not installed" >&2
+        echo "[!] Recovery unit preflight failed; NFA runtime files were not installed" >&2
     fi
     exit 1
 fi
@@ -5267,9 +5273,9 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
                 echo "[!] --backup requires a root-controlled /var/backups directory" >&2
                 exit 1
             fi
-            BACKUP_DIR=$(mktemp -d "/var/backups/lldpq-backup-$(date +%Y-%m-%d_%H-%M-%S).XXXXXX") || exit 1
+            BACKUP_DIR=$(mktemp -d "/var/backups/nfa-backup-$(date +%Y-%m-%d_%H-%M-%S).XXXXXX") || exit 1
         else
-            BACKUP_DIR="$HOME/lldpq-backup-$(date +%Y-%m-%d_%H-%M-%S)"
+            BACKUP_DIR="$HOME/nfa-backup-$(date +%Y-%m-%d_%H-%M-%S)"
             mkdir -m 700 "$BACKUP_DIR" || exit 1
         fi
         echo "  Backup directory: $BACKUP_DIR"
@@ -5286,29 +5292,29 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
         }
 
         _backup_inventory_tracking_pair() {
-            local wait_seconds="${LLDPQ_UPDATE_LOCK_TIMEOUT:-600}"
+            local wait_seconds="${NFA_UPDATE_LOCK_TIMEOUT:-600}"
             local inventory_lock="$WEB_ROOT/.inventory.lock"
             local -a sources=()
             case "$wait_seconds" in
                 ''|*[!0-9]*|0) return 1 ;;
             esac
-            [[ ! -e "$LLDPQ_INSTALL_DIR/devices.yaml" ]] || \
-                sources+=("$LLDPQ_INSTALL_DIR/devices.yaml")
-            [[ ! -e "$LLDPQ_INSTALL_DIR/tracking.yaml" ]] || \
-                sources+=("$LLDPQ_INSTALL_DIR/tracking.yaml")
-            [[ ! -e "$LLDPQ_INSTALL_DIR/bmc.yaml" ]] || \
-                sources+=("$LLDPQ_INSTALL_DIR/bmc.yaml")
+            [[ ! -e "$NFA_INSTALL_DIR/devices.yaml" ]] || \
+                sources+=("$NFA_INSTALL_DIR/devices.yaml")
+            [[ ! -e "$NFA_INSTALL_DIR/tracking.yaml" ]] || \
+                sources+=("$NFA_INSTALL_DIR/tracking.yaml")
+            [[ ! -e "$NFA_INSTALL_DIR/bmc.yaml" ]] || \
+                sources+=("$NFA_INSTALL_DIR/bmc.yaml")
             ((${#sources[@]} > 0)) || return 0
-            prepare_shared_lock_files /etc/lldpq.conf.lock "$inventory_lock" || \
+            prepare_shared_lock_files /etc/nfa.conf.lock "$inventory_lock" || \
                 return 1
             # Match Setup/Provision's global -> inventory order so this
             # optional rollback snapshot cannot capture a mixed generation.
-            root_run flock -w "$wait_seconds" /etc/lldpq.conf.lock \
+            root_run flock -w "$wait_seconds" /etc/nfa.conf.lock \
                 flock -w "$wait_seconds" "$inventory_lock" \
                 cp -a -- "${sources[@]}" "$BACKUP_DIR/" || return 1
-            [[ ! -e "$LLDPQ_INSTALL_DIR/devices.yaml" ]] || echo "  • devices.yaml"
-            [[ ! -e "$LLDPQ_INSTALL_DIR/tracking.yaml" ]] || echo "  • tracking.yaml"
-            [[ ! -e "$LLDPQ_INSTALL_DIR/bmc.yaml" ]] || echo "  • bmc.yaml"
+            [[ ! -e "$NFA_INSTALL_DIR/devices.yaml" ]] || echo "  • devices.yaml"
+            [[ ! -e "$NFA_INSTALL_DIR/tracking.yaml" ]] || echo "  • tracking.yaml"
+            [[ ! -e "$NFA_INSTALL_DIR/bmc.yaml" ]] || echo "  • bmc.yaml"
         }
 
         # Configuration files
@@ -5317,11 +5323,11 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
             echo "    Partial backup retained for inspection: $BACKUP_DIR" >&2
             exit 1
         }
-        _backup_copy "$LLDPQ_INSTALL_DIR/notifications.yaml" "$BACKUP_DIR/" notifications.yaml || exit 1
+        _backup_copy "$NFA_INSTALL_DIR/notifications.yaml" "$BACKUP_DIR/" notifications.yaml || exit 1
         _backup_copy "$WEB_ROOT/topology.dot" "$BACKUP_DIR/" topology.dot || exit 1
         _backup_copy "$WEB_ROOT/topology_config.yaml" "$BACKUP_DIR/" topology_config.yaml || exit 1
-        _backup_copy /etc/lldpq.conf "$BACKUP_DIR/" /etc/lldpq.conf || exit 1
-        _backup_copy /etc/lldpq-users.conf "$BACKUP_DIR/" /etc/lldpq-users.conf || exit 1
+        _backup_copy /etc/nfa.conf "$BACKUP_DIR/" /etc/nfa.conf || exit 1
+        _backup_copy /etc/nfa-users.conf "$BACKUP_DIR/" /etc/nfa-users.conf || exit 1
         _backup_copy /etc/dhcp/dhcpd.conf "$BACKUP_DIR/" /etc/dhcp/dhcpd.conf || exit 1
         _backup_copy /etc/dhcp/dhcpd.hosts "$BACKUP_DIR/" /etc/dhcp/dhcpd.hosts || exit 1
         _backup_copy /var/lib/dhcp/dhcpd.leases "$BACKUP_DIR/" /var/lib/dhcp/dhcpd.leases || exit 1
@@ -5348,7 +5354,7 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
         done
 
         # SSH keys
-        _ssh_keys=("$LLDPQ_USER_HOME"/.ssh/id_*)
+        _ssh_keys=("$NFA_USER_HOME"/.ssh/id_*)
         if [[ -e "${_ssh_keys[0]}" || -L "${_ssh_keys[0]}" ]]; then
             mkdir -p "$BACKUP_DIR/ssh-keys"
             for _ssh_key in "${_ssh_keys[@]}"; do
@@ -5359,7 +5365,7 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
 
         # The README promises that configuration history is included when a
         # full backup is explicitly requested.
-        _backup_copy "$LLDPQ_INSTALL_DIR/.git" "$BACKUP_DIR/lldpq-git-history" ".git history" || exit 1
+        _backup_copy "$NFA_INSTALL_DIR/.git" "$BACKUP_DIR/nfa-git-history" ".git history" || exit 1
     else
         echo "  Skipping full backup (monitoring data is still preserved across the update)"
     fi
@@ -5379,8 +5385,8 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     fi
 
     # Preserve telemetry user config
-    if [[ -d "$LLDPQ_INSTALL_DIR/telemetry/config" ]]; then
-        sudo cp -a "$LLDPQ_INSTALL_DIR/telemetry/config" \
+    if [[ -d "$NFA_INSTALL_DIR/telemetry/config" ]]; then
+        sudo cp -a "$NFA_INSTALL_DIR/telemetry/config" \
             "$_preserved_dir/telemetry-config" || {
             echo "[!] Could not preserve telemetry configuration; update was not started" >&2
             sudo rm -rf "$_preserved_dir" 2>/dev/null || true
@@ -5390,8 +5396,8 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     fi
 
     # Preserve git history (tracks config changes over time)
-    if [[ -d "$LLDPQ_INSTALL_DIR/.git" ]]; then
-        sudo cp -a "$LLDPQ_INSTALL_DIR/.git" "$_preserved_dir/dot-git" || {
+    if [[ -d "$NFA_INSTALL_DIR/.git" ]]; then
+        sudo cp -a "$NFA_INSTALL_DIR/.git" "$_preserved_dir/dot-git" || {
             echo "[!] Could not preserve Git history; update was not started" >&2
             sudo rm -rf "$_preserved_dir" 2>/dev/null || true
             _preserved_dir=""
@@ -5404,7 +5410,7 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     # backup above). Uses sudo because monitor-results may contain root-owned files
     # written by cron; a rename keeps it on the same filesystem (fast, no big copy).
     _preserve_parent="${ADMIN_UPDATE_STAGE_PARENT:-$HOME}"
-    if ! _DATA_PRESERVE=$(mktemp -d "${_preserve_parent%/}/.lldpq-data-preserve.XXXXXX"); then
+    if ! _DATA_PRESERVE=$(mktemp -d "${_preserve_parent%/}/.nfa-data-preserve.XXXXXX"); then
         echo "[!] Could not create runtime preservation directory; update was not started" >&2
         sudo rm -rf "$_preserved_dir" 2>/dev/null || true
         _preserved_dir=""
@@ -5414,7 +5420,7 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     # Install the EXIT safety net before the first rename. An interrupt during
     # the preserve loop must not strand only part of the runtime tree outside
     # the installation directory.
-    trap 'lldpq_install_exit_handler $?' EXIT
+    trap 'nfa_install_exit_handler $?' EXIT
     if ! write_update_recovery_marker preserving ""; then
         echo "[!] Could not publish durable update recovery state; update was not started" >&2
         exit 1
@@ -5424,11 +5430,11 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     # recovery trap are ready. An early mktemp/copy failure therefore leaves
     # the currently installed service running unchanged.
     _UPDATE_PROCESSES_STOPPED=false
-    if pgrep -f "$LLDPQ_INSTALL_DIR/monitor.sh" >/dev/null 2>&1 || \
-       pgrep -f "/usr/local/bin/lldpq-trigger" >/dev/null 2>&1; then
-        echo "  Stopping LLDPq processes..."
-        pkill -f "$LLDPQ_INSTALL_DIR/monitor.sh" 2>/dev/null || true
-        pkill -f "/usr/local/bin/lldpq-trigger" 2>/dev/null || true
+    if pgrep -f "$NFA_INSTALL_DIR/monitor.sh" >/dev/null 2>&1 || \
+       pgrep -f "/usr/local/bin/nfa-trigger" >/dev/null 2>&1; then
+        echo "  Stopping NFA processes..."
+        pkill -f "$NFA_INSTALL_DIR/monitor.sh" 2>/dev/null || true
+        pkill -f "/usr/local/bin/nfa-trigger" 2>/dev/null || true
         sleep 2
         _UPDATE_PROCESSES_STOPPED=true
         echo "  Processes stopped"
@@ -5447,32 +5453,32 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     # Preserve that global order here so an active collector cannot hold the
     # process lock while waiting behind this installer's config lock.
     acquire_update_config_lock || exit 1
-    if [[ "$ADMIN_UPDATE" == true && "$ADMIN_UPDATE_CONFIG_DIGEST" != "$(sha256sum < "$LLDPQ_CONFIG_FILE")" ]]; then
-        echo "[!] LLDPq configuration changed during preflight. Restart the admin update to use the new settings." >&2
+    if [[ "$ADMIN_UPDATE" == true && "$ADMIN_UPDATE_CONFIG_DIGEST" != "$(sha256sum < "$NFA_CONFIG_FILE")" ]]; then
+        echo "[!] NFA configuration changed during preflight. Restart the admin update to use the new settings." >&2
         exit 1
     fi
     acquire_update_provision_locks || exit 1
 
-    if [[ -f "$LLDPQ_INSTALL_DIR/devices.yaml" ]]; then
-        sudo cp -a "$LLDPQ_INSTALL_DIR/devices.yaml" "$_preserved_dir/" || {
+    if [[ -f "$NFA_INSTALL_DIR/devices.yaml" ]]; then
+        sudo cp -a "$NFA_INSTALL_DIR/devices.yaml" "$_preserved_dir/" || {
             echo "[!] Could not preserve devices.yaml; update was not started" >&2
             exit 1
         }
     fi
-    if [[ -f "$LLDPQ_INSTALL_DIR/tracking.yaml" ]]; then
-        sudo cp -a "$LLDPQ_INSTALL_DIR/tracking.yaml" "$_preserved_dir/" || {
+    if [[ -f "$NFA_INSTALL_DIR/tracking.yaml" ]]; then
+        sudo cp -a "$NFA_INSTALL_DIR/tracking.yaml" "$_preserved_dir/" || {
             echo "[!] Could not preserve tracking.yaml; update was not started" >&2
             exit 1
         }
     fi
-    if [[ -f "$LLDPQ_INSTALL_DIR/bmc.yaml" ]]; then
-        sudo cp -a "$LLDPQ_INSTALL_DIR/bmc.yaml" "$_preserved_dir/" || {
+    if [[ -f "$NFA_INSTALL_DIR/bmc.yaml" ]]; then
+        sudo cp -a "$NFA_INSTALL_DIR/bmc.yaml" "$_preserved_dir/" || {
             echo "[!] Could not preserve bmc.yaml; update was not started" >&2
             exit 1
         }
     fi
-    if [[ -f "$LLDPQ_INSTALL_DIR/notifications.yaml" ]]; then
-        sudo cp -a "$LLDPQ_INSTALL_DIR/notifications.yaml" "$_preserved_dir/" || {
+    if [[ -f "$NFA_INSTALL_DIR/notifications.yaml" ]]; then
+        sudo cp -a "$NFA_INSTALL_DIR/notifications.yaml" "$_preserved_dir/" || {
             echo "[!] Could not preserve notifications.yaml; update was not started" >&2
             exit 1
         }
@@ -5488,10 +5494,10 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     if [[ "$_do_backup" == "true" ]]; then
         # Monitoring data snapshot (may hold root-owned files from cron).
         for _d in monitor-results lldp-results alert-states assets.ini; do
-            _backup_copy "$LLDPQ_INSTALL_DIR/$_d" "$BACKUP_DIR/" "$_d/" || exit 1
+            _backup_copy "$NFA_INSTALL_DIR/$_d" "$BACKUP_DIR/" "$_d/" || exit 1
         done
 
-        printf 'LLDPq requested backup completed at %s\n' "$(date -Is)" > "$BACKUP_DIR/COMPLETE"
+        printf 'NFA requested backup completed at %s\n' "$(date -Is)" > "$BACKUP_DIR/COMPLETE"
         test -s "$BACKUP_DIR/COMPLETE" || exit 1
 
         echo "  Backup complete"
@@ -5503,9 +5509,9 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     # rm -rf would silently destroy it on the first successful update.
     for _d in monitor-results lldp-results alert-states assets.ini \
         uninstall-kept-data; do
-        if [[ -e "$LLDPQ_INSTALL_DIR/$_d" ]] && \
-           ! root_run mv "$LLDPQ_INSTALL_DIR/$_d" "$_DATA_PRESERVE/" 2>/dev/null; then
-            echo "[!] Could not preserve runtime data before update: $LLDPQ_INSTALL_DIR/$_d" >&2
+        if [[ -e "$NFA_INSTALL_DIR/$_d" ]] && \
+           ! root_run mv "$NFA_INSTALL_DIR/$_d" "$_DATA_PRESERVE/" 2>/dev/null; then
+            echo "[!] Could not preserve runtime data before update: $NFA_INSTALL_DIR/$_d" >&2
             _data_preserve_failed=true
             break
         fi
@@ -5515,7 +5521,7 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
         for _d in monitor-results lldp-results alert-states assets.ini \
             uninstall-kept-data; do
             if [[ -e "$_DATA_PRESERVE/$_d" ]] && \
-               ! root_run mv "$_DATA_PRESERVE/$_d" "$LLDPQ_INSTALL_DIR/" 2>/dev/null; then
+               ! root_run mv "$_DATA_PRESERVE/$_d" "$NFA_INSTALL_DIR/" 2>/dev/null; then
                 _data_restore_failed=true
             fi
         done
@@ -5531,14 +5537,14 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     # Move the previous runtime into an automatic rollback snapshot. This is a
     # same-filesystem rename and is much cheaper than copying the runtime tree.
     echo "  Preparing automatic update rollback..."
-    assert_lldpq_install_tree "$LLDPQ_INSTALL_DIR" || exit 1
+    assert_nfa_install_tree "$NFA_INSTALL_DIR" || exit 1
     prepare_update_rollback || {
         echo "[!] Could not prepare automatic rollback; update was not started" >&2
         exit 1
     }
     echo "  Ready for update"
 
-    # Save safely parsed config values before /etc/lldpq.conf is overwritten.
+    # Save safely parsed config values before /etc/nfa.conf is overwritten.
     _SAVE_TELEMETRY_ENABLED="${TELEMETRY_ENABLED:-}"
     _SAVE_PROMETHEUS_URL="${PROMETHEUS_URL:-}"
     _SAVE_TELEMETRY_COLLECTOR_IP="${TELEMETRY_COLLECTOR_IP:-}"
@@ -5581,16 +5587,16 @@ step "Copying files to system directories..."
 echo "  - Copying etc/* to /etc/"
 # Preserve an operator-customized system tmux configuration before the copy
 # below overwrites it (uninstall restores this backup).
-if [[ -f /etc/tmux.conf ]] && [[ ! -f /etc/tmux.conf.pre-lldpq ]] && \
+if [[ -f /etc/tmux.conf ]] && [[ ! -f /etc/tmux.conf.pre-nfa ]] && \
    ! cmp -s etc/tmux.conf /etc/tmux.conf; then
-    sudo cp -p /etc/tmux.conf /etc/tmux.conf.pre-lldpq
+    sudo cp -p /etc/tmux.conf /etc/tmux.conf.pre-nfa
 fi
 sudo cp -r etc/* /etc/
 
 # The packaged nginx site hardcodes the default web root; align it with the
 # configured WEB_ROOT (no-op for the default /var/www/html).
 if [[ "$WEB_ROOT" != "/var/www/html" ]]; then
-    sudo sed -i "s|/var/www/html|${WEB_ROOT}|g" /etc/nginx/sites-available/lldpq
+    sudo sed -i "s|/var/www/html|${WEB_ROOT}|g" /etc/nginx/sites-available/nfa
 fi
 
 echo "  - Copying html/* to $WEB_ROOT/"
@@ -5628,7 +5634,7 @@ JSYAML_VERSION="4.1.0"
 if [[ ! -f "$WEB_ROOT/css/js-yaml.min.js" ]]; then
     # -f + temp staging: without them an HTTP error page would be installed as
     # the artifact and the [[ ! -f ]] guard would make the corruption permanent.
-    _jsyaml_tmp=$(mktemp "${TMPDIR:-/tmp}/lldpq-js-yaml.XXXXXX")
+    _jsyaml_tmp=$(mktemp "${TMPDIR:-/tmp}/nfa-js-yaml.XXXXXX")
     if curl -fsSL "https://cdn.jsdelivr.net/npm/js-yaml@${JSYAML_VERSION}/dist/js-yaml.min.js" \
         -o "$_jsyaml_tmp"; then
         sudo install -m 0644 -- "$_jsyaml_tmp" "$WEB_ROOT/css/js-yaml.min.js"
@@ -5648,17 +5654,17 @@ sudo chmod o+rx /var/www 2>/dev/null || true
 # $WEB_ROOT itself, not only its managed children below: the collectors publish
 # atomically by creating a temporary sibling directly inside this directory,
 # which needs write permission on the directory and not just on the files.
-# $LLDPQ_USER is already in www-data, so the shared group grants that with no
+# $NFA_USER is already in www-data, so the shared group grants that with no
 # privilege escalation, and nginx keeps the read+traverse the same group gives.
-sudo install -d -o "$LLDPQ_USER" -g www-data -m 775 "$WEB_ROOT"
-sudo chown -R "$LLDPQ_USER:www-data" "$WEB_ROOT/"
+sudo install -d -o "$NFA_USER" -g www-data -m 775 "$WEB_ROOT"
+sudo chown -R "$NFA_USER:www-data" "$WEB_ROOT/"
 sudo find "$WEB_ROOT" -type d -exec chmod 775 {} +
 sudo find "$WEB_ROOT" -type f -exec chmod 664 {} +
 sudo find "$WEB_ROOT" -name '*.sh' -exec chmod 775 {} +
 sudo mkdir -p "$WEB_ROOT/hstr" "$WEB_ROOT/configs" "$WEB_ROOT/monitor-results" \
     "$WEB_ROOT/topology" "$WEB_ROOT/generated_config_folder" "$WEB_ROOT/provision-uploads"
-sudo install -d -o "$LLDPQ_USER" -g www-data -m 2770 "$WEB_ROOT/.locks"
-sudo chown -R "$LLDPQ_USER:www-data" "$WEB_ROOT/hstr" "$WEB_ROOT/configs" \
+sudo install -d -o "$NFA_USER" -g www-data -m 2770 "$WEB_ROOT/.locks"
+sudo chown -R "$NFA_USER:www-data" "$WEB_ROOT/hstr" "$WEB_ROOT/configs" \
     "$WEB_ROOT/monitor-results" "$WEB_ROOT/topology" \
     "$WEB_ROOT/generated_config_folder" "$WEB_ROOT/provision-uploads"
 sudo chmod 775 "$WEB_ROOT/hstr" "$WEB_ROOT/configs" "$WEB_ROOT/monitor-results" \
@@ -5667,7 +5673,7 @@ republish_provision_image_links "$WEB_ROOT" || true
 # Migrate locks created by older releases as 0600/0640. The setgid directory
 # keeps future CLI/AI and www-data lock inodes in the same shared group.
 sudo find "$WEB_ROOT/.locks" -mindepth 1 -maxdepth 1 -type f -name '*.lock' \
-    -exec chown "$LLDPQ_USER:www-data" {} +
+    -exec chown "$NFA_USER:www-data" {} +
 sudo find "$WEB_ROOT/.locks" -mindepth 1 -maxdepth 1 -type f -name '*.lock' \
     -exec chmod 660 {} +
 
@@ -5677,33 +5683,33 @@ if [[ ! -f "$WEB_ROOT/display-aliases.json" ]]; then
     printf '{"interfaces":{},"devices":{}}\n' | \
         sudo tee "$WEB_ROOT/display-aliases.json" > /dev/null
 fi
-sudo chown "$LLDPQ_USER:www-data" "$WEB_ROOT/display-aliases.json"
+sudo chown "$NFA_USER:www-data" "$WEB_ROOT/display-aliases.json"
 sudo chmod 664 "$WEB_ROOT/display-aliases.json"
 
 # Create serial-mapping.txt if it doesn't exist
 if [ ! -f "$WEB_ROOT/serial-mapping.txt" ]; then
     echo -e "# Serial → Hostname mapping for ZTP config resolution\n# Format: SERIAL_NUMBER  HOSTNAME\n" | sudo tee "$WEB_ROOT/serial-mapping.txt" > /dev/null
 fi
-sudo chown "$LLDPQ_USER:www-data" "$WEB_ROOT/serial-mapping.txt"
+sudo chown "$NFA_USER:www-data" "$WEB_ROOT/serial-mapping.txt"
 sudo chmod 664 "$WEB_ROOT/serial-mapping.txt"
 
 # Prove the collector account can stage and remove a file in $WEB_ROOT rather
 # than assuming the ownership above added up. check-lldp.sh, monitor.sh and
 # get-configs.sh publish by creating a temporary sibling in this directory and
 # renaming it over the target; the web-triggered path runs from cron as
-# $LLDPQ_USER, where nothing can answer an interactive privilege prompt. Without
+# $NFA_USER, where nothing can answer an interactive privilege prompt. Without
 # this proof the failure only appears much later as a bare exit status in the UI.
 echo "  - Checking collector write access to $WEB_ROOT"
-_web_root_probe="$WEB_ROOT/.lldpq-collector-write-probe"
+_web_root_probe="$WEB_ROOT/.nfa-collector-write-probe"
 sudo rm -f "$_web_root_probe"
-if ! sudo -u "$LLDPQ_USER" touch "$_web_root_probe" 2>/dev/null; then
-    echo "[!] $LLDPQ_USER cannot create files in $WEB_ROOT" >&2
+if ! sudo -u "$NFA_USER" touch "$_web_root_probe" 2>/dev/null; then
+    echo "[!] $NFA_USER cannot create files in $WEB_ROOT" >&2
     echo "    LLDP/monitor publication would fail with only an exit status" >&2
-    echo "    Expected $WEB_ROOT to be $LLDPQ_USER:www-data mode 775" >&2
+    echo "    Expected $WEB_ROOT to be $NFA_USER:www-data mode 775" >&2
     exit 1
 fi
-if ! sudo -u "$LLDPQ_USER" rm -f "$_web_root_probe" 2>/dev/null; then
-    echo "[!] $LLDPQ_USER cannot remove files in $WEB_ROOT" >&2
+if ! sudo -u "$NFA_USER" rm -f "$_web_root_probe" 2>/dev/null; then
+    echo "[!] $NFA_USER cannot remove files in $WEB_ROOT" >&2
     echo "    Publication rollback and archive pruning would fail" >&2
     exit 1
 fi
@@ -5720,39 +5726,39 @@ for _bin_file in bin/*; do
     sudo chmod 755 "/usr/local/bin/${_bin_file##*/}"
 done
 unset _bin_file
-if [[ ! -x /usr/local/bin/lldpq-config ]]; then
-    echo "[!] Required runtime config helper was not installed: /usr/local/bin/lldpq-config" >&2
+if [[ ! -x /usr/local/bin/nfa-config ]]; then
+    echo "[!] Required runtime config helper was not installed: /usr/local/bin/nfa-config" >&2
     exit 1
 fi
 if [[ "$INSTALL_MODE" == "update" ]]; then
-    _config_validation_file="$LLDPQ_CONFIG_FILE"
+    _config_validation_file="$NFA_CONFIG_FILE"
     _config_validation_snapshot=""
     _config_validation_runner=()
     # Validate content with the freshly installed parser, but never execute
     # that newly copied program as root.  A private snapshot also avoids
     # rejecting a valid update merely because the invoking admin is not the
     # configured runtime account or has not refreshed group membership yet.
-    if [[ "$LLDPQ_CONFIG_FILE" == "/etc/lldpq.conf" ]]; then
+    if [[ "$NFA_CONFIG_FILE" == "/etc/nfa.conf" ]]; then
         _config_validation_snapshot=$(
-            snapshot_system_lldpq_config "$LLDPQ_CONFIG_FILE"
+            snapshot_system_nfa_config "$NFA_CONFIG_FILE"
         ) || {
-            echo "[!] Existing runtime configuration could not be snapshotted safely: $LLDPQ_CONFIG_FILE" >&2
+            echo "[!] Existing runtime configuration could not be snapshotted safely: $NFA_CONFIG_FILE" >&2
             exit 1
         }
         _config_validation_file="$_config_validation_snapshot"
         if [[ "$ADMIN_UPDATE" == "true" ]]; then
-            if ! setfacl -m "u:${LLDPQ_USER}:r" "$_config_validation_snapshot"; then
+            if ! setfacl -m "u:${NFA_USER}:r" "$_config_validation_snapshot"; then
                 rm -f "$_config_validation_snapshot"
                 exit 1
             fi
-            _config_validation_runner=(sudo -H -u "$LLDPQ_USER")
+            _config_validation_runner=(sudo -H -u "$NFA_USER")
         fi
     fi
-    if ! "${_config_validation_runner[@]}" /usr/local/bin/lldpq-config --require-config \
-       --require-key LLDPQ_DIR --require-key LLDPQ_USER --require-key WEB_ROOT \
+    if ! "${_config_validation_runner[@]}" /usr/local/bin/nfa-config --require-config \
+       --require-key NFA_DIR --require-key NFA_USER --require-key WEB_ROOT \
        --config "$_config_validation_file" >/dev/null; then
         [[ -z "$_config_validation_snapshot" ]] || rm -f "$_config_validation_snapshot"
-        echo "[!] Existing runtime configuration is invalid: $LLDPQ_CONFIG_FILE" >&2
+        echo "[!] Existing runtime configuration is invalid: $NFA_CONFIG_FILE" >&2
         exit 1
     fi
     [[ -z "$_config_validation_snapshot" ]] || rm -f "$_config_validation_snapshot"
@@ -5760,63 +5766,63 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
 fi
 
 echo "  - Installing root-owned backup/import helper"
-_backup_helper_dir=$(dirname "$LLDPQ_BACKUP_IMPORT_HELPER")
+_backup_helper_dir=$(dirname "$NFA_BACKUP_IMPORT_HELPER")
 if [[ -L "$_backup_helper_dir" ]] || \
    { [[ -e "$_backup_helper_dir" ]] && [[ ! -d "$_backup_helper_dir" ]]; }; then
     echo "[!] Refusing unsafe backup helper directory: $_backup_helper_dir" >&2
     exit 1
 fi
-if [[ ! -f lldpq/backup_import.py || -L lldpq/backup_import.py ]] || \
+if [[ ! -f nfa/backup_import.py || -L nfa/backup_import.py ]] || \
    ! python3 -c 'import pathlib,sys; compile(pathlib.Path(sys.argv[1]).read_bytes(), sys.argv[1], "exec")' \
-        lldpq/backup_import.py; then
+        nfa/backup_import.py; then
     echo "[!] Packaged backup/import helper is missing, linked, or invalid" >&2
     exit 1
 fi
 sudo install -d -o root -g root -m 0755 "$_backup_helper_dir"
-_backup_helper_stage="${LLDPQ_BACKUP_IMPORT_HELPER}.lldpq-new"
+_backup_helper_stage="${NFA_BACKUP_IMPORT_HELPER}.nfa-new"
 sudo rm -f -- "$_backup_helper_stage"
 if ! sudo install -o root -g root -m 0755 -- \
-        lldpq/backup_import.py "$_backup_helper_stage" || \
-   ! sudo mv -fT -- "$_backup_helper_stage" "$LLDPQ_BACKUP_IMPORT_HELPER"; then
+        nfa/backup_import.py "$_backup_helper_stage" || \
+   ! sudo mv -fT -- "$_backup_helper_stage" "$NFA_BACKUP_IMPORT_HELPER"; then
     sudo rm -f -- "$_backup_helper_stage" 2>/dev/null || true
     echo "[!] Could not install the root-owned backup/import helper" >&2
     exit 1
 fi
 _backup_helper_dir_metadata=$(sudo stat -c '%u:%g:%a' -- "$_backup_helper_dir" 2>/dev/null || true)
 _backup_helper_metadata=$(sudo stat -c '%u:%g:%a:%h' -- \
-    "$LLDPQ_BACKUP_IMPORT_HELPER" 2>/dev/null || true)
+    "$NFA_BACKUP_IMPORT_HELPER" 2>/dev/null || true)
 if [[ -L "$_backup_helper_dir" ]] || \
    [[ "$_backup_helper_dir_metadata" != "0:0:755" ]] || \
-   [[ -L "$LLDPQ_BACKUP_IMPORT_HELPER" ]] || \
-   [[ ! -f "$LLDPQ_BACKUP_IMPORT_HELPER" ]] || \
+   [[ -L "$NFA_BACKUP_IMPORT_HELPER" ]] || \
+   [[ ! -f "$NFA_BACKUP_IMPORT_HELPER" ]] || \
    [[ "$_backup_helper_metadata" != "0:0:755:1" ]] || \
-   ! sudo cmp -s -- lldpq/backup_import.py "$LLDPQ_BACKUP_IMPORT_HELPER"; then
+   ! sudo cmp -s -- nfa/backup_import.py "$NFA_BACKUP_IMPORT_HELPER"; then
     echo "[!] Root-owned backup/import helper verification failed" >&2
     exit 1
 fi
 
 echo "  - Installing root-owned authentication users helper"
-if [[ ! -f lldpq/auth_users.py || -L lldpq/auth_users.py ]] || \
+if [[ ! -f nfa/auth_users.py || -L nfa/auth_users.py ]] || \
    ! python3 -c 'import pathlib,sys; compile(pathlib.Path(sys.argv[1]).read_bytes(), sys.argv[1], "exec")' \
-        lldpq/auth_users.py; then
+        nfa/auth_users.py; then
     echo "[!] Packaged authentication users helper is missing, linked, or invalid" >&2
     exit 1
 fi
-_auth_users_stage="${LLDPQ_AUTH_USERS_HELPER}.lldpq-new"
+_auth_users_stage="${NFA_AUTH_USERS_HELPER}.nfa-new"
 sudo rm -f -- "$_auth_users_stage"
 if ! sudo install -o root -g root -m 0755 -- \
-        lldpq/auth_users.py "$_auth_users_stage" || \
-   ! sudo mv -fT -- "$_auth_users_stage" "$LLDPQ_AUTH_USERS_HELPER"; then
+        nfa/auth_users.py "$_auth_users_stage" || \
+   ! sudo mv -fT -- "$_auth_users_stage" "$NFA_AUTH_USERS_HELPER"; then
     sudo rm -f -- "$_auth_users_stage" 2>/dev/null || true
     echo "[!] Could not install the root-owned authentication users helper" >&2
     exit 1
 fi
 _auth_users_metadata=$(sudo stat -c '%u:%g:%a:%h' -- \
-    "$LLDPQ_AUTH_USERS_HELPER" 2>/dev/null || true)
-if [[ -L "$LLDPQ_AUTH_USERS_HELPER" ]] || \
-   [[ ! -f "$LLDPQ_AUTH_USERS_HELPER" ]] || \
+    "$NFA_AUTH_USERS_HELPER" 2>/dev/null || true)
+if [[ -L "$NFA_AUTH_USERS_HELPER" ]] || \
+   [[ ! -f "$NFA_AUTH_USERS_HELPER" ]] || \
    [[ "$_auth_users_metadata" != "0:0:755:1" ]] || \
-   ! sudo cmp -s -- lldpq/auth_users.py "$LLDPQ_AUTH_USERS_HELPER"; then
+   ! sudo cmp -s -- nfa/auth_users.py "$NFA_AUTH_USERS_HELPER"; then
     echo "[!] Root-owned authentication users helper verification failed" >&2
     exit 1
 fi
@@ -5826,55 +5832,55 @@ if [[ ! -f uninstall.sh || -L uninstall.sh ]]; then
     echo "[!] Packaged uninstaller is missing or is a symlink" >&2
     exit 1
 fi
-if [[ ! -f lldpq/uninstall_web.py || -L lldpq/uninstall_web.py ]]; then
+if [[ ! -f nfa/uninstall_web.py || -L nfa/uninstall_web.py ]]; then
     echo "[!] Packaged web uninstall gateway is missing or is a symlink" >&2
     exit 1
 fi
 if ! bash -n uninstall.sh || \
    ! python3 -c 'import pathlib, sys; compile(pathlib.Path(sys.argv[1]).read_bytes(), sys.argv[1], "exec")' \
-        lldpq/uninstall_web.py; then
+        nfa/uninstall_web.py; then
     echo "[!] Packaged web uninstall helper syntax validation failed" >&2
     exit 1
 fi
-_uninstall_script_stage="${LLDPQ_UNINSTALL_SCRIPT}.lldpq-new"
-_uninstall_gateway_stage="${LLDPQ_UNINSTALL_WEB_GATEWAY}.lldpq-new"
+_uninstall_script_stage="${NFA_UNINSTALL_SCRIPT}.nfa-new"
+_uninstall_gateway_stage="${NFA_UNINSTALL_WEB_GATEWAY}.nfa-new"
 sudo rm -f -- "$_uninstall_script_stage" "$_uninstall_gateway_stage"
 if ! sudo install -o root -g root -m 0755 -- \
         uninstall.sh "$_uninstall_script_stage" || \
    ! sudo install -o root -g root -m 0755 -- \
-        lldpq/uninstall_web.py "$_uninstall_gateway_stage" || \
-   ! sudo mv -fT -- "$_uninstall_script_stage" "$LLDPQ_UNINSTALL_SCRIPT" || \
-   ! sudo mv -fT -- "$_uninstall_gateway_stage" "$LLDPQ_UNINSTALL_WEB_GATEWAY"; then
+        nfa/uninstall_web.py "$_uninstall_gateway_stage" || \
+   ! sudo mv -fT -- "$_uninstall_script_stage" "$NFA_UNINSTALL_SCRIPT" || \
+   ! sudo mv -fT -- "$_uninstall_gateway_stage" "$NFA_UNINSTALL_WEB_GATEWAY"; then
     sudo rm -f -- "$_uninstall_script_stage" "$_uninstall_gateway_stage" 2>/dev/null || true
     echo "[!] Could not install the root-owned web uninstall helpers" >&2
     exit 1
 fi
 _uninstall_script_metadata=$(sudo stat -c '%u:%g:%a:%h' -- \
-    "$LLDPQ_UNINSTALL_SCRIPT" 2>/dev/null || true)
+    "$NFA_UNINSTALL_SCRIPT" 2>/dev/null || true)
 _uninstall_gateway_metadata=$(sudo stat -c '%u:%g:%a:%h' -- \
-    "$LLDPQ_UNINSTALL_WEB_GATEWAY" 2>/dev/null || true)
-if [[ -L "$LLDPQ_UNINSTALL_SCRIPT" ]] || \
-   [[ ! -f "$LLDPQ_UNINSTALL_SCRIPT" ]] || \
+    "$NFA_UNINSTALL_WEB_GATEWAY" 2>/dev/null || true)
+if [[ -L "$NFA_UNINSTALL_SCRIPT" ]] || \
+   [[ ! -f "$NFA_UNINSTALL_SCRIPT" ]] || \
    [[ "$_uninstall_script_metadata" != "0:0:755:1" ]] || \
-   ! sudo cmp -s -- uninstall.sh "$LLDPQ_UNINSTALL_SCRIPT" || \
-   [[ -L "$LLDPQ_UNINSTALL_WEB_GATEWAY" ]] || \
-   [[ ! -f "$LLDPQ_UNINSTALL_WEB_GATEWAY" ]] || \
+   ! sudo cmp -s -- uninstall.sh "$NFA_UNINSTALL_SCRIPT" || \
+   [[ -L "$NFA_UNINSTALL_WEB_GATEWAY" ]] || \
+   [[ ! -f "$NFA_UNINSTALL_WEB_GATEWAY" ]] || \
    [[ "$_uninstall_gateway_metadata" != "0:0:755:1" ]] || \
-   ! sudo cmp -s -- lldpq/uninstall_web.py "$LLDPQ_UNINSTALL_WEB_GATEWAY"; then
+   ! sudo cmp -s -- nfa/uninstall_web.py "$NFA_UNINSTALL_WEB_GATEWAY"; then
     echo "[!] Root-owned web uninstall helper verification failed" >&2
     exit 1
 fi
-if ! prepare_shared_lock_files "$LLDPQ_LIFECYCLE_LOCK"; then
-    echo "[!] Could not prepare the shared LLDPq lifecycle lock" >&2
+if ! prepare_shared_lock_files "$NFA_LIFECYCLE_LOCK"; then
+    echo "[!] Could not prepare the shared NFA lifecycle lock" >&2
     exit 1
 fi
 
 # The CGI may invoke only these three fixed root-owned gateway entry points.
 # Options are passed as bounded JSON on stdin; never broaden this policy with
 # an argv wildcard or permission to execute uninstall.sh directly.
-_uninstall_sudoers_tmp=$(mktemp "${TMPDIR:-/tmp}/lldpq-uninstall-sudoers.XXXXXX") || exit 1
+_uninstall_sudoers_tmp=$(mktemp "${TMPDIR:-/tmp}/nfa-uninstall-sudoers.XXXXXX") || exit 1
 if ! printf '%s\n' \
-    "www-data ALL=(root) NOPASSWD: $LLDPQ_UNINSTALL_WEB_GATEWAY preview, $LLDPQ_UNINSTALL_WEB_GATEWAY start, $LLDPQ_UNINSTALL_WEB_GATEWAY status" \
+    "www-data ALL=(root) NOPASSWD: $NFA_UNINSTALL_WEB_GATEWAY preview, $NFA_UNINSTALL_WEB_GATEWAY start, $NFA_UNINSTALL_WEB_GATEWAY status" \
     > "$_uninstall_sudoers_tmp" || \
    ! chmod 0440 "$_uninstall_sudoers_tmp"; then
     rm -f "$_uninstall_sudoers_tmp"
@@ -5891,17 +5897,17 @@ if [[ -z "$_visudo_bin" ]] || \
     echo "[!] Web uninstall sudoers policy failed visudo validation" >&2
     exit 1
 fi
-if sudo test -L "$LLDPQ_UNINSTALL_SUDOERS"; then
+if sudo test -L "$NFA_UNINSTALL_SUDOERS"; then
     rm -f "$_uninstall_sudoers_tmp"
     echo "[!] Refusing symlinked web uninstall sudoers policy" >&2
     exit 1
 fi
-_uninstall_sudoers_stage="${LLDPQ_UNINSTALL_SUDOERS}.lldpq-new"
+_uninstall_sudoers_stage="${NFA_UNINSTALL_SUDOERS}.nfa-new"
 sudo rm -f -- "$_uninstall_sudoers_stage"
 if ! sudo install -o root -g root -m 0440 -- \
         "$_uninstall_sudoers_tmp" "$_uninstall_sudoers_stage" || \
    ! sudo "$_visudo_bin" -cf "$_uninstall_sudoers_stage" >/dev/null || \
-   ! sudo mv -fT -- "$_uninstall_sudoers_stage" "$LLDPQ_UNINSTALL_SUDOERS"; then
+   ! sudo mv -fT -- "$_uninstall_sudoers_stage" "$NFA_UNINSTALL_SUDOERS"; then
     sudo rm -f -- "$_uninstall_sudoers_stage" 2>/dev/null || true
     rm -f "$_uninstall_sudoers_tmp"
     echo "[!] Could not install the validated web uninstall sudoers policy" >&2
@@ -5909,52 +5915,52 @@ if ! sudo install -o root -g root -m 0440 -- \
 fi
 rm -f "$_uninstall_sudoers_tmp"
 _uninstall_sudoers_metadata=$(sudo stat -c '%u:%g:%a:%h' -- \
-    "$LLDPQ_UNINSTALL_SUDOERS" 2>/dev/null || true)
-if sudo test -L "$LLDPQ_UNINSTALL_SUDOERS" || \
-   ! sudo test -f "$LLDPQ_UNINSTALL_SUDOERS" || \
+    "$NFA_UNINSTALL_SUDOERS" 2>/dev/null || true)
+if sudo test -L "$NFA_UNINSTALL_SUDOERS" || \
+   ! sudo test -f "$NFA_UNINSTALL_SUDOERS" || \
    [[ "$_uninstall_sudoers_metadata" != "0:0:440:1" ]] || \
-   ! sudo "$_visudo_bin" -cf "$LLDPQ_UNINSTALL_SUDOERS" >/dev/null; then
+   ! sudo "$_visudo_bin" -cf "$NFA_UNINSTALL_SUDOERS" >/dev/null; then
     echo "[!] Installed web uninstall sudoers policy verification failed" >&2
     exit 1
 fi
 
-echo "  - Copying lldpq to $LLDPQ_INSTALL_DIR"
-sudo mkdir -p "$LLDPQ_INSTALL_DIR"
-sudo cp -r lldpq/* "$LLDPQ_INSTALL_DIR/"
+echo "  - Copying nfa to $NFA_INSTALL_DIR"
+sudo mkdir -p "$NFA_INSTALL_DIR"
+sudo cp -r nfa/* "$NFA_INSTALL_DIR/"
 # The source file is packaged with the application, but no installed workflow
 # may import or execute either service-user-writable privileged helper copy.
 sudo rm -f \
-    "$LLDPQ_INSTALL_DIR/backup_import.py" \
-    "$LLDPQ_INSTALL_DIR/auth_users.py" \
-    "$LLDPQ_INSTALL_DIR/uninstall_web.py"
-sudo chown -R "$LLDPQ_USER:www-data" "$LLDPQ_INSTALL_DIR"
+    "$NFA_INSTALL_DIR/backup_import.py" \
+    "$NFA_INSTALL_DIR/auth_users.py" \
+    "$NFA_INSTALL_DIR/uninstall_web.py"
+sudo chown -R "$NFA_USER:www-data" "$NFA_INSTALL_DIR"
 
 # Restore preserved configs (update mode)
 if [[ -n "$_preserved_dir" ]] && [[ -d "$_preserved_dir" ]]; then
     echo "  - Restoring preserved configuration files..."
     if [[ -f "$_preserved_dir/devices.yaml" ]]; then
-        sudo cp "$_preserved_dir/devices.yaml" "$LLDPQ_INSTALL_DIR/" || {
+        sudo cp "$_preserved_dir/devices.yaml" "$NFA_INSTALL_DIR/" || {
             echo "[!] Could not restore preserved devices.yaml" >&2
             exit 1
         }
         echo "    • devices.yaml"
     fi
     if [[ -f "$_preserved_dir/tracking.yaml" ]]; then
-        sudo cp "$_preserved_dir/tracking.yaml" "$LLDPQ_INSTALL_DIR/" || {
+        sudo cp "$_preserved_dir/tracking.yaml" "$NFA_INSTALL_DIR/" || {
             echo "[!] Could not restore preserved tracking.yaml" >&2
             exit 1
         }
         echo "    • tracking.yaml"
     fi
     if [[ -f "$_preserved_dir/bmc.yaml" ]]; then
-        sudo cp "$_preserved_dir/bmc.yaml" "$LLDPQ_INSTALL_DIR/" || {
+        sudo cp "$_preserved_dir/bmc.yaml" "$NFA_INSTALL_DIR/" || {
             echo "[!] Could not restore preserved bmc.yaml" >&2
             exit 1
         }
         echo "    • bmc.yaml"
     fi
     if [[ -f "$_preserved_dir/notifications.yaml" ]]; then
-        sudo cp "$_preserved_dir/notifications.yaml" "$LLDPQ_INSTALL_DIR/" || {
+        sudo cp "$_preserved_dir/notifications.yaml" "$NFA_INSTALL_DIR/" || {
             echo "[!] Could not restore preserved notifications.yaml" >&2
             exit 1
         }
@@ -5970,58 +5976,58 @@ if [[ -n "$_preserved_dir" ]] && [[ -d "$_preserved_dir" ]]; then
     fi
 fi
 
-echo "  - Copying telemetry stack to $LLDPQ_INSTALL_DIR/telemetry"
-sudo cp -r telemetry "$LLDPQ_INSTALL_DIR/telemetry"
-sudo chown -R "$LLDPQ_USER:www-data" "$LLDPQ_INSTALL_DIR/telemetry"
-sudo chmod 755 "$LLDPQ_INSTALL_DIR/telemetry/start.sh"
-sudo chmod 644 "$LLDPQ_INSTALL_DIR/telemetry/config/"*.yaml 2>/dev/null || true
+echo "  - Copying telemetry stack to $NFA_INSTALL_DIR/telemetry"
+sudo cp -r telemetry "$NFA_INSTALL_DIR/telemetry"
+sudo chown -R "$NFA_USER:www-data" "$NFA_INSTALL_DIR/telemetry"
+sudo chmod 755 "$NFA_INSTALL_DIR/telemetry/start.sh"
+sudo chmod 644 "$NFA_INSTALL_DIR/telemetry/config/"*.yaml 2>/dev/null || true
 
 # Restore telemetry user config (update mode)
 if [[ -n "$_preserved_dir" ]] && [[ -d "$_preserved_dir/telemetry-config" ]]; then
     sudo cp -a "$_preserved_dir/telemetry-config/." \
-        "$LLDPQ_INSTALL_DIR/telemetry/config/"
+        "$NFA_INSTALL_DIR/telemetry/config/"
     echo "    • telemetry config preserved"
 fi
-sudo chmod 644 "$LLDPQ_INSTALL_DIR/telemetry/config/"*.yaml 2>/dev/null || true
+sudo chmod 644 "$NFA_INSTALL_DIR/telemetry/config/"*.yaml 2>/dev/null || true
 
 # Restore git history (update mode)
 if [[ -n "$_preserved_dir" ]] && [[ -d "$_preserved_dir/dot-git" ]]; then
-    sudo cp -r "$_preserved_dir/dot-git" "$LLDPQ_INSTALL_DIR/.git"
+    sudo cp -r "$_preserved_dir/dot-git" "$NFA_INSTALL_DIR/.git"
     echo "    • .git history restored"
 fi
 
 # Clean up preserved temp dir
 [[ -n "$_preserved_dir" ]] && sudo rm -rf "$_preserved_dir"
 
-echo "  - Setting permissions on $LLDPQ_INSTALL_DIR"
-sudo chown -R "$LLDPQ_USER:www-data" "$LLDPQ_INSTALL_DIR"
-sudo chmod 750 "$LLDPQ_INSTALL_DIR"
-sudo chmod 664 "$LLDPQ_INSTALL_DIR/devices.yaml" 2>/dev/null || true
-sudo chmod 664 "$LLDPQ_INSTALL_DIR/tracking.yaml" 2>/dev/null || true
-sudo chmod 664 "$LLDPQ_INSTALL_DIR/bmc.yaml" 2>/dev/null || true
-sudo chmod 664 "$LLDPQ_INSTALL_DIR/notifications.yaml" 2>/dev/null || true
-sudo find "$LLDPQ_INSTALL_DIR" -name '*.sh' -exec chmod 755 {} +
-sudo find "$LLDPQ_INSTALL_DIR" -name '*.py' -exec chmod 755 {} +
+echo "  - Setting permissions on $NFA_INSTALL_DIR"
+sudo chown -R "$NFA_USER:www-data" "$NFA_INSTALL_DIR"
+sudo chmod 750 "$NFA_INSTALL_DIR"
+sudo chmod 664 "$NFA_INSTALL_DIR/devices.yaml" 2>/dev/null || true
+sudo chmod 664 "$NFA_INSTALL_DIR/tracking.yaml" 2>/dev/null || true
+sudo chmod 664 "$NFA_INSTALL_DIR/bmc.yaml" 2>/dev/null || true
+sudo chmod 664 "$NFA_INSTALL_DIR/notifications.yaml" 2>/dev/null || true
+sudo find "$NFA_INSTALL_DIR" -name '*.sh' -exec chmod 755 {} +
+sudo find "$NFA_INSTALL_DIR" -name '*.py' -exec chmod 755 {} +
 # Runtime data trees. A fresh install has none of these in the copied source,
 # so the recursive chown above cannot reach them and `sudo mkdir` would leave
 # them root-owned with the CLI user locked out. Create them first, then apply
-# the shared ownership explicitly: cron writes here as $LLDPQ_USER while the
+# the shared ownership explicitly: cron writes here as $NFA_USER while the
 # web UI writes as www-data, so the group needs write, not just read.
-sudo mkdir -p "$LLDPQ_INSTALL_DIR/monitor-results/fabric-tables" \
-    "$LLDPQ_INSTALL_DIR/lldp-results" \
-    "$LLDPQ_INSTALL_DIR/alert-states"
+sudo mkdir -p "$NFA_INSTALL_DIR/monitor-results/fabric-tables" \
+    "$NFA_INSTALL_DIR/lldp-results" \
+    "$NFA_INSTALL_DIR/alert-states"
 for _runtime_item in monitor-results lldp-results alert-states; do
-    sudo chown -R "$LLDPQ_USER:www-data" "$LLDPQ_INSTALL_DIR/$_runtime_item"
-    sudo find "$LLDPQ_INSTALL_DIR/$_runtime_item" -type d -exec chmod 775 {} +
-    sudo find "$LLDPQ_INSTALL_DIR/$_runtime_item" -type f -exec chmod 664 {} +
+    sudo chown -R "$NFA_USER:www-data" "$NFA_INSTALL_DIR/$_runtime_item"
+    sudo find "$NFA_INSTALL_DIR/$_runtime_item" -type d -exec chmod 775 {} +
+    sudo find "$NFA_INSTALL_DIR/$_runtime_item" -type f -exec chmod 664 {} +
 done
 unset _runtime_item
-sudo chown "$LLDPQ_USER:www-data" "$LLDPQ_INSTALL_DIR/assets.ini" 2>/dev/null || true
-sudo chmod 664 "$LLDPQ_INSTALL_DIR/assets.ini" 2>/dev/null || true
+sudo chown "$NFA_USER:www-data" "$NFA_INSTALL_DIR/assets.ini" 2>/dev/null || true
+sudo chmod 664 "$NFA_INSTALL_DIR/assets.ini" 2>/dev/null || true
 
 # Set default ACL so new files/directories also get group read permission
 if command -v setfacl &> /dev/null; then
-    setfacl -R -d -m g::rX "$LLDPQ_INSTALL_DIR" 2>/dev/null || true
+    setfacl -R -d -m g::rX "$NFA_INSTALL_DIR" 2>/dev/null || true
     echo "    Default ACL set (new files will inherit group read permission)"
 fi
 
@@ -6053,9 +6059,9 @@ ensure_web_traversal() {
     return 0
 }
 
-echo "  - Checking web access to $LLDPQ_INSTALL_DIR"
-if ! ensure_web_traversal "$LLDPQ_INSTALL_DIR"; then
-    echo "[!] The web UI cannot reach $LLDPQ_INSTALL_DIR" >&2
+echo "  - Checking web access to $NFA_INSTALL_DIR"
+if ! ensure_web_traversal "$NFA_INSTALL_DIR"; then
+    echo "[!] The web UI cannot reach $NFA_INSTALL_DIR" >&2
     exit 1
 fi
 
@@ -6066,10 +6072,10 @@ fi
 # the target is root-owned - a message that sends them after the wrong problem.
 # Grant the write to www-data alone rather than widening the mode, and note that
 # this adds no capability: the sudoers policy below already lets www-data run
-# bash as $LLDPQ_USER. Must stay after every chmod above, because chmod
+# bash as $NFA_USER. Must stay after every chmod above, because chmod
 # recalculates the ACL mask and would clip this entry back to r-x.
-if ! sudo setfacl -m u:www-data:rwx "$LLDPQ_INSTALL_DIR"; then
-    echo "[!] Could not grant www-data write access to $LLDPQ_INSTALL_DIR" >&2
+if ! sudo setfacl -m u:www-data:rwx "$NFA_INSTALL_DIR"; then
+    echo "[!] Could not grant www-data write access to $NFA_INSTALL_DIR" >&2
     exit 1
 fi
 
@@ -6077,21 +6083,21 @@ fi
 # ownership, mode and ACL work above added up. Without these checks both
 # failures stay invisible until the UI reports something misleading: a missing
 # device parser for the read side, a root-owned target for the write side.
-if ! sudo -u www-data test -x "$LLDPQ_INSTALL_DIR" || \
-   ! sudo -u www-data test -r "$LLDPQ_INSTALL_DIR/parse_devices.py"; then
-    echo "[!] www-data cannot read $LLDPQ_INSTALL_DIR/parse_devices.py" >&2
+if ! sudo -u www-data test -x "$NFA_INSTALL_DIR" || \
+   ! sudo -u www-data test -r "$NFA_INSTALL_DIR/parse_devices.py"; then
+    echo "[!] www-data cannot read $NFA_INSTALL_DIR/parse_devices.py" >&2
     echo "    Setup would report: Canonical device parser is missing" >&2
     exit 1
 fi
-if ! sudo -u www-data test -r "$LLDPQ_INSTALL_DIR/addressing.py"; then
-    echo "[!] www-data cannot read $LLDPQ_INSTALL_DIR/addressing.py" >&2
+if ! sudo -u www-data test -r "$NFA_INSTALL_DIR/addressing.py"; then
+    echo "[!] www-data cannot read $NFA_INSTALL_DIR/addressing.py" >&2
     echo "    Setup and discovery require the shared address helper" >&2
     exit 1
 fi
-_web_write_probe="$LLDPQ_INSTALL_DIR/.lldpq-web-write-probe"
+_web_write_probe="$NFA_INSTALL_DIR/.nfa-web-write-probe"
 sudo rm -f "$_web_write_probe"
 if ! sudo -u www-data touch "$_web_write_probe" 2>/dev/null; then
-    echo "[!] www-data cannot create files in $LLDPQ_INSTALL_DIR" >&2
+    echo "[!] www-data cannot create files in $NFA_INSTALL_DIR" >&2
     echo "    Saving devices.yaml from the web UI would fail" >&2
     exit 1
 fi
@@ -6100,12 +6106,12 @@ unset _web_write_probe
 echo "    Web user can read and write the install tree"
 
 # Update git hooks if .git exists (update mode preserves .git from backup restore later)
-if [[ -d "$LLDPQ_INSTALL_DIR/.git" ]]; then
+if [[ -d "$NFA_INSTALL_DIR/.git" ]]; then
     echo "  - Updating git hooks..."
     # The restored Git tree belongs to the service user. Create hooks with
     # their final ownership and keep writes inside that account's privileges.
-    _hook_writer=(sudo -H -u "$LLDPQ_USER" -g www-data)
-    "${_hook_writer[@]}" tee "$LLDPQ_INSTALL_DIR/.git/hooks/post-merge" > /dev/null << 'HOOKEOF'
+    _hook_writer=(sudo -H -u "$NFA_USER" -g www-data)
+    "${_hook_writer[@]}" tee "$NFA_INSTALL_DIR/.git/hooks/post-merge" > /dev/null << 'HOOKEOF'
 #!/bin/bash
 # Fix permissions after git pull/merge (preserve group read access for www-data)
 chmod 750 "$(git rev-parse --show-toplevel)" 2>/dev/null || true
@@ -6124,10 +6130,10 @@ if [ -d "$(git rev-parse --show-toplevel)/monitor-results" ]; then
         -exec chmod 664 {} + 2>/dev/null || true
 fi
 HOOKEOF
-    "${_hook_writer[@]}" chmod +x "$LLDPQ_INSTALL_DIR/.git/hooks/post-merge"
-    "${_hook_writer[@]}" cp "$LLDPQ_INSTALL_DIR/.git/hooks/post-merge" "$LLDPQ_INSTALL_DIR/.git/hooks/post-checkout"
+    "${_hook_writer[@]}" chmod +x "$NFA_INSTALL_DIR/.git/hooks/post-merge"
+    "${_hook_writer[@]}" cp "$NFA_INSTALL_DIR/.git/hooks/post-merge" "$NFA_INSTALL_DIR/.git/hooks/post-checkout"
     unset _hook_writer
-    sudo -u "$LLDPQ_USER" git -C "$LLDPQ_INSTALL_DIR" config core.sharedRepository group 2>/dev/null || true
+    sudo -u "$NFA_USER" git -C "$NFA_INSTALL_DIR" config core.sharedRepository group 2>/dev/null || true
     echo "    Git hooks updated"
 fi
 
@@ -6141,30 +6147,30 @@ step "Setting up topology symlinks..."
 echo "  - topology.dot"
 if [[ -f "$WEB_ROOT/topology.dot" ]]; then
     echo "    Existing topology.dot preserved in web root"
-    sudo rm -f "$LLDPQ_INSTALL_DIR/topology.dot" 2>/dev/null
-elif [[ -f "$LLDPQ_INSTALL_DIR/topology.dot" ]]; then
-    sudo mv "$LLDPQ_INSTALL_DIR/topology.dot" "$WEB_ROOT/topology.dot"
+    sudo rm -f "$NFA_INSTALL_DIR/topology.dot" 2>/dev/null
+elif [[ -f "$NFA_INSTALL_DIR/topology.dot" ]]; then
+    sudo mv "$NFA_INSTALL_DIR/topology.dot" "$WEB_ROOT/topology.dot"
 else
     echo "    Creating empty valid topology.dot"
     printf 'graph "FABRIC" {\n}\n' | sudo tee "$WEB_ROOT/topology.dot" > /dev/null
 fi
-sudo chown "$LLDPQ_USER:www-data" "$WEB_ROOT/topology.dot"
+sudo chown "$NFA_USER:www-data" "$WEB_ROOT/topology.dot"
 sudo chmod 664 "$WEB_ROOT/topology.dot"
-sudo ln -sf "$WEB_ROOT/topology.dot" "$LLDPQ_INSTALL_DIR/topology.dot"
+sudo ln -sf "$WEB_ROOT/topology.dot" "$NFA_INSTALL_DIR/topology.dot"
 
 echo "  - topology_config.yaml"
 if [[ -f "$WEB_ROOT/topology_config.yaml" ]]; then
     echo "    Existing topology_config.yaml preserved in web root"
-    sudo rm -f "$LLDPQ_INSTALL_DIR/topology_config.yaml" 2>/dev/null
-elif [[ -f "$LLDPQ_INSTALL_DIR/topology_config.yaml" ]]; then
-    sudo mv "$LLDPQ_INSTALL_DIR/topology_config.yaml" "$WEB_ROOT/topology_config.yaml"
+    sudo rm -f "$NFA_INSTALL_DIR/topology_config.yaml" 2>/dev/null
+elif [[ -f "$NFA_INSTALL_DIR/topology_config.yaml" ]]; then
+    sudo mv "$NFA_INSTALL_DIR/topology_config.yaml" "$WEB_ROOT/topology_config.yaml"
 else
     echo "    Creating empty topology_config.yaml"
     echo "{}" | sudo tee "$WEB_ROOT/topology_config.yaml" > /dev/null
 fi
-sudo chown "$LLDPQ_USER:www-data" "$WEB_ROOT/topology_config.yaml"
+sudo chown "$NFA_USER:www-data" "$WEB_ROOT/topology_config.yaml"
 sudo chmod 664 "$WEB_ROOT/topology_config.yaml"
-sudo ln -sf "$WEB_ROOT/topology_config.yaml" "$LLDPQ_INSTALL_DIR/topology_config.yaml"
+sudo ln -sf "$WEB_ROOT/topology_config.yaml" "$NFA_INSTALL_DIR/topology_config.yaml"
 
 # ============================================================================
 # COMMON: Ansible directory
@@ -6233,19 +6239,19 @@ else
                 read -p "  Enter Ansible directory path (or press Enter to skip): " custom_path
                 if [[ -z "$custom_path" ]]; then
                     ANSIBLE_DIR="NoNe"
-                    echo "  Skipping Ansible (LLDPq will use devices.yaml)"
+                    echo "  Skipping Ansible (NFA will use devices.yaml)"
                 else
                     ANSIBLE_DIR="$custom_path"
                 fi
             elif [[ "$response" == "skip" ]]; then
                 ANSIBLE_DIR="NoNe"
-                echo "  Skipping Ansible (LLDPq will use devices.yaml)"
+                echo "  Skipping Ansible (NFA will use devices.yaml)"
             fi
         else
             read -p "  Enter Ansible directory path (or press Enter to skip): " response
             if [[ -z "$response" ]] || [[ "$response" == "skip" ]]; then
                 ANSIBLE_DIR="NoNe"
-                echo "  Skipping Ansible configuration (LLDPq will use devices.yaml)"
+                echo "  Skipping Ansible configuration (NFA will use devices.yaml)"
             else
                 ANSIBLE_DIR="$response"
             fi
@@ -6270,8 +6276,8 @@ if [[ "$ADMIN_UPDATE" == "true" ]]; then
     echo "  Keeping existing Ansible permissions and hooks"
 elif [[ "$ANSIBLE_DIR" != "NoNe" ]] && [[ -n "$ANSIBLE_DIR" ]] && [[ -d "$ANSIBLE_DIR" ]]; then
     echo "  Configuring web access permissions..."
-    sudo usermod -a -G "$LLDPQ_USER" www-data 2>/dev/null || true
-    echo "  www-data user added to $LLDPQ_USER group"
+    sudo usermod -a -G "$NFA_USER" www-data 2>/dev/null || true
+    echo "  www-data user added to $NFA_USER group"
 
     chmod -R g+rw "$ANSIBLE_DIR" 2>/dev/null || true
     echo "  Group write permission set on ansible directory"
@@ -6284,7 +6290,7 @@ elif [[ "$ANSIBLE_DIR" != "NoNe" ]] && [[ -n "$ANSIBLE_DIR" ]] && [[ -d "$ANSIBL
     if [[ -d "$ANSIBLE_DIR/.git" ]]; then
         echo "  Setting up git hooks for permission management..."
         # Try to make .git writable for current user; may already be owned by another user
-        sudo chown -R "$LLDPQ_USER:www-data" "$ANSIBLE_DIR/.git" 2>/dev/null || true
+        sudo chown -R "$NFA_USER:www-data" "$ANSIBLE_DIR/.git" 2>/dev/null || true
         sudo chmod -R g+rwX "$ANSIBLE_DIR/.git" 2>/dev/null || true
 
         if sudo tee "$ANSIBLE_DIR/.git/hooks/post-merge" >/dev/null 2>&1 << 'HOOKEOF'
@@ -6309,7 +6315,7 @@ HOOKEOF
     sudo -u www-data git config --global --add safe.directory "$ANSIBLE_DIR" 2>/dev/null || true
 
     git -C "$ANSIBLE_DIR" config core.sharedRepository group 2>/dev/null || true
-    sudo chown -R "$LLDPQ_USER:www-data" "$ANSIBLE_DIR/.git" 2>/dev/null || true
+    sudo chown -R "$NFA_USER:www-data" "$ANSIBLE_DIR/.git" 2>/dev/null || true
     sudo chmod -R g+rwX "$ANSIBLE_DIR/.git" 2>/dev/null || true
 
     echo "  Ansible directory configured"
@@ -6324,55 +6330,55 @@ if [[ "$ADMIN_UPDATE" != "true" ]]; then
 fi
 
 # ============================================================================
-# COMMON: Write /etc/lldpq.conf
+# COMMON: Write /etc/nfa.conf
 # ============================================================================
-step "Writing /etc/lldpq.conf..."
+step "Writing /etc/nfa.conf..."
 
 # Render the complete configuration privately and publish it below with a
 # single atomic rename under the shared config lock. Per-minute cron readers
-# (lldpq-trigger, provision scheduler, fabric-scan) must never observe a
-# partially written /etc/lldpq.conf; bin/lldpq-config documents the
+# (nfa-trigger, provision scheduler, fabric-scan) must never observe a
+# partially written /etc/nfa.conf; bin/nfa-config documents the
 # atomic-writer contract this depends on.
-_lldpq_conf_render=$(mktemp "${TMPDIR:-/tmp}/lldpq-conf-render.XXXXXX") || exit 1
+_nfa_conf_render=$(mktemp "${TMPDIR:-/tmp}/nfa-conf-render.XXXXXX") || exit 1
 
-echo "# LLDPq Configuration" | tee "$_lldpq_conf_render" > /dev/null
-echo "LLDPQ_DIR=$LLDPQ_INSTALL_DIR" | tee -a "$_lldpq_conf_render" > /dev/null
-echo "LLDPQ_USER=$LLDPQ_USER" | tee -a "$_lldpq_conf_render" > /dev/null
+echo "# NFA Configuration" | tee "$_nfa_conf_render" > /dev/null
+echo "NFA_DIR=$NFA_INSTALL_DIR" | tee -a "$_nfa_conf_render" > /dev/null
+echo "NFA_USER=$NFA_USER" | tee -a "$_nfa_conf_render" > /dev/null
 if [[ "$ADMIN_UPDATE" == "true" ]]; then
     # A private administrator checkout is a release input. Web updates must
     # keep using the registered source, including its absence on older hosts.
-    if [[ -n "${LLDPQ_CONFIG_LOADED_KEYS[LLDPQ_SRC]:-}" ]]; then
-        printf 'LLDPQ_SRC=%s\n' "$LLDPQ_SRC" >> "$_lldpq_conf_render"
+    if [[ -n "${NFA_CONFIG_LOADED_KEYS[NFA_SRC]:-}" ]]; then
+        printf 'NFA_SRC=%s\n' "$NFA_SRC" >> "$_nfa_conf_render"
     fi
 else
-    printf 'LLDPQ_SRC=%s\n' "$LLDPQ_SRC_DIR" >> "$_lldpq_conf_render"
+    printf 'NFA_SRC=%s\n' "$NFA_SRC_DIR" >> "$_nfa_conf_render"
 fi
-_LLDPQ_HOSTNAME_TO_WRITE="${LLDPQ_HOSTNAME:-lldpq}"
-if [[ ! "$_LLDPQ_HOSTNAME_TO_WRITE" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
-    echo "  [!] Invalid LLDPQ_HOSTNAME; using default 'lldpq'" >&2
-    _LLDPQ_HOSTNAME_TO_WRITE=lldpq
+_NFA_HOSTNAME_TO_WRITE="${NFA_HOSTNAME:-nfa}"
+if [[ ! "$_NFA_HOSTNAME_TO_WRITE" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
+    echo "  [!] Invalid NFA_HOSTNAME; using default 'nfa'" >&2
+    _NFA_HOSTNAME_TO_WRITE=nfa
 fi
-printf 'LLDPQ_HOSTNAME=%s\n' "$_LLDPQ_HOSTNAME_TO_WRITE" | \
-    tee -a "$_lldpq_conf_render" > /dev/null
-echo "WEB_ROOT=$WEB_ROOT" | tee -a "$_lldpq_conf_render" > /dev/null
-echo "ANSIBLE_DIR=$ANSIBLE_DIR" | tee -a "$_lldpq_conf_render" > /dev/null
-echo "EDITOR_ROOT=$EDITOR_ROOT" | tee -a "$_lldpq_conf_render" > /dev/null
-echo "DHCP_HOSTS_FILE=/etc/dhcp/dhcpd.hosts" | tee -a "$_lldpq_conf_render" > /dev/null
-echo "DHCP_CONF_FILE=/etc/dhcp/dhcpd.conf" | tee -a "$_lldpq_conf_render" > /dev/null
-echo "DHCP_LEASES_FILE=/var/lib/dhcp/dhcpd.leases" | tee -a "$_lldpq_conf_render" > /dev/null
-echo "ZTP_SCRIPT_FILE=$WEB_ROOT/cumulus-ztp.sh" | tee -a "$_lldpq_conf_render" > /dev/null
-echo "BASE_CONFIG_DIR=$LLDPQ_INSTALL_DIR/sw-base" | tee -a "$_lldpq_conf_render" > /dev/null
+printf 'NFA_HOSTNAME=%s\n' "$_NFA_HOSTNAME_TO_WRITE" | \
+    tee -a "$_nfa_conf_render" > /dev/null
+echo "WEB_ROOT=$WEB_ROOT" | tee -a "$_nfa_conf_render" > /dev/null
+echo "ANSIBLE_DIR=$ANSIBLE_DIR" | tee -a "$_nfa_conf_render" > /dev/null
+echo "EDITOR_ROOT=$EDITOR_ROOT" | tee -a "$_nfa_conf_render" > /dev/null
+echo "DHCP_HOSTS_FILE=/etc/dhcp/dhcpd.hosts" | tee -a "$_nfa_conf_render" > /dev/null
+echo "DHCP_CONF_FILE=/etc/dhcp/dhcpd.conf" | tee -a "$_nfa_conf_render" > /dev/null
+echo "DHCP_LEASES_FILE=/var/lib/dhcp/dhcpd.leases" | tee -a "$_nfa_conf_render" > /dev/null
+echo "ZTP_SCRIPT_FILE=$WEB_ROOT/cumulus-ztp.sh" | tee -a "$_nfa_conf_render" > /dev/null
+echo "BASE_CONFIG_DIR=$NFA_INSTALL_DIR/sw-base" | tee -a "$_nfa_conf_render" > /dev/null
 _PROJECT_DIR_TO_WRITE="${PROJECT_DIR:-}"
 if [[ "$INSTALL_MODE" == "update" ]]; then
     _PROJECT_DIR_TO_WRITE="${_SAVE_PROJECT_DIR:-}"
 fi
 [[ -n "$_PROJECT_DIR_TO_WRITE" ]] && \
-    echo "PROJECT_DIR=$_PROJECT_DIR_TO_WRITE" | tee -a "$_lldpq_conf_render" > /dev/null
-echo "AUTO_BASE_CONFIG=true" | tee -a "$_lldpq_conf_render" > /dev/null
-echo "AUTO_ZTP_DISABLE=true" | tee -a "$_lldpq_conf_render" > /dev/null
-echo "AUTO_SET_HOSTNAME=true" | tee -a "$_lldpq_conf_render" > /dev/null
+    echo "PROJECT_DIR=$_PROJECT_DIR_TO_WRITE" | tee -a "$_nfa_conf_render" > /dev/null
+echo "AUTO_BASE_CONFIG=true" | tee -a "$_nfa_conf_render" > /dev/null
+echo "AUTO_ZTP_DISABLE=true" | tee -a "$_nfa_conf_render" > /dev/null
+echo "AUTO_SET_HOSTNAME=true" | tee -a "$_nfa_conf_render" > /dev/null
 render_runtime_tuning_config \
-    "${LLDPQ_CRON:-*/10 * * * *}" \
+    "${NFA_CRON:-*/10 * * * *}" \
     "${GETCONF_CRON:-0 */12 * * *}" \
     "${SKIP_OPTICAL:-false}" \
     "${SKIP_L1:-false}" \
@@ -6391,35 +6397,35 @@ render_runtime_tuning_config \
     "${OPTICAL_PORT_TIMEOUT_SECONDS:-5}" \
     "${MONITOR_TIMING:-false}" \
     "${MONITOR_COMMAND_TIMEOUT_SECONDS:-20}" | \
-    tee -a "$_lldpq_conf_render" > /dev/null
-echo "TRANSCEIVER_FW_SKIP_MODELS=\"\"" | tee -a "$_lldpq_conf_render" > /dev/null
-echo "TRANSCEIVER_FW_UNKNOWN_MODEL_POLICY=skip" | tee -a "$_lldpq_conf_render" > /dev/null
-echo "TRANSCEIVER_FW_MAX_PARALLEL=10" | tee -a "$_lldpq_conf_render" > /dev/null
-echo "TRANSCEIVER_FW_MIN_INTERVAL=1800" | tee -a "$_lldpq_conf_render" > /dev/null
-echo "TRANSCEIVER_FW_SSH_TIMEOUT=300" | tee -a "$_lldpq_conf_render" > /dev/null
+    tee -a "$_nfa_conf_render" > /dev/null
+echo "TRANSCEIVER_FW_SKIP_MODELS=\"\"" | tee -a "$_nfa_conf_render" > /dev/null
+echo "TRANSCEIVER_FW_UNKNOWN_MODEL_POLICY=skip" | tee -a "$_nfa_conf_render" > /dev/null
+echo "TRANSCEIVER_FW_MAX_PARALLEL=10" | tee -a "$_nfa_conf_render" > /dev/null
+echo "TRANSCEIVER_FW_MIN_INTERVAL=1800" | tee -a "$_nfa_conf_render" > /dev/null
+echo "TRANSCEIVER_FW_SSH_TIMEOUT=300" | tee -a "$_nfa_conf_render" > /dev/null
 render_ai_config \
     ollama llama3.2 "" https://api.openai.com/v1 http://localhost:11434 \
-    "" "" "" "" "" "" "" | tee -a "$_lldpq_conf_render" > /dev/null
+    "" "" "" "" "" "" "" | tee -a "$_nfa_conf_render" > /dev/null
 
 # Preserve telemetry settings (update mode)
 if [[ "$INSTALL_MODE" == "update" ]]; then
     [[ -n "$_SAVE_TELEMETRY_ENABLED" ]] && \
-        echo "TELEMETRY_ENABLED=$_SAVE_TELEMETRY_ENABLED" | tee -a "$_lldpq_conf_render" > /dev/null
+        echo "TELEMETRY_ENABLED=$_SAVE_TELEMETRY_ENABLED" | tee -a "$_nfa_conf_render" > /dev/null
     [[ -n "$_SAVE_PROMETHEUS_URL" ]] && \
-        echo "PROMETHEUS_URL=$_SAVE_PROMETHEUS_URL" | tee -a "$_lldpq_conf_render" > /dev/null
+        echo "PROMETHEUS_URL=$_SAVE_PROMETHEUS_URL" | tee -a "$_nfa_conf_render" > /dev/null
     [[ -n "$_SAVE_TELEMETRY_COLLECTOR_IP" ]] && \
-        echo "TELEMETRY_COLLECTOR_IP=$_SAVE_TELEMETRY_COLLECTOR_IP" | tee -a "$_lldpq_conf_render" > /dev/null
+        echo "TELEMETRY_COLLECTOR_IP=$_SAVE_TELEMETRY_COLLECTOR_IP" | tee -a "$_nfa_conf_render" > /dev/null
     [[ -n "$_SAVE_TELEMETRY_COLLECTOR_PORT" ]] && \
-        echo "TELEMETRY_COLLECTOR_PORT=$_SAVE_TELEMETRY_COLLECTOR_PORT" | tee -a "$_lldpq_conf_render" > /dev/null
+        echo "TELEMETRY_COLLECTOR_PORT=$_SAVE_TELEMETRY_COLLECTOR_PORT" | tee -a "$_nfa_conf_render" > /dev/null
     [[ -n "$_SAVE_TELEMETRY_COLLECTOR_VRF" ]] && \
-        echo "TELEMETRY_COLLECTOR_VRF=$_SAVE_TELEMETRY_COLLECTOR_VRF" | tee -a "$_lldpq_conf_render" > /dev/null
+        echo "TELEMETRY_COLLECTOR_VRF=$_SAVE_TELEMETRY_COLLECTOR_VRF" | tee -a "$_nfa_conf_render" > /dev/null
     # Preserve discovery settings
     [[ -n "$_SAVE_DISCOVERY_RANGE" ]] && \
-        echo "DISCOVERY_RANGE=$_SAVE_DISCOVERY_RANGE" | tee -a "$_lldpq_conf_render" > /dev/null
+        echo "DISCOVERY_RANGE=$_SAVE_DISCOVERY_RANGE" | tee -a "$_nfa_conf_render" > /dev/null
     # Replace preserved values as data. Never interpolate group-writable config
     # into a sed program: GNU sed's `e` flag could otherwise turn a crafted
     # value into command execution during a privileged update.
-    sed -i '/^AUTO_BASE_CONFIG=/d;/^AUTO_ZTP_DISABLE=/d;/^AUTO_SET_HOSTNAME=/d;/^TRANSCEIVER_FW_SKIP_MODELS=/d;/^TRANSCEIVER_FW_UNKNOWN_MODEL_POLICY=/d;/^TRANSCEIVER_FW_MAX_PARALLEL=/d;/^TRANSCEIVER_FW_MIN_INTERVAL=/d;/^TRANSCEIVER_FW_SSH_TIMEOUT=/d' "$_lldpq_conf_render"
+    sed -i '/^AUTO_BASE_CONFIG=/d;/^AUTO_ZTP_DISABLE=/d;/^AUTO_SET_HOSTNAME=/d;/^TRANSCEIVER_FW_SKIP_MODELS=/d;/^TRANSCEIVER_FW_UNKNOWN_MODEL_POLICY=/d;/^TRANSCEIVER_FW_MAX_PARALLEL=/d;/^TRANSCEIVER_FW_MIN_INTERVAL=/d;/^TRANSCEIVER_FW_SSH_TIMEOUT=/d' "$_nfa_conf_render"
     render_preserved_provisioning_config \
         "$_SAVE_AUTO_BASE_CONFIG" \
         "$_SAVE_AUTO_ZTP_DISABLE" \
@@ -6428,12 +6434,12 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
         "$_SAVE_TRANSCEIVER_FW_UNKNOWN_MODEL_POLICY" \
         "$_SAVE_TRANSCEIVER_FW_MAX_PARALLEL" \
         "$_SAVE_TRANSCEIVER_FW_MIN_INTERVAL" \
-        "$_SAVE_TRANSCEIVER_FW_SSH_TIMEOUT" | tee -a "$_lldpq_conf_render" > /dev/null
+        "$_SAVE_TRANSCEIVER_FW_SSH_TIMEOUT" | tee -a "$_nfa_conf_render" > /dev/null
     # Preserve AI settings. Values (API key, model like "openai/gpt-5.5", URLs) often
     # contain '/', '|', '&' which break `sed s///` ("unknown option to s"), so delete
     # the freshly-written default lines and re-append the preserved values with echo
     # (safe for ANY value).
-    sed -i '/^AI_PROVIDER=/d;/^AI_MODEL=/d;/^AI_FALLBACK_MODEL=/d;/^AI_CONTEXT_WINDOW_TOKENS=/d;/^AI_FALLBACK_CONTEXT_WINDOW_TOKENS=/d;/^AI_API_KEY=/d;/^AI_API_URL=/d;/^OLLAMA_URL=/d;/^AI_PROXY_URL=/d;/^AI_SEARCH_MODEL=/d;/^AI_SEARCH_URL=/d;/^AI_SEARCH_KEY=/d' "$_lldpq_conf_render"
+    sed -i '/^AI_PROVIDER=/d;/^AI_MODEL=/d;/^AI_FALLBACK_MODEL=/d;/^AI_CONTEXT_WINDOW_TOKENS=/d;/^AI_FALLBACK_CONTEXT_WINDOW_TOKENS=/d;/^AI_API_KEY=/d;/^AI_API_URL=/d;/^OLLAMA_URL=/d;/^AI_PROXY_URL=/d;/^AI_SEARCH_MODEL=/d;/^AI_SEARCH_URL=/d;/^AI_SEARCH_KEY=/d' "$_nfa_conf_render"
     render_ai_config \
         "$_SAVE_AI_PROVIDER" \
         "$_SAVE_AI_MODEL" \
@@ -6446,65 +6452,65 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
         "$_SAVE_AI_SEARCH_KEY" \
         "$_SAVE_AI_FALLBACK_MODEL" \
         "$_SAVE_AI_CONTEXT_WINDOW_TOKENS" \
-        "$_SAVE_AI_FALLBACK_CONTEXT_WINDOW_TOKENS" | tee -a "$_lldpq_conf_render" > /dev/null
+        "$_SAVE_AI_FALLBACK_CONTEXT_WINDOW_TOKENS" | tee -a "$_nfa_conf_render" > /dev/null
 fi
 
 # Publish under the shared config lock with one rename so a concurrent reader
 # sees either the old or the new file, never a torn one. The stage copy lives
 # in /etc so the final mv is a same-filesystem atomic rename.
-_lldpq_conf_stage="/etc/lldpq.conf.lldpq-install-stage"
+_nfa_conf_stage="/etc/nfa.conf.nfa-install-stage"
 acquire_update_config_lock || exit 1
-if ! sudo install -o "$LLDPQ_USER" -g www-data -m 0660 -- \
-        "$_lldpq_conf_render" "$_lldpq_conf_stage" || \
-   ! sudo sync -f "$_lldpq_conf_stage" || \
-   ! sudo mv -fT -- "$_lldpq_conf_stage" /etc/lldpq.conf; then
+if ! sudo install -o "$NFA_USER" -g www-data -m 0660 -- \
+        "$_nfa_conf_render" "$_nfa_conf_stage" || \
+   ! sudo sync -f "$_nfa_conf_stage" || \
+   ! sudo mv -fT -- "$_nfa_conf_stage" /etc/nfa.conf; then
     release_update_config_lock
-    echo "[!] Could not publish /etc/lldpq.conf" >&2
+    echo "[!] Could not publish /etc/nfa.conf" >&2
     exit 1
 fi
 release_update_config_lock
-rm -f "$_lldpq_conf_render"
+rm -f "$_nfa_conf_render"
 
 # Create cache and data files with correct permissions
 for f in device-cache.json fabric-scan-cache.json discovery-cache.json inventory.json; do
     if [ ! -f "$WEB_ROOT/$f" ]; then
         echo '{}' | sudo tee "$WEB_ROOT/$f" > /dev/null
     fi
-    sudo chown "$LLDPQ_USER:www-data" "$WEB_ROOT/$f"
+    sudo chown "$NFA_USER:www-data" "$WEB_ROOT/$f"
     sudo chmod 664 "$WEB_ROOT/$f"
 done
 
-normalize_installed_lldpq_config_access || exit 1
-echo "  Configuration saved to /etc/lldpq.conf"
+normalize_installed_nfa_config_access || exit 1
+echo "  Configuration saved to /etc/nfa.conf"
 
 # ============================================================================
 # COMMON: Sudoers
 # ============================================================================
 step "Configuring sudoers..."
 
-echo "www-data ALL=($LLDPQ_USER) NOPASSWD: /usr/bin/timeout, /usr/bin/ssh, /usr/bin/scp, /usr/bin/mkdir, /usr/bin/rm, /usr/bin/tee, /usr/bin/cat, /usr/bin/ssh-keygen, /usr/bin/bash, /bin/bash" | \
-    sudo tee /etc/sudoers.d/www-data-lldpq > /dev/null
-sudo chmod 440 /etc/sudoers.d/www-data-lldpq
+echo "www-data ALL=($NFA_USER) NOPASSWD: /usr/bin/timeout, /usr/bin/ssh, /usr/bin/scp, /usr/bin/mkdir, /usr/bin/rm, /usr/bin/tee, /usr/bin/cat, /usr/bin/ssh-keygen, /usr/bin/bash, /bin/bash" | \
+    sudo tee /etc/sudoers.d/www-data-nfa > /dev/null
+sudo chmod 440 /etc/sudoers.d/www-data-nfa
 
-echo "www-data ALL=(root) NOPASSWD: /usr/bin/systemctl start isc-dhcp-server, /usr/bin/systemctl stop isc-dhcp-server, /usr/bin/systemctl restart isc-dhcp-server, /usr/bin/systemctl disable isc-dhcp-server, /usr/bin/systemctl enable isc-dhcp-server, /usr/bin/tee /etc/dhcp/dhcpd.conf, /usr/bin/tee /etc/dhcp/dhcpd.hosts, /usr/bin/tee /etc/dhcp/.lldpq-validate.conf, /usr/bin/tee /etc/dhcp/.lldpq-validate.hosts, /usr/bin/tee /etc/default/isc-dhcp-server, /usr/bin/tee /etc/lldpq.conf, /usr/bin/cp, /usr/bin/mkdir, /usr/bin/rm, /usr/bin/mv -fT -- /etc/lldpq.conf.lldpq-root-stage /etc/lldpq.conf, /usr/bin/mv -fT -- /etc/dhcp/dhcpd.conf.lldpq-root-stage /etc/dhcp/dhcpd.conf, /usr/bin/mv -fT -- /etc/dhcp/dhcpd.hosts.lldpq-root-stage /etc/dhcp/dhcpd.hosts, /usr/bin/mv -fT -- /etc/dhcp/dhcpd.host.lldpq-root-stage /etc/dhcp/dhcpd.host, /usr/bin/mv -fT -- /etc/default/isc-dhcp-server.lldpq-root-stage /etc/default/isc-dhcp-server, /usr/bin/sync -f /etc/lldpq.conf.lldpq-root-stage, /usr/bin/sync -f /etc/dhcp/dhcpd.conf.lldpq-root-stage, /usr/bin/sync -f /etc/dhcp/dhcpd.hosts.lldpq-root-stage, /usr/bin/sync -f /etc/dhcp/dhcpd.host.lldpq-root-stage, /usr/bin/sync -f /etc/default/isc-dhcp-server.lldpq-root-stage, /usr/bin/sync -f /etc, /usr/bin/sync -f /etc/dhcp, /usr/bin/sync -f /etc/default, /usr/bin/mv -fT -- /etc/crontab.lldpq-root-stage /etc/crontab, /usr/bin/mv -fT -- /etc/cron.d/lldpq.lldpq-root-stage /etc/cron.d/lldpq, /usr/bin/pkill -x dhcpd, /usr/sbin/dhcpd, /usr/bin/cat /etc/dhcp/dhcpd.conf, /usr/bin/chmod, /usr/bin/chown" | \
+echo "www-data ALL=(root) NOPASSWD: /usr/bin/systemctl start isc-dhcp-server, /usr/bin/systemctl stop isc-dhcp-server, /usr/bin/systemctl restart isc-dhcp-server, /usr/bin/systemctl disable isc-dhcp-server, /usr/bin/systemctl enable isc-dhcp-server, /usr/bin/tee /etc/dhcp/dhcpd.conf, /usr/bin/tee /etc/dhcp/dhcpd.hosts, /usr/bin/tee /etc/dhcp/.nfa-validate.conf, /usr/bin/tee /etc/dhcp/.nfa-validate.hosts, /usr/bin/tee /etc/default/isc-dhcp-server, /usr/bin/tee /etc/nfa.conf, /usr/bin/cp, /usr/bin/mkdir, /usr/bin/rm, /usr/bin/mv -fT -- /etc/nfa.conf.nfa-root-stage /etc/nfa.conf, /usr/bin/mv -fT -- /etc/dhcp/dhcpd.conf.nfa-root-stage /etc/dhcp/dhcpd.conf, /usr/bin/mv -fT -- /etc/dhcp/dhcpd.hosts.nfa-root-stage /etc/dhcp/dhcpd.hosts, /usr/bin/mv -fT -- /etc/dhcp/dhcpd.host.nfa-root-stage /etc/dhcp/dhcpd.host, /usr/bin/mv -fT -- /etc/default/isc-dhcp-server.nfa-root-stage /etc/default/isc-dhcp-server, /usr/bin/sync -f /etc/nfa.conf.nfa-root-stage, /usr/bin/sync -f /etc/dhcp/dhcpd.conf.nfa-root-stage, /usr/bin/sync -f /etc/dhcp/dhcpd.hosts.nfa-root-stage, /usr/bin/sync -f /etc/dhcp/dhcpd.host.nfa-root-stage, /usr/bin/sync -f /etc/default/isc-dhcp-server.nfa-root-stage, /usr/bin/sync -f /etc, /usr/bin/sync -f /etc/dhcp, /usr/bin/sync -f /etc/default, /usr/bin/mv -fT -- /etc/crontab.nfa-root-stage /etc/crontab, /usr/bin/mv -fT -- /etc/cron.d/nfa.nfa-root-stage /etc/cron.d/nfa, /usr/bin/pkill -x dhcpd, /usr/sbin/dhcpd, /usr/bin/cat /etc/dhcp/dhcpd.conf, /usr/bin/chmod, /usr/bin/chown" | \
     sudo tee /etc/sudoers.d/www-data-provision > /dev/null
 sudo chmod 440 /etc/sudoers.d/www-data-provision
 
-_auth_sudoers_tmp=$(mktemp "${TMPDIR:-/tmp}/lldpq-auth-sudoers.XXXXXX") || exit 1
+_auth_sudoers_tmp=$(mktemp "${TMPDIR:-/tmp}/nfa-auth-sudoers.XXXXXX") || exit 1
 if ! printf '%s\n' \
-    "www-data ALL=(root) NOPASSWD: $LLDPQ_AUTH_USERS_HELPER \"\"" \
+    "www-data ALL=(root) NOPASSWD: $NFA_AUTH_USERS_HELPER \"\"" \
     > "$_auth_sudoers_tmp" || \
    ! chmod 0440 "$_auth_sudoers_tmp" || \
    ! sudo /usr/sbin/visudo -cf "$_auth_sudoers_tmp" >/dev/null || \
    ! sudo install -o root -g root -m 0440 -- \
-        "$_auth_sudoers_tmp" "$LLDPQ_AUTH_USERS_SUDOERS"; then
+        "$_auth_sudoers_tmp" "$NFA_AUTH_USERS_SUDOERS"; then
     rm -f "$_auth_sudoers_tmp"
     echo "[!] Could not install the authentication users sudoers policy" >&2
     exit 1
 fi
 rm -f "$_auth_sudoers_tmp"
-if [[ -L "$LLDPQ_AUTH_USERS_SUDOERS" ]] || \
-   [[ "$(sudo stat -c '%u:%g:%a' -- "$LLDPQ_AUTH_USERS_SUDOERS" 2>/dev/null || true)" != \
+if [[ -L "$NFA_AUTH_USERS_SUDOERS" ]] || \
+   [[ "$(sudo stat -c '%u:%g:%a' -- "$NFA_AUTH_USERS_SUDOERS" 2>/dev/null || true)" != \
       "0:0:440" ]]; then
     echo "[!] Authentication users sudoers policy verification failed" >&2
     exit 1
@@ -6530,7 +6536,7 @@ prepare_default_dhcp_config \
     /etc/dhcp/dhcpd.conf \
     /etc/dhcp/dhcpd.hosts \
     "$REPLACE_DHCP_CONFIG" \
-    "$LLDPQ_USER" \
+    "$NFA_USER" \
     www-data \
     "$OUR_IP" || _dhcp_status=$?
 case "$_dhcp_status" in
@@ -6538,10 +6544,10 @@ case "$_dhcp_status" in
         echo "  Default DHCP config validated and installed (server: ${OUR_IP})"
         ;;
     10)
-        # LLDPq already owns this config, so ensure its include exists and has
+        # NFA already owns this config, so ensure its include exists and has
         # the expected shared web/CLI permissions.
         [ ! -f /etc/dhcp/dhcpd.hosts ] && sudo touch /etc/dhcp/dhcpd.hosts
-        sudo chown "$LLDPQ_USER:www-data" /etc/dhcp/dhcpd.hosts
+        sudo chown "$NFA_USER:www-data" /etc/dhcp/dhcpd.hosts
         sudo chmod 664 /etc/dhcp/dhcpd.hosts
         ;;
     11)
@@ -6563,7 +6569,7 @@ if [ ! -f "$WEB_ROOT/cumulus-ztp.sh" ]; then
     fi
     sudo install -m 0644 html/cumulus-ztp.sh "$WEB_ROOT/cumulus-ztp.sh"
 fi
-sudo chown "$LLDPQ_USER:www-data" "$WEB_ROOT/cumulus-ztp.sh"
+sudo chown "$NFA_USER:www-data" "$WEB_ROOT/cumulus-ztp.sh"
 sudo chmod 775 "$WEB_ROOT/cumulus-ztp.sh"
 echo "  DHCP/Provision directories ready"
 
@@ -6572,29 +6578,29 @@ echo "  DHCP/Provision directories ready"
 # ============================================================================
 step "Setting up authentication..."
 
-sudo mkdir -p /var/lib/lldpq/sessions /var/lib/lldpq/upgrade-jobs /var/lib/lldpq/ai
-sudo chown www-data:www-data /var/lib/lldpq
-sudo chown www-data:www-data /var/lib/lldpq/sessions
-sudo chown "$LLDPQ_USER:www-data" /var/lib/lldpq/upgrade-jobs
-sudo chown "$LLDPQ_USER:www-data" /var/lib/lldpq/ai
-sudo chmod 755 /var/lib/lldpq
-sudo chmod 700 /var/lib/lldpq/sessions
-sudo chmod 775 /var/lib/lldpq/upgrade-jobs
-sudo chmod 2770 /var/lib/lldpq/ai
-prepare_shared_lock_files /var/lib/lldpq/ssh-key.lock
+sudo mkdir -p /var/lib/nfa/sessions /var/lib/nfa/upgrade-jobs /var/lib/nfa/ai
+sudo chown www-data:www-data /var/lib/nfa
+sudo chown www-data:www-data /var/lib/nfa/sessions
+sudo chown "$NFA_USER:www-data" /var/lib/nfa/upgrade-jobs
+sudo chown "$NFA_USER:www-data" /var/lib/nfa/ai
+sudo chmod 755 /var/lib/nfa
+sudo chmod 700 /var/lib/nfa/sessions
+sudo chmod 775 /var/lib/nfa/upgrade-jobs
+sudo chmod 2770 /var/lib/nfa/ai
+prepare_shared_lock_files /var/lib/nfa/ssh-key.lock
 # Opaque LLDP/Assets refresh lifecycle state must survive daemon restarts and
 # source-tree replacement.  setgid keeps atomic CGI/daemon replacements in the
 # shared group regardless of which side creates the temporary file.
-sudo install -d -o "$LLDPQ_USER" -g www-data -m 2770 /var/lib/lldpq/lldp-jobs
-sudo install -d -o "$LLDPQ_USER" -g www-data -m 2770 /var/lib/lldpq/assets-jobs
-sudo install -d -o "$LLDPQ_USER" -g www-data -m 2770 /var/lib/lldpq/provision-jobs
-sudo install -d -o "$LLDPQ_USER" -g www-data -m 2770 /var/lib/lldpq/triggers
+sudo install -d -o "$NFA_USER" -g www-data -m 2770 /var/lib/nfa/lldp-jobs
+sudo install -d -o "$NFA_USER" -g www-data -m 2770 /var/lib/nfa/assets-jobs
+sudo install -d -o "$NFA_USER" -g www-data -m 2770 /var/lib/nfa/provision-jobs
+sudo install -d -o "$NFA_USER" -g www-data -m 2770 /var/lib/nfa/triggers
 # Config-write recovery authority, mirroring the Docker entrypoint. setup_safety
-# falls back to this fixed path when LLDPQ_DIRECT_WRITE_STATE_DIR is unset, so
+# falls back to this fixed path when NFA_DIRECT_WRITE_STATE_DIR is unset, so
 # direct-write recovery only works once the journal root exists. The leading
 # zero keeps the journal child from inheriting the setgid bit of its parent.
-sudo install -d -o "$LLDPQ_USER" -g www-data -m 2770 /var/lib/lldpq/provision-state
-sudo install -d -o "$LLDPQ_USER" -g www-data -m 00700 /var/lib/lldpq/provision-state/config-write-journals
+sudo install -d -o "$NFA_USER" -g www-data -m 2770 /var/lib/nfa/provision-state
+sudo install -d -o "$NFA_USER" -g www-data -m 00700 /var/lib/nfa/provision-state/config-write-journals
 # Migrate legacy Ask-AI state out of the nginx document root without replacing
 # a newer private copy. Existing updates therefore retain memory and analysis.
 for ai_state_mapping in \
@@ -6602,7 +6608,7 @@ for ai_state_mapping in \
     "ai-learnings.json:learnings.json" \
     "ai-analysis-snapshot.json:analysis-snapshot.json"; do
     legacy_ai_state="$WEB_ROOT/${ai_state_mapping%%:*}"
-    private_ai_state="/var/lib/lldpq/ai/${ai_state_mapping#*:}"
+    private_ai_state="/var/lib/nfa/ai/${ai_state_mapping#*:}"
     if [[ -f "$legacy_ai_state" ]] && {
         [[ ! -s "$private_ai_state" ]] ||
         sudo grep -Eq '^[[:space:]]*(\{\}|\[\])[[:space:]]*$' "$private_ai_state" 2>/dev/null
@@ -6612,18 +6618,18 @@ for ai_state_mapping in \
         sudo rm -f "$legacy_ai_state"
     fi
 done
-[[ -f /var/lib/lldpq/ai/analysis.json ]] || printf '{}\n' | sudo tee /var/lib/lldpq/ai/analysis.json > /dev/null
-[[ -f /var/lib/lldpq/ai/learnings.json ]] || printf '[]\n' | sudo tee /var/lib/lldpq/ai/learnings.json > /dev/null
-[[ -f /var/lib/lldpq/ai/analysis-snapshot.json ]] || printf '{}\n' | sudo tee /var/lib/lldpq/ai/analysis-snapshot.json > /dev/null
-sudo chown "$LLDPQ_USER:www-data" /var/lib/lldpq/ai/*.json
-sudo chmod 660 /var/lib/lldpq/ai/*.json
+[[ -f /var/lib/nfa/ai/analysis.json ]] || printf '{}\n' | sudo tee /var/lib/nfa/ai/analysis.json > /dev/null
+[[ -f /var/lib/nfa/ai/learnings.json ]] || printf '[]\n' | sudo tee /var/lib/nfa/ai/learnings.json > /dev/null
+[[ -f /var/lib/nfa/ai/analysis-snapshot.json ]] || printf '{}\n' | sudo tee /var/lib/nfa/ai/analysis-snapshot.json > /dev/null
+sudo chown "$NFA_USER:www-data" /var/lib/nfa/ai/*.json
+sudo chmod 660 /var/lib/nfa/ai/*.json
 echo "  Sessions directory configured"
 
-if [[ "$INSTALL_MODE" == "fresh" ]] || [[ ! -f /etc/lldpq-users.conf ]]; then
+if [[ "$INSTALL_MODE" == "fresh" ]] || [[ ! -f /etc/nfa-users.conf ]]; then
     ADMIN_HASH=$(echo -n "admin" | openssl dgst -sha256 | awk '{print $2}')
     OPERATOR_HASH=$(echo -n "operator" | openssl dgst -sha256 | awk '{print $2}')
-    echo "admin:$ADMIN_HASH:admin" | sudo tee /etc/lldpq-users.conf > /dev/null
-    echo "operator:$OPERATOR_HASH:operator" | sudo tee -a /etc/lldpq-users.conf > /dev/null
+    echo "admin:$ADMIN_HASH:admin" | sudo tee /etc/nfa-users.conf > /dev/null
+    echo "operator:$OPERATOR_HASH:operator" | sudo tee -a /etc/nfa-users.conf > /dev/null
     echo "  Users file created with default credentials:"
     echo "    admin / admin"
     echo "    operator / operator"
@@ -6631,9 +6637,9 @@ if [[ "$INSTALL_MODE" == "fresh" ]] || [[ ! -f /etc/lldpq-users.conf ]]; then
 else
     echo "  Users file already exists, keeping existing credentials"
 fi
-sudo chmod 600 /etc/lldpq-users.conf
-sudo chown www-data:www-data /etc/lldpq-users.conf
-if ! prepare_shared_lock_files /etc/lldpq-users.conf.lock; then
+sudo chmod 600 /etc/nfa-users.conf
+sudo chown www-data:www-data /etc/nfa-users.conf
+if ! prepare_shared_lock_files /etc/nfa-users.conf.lock; then
     echo "[!] Could not prepare the authentication users transaction lock" >&2
     exit 1
 fi
@@ -6643,7 +6649,7 @@ fi
 # ============================================================================
 if [[ "$INSTALL_MODE" == "update" ]]; then
     step "Verifying Python packages..."
-    sudo -H -u "$LLDPQ_USER" python3 -c 'import requests, ruamel.yaml' 2>/dev/null || {
+    sudo -H -u "$NFA_USER" python3 -c 'import requests, ruamel.yaml' 2>/dev/null || {
         echo "[!] Required Python packages disappeared after update preflight" >&2
         exit 1
     }
@@ -6656,13 +6662,13 @@ fi
 # The update path restores the live notifications.yaml over the freshly shipped
 # one, which keeps the Slack webhook and tuned thresholds but also means a
 # default introduced or changed since a host's first install never reaches it.
-# config_provenance records what LLDPq last shipped for each managed key and
+# config_provenance records what NFA last shipped for each managed key and
 # only moves keys the operator has never touched; the notifications/Slack
 # section is excluded outright. Runs after the ruamel check above because a
 # rewrite without it would strip every comment in the file.
 step "Reconciling notification defaults..."
-_provenance_helper="$LLDPQ_SRC_DIR/lldpq/config_provenance.py"
-_shipped_notifications="$LLDPQ_SRC_DIR/lldpq/notifications.yaml"
+_provenance_helper="$NFA_SRC_DIR/nfa/config_provenance.py"
+_shipped_notifications="$NFA_SRC_DIR/nfa/notifications.yaml"
 if [[ -f "$_provenance_helper" ]] && [[ -f "$_shipped_notifications" ]]; then
     if [[ "$INSTALL_MODE" == "update" ]]; then
         _provenance_action=merge
@@ -6674,9 +6680,9 @@ if [[ -f "$_provenance_helper" ]] && [[ -f "$_shipped_notifications" ]]; then
     # Never fatal: leaving a new default for the next update is preferable to
     # failing an install over a config nicety.
     sudo python3 "$_provenance_helper" "$_provenance_action" \
-        --target "$LLDPQ_INSTALL_DIR/notifications.yaml" \
+        --target "$NFA_INSTALL_DIR/notifications.yaml" \
         --shipped "$_shipped_notifications" \
-        --lock /etc/lldpq.conf.lock || true
+        --lock /etc/nfa.conf.lock || true
 else
     echo "  Skipped (no provenance helper in this source tree)"
 fi
@@ -6686,14 +6692,14 @@ fi
 # ============================================================================
 step "Configuring retained-import recovery..."
 
-_recovery_unit_tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/lldpq-recovery-units.XXXXXX")
-_recovery_service_tmp="$_recovery_unit_tmp_dir/lldpq-recovery.service"
-_recovery_path_tmp="$_recovery_unit_tmp_dir/lldpq-recovery.path"
-if ! render_lldpq_recovery_service \
-        "$_recovery_service_tmp" "$LLDPQ_USER" "$LLDPQ_INSTALL_DIR" "$WEB_ROOT" || \
-   ! render_lldpq_recovery_path \
+_recovery_unit_tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/nfa-recovery-units.XXXXXX")
+_recovery_service_tmp="$_recovery_unit_tmp_dir/nfa-recovery.service"
+_recovery_path_tmp="$_recovery_unit_tmp_dir/nfa-recovery.path"
+if ! render_nfa_recovery_service \
+        "$_recovery_service_tmp" "$NFA_USER" "$NFA_INSTALL_DIR" "$WEB_ROOT" || \
+   ! render_nfa_recovery_path \
         "$_recovery_path_tmp" \
-        "$LLDPQ_USER_HOME/.lldpq-state/.backup-import-recovery/manifest.json"; then
+        "$NFA_USER_HOME/.nfa-state/.backup-import-recovery/manifest.json"; then
     rm -rf "$_recovery_unit_tmp_dir"
     echo "  [!] Could not render retained-import recovery units" >&2
     exit 1
@@ -6706,10 +6712,10 @@ if ! _recovery_verify_output=$(systemd-analyze verify \
     rm -rf "$_recovery_unit_tmp_dir"
     exit 1
 fi
-if ! sudo cp "$_recovery_service_tmp" /etc/systemd/system/lldpq-recovery.service || \
-   ! sudo cp "$_recovery_path_tmp" /etc/systemd/system/lldpq-recovery.path || \
-   ! sudo chmod 644 /etc/systemd/system/lldpq-recovery.service \
-       /etc/systemd/system/lldpq-recovery.path; then
+if ! sudo cp "$_recovery_service_tmp" /etc/systemd/system/nfa-recovery.service || \
+   ! sudo cp "$_recovery_path_tmp" /etc/systemd/system/nfa-recovery.path || \
+   ! sudo chmod 644 /etc/systemd/system/nfa-recovery.service \
+       /etc/systemd/system/nfa-recovery.path; then
     rm -rf "$_recovery_unit_tmp_dir"
     echo "  [!] Could not install retained-import recovery units" >&2
     exit 1
@@ -6719,25 +6725,25 @@ if ! rm -rf "$_recovery_unit_tmp_dir"; then
 fi
 if ! sudo systemctl daemon-reload; then
     echo "  [!] Could not reload systemd after installing recovery units" >&2
-    show_lldpq_recovery_diagnostics
+    show_nfa_recovery_diagnostics
     exit 1
 fi
-if ! sudo systemctl enable lldpq-recovery.service lldpq-recovery.path >/dev/null 2>&1; then
+if ! sudo systemctl enable nfa-recovery.service nfa-recovery.path >/dev/null 2>&1; then
     echo "  [!] Could not enable retained-import recovery units" >&2
-    show_lldpq_recovery_diagnostics
+    show_nfa_recovery_diagnostics
     exit 1
 fi
 # This blocking start consumes any authority before nginx/fcgiwrap are restarted.
-# Later path-triggered starts wait on /etc/lldpq.conf.lock until an in-flight
+# Later path-triggered starts wait on /etc/nfa.conf.lock until an in-flight
 # Setup import either commits (then recovery is a no-op) or dies (then rollback).
-if ! sudo systemctl start lldpq-recovery.service; then
+if ! sudo systemctl start nfa-recovery.service; then
     echo "  [!] Retained backup-import recovery failed; web services were not restarted" >&2
-    show_lldpq_recovery_diagnostics
+    show_nfa_recovery_diagnostics
     exit 1
 fi
-if ! sudo systemctl start lldpq-recovery.path; then
+if ! sudo systemctl start nfa-recovery.path; then
     echo "  [!] Could not start retained-import recovery watcher" >&2
-    show_lldpq_recovery_diagnostics
+    show_nfa_recovery_diagnostics
     exit 1
 fi
 echo "  retained-import recovery service + path watcher enabled"
@@ -6747,13 +6753,13 @@ echo "  retained-import recovery service + path watcher enabled"
 # ============================================================================
 step "Configuring nginx..."
 
-sudo ln -sf /etc/nginx/sites-available/lldpq /etc/nginx/sites-enabled/lldpq
+sudo ln -sf /etc/nginx/sites-available/nfa /etc/nginx/sites-enabled/nfa
 [ -L /etc/nginx/sites-enabled/default ] && sudo unlink /etc/nginx/sites-enabled/default || true
 
 # Fix IPv6 listen directive if IPv6 is not supported on this system
 if ! cat /proc/net/if_inet6 >/dev/null 2>&1; then
     echo "  IPv6 not available — removing [::] listen directives from nginx config"
-    sudo sed -i '/listen \[::]/d' /etc/nginx/sites-available/lldpq
+    sudo sed -i '/listen \[::]/d' /etc/nginx/sites-available/nfa
 fi
 
 if sudo nginx -t 2>&1; then
@@ -6779,55 +6785,55 @@ fi
 # ============================================================================
 step "Configuring console service..."
 
-# Runs as www-data (to validate admin sessions); opens PTYs as $LLDPQ_USER via sudo.
-sudo tee /etc/systemd/system/lldpq-console.service > /dev/null <<UNIT
+# Runs as www-data (to validate admin sessions); opens PTYs as $NFA_USER via sudo.
+sudo tee /etc/systemd/system/nfa-console.service > /dev/null <<UNIT
 [Unit]
-Description=LLDPq Console (web SSH terminal WebSocket/PTY bridge)
+Description=NFA Console (web SSH terminal WebSocket/PTY bridge)
 After=network.target nginx.service
 
 [Service]
 Type=simple
 User=www-data
 Group=www-data
-Environment=LLDPQ_CONF=/etc/lldpq.conf
-ExecStart=/usr/bin/python3 $LLDPQ_INSTALL_DIR/console-pty.py
+Environment=NFA_CONF=/etc/nfa.conf
+ExecStart=/usr/bin/python3 $NFA_INSTALL_DIR/console-pty.py
 Restart=always
 RestartSec=3
 
 [Install]
 WantedBy=multi-user.target
 UNIT
-sudo mkdir -p /var/log/lldpq 2>/dev/null || true
-sudo chown www-data:www-data /var/log/lldpq 2>/dev/null || true
+sudo mkdir -p /var/log/nfa 2>/dev/null || true
+sudo chown www-data:www-data /var/log/nfa 2>/dev/null || true
 
 # Route ISC DHCP server logs to a dedicated file so the Provision "DHCP Logs" panel can
 # read them without journal access. (In Docker, dhcpd -d writes this file directly; on a
 # systemd/rsyslog host, dhcpd logs via syslog and rsyslog forwards them here.)
 if [ -d /etc/rsyslog.d ]; then
-    sudo touch /var/log/lldpq/dhcpd.log 2>/dev/null || true
-    sudo chown syslog:www-data /var/log/lldpq/dhcpd.log 2>/dev/null || sudo chown root:www-data /var/log/lldpq/dhcpd.log 2>/dev/null || true
-    sudo chmod 640 /var/log/lldpq/dhcpd.log 2>/dev/null || true
-    sudo tee /etc/rsyslog.d/10-lldpq-dhcp.conf > /dev/null <<'RSYSLOG_DHCP'
-# LLDPq: send ISC dhcpd messages to a file the web UI (www-data) can tail.
+    sudo touch /var/log/nfa/dhcpd.log 2>/dev/null || true
+    sudo chown syslog:www-data /var/log/nfa/dhcpd.log 2>/dev/null || sudo chown root:www-data /var/log/nfa/dhcpd.log 2>/dev/null || true
+    sudo chmod 640 /var/log/nfa/dhcpd.log 2>/dev/null || true
+    sudo tee /etc/rsyslog.d/10-nfa-dhcp.conf > /dev/null <<'RSYSLOG_DHCP'
+# NFA: send ISC dhcpd messages to a file the web UI (www-data) can tail.
 if $programname == 'dhcpd' then {
-    action(type="omfile" file="/var/log/lldpq/dhcpd.log" fileGroup="www-data" fileCreateMode="0640")
+    action(type="omfile" file="/var/log/nfa/dhcpd.log" fileGroup="www-data" fileCreateMode="0640")
 }
 RSYSLOG_DHCP
     sudo systemctl restart rsyslog 2>/dev/null || sudo service rsyslog restart 2>/dev/null || true
-    echo "  DHCP logs → /var/log/lldpq/dhcpd.log (rsyslog)"
+    echo "  DHCP logs → /var/log/nfa/dhcpd.log (rsyslog)"
 fi
 
 sudo systemctl daemon-reload
-if ! sudo systemctl enable lldpq-console.service >/dev/null 2>&1; then
-    echo "  [!] Could not enable lldpq-console.service" >&2
+if ! sudo systemctl enable nfa-console.service >/dev/null 2>&1; then
+    echo "  [!] Could not enable nfa-console.service" >&2
     exit 1
 fi
-if ! sudo systemctl restart lldpq-console.service; then
-    echo "  [!] Could not start lldpq-console.service" >&2
+if ! sudo systemctl restart nfa-console.service; then
+    echo "  [!] Could not start nfa-console.service" >&2
     exit 1
 fi
-if ! sudo systemctl is-active --quiet lldpq-console.service; then
-    echo "  [!] lldpq-console.service did not remain active after restart" >&2
+if ! sudo systemctl is-active --quiet nfa-console.service; then
+    echo "  [!] nfa-console.service did not remain active after restart" >&2
     exit 1
 fi
 echo "  console-pty service enabled (127.0.0.1:8765)"
@@ -6840,30 +6846,30 @@ step "Configuring cron jobs..."
 _include_fabric_cron=false
 if [[ "$ANSIBLE_DIR" != "NoNe" ]] && [[ -d "$ANSIBLE_DIR" ]] && [[ -d "$ANSIBLE_DIR/playbooks" ]]; then
     _include_fabric_cron=true
-    chmod +x "$LLDPQ_INSTALL_DIR/fabric-scan-cron.sh" 2>/dev/null || true
+    chmod +x "$NFA_INSTALL_DIR/fabric-scan-cron.sh" 2>/dev/null || true
     echo "  - fabric-scan: daily at 03:33 (Ansible diff check)"
 fi
 
-_cron_file_tmp=$(mktemp "${TMPDIR:-/tmp}/lldpq-cron.d.XXXXXX")
-render_lldpq_cron_file \
+_cron_file_tmp=$(mktemp "${TMPDIR:-/tmp}/nfa-cron.d.XXXXXX")
+render_nfa_cron_file \
     "$_cron_file_tmp" \
-    "$LLDPQ_USER" \
-    "$LLDPQ_INSTALL_DIR" \
+    "$NFA_USER" \
+    "$NFA_INSTALL_DIR" \
     "$WEB_ROOT" \
-    "${LLDPQ_CRON:-*/10 * * * *}" \
+    "${NFA_CRON:-*/10 * * * *}" \
     "${GETCONF_CRON:-0 */12 * * *}" \
     "$_include_fabric_cron"
-install_lldpq_cron_transaction \
-    "$_cron_file_tmp" /etc/crontab /etc/cron.d/lldpq "$LLDPQ_INSTALL_DIR"
+install_nfa_cron_transaction \
+    "$_cron_file_tmp" /etc/crontab /etc/cron.d/nfa "$NFA_INSTALL_DIR"
 rm -f "$_cron_file_tmp"
-echo "  - installed /etc/cron.d/lldpq, then migrated exact legacy entries"
+echo "  - installed /etc/cron.d/nfa, then migrated exact legacy entries"
 
 echo "  Cron jobs configured:"
-echo "    - lldpq:           every 10 minutes"
+echo "    - nfa:           every 10 minutes"
 echo "    - get-conf:        every 12 hours"
 echo "    - web triggers:    every minute (enables Run LLDP Check button)"
 echo "    - git auto-commit: daily at midnight"
-echo "    - ownership:       /etc/cron.d/lldpq"
+echo "    - ownership:       /etc/cron.d/nfa"
 
 # ============================================================================
 # UPDATE-ONLY: Restore monitoring data & summary
@@ -6875,8 +6881,8 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
         for _d in monitor-results lldp-results alert-states assets.ini \
             uninstall-kept-data; do
             if [[ -e "$_DATA_PRESERVE/$_d" ]]; then
-                if ! root_run rm -rf "$LLDPQ_INSTALL_DIR/$_d" 2>/dev/null || \
-                   ! root_run mv "$_DATA_PRESERVE/$_d" "$LLDPQ_INSTALL_DIR/" 2>/dev/null; then
+                if ! root_run rm -rf "$NFA_INSTALL_DIR/$_d" 2>/dev/null || \
+                   ! root_run mv "$_DATA_PRESERVE/$_d" "$NFA_INSTALL_DIR/" 2>/dev/null; then
                     echo "[!] Could not restore preserved runtime data: $_DATA_PRESERVE/$_d" >&2
                     exit 1
                 fi
@@ -6884,13 +6890,13 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
             fi
         done
         # Fix ownership and permissions on restored data
-        sudo chown -R "$LLDPQ_USER:www-data" "$LLDPQ_INSTALL_DIR/monitor-results" 2>/dev/null || true
-        sudo chown -R "$LLDPQ_USER:www-data" "$LLDPQ_INSTALL_DIR/lldp-results" 2>/dev/null || true
-        sudo chown -R "$LLDPQ_USER:www-data" "$LLDPQ_INSTALL_DIR/alert-states" 2>/dev/null || true
-        sudo chown "$LLDPQ_USER:www-data" "$LLDPQ_INSTALL_DIR/assets.ini" 2>/dev/null || true
-        sudo chmod 664 "$LLDPQ_INSTALL_DIR/assets.ini" 2>/dev/null || true
-        sudo find "$LLDPQ_INSTALL_DIR/monitor-results" -type d -exec chmod 775 {} + 2>/dev/null || true
-        sudo find "$LLDPQ_INSTALL_DIR/monitor-results" -type f -exec chmod 664 {} + 2>/dev/null || true
+        sudo chown -R "$NFA_USER:www-data" "$NFA_INSTALL_DIR/monitor-results" 2>/dev/null || true
+        sudo chown -R "$NFA_USER:www-data" "$NFA_INSTALL_DIR/lldp-results" 2>/dev/null || true
+        sudo chown -R "$NFA_USER:www-data" "$NFA_INSTALL_DIR/alert-states" 2>/dev/null || true
+        sudo chown "$NFA_USER:www-data" "$NFA_INSTALL_DIR/assets.ini" 2>/dev/null || true
+        sudo chmod 664 "$NFA_INSTALL_DIR/assets.ini" 2>/dev/null || true
+        sudo find "$NFA_INSTALL_DIR/monitor-results" -type d -exec chmod 775 {} + 2>/dev/null || true
+        sudo find "$NFA_INSTALL_DIR/monitor-results" -type f -exec chmod 664 {} + 2>/dev/null || true
         if find "$_DATA_PRESERVE" -mindepth 1 -print -quit 2>/dev/null | grep -q .; then
             echo "[!] Preserved runtime directory is not empty; refusing to delete it: $_DATA_PRESERVE" >&2
             exit 1
@@ -6904,15 +6910,15 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
 
     step "Update summary"
     echo "  Preserved:"
-    echo "    • $LLDPQ_INSTALL_DIR/devices.yaml"
-    echo "    • $LLDPQ_INSTALL_DIR/tracking.yaml"
-    echo "    • $LLDPQ_INSTALL_DIR/bmc.yaml"
+    echo "    • $NFA_INSTALL_DIR/devices.yaml"
+    echo "    • $NFA_INSTALL_DIR/tracking.yaml"
+    echo "    • $NFA_INSTALL_DIR/bmc.yaml"
     echo "    • $WEB_ROOT/topology.dot"
     echo "    • $WEB_ROOT/topology_config.yaml"
-    [[ -f "$LLDPQ_INSTALL_DIR/notifications.yaml" ]] && echo "    • $LLDPQ_INSTALL_DIR/notifications.yaml"
-    [[ -d "$LLDPQ_INSTALL_DIR/monitor-results" ]] && echo "    • monitor-results/"
-    [[ -d "$LLDPQ_INSTALL_DIR/lldp-results" ]] && echo "    • lldp-results/"
-    [[ -d "$LLDPQ_INSTALL_DIR/alert-states" ]] && echo "    • alert-states/"
+    [[ -f "$NFA_INSTALL_DIR/notifications.yaml" ]] && echo "    • $NFA_INSTALL_DIR/notifications.yaml"
+    [[ -d "$NFA_INSTALL_DIR/monitor-results" ]] && echo "    • monitor-results/"
+    [[ -d "$NFA_INSTALL_DIR/lldp-results" ]] && echo "    • lldp-results/"
+    [[ -d "$NFA_INSTALL_DIR/alert-states" ]] && echo "    • alert-states/"
     echo ""
     echo "  Full backup: $BACKUP_DIR"
 fi
@@ -6925,8 +6931,8 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
     step "Configuration files to edit"
     echo "  You need to manually edit these files with your network details:"
     echo ""
-    echo "  1. nano $LLDPQ_INSTALL_DIR/devices.yaml           # Define your network devices (required)"
-    echo "  2. nano $LLDPQ_INSTALL_DIR/topology.dot           # Define your network topology"
+    echo "  1. nano $NFA_INSTALL_DIR/devices.yaml           # Define your network devices (required)"
+    echo "  2. nano $NFA_INSTALL_DIR/topology.dot           # Define your network topology"
     echo "  Note: zzh (SSH manager) automatically loads devices from devices.yaml"
     echo ""
     echo "  See README.md for examples of each file format"
@@ -6959,7 +6965,7 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
             curl -fsSL https://get.docker.com -o /tmp/get-docker.sh
             sudo sh /tmp/get-docker.sh
             _docker_installed_now=true
-            sudo usermod -aG docker "$LLDPQ_USER"
+            sudo usermod -aG docker "$NFA_USER"
             rm /tmp/get-docker.sh
             echo "  Docker installed successfully"
             echo "  [!] NOTE: You may need to logout/login for Docker group to take effect"
@@ -6971,7 +6977,7 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
             echo "  Installing docker-compose..."
             # -f + temp staging: an HTTP error page must never land in PATH as
             # an executable.
-            _compose_tmp=$(mktemp "${TMPDIR:-/tmp}/lldpq-docker-compose.XXXXXX")
+            _compose_tmp=$(mktemp "${TMPDIR:-/tmp}/nfa-docker-compose.XXXXXX")
             if curl -fsSL "https://github.com/docker/compose/releases/latest/download/docker-compose-$(uname -s)-$(uname -m)" -o "$_compose_tmp"; then
                 sudo install -m 0755 -- "$_compose_tmp" /usr/local/bin/docker-compose
                 echo "  docker-compose installed"
@@ -6984,14 +6990,14 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
         # Serialize with Setup saves: the web UI and cron are already live at
         # this point in a fresh install; see the --enable-telemetry note.
         acquire_update_config_lock || exit 1
-        if grep -q "^TELEMETRY_ENABLED=" /etc/lldpq.conf 2>/dev/null; then
-            sudo sed -i 's/^TELEMETRY_ENABLED=.*/TELEMETRY_ENABLED=true/' /etc/lldpq.conf
+        if grep -q "^TELEMETRY_ENABLED=" /etc/nfa.conf 2>/dev/null; then
+            sudo sed -i 's/^TELEMETRY_ENABLED=.*/TELEMETRY_ENABLED=true/' /etc/nfa.conf
         else
-            echo "TELEMETRY_ENABLED=true" | sudo tee -a /etc/lldpq.conf > /dev/null
+            echo "TELEMETRY_ENABLED=true" | sudo tee -a /etc/nfa.conf > /dev/null
         fi
 
-        if ! grep -q "^PROMETHEUS_URL=" /etc/lldpq.conf 2>/dev/null; then
-            echo "PROMETHEUS_URL=http://localhost:9090" | sudo tee -a /etc/lldpq.conf > /dev/null
+        if ! grep -q "^PROMETHEUS_URL=" /etc/nfa.conf 2>/dev/null; then
+            echo "PROMETHEUS_URL=http://localhost:9090" | sudo tee -a /etc/nfa.conf > /dev/null
         fi
         release_update_config_lock
 
@@ -7012,10 +7018,10 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
         fi
 
         # Start the telemetry stack automatically
-        if [[ -f "$LLDPQ_INSTALL_DIR/telemetry/docker-compose.yaml" ]]; then
+        if [[ -f "$NFA_INSTALL_DIR/telemetry/docker-compose.yaml" ]]; then
             echo ""
             echo "  Starting telemetry stack..."
-            cd "$LLDPQ_INSTALL_DIR/telemetry"
+            cd "$NFA_INSTALL_DIR/telemetry"
             if docker compose up -d 2>&1; then
                 :
             elif docker-compose up -d 2>&1; then
@@ -7026,12 +7032,12 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
                 :
             else
                 echo "  [!] Could not start stack. Try manually:"
-                echo "      cd $LLDPQ_INSTALL_DIR/telemetry && sudo docker compose up -d"
+                echo "      cd $NFA_INSTALL_DIR/telemetry && sudo docker compose up -d"
             fi
             cd - > /dev/null
 
             sleep 3
-            if docker ps --filter "name=lldpq-prometheus" --format "{{.Status}}" 2>/dev/null | grep -q "Up"; then
+            if docker ps --filter "name=nfa-prometheus" --format "{{.Status}}" 2>/dev/null | grep -q "Up"; then
                 echo ""
                 echo "  Telemetry stack is running:"
                 echo "    - OTEL Collector: http://localhost:4317"
@@ -7048,16 +7054,16 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
 
         # Serialize with Setup saves; see the matching --enable-telemetry note.
         acquire_update_config_lock || exit 1
-        if grep -q "^TELEMETRY_ENABLED=" /etc/lldpq.conf 2>/dev/null; then
-            sudo sed -i 's/^TELEMETRY_ENABLED=.*/TELEMETRY_ENABLED=false/' /etc/lldpq.conf
+        if grep -q "^TELEMETRY_ENABLED=" /etc/nfa.conf 2>/dev/null; then
+            sudo sed -i 's/^TELEMETRY_ENABLED=.*/TELEMETRY_ENABLED=false/' /etc/nfa.conf
         else
-            echo "TELEMETRY_ENABLED=false" | sudo tee -a /etc/lldpq.conf > /dev/null
+            echo "TELEMETRY_ENABLED=false" | sudo tee -a /etc/nfa.conf > /dev/null
         fi
         release_update_config_lock
     fi
 
     step "SSH Key Setup Required"
-    echo "  Before using LLDPq, you must setup SSH key authentication:"
+    echo "  Before using NFA, you must setup SSH key authentication:"
     echo ""
     echo "  For each device in your network:"
     echo "    ssh-copy-id username@device_ip"
@@ -7065,14 +7071,14 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
     echo "  And ensure sudo works without password on each device:"
     echo "    sudo visudo  # Add: username ALL=(ALL) NOPASSWD:ALL"
 
-    step "Initializing git repository in $LLDPQ_INSTALL_DIR..."
+    step "Initializing git repository in $NFA_INSTALL_DIR..."
     # git normally arrives with the apt packages above, but a git-less host
     # (e.g. offline tarball install) must degrade gracefully instead of
     # aborting the whole install under set -e.
     if ! command -v git >/dev/null 2>&1; then
         echo "  [!] git not found — skipping git repository setup (config history disabled)"
     else
-    cd "$LLDPQ_INSTALL_DIR"
+    cd "$NFA_INSTALL_DIR"
 
     # Create .gitignore
     cat > .gitignore << 'EOF'
@@ -7096,16 +7102,16 @@ EOF
 
     # Configure git user if not set (required for commits)
     if ! git config --global user.name >/dev/null 2>&1; then
-        git config --global user.name "$LLDPQ_USER"
+        git config --global user.name "$NFA_USER"
     fi
     if ! git config --global user.email >/dev/null 2>&1; then
-        git config --global user.email "$LLDPQ_USER@$(hostname)"
+        git config --global user.email "$NFA_USER@$(hostname)"
     fi
 
     # Initialize git repo with main branch (modern Git convention)
     git init -q -b main
     git add -A
-    git commit -q -m "Initial LLDPq configuration"
+    git commit -q -m "Initial NFA configuration"
 
     # Configure git for group permissions
     git config core.sharedRepository group
@@ -7142,19 +7148,19 @@ fi
 # Fresh telemetry choices use privileged in-place editors after the initial
 # config write. Reassert and verify canonical metadata here as the final
 # authority for both fresh installs and updates.
-normalize_installed_lldpq_config_access || exit 1
+normalize_installed_nfa_config_access || exit 1
 
 # ============================================================================
 # TELEMETRY DOCKER ACCESS (self-healing on every install/update)
 # ============================================================================
-# The web UI (www-data) and lldpq scripts must reach the Docker socket to start/
+# The web UI (www-data) and nfa scripts must reach the Docker socket to start/
 # manage the telemetry stack. Without this the UI hits "permission denied ...
 # /var/run/docker.sock". Granted idempotently whenever telemetry is enabled and
 # Docker is present, so existing deployments self-heal on their next update.
 if command -v docker >/dev/null 2>&1 && \
    [[ "${TELEMETRY_ENABLED:-false}" == "true" ]]; then
     _docker_granted=false
-    for _u in www-data "$LLDPQ_USER"; do
+    for _u in www-data "$NFA_USER"; do
         [[ -z "$_u" ]] && continue
         if id -nG "$_u" 2>/dev/null | grep -qw docker; then
             continue
@@ -7176,18 +7182,18 @@ fi
 # recovered with the matching previous manifest (or removes it on first update).
 if [[ "$ADMIN_UPDATE" == "true" ]]; then
     echo "  Preserved existing source registration"
-elif ! manage_lldpq_source_manifest install "$LLDPQ_SRC_DIR"; then
-    echo "[!] Could not publish the root-owned LLDPq source manifest" >&2
+elif ! manage_nfa_source_manifest install "$NFA_SRC_DIR"; then
+    echo "[!] Could not publish the root-owned NFA source manifest" >&2
     exit 1
 else
-    echo "  Source provenance saved to $LLDPQ_SOURCE_MANIFEST"
+    echo "  Source provenance saved to $NFA_SOURCE_MANIFEST"
 fi
 
 # Finalize the update transaction before printing a success banner. Calling
 # the same EXIT handler explicitly keeps asynchronous failures (runtime data
 # restore or nginx start) from ever being presented as a completed update.
 if [[ "$INSTALL_MODE" == "update" ]]; then
-    if ! lldpq_install_exit_handler 0 return; then
+    if ! nfa_install_exit_handler 0 return; then
         exit 1
     fi
 fi
@@ -7197,12 +7203,12 @@ fi
 # recreated. Best-effort only — never fail the committed update over this.
 if [[ "$INSTALL_MODE" == "update" ]] && \
    [[ "${_SAVE_TELEMETRY_ENABLED:-}" == "true" ]] && \
-   [[ -f "$LLDPQ_INSTALL_DIR/telemetry/docker-compose.yaml" ]] && \
+   [[ -f "$NFA_INSTALL_DIR/telemetry/docker-compose.yaml" ]] && \
    command -v docker >/dev/null 2>&1; then
-    if docker ps --filter "name=lldpq-prometheus" --format "{{.Status}}" 2>/dev/null | grep -q "Up" || \
-       sudo docker ps --filter "name=lldpq-prometheus" --format "{{.Status}}" 2>/dev/null | grep -q "Up"; then
+    if docker ps --filter "name=nfa-prometheus" --format "{{.Status}}" 2>/dev/null | grep -q "Up" || \
+       sudo docker ps --filter "name=nfa-prometheus" --format "{{.Status}}" 2>/dev/null | grep -q "Up"; then
         echo "  Restarting telemetry stack with the updated configuration..."
-        cd "$LLDPQ_INSTALL_DIR/telemetry"
+        cd "$NFA_INSTALL_DIR/telemetry"
         if docker compose up -d 2>&1; then
             :
         elif docker-compose up -d 2>&1; then
@@ -7213,7 +7219,7 @@ if [[ "$INSTALL_MODE" == "update" ]] && \
             :
         else
             echo "  [!] Could not restart the telemetry stack. Apply manually:"
-            echo "      cd $LLDPQ_INSTALL_DIR/telemetry && sudo docker compose up -d"
+            echo "      cd $NFA_INSTALL_DIR/telemetry && sudo docker compose up -d"
         fi
         cd - > /dev/null
     fi
@@ -7230,7 +7236,7 @@ fi
 _api_warning=""
 echo "  - Verifying the web API responds..."
 _api_port=$(grep -ohm1 '^[[:space:]]*listen[[:space:]]\+[0-9]\+' \
-    /etc/nginx/sites-enabled/lldpq 2>/dev/null | grep -o '[0-9]\+' || true)
+    /etc/nginx/sites-enabled/nfa 2>/dev/null | grep -o '[0-9]\+' || true)
 _api_port=${_api_port:-80}
 _api_status=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 \
     "http://127.0.0.1:${_api_port}/auth-api?action=check" 2>/dev/null || echo "000")
@@ -7247,9 +7253,9 @@ fi
 echo ""
 echo "=================================="
 if [[ "$INSTALL_MODE" == "update" ]]; then
-    echo "LLDPq Update Complete!"
+    echo "NFA Update Complete!"
 else
-    echo "LLDPq Installation Complete!"
+    echo "NFA Installation Complete!"
 fi
 echo "=================================="
 if [[ -n "$_api_warning" ]]; then
@@ -7275,7 +7281,7 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
     echo "  Next steps:"
     echo "    1. Edit devices.yaml with your network devices"
     echo "    2. Setup SSH keys for all devices"
-    echo "    3. Test: lldpq, get-conf, zzh, pping"
+    echo "    3. Test: nfa, get-conf, zzh, pping"
     echo ""
     echo "  For detailed configuration examples, see README.md"
 fi
@@ -7286,5 +7292,5 @@ if [[ -n "$BACKUP_DIR" ]] && [[ -d "$BACKUP_DIR" ]]; then
 fi
 
 echo ""
-echo "LLDPq $(if [[ "$INSTALL_MODE" == "update" ]]; then echo "update"; else echo "installation"; fi) completed successfully!"
+echo "NFA $(if [[ "$INSTALL_MODE" == "update" ]]; then echo "update"; else echo "installation"; fi) completed successfully!"
 echo ""

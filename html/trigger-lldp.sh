@@ -34,9 +34,9 @@ if [[ "${REQUEST_METHOD:-GET}" == "OPTIONS" ]]; then
 fi
 
 # Persist jobs outside the replaceable application tree.  The installer makes
-# this setgid directory writable by the LLDPq daemon and fcgiwrap's www-data
+# this setgid directory writable by the NFA daemon and fcgiwrap's www-data
 # user, so tokens survive application upgrades and daemon restarts.
-LLDP_JOB_DIR="${LLDPQ_LLDP_JOB_DIR:-/var/lib/lldpq/lldp-jobs}"
+LLDP_JOB_DIR="${NFA_LLDP_JOB_DIR:-/var/lib/nfa/lldp-jobs}"
 if ! mkdir -p -m 2770 "$LLDP_JOB_DIR" 2>/dev/null; then
     json_error "LLDP job directory is unavailable"
 fi

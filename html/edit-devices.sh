@@ -6,19 +6,19 @@ source "$(dirname "$0")/auth-guard.sh"
 require_admin
 
 # Load config with fallback
-if [[ -x /usr/local/bin/lldpq-config ]]; then
-    eval "$(/usr/local/bin/lldpq-config 2>/dev/null)" || true
+if [[ -x /usr/local/bin/nfa-config ]]; then
+    eval "$(/usr/local/bin/nfa-config 2>/dev/null)" || true
 fi
-LLDPQ_USER="${LLDPQ_USER:-$(whoami)}"
-LLDPQ_HOME="${LLDPQ_DIR:-$HOME/lldpq}"
+NFA_USER="${NFA_USER:-$(whoami)}"
+NFA_HOME="${NFA_DIR:-$HOME/nfa}"
 WEB_ROOT="${WEB_ROOT:-/var/www/html}"
-PROVISION_STATE_DIR="${LLDPQ_PROVISION_STATE_DIR:-/var/lib/lldpq/provision-state}"
-DIRECT_WRITE_STATE_DIR="${LLDPQ_DIRECT_WRITE_STATE_DIR:-$PROVISION_STATE_DIR/config-write-journals}"
+PROVISION_STATE_DIR="${NFA_PROVISION_STATE_DIR:-/var/lib/nfa/provision-state}"
+DIRECT_WRITE_STATE_DIR="${NFA_DIRECT_WRITE_STATE_DIR:-$PROVISION_STATE_DIR/config-write-journals}"
 SETUP_SAFETY="$(dirname "$0")/setup_safety.py"
 INVENTORY_LOCK="$WEB_ROOT/.inventory.lock"
 
 # devices.yaml location
-DEVICES_FILE="$LLDPQ_HOME/devices.yaml"
+DEVICES_FILE="$NFA_HOME/devices.yaml"
 
 # Read request method
 METHOD="${REQUEST_METHOD:-GET}"
@@ -35,9 +35,9 @@ if [ "$METHOD" = "GET" ]; then
         exit 0
     fi
     ARGS=("$SETUP_SAFETY" read-devices --target "$DEVICES_FILE" \
-        --managed-root "$LLDPQ_HOME" --inventory-lock "$INVENTORY_LOCK" \
+        --managed-root "$NFA_HOME" --inventory-lock "$INVENTORY_LOCK" \
         --direct-write-state-dir "$DIRECT_WRITE_STATE_DIR")
-    RESULT=$(sudo -n -H -u "$LLDPQ_USER" /usr/bin/bash -c \
+    RESULT=$(sudo -n -H -u "$NFA_USER" /usr/bin/bash -c \
         'exec python3 "$@"' -- "${ARGS[@]}" 2>/dev/null)
     if [ -n "$RESULT" ]; then
         echo "$RESULT"
@@ -58,10 +58,10 @@ elif [ "$METHOD" = "POST" ]; then
         exit 0
     fi
     ARGS=("$SETUP_SAFETY" save-devices --request-json --target "$DEVICES_FILE" \
-        --parser "$LLDPQ_HOME/parse_devices.py" --managed-root "$LLDPQ_HOME" \
+        --parser "$NFA_HOME/parse_devices.py" --managed-root "$NFA_HOME" \
         --inventory-lock "$INVENTORY_LOCK" \
         --direct-write-state-dir "$DIRECT_WRITE_STATE_DIR")
-    RESULT=$(printf '%s' "$POST_DATA" | sudo -n -H -u "$LLDPQ_USER" /usr/bin/bash -c 'exec python3 "$@"' -- "${ARGS[@]}" 2>/dev/null)
+    RESULT=$(printf '%s' "$POST_DATA" | sudo -n -H -u "$NFA_USER" /usr/bin/bash -c 'exec python3 "$@"' -- "${ARGS[@]}" 2>/dev/null)
     if [ -z "$RESULT" ]; then
         echo '{"success": false, "error": "Failed to validate or atomically save devices.yaml"}'
     else

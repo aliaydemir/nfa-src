@@ -16,8 +16,8 @@
 // Load the shared dark-themed dialogs on every analysis page so any native alert()
 // (e.g. "Failed to trigger analysis", CSV export errors) is rendered in our dark UI.
 (function () {
-    if (window.__lldpqDialogsLoaded || window.__lldpqDialogsRequested) return;
-    window.__lldpqDialogsRequested = true;
+    if (window.__nfaDialogsLoaded || window.__nfaDialogsRequested) return;
+    window.__nfaDialogsRequested = true;
     try {
         var s = document.createElement('script');
         s.src = '/css/ui-dialogs.js';
@@ -35,7 +35,7 @@
     //    Symmetric: reveal for a cached admin, hide for a cached non-admin. A
     //    default-hidden button stays hidden when there is no cached role.
     var cached = null;
-    try { cached = localStorage.getItem('lldpq_role'); } catch (e) {}
+    try { cached = localStorage.getItem('nfa_role'); } catch (e) {}
     if (cached === 'admin') setHidden(false);
     else if (cached) setHidden(true);
 
@@ -44,7 +44,7 @@
         .then(function (r) { return r.json(); })
         .then(function (d) {
             if (d && d.role) {
-                try { localStorage.setItem('lldpq_role', d.role); } catch (e) {}
+                try { localStorage.setItem('nfa_role', d.role); } catch (e) {}
                 setHidden(d.role !== 'admin');
             }
         })
@@ -78,13 +78,13 @@
         var marker = null;
         var manifest = null;
         try {
-            var markerResponse = await fetch(noCacheUrl('/monitor-results/.lldpq-stale'), {
+            var markerResponse = await fetch(noCacheUrl('/monitor-results/.nfa-stale'), {
                 cache: 'no-store'
             });
             if (markerResponse.ok) marker = parseStateMarker(await markerResponse.text());
         } catch (error) {}
         try {
-            var manifestResponse = await fetch(noCacheUrl('/monitor-results/.lldpq-current.json'), {
+            var manifestResponse = await fetch(noCacheUrl('/monitor-results/.nfa-current.json'), {
                 cache: 'no-store'
             });
             if (manifestResponse.ok) manifest = await manifestResponse.json();
@@ -203,11 +203,11 @@
         throw new Error(message);
     }
 
-    window.lldpqReadPipelineState = readPipelineState;
-    window.lldpqCapturePipelineState = readPipelineState;
-    window.lldpqReadScopedAnalysisState = readScopedAnalysisState;
-    window.lldpqCaptureAnalysisState = readScopedAnalysisState;
-    window.waitForLldpqAnalysisCompletion = async function (baseline, options) {
+    window.nfaReadPipelineState = readPipelineState;
+    window.nfaCapturePipelineState = readPipelineState;
+    window.nfaReadScopedAnalysisState = readScopedAnalysisState;
+    window.nfaCaptureAnalysisState = readScopedAnalysisState;
+    window.waitForNfaAnalysisCompletion = async function (baseline, options) {
         options = options || {};
         var timeoutMs = Number(options.timeoutMs) || 15 * 60 * 1000;
         var pollMs = Math.max(Number(options.pollMs) || 2000, 500);
@@ -290,11 +290,11 @@
     }
 
     function createAnalysisNotification(config) {
-        var previous = document.getElementById('lldpq-analysis-notification');
+        var previous = document.getElementById('nfa-analysis-notification');
         if (previous) previous.remove();
 
         var notification = document.createElement('div');
-        notification.id = 'lldpq-analysis-notification';
+        notification.id = 'nfa-analysis-notification';
         notification.setAttribute('role', 'status');
         notification.setAttribute('aria-live', 'polite');
         notification.style.cssText = [
@@ -331,11 +331,11 @@
     }
 
     function ensureAnalysisRunnerStyle() {
-        if (document.getElementById('lldpq-analysis-runner-style')) return;
+        if (document.getElementById('nfa-analysis-runner-style')) return;
         var style = document.createElement('style');
-        style.id = 'lldpq-analysis-runner-style';
+        style.id = 'nfa-analysis-runner-style';
         style.textContent =
-            '@keyframes lldpq-analysis-spin{to{transform:rotate(360deg)}}';
+            '@keyframes nfa-analysis-spin{to{transform:rotate(360deg)}}';
         (document.head || document.documentElement).appendChild(style);
     }
 
@@ -347,7 +347,7 @@
             button.setAttribute('aria-busy', 'true');
             button.innerHTML =
                 '<svg width="14" height="14" viewBox="0 0 24 24" ' +
-                'fill="currentColor" style="animation:lldpq-analysis-spin 1s linear infinite">' +
+                'fill="currentColor" style="animation:nfa-analysis-spin 1s linear infinite">' +
                 '<path d="M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22' +
                 'A10,10 0 0,0 22,12A10,10 0 0,0 12,2M12,4A8,8 0 0,1 ' +
                 '20,12A8,8 0 0,1 12,20A8,8 0 0,1 4,12A8,8 0 0,1 ' +
@@ -376,13 +376,13 @@
             }
 
             notification = createAnalysisNotification(config);
-            await window.waitForLldpqAnalysisCompletion(null, {
+            await window.waitForNfaAnalysisCompletion(null, {
                 scope: config.scope,
                 pipelineId: data.trigger_id
             });
 
             // Analysis reports run inside the content iframe. Reload this
-            // browsing context only; never reload the LLDPq navigation shell.
+            // browsing context only; never reload the NFA navigation shell.
             var refreshUrl = new URL(window.location.href);
             refreshUrl.searchParams.set('_analysis_refresh', String(Date.now()));
             window.location.replace(refreshUrl.href);
@@ -397,7 +397,7 @@
     function runCurrentPageAnalysis() {
         var config = currentAnalysisPage();
         if (!config) return Promise.reject(new Error('Unsupported analysis page'));
-        if (window.__lldpqAnalysisRunPromise) return window.__lldpqAnalysisRunPromise;
+        if (window.__nfaAnalysisRunPromise) return window.__nfaAnalysisRunPromise;
 
         var button = document.getElementById('run-analysis');
         if (!button) return Promise.reject(new Error('Run Analysis button is missing'));
@@ -405,17 +405,17 @@
         setAnalysisButtonRunning(button, true, originalHtml);
 
         var promise = executeScopedPageAnalysis(config, button, originalHtml);
-        window.__lldpqAnalysisRunPromise = promise;
+        window.__nfaAnalysisRunPromise = promise;
         promise.catch(function () {}).finally(function () {
-            window.__lldpqAnalysisRunPromise = null;
+            window.__nfaAnalysisRunPromise = null;
         });
         return promise;
     }
 
     var pageConfig = currentAnalysisPage();
     if (pageConfig) {
-        window.__lldpqScopedRunnerVersion = 2;
-        window.lldpqRunScopedAnalysis = runCurrentPageAnalysis;
+        window.__nfaScopedRunnerVersion = 2;
+        window.nfaRunScopedAnalysis = runCurrentPageAnalysis;
         // Every generated page already uses onclick="runAnalysis()". Replacing
         // that global here gives old preserved reports the same behavior as
         // newly generated ones and removes eight divergent UI implementations.

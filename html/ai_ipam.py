@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""IPAM (IP-Allocation / logical design) workbook parser for LLDPq Ask-AI.
+"""IPAM (IP-Allocation / logical design) workbook parser for NFA Ask-AI.
 
 Parses real-world IP allocation/assignment workbooks (.xlsx/.xlsm) into a
 canonical JSON shape so the Inventory page and Ask-AI can answer addressing

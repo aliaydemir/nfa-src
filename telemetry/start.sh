@@ -1,5 +1,5 @@
 #!/bin/bash
-# Start LLDPq Telemetry Stack (OTEL Collector + Prometheus + Alertmanager)
+# Start NFA Telemetry Stack (OTEL Collector + Prometheus + Alertmanager)
 # Usage: ./start.sh [start|stop|restart|status|logs]
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -14,7 +14,7 @@ fi
 
 case "${1:-start}" in
     start)
-        echo "Starting LLDPq Telemetry Stack..."
+        echo "Starting NFA Telemetry Stack..."
         $COMPOSE up -d
         echo ""
         echo "Services started:"
@@ -25,11 +25,11 @@ case "${1:-start}" in
         echo "To view logs: ./start.sh logs"
         ;;
     stop)
-        echo "Stopping LLDPq Telemetry Stack..."
+        echo "Stopping NFA Telemetry Stack..."
         $COMPOSE down
         ;;
     restart)
-        echo "Restarting LLDPq Telemetry Stack..."
+        echo "Restarting NFA Telemetry Stack..."
         $COMPOSE restart
         ;;
     status)

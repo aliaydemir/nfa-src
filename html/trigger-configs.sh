@@ -23,11 +23,11 @@ if [ "$REQUEST_METHOD" != "POST" ]; then
     exit 1
 fi
 
-# The lldpq-trigger daemon runs as LLDPQ_USER and handles the actual collection.
-# The token lives under /var/lib/lldpq instead of sticky /tmp so an
+# The nfa-trigger daemon runs as NFA_USER and handles the actual collection.
+# The token lives under /var/lib/nfa instead of sticky /tmp so an
 # unprivileged local user cannot pre-create the fixed filename and pin the
 # rename below to EPERM.
-TRIGGER_DIR="/var/lib/lldpq/triggers"
+TRIGGER_DIR="/var/lib/nfa/triggers"
 if ! mkdir -p -m 2770 "$TRIGGER_DIR" 2>/dev/null; then
     echo '{"status": "error", "message": "Trigger directory is unavailable"}'
     exit 1

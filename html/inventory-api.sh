@@ -14,34 +14,34 @@
 # directory (active-p2p.json / active-ipam.json) so the browser and Ask-AI
 # [P2P:]/[IPAM:] tools can fetch it for client-side joins.
 #
-# Every artifact APPLY reuses setup_safety.py (run as the lldpq user, exactly
+# Every artifact APPLY reuses setup_safety.py (run as the nfa user, exactly
 # like edit-topology.sh / edit-devices.sh) so it inherits that helper's
 # validation, atomic write, and .bak backup, and requires an explicit confirm
 # token tying the write to the previewed content. Nothing is ever silently
 # overwritten.
 
 # Load allowlisted config through the fixed, root-owned parser (same as ai-api.sh).
-if [[ -x /usr/local/bin/lldpq-config ]]; then
-    eval "$(/usr/local/bin/lldpq-config 2>/dev/null)" || true
+if [[ -x /usr/local/bin/nfa-config ]]; then
+    eval "$(/usr/local/bin/nfa-config 2>/dev/null)" || true
 fi
 
-LLDPQ_DIR="${LLDPQ_DIR:-/home/lldpq/lldpq}"
-LLDPQ_USER="${LLDPQ_USER:-lldpq}"
+NFA_DIR="${NFA_DIR:-/home/nfa/nfa}"
+NFA_USER="${NFA_USER:-nfa}"
 WEB_ROOT="${WEB_ROOT:-/var/www/html}"
-AI_STATE_DIR="${AI_STATE_DIR:-/var/lib/lldpq/ai}"
+AI_STATE_DIR="${AI_STATE_DIR:-/var/lib/nfa/ai}"
 INVENTORY_KEEP="${INVENTORY_KEEP:-10}"
 
-PROVISION_STATE_DIR="${LLDPQ_PROVISION_STATE_DIR:-/var/lib/lldpq/provision-state}"
-DIRECT_WRITE_STATE_DIR="${LLDPQ_DIRECT_WRITE_STATE_DIR:-$PROVISION_STATE_DIR/config-write-journals}"
+PROVISION_STATE_DIR="${NFA_PROVISION_STATE_DIR:-/var/lib/nfa/provision-state}"
+DIRECT_WRITE_STATE_DIR="${NFA_DIRECT_WRITE_STATE_DIR:-$PROVISION_STATE_DIR/config-write-journals}"
 
 # Helper + target paths (same locations edit-topology.sh / edit-devices.sh use).
 SETUP_SAFETY="$(dirname "$0")/setup_safety.py"
 AI_GENERATE="$(dirname "$0")/ai_generate.py"
-PARSE_DEVICES="$LLDPQ_DIR/parse_devices.py"
-TOPOLOGY_EDGES="$LLDPQ_DIR/topology_edges.py"
+PARSE_DEVICES="$NFA_DIR/parse_devices.py"
+TOPOLOGY_EDGES="$NFA_DIR/topology_edges.py"
 TOPOLOGY_FILE="$WEB_ROOT/topology.dot"
 TOPOLOGY_CONFIG_FILE="$WEB_ROOT/topology_config.yaml"
-DEVICES_FILE="$LLDPQ_DIR/devices.yaml"
+DEVICES_FILE="$NFA_DIR/devices.yaml"
 INVENTORY_LOCK="$WEB_ROOT/.inventory.lock"
 
 # Auth: identical session guard to the rest of the appliance. The read-only
@@ -79,7 +79,7 @@ if [ "$REQUEST_METHOD" = "POST" ] && [ -n "$CONTENT_LENGTH" ] && [ "$CONTENT_LEN
         echo '{"success": false, "error": "Request body exceeds the 32 MiB limit"}'
         exit 0
     fi
-    POST_DATA_FILE=$(mktemp /tmp/lldpq-inventory.XXXXXX) || POST_DATA_FILE=""
+    POST_DATA_FILE=$(mktemp /tmp/nfa-inventory.XXXXXX) || POST_DATA_FILE=""
     if [ -n "$POST_DATA_FILE" ]; then
         trap 'rm -f "$POST_DATA_FILE"' EXIT
         dd bs=4096 count=$(( (CONTENT_LENGTH + 4095) / 4096 )) \
@@ -87,7 +87,7 @@ if [ "$REQUEST_METHOD" = "POST" ] && [ -n "$CONTENT_LENGTH" ] && [ "$CONTENT_LEN
     fi
 fi
 
-export LLDPQ_DIR LLDPQ_USER WEB_ROOT AI_STATE_DIR INVENTORY_KEEP
+export NFA_DIR NFA_USER WEB_ROOT AI_STATE_DIR INVENTORY_KEEP
 export DIRECT_WRITE_STATE_DIR SETUP_SAFETY AI_GENERATE PARSE_DEVICES TOPOLOGY_EDGES
 export TOPOLOGY_FILE TOPOLOGY_CONFIG_FILE DEVICES_FILE INVENTORY_LOCK
 export ACTION KIND QS_VERSION QS_MODE QS_SCOPE QS_MGMT POST_DATA_FILE CONTENT_TYPE
@@ -111,10 +111,10 @@ import time
 sys.dont_write_bytecode = True
 
 WEB_ROOT = os.environ.get('WEB_ROOT', '/var/www/html')
-LLDPQ_DIR = os.environ.get('LLDPQ_DIR', '/home/lldpq/lldpq')
-LLDPQ_USER = os.environ.get('LLDPQ_USER', 'lldpq')
-LLDPQ_GROUP = os.environ.get('LLDPQ_GROUP', 'www-data')
-AI_STATE_DIR = os.environ.get('AI_STATE_DIR', '/var/lib/lldpq/ai')
+NFA_DIR = os.environ.get('NFA_DIR', '/home/nfa/nfa')
+NFA_USER = os.environ.get('NFA_USER', 'nfa')
+NFA_GROUP = os.environ.get('NFA_GROUP', 'www-data')
+AI_STATE_DIR = os.environ.get('AI_STATE_DIR', '/var/lib/nfa/ai')
 DIRECT_WRITE_STATE_DIR = os.environ.get('DIRECT_WRITE_STATE_DIR', '')
 SETUP_SAFETY = os.environ.get('SETUP_SAFETY', '')
 PARSE_DEVICES = os.environ.get('PARSE_DEVICES', '')
@@ -178,7 +178,7 @@ def ensure_dir(path, mode=0o2770):
         pass
     for cmd in (
         ['sudo', '-n', 'mkdir', '-p', path],
-        ['sudo', '-n', 'chown', '%s:%s' % (LLDPQ_USER, LLDPQ_GROUP), path],
+        ['sudo', '-n', 'chown', '%s:%s' % (NFA_USER, NFA_GROUP), path],
         ['sudo', '-n', 'chmod', '2770', path],
     ):
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
@@ -221,13 +221,13 @@ def load_json(path):
 
 
 # --------------------------------------------------------------------------
-# setup_safety.py bridge (validation + atomic write + .bak, run as lldpq user)
+# setup_safety.py bridge (validation + atomic write + .bak, run as nfa user)
 # --------------------------------------------------------------------------
 
 def run_setup_safety(args, stdin_text=''):
     if not SETUP_SAFETY or not os.path.exists(SETUP_SAFETY):
         return None, 'Setup safety helper is missing; repair the installation'
-    cmd = ['sudo', '-n', '-H', '-u', LLDPQ_USER, '/usr/bin/bash', '-c',
+    cmd = ['sudo', '-n', '-H', '-u', NFA_USER, '/usr/bin/bash', '-c',
            'exec python3 "$@"', '--', SETUP_SAFETY] + list(args)
     try:
         proc = subprocess.run(cmd, input=stdin_text, capture_output=True,
@@ -245,7 +245,7 @@ def run_setup_safety(args, stdin_text=''):
 
 def read_devices_text():
     result, _ = run_setup_safety(
-        ['read-devices', '--target', DEVICES_FILE, '--managed-root', LLDPQ_DIR,
+        ['read-devices', '--target', DEVICES_FILE, '--managed-root', NFA_DIR,
          '--inventory-lock', INVENTORY_LOCK,
          '--direct-write-state-dir', DIRECT_WRITE_STATE_DIR])
     if isinstance(result, dict) and result.get('success'):
@@ -517,7 +517,7 @@ def parse_design(kind, filename, filebytes):
     if suffix in ('.xlsx', '.xlsm', '.xltx', '.xltm'):
         tmp = None
         try:
-            fd, tmp = tempfile.mkstemp(suffix=suffix, prefix='lldpq-upl-')
+            fd, tmp = tempfile.mkstemp(suffix=suffix, prefix='nfa-upl-')
             with os.fdopen(fd, 'wb') as fh:
                 fh.write(filebytes)
             if kind == 'p2p':
@@ -559,7 +559,7 @@ def publish_active(kind, wrapper):
     text = json.dumps(published, ensure_ascii=False)
     target = os.path.join(MR_DIR, 'active-%s.json' % kind)
     # Prefer a direct atomic write (monitor-results is normally www-data
-    # writable); fall back to setup_safety save-text as the lldpq user.
+    # writable); fall back to setup_safety save-text as the nfa user.
     tmp = None
     try:
         os.makedirs(MR_DIR, exist_ok=True)
@@ -956,12 +956,12 @@ def _live_ports():
     take their breakout width from the switch. None when the file is missing,
     unreadable or stale: the design alone then decides, as before."""
     return ai_p2p.load_live_ports(
-        os.path.join(LLDPQ_DIR, 'lldp-results', 'lldp_neighbors.json'))
+        os.path.join(NFA_DIR, 'lldp-results', 'lldp_neighbors.json'))
 
 
 def action_generate_topology():
     mode = QS_MODE or 'preview'
-    # Default mirrors the UI default: the expected topology LLDPq validates is
+    # Default mirrors the UI default: the expected topology NFA validates is
     # the Ethernet switch fabric; hosts/IB come in via an explicit scope.
     scope = QS_SCOPE or 'sw-to-sw'
     if scope not in ai_generate.TOPOLOGY_SCOPES:
@@ -1003,7 +1003,7 @@ def action_generate_topology():
         fail('confirm token missing or stale; re-preview before applying',
              token=token)
     args = ['save-topology', '--request-json', '--target', TOPOLOGY_FILE,
-            '--managed-root', WEB_ROOT, '--managed-root', LLDPQ_DIR,
+            '--managed-root', WEB_ROOT, '--managed-root', NFA_DIR,
             '--direct-write-state-dir', DIRECT_WRITE_STATE_DIR]
     if os.path.exists(TOPOLOGY_EDGES):
         args += ['--topology-parser', TOPOLOGY_EDGES]
@@ -1032,7 +1032,7 @@ def action_generate_devices():
         fail('confirm token missing or stale; re-preview before applying',
              token=token)
     args = ['save-devices', '--request-json', '--target', DEVICES_FILE,
-            '--parser', PARSE_DEVICES, '--managed-root', LLDPQ_DIR,
+            '--parser', PARSE_DEVICES, '--managed-root', NFA_DIR,
             '--inventory-lock', INVENTORY_LOCK,
             '--direct-write-state-dir', DIRECT_WRITE_STATE_DIR]
     r, err = run_setup_safety(args, json.dumps({'content': content}))
@@ -1060,7 +1060,7 @@ def action_generate_topology_config():
         fail('confirm token missing or stale; re-preview before applying',
              token=token)
     args = ['save-topology-config', '--request-json', '--target', TOPOLOGY_CONFIG_FILE,
-            '--managed-root', WEB_ROOT, '--managed-root', LLDPQ_DIR,
+            '--managed-root', WEB_ROOT, '--managed-root', NFA_DIR,
             '--direct-write-state-dir', DIRECT_WRITE_STATE_DIR]
     r, err = run_setup_safety(args, json.dumps({'content': content}))
     if not (isinstance(r, dict) and r.get('success')):

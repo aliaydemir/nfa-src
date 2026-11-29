@@ -1,11 +1,11 @@
 #!/bin/bash
-# LLDPq Docker Build Script
+# NFA Docker Build Script
 # Builds Docker image and exports as tar.gz
 #
 # Usage: ./docker/docker-build.sh
 # Run from repo root directory, on any machine with Docker installed
 #
-# Output: ~/lldpq-<arch>.tar.gz and ~/lldpq-<arch>.tar.gz.sha256
+# Output: ~/nfa-<arch>.tar.gz and ~/nfa-<arch>.tar.gz.sha256
 
 set -euo pipefail
 
@@ -16,7 +16,7 @@ CYAN='\033[0;36m'
 RED='\033[0;31m'
 NC='\033[0m'
 
-IMAGE_NAME="lldpq"
+IMAGE_NAME="nfa"
 IMAGE_TAG="latest"
 
 # Detect architecture: amd64 or arm64
@@ -26,7 +26,7 @@ case "$ARCH" in
     aarch64) ARCH_LABEL="arm64" ;;
     *)       ARCH_LABEL="$ARCH" ;;
 esac
-OUTPUT_FILE="$HOME/lldpq-${ARCH_LABEL}.tar.gz"
+OUTPUT_FILE="$HOME/nfa-${ARCH_LABEL}.tar.gz"
 
 # Find repo root (script is in docker/ subfolder)
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -35,7 +35,7 @@ VERSION=$(cat "$REPO_ROOT/VERSION" 2>/dev/null || echo "dev")
 GIT_COMMIT=$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || printf 'unknown')
 
 echo -e "${CYAN}╔══════════════════════════════════════╗${NC}"
-echo -e "${CYAN}║    LLDPq Docker Build v${VERSION}         ║${NC}"
+echo -e "${CYAN}║    NFA Docker Build v${VERSION}         ║${NC}"
 echo -e "${CYAN}╚══════════════════════════════════════╝${NC}"
 echo ""
 
@@ -50,7 +50,7 @@ cd "$REPO_ROOT"
 sudo docker build \
     -f docker/Dockerfile \
     --build-arg TARGETARCH="${ARCH_LABEL}" \
-    --build-arg LLDPQ_VERSION="${VERSION}" \
+    --build-arg NFA_VERSION="${VERSION}" \
     --label "org.opencontainers.image.revision=${GIT_COMMIT}" \
     -t "${IMAGE_NAME}:${IMAGE_TAG}" \
     -t "${IMAGE_NAME}:${VERSION}" \
@@ -89,7 +89,7 @@ fi
 echo ""
 
 echo -e "${YELLOW}[4/4]${NC} Cleaning up old test containers..."
-sudo docker rm -f lldpq-test 2>/dev/null || true
+sudo docker rm -f nfa-test 2>/dev/null || true
 echo -e "${GREEN}  ✓ Clean${NC}"
 echo ""
 
@@ -104,10 +104,10 @@ echo -e "File:   ${CYAN}${OUTPUT_FILE}${NC}"
 [ -z "${CHECKSUM_FILE}" ] || echo -e "SHA256: ${CYAN}${CHECKSUM_FILE}${NC}"
 echo ""
 if [ -n "${CHECKSUM_FILE}" ]; then
-    echo -e "Upload: ${YELLOW}scp ~/lldpq-${ARCH_LABEL}.tar.gz ~/lldpq-${ARCH_LABEL}.tar.gz.sha256 user@host:~/${NC}"
+    echo -e "Upload: ${YELLOW}scp ~/nfa-${ARCH_LABEL}.tar.gz ~/nfa-${ARCH_LABEL}.tar.gz.sha256 user@host:~/${NC}"
 else
-    echo -e "Upload: ${YELLOW}scp ~/lldpq-${ARCH_LABEL}.tar.gz user@host:~/${NC}"
+    echo -e "Upload: ${YELLOW}scp ~/nfa-${ARCH_LABEL}.tar.gz user@host:~/${NC}"
 fi
-echo -e "Load:   ${YELLOW}docker load < lldpq-${ARCH_LABEL}.tar.gz${NC}"
+echo -e "Load:   ${YELLOW}docker load < nfa-${ARCH_LABEL}.tar.gz${NC}"
 echo -e "Run:    ${YELLOW}see \"Quick start\" in DOCKER.md${NC}"
 echo -e "Release: check the image once on a Cumulus switch: ${YELLOW}sudo bash docker/test-mgmt-vrf-switch.sh${NC}"

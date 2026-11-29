@@ -504,6 +504,15 @@ context. A transactionally current report can be saved when some devices are
 explicitly unavailable; those devices stay `UNKNOWN`, and the trusted
 comparison snapshot advances only after complete coverage.
 
+Selecting **Nvidia (inference)** in Ask-AI settings fills in these models:
+
+| Use | Model | Reasoning effort | Context window (tokens) |
+|-----|-------|------------------|-------------------------|
+| Primary | `openai/openai/gpt-6.2-astra` | max | 922,000 |
+| Fallback | `aws/anthropic/bedrock-claude-opus-5-5` | max | 1,000,000 |
+
+Ask-AI reserves space for the reply and fits the prompt to each model’s own window.
+
 Additional AI settings are read from `/etc/nfa.conf` (the settings UI does
 not expose them):
 

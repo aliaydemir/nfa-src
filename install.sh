@@ -5563,12 +5563,18 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     _SAVE_TELEMETRY_COLLECTOR_PORT="${TELEMETRY_COLLECTOR_PORT:-}"
     _SAVE_TELEMETRY_COLLECTOR_VRF="${TELEMETRY_COLLECTOR_VRF:-}"
     _SAVE_AI_PROVIDER="${AI_PROVIDER:-ollama}"
-    _SAVE_AI_MODEL="${AI_MODEL:-llama3.2}"
-    _SAVE_AI_FALLBACK_MODEL="${AI_FALLBACK_MODEL:-}"
+    if [[ "$_SAVE_AI_PROVIDER" == nvidia ]]; then
+        _SAVE_AI_MODEL="${AI_MODEL:-openai/openai/gpt-6.2-astra}"
+        _SAVE_AI_API_URL="${AI_API_URL:-https://inference-api.nvidia.com}"
+        _SAVE_AI_FALLBACK_MODEL="${AI_FALLBACK_MODEL-aws/anthropic/bedrock-claude-opus-5-5}"
+    else
+        _SAVE_AI_MODEL="${AI_MODEL:-llama3.2}"
+        _SAVE_AI_API_URL="${AI_API_URL:-https://api.openai.com/v1}"
+        _SAVE_AI_FALLBACK_MODEL="${AI_FALLBACK_MODEL:-}"
+    fi
     _SAVE_AI_CONTEXT_WINDOW_TOKENS="${AI_CONTEXT_WINDOW_TOKENS:-}"
     _SAVE_AI_FALLBACK_CONTEXT_WINDOW_TOKENS="${AI_FALLBACK_CONTEXT_WINDOW_TOKENS:-}"
     _SAVE_AI_API_KEY="${AI_API_KEY:-}"
-    _SAVE_AI_API_URL="${AI_API_URL:-https://api.openai.com/v1}"
     _SAVE_OLLAMA_URL="${OLLAMA_URL:-http://localhost:11434}"
     _SAVE_AI_PROXY_URL="${AI_PROXY_URL:-}"
     _SAVE_AI_SEARCH_MODEL="${AI_SEARCH_MODEL:-}"

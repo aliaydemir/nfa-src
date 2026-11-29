@@ -14,12 +14,19 @@ WEB_ROOT="${WEB_ROOT:-/var/www/html}"
 
 # AI config
 AI_PROVIDER="${AI_PROVIDER:-ollama}"
-AI_MODEL="${AI_MODEL:-llama3.2}"
+if [[ "$AI_PROVIDER" == nvidia ]]; then
+    AI_MODEL="${AI_MODEL:-openai/openai/gpt-6.2-astra}"
+    AI_API_URL="${AI_API_URL:-https://inference-api.nvidia.com}"
+    # An explicitly empty fallback disables retries on another model.
+    AI_FALLBACK_MODEL="${AI_FALLBACK_MODEL-aws/anthropic/bedrock-claude-opus-5-5}"
+else
+    AI_MODEL="${AI_MODEL:-llama3.2}"
+    AI_API_URL="${AI_API_URL:-https://api.openai.com/v1}"
+    AI_FALLBACK_MODEL="${AI_FALLBACK_MODEL:-}"
+fi
 AI_API_KEY="${AI_API_KEY:-}"
-AI_API_URL="${AI_API_URL:-https://api.openai.com/v1}"
 OLLAMA_URL="${OLLAMA_URL:-http://localhost:11434}"
 AI_PROXY_URL="${AI_PROXY_URL:-}"
-AI_FALLBACK_MODEL="${AI_FALLBACK_MODEL:-}"
 AI_STATE_DIR="${AI_STATE_DIR:-/var/lib/nfa/ai}"
 # Optional provider/model input-window overrides. Empty uses the conservative
 # model catalog in ai_context.py; values are token counts, not characters.
@@ -3475,7 +3482,7 @@ def run_search(query, timeout=70):
     if not query:
         return "Empty search query."
     import urllib.request
-    url = f"{AI_SEARCH_URL.rstrip('/')}/chat/completions"
+    url = _chat_completions_url(AI_PROVIDER, AI_SEARCH_URL)
     msgs = prepare_outbound_messages([
         {"role": "system", "content": "You are a network research assistant. Answer concisely "
          "using current web sources, focused on NVIDIA Cumulus Linux / networking known issues, "
@@ -4618,6 +4625,28 @@ def _record_provider_usage(provider, model, result):
         pass
 
 
+def _chat_completions_url(provider, base_url):
+    base_url = base_url.rstrip('/')
+    if provider == 'nvidia' and base_url == 'https://inference-api.nvidia.com':
+        # The stock NVIDIA base URL omits the API version.
+        base_url += '/v1'
+    return base_url + '/chat/completions'
+
+
+def _chat_completions_payload(provider, model, messages, url, max_output_tokens=None):
+    body = {"model": model, "messages": messages}
+    if max_output_tokens is not None:
+        # The direct OpenAI API and the NVIDIA gateway use different limit keys.
+        limit_key = "max_completion_tokens" if 'api.openai.com' in url else "max_tokens"
+        body[limit_key] = max(1, int(max_output_tokens))
+    if provider == 'nvidia':
+        if model == 'openai/openai/gpt-6.2-astra':
+            body['reasoning_effort'] = 'max'
+        elif model == 'aws/anthropic/bedrock-claude-opus-5-5':
+            body['output_config'] = {'effort': 'max'}
+    return body
+
+
 def _provider_request_once(
     messages, model, timeout, max_output_tokens=DEFAULT_LLM_MAX_OUTPUT_TOKENS
 ):
@@ -4709,7 +4738,7 @@ def _provider_request_once(
         ).encode()
         headers = {'Content-Type': 'application/json', 'x-goog-api-key': AI_API_KEY}
     else:
-        url = f"{AI_API_URL.rstrip('/')}/chat/completions"
+        url = _chat_completions_url(AI_PROVIDER, AI_API_URL)
         openai_msgs = []
         for m in safe_messages:
             image = _message_image(m)
@@ -4727,14 +4756,9 @@ def _provider_request_once(
                 ]})
             else:
                 openai_msgs.append({"role": m['role'], "content": m['content']})
-        body = {"model": model, "messages": openai_msgs}
-        # api.openai.com rejects the legacy max_tokens on current reasoning
-        # models; other OpenAI-compatible gateways still expect max_tokens.
-        if 'api.openai.com' in url:
-            body["max_completion_tokens"] = max(1, int(max_output_tokens))
-        else:
-            body["max_tokens"] = max(1, int(max_output_tokens))
-        payload = json.dumps(body).encode()
+        payload = json.dumps(_chat_completions_payload(
+            AI_PROVIDER, model, openai_msgs, url, max_output_tokens
+        )).encode()
         headers = {'Content-Type': 'application/json', 'Authorization': f'Bearer {AI_API_KEY}'}
 
     request = urllib.request.Request(url, data=payload, headers=headers)
@@ -8223,8 +8247,10 @@ def action_test_connection():
                 payload = json.dumps({"model": model, "max_tokens": 1024, "messages": [{"role": "user", "content": "Test. Reply: OK"}]}).encode()
                 headers = {'Content-Type': 'application/json', 'x-api-key': api_key, 'anthropic-version': '2023-06-01'}
             else:
-                url = f"{api_url.rstrip('/')}/chat/completions"
-                payload = json.dumps({"model": model, "messages": messages}).encode()
+                url = _chat_completions_url(provider, api_url)
+                payload = json.dumps(_chat_completions_payload(
+                    provider, model, messages, url
+                )).encode()
                 headers = {'Content-Type': 'application/json', 'Authorization': f'Bearer {api_key}'}
             req = urllib.request.Request(url, data=payload, headers=headers)
             resp = urllib.request.urlopen(req, timeout=30)

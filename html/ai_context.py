@@ -127,6 +127,9 @@ def _catalog_context_window(model: str, provider: Optional[str]) -> int:
     if re.search(r"(?:^|[/_-])gemini[-_ ]?[23](?:[.\-_/]|$)", route):
         return 1_000_000
 
+    if model_name == "openai/openai/gpt-6.2-astra":
+        return 922_000
+
     if "gpt-4o" in route:
         return 128_000
 

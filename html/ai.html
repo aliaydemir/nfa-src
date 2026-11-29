@@ -778,19 +778,16 @@ function onProviderChange(userInitiated) {
         apiUrl.placeholder = 'https://your-server/v1';
         cloudModel.placeholder = 'model-name';
     } else if (provider === 'nvidia') {
-        // NVIDIA Inference proxy (OpenAI-compatible / LiteLLM). URL is fixed; only the key is needed.
         if (userInitiated || !apiUrl.value) apiUrl.value = 'https://inference-api.nvidia.com';
         apiUrl.disabled = true;
-        cloudModel.placeholder = 'e.g. aws/anthropic/bedrock-claude-opus-5';
-        // Sensible Nvidia-inference defaults: fill on an explicit switch, or when empty.
-        const _m = cloudModel;
-        const _s = document.getElementById('cfgSearchModel');
-        const _f = document.getElementById('cfgFallbackModel');
-        if (userInitiated || !_m.value) _m.value = 'aws/anthropic/bedrock-claude-opus-5';
-        // Fallback must be a DIFFERENT model than the primary, or it cannot
-        // rescue primary-model failures; Sonnet is the cheaper same-family tier.
-        if (userInitiated || !_f.value) _f.value = 'aws/anthropic/bedrock-claude-sonnet-5';
-        if (userInitiated || !_s.value) _s.value = 'perplexity/perplexity/sonar-pro';
+        const primary = 'openai/openai/gpt-6.2-astra';
+        cloudModel.placeholder = primary;
+        if (userInitiated || !cloudModel.value) cloudModel.value = primary;
+        if (userInitiated) {
+            document.getElementById('cfgFallbackModel').value = 'aws/anthropic/bedrock-claude-opus-5-5';
+        }
+        const search = document.getElementById('cfgSearchModel');
+        if (userInitiated || !search.value) search.value = 'perplexity/perplexity/sonar-pro';
     }
 }
 

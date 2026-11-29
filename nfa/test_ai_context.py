@@ -27,6 +27,8 @@ from ai_context import (  # noqa: E402
 class ContextWindowTest(unittest.TestCase):
     def test_primary_model_windows_and_conservative_fallbacks(self):
         cases = {
+            "openai/openai/gpt-6.2-astra": 922_000,
+            "aws/anthropic/bedrock-claude-opus-5-5": 1_000_000,
             "aws/anthropic/bedrock-claude-opus-5": 1_000_000,
             "claude/claude-opus-5": 1_000_000,
             "aws/bedrock-claude-opus-4-8": 1_000_000,

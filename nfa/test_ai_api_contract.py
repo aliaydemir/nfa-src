@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 from datetime import datetime, timezone
+from io import BytesIO
 import json
 import math
 import os
@@ -568,10 +569,60 @@ class AskAiApiContractTest(unittest.TestCase):
         self.assertIn(messages[0], fitted)
         self.assertIn(messages[-1], fitted)
 
+    def test_nvidia_chat_and_connection_probe_use_the_selected_model_profile(self):
+        ns = load_symbols(
+            "DEFAULT_LLM_MAX_OUTPUT_TOKENS", "_chat_completions_url",
+            "_chat_completions_payload", "_provider_request_once",
+            "_probe_configured_secondary_models", "action_test_connection",
+        )
+        primary = "openai/openai/gpt-6.2-astra"
+        fallback = "aws/anthropic/bedrock-claude-opus-5-5"
+        base = "https://inference-api.nvidia.com"
+        messages = [{"role": "user", "content": "OK?"}]
+        ns.update({
+            "AI_PROVIDER": "nvidia", "AI_MODEL": primary, "AI_FALLBACK_MODEL": fallback,
+            "AI_API_URL": base, "AI_API_KEY": "test-key", "AI_PROXY_URL": "",
+            "SEARCH_ENABLED": False, "POST_DATA": "{}",
+            "prepare_outbound_messages": lambda messages, provider=None: messages,
+            "result_json": mock.Mock(side_effect=SystemExit), "redact_secrets": str,
+        })
+        response = json.dumps({"choices": [{"message": {"content": "OK"}}]}).encode()
+        with mock.patch("urllib.request.urlopen", side_effect=lambda *a, **kw: BytesIO(response)) as send:
+            with self.assertRaises(SystemExit):
+                ns["action_test_connection"]()
+            results = ns["result_json"].call_args.args[0]
+            self.assertTrue(results["success"])
+            self.assertTrue(results["fallback"]["ok"])
+            self.assertEqual(send.call_count, 2)
+            for call, expected in zip(send.call_args_list, (
+                {"model": primary, "reasoning_effort": "max"},
+                {"model": fallback, "output_config": {"effort": "max"}, "max_tokens": 1024},
+            )):
+                request = call.args[0]
+                self.assertEqual(request.full_url, base + "/v1/chat/completions")
+                payload = json.loads(request.data)
+                self.assertTrue(payload.pop("messages"))
+                self.assertEqual(payload, expected)
+            for provider, model, effort in (
+                ("nvidia", primary, {"reasoning_effort": "max"}),
+                ("nvidia", fallback, {"output_config": {"effort": "max"}}),
+                ("nvidia", "other-model", {}),
+                ("custom", primary, {}),
+            ):
+                with self.subTest(provider=provider, model=model):
+                    ns.update(AI_PROVIDER=provider, AI_API_URL="https://gateway.invalid/proxy")
+                    self.assertEqual(ns["_provider_request_once"](messages, model, 5, 256), "OK")
+                    request = send.call_args.args[0]
+                    self.assertEqual(request.full_url, "https://gateway.invalid/proxy/chat/completions")
+                    self.assertEqual(json.loads(request.data), {
+                        "model": model, "messages": messages, "max_tokens": 256, **effort,
+                    })
+
     def test_provider_output_limit_is_not_accepted_as_complete(self):
         ns = load_symbols(
             "DEFAULT_LLM_MAX_OUTPUT_TOKENS",
             "_build_gemini_payload",
+            "_chat_completions_url", "_chat_completions_payload",
             "_provider_request_once",
         )
         ns.update({

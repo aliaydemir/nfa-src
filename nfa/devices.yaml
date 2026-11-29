@@ -1,5 +1,5 @@
 # =============================================================================
-# devices.yaml - NFA Network Device Configuration (cl-auto-17)
+# devices.yaml - NFA Network Device Configuration (cl-auto-18)
 # =============================================================================
 #
 # PURPOSE:
@@ -15,11 +15,12 @@
 #     username: custom_user
 #     role: role_name
 #
-# ROLES (match inventory.ini groups):
-#   zzh               -> type "@compute_leaf" to filter
+# Each managed switch has one role from cl-auto-18/inventory/inventory.ini.
+# CLI filters use the direct group name, including the plane for EW switches.
+#   zzh               -> type "@compute_p1_leaf" to filter
 #   pping -r oob_tor  -> ping only @oob_tor devices
-#   send-cmd -r tan_spine -> run only on @tan_spine devices
-#   --roles           -> list all available roles
+#   send-cmd -r ns_spine -c "uptime" -> run uptime on north-south spines
+#   pping --roles     -> list all available roles
 # =============================================================================
 
 defaults:
@@ -57,21 +58,21 @@ devices:
   192.168.200.124: ew-p2-leaf-08 @compute_p2_leaf
 
   # ---- NORTH-SOUTH (Converged) fabric - SN5600 ----
-  192.168.200.131: ns-sspine-01 @tan_super_spine
-  192.168.200.132: ns-sspine-02 @tan_super_spine
-  192.168.200.133: ns-sspine-03 @tan_super_spine
-  192.168.200.141: ns-spine-01 @tan_spine
-  192.168.200.142: ns-spine-02 @tan_spine
-  192.168.200.143: ns-spine-03 @tan_spine
-  192.168.200.144: ns-spine-04 @tan_spine
-  192.168.200.151: ns-leaf-01 @tan_leaf
-  192.168.200.152: ns-leaf-02 @tan_leaf
-  192.168.200.153: ns-leaf-03 @tan_leaf
-  192.168.200.154: ns-leaf-04 @tan_leaf
-  192.168.200.155: ns-leaf-05 @tan_leaf
-  192.168.200.156: ns-leaf-06 @tan_leaf
-  192.168.200.157: ns-leaf-07 @tan_leaf
-  192.168.200.158: ns-leaf-08 @tan_leaf
+  192.168.200.131: ns-sspine-01 @ns_super_spine
+  192.168.200.132: ns-sspine-02 @ns_super_spine
+  192.168.200.133: ns-sspine-03 @ns_super_spine
+  192.168.200.141: ns-spine-01 @ns_spine
+  192.168.200.142: ns-spine-02 @ns_spine
+  192.168.200.143: ns-spine-03 @ns_spine
+  192.168.200.144: ns-spine-04 @ns_spine
+  192.168.200.151: ns-leaf-01 @ns_leaf
+  192.168.200.152: ns-leaf-02 @ns_leaf
+  192.168.200.153: ns-leaf-03 @ns_leaf
+  192.168.200.154: ns-leaf-04 @ns_leaf
+  192.168.200.155: ns-leaf-05 @ns_leaf
+  192.168.200.156: ns-leaf-06 @ns_leaf
+  192.168.200.157: ns-leaf-07 @ns_leaf
+  192.168.200.158: ns-leaf-08 @ns_leaf
   192.168.200.161: border-01 @border_leaf
   192.168.200.162: border-02 @border_leaf
 
@@ -91,11 +92,13 @@ devices:
   192.168.200.193: oobm-tor-03 @oob_tor
   192.168.200.194: oobm-tor-04 @oob_tor
 
+  # Optional managed device in cl-auto-18: the Cumulus VX firewall simulator.
+  # 192.168.200.211: external-fw-01 @external_fw
+
 # =============================================================================
 # ENDPOINT HOSTS - extra hostnames/patterns for topology visualization
 # =============================================================================
-# The firewalls stay out of the managed list on purpose: they are external
-# devices we do not own. They appear here only so NFA draws them as endpoints.
+# External firewalls appear as topology endpoints by default.
 endpoint_hosts:
   - "gpu-srv-*"         # GPU servers on the EW rails
   - "cpu-srv-*"         # CPU servers on the ns-leaf-05/06 pair

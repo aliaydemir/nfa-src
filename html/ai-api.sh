@@ -4665,8 +4665,9 @@ def _openai_compatible_request(provider, model, messages, base_url, max_output_t
         body = {"model": model, "messages": wire_messages}
         limit_key = 'max_completion_tokens' if 'api.openai.com' in url else 'max_tokens'
         if provider == 'nvidia':
-            if model in ('openai/openai/gpt-6.2-astra', 'nvidia/moonshotai/kimi-k3.1-pro',
-                         'nvidia/deepseek-ai/deepseek-v4.1-flash-1017'):
+            if model == 'openai/openai/gpt-6.2-astra':
+                body['reasoning_effort'] = 'xhigh'
+            elif model in ('nvidia/moonshotai/kimi-k3.1-pro', 'nvidia/deepseek-ai/deepseek-v4.1-flash-1017'):
                 body['reasoning_effort'] = 'max'
             elif model in ('aws/anthropic/bedrock-claude-opus-5-5',
                            'aws/anthropic/bedrock-claude-sonnet-5-5'):

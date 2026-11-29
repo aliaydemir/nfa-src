@@ -589,7 +589,7 @@ class AskAiApiContractTest(unittest.TestCase):
             "result_json": mock.Mock(side_effect=SystemExit), "redact_secrets": str,
         })
         profiles = {
-            astra: {"reasoning_effort": "max"}, sol: {"reasoning": {"effort": "max"}},
+            astra: {"reasoning_effort": "xhigh"}, sol: {"reasoning": {"effort": "max"}},
             opus: {"output_config": {"effort": "max"}},
             "aws/anthropic/bedrock-claude-sonnet-5-5": {"output_config": {"effort": "max"}},
             "nvidia/moonshotai/kimi-k3.1-pro": {"reasoning_effort": "max"},

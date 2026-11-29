@@ -510,7 +510,7 @@ is the default fallback. Both menus offer the same seven models in this order.
 
 | Model | Gateway model ID | Highest reasoning effort | Gateway context (tokens) |
 |-------|------------------|--------------------------|--------------------------|
-| GPT-6.2 Astra | `openai/openai/gpt-6.2-astra` | `max` | 922,000 |
+| GPT-6.2 Astra | `openai/openai/gpt-6.2-astra` | `xhigh` | 922,000 |
 | GPT-6.2 Sol | `openai/openai/gpt-6.2-sol` | `max` | 922,000 |
 | Kimi K3.1 Pro | `nvidia/moonshotai/kimi-k3.1-pro` | `max` | 1,000,000 |
 | DeepSeek V4.1 Flash 1017 | `nvidia/deepseek-ai/deepseek-v4.1-flash-1017` | `max` | 1,048,576 |

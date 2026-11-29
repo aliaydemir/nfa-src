@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""What Ask-AI sends to the model and how it gets an answer back.
+
+Each case was seen on a live fabric: sessions that flapped all day reached
+the model as "0 not established", every switch was labelled a recent reboot,
+BGP communities were masked as if they were SNMP community strings, the log
+samples were the first five device names, the command reference named NVUE
+commands that do not exist, and the hourly analysis never finished because a
+model that reasons at its highest effort ran out of output budget and time.
+"""
+
+import json
+import re
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+
+from test_ai_api_contract import PYTHON_TEXT, load_symbols
+
+OPUS = "aws/anthropic/bedrock-claude-opus-5-5"
+ASTRA = "openai/openai/gpt-6.2-astra"
+TRUNCATED = "nvidia response reached the configured output-token limit"
+
+
+def redaction():
+    """redact_secrets as the CGI defines it, with the patterns it needs."""
+    start = PYTHON_TEXT.index("_SECRET_VALUE_PATTERN = ")
+    namespace = {"re": re}
+    exec(PYTHON_TEXT[start:PYTHON_TEXT.index("def provider_is_cloud(provider):")], namespace)
+    return namespace["redact_secrets"]
+
+
+class MaskingTests(unittest.TestCase):
+    def setUp(self):
+        self.redact = redaction()
+
+    def test_bgp_communities_are_routing_data(self):
+        for line in (
+            "Extended Community: RT:73:40009 ET:8 Rmac:44:38:39:22:01:7a",
+            "      Community: 65000:100 65000:200",
+            "  Large Community: 65000:1:1",
+            "set community 65000:100 additive",
+            "neighbor swp1 send-community extended",
+            "match community CL1",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self.redact(line), line)
+
+    def test_snmp_communities_and_tokens_stay_masked(self):
+        for line in (
+            "snmp-server community s3cret ro",
+            "snmp community 65000:100",
+            "community s3cret",
+            "rocommunity s3cret default",
+            "nv set system snmp-server readonly-community s3cret access any",
+            "api token s3cret",
+            "auth-token s3cret",
+        ):
+            with self.subTest(line=line):
+                self.assertNotIn("s3cret", self.redact(line).replace("65000:100", "s3cret") if "65000" in line
+                                 else self.redact(line))
+                self.assertIn("***REDACTED***", self.redact(line))
+
+    def test_the_wording_for_a_truncated_answer_is_not_a_secret(self):
+        self.assertEqual(self.redact(TRUNCATED), TRUNCATED)
+
+
+class RequestBudgetTests(unittest.TestCase):
+    def body(self, provider, model, budget):
+        ns = load_symbols("_openai_compatible_request", "_openai_compatible_url")
+        _url, data = ns["_openai_compatible_request"](
+            provider, model, [{"role": "user", "content": "hi"}],
+            "https://inference-api.nvidia.com", budget)
+        return json.loads(data)
+
+    def test_a_model_asked_to_reason_gets_room_to_reason(self):
+        self.assertEqual(self.body("nvidia", OPUS, 1200)["max_tokens"], 1200 + 16000)
+        self.assertEqual(self.body("nvidia", ASTRA, 4096)["max_tokens"], 4096 + 16000)
+        self.assertEqual(self.body("nvidia", "openai/openai/gpt-6.2-sol", 4096)["max_output_tokens"], 4096 + 16000)
+
+    def test_other_models_keep_the_budget_they_were_given(self):
+        self.assertEqual(self.body("nvidia", "some/other-model", 1200)["max_tokens"], 1200)
+        self.assertEqual(self.body("custom", OPUS, 1200)["max_tokens"], 1200)
+
+
+class CallLoopTests(unittest.TestCase):
+    def call(self, request, deadline_seconds=30):
+        ns = load_symbols("DEFAULT_LLM_MAX_OUTPUT_TOKENS", "call_llm_sync")
+        ns.update({
+            "AI_MODEL": OPUS, "AI_FALLBACK_MODEL": "", "AI_PROVIDER": "nvidia",
+            "LLM_REQUEST_TIMEOUT": 75,
+            "_fit_messages_for_model": lambda messages, model, tokens, **kw: (messages, {"changed": False}),
+            "redact_messages_before_context_ops": lambda messages, provider=None: messages,
+            "_provider_request_once": request,
+            "_ProviderContextWindowError": type("ContextError", (RuntimeError,), {}),
+            "_context_override_for_model": lambda _model: None,
+            "_hard_bound_pinned_untrusted": lambda *args: args[0],
+            "_apply_context_fit_state": lambda *args: None,
+            "_provider_error_is_transient": lambda _error: False,
+            "redact_secrets": redaction(),
+        })
+        return ns["call_llm_sync"](
+            [{"role": "user", "content": "question"}],
+            deadline=time.monotonic() + deadline_seconds, max_output_tokens=1200)
+
+    def test_a_truncated_answer_is_retried_once_with_twice_the_budget(self):
+        budgets = []
+
+        def request(messages, model, timeout, max_output_tokens):
+            budgets.append(max_output_tokens)
+            if len(budgets) == 1:
+                raise RuntimeError(TRUNCATED)
+            return "the answer"
+
+        result = self.call(request)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["text"], "the answer")
+        self.assertEqual(budgets, [1200, 2400])
+
+    def test_truncated_twice_is_reported_in_plain_words(self):
+        result = self.call(lambda *args: (_ for _ in ()).throw(RuntimeError(TRUNCATED)))
+        self.assertFalse(result["ok"])
+        self.assertIn("output-token limit", result["error"])
+
+    def test_one_request_may_use_the_whole_deadline(self):
+        timeouts = []
+
+        def request(messages, model, timeout, max_output_tokens):
+            timeouts.append(timeout)
+            return "ok"
+
+        self.call(request, deadline_seconds=400)
+        self.assertGreater(timeouts[0], 300)
+
+
+class DeviceListTests(unittest.TestCase):
+    def listing(self, uptime):
+        ns = load_symbols("build_device_list")
+        ns["os"] = __import__("os")
+        devices = {"192.0.2.1": {"hostname": "leaf1", "role": "leaf", "ip": "192.0.2.1"}}
+        health = {"leaf1": {"status": "ok", "uptime": uptime, "release": "5.18.0"}}
+        return str(ns["build_device_list"](devices, health))
+
+    def test_weeks_of_uptime_are_not_a_recent_reboot(self):
+        for uptime in ("up-10-weeks-9-hours-45-min", "up-3-days-2-min", "up-5-hours-1-min"):
+            with self.subTest(uptime=uptime):
+                self.assertNotIn("RECENT_REBOOT", self.listing(uptime))
+
+    def test_minutes_of_uptime_are(self):
+        for uptime in ("up-12-min", "0:12:33"):
+            with self.subTest(uptime=uptime):
+                self.assertIn("RECENT_REBOOT", self.listing(uptime))
+
+
+class FabricSummaryTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.results = self.root / "nfa" / "monitor-results"
+        (self.results / "summary").mkdir(parents=True)
+        (self.root / "www").mkdir()
+        (self.root / "nfa" / "devices.yaml").write_text(
+            "defaults:\n  username: cumulus\ndevices:\n  192.0.2.1: alpha @leaf\n  192.0.2.2: zulu @leaf\n")
+
+    def write(self, name, value):
+        path = self.results / name
+        path.write_text(json.dumps(value), encoding="utf-8")
+
+    def summary(self):
+        ns = load_symbols(
+            "build_fabric_summary", "_mr_path", "_load_json_cached", "_load_json_file",
+            "_current_bgp_stats", "_bgp_neighbor_rows", "_bgp_state_established",
+            "_nonnegative_int", "_JSON_MEMO")
+        ns.update({
+            "os": __import__("os"), "NFA_DIR": str(self.root / "nfa"), "WEB_ROOT": str(self.root / "www"),
+            "build_collection_metadata": lambda devices, health: {},
+            "format_collection_metadata": lambda metadata: "",
+        })
+        return ns["build_fabric_summary"]()[0]
+
+    @staticmethod
+    def neighbor(name, **extra):
+        return dict({"neighbor_name": name, "state": "Established"}, **extra)
+
+    def test_sessions_that_flapped_are_named_worst_first(self):
+        self.write("bgp_history.json", {"current_bgp_stats": {
+            "alpha": {"total_neighbors": 2, "neighbors": [
+                self.neighbor("swp1", flaps_1h=1, flaps_24h=4), self.neighbor("swp2")]},
+            "zulu": {"total_neighbors": 2, "neighbors": [
+                self.neighbor("swp7", flaps_1h=6, flaps_24h=40),
+                self.neighbor("swp8", state="Active")]},
+        }})
+        text = self.summary()
+        self.assertIn("BGP: 4 sessions, 1 not established, 2 flapped in the last hour, 44 session flaps in 24h", text)
+        flapping = text[text.index("BGP FLAPPING SESSIONS"):]
+        self.assertLess(flapping.index("zulu → swp7: 6 in 1h, 40 in 24h"),
+                        flapping.index("alpha → swp1: 1 in 1h, 4 in 24h"))
+        self.assertNotIn("alpha → swp2", flapping.split("\n\n")[0])
+
+    def test_log_samples_come_from_the_worst_devices_and_lines(self):
+        devices = {"dev%02d" % index: {"critical": 0, "error": index} for index in range(8)}
+        devices["zulu"] = {"critical": 9, "error": 1}
+        recent = {name: ["[ERROR] routine line on " + name] for name in devices}
+        recent["zulu"] = ["[ERROR] zulu routine", "[CRITICAL] zulu bond_fw01 link down", "[ERROR] zulu other"]
+        self.write("log_summary.json", {
+            "totals": {"critical": 9, "error": 29, "warning": 0},
+            "device_counts": devices, "recent_messages": recent})
+        text = self.summary()
+        samples = text[text.index("LOG SAMPLES"):].split("\n\n")[0].splitlines()[1:]
+        self.assertEqual(samples[0].strip(), "zulu: [CRITICAL] zulu bond_fw01 link down")
+        self.assertEqual({line.split(":")[0].strip() for line in samples},
+                         {"zulu", "dev07", "dev06", "dev05", "dev04"})
+
+    def test_every_analyzer_reaches_the_model_with_its_headline_counts(self):
+        self.write("summary/flap-summary.json", {
+            "domain": "flap", "generated_at": "2026-11-29T20:00:00+00:00", "collection_status": "current",
+            "total_ports": 810, "problematic_ports": 3})
+        self.write("summary/duplicate-summary.json", {"domain": "duplicate", "confirmed_ip_active": 2,
+                                                       "details": {"nested": True}})
+        text = self.summary()
+        headlines = text[text.index("ANALYZER HEADLINES"):]
+        self.assertIn("flap: collection_status=current, total_ports=810, problematic_ports=3", headlines)
+        self.assertIn("duplicate: confirmed_ip_active=2", headlines)
+        self.assertNotIn("nested", headlines)
+
+
+class CommandReferenceTests(unittest.TestCase):
+    """The commands were run on Cumulus Linux 5.18; the old forms return an error there."""
+
+    def test_the_prompts_name_commands_that_exist(self):
+        self.assertNotRegex(PYTHON_TEXT, r"nv show router bgp neighbor")
+        self.assertNotRegex(PYTHON_TEXT, r"nv show interface (?:<port>|PORT|\{port\}) pluggable\b(?! on)")
+        for command in ("nv show vrf default router bgp neighbor", "nv show interface --view=carrier-stats",
+                        "nv show interface {port} transceiver", "nv show evpn —"):
+            with self.subTest(command=command):
+                self.assertIn(command, PYTHON_TEXT)
+
+    def test_an_established_session_that_flapped_is_not_called_healthy(self):
+        self.assertNotIn('BGP state "Established" = healthy.', PYTHON_TEXT)
+        self.assertIn("flapped in the last hour is unstable", PYTHON_TEXT)
+
+
+if __name__ == "__main__":
+    unittest.main()

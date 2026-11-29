@@ -627,7 +627,9 @@ class AskAiApiContractTest(unittest.TestCase):
                     payload = json.loads(request.data)
                     self.assertTrue(payload.pop("input" if model == sol else "messages"))
                     expected = {"model": model, **profiles[model]}
-                    budget = ns['DEFAULT_LLM_MAX_OUTPUT_TOKENS']
+                    # The cap counts reasoning as output: these models get
+                    # room to reason on top of the answer's budget.
+                    budget = ns['DEFAULT_LLM_MAX_OUTPUT_TOKENS'] + 16000
                     if model == sol:
                         expected.update(store=False, max_output_tokens=budget)
                     else:
@@ -646,10 +648,11 @@ class AskAiApiContractTest(unittest.TestCase):
                     endpoint = "responses" if is_responses else "chat/completions"
                     self.assertEqual(request.full_url, "https://gateway.invalid/proxy/" + endpoint)
                     body = {"model": model, **effort}
+                    limit = 256 + (16000 if effort else 0)
                     if is_responses:
-                        body.update(input=messages, store=False, max_output_tokens=256)
+                        body.update(input=messages, store=False, max_output_tokens=limit)
                     else:
-                        body.update(messages=messages, max_tokens=256)
+                        body.update(messages=messages, max_tokens=limit)
                     self.assertEqual(json.loads(request.data), body)
 
     def test_provider_change_clears_omitted_secondary_models_in_older_save_requests(self):

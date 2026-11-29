@@ -1,0 +1,120 @@
+"""A switch provisioned by LLDPq stays provisioned after the move to NFA.
+
+Runs the real discovery probe from provision-api.sh. The marker checks of that
+probe are executed in a local shell against temporary files that stand in for
+the switch's /etc; no SSH, ping or live device is used.
+"""
+import contextlib
+import shlex
+import subprocess
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from unittest import mock
+
+from nfa.test_dhcp_multi_pool import ApiFixture, extract_source
+
+SWITCH = '192.0.2.10'
+
+
+class LldpqMarkerTests(ApiFixture):
+    def setUp(self):
+        super().setUp()
+        self.switch_etc = self.root / 'switch-etc'
+        self.switch_etc.mkdir()
+        self.commands = []
+
+        @contextlib.contextmanager
+        def authorize(device):
+            yield device
+
+        self.api.update({
+            'ThreadPoolExecutor': ThreadPoolExecutor, 'as_completed': as_completed,
+            'shlex': shlex, 'DISCOVERY_RANGE': '', 'NFA_USER': 'collector',
+            'BASE_STATE_FILE': str(self.switch_etc / 'nfa-base-config.sha256'),
+            'LEGACY_BASE_MARKER': str(self.switch_etc / 'nfa-base-deployed'),
+            'ZTP_STATE_FILE': str(self.switch_etc / 'nfa-ztp-disabled'),
+            'HOSTNAME_STATE_FILE': str(self.switch_etc / 'nfa-hostname-target'),
+            'FILE_DEPLOY_MAP': {'base': ('unused',)},
+            'DISCOVERY_CACHE_FILE': str(self.web_root / 'discovery.json'),
+            'read_nfa_conf_key': lambda key, default='': SWITCH if key == 'DISCOVERY_RANGE' else 'true',
+            'load_canonical_inventory_bindings': lambda: [{
+                'hostname': 'leaf-01', 'ip': SWITCH, 'mac': '-', 'role': 'leaf',
+                'dhcp': True, 'inv_status': 'active'}],
+            'base_config_manifest': lambda files: (['base'], 'manifest'),
+            'evaluate_device_identity': lambda *args: (True, ''),
+            'canonical_device_mutation': authorize,
+            'remote_identity_guard_shell': lambda *args: 'true',
+            '_deploy_to_device': mock.Mock(return_value={'success': True}),
+        })
+        for name in ('normalize_identity_mac', 'run_subnet_scan'):
+            exec(extract_source(name), self.api)
+
+    def marker_output(self, probe):
+        """Evaluate the probe's marker checks the way the switch would."""
+        start = probe.index('; ', probe.index('NFA_BASE_HASH')) + 2
+        checks = probe[start:probe.index("printf 'NFA_HOSTNAME")]
+        checks = checks.replace('/etc/lldpq-', f'{self.switch_etc}/lldpq-')
+        return self.real_run(['bash', '-c', checks], capture_output=True,
+                             text=True, check=True).stdout
+
+    def scan(self):
+        self.real_run = subprocess.run
+
+        def fake_run(command, **kwargs):
+            self.commands.append(command)
+            if command[0] == 'ping' or command[:2] == ['ip', 'neigh'] \
+                    or command[:3] == ['ip', '-6', 'neigh']:
+                return subprocess.CompletedProcess(command, 1, '', '')
+            if 'ssh' in command:
+                reply = ('NFA_OK\nNFA_SERIAL=SERIAL1\nNFA_MGMT_MAC=aa:bb:cc:dd:ee:10\n'
+                         'NFA_HOSTNAME=leaf-01\n')
+                if 'NFA_OK' in command[-1]:
+                    reply += self.marker_output(command[-1])
+                return subprocess.CompletedProcess(command, 0, reply, '')
+            raise AssertionError(command)
+
+        with mock.patch('subprocess.run', side_effect=fake_run), \
+                mock.patch('socket.create_connection', side_effect=OSError('blocked')):
+            result = self.api['run_subnet_scan'](apply_post_provision=True)
+        return result['entries'][0]
+
+    def ztp_disable_commands(self):
+        return [command for command in self.commands
+                if 'ssh' in command and 'sudo ztp -d' in command[-1]]
+
+    def test_unprovisioned_switch_still_gets_base_config_and_ztp_disable(self):
+        entry = self.scan()
+        self.assertFalse(entry['legacy_base'])
+        self.assertFalse(entry['ztp_disabled'])
+        self.api['_deploy_to_device'].assert_called_once()
+        self.assertEqual(len(self.ztp_disable_commands()), 1)
+
+    def test_lldpq_markers_count_as_completed(self):
+        for base_marker in ('lldpq-base-config.sha256', 'lldpq-base-deployed'):
+            with self.subTest(base_marker=base_marker):
+                (self.switch_etc / base_marker).write_text('')
+                (self.switch_etc / 'lldpq-ztp-disabled').write_text('disabled\n')
+                self.commands.clear()
+                entry = self.scan()
+                self.assertTrue(entry['legacy_base'])
+                self.assertTrue(entry['ztp_disabled'])
+                self.assertEqual(entry['post_provision'], 'already')
+                self.api['_deploy_to_device'].assert_not_called()
+                self.assertEqual(self.ztp_disable_commands(), [])
+                (self.switch_etc / base_marker).unlink()
+
+    def test_each_lldpq_marker_covers_only_its_own_action(self):
+        (self.switch_etc / 'lldpq-ztp-disabled').write_text('disabled\n')
+        entry = self.scan()
+        self.assertFalse(entry['legacy_base'])
+        self.assertTrue(entry['ztp_disabled'])
+        self.api['_deploy_to_device'].assert_called_once()
+        self.assertEqual(self.ztp_disable_commands(), [])
+
+    def test_nfa_markers_are_still_recognised(self):
+        (self.switch_etc / 'nfa-base-deployed').write_text('')
+        (self.switch_etc / 'nfa-ztp-disabled').write_text('disabled\n')
+        entry = self.scan()
+        self.assertTrue(entry['legacy_base'])
+        self.assertTrue(entry['ztp_disabled'])
+        self.api['_deploy_to_device'].assert_not_called()
+        self.assertEqual(self.ztp_disable_commands(), [])

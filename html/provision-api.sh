@@ -2846,8 +2846,14 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None):
                  "printf 'NFA_SERIAL=%s\\n' \"$(sudo dmidecode -s system-serial-number 2>/dev/null | head -1)\"; "
                  "printf 'NFA_MGMT_MAC=%s\\n' \"$(cat /sys/class/net/eth0/address 2>/dev/null | head -1)\"; "
                  f"printf 'NFA_BASE_HASH=%s\\n' \"$(sudo head -n 1 {shlex.quote(BASE_STATE_FILE)} 2>/dev/null || true)\"; "
-                 f"test -f {LEGACY_BASE_MARKER} && echo NFA_LEGACY_BASE=1 || echo NFA_LEGACY_BASE=0; "
-                 f"test -f {ZTP_STATE_FILE} && echo NFA_ZTP_DISABLED=1 || echo NFA_ZTP_DISABLED=0; "
+                 # A switch provisioned by LLDPq carries /etc/lldpq-* markers
+                 # instead. They count as completed, so the first Scan after
+                 # moving to NFA is not a rollout across the whole fabric.
+                 f"{{ test -f {LEGACY_BASE_MARKER} || test -f /etc/lldpq-base-config.sha256 "
+                 f"|| test -f /etc/lldpq-base-deployed; }} "
+                 "&& echo NFA_LEGACY_BASE=1 || echo NFA_LEGACY_BASE=0; "
+                 f"{{ test -f {ZTP_STATE_FILE} || test -f /etc/lldpq-ztp-disabled; }} "
+                 "&& echo NFA_ZTP_DISABLED=1 || echo NFA_ZTP_DISABLED=0; "
                  "printf 'NFA_HOSTNAME=%s\\n' \"$(hostname)\""],
                 capture_output=True, text=True, timeout=10
             )

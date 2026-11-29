@@ -3032,6 +3032,12 @@ not silently rolled out by discovery; deploy it explicitly from **Base
 Config**. Failed or unverifiable work stays visible for retry rather than
 being marked complete.
 
+Switches that LLDPq provisioned carry `/etc/lldpq-base-config.sha256`,
+`/etc/lldpq-base-deployed` and `/etc/lldpq-ztp-disabled` instead. Discovery
+treats them as completed, so the first **Scan** after a move to NFA does not
+redeploy Base Config or disable ZTP again on those switches. Deploy from
+**Base Config** to replace the LLDPq shell files with the NFA ones.
+
 ### Inventory Tab
 
 Inventory tracks planned and active device state, including hostname, MAC,

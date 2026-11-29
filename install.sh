@@ -4403,6 +4403,30 @@ commit_update_rollback() {
         echo "  [!] Completed update rollback snapshot could not be removed: $completed_rollback_dir" >&2
 }
 
+# The install tree is its own small Git repository that records configuration
+# history. The nightly cron commit uses "git add -A", so collection output
+# has to stay ignored after every install and update.
+runtime_gitignore() {
+    cat << 'EOF'
+# Output directories (dynamic, changes frequently)
+lldp-results/
+monitor-results/
+
+# Data retained by a previous 'uninstall.sh --keep-data' (can be huge)
+uninstall-kept-data/
+
+# Temporary and backup files
+*.log
+*.tmp
+*.pid
+*.bak
+
+# Python cache
+__pycache__/
+*.pyc
+EOF
+}
+
 restore_preserved_runtime_data() {
     local preserve_dir="${_DATA_PRESERVE:-}"
     local runtime_dir restore_failed=false
@@ -5380,6 +5404,16 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
             exit 1
         }
         echo "  Git history preserved"
+        # The tree is removed and recopied below; .gitignore is not part of
+        # the packaged files and has to come back with the history.
+        if [[ -f "$NFA_INSTALL_DIR/.gitignore" ]]; then
+            sudo cp -a "$NFA_INSTALL_DIR/.gitignore" "$_preserved_dir/dot-gitignore" || {
+                echo "[!] Could not preserve .gitignore; update was not started" >&2
+                sudo rm -rf "$_preserved_dir" 2>/dev/null || true
+                _preserved_dir=""
+                exit 1
+            }
+        fi
     fi
 
     # Preserve runtime data across the rm+recopy (ALWAYS — independent of the optional
@@ -5976,6 +6010,12 @@ sudo chmod 644 "$NFA_INSTALL_DIR/telemetry/config/"*.yaml 2>/dev/null || true
 if [[ -n "$_preserved_dir" ]] && [[ -d "$_preserved_dir/dot-git" ]]; then
     sudo cp -r "$_preserved_dir/dot-git" "$NFA_INSTALL_DIR/.git"
     echo "    • .git history restored"
+    # An install that already lost the file gets the packaged default back.
+    if [[ -f "$_preserved_dir/dot-gitignore" ]]; then
+        sudo cp -a "$_preserved_dir/dot-gitignore" "$NFA_INSTALL_DIR/.gitignore"
+    else
+        runtime_gitignore | sudo tee "$NFA_INSTALL_DIR/.gitignore" > /dev/null
+    fi
 fi
 
 # Clean up preserved temp dir
@@ -7015,24 +7055,7 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
     cd "$NFA_INSTALL_DIR"
 
     # Create .gitignore
-    cat > .gitignore << 'EOF'
-# Output directories (dynamic, changes frequently)
-lldp-results/
-monitor-results/
-
-# Data retained by a previous 'uninstall.sh --keep-data' (can be huge)
-uninstall-kept-data/
-
-# Temporary and backup files
-*.log
-*.tmp
-*.pid
-*.bak
-
-# Python cache
-__pycache__/
-*.pyc
-EOF
+    runtime_gitignore > .gitignore
 
     # Configure git user if not set (required for commits)
     if ! git config --global user.name >/dev/null 2>&1; then

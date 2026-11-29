@@ -100,11 +100,19 @@ def publish_events(result_dir, domain, new_events, cap=EVENTS_CAP, now=None):
             with open(path, encoding="utf-8") as handle:
                 payload = json.load(handle)
             existing = payload.get("events") if isinstance(payload, dict) else None
-            if isinstance(payload, dict):
+            if isinstance(payload, dict) and "dropped_through" in payload:
                 try:
                     dropped_through = int(payload.get("dropped_through") or 0)
                 except (TypeError, ValueError):
                     dropped_through = 0
+            elif isinstance(existing, list) and len(existing) >= max(1, int(cap)):
+                # A full file written before the mark existed has already
+                # lost its older events; they ended before its oldest one.
+                stamps = [event.get("ts") for event in existing
+                          if isinstance(event, dict)
+                          and isinstance(event.get("ts"), int)]
+                if stamps:
+                    dropped_through = min(stamps) - 1
         except OSError:
             existing = None
         except ValueError as e:

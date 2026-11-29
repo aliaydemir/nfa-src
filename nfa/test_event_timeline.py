@@ -92,6 +92,17 @@ class PublishEventsTests(unittest.TestCase):
             analysis_events.publish_events(tmp, "log", [_event(later)], cap=4, now=later)
             self.assertEqual(self._read(tmp, "log")["dropped_through"], 0)
 
+    def test_full_file_from_before_the_mark_is_known_to_be_cut(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "events" / "flap.json"
+            path.parent.mkdir()
+            path.write_text(json.dumps({
+                "version": 1, "domain": "flap", "updated_at": self.NOW,
+                "events": [_event(self.NOW - 40 + i) for i in range(4)],
+            }))
+            analysis_events.publish_events(tmp, "flap", [], cap=4, now=self.NOW)
+            self.assertEqual(self._read(tmp)["dropped_through"], self.NOW - 41)
+
     def test_never_raises(self):
         with tempfile.TemporaryDirectory() as tmp:
             blocker = Path(tmp) / "blocker"

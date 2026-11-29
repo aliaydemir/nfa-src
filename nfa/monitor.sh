@@ -3426,7 +3426,10 @@ EOF
         if [ -n "$_evpn_tmp" ]; then
             if _nfa_run_bounded sudo vtysh -c "show bgp l2vpn evpn" \
                     > "$_evpn_tmp" 2>/dev/null; then
+                # The header legend ("EVPN type-2 prefix: [2]:[EthTag]:...")
+                # carries the same markers as a route line.
                 awk '\''
+                    /^EVPN type-/ { next }
                     index($0, "[2]:") { type2++ }
                     index($0, "[5]:") { type5++ }
                     END {
@@ -4459,11 +4462,19 @@ EOF
         # Authentication and security logs
         echo "AUTH_SECURITY_LOGS:"
         if _nfa_run_bounded systemctl is-active --quiet systemd-journald 2>/dev/null; then
-            _source_output=$(_nfa_run_bounded sudo journalctl --since="2 hours ago" --grep="FAIL|ERROR|INVALID|DENIED|ATTACK|authentication|unauthorized" --no-pager --lines=50 2>/dev/null)
+            # Only the programs that log logins. Across the whole journal the
+            # newest matches were daemon errors and the trail of this
+            # collection, and a pattern with upper-case letters is matched
+            # case-sensitively, so "Failed password" and "Invalid user" never
+            # matched at all. Newest first, so the limit that follows the
+            # noise filter keeps the latest lines; tac restores the order.
+            _source_output=$(_nfa_run_bounded sudo journalctl --since="2 hours ago" -t sshd -t sudo -t su -t login --grep="fail|invalid|denied|unauthorized|incorrect|not in sudoers|illegal|maximum authentication" --no-pager --reverse --lines=300 2>/dev/null)
             _source_status=$?
+            # journalctl --grep exits 1 with this line when nothing matched.
+            if [ "$_source_output" = "-- No entries --" ]; then _source_status=0; fi
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status AUTH OK
-                printf "%s\n" "$_source_output" | grep -v -E "(journalctl|monitor\.sh|--since|--grep|swp|bond|vlan|carrier|link|vtysh|sudo.*authentication.*grantor=pam_permit|USER_AUTH.*res=success)" || echo "No recent auth issues"
+                printf "%s\n" "$_source_output" | grep -v -E "(journalctl|monitor\.sh|-- No entries --|--since|--grep|swp|bond|vlan|carrier|link|vtysh|sudo.*authentication.*grantor=pam_permit|USER_AUTH.*res=success)" | head -n 50 | tac | grep . || echo "No recent auth issues"
             else
                 _nfa_log_status AUTH ERROR
             fi

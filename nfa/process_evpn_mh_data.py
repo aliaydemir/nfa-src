@@ -364,20 +364,23 @@ def correlate_snapshots(
     for esi, attachments in sorted(grouped.items()):
         attachments.sort(key=lambda item: item["hostname"].lower())
         orphan = len(attachments) == 1
-        collision = len(attachments) > 2
+        # An Ethernet Segment may be attached to more than two switches
+        # (the two-switch limit applies to Spectrum A1 only), so its size is
+        # no fault; exactly one of its active PEs must be the DF.
+        many_pes = len(attachments) > 2
         bypass_active = any(item["bypass_active"] for item in attachments)
         inconsistent = any(item["inconsistent"] for item in attachments)
         all_oper = all(item["oper_up"] for item in attachments)
         all_remote = len(attachments) >= 2 and all(
-            item["remote"] for item in attachments[:2]
+            item["remote"] for item in attachments
         )
-        df_count = sum(bool(item["df"]) for item in attachments[:2])
+        df_count = sum(bool(item["df"]) for item in attachments)
         dual_df_conflict = (
-            len(attachments) == 2 and all_oper and all_remote
-            and df_count == 2 and not bypass_active
+            len(attachments) >= 2 and all_oper and all_remote
+            and df_count >= 2 and not bypass_active
         )
         no_df_conflict = (
-            len(attachments) == 2 and all_oper and all_remote
+            len(attachments) >= 2 and all_oper and all_remote
             and df_count == 0 and not bypass_active
         )
         lacp_degraded = any(
@@ -398,7 +401,7 @@ def correlate_snapshots(
             or any(not item["bgp_present"] for item in attachments)
         )
 
-        if collision or inconsistent or dual_df_conflict or no_df_conflict:
+        if inconsistent or dual_df_conflict or no_df_conflict:
             status = "critical"
         elif bypass_active:
             status = "bypass"
@@ -414,12 +417,13 @@ def correlate_snapshots(
             status = "healthy"
 
         reasons: List[str] = []
-        if collision:
-            reasons.append(f"ESI present on {len(attachments)} local PEs")
         if inconsistent:
             reasons.append("BGP reports inconsistent VNI state")
         if dual_df_conflict:
-            reasons.append("both active remote PEs are DF")
+            reasons.append(
+                "both active remote PEs are DF" if len(attachments) == 2
+                else f"{df_count} active PEs are DF"
+            )
         if no_df_conflict:
             reasons.append("no active PE is DF")
         if bypass_active:
@@ -442,6 +446,12 @@ def correlate_snapshots(
             )
         if not reasons:
             reasons.append("operational and synchronized")
+        if many_pes:
+            # The table has two device columns; name the whole group here.
+            reasons.append("segment on %d PEs: %s" % (
+                len(attachments),
+                ", ".join(item["hostname"] for item in attachments),
+            ))
 
         rows.append({
             "esi": esi,
@@ -773,7 +783,7 @@ tr.status-inactive {{ border-left-color:#777; }} tr.status-critical {{ border-le
    <li><b>Bypass:</b> LACP bypass is actively forwarding. Dual DF is expected because Type-1/Type-4 and DF filtering are withdrawn.</li>
    <li><b>Inactive:</b> one or more local ES bonds are down or not operational.</li>
    <li><b>Warning:</b> orphan ESI, missing remote ES, unsynchronized LACP, VNI mismatch or missing BGP ES state.</li>
-   <li><b>Critical:</b> BGP inconsistent VNI, ESI collision, or dual/no DF while both remote PEs are active and bypass is not active.</li>
+   <li><b>Critical:</b> BGP inconsistent VNI, or dual/no DF while every remote PE is active and bypass is not active.</li>
  </ul></div></div>
 </div>
 <script>
@@ -921,7 +931,7 @@ function downloadCSV(){{
   const headers=['Device','Peer Device','Local Bond','Peer Bond','ESI','Endpoint','DF Local / Peer','LACP Local / Peer','VNI','Status'];
   const lines=[headers];
   document.querySelectorAll('tr.mh-row').forEach(row=>{{
-    if(row.style.display==='none'||!visibleByLifecycle(row))return;
+    if(row.style.display==='none'||row.classList.contains('tf-hidden')||!visibleByLifecycle(row))return;
     lines.push(Array.from(row.cells).map(cell=>(window.NFAP2P?.canonicalText(cell)||cell.textContent).trim()));
   }});
   const csv=lines.map(line=>line.map(v=>`"${{String(v).replace(/"/g,'""')}}"`).join(',')).join('\\n');

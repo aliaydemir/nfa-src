@@ -478,6 +478,15 @@ class WiringContractTests(unittest.TestCase):
         cls.nginx = (ROOT / "etc/nginx/sites-available/nfa").read_text(
             encoding="utf-8")
 
+    def test_guard_flags_a_report_when_the_pipeline_has_stopped(self):
+        # Without a "collecting" or "stale" marker an old report looked
+        # current for as long as the pipeline stayed down.
+        self.assertIn("function pipelineOverdueSeconds(state)", self.guard)
+        self.assertIn("manifest.max_age_seconds", self.guard)
+        self.assertIn("status = 'outdated';", self.guard)
+        self.assertIn("this report is not current", self.guard)
+        self.assertIn("manifestResponse.headers.get('Date')", self.guard)
+
     def test_monitor_scope_and_invocations(self):
         self.assertIn(
             "all|bgp|evpn-mh|duplicate|flap|optical|ber|pfc-ecn|hardware|logs"

@@ -138,6 +138,26 @@ class EvpnMhAnalyzerTests(unittest.TestCase):
         self.assertTrue(rows[0]["bypass_active"])
         self.assertIn("LACP bypass active", rows[0]["reason"])
 
+    def test_a_segment_on_three_switches_is_not_a_fault(self):
+        # More than two PEs per Ethernet Segment is supported (the limit of
+        # two applies to Spectrum A1); it used to be reported as critical.
+        rows = correlate_snapshots({
+            "leaf-06": snapshot("leaf-06", df=True),
+            "leaf-07": snapshot("leaf-07", df=False),
+            "leaf-08": snapshot("leaf-08", df=False),
+        })
+        self.assertEqual(rows[0]["status"], "healthy")
+        self.assertIn("segment on 3 PEs: leaf-06, leaf-07, leaf-08", rows[0]["reason"])
+
+    def test_two_designated_forwarders_among_three_switches_is_critical(self):
+        rows = correlate_snapshots({
+            "leaf-06": snapshot("leaf-06", df=True),
+            "leaf-07": snapshot("leaf-07", df=False),
+            "leaf-08": snapshot("leaf-08", df=True),
+        })
+        self.assertEqual(rows[0]["status"], "critical")
+        self.assertIn("2 active PEs are DF", rows[0]["reason"])
+
     def test_active_remote_dual_df_without_bypass_is_critical(self):
         rows = correlate_snapshots({
             "tan-leaf-06": snapshot("tan-leaf-06", df=True),

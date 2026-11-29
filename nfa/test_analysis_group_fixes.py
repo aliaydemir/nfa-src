@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Analysis pages: results that did not match the fabric.
+
+BGP summary lines that were misread, a small routing table that could lose
+everything without an alarm, counters that included a header line, exports
+that ignored the column filter, an auth log query that matched no login
+failure, and empty states that read as "healthy".
+"""
+
+import json
+import os
+import re
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "nfa"))
+
+from bgp_analyzer import BGPAnalyzer, BGPHealth, BGPState  # noqa: E402
+import process_routes_data as routes  # noqa: E402
+
+MONITOR = (ROOT / "nfa/monitor.sh").read_text(encoding="utf-8")
+
+SUMMARY = """
+IPv4 Unicast Summary:
+BGP router identifier 10.0.0.1, local AS number 65001 vrf-id 0
+
+Neighbor        V         AS MsgRcvd MsgSent   TblVer  InQ OutQ  Up/Down State/PfxRcd   PfxSnt Desc
+swp1            4      65002     100     100        0    0    0 01:02:03            5        5 leaf01
+swp2            4      65003       0       0        0    0    0 10:00:00 Idle (Admin)        0 fw-maintenance
+swp3            4      65004      40      40        0    0    0 00:20:00 Idle (PfxCt)        0 tenant-rtr
+*10.1.1.9       4      65005     100     100        0    0    0 01:02:03            7        7 dyn-peer
+"""
+
+
+class BgpSummaryParsingTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.analyzer = BGPAnalyzer(self.tmp.name)
+        self.neighbors = {n.neighbor_name: n for n in self.analyzer.parse_bgp_output(SUMMARY)}
+
+    def test_admin_shutdown_is_read_as_such(self):
+        shut = self.neighbors["swp2"]
+        self.assertEqual(shut.state, BGPState.IDLE)
+        self.assertTrue(shut.admin_down)
+        self.assertEqual(shut.description, "fw-maintenance")
+        self.assertEqual(shut.prefixes_sent, 0)
+
+    def test_a_session_shut_on_purpose_is_not_a_critical_outage(self):
+        # Down for ten hours, far past the five minute limit.
+        self.assertEqual(self.analyzer.assess_neighbor_health(self.neighbors["swp2"]),
+                         BGPHealth.WARNING)
+
+    def test_other_idle_reasons_keep_the_description_intact(self):
+        limited = self.neighbors["swp3"]
+        self.assertFalse(limited.admin_down)
+        self.assertEqual(limited.description, "tenant-rtr")
+        self.assertEqual(self.analyzer.assess_neighbor_health(limited), BGPHealth.CRITICAL)
+
+    def test_dynamic_neighbor_is_named_as_the_json_summary_names_it(self):
+        self.assertIn("10.1.1.9", self.neighbors)
+        self.assertNotIn("*10.1.1.9", self.neighbors)
+        self.assertEqual(self.neighbors["10.1.1.9"].prefixes_received, 7)
+
+
+class SmallRouteTableTests(unittest.TestCase):
+    def snapshot(self, tmp, bgp_routes, epoch):
+        tables = Path(tmp) / "monitor-results" / "fabric-tables"
+        tables.mkdir(parents=True, exist_ok=True)
+        connected = [{"prefix": "10.99.%d.0/29" % i, "nexthop": "", "interface": "vlan%d" % i,
+                      "protocol": "kernel", "metric": ""} for i in range(4)]
+        learned = [{"prefix": "10.%d.0.0/24" % i, "nexthop": "10.0.0.1", "interface": "swp1",
+                    "protocol": "bgp", "metric": "20"} for i in range(bgp_routes)]
+        (tables / "Border1.json").write_text(json.dumps({
+            "arp": [], "routes": {"default": connected + learned},
+            "_collection": {"status": "current", "error": None,
+                            "last_success": datetime.fromtimestamp(
+                                epoch, tz=timezone.utc).isoformat()},
+        }))
+        stamp = datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        (tables / "summary.json").write_text(json.dumps({"timestamp": stamp}))
+
+    def run_analyzer(self, tmp, now):
+        analyzer = routes.RoutesAnalyzer(os.path.join(tmp, "monitor-results"), now=now)
+        analyzer.managed_devices = ["Border1"]
+        analyzer.analyze()
+        analyzer.export_html(os.path.join(tmp, "monitor-results", "routes-analysis.html"))
+        analyzer.save_state()
+        return analyzer
+
+    def test_a_table_under_the_floor_alarms_when_all_bgp_routes_go(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.snapshot(tmp, 34, 2_000_000_000)          # 38 routes: under the floor of 50
+            self.assertEqual(self.run_analyzer(tmp, 2_000_000_000)
+                             .summary_counts()["route_drops_24h"], 0)
+            self.snapshot(tmp, 0, 2_000_000_600)           # only the connected routes remain
+            second = self.run_analyzer(tmp, 2_000_000_600)
+            self.assertEqual(second.summary_counts()["route_drops_24h"], 1)
+            (row,) = [row for row in second.rows if row["vrf"] == "default"]
+            self.assertEqual(row["severity"], "critical")
+            self.assertIn("all BGP routes lost (34 → 0", row["note"])
+
+    def test_a_small_table_that_loses_some_routes_stays_quiet(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.snapshot(tmp, 34, 2_000_000_000)
+            self.run_analyzer(tmp, 2_000_000_000)
+            self.snapshot(tmp, 20, 2_000_000_600)
+            second = self.run_analyzer(tmp, 2_000_000_600)
+            self.assertEqual(second.summary_counts()["route_drops_24h"], 0)
+
+
+class CollectorTests(unittest.TestCase):
+    def test_evpn_route_counts_skip_the_output_legend(self):
+        # "EVPN type-2 prefix: [2]:[EthTag]:..." has the marker of a route line.
+        block = MONITOR[MONITOR.index('echo "=== EVPN TYPE COUNTS ==="'):]
+        block = block[:block.index("__NFA_EVPN_ROUTE_COUNT__:5")]
+        self.assertIn("/^EVPN type-/ { next }", block)
+        self.assertLess(block.index("/^EVPN type-/ { next }"), block.index('index($0, "[2]:")'))
+
+    def auth_query(self):
+        start = MONITOR.index('echo "AUTH_SECURITY_LOGS:"')
+        return MONITOR[start:MONITOR.index("_nfa_log_status AUTH ERROR", start)]
+
+    def test_auth_log_query_can_match_a_failed_login(self):
+        query = self.auth_query()
+        pattern = re.search(r'--grep="([^"]+)"', query).group(1)
+        # journalctl matches case-insensitively only when the pattern has no
+        # upper-case letter.
+        self.assertEqual(pattern, pattern.lower())
+        for line in ("Failed password for invalid user admin from 192.0.2.9 port 4022 ssh2",
+                     "Invalid user oracle from 192.0.2.9 port 4022",
+                     "pam_unix(sshd:auth): authentication failure; logname= uid=0",
+                     "cumulus : 3 incorrect password attempts ; TTY=pts/0"):
+            with self.subTest(line=line):
+                self.assertRegex(line.lower(), pattern)
+
+    def test_auth_log_query_reads_login_programs_only(self):
+        query = self.auth_query()
+        self.assertIn("-t sshd -t sudo -t su -t login", query)
+        # An empty match is not a collection error.
+        self.assertIn('if [ "$_source_output" = "-- No entries --" ]; then _source_status=0; fi', query)
+        # The limit follows the noise filter, newest lines first.
+        self.assertIn("--reverse --lines=300", query)
+        self.assertRegex(query, r'res=success\)" \| head -n 50 \| tac')
+
+
+class DiscoveryProbeTests(unittest.TestCase):
+    def test_ssh_port_probe_finishes_the_identification_exchange(self):
+        # A bare connect/close is logged by sshd as an error on every switch.
+        source = (ROOT / "html/provision-api.sh").read_text(encoding="utf-8")
+        self.assertEqual(source.count("conn.sendall(b'SSH-2.0-NFA_probe\\r\\n')"), 2)
+        self.assertNotRegex(source, r"with socket\.create_connection\(\(ip, 22\), timeout=0\.75\):\n")
+
+
+class PageExportAndEmptyStateTests(unittest.TestCase):
+    def test_bgp_csv_leaves_out_rows_hidden_by_a_column_filter(self):
+        source = (ROOT / "nfa/bgp_analyzer.py").read_text(encoding="utf-8")
+        self.assertIn("row.style.display !== 'none' && !row.classList.contains('tf-hidden')", source)
+        self.assertIn("tbody.querySelector('tr.tf-hidden') !== null", source)
+
+    def test_evpn_mh_csv_leaves_out_rows_hidden_by_a_column_filter(self):
+        source = (ROOT / "nfa/process_evpn_mh_data.py").read_text(encoding="utf-8")
+        self.assertIn("row.classList.contains('tf-hidden')||!visibleByLifecycle(row)", source)
+
+    def test_predictive_load_failure_is_not_shown_as_no_risk(self):
+        page = (ROOT / "html/predictive.html").read_text(encoding="utf-8")
+        self.assertIn("trEmpty.className = loadFailed ? 'empty-row' : 'empty-row ok';", page)
+        self.assertIn("Predictive results could not be loaded", page)
+
+    def test_transceiver_empty_state_says_how_the_inventory_is_collected(self):
+        page = (ROOT / "html/transceiver.html").read_text(encoding="utf-8")
+        self.assertNotIn("will be available after the next monitor run", page)
+        self.assertIn("starts the scan with Run Analysis", page)
+
+
+if __name__ == "__main__":
+    unittest.main()

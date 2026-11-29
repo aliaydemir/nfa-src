@@ -59,7 +59,8 @@ EVENTS_MAX = 2000
 ROUTES_SCAN_MAX_AGE_MINUTES = 30
 
 # Sudden-drop policy: only meaningful tables (>= floor) alarm, and only on a
-# loss of at least the given fraction between two consecutive samples.
+# loss of at least the given fraction between two consecutive samples. A table
+# of any size alarms when its BGP routes fall to zero.
 DROP_MIN_ROUTES = 50
 DROP_FRACTION = 0.2
 
@@ -267,12 +268,24 @@ class RoutesAnalyzer:
                 # scan freezes both sides, and re-comparing the frozen
                 # snapshot against the frozen pre-drop sample would re-record
                 # the same event on every run.
+                prev_bgp = prev_metrics.get("bgp") if prev_metrics else None
                 if (new_sample and prev_total is not None
                         and prev_total >= DROP_MIN_ROUTES
                         and metrics["total"] < prev_total * (1 - DROP_FRACTION)):
                     severity = "critical"
                     note = "route count dropped %d → %d" % (
                         prev_total, metrics["total"])
+                    self._record_event(host, vrf, "route-drop",
+                                       prev_total, metrics["total"])
+                # A table below the floor (a border VRF, a spine) can still
+                # lose everything it learned: connected routes stay, so the
+                # total never falls far enough for the fraction rule.
+                elif (new_sample and prev_total is not None
+                        and isinstance(prev_bgp, (int, float)) and prev_bgp >= 1
+                        and metrics["bgp"] == 0):
+                    severity = "critical"
+                    note = "all BGP routes lost (%d → 0, total %d → %d)" % (
+                        prev_bgp, prev_total, metrics["total"])
                     self._record_event(host, vrf, "route-drop",
                                        prev_total, metrics["total"])
                 self.rows.append({

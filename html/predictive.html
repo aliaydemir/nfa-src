@@ -586,16 +586,22 @@
                 currentSortDir = dir;
             }
 
+            // True when the export could not be read: nothing was scored, which
+            // is not the same as nothing being at risk.
+            var loadFailed = false;
+
             function buildTableRows() {
                 var tbody = document.getElementById('risk-tbody');
                 tbody.textContent = '';
 
                 if (allRows.length === 0) {
                     var trEmpty = document.createElement('tr');
-                    trEmpty.className = 'empty-row ok';
+                    trEmpty.className = loadFailed ? 'empty-row' : 'empty-row ok';
                     var tdEmpty = document.createElement('td');
                     tdEmpty.colSpan = 10;
-                    tdEmpty.textContent = 'No predictive warnings or critical risks detected in the latest snapshot.';
+                    tdEmpty.textContent = loadFailed
+                        ? 'Predictive results could not be loaded; no risk assessment is available.'
+                        : 'No predictive warnings or critical risks detected in the latest snapshot.';
                     trEmpty.appendChild(tdEmpty);
                     tbody.appendChild(trEmpty);
                     updateVisibleCount();
@@ -857,8 +863,13 @@
                         Object.keys(bf).length + ' families (' + (data.elapsed_ms || 0) + ' ms).';
 
                     allRows = Array.isArray(data.rows) ? data.rows : [];
+                    loadFailed = false;
                     buildTableRows();
                 } catch (err) {
+                    loadFailed = true;
+                    document.querySelectorAll('.metric[id^="kpi-"]').forEach(function (el) {
+                        el.textContent = '\u2014';
+                    });
                     metaEl.textContent = 'Predictive output unavailable yet — run monitor.sh to generate export/predictive.json (' + (err && err.message ? err.message : 'error') + ')';
                     allRows = [];
                     buildTableRows();

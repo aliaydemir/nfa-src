@@ -87,9 +87,32 @@
             var manifestResponse = await fetch(noCacheUrl('/monitor-results/.nfa-current.json'), {
                 cache: 'no-store'
             });
-            if (manifestResponse.ok) manifest = await manifestResponse.json();
+            if (manifestResponse.ok) {
+                manifest = await manifestResponse.json();
+                // The server clock, so a wrong browser clock cannot age a report.
+                var serverDate = Date.parse(manifestResponse.headers.get('Date') || '');
+                if (Number.isFinite(serverDate)) observedAt = serverDate / 1000;
+            }
         } catch (error) {}
         return { marker: marker, manifest: manifest, observedAt: observedAt };
+    }
+
+    // Seconds since the last completed pipeline run when that is past the
+    // freshness limit the run itself published, else null.
+    function pipelineOverdueSeconds(state) {
+        var manifest = state && state.manifest;
+        if (!manifest || !manifest.completed_at) return null;
+        var completed = Date.parse(manifest.completed_at) / 1000;
+        var limit = Number(manifest.max_age_seconds);
+        if (!Number.isFinite(limit) || limit < 0) limit = 1800;
+        var age = state.observedAt - completed;
+        return Number.isFinite(age) && age > limit ? age : null;
+    }
+
+    function describeAge(seconds) {
+        if (seconds < 5400) return Math.round(seconds / 60) + ' minutes';
+        if (seconds < 172800) return Math.round(seconds / 3600) + ' hours';
+        return Math.round(seconds / 86400) + ' days';
     }
 
     var analysisScopes = {
@@ -427,12 +450,24 @@
     // to state that its snapshot is LKG while a run is collecting or stale.
     readPipelineState().then(function (state) {
         var status = state.marker && state.marker.status;
-        if (status !== 'collecting' && status !== 'stale') return;
+        var suffix;
+        if (status === 'collecting') {
+            suffix = ' — collection in progress; showing previous report';
+        } else if (status === 'stale') {
+            suffix = ' — latest collection failed; showing previous report';
+        } else {
+            // No run is collecting and none failed, yet nothing has completed
+            // within the freshness limit: the pipeline has stopped (schedule
+            // removed, host was down). The report would otherwise read as
+            // the current state of the fabric.
+            var overdue = pipelineOverdueSeconds(state);
+            if (overdue === null) return;
+            status = 'outdated';
+            suffix = ' — no collection has completed for ' + describeAge(overdue) +
+                '; this report is not current';
+        }
         var timestamp = document.querySelector('.last-updated');
         if (!timestamp) return;
-        var suffix = status === 'collecting'
-            ? ' — collection in progress; showing previous report'
-            : ' — latest collection failed; showing previous report';
         if (timestamp.textContent.indexOf(suffix) === -1) timestamp.textContent += suffix;
         document.body.setAttribute('data-pipeline-status', status);
     }).catch(function () {});

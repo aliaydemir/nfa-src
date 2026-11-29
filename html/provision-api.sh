@@ -2534,8 +2534,19 @@ def action_ping_scan():
             return ip, False
 
     def tcp_one(ip):
+        # Closing right after the connect makes sshd log
+        # "kex_exchange_identification: Connection closed by remote host" at
+        # error priority on every probed switch, every discovery cycle.
+        # Finishing the identification exchange leaves an info line only.
         try:
-            with socket.create_connection((ip, 22), timeout=0.75):
+            with socket.create_connection((ip, 22), timeout=0.75) as conn:
+                try:
+                    conn.settimeout(0.75)
+                    conn.recv(256)
+                    conn.sendall(b'SSH-2.0-NFA_probe\r\n')
+                except Exception:
+                    # The courtesy never changes the answer: the port is open.
+                    pass
                 return ip, True
         except OSError:
             return ip, False
@@ -2805,8 +2816,17 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None):
     # TCP/22 is probed independently so ICMP-filtered devices are still
     # classified. Keep the timeout short and concurrency bounded.
     def tcp22_one(ip):
+        # Finish the SSH identification exchange before closing: a bare
+        # connect/close is logged by sshd as an error on the device.
         try:
-            with socket.create_connection((ip, 22), timeout=0.75):
+            with socket.create_connection((ip, 22), timeout=0.75) as conn:
+                try:
+                    conn.settimeout(0.75)
+                    conn.recv(256)
+                    conn.sendall(b'SSH-2.0-NFA_probe\r\n')
+                except Exception:
+                    # The courtesy never changes the answer: the port is open.
+                    pass
                 return ip, True
         except OSError:
             return ip, False

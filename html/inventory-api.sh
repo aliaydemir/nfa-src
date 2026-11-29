@@ -973,8 +973,40 @@ def _live_ports():
         os.path.join(NFA_DIR, 'lldp-results', 'lldp_neighbors.json'))
 
 
+def read_generation_base(target):
+    if target == DEVICES_FILE:
+        args = ['read-devices', '--managed-root', NFA_DIR, '--inventory-lock', INVENTORY_LOCK]
+    else:
+        args = ['read-text', '--managed-root', WEB_ROOT, '--managed-root', NFA_DIR]
+    result, error = run_setup_safety(args + ['--target', target,
+                                             '--direct-write-state-dir', DIRECT_WRITE_STATE_DIR])
+    if not result or not result.get('success') or not result.get('revision'):
+        fail(error or (result or {}).get('error') or 'Unable to read current configuration')
+    return result['content'], result['revision']
+
+
+def finish_generation(target, content, revision, save_args, **preview_fields):
+    # The user approves both the candidate and the revision it would replace.
+    token = content_token(json.dumps([target, revision, content], ensure_ascii=False))
+    name = os.path.basename(target)
+    if (QS_MODE or 'preview') == 'preview':
+        ok(preview=content, token=token, target=name, **preview_fields)
+    if QS_MODE != 'apply':
+        fail('mode must be preview or apply')
+    if _apply_request().get('confirm') != token:
+        fail('confirm token missing or stale; re-preview before applying', token=token)
+    request = json.dumps({'content': content, 'expected_revision': revision})
+    result, error = run_setup_safety(save_args + ['--request-json', '--target', target,
+                                                  '--direct-write-state-dir', DIRECT_WRITE_STATE_DIR], request)
+    if result and result.get('conflict'):
+        fail('configuration changed during apply; re-preview before applying', token=token)
+    if not result or not result.get('success'):
+        fail(error or (result or {}).get('error') or f'failed to save {name}')
+    ok(target=name, revision=result.get('revision'),
+       message=f'{name} saved (previous version backed up to .bak)')
+
+
 def action_generate_topology():
-    mode = QS_MODE or 'preview'
     # Default mirrors the UI default: the expected topology NFA validates is
     # the Ethernet switch fabric; hosts/IB come in via an explicit scope.
     scope = QS_SCOPE or 'sw-to-sw'
@@ -1002,86 +1034,38 @@ def action_generate_topology():
         data, device_aliases=device_aliases, port_aliases=port_aliases,
         scope=scope, include_mgmt=include_mgmt,
         switch_names=switch_names or None, live_ports=_live_ports())
-    token = content_token(content)
+    _, revision = read_generation_base(TOPOLOGY_FILE)
     stats = {'edges': content.count(' -- '), 'source_version': version,
              'scope': scope, 'include_mgmt': include_mgmt,
              'switch_source': ('ipam (%d switches)' % (len(switch_names) // 2)
                                if switch_names else 'heuristic')}
-    if mode == 'preview':
-        ok(preview=content, token=token, target='topology.dot', stats=stats,
-           source_version=version)
-    if mode != 'apply':
-        fail('mode must be preview or apply')
-    payload = _apply_request()
-    if payload.get('confirm') != token:
-        fail('confirm token missing or stale; re-preview before applying',
-             token=token)
-    args = ['save-topology', '--request-json', '--target', TOPOLOGY_FILE,
-            '--managed-root', WEB_ROOT, '--managed-root', NFA_DIR,
-            '--direct-write-state-dir', DIRECT_WRITE_STATE_DIR]
+    args = ['save-topology', '--managed-root', WEB_ROOT, '--managed-root', NFA_DIR]
     if os.path.exists(TOPOLOGY_EDGES):
         args += ['--topology-parser', TOPOLOGY_EDGES]
-    result, err = run_setup_safety(args, json.dumps({'content': content}))
-    if not (isinstance(result, dict) and result.get('success')):
-        fail((result or {}).get('error') if isinstance(result, dict) else err
-             or 'failed to save topology.dot')
-    ok(target='topology.dot', revision=result.get('revision'),
-       message='topology.dot saved (previous version backed up to .bak)')
+    finish_generation(TOPOLOGY_FILE, content, revision, args, stats=stats, source_version=version)
 
 
 def action_generate_devices():
-    mode = QS_MODE or 'preview'
     data, version = _load_active('ipam')
-    existing, _rev = read_devices_text()
-    result = ai_generate.ipam_to_devices_yaml(data, existing_yaml=existing)
-    content = result['yaml']
-    token = content_token(content)
-    if mode == 'preview':
-        ok(preview=content, token=token, target='devices.yaml',
-           diff=result['diff'], skipped=result['skipped'], source_version=version)
-    if mode != 'apply':
-        fail('mode must be preview or apply')
-    payload = _apply_request()
-    if payload.get('confirm') != token:
-        fail('confirm token missing or stale; re-preview before applying',
-             token=token)
-    args = ['save-devices', '--request-json', '--target', DEVICES_FILE,
-            '--parser', PARSE_DEVICES, '--managed-root', NFA_DIR,
-            '--inventory-lock', INVENTORY_LOCK,
-            '--direct-write-state-dir', DIRECT_WRITE_STATE_DIR]
-    r, err = run_setup_safety(args, json.dumps({'content': content}))
-    if not (isinstance(r, dict) and r.get('success')):
-        fail((r or {}).get('error') if isinstance(r, dict) else err
-             or 'failed to save devices.yaml')
-    ok(target='devices.yaml', revision=r.get('revision'),
-       message='devices.yaml saved (previous version backed up to .bak)')
+    existing, revision = read_generation_base(DEVICES_FILE)
+    try:
+        result = ai_generate.ipam_to_devices_yaml(data, existing_yaml=existing)
+    except ValueError as exc:
+        fail(str(exc))
+    args = ['save-devices', '--parser', PARSE_DEVICES, '--managed-root', NFA_DIR,
+            '--inventory-lock', INVENTORY_LOCK]
+    finish_generation(DEVICES_FILE, result['yaml'], revision, args, diff=result['diff'],
+                      skipped=result['skipped'], source_version=version)
 
 
 def action_generate_topology_config():
-    mode = QS_MODE or 'preview'
     data, version = _load_active('ipam')
     p2p_wrapper, _ = load_version('p2p', '')
     p2p_data = p2p_wrapper.get('data') if p2p_wrapper else None
     content = ai_generate.ipam_to_topology_config_yaml(data, p2p=p2p_data)
-    token = content_token(content)
-    if mode == 'preview':
-        ok(preview=content, token=token, target='topology_config.yaml',
-           source_version=version)
-    if mode != 'apply':
-        fail('mode must be preview or apply')
-    payload = _apply_request()
-    if payload.get('confirm') != token:
-        fail('confirm token missing or stale; re-preview before applying',
-             token=token)
-    args = ['save-topology-config', '--request-json', '--target', TOPOLOGY_CONFIG_FILE,
-            '--managed-root', WEB_ROOT, '--managed-root', NFA_DIR,
-            '--direct-write-state-dir', DIRECT_WRITE_STATE_DIR]
-    r, err = run_setup_safety(args, json.dumps({'content': content}))
-    if not (isinstance(r, dict) and r.get('success')):
-        fail((r or {}).get('error') if isinstance(r, dict) else err
-             or 'failed to save topology_config.yaml')
-    ok(target='topology_config.yaml', revision=r.get('revision'),
-       message='topology_config.yaml saved (previous version backed up to .bak)')
+    _, revision = read_generation_base(TOPOLOGY_CONFIG_FILE)
+    args = ['save-topology-config', '--managed-root', WEB_ROOT, '--managed-root', NFA_DIR]
+    finish_generation(TOPOLOGY_CONFIG_FILE, content, revision, args, source_version=version)
 
 
 _ACTIONS = {

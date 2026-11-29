@@ -397,6 +397,7 @@ def analyze_monitor_results(
     include_info: bool = False,
     max_rows: int = 2000,
     now: float | None = None,
+    current_collection: bool = False,
 ) -> dict[str, Any]:
     """Run multi-domain predictive health analysis over an NFA monitor-results directory.
 
@@ -429,13 +430,31 @@ def analyze_monitor_results(
     resolved_model = Path(model_path).resolve() if model_path is not None else DEFAULT_MODEL_PATH
 
     model, model_version, model_mode = _load_model(resolved_model if resolved_model.is_file() else None)
-    loader = NFASnapshotLoader()
-    snapshot = loader.load(src_root)
+    # A full monitor run supplies its effective flags (including CLI overrides).
+    # A later standalone scoring run can recover them from the last publication.
+    skipped = set()
+    if not current_collection:
+        try:
+            manifest = json.loads((src_root / ".nfa-current.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            manifest = {}
+        if isinstance(manifest, dict) and isinstance(manifest.get("skipped"), list):
+            skipped.update(item for item in manifest["skipped"] if isinstance(item, str))
+    for domain in ("optical", "pfc-ecn", "duplicate", "evpn-mh", "routes", "config-drift", "fabric-check"):
+        flag = os.environ.get("SKIP_" + domain.upper().replace("-", "_"), "")
+        if flag.strip().lower() in {"1", "true", "on", "yes", "y"}:
+            skipped.add(domain)
 
-    extractor = FeatureExtractor()
-    features = extractor.extract_all(snapshot)
-    raw_status_map = _build_raw_status_map(snapshot)
+    # Disk shares the output filesystem's capacity. The anonymous file is never
+    # published and is reclaimed by the OS even if the collector is interrupted.
+    dst_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryFile(dir=dst_root) as spool:
+        snapshot = NFASnapshotLoader().load(src_root, now=now, port_spool=spool, skipped_domains=skipped)
+        features = FeatureExtractor().extract_all(snapshot)
+        raw_status_map = _build_raw_status_map(snapshot)
+        del snapshot
     signals = model.predict_features(features)
+    del features
 
     total_scored = len(signals)
     family_totals = {fam: 0 for fam in ALL_FAMILIES}
@@ -558,6 +577,10 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         description="Run NFA multi-domain predictive health analysis on monitor-results."
     )
     parser.add_argument(
+        "--current-collection", action="store_true",
+        help="Score inputs refreshed by the current full collector using its effective skip flags.",
+    )
+    parser.add_argument(
         "--monitor-dir",
         default=str(SCRIPT_DIR / "monitor-results"),
         help="Input monitor-results directory (default: nfa/monitor-results).",
@@ -603,6 +626,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         min_risk=args.min_risk,
         include_info=args.include_info,
         max_rows=args.max_rows,
+        current_collection=args.current_collection,
     )
     c = result["counts"]
     print(

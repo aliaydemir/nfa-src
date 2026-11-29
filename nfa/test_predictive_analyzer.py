@@ -11,7 +11,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import tracemalloc
 import unittest
+from unittest.mock import patch
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
@@ -44,6 +46,73 @@ def _write_json(path: Path, payload: object) -> None:
 
 
 class PredictiveAnalyzerTests(unittest.TestCase):
+    def test_large_sharded_port_history_keeps_scores_and_bounds_memory(self):
+        now = 1_763_650_000
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for index in range(16):
+                device = f"leaf-{index}"
+                history = {
+                    f"{device}:swp{port}": [
+                        {"timestamp": now - (47 - sample) * 600,
+                         "rx_power_dbm": -1.0 - sample / 50}
+                        for sample in range(48)
+                    ] for port in range(8)
+                }
+                _write_json(root / "optical-history" / f"{device}.json", {"history": history})
+            # Exercise a later writer merging into an already evicted port.
+            _write_json(root / "ber-history" / "leaf-0.json", {
+                "history": {"leaf-0:swp0": [{"timestamp": now, "raw_ber": 0.00005}]}
+            })
+            _write_json(root / "pfc-ecn-history" / "leaf-0.json", {
+                "history": {"leaf-0:swp0": [{"timestamp": now, "signal": "loss"}]}
+            })
+            def score(spool):
+                tracemalloc.start()
+                try:
+                    snap = NFASnapshotLoader().load(root, now=now, port_spool=spool)
+                    peak = tracemalloc.get_traced_memory()[1]
+                finally:
+                    tracemalloc.stop()
+                self.assertEqual(sum(map(len, snap.physical.values())), 16 * 8 * 48)
+                return peak, FeatureExtractor().extract_all(snap), predictive_analyzer._build_raw_status_map(snap)
+
+            original_peak, features, statuses = score(None)
+            with tempfile.TemporaryFile(dir=root) as spool:
+                disk_peak, disk_features, disk_statuses = score(spool)
+            self.assertEqual(disk_features, features)
+            self.assertEqual(disk_statuses, statuses)
+            self.assertLess(disk_peak, original_peak / 2)
+
+    def test_disabled_optics_cannot_republish_last_weeks_warning(self):
+        now = 1_763_650_000
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_json(root / "summary" / "bgp-summary.json", {"generated_at": now})
+            _write_json(root / "export" / "optical.json", {
+                "generated_at": now - 7 * 86400,
+                "rows": [{"device": "leaf-a", "interface": "swp1", "health": "CRITICAL",
+                          "temperature_c": 105, "rx_power_dbm": -29, "link_margin_db": -6}]
+            })
+            output = root / "published"
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ["SKIP_OPTICAL"] = "true"
+                def run(current_collection=False):
+                    return predictive_analyzer.analyze_monitor_results(
+                        root, output_dir=output, now=now, current_collection=current_collection)
+                self.assertEqual(run()["counts"]["total_scored"], 0)
+                del os.environ["SKIP_OPTICAL"]
+                _write_json(root / ".nfa-current.json", {"skipped": ["optical"]})
+                self.assertEqual(run()["counts"]["total_scored"], 0)
+                # The first collection after re-enabling must use its fresh measurements.
+                os.environ["SKIP_OPTICAL"] = "false"
+                self.assertEqual(run()["counts"]["total_scored"], 0)
+                optical = root / "export" / "optical.json"
+                fresh = json.loads(optical.read_text())
+                fresh["generated_at"] = now
+                _write_json(optical, fresh)
+                self.assertEqual(run(current_collection=True)["counts"]["actionable"], 1)
+
     def test_bundled_model_valid_and_zero_leak(self):
         model_path = SCRIPT_DIR / "predictive_model.json"
         self.assertTrue(model_path.is_file(), "predictive_model.json must exist")
@@ -496,6 +565,35 @@ class PredictiveAnalyzerTests(unittest.TestCase):
     def test_ai_correlate_single_kind_classifies_predictive_as_device_local(self):
         kind = ai_correlate._single_kind([{"domain": "predictive", "device": "dev-1"}])
         self.assertEqual(kind, "device-local")
+
+    def test_telemetry_scores_keep_their_actual_source_when_native_collectors_are_skipped(self):
+        now = 1_800_000_000
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _write_json(root / "prometheus_telemetry.json", {"ports": {
+                "leaf-1:swp1": [{"timestamp": now, "crc_errors_rate": 6, "egress_hoq_rate": 12}],
+                "leaf-1:swp2": [{"timestamp": now, "rx_buffer_almost_full_rate": 9}],
+                "leaf-1:swp3": [{"timestamp": now, "if_out_discards_rate": 0}],
+            }})
+            _write_json(root / "export" / "pfc-ecn.json", {"rows": [
+                {"device": "leaf-1", "interface": "swp1", "tx_pause_rate": 3, "signal": "pfc"}
+            ]})
+            _write_json(root / "export" / "ber.json", {"rows": [
+                {"device": "leaf-1", "interface": "swp4", "frame_error_density": 0, "status": "good"}
+            ]})
+            snapshot = NFASnapshotLoader().load(root, now=now, skipped_domains={"pfc-ecn", "optical"})
+            extractor = FeatureExtractor()
+            physical = {f.port: f for f in extractor.extract_physical(snapshot)}
+            self.assertEqual(physical["swp1"].domains, ["prometheus_otel"])
+            self.assertEqual(physical["swp4"].domains, ["ber"])
+            congestion = extractor.extract_congestion(snapshot)
+            self.assertEqual({f.port for f in congestion}, {"swp1", "swp2", "swp3"})
+            for feature in congestion:
+                self.assertEqual(feature.domains, ["prometheus_otel"])
+            native_enabled = NFASnapshotLoader().load(root, now=now)
+            mixed = {f.port: f for f in extractor.extract_congestion(native_enabled)}
+            self.assertEqual(mixed["swp1"].domains, ["pfc-ecn", "prometheus_otel"])
+            self.assertEqual(mixed["swp2"].domains, ["prometheus_otel"])
 
 
 if __name__ == "__main__":

@@ -3480,23 +3480,25 @@ def _run_critical_drilldown(critical_findings, devices, cookie, deadline,
 
 
 # ======================== WEB RESEARCH ([SEARCH:]) ============================
-def run_search(query, timeout=70):
+def run_search(query, timeout=70, *, model=None, endpoint=None, key=None, provider=None):
     """Web research via a configured search-capable model (OpenAI-compatible)."""
     query = (query or '').strip()
-    if not SEARCH_ENABLED:
-        return "Web search is not configured (set AI_SEARCH_MODEL)."
+    model = AI_SEARCH_MODEL if model is None else model
+    key = AI_SEARCH_KEY if key is None else key
+    if not model or not key:
+        return "Web search is not configured (a search model and key are required)."
     if not query:
         return "Empty search query."
     import urllib.request
-    url = _openai_compatible_url(AI_PROVIDER, AI_SEARCH_URL, 'chat/completions')
+    url = _openai_compatible_url(provider or AI_PROVIDER, endpoint or AI_SEARCH_URL, 'chat/completions')
     msgs = prepare_outbound_messages([
         {"role": "system", "content": "You are a network research assistant. Answer concisely "
          "using current web sources, focused on NVIDIA Cumulus Linux / networking known issues, "
          "release notes, CVEs and advisories. Always include source URLs."},
         {"role": "user", "content": query},
     ], provider='search')
-    payload = json.dumps({"model": AI_SEARCH_MODEL, "messages": msgs}).encode()
-    headers = {'Content-Type': 'application/json', 'Authorization': f'Bearer {AI_SEARCH_KEY}'}
+    payload = json.dumps({"model": model, "messages": msgs}).encode()
+    headers = {'Content-Type': 'application/json', 'Authorization': f'Bearer {key}'}
     try:
         req = urllib.request.Request(url, data=payload, headers=headers)
         resp = urllib.request.urlopen(req, timeout=max(1, int(timeout)))
@@ -8123,6 +8125,13 @@ def action_save_config():
         requested_provider != AI_PROVIDER
         or requested_api_url.rstrip('/') != AI_API_URL.rstrip('/')
     )
+    if key_boundary_changed:
+        # Model IDs belong to the selected service. Older clients may omit
+        # optional fields during a provider change.
+        updates.setdefault('AI_FALLBACK_MODEL', '')
+        updates.setdefault('AI_SEARCH_MODEL', '')
+        if _AI_SEARCH_KEY_CONFIG and not _AI_SEARCH_URL_CONFIG:
+            updates['AI_SEARCH_KEY'] = ''
     if submitted_key:
         updates['AI_API_KEY'] = submitted_key
     elif key_boundary_changed:
@@ -8148,42 +8157,6 @@ def action_save_config():
     result_json({"success": True, "message": "AI configuration saved"})
 
 
-def _probe_configured_secondary_models(provider):
-    """Probe AI_FALLBACK_MODEL and AI_SEARCH_MODEL with the saved credentials.
-
-    Catches a mistyped fallback/search model at configuration time instead of
-    during a primary outage. Returns OPTIONAL response fields only; the
-    existing test-connection fields stay untouched.
-    """
-    extras = {}
-    if AI_FALLBACK_MODEL and provider == AI_PROVIDER.strip().lower():
-        # The fallback always runs against the saved provider config, so the
-        # probe reuses the production request path directly.
-        try:
-            probe_tokens = (DEFAULT_LLM_MAX_OUTPUT_TOKENS
-                            if provider == 'nvidia' and AI_FALLBACK_MODEL in _nvidia_context_windows
-                            else 1024)
-            _provider_request_once(
-                [{"role": "user", "content": "Test connection. Reply with: OK"}],
-                AI_FALLBACK_MODEL, 20, max_output_tokens=probe_tokens,
-            )
-            extras['fallback'] = {"model": AI_FALLBACK_MODEL, "ok": True}
-        except Exception as error:
-            extras['fallback'] = {
-                "model": AI_FALLBACK_MODEL, "ok": False,
-                "error": redact_secrets(str(error))[:300],
-            }
-    if SEARCH_ENABLED:
-        out = run_search('Reply with exactly: OK', timeout=20)
-        search_ok = not str(out).startswith(
-            ('Search error:', 'Web search is not configured', 'Empty search query')
-        )
-        extras['search'] = {"model": AI_SEARCH_MODEL, "ok": search_ok}
-        if not search_ok:
-            extras['search']['error'] = str(out)[:300]
-    return extras
-
-
 def action_test_connection():
     """Test LLM connection."""
     try:
@@ -8206,14 +8179,12 @@ def action_test_connection():
         error_json("API URL must be text")
     if submitted_key is not None and not isinstance(submitted_key, str):
         error_json("API key must be text")
-    same_saved_boundary = (
-        provider == AI_PROVIDER.strip().lower()
-        and (
-            provider == 'gemini'
-            or requested_api_url.rstrip('/') == AI_API_URL.rstrip('/')
-        )
-    )
-    api_key = submitted_key or (AI_API_KEY if same_saved_boundary else '')
+    same_saved_provider = provider == AI_PROVIDER.strip().lower()
+    same_saved_boundary = same_saved_provider and requested_api_url.rstrip('/') == AI_API_URL.rstrip('/')
+    # Native Gemini always uses Google's fixed endpoint. Search may have its
+    # own endpoint, so reuse saved credentials there only on an exact match.
+    reuse_primary_key = same_saved_boundary or (same_saved_provider and provider == 'gemini')
+    api_key = submitted_key or (AI_API_KEY if reuse_primary_key else '')
     if provider != 'ollama' and not api_key:
         error_json("API key required for the selected provider and endpoint")
     # Each cloud provider below sends the key in a request header. http.client
@@ -8224,98 +8195,88 @@ def action_test_connection():
         error_json("API key contains a line break or a character that cannot "
                    "be sent in an HTTP header; paste the key as a single line")
 
-    # Set proxy for test if provided
-    proxy_url = data.get('proxy_url', '')
+    fallback = data.get('fallback_model', AI_FALLBACK_MODEL if same_saved_boundary else '')
+    search = data.get('search_model', AI_SEARCH_MODEL if same_saved_boundary else '')
+    proxy_url = data.get('proxy_url', AI_PROXY_URL)
+    if not all(isinstance(value, str) for value in (fallback, search, proxy_url)):
+        error_json("Fallback model, search model and proxy must be text")
     if proxy_url:
         os.environ['http_proxy'] = proxy_url
         os.environ['https_proxy'] = proxy_url
-    elif AI_PROXY_URL:
-        os.environ['http_proxy'] = AI_PROXY_URL
-        os.environ['https_proxy'] = AI_PROXY_URL
-    if proxy_url or AI_PROXY_URL:
-        # Never route local endpoints (e.g. Ollama on localhost) through the proxy.
         os.environ.setdefault('no_proxy', 'localhost,127.0.0.1,::1')
         os.environ.setdefault('NO_PROXY', 'localhost,127.0.0.1,::1')
+    elif AI_PROXY_URL:
+        # The CGI loaded its saved proxy at startup; an explicit blank in the
+        # settings form must also be tested without that saved proxy.
+        os.environ.pop('http_proxy', None)
+        os.environ.pop('https_proxy', None)
 
-    messages = [
-        {"role": "system", "content": "You are a helpful assistant. Reply with exactly: OK"},
-        {"role": "user", "content": "Test connection. Reply with: OK"}
-    ]
-    
+    def probe_model(selected_model, timeout):
+        import urllib.request
+        messages = [
+            {"role": "system", "content": "You are a helpful assistant. Reply with exactly: OK"},
+            {"role": "user", "content": "Test connection. Reply with: OK"},
+        ]
+        headers = {'Content-Type': 'application/json'}
+        if provider == 'ollama':
+            url = data.get('ollama_url', OLLAMA_URL).rstrip('/') + '/api/chat'
+            payload = json.dumps({"model": selected_model, "messages": messages, "stream": False}).encode()
+        elif provider == 'gemini':
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{selected_model}:generateContent"
+            payload = json.dumps({"contents": [{"role": "user", "parts": [{"text": "Test. Reply: OK"}]}]}).encode()
+            headers.update({'x-goog-api-key': api_key})
+        elif provider == 'claude':
+            base = requested_api_url.rstrip('/')
+            url = base if base.endswith('/messages') else base + '/messages'
+            payload = json.dumps({"model": selected_model, "max_tokens": 1024,
+                                  "messages": messages[1:]}).encode()
+            headers.update({'x-api-key': api_key, 'anthropic-version': '2023-06-01'})
+        else:
+            tokens = (DEFAULT_LLM_MAX_OUTPUT_TOKENS
+                      if provider == 'nvidia' and selected_model in _nvidia_context_windows else None)
+            url, payload = _openai_compatible_request(provider, selected_model, messages, requested_api_url, tokens)
+            headers['Authorization'] = f'Bearer {api_key}'
+
+        request = urllib.request.Request(url, data=payload, headers=headers)
+        result = json.loads(urllib.request.urlopen(request, timeout=timeout).read().decode())
+        if provider == 'ollama':
+            reply = result.get('message', {}).get('content')
+        elif provider == 'gemini':
+            candidates = result.get('candidates') or []
+            parts = candidates[0].get('content', {}).get('parts', []) if candidates else []
+            reply = ''.join(part.get('text', '') for part in parts)
+        elif provider == 'claude':
+            reply = ''.join(part.get('text', '') for part in result.get('content', [])
+                            if part.get('type', 'text') == 'text')
+        else:
+            reply = _openai_compatible_reply(provider, result, url)
+        if not isinstance(reply, str) or not reply.strip():
+            raise ValueError("Connected, but the model returned no text content")
+        return reply.strip()
+
     start = time.time()
     try:
-        if provider == 'ollama':
-            import urllib.request
-            url = data.get('ollama_url', OLLAMA_URL) + '/api/chat'
-            payload = json.dumps({"model": model, "messages": messages, "stream": False}).encode()
-            req = urllib.request.Request(url, data=payload, headers={'Content-Type': 'application/json'})
-            resp = urllib.request.urlopen(req, timeout=30)
-            result = json.loads(resp.read().decode())
-            reply = result.get('message', {}).get('content', '')
-            elapsed = round(time.time() - start, 1)
-            result_json({"success": True, "reply": reply.strip(), "elapsed": elapsed,
-                         "model": model, **_probe_configured_secondary_models(provider)})
-        elif provider == 'gemini':
-            import urllib.request
-            # Set proxy if provided in test payload
-            proxy_url = data.get('proxy_url', '')
-            if proxy_url:
-                os.environ['http_proxy'] = proxy_url
-                os.environ['https_proxy'] = proxy_url
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-            payload = json.dumps({"contents": [{"role": "user", "parts": [{"text": "Test connection. Reply with exactly: OK"}]}]}).encode()
-            headers = {'Content-Type': 'application/json', 'x-goog-api-key': api_key}
-            req = urllib.request.Request(url, data=payload, headers=headers)
-            resp = urllib.request.urlopen(req, timeout=30)
-            result = json.loads(resp.read().decode())
-            candidates = result.get('candidates', [])
-            reply = candidates[0]['content']['parts'][0]['text'] if candidates else 'No response'
-            elapsed = round(time.time() - start, 1)
-            result_json({"success": True, "reply": reply.strip(), "elapsed": elapsed,
-                         "model": model, **_probe_configured_secondary_models(provider)})
-        else:
-            # OpenAI-compatible
-            import urllib.request
-            api_url = requested_api_url
-            if provider == 'claude':
-                api_url = api_url.rstrip('/')
-                url = f"{api_url}/messages" if '/messages' not in api_url else api_url
-                # 1024 tokens: models with thinking enabled spend budget on
-                # thinking blocks before emitting the text block.
-                payload = json.dumps({"model": model, "max_tokens": 1024, "messages": [{"role": "user", "content": "Test. Reply: OK"}]}).encode()
-                headers = {'Content-Type': 'application/json', 'x-api-key': api_key, 'anthropic-version': '2023-06-01'}
-            else:
-                probe_tokens = (DEFAULT_LLM_MAX_OUTPUT_TOKENS
-                                if provider == 'nvidia' and model in _nvidia_context_windows
-                                else None)
-                url, payload = _openai_compatible_request(provider, model, messages, api_url, probe_tokens)
-                headers = {'Content-Type': 'application/json', 'Authorization': f'Bearer {api_key}'}
-            req = urllib.request.Request(url, data=payload, headers=headers)
-            resp = urllib.request.urlopen(req, timeout=30)
-            result = json.loads(resp.read().decode())
-            if provider == 'claude':
-                # The first block may be a thinking block (or the list may be
-                # empty on refusal); pick the first text block explicitly.
-                reply = next(
-                    (str(part.get('text') or '')
-                     for part in (result.get('content') or [])
-                     if isinstance(part, dict)
-                     and part.get('type', 'text') == 'text' and part.get('text')),
-                    '',
-                )
-                if not reply:
-                    result_json({
-                        "success": False,
-                        "error": "Connected, but the model returned no text content",
-                        "elapsed": round(time.time() - start, 1),
-                    })
-            elif provider == 'nvidia':
-                reply = _openai_compatible_reply(provider, result, url)
-            else:
-                reply = result.get('choices', [{}])[0].get('message', {}).get('content', '')
-            elapsed = round(time.time() - start, 1)
-            result_json({"success": True, "reply": reply.strip(), "elapsed": elapsed,
-                         "model": model, **_probe_configured_secondary_models(provider)})
+        reply = probe_model(model, 30)
+        response = {"success": True, "model": model, "reply": reply}
+        if fallback:
+            try:
+                probe_model(fallback, 20)
+                response['fallback'] = {"model": fallback, "ok": True}
+            except Exception as error:
+                response['fallback'] = {"model": fallback, "ok": False, "error": redact_secrets(str(error))[:300]}
+        if search:
+            endpoint = _AI_SEARCH_URL_CONFIG or requested_api_url
+            search_key = _AI_SEARCH_KEY_CONFIG if (_AI_SEARCH_URL_CONFIG or same_saved_boundary) else ''
+            if not search_key and endpoint.rstrip('/') == requested_api_url.rstrip('/'):
+                search_key = submitted_key or (AI_API_KEY if same_saved_boundary else '')
+            out = run_search('Reply with exactly: OK', timeout=20, model=search, endpoint=endpoint,
+                             key=search_key, provider=provider)
+            ok = bool(out) and not out.startswith(('Search error:', 'Web search is not configured', '(no result)'))
+            response['search'] = {"model": search, "ok": ok}
+            if not ok:
+                response['search']['error'] = str(out)[:300]
+        response['elapsed'] = round(time.time() - start, 1)
+        result_json(response)
     except Exception as e:
         elapsed = round(time.time() - start, 1)
         error_msg = redact_secrets(str(e))

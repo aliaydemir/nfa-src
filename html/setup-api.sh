@@ -1887,14 +1887,21 @@ LOG="__LOG__"
 : # log already initialized with the job marker by the reservation transaction
 (
   echo "=== NFA Update $(date) ==="
-  if [ -n "$SRC" ] && [ -d "$SRC/.git" ]; then
+  if [ -n "$SRC" ] && [ -e "$SRC/.git" ]; then
     cd "$SRC" || { echo "ERROR: cannot enter source repo: $SRC"; exit 10; }
-  elif [ -d "$HOMESRC/.git" ]; then
+  elif [ -e "$HOMESRC/.git" ]; then
     cd "$HOMESRC" || { echo "ERROR: cannot enter source repo: $HOMESRC"; exit 10; }
   else
+    fresh_clone=""
+    if [ -e "$HOMESRC" ] || [ -L "$HOMESRC" ]; then
+      fresh_clone=$(mktemp -d "$HOME/nfa-online-src.XXXXXXXX") || exit 11
+      HOMESRC="$fresh_clone"
+    fi
     echo "Source repo not found (NFA_SRC=$SRC); cloning $URL -> $HOMESRC"
-    rm -rf "$HOMESRC"
-    git clone "$URL" "$HOMESRC" || { echo "ERROR: git clone failed"; exit 11; }
+    if ! GIT_TERMINAL_PROMPT=0 git clone "$URL" "$HOMESRC"; then
+      [ -z "$fresh_clone" ] || rm -rf -- "$fresh_clone"
+      echo "ERROR: git clone failed"; exit 11
+    fi
     cd "$HOMESRC" || { echo "ERROR: cannot enter cloned source repo"; exit 10; }
   fi
   echo "--- git pull (in $(pwd)) ---"
@@ -2023,7 +2030,6 @@ fi
 cleanup_update_job() { rc=$?; case "${TARBALL:-}" in /tmp/nfa-upload-src.*.tar.gz) rm -f -- "$TARBALL";; esac; exec 8>"${ACTIVE%.active}.start.lock"; if flock -x 8; then current=$(cat "$ACTIVE/job_id" 2>/dev/null || true); if [ "$current" = "$JOB_ID" ]; then rm -f "$PIDFILE" "$ACTIVE/job_id" "$ACTIVE/created"; rmdir "$ACTIVE" 2>/dev/null || true; fi; fi; trap - EXIT; exit "$rc"; }
 trap cleanup_update_job EXIT
 TARBALL="__TARBALL__"
-DEST="$HOME/nfa-src"
 LOG="__LOG__"
 : # log already initialized with the job marker by the reservation transaction
 (
@@ -2032,7 +2038,7 @@ LOG="__LOG__"
   echo "=== NFA Offline Update $(date) ==="
   echo "--- tarball: $TARBALL ---"
   if [ ! -f "$TARBALL" ]; then echo "ERROR: tarball not found (or not readable by $(whoami)): $TARBALL"; exit 1; fi
-  TMP="$(mktemp -d)"
+  TMP="$(mktemp -d "$HOME/.nfa-offline-src.XXXXXXXX")" || exit 12
   echo "--- validating and extracting safely ---"
   if ! python3 - "$TARBALL" "$TMP" <<'PYSAFE'
 import os
@@ -2116,17 +2122,15 @@ PYSAFE
   INSTALLER="$(find "$TMP" -maxdepth 2 -name install.sh -type f 2>/dev/null | head -1)"
   if [ -z "$INSTALLER" ]; then echo "ERROR: install.sh not found inside the tarball"; exit 1; fi
   SRCDIR="$(dirname "$INSTALLER")"
-  echo "--- source: $SRCDIR ---"
-  if rm -rf "$DEST" && mkdir -p "$DEST" && cp -a "$SRCDIR/." "$DEST/"; then
-    cd "$DEST" || { echo "ERROR: cannot enter staged source: $DEST"; exit 12; }
-  else
-    echo "(staging to $DEST failed; running from the extract dir)"
-    cd "$SRCDIR" || { echo "ERROR: cannot enter extracted source: $SRCDIR"; exit 12; }
-  fi
+  cd "$SRCDIR" || { echo "ERROR: cannot enter extracted source: $SRCDIR"; exit 12; }
+  echo "--- source: $(pwd -P) ---"
   chmod +x ./install.sh 2>/dev/null
   echo "--- ./install.sh -y __BACKUP__ (offline) ---"
   NFA_OFFLINE_UPDATE=1 ./install.sh -y __BACKUP__ 2>&1
   install_rc=$?
+  # Older release archives register the extracted source during installation.
+  # Keep their checkout available to maintenance if it has become active.
+  if grep -Fxq "NFA_SRC=$(pwd -P)" /etc/nfa.conf 2>/dev/null; then TMP=""; fi
   echo "--- install finished (exit $install_rc) ---"
   exit "$install_rc"
 ) >> "$LOG" 2>&1

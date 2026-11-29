@@ -344,14 +344,15 @@ class ZtpSaveGuideTests(unittest.TestCase):
                       f'the message then continues `{refused}`.', self.ztp)
 
     def test_typed_password_that_was_not_applied(self):
-        page = section(read('html/provision.html'), 'async function saveZTPScript() {',
+        page = section(read('html/provision.html'), 'async function saveZTPScript(selectedImage) {',
                        '\n}\n')
         toast = ('ZTP script saved, but the typed password was NOT applied: click Apply to '
                  'Script, then Save')
         # The script in the editor is what is sent; the field is emptied only
         # when the typed password is the one in that script.
         self.assertIn("const content = document.getElementById('ztpEditor').value;", page)
-        self.assertIn("await apiCall('save-ztp-script', { content })", page)
+        self.assertIn("const payload = { content };", page)
+        self.assertIn("await apiCall('save-ztp-script', payload)", page)
         self.assertIn("if (applied) document.getElementById('ztpPassword').value = '';", page)
         self.assertIn(f"else showToast('{toast}', 'error');", page)
         self.assertIn('A typed password reaches the script only through **Apply to Script**. '

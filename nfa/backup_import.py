@@ -2367,6 +2367,9 @@ def _parse_bundle(raw, allowed, key_names, pref_keys, validate_cron, nfa_dir):
                 parts = pathlib.PurePosixPath(name).parts
                 if name.startswith("/") or ".." in parts:
                     raise BackupImportError("Archive contains an unsafe path")
+                legacy_preferences = name == "prefs/lldpq.conf"
+                if legacy_preferences:
+                    name = "prefs/nfa.conf"
                 is_key = (
                     name.startswith("ssh/")
                     and name[4:] in key_names
@@ -2411,6 +2414,8 @@ def _parse_bundle(raw, allowed, key_names, pref_keys, validate_cron, nfa_dir):
                             continue
                         key, value = stripped.split("=", 1)
                         key, candidate = key.strip(), value.strip()
+                        if legacy_preferences and key in ("LLDPQ_HOSTNAME", "LLDPQ_CRON"):
+                            key = "NFA_" + key.removeprefix("LLDPQ_")
                         if key not in pref_keys:
                             continue
                         if key in seen:

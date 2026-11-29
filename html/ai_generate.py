@@ -10,10 +10,9 @@ contract so the drafts round-trip through the existing readers:
   - ipam_to_devices_yaml(ipam, existing)   -> devices.yaml draft + structured diff
   - ipam_to_topology_config_yaml(ipam,p2p) -> topology_config.yaml draft
 
-Everything here is stdlib only (no PyYAML, no openpyxl): the xlsx parsing already
-happened in ai_p2p/ai_ipam, and the YAML we emit/read is the narrow subset NFA
-uses. The generators never touch disk; the Inventory API is responsible for
-preview/backup/confirm gating before any file is written.
+Device inventory drafts use the installed round-trip YAML parser to preserve
+operational settings. The generators return drafts in memory. The Inventory
+API handles preview, confirmation, backup and apply.
 
 CLI (manual testing):
     python3 ai_generate.py topology-dot   <connections.json>
@@ -24,6 +23,7 @@ CLI (manual testing):
 
 from __future__ import annotations
 
+import io
 import ipaddress
 import json
 import re
@@ -615,71 +615,39 @@ def _map_switch_role(role, hostname):
 
 
 def _parse_existing_devices(text):
-    """Minimal devices.yaml reader -> (defaults_lines, [{ip, hostname, role}]).
+    """Read the document and index existing operational entries by hostname."""
+    from ruamel.yaml import YAML
+    from ruamel.yaml.error import YAMLError
 
-    Understands the simple 'IP: Hostname @role' form and the extended block
-    ('IP:' then indented 'hostname:'/'role:'). Enough to preserve the defaults
-    block verbatim and to diff hostnames/roles/IPs against a generated draft.
-    """
-    defaults_lines = []
+    reader = YAML()
+    reader.preserve_quotes = True
+    try:
+        config = reader.load(text or '')
+    except YAMLError as exc:
+        mark = getattr(exc, 'problem_mark', None)
+        where = f' at line {mark.line + 1}, column {mark.column + 1}' if mark else ''
+        raise ValueError(f'Correct the invalid YAML in the current devices.yaml{where} before generating a draft') from exc
+    if config is None:
+        config = {}
+    if not isinstance(config, dict):
+        raise ValueError('devices.yaml must contain a mapping')
+    records = config.get('devices')
+    if records is None:
+        records = {}
+    if not isinstance(records, dict):
+        raise ValueError('devices.yaml devices must contain a mapping')
     devices = []
-    section = None
-    ip_re = re.compile(
-        r'''^\s*(?:"([^"]+)"|'([^']+)'|([0-9a-fA-F:.]+(?:%[A-Za-z0-9_.-]+)?))\s*:\s*(.*)$''')
-    cur_block = None
-
-    def flush_block():
-        if cur_block and cur_block.get("hostname"):
-            devices.append(cur_block)
-
-    for raw_line in str(text or "").splitlines():
-        line = raw_line.rstrip("\n")
-        stripped = line.strip()
-        if stripped.startswith("#"):
-            if section == "defaults":
-                defaults_lines.append(line)
-            continue
-        if re.match(r"^defaults\s*:", stripped):
-            flush_block()
-            cur_block = None
-            section = "defaults"
-            continue
-        if re.match(r"^devices\s*:", stripped):
-            flush_block()
-            cur_block = None
-            section = "devices"
-            continue
-        if section == "defaults":
-            if line and not line[0].isspace() and stripped:
-                section = None  # dedent out of defaults
-            else:
-                defaults_lines.append(line)
-                continue
-        if section == "devices":
-            if not stripped:
-                continue
-            match = ip_re.match(line)
-            address = next((part for part in match.groups()[:3] if part is not None), '') if match else ''
-            if match and _is_ip(address):
-                flush_block()
-                cur_block = {"ip": str(ipaddress.ip_address(address)), "hostname": "", "role": ""}
-                rest = match.group(4).strip()
-                if rest:
-                    host, role = _split_host_role(rest)
-                    cur_block["hostname"] = host
-                    cur_block["role"] = role
-                continue
-            # Indented sub-keys of an extended 'IP:' block.
-            if cur_block is not None:
-                sub = re.match(r"^(hostname|role|username)\s*:\s*(.*)$", stripped)
-                if sub:
-                    key, val = sub.group(1), sub.group(2).strip().strip('"\'')
-                    if key == "hostname":
-                        cur_block["hostname"] = val
-                    elif key == "role":
-                        cur_block["role"] = val.lstrip("@")
-    flush_block()
-    return defaults_lines, devices
+    for address, value in records.items():
+        if isinstance(value, dict):
+            host = str(value.get('hostname') or '').strip()
+            role = str(value.get('role') or '').lower()
+        elif isinstance(value, str):
+            host, role = _split_host_role(value)
+        else:
+            raise ValueError(f'Invalid devices.yaml entry for {address}')
+        devices.append({'ip': str(ipaddress.ip_address(str(address))), 'key': address,
+                        'hostname': host, 'role': role, 'value': value})
+    return config, devices
 
 
 def _is_ip(text):
@@ -691,11 +659,11 @@ def _is_ip(text):
 
 
 def _split_host_role(text):
-    match = re.match(r"^(\S+)\s*(?:@(\S+))?", text.strip())
+    match = re.fullmatch(r"(.+?)\s+@([A-Za-z0-9_.-]+)", text.strip())
     if not match:
         return text.strip(), ""
     # Roles are case-insensitive: parse_devices.py lower-cases the tag.
-    return match.group(1), (match.group(2) or "").lower()
+    return match.group(1).strip(), match.group(2).lower()
 
 
 _ROLE_SORT = {"border": 0, "core": 1, "spine": 2, "leaf": 3, "access": 4, "firewall": 5}
@@ -704,12 +672,16 @@ _ROLE_SORT = {"border": 0, "core": 1, "spine": 2, "leaf": 3, "access": 4, "firew
 def ipam_to_devices_yaml(ipam, existing_yaml=None):
     """Draft a devices.yaml from IPAM fabric records + a structured diff.
 
-    Only records that map to a switch role are emitted, formatted as
-    'mgmt_ip: Hostname @role'. The existing defaults block (ssh username) is
-    preserved. Returns {"yaml": <text>, "diff": {added, removed, changed},
-    "skipped": [<hostnames filtered as non-switch/no-mgmt-ip>]}.
+    Only IPAM switch records are managed. Retain per-switch access settings by
+    hostname across IP changes, and top-level settings such as endpoint_hosts.
     """
-    defaults_lines, existing_devices = _parse_existing_devices(existing_yaml)
+    from ruamel.yaml import YAML
+    from ruamel.yaml.comments import CommentedMap
+    from ruamel.yaml.scalarstring import DoubleQuotedScalarString
+
+    config, existing_devices = _parse_existing_devices(existing_yaml)
+    existing_by_name = {d['hostname'].casefold(): d for d in existing_devices}
+    existing_comments = getattr(config.get('devices'), 'ca', None)
 
     entries = []      # {ip, hostname, role}
     skipped = []
@@ -735,26 +707,34 @@ def ipam_to_devices_yaml(ipam, existing_yaml=None):
 
     entries.sort(key=lambda e: (_ROLE_SORT.get(e["role"], 8), _ip_sort_key(e["ip"])))
 
-    while defaults_lines and not defaults_lines[-1].strip():
-        defaults_lines.pop()
-    if not defaults_lines:
-        defaults_lines = ["  username: cumulus"]
-
-    out = [
-        "# devices.yaml draft generated by NFA Inventory from the IPAM design.",
-        "# Switch roles only (DGX/PDU/power/host filtered). Review before applying.",
-        "",
-        "defaults:",
-    ]
-    out.extend(defaults_lines)
-    out.append("")
-    out.append("devices:")
-    out.append("")
+    draft_devices = CommentedMap()
     for entry in entries:
-        role_suffix = " @%s" % entry["role"] if entry["role"] else ""
-        address = json.dumps(entry["ip"]) if ':' in entry["ip"] else entry["ip"]
-        out.append("  %s: %s%s" % (address, entry["hostname"], role_suffix))
-    yaml_text = "\n".join(out) + "\n"
+        address, hostname, role = entry['ip'], entry['hostname'], entry['role']
+        if address in draft_devices:
+            raise ValueError(f'Multiple IPAM switches use management address {address}')
+        if ':' in address:
+            address = DoubleQuotedScalarString(address)
+        original = existing_by_name.get(hostname.casefold(), {})
+        previous = original.get('value')
+        if isinstance(previous, dict) and (previous.keys() - {'hostname', 'role'} or
+                                           previous.ca.items):
+            value = previous.copy()
+            value['hostname'] = hostname
+            value['role'] = role
+        else:
+            value = f'{hostname} @{role}' if role else hostname
+        draft_devices[address] = value
+        if existing_comments and original.get('key') in existing_comments.items:
+            draft_devices.ca.items[address] = existing_comments.items[original['key']]
+    config.setdefault('defaults', {'username': 'cumulus'})
+    config['devices'] = draft_devices
+    output = io.StringIO()
+    if not existing_yaml:
+        output.write('# devices.yaml draft generated by NFA Inventory from the IPAM design.\n')
+    writer = YAML()
+    writer.default_flow_style = False
+    writer.dump(config, output)
+    yaml_text = output.getvalue()
 
     diff = _devices_diff(existing_devices, entries)
     return {"yaml": yaml_text, "diff": diff, "skipped": skipped}

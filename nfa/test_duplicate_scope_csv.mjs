@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import vm from 'node:vm';
+
+const read = name => readFileSync(new URL('../' + name, import.meta.url), 'utf8');
+const scope = read('html/lifecycle-scope.js');
+const exporter = read('nfa/duplicate_analyzer.py');
+
+// The report's click handler builds all three sections after the scope's
+// capture listener has prepared them, before that listener restores styles.
+test('Duplicate CSV excludes handed-over findings from every commissioning section', () => {
+    const makeRow = (name, excluded) => ({
+        cells: [{ innerText: name }], style: { display: '' }, hidden: false,
+        classList: { contains: key => excluded && key === 'nfa-lifecycle-hidden' },
+        querySelector: () => null,
+    });
+    const tables = Object.fromEntries(['ipt', 'mact', 'apt'].map(id => {
+        const rows = [makeRow('commissioning-leaf', false), makeRow('handed-over-leaf', true)];
+        return [id, {
+            tHead: { rows: [{ cells: [{ innerText: 'Switch' }] }] }, tBodies: [{ rows }],
+            querySelectorAll: () => rows.filter(row => row.classList.contains('nfa-lifecycle-hidden')),
+        }];
+    }));
+    const cleanups = [];
+    const document = {
+        getElementById: id => tables[id], querySelector: selector => tables[selector.slice(1)],
+        querySelectorAll: selector => Object.values(tables).flatMap(table => table.querySelectorAll(selector)),
+        body: { classList: { contains: () => false } },
+    };
+    const page = vm.createContext({
+        document, location: { pathname: '/monitor-results/duplicate-analysis.html' },
+        state: { scope: 'commissioning' }, HIDDEN_CLASS: 'nfa-lifecycle-hidden',
+        applyNow: () => {}, isDownloadControl: () => true,
+        setTimeout: restore => cleanups.push(restore),
+    });
+    vm.runInContext(scope.slice(scope.indexOf('function scopedTableForPath()'), scope.indexOf('function csvEscape'))
+        + scope.slice(scope.indexOf('function prepareScopedCSV('), scope.indexOf('function failClosed('))
+        + exporter.slice(exporter.indexOf('function tableCSV('), exporter.indexOf('function downloadCSV()')), page);
+    page.prepareScopedCSV({ target: {} });
+    for (const id of Object.keys(tables)) {
+        assert.equal(JSON.stringify(page.tableCSV(id)), JSON.stringify([['Switch'], ['commissioning-leaf']]), id);
+    }
+    cleanups.forEach(restore => restore());
+    assert.equal(tables.mact.tBodies[0].rows[1].style.display, '');
+});

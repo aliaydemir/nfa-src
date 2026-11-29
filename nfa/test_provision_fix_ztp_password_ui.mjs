@@ -264,3 +264,52 @@ test('the stored-line pattern accepts both forms and nothing else', () => {
     assert.ok(!pattern.test("    # echo 'cumulus:Plain1' | chpasswd"));
     assert.ok(!pattern.test("    echo 'cumulus:Plain1' | chpasswd -c SHA512"));
 });
+
+test('Use for ZTP selects the exact image even when both candidates have the same release', async () => {
+    const h = harness(savedScript(HASHED_LINE));
+    const first = 'cumulus-linux-5.16.0-site-a.bin';
+    const second = 'cumulus-linux-5.16.0-site-b.bin';
+    const images = [first, second].map(name => ({name, version: '5.16.0', served: true}));
+    h.context.renderOSImages(images, '5.16.0', first);
+    assert.equal(h.element('imageList').innerHTML.match(/Active ZTP<\/span>/g).length, 1);
+    await h.context.useImageForZTP(second);
+    await h.confirmations.at(-1).callback();
+    const request = h.requests.find(entry => entry.action === 'save-ztp-script');
+    assert.equal(request.payload.image_name, second);
+    h.context.renderOSImages(images, '5.16.0', second);
+    const html = h.element('imageList').innerHTML;
+    assert.ok(html.indexOf('Active ZTP</span>') > html.indexOf(second));
+    assert.equal(html.match(/Active ZTP<\/span>/g).length, 1);
+});
+
+test('saving DHCP pools after changing Discover preserves saved and in-progress discovery settings', async () => {
+    const h = harness('');
+    const pool = {name:'main', subnet:'10.0.0.0', netmask:'255.255.255.0', gateway:'10.0.0.1'};
+    const stored = {success:true, pools:[pool], discovery_range:'10.0.0.10', auto_base_config:true, scan_interval:0};
+    const calls = [];
+    h.context.apiCall = async (action, body) => {
+        calls.push({action, body});
+        if (action === 'get-dhcp-config') return {...stored};
+        if (action === 'save-post-provision') Object.assign(stored, body);
+        return {success:true};
+    };
+    h.context.applyScanInterval = () => {};
+    h.context.renderDHCPPoolCards = () => {};
+    h.context.applyDhcpConfigError = () => {};
+    h.context.dhcpPoolCards = () => [pool];
+    h.context.dhcpPoolField = (card, name) => card[name] || '';
+    h.context.finishDhcpServiceOperation = async () => {};
+    await h.context.loadDiscoverySettings();
+    h.element('discoveryRange').value = '10.0.0.22';
+    h.element('autoBaseConfig').checked = false;
+    await h.context.saveDiscoverySettings();
+    // A second, unsaved edit must survive navigating to the DHCP tab, too.
+    h.element('discoveryRange').value = '10.0.0.30';
+    await h.context.loadDHCPConfig();
+    assert.equal(h.element('discoveryRange').value, '10.0.0.30');
+    await h.context.saveDHCPConfig();
+    const saved = calls.find(entry => entry.action === 'save-dhcp-config').body;
+    assert.deepEqual(Object.keys(saved).sort(), ['interface', 'pools']);
+    assert.equal(stored.discovery_range, '10.0.0.22');
+    assert.equal(stored.auto_base_config, false);
+});

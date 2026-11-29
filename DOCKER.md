@@ -1552,7 +1552,9 @@ The build leaves two files in the home directory, `~/nfa-<arch>.tar.gz` and
 bare archive name, so `sha256sum -c` works wherever both files are kept
 together (see [Quick start](#quick-start)); publish or copy them as a pair.
 If neither `sha256sum` nor `shasum` is available, the build prints
-`SHA-256 not written` and continues without that file. When releasing,
+`SHA-256 not written`. It can produce a first archive without the checksum.
+A failed export or checksum calculation preserves the previous verified pair.
+Both `nfa:latest` and the version tag are included in the archive. When releasing,
 publish the archive and its checksum before the new `VERSION` file: the web
 UI's update notice follows `VERSION`, and an operator who fetches the archive
 too early gets the image that is already running.

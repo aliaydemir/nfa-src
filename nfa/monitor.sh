@@ -222,6 +222,10 @@ apply_monitor_tuning() {
     SKIP_ROUTES="$(normalize_bool "${SKIP_ROUTES:-false}")"
     SKIP_FABRIC_CHECK="$(normalize_bool "${SKIP_FABRIC_CHECK:-false}")"
     SKIP_PREDICTIVE="$(normalize_bool "${SKIP_PREDICTIVE:-false}")"
+    # Predictive reads retained private histories. Pass the effective switches
+    # so a skipped domain cannot contribute yesterday's data to this run.
+    export SKIP_OPTICAL SKIP_PFC_ECN SKIP_DUPLICATE SKIP_EVPN_MH
+    export SKIP_CONFIG_DRIFT SKIP_ROUTES SKIP_FABRIC_CHECK
     MONITOR_TIMING="$(normalize_bool "${MONITOR_TIMING:-false}")"
 
     MAX_PARALLEL="${MONITOR_MAX_PARALLEL:-${MAX_PARALLEL:-100}}"
@@ -5471,7 +5475,7 @@ if [[ "$MONITOR_SCOPE" == "all" && "$SKIP_PREDICTIVE" == "true" ]]; then
     echo "  predictive   skipped (SKIP_PREDICTIVE=true)"
 elif [[ "$MONITOR_SCOPE" == "all" && -f "$SCRIPT_DIR/predictive_analyzer.py" ]]; then
     predictive_start=$(date +%s)
-    if ! python3 "$SCRIPT_DIR/predictive_analyzer.py" --monitor-dir "$SCRIPT_DIR/monitor-results"; then
+    if ! python3 "$SCRIPT_DIR/predictive_analyzer.py" --current-collection --monitor-dir "$SCRIPT_DIR/monitor-results"; then
         echo "Warning: predictive_analyzer.py failed (non-fatal; existing reports unaffected)" >&2
     fi
     predictive_end=$(date +%s)

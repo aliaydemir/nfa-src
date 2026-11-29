@@ -7,20 +7,18 @@ missing).  The closing lines point at the guide's Quick start instead of a
 of the one check that needs a Cumulus switch.  The copy hint among them names
 the checksum file with the archive, so the pair travels together.
 
-Only this script knows the release: it passes the VERSION file to the image's
-version label.  The Dockerfile's own default, which every other build gets
-(`docker compose build`), used to name one old release, 4.0.4.
-
-The build itself needs Docker; the checksum step and the copy hint are cut out
-of the script and run for real, the rest is pinned as text.
+The export tests run the actual archive and checksum publication steps using
+a stand-in for Docker. The version checks also cover the Dockerfile fallback.
 """
 
 from pathlib import Path
+import fcntl
+import gzip
 import hashlib
 import os
 import re
+import select
 import shutil
-import stat
 import subprocess
 import tempfile
 import unittest
@@ -31,105 +29,122 @@ BUILD_SCRIPT = (ROOT / 'docker/docker-build.sh').read_text()
 DOCKERFILE = (ROOT / 'docker/Dockerfile').read_text()
 DOCKER_DOC = (ROOT / 'DOCKER.md').read_text()
 
-# From the checksum file's name to the end of the `if` that writes it.
-CHECKSUM_STEP = re.search(r'(?ms)^CHECKSUM_FILE="\$\{OUTPUT_FILE\}\.sha256"\n.*?^fi\n',
-                          BUILD_SCRIPT)
-# The `if` that prints the copy hint, with or without the checksum file.
 UPLOAD_HINT = re.search(r'(?ms)^if \[ -n "\$\{CHECKSUM_FILE\}" \]; then\n'
                         r'[^\n]*"Upload: .*?^fi\n', BUILD_SCRIPT)
 ARCHIVE = b'not really a docker image\n' * 64
-DIGEST = hashlib.sha256(ARCHIVE).hexdigest()
+EXPORT_STEP = BUILD_SCRIPT.split('stage_dir=$(mktemp', 1)[1].split('Cleaning up old test containers', 1)[0]
+EXPORT_STEP = 'stage_dir=$(mktemp' + EXPORT_STEP.rsplit('echo -e', 1)[0]
 
 
-class ChecksumStepTests(unittest.TestCase):
+class ArchivePublicationTests(unittest.TestCase):
     def setUp(self):
-        self.assertIsNotNone(CHECKSUM_STEP, 'the checksum step is missing from docker-build.sh')
-        self._tmp = tempfile.TemporaryDirectory(prefix='nfa-build-')
-        self.addCleanup(self._tmp.cleanup)
-        self.root = Path(self._tmp.name)
-        self.archive = self.root / 'out' / 'nfa-amd64.tar.gz'
-        self.archive.parent.mkdir()
-        self.archive.write_bytes(ARCHIVE)
-        self.checksum = Path(f'{self.archive}.sha256')
+        temporary = tempfile.TemporaryDirectory(prefix='nfa-archive-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.archive = self.root / 'nfa-amd64.tar.gz'
+        self.checksum = self.archive.with_name(self.archive.name + '.sha256')
+        self.bin = self.root / 'bin'
+        self.bin.mkdir()
+        for name in ('mktemp', 'rm', 'chmod', 'du', 'awk', 'gzip', 'ln', 'mv'):
+            (self.bin / name).symlink_to(shutil.which(name))
+        lock_tool = 'flock' if shutil.which('flock') else 'perl'
+        (self.bin / lock_tool).symlink_to(shutil.which(lock_tool))
+        self.tool('sudo', '#!/bin/sh\nprintf "%s\\n" "$*" > "$SAVE_ARGS"\ncat "$IMAGE_BYTES"\nexit "$SAVE_RC"\n')
+        (self.bin / 'cat').symlink_to(shutil.which('cat'))
+        self.input = self.root / 'input'
+        self.input.write_bytes(ARCHIVE)
 
-    def tools(self, **stand_ins):
-        """A PATH with only what the step needs, plus the given stand-ins."""
-        directory = self.root / 'tools'
-        directory.mkdir()
-        for name in ('dirname', 'basename', 'chmod', 'rm'):
-            (directory / name).symlink_to(shutil.which(name))
-        for name, body in stand_ins.items():
-            path = directory / name
-            path.write_text(body)
-            path.chmod(path.stat().st_mode | stat.S_IXUSR)
-        return str(directory)
+    def tool(self, name, script):
+        path = self.bin / name
+        path.write_text(script)
+        path.chmod(0o755)
 
-    def run_step(self, path=None):
-        # The script's own strict mode: a failing checksum must not stop it.
-        source = ('set -euo pipefail\nGREEN= YELLOW= NC=\n'
-                  f'OUTPUT_FILE="$1"\n{CHECKSUM_STEP.group(0)}'
-                  'echo "CONTINUED CHECKSUM_FILE=<${CHECKSUM_FILE}>"\n')
-        env = dict(os.environ)
-        if path is not None:
-            env['PATH'] = path
-        result = subprocess.run(
-            [shutil.which('bash'), '-c', source, 'docker-build.sh', str(self.archive)],
-            capture_output=True, text=True, timeout=20, env=env, cwd=self.root)
+    def checksum_tool(self):
+        name = 'sha256sum' if shutil.which('sha256sum') else 'shasum'
+        (self.bin / name).symlink_to(shutil.which(name))
+
+    def run_export(self, save_rc=0):
+        return subprocess.run([shutil.which('bash'), '-c',
+            'set -euo pipefail\nGREEN= YELLOW= NC= IMAGE_NAME=nfa IMAGE_TAG=latest VERSION=0.1.0\n' + EXPORT_STEP],
+            env=dict(os.environ, PATH=str(self.bin), OUTPUT_FILE=str(self.archive),
+                     IMAGE_BYTES=str(self.input), SAVE_ARGS=str(self.root / 'args'), SAVE_RC=str(save_rc)),
+            capture_output=True, text=True, timeout=20)
+
+    def test_complete_pair_can_be_verified_after_transfer(self):
+        self.checksum_tool()
+        result = self.run_export()
         self.assertEqual(result.returncode, 0, result.stderr)
-        return result
+        self.assertEqual(gzip.decompress(self.archive.read_bytes()), ARCHIVE)
+        digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        self.assertEqual(self.checksum.read_text(), f'{digest}  {self.archive.name}\n')
+        self.assertIn('nfa:latest nfa:0.1.0', (self.root / 'args').read_text())
 
-    def test_checksum_is_written_next_to_the_archive(self):
-        result = self.run_step()
-        self.assertEqual(result.stdout,
-                         f'  ✓ SHA-256 written to {self.checksum}\n'
-                         f'CONTINUED CHECKSUM_FILE=<{self.checksum}>\n')
-        # The bare file name, so the pair verifies wherever it is downloaded to.
-        self.assertEqual(self.checksum.read_text(), f'{DIGEST}  nfa-amd64.tar.gz\n')
-        self.assertEqual(stat.S_IMODE(self.checksum.stat().st_mode), 0o644)
-        self.assertEqual(self.archive.read_bytes(), ARCHIVE)
+    def test_failed_export_or_hash_keeps_previous_verified_pair(self):
+        self.archive.write_bytes(b'previous archive')
+        self.checksum.write_text('previous checksum')
+        self.tool('sha256sum', '#!/bin/sh\necho partial\nexit 9\n')
+        for save_rc in (13, 0):
+            with self.subTest(save_rc=save_rc):
+                result = self.run_export(save_rc)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.archive.read_bytes(), b'previous archive')
+                self.assertEqual(self.checksum.read_text(), 'previous checksum')
+                self.assertEqual(list(self.root.glob('*.stage.*')), [])
 
-    def test_published_pair_verifies_in_another_directory(self):
-        self.run_step()
-        elsewhere = self.root / 'downloads'
-        elsewhere.mkdir()
-        for path in (self.archive, self.checksum):
-            shutil.copy(path, elsewhere / path.name)
-        verify = (['sha256sum', '-c'] if shutil.which('sha256sum')
-                  else ['shasum', '-a', '256', '-c'])
-        result = subprocess.run([*verify, self.checksum.name], cwd=elsewhere,
-                                capture_output=True, text=True, timeout=20)
-        self.assertEqual((result.returncode, result.stdout),
-                         (0, 'nfa-amd64.tar.gz: OK\n'), result.stderr)
+    def test_missing_checksum_tool_allows_an_unverified_first_archive(self):
+        result = self.run_export()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('SHA-256 not written', result.stdout)
+        self.assertFalse(self.checksum.exists())
+        self.assertEqual(gzip.decompress(self.archive.read_bytes()), ARCHIVE)
 
-    def test_shasum_is_used_where_sha256sum_is_missing(self):
-        path = self.tools(shasum='#!/bin/bash\n'
-                                 'printf \'%s\\n\' "$*" > "$(dirname "$0")/shasum.args"\n'
-                                 'echo "from-shasum  $3"\n')
-        result = self.run_step(path)
-        self.assertIn('✓ SHA-256 written', result.stdout)
-        self.assertEqual((self.root / 'tools/shasum.args').read_text(),
-                         '-a 256 nfa-amd64.tar.gz\n')
-        self.assertEqual(self.checksum.read_text(), 'from-shasum  nfa-amd64.tar.gz\n')
+    def test_missing_checksum_tool_preserves_previously_verified_pair(self):
+        self.archive.write_bytes(b'previous archive')
+        self.checksum.write_text('previous checksum')
+        self.assertNotEqual(self.run_export().returncode, 0)
+        self.assertEqual(self.archive.read_bytes(), b'previous archive')
+        self.assertEqual(self.checksum.read_text(), 'previous checksum')
 
-    def test_sha256sum_is_preferred(self):
-        path = self.tools(sha256sum='#!/bin/bash\necho "from-sha256sum  $1"\n',
-                          shasum='#!/bin/bash\necho "from-shasum  $3"\n')
-        self.run_step(path)
-        self.assertEqual(self.checksum.read_text(), 'from-sha256sum  nfa-amd64.tar.gz\n')
+    def test_checksum_publication_failure_restores_previous_pair(self):
+        self.checksum_tool()
+        self.archive.write_bytes(b'previous archive')
+        self.checksum.write_text('previous checksum')
+        real_mv = shutil.which('mv')
+        (self.bin / 'mv').unlink()
+        self.tool('mv', '#!/bin/sh\ncase "$2" in *.stage.*/*.sha256) exit 12;; esac\n'
+                       f'exec "{real_mv}" "$@"\n')
+        self.assertNotEqual(self.run_export().returncode, 0)
+        self.assertEqual(self.archive.read_bytes(), b'previous archive')
+        self.assertEqual(self.checksum.read_text(), 'previous checksum')
 
-    def test_build_carries_on_without_a_checksum_tool(self):
-        for name, tools in (('neither tool', {}),
-                            ('failing tool', {'sha256sum': '#!/bin/bash\necho partial\nexit 1\n'})):
-            with self.subTest(name):
-                shutil.rmtree(self.root / 'tools', ignore_errors=True)
-                result = self.run_step(self.tools(**tools))
-                self.assertEqual(
-                    result.stdout,
-                    '  ⚠ SHA-256 not written (neither sha256sum nor shasum worked)\n'
-                    'CONTINUED CHECKSUM_FILE=<>\n')
-                # No half-written checksum is left to be published.
-                self.assertFalse(self.checksum.exists())
-                self.assertEqual(self.archive.read_bytes(), ARCHIVE)
+    def test_next_build_can_publish_after_lock_holder_is_killed(self):
+        self.checksum_tool()
+        lock_step = EXPORT_STEP[EXPORT_STEP.index("exec 9>>"):EXPORT_STEP.index('if [[ -d "$OUTPUT_FILE"')]
+        lock_path = self.archive.with_name(self.archive.name + '.publish.flock')
+        for lock_tool in ('flock', 'perl'):
+            if not shutil.which(lock_tool):
+                continue
+            with self.subTest(lock_tool=lock_tool):
+                for helper in ('flock', 'perl'):
+                    (self.bin / helper).unlink(missing_ok=True)
+                (self.bin / lock_tool).symlink_to(shutil.which(lock_tool))
+                with subprocess.Popen(
+                    [shutil.which('bash'), '-ec', lock_step + '\necho locked\nread -r line'],
+                    env=dict(os.environ, PATH=str(self.bin), OUTPUT_FILE=str(self.archive)),
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                ) as holder:
+                    try:
+                        self.assertTrue(select.select([holder.stdout], [], [], 5)[0])
+                        self.assertEqual(holder.stdout.readline(), 'locked\n')
+                        with lock_path.open('a') as probe, self.assertRaises(BlockingIOError):
+                            fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    finally:
+                        holder.kill()
+                        holder.wait(timeout=5)
+                result = self.run_export()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+                self.assertEqual(self.checksum.read_text(), f'{digest}  {self.archive.name}\n')
 
 
 class UploadHintTests(unittest.TestCase):
@@ -180,14 +195,6 @@ class VersionLabelTests(unittest.TestCase):
 
 
 class BuildScriptTextTests(unittest.TestCase):
-    def test_checksum_follows_the_export_and_is_named_in_the_summary(self):
-        export = BUILD_SCRIPT.index('sudo docker save ${IMAGE_NAME}:${IMAGE_TAG} | gzip > "${OUTPUT_FILE}"')
-        step = BUILD_SCRIPT.index(CHECKSUM_STEP.group(0))
-        summary = BUILD_SCRIPT.index('[ -z "${CHECKSUM_FILE}" ] || echo -e "SHA256: ')
-        self.assertLess(export, step)
-        self.assertLess(step, summary)
-        self.assertLess(BUILD_SCRIPT.index('echo -e "File:   ${CYAN}${OUTPUT_FILE}${NC}"'), summary)
-
     def test_closing_lines_point_at_the_guide_not_at_a_bare_docker_run(self):
         self.assertNotIn('docker run', BUILD_SCRIPT)
         self.assertIn('echo -e "Run:    ${YELLOW}see \\"Quick start\\" in DOCKER.md${NC}"\n',
@@ -203,12 +210,6 @@ class BuildScriptTextTests(unittest.TestCase):
         self.assertIn('sudo bash docker/test-mgmt-vrf-switch.sh', reminder[0])
         # It is the last thing printed, where it is read.
         self.assertEqual(BUILD_SCRIPT.rstrip().splitlines()[-1], reminder[0])
-
-    def test_nothing_new_stops_a_build(self):
-        # The only exit is the missing-Docker check that was always there.
-        self.assertEqual(re.findall(r'(?m)^\s*exit \d+', BUILD_SCRIPT), ['    exit 1'])
-        self.assertNotIn('git status', BUILD_SCRIPT)
-
 
 if __name__ == '__main__':
     unittest.main()

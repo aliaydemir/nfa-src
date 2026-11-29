@@ -8,7 +8,7 @@ const settings = html.slice(html.indexOf('// ===================== CONFIG'), htm
 const astra = 'openai/openai/gpt-6.2-astra';
 const opus = 'aws/anthropic/bedrock-claude-opus-5-5';
 
-function harness(saved = {provider: 'ollama', model: 'local-model'}) {
+function harness(saved = {provider: 'ollama', model: 'local-model'}, probe = {}) {
     const elements = new Map();
     const requests = [];
     function field(id) {
@@ -31,9 +31,10 @@ function harness(saved = {provider: 'ollama', model: 'local-model'}) {
             if (action === 'get-config') return {success: true, ...saved};
             requests.push({action, body});
             if (action === 'save-config') saved = {...saved, ...body};
-            return {success: true, reply: 'OK'};
+            return {success: true, reply: 'OK', ...probe};
         },
-        showToast() {}, toggleSettings() {}, setStatusText() {},
+        showToast() {}, toggleSettings() {},
+        setStatusText(el, message, color) { el.textContent = message; el.statusColor = color; },
     });
     vm.runInContext(settings, page);
     function choose(id, value) {
@@ -123,4 +124,44 @@ test('other cloud providers use free text and Ollama uses its own model field', 
     h.field('cfgModel').value = 'local-model';
     await h.page.testConnection();
     assert.equal(h.submitted('test-connection').model, 'local-model');
+});
+
+test('loading a disabled NVIDIA search and saving an unrelated preference keeps it off', async () => {
+    const h = harness({provider: 'nvidia', model: astra, fallback_model: '', search_model: ''});
+    await h.page.loadConfig();
+    assert.equal(h.field('cfgSearchModel').value, '');
+    h.field('cfgProxyUrl').value = 'http://proxy.example';
+    await h.page.saveSettings();
+    assert.equal(h.submitted('save-config').search_model, '');
+});
+
+test('switching to Ollama clears NVIDIA model routes in both test and save', async () => {
+    const h = harness({provider: 'nvidia', model: astra, fallback_model: opus, search_model: 'old/search'});
+    await h.page.loadConfig();
+    h.choose('cfgProvider', 'ollama');
+    h.field('cfgModel').value = 'local-model';
+    await h.page.testConnection();
+    await h.page.saveSettings();
+    for (const action of ['test-connection', 'save-config']) {
+        assert.equal(h.submitted(action).model, 'local-model');
+        assert.equal(h.submitted(action).fallback_model, '');
+        assert.equal(h.submitted(action).search_model, '');
+    }
+});
+
+test('connection test checks current secondary choices and displays individual failures', async () => {
+    const h = harness({provider: 'nvidia', model: astra, search_model: ''}, {
+        fallback: {model: opus, ok: false, error: 'model unavailable'},
+        search: {model: 'test/search', ok: true},
+    });
+    await h.page.loadConfig();
+    h.choose('cfgNvidiaFallback', opus);
+    h.field('cfgSearchModel').value = 'test/search';
+    await h.page.testConnection();
+    const sent = h.submitted('test-connection');
+    assert.equal(sent.fallback_model, opus);
+    assert.equal(sent.search_model, 'test/search');
+    assert.match(h.field('testResult').textContent, /Fallback .*model unavailable/);
+    assert.match(h.field('testResult').textContent, /Search .*OK/);
+    assert.notEqual(h.field('testResult').statusColor, '#4caf50');
 });

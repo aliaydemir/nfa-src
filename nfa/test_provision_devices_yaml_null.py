@@ -564,6 +564,58 @@ class ZtpImageNameBindingTests(unittest.TestCase):
 
     # ---------- server-side binding ----------
 
+    @staticmethod
+    def emit_response(payload):
+        raise SystemExit(payload)
+
+    def test_explicit_selection_is_verified_before_replacing_the_served_script(self):
+        from contextlib import nullcontext
+
+        for function in ('action_save_ztp_script', 'ensure_provision_root_link',
+                         'publish_provision_root_link', 'ztp_image_listing'):
+            exec(compile(extract_source(function), 'provision-api.sh', 'exec'), self.api)
+        self.api.update(json=json, upgrade_coordinator_lock=nullcontext,
+                        validate_ztp_script_content=lambda text: text,
+                        hash_ztp_password_lines=lambda text: text,
+                        reconcile_provision_root_links=lambda images: False,
+                        result_json=self.emit_response)
+        first = 'cumulus-linux-5.9.2-first.bin'
+        selected = 'cumulus-linux-5.9.2-selected.bin'
+        self.add_image(first)
+        self.add_image(selected)
+        initial = self.filled_template('5.9.2', first)
+        self.ztp_script.write_text(initial)
+
+        def save(name):
+            self.api['POST_DATA'] = json.dumps({'content': initial, 'image_name': name})
+            with self.assertRaises(SystemExit) as response:
+                self.api['action_save_ztp_script']()
+            return response.exception.code
+
+        for invalid in ('cumulus-linux-5.9.3-missing.bin', '', None):
+            self.assertFalse(save(invalid)['success'])
+            self.assertEqual(self.ztp_script.read_text(), initial)
+        wrong_release = 'cumulus-linux-5.9.3-other.bin'
+        self.add_image(wrong_release)
+        self.assertFalse(save(wrong_release)['success'])
+        self.assertEqual(self.ztp_script.read_text(), initial)
+        with mock.patch.dict(self.api, ensure_provision_root_link=lambda image: False):
+            self.assertFalse(save(selected)['success'])
+            self.assertEqual(self.ztp_script.read_text(), initial)
+        response = save(selected)
+        self.assertTrue(response['success'], response)
+        content = self.ztp_script.read_text()
+        self.assertEqual(response['content'], content)
+        self.assertEqual(self.api['ztp_image_listing'](content)['active_image'], selected)
+        self.assertEqual(self.api['ztp_script_static_setting'](content, 'CUMULUS_IMAGE_NAME'), selected)
+        self.assertTrue((self.web_root / selected).is_file())
+
+        initial = self.filled_template('5.9.2')
+        self.ztp_script.write_text(initial)
+        self.assertTrue(save(selected)['success'])
+        self.assertEqual(self.api['ztp_script_static_setting'](
+            self.ztp_script.read_text(), 'CUMULUS_IMAGE_NAME'), selected)
+
     def test_save_binds_the_single_matching_uploaded_image(self):
         self.add_image("cumulus-linux-5.9.2-mlnx-amd64.bin")
         bound = self.api['bind_ztp_image_name'](self.filled_template("5.9.2"))

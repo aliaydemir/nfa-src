@@ -31,8 +31,8 @@ def stage_baseline(source, destination, overlays, uid, gid):
 
     The caller holds the pipeline lock and owns the empty sibling staging
     directory. Failed staging is discarded by the caller; the live tree is
-    never changed. State markers/design imports get independent copies even
-    though their current producers also use atomic replacement.
+    never changed. State markers get independent copies. The publisher stages
+    active designs from private inventory under the design publication lock.
     """
     source, destination = Path(source), Path(destination)
     overlays = tuple(Path(item).as_posix().rstrip('/') for item in overlays)
@@ -45,6 +45,13 @@ def stage_baseline(source, destination, overlays, uid, gid):
         raise ValueError('staging destination must be an empty real directory')
     stats = {'linked_files': 0, 'copied_files': 0, 'reused_bytes': 0,
              'copied_bytes': 0}
+    design_stems = ('active-p2p', 'active-ipam', 'active-locations')
+    design_files = {stem + suffix for stem in design_stems
+                    for suffix in ('.json', '.json.bak', '.json.lock')}
+    # The CGI writes directly when possible and otherwise uses setup_safety,
+    # which stages both the replacement and its backup beside the target.
+    design_temporaries = tuple('.' + stem + suffix for stem in design_stems
+                               for suffix in ('.tmp-', '.json.tmp.', '.json.bak.tmp.'))
 
     def normalize(path, mode):
         info = path.stat(follow_symlinks=False)
@@ -56,6 +63,11 @@ def stage_baseline(source, destination, overlays, uid, gid):
         normalize(target, 0o775)
         with os.scandir(current) as entries:
             for entry in entries:
+                # Inventory may replace these names while we scan the live
+                # tree. Its temporary files can disappear before the next stat.
+                if current == source and (entry.name in design_files or
+                                          entry.name.startswith(design_temporaries)):
+                    continue
                 original = Path(entry.path)
                 relative = original.relative_to(source).as_posix()
                 if any(relative == item or relative.startswith(item + '/')

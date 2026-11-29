@@ -90,7 +90,7 @@ class GeminiKeyTransportTests(unittest.TestCase):
             "AI_API_KEY": saved_key,
             "AI_PROXY_URL": "",
             "OLLAMA_URL": "http://localhost:11434",
-            "_probe_configured_secondary_models": lambda _provider: {},
+            "AI_FALLBACK_MODEL": "", "AI_SEARCH_MODEL": "",
             "redact_secrets": redact,
             "result_json": capture,
             "error_json": lambda message: capture({"success": False, "error": message}),

@@ -49,7 +49,6 @@ SITES = {
 }
 _DETECTION_END = "if ! command -v docker-compose &> /dev/null"
 _DRIVER_START = "if [[ ! -f /etc/docker/daemon.json ]]"
-_DRIVER_END = 'if [[ -f "$NFA_INSTALL_DIR/telemetry/docker-compose.yaml" ]]'
 
 
 def _site_block(anchor: str) -> str:
@@ -61,7 +60,7 @@ def _site_block(anchor: str) -> str:
     start = INSTALL.index(anchor)
     detection = INSTALL[start:INSTALL.index(_DETECTION_END, start)]
     driver_start = INSTALL.index(_DRIVER_START, start)
-    driver = INSTALL[driver_start:INSTALL.index(_DRIVER_END, driver_start)]
+    driver = INSTALL[driver_start:INSTALL.index("\n        fi", driver_start) + len("\n        fi")]
     return detection + driver
 
 
@@ -286,6 +285,46 @@ class DockerStorageDriverTests(unittest.TestCase):
             1,
             "uninstall.sh no longer matches the file install.sh writes",
         )
+
+
+class ComposeFailureTests(unittest.TestCase):
+    def test_start_script_propagates_compose_failure(self):
+        runner = """
+            docker() { if [[ $2 == version ]]; then return 0; fi; return 37; }
+            export -f docker
+            bash telemetry/start.sh start
+        """
+        result = subprocess.run([BASH, "-c", runner], cwd=ROOT, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 37)
+        self.assertNotIn("Services started", result.stdout)
+
+    def test_failed_enable_and_disable_leave_config_alone(self):
+        start = INSTALL.index("native_telemetry_compose()")
+        helpers = INSTALL[start:INSTALL.index("render_ai_config()", start)]
+        start = INSTALL.index('        echo "Disabling Streaming Telemetry..."')
+        disable = INSTALL[start:INSTALL.index('        echo "Telemetry support disabled"', start)]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            config = root / "nfa.conf"
+            contents = "TELEMETRY_ENABLED=true\nTELEMETRY_COLLECTOR_IP=192.0.2.8\n"
+            config.write_text(contents)
+            (root / "telemetry").mkdir()
+            (root / "telemetry/docker-compose.yaml").touch()
+            for action in ("enable_native_telemetry_stack", disable):
+                with self.subTest(action=action[:35]):
+                    script = """
+                        NFA_INSTALL_DIR="$1"
+                        docker() { return 37; }
+                        docker-compose() { return 37; }
+                        sudo() { return 37; }
+                        acquire_update_config_lock() { echo touched > "$1.lock"; return 1; }
+                    """ + helpers + "\n" + action
+                    script = script.replace("/etc/nfa.conf", str(config))
+                    result = subprocess.run([BASH, "-c", script, "test", folder], cwd=root,
+                                            capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse((root / ".lock").exists())
+                    self.assertEqual(config.read_text(), contents)
 
 
 if __name__ == "__main__":

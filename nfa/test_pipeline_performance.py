@@ -125,16 +125,25 @@ class ScopedReportStagingTests(unittest.TestCase):
         self.assertEqual(unchanged.stat().st_size, 65536)
         self.assertEqual(replaced.read_text(), 'old flap')
 
-    def test_markers_and_design_files_never_share_live_inodes(self):
-        names = ['.nfa-stale', '.analysis-state/flap.status', 'active-p2p.json']
+    def test_mutable_markers_never_share_live_inodes(self):
+        names = ['.nfa-stale', '.analysis-state/flap.status']
         for name in names:
             self.write(name, mode=0o640 if name.startswith('.') else 0o664)
         stats = self.stage_reports()
-        self.assertEqual(stats['copied_files'], 3)
+        self.assertEqual(stats['copied_files'], 2)
         for name in names:
             self.assertFalse(os.path.samefile(self.source / name, self.stage / name))
             (self.stage / name).write_text('changed')
             self.assertEqual((self.source / name).read_text(), 'old')
+
+    def test_scoped_staging_ignores_concurrent_inventory_publication(self):
+        for kind in ('p2p', 'ipam', 'locations'):
+            self.write(f'active-{kind}.json')
+            self.write(f'.active-{kind}.tmp-12345', 'in-flight design', mode=0o644)
+            self.write(f'.active-{kind}.json.tmp.12345', 'fallback write', mode=0o600)
+            self.write(f'.active-{kind}.json.bak.tmp.12345', 'fallback backup', mode=0o600)
+        self.assertEqual(self.stage_reports()['copied_files'], 0)
+        self.assertEqual(list(self.stage.iterdir()), [])
 
     def test_normalization_does_not_modify_old_generation_permissions(self):
         old = self.write('old-mode.json', mode=0o600)

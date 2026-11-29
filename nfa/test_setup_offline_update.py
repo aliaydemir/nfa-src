@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ast
 import io
+import os
 from pathlib import Path
 import shlex
 import shutil
@@ -21,6 +22,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+import backup_import
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -173,6 +175,83 @@ class OfflineUpdateExtractorEndToEndTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("unsafe member name", result.stdout + result.stderr)
         self.assertEqual(list(destination.iterdir()), [])
+
+
+class SourcePreservationTests(unittest.TestCase):
+    def test_offline_install_preserves_checkout_on_success_and_failure(self):
+        for install_rc in (0, 23):
+            with self.subTest(install_rc=install_rc), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                checkout = root / "nfa-src"
+                (checkout / ".git").mkdir(parents=True)
+                note = checkout / "operator-notes"
+                note.write_text("work in progress")
+                archive_path = root / "src.tar.gz"
+                with tarfile.open(archive_path, "w:gz") as archive:
+                    payload = b'#!/bin/sh\npwd -P > "$HOME/installed-from"\nexit "$INSTALL_RC"\n'
+                    member = tarfile.TarInfo("nfa-src/install.sh")
+                    member.size = len(payload)
+                    archive.addfile(member, io.BytesIO(payload))
+                runner = offline_script_literal()
+                for key, value in {
+                    "__TARBALL__": archive_path, "__LOG__": root / "log",
+                    "__PID__": root / "pid", "__ACTIVE__": root / "update.active",
+                    "__BACKUP__": "", "__JOB__": "test",
+                }.items():
+                    runner = runner.replace(key, str(value))
+                result = subprocess.run(["bash", "-c", runner], text=True, capture_output=True,
+                                        env=dict(os.environ, HOME=folder, INSTALL_RC=str(install_rc)))
+                self.assertEqual(result.returncode, install_rc, result.stderr)
+                self.assertTrue((checkout / ".git").is_dir())
+                self.assertEqual(note.read_text(), "work in progress")
+                staged = Path((root / "installed-from").read_text().strip())
+                self.assertNotEqual(staged, checkout)
+                self.assertFalse(staged.exists())
+
+    def test_online_clone_failure_preserves_existing_non_git_checkout(self):
+        script = git_update_script_literal()
+        start = script.index('  if [ -n "$SRC"')
+        end = script.index('  echo "--- git pull', start)
+        with tempfile.TemporaryDirectory() as folder:
+            home_source = Path(folder) / "nfa-src"
+            home_source.mkdir()
+            note = home_source / "notes"
+            note.write_text("local")
+            script = ('SRC=""\nHOMESRC="$HOME/nfa-src"\nURL=unused\n'
+                      'git() { return 11; }\n' + script[start:end])
+            result = subprocess.run(["bash", "-c", script], text=True, capture_output=True,
+                                    env=dict(os.environ, HOME=folder))
+            self.assertEqual(result.returncode, 11, result.stderr)
+            self.assertEqual(note.read_text(), "local")
+            self.assertEqual(list(home_source.parent.glob("nfa-online-src.*")), [])
+
+
+class LegacyPreferencesTests(unittest.TestCase):
+    def parse_preferences(self, files):
+        bundle = io.BytesIO()
+        with tarfile.open(fileobj=bundle, mode="w:gz") as archive:
+            for name, text in files:
+                content = text.encode()
+                member = tarfile.TarInfo(name)
+                member.size = len(content)
+                archive.addfile(member, io.BytesIO(content))
+        return backup_import._parse_bundle(
+            bundle.getvalue(), {}, set(), {"NFA_HOSTNAME", "NFA_CRON", "SKIP_ALERTS"},
+            lambda cron: cron == "0 * * * *", str(ROOT / "nfa"),
+        )[1]
+
+    def test_renamed_and_unchanged_preferences_are_restored(self):
+        preferences = self.parse_preferences([("prefs/lldpq.conf",
+            'LLDPQ_CRON="0 * * * *"\nLLDPQ_HOSTNAME=lab\nSKIP_ALERTS=true\nLLDPQ_DIR=/unused\n')])
+        self.assertEqual(preferences, {"NFA_CRON": "'0 * * * *'", "NFA_HOSTNAME": "lab", "SKIP_ALERTS": "true"})
+
+    def test_conflicting_preference_sources_are_rejected(self):
+        for files in (
+            [("prefs/nfa.conf", "SKIP_ALERTS=false"), ("prefs/lldpq.conf", "SKIP_ALERTS=true")],
+            [("prefs/lldpq.conf", "LLDPQ_HOSTNAME=one\nNFA_HOSTNAME=two")],
+        ):
+            with self.subTest(files=files), self.assertRaisesRegex(backup_import.BackupImportError, "Duplicate"):
+                self.parse_preferences(files)
 
 
 class BackupImportLockingTests(unittest.TestCase):

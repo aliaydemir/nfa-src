@@ -552,7 +552,9 @@
             downloadTransceiverScope(table);
             return;
         }
-        var excluded = Array.from(table.querySelectorAll('tbody tr.' + HIDDEN_CLASS));
+        // Duplicate exports IP, MAC and APIPA as one file. Respect the scope
+        // on every contributing table for the duration of the native export.
+        var excluded = Array.from(document.querySelectorAll('tbody tr.' + HIDDEN_CLASS));
         var previous = excluded.map(function (row) {
             return { row: row, display: row.style.display, hidden: row.hidden };
         });

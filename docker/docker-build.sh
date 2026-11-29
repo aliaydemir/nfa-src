@@ -63,29 +63,68 @@ sudo docker images ${IMAGE_NAME} --format '  {{.Repository}}:{{.Tag}}\t{{.Size}}
 echo ""
 
 echo -e "${YELLOW}[3/4]${NC} Exporting to ${OUTPUT_FILE}..."
-sudo docker save ${IMAGE_NAME}:${IMAGE_TAG} | gzip > "${OUTPUT_FILE}"
-chmod 644 "${OUTPUT_FILE}"
-SIZE=$(du -h "${OUTPUT_FILE}" | awk 'NR == 1 {print $1}')
-echo -e "${GREEN}  ✓ Exported (${SIZE})${NC}"
-# SHA-256 next to the archive, named by its bare file name so that
-# "sha256sum -c" works wherever both files are downloaded to. The guide tells
-# operators to verify one before loading the image.
+stage_dir=$(mktemp -d "${OUTPUT_FILE}.stage.XXXXXXXX")
+trap 'rm -rf -- "$stage_dir"' EXIT
+archive_name=${OUTPUT_FILE##*/}
+staged_archive="$stage_dir/$archive_name"
 CHECKSUM_FILE="${OUTPUT_FILE}.sha256"
-if (
-    cd "$(dirname "${OUTPUT_FILE}")" || exit 1
-    if command -v sha256sum > /dev/null 2>&1; then
-        sha256sum "$(basename "${OUTPUT_FILE}")"
-    else
-        shasum -a 256 "$(basename "${OUTPUT_FILE}")"
+sudo docker save "${IMAGE_NAME}:${IMAGE_TAG}" "${IMAGE_NAME}:${VERSION}" | gzip > "$staged_archive"
+chmod 644 "$staged_archive"
+SIZE=$(du -h "$staged_archive" | awk 'NR == 1 {print $1}')
+
+# Store the basename in the checksum so operators can verify the transferred pair.
+if command -v sha256sum >/dev/null; then
+    (cd "$stage_dir" && sha256sum "$archive_name") > "$staged_archive.sha256"
+elif command -v shasum >/dev/null; then
+    (cd "$stage_dir" && shasum -a 256 "$archive_name") > "$staged_archive.sha256"
+else
+    echo -e "${YELLOW}  ⚠ SHA-256 not written (neither sha256sum nor shasum available)${NC}"
+fi
+
+# Serialize the two public filenames. Withdraw the old checksum before the
+# archive changes, so an interrupted publication never advertises a stale sum.
+# The lock follows the open file description. Keep its inode across builds:
+# concurrent waiters and new publishers must always lock the same file.
+exec 9>>"${OUTPUT_FILE}.publish.flock"
+if command -v flock >/dev/null; then
+    flock -x 9
+else
+    # Stock macOS supplies Perl's flock() without the flock command-line tool.
+    perl -MFcntl=:flock -e 'open(my $fd, ">&=", 9) or die "open lock fd: $!"; flock($fd, LOCK_EX) or die "lock: $!"'
+fi
+if [[ -d "$OUTPUT_FILE" || -d "$CHECKSUM_FILE" ]]; then
+    echo "The archive or checksum destination is a directory." >&2
+    exit 1
+fi
+if [[ -e "$CHECKSUM_FILE" && ! -s "$staged_archive.sha256" ]]; then
+    echo "Keeping the previous verified archive because the replacement has no checksum." >&2
+    exit 1
+fi
+if [[ -f "$staged_archive.sha256" ]]; then
+    chmod 644 "$staged_archive.sha256"
+fi
+if [[ -e "$OUTPUT_FILE" ]]; then ln "$OUTPUT_FILE" "$stage_dir/previous-archive"; fi
+if [[ -e "$CHECKSUM_FILE" ]]; then mv "$CHECKSUM_FILE" "$stage_dir/previous-checksum"; fi
+if ! mv -f "$staged_archive" "$OUTPUT_FILE"; then
+    if [[ -e "$stage_dir/previous-checksum" ]]; then mv "$stage_dir/previous-checksum" "$CHECKSUM_FILE"; fi
+    exit 1
+fi
+if [[ -f "$staged_archive.sha256" ]]; then
+    if ! mv -f "$staged_archive.sha256" "$CHECKSUM_FILE"; then
+        if [[ -e "$stage_dir/previous-archive" ]]; then
+            mv "$stage_dir/previous-archive" "$OUTPUT_FILE"
+        else
+            rm -f "$OUTPUT_FILE"
+        fi
+        if [[ -e "$stage_dir/previous-checksum" ]]; then mv "$stage_dir/previous-checksum" "$CHECKSUM_FILE"; fi
+        exit 1
     fi
-) > "${CHECKSUM_FILE}"; then
-    chmod 644 "${CHECKSUM_FILE}"
     echo -e "${GREEN}  ✓ SHA-256 written to ${CHECKSUM_FILE}${NC}"
 else
-    rm -f "${CHECKSUM_FILE}"
     CHECKSUM_FILE=""
-    echo -e "${YELLOW}  ⚠ SHA-256 not written (neither sha256sum nor shasum worked)${NC}"
 fi
+exec 9>&-
+echo -e "${GREEN}  ✓ Exported (${SIZE})${NC}"
 echo ""
 
 echo -e "${YELLOW}[4/4]${NC} Cleaning up old test containers..."

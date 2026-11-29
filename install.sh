@@ -876,6 +876,34 @@ root_run() {
     fi
 }
 
+native_telemetry_compose() (
+    cd "$NFA_INSTALL_DIR/telemetry" || return 1
+    if [[ ! -f docker-compose.yaml ]]; then
+        echo "[!] Telemetry Compose file is missing." >&2
+        return 1
+    fi
+    docker compose "$@" || docker-compose "$@" ||
+        sudo docker compose "$@" || sudo docker-compose "$@"
+)
+
+enable_native_telemetry_stack() (
+    echo "Starting telemetry stack..."
+    native_telemetry_compose up -d || return 1
+
+    # Publish the enable flag only after Compose has started the stack.
+    acquire_update_config_lock || return 1
+    if grep -q '^TELEMETRY_ENABLED=' /etc/nfa.conf; then
+        sudo sed -i 's/^TELEMETRY_ENABLED=.*/TELEMETRY_ENABLED=true/' /etc/nfa.conf || return 1
+    else
+        echo "TELEMETRY_ENABLED=true" | sudo tee -a /etc/nfa.conf > /dev/null || return 1
+    fi
+    if ! grep -q '^PROMETHEUS_URL=' /etc/nfa.conf; then
+        echo "PROMETHEUS_URL=http://localhost:9090" | sudo tee -a /etc/nfa.conf > /dev/null || return 1
+    fi
+    release_update_config_lock
+    echo "Telemetry support enabled. Enable telemetry on switches from Telemetry → Configuration."
+)
+
 render_ai_config() {
     local provider="$1" model="$2" api_key="$3" api_url="$4" ollama_url="$5"
     local proxy_url="$6" search_model="$7" search_url="$8" search_key="$9"
@@ -4100,14 +4128,13 @@ EOF
     echo "  Interrupted-update boot recovery guard verified"
 }
 
-ensure_ruamel_for_nfa_user() {
-    # setup_safety.py is executed as NFA_USER, so checking the interactive
-    # installer's Python environment can report a false success.
-    if sudo -H -u "$NFA_USER" python3 -c 'import ruamel.yaml' 2>/dev/null; then
+ensure_ruamel_for_account() {
+    local account=$1
+    if sudo -H -u "$account" python3 -c 'from ruamel.yaml import YAML' 2>/dev/null; then
         return 0
     fi
     if [[ "$INSTALL_MODE" == "update" && "${NFA_OFFLINE_UPDATE:-0}" == "1" ]]; then
-        echo "[!] Offline update preflight: ruamel.yaml is unavailable to $NFA_USER" >&2
+        echo "[!] Offline update preflight: ruamel.yaml is unavailable to $account" >&2
         echo "    Install the OS package before retrying: sudo apt-get install python3-ruamel.yaml" >&2
         echo "    No package download was attempted and the existing runtime was not changed." >&2
         return 1
@@ -4121,8 +4148,8 @@ ensure_ruamel_for_nfa_user() {
         echo "[!] Could not install python3-ruamel.yaml" >&2
         return 1
     }
-    if ! sudo -H -u "$NFA_USER" python3 -c 'import ruamel.yaml' 2>/dev/null; then
-        echo "[!] ruamel.yaml is unavailable to $NFA_USER; Notifications cannot preserve comments safely" >&2
+    if ! sudo -H -u "$account" python3 -c 'from ruamel.yaml import YAML' 2>/dev/null; then
+        echo "[!] ruamel.yaml is unavailable to $account for configuration editing" >&2
         echo "    The selected python3 does not expose the installed OS package" >&2
         return 1
     fi
@@ -4788,26 +4815,6 @@ if [[ "$ENABLE_TELEMETRY" == "true" ]] || [[ "$DISABLE_TELEMETRY" == "true" ]]; 
             rm -f "$_compose_tmp"
         fi
 
-        # Serialize with Setup saves: every other /etc/nfa.conf writer takes
-        # this lock, so an unlocked edit here could silently lose a concurrent
-        # whole-file Setup save (or vice versa). Gate sed-vs-append on the file
-        # itself, not on an environment-inherited variable.
-        acquire_update_config_lock || exit 1
-        if grep -q "^TELEMETRY_ENABLED=" /etc/nfa.conf 2>/dev/null; then
-            sudo sed -i 's/^TELEMETRY_ENABLED=.*/TELEMETRY_ENABLED=true/' /etc/nfa.conf
-        else
-            echo "TELEMETRY_ENABLED=true" | sudo tee -a /etc/nfa.conf > /dev/null
-        fi
-
-        if ! grep -q "^PROMETHEUS_URL=" /etc/nfa.conf 2>/dev/null; then
-            echo "PROMETHEUS_URL=http://localhost:9090" | sudo tee -a /etc/nfa.conf > /dev/null
-        fi
-        release_update_config_lock
-
-        echo ""
-        echo "Telemetry support enabled!"
-        echo ""
-
         # Only a Docker this run installed is switched to vfs: on a Docker that
         # was already there the change would hide its images and containers.
         if [[ ! -f /etc/docker/daemon.json ]] && [[ "$_docker_installed_now" == "true" ]]; then
@@ -4819,58 +4826,24 @@ if [[ "$ENABLE_TELEMETRY" == "true" ]] || [[ "$DISABLE_TELEMETRY" == "true" ]]; 
             echo "[!] Docker was already installed: /etc/docker/daemon.json and the Docker service are left unchanged. On a host without overlay support, add \"storage-driver\": \"vfs\" to /etc/docker/daemon.json and run 'sudo systemctl restart docker' yourself (this hides the existing images and containers)."
         fi
 
-        if [[ -f "$NFA_INSTALL_DIR/telemetry/docker-compose.yaml" ]]; then
-            echo ""
-            echo "Starting telemetry stack..."
-            cd "$NFA_INSTALL_DIR/telemetry"
-            if docker compose up -d 2>&1; then
-                :
-            elif docker-compose up -d 2>&1; then
-                :
-            elif sudo docker compose up -d 2>&1; then
-                :
-            elif sudo docker-compose up -d 2>&1; then
-                :
-            else
-                echo "[!] Could not start stack. Try manually:"
-                echo "    cd $NFA_INSTALL_DIR/telemetry && sudo docker compose up -d"
-            fi
-            cd - > /dev/null
-
-            sleep 3
-            if docker ps --filter "name=nfa-prometheus" --format "{{.Status}}" 2>/dev/null | grep -q "Up"; then
-                echo ""
-                echo "Telemetry stack is running:"
-                echo "  - OTEL Collector: http://localhost:4317"
-                echo "  - Prometheus:     http://localhost:9090"
-                echo "  - Alertmanager:   http://localhost:9093"
-            fi
-        else
-            echo "[!] Telemetry files not found. Run ./install.sh first."
-        fi
-
-        echo ""
-        echo "Next step: Enable telemetry on switches from web UI:"
-        echo "  Telemetry → Configuration → Enable Telemetry"
+        enable_native_telemetry_stack || exit 1
 
     elif [[ "$DISABLE_TELEMETRY" == "true" ]]; then
         echo "Disabling Streaming Telemetry..."
         echo ""
         echo "This will completely remove the telemetry stack and all stored metrics."
 
-        if [[ -f "$NFA_INSTALL_DIR/telemetry/docker-compose.yaml" ]]; then
-            cd "$NFA_INSTALL_DIR/telemetry"
-            echo "Stopping and removing containers..."
-            docker-compose down -v 2>/dev/null || docker compose down -v 2>/dev/null || true
-            cd - > /dev/null
-            echo "Telemetry stack removed (containers + volumes)"
+        echo "Stopping and removing telemetry containers and volumes..."
+        if ! native_telemetry_compose down -v; then
+            echo "[!] Telemetry removal failed. Repair Compose access and retry --disable-telemetry." >&2
+            exit 1
         fi
 
         # Serialize with Setup saves; see the matching --enable-telemetry note.
         acquire_update_config_lock || exit 1
-        sudo sed -i '/^TELEMETRY_COLLECTOR_IP=/d' /etc/nfa.conf 2>/dev/null || true
-        sudo sed -i '/^TELEMETRY_COLLECTOR_PORT=/d' /etc/nfa.conf 2>/dev/null || true
-        sudo sed -i '/^TELEMETRY_COLLECTOR_VRF=/d' /etc/nfa.conf 2>/dev/null || true
+        sudo sed -i '/^TELEMETRY_COLLECTOR_IP=/d' /etc/nfa.conf
+        sudo sed -i '/^TELEMETRY_COLLECTOR_PORT=/d' /etc/nfa.conf
+        sudo sed -i '/^TELEMETRY_COLLECTOR_VRF=/d' /etc/nfa.conf
 
         if grep -q "^TELEMETRY_ENABLED=" /etc/nfa.conf 2>/dev/null; then
             sudo sed -i 's/^TELEMETRY_ENABLED=.*/TELEMETRY_ENABLED=false/' /etc/nfa.conf
@@ -5193,11 +5166,11 @@ fi
 # packages when the caller did not explicitly request an offline update.
 ensure_update_runtime_dependencies || exit 1
 
-# Notifications is a comment-preserving editor, so a lossy PyYAML fallback is
-# not acceptable. Verify the exact account used by the CGI before update mode
-# stops processes or replaces any runtime files.
-ensure_ruamel_for_nfa_user || exit 1
-echo "  Required Python package verified for $NFA_USER (ruamel.yaml)"
+# Inventory drafts run in fcgiwrap as www-data. The configuration helper runs
+# as the service account. A package in either user's home covers only that user.
+ensure_ruamel_for_account "$NFA_USER" || exit 1
+ensure_ruamel_for_account www-data || exit 1
+echo "  Required Python package verified for $NFA_USER and www-data (ruamel.yaml)"
 if [[ "$INSTALL_MODE" == "update" ]] && \
    ! sudo -H -u "$NFA_USER" python3 -c 'import requests' 2>/dev/null; then
     if [[ "${NFA_OFFLINE_UPDATE:-0}" == "1" ]]; then
@@ -6350,9 +6323,9 @@ _nfa_conf_render=$(mktemp "${TMPDIR:-/tmp}/nfa-conf-render.XXXXXX") || exit 1
 echo "# NFA Configuration" | tee "$_nfa_conf_render" > /dev/null
 echo "NFA_DIR=$NFA_INSTALL_DIR" | tee -a "$_nfa_conf_render" > /dev/null
 echo "NFA_USER=$NFA_USER" | tee -a "$_nfa_conf_render" > /dev/null
-if [[ "$ADMIN_UPDATE" == "true" ]]; then
-    # A private administrator checkout is a release input. Web updates must
-    # keep using the registered source, including its absence on older hosts.
+if [[ "$ADMIN_UPDATE" == "true" || ( "$INSTALL_MODE" == update && "${NFA_OFFLINE_UPDATE:-0}" == 1 ) ]]; then
+    # Administrator checkouts and offline extracts are release inputs. Keep
+    # the registered source for future updates, including its prior absence.
     if [[ -n "${NFA_CONFIG_LOADED_KEYS[NFA_SRC]:-}" ]]; then
         printf 'NFA_SRC=%s\n' "$NFA_SRC" >> "$_nfa_conf_render"
     fi
@@ -6993,24 +6966,6 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
             rm -f "$_compose_tmp"
         fi
 
-        # Serialize with Setup saves: the web UI and cron are already live at
-        # this point in a fresh install; see the --enable-telemetry note.
-        acquire_update_config_lock || exit 1
-        if grep -q "^TELEMETRY_ENABLED=" /etc/nfa.conf 2>/dev/null; then
-            sudo sed -i 's/^TELEMETRY_ENABLED=.*/TELEMETRY_ENABLED=true/' /etc/nfa.conf
-        else
-            echo "TELEMETRY_ENABLED=true" | sudo tee -a /etc/nfa.conf > /dev/null
-        fi
-
-        if ! grep -q "^PROMETHEUS_URL=" /etc/nfa.conf 2>/dev/null; then
-            echo "PROMETHEUS_URL=http://localhost:9090" | sudo tee -a /etc/nfa.conf > /dev/null
-        fi
-        release_update_config_lock
-
-        echo ""
-        echo "  Telemetry support enabled!"
-        echo ""
-
         # Configure Docker storage driver if needed (for VMs without overlay support)
         # Only a Docker this run installed is switched to vfs: on a Docker that
         # was already there the change would hide its images and containers.
@@ -7023,38 +6978,10 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
             echo "  [!] Docker was already installed: /etc/docker/daemon.json and the Docker service are left unchanged. On a host without overlay support, add \"storage-driver\": \"vfs\" to /etc/docker/daemon.json and run 'sudo systemctl restart docker' yourself (this hides the existing images and containers)."
         fi
 
-        # Start the telemetry stack automatically
-        if [[ -f "$NFA_INSTALL_DIR/telemetry/docker-compose.yaml" ]]; then
-            echo ""
-            echo "  Starting telemetry stack..."
-            cd "$NFA_INSTALL_DIR/telemetry"
-            if docker compose up -d 2>&1; then
-                :
-            elif docker-compose up -d 2>&1; then
-                :
-            elif sudo docker compose up -d 2>&1; then
-                :
-            elif sudo docker-compose up -d 2>&1; then
-                :
-            else
-                echo "  [!] Could not start stack. Try manually:"
-                echo "      cd $NFA_INSTALL_DIR/telemetry && sudo docker compose up -d"
-            fi
-            cd - > /dev/null
-
-            sleep 3
-            if docker ps --filter "name=nfa-prometheus" --format "{{.Status}}" 2>/dev/null | grep -q "Up"; then
-                echo ""
-                echo "  Telemetry stack is running:"
-                echo "    - OTEL Collector: http://localhost:4317"
-                echo "    - Prometheus:     http://localhost:9090"
-                echo "    - Alertmanager:   http://localhost:9093"
-            fi
+        if ! enable_native_telemetry_stack; then
+            TELEMETRY_ENABLED=false
+            echo "[!] Telemetry setup failed. Retry with ./install.sh --enable-telemetry." >&2
         fi
-
-        echo ""
-        echo "  Next step: Enable telemetry on switches from web UI:"
-        echo "    Telemetry → Configuration → Enable Telemetry"
     else
         echo "  Telemetry skipped. Enable later with: ./install.sh --enable-telemetry"
 
@@ -7186,7 +7113,7 @@ fi
 # and every ordinary install step has succeeded, but before a successful update
 # discards its rollback snapshot. A crash/failure on either side is therefore
 # recovered with the matching previous manifest (or removes it on first update).
-if [[ "$ADMIN_UPDATE" == "true" ]]; then
+if [[ "$ADMIN_UPDATE" == "true" || ( "$INSTALL_MODE" == update && "${NFA_OFFLINE_UPDATE:-0}" == 1 ) ]]; then
     echo "  Preserved existing source registration"
 elif ! manage_nfa_source_manifest install "$NFA_SRC_DIR"; then
     echo "[!] Could not publish the root-owned NFA source manifest" >&2

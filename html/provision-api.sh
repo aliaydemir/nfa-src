@@ -3855,13 +3855,16 @@ def bind_ztp_image_name(content):
 def refresh_ztp_image_binding():
     """Best-effort re-bind of the saved ZTP script after an image upload."""
     try:
-        if not os.path.exists(ZTP_SCRIPT_FILE):
-            return
-        with open(ZTP_SCRIPT_FILE, 'r') as f:
-            content = f.read()
-        updated = bind_ztp_image_name(content)
-        if updated != content:
-            write_managed_text(ZTP_SCRIPT_FILE, updated, 0o775)
+        # A finishing upload must read the latest selection before deciding
+        # whether the saved script needs an automatic binding.
+        with upgrade_coordinator_lock():
+            if not os.path.exists(ZTP_SCRIPT_FILE):
+                return
+            with open(ZTP_SCRIPT_FILE, 'r') as f:
+                content = f.read()
+            updated = bind_ztp_image_name(content)
+            if updated != content:
+                write_managed_text(ZTP_SCRIPT_FILE, updated, 0o775)
     except Exception:
         pass
 
@@ -3977,26 +3980,39 @@ def action_save_ztp_script():
             'success': False, 'error_code': 'invalid_ztp_script',
             'error': f'ZTP script was not saved: {exc}',
         })
-    content = bind_ztp_image_name(content)
-    # The script now carries an absolute image URL; publish it before saving so
-    # "Use for ZTP" cannot arm a switch against a 404.
-    bound_image = ztp_script_static_setting(content, 'CUMULUS_IMAGE_NAME')
-    if bound_image and valid_os_image_name(bound_image):
-        try:
-            ensure_provision_root_link(bound_image)
-        except Exception:
-            pass
-
-    filepath = ZTP_SCRIPT_FILE
-
+    selected = data.get('image_name')
     try:
-        write_managed_text(filepath, content, 0o775)
+        # An explicit selection and image deletion use the same lock through
+        # the script write. Ordinary script edits keep their automatic binding.
+        if 'image_name' in data:
+            with upgrade_coordinator_lock():
+                if (not isinstance(selected, str) or not valid_os_image_name(selected)
+                        or not resolve_os_image_path(selected)):
+                    raise ValueError('The selected OS image is no longer available')
+                target = ztp_script_static_setting(content, 'CUMULUS_TARGET_RELEASE')
+                if not target or image_version_from_name(selected) != target:
+                    raise ValueError('The selected OS image does not match the target release')
+                content = rewrite_ztp_image_name(content, selected)
+                if ztp_script_static_setting(content, 'CUMULUS_IMAGE_NAME') != selected:
+                    raise ValueError('The script needs a single CUMULUS_IMAGE_NAME setting')
+                if not ensure_provision_root_link(selected):
+                    raise ValueError('The selected OS image could not be published for ZTP')
+                write_managed_text(ZTP_SCRIPT_FILE, content, 0o775)
+        else:
+            content = bind_ztp_image_name(content)
+            bound_image = ztp_script_static_setting(content, 'CUMULUS_IMAGE_NAME')
+            if bound_image and valid_os_image_name(bound_image):
+                try:
+                    ensure_provision_root_link(bound_image)
+                except Exception:
+                    pass
+            write_managed_text(ZTP_SCRIPT_FILE, content, 0o775)
     except Exception as exc:
         result_json({
             'success': False, 'error_code': 'write_failed',
             'error': f'ZTP script was not saved: {exc}',
         })
-    
+
     # The stored script differs from the request once the password is hashed.
     result_json({"success": True, "message": "ZTP script saved", "content": content})
 
@@ -8523,12 +8539,25 @@ def action_import_ssh_key():
 
 # ======================== OS IMAGES ========================
 
-def action_list_os_images():
-    """List Cumulus Linux image files, restoring any lost web-root URL."""
+def ztp_image_listing(content):
     images = list_os_image_objects()
     if reconcile_provision_root_links(images):
         images = list_os_image_objects()
-    result_json({"success": True, "images": images})
+    target = ztp_script_static_setting(content, 'CUMULUS_TARGET_RELEASE')
+    image = ztp_script_static_setting(content, 'CUMULUS_IMAGE_NAME')
+    if not image and target:
+        image = f'cumulus-linux-{target}-mlx-amd64.bin'
+    return {"success": True, "images": images, "target": target, "active_image": image}
+
+
+def action_list_os_images():
+    """List uploaded images and identify the one named by the saved script."""
+    try:
+        with open(ZTP_SCRIPT_FILE, encoding='utf-8') as script:
+            content = script.read()
+    except (OSError, UnicodeError):
+        content = ''
+    result_json(ztp_image_listing(content))
 
 
 def multipart_boundary_bytes(content_type):
@@ -10074,10 +10103,7 @@ def action_load_ztp_tab():
 
     # OS images
     try:
-        images = list_os_image_objects()
-        if reconcile_provision_root_links(images):
-            images = list_os_image_objects()
-        result['os_images'] = {"success": True, "images": images}
+        result['os_images'] = ztp_image_listing(result['ztp_script'].get('content', ''))
     except Exception as e:
         result['os_images'] = {"success": False, "error": str(e)}
 

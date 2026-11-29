@@ -574,7 +574,7 @@ class AskAiApiContractTest(unittest.TestCase):
         ns = load_symbols(
             "DEFAULT_LLM_MAX_OUTPUT_TOKENS", "_openai_compatible_url", "_openai_compatible_request",
             "_openai_compatible_reply", "_provider_request_once",
-            "_probe_configured_secondary_models", "action_test_connection",
+            "action_test_connection",
         )
         astra = "openai/openai/gpt-6.2-astra"
         sol = "openai/openai/gpt-6.2-sol"
@@ -583,7 +583,7 @@ class AskAiApiContractTest(unittest.TestCase):
         messages = [{"role": "user", "content": "OK?"}]
         ns.update({
             "AI_PROVIDER": "nvidia", "AI_API_URL": base, "AI_API_KEY": "test-key",
-            "AI_PROXY_URL": "", "SEARCH_ENABLED": False, "POST_DATA": "{}",
+            "AI_PROXY_URL": "", "AI_SEARCH_MODEL": "", "POST_DATA": "{}",
             "_nvidia_context_windows": NVIDIA_CONTEXT_WINDOWS,
             "prepare_outbound_messages": lambda messages, provider=None: messages,
             "result_json": mock.Mock(side_effect=SystemExit), "redact_secrets": str,
@@ -651,6 +651,63 @@ class AskAiApiContractTest(unittest.TestCase):
                     else:
                         body.update(messages=messages, max_tokens=256)
                     self.assertEqual(json.loads(request.data), body)
+
+    def test_provider_change_clears_omitted_secondary_models_in_older_save_requests(self):
+        ns = load_symbols('action_save_config')
+        write = mock.Mock()
+        ns.update(os=os, AI_PROVIDER='nvidia', AI_API_URL='https://old.invalid/v1',
+                  _AI_SEARCH_KEY_CONFIG='old-key', _AI_SEARCH_URL_CONFIG='',
+                  _config_write_update=write, POST_DATA=json.dumps({'provider': 'ollama', 'model': 'local'}),
+                  result_json=mock.Mock(side_effect=SystemExit))
+        with self.assertRaises(SystemExit):
+            ns['action_save_config']()
+        updates = write.call_args.args[0]
+        for field in ('AI_FALLBACK_MODEL', 'AI_SEARCH_MODEL', 'AI_SEARCH_KEY', 'AI_API_KEY'):
+            self.assertEqual(updates[field], '')
+
+    def test_connection_probes_submitted_models_and_endpoint_without_using_the_previous_service(self):
+        ns = load_symbols('action_test_connection', 'run_search', '_openai_compatible_url',
+                          '_openai_compatible_request', '_openai_compatible_reply')
+        replies = []
+        def capture(result):
+            replies.append(result)
+            raise SystemExit
+        post = {'provider': 'custom', 'model': 'new-primary', 'api_url': 'https://new.invalid/v1',
+                'api_key': 'submitted', 'fallback_model': 'new-fallback', 'search_model': 'new-search'}
+        ns.update(AI_PROVIDER='nvidia', AI_MODEL='old-primary', AI_API_URL='https://old.invalid/v1',
+                  AI_API_KEY='old-main', AI_PROXY_URL='', AI_FALLBACK_MODEL='old-fallback',
+                  AI_SEARCH_MODEL='old-search', _AI_SEARCH_URL_CONFIG='', _AI_SEARCH_KEY_CONFIG='old-private',
+                  prepare_outbound_messages=lambda messages, provider=None: messages, redact_secrets=str,
+                  result_json=capture, POST_DATA=json.dumps(post))
+        calls = []
+        def gateway(request, timeout):
+            name = json.loads(request.data)['model']
+            calls.append((name, request.full_url, request.get_header('Authorization')))
+            if name == 'new-fallback':
+                raise OSError('fallback unavailable')
+            return BytesIO(b'{"choices":[{"message":{"content":"OK"}}]}')
+        with mock.patch('urllib.request.urlopen', side_effect=gateway):
+            with self.assertRaises(SystemExit):
+                ns['action_test_connection']()
+            self.assertTrue(replies[-1]['success'])
+            self.assertFalse(replies[-1]['fallback']['ok'])
+            self.assertTrue(replies[-1]['search']['ok'])
+            self.assertEqual(calls, [(model, 'https://new.invalid/v1/chat/completions', 'Bearer submitted')
+                                     for model in ('new-primary', 'new-fallback', 'new-search')])
+            calls.clear()
+            ns.update(AI_PROVIDER='custom', AI_API_URL=post['api_url'],
+                      POST_DATA=json.dumps(dict(post, fallback_model='', search_model='')))
+            with self.assertRaises(SystemExit):
+                ns['action_test_connection']()
+            self.assertEqual(len(calls), 1)
+            self.assertNotIn('search', replies[-1])
+            self.assertNotIn('fallback', replies[-1])
+            calls.clear()
+            ns.update(_AI_SEARCH_URL_CONFIG='https://research.invalid/v1', _AI_SEARCH_KEY_CONFIG='separate',
+                      POST_DATA=json.dumps(dict(post, fallback_model='')))
+            with self.assertRaises(SystemExit):
+                ns['action_test_connection']()
+            self.assertEqual(calls[-1], ('new-search', 'https://research.invalid/v1/chat/completions', 'Bearer separate'))
 
     def test_search_uses_its_configured_chat_endpoint_key_and_redacted_query(self):
         ns = load_symbols("run_search", "_openai_compatible_url", "prepare_outbound_messages",

@@ -303,7 +303,9 @@
                 <select id="cfgNvidiaModel" data-input="cfgModelCloud" onchange="chooseNvidiaModel(this)" hidden></select>
                 <input type="text" aria-label="Model ID" id="cfgModelCloud" placeholder="claude-opus-5 / gpt-5.6-sol">
             </div>
-            <div style="margin-top: 10px;">
+        </div>
+        <div class="settings-field">
+            <div>
                 <label for="cfgFallbackModel" id="cfgFallbackModelLabel">Fallback Model</label>
                 <select id="cfgNvidiaFallback" data-input="cfgFallbackModel" onchange="chooseNvidiaModel(this)" hidden></select>
                 <input type="text" aria-label="Fallback model ID" id="cfgFallbackModel" placeholder="optional — scan/fallback model" autocomplete="off">
@@ -733,7 +735,7 @@ async function loadConfig() {
         // Let onProviderChange choose a provider-specific default only when
         // the server has no saved URL; never replace a saved value on load.
         document.getElementById('cfgApiUrl').value = data.api_url || '';
-        document.getElementById('cfgModel').value = data.model || 'llama3.2';
+        document.getElementById('cfgModel').value = data.provider === 'ollama' && data.model ? data.model : 'llama3.2';
         document.getElementById('cfgModelCloud').value = data.model || '';
         document.getElementById('cfgFallbackModel').value = data.fallback_model || '';
         document.getElementById('cfgSearchModel').value = data.search_model || '';
@@ -800,6 +802,13 @@ function onProviderChange(userInitiated) {
     const cloudModel = document.getElementById('cfgModelCloud');
     document.getElementById('cfgOllamaGroup').style.display = provider === 'ollama' ? '' : 'none';
     document.getElementById('cfgCloudGroup').style.display = provider !== 'ollama' ? '' : 'none';
+    if (userInitiated) {
+        cloudModel.value = '';
+        document.getElementById('cfgFallbackModel').value = '';
+        document.getElementById('cfgSearchModel').value = '';
+        document.getElementById('cfgApiKey').value = '';
+        if (provider === 'custom') apiUrl.value = '';
+    }
     if (provider === 'gemini') {
         if (userInitiated || !apiUrl.value) apiUrl.value = 'https://generativelanguage.googleapis.com';
         apiUrl.disabled = true;
@@ -809,10 +818,12 @@ function onProviderChange(userInitiated) {
         if (userInitiated || !apiUrl.value) apiUrl.value = 'https://api.openai.com/v1';
         apiUrl.disabled = false;
         cloudModel.placeholder = 'gpt-5 / gpt-5-mini';
+        if (userInitiated) cloudModel.value = 'gpt-5';
     } else if (provider === 'claude') {
         if (userInitiated || !apiUrl.value) apiUrl.value = 'https://api.anthropic.com/v1';
         apiUrl.disabled = false;
         cloudModel.placeholder = 'claude-sonnet-5 / claude-haiku-4-5';
+        if (userInitiated) cloudModel.value = 'claude-sonnet-5';
     } else if (provider === 'custom') {
         apiUrl.disabled = false;
         apiUrl.placeholder = 'https://your-server/v1';
@@ -824,15 +835,14 @@ function onProviderChange(userInitiated) {
         if (userInitiated || !cloudModel.value) cloudModel.value = NVIDIA_PRIMARY_MODEL;
         if (userInitiated) {
             document.getElementById('cfgFallbackModel').value = NVIDIA_FALLBACK_MODEL;
+            document.getElementById('cfgSearchModel').value = 'perplexity/perplexity/sonar-pro';
         }
-        const search = document.getElementById('cfgSearchModel');
-        if (userInitiated || !search.value) search.value = 'perplexity/perplexity/sonar-pro';
     }
     renderNvidiaModelSelect('cfgNvidiaModel', provider === 'nvidia');
     renderNvidiaModelSelect('cfgNvidiaFallback', provider === 'nvidia');
 }
 
-async function saveSettings() {
+function readModelSettings() {
     const provider = document.getElementById('cfgProvider').value;
     const config = { provider };
     if (provider === 'ollama') {
@@ -847,6 +857,19 @@ async function saveSettings() {
     config.proxy_url = document.getElementById('cfgProxyUrl').value.trim();
     config.fallback_model = document.getElementById('cfgFallbackModel').value.trim();
     config.search_model = document.getElementById('cfgSearchModel').value.trim();
+    return config;
+}
+
+function modelSettingsError(config) {
+    if (!config.model) return 'Enter a model ID';
+    if (config.provider === 'custom' && !config.api_url) return 'Enter the API URL for the custom provider';
+    return '';
+}
+
+async function saveSettings() {
+    const config = readModelSettings();
+    const error = modelSettingsError(config);
+    if (error) { showToast(error, 'error'); return; }
     const data = await apiCall('save-config', config);
     if (data.success) {
         showToast('Settings saved', 'success');
@@ -865,28 +888,25 @@ async function testConnection() {
     btn.disabled = true;
     setStatusText(result, 'Testing...', '#888');
     
-    const provider = document.getElementById('cfgProvider').value;
-    const payload = { provider };
-    if (provider === 'ollama') {
-        payload.ollama_url = document.getElementById('cfgOllamaUrl').value.trim();
-        payload.model = document.getElementById('cfgModel').value.trim();
-    } else {
-        payload.api_url = document.getElementById('cfgApiUrl').value.trim();
-        // An empty field means "use the already saved key". Omitting the
-        // property preserves the server-side fallback; sending "" defeats it.
-        const apiKey = document.getElementById('cfgApiKey').value.trim();
-        if (apiKey) payload.api_key = apiKey;
-        payload.model = document.getElementById('cfgModelCloud').value.trim();
+    const config = readModelSettings();
+    try {
+        const error = modelSettingsError(config);
+        if (error) { setStatusText(result, error, '#f44336'); return; }
+        const data = await apiCall('test-connection', config);
+        if (data.success) {
+            const reports = [['Fallback', data.fallback], ['Search', data.search]].filter(([, probe]) => probe);
+            const detail = reports.map(([name, probe]) =>
+                `${name} (${probe.model}): ${probe.ok ? 'OK' : probe.error || 'failed'}`);
+            setStatusText(result, [`Connected! "${data.reply || ''}" (${data.elapsed ?? '?'}s)`, ...detail].join(' · '),
+                reports.some(([, probe]) => !probe.ok) ? '#ff9800' : '#4caf50');
+        } else {
+            setStatusText(result, `${data.error || 'Failed'} (${data.elapsed ?? '?'}s)`, '#f44336');
+        }
+    } catch (error) {
+        setStatusText(result, error.message || 'Connection test failed', '#f44336');
+    } finally {
+        btn.disabled = false;
     }
-    payload.proxy_url = document.getElementById('cfgProxyUrl').value.trim();
-    
-    const data = await apiCall('test-connection', payload);
-    if (data.success) {
-        setStatusText(result, `Connected! "${data.reply || ''}" (${data.elapsed ?? '?'}s)`, '#4caf50');
-    } else {
-        setStatusText(result, `${data.error || 'Failed'} (${data.elapsed ?? '?'}s)`, '#f44336');
-    }
-    btn.disabled = false;
 }
 
 function setStatusText(container, message, color) {

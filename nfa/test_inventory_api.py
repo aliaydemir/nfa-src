@@ -15,6 +15,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +35,27 @@ def extract_heredoc(source: str, marker: str) -> str:
     return "\n".join(lines[start:end]) + "\n"
 
 
+def inventory_api_env(case, action, **env_overrides):
+    env = {
+        "PATH": str(case.root / "bin") + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "TOPOLOGY_FILE": str(case.web_root / "topology.dot"),
+        "TOPOLOGY_CONFIG_FILE": str(case.web_root / "topology_config.yaml"),
+        "DEVICES_FILE": str(case.root / "devices.yaml"),
+        "PARSE_DEVICES": str(ROOT / "nfa" / "parse_devices.py"),
+        "TOPOLOGY_EDGES": str(ROOT / "nfa" / "topology_edges.py"),
+        "INVENTORY_LOCK": str(case.web_root / ".inventory.lock"),
+        "DIRECT_WRITE_STATE_DIR": str(case.root / "journals"),
+        "WEB_ROOT": str(case.web_root),
+        "AI_STATE_DIR": str(case.state_dir),
+        "SETUP_SAFETY": str(ROOT / "html" / "setup_safety.py"),
+        "NFA_DIR": str(case.root),
+        "ACTION": action,
+    }
+    env.update({k: str(v) for k, v in env_overrides.items()})
+    return env
+
+
 class InventoryApiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -50,26 +72,36 @@ class InventoryApiTests(unittest.TestCase):
         self.state_dir.mkdir()
         self.script = self.root / "inventory_api_block.py"
         self.script.write_text(self.block, encoding="utf-8")
+        # Run the real configuration helper with a local service identity and
+        # a temporary host lock. Inventory's per-target locks and atomic writes
+        # remain active, including expected-revision checks during Apply.
+        bindir = self.root / "bin"
+        bindir.mkdir()
+        sudo = bindir / "sudo"
+        sudo.write_text("#!" + sys.executable + "\n" + textwrap.dedent("""\
+            import fcntl, os, sys
+            from pathlib import Path
+            args = sys.argv[sys.argv.index('--') + 1:]
+            assert Path(args[0]).resolve() == Path(os.environ['SETUP_SAFETY']).resolve()
+            sys.path.insert(0, str(Path(args[0]).parent))
+            import setup_safety
+            def acquire_host_lock():
+                fd = os.open(Path(os.environ['NFA_DIR']) / '.host.lock', os.O_CREAT | os.O_RDWR, 0o600)
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                return fd
+            setup_safety.acquire_global_configuration_lock = acquire_host_lock
+            sys.argv = args
+            raise SystemExit(setup_safety._main())
+            """))
+        sudo.chmod(0o755)
 
     def tearDown(self):
         self.temporary.cleanup()
 
-    def api_env(self, action, **env_overrides):
-        env = {
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "WEB_ROOT": str(self.web_root),
-            "AI_STATE_DIR": str(self.state_dir),
-            "SETUP_SAFETY": str(ROOT / "html" / "setup_safety.py"),
-            "NFA_DIR": str(self.root),
-            "ACTION": action,
-        }
-        env.update({k: str(v) for k, v in env_overrides.items()})
-        return env
-
     def run_api(self, action, **env_overrides):
         proc = subprocess.run(
             [sys.executable, str(self.script)],
-            env=self.api_env(action, **env_overrides), capture_output=True, text=True, timeout=60,
+            env=inventory_api_env(self, action, **env_overrides), capture_output=True, text=True, timeout=60,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         try:
@@ -196,7 +228,7 @@ fcntl.flock = observed_flock
             self.assertEqual(publisher.stdout.readline().strip(), "ready-for-swap")
             self.assertEqual(json.loads((stage / "active-ipam.json").read_text())["_active_version"], old)
             with subprocess.Popen([sys.executable, str(self.script)],
-                                  env=self.api_env("activate", KIND="ipam", QS_VERSION=new),
+                                  env=inventory_api_env(self, "activate", KIND="ipam", QS_VERSION=new),
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as cgi:
                 try:
                     self.assertTrue(select.select([cgi.stdout], [], [], 10)[0], "activation never attempted the lock")
@@ -392,6 +424,94 @@ fcntl.flock = observed_flock
         self.assertTrue(result.get("success"), result)
         self.assertEqual(result.get("source_version"), version)
         self.assertIn(" -- ", result.get("preview", ""))
+
+    def test_apply_requires_the_revision_previewed_for_every_generated_file(self):
+        version = "1700000004-ffffffff.json"
+        self.seed_version("ipam", version, {"fabric": [
+            {"hostname": "leaf-01", "role": "leaf", "mgmt_ip": "192.0.2.1"}]})
+        self.seed_version("p2p", version, {"connections": [
+            {"source_name": "leaf-01", "source_port": "swp1", "dest_name": "spine-01",
+             "dest_port": "swp1", "connection_type": "fabric", "network_type": "eth"}]})
+        for kind in ("ipam", "p2p"):
+            self.set_active(kind, version)
+        cases = [
+            ("generate-devices", self.root / "devices.yaml", "devices:\n  192.0.2.1: leaf-01 @leaf\n",
+             "  192.0.2.2: leaf-02 @leaf\n"),
+            ("generate-topology", self.web_root / "topology.dot", "graph {}\n", "// Edited\n"),
+            ("generate-topology-config", self.web_root / "topology_config.yaml", "topology: full\n", "# Edited\n"),
+        ]
+        for action, target, initial, edit in cases:
+            with self.subTest(action=action):
+                target.write_text(initial)
+                preview = self.run_api(action, QS_SCOPE="full")
+                self.assertTrue(preview["success"], preview)
+                body = self.root / "confirmation.json"
+                body.write_text(json.dumps({"confirm": preview["token"]}))
+                target.write_text(initial + edit)
+                refused = self.run_api(action, QS_MODE="apply", QS_SCOPE="full", POST_DATA_FILE=body)
+                self.assertFalse(refused["success"])
+                self.assertEqual(target.read_text(), initial + edit)
+                refreshed = self.run_api(action, QS_SCOPE="full")
+                self.assertNotEqual(preview["token"], refreshed["token"])
+                body.write_text(json.dumps({"confirm": refreshed["token"]}))
+                applied = self.run_api(action, QS_MODE="apply", QS_SCOPE="full", POST_DATA_FILE=body)
+                self.assertTrue(applied["success"], applied)
+                self.assertEqual(target.read_text(), refreshed["preview"])
+
+    def test_regeneration_preserves_device_access_and_endpoints(self):
+        import yaml
+        version = "1700000004-ffffffff.json"
+        self.seed_version("ipam", version, {"fabric": [
+            {"hostname": "leaf-01", "role": "leaf", "mgmt_ip": "192.0.2.1"}]})
+        self.set_active("ipam", version)
+        target = self.root / "devices.yaml"
+        target.write_text("# Site inventory\ndefaults: {username: cumulus}\ndevices:\n"
+                          "  192.0.2.1: {hostname: leaf-01, role: leaf, username: fabricops} # leaf owner\n"
+                          "endpoint_hosts: [gpu-01, '*-gpu'] # visualization\n")
+        preview = self.run_api("generate-devices")
+        self.assertTrue(preview["success"], preview)
+        self.assertEqual(preview["diff"], {"added": [], "changed": [], "removed": []})
+        body = self.root / "confirmation.json"
+        body.write_text(json.dumps({"confirm": preview["token"]}))
+        applied = self.run_api("generate-devices", QS_MODE="apply", POST_DATA_FILE=body)
+        self.assertTrue(applied["success"], applied)
+        actual = yaml.safe_load(target.read_text())
+        self.assertEqual(actual["devices"]["192.0.2.1"]["username"], "fabricops")
+        self.assertEqual(actual["endpoint_hosts"], ["gpu-01", "*-gpu"])
+        for comment in ("# Site inventory", "# leaf owner", "# visualization"):
+            self.assertIn(comment, target.read_text())
+
+        target.write_text("devices: [")
+        invalid = self.run_api("generate-devices")
+        self.assertFalse(invalid["success"])
+        self.assertIn("invalid YAML in the current devices.yaml at line", invalid["error"])
+        self.assertNotIn("token", invalid)
+        self.assertEqual(target.read_text(), "devices: [")
+
+    def test_concurrent_edit_between_apply_read_and_write_survives(self):
+        version = "1700000004-ffffffff.json"
+        self.seed_version("ipam", version, {"fabric": [
+            {"hostname": "leaf-01", "role": "leaf", "mgmt_ip": "192.0.2.1"}]})
+        self.set_active("ipam", version)
+        target = self.root / "devices.yaml"
+        original = "devices:\n  192.0.2.1: leaf-01 @leaf\n"
+        target.write_text(original)
+        preview = self.run_api("generate-devices")
+        confirmation = self.root / "confirmation.json"
+        confirmation.write_text(json.dumps({"confirm": preview["token"]}))
+        # Introduce the competing write immediately before the real save helper
+        # takes its locks, after the CGI has already accepted the preview token.
+        changed = original + "  192.0.2.2: leaf-02 @leaf\n"
+        service = self.root / "bin" / "sudo"
+        service.write_text(service.read_text().replace(
+            "raise SystemExit(setup_safety._main())",
+            "if sys.argv[1] == 'save-devices':\n"
+            f"    Path(os.environ['DEVICES_FILE']).write_text({changed!r})\n"
+            "raise SystemExit(setup_safety._main())"))
+        result = self.run_api("generate-devices", QS_MODE="apply", POST_DATA_FILE=confirmation)
+        self.assertFalse(result["success"])
+        self.assertIn("changed", result["error"])
+        self.assertEqual(target.read_text(), changed)
 
 
 if __name__ == "__main__":

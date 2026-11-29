@@ -15,7 +15,7 @@ fi
 case "${1:-start}" in
     start)
         echo "Starting NFA Telemetry Stack..."
-        $COMPOSE up -d
+        $COMPOSE up -d || exit $?
         echo ""
         echo "Services started:"
         echo "  - OTEL Collector: http://localhost:4317 (gRPC), http://localhost:4318 (HTTP)"

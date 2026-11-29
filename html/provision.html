@@ -2506,9 +2506,7 @@ function removeDHCPPool(btn) {
 }
 
 async function loadDHCPConfig() {
-    // Use cached data from loadDiscoverySettings() if available, otherwise fetch
-    const data = _cachedDhcpConfig || await apiCall('get-dhcp-config');
-    _cachedDhcpConfig = null;  // clear cache after first use so Reload button works
+    const data = await apiCall('get-dhcp-config');
     if (data.success) {
         _dhcpInterfaces = Array.isArray(data.interfaces) ? data.interfaces : [];
         const maxPools = parseInt(data.max_pools, 10);
@@ -2532,12 +2530,6 @@ async function loadDHCPConfig() {
         }
         if (pools.length === 0) pools = [{}];
 
-        // Discovery range and post-provision settings
-        document.getElementById('discoveryRange').value = data.discovery_range || '';
-        document.getElementById('autoBaseConfig').checked = data.auto_base_config !== false;
-        document.getElementById('autoZtpDisable').checked = data.auto_ztp_disable !== false;
-        document.getElementById('autoSetHostname').checked = data.auto_set_hostname !== false;
-        
         // Populate interface dropdown
         const sel = document.getElementById('dhcpInterface');
         const currentIface = data.interface || 'eth0';
@@ -2586,11 +2578,6 @@ async function saveDHCPConfig() {
     const config = {
         pools: pools,
         interface: document.getElementById('dhcpInterface').value.trim(),
-        discovery_range: document.getElementById('discoveryRange').value.trim(),
-        auto_base_config: document.getElementById('autoBaseConfig').checked,
-        auto_ztp_disable: document.getElementById('autoZtpDisable').checked,
-        auto_set_hostname: document.getElementById('autoSetHostname').checked,
-        scan_interval: parseInt(document.getElementById('scanInterval').value) || 0,
     };
 
     if (!beginDhcpServiceOperation()) {
@@ -2662,12 +2649,9 @@ async function loadDiscoverySettings() {
         const interval = data.scan_interval !== undefined ? String(data.scan_interval) : '300';
         document.getElementById('scanInterval').value = interval;
         applyScanInterval();
-        // Cache for DHCP tab so it doesn't need to re-fetch
-        _cachedDhcpConfig = data;
     }
 }
 
-let _cachedDhcpConfig = null;
 
 // ===================== DOWNLOAD CSV =====================
 async function rebuildDevicesYaml() {
@@ -4357,9 +4341,8 @@ function normalizeImageSize(img) {
     return img.size || '';
 }
 
-function renderOSImages(images) {
+function renderOSImages(images, activeTarget, activeImage) {
     const container = document.getElementById('imageList');
-    const activeTarget = (document.getElementById('ztpTargetOS').value || '').trim();
     document.getElementById('activeZtpTarget').innerHTML = activeTarget
         ? `Active ZTP Target: <span style="color:#76b900;font-family:monospace;">${escHtml(activeTarget)}</span>`
         : 'Active ZTP Target: <span style="color:#ff9800;">not set</span>';
@@ -4374,7 +4357,7 @@ function renderOSImages(images) {
 
     container.innerHTML = images.map(img => {
         const version = img.version || imageVersionFromName(img.name);
-        const active = version && version === activeTarget;
+        const active = img.name === activeImage;
         // Stored is not served: onie-install fetches the image over HTTP, so an
         // image whose web-root URL is absent would only fail on the switch.
         const unserved = img.served === false;
@@ -4401,16 +4384,16 @@ async function useImageForZTP(name) {
         ? '<br><br><span style="color:#ff9800;">The saved script is legacy and will be replaced with the hardened v3 template after confirmation.</span>'
         : '';
     const servedNotice = ztpImagesUnserved.has(name)
-        ? '<br><br><span style="color:#ff9800;">This image is stored but not reachable over HTTP. Saving will retry publishing its web-root link; if the warning stays, <code>onie-install</code> will fail with a 404 on the switch.</span>'
+        ? '<br><br><span style="color:#ff9800;">This image is stored but not reachable over HTTP. Saving will retry publishing its web-root link; the selection can be saved once the image is reachable.</span>'
         : '';
     showConfirmModal('Use Image for ZTP',
         `Set ZTP target version to <strong>${escHtml(version)}</strong> and save <code>cumulus-ztp.sh</code>?<br><br>Image: <code>${escHtml(name)}</code>${servedNotice}${migrationNotice}`,
         async () => {
             document.getElementById('ztpTargetOS').value = version;
             applyQuickSettings(async () => {
-                const ok = await saveZTPScript();
+                const ok = await saveZTPScript(name);
                 if (ok) {
-                    showToast(`ZTP now targets ${version}`, 'success');
+                    showToast(`ZTP now uses ${name}`, 'success');
                     loadOSImages();
                 }
             }, upgradeLegacyTemplate);
@@ -4455,7 +4438,7 @@ async function loadZTPScript() {
 
     // OS images
     if (data.os_images && data.os_images.success) {
-        renderOSImages(data.os_images.images || []);
+        renderOSImages(data.os_images.images || [], data.os_images.target, data.os_images.active_image);
     }
 
     // Serial mapping + generated configs (cross-dependent)
@@ -4557,7 +4540,7 @@ async function loadOSImages() {
     const container = document.getElementById('imageList');
     const data = await apiCall('list-os-images');
     if (data.success && data.images && data.images.length > 0) {
-        renderOSImages(data.images);
+        renderOSImages(data.images, data.target, data.active_image);
     } else {
         container.innerHTML = '<span style="color:#888;">No OS images found in web root. Upload a .bin image for ZTP.</span>';
     }
@@ -5158,13 +5141,15 @@ fi
 `;
 }
 
-async function saveZTPScript() {
+async function saveZTPScript(selectedImage) {
     const content = document.getElementById('ztpEditor').value;
     // A typed password is only saved once "Apply to Script" wrote it into the editor.
     const typed = document.getElementById('ztpPassword').value.trim();
     const applied = !typed ||
         ztpPasswordCommand(content) === `echo 'cumulus:${escapeBashSingleQuote(typed)}' | chpasswd`;
-    const data = await apiCall('save-ztp-script', { content });
+    const payload = { content };
+    if (selectedImage) payload.image_name = selectedImage;
+    const data = await apiCall('save-ztp-script', payload);
     if (data.success) {
         // The server stores the cumulus password as a hash: show what was saved.
         if (typeof data.content === 'string') {

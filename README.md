@@ -1498,6 +1498,7 @@ complete runtime or bare-metal backup.
 - **SSH key** (optional checkbox, on by default): includes the collector key pair so the restored install can reach devices immediately. Bundles can already contain notification webhooks; always store them securely, especially when the private key is included.
 - **Not included:** monitoring/config history, DHCP leases and full DHCP configuration, uploaded OS images, generated provisioning files, NFA users/sessions, private Ask-AI analysis/learnings, or active job state.
 - **Import** restores every file to the right location, merges the portable prefs into `/etc/nfa.conf`, and applies any schedule changes to cron.
+- LLDPq Setup bundles can be imported on an NFA host. Restore reads `prefs/lldpq.conf` and maps the LLDPq dashboard name and monitor schedule to their NFA settings.
 - **Transactional restore:** every included file is validated and staged before activation. Restore is all-or-rollback; native systemd recovery and Docker startup recovery consume retained rollback authority after an interruption.
 - **Optical margin:** a restored `notifications.yaml` is held to the same range as the Setup form: `thresholds.network.optical_power_margin` must be between 0 and 30 (dB), otherwise the restore is refused.
 - **Size limits:** `topology.dot` supports 10 MiB; other individual configuration
@@ -1540,7 +1541,8 @@ For an air-gapped native host:
    **Upload & update**.
 
 The offline path validates archive paths, types, and size before extraction
-and runs `install.sh` with `NFA_OFFLINE_UPDATE=1`. It does not use apt, pip,
+and runs `install.sh` from a separate extraction directory with `NFA_OFFLINE_UPDATE=1`.
+Existing source checkouts and local changes are preserved. It does not use apt, pip,
 or GitHub; all required runtime dependencies must already be installed. Do not
 manually extract an update archive over the live installation.
 
@@ -2278,6 +2280,12 @@ The next run uses the saved setting. Predictive analysis runs by default when th
 setting is absent or `false`. An explicit `SKIP_PREDICTIVE=true` on the command
 line still skips that run. If you used this prefix in cron, remove it once the
 setting is saved to let Setup control future runs.
+
+Predictive reads per-switch history files in sequence and uses temporary disk
+space on the report output filesystem for cross-domain port histories. The OS
+releases this space when the analyzer exits. A Predictive-only refresh honors
+the domains skipped by the last completed full collection, even if their
+private histories are still on disk.
 
 **Pipeline stage skip toggles:** `SKIP_ASSETS`, `SKIP_LLDP`, `SKIP_MONITOR`,
 `SKIP_FABRIC_SCAN` and `SKIP_ALERTS` (all `false` by default) skip whole

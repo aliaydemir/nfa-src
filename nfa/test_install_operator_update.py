@@ -230,9 +230,7 @@ class OperatorUpdateTests(unittest.TestCase):
         render_identity = 'echo "# NFA Configuration"' + block.split("_NFA_HOSTNAME_TO_WRITE=", 1)[0]
         with tempfile.TemporaryDirectory() as folder:
             config = Path(folder) / "nfa.conf"
-            result = installer_helper(
-                """
-                ADMIN_UPDATE=true
+            identity_setup = """
                 INSTALL_MODE=update
                 NFA_INSTALL_DIR=/home/nfa-test-service/nfa
                 NFA_USER=nfa-test-service
@@ -240,13 +238,15 @@ class OperatorUpdateTests(unittest.TestCase):
                 NFA_CONFIG_LOADED_KEYS[NFA_SRC]=1
                 NFA_SRC_DIR=/home/nfa-test-operator/nfa-src
                 _nfa_conf_render="$1"
-                """ + render_identity, str(config),
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            assignments = config.read_text().splitlines()
-            self.assertIn("NFA_DIR=/home/nfa-test-service/nfa", assignments)
-            self.assertIn("NFA_USER=nfa-test-service", assignments)
-            self.assertIn("NFA_SRC=/home/nfa-test-service/nfa-src", assignments)
+            """
+            for mode in ("ADMIN_UPDATE=true", "ADMIN_UPDATE=false\nNFA_OFFLINE_UPDATE=1"):
+                with self.subTest(mode=mode):
+                    result = installer_helper(mode + "\n" + identity_setup + render_identity, str(config))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    assignments = config.read_text().splitlines()
+                    self.assertIn("NFA_DIR=/home/nfa-test-service/nfa", assignments)
+                    self.assertIn("NFA_USER=nfa-test-service", assignments)
+                    self.assertIn("NFA_SRC=/home/nfa-test-service/nfa-src", assignments)
 
     def test_admin_update_keeps_temporarily_unavailable_ansible_paths(self):
         block = INSTALL.split('step "Configuring Ansible directory..."', 1)[1]

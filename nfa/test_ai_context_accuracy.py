@@ -301,5 +301,95 @@ class QuestionRoutingTests(unittest.TestCase):
         self.assertIn("flap", self.routed("why is the link down"))
 
 
+
+def config_loaders(window, web_root):
+    """The collected-config readers with a model of the given context window."""
+    import glob
+    import os
+    ns = load_symbols("_config_context_caps", "_CONFIG_SECTION_PRIORITY", "_trim_config",
+                      "read_collected_config", "build_all_collected_configs")
+    ns.update({
+        "os": os, "glob": glob, "WEB_ROOT": str(web_root),
+        "AI_MODEL": "model", "AI_PROVIDER": "nvidia",
+        "_context_override_for_model": lambda model: None,
+        "_context_model_window": lambda model, **kwargs: window,
+    })
+    return ns
+
+
+def nvue_config(interfaces=400):
+    """Sections in the order `nv config show -o commands` prints them."""
+    lines = ["nv set bridge domain br_default vlan 10"]
+    lines += ["nv set interface swp%d link state up" % i for i in range(1, interfaces + 1)]
+    lines += ["nv set router bgp autonomous-system 65101",
+              "nv set system hostname border-01",
+              "nv set vrf default router bgp neighbor swp51 remote-as external",
+              "nv set vrf tenant1 router bgp address-family ipv4-unicast redistribute connected"]
+    return "\n".join(lines) + "\n"
+
+
+class CollectedConfigContextTests(unittest.TestCase):
+    def write_configs(self, root, names, config):
+        configs = Path(root) / "configs"
+        configs.mkdir()
+        for name in names:
+            (configs / (name + ".txt")).write_text(config, encoding="utf-8")
+
+    def test_a_large_window_model_reads_the_whole_config(self):
+        config = nvue_config()
+        self.assertGreater(len(config), 15000)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.write_configs(tmp, ["border-01"], config)
+            text = config_loaders(1_000_000, tmp)["read_collected_config"]("border-01")
+        self.assertIn("nv set vrf tenant1 router bgp", text)
+        self.assertIn("nv set interface swp400 link state up", text)
+        self.assertNotIn("omitted", text)
+
+    def test_a_config_that_does_not_fit_keeps_routing_before_interfaces(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.write_configs(tmp, ["border-01"], nvue_config())
+            text = config_loaders(32_000, tmp)["read_collected_config"]("border-01")
+        # The routing and VRF lines stand at the end of the file; cutting the
+        # tail used to remove exactly them.
+        self.assertIn("nv set router bgp autonomous-system 65101", text)
+        self.assertIn("nv set vrf default router bgp neighbor swp51", text)
+        self.assertIn("nv set vrf tenant1 router bgp", text)
+        self.assertIn("lines omitted for length", text)
+        self.assertNotIn("nv set interface swp400 link state up", text)
+        kept = [line for line in text.splitlines() if line.startswith("nv set interface")]
+        self.assertEqual(kept, sorted(kept, key=lambda line: int(re.search(r"swp(\d+)", line).group(1))))
+
+    def test_fabric_wide_configs_carry_every_devices_routing(self):
+        names = ["leaf-%02d" % i for i in range(1, 56)]
+        with tempfile.TemporaryDirectory() as tmp:
+            self.write_configs(tmp, names, nvue_config(interfaces=150))
+            small = config_loaders(32_000, tmp)["build_all_collected_configs"]()
+            large = config_loaders(1_000_000, tmp)["build_all_collected_configs"]()
+        self.assertEqual(large.count("nv set vrf tenant1 router bgp"), 55)
+        self.assertNotIn("omitted", large)
+        # A small window still shortens, but what it keeps is the routing.
+        self.assertIn("nv set vrf tenant1 router bgp", small)
+        self.assertIn("lines omitted for length", small)
+
+    def test_a_fabric_too_large_for_the_window_shortens_devices_instead_of_dropping_them(self):
+        names = ["leaf-%03d" % i for i in range(1, 201)]
+        with tempfile.TemporaryDirectory() as tmp:
+            self.write_configs(tmp, names, nvue_config(interfaces=150))
+            text = config_loaders(128_000, tmp)["build_all_collected_configs"]()
+        self.assertNotIn("remaining device configs omitted", text)
+        self.assertEqual(text.count("----- leaf-"), 200)
+        self.assertEqual(text.count("nv set vrf tenant1 router bgp"), 200)
+        self.assertLessEqual(len(text), 200000 + 500)
+
+    def test_trim_keeps_whole_lines_within_the_limit(self):
+        trim = config_loaders(32_000, "/nonexistent")["_trim_config"]
+        config = nvue_config(interfaces=50)
+        self.assertEqual(trim(config, len(config)), config)
+        trimmed = trim(config, 600)
+        body = trimmed[:trimmed.index("\n... (")]
+        self.assertLessEqual(len(body), 600)
+        for line in body.splitlines():
+            self.assertIn(line + "\n", config)
+
 if __name__ == "__main__":
     unittest.main()

@@ -2054,7 +2054,66 @@ def build_device_detail(hostname, devices, device_health):
     return '\n'.join(detail) if detail else f"Device '{hostname}' found but no detailed data available."
 
 
-def read_collected_config(hostname, max_chars=15000):
+def _config_context_caps():
+    """(one device, per device, all devices) character caps for collected
+    running configs, sized to the primary model's context window like
+    _tool_output_caps. The small-window values are the historical limits."""
+    try:
+        override = _context_override_for_model(AI_MODEL)
+        if _context_model_window is not None:
+            window = _context_model_window(
+                AI_MODEL, provider=AI_PROVIDER, override=override, environ={}
+            )
+        else:
+            window = override or (32000 if AI_PROVIDER == 'ollama' else 128000)
+        window = int(window)
+    except Exception:
+        window = 32000
+    if window >= 400_000:
+        return 200000, 40000, 600000
+    if window >= 120_000:
+        return 60000, 6000, 200000
+    return 15000, 2500, 120000
+
+
+# `nv config show -o commands` is sorted by section name, so routing and VRF
+# configuration comes last. When a config does not fit, interface and system
+# lines go first: they are the bulk and say the least about how the fabric
+# routes.
+_CONFIG_SECTION_PRIORITY = (
+    'router', 'vrf', 'evpn', 'nve', 'mlag', 'bridge', 'qos', 'acl',
+    'interface', 'service', 'system', 'platform',
+)
+
+
+def _trim_config(cfg, limit):
+    """Fit a running config into *limit* characters, keeping whole lines in
+    their original order and dropping the least telling sections first."""
+    if len(cfg) <= limit:
+        return cfg
+    lines = cfg.splitlines()
+
+    def rank(index):
+        parts = lines[index].split()
+        section = parts[2] if len(parts) > 2 and parts[0] == 'nv' else ''
+        if section in _CONFIG_SECTION_PRIORITY:
+            return (_CONFIG_SECTION_PRIORITY.index(section), index)
+        return (len(_CONFIG_SECTION_PRIORITY), index)
+
+    kept, used = set(), 0
+    for index in sorted(range(len(lines)), key=rank):
+        cost = len(lines[index]) + 1
+        if used + cost > limit:
+            break
+        kept.add(index)
+        used += cost
+    return '\n'.join(lines[index] for index in sorted(kept)) + (
+        f"\n... ({len(lines) - len(kept)} of {len(lines)} lines omitted for length, "
+        f"{len(cfg)} chars total; routing, VRF and overlay lines are kept first)"
+    )
+
+
+def read_collected_config(hostname, max_chars=None):
     """Full collected running config for one device (nv config show -o commands),
     saved by get-configs.sh at WEB_ROOT/configs/<hostname>.txt."""
     try:
@@ -2065,21 +2124,28 @@ def read_collected_config(hostname, max_chars=15000):
             cfg = f.read().strip()
         if not cfg:
             return ''
-        if len(cfg) > max_chars:
-            cfg = cfg[:max_chars] + f"\n... (truncated; {len(cfg)} chars total)"
+        if max_chars is None:
+            max_chars = _config_context_caps()[0]
+        cfg = _trim_config(cfg, max_chars)
         return f"FULL RUNNING CONFIG -- {hostname} (nv config show -o commands):\n{cfg}"
     except Exception:
         return ''
 
 
-def build_all_collected_configs(devices=None, max_per_device=2500, max_total=120000):
-    """Every collected running config on disk (truncated per device) for fabric-wide
+def build_all_collected_configs(devices=None, max_per_device=None, max_total=None):
+    """Every collected running config on disk (trimmed per device) for fabric-wide
     config analysis / drift detection. Reads WEB_ROOT/configs/*.txt DIRECTLY so it works
     even when devices.yaml hostnames differ from the collected config filenames."""
     config_dir = os.path.join(WEB_ROOT, 'configs')
     if not os.path.isdir(config_dir):
         return ''
+    _one, per_device_cap, total_cap = _config_context_caps()
+    if max_per_device is None:
+        max_per_device = per_device_cap
+    if max_total is None:
+        max_total = total_cap
     out, total = [], 0
+    configs = []
     for path in sorted(glob.glob(os.path.join(config_dir, '*.txt'))):
         hn = os.path.basename(path)[:-4]  # strip .txt
         try:
@@ -2087,11 +2153,14 @@ def build_all_collected_configs(devices=None, max_per_device=2500, max_total=120
                 cfg = f.read().strip()
         except Exception:
             continue
-        if not cfg:
-            continue
-        block = cfg[:max_per_device]
-        if len(cfg) > max_per_device:
-            block += f"\n... (truncated; {len(cfg)} total)"
+        if cfg:
+            configs.append((hn, cfg))
+    if configs and sum(len(cfg) for _hn, cfg in configs) > max_total:
+        # Shorten every device a little rather than leave the last ones out:
+        # a consistency check over part of the fabric finds false drift.
+        max_per_device = min(max_per_device, max(500, max_total // len(configs) - 200))
+    for hn, cfg in configs:
+        block = _trim_config(cfg, max_per_device)
         entry = f"----- {hn} -----\n{block}"
         if total + len(entry) > max_total:
             out.append("... (remaining device configs omitted for length)")
@@ -2101,7 +2170,7 @@ def build_all_collected_configs(devices=None, max_per_device=2500, max_total=120
     if not out:
         return ''
     return ("FULL COLLECTED RUNNING CONFIGS (all devices, nv config show -o commands; "
-            "truncated per device):\n\n" + "\n\n".join(out))
+            "a config that had to be shortened says so at its end):\n\n" + "\n\n".join(out))
 
 
 def _mr_path(*parts):

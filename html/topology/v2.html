@@ -357,6 +357,7 @@
             const model = L.buildModel(data);
             S.nodes = model.nodes;
             S.edges = model.edges;
+            S.inferLayers = model.inferLayers;
         };
         const shown = (name) => {
             const node = S.nodes.get(name);
@@ -379,11 +380,12 @@
         // ---------- layout ----------
         const layout = () => {
             const box = topo.getBoundingClientRect();
-            const out = L.layout({ nodes: S.nodes, edges: S.edges },
+            const out = L.layout({ nodes: S.nodes, edges: S.edges, inferLayers: S.inferLayers },
                 { showEndpoints: S.prefs.endpoints, viewW: box.width, viewH: box.height });
             S.pos = out.pos;
             S.frames = out.frames;
             S.size = out.size;
+            S.inferred = out.inferred;
         };
 
         // ---------- drawing ----------
@@ -481,6 +483,7 @@
             let cables = 0;
             S.edgeEls.forEach((g) => { cables += g.__edge.cables.length; });
             $('status').textContent = S.nodeEls.size + ' devices · ' + cables + ' links'
+                + (S.inferred ? ' · rows from cabling' : '')
                 + (S.data && S.data.timestamp ? ' · updated ' + String(S.data.timestamp).slice(0, 40) : '');
         };
 

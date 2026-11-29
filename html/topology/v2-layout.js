@@ -64,12 +64,16 @@
         const nodes = new Map(), edges = new Map();
         (Array.isArray(data && data.nodes) ? data.nodes : []).forEach((n) => {
             if (!n || typeof n.name !== 'string' || !n.name || nodes.has(n.name)) return;
-            const icon = ICONS.includes(n.icon) ? n.icon : 'unknown';
+            let icon = ICONS.includes(n.icon) ? n.icon : 'unknown';
             const layer = Number(n.layerSortPreference);
+            // A device NFA manages is a switch unless a rule of the
+            // configuration says otherwise; the default icon says nothing.
+            const endpoint = n.managed === true && n.matched === false ? false : ENDPOINTS.has(icon);
+            if (!endpoint && ENDPOINTS.has(icon)) icon = 'switch';
             const group = typeof n.group === 'string' ? n.group.split('/').map((part) => part.trim()) : [];
             nodes.set(n.name, {
                 name: n.name, icon, layer: Number.isFinite(layer) ? layer : 99,
-                endpoint: ENDPOINTS.has(icon), unreachable: n.unreachable === true,
+                endpoint, unreachable: n.unreachable === true,
                 block: group[0] || '', pod: group[0] && group[1] ? group[1] : '',
                 ip: n.primaryIP, model: n.model, serial: n.serial_number, version: n.version,
                 href: typeof n.dcimDeviceLink === 'string' && n.dcimDeviceLink.startsWith('/') ? n.dcimDeviceLink : '',
@@ -92,7 +96,8 @@
             });
             if (STATE_RANK[state] > STATE_RANK[edge.state]) edge.state = state;
         });
-        return { nodes, edges };
+        // Without a configuration file the layer numbers are name guesses.
+        return { nodes, edges, inferLayers: !!data && data.layerSource === 'builtin' };
     };
 
     // ---------- structure ----------
@@ -114,24 +119,50 @@
         return Array.from(groups.values());
     };
 
-    // Rows when the layer numbers say nothing (every device on one layer):
-    // distance from the edge of the network, the farthest devices on top.
+    // Rows from the cabling, used when the layer numbers say nothing: endpoints
+    // at the bottom, the switches that serve them above, and every other
+    // switch as many hops higher as it is away from those. A fabric with no
+    // endpoint in sight starts from its least connected switches.
     const inferTiers = (names, adj, nodes) => {
-        const linked = names.filter((name) => adj.get(name).length);
-        const some = linked.some((name) => nodes.get(name).endpoint) && linked.some((name) => !nodes.get(name).endpoint);
-        const least = Math.min(...linked.map((name) => adj.get(name).length));
-        const edge = linked.filter((name) => (some ? nodes.get(name).endpoint : adj.get(name).length <= least));
-        const dist = new Map(edge.map((name) => [name, 0]));
-        const queue = edge.slice();
-        for (let i = 0; i < queue.length; i++) {
-            adj.get(queue[i]).forEach((item) => {
-                if (dist.has(item.other)) return;
-                dist.set(item.other, dist.get(queue[i]) + 1);
-                queue.push(item.other);
+        const isEnd = (name) => nodes.get(name).endpoint;
+        const mixed = names.some(isEnd) && !names.every(isEnd);
+        const dist = new Map();
+        const spread = (queue, allowed) => {
+            for (let i = 0; i < queue.length; i++) {
+                adj.get(queue[i]).forEach((item) => {
+                    if (dist.has(item.other) || !allowed(item.other)) return;
+                    dist.set(item.other, dist.get(queue[i]) + 1);
+                    queue.push(item.other);
+                });
+            }
+        };
+        let rest = names;
+        if (mixed) {
+            names.forEach((name) => { if (isEnd(name)) dist.set(name, 0); });
+            // One firewall on a border does not make it an access switch.
+            const access = names.filter((name) => {
+                if (isEnd(name)) return false;
+                const ends = adj.get(name).filter((item) => isEnd(item.other)).length;
+                return ends >= 2 || (ends >= 1 && ends >= 0.3 * adj.get(name).length);
             });
+            access.forEach((name) => dist.set(name, 1));
+            spread(access.slice(), (name) => !isEnd(name));
+            rest = names.filter((name) => !dist.has(name));
         }
+        const left = new Set(rest), pairs = [];
+        rest.forEach((name) => adj.get(name).forEach((item) => {
+            if (left.has(item.other) && natural(name, item.other) < 0) pairs.push([name, item.other]);
+        }));
+        components(rest, pairs).forEach((group) => {
+            const inside = new Set(group);
+            const degree = (name) => adj.get(name).filter((item) => inside.has(item.other)).length;
+            const least = Math.min(...group.map(degree));
+            const start = group.filter((name) => degree(name) <= least);
+            start.forEach((name) => dist.set(name, mixed ? 1 : 0));
+            spread(start.slice(), (name) => inside.has(name));
+        });
         const top = Math.max(0, ...dist.values());
-        return new Map(names.map((name) => [name, dist.has(name) ? top - dist.get(name) : top]));
+        return new Map(names.map((name) => [name, top - dist.get(name)]));
     };
 
     // Layer numbers that sit far apart, compared with the usual step between
@@ -164,7 +195,8 @@
             adj.get(edge.b).push({ other: edge.a, n: edge.cables.length });
         });
         const flat = new Set(names.map((name) => nodes.get(name).layer)).size <= 1 && names.length > 1;
-        const tiers = flat ? inferTiers(names, adj, nodes) : new Map(names.map((name) => [name, nodes.get(name).layer]));
+        const inferred = flat || !!model.inferLayers;
+        const tiers = inferred ? inferTiers(names, adj, nodes) : new Map(names.map((name) => [name, nodes.get(name).layer]));
         const cluster = layerClusters(tiers);
         const clusterOf = (name) => cluster.get(tiers.get(name));
         const isSwitch = (name) => !nodes.get(name).endpoint;
@@ -278,13 +310,18 @@
             // A label has to tell the pods apart; otherwise they are numbered.
             const seen = new Map();
             pods.forEach((pod) => seen.set(pod.label.toLowerCase(), (seen.get(pod.label.toLowerCase()) || 0) + 1));
-            if (!explicit.size && pods.some((pod) => !pod.label || seen.get(pod.label.toLowerCase()) > 1)) {
-                pods.forEach((pod, i) => { pod.label = 'pod ' + (i + 1); });
+            if (!explicit.size) {
+                let number = 0;
+                pods.forEach((pod) => {
+                    if (!pod.label || seen.get(pod.label.toLowerCase()) > 1) pod.label = 'pod ' + (++number);
+                });
             }
             let label = block.explicit;
             if (!label) {
                 label = sharedPrefix(switches.length ? switches : members);
-                if (!label && switches.length) {
+                // Without one shared prefix, the commonest first word names a
+                // fabric only when it is not made of pods.
+                if (!label && switches.length && !pods.length) {
                     const first = new Map();
                     switches.forEach((name) => {
                         const word = name.split(/[-_]/)[0];
@@ -302,7 +339,7 @@
             });
         });
         result.sort((x, y) => x.order - y.order || natural(x.nodes[0], y.nodes[0]));
-        return { blocks: result, adj, tiers, names };
+        return { blocks: result, adj, tiers, names, inferred };
     };
 
     // ---------- geometry ----------
@@ -457,7 +494,8 @@
         const viewW = Math.max(320, (opt && opt.viewW) || 1400), viewH = Math.max(240, (opt && opt.viewH) || 800);
         const built = structure(model, opt);
         const list = built.blocks.map((block) => layoutBlock(block, model, built.adj, G, { w: viewW, h: viewH }));
-        const out = { pos: new Map(), frames: [], size: { w: 0, h: 0 }, blocks: built.blocks, adj: built.adj };
+        const out = { pos: new Map(), frames: [], size: { w: 0, h: 0 }, blocks: built.blocks, adj: built.adj,
+                      inferred: built.inferred };
         if (!list.length) return out;
         let best = null;
         const tries = list.length > 12 ? 1 : 1 << (list.length - 1);

@@ -268,6 +268,69 @@ test('the page draws with the shared layout module', () => {
     const page = read('html/topology/v2.html');
     assert.ok(page.includes('<script src="v2-layout.js"></script>'));
     assert.ok(page.includes('const L = window.TopologyV2Layout;'));
-    assert.ok(page.includes('L.layout({ nodes: S.nodes, edges: S.edges }'));
+    assert.ok(page.includes('L.layout({ nodes: S.nodes, edges: S.edges'));
     assert.ok(read('html/index.html').includes('href="topology/v2.html"'));
+});
+
+// ---------- without topology_config.yaml ----------
+// The generator marks what it knows: which devices NFA manages, whether a
+// configuration rule classified them, and that no configuration file exists.
+const unconfigured = (f, isSwitch) => ({
+    layerSource: 'builtin',
+    nodes: f.nodes.map(node => Object.assign({}, node, {
+        layerSortPreference: 9, icon: 'server', managed: isSwitch(node), matched: false })),
+    links: f.links,
+});
+
+test('a managed device is a switch even when no rule classified it', () => {
+    const model = L.buildModel({ nodes: [
+        { name: 'sw1', icon: 'server', layerSortPreference: 9, managed: true, matched: false },
+        { name: 'srv1', icon: 'server', layerSortPreference: 9, managed: false, matched: false },
+        { name: 'bmc-host', icon: 'host', layerSortPreference: 29, managed: true, matched: true },
+        { name: 'old-data', icon: 'server', layerSortPreference: 9 },
+    ], links: [] });
+    const seen = name => [model.nodes.get(name).endpoint, model.nodes.get(name).icon];
+    assert.deepEqual(seen('sw1'), [false, 'switch']);
+    assert.deepEqual(seen('srv1'), [true, 'server']);
+    assert.deepEqual(seen('bmc-host'), [true, 'host']);       // the configuration said so
+    assert.deepEqual(seen('old-data'), [true, 'server']);     // data written before these flags
+});
+
+test('with no configuration file the rows and pods come from the cabling', () => {
+    [opaque(), (role, pod, i) => (role === 'super' ? `ss${i}` : `p${pod}${role[0]}${i}`)].forEach(name => {
+        const f = fabric();
+        threeTier(f, name, { hosts: 2 });
+        const data = unconfigured(f, node => node.icon === 'switch');
+        const { model, out } = lay(data);
+        assert.equal(out.inferred, true);
+        assert.deepEqual(shape(out), [{ nodes: 4 + 3 * (4 + 6 + 12), pods: [22, 22, 22] }]);
+        // Four rows in the order of the fabric, although every layer number is 9.
+        const rows = layer => new Set(f.nodes.filter(n => n.layerSortPreference === layer).map(n => rowOf(out, n.name)));
+        [1, 2, 3, 4].forEach(layer => assert.equal(rows(layer).size, 1));
+        [1, 2, 3].forEach(layer => assert.ok(Math.max(...rows(layer)) < Math.min(...rows(layer + 1))));
+        assert.equal(Array.from(model.nodes.values()).filter(n => !n.endpoint).length, 4 + 3 * 10);
+        assertSound(data, out, f.nodes.length);
+    });
+});
+
+test('one firewall on a border does not pull the border down to the leaves', () => {
+    const f = fabric();
+    const { sp } = leafSpine(f, (role, i) => `${role}${i}`, { spines: 4, leaves: 4, hosts: 2 });
+    f.add('border1', 1);
+    sp.forEach(spine => f.link('border1', spine));
+    f.link(f.add('fw1', 1, 'firewall'), 'border1');
+    const { out } = lay(unconfigured(f, node => node.icon === 'switch'));
+    assert.ok(rowOf(out, 'border1') < rowOf(out, 'spine1'));
+    assert.ok(rowOf(out, 'spine1') < rowOf(out, 'leaf1'));
+    assert.ok(rowOf(out, 'leaf1') < rowOf(out, 'host1'));
+    assert.equal(rowOf(out, 'fw1'), rowOf(out, 'host1'));
+});
+
+test('a configuration file keeps deciding the rows when it exists', () => {
+    const f = fabric();
+    leafSpine(f, (role, i) => `${role}${i}`, { hosts: 1, layers: [5, 3, 1] });   // upside down on purpose
+    const data = { layerSource: 'config', nodes: f.nodes.map(node => Object.assign({ managed: node.icon === 'switch', matched: true }, node)), links: f.links };
+    const { out } = lay(data);
+    assert.equal(out.inferred, false);
+    assert.ok(rowOf(out, 'host1') < rowOf(out, 'leaf1') && rowOf(out, 'leaf1') < rowOf(out, 'spine1'));
 });

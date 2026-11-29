@@ -1205,6 +1205,13 @@ decide the grouping yourself, give a `topology_config.yaml` category an
 optional `group`: `"Frontend"` names the block, `"Frontend/Pod 1"` also the
 pod. The first Topology page ignores `group`.
 
+Topology v2 also works without `topology_config.yaml`: the devices of
+`devices.yaml` are drawn as switches, everything else LLDP reports as an
+endpoint, and the rows follow the cabling (endpoints at the bottom, each
+switch as many hops above them as it is away). The status line then says
+`rows from cabling`. A configuration file, when present, decides layers and
+icons as before.
+
 ### devices.yaml format
 
 ```yaml

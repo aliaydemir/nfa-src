@@ -74,11 +74,21 @@ def load_topology_config(config_path="topology_config.yaml"):
                 {"pattern": "core", "layer": 6, "icon": "switch"},
                 {"pattern": "switch", "layer": 7, "icon": "switch"}
             ],
-            "default": {"layer": 9, "icon": "server"}
+            "default": {"layer": 9, "icon": "server"},
+            # No file: Topology v2 takes switches from the inventory and
+            # rows from the cabling instead of from these name patterns.
+            "builtin": True,
         }
     except Exception as e:
         print(f"Error loading {config_path}: {e}")
-        return {"device_categories": [], "default": {"layer": 9, "icon": "server"}}
+        return {"device_categories": [], "default": {"layer": 9, "icon": "server"}, "builtin": True}
+
+def category_matched(device_name, config):
+    """True when a rule of the configuration, not its default, classified the device."""
+    unmatched = object()
+    probe = dict(config, default={"layer": unmatched, "icon": unmatched})
+    return categorize_device(device_name, probe) != (unmatched, unmatched)
+
 
 def device_group(device_name, config):
     """Optional "group" of the first device category a name matches.
@@ -405,6 +415,7 @@ def parse_lldp_results(
     # Load topology configuration
     topology_config = load_topology_config()
     print(f"Loaded topology config with {len(topology_config.get('device_categories', []))} device patterns")
+    topology_data["layerSource"] = "builtin" if topology_config.get("builtin") else "config"
 
     for device_name, info in device_info.items():
         if "OOB-MGMT" in device_name:
@@ -430,6 +441,8 @@ def parse_lldp_results(
         _group = device_group(device_name, topology_config)
         if _group:
             device_node["group"] = _group
+        device_node["managed"] = True
+        device_node["matched"] = category_matched(device_name, topology_config)
         topology_data["nodes"].append(device_node)
         device_nodes[device_name] = device_id
         device_id += 1
@@ -478,6 +491,8 @@ def parse_lldp_results(
         _group = device_group(device_name, topology_config)
         if _group:
             node["group"] = _group
+        node["managed"] = False
+        node["matched"] = category_matched(device_name, topology_config)
         topology_data["nodes"].append(node)
         device_id += 1
         return device_name

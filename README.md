@@ -1197,6 +1197,14 @@ edit these files:
 ~/nfa/commands                 # optional: commands for send-cmd
 ```
 
+**Topology v2** (the second page under Topology) draws the same data with
+animated links and groups devices by how they are cabled: fabrics that share
+no switch become separate blocks, pods under shared spines are framed, and
+servers sit under the leaves they connect to. Device names play no part. To
+decide the grouping yourself, give a `topology_config.yaml` category an
+optional `group`: `"Frontend"` names the block, `"Frontend/Pod 1"` also the
+pod. The first Topology page ignores `group`.
+
 ### devices.yaml format
 
 ```yaml

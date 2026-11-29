@@ -80,6 +80,27 @@ def load_topology_config(config_path="topology_config.yaml"):
         print(f"Error loading {config_path}: {e}")
         return {"device_categories": [], "default": {"layer": 9, "icon": "server"}}
 
+def device_group(device_name, config):
+    """Optional "group" of the first device category a name matches.
+
+    Topology v2 draws the devices of one group together: "Fabric" names the
+    block and "Fabric/Pod" also names the pod inside it. A device without a
+    group is placed by its links.
+    """
+    lower = device_name.lower()
+    for category in config.get("device_categories", []):
+        try:
+            matched = re.search(category["pattern"], lower)
+        except re.error:
+            matched = category["pattern"] in lower
+        if matched:
+            group = category.get("group")
+            if isinstance(group, (str, int)) and not isinstance(group, bool):
+                return str(group).strip()
+            return ""
+    return ""
+
+
 def categorize_device(device_name, config):
     """Categorize device based on configuration.
     Patterns support regex - use anchors like ^ and $ for exact matching.
@@ -406,6 +427,9 @@ def parse_lldp_results(
         _srow = stagger_row_for(device_name, topology_config)
         if _srow is not None:
             device_node["staggerRow"] = _srow
+        _group = device_group(device_name, topology_config)
+        if _group:
+            device_node["group"] = _group
         topology_data["nodes"].append(device_node)
         device_nodes[device_name] = device_id
         device_id += 1
@@ -451,6 +475,9 @@ def parse_lldp_results(
         _srow = stagger_row_for(device_name, topology_config)
         if _srow is not None:
             node["staggerRow"] = _srow
+        _group = device_group(device_name, topology_config)
+        if _group:
+            node["group"] = _group
         topology_data["nodes"].append(node)
         device_id += 1
         return device_name

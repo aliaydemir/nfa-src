@@ -31,6 +31,15 @@ topology: minimal  # [full] or [minimal]
 # Layer: lower number = higher in the diagram (super-spine top, ToR bottom).
 # Gaps between layer numbers leave room to insert a tier without renumbering.
 #
+# Group (optional, Topology v2 only): devices are grouped by their links, so
+# most fabrics need nothing here. To decide yourself, name the fabric a
+# category is drawn in, and after a slash the pod inside it:
+#
+#   - pattern: "^pod1-"
+#     layer: 3
+#     icon: "switch"
+#     group: "Frontend/Pod 1"
+#
 # Possible icons:
 #
 # - switch    🔀

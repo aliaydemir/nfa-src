@@ -419,6 +419,8 @@ def validate_topology_config(content: str) -> None:
         _pattern(category.get("pattern"), prefix + ".pattern")
         _layer(category.get("layer"), prefix + ".layer")
         _string(category.get("icon"), prefix + ".icon", maximum=64)
+        if "group" in category:
+            _string(category["group"], prefix + ".group", maximum=64)
 
     default = data.get("default", {"layer": 9, "icon": "server"})
     if not isinstance(default, dict):

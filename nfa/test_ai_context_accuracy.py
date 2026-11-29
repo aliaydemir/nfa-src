@@ -197,11 +197,20 @@ class FabricSummaryTests(unittest.TestCase):
                 self.neighbor("swp8", state="Active")]},
         }})
         text = self.summary()
-        self.assertIn("BGP: 4 sessions, 1 not established, 2 flapped in the last hour, 44 session flaps in 24h", text)
+        self.assertIn("BGP: 4 session rows (one per address family), 1 not established, "
+                      "2 sessions flapped in the last hour, 44 session flaps in 24h", text)
         flapping = text[text.index("BGP FLAPPING SESSIONS"):]
         self.assertLess(flapping.index("zulu → swp7: 6 in 1h, 40 in 24h"),
                         flapping.index("alpha → swp1: 1 in 1h, 4 in 24h"))
         self.assertNotIn("alpha → swp2", flapping.split("\n\n")[0])
+
+    def test_a_session_is_counted_once_however_many_address_families_it_has(self):
+        both = [self.neighbor("swp7", interface="swp7", address_family="IPv4 Unicast", flaps_1h=2, flaps_24h=30),
+                self.neighbor("swp7", interface="swp7", address_family="L2VPN EVPN", flaps_1h=2, flaps_24h=30)]
+        self.write("bgp_history.json", {"current_bgp_stats": {"zulu": {"total_neighbors": 2, "neighbors": both}}})
+        text = self.summary()
+        self.assertIn("1 sessions flapped in the last hour, 30 session flaps in 24h", text)
+        self.assertEqual(text.count("zulu → swp7: 2 in 1h, 30 in 24h"), 1)
 
     def test_log_samples_come_from_the_worst_devices_and_lines(self):
         devices = {"dev%02d" % index: {"critical": 0, "error": index} for index in range(8)}
@@ -230,6 +239,33 @@ class FabricSummaryTests(unittest.TestCase):
         self.assertNotIn("nested", headlines)
 
 
+class EvidenceCoverageTests(unittest.TestCase):
+    """What lowers the confidence of an answer."""
+
+    def verdict(self, timeline_rows):
+        ns = load_symbols("_CORE_EVIDENCE_SOURCES", "_TIMELINE_SOURCE_MAP", "_collection_for_evidence")
+        metadata = {"status": "current", "complete": True, "sources": {
+            "assets": {"available": True, "current": True},
+            "bgp": {"available": True, "current": True},
+            "config": {"available": True, "current": False},
+        }}
+        return ns["_collection_for_evidence"](metadata, set(), {"coverage": timeline_rows})
+
+    def test_a_config_scan_from_this_morning_and_untimed_logs_are_not_a_gap(self):
+        scoped = self.verdict([
+            {"source": "bgp", "status": "ok"},
+            {"source": "config", "status": "stale"},
+            {"source": "logs", "status": "unsupported"},
+        ])
+        self.assertIs(scoped["complete"], True)
+        self.assertEqual(scoped["status"], "current")
+
+    def test_a_stale_history_source_still_is(self):
+        scoped = self.verdict([{"source": "bgp", "status": "stale"}, {"source": "config", "status": "stale"}])
+        self.assertIs(scoped["complete"], False)
+        self.assertEqual(scoped["status"], "partial")
+
+
 class CommandReferenceTests(unittest.TestCase):
     """The commands were run on Cumulus Linux 5.18; the old forms return an error there."""
 
@@ -244,6 +280,25 @@ class CommandReferenceTests(unittest.TestCase):
     def test_an_established_session_that_flapped_is_not_called_healthy(self):
         self.assertNotIn('BGP state "Established" = healthy.', PYTHON_TEXT)
         self.assertIn("flapped in the last hour is unstable", PYTHON_TEXT)
+
+
+class QuestionRoutingTests(unittest.TestCase):
+    """A question picks its extra data by keyword; Turkish questions matched nothing."""
+
+    def keyword_lists(self):
+        import ast
+        return [ast.literal_eval(found) for found in re.findall(
+            r"if any\(kw in q_lower for kw in (\[[^\]]+\])\):", PYTHON_TEXT)]
+
+    def routed(self, question):
+        return [words[0] for words in self.keyword_lists() if any(kw in question.lower() for kw in words)]
+
+    def test_turkish_questions_reach_the_same_data_as_english_ones(self):
+        self.assertIn("flap", self.routed("border-02 linki neden sürekli düşüyor?"))
+        self.assertIn("flap", self.routed("bağlantı kopuyor mu, kesinti var mı"))
+        self.assertIn("topology", self.routed("kablolama topolojiyle uyuşuyor mu"))
+        self.assertIn("config", self.routed("leaf konfigürasyonları tutarlı mı, karşılaştır"))
+        self.assertIn("flap", self.routed("why is the link down"))
 
 
 if __name__ == "__main__":

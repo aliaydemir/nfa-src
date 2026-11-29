@@ -1692,7 +1692,9 @@ def build_fabric_summary():
         if bgp is not None:
             total_sessions = 0
             down_sessions = []
-            flapping = []
+            # A session has one row per address family and each row repeats
+            # its flap counts: key them by session so nothing is counted twice.
+            flapping = {}
             for device, stats in _current_bgp_stats(bgp).items():
                 neighbors = _bgp_neighbor_rows(stats)
                 total_sessions += _nonnegative_int(
@@ -1712,10 +1714,18 @@ def build_fabric_summary():
                     flaps_1h = _nonnegative_int(info.get('flaps_1h'))
                     flaps_24h = _nonnegative_int(info.get('flaps_24h'))
                     if flaps_1h or flaps_24h:
-                        flapping.append((flaps_1h, flaps_24h, f"{device} → {neighbor}"))
+                        session = (device, info.get('vrf') or 'default',
+                                   info.get('interface') or neighbor)
+                        previous = flapping.get(session, (0, 0, ''))
+                        flapping[session] = (
+                            max(previous[0], flaps_1h), max(previous[1], flaps_24h),
+                            f"{device} → {neighbor}",
+                        )
+            flapping = list(flapping.values())
             summary.append(
-                f"BGP: {total_sessions} sessions, {len(down_sessions)} not established, "
-                f"{sum(1 for row in flapping if row[0])} flapped in the last hour, "
+                f"BGP: {total_sessions} session rows (one per address family), "
+                f"{len(down_sessions)} not established, "
+                f"{sum(1 for row in flapping if row[0])} sessions flapped in the last hour, "
                 f"{sum(row[1] for row in flapping)} session flaps in 24h"
             )
             if down_sessions:
@@ -2412,10 +2422,17 @@ def _collection_for_evidence(
                 continue
             source_name = str(row.get('source') or '')
             mapped = _TIMELINE_SOURCE_MAP.get(source_name)
+            status = str(row.get('status') or '').lower()
+            # The configuration scan is reference data collected a few times
+            # a day, and a log summary without per-event timestamps is not a
+            # gap in the collection: the confidence rules leave both out, and
+            # so does this verdict. They stay listed as sources.
+            exempt = source_name == 'config' or (source_name == 'logs' and status == 'unsupported')
             if mapped:
                 selected.add(mapped)
-                relevant_optional.add(mapped)
-            if str(row.get('status') or '').lower() not in ('ok', 'empty'):
+                if not exempt:
+                    relevant_optional.add(mapped)
+            if not exempt and status not in ('ok', 'empty'):
                 timeline_bad = True
 
     metadata['sources'] = {
@@ -3968,7 +3985,8 @@ def build_context_for_question(
                 mentioned_running_config = True
     
     # Keyword-based enrichment
-    if any(kw in q_lower for kw in ['flap', 'down', 'carrier', 'link down']):
+    if any(kw in q_lower for kw in ['flap', 'down', 'carrier', 'link down',
+                                    'düş', 'dus', 'kop', 'kesinti', 'kesil']):
         mark_source('flap_snapshot', False)
         try:
             flap_dir = _mr_path('flap-data')
@@ -4035,7 +4053,8 @@ def build_context_for_question(
         except Exception:
             pass
     
-    if any(kw in q_lower for kw in ['topology', 'connection', 'cable', 'wiring', 'link']):
+    if any(kw in q_lower for kw in ['topology', 'connection', 'cable', 'wiring', 'link',
+                                    'topoloji', 'bağlant', 'baglant', 'kablo', 'komşu', 'komsu']):
         mark_source('topology', False)
         try:
             topo_file = os.path.join(WEB_ROOT, 'topology.dot')
@@ -4048,7 +4067,9 @@ def build_context_for_question(
             pass
     
     # Config check: load Ansible host_vars + group_vars for config consistency analysis
-    if any(kw in q_lower for kw in ['config', 'consistency', 'check', 'asn', 'mtu', 'mismatch', 'validate', 'audit', 'compare', 'bgp config', 'vlan config']):
+    if any(kw in q_lower for kw in ['config', 'consistency', 'check', 'asn', 'mtu', 'mismatch', 'validate', 'audit', 'compare', 'bgp config', 'vlan config',
+                                    'konfig', 'yapılandır', 'yapilandir', 'tutarl', 'uyumsuz',
+                                    'karşılaştır', 'karsilastir', 'denetle']):
         _config_context = build_config_context(devices)
         extra_context.append(_config_context)
         mark_source(

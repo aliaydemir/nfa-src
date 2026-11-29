@@ -1193,6 +1193,7 @@ def _extract_bgp(path: Path, start: float, now: float, max_age: int) -> Tuple[Li
     common_end: Optional[float] = None
     latest: Optional[float] = None
     incomplete_series = False
+    series_ends: List[float] = []
     keys = ("established_count", "down_count", "warning_neighbors", "critical_neighbors")
     labels = {
         "established_count": "established",
@@ -1213,6 +1214,7 @@ def _extract_bgp(path: Path, start: float, now: float, max_age: int) -> Tuple[Li
                 common_end if common_end is not None else samples[-1][0], samples[-1][0]
             )
             latest = max(latest or samples[-1][0], samples[-1][0])
+            series_ends.append(samples[-1][0])
         previous: Optional[Mapping[str, Any]] = None
         for stamp, current in samples:
             if previous is not None and stamp >= start:
@@ -1267,19 +1269,9 @@ def _extract_bgp(path: Path, start: float, now: float, max_age: int) -> Tuple[Li
         "bgp", load_status, sample_count, events.total, latest, start,
         truncated=events.truncated or stream_state.truncated,
     )
-    result = _mark_history_window(
-        result,
-        earliest=earliest,
-        start=start,
-        now=now,
-        latest=common_end,
-        max_source_age_seconds=max_age,
-        retention_seconds=24 * 60 * 60,
-        incomplete_series=incomplete_series,
-    )
-    result = _mark_stream_limits(result, stream_state)
     producer_coverage = stream_state.metadata.get("collection_coverage")
     coverage_complete = False
+    expected = current_devices = None
     if isinstance(producer_coverage, Mapping):
         expected = _integer(producer_coverage.get("expected_devices"))
         current_devices = _integer(producer_coverage.get("current_bgp_devices"))
@@ -1291,6 +1283,26 @@ def _extract_bgp(path: Path, start: float, now: float, max_age: int) -> Tuple[Li
             and isinstance(unavailable, list)
             and not unavailable
         )
+    # When every expected device has a current series, a series that stops
+    # earlier is one too many: it belongs to a device that left the
+    # inventory. Its history is kept until it expires and must not date the
+    # whole source. Fewer current series than expected stays stale.
+    if coverage_complete and latest is not None:
+        fresh = [end for end in series_ends if latest - end <= max_age]
+        if len(fresh) >= expected:
+            common_end = min(fresh)
+    result = _mark_history_window(
+        result,
+        earliest=earliest,
+        start=start,
+        now=now,
+        latest=common_end,
+        max_source_age_seconds=max_age,
+        retention_seconds=24 * 60 * 60,
+        incomplete_series=incomplete_series,
+    )
+    result = _mark_stream_limits(result, stream_state)
+    if isinstance(producer_coverage, Mapping):
         result["expected_devices"] = expected
         result["current_devices"] = current_devices
     if not coverage_complete and result["status"] == "ok":
@@ -2167,9 +2179,16 @@ def _confidence(
 ) -> Dict[str, Any]:
     collection_complete = collection_metadata.get("complete") is True
     live_kinds = {"command", "metric", "path", "search"}
+    # A check the tool limit or the deadline kept from running did not fail:
+    # nothing was observed, which is less than a check that ran and failed.
+    skipped_tools = sum(
+        1 for row in records
+        if row.get("kind") in live_kinds and row.get("status") == "error"
+        and row.get("source") == "not-executed"
+    )
     failed_tools = sum(
         1 for row in records if row.get("kind") in live_kinds and row.get("status") == "error"
-    )
+    ) - skipped_tools
     unknown_tools = sum(
         1 for row in records if row.get("kind") in live_kinds and row.get("status") == "unknown"
     )
@@ -2199,6 +2218,7 @@ def _confidence(
     complete = bool(
         collection_complete
         and failed_tools == 0
+        and skipped_tools == 0
         and unknown_tools == 0
         and timeline_quality in {"not_requested", "complete"}
     )
@@ -2208,6 +2228,12 @@ def _confidence(
     if failed_tools:
         degradations.append(
             "%d live check%s failed" % (failed_tools, "" if failed_tools == 1 else "s")
+        )
+    if skipped_tools:
+        degradations.append(
+            "%d requested live check%s not run (tool limit or deadline)" % (
+                skipped_tools, " was" if skipped_tools == 1 else "s were"
+            )
         )
     if unknown_tools:
         degradations.append(

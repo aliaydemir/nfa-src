@@ -620,6 +620,27 @@ class AskAiInsightsTest(unittest.TestCase):
         self.assertEqual(bgp["latest_timestamp"], NOW - 10)
         self.assertEqual(bgp["covers_to"], NOW - 1900)
 
+    def test_history_of_a_device_that_left_the_inventory_does_not_date_bgp(self):
+        self.write_monitor("bgp_history.json", {
+            "bgp_history": {
+                "leaf01": [{"timestamp": NOW - 3700, "down_count": 0}, {"timestamp": NOW - 10, "down_count": 0}],
+                "leaf02": [{"timestamp": NOW - 3700, "down_count": 0}, {"timestamp": NOW - 12, "down_count": 0}],
+                "retired-fw": [{"timestamp": NOW - 40000, "down_count": 1},
+                               {"timestamp": NOW - 30000, "down_count": 1}],
+            },
+            "collection_coverage": {
+                "expected_devices": 2,
+                "current_bgp_devices": 2,
+                "unavailable_bgp_devices": [],
+            },
+        })
+        timeline = build_timeline(
+            monitor_dir=self.monitor, web_root=self.web, window="1h", now=NOW
+        )
+        bgp = next(row for row in timeline["coverage"] if row["source"] == "bgp")
+        self.assertEqual(bgp["status"], "ok")
+        self.assertEqual(bgp["covers_to"], NOW - 12)
+
     def test_flap_source_freshness_uses_producer_poll_not_last_event(self):
         self.write_monitor("flap_history.json", {
             "flapping_hist": {
@@ -772,6 +793,27 @@ class AskAiInsightsTest(unittest.TestCase):
         tool_record = next(record for record in result["records"] if record["kind"] == "command")
         self.assertEqual(tool_record["observed_at"], NOW)
         self.assertEqual(tool_record["age_seconds"], 0)
+
+    def test_a_live_check_that_never_ran_is_not_a_failed_check(self):
+        metadata = {
+            "complete": True,
+            "sources": {"bgp": {"required": True, "available": True, "current": True,
+                                "complete": True, "age_seconds": 1}},
+        }
+        ran = [{"device": "leaf01", "command": "nv show vrf default router bgp neighbor", "ok": True}] * 4
+        skipped = {"dispatch": "not-executed", "devices": 0, "ok": False,
+                   "command": "Requested live check skipped because the tool limit or deadline was reached"}
+        result = build_evidence(metadata, ran + [skipped], now=NOW)["confidence"]
+        self.assertEqual(result["level"], "medium")
+        self.assertFalse(result["complete"])
+        self.assertIn("1 requested live check was not run", result["reason"])
+        self.assertNotIn("failed", result["reason"])
+        # A check that ran and failed still makes the answer need verification.
+        failed = build_evidence(
+            metadata, ran + [{"device": "leaf01", "command": "nv show evpn vni", "ok": False}], now=NOW
+        )["confidence"]
+        self.assertEqual(failed["level"], "low")
+        self.assertIn("1 live check failed", failed["reason"])
 
     def test_unknown_live_tool_prevents_high_confidence(self):
         metadata = {

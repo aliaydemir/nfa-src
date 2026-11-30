@@ -3463,7 +3463,11 @@ role renders as a BGP unnumbered neighbor (an interface-name peer in
 `group_vars/all/bgp_profiles.yaml`, or in a per-host peer-group override) or
 an `mlag.peerlink_members` entry. Such ports are not offered in Assign mode,
 the server refuses to set a profile on them (removing one stays possible) and
-refuses the port bounce for a plan that contains one. Plans are saved for
+refuses the port bounce for a plan that contains one. For a host without
+host-level `vrfs`, the VRFs are read from
+`inventory/group_vars/<group>/vrfs.yaml` of its inventory group; VRFs defined
+in any other group_vars file are not seen, and uplinks that only they declare
+are neither hidden nor refused. Plans are saved for
 audit/rollback; rollback uses drift guards and reverses both migrations and
 first-time assignments. Selection patterns are stored server-side and shared
 by project administrators.
@@ -3480,7 +3484,12 @@ ends with exit code 3. If the run recorded no result for any selected switch,
 NFA cannot tell an unreachable fabric from a project whose deploy playbook does
 not write these files: the log says so, no port is bounced and the job also
 ends with exit code 3. Such a project gets no port bounce until its deploy
-playbook writes the result files.
+playbook writes the result files. A Deploy that ends with a failure runs no
+bounce: the job log says so and names, on one `NOT BOUNCED` line per switch,
+the ports that were not bounced and the deploy result of that switch. If the
+run recorded no deploy result for any selected switch, the log says that it
+cannot tell which switches were deployed and lists the ports without calling
+the switches unreachable.
 
 ### YAML Key Requirements
 

@@ -279,6 +279,8 @@
             align-items: center; justify-content: center;
         }
         .modal-overlay.visible { display: flex; }
+        /* Alerts and confirmations are raised from inside other modals */
+        #alert-modal, #confirm-modal { z-index: 150; }
         .modal {
             background: #252526; border: 1px solid #404040; border-radius: 8px;
             width: min(640px, 92vw); max-height: 84vh; display: flex; flex-direction: column;
@@ -626,7 +628,7 @@
     let deviceData = {};        // hostname -> get-device response
     let portProfiles = {};      // sw_port_profiles.yaml content (global)
     let vlanProfilesData = {};  // VLAN profile name -> summary (global)
-    let portRows = [];          // {device, section, name, desc, profile, managed, checked, evidence, peer, shape, peerNum, portNum, design}
+    let portRows = [];          // {device, section, name, desc, profile, managed, notOffered, checked, evidence, peer, shape, peerNum, portNum, design}
     let activeProfiles = null;  // Set of profiles enabled via chips (null = all)
     let mappings = {};          // source profile -> target profile ('' = no profile yet)
     let currentPlan = null;     // {name, changes:{dev:{interfaces:{},bonds:{}}}, entries:[...]}
@@ -877,6 +879,7 @@
             const rows = [];
             let excluded = 0;
             const failed = [];
+            const conflicts = [];  // get-device: <host>.yaml and <host>.yml both exist
             for (const [h, data] of results) {
                 if (!data.success) { failed.push(h); continue; }
                 const hostRows = [];
@@ -900,15 +903,17 @@
                         const node = cfgAll[section] || {};
                         for (const [name, cfg] of Object.entries(node)) {
                             if (!cfg || typeof cfg !== 'object') continue;
-                            let managed;
-                            if (typeof cfg.sw_port_profile === 'string' && cfg.sw_port_profile) {
-                                managed = true;
-                            } else if (cfg.ip || cfg.vrf ||
+                            // L3 / fabric uplink / member / breakout parent / mgmt: not profile material
+                            const notOffered = !!(cfg.ip || cfg.vrf ||
                                        Object.prototype.hasOwnProperty.call(fabricPorts, name) ||
                                        (section === 'interfaces' && (cfg.breakout ||
                                             bondMembers.has(name) || bgpPeers.has(name) ||
-                                            /^(lo$|eth\d|mgmt)/.test(name)))) {
-                                hostExcluded++; // L3 / fabric uplink / member / breakout parent / mgmt: not profile material
+                                            /^(lo$|eth\d|mgmt)/.test(name))));
+                            let managed;
+                            if (typeof cfg.sw_port_profile === 'string' && cfg.sw_port_profile) {
+                                managed = true;
+                            } else if (notOffered) {
+                                hostExcluded++;
                                 continue;
                             } else {
                                 managed = false; // assignable: no profile yet
@@ -916,6 +921,8 @@
                             const t = peerOf(cfg.description || '');
                             hostRows.push({ device: h, section, name, desc: cfg.description || '',
                                             profile: managed ? cfg.sw_port_profile : '', managed,
+                                            // listed only while it carries a profile (see rollbackPlan)
+                                            notOffered,
                                             checked: false, evidence: '',
                                             peer: t.peer, shape: peerShape(t.peer),
                                             peerNum: firstNum(t.peer), portNum: firstNum(name),
@@ -929,6 +936,7 @@
                     continue;
                 }
                 deviceData[h] = data;
+                if (data.host_vars_warning) conflicts.push(String(data.host_vars_warning));
                 if (data.port_profiles && Object.keys(data.port_profiles).length) portProfiles = data.port_profiles;
                 if (data.vlan_profiles && Object.keys(data.vlan_profiles).length) vlanProfilesData = data.vlan_profiles;
                 rows.push(...hostRows);
@@ -949,7 +957,12 @@
             renderProfileChips();
             renderFacets();
             renderPortTable();
-            if (failed.length) showAlert('Failed to load: ' + failed.join(', '), 'Partial Load');
+            const notes = [];
+            if (failed.length) notes.push('Failed to load: ' + failed.join(', '));
+            if (conflicts.length) notes.push(conflicts.join('\n\n') +
+                '\n\nApply to host_vars skips ' + (conflicts.length === 1 ? 'this device' : 'these devices') +
+                ' until only one host_vars file is left.');
+            if (notes.length) showAlert(notes.join('\n\n'), failed.length ? 'Partial Load' : 'Two host_vars Files');
         } catch (e) {
             showAlert('Load Ports failed: ' + ((e && e.message) || e) +
                       (swapped ? '' : '. The port list was not changed.'), 'Load Failed');
@@ -1726,6 +1739,16 @@
         renderPortTable();
     }
 
+    // Apply and Rollback change the profile of rows behind a Step 1 that is
+    // not on screen: redraw it from portRows. The profile chips filter by a
+    // set of profiles that has just changed, so they start over (all on).
+    function refreshStep1() {
+        activeProfiles = null;
+        renderProfileChips();
+        renderFacets();
+        renderPortTable();
+    }
+
     function updateStep1Cards() {
         $('c1-devices').textContent = selectedDevices.size;
         // The search and the filters narrow what is listed, not what is selected
@@ -1763,7 +1786,44 @@
                 }
             }
         }
-        return { mode, vlan, vrf, gw, desc, sviProfile };
+        const known = Object.prototype.hasOwnProperty.call(profiles || portProfiles, name);
+        return { mode, vlan, vrf, gw, desc, sviProfile, known };
+    }
+
+    // Where the role takes one VLAN from on one device (vlans.j2 / svi_ports.j2):
+    // a group_vars profile named in the host's vlan_templates, or a group of the
+    // host's own vlan_unique. null = the VLAN is defined in neither. entry is
+    // what that source says about the VLAN.
+    function deviceVlanEntry(device, vlan) {
+        const cfg = (deviceData[device] || {}).config || {};
+        const pick = (vlans) => (vlans && typeof vlans === 'object') ? vlans[String(vlan)] : undefined;
+        const found = (from, name, v) => ({ from, name, entry: (v && typeof v === 'object') ? v : {} });
+        for (const t of (Array.isArray(cfg.vlan_templates) ? cfg.vlan_templates : [])) {
+            const v = pick((vlanProfilesData[t] || {}).vlans);
+            if (v !== undefined) return found('vlan_templates', String(t), v);
+        }
+        const unique = (cfg.vlan_unique && typeof cfg.vlan_unique === 'object') ? cfg.vlan_unique : {};
+        for (const [g, gv] of Object.entries(unique)) {
+            const v = pick((gv || {}).vlans);
+            if (v !== undefined) return found('vlan_unique', g, v);
+        }
+        return null;
+    }
+
+    function deviceVlanSource(device, vlan) {
+        const src = deviceVlanEntry(device, vlan);
+        return src && { from: src.from, name: src.name, vrf: src.entry.vrf || 'default' };
+    }
+
+    // Downstream interfaces of one dhcp_relay entry as dhcp_relay.j2 reads them:
+    // named server_groups replace the flat relay-level list.
+    function relayInterfaces(rel) {
+        if (!rel || typeof rel !== 'object') return [];
+        const groups = rel.server_groups;
+        if (groups && typeof groups === 'object' && Object.keys(groups).length) {
+            return Object.values(groups).flatMap(g => (g && Array.isArray(g.interfaces)) ? g.interfaces : []);
+        }
+        return Array.isArray(rel.interfaces) ? rel.interfaces : [];
     }
 
     function buildMappingUI() {
@@ -1806,16 +1866,42 @@
         renderReadiness();
     }
 
+    // Keys that give a VLAN an SVI in svi_ports.j2
+    const SVI_ADDRESS_KEYS = ['ip', 'vrr_vip', 'even_ip', 'odd_ip', 'ip6', 'vrr_vip6', 'even_ip6', 'odd_ip6'];
+
     function targetInfoHtml(tgt) {
         const ti = profileInfo(tgt);
         if (ti.vlan == null) return `<span class="muted">mode ${escapeHtml(ti.mode)}</span>`;
-        return `&#10003; vlan ${ti.vlan} &middot; ${escapeHtml(ti.vrf || 'default')}${ti.gw ? ' &middot; gw ' + escapeHtml(ti.gw) : ''}${ti.desc ? ' &middot; ' + escapeHtml(ti.desc) : ''}`;
+        // ti is the first group_vars profile that carries the VLAN; an affected
+        // device may take the VLAN from somewhere else. Per device: the VRF of
+        // its own entry when that entry is not ti's profile and either routes
+        // the VLAN (a vrf or an SVI address) or is all there is (no group_vars
+        // profile carries the VLAN); null where ti describes the VLAN (the
+        // device uses ti's profile, only bridges the VLAN or does not define it).
+        const ownVrfs = [...new Set(portRows.filter(r => r.checked && mappings[r.profile] === tgt).map(r => r.device))]
+            .map(d => deviceVlanEntry(d, ti.vlan))
+            .map(src => (src && !(src.from === 'vlan_templates' && src.name === ti.sviProfile) &&
+                         (!ti.sviProfile || src.entry.vrf || SVI_ADDRESS_KEYS.some(k => src.entry[k] !== undefined)))
+                ? (src.entry.vrf || 'default') : null);
+        const vrfs = [...new Set(ownVrfs.length ? ownVrfs.map(v => v || ti.vrf) : [ti.vrf])];
+        if (vrfs.some(v => !v)) return `vlan ${ti.vlan} &middot; <span style="color:#ffb74d;">VRF not known (VLAN ${ti.vlan} is in no vlan_profiles entry)</span>`;
+        if (vrfs.length > 1) return `vlan ${ti.vlan} &middot; <span style="color:#ffb74d;">VRF differs per device (${vrfs.sort().map(escapeHtml).join(', ')})</span>`;
+        // Gateway and description are those of ti's profile: not shown for a
+        // device that takes the VLAN from somewhere else
+        const tiOnly = ownVrfs.every(v => !v);
+        return `&#10003; vlan ${ti.vlan} &middot; ${escapeHtml(vrfs[0])}${tiOnly && ti.gw ? ' &middot; gw ' + escapeHtml(ti.gw) : ''}${tiOnly && ti.desc ? ' &middot; ' + escapeHtml(ti.desc) : ''}`;
     }
 
     function setMapping(src, tgt) {
         if (tgt) mappings[src] = tgt; else delete mappings[src];
         const el = $('mapinfo-' + src);
-        if (el) el.innerHTML = tgt ? targetInfoHtml(tgt) : '';
+        if (el && !tgt) el.innerHTML = '';
+        // The info of a target covers the devices of every source mapped to
+        // it: the cells of the other rows change with this mapping too
+        for (const [s, t] of Object.entries(mappings)) {
+            const cell = $('mapinfo-' + s);
+            if (cell) cell.innerHTML = targetInfoHtml(t);
+        }
         renderReadiness();
         goStepRefresh();
     }
@@ -1825,7 +1911,7 @@
         });
     }
 
-    // Readiness: target VLAN SVI template + DHCP relay presence per affected device
+    // Readiness: target VLAN + DHCP relay presence per affected device
     function renderReadiness() {
         const checked = portRows.filter(r => r.checked && mappings[r.profile]);
         if (!checked.length) { $('readiness-box').innerHTML = ''; return; }
@@ -1839,24 +1925,24 @@
             const ti = profileInfo(tgt);
             if (ti.vlan == null) continue; // trunk or L2-only target: nothing to check here
             const cfg = (deviceData[r.device] || {}).config || {};
-            const templates = cfg.vlan_templates || [];
-            const sviOk = ti.sviProfile && (templates.includes(ti.sviProfile) || templates.includes(ti.sviProfile + '_L2'));
-            let relayOk = false;
-            for (const rel of (cfg.dhcp_relay || [])) {
-                if ((rel.interfaces || []).includes('vlan' + ti.vlan)) { relayOk = true; break; }
-            }
-            lines.push({ device: r.device, tgt, vlan: ti.vlan, sviProfile: ti.sviProfile, sviOk, relayOk });
+            const src = deviceVlanSource(r.device, ti.vlan);
+            const relays = Array.isArray(cfg.dhcp_relay) ? cfg.dhcp_relay : [];
+            const relayOk = relays.some(rel => relayInterfaces(rel).includes('vlan' + ti.vlan));
+            // The IPv6 relay: dhcp_relay.j2 reads only the flat interfaces list of a dhcp_relay6 entry
+            const relay6Ok = (Array.isArray(cfg.dhcp_relay6) ? cfg.dhcp_relay6 : []).some(rel =>
+                rel && Array.isArray(rel.interfaces) && rel.interfaces.includes('vlan' + ti.vlan));
+            lines.push({ device: r.device, tgt, vlan: ti.vlan, src, sviOk: !!src, relayOk, relay6Ok });
         }
         if (!lines.length) { $('readiness-box').innerHTML = ''; return; }
         const warn = lines.filter(l => !l.sviOk);
-        let html = `<div class="note-box ${warn.length ? 'warn' : 'good'}"><b>Readiness check</b> (target SVI template + DHCP relay on each affected device):<br>`;
+        let html = `<div class="note-box ${warn.length ? 'warn' : 'good'}"><b>Readiness check</b> (target VLAN + DHCP relay on each affected device):<br>`;
         for (const l of lines) {
             html += `<span class="mono">${escapeHtml(l.device)}</span> &middot; ${escapeHtml(l.tgt)} (vlan ${l.vlan}): ` +
-                `SVI template ${l.sviOk ? '<span style="color:#81c784;">OK</span>' : '<span style="color:#ef9a9a;">MISSING (' + escapeHtml(l.sviProfile || '?') + ' not in vlan_templates)</span>'}` +
-                ` &middot; relay ${l.relayOk ? '<span style="color:#81c784;">OK</span>' : '<span style="color:#ffb74d;">not found (may be intentional)</span>'}<br>`;
+                `VLAN ${l.sviOk ? '<span style="color:#81c784;">OK</span> (' + l.src.from + ': ' + escapeHtml(l.src.name) + ')' : '<span style="color:#ef9a9a;">NOT DEFINED (vlan ' + l.vlan + ' is in no vlan_templates profile and no vlan_unique group of this device)</span>'}` +
+                ` &middot; relay ${l.relayOk ? '<span style="color:#81c784;">OK</span>' : l.relay6Ok ? '<span style="color:#81c784;">OK</span> (dhcp_relay6)' : '<span style="color:#ffb74d;">not found (may be intentional)</span>'}<br>`;
         }
         html += warn.length
-            ? '<br><b style="color:#ffb74d;">Missing SVI templates mean the target VLAN is not provisioned on that switch. Fix in Fabric Config before deploying.</b>'
+            ? '<br><b style="color:#ffb74d;">A target VLAN that is not defined on a switch is not provisioned there. Fix in Fabric Config before deploying.</b>'
             : '';
         html += '</div>';
         $('readiness-box').innerHTML = html;
@@ -1966,7 +2052,11 @@
                 }
                 $('to-step4-btn').disabled = false;
                 $('rollback-btn').disabled = false;
+                // The banner describes a plan loaded from Saved Plans, which this plan replaces
+                $('loaded-plan-banner').style.display = 'none';
+                $('loaded-plan-banner').innerHTML = '';
                 goStepRefresh();
+                refreshStep1();
             }
         } catch (e) {
             showAlert('Apply failed: ' + e.message, 'Error');
@@ -1980,7 +2070,10 @@
             $('apply-results').innerHTML = `<div class="note-box warn"><b>Error:</b> ${escapeHtml(data.error || 'unknown')}</div>`;
             return;
         }
-        let html = `<div class="note-box ${data.total_skipped ? 'warn' : 'good'}">` +
+        // applyPlan() calls this before it replaces appliedPlan: here it is
+        // still the plan of an earlier Apply (or a loaded one), if any
+        const replacedDevs = (!dryRun && data.total_applied > 0 && appliedPlan) ? planDevices() : [];
+        let html = `<div class="note-box ${(data.total_skipped || replacedDevs.length) ? 'warn' : 'good'}">` +
             `<b>${dryRun ? 'Dry-run' : 'Applied'}:</b> ${data.total_applied} change(s), ${data.total_skipped} skipped.`;
         if (data.plan_id) {
             html += ` Plan saved as <span class="mono">${escapeHtml(data.plan_id)}</span> (rollback available in Step 5).`;
@@ -1991,6 +2084,18 @@
             html += ' <b>Nothing was written to host_vars.</b>' + (appliedPlan
                 ? ` The earlier plan <span class="mono">${escapeHtml(appliedPlan.id || appliedPlan.name || '')}</span> stays active for Diff, Deploy and Rollback.`
                 : '');
+        }
+        if (replacedDevs.length) {
+            const dropped = replacedDevs.filter(d => !(((data.results || {})[d] || {}).applied > 0));
+            html += `<br><b>This plan replaces the earlier plan <span class="mono">${escapeHtml(appliedPlan.id || appliedPlan.name || '')}</span> as the active plan:</b> ` +
+                `Diff, Deploy, Verify and Rollback now cover the new plan only.`;
+            if (dropped.length) {
+                html += ` <b>No longer in the Diff / Deploy scope: ${dropped.map(escapeHtml).join(', ')}.</b> ` +
+                    `The host_vars changes of the earlier plan stay in place there. If they are not deployed yet, ` +
+                    (appliedPlan.id
+                        ? 'reopen that plan with Saved Plans &rarr; Load and deploy it from Step 4.'
+                        : 'deploy those devices from Fabric Deploy (that plan has no saved record to reopen).');
+            }
         }
         html += '<br>';
         for (const [dev, res] of Object.entries(data.results || {})) {
@@ -2034,7 +2139,7 @@
         for (const line of stripAnsi(text).split('\n')) {
             let cls = '';
             if (/^(PLAY|TASK|PLAY RECAP)/.test(line)) cls = 'hdr';
-            else if (/failed=[1-9]|unreachable=[1-9]|^fatal|FAILED|^NOT DEPLOYED|^Deploy incomplete|^Cannot tell which switches/.test(line)) cls = 'err';
+            else if (/failed=[1-9]|unreachable=[1-9]|^fatal|FAILED|^NOT DEPLOYED|^Deploy incomplete|^Cannot tell which switches|^Port bounce NOT run|^NOT BOUNCED/.test(line)) cls = 'err';
             else if (/^changed:|changed=[1-9]/.test(line)) cls = 'chg';
             else if (/^ok:|failed=0/.test(line)) cls = 'ok';
             termAppend(id, line, cls);
@@ -2086,7 +2191,8 @@
         try {
             const result = await ansibleApiCall('diff', devs.join(','));
             if (result.locked) { termAppend('deploy-term', result.error || 'Another operation is in progress.', 'err'); return; }
-            termAppendAnsible('deploy-term', result.output || result.error || '');
+            if (result.output) termAppendAnsible('deploy-term', result.output);
+            if (!result.success) termAppend('deploy-term', result.error || 'Diff failed.', 'err');
         } catch (e) {
             termAppend('deploy-term', 'Error: ' + e.message, 'err');
         } finally { showLoading(false); }
@@ -2140,7 +2246,12 @@
         try { saved = JSON.parse(localStorage.getItem(DEPLOY_JOB_KEY)); }
         catch (e) { localStorage.removeItem(DEPLOY_JOB_KEY); }
         if (!saved || !saved.job_id) return;
-        if (saved.plan) { appliedPlan = saved.plan; $('rollback-btn').disabled = false; $('to-step4-btn').disabled = false; }
+        if (saved.plan) {
+            appliedPlan = saved.plan; $('rollback-btn').disabled = false; $('to-step4-btn').disabled = false;
+            // A fresh page has no profile tables: load them as loadPlan() does,
+            // runVerification() waits for this
+            planTablesLoad = loadPlanDeviceData().catch(() => {});
+        }
         goStep(4);
         termAppend('deploy-term', `=== DEPLOY (resumed): job ${saved.job_id} ===`, 'hdr');
         pollDeployStatus(saved.job_id);
@@ -2216,6 +2327,8 @@
         return ports;
     }
 
+    let planTablesLoad = null;  // profile-table lookups of a resumed plan (see resumeDeployJob)
+
     async function runVerification() {
         const devs = planDevices();
         if (!devs.length) { showAlert('No applied plan to verify.', 'Verify'); return; }
@@ -2223,6 +2336,7 @@
         const rows = [];
         let pass = 0, warn = 0;
         try {
+            await planTablesLoad;
             const liveByDev = {};
             // 3 at a time: fcgiwrap runs 4 workers by default, one stays free for the
             // rest of the UI and the login check of the report directories.
@@ -2248,10 +2362,19 @@
                     let livePvid = null, status, cls;
                     if (live.__error) {
                         status = 'NO DATA - ' + live.__error; cls = 'st-warn'; warn++;
+                    } else if (e.new && ti.known === false) {
+                        // The tables do not hold the target profile, so there is
+                        // no VLAN to expect: not the same as a non-access target
+                        status = `NO DATA - port profile ${e.new} is not in the loaded profile tables`; cls = 'st-warn'; warn++;
                     } else if (!e.new) {
                         // Removal entry: pass when the old access VLAN is gone
                         if (!live[e.name]) {
                             status = 'REMOVED (port not in bridge)'; cls = 'st-pass'; pass++;
+                        } else if (e.old && oi.known === false) {
+                            // Without the old profile its access VLAN is unknown:
+                            // the port cannot be shown to have left it
+                            livePvid = live[e.name].pvid;
+                            status = `NO DATA - port profile ${e.old} is not in the loaded profile tables`; cls = 'st-warn'; warn++;
                         } else {
                             livePvid = live[e.name].pvid;
                             if (oi.vlan != null && livePvid === oi.vlan) {
@@ -2296,7 +2419,10 @@
         for (const dev of devs) {
             for (const e of (appliedPlan.changes[dev].applied || [])) {
                 const ti = profileInfo(e.new);
-                if (ti.vrf && ti.vrf !== 'default') vrfs.add(ti.vrf);
+                // The VRF this device puts the VLAN in; a VLAN of its own
+                // vlan_unique is in no group_vars profile
+                const vrf = (ti.vlan != null && deviceVlanSource(dev, ti.vlan) || {}).vrf || ti.vrf;
+                if (vrf && vrf !== 'default') vrfs.add(vrf);
             }
         }
         if (!vrfs.size) { $('c5-arp').textContent = '-'; return; }
@@ -2385,6 +2511,29 @@
                 return;
             }
             appliedPlan = newPlan;
+            // The banner describes a plan loaded from Saved Plans, which the rollback plan replaces
+            $('loaded-plan-banner').style.display = 'none';
+            $('loaded-plan-banner').innerHTML = '';
+            // local rows follow what the rollback wrote: the reverted profile,
+            // or no profile again for a rolled-back first-time assignment
+            const unlisted = new Set();
+            for (const [dev, rec] of Object.entries(newPlan.changes)) {
+                for (const a of rec.applied) {
+                    const row = portRows.find(r => r.device === dev && r.name === a.name && r.section === a.section);
+                    if (!row) continue;
+                    // Load Ports lists an L3 port or a fabric uplink only while
+                    // it carries a profile: without one it leaves the list
+                    // instead of being offered in Assign mode
+                    if (!a.new && row.notOffered) { unlisted.add(row); continue; }
+                    row.profile = a.new || ''; row.managed = !!a.new; row.checked = false;
+                }
+            }
+            if (unlisted.size) {
+                portRows = portRows.filter(r => !unlisted.has(r));
+                portRows.forEach((r, i) => { r.idx = i; });  // the row checkboxes address portRows by position
+                excludedCount += unlisted.size;
+            }
+            refreshStep1();
             if (missed > 0) {
                 showAlert(`Rollback written for ${data.total_applied} of ${n} port(s) (plan ${data.plan_id || 'n/a'}).\n\n` +
                     `${missed} port(s) were NOT reverted:\n` + notReverted.join('\n') +
@@ -2439,31 +2588,36 @@
             for (const [dev, rec] of Object.entries(plan.changes || {})) {
                 appliedPlan.changes[dev] = { applied: rec.applied || [] };
             }
-            // Load device data for the plan's devices so verify can resolve profiles
-            // (3 at a time, for the same reason as in runVerification)
-            const devs = planDevices();
-            await fetchPool(devs, 3, async h => {
-                if (deviceData[h]) return;
-                try {
-                    const r = await fetch(`/fabric-api.sh?action=get-device&hostname=${encodeURIComponent(h)}`);
-                    const d = await r.json();
-                    if (d.success) {
-                        deviceData[h] = d;
-                        if (d.port_profiles && Object.keys(d.port_profiles).length) portProfiles = d.port_profiles;
-                        if (d.vlan_profiles && Object.keys(d.vlan_profiles).length) vlanProfilesData = d.vlan_profiles;
-                    }
-                } catch (e) { /* verify will report missing data */ }
-            });
+            await loadPlanDeviceData();
             $('rollback-btn').disabled = false;
             $('to-step4-btn').disabled = false;
             $('loaded-plan-banner').style.display = 'block';
             $('loaded-plan-banner').innerHTML = `<b>Loaded plan:</b> <span class="mono">${escapeHtml(plan.id)}</span> ` +
-                `(${plan.total_applied} changes on ${Object.keys(plan.changes || {}).length} device(s), created ${escapeHtml(plan.created || '')}). ` +
+                `(${plan.total_applied} changes on ${planDevices().length} device(s), created ${escapeHtml(plan.created || '')}). ` +
                 `You can Verify it or Roll it back.`;
             goStep(5);
         } finally {
             showLoading(false);
         }
+    }
+
+    // Load device data for the plan's devices so verify can resolve profiles
+    // (3 at a time, for the same reason as in runVerification). Used by a
+    // loaded plan and by a plan taken over after a reload during a deploy.
+    async function loadPlanDeviceData() {
+        const devs = planDevices();
+        await fetchPool(devs, 3, async h => {
+            if (deviceData[h]) return;
+            try {
+                const r = await fetch(`/fabric-api.sh?action=get-device&hostname=${encodeURIComponent(h)}`);
+                const d = await r.json();
+                if (d.success) {
+                    deviceData[h] = d;
+                    if (d.port_profiles && Object.keys(d.port_profiles).length) portProfiles = d.port_profiles;
+                    if (d.vlan_profiles && Object.keys(d.vlan_profiles).length) vlanProfilesData = d.vlan_profiles;
+                }
+            } catch (e) { /* verify will report missing data */ }
+        });
     }
 
     // ---------- Rack patterns ----------
@@ -2499,8 +2653,18 @@
                 method: 'POST', body: JSON.stringify({ patterns: [] })
             });
             const data = await resp.json();
-            if (data.success) serverPatterns = null;
-        } catch (e) { /* fall through to local reset */ }
+            if (!data.success) {
+                showAlert('Failed to reset patterns: ' + (data.error || 'unknown') + '\n\nThe shared patterns were not changed.', 'Error');
+                return;
+            }
+            serverPatterns = null;
+        } catch (e) {
+            if (Array.isArray(serverPatterns) && serverPatterns.length) {
+                showAlert('Failed to reset patterns (server unreachable): ' + e.message + '\n\nThe shared patterns were not changed.', 'Error');
+                return;
+            }
+            // No server copy in use: fall through to the per-browser reset
+        }
         localStorage.removeItem(PATTERNS_KEY);
         $('patterns-text').value = DEFAULT_RACK_PATTERNS.join('\n');
     }

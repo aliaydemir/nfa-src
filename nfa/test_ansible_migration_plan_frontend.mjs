@@ -12,12 +12,14 @@ function page(replies, globals = {}) {
     const elements = {}, alerts = [], confirms = [], steps = [], posts = [];
     const context = vm.createContext({
         appliedPlan: null, currentPlan: null, portRows: [],
-        $: id => elements[id] || (elements[id] = {innerHTML: '', value: 'move', disabled: true, checked: false}),
+        // style: Apply and Rollback hide the "Loaded plan" banner
+        $: id => elements[id] || (elements[id] = {innerHTML: '', value: 'move', disabled: true, checked: false, style: {}}),
         escapeHtml: value => String(value == null ? '' : value),
         fetch: async (url, options) => { posts.push(JSON.parse(options.body)); return {json: async () => replies.shift()}; },
         confirmAsync: async message => { confirms.push(message); return true; },
         showAlert: (message, title) => alerts.push({title, message}),
         showLoading() {}, goStepRefresh() {}, buildPreview() {}, goStep: n => steps.push(n),
+        refreshStep1() {},  // the Step 1 redraw: test_ansible_r2_migration_plan_frontend.mjs
         ...globals,
     });
     vm.runInContext(fragment('    async function applyPlan(dryRun)', '    // ---------- Step 4: generate'), context);

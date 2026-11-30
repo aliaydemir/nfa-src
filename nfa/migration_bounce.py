@@ -131,6 +131,64 @@ def load_bgp_profiles(root):
     return profiles if isinstance(profiles, dict) else {}
 
 
+def inventory_group(root, host):
+    """The group get-device shows for a host: the first plain [group] section
+    of inventory/inventory.ini (else inventory/hosts) that lists it, or None."""
+    for name in ("inventory.ini", "hosts"):
+        path = Path(root) / "inventory" / name
+        if path.exists():
+            break
+    else:
+        return None
+    group = None
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            group = None if ":" in line else line[1:-1]
+            continue
+        if group and line.split()[0] == host:
+            return group
+    return None
+
+
+def with_group_vrfs(root, host, config):
+    """config with the vrfs a host without host-level vrfs gets from its group.
+
+    Same source and rule as get-device: only when host_vars has no vrfs key,
+    the vrfs of inventory/group_vars/<group>/vrfs.yaml. A file that cannot be
+    parsed raises, so a caller refuses instead of taking the uplinks of that
+    host for ordinary ports. config itself is never changed.
+    """
+    if not isinstance(config, dict) or "vrfs" in config:
+        return config
+    group = inventory_group(root, host)
+    path = Path(root) / "inventory" / "group_vars" / (group or "") / "vrfs.yaml"
+    if not group or not path.exists():
+        return config
+    data = yaml.load(path.read_text(), Loader=_ProfilesLoader) or {}
+    if not isinstance(data, dict) or "vrfs" not in data:
+        return config
+    merged = dict(config)
+    merged["vrfs"] = data["vrfs"]
+    return merged
+
+
+def shadowing_host_vars(root, host):
+    """What Ansible loads instead of host_vars/<host>.yaml or .yml, or None.
+
+    Ansible looks for host_vars/<host> itself (a directory, or a file without
+    an extension) before any extension and stops at the first hit, so the
+    <host>.yaml / <host>.yml that NFA reads and writes is then never loaded.
+    Returns 'host_vars/<host>/' for a directory and 'host_vars/<host>' for a file.
+    """
+    bare = Path(root) / "inventory" / "host_vars" / host
+    if not bare.exists():
+        return None
+    return f"host_vars/{host}/" if bare.is_dir() else f"host_vars/{host}"
+
+
 def prepare(root, plan_id, limit):
     root = Path(root)
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", plan_id):
@@ -150,10 +208,23 @@ def prepare(root, plan_id, limit):
         if not applied:
             raise ValueError(f"No applied migration ports for {host}")
         path = root / "inventory" / "host_vars" / (host + ".yaml")
+        shadow = shadowing_host_vars(root, host)
+        if shadow and (path.exists() or path.with_suffix(".yml").exists()):
+            # Same reason as for the two files below: the plan is checked
+            # against a file that Ansible does not load.
+            edited = path.name if path.exists() else path.with_suffix(".yml").name
+            raise ValueError(f"{host} has {shadow} next to {edited}; "
+                             f"Ansible loads only {shadow}. Merge them before bouncing ports")
+        if path.exists() and path.with_suffix(".yml").exists():
+            # The plan is checked against <host>.yaml while Ansible deploys
+            # <host>.yml: the ports would go down for a config that never
+            # reached the switch.
+            raise ValueError(f"{host} has two host_vars files ({host}.yaml and {host}.yml); "
+                             f"Ansible loads only {host}.yml. Merge them before bouncing ports")
         if not path.exists():
             path = path.with_suffix(".yml")
         config = yaml.safe_load(path.read_text()) or {}
-        fabric = fabric_ports(config, bgp_profiles)
+        fabric = fabric_ports(with_group_vrfs(root, host, config), bgp_profiles)
         ports = []
         for entry in applied:
             section, port = entry.get("section"), entry.get("name")
@@ -233,6 +304,20 @@ def deployed_hosts(root, hosts, since):
     return applied, skipped
 
 
+def _no_result_at_all(applied, skipped):
+    """The sentence for a run that recorded no deploy result for any host, else None.
+
+    The deploy playbook belongs to the project. A run that reached no switch
+    and a playbook that never writes result files look the same here, and in
+    the second case the switches did get the new config.
+    """
+    if applied or not skipped or any(reason != NO_RESULT for reason in skipped.values()):
+        return None
+    return ("Cannot tell which switches were deployed; no port was bounced: this run recorded no deploy "
+            f"result for {', '.join(skipped)} (backups/<run>/<host>-result.json). Either every switch was "
+            "unreachable or skipped, or the deploy playbook of this project does not write these result files.")
+
+
 def restrict(playbook_path, root, since):
     """Narrow a prepared bounce playbook to the hosts this run deployed.
 
@@ -247,14 +332,10 @@ def restrict(playbook_path, root, since):
     playbook = json.loads(playbook_path.read_text())
     ports = playbook[0]["vars"]["nfa_bounce_ports"]
     applied, skipped = deployed_hosts(root, playbook[0]["hosts"], since)
-    if skipped and not applied and all(reason == NO_RESULT for reason in skipped.values()):
-        # The deploy playbook belongs to the project. A run that reached no
-        # switch and a playbook that never writes result files look the same
-        # here, and in the second case the switches did get the new config, so
-        # "NOT DEPLOYED" would be a false statement.
-        print("Cannot tell which switches were deployed; no port was bounced: this run recorded no deploy "
-              f"result for {', '.join(skipped)} (backups/<run>/<host>-result.json). Either every switch was "
-              "unreachable or skipped, or the deploy playbook of this project does not write these result files.")
+    unknown = _no_result_at_all(applied, skipped)
+    if unknown:
+        # "NOT DEPLOYED" would be a false statement here
+        print(unknown)
         return 12
     for host, reason in skipped.items():
         print(f"NOT DEPLOYED: {host} - {reason}; ports not bounced: {' '.join(ports[host])}")
@@ -269,7 +350,34 @@ def restrict(playbook_path, root, since):
     return 10
 
 
+def not_bounced(playbook_path, root, since):
+    """Name what a failed deploy left unbounced; the snapshot is never changed."""
+    if not UTC_STAMP.fullmatch(since):
+        raise ValueError("Invalid deploy start time")
+    playbook = json.loads(Path(playbook_path).read_text())
+    ports = playbook[0]["vars"]["nfa_bounce_ports"]
+    applied, skipped = deployed_hosts(root, playbook[0]["hosts"], since)
+    unknown = _no_result_at_all(applied, skipped)
+    if unknown:
+        # Without any result "unreachable or skipped" is a guess: these
+        # switches may run the new config
+        print(unknown)
+    for host in playbook[0]["hosts"]:
+        if unknown:
+            reason = "no deploy result recorded for this run"
+        else:
+            reason = skipped.get(host, 'deploy result is "applied" (the switch runs the new config)')
+        print(f"NOT BOUNCED: {host} - {reason}; ports not bounced: {' '.join(ports[host])}")
+    return 0
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--not-bounced"]:
+        try:
+            sys.exit(not_bounced(*sys.argv[2:]))
+        except Exception as exc:
+            print(f"Cannot tell which switches were deployed; no port was bounced: {exc}")
+            sys.exit(1)
     if sys.argv[1:2] == ["--applied-only"]:
         try:
             sys.exit(restrict(*sys.argv[2:]))

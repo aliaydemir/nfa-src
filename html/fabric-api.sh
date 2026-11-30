@@ -5632,9 +5632,9 @@ if missing:
 # profile: the role would render it as a bridge port and keep the neighbor.
 sys.path.insert(0, os.environ.get('NFA_DIR', ''))
 try:
-    from migration_bounce import fabric_ports, load_bgp_profiles
+    from migration_bounce import fabric_ports, load_bgp_profiles, shadowing_host_vars, with_group_vrfs
 except ModuleNotFoundError:
-    from nfa.migration_bounce import fabric_ports, load_bgp_profiles
+    from nfa.migration_bounce import fabric_ports, load_bgp_profiles, shadowing_host_vars, with_group_vrfs
 try:
     bgp_profiles = load_bgp_profiles(ansible_dir)
 except Exception as e:
@@ -5697,10 +5697,35 @@ def skip_all(sections, reason):
 
 for device, sections in changes.items():
     hv_file = os.path.join(inventory_base, 'host_vars', device + '.yaml')
-    if not os.path.exists(hv_file):
-        alt = os.path.join(inventory_base, 'host_vars', device + '.yml')
-        if os.path.exists(alt):
-            hv_file = alt
+    alt = os.path.join(inventory_base, 'host_vars', device + '.yml')
+    shadow = shadowing_host_vars(ansible_dir, device)
+    if shadow and (os.path.exists(hv_file) or os.path.exists(alt)):
+        # Ansible stops at host_vars/<host> (a directory or a file without an
+        # extension) and never loads the file that would be written here: the
+        # device is refused for the same reason as with the two files below.
+        edited = os.path.basename(hv_file if os.path.exists(hv_file) else alt)
+        skipped = skip_all(sections, f'two host_vars sources ({shadow} and {edited})')
+        total_skipped += len(skipped)
+        results[device] = {'applied': 0, 'skipped': skipped, 'error': (
+            f'{device} has {shadow} next to {edited}. '
+            f'Ansible loads only {shadow}, so a change written to {edited} '
+            'would not reach the generated config. Nothing was written for this device. '
+            'Merge them into one and delete the other.')}
+        continue
+    if os.path.exists(hv_file) and os.path.exists(alt):
+        # Ansible loads only <host>.yml. A profile written to <host>.yaml would
+        # be reported as applied, deployed and bounced without ever reaching
+        # the generated config, so the device is refused as a whole.
+        skipped = skip_all(sections, 'two host_vars files (.yaml and .yml)')
+        total_skipped += len(skipped)
+        results[device] = {'applied': 0, 'skipped': skipped, 'error': (
+            f'{device} has two host_vars files: {device}.yaml and {device}.yml. '
+            f'Ansible loads only {device}.yml, so a change written to {device}.yaml '
+            'would not reach the generated config. Nothing was written for this device. '
+            'Merge them into one file and delete the other.')}
+        continue
+    if not os.path.exists(hv_file) and os.path.exists(alt):
+        hv_file = alt
     if not os.path.exists(hv_file):
         skipped = skip_all(sections, 'host_vars file not found')
         total_skipped += len(skipped)
@@ -5721,9 +5746,19 @@ for device, sections in changes.items():
         results[device] = {'applied': 0, 'skipped': skipped, 'error': 'host_vars top level is not a mapping'}
         continue
 
+    # A host without host-level vrfs takes them from its group, as get-device
+    # shows it: the uplinks of such a host are fabric ports too.
+    try:
+        fabric = fabric_ports(with_group_vrfs(ansible_dir, device, cfg), bgp_profiles)
+    except Exception as e:
+        skipped = skip_all(sections, 'group_vars vrfs could not be parsed')
+        total_skipped += len(skipped)
+        results[device] = {'applied': 0, 'skipped': skipped,
+                           'error': f'Cannot parse the group_vars vrfs of {device}: {e}'}
+        continue
+
     applied = []
     skipped = []
-    fabric = fabric_ports(cfg, bgp_profiles)
     for section in ('interfaces', 'bonds'):
         wanted = sections.get(section) or {}
         node = cfg.get(section) or {}
@@ -5837,7 +5872,10 @@ if os.path.isdir(plans_dir):
                 'id': p.get('id') or fn[:-5],
                 'name': p.get('name'),
                 'created': p.get('created'),
-                'devices': sorted((p.get('changes') or {}).keys()),
+                # Same rule as the page (planDevices): a device counts when
+                # at least one of its ports was applied
+                'devices': sorted(d for d, rec in (p.get('changes') or {}).items()
+                                  if isinstance(rec, dict) and rec.get('applied')),
                 'total_applied': p.get('total_applied', 0),
             })
         except Exception:

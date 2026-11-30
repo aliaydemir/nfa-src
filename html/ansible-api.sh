@@ -649,6 +649,12 @@ start_ansible_job() {
                 # A bounce failure keeps its own exit code
                 [ "$rc" -ne 0 ] || rc=3
             fi
+        elif [ -n "$7" ]; then
+            # A failed deploy runs no bounce, but a switch of an earlier batch
+            # may already run the new config: name every port left unbounced.
+            echo "Port bounce NOT run: the deploy ended with exit code $rc." >> "$2"
+            python3 "$8/migration_bounce.py" --not-bounced "$7" "$1" "$deploy_started" >> "$2" 2>&1
+            echo "Run Deploy again with the port bounce once the failure is fixed." >> "$2"
         fi
         echo "$rc" > "$3.tmp"
         mv -f "$3.tmp" "$3"

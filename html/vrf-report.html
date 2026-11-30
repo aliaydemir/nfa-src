@@ -795,6 +795,9 @@
         // instead of writing its values over the newer ones.
         let bgpProfilesRevision = null, editBgpProfileRevision = null;
         let totalDeviceCount = 0;
+        // Warning of get-vrf-report: the host_vars files it could not read,
+        // whose devices are in no row
+        let reportWarning = '';
         let infraVrfList = ['default'];  // Will be loaded from config
         let deletingBgpProfile = null;
         let bgpSubmitting = false;
@@ -900,6 +903,7 @@
                 if (data.success) {
                     vrfData = data.vrfs || {};
                     totalDeviceCount = data.device_count || 0;
+                    reportWarning = data.warning || '';
                     
                     document.getElementById('last-updated').textContent = 'Last Updated: ' + new Date().toLocaleString();
                     updateSummary();
@@ -968,9 +972,12 @@
         // Render table
         function renderTable() {
             const vrfNames = Object.keys(vrfData);
+            const warnHtml = reportWarning
+                ? `<div id="report-warning" style="color: #ffb74d; font-size: 12px; padding: 8px 12px; margin-bottom: 10px; background: rgba(255, 152, 0, 0.1); border-left: 3px solid #ff9800; border-radius: 4px;">⚠ ${escapeHtml(reportWarning)}. The VRFs of these devices are missing from this report.</div>`
+                : '';
             
             if (vrfNames.length === 0) {
-                document.getElementById('content-area').innerHTML = '<div class="no-data">No VRF profiles found.</div>';
+                document.getElementById('content-area').innerHTML = warnHtml + '<div class="no-data">No VRF profiles found.</div>';
                 return;
             }
             
@@ -981,7 +988,7 @@
                 return a.localeCompare(b);
             });
             
-            let html = `
+            let html = warnHtml + `
                 <table class="data-table">
                     <thead>
                         <tr>
@@ -1093,6 +1100,7 @@
                 if (data.success) {
                     vrfData = data.vrfs || {};
                     totalDeviceCount = data.device_count || 0;
+                    reportWarning = data.warning || '';
                     devices = vrfData[vrfName]?.devices || [];
                 }
             } catch (e) {
@@ -1110,6 +1118,11 @@
                 `;
             } else {
                 affectedDiv.innerHTML = '<p style="color: #888;">This VRF is not used by any devices.</p>';
+            }
+            if (reportWarning) {
+                // delete-vrf-global leaves a file it cannot read as it is and
+                // answers with an error that names it
+                affectedDiv.innerHTML += `<p style="color: #ffb74d; margin-top: 8px;">⚠ ${escapeHtml(reportWarning)}. Devices in these files are not listed above. The delete does not change a file it cannot read: it reports that file as failed and the VRF stays defined there. Fix these files first.</p>`;
             }
         }
 
@@ -1302,7 +1315,13 @@
         async function createVrf() {
             const vrfName = document.getElementById('create-vrf-name').value.trim();
             const l3vni = parseInt(document.getElementById('create-l3vni').value);
-            const vxlanInt = parseInt(document.getElementById('create-vxlan-int').value) || null;
+            // The VLAN is posted as typed and the backend checks it (1-4094):
+            // 0 or 12.7 must not turn into no VLAN or another VLAN here. An
+            // entry the number field cannot read arrives as an empty value.
+            const vxlanEl = document.getElementById('create-vxlan-int');
+            const vxlanRaw = vxlanEl.value.trim();
+            if (vxlanEl.validity && vxlanEl.validity.badInput) { alert('Invalid VXLAN Interface VLAN (must be 1-4094)'); return; }
+            const vxlanInt = vxlanRaw === '' ? null : vxlanRaw;
             const leakingEnabled = document.getElementById('create-leaking-enabled').checked;
             const leakFromVrf = document.getElementById('create-leak-from').value;
             const bgpProfile = document.getElementById('create-bgp-profile').value;
@@ -1447,6 +1466,11 @@
             btn.textContent = 'Applying...';
             
             let errors = [];
+            // An add counts only when the reply lists the VRF as added: the
+            // backend answers success with an empty list for a device that
+            // has the VRF already
+            let addedCount = 0;
+            const alreadyThere = [];
             
             // Add VRF to new devices
             for (const device of toAdd) {
@@ -1458,6 +1482,8 @@
                     });
                     const result = await resp.json();
                     if (!result.success) errors.push(`Add ${device}: ${result.error}`);
+                    else if (Array.isArray(result.added) && !result.added.includes(vrfName)) alreadyThere.push(device);
+                    else addedCount++;
                 } catch (e) {
                     errors.push(`Add ${device}: ${e.message}`);
                 }
@@ -1483,7 +1509,9 @@
             if (errors.length > 0) {
                 alert('Some operations failed:\n' + errors.join('\n'));
             } else {
-                alert(`VRF "${vrfName}" updated:\n+ Added to ${toAdd.length} device(s)\n- Removed from ${toRemove.length} device(s)`);
+                let msg = `VRF "${vrfName}" updated:\n+ Added to ${addedCount} device(s)\n- Removed from ${toRemove.length} device(s)`;
+                if (alreadyThere.length > 0) msg += `\n\nNothing added on ${alreadyThere.length} device(s), the VRF is already defined there: ${alreadyThere.join(', ')}`;
+                alert(msg);
             }
             
             loadData();
@@ -1896,6 +1924,19 @@ html += `
             // Tell the backend which peer groups were removed in the modal
             const originalPeerGroups = (bgpProfiles[originalName] || {}).peer_groups || {};
             data.removed_peer_groups = Object.keys(originalPeerGroups).filter(g => !(g in data.peer_groups));
+            // An emptied Peers or Description box of a group that has one
+            // stored is sent as an empty value so the backend removes it; a
+            // box that the dialog opened empty stays out of the request
+            for (const [g, pg] of Object.entries(data.peer_groups)) {
+                const stored = originalPeerGroups[g];
+                if (!stored || typeof stored !== 'object') continue;
+                if (!('description' in pg) && stored.description && String(stored.description).trim()) pg.description = '';
+                const storedPeers = stored.peers;
+                if (!('peers' in pg) && storedPeers && typeof storedPeers === 'object' &&
+                    (Array.isArray(storedPeers) ? storedPeers.length : Object.keys(storedPeers).length)) {
+                    pg.peers = Array.isArray(storedPeers) ? [] : {};
+                }
+            }
             if (typeof editBgpProfileRevision === 'string') data.expected_revision = editBgpProfileRevision;
 
             try {

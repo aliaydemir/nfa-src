@@ -609,6 +609,42 @@ def _scan_bgp_profile_refs(_inventory_base, _yaml, _profile, _with_file=False):
                         _refs[-1]["file"] = _p
     return _refs
 
+def _scan_peer_group_refs(_inventory_base, _yaml, _profile, _groups):
+    # Host-level BGP peers (vrfs.<vrf>.bgp.peers.<peer>.peer_group, which
+    # Fabric Exit writes) of a VRF on _profile that name one of _groups.
+    # roles/nvue_yaml refuses to render a device whose peer names a peer
+    # group its profile does not have. A host_vars file stands for its
+    # device; a group_vars file is named by its path.
+    import os as _ros
+    _want = set(str(_g) for _g in _groups)
+    _hv_dir = _ros.path.abspath(_ros.path.join(_inventory_base, "host_vars"))
+    _refs = []
+    for _p in sorted(_iter_inventory_var_files(_inventory_base)):
+        try:
+            with open(_p, "r") as _rf:
+                _cfg = _yaml.load(_rf) or {}
+        except Exception:
+            continue
+        _vrfs = _cfg.get("vrfs") if hasattr(_cfg, "get") else None
+        if not hasattr(_vrfs, "items"):
+            continue
+        if _ros.path.dirname(_ros.path.abspath(_p)) == _hv_dir:
+            _dev = _ros.path.basename(_p).rsplit(".", 1)[0]
+        else:
+            _dev = _ros.path.relpath(_p, _inventory_base)
+        for _vn, _vc in _vrfs.items():
+            _bgp = _vc.get("bgp") if hasattr(_vc, "get") else None
+            if not hasattr(_bgp, "get") or _bgp.get("bgp_profile") != _profile:
+                continue
+            _peers = _bgp.get("peers")
+            if not hasattr(_peers, "items"):
+                continue
+            for _pr, _pc in _peers.items():
+                _pg = _pc.get("peer_group") if hasattr(_pc, "get") else None
+                if _pg is not None and str(_pg) in _want:
+                    _refs.append({"device": _dev, "vrf": str(_vn), "peer": str(_pr), "peer_group": str(_pg)})
+    return _refs
+
 def _scan_port_profile_refs(_inventory_base, _yaml, _profile):
     # Ports/bonds whose sw_port_profile still points at _profile (dangling
     # refs are silently skipped by swp_ports.j2/bonding_ports.j2, stripping
@@ -785,6 +821,59 @@ def _load_inventory_yaml(_p):
     with open(_p, "r") as _rf:
         return _ryaml.load(_rf, Loader=_Loader) or {}
 
+# Unreadable group_vars files that _scan_l3vni_conflicts left out because
+# Ansible never loads them; create_vrf and create_vrf_bulk name them in a
+# warning
+_NFA_UNLOADED_VAR_FILES = []
+
+def _inventory_group_names(_inventory_base):
+    # Groups the INI inventory declares (inventory.ini, else hosts), plus the
+    # implicit all and ungrouped. None when that cannot be told for sure (no
+    # such file, or a line that is not an INI section header): every
+    # group_vars file then counts as one Ansible may load.
+    import os as _ros
+    for _name in ("inventory.ini", "hosts"):
+        _inv = _ros.path.join(_inventory_base, _name)
+        if not _ros.path.isfile(_inv):
+            continue
+        _groups = set()
+        _children = False
+        try:
+            with open(_inv) as _gf:
+                for _ln in _gf:
+                    _ln = _ln.strip()
+                    if not _ln or _ln[0] in "#;":
+                        continue
+                    if _ln[0] == "[":
+                        _sec = _ln[1:-1]
+                        _grp, _sep, _kind = _sec.partition(":")
+                        if not _ln.endswith("]") or not _grp or len(_grp.split()) != 1 or _grp != _grp.strip() or "[" in _sec or "]" in _sec or _kind not in ("", "children", "vars"):
+                            return None
+                        _groups.add(_grp)
+                        _children = _kind == "children"
+                    elif _children:
+                        _groups.add(_ln.split()[0])
+        except (OSError, ValueError):
+            return None
+        if not _groups:
+            return None
+        return _groups | set(["all", "ungrouped"])
+    return None
+
+def _var_file_never_loaded(_rel, _groups):
+    # True for a group_vars file of a group the inventory does not declare:
+    # Ansible never loads it, so what it holds reaches no device. _rel is the
+    # path below the inventory directory, _groups the result of
+    # _inventory_group_names. A host_vars file always counts as loaded.
+    import os as _ros
+    if _groups is None:
+        return False
+    _parts = _rel.split(_ros.sep)
+    if len(_parts) < 2 or _parts[0] != "group_vars":
+        return False
+    _group = _parts[1] if len(_parts) > 2 else _ros.path.splitext(_parts[1])[0]
+    return _group not in _groups
+
 def _scan_l3vni_conflicts(_inventory_base, _vrf_name, _l3vni):
     # A VRF has one L3VNI in the whole inventory (host_vars and group_vars)
     # and no two VRFs share one. Returns (_dup, _mismatch, _unread): _dup maps
@@ -795,6 +884,7 @@ def _scan_l3vni_conflicts(_inventory_base, _vrf_name, _l3vni):
     _dup = {}
     _mismatch = {}
     _unread = []
+    _groups = _inventory_group_names(_inventory_base)
     for _p in _iter_inventory_var_files(_inventory_base):
         # A host_vars file stands for its device. Any other file is named by
         # its path: its stem would read like a device that does not exist.
@@ -803,7 +893,10 @@ def _scan_l3vni_conflicts(_inventory_base, _vrf_name, _l3vni):
         try:
             _cfg = _load_inventory_yaml(_p)
         except Exception:
-            _unread.append(_rel)
+            if _var_file_never_loaded(_rel, _groups):
+                _NFA_UNLOADED_VAR_FILES.append(_rel)
+            else:
+                _unread.append(_rel)
             continue
         _vrfs = _cfg.get("vrfs") if hasattr(_cfg, "get") else None
         if not hasattr(_vrfs, "items"):
@@ -849,11 +942,18 @@ def _load_group_vxlan_int(_inventory_base):
     _group_dir = _ros.path.join(_inventory_base, "group_vars")
     _maps = []
     _for_all = False
+    _groups = _inventory_group_names(_inventory_base)
     for _p in _iter_inventory_var_files(_inventory_base):
         _rel = _ros.path.relpath(_p, _group_dir)
         if _rel.startswith(_ros.pardir):
             continue
-        _cfg = _load_inventory_yaml(_p)
+        try:
+            _cfg = _load_inventory_yaml(_p)
+        except Exception:
+            # No host gets a mapping from a file Ansible never loads
+            if _var_file_never_loaded(_ros.path.relpath(_p, _inventory_base), _groups):
+                continue
+            raise
         _map = _cfg.get("vxlan_int") if hasattr(_cfg, "get") else None
         if hasattr(_map, "items"):
             _maps.append(dict((str(_k), _v) for _k, _v in _map.items()))
@@ -2126,6 +2226,8 @@ if leaking_enabled:
     result['shared_profile'] = shared_profile
     if not tenant_profile:
         result['warning'] = f'No profile found that imports from {leak_from_vrf}'
+if _NFA_UNLOADED_VAR_FILES:
+    result['warning'] = '; '.join(_w for _w in (result.get('warning'), 'Not checked, because the inventory has no such group and Ansible does not load it: ' + _fmt_devices(_NFA_UNLOADED_VAR_FILES) + ' could not be read as YAML') if _w)
 
 print(json.dumps(result))
 PYTHON
@@ -2387,6 +2489,10 @@ if leaking_enabled:
     elif not tenant_profile:
         warnings.append(f'No profile found that imports from {leak_from_vrf}')
 
+# Only next to a create that happened: the page shows the warning of a failed
+# create in place of its error, and the skipped check matters to no one then
+if _NFA_UNLOADED_VAR_FILES and devices_created:
+    warnings.append('Not checked, because the inventory has no such group and Ansible does not load it: ' + _fmt_devices(_NFA_UNLOADED_VAR_FILES) + ' could not be read as YAML')
 if warnings:
     result['warning'] = '; '.join(warnings)
 
@@ -2967,6 +3073,21 @@ import yaml  # PyYAML - faster for read-only operations
 import os
 import glob
 
+# The safe loader, which also takes the tags Ansible adds (!vault, !unsafe):
+# the plain one rejects a file with such a value as a whole, which would hide
+# the device from every row although Ansible and the write path read the file
+class _ReportLoader(getattr(yaml, 'CSafeLoader', yaml.SafeLoader)):
+    pass
+
+def _any_tag(_ld, _suffix, _node):
+    if isinstance(_node, yaml.MappingNode):
+        return _ld.construct_mapping(_node, deep=True)
+    if isinstance(_node, yaml.SequenceNode):
+        return _ld.construct_sequence(_node, deep=True)
+    return _ld.construct_scalar(_node)
+
+_ReportLoader.add_multi_constructor('!', _any_tag)
+
 ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 host_vars_dir = os.path.join(ansible_dir, 'inventory', 'host_vars')
 
@@ -2990,7 +3111,7 @@ for _group_file in (glob.glob(os.path.join(_group_dir, '**', '*.yaml'), recursiv
                     + glob.glob(os.path.join(_group_dir, '**', '*.yml'), recursive=True)):
     try:
         with open(_group_file, 'r') as f:
-            _group_cfg = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
+            _group_cfg = yaml.load(f, Loader=_ReportLoader) or {}
         if isinstance(_group_cfg.get('vxlan_int'), dict):
             group_maps.append(_group_cfg['vxlan_int'])
             _for_all = _for_all or os.path.relpath(_group_file, _group_dir).split(os.sep)[0] in ('all', 'all.yaml', 'all.yml')
@@ -3015,8 +3136,9 @@ for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os
     
     try:
         with open(host_file, 'r') as f:
-            host_data = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
-            device_vrfs = host_data.get('vrfs', {})
+            host_data = yaml.load(f, Loader=_ReportLoader) or {}
+            # An empty vrfs key (vrfs:) is a device without VRFs
+            device_vrfs = host_data.get('vrfs') or {}
             
             if device_vrfs:
                 unique_devices.add(hostname)
@@ -3030,22 +3152,32 @@ for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os
                 host_vxlan_int = group_vxlan_int
             
             for vrf_name, vrf_config in device_vrfs.items():
+                # A VRF key without a body (vrfs: {name: }) still names the VRF
+                _cfg = vrf_config if isinstance(vrf_config, dict) else {}
+                _bgp = _cfg.get('bgp')
                 if vrf_name not in vrfs:
                     vrfs[vrf_name] = {
                         'name': vrf_name,
-                        'l3vni': vrf_config.get('l3vni'),
+                        'l3vni': _cfg.get('l3vni'),
                         'vxlan_int': None,
                         'vxlan_int_devices': {},
                         'vxlan_int_vrf_key_only': [],
-                        'bgp_profile': vrf_config.get('bgp', {}).get('bgp_profile') if vrf_config.get('bgp') else None,
+                        'bgp_profile': _bgp.get('bgp_profile') if isinstance(_bgp, dict) else None,
                         'devices': []
                     }
+                else:
+                    # A row started by a host that has the VRF without a body
+                    # (or without these keys) takes them from the first device
+                    # that has them
+                    if vrfs[vrf_name]['l3vni'] is None:
+                        vrfs[vrf_name]['l3vni'] = _cfg.get('l3vni')
+                    if vrfs[vrf_name]['bgp_profile'] is None and isinstance(_bgp, dict):
+                        vrfs[vrf_name]['bgp_profile'] = _bgp.get('bgp_profile')
                 vrfs[vrf_name]['devices'].append(hostname)
 
                 # L3VNI VLAN of the VRF on this device: the mapping, which the
                 # role renders for a non-default VRF with an l3vni, else the
                 # per-VRF key
-                _cfg = vrf_config if isinstance(vrf_config, dict) else {}
                 _vx = None
                 if vrf_name != 'default' and _cfg.get('l3vni') is not None:
                     _vx = host_vxlan_int.get(vrf_name)
@@ -3434,6 +3566,13 @@ if not re.match(r'^[A-Za-z0-9_.-]+$', profile_name):
     print(json.dumps({'success': False, 'error': 'Invalid profile name (allowed: letters, digits, _ . -)'}))
     sys.exit(0)
 
+# The BGP Profiles table and the VRF profile lists hide every name that
+# contains UNDERLAY: a profile created under such a name could not be viewed,
+# edited, deleted or selected afterwards
+if 'UNDERLAY' in profile_name.upper():
+    print(json.dumps({'success': False, 'error': f'Profile name {profile_name} contains UNDERLAY. Profiles with UNDERLAY in the name are hidden on the VRF Report page and in the VRF profile lists. Use another name, or add the profile to bgp_profiles.yaml in Fabric Editor.'}))
+    sys.exit(0)
+
 # The role renders peer-group names and neighbors as unquoted keys
 _pg_error = _nfa_yaml11_peer_groups_error(peer_groups)
 if _pg_error:
@@ -3544,6 +3683,19 @@ if not re.match(r'^[A-Za-z0-9_.-]+$', profile_name):
     print(json.dumps({'success': False, 'error': 'Invalid profile name (allowed: letters, digits, _ . -)'}))
     sys.exit(0)
 
+# A rename to a name that contains UNDERLAY would hide the profile from the
+# BGP Profiles table and the VRF profile lists. A profile that already
+# carries such a name is saved under it.
+if profile_name != original_name and 'UNDERLAY' in profile_name.upper():
+    print(json.dumps({'success': False, 'error': f'Profile name {profile_name} contains UNDERLAY. Profiles with UNDERLAY in the name are hidden on the VRF Report page and in the VRF profile lists. Use another name, or add the profile to bgp_profiles.yaml in Fabric Editor.'}))
+    sys.exit(0)
+
+# The reference check and the removal below must read the same names: a JSON
+# object here would pass the check as no list and still be iterated
+if not isinstance(removed_peer_groups, list):
+    print(json.dumps({'success': False, 'error': 'removed_peer_groups must be a list of peer group names'}))
+    sys.exit(0)
+
 ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 bgp_file = f"{ansible_dir}/inventory/group_vars/all/bgp_profiles.yaml"
 
@@ -3563,6 +3715,22 @@ try:
     if original_name != profile_name and profile_name in config['bgp_profiles']:
         print(json.dumps({'success': False, 'error': f'Profile {profile_name} already exists'}))
         sys.exit(0)
+
+    # A peer group that leaves the profile (removed, or renamed: the form
+    # sends a rename as remove + add) must not still be named by a host-level
+    # peer. Fabric Exit stores its peers that way, and the role refuses to
+    # render a device whose peer names a group its profile does not have.
+    _cur_entry = config['bgp_profiles'].get(original_name)
+    _cur_pgs = _cur_entry.get('peer_groups') if hasattr(_cur_entry, 'get') else None
+    _leaving = [g for g in removed_peer_groups
+                if g not in peer_groups and hasattr(_cur_pgs, 'get') and g in _cur_pgs]
+    if _leaving:
+        _pg_refs = _scan_peer_group_refs(os.path.join(ansible_dir, 'inventory'), yaml, original_name, _leaving)
+        if _pg_refs:
+            _named = ', '.join(f"{r['device']}/{r['vrf']} {r['peer']}" for r in _pg_refs)
+            _groups = ', '.join(sorted(set(r['peer_group'] for r in _pg_refs)))
+            print(json.dumps({'success': False, 'references': _pg_refs, 'error': f'Peer group {_groups} of BGP profile {original_name} is still used by host-level peers: {_named}. Removing or renaming it would leave their peer_group pointing at a group that no longer exists, and the configuration of those devices could not be generated. Delete these peers on Fabric Exit, or change their peer_group in host_vars, first. Nothing was changed.'}))
+            sys.exit(0)
 
     # MERGE onto the existing entry so route-leaking (ipv4_unicast_af.route_import
     # from_vrf/route_map) and dict-form per-peer attributes are preserved.
@@ -3642,6 +3810,11 @@ try:
                     print(json.dumps({'success': False, 'error': f'Peer group {pg_name} gets BFD from bfd.profile "{_bfd_profile}", which this form cannot switch off. Remove the bfd block of the peer group in bgp_profiles.yaml to disable BFD.'}))
                     sys.exit(0)
             if hasattr(cur, 'update') and hasattr(pg_val, 'items'):
+                # An emptied Description box arrives as an empty string and
+                # removes the key; the role reads an absent key as none.
+                if 'description' in pg_val and not str(pg_val.get('description') or '').strip():
+                    pg_val.pop('description', None)
+                    cur.pop('description', None)
                 # Merge peers per-key: the modal sends the authoritative peer
                 # set (values are {}), so keep existing attrs (weight, policy,
                 # soft_reconfiguration) for retained peers and drop absent ones.
@@ -3649,7 +3822,21 @@ try:
                 cur.update(pg_val)
                 if new_peers is not None:
                     old_peers = cur.get('peers')
-                    if hasattr(new_peers, 'items') and hasattr(old_peers, 'get'):
+                    if not new_peers:
+                        # An emptied Peers box removes every peer and keeps the
+                        # peers key, empty: the role hands the auto-discovered
+                        # and the host_vars neighbors to the first group
+                        # WITHOUT that key. A group that names no peer is left
+                        # as it is.
+                        if old_peers:
+                            cur['peers'] = [] if isinstance(old_peers, list) else {}
+                            # The comments of the peers go with them. One above
+                            # the first peer is held on this key, and ruamel
+                            # would write it between the key and the empty
+                            # value, which is not YAML.
+                            if hasattr(cur, 'ca'):
+                                cur.ca.items.pop('peers', None)
+                    elif hasattr(new_peers, 'items') and hasattr(old_peers, 'get'):
                         merged_peers = {}
                         # A peer that stays keeps the key the file has, plain
                         # or quoted: an all-decimal IPv6 neighbor is written
@@ -3672,6 +3859,16 @@ try:
             for pg_name in removed_peer_groups:
                 if pg_name not in peer_groups:
                     existing_pg.pop(pg_name, None)
+            # The last group is gone: drop the key. The role reads an absent
+            # peer_groups like an empty one, and ruamel writes an emptied block
+            # mapping that carried a comment as "{}" at column 0 (not YAML).
+            # The same would happen to the profile itself when this was its
+            # only key, so there the key stays, with a plain empty mapping.
+            if not existing_pg:
+                if len(profile_entry) > 1:
+                    profile_entry.pop('peer_groups', None)
+                else:
+                    profile_entry['peer_groups'] = {}
 
     # Remove old profile if renaming
     if original_name != profile_name:
@@ -3679,11 +3876,24 @@ try:
 
     config['bgp_profiles'][profile_name] = profile_entry
 
+    # The file is replaced only by text that reads back as YAML: Ansible loads
+    # it for every host, so one unreadable line stops generate and deploy.
+    # The check uses a round-trip loader, like the load above, which also
+    # takes the tags Ansible adds (!vault).
+    import io
+    _out = io.StringIO()
+    yaml.dump(config, _out)
+    try:
+        YAML().load(_out.getvalue())
+    except Exception as _yexc:
+        print(json.dumps({'success': False, 'error': f'BGP profile {original_name} was not saved: the result would not be valid YAML (line {_yexc.problem_mark.line + 1 if getattr(_yexc, "problem_mark", None) else "?"}). bgp_profiles.yaml is unchanged; make this change in the file itself (Fabric Editor).'}))
+        sys.exit(0)
+
     _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(bgp_file), suffix='.tmp')
     _nfa_mode_floor(_tmp_fd, bgp_file)
     try:
         with os.fdopen(_tmp_fd, 'w') as _tmp_f:
-            yaml.dump(config, _tmp_f)
+            _tmp_f.write(_out.getvalue())
         shutil.move(_tmp_path, bgp_file)
     except:
         if os.path.exists(_tmp_path): os.unlink(_tmp_path)

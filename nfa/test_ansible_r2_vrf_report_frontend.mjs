@@ -1,0 +1,136 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import test from 'node:test';
+import vm from 'node:vm';
+
+// VRF page: get-vrf-report leaves out the devices of a host_vars file it
+// cannot read and says so in its warning. The page shows that warning above
+// the table and in the Delete dialog, whose device list is then too short.
+// Assign counts a device as added only when the backend says it added the
+// VRF there; for a device that has it already the reply lists nothing.
+
+const page = fs.readFileSync(new URL('../html/vrf-report.html', import.meta.url), 'utf8');
+const script = page.match(/<script>([\s\S]*?)<\/script>/)[1];
+
+const WARNING = 'Some host_vars files could not be parsed: leaf9.yaml';
+
+class Element {
+    constructor() {
+        this.value = ''; this.checked = false; this.disabled = false; this.textContent = '';
+        this.innerHTML = ''; this.style = {}; this.classList = { add() {}, remove() {} };
+    }
+}
+
+// The page script with its fetch answered by replies(url, body)
+function load(replies) {
+    const elements = new Map(), alerts = [], posts = [];
+    const element = id => {
+        if (!elements.has(id)) elements.set(id, new Element());
+        return elements.get(id);
+    };
+    let checked = [];
+    const context = vm.createContext({
+        document: {
+            getElementById: element,
+            querySelector: () => element('apply-button'),
+            querySelectorAll: () => checked.map(value => ({ value })),
+            addEventListener() {},
+        },
+        fetch: async (url, request) => {
+            const body = request ? JSON.parse(request.body) : null;
+            if (request) posts.push({ url, body });
+            return { json: async () => replies(url, body) };
+        },
+        alert: message => alerts.push(message),
+    });
+    vm.runInContext(script, context);
+    return { context, element, alerts, posts, check(devices) { checked = devices; } };
+}
+
+const report = extra => url => url.includes('get-vrf-report')
+    ? { success: true, vrfs: { oob: { name: 'oob', devices: ['leaf1'] } }, device_count: 1, ...extra }
+    : { success: true, bgp_profiles: {} };
+
+test('the report warning is shown above the table', async () => {
+    const { context, element } = load(report({ warning: WARNING }));
+    await context.loadData();
+    const html = element('content-area').innerHTML;
+    assert.match(html, /^<div id="report-warning"/);
+    assert.ok(html.includes(`${WARNING}. The VRFs of these devices are missing from this report.`), html);
+    assert.ok(html.indexOf('report-warning') < html.indexOf('<table class="data-table">'));
+});
+
+test('the report warning is shown when no VRF could be read at all', async () => {
+    const { context, element } = load(report({ vrfs: {}, device_count: 0, warning: WARNING }));
+    await context.loadData();
+    const html = element('content-area').innerHTML;
+    assert.ok(html.includes(`${WARNING}. The VRFs of these devices are missing from this report.`), html);
+    assert.ok(html.endsWith('<div class="no-data">No VRF profiles found.</div>'), html);
+});
+
+test('a report without a warning shows none', async () => {
+    const { context, element } = load(report({}));
+    await context.loadData();
+    assert.ok(!element('content-area').innerHTML.includes('report-warning'));
+    assert.match(element('content-area').innerHTML, /^\s*<table class="data-table">/);
+});
+
+test('the warning text is escaped', async () => {
+    const { context, element } = load(report({ warning: 'could not be parsed: <b>.yaml' }));
+    await context.loadData();
+    assert.ok(element('content-area').innerHTML.includes('could not be parsed: &lt;b&gt;.yaml.'));
+});
+
+test('the delete dialog repeats the warning', async () => {
+    const { context, element } = load(report({ warning: WARNING }));
+    await context.confirmDeleteVrf('oob');
+    const html = element('affected-devices-list').innerHTML;
+    assert.match(html, /This VRF is used by 1 device\(s\)/);
+    // delete-vrf-global does not change a file it cannot read
+    assert.ok(html.includes(`${WARNING}. Devices in these files are not listed above. ` +
+        'The delete does not change a file it cannot read: it reports that file as failed ' +
+        'and the VRF stays defined there. Fix these files first.'), html);
+    assert.ok(!html.includes('removes the VRF from them'), html);
+});
+
+test('the delete dialog shows no warning for a complete report', async () => {
+    const { context, element } = load(report({}));
+    await context.confirmDeleteVrf('oob');
+    const html = element('affected-devices-list').innerHTML;
+    assert.match(html, /This VRF is used by 1 device\(s\)/);
+    assert.ok(!html.includes('not listed above'), html);
+});
+
+// Assign dialog of VRF oob, which device a has: b and c are ticked as well
+async function assign(added) {
+    const loaded = load((url, body) => {
+        if (url.includes('assign-vrfs')) return { success: true, ...added(body.device) };
+        return report({})(url);
+    });
+    vm.runInContext(`vrfData = { oob: { devices: ['a'] } }; assigningVrfName = 'oob'; loadData = () => {};`,
+        loaded.context);
+    loaded.check(['a', 'b', 'c']);
+    await loaded.context.assignVrfToDevices();
+    return loaded;
+}
+
+test('assign counts only what the backend added', async () => {
+    const { alerts, posts } = await assign(device => ({ added: device === 'b' ? ['oob'] : [] }));
+    assert.deepEqual(posts.map(p => [p.url.split('action=')[1], p.body]), [
+        ['assign-vrfs', { device: 'b', vrfs: ['oob'] }],
+        ['assign-vrfs', { device: 'c', vrfs: ['oob'] }],
+    ]);
+    assert.deepEqual(alerts, ['VRF "oob" updated:\n+ Added to 1 device(s)\n- Removed from 0 device(s)' +
+        '\n\nNothing added on 1 device(s), the VRF is already defined there: c']);
+});
+
+test('assign reports every add the backend made in the usual text', async () => {
+    const { alerts, posts } = await assign(() => ({ added: ['oob'] }));
+    assert.equal(posts.length, 2);
+    assert.deepEqual(alerts, ['VRF "oob" updated:\n+ Added to 2 device(s)\n- Removed from 0 device(s)']);
+});
+
+test('a reply without an added list counts as an add', async () => {
+    const { alerts } = await assign(() => ({}));
+    assert.deepEqual(alerts, ['VRF "oob" updated:\n+ Added to 2 device(s)\n- Removed from 0 device(s)']);
+});

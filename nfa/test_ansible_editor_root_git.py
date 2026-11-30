@@ -17,6 +17,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SECRET = "https://bot:SECRET_TOKEN@git.invalid/lab/ansible.git"
+INSTALLED_HELPER = "/usr/local/bin/nfa-config"
 
 
 def _realpath_supports_missing():
@@ -43,6 +44,15 @@ class AnsibleEditorCgiCase(unittest.TestCase):
         # The CGI keeps git config, job state and Ansible temp files under fixed
         # /tmp/ansible-* paths; this copy keeps them inside the temp directory.
         source = (ROOT / "html" / "ansible-api.sh").read_text(encoding="utf-8")
+        # An installed host has /usr/local/bin/nfa-config. The CGI evaluates its
+        # output after the environment set below, which would point this copy
+        # at the installed Ansible project, where these tests reset and pull.
+        # The copy looks for a helper that is not there.
+        self.assertIn(INSTALLED_HELPER, source,
+                      "html/ansible-api.sh no longer loads its configuration from "
+                      "/usr/local/bin/nfa-config; update this test so the CGI copy "
+                      "cannot reach an installed /etc/nfa.conf")
+        source = source.replace(INSTALLED_HELPER, f"{self.root}/no-nfa-config")
         self.cgi = html_dir / "ansible-api.sh"
         self.cgi.write_text(source.replace("/tmp/ansible-", f"{self.root}/state/ansible-"), encoding="utf-8")
         (html_dir / "auth-guard.sh").write_text(
@@ -319,6 +329,19 @@ class EditorRootGitTests(AnsibleEditorCgiCase):
                          {"success": False, "error": "Invalid file path"})
         self.assertEqual(self.post("action=git-reset-file&file=../playbooks/site.yaml", self.repo / "inventory"),
                          {"success": False, "error": "Invalid file path"})
+
+
+class InstalledConfigurationOutOfReachTests(AnsibleEditorCgiCase):
+    def test_the_cgi_copy_cannot_load_an_installed_configuration(self):
+        original = (ROOT / "html" / "ansible-api.sh").read_text(encoding="utf-8")
+        copy = self.cgi.read_text(encoding="utf-8")
+        # The original still loads the helper; the copy must not.
+        self.assertIn('eval "$(/usr/local/bin/nfa-config', original)
+        self.assertNotIn(INSTALLED_HELPER, copy)
+        self.assertNotIn("/etc/nfa.conf", copy)
+        # The helper the copy looks for is inside the temp directory and absent.
+        self.assertIn(f"[[ -x {self.root}/no-nfa-config ]]", copy)
+        self.assertFalse((self.root / "no-nfa-config").exists())
 
 
 if __name__ == "__main__":

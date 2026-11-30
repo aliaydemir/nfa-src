@@ -136,7 +136,13 @@ class AnsibleEditorConcurrencyAndPushTests(unittest.TestCase):
         self.html_dir = self.root / "html"
         self.html_dir.mkdir()
         # Copy ansible-api.sh beside a stub auth-guard.sh so the CGI runs isolated.
-        shutil.copy2(ROOT / "html" / "ansible-api.sh", self.html_dir / "ansible-api.sh")
+        # The copy looks for a configuration helper that is not there: on a host
+        # with NFA installed the real one would point it at the installed
+        # Ansible project.
+        (self.html_dir / "ansible-api.sh").write_text(
+            (ROOT / "html" / "ansible-api.sh").read_text(encoding="utf-8")
+            .replace("/usr/local/bin/nfa-config", f"{self.root}/no-nfa-config"),
+            encoding="utf-8")
         (self.html_dir / "auth-guard.sh").write_text(
             "#!/usr/bin/env bash\nrequire_admin() { NFA_AUTH_USER=admin; NFA_AUTH_ROLE=admin; }\n",
             encoding="utf-8",

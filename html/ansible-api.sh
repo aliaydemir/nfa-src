@@ -1517,6 +1517,12 @@ PYEOF
         FULL_PATH="$EDITOR_ROOT/$FILE"
         if [ -f "$FULL_PATH" ]; then
             echo "Content-Type: $MIME"
+            # The file comes from the repository. Opened as a page of its own
+            # (a link, a redirect, a typed address) an SVG is a document whose
+            # script would run in the admin's session: the sandbox stops that.
+            # An <img> ignores the header and still shows the picture.
+            echo "Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+            echo "X-Content-Type-Options: nosniff"
             echo ""
             cat "$FULL_PATH"
         else

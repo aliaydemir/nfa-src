@@ -137,8 +137,10 @@ def expand_interface_spec(spec):
                 pieces = None
                 break
             total *= end - start + 1
+            # "bond01-06" keeps its zero padding.
+            width = len(match.group(1)) if match.group(1).startswith("0") else 0
             pieces.append([token[cursor:match.start()]])
-            pieces.append([str(number) for number in range(start, end + 1)])
+            pieces.append([str(number).zfill(width) for number in range(start, end + 1)])
             cursor = match.end()
         if not pieces or total > _RANGE_EXPANSION_CAP:
             ports.append(token)
@@ -511,7 +513,7 @@ class FabricCheckAnalyzer:
                 "The wiring data this page compares was collected at <b>%s</b> "
                 "(%d hours ago) and the LLDP stage has not published since. "
                 "The findings describe that moment, not the fabric now; "
-                "Run Analysis re-reads the same data.</div>"
+                "Run Analysis collects the wiring data again.</div>"
             ) % (html.escape(wiring_text), self.sidecar_age // 3600)
 
         coverage_banner = ""

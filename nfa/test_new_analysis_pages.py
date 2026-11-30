@@ -374,6 +374,8 @@ class FabricCheckAnalyzerTests(unittest.TestCase):
         self.assertEqual(expand("swp1-2,swp50,peerlink"),
                          ["swp1", "swp2", "swp50", "peerlink"])
         self.assertEqual(expand("uplink-1,swp9-3"), ["uplink-1", "swp9-3"])
+        self.assertEqual(expand("bond01-03"), ["bond01", "bond02", "bond03"])
+        self.assertEqual(expand("bond_cpu01,bond_cpu02"), ["bond_cpu01", "bond_cpu02"])
         self.assertEqual(
             fabric_check.parse_configured_mtus(
                 "nv set interface swp5-6,25,31-32 link mtu 9000\n"),
@@ -477,6 +479,15 @@ class WiringContractTests(unittest.TestCase):
         cls.start = (ROOT / "html/start.html").read_text(encoding="utf-8")
         cls.nginx = (ROOT / "etc/nginx/sites-available/nfa").read_text(
             encoding="utf-8")
+
+    def test_fabric_check_run_analysis_collects_lldp_first(self):
+        start = self.daemon.index('if [[ "$requested_scope" == "fabric-check" ]]; then')
+        block = self.daemon[start:self.daemon.index(
+            './monitor.sh --only "$requested_scope"', start)]
+        self.assertIn('wait_until_not_running "./check-lldp.sh"', block)
+        self.assertIn("run_logged_collector check-lldp.sh", block)
+        # A failed refresh must not fail the analysis.
+        self.assertNotIn("return", block)
 
     def test_guard_flags_a_report_when_the_pipeline_has_stopped(self):
         # Without a "collecting" or "stale" marker an old report looked

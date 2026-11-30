@@ -138,6 +138,37 @@ class EvpnMhAnalyzerTests(unittest.TestCase):
         self.assertTrue(rows[0]["bypass_active"])
         self.assertIn("LACP bypass active", rows[0]["reason"])
 
+    def test_segment_details_come_from_the_collected_configuration(self):
+        # Cumulus Linux 5.18 leaves the bond and EVPN subtrees out of the
+        # interface list view, so ES MAC, local ID and VLANs were blank.
+        import process_evpn_mh_data as evpn_mh
+        configured = evpn_mh.config_interfaces(
+            "nv set interface bond_1_14_18 bond member swp18s1\n"
+            "nv set interface bond_1_14_18 evpn multihoming segment local-id 7\n"
+            "nv set interface bond_1_14_17,bond_1_14_18 bond lacp-bypass on\n"
+            "nv set interface bond_1_14_17,bond_1_14_18 bridge domain br_default access 100\n"
+            "nv set interface bond_1_14_17,bond_1_14_18 evpn multihoming segment mac-address 44:38:39:ff:02:00\n"
+            "nv set interface swp1-2 link state up\n"
+        )
+        self.assertEqual(sorted(configured), ["bond_1_14_17", "bond_1_14_18"])
+        first = snapshot("leaf-06", df=True)
+        # What 5.18 returns for a bond in the list view.
+        first["interfaces"] = {"bond_1_14_18": {"type": "bond", "link": {}}}
+        first["config_interfaces"] = configured
+        reported = snapshot("leaf-08", df=False)
+        reported["config_interfaces"] = configured
+        rows = correlate_snapshots({"leaf-06": first, "leaf-08": reported})
+        attachment = next(item for item in rows[0]["attachments"] if item["hostname"] == "leaf-06")
+        self.assertEqual(attachment["segment_mac"], "44:38:39:ff:02:00")
+        self.assertEqual(str(attachment["local_id"]), "7")
+        self.assertTrue(attachment["bypass_configured"])
+        self.assertEqual(attachment["vlans"], ["100"])
+        self.assertEqual(attachment["members"], ["swp18s1"])
+        # A device that does report the subtree keeps its own answer.
+        peer = next(item for item in rows[0]["attachments"] if item["hostname"] == "leaf-08")
+        self.assertNotEqual(peer["segment_mac"], "44:38:39:ff:02:00")
+        self.assertTrue(peer["segment_mac"])
+
     def test_a_segment_on_three_switches_is_not_a_fault(self):
         # More than two PEs per Ethernet Segment is supported (the limit of
         # two applies to Spectrum A1); it used to be reported as critical.

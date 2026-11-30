@@ -26,6 +26,7 @@ from collection_freshness import (
     read_asset_snapshot,
 )
 import export_artifacts
+from process_fabric_check_data import expand_interface_spec, get_configs_dir
 
 try:
     from device_names import canonical
@@ -186,6 +187,50 @@ def _bridge_vlans(interface: Mapping[str, Any]) -> List[str]:
     return sorted(values, key=lambda value: (not value.isdigit(), int(value) if value.isdigit() else value))
 
 
+_NV_INTERFACE_RE = re.compile(r"^nv set interface (\S+) (.+)$")
+
+
+def config_interfaces(config_text: str) -> Dict[str, Dict[str, Any]]:
+    """Per-interface segment, bond and bridge settings from a collected
+    ``nv config show -o commands`` export, in the shape of the NVUE tree.
+
+    Cumulus Linux 5.18 leaves the bond and EVPN subtrees out of the list view
+    of ``nv show interface --applied``, so the page had no ES MAC, local ID,
+    bypass setting or VLANs to show.
+    """
+    interfaces: Dict[str, Dict[str, Any]] = {}
+
+    def setting(port: str, *path: str) -> Dict[str, Any]:
+        node = interfaces.setdefault(port, {})
+        for key in path:
+            node = node.setdefault(key, {})
+        return node
+
+    for line in config_text.splitlines():
+        match = _NV_INTERFACE_RE.match(line.strip())
+        if not match:
+            continue
+        spec, rest = match.groups()
+        words = rest.split()
+        for port in expand_interface_spec(spec):
+            if words[:3] == ["evpn", "multihoming", "segment"] and len(words) == 5:
+                setting(port, "evpn", "multihoming", "segment")[words[3]] = words[4]
+            elif words[:2] == ["bond", "member"] and len(words) == 3:
+                for member in expand_interface_spec(words[2]):
+                    setting(port, "bond", "member")[member] = {}
+            elif words[0] == "bond" and len(words) == 3:
+                setting(port, "bond")[words[1]] = words[2]
+            elif words[:2] == ["bridge", "domain"] and len(words) == 5 \
+                    and words[3] in ("access", "vlan"):
+                domain = setting(port, "bridge", "domain", words[2])
+                if words[3] == "access":
+                    domain["access"] = words[4]
+                else:
+                    for vlan in words[4].split(","):
+                        domain.setdefault("vlan", {})[vlan] = {}
+    return interfaces
+
+
 def _member_runtime(link: Mapping[str, Any]) -> Mapping[str, Any]:
     linkinfo = _mapping(link.get("linkinfo"))
     return _mapping(linkinfo.get("info_slave_data"))
@@ -255,10 +300,15 @@ def build_attachment(
     if isinstance(interfaces.get("interface"), Mapping):
         interfaces = _mapping(interfaces.get("interface"))
     interface = _mapping(interfaces.get(bond))
+    # What the device did not report for this bond comes from its collected
+    # configuration.
+    configured = _mapping(_mapping(snapshot.get("config_interfaces")).get(bond))
     segment = _mapping(
         _mapping(_mapping(interface.get("evpn")).get("multihoming")).get("segment")
+    ) or _mapping(
+        _mapping(_mapping(configured.get("evpn")).get("multihoming")).get("segment")
     )
-    bond_config = _mapping(interface.get("bond"))
+    bond_config = _mapping(interface.get("bond")) or _mapping(configured.get("bond"))
     links = _link_map(snapshot.get("links"))
     bond_link = _mapping(links.get(bond))
     members_value = bond_config.get("member")
@@ -321,7 +371,7 @@ def build_attachment(
         "mac_count": int(operational.get("mac-count") or 0),
         "vni_count": int(operational.get("vni-count") or 0),
         "vnis": vnis,
-        "vlans": _bridge_vlans(interface),
+        "vlans": _bridge_vlans(interface) or _bridge_vlans(configured),
         "segment_mac": str(segment.get("mac-address", "")),
         "local_id": segment.get("local-id", segment.get("identifier", "")),
         "segment_state": str(segment.get("state", "")),
@@ -1020,6 +1070,7 @@ def process_evpn_mh_data_files(
             coverage_failures[host] = "current EVPN-MH collection missing"
 
     snapshots: Dict[str, Dict[str, Any]] = {}
+    configs_path = Path(get_configs_dir())
     for raw_file in sorted(current_files):
         hostname = raw_file.name.removesuffix("_evpn_mh.txt")
         try:
@@ -1039,6 +1090,13 @@ def process_evpn_mh_data_files(
             esi_failed or snapshot.get("local_count", 0) > 0
         ):
             coverage_failures[hostname] = ", ".join(snapshot["errors"][:3])
+        try:
+            snapshot["config_interfaces"] = config_interfaces(
+                (configs_path / f"{hostname}.txt").read_text(
+                    encoding="utf-8", errors="replace")
+            )
+        except OSError:
+            pass
         snapshots[hostname] = snapshot
 
     rows = correlate_snapshots(snapshots)

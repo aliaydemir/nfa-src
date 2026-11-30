@@ -972,6 +972,17 @@ refresh_monitor() (
 
     if [[ "$requested_scope" != "all" ]]; then
         report_state=scoped
+        # Fabric-Check compares what the LLDP stage collected. Without a
+        # fresh LLDP run the button only re-read the last collection, so a
+        # corrected MTU kept showing as a mismatch. A failed refresh is not
+        # fatal: the page dates its wiring data and says when it is old.
+        if [[ "$requested_scope" == "fabric-check" ]]; then
+            if ! wait_until_not_running "./check-lldp.sh" ||
+               ! run_logged_collector check-lldp.sh "$MONITOR_EXCERPT_FILE" \
+                    ./check-lldp.sh; then
+                printf 'nfa-trigger: LLDP refresh before fabric-check failed; analysing the last collection\n' >&2
+            fi
+        fi
         NFA_MONITOR_LOCK_HELD=1 run_logged_collector \
             "monitor.sh --only $requested_scope" "$MONITOR_EXCERPT_FILE" \
             ./monitor.sh --only "$requested_scope"

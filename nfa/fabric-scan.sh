@@ -527,7 +527,12 @@ for line in sections.get('ROUTES', []):
     # Resolve ECMP nexthops from nexthop table
     if nexthop == 'ECMP' and nhid:
         resolved = resolve_nhid(nhid)
-        if resolved:
+        if len(resolved) == 1:
+            # A next-hop id that names one next hop is not multipath: the
+            # route table showed "ECMP" with nothing behind it.
+            nexthop = entry['nexthop'] = resolved[0]['ip']
+            entry['interface'] = interface or resolved[0]['interface']
+        elif resolved:
             entry['ecmp_nexthops'] = resolved
     
     route_entries[current_vrf].append(entry)

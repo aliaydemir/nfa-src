@@ -1055,9 +1055,19 @@ function cardFilter(kind, card){
     document.getElementById('rtt').scrollIntoView({behavior:'smooth', block:'start'});
     setFilterInfo('Devices without a current snapshot');
   } else if(kind==='anomaly'){
+    // The card counts the events of the last 24 hours. Showing only the rows
+    // that are critical in this run blanked the table one sample later, so
+    // the tables those events are about are shown as well.
+    var hit = {}, since = Date.now() / 1000 - 86400;
+    Array.prototype.slice.call(document.querySelectorAll('#evt tbody tr')).forEach(function(r){
+      if(r.querySelector('.empty') || r.cells.length < 3) return;
+      if(Number(r.cells[0].getAttribute('data-sort')) < since) return;
+      hit[(r.cells[1].textContent.trim() + '|' + r.cells[2].textContent.trim()).toLowerCase()] = true;
+    });
     Array.prototype.slice.call(document.querySelectorAll('#rtt tbody tr')).forEach(function(r){
       if(r.querySelector('.empty')) return;
-      r.style.display = (r.getAttribute('data-severity')==='critical') ? '' : 'none';
+      var key = ((r.getAttribute('data-device') || '') + '|' + (r.getAttribute('data-vrf') || '')).toLowerCase();
+      r.style.display = (hit[key] || r.getAttribute('data-severity')==='critical') ? '' : 'none';
     });
     document.getElementById('evt').scrollIntoView({behavior:'smooth', block:'start'});
     setFilterInfo('Route anomalies');

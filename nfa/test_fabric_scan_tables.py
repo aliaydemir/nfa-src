@@ -79,6 +79,34 @@ class NeighborStateTests(unittest.TestCase):
         self.assertEqual(by_ip["10.0.0.2"], "NOARP")
 
 
+class NextHopIdTests(unittest.TestCase):
+    RAW = "\n".join((
+        "===NEXTHOPS===",
+        "id 95 via 10.99.110.2 dev swp11 scope link proto zebra",
+        "id 96 via 169.254.0.1 dev swp1 scope link proto zebra onlink",
+        "id 97 via 169.254.0.1 dev swp2 scope link proto zebra onlink",
+        "id 500 group 96/97 proto zebra",
+        "===ROUTES===",
+        "VRF:edge",
+        "default nhid 95 proto bgp metric 20",
+        "10.1.0.0/24 nhid 500 proto bgp metric 20",
+    )) + "\n"
+
+    def routes(self):
+        return {route["prefix"]: route for route in scan(self.RAW)["routes"]["edge"]}
+
+    def test_a_single_next_hop_id_is_shown_as_that_next_hop(self):
+        route = self.routes()["0.0.0.0/0"]
+        self.assertEqual(route["nexthop"], "10.99.110.2")
+        self.assertEqual(route["interface"], "swp11")
+        self.assertNotIn("ecmp_nexthops", route)
+
+    def test_a_next_hop_group_is_still_multipath(self):
+        route = self.routes()["10.1.0.0/24"]
+        self.assertEqual(route["nexthop"], "ECMP")
+        self.assertEqual(len(route["ecmp_nexthops"]), 2)
+
+
 class ScanTimeTests(unittest.TestCase):
     def test_collection_times_carry_their_utc_offset(self):
         # A browser in another time zone reads an offset-less time as its own.

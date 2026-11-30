@@ -353,6 +353,9 @@ class BgpFlapDetectionTests(unittest.TestCase):
             report)
         self.assertIn('id="bgp-flaps-24h">3<', report)
         self.assertIn("1 sessions, one row per address family", report)
+        # CSV: comment block first, then the column header.
+        self.assertLess(report.index("csvContent += `# BGP Analysis Summary Report"),
+                        report.index("csvContent += headers.join(',')"))
 
         export = json.loads(
             (Path(self.tmp.name) / "export" / "bgp.json").read_text())

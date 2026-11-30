@@ -3460,7 +3460,7 @@ class BGPAnalyzer:
                     'Flaps (24h)'
                 ];
                 
-                let csvContent = headers.join(',') + '\\n';
+                let csvContent = '';
                 
                 // Get table data (only visible rows)
                 const table = document.getElementById('bgp-table');
@@ -3486,6 +3486,10 @@ class BGPAnalyzer:
                     document.getElementById('filter-info').style.display === 'block';
                 csvContent += `# Rows exported: ${filterActive ? 'filtered/visible subset only' : 'all neighbors'}\\n`;
                 csvContent += `#\\n`;
+                // The comment block comes first, as in the other analysis
+                // exports: a parser that skips leading "#" lines then reads
+                // the column header as the header.
+                csvContent += headers.join(',') + '\\n';
 
                 // Process each visible row
                 rows.forEach(row => {

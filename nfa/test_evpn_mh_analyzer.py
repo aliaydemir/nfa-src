@@ -275,6 +275,9 @@ __NFA_EVPN_MH_COVERAGE__:BYPASS:OK
             coverage_failures={},
             generated_at=datetime.now(timezone.utc),
         )
+        # A filter that matches nothing says so and the active card is marked.
+        self.assertIn("empty.id='mh-filter-empty';", page)
+        self.assertIn("card.classList.toggle('active',active);", page)
         self.assertLess(page.index(">Device<span"), page.index(">Peer Device<span"))
         self.assertIn('id="deviceSearch"', page)
         self.assertIn('id="run-analysis"', page)

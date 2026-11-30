@@ -729,6 +729,7 @@ select {{ width:210px; padding:7px 28px 7px 10px; background:#333; border:1px so
 .summary-card.sev-critical,.summary-card.sev-inconsistent {{ border-left-color:#f44336; }}
 .summary-card.sev-bypass {{ border-left-color:#ff9800; }} .summary-card.sev-inactive {{ border-left-color:#777; }}
 .summary-card.sev-orphan {{ border-left-color:#ba68c8; }}
+.summary-card.active {{ background:#333; box-shadow:inset 0 0 0 1px rgba(118,185,0,.35); }}
 .metric {{ font-size:24px; font-weight:700; color:#76b900; }} .metric-label {{ color:#999; font-size:10px; text-transform:uppercase; margin-top:5px; }}
 .dashboard-section {{ background:#292929; border:1px solid #383838; border-radius:8px; margin:12px 0 20px; overflow:hidden; }}
 .section-header {{ padding:12px 16px; background:#333; color:#76b900; font-weight:600; font-size:14px; display:flex; align-items:center; gap:8px; }}
@@ -894,6 +895,7 @@ function orientRow(row){{
 function visibleByLifecycle(row){{return !row.classList.contains('nfa-lifecycle-hidden');}}
 function filterRows(){{
   const device=document.getElementById('deviceSearch').value;
+  let visible=0;
   document.querySelectorAll('tr.detail-row').forEach(r=>r.remove());
   document.querySelectorAll('tr.mh-row').forEach(row=>{{
     orientRow(row);
@@ -901,6 +903,23 @@ function filterRows(){{
     const flagOk=!flagFilter||row.dataset[flagFilter]==='1';
     const show=(!device||devices.includes(device))&&(!statusFilter||row.dataset.status===statusFilter)&&flagOk;
     row.style.display=show?'':'none';
+    if(show&&visibleByLifecycle(row))visible++;
+  }});
+  // A card that counts 0 used to leave a blank table with nothing to say
+  // which filter was on.
+  const stale=document.getElementById('mh-filter-empty');
+  if(stale)stale.remove();
+  if(!visible&&(statusFilter||flagFilter||device)&&document.querySelector('tr.mh-row')){{
+    const empty=document.createElement('tr');
+    empty.id='mh-filter-empty';
+    empty.innerHTML='<td colspan="10" class="empty">No Ethernet Segment matches this filter. Select &quot;Local Ethernet Segments&quot; to show all.</td>';
+    document.getElementById('evpn-mh-body').appendChild(empty);
+  }}
+  document.querySelectorAll('.summary-card').forEach(card=>{{
+    const wanted=card.getAttribute('onclick')||'';
+    const active=statusFilter?wanted===`setStatus('${{statusFilter}}')`
+      :flagFilter?wanted===`setFlag('${{flagFilter}}')`:wanted==="setStatus('')";
+    card.classList.toggle('active',active);
   }});
 }}
 function syncQuery(){{

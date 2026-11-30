@@ -1151,6 +1151,15 @@
                     loadData();
                 } else {
                     let msg = 'Error: ' + (result.error || 'Unknown error');
+                    if (result.in_use && result.in_use.length) {
+                        msg += '\n\nStill referenced by:';
+                        result.in_use.slice(0, 30).forEach(ref => {
+                            msg += `\n- ${ref.device}: ${ref.ref}`;
+                        });
+                        if (result.in_use.length > 30) {
+                            msg += `\n... and ${result.in_use.length - 30} more`;
+                        }
+                    }
                     if (result.file_errors) {
                         for (const [file, err] of Object.entries(result.file_errors)) {
                             msg += `\n- ${file}: ${err}`;

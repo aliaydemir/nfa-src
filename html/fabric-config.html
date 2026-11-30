@@ -4250,7 +4250,7 @@
                         `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`,
                         'success', true);
                 } else {
-                    showAlert('Error: ' + (result.error || 'Unknown error'));
+                    showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));
                 }
             } catch (e) {
                 showAlert('Error: ' + e.message);
@@ -4283,6 +4283,8 @@
         async function confirmUnassignVrfAction() {
             if (!unassigningVrfName) return;
             
+            // closeUnassignVrfModal() clears unassigningVrfName
+            const vrfName = unassigningVrfName;
             closeUnassignVrfModal();
             
             try {
@@ -4291,7 +4293,7 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         device: selectedDevice,
-                        vrf: unassigningVrfName
+                        vrf: vrfName
                     })
                 });
                 
@@ -4301,7 +4303,7 @@
                     // Refresh first, then show modal
                     await selectDevice(selectedDevice);
                     
-                    let message = `<div style="color: #76b900; margin-bottom: 15px;">✓ "${unassigningVrfName}" removed from ${selectedDevice}</div>`;
+                    let message = `<div style="color: #76b900; margin-bottom: 15px;">✓ "${escapeHtml(vrfName)}" removed from ${escapeHtml(selectedDevice)}</div>`;
                     if (result.leaking_removed) {
                         message += `<div style="color: #4fc3f7; margin-bottom: 10px;">✓ Leaking references also removed from BGP profiles</div>`;
                     }
@@ -4309,7 +4311,7 @@
                     
                     showOutputModal('VRF Removed', message, 'success', true);
                 } else {
-                    showAlert('Error: ' + result.error);
+                    showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));
                 }
             } catch (e) {
                 showAlert('Error: ' + e.message);
@@ -4454,7 +4456,17 @@
                         await selectDevice(selectedDevice);
                     }
                 } else {
-                    showOutputModal('Error', `<div style="color: #f44336;">${result.error || 'Unknown error'}</div>`, 'error', true);
+                    let message = `<div style="color: #f44336;">${escapeHtml(result.error || 'Unknown error')}</div>`;
+                    if (result.in_use && result.in_use.length) {
+                        message += `<div style="color: #888; margin: 10px 0 5px 0;">Still referenced by:</div>`;
+                        message += `<div style="color: #aaa; padding-left: 10px; font-size: 12px;">`;
+                        message += result.in_use.slice(0, 30).map(ref => `${escapeHtml(ref.device)}: ${escapeHtml(ref.ref)}`).join('<br>');
+                        if (result.in_use.length > 30) {
+                            message += `<br>... and ${result.in_use.length - 30} more`;
+                        }
+                        message += `</div>`;
+                    }
+                    showOutputModal('Error', message, 'error', true);
                 }
             } catch (e) {
                 showOutputModal('Error', `<div style="color: #f44336;">${e.message}</div>`, 'error', true);

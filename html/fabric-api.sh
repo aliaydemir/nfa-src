@@ -619,7 +619,269 @@ def _pin_l3vni_vlan(_host_data, _group, _vrf_name, _vlan):
         del _host_map[_k]
     _host_map[_vrf_name] = _vlan
     _host_data["vxlan_int"] = _host_map
-    return None'
+    return None
+
+def _load_group_all(_inventory_base, _yaml, _fname, _key):
+    # The _key mapping of one group_vars/all file. A missing or unreadable
+    # file counts as empty, so a guard built on it refuses only on what it
+    # can read.
+    import os as _ros
+    try:
+        with open(_ros.path.join(_inventory_base, "group_vars", "all", _fname), "r") as _rf:
+            _data = _yaml.load(_rf) or {}
+    except Exception:
+        return {}
+    _val = _data.get(_key) if hasattr(_data, "get") else None
+    return _val if hasattr(_val, "get") else {}
+
+def _ref_summary(_items, _limit=8, _sep="; "):
+    # Join labels for one error line; a long list ends in "and N more"
+    _items = [str(_i) for _i in _items]
+    if len(_items) <= _limit:
+        return _sep.join(_items)
+    return _sep.join(_items[:_limit]) + " and " + str(len(_items) - _limit) + " more"
+
+def _scan_vrf_refs(_inventory_base, _yaml, _vrf, _device=None):
+    # What still names _vrf in every host_vars file that DEFINES it (all
+    # hosts, or only _device), as {device, ref}. The sites are those of the
+    # role preflight "check VRF references against the host vrfs":
+    # interface/bond/sub-interface vrf, vlan_unique and vlan_templates SVIs,
+    # dhcp_relay/dhcp_relay6 and dns/ntp/syslog/snmp. Taking the VRF away
+    # from such a host makes that preflight fail its generate/diff/deploy.
+    # dhcp_server is included too: it renders only inside its VRF, so the
+    # entry would silently stop rendering. So are tacacs, the telemetry
+    # export, the MLAG keepalive and ssh_vrf: the role renders their VRF name
+    # with no preflight at all, so the switch would be handed a VRF it no
+    # longer has. A host that names the VRF without defining it is already in
+    # that state and is not reported. default and mgmt exist on every switch,
+    # so they never dangle.
+    import os as _ros
+    _vrf = str(_vrf)
+    if _vrf in ("default", "mgmt"):
+        return []
+    def _is(_c, _key="vrf"):
+        return hasattr(_c, "get") and _c.get(_key) is not None and str(_c.get(_key)) == _vrf
+    _profiles = _load_group_all(_inventory_base, _yaml, "vlan_profiles.yaml", "vlan_profiles")
+    _refs = []
+    for _p in sorted(_iter_inventory_var_files(_inventory_base, _include_group_vars=False)):
+        _dev = _ros.path.basename(_p).rsplit(".", 1)[0]
+        if _device is not None and _dev != str(_device):
+            continue
+        try:
+            with open(_p, "r") as _rf:
+                _cfg = _yaml.load(_rf) or {}
+        except Exception:
+            continue
+        _vrfs = _cfg.get("vrfs") if hasattr(_cfg, "get") else None
+        if not hasattr(_vrfs, "keys") or _vrf not in [str(_k) for _k in _vrfs.keys()]:
+            continue
+        _found = []
+        for _scope, _key in (("interface", "interfaces"), ("bond", "bonds")):
+            _sect = _cfg.get(_key)
+            if not hasattr(_sect, "items"):
+                continue
+            for _pn, _pc in _sect.items():
+                if not hasattr(_pc, "get"):
+                    continue
+                if _is(_pc):
+                    _found.append(_scope + " " + str(_pn))
+                _subs = _pc.get("subinterfaces")
+                if hasattr(_subs, "items"):
+                    for _vid, _sub in _subs.items():
+                        if _is(_sub):
+                            _found.append(_scope + " " + str(_pn) + "." + str(_vid))
+        _vu = _cfg.get("vlan_unique")
+        if hasattr(_vu, "items"):
+            for _gn, _grp in _vu.items():
+                _vl = _grp.get("vlans") if hasattr(_grp, "get") else None
+                if hasattr(_vl, "items"):
+                    for _vid, _vc in _vl.items():
+                        if _is(_vc):
+                            _found.append("vlan_unique." + str(_gn) + " VLAN " + str(_vid))
+        _tpl = _cfg.get("vlan_templates")
+        if isinstance(_tpl, list):
+            for _tn in _tpl:
+                _prof = _profiles.get(_tn) if isinstance(_tn, (str, int)) else None
+                _vl = _prof.get("vlans") if hasattr(_prof, "get") else None
+                if hasattr(_vl, "items"):
+                    for _vid, _vc in _vl.items():
+                        if _is(_vc):
+                            _found.append("vlan_profiles." + str(_tn) + " VLAN " + str(_vid))
+        for _key in ("dhcp_relay", "dhcp_relay6", "dhcp_server"):
+            _rl = _cfg.get(_key)
+            if isinstance(_rl, list):
+                for _i, _r in enumerate(_rl):
+                    if _is(_r):
+                        _found.append(_key + "[" + str(_i) + "]")
+        for _key in ("dns", "ntp", "syslog", "snmp"):
+            if _is(_cfg.get(_key)):
+                _found.append(_key + ".vrf")
+        _ss = _cfg.get("syslog")
+        _ss = _ss.get("servers") if hasattr(_ss, "get") else None
+        if hasattr(_ss, "items"):
+            for _sn, _sc in _ss.items():
+                if _is(_sc):
+                    _found.append("syslog.servers." + str(_sn) + ".vrf")
+        if _is(_cfg.get("tacacs")):
+            _found.append("tacacs.vrf")
+        _te = _cfg.get("telemetry")
+        _te = _te.get("export") if hasattr(_te, "get") else None
+        if _is(_te):
+            _found.append("telemetry.export.vrf")
+        if hasattr(_te, "get") and _is(_te.get("ipfix")):
+            _found.append("telemetry.export.ipfix.vrf")
+        if _is(_cfg.get("mlag"), "keepalive_vrf"):
+            _found.append("mlag.keepalive_vrf")
+        if _is(_cfg, "ssh_vrf"):
+            _found.append("ssh_vrf")
+        for _f in _found:
+            _refs.append({"device": _dev, "ref": _f})
+    return _refs
+
+def _profile_vlan_ids(_profile):
+    # VLAN ids under the vlans mapping of a VLAN profile or vlan_unique group
+    _ids = set()
+    _vl = _profile.get("vlans") if hasattr(_profile, "get") else None
+    if hasattr(_vl, "keys"):
+        for _vid in _vl.keys():
+            try:
+                _ids.add(int(_vid))
+            except (TypeError, ValueError):
+                pass
+    return _ids
+
+def _vlans_orphaned_by_unassign(_cfg, _vlan_profiles, _template):
+    # VLAN ids of _template that nothing else would still define on this host
+    # once ONE occurrence of it leaves vlan_templates: vlan_unique groups and
+    # the remaining templates keep an id alive.
+    if not hasattr(_cfg, "get") or not hasattr(_vlan_profiles, "get"):
+        return set()
+    _gone = _profile_vlan_ids(_vlan_profiles.get(_template))
+    _kept = set()
+    _vu = _cfg.get("vlan_unique")
+    if hasattr(_vu, "values"):
+        for _gc in _vu.values():
+            _kept |= _profile_vlan_ids(_gc)
+    _vt = _cfg.get("vlan_templates")
+    _rest = list(_vt) if isinstance(_vt, list) else []
+    if _template in _rest:
+        _rest.remove(_template)
+    for _tn in _rest:
+        if isinstance(_tn, (str, int)):
+            _kept |= _profile_vlan_ids(_vlan_profiles.get(_tn))
+    return _gone - _kept
+
+def _host_vlan_users(_cfg, _port_profiles, _vids):
+    # Where ONE host still uses the VLAN ids _vids, as (ports, services).
+    # ports: interfaces/bonds whose sw_port_profile is an access profile on
+    # one of the ids (by the ACCESS_VLAN_<id> name when the profile cannot be
+    # looked up). Trunk profiles are not counted: their allowed lists are
+    # routinely supersets of what one device defines. services: DHCP
+    # relay/server entries that list the vlan<id> SVI.
+    _vids = set(int(_v) for _v in _vids)
+    _ports = []
+    _services = []
+    if not _vids or not hasattr(_cfg, "get"):
+        return _ports, _services
+    for _key in ("interfaces", "bonds"):
+        _sect = _cfg.get(_key)
+        if not hasattr(_sect, "items"):
+            continue
+        for _pn, _pc in _sect.items():
+            _pp = _pc.get("sw_port_profile") if hasattr(_pc, "get") else None
+            if not isinstance(_pp, (str, int)):
+                continue
+            _pd = _port_profiles.get(_pp) if hasattr(_port_profiles, "get") else None
+            _av = None
+            if hasattr(_pd, "get"):
+                if _pd.get("sw_port_mode") == "access":
+                    try:
+                        _av = int(_pd.get("access_vlan"))
+                    except (TypeError, ValueError):
+                        _av = None
+            elif str(_pp).startswith("ACCESS_VLAN_") and str(_pp)[12:].isdigit():
+                _av = int(str(_pp)[12:])
+            if _av in _vids:
+                _ports.append({"vlan": _av, "port": str(_pn), "profile": str(_pp)})
+    _svis = set("vlan" + str(_v) for _v in _vids)
+    def _names(_val):
+        # a name, a list of names or {interface: name} mappings, or a mapping
+        # keyed by name
+        if isinstance(_val, str):
+            return [_val]
+        if hasattr(_val, "keys"):
+            return [str(_k) for _k in _val.keys()]
+        _out = []
+        if isinstance(_val, list):
+            for _x in _val:
+                if hasattr(_x, "get"):
+                    _x = _x.get("interface")
+                if _x is not None:
+                    _out.append(str(_x))
+        return _out
+    for _key in ("dhcp_relay", "dhcp_relay6"):
+        _lst = _cfg.get(_key)
+        if not isinstance(_lst, list):
+            continue
+        for _i, _e in enumerate(_lst):
+            if not hasattr(_e, "get"):
+                continue
+            _found = set(_names(_e.get("interfaces")) + _names(_e.get("upstream")) + _names(_e.get("giaddr")))
+            _sg = _e.get("server_groups")
+            if hasattr(_sg, "values"):
+                for _gc in _sg.values():
+                    if hasattr(_gc, "get"):
+                        _found |= set(_names(_gc.get("interfaces")) + _names(_gc.get("upstream")))
+            for _n in sorted(_found & _svis):
+                _services.append(_key + "[" + str(_i) + "] (" + _n + ")")
+    _lst = _cfg.get("dhcp_server")
+    if isinstance(_lst, list):
+        for _i, _e in enumerate(_lst):
+            if hasattr(_e, "get"):
+                for _n in sorted(set(_names(_e.get("interface"))) & _svis):
+                    _services.append("dhcp_server[" + str(_i) + "] (" + _n + ")")
+    return _ports, _services
+
+def _subif_external_peers(_cfg, _profiles, _sub_cfg):
+    # Fabric Exit peers that live on a subinterface: the peers of a
+    # fabric_exit / "External" peer group, in the bgp_profile of the
+    # subinterface VRF, whose address lies inside the subinterface subnet
+    # (the pairing list-external-peers shows). The role renders an ipv6 key
+    # of the subinterface as well as ip, so both subnets count. A missing vrf
+    # key means the default VRF.
+    import ipaddress as _ipa
+    _out = []
+    if not hasattr(_sub_cfg, "get") or not hasattr(_cfg, "get") or not hasattr(_profiles, "get"):
+        return _out
+    _vrf = str(_sub_cfg.get("vrf", "default"))
+    _nets = []
+    for _key in ("ip", "ipv6"):
+        try:
+            _nets.append(_ipa.ip_network(str(_sub_cfg.get(_key)), strict=False))
+        except ValueError:
+            continue
+    if not _nets:
+        return _out
+    _vrfs = _cfg.get("vrfs")
+    _vc = _vrfs.get(_vrf) if hasattr(_vrfs, "get") else None
+    _bgp = _vc.get("bgp") if hasattr(_vc, "get") else None
+    _pn = _bgp.get("bgp_profile") if hasattr(_bgp, "get") else None
+    _prof = _profiles.get(_pn) if isinstance(_pn, (str, int)) else None
+    _pgs = _prof.get("peer_groups") if hasattr(_prof, "get") else None
+    if not hasattr(_pgs, "items"):
+        return _out
+    for _gn, _gc in _pgs.items():
+        if not hasattr(_gc, "get") or not (_gc.get("fabric_exit", False) or _gn == "External"):
+            continue
+        _peers = _gc.get("peers")
+        for _pr in (list(_peers.keys()) if hasattr(_peers, "keys") else (_peers if isinstance(_peers, list) else [])):
+            try:
+                _addr = _ipa.ip_address(str(_pr))
+            except ValueError:
+                continue
+            if any(_addr in _n for _n in _nets):
+                _out.append({"peer": str(_pr), "vrf": _vrf, "bgp_profile": str(_pn), "peer_group": str(_gn)})
+    return _out'
 # Shared device-name pattern for the telemetry actions below (same charset as
 # the download-file/start-clsupport/start-live-capture validators).
 NFA_DEVICE_NAME_RE='[A-Za-z0-9][A-Za-z0-9_.()-]{0,252}'
@@ -1847,10 +2109,12 @@ if 'vrfs' not in host_data:
 
 # Find VRF configs from other devices
 # (host_vars may use either extension; .yaml wins when both exist)
+# Every definition is kept, in host name order, so the choice of what to
+# copy does not depend on the order the directory lists its files in.
 all_vrf_configs = {}
 _harvest_errors = {}
 _seen_hosts = set()
-for hf in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os.path.join(host_vars_dir, '*.yml')):
+for hf in sorted(glob.glob(os.path.join(host_vars_dir, '*.yaml'))) + sorted(glob.glob(os.path.join(host_vars_dir, '*.yml'))):
     _stem = os.path.splitext(os.path.basename(hf))[0]
     if _stem in _seen_hosts:
         continue
@@ -1859,10 +2123,130 @@ for hf in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os.path.j
         with open(hf, 'r') as f:
             hd = yaml.load(f) or {}
             for vrf_name, vrf_config in hd.get('vrfs', {}).items():
-                if vrf_name not in all_vrf_configs:
-                    all_vrf_configs[vrf_name] = vrf_config
+                all_vrf_configs.setdefault(vrf_name, []).append((_stem, vrf_config, set(hd.keys())))
     except Exception as e:
         _harvest_errors[os.path.basename(hf)] = str(e)
+
+def _vrf_strings(_node):
+    # Every string scalar below a mapping or list node
+    if isinstance(_node, str):
+        yield _node
+    elif isinstance(_node, dict):
+        for _v in _node.values():
+            yield from _vrf_strings(_v)
+    elif isinstance(_node, list):
+        for _v in _node:
+            yield from _vrf_strings(_v)
+
+def _vrf_literals(_val):
+    # Scalars of a scalar-or-list value that are not Jinja references
+    _items = _val if isinstance(_val, list) else [_val]
+    return [str(_i) for _i in _items
+            if _i is not None and not isinstance(_i, (dict, list))
+            and not (isinstance(_i, str) and '{{' in _i)]
+
+def _vrf_copy_blockers(_cfg, _src_vars, _dst_vars):
+    # Why a VRF stanza of another device cannot be reused on this one:
+    # literal addresses and identifiers, neighbors and static routes belong
+    # to the source device, and so does a variable that only the source's
+    # host_vars define (the render fails on it here).
+    _out = []
+    if not isinstance(_cfg, dict):
+        return _out
+    _bgp = _cfg.get('bgp') if isinstance(_cfg.get('bgp'), dict) else {}
+    _pic = _bgp.get('bgp_pic') if isinstance(_bgp.get('bgp_pic'), dict) else {}
+    for _label, _val in (('lo', _cfg.get('lo')), ('lo_ipv6', _cfg.get('lo_ipv6')),
+                         ('rd', _cfg.get('rd')), ('bgp.router_id', _bgp.get('router_id')),
+                         ('bgp.rd', _bgp.get('rd')), ('bgp.networks', _bgp.get('networks')),
+                         ('bgp.bgp_pic.soo_source', _pic.get('soo_source'))):
+        _lit = _vrf_literals(_val)
+        if _label in ('rd', 'bgp.rd'):
+            # auto and none are keywords of the role, not a value of the
+            # source device
+            _lit = [_l for _l in _lit if _l not in ('auto', 'none')]
+        if _lit:
+            _out.append(_label + ' ' + ', '.join(_lit))
+    if _bgp.get('peers'):
+        _out.append('bgp.peers')
+    # The role takes neighbors of one VRF in two more forms: the peer list
+    # of a profile peer group, and dynamic-neighbor listen ranges
+    _ovr = _bgp.get('peer_group_overrides')
+    if isinstance(_ovr, dict) and any(isinstance(_g, dict) and _g.get('peers') for _g in _ovr.values()):
+        _out.append('bgp.peer_group_overrides')
+    _dyn = _bgp.get('dynamic_neighbor')
+    if isinstance(_dyn, dict) and _dyn.get('listen_range'):
+        _out.append('bgp.dynamic_neighbor.listen_range')
+    if _cfg.get('static_routes'):
+        _out.append('static_routes')
+    # The two ASN keys are rewritten by _normalize_copied_asn, so they are
+    # not probed for variables
+    _probe = [_v for _k, _v in _cfg.items() if _k not in ('bgp', 'bgp_asn')]
+    _probe.append([_v for _k, _v in _bgp.items() if _k != 'asn'])
+    for _n in sorted({_m for _s in _vrf_strings(_probe)
+                      for _m in re.findall(r'\{\{\s*([A-Za-z_][A-Za-z0-9_]*)', _s)}):
+        if _n in _src_vars and _n not in _dst_vars:
+            _out.append('{{ ' + _n + ' }}, which ' + str(device) + ' does not define')
+    return _out
+
+def _vrf_asn_neutral(_cfg):
+    # Comparison key of a stanza that ignores the ASN (every device has its own)
+    _c = json.loads(json.dumps(_cfg, default=str))
+    if isinstance(_c, dict):
+        _c.pop('bgp_asn', None)
+        if isinstance(_c.get('bgp'), dict):
+            _c['bgp'].pop('asn', None)
+    return json.dumps(_c, sort_keys=True)
+
+# Pick the definition to copy for each requested VRF, or refuse the whole
+# request before anything is written
+_dst_vars = set(host_data.keys())
+_vrf_source = {}
+_refused = []
+for vrf_name in vrf_names:
+    if vrf_name in host_data['vrfs']:
+        continue
+    if vrf_name not in all_vrf_configs:
+        # The real VRF definition may live in a host_vars file the harvest
+        # loop could not parse
+        if _harvest_errors:
+            print(json.dumps({
+                'success': False,
+                'error': f'VRF {vrf_name} not found, but some host_vars could not be parsed: ' + ', '.join(_harvest_errors),
+                'parse_errors': _harvest_errors
+            }))
+            sys.exit(0)
+        # No device defines it (a page that still lists a deleted VRF sends
+        # this): an invented stanza would render as an empty VRF on the switch
+        print(json.dumps({
+            'success': False,
+            'error': f'VRF "{vrf_name}" is not defined on any device (it may have been deleted). Reload the page and try again.'
+        }))
+        sys.exit(0)
+    _usable, _blocked = [], []
+    for _src, _cfg, _src_vars in all_vrf_configs[vrf_name]:
+        _b = _vrf_copy_blockers(_cfg, _src_vars, _dst_vars)
+        if _b:
+            _blocked.append((_src, _b))
+        else:
+            _usable.append((_src, _cfg))
+    if not _usable:
+        _refused.append(f'VRF {vrf_name} holds device-specific values on every device that has it ({_blocked[0][0]}: ' + '; '.join(_blocked[0][1]) + ')')
+        continue
+    _variants = {}
+    for _src, _cfg in _usable:
+        _variants.setdefault(_vrf_asn_neutral(_cfg), []).append(_src)
+    if len(_variants) > 1:
+        _refused.append(f'VRF {vrf_name} is defined differently on ' + ' and '.join(
+            _v[0] + (f' (+{len(_v) - 1} more)' if len(_v) > 1 else '') for _v in _variants.values()))
+        continue
+    _vrf_source[vrf_name] = _usable[0][1]
+if _refused:
+    print(json.dumps({
+        'success': False,
+        'error': f'Nothing was assigned to {device}. ' + '; '.join(_refused) + f'. Add the VRF to {os.path.basename(host_file)} in Fabric Editor with the values of this device.',
+        'refused': _refused
+    }))
+    sys.exit(0)
 
 # Get this device's own BGP ASN. sferical stores it as a top-level 'bgp_asn'
 # key and references it inside vrfs as the portable '{{ bgp_asn }}' string,
@@ -1879,9 +2263,16 @@ def _normalize_copied_asn(container, key):
     # drop it only when this device has no ASN so the template's
     # 'asn is defined' gate stays false instead of inheriting the source's ASN.
     cur = container.get(key)
-    if isinstance(cur, str) and 'bgp_asn' in cur and '{{' in cur:
-        if device_asn is None:
-            del container[key]
+    # Only the exact reference is portable: another variable such as
+    # '{{ bgp_asn_tenant6 }}' belongs to the source device's host_vars
+    if isinstance(cur, str) and re.fullmatch(r'\{\{\s*bgp_asn\s*\}\}', cur.strip()):
+        # The reference resolves only where the bgp_asn variable exists: a
+        # device that has just the legacy bgp.asn key gets that ASN written
+        if host_data.get('bgp_asn') is None:
+            if device_asn is None:
+                del container[key]
+            else:
+                container[key] = device_asn
     elif device_asn is not None:
         container[key] = device_asn
     else:
@@ -1891,8 +2282,8 @@ def _normalize_copied_asn(container, key):
 added = []
 for vrf_name in vrf_names:
     if vrf_name not in host_data['vrfs']:
-        if vrf_name in all_vrf_configs:
-            vrf_config = copy.deepcopy(all_vrf_configs[vrf_name])
+        if vrf_name in _vrf_source:
+            vrf_config = copy.deepcopy(_vrf_source[vrf_name])
             # Don't copy the source device's ASN; use this device's own or omit
             if 'bgp_asn' in vrf_config:
                 _normalize_copied_asn(vrf_config, 'bgp_asn')
@@ -1900,20 +2291,6 @@ for vrf_name in vrf_names:
             if isinstance(vrf_bgp, dict) and 'asn' in vrf_bgp:
                 _normalize_copied_asn(vrf_bgp, 'asn')
             host_data['vrfs'][vrf_name] = vrf_config
-            added.append(vrf_name)
-        else:
-            # Refuse the minimal stub when the harvest loop failed to read
-            # some host_vars: the real VRF definition may live in a file we
-            # could not parse, and the '{l3vni: None}' stub would be wrong
-            if _harvest_errors:
-                print(json.dumps({
-                    'success': False,
-                    'error': f'VRF {vrf_name} not found, but some host_vars could not be parsed: ' + ', '.join(_harvest_errors),
-                    'parse_errors': _harvest_errors
-                }))
-                sys.exit(0)
-            # Create minimal VRF entry
-            host_data['vrfs'][vrf_name] = {'l3vni': None}
             added.append(vrf_name)
 
 # Write back
@@ -1991,6 +2368,20 @@ with open(host_file, 'r') as f:
 
 if 'vrfs' not in host_data or vrf_name not in host_data['vrfs']:
     print(json.dumps({'success': False, 'error': f'VRF {vrf_name} not found in device config'}))
+    sys.exit(0)
+
+# Refuse while the device still uses the VRF: the role preflight rejects a
+# host whose interfaces, SVIs or DHCP entries name a VRF it does not define,
+# so the removal would block every later generate/diff/deploy of the device.
+in_use = _scan_vrf_refs(os.path.join(ansible_dir, 'inventory'), yaml, vrf_name, device)
+if in_use:
+    print(json.dumps({
+        'success': False,
+        'error': f'Cannot remove VRF {vrf_name} from {device}: it is still referenced by '
+                 + '; '.join(r['ref'] for r in in_use)
+                 + '. Remove these references first, then remove the VRF.',
+        'in_use': in_use
+    }))
     sys.exit(0)
 
 # Remove VRF
@@ -2114,6 +2505,20 @@ bgp_profiles_file = os.path.join(ansible_dir, 'inventory', 'group_vars', 'all', 
 
 devices_updated = []
 file_errors = {}
+
+# Refuse, before any file is touched, while a device that carries the VRF
+# still uses it: the role preflight rejects a host whose interfaces, SVIs or
+# DHCP entries name a VRF it does not define.
+in_use = _scan_vrf_refs(os.path.join(ansible_dir, 'inventory'), yaml, vrf_name)
+if in_use:
+    _ref_devices = sorted(set(r['device'] for r in in_use))
+    print(json.dumps({
+        'success': False,
+        'error': f'Cannot delete VRF {vrf_name}: it is still referenced on {len(_ref_devices)} device(s). '
+                 'Remove these references first, then delete the VRF.',
+        'in_use': in_use
+    }))
+    sys.exit(0)
 
 # Remove VRF from all host_vars files
 for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os.path.join(host_vars_dir, '*.yml')):
@@ -3801,6 +4206,7 @@ unassign_vlan() {
     python3 << PYTHON
 $NFA_JSON_EXCEPTHOOK_DEF
 $NFA_MODE_FLOOR_DEF
+$NFA_REF_SCAN_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -3852,6 +4258,36 @@ else:
 # Check if VLAN is in vlan_templates
 if 'vlan_templates' not in host_config or vlan not in host_config.get('vlan_templates', []):
     print(json.dumps({'success': False, 'error': f'VLAN {vlan} not found in device config (may be inherited from group_vars)'}))
+    sys.exit(0)
+
+# Refuse while the device still uses a VLAN that only this profile defines on
+# it: its access ports and DHCP entries would keep naming a VLAN / SVI the
+# bridge no longer has, and neither the role preflight nor nv-validate
+# reports that.
+_orphaned = _vlans_orphaned_by_unassign(
+    host_config, _load_group_all(inventory_base, yaml, 'vlan_profiles.yaml', 'vlan_profiles'), vlan)
+_ports, _services = _host_vlan_users(
+    host_config, _load_group_all(inventory_base, yaml, 'sw_port_profiles.yaml', 'sw_port_profiles'), _orphaned)
+if _ports or _services:
+    _used = sorted(_v for _v in _orphaned
+                   if any(_p['vlan'] == _v for _p in _ports)
+                   or any(_s.endswith(f'(vlan{_v})') for _s in _services))
+    _users = []
+    _advice = []
+    if _ports:
+        _users.append(f'{len(_ports)} access port(s): ' + _ref_summary([_p['port'] for _p in _ports], 8, ', '))
+        _advice.append('move the ports to another port profile')
+    if _services:
+        _users.append(_ref_summary(_services))
+        _advice.append('take the SVI out of the DHCP entries')
+    _advice = ' and '.join(_advice) + ' first.'
+    print(json.dumps({
+        'success': False,
+        'error': f'Cannot remove VLAN profile {vlan} from {device}: VLAN ' + ', '.join(str(_v) for _v in _used)
+                 + ' would no longer exist on this device but is still used by ' + '; '.join(_users)
+                 + '. ' + _advice[0].upper() + _advice[1:],
+        'references': {'ports': _ports, 'services': _services}
+    }))
     sys.exit(0)
 
 # Remove VLAN from vlan_templates
@@ -6008,6 +6444,7 @@ PYTHON
         export POST_DATA
         python3 << PYTHON
 $NFA_MODE_FLOOR_DEF
+$NFA_REF_SCAN_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -6060,6 +6497,30 @@ try:
     with open(host_file, 'r') as f:
         host_data = yaml.load(f) or {}
     
+    # Refuse while a Fabric Exit peer lives on this subinterface: the peer
+    # stays in the shared BGP profile and keeps rendering as a neighbor with
+    # no interface in its subnet. Fabric Exit removes the two together.
+    _ifaces = host_data.get('interfaces') if hasattr(host_data, 'get') else None
+    _iface = _ifaces.get(parent_if) if hasattr(_ifaces, 'get') else None
+    _subs = _iface.get('subinterfaces') if hasattr(_iface, 'get') else None
+    _sub_cfg = None
+    if hasattr(_subs, 'get'):
+        _sub_cfg = _subs.get(subif_id)
+        if _sub_cfg is None and str(subif_id).isdigit():
+            _sub_cfg = _subs.get(int(subif_id))
+    if _sub_cfg is not None:
+        _ext = _subif_external_peers(
+            host_data, _load_group_all(f"{ansible_dir}/inventory", yaml, 'bgp_profiles.yaml', 'bgp_profiles'), _sub_cfg)
+        if _ext:
+            print(json.dumps({
+                'success': False,
+                'error': f'Subinterface {subif_name} carries the Fabric Exit BGP peer ' + ', '.join(_e['peer'] for _e in _ext)
+                         + f' (VRF {_ext[0]["vrf"]}, profile {_ext[0]["bgp_profile"]}, peer group {_ext[0]["peer_group"]}).'
+                         + ' Delete the peer on the Fabric Exit page instead - that removes the peer and this subinterface together.',
+                'references': _ext
+            }))
+            sys.exit(0)
+
     deleted = False
     
     # Check in interfaces -> parent -> subinterfaces

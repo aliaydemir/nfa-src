@@ -236,6 +236,10 @@ test('Create Subinterface keeps a port whose breakout does not split it', async 
         swp3: { breakout: '1x', lanes: 4 }, swp4: { breakout: 'disabled' }, swp5: { breakout: '1x100G' } } });
     p.context.openCreateSubifModal();
     assert.deepEqual(optionValues(p, 'subif-parent'), ['', 'swp1s0', 'swp3', 'swp5']);
+    // Fabric Exit offers the same parents for an external peer
+    assert.deepEqual([...exitParentPorts({ interfaces: { swp1: { breakout: '2x' }, swp1s0: {}, swp2: { breakout: '10x' },
+        swp3: { breakout: '1x', lanes: 4 }, swp4: { breakout: 'disabled' }, swp5: { breakout: '1x100G' } } }).device],
+        ['swp1s0', 'swp3', 'swp5']);
 });
 
 test('Create Subinterface on a device without bonds or breakouts lists its ports in port order', async () => {

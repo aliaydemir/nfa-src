@@ -394,3 +394,96 @@ test('create VRF: an error is shown in preference to a warning, and both are tex
     p = await createVrf({ success: false });
     assert.equal(p.modal().html, '<div style="color: #ff6b6b;">Error: Unknown error</div>');
 });
+
+test('create VRF: the VXLAN interface VLAN is posted as typed', async () => {
+    const post = async typed => {
+        const p = open({ 'create-vrf-bulk': { success: true } });
+        p.seed({ selectedDevice: 'leaf1' });
+        p.set('vrf-name', { value: 'green' });
+        p.set('vrf-l3vni', { value: '10002' });
+        p.set('vrf-vxlan-int', { value: typed });
+        p.choose('vrf-bgp-profile', 'POD_OVERLAY_LEAF');
+        await p.run('createVrf()');
+        await settle();
+        return p.posts('create-vrf-bulk')[0].vxlan_int;
+    };
+    // 0 reaches the server, which refuses it; it is not read as "no VLAN"
+    assert.equal(await post('0'), '0');
+    assert.equal(await post('4063'), '4063');
+    assert.equal(await post(''), null);
+});
+
+test('create VRF: text the browser could not read as a number is refused on the page', async () => {
+    const p = open({ 'create-vrf-bulk': { success: true } });
+    p.seed({ selectedDevice: 'leaf1' });
+    p.set('vrf-name', { value: 'green' });
+    p.set('vrf-l3vni', { value: '10002' });
+    p.set('vrf-vxlan-int', { value: '', validity: { badInput: true } });
+    p.choose('vrf-bgp-profile', 'POD_OVERLAY_LEAF');
+    await p.run('createVrf()');
+    await settle();
+    assert.deepEqual(p.posts('create-vrf-bulk'), []);
+    assert.equal(p.modal().html, '<div style="color: #ff6b6b;">Invalid VXLAN Interface VLAN (must be 1-4094)</div>');
+});
+
+test('create VRF: the server warning is shown with route leaking as well, names as text', async () => {
+    const run = async result => {
+        const p = open({ 'create-vrf-bulk': result });
+        p.seed({ selectedDevice: 'leaf1' });
+        p.set('vrf-name', { value: 'gr<b>een' });
+        p.set('vrf-l3vni', { value: '10002' });
+        p.choose('vrf-bgp-profile', 'POD_OVERLAY_LEAF');
+        await p.run('createVrf()');
+        await settle();
+        return p.modal();
+    };
+    const warning = 'Not checked: <group_vars/pod1/vrfs.yaml>';
+    const shown = '<div style="color: #ff9800; margin-bottom: 10px;">⚠ Not checked: &lt;group_vars/pod1/vrfs.yaml&gt;</div>';
+    let m = await run({ success: true, leaking_configured: true, tenant_profile: 'T', shared_profile: 'S', warning });
+    assert.equal(m.title, 'VRF Created');
+    assert.ok(m.html.includes('Route leaking configured'));
+    assert.ok(m.html.includes(shown), m.html);
+    assert.ok(m.html.includes('✓ VRF "gr&lt;b&gt;een" created on leaf1'), m.html);
+    assert.ok(m.html.includes('to import from gr&lt;b&gt;een'), m.html);
+    assert.ok(!m.html.includes('<b>'));
+    m = await run({ success: true, warning });
+    assert.ok(m.html.includes(shown), m.html);
+    m = await run({ success: true });
+    assert.ok(!m.html.includes('⚠'));
+});
+
+// ---- Delete VLAN: a leak of the subnet stays behind and is named --------------
+
+const LEAK = { '198.51.100.0/24': { target_vrf: 'blue', target_vrfs: ['blue', 'red<1>'], route_map: 'IMPORT_X' } };
+
+test('delete: the dialog and the result name the leak that deleting the VLAN leaves behind', async () => {
+    const p = open({ 'get-vlan-report': { success: true, vlan_device_map: {} }, 'delete-vlan': { success: true } });
+    p.seed({ vlanProfiles: { V4: flat(610, VRR_VLAN, true), L2: flat(602, L2_VLAN, false) }, leakedSubnets: LEAK });
+    await p.run('confirmDeleteVlan("V4")');
+    const note = p.element('delete-vlan-leak-note');
+    assert.equal(note.style.display, 'block');
+    assert.equal(note.textContent, 'Subnet 198.51.100.0/24 of this VLAN is leaked to blue, red<1> (prefix-list IMPORT_X). ' +
+        'Deleting the VLAN does not remove that entry. To remove it, cancel, open Edit and untick "Add Subnet to Leaking" first.');
+    await p.run('deleteVlan()');
+    await settle();
+    assert.equal(p.modal().title, 'VLAN Deleted');
+    assert.ok(p.modal().html.includes('<p style="color: #ffb74d;">Note: the leak was not removed. Subnet 198.51.100.0/24 is ' +
+        'still in prefix-list IMPORT_X (leaked to blue, red&lt;1&gt;). Remove the entry from the device policies by hand, ' +
+        'or it applies again when the subnet is reused.</p>'), p.modal().html);
+
+    // A VLAN without a leak, opened after one with a leak, shows no note
+    await p.run('confirmDeleteVlan("L2")');
+    assert.equal(note.style.display, 'none');
+    assert.equal(note.textContent, '');
+    await p.run('deleteVlan()');
+    await settle();
+    assert.ok(!p.modal().html.includes('leak'), p.modal().html);
+});
+
+test('delete: a leak answer of an older server (one target only) is still named', async () => {
+    const p = open({ 'get-vlan-report': { success: true, vlan_device_map: {} } });
+    p.seed({ vlanProfiles: { V4: flat(610, VRR_VLAN, true) },
+        leakedSubnets: { '198.51.100.0/24': { target_vrf: 'blue', route_map: 'IMPORT_X' } } });
+    await p.run('confirmDeleteVlan("V4")');
+    assert.match(p.element('delete-vlan-leak-note').textContent, /is leaked to blue \(prefix-list IMPORT_X\)/);
+});

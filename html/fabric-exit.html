@@ -1154,7 +1154,10 @@
             const device = [];
             for (const [name, cfg] of Object.entries(interfaces)) {
                 if (!/^swp\d+(s\d+)?$/.test(name)) continue;
-                if (cfg && cfg.breakout && !/s\d+$/.test(name)) {
+                // A broken-out port exists only as its sNN ports. Breakout 1x is
+                // the unsplit mode: that port has no sNN ports and stays usable
+                // (the rule of Create Subinterface in Fabric Config).
+                if (cfg && cfg.breakout && !/^0*1x/.test(String(cfg.breakout)) && !/s\d+$/.test(name)) {
                     unusable.add(name);
                 } else if (!unusable.has(name)) {
                     device.push(name);

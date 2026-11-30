@@ -114,7 +114,7 @@ function reply(config, overrides = {}) {
 async function open(deviceReply, results = {}) {
     const p = harness(call => {
         if (call.action === 'get-device') return typeof deviceReply === 'function' ? deviceReply(call.hostname) : deviceReply;
-        if (call.action === 'get-all-leaked-subnets') return { success: true, leaked_subnets: {} };
+        if (call.action === 'get-all-leaked-subnets' && !results[call.action]) return { success: true, leaked_subnets: {} };
         return results[call.action] || { success: true };
     });
     await p.context.selectDevice(DEVICE);
@@ -491,12 +491,16 @@ function functionSource(name) {
 
 test('the list and option builders interpolate no unescaped name', () => {
     const builders = ['openVlanModal', 'openEditVlanModal', 'loadVlanLeakingTargets', 'openEditVrfModal', 'populateVrfDropdown',
-        'populateBondDropdown', 'populateVlanProfilesDropdown', 'openDhcpRelayModal', 'updateDhcpUpstream'];
+        'populateBondDropdown', 'populateVlanProfilesDropdown', 'openDhcpRelayModal', 'updateDhcpUpstream',
+        'editVlan', 'loadEditVlanLeakingTargets', 'openVrfModal', 'toggleLeakingOptions', 'openCreateSubifModal'];
     for (const name of builders) {
         const unescaped = functionSource(name).split('\n').map(line => line.trim()).filter(line =>
             /<option value="\$\{(?!escapeHtml\()/.test(line) || /\son[a-z]+="[^"]*\$\{/.test(line));
         assert.deepEqual(unescaped, [], name);
     }
+    // No option list anywhere in the page takes a value as it is
+    assert.deepEqual(script.split('\n').map(line => line.trim()).filter(line =>
+        /<option value="\$\{(?!escapeHtml\()/.test(line)), []);
 });
 
 // What a click on the button of a list entry runs: the handler text with `this`
@@ -571,4 +575,23 @@ test('the interface list of the relay dialog is escaped before a VRF is chosen',
     await p.context.openDhcpRelayModal();
     assert.ok(markup.includes(`<option value="vlan${BREAK_ESC}">vlan${BREAK_ESC}</option>`), markup);
     assert.doesNotMatch(markup, /<img/);
+});
+
+// ---- Leak To column of the VLAN table -------------------------------------------------
+
+test('Leak To shows every VRF that imports through the route-map of the leak', async () => {
+    const profiles = { P_X: { vlan_id: '101', vlan_count: 1, vrf: 'RED', ip: '198.51.100.1/24',
+        vlans: { 101: { vrf: 'RED', ip: '198.51.100.1/24' } } } };
+    const config = { lo_ip: '10.0.0.31/32', vlan_templates: ['P_X'], vrfs: { RED: {} } };
+    const leaked = entry => ({ 'get-all-leaked-subnets': { success: true, leaked_subnets: { '198.51.100.0/24': entry } } });
+
+    let p = await open(reply(config, { vlan_profiles: profiles }),
+        leaked({ target_vrf: 'BLUE', target_vrfs: ['BLUE', BREAK], route_map: 'IMPORT_X' }));
+    const badges = [...content(p).matchAll(/<span class="badge [^"]*">([^<]*)<\/span>/g)].map(m => m[1]);
+    assert.ok(badges.includes('BLUE') && badges.includes(BREAK_ESC), badges.join(' | '));
+    assert.doesNotMatch(content(p), /<img/);
+
+    // The answer of a server that names one target only
+    p = await open(reply(config, { vlan_profiles: profiles }), leaked({ target_vrf: 'BLUE', route_map: 'IMPORT_X' }));
+    assert.ok([...content(p).matchAll(/<span class="badge [^"]*">([^<]*)<\/span>/g)].some(m => m[1] === 'BLUE'));
 });

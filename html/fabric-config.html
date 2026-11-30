@@ -1213,6 +1213,22 @@
             return networkOctets.join('.') + '/' + mask;
         }
         
+        // The targets of a leak: every offered VRF that imports through the same
+        // route-map as the selected one (the leak is one prefix-list entry)
+        function leakTargetsOf(select) {
+            const routeMap = select.selectedOptions[0]?.dataset?.routemap || '';
+            if (!routeMap) return select.value ? [select.value] : [];
+            return [...select.options].filter(o => o.value && o.dataset?.routemap === routeMap).map(o => o.value);
+        }
+
+        // The leak a VLAN profile's subnet has, as the Leak To column shows it
+        function leakOfProfile(profileName) {
+            const vp = vlanProfiles[profileName];
+            const subnet = vp ? ipToNetwork(vp.vrr_vip || vp.ip) : null;
+            const info = subnet ? leakedSubnets[subnet] : null;
+            return info ? { subnet, route_map: info.route_map, targets: info.target_vrfs || [info.target_vrf] } : null;
+        }
+
         // Initialize
         async function init() {
             // Check auth
@@ -1866,8 +1882,10 @@
                         const subnetForLeak = ipToNetwork(vrrVip || vp.ip);
                         let leakToDisplay = '-';
                         if (subnetForLeak && leakedSubnets[subnetForLeak]) {
-                            const targetVrf = leakedSubnets[subnetForLeak].target_vrf;
-                            leakToDisplay = `<span class="badge ${getVrfBadgeClass(targetVrf)}">${escapeHtml(targetVrf)}</span>`;
+                            // One prefix-list entry serves every VRF that imports through the route-map
+                            const leakInfo = leakedSubnets[subnetForLeak];
+                            leakToDisplay = (leakInfo.target_vrfs || [leakInfo.target_vrf])
+                                .map(v => `<span class="badge ${getVrfBadgeClass(v)}">${escapeHtml(v)}</span>`).join(' ');
                         }
 
                         html += `
@@ -3368,7 +3386,7 @@
             // Populate VRF dropdown
             const vrfSelect = document.getElementById('edit-vlan-vrf');
             vrfSelect.innerHTML = availableVrfs.map(v => 
-                `<option value="${v}">${v}</option>`
+                `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`
             ).join('');
             
             // Open edit modal and populate fields
@@ -3526,7 +3544,7 @@
                     
                     select.innerHTML = '<option value="">Select VRF...</option>';
                     targets.forEach(t => {
-                        select.innerHTML += `<option value="${t.target_vrf}" data-routemap="${t.route_map}">${t.target_vrf}</option>`;
+                        select.innerHTML += `<option value="${escapeHtml(t.target_vrf)}" data-routemap="${escapeHtml(t.route_map)}">${escapeHtml(t.target_vrf)}</option>`;
                     });
                     
                     if (targets.length === 0) {
@@ -3639,7 +3657,10 @@
                             const leakResult = await leakResp.json();
                             if (leakResult.success) {
                                 if (leakResult.count > 0) {
-                                    leakingMsg += `<p><strong>Leaking:</strong> ${networkAddr} → ${leakTargetVrf} (${leakResult.count} device(s))</p>`;
+                                    leakingMsg += `<p><strong>Leaking:</strong> ${networkAddr} → ${escapeHtml(leakTargetsOf(leakTargetSelect).join(', '))} (${leakResult.count} device(s))</p>`;
+                                } else if (editVlanInitialLeak && leakRouteMap === editVlanInitialLeak.route_map && leakTargetVrf !== editVlanInitialLeak.target_vrf) {
+                                    // Another target behind the same route-map: nothing to change
+                                    leakingMsg += `<p style="color: #ffb74d;"><strong>Leak target not changed:</strong> ${escapeHtml(editVlanInitialLeak.target_vrf)} and ${escapeHtml(leakTargetVrf)} import through the same route-map ${escapeHtml(leakRouteMap)}; ${networkAddr} stays leaked to ${escapeHtml(leakTargetsOf(leakTargetSelect).join(', '))}.</p>`;
                                 }
                             } else {
                                 leakingMsg += `<p style="color: #ff6b6b;"><strong>Leaking failed:</strong> ${escapeHtml(leakResult.error || 'Unknown error')}</p>`;
@@ -3693,6 +3714,17 @@
             const deleteBtn = document.getElementById('btn-confirm-delete');
             deleteBtn.disabled = false;
             affectedList.innerHTML = `<div style="color: #888;">Checking device usage...</div>`;
+
+            // Deleting the profile does not remove a leak of its subnet
+            const leak = leakOfProfile(profileName);
+            modal.dataset.leakNote = leak
+                ? `Subnet ${leak.subnet} is still in prefix-list ${leak.route_map} (leaked to ${leak.targets.join(', ')}).`
+                : '';
+            const leakNote = document.getElementById('delete-vlan-leak-note');
+            leakNote.style.display = leak ? 'block' : 'none';
+            leakNote.textContent = leak
+                ? `Subnet ${leak.subnet} of this VLAN is leaked to ${leak.targets.join(', ')} (prefix-list ${leak.route_map}). Deleting the VLAN does not remove that entry. To remove it, cancel, open Edit and untick "Add Subnet to Leaking" first.`
+                : '';
             modal.classList.add('visible');
 
             // Find all devices using this VLAN via the per-host vlan report
@@ -3857,6 +3889,7 @@
         async function deleteVlan() {
             const modal = document.getElementById('delete-confirm-modal');
             const profileName = modal.dataset.profileName;
+            const leakNote = modal.dataset.leakNote || '';
             const deleteBtn = document.getElementById('btn-confirm-delete');
             
             deleteBtn.disabled = true;
@@ -3878,6 +3911,7 @@
                         `<div style="color: #ccc;">` +
                         `<p>Removed from: vlan_profiles.yaml</p>` +
                         (result.port_profile_deleted ? `<p>Port profile also removed: ${escapeHtml(result.port_profile)}</p>` : '') +
+                        (leakNote ? `<p style="color: #ffb74d;">Note: the leak was not removed. ${escapeHtml(leakNote)} Remove the entry from the device policies by hand, or it applies again when the subnet is reused.</p>` : '') +
                         `<p style="margin-top: 15px; color: #888;">Run <strong>Deploy</strong> to apply changes.</p>` +
                         `</div>`,
                         'success', true);
@@ -4197,7 +4231,7 @@
                                     if (leakResult.success) {
                                         leakingMsg = '';
                                         if (leakResult.count > 0) {
-                                            leakingMsg = `<p><strong>Leaking:</strong> ${networkAddr} → ${leakTargetVrf} (${leakResult.count} device(s))</p>`;
+                                            leakingMsg = `<p><strong>Leaking:</strong> ${networkAddr} → ${escapeHtml(leakTargetsOf(leakTargetSelect).join(', '))} (${leakResult.count} device(s))</p>`;
                                         }
                                     } else {
                                         leakingMsg = `<p style="color: #ff6b6b;"><strong>Leaking failed:</strong> ${escapeHtml(leakResult.error || 'Unknown error')}</p>`;
@@ -4284,7 +4318,7 @@
                     const placeholder = data.profiles.some(p => p.name === 'OVERLAY_LEAF')
                         ? '' : '<option value="">Select BGP profile...</option>';
                     select.innerHTML = placeholder + data.profiles.map(p =>
-                        `<option value="${p.name}" ${p.name === 'OVERLAY_LEAF' ? 'selected' : ''}>${p.name}</option>`
+                        `<option value="${escapeHtml(p.name)}" ${p.name === 'OVERLAY_LEAF' ? 'selected' : ''}>${escapeHtml(p.name)}</option>`
                     ).join('');
                 } else {
                     select.innerHTML = '<option value="OVERLAY_LEAF">OVERLAY_LEAF</option>';
@@ -4321,7 +4355,7 @@
                     
                     if (data.success && data.vrfs.length > 0) {
                         leakFromSelect.innerHTML = '<option value="">Select VRF...</option>' +
-                            data.vrfs.map(v => `<option value="${v.name}">${v.name}</option>`).join('');
+                            data.vrfs.map(v => `<option value="${escapeHtml(v.name)}">${escapeHtml(v.name)}</option>`).join('');
                     } else {
                         leakFromSelect.innerHTML = '<option value="">No leaking-enabled VRFs found</option>';
                     }
@@ -4392,12 +4426,21 @@
                 showAlert('Please include mask in loopback IP (e.g., 10.10.10.1/32)');
                 return;
             }
+
+            // Posted as typed (empty = none), so the server alone decides what
+            // a valid VLAN is: a typed 0 must be refused, not read as "no VLAN"
+            const vxlanEl = document.getElementById('vrf-vxlan-int');
+            const vxlanRaw = String(vxlanEl.value || '').trim();
+            if (vxlanEl.validity && vxlanEl.validity.badInput) {
+                showAlert('Invalid VXLAN Interface VLAN (must be 1-4094)');
+                return;
+            }
             
             const data = {
                 devices: [selectedDevice],
                 vrf_name: vrfName,
                 l3vni: l3vni,
-                vxlan_int: parseInt(document.getElementById('vrf-vxlan-int').value) || null,
+                vxlan_int: vxlanRaw === '' ? null : vxlanRaw,
                 bgp_profile: leakingEnabled ? null : (document.getElementById('vrf-bgp-profile').value.trim() || null),
                 leaking_enabled: leakingEnabled,
                 leak_from_vrf: leakingEnabled ? leakFromVrf : null
@@ -4422,13 +4465,16 @@
                 if (result.success) {
                     closeVrfModal();
                     
-                    let message = `<div style="color: #76b900; margin-bottom: 15px;">✓ VRF "${vrfName}" created on ${selectedDevice}</div>`;
+                    let message = `<div style="color: #76b900; margin-bottom: 15px;">✓ VRF "${escapeHtml(vrfName)}" created on ${escapeHtml(selectedDevice)}</div>`;
                     
                     if (result.leaking_configured) {
                         message += `<div style="color: #4fc3f7; margin-bottom: 10px;">✓ Route leaking configured:</div>`;
                         message += `<div style="color: #888; margin-left: 15px; margin-bottom: 5px;">• New VRF uses profile: <strong>${escapeHtml(String(result.tenant_profile))}</strong></div>`;
-                        message += `<div style="color: #888; margin-left: 15px; margin-bottom: 10px;">• Updated <strong>${escapeHtml(String(result.shared_profile))}</strong> to import from ${vrfName}</div>`;
-                    } else if (result.warning) {
+                        message += `<div style="color: #888; margin-left: 15px; margin-bottom: 10px;">• Updated <strong>${escapeHtml(String(result.shared_profile))}</strong> to import from ${escapeHtml(vrfName)}</div>`;
+                    }
+                    // Shown with or without route leaking: the server also
+                    // warns about what it could not check
+                    if (result.warning) {
                         message += `<div style="color: #ff9800; margin-bottom: 10px;">⚠ ${escapeHtml(result.warning)}</div>`;
                     }
                     
@@ -4865,9 +4911,8 @@
                 // Same rule as getParentPorts() in fabric-exit.html: a broken-out
                 // port exists only as its sNN ports, and a bond member cannot
                 // carry a sub-interface (update-interface refuses both).
-                // One difference: breakout 1x is the unsplit mode, so that
-                // port has no sNN ports and stays a parent here, as it does
-                // in update-interface.
+                // Breakout 1x is the unsplit mode, so that port has no sNN
+                // ports and stays a parent, as it does in update-interface.
                 const bondMembers = new Set();
                 for (const bond of Object.values(currentDeviceConfig.bonds || {})) {
                     const members = bond && bond.bond_members;
@@ -4881,7 +4926,7 @@
                     .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
                 
                 for (const port of physicalPorts) {
-                    parentSelect.innerHTML += `<option value="${port}">${port}</option>`;
+                    parentSelect.innerHTML += `<option value="${escapeHtml(port)}">${escapeHtml(port)}</option>`;
                 }
             }
             
@@ -6064,6 +6109,7 @@ Without bonds, the EVPN Multihoming configuration will be incomplete.
                 <p style="color: #ccc; margin-bottom: 10px;">Are you sure you want to delete VLAN profile:</p>
                 <p style="color: #76b900; font-weight: bold; font-size: 18px; margin-bottom: 15px;" id="delete-vlan-name"></p>
                 <div id="affected-devices-list" style="margin-bottom: 15px; padding: 10px; background: rgba(0,0,0,0.2); border-radius: 6px;"></div>
+                <div id="delete-vlan-leak-note" style="display: none; color: #ffb74d; margin-bottom: 15px;"></div>
                 <p style="color: #888; font-size: 12px;">This will also remove the associated port profile from sw_port_profiles.yaml</p>
             </div>
             <div class="vlan-modal-footer" style="justify-content: center; gap: 15px;">

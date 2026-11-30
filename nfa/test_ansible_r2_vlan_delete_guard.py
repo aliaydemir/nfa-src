@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""delete-vlan refuses while a device that carries the profile still uses its VLAN.
+
+Deleting a VLAN profile takes it out of the vlan_templates of every device.
+A device whose access ports (whatever their port profile is called) or DHCP
+entries still name a VLAN that only this profile defines on it would keep
+naming a VLAN / SVI its bridge no longer has: the rule of unassign-vlan, for
+every device the delete cascades to. A refusal names the devices and writes
+nothing.
+
+The delete also takes the profile out of a group_vars vlan_templates list.
+NFA does not resolve group membership, so a device without a vlan_templates
+list of its own is judged as a possible member of such a group.
+"""
+
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "nfa"))
+
+from test_ansible_references_guards import (  # noqa: E402
+    VLAN_PROFILES, GuardTestBase, _heredoc_body, run_action)
+
+DELETE_VLAN_BODY = _heredoc_body("delete_vlan() {")
+
+# The fixture of the guard tests: SERVERS is an access profile on VLAN 20,
+# TRUNK_10_20 a trunk that allows it
+ON_SERVERS = "vlan_templates:\n  - VLAN_20\ninterfaces:\n  swp1:\n    sw_port_profile: SERVERS\n"
+
+
+class DeleteVlanTest(GuardTestBase):
+    def delete(self, profile="VLAN_20"):
+        return run_action(DELETE_VLAN_BODY, {"profile_name": profile}, self.ansible_dir)
+
+    def test_custom_named_access_profile_blocks_on_every_device(self):
+        self.host("leaf1.yaml", ON_SERVERS + "bonds:\n  bond1:\n    sw_port_profile: SERVERS\n")
+        self.host("leaf2.yaml", ON_SERVERS)
+        self.host("leaf3.yaml", "vlan_templates:\n  - VLAN_20\ninterfaces:\n  swp2:\n    sw_port_profile: TRUNK_10_20\n")
+        before = self.inventory_bytes()
+        self.assertEqual(self.delete(), {
+            "success": False,
+            "error": "Cannot delete VLAN profile VLAN_20: 2 device(s) would lose a VLAN they still use: "
+                     "leaf1 (2 access port(s): swp1, bond1); leaf2 (1 access port(s): swp1). "
+                     "Move the ports to another port profile first.",
+            "references": [
+                {"device": "leaf1", "ports": [{"vlan": 20, "port": "swp1", "profile": "SERVERS"},
+                                              {"vlan": 20, "port": "bond1", "profile": "SERVERS"}], "services": []},
+                {"device": "leaf2", "ports": [{"vlan": 20, "port": "swp1", "profile": "SERVERS"}], "services": []},
+            ],
+        })
+        self.assertEqual(self.inventory_bytes(), before)
+
+    def test_dhcp_entry_blocks(self):
+        self.host("leaf1.yaml", "vlan_templates:\n  - VLAN_20\ndhcp_relay:\n  - vrf: RED\n    interfaces: [vlan20]\n")
+        before = self.inventory_bytes()
+        result = self.delete()
+        self.assertEqual(
+            result["error"],
+            "Cannot delete VLAN profile VLAN_20: 1 device(s) would lose a VLAN they still use: "
+            "leaf1 (dhcp_relay[0] (vlan20)). Take the SVI out of the DHCP entries first.")
+        self.assertEqual(result["references"],
+                         [{"device": "leaf1", "ports": [], "services": ["dhcp_relay[0] (vlan20)"]}])
+        self.assertEqual(self.inventory_bytes(), before)
+
+    def test_ports_and_dhcp_entries_are_both_named(self):
+        self.host("leaf1.yaml", ON_SERVERS)
+        self.host("leaf2.yml", "vlan_templates:\n  - VLAN_20\ndhcp_server:\n  - interface: vlan20\n")
+        before = self.inventory_bytes()
+        self.assertEqual(
+            self.delete()["error"],
+            "Cannot delete VLAN profile VLAN_20: 2 device(s) would lose a VLAN they still use: "
+            "leaf1 (1 access port(s): swp1); leaf2 (dhcp_server[0] (vlan20)). "
+            "Move the ports to another port profile and take the SVI out of the DHCP entries first.")
+        self.assertEqual(self.inventory_bytes(), before)
+
+    def test_long_device_list_is_shortened_in_the_message(self):
+        for number in range(1, 8):
+            self.host(f"leaf{number}.yaml", ON_SERVERS)
+        result = self.delete()
+        self.assertEqual(
+            result["error"],
+            "Cannot delete VLAN profile VLAN_20: 7 device(s) would lose a VLAN they still use: "
+            + "; ".join(f"leaf{number} (1 access port(s): swp1)" for number in range(1, 6))
+            + " and 2 more. Move the ports to another port profile first.")
+        self.assertEqual([ref["device"] for ref in result["references"]], [f"leaf{number}" for number in range(1, 8)])
+
+    def test_profile_listed_twice_still_blocks(self):
+        # every occurrence leaves with the delete, so the second one keeps nothing alive
+        self.host("leaf1.yaml", "vlan_templates:\n  - VLAN_20\n  - VLAN_20\ninterfaces:\n  swp1:\n"
+                                "    sw_port_profile: SERVERS\n")
+        before = self.inventory_bytes()
+        self.assertFalse(self.delete()["success"])
+        self.assertEqual(self.inventory_bytes(), before)
+
+    def test_delete_that_leaves_nothing_behind_is_allowed(self):
+        cases = {
+            "trunk port only":
+                "vlan_templates:\n  - VLAN_20\ninterfaces:\n  swp2:\n    sw_port_profile: TRUNK_10_20\n",
+            "VLAN still defined by vlan_unique":
+                "vlan_templates:\n  - VLAN_20\nvlan_unique:\n  g:\n    vlans:\n      20: {}\n"
+                "interfaces:\n  swp1:\n    sw_port_profile: SERVERS\n",
+            "VLAN still defined by another assigned profile":
+                "vlan_templates:\n  - VLAN_20\n  - VLAN_20_B\ninterfaces:\n  swp1:\n    sw_port_profile: SERVERS\n",
+            "device uses the VLAN but does not carry the profile":
+                "vlan_templates:\n  - VLAN_10\ninterfaces:\n  swp1:\n    sw_port_profile: SERVERS\n",
+            "DHCP entry of another VLAN":
+                "vlan_templates:\n  - VLAN_20\ndhcp_relay:\n  - vrf: RED\n    interfaces: [vlan10]\n",
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                (self.group_all / "vlan_profiles.yaml").write_text(VLAN_PROFILES)
+                leaf = self.host("leaf1.yaml", text)
+                result = self.delete()
+                self.assertTrue(result["success"], result)
+                self.assertNotIn("VLAN_20", self.load(leaf).get("vlan_templates") or [])
+                self.assertNotIn("VLAN_20", self.load(self.group_all / "vlan_profiles.yaml")["vlan_profiles"])
+
+    def test_unreadable_host_file_does_not_block(self):
+        self.host("broken.yaml", "vlan_templates: [VLAN_20\n")
+        self.host("leaf1.yaml", "vlan_templates:\n  - VLAN_20\n")
+        self.assertTrue(self.delete()["success"])
+
+    def test_access_vlan_profile_in_use_keeps_its_refusal(self):
+        # a port on the cascade-deleted ACCESS_VLAN_<id> profile, on a device without the VLAN profile
+        self.host("leaf1.yaml", "vlan_templates:\n  - VLAN_10\ninterfaces:\n  swp1:\n    sw_port_profile: ACCESS_VLAN_20\n")
+        before = self.inventory_bytes()
+        result = self.delete()
+        self.assertEqual(result["error"], "VLAN profile VLAN_20: ACCESS_VLAN port profile(s) still in use by 1 port(s)")
+        self.assertEqual(result["in_use"], [{"device": "leaf1", "port": "swp1"}])
+        self.assertEqual(self.inventory_bytes(), before)
+
+    def group(self, name, text):
+        path = self.ansible_dir / "inventory" / "group_vars" / name
+        path.write_text(text)
+        return path
+
+    def test_device_that_may_take_the_profile_from_a_group_file_blocks(self):
+        self.group("leaf.yaml", "vlan_templates:\n  - VLAN_20\n")
+        self.host("leaf1.yaml", "interfaces:\n  swp1:\n    sw_port_profile: SERVERS\n"
+                                "dhcp_relay:\n  - vrf: RED\n    interfaces: [vlan20]\n")
+        self.host("leaf2.yaml", ON_SERVERS)
+        before = self.inventory_bytes()
+        self.assertEqual(self.delete(), {
+            "success": False,
+            "error": "Cannot delete VLAN profile VLAN_20: 2 device(s) would lose a VLAN they still use: "
+                     "leaf1 (via group_vars/leaf.yaml; 1 access port(s): swp1; dhcp_relay[0] (vlan20)); "
+                     "leaf2 (1 access port(s): swp1). "
+                     "Move the ports to another port profile and take the SVI out of the DHCP entries first.",
+            "references": [
+                {"device": "leaf1", "ports": [{"vlan": 20, "port": "swp1", "profile": "SERVERS"}],
+                 "services": ["dhcp_relay[0] (vlan20)"], "group_files": ["group_vars/leaf.yaml"]},
+                {"device": "leaf2", "ports": [{"vlan": 20, "port": "swp1", "profile": "SERVERS"}], "services": []},
+            ],
+        })
+        self.assertEqual(self.inventory_bytes(), before)
+
+    def test_group_file_does_not_block_what_it_cannot_take_away(self):
+        port = "interfaces:\n  swp1:\n    sw_port_profile: SERVERS\n"
+        cases = {
+            "device has a list of its own":
+                ("vlan_templates:\n  - VLAN_20\n", "vlan_templates:\n  - VLAN_10\n" + port),
+            "device has an empty list of its own":
+                ("vlan_templates:\n  - VLAN_20\n", "vlan_templates: []\n" + port),
+            "VLAN still defined by vlan_unique":
+                ("vlan_templates:\n  - VLAN_20\n", "vlan_unique:\n  g:\n    vlans:\n      20: {}\n" + port),
+            "VLAN still defined by another profile of the group list":
+                ("vlan_templates:\n  - VLAN_20\n  - VLAN_20_B\n", port),
+            "trunk port only":
+                ("vlan_templates:\n  - VLAN_20\n", "interfaces:\n  swp2:\n    sw_port_profile: TRUNK_10_20\n"),
+            "group list without the profile":
+                ("vlan_templates:\n  - VLAN_10\n", port),
+        }
+        for name, (group_text, host_text) in cases.items():
+            with self.subTest(case=name):
+                (self.group_all / "vlan_profiles.yaml").write_text(VLAN_PROFILES)
+                group = self.group("leaf.yml", group_text)
+                self.host("leaf1.yaml", host_text)
+                result = self.delete()
+                self.assertTrue(result["success"], result)
+                # the cascade into the group file is unchanged
+                self.assertNotIn("VLAN_20", self.load(group)["vlan_templates"])
+                self.assertEqual(result["updated_hosts"],
+                                 ["group_vars/leaf.yml"] if "VLAN_20" in group_text else [])
+
+    def test_unknown_profile_keeps_its_error(self):
+        self.host("leaf1.yaml", ON_SERVERS)
+        self.assertEqual(self.delete("VLAN_99"), {"success": False, "error": "VLAN profile VLAN_99 not found"})
+
+
+if __name__ == "__main__":
+    unittest.main()

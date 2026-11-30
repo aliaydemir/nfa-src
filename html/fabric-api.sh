@@ -1151,10 +1151,11 @@ def _profile_vlan_ids(_profile):
                 pass
     return _ids
 
-def _vlans_orphaned_by_unassign(_cfg, _vlan_profiles, _template):
+def _vlans_orphaned_by_unassign(_cfg, _vlan_profiles, _template, _all=False):
     # VLAN ids of _template that nothing else would still define on this host
-    # once ONE occurrence of it leaves vlan_templates: vlan_unique groups and
-    # the remaining templates keep an id alive.
+    # once ONE occurrence of it (every occurrence with _all, as delete-vlan
+    # removes them) leaves vlan_templates: vlan_unique groups and the
+    # remaining templates keep an id alive.
     if not hasattr(_cfg, "get") or not hasattr(_vlan_profiles, "get"):
         return set()
     _gone = _profile_vlan_ids(_vlan_profiles.get(_template))
@@ -1165,12 +1166,50 @@ def _vlans_orphaned_by_unassign(_cfg, _vlan_profiles, _template):
             _kept |= _profile_vlan_ids(_gc)
     _vt = _cfg.get("vlan_templates")
     _rest = list(_vt) if isinstance(_vt, list) else []
-    if _template in _rest:
+    if _all:
+        _rest = [_tn for _tn in _rest if _tn != _template]
+    elif _template in _rest:
         _rest.remove(_template)
     for _tn in _rest:
         if isinstance(_tn, (str, int)):
             _kept |= _profile_vlan_ids(_vlan_profiles.get(_tn))
     return _gone - _kept
+
+def _group_vlan_template_lists(_inventory_base, _yaml, _template):
+    # [(path below the inventory, vlan_templates list)] of the group_vars
+    # files whose list names _template; unreadable files are skipped
+    import os as _ros
+    _host_files = set(_iter_inventory_var_files(_inventory_base, _include_group_vars=False))
+    _out = []
+    for _p in sorted(_iter_inventory_var_files(_inventory_base)):
+        if _p in _host_files:
+            continue
+        try:
+            with open(_p, "r") as _rf:
+                _text = _rf.read()
+            # most group files are large profile files without the key
+            _cfg = _yaml.load(_text) if "vlan_templates" in _text else None
+        except Exception:
+            continue
+        _vt = _cfg.get("vlan_templates") if hasattr(_cfg, "get") else None
+        if isinstance(_vt, list) and _template in _vt:
+            _out.append((_ros.path.relpath(_p, _inventory_base), _vt))
+    return _out
+
+def _vlans_only_from_group_lists(_cfg, _vlan_profiles, _template, _group_lists):
+    # {VLAN id: [group file, ...]}: the ids of _template a host has from
+    # nothing else when it takes its vlan_templates from one of _group_lists
+    # (the result of _group_vlan_template_lists). Only a host WITHOUT a
+    # vlan_templates key can: a list of its own, even an empty one, replaces
+    # the group lists. NFA does not resolve group membership, so such a host
+    # is judged as a possible member of each file.
+    _out = {}
+    if hasattr(_cfg, "get") and "vlan_templates" not in _cfg:
+        for _gf, _gl in _group_lists:
+            _as_member = {"vlan_unique": _cfg.get("vlan_unique"), "vlan_templates": _gl}
+            for _vid in _vlans_orphaned_by_unassign(_as_member, _vlan_profiles, _template, _all=True):
+                _out.setdefault(_vid, []).append(_gf)
+    return _out
 
 def _host_vlan_users(_cfg, _port_profiles, _vids):
     # Where ONE host still uses the VLAN ids _vids, as (ports, services).
@@ -1822,8 +1861,13 @@ except:
 ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 vlan_file = os.path.join(ansible_dir, 'inventory', 'group_vars', 'all', 'vlan_profiles.yaml')
 
-start_id = data.get('start_id', 1)
-end_id = data.get('end_id', 1)
+# No default range: a request without a body (a plain GET included) must not
+# create VLAN 1
+if not isinstance(data, dict) or data.get('start_id') in (None, '') or data.get('end_id') in (None, ''):
+    print(json.dumps({'success': False, 'error': 'Start and end VLAN ID are required'}))
+    exit(0)
+start_id = data['start_id']
+end_id = data['end_id']
 profile_name = data.get('profile_name', f'VLAN_{start_id}_{end_id}_L2')
 description = data.get('description', f'L2 VLANs {start_id}-{end_id}')
 l2vni_offset = data.get('l2vni_offset', 100000)
@@ -4239,9 +4283,14 @@ if sw_port_mode == 'access':
         profile_entry['access_vlan'] = access_vlan
     else:
         profile_entry.pop('access_vlan', None)
-    profile_entry['stp_bpduguard'] = True if stp_bpduguard is None else stp_bpduguard
-    profile_entry['stp_portadminedge'] = True if stp_portadminedge is None else stp_portadminedge
-    profile_entry['stp_portautoedgedisable'] = True if stp_portautoedgedisable is None else stp_portautoedgedisable
+    # Only what was submitted is written (the modal sends a box only when the
+    # user changed it): an unchanged save adds no stp_* key and keeps the rest.
+    if stp_bpduguard is not None:
+        profile_entry['stp_bpduguard'] = stp_bpduguard
+    if stp_portadminedge is not None:
+        profile_entry['stp_portadminedge'] = stp_portadminedge
+    if stp_portautoedgedisable is not None:
+        profile_entry['stp_portautoedgedisable'] = stp_portautoedgedisable
     # Access profiles carry no trunk keys
     for k in ('trunk_untagged', 'trunk_allowed_vlan_all', 'trunk_allowed_vlan_list', 'trunk_allowed_vlan_range'):
         profile_entry.pop(k, None)
@@ -4274,13 +4323,18 @@ elif sw_port_mode == 'trunk':
             # digits of other scripts, and the role renders the text as it is
             _rng = re.fullmatch(r'([0-9]+)-([0-9]+)', _entry.strip()) if isinstance(_entry, str) else None
             if _vid is not None:
-                _allowed.append(_vid)
+                pass
             elif _rng and 1 <= int(_rng.group(1)) < int(_rng.group(2)) <= 4094:
                 # Stored as lo-hi without leading zeros
-                _allowed.append(f'{int(_rng.group(1))}-{int(_rng.group(2))}')
+                _vid = f'{int(_rng.group(1))}-{int(_rng.group(2))}'
             else:
                 print(json.dumps({'success': False, 'error': f'Invalid allowed VLAN {_entry!r} (must be 1-4094 or a range like 100-199)'}))
                 sys.exit(0)
+            # Each entry once: the role renders one bridge VLAN key per
+            # entry, and the form posts an id once per VLAN profile that
+            # defines it
+            if _vid not in _allowed:
+                _allowed.append(_vid)
     _old_allowed = profile_entry.get('trunk_allowed_vlan_list')
     profile_entry.pop('trunk_allowed_vlan_all', None)
     if trunk_allowed_vlan_all:
@@ -4748,6 +4802,61 @@ profile_data = vlan_config['vlan_profiles'][profile_name]
 if profile_data and 'vlans' in profile_data:
     vlan_ids = list(profile_data['vlans'].keys())
 
+# Refuse while a device that carries the profile still uses a VLAN that only
+# this profile defines on it (the unassign-vlan rule, for every device the
+# delete cascades to): its access ports, whatever their port profile is
+# called, and its DHCP entries would keep naming a VLAN / SVI the bridge no
+# longer has, and neither the role preflight nor nv-validate reports that.
+# The cascade also takes the profile out of a group_vars list, so a device
+# that can have the profile from such a list is judged the same way.
+_port_profiles = _load_group_all(inventory_base, yaml, 'sw_port_profiles.yaml', 'sw_port_profiles')
+_group_lists = _group_vlan_template_lists(inventory_base, yaml, profile_name)
+_still_used = []
+for _hv in _iter_inventory_var_files(inventory_base, _include_group_vars=False):
+    try:
+        with open(_hv, 'r') as _hf:
+            _hcfg = yaml.load(_hf) or {}
+    except Exception:
+        continue
+    _vt = _hcfg.get('vlan_templates') if hasattr(_hcfg, 'get') else None
+    _via = {}
+    if isinstance(_vt, list) and profile_name in _vt:
+        _orphaned = _vlans_orphaned_by_unassign(_hcfg, vlan_config['vlan_profiles'], profile_name, _all=True)
+    else:
+        _via = _vlans_only_from_group_lists(_hcfg, vlan_config['vlan_profiles'], profile_name, _group_lists)
+        _orphaned = set(_via)
+    _ports, _services = _host_vlan_users(_hcfg, _port_profiles, _orphaned)
+    if _ports or _services:
+        _still_used.append({'device': os.path.basename(_hv).rsplit('.', 1)[0],
+                            'ports': _ports, 'services': _services})
+        if _via:
+            _still_used[-1]['group_files'] = sorted(set(_gf for _gfs in _via.values() for _gf in _gfs))
+if _still_used:
+    _still_used.sort(key=lambda _u: _u['device'])
+    _labels = []
+    for _u in _still_used:
+        _parts = []
+        if 'group_files' in _u:
+            _parts.append('via ' + ', '.join(_u['group_files']))
+        if _u['ports']:
+            _parts.append(f"{len(_u['ports'])} access port(s): " + _ref_summary([_p['port'] for _p in _u['ports']], 8, ', '))
+        if _u['services']:
+            _parts.append(_ref_summary(_u['services']))
+        _labels.append(_u['device'] + ' (' + '; '.join(_parts) + ')')
+    _advice = []
+    if any(_u['ports'] for _u in _still_used):
+        _advice.append('move the ports to another port profile')
+    if any(_u['services'] for _u in _still_used):
+        _advice.append('take the SVI out of the DHCP entries')
+    _advice = ' and '.join(_advice) + ' first.'
+    print(json.dumps({
+        'success': False,
+        'error': f'Cannot delete VLAN profile {profile_name}: {len(_still_used)} device(s) would lose a VLAN they still use: '
+                 + _ref_summary(_labels, 5) + '. ' + _advice[0].upper() + _advice[1:],
+        'references': _still_used
+    }))
+    sys.exit(0)
+
 # Refuse when any port still references a cascade-deleted ACCESS_VLAN_{id}
 # profile (same guard as delete_port_profile): the templates silently skip
 # a dangling sw_port_profile ref, stripping the port's bridge stanza on the
@@ -5152,6 +5261,7 @@ try:
     existing = vlan_config['vlan_profiles'][original_name]
     existing_vlans = existing.get('vlans', {}) or {}
     l3_lock = ''
+    rename_only = False
 
     # Range / multi-VLAN profiles: vlan_id arrives null. Never build a null key
     # or compute '100000 + None'. Only a rename is supported for these.
@@ -5160,6 +5270,7 @@ try:
             print(json.dumps({'success': False, 'error': 'Range/multi-VLAN profiles are not single-VLAN editable; only rename is supported'}))
             sys.exit(0)
         profile_entry = existing
+        rename_only = True
     else:
         try:
             vlan_id = int(vlan_id)
@@ -5217,6 +5328,45 @@ try:
             _clash = _vc_subnet_conflict(_new_addrs, vrf, vlan_id, _defs)
             if _clash:
                 print(json.dumps({'success': False, 'error': _clash + '. Two VLANs cannot share a subnet in one VRF.'}))
+                sys.exit(0)
+
+        # A save that takes the SVI away: the box unticked, or ticked with no
+        # address left (the role renders an SVI only for a VLAN that has an
+        # address key). Refused while a device that carries this profile
+        # still names the SVI in a DHCP entry: the entry would keep an
+        # interface that no longer renders, and neither the render, the role
+        # preflight nor nv-validate reports that (the end state unassign-vlan
+        # refuses). A VLAN that had no SVI stays editable.
+        _had_svi = any(key in vlan_entry for key in ('ip', 'vrr_vip', 'even_ip', 'odd_ip'))
+        _keeps_svi = bool(svi_enabled and ((vrr_vip or even_ip or odd_ip) if vrr_enabled else gateway_ip))
+        if _had_svi and not _keeps_svi and not l3_lock:
+            # A device can also have the profile from a group_vars list
+            _group_lists = _group_vlan_template_lists(inventory_base, yaml, original_name)
+            _svi_users = []
+            for _h, _hcfg in _vc_hosts(ansible_dir, yaml):
+                _vt = _hcfg.get('vlan_templates')
+                _via = None
+                if not isinstance(_vt, list) or original_name not in _vt:
+                    _via = _vlans_only_from_group_lists(_hcfg, vlan_config['vlan_profiles'], original_name, _group_lists).get(vlan_id)
+                    if not _via:
+                        continue
+                _svc = _host_vlan_users(_hcfg, {}, {vlan_id})[1]
+                if _svc:
+                    _svi_users.append({'device': _h, 'services': _svc})
+                    if _via:
+                        _svi_users[-1]['group_files'] = _via
+            if _svi_users:
+                _labels = [_u['device'] + (' (via ' + ', '.join(_u['group_files']) + ') ' if 'group_files' in _u else ' ')
+                           + ', '.join(_u['services']) for _u in _svi_users]
+                print(json.dumps({
+                    'success': False,
+                    'error': (f'Cannot save VLAN {vlan_id} (profile {original_name}) without an SVI address: ' if svi_enabled
+                              else f'Cannot turn off the SVI of VLAN {vlan_id} (profile {original_name}): ')
+                             + f'interface vlan{vlan_id} is still used by ' + _ref_summary(_labels)
+                             + ('. Enter an address, or take' if svi_enabled else '. Take')
+                             + ' the SVI out of the DHCP entries first.',
+                    'references': _svi_users
+                }))
                 sys.exit(0)
 
         if l3_lock:
@@ -5326,6 +5476,13 @@ try:
     if l3_lock:
         _resp['warning'] = (f'VLAN {vlan_id} has {l3_lock} that this form cannot edit; '
                             'its SVI, VRF and VRR settings were left unchanged. '
+                            'Edit them in inventory/group_vars/all/vlan_profiles.yaml.')
+    if rename_only:
+        # The forms echo the first VLAN of such a profile, so an edit of the
+        # other fields cannot be told from that echo: say what was saved
+        _resp['rename_only'] = True
+        _resp['warning'] = (f'Only the profile name was changed. {profile_name} holds {len(existing_vlans)} VLANs; '
+                            'their description, L2VNI and SVI settings cannot be edited in this form and were left unchanged. '
                             'Edit them in inventory/group_vars/all/vlan_profiles.yaml.')
     print(json.dumps(_resp))
 
@@ -6105,6 +6262,8 @@ try:
     
     profiles = bgp_data.get('bgp_profiles', {})
     route_map_to_target = {}
+    route_map_to_targets = {}  # route_map -> every VRF that imports through it
+    route_map_sources = {}  # route_map -> {such a VRF: the VRFs it imports from}
     leaked_subnets = {}
     all_prefix_lists = {}  # Store prefix lists for second pass
     
@@ -6135,6 +6294,14 @@ try:
                         route_map = route_import.get('route_map', '')
                         if route_map and route_map not in route_map_to_target:
                             route_map_to_target[route_map] = vrf_name
+                        if route_map and vrf_name not in route_map_to_targets.setdefault(route_map, []):
+                            route_map_to_targets[route_map].append(vrf_name)
+                        if route_map:
+                            _from = route_import.get('from_vrf') or []
+                            _sources = route_map_sources.setdefault(route_map, {}).setdefault(str(vrf_name), [])
+                            for _src in (_from if isinstance(_from, list) else [_from]):
+                                if str(_src) not in _sources:
+                                    _sources.append(str(_src))
             
             # Collect prefix_lists from policies
             policies = device_data.get('policies', {})
@@ -6158,6 +6325,14 @@ try:
                 if subnet and subnet not in leaked_subnets:
                     leaked_subnets[subnet] = {
                         'target_vrf': target_vrf,
+                        # One prefix-list entry leaks to every VRF that
+                        # imports through the route-map of that name
+                        'target_vrfs': sorted(route_map_to_targets.get(pl_name) or [target_vrf], key=str),
+                        # Each of them imports from the VRFs its BGP profile
+                        # names, and profiles that import from different
+                        # VRFs can share a route-map name: the entry reaches
+                        # a target only for a subnet of one of its sources
+                        'target_sources': {_t: sorted(_s) for _t, _s in sorted((route_map_sources.get(pl_name) or {}).items())},
                         'route_map': pl_name
                     }
     

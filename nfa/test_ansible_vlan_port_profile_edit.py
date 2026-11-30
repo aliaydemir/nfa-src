@@ -3,7 +3,8 @@
 
 trunk_allowed_vlan_list holds VLAN IDs and ranges ("100-199"). A save must
 store what it was sent, refuse anything else, and leave an unchanged list as
-it is written in the file.
+it is written in the file. An entry sent twice is stored once: the role
+renders one bridge VLAN key per entry.
 """
 
 import sys
@@ -74,6 +75,16 @@ class UpdatePortProfileTest(unittest.TestCase):
         result = self.update_trunk(trunk_allowed_vlans=["060-0250", " 0300-399 "])
         self.assertTrue(result.get("success"), result)
         self.assertEqual(self.profile()["trunk_allowed_vlan_list"], ["60-250", "300-399"])
+
+    def test_an_entry_sent_twice_is_stored_once(self):
+        # the dialog offers a VLAN ID once per VLAN profile that defines it
+        result = self.update_trunk(trunk_allowed_vlans=[601, 602, 602, "602", "300-399", "0300-399"])
+        self.assertTrue(result.get("success"), result)
+        self.assertEqual(self.profile()["trunk_allowed_vlan_list"], [601, 602, "300-399"])
+
+    def test_a_repeated_entry_does_not_rewrite_an_unchanged_list(self):
+        self.assertTrue(self.update_trunk(trunk_allowed_vlans=["60-250", "60-250"]).get("success"))
+        self.assertIn("    trunk_allowed_vlan_list: [60-250]\n", self.file.read_text())
 
     def test_anything_else_is_refused_and_nothing_is_written(self):
         before = self.file.read_bytes()

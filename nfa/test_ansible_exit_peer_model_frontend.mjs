@@ -11,6 +11,8 @@ import vm from 'node:vm';
 
 const page = fs.readFileSync(new URL('../html/fabric-exit.html', import.meta.url), 'utf8');
 const script = page.match(/<script>([\s\S]*?)<\/script>/)[1];
+// Like a browser, an id the page markup does not declare is null
+const pageIds = new Set([...page.replace(/<script[\s\S]*?<\/script>/g, '').matchAll(/\bid="([^"]+)"/g)].map(m => m[1]));
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 class Element {
@@ -40,6 +42,7 @@ class Element {
 function harness(handler) {
     const elements = new Map(), calls = [];
     const element = id => {
+        if (!pageIds.has(id)) return null;
         if (!elements.has(id)) elements.set(id, new Element());
         return elements.get(id);
     };
@@ -56,6 +59,12 @@ function harness(handler) {
     vm.runInContext(script, context);
     return { context, element, calls, posts: action => calls.filter(c => c.action === action) };
 }
+
+test('the page declares every element the peer dialogs fill', () => {
+    for (const id of ['edit-shared-warning', 'edit-interface-hint', 'add-profile-hint', 'delete-shared-warning']) {
+        assert.ok(pageIds.has(id), `fabric-exit.html has no element with id="${id}"`);
+    }
+});
 
 const HINT_DEFAULT = 'Profile is determined by the VRF configuration';
 const HINT_NO_GROUP = 'BGP profile FW_ONLY has no external peer group. Add a peer group named External to it ' +

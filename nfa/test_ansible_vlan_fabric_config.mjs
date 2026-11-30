@@ -8,6 +8,8 @@ import vm from 'node:vm';
 
 const page = fs.readFileSync(new URL('../html/fabric-config.html', import.meta.url), 'utf8');
 const script = page.match(/<script>([\s\S]*?)<\/script>/)[1];
+// Like a browser, an id the page markup does not declare is null
+const pageIds = new Set([...page.replace(/<script[\s\S]*?<\/script>/g, '').matchAll(/\bid="([^"]+)"/g)].map(m => m[1]));
 
 const attr = (attrs, name) => new RegExp(`\\b${name}="([^"]*)"`).exec(attrs)?.[1];
 const kinds = {};
@@ -59,6 +61,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 function open(replies = {}) {
     const elements = new Map(), calls = [];
     const element = id => {
+        if (!pageIds.has(id)) return null;
         if (!elements.has(id)) elements.set(id, new Element(kinds[id]));
         return elements.get(id);
     };
@@ -94,6 +97,10 @@ function open(replies = {}) {
         modal: () => ({ title: element('output-modal-title').textContent, html: element('output-modal-content').innerHTML }),
     };
 }
+
+test('the page declares the element the Edit VLAN dialog fills', () => {
+    assert.ok(pageIds.has('edit-svi-locked-hint'), 'fabric-config.html has no element with id="edit-svi-locked-hint"');
+});
 
 // vlan_profiles as get-device returns it: the first VLAN flattened, the raw vlans next to it
 const flat = (vlanId, vlan, vrrEnabled) => ({

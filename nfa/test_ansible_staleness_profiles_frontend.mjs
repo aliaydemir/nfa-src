@@ -187,9 +187,9 @@ test('Edit Port Profile posts its own revision and a refused save keeps the form
     const reads = p.count('get-port-profiles');
     state.port = 'p2';
     await p.context.savePortProfile();
+    // The profile has no stp_* key and no STP box was touched: none is posted
     assert.deepEqual(p.posts('update-port-profile'), [{ original_name: 'ACCESS_100', profile_name: 'ACCESS_100',
-        description: 'servers (rack 7)', sw_port_mode: 'access', access_vlan: 100, stp_bpduguard: true,
-        stp_portadminedge: true, stp_portautoedgedisable: true, expected_revision: 'p1' }]);
+        description: 'servers (rack 7)', sw_port_mode: 'access', access_vlan: 100, expected_revision: 'p1' }]);
     assert.deepEqual(p.alerts, [conflict('sw_port_profiles.yaml').error + '\n\n' + HINT]);
     assert.equal(p.visible('edit-port-profile-modal'), true);
     assert.equal(p.element('edit-pp-description').value, 'servers (rack 7)');

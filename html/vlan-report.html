@@ -733,7 +733,7 @@
                                 <select id="vlan-leak-target-vrf">
                                     <option value="">Select VRF...</option>
                                 </select>
-                                <div class="form-hint">Subnet will be leaked to the selected VRF</div>
+                                <div class="form-hint">Subnet will be leaked to every VRF named in the selected entry</div>
                             </div>
                         </div>
                     </div>
@@ -885,7 +885,7 @@
                                 <select id="edit-vlan-leak-target-vrf">
                                     <option value="">Select VRF...</option>
                                 </select>
-                                <div class="form-hint">Subnet will be leaked to the selected VRF</div>
+                                <div class="form-hint">Subnet will be leaked to every VRF named in the selected entry</div>
                             </div>
                         </div>
                     </div>
@@ -912,6 +912,7 @@
                 <p style="color: #ccc; margin-bottom: 10px;">Are you sure you want to delete VLAN profile:</p>
                 <p style="color: #76b900; font-weight: bold; font-size: 18px; margin-bottom: 15px;" id="delete-vlan-name"></p>
                 <div id="affected-devices-list" style="margin-bottom: 15px; padding: 10px; background: rgba(0,0,0,0.2); border-radius: 6px;"></div>
+                <div id="delete-vlan-leak-note" style="display: none; color: #ffb74d; font-size: 12px; margin-bottom: 15px;"></div>
                 <p style="color: #888; font-size: 12px;">This will also remove the associated port profile</p>
             </div>
             <div class="modal-footer" style="justify-content: center; gap: 15px;">
@@ -1120,7 +1121,7 @@
         let vrfCount = 0;
         let hostVlans = [];  // host-local VLANs (host_vars vlan_unique), read-only on this page
         let availableVrfs = ['default'];
-        let leakedSubnets = {};  // subnet -> {target_vrf, route_map}
+        let leakedSubnets = {};  // subnet -> {target_vrf, target_vrfs, target_sources, route_map}
         let portProfiles = {};
         // sha256 of vlan_profiles.yaml and sw_port_profiles.yaml as the page last
         // read them, and as they were when the open edit form was filled. A save
@@ -1490,12 +1491,11 @@
                     : '-';
                 const vrfList = rows.length ? [...new Set(rows.map(r => r.vrf))] : [details.vrf];
                 const perVlan = '<span style="color: #888;" title="Expand the row for the per-VLAN values">per VLAN</span>';
-                const leakOf = d => (d.subnet !== '-' && leakedSubnets[d.subnet]) ? leakedSubnets[d.subnet].target_vrf : '';
                 const vipCell = d => d.vrrVip !== '-' ? `<span class="badge badge-orange">${escapeHtml(d.vrrVip)}</span>` : '-';
                 const ipCell = d => d.ip !== '-' ? `<span class="badge badge-blue">${escapeHtml(d.ip)}</span>` : '-';
                 const vrfCell = v => `<span class="badge ${getVrfBadgeClass(v)}">${escapeHtml(v)}</span>`;
                 const l2vniCell = d => d.l2vni !== '-' ? escapeHtml(d.l2vni) : '-';
-                const leakCell = d => leakOf(d) ? `<span class="badge ${getVrfBadgeClass(leakOf(d))}">${escapeHtml(leakOf(d))}</span>` : '-';
+                const leakCell = d => leakTargets(d).length ? leakTargets(d).map(v => `<span class="badge ${getVrfBadgeClass(v)}">${escapeHtml(v)}</span>`).join(' ') : '-';
                 const localDevices = hostVlanDevices(rows.length ? rows.map(r => r.vlanId) : [details.vlanId]);
                 
                 const vlanNameEsc = escapeHtml(vlanName);
@@ -1508,7 +1508,7 @@
                         <td>${rows.length ? (rows.some(r => r.ip !== '-') ? perVlan : '-') : ipCell(details)}</td>
                         <td>${vrfList.map(vrfCell).join(' ')}</td>
                         <td>${rows.length ? (vlanLines.length ? (vnis.length ? perVlan : '-') : vniRange) : l2vniCell(details)}</td>
-                        <td>${rows.length ? (rows.some(r => leakOf(r)) ? perVlan : '-') : leakCell(details)}</td>
+                        <td>${rows.length ? (rows.some(r => leakTargets(r).length) ? perVlan : '-') : leakCell(details)}</td>
                         <td style="color: #888;">${escapeHtml(details.description)}</td>
                         <td>
                             <span class="badge ${deviceCount > 0 ? 'badge-green' : 'badge-gray'}">
@@ -1749,6 +1749,26 @@
             }
         }
         
+        // The leak dialogs offer one entry per import route-map: a leak is a
+        // prefix-list entry named like the route-map, so it reaches every VRF
+        // that imports through it and one of them cannot be picked alone.
+        function leakTargetOptions(targets) {
+            const groups = [];
+            for (const t of targets) {
+                let group = groups.find(g => g.routeMap === t.route_map);
+                if (!group) {
+                    group = { routeMap: t.route_map, vrfs: [] };
+                    groups.push(group);
+                }
+                group.vrfs.push(t.target_vrf);
+            }
+            return groups.map(g => {
+                const names = g.vrfs.join(', ');
+                const label = g.vrfs.length > 1 ? `${names} (all import through route-map ${g.routeMap})` : names;
+                return `<option value="${escapeHtml(names)}" data-routemap="${escapeHtml(g.routeMap)}">${escapeHtml(label)}</option>`;
+            }).join('');
+        }
+
         let leakingMap = {};
         
         async function loadLeakingTargets() {
@@ -1765,9 +1785,7 @@
                     const targets = leakingMap[selectedVrf] || [];
                     
                     select.innerHTML = '<option value="">Select VRF...</option>';
-                    targets.forEach(t => {
-                        select.innerHTML += `<option value="${escapeHtml(t.target_vrf)}" data-routemap="${escapeHtml(t.route_map)}">${escapeHtml(t.target_vrf)}</option>`;
-                    });
+                    select.innerHTML += leakTargetOptions(targets);
 
                     if (targets.length === 0) {
                         select.innerHTML = '<option value="">No leaking configured for this VRF</option>';
@@ -2060,11 +2078,19 @@
             
             const details = getVlanDetails(vp);
             
+            // The form edits one VLAN. A profile without a single VLAN ID (it
+            // holds several) posts vlan_id null, and update-vlan only renames
+            // such a profile: nothing of its first VLAN is offered for editing.
+            const vlanCount = (vp.vlans && typeof vp.vlans === 'object') ? Object.keys(vp.vlans).length : 0;
+            const nameOnly = !/^\d+$/.test(String(details.vlanId));
+
             document.getElementById('edit-vlan-original-name').value = vlanName;
             document.getElementById('edit-vlan-profile-name').value = vlanName;
             document.getElementById('edit-vlan-id').value = details.vlanId;
-            document.getElementById('edit-vlan-description').value = details.description !== '-' ? details.description : '';
-            document.getElementById('edit-vlan-l2vni').value = details.l2vni !== '-' ? details.l2vni : '';
+            document.getElementById('edit-vlan-description').value = (!nameOnly && details.description !== '-') ? details.description : '';
+            document.getElementById('edit-vlan-l2vni').value = (!nameOnly && details.l2vni !== '-') ? details.l2vni : '';
+            document.getElementById('edit-vlan-description').disabled = nameOnly;
+            document.getElementById('edit-vlan-l2vni').disabled = nameOnly;
             
             let hasSvi = false;
             let hasVrr = false;
@@ -2076,7 +2102,7 @@
             let gatewayIp = '';
             let hiddenV6Keys = [];
             
-            if (vp.vlans && typeof vp.vlans === 'object') {
+            if (!nameOnly && vp.vlans && typeof vp.vlans === 'object') {
                 const vlanIds = Object.keys(vp.vlans);
                 if (vlanIds.length > 0) {
                     const vlanInfo = vp.vlans[vlanIds[0]];
@@ -2101,35 +2127,40 @@
                 }
             }
             
+            // The dialog is reused: every control is set from the VLAN being
+            // opened, also those of the SVI / VRR branch it does not use, so
+            // none keeps the value of the VLAN opened before.
             document.getElementById('edit-vlan-svi-enabled').checked = hasSvi;
+            document.getElementById('edit-vlan-vrr-enabled').checked = hasVrr;
+            document.getElementById('edit-vlan-gateway-ip').value = gatewayIp;
+            document.getElementById('edit-vlan-vrr-vip').value = vrrVip;
+            document.getElementById('edit-vlan-even-ip').value = evenIp;
+            document.getElementById('edit-vlan-odd-ip').value = oddIp;
+            document.getElementById('edit-vlan-vrr-vmac').value = vrrVmac;
             if (hasSvi) {
                 document.getElementById('edit-svi-fields').classList.add('visible');
+                // Only for an SVI: the select was just rebuilt and shows its
+                // first option, which a VRF name it does not list would blank
                 document.getElementById('edit-vlan-vrf').value = vrf;
-                document.getElementById('edit-vlan-vrr-enabled').checked = hasVrr;
-                
-                if (hasVrr) {
-                    document.getElementById('edit-vrr-fields').classList.add('visible');
-                    document.getElementById('edit-single-ip-field').style.display = 'none';
-                    document.getElementById('edit-vlan-vrr-vip').value = vrrVip;
-                    document.getElementById('edit-vlan-even-ip').value = evenIp;
-                    document.getElementById('edit-vlan-odd-ip').value = oddIp;
-                    document.getElementById('edit-vlan-vrr-vmac').value = vrrVmac;
-                } else {
-                    document.getElementById('edit-vrr-fields').classList.remove('visible');
-                    document.getElementById('edit-single-ip-field').style.display = 'block';
-                    document.getElementById('edit-vlan-gateway-ip').value = gatewayIp;
-                    document.getElementById('edit-vlan-vrr-vmac').value = '';
-                }
             } else {
                 document.getElementById('edit-svi-fields').classList.remove('visible');
+            }
+            if (hasVrr) {
+                document.getElementById('edit-vrr-fields').classList.add('visible');
+                document.getElementById('edit-single-ip-field').style.display = 'none';
+            } else {
+                document.getElementById('edit-vrr-fields').classList.remove('visible');
+                document.getElementById('edit-single-ip-field').style.display = 'block';
             }
             
             // The form has no IPv6 fields: such an SVI is shown as present but not editable
             const sviLocked = hiddenV6Keys.length > 0;
             const sviLockedHint = document.getElementById('edit-svi-locked-hint');
-            document.getElementById('edit-vlan-svi-enabled').disabled = sviLocked;
-            sviLockedHint.style.display = sviLocked ? 'block' : 'none';
-            sviLockedHint.textContent = sviLocked
+            document.getElementById('edit-vlan-svi-enabled').disabled = sviLocked || nameOnly;
+            sviLockedHint.style.display = (sviLocked || nameOnly) ? 'block' : 'none';
+            sviLockedHint.textContent = nameOnly
+                ? `This profile holds ${vlanCount} VLANs (${details.vlanId}). Only the profile name can be changed here; edit its VLANs in inventory/group_vars/all/vlan_profiles.yaml.`
+                : sviLocked
                 ? `This VLAN has IPv6 SVI settings (${hiddenV6Keys.join(', ')}) that this form cannot edit. Its SVI, VRF and VRR settings are kept as they are; only the profile name, description and L2VNI can be changed here.`
                 : '';
             if (sviLocked) {
@@ -2141,7 +2172,8 @@
             const leakCheckbox = document.getElementById('edit-vlan-leaking-enabled');
             const leakSelect = document.getElementById('edit-vlan-leak-target-vrf');
             const leakLockedHint = document.getElementById('edit-leaking-locked-hint');
-            if (editDetails.subnet !== '-' && leakedSubnets[editDetails.subnet]) {
+            // Leaked as the Leak To column shows it: into at least one VRF
+            if (leakTargets(editDetails).length) {
                 const leakInfo = leakedSubnets[editDetails.subnet];
                 leakCheckbox.checked = true;
                 // This page has no remove-leak flow (Fabric Config removes a leak
@@ -2156,7 +2188,7 @@
                 loadEditLeakingTargets().then(() => {
                     const select = document.getElementById('edit-vlan-leak-target-vrf');
                     for (let opt of select.options) {
-                        if (opt.value === leakInfo.target_vrf) {
+                        if (opt.dataset.routemap === leakInfo.route_map) {
                             opt.selected = true;
                             break;
                         }
@@ -2164,8 +2196,8 @@
                 });
             } else {
                 leakCheckbox.checked = false;
-                leakCheckbox.disabled = false;
-                leakSelect.disabled = false;
+                leakCheckbox.disabled = nameOnly;
+                leakSelect.disabled = nameOnly;
                 leakLockedHint.style.display = 'none';
                 document.getElementById('edit-leaking-fields').classList.remove('visible');
             }
@@ -2227,9 +2259,7 @@
                     const targets = data.leaking_map[selectedVrf] || [];
                     
                     select.innerHTML = '<option value="">Select VRF...</option>';
-                    targets.forEach(t => {
-                        select.innerHTML += `<option value="${escapeHtml(t.target_vrf)}" data-routemap="${escapeHtml(t.route_map)}">${escapeHtml(t.target_vrf)}</option>`;
-                    });
+                    select.innerHTML += leakTargetOptions(targets);
 
                     if (targets.length === 0) {
                         select.innerHTML = '<option value="">No leaking configured for this VRF</option>';
@@ -2375,11 +2405,50 @@
         // Delete VLAN functions
         let deletingVlanName = '';
         
+        // The VRFs the leak of a VLAN's subnet reaches ([] without a leak). A
+        // leak is one prefix-list entry named like an import route-map, so it
+        // reaches every VRF that imports through that route-map (target_vrfs)
+        // from the VRF of the VLAN (target_sources: target VRF -> the VRFs it
+        // imports from). BGP profiles that import from different VRFs can
+        // share a route-map name, and the entry does not leak into all of
+        // those. A reply without target_sources names every VRF of the
+        // route-map, one without target_vrfs the first.
+        function leakTargets(d) {
+            const leak = d.subnet !== '-' ? leakedSubnets[d.subnet] : null;
+            if (!leak) return [];
+            const targets = (leak.target_vrfs && leak.target_vrfs.length) ? leak.target_vrfs : [leak.target_vrf];
+            const sources = leak.target_sources;
+            return sources ? targets.filter(v => (sources[v] || []).includes(d.vrf)) : targets;
+        }
+
+        // The leaks the subnets of a VLAN profile have, as the Leak To column shows them
+        function leaksOfProfile(vlanName) {
+            const vp = vlanProfiles[vlanName];
+            if (!vp) return [];
+            const details = getVlanDetails(vp);
+            return (details.vlanCount > 1 ? getVlanRows(vp) : [details])
+                .filter(d => leakTargets(d).length)
+                .map(d => ({ subnet: d.subnet, routeMap: leakedSubnets[d.subnet].route_map, targets: leakTargets(d).join(', ') }));
+        }
+
         function confirmDeleteVlan(vlanName) {
             deletingVlanName = vlanName;
             document.getElementById('delete-vlan-name').textContent = vlanName;
             
             const devices = vlanDeviceMap[vlanName] || [];
+            // delete-vlan leaves the prefix-list entry of a leaked subnet in place.
+            // Fabric Config lists a VLAN for editing only on a device that carries it.
+            const leaks = leaksOfProfile(vlanName);
+            const leakNote = document.getElementById('delete-vlan-leak-note');
+            leakNote.style.display = leaks.length ? 'block' : 'none';
+            leakNote.textContent = leaks.length
+                ? leaks.map(l => `Subnet ${l.subnet} of this VLAN profile is leaked to ${l.targets} (prefix-list ${l.routeMap}).`).join(' ') +
+                    ' Deleting the profile does not remove a leak. ' + (devices.length
+                        ? 'To remove it first, cancel and untick "Add Subnet to Leaking" for this VLAN in Fabric Config.'
+                        : 'To remove it first, cancel, assign the profile to a device and untick "Add Subnet to Leaking" for this VLAN in Fabric Config; ' +
+                            'otherwise remove the entry from the device policies by hand after the delete.')
+                : '';
+
             const affectedDiv = document.getElementById('affected-devices-list');
             if (devices.length > 0) {
                 affectedDiv.innerHTML = `
@@ -2403,6 +2472,8 @@
         async function confirmDelete() {
             if (!deletingVlanName) return;
             
+            // Read before the request: the reload after it no longer has the profile
+            const leaks = leaksOfProfile(deletingVlanName);
             const deleteBtn = document.getElementById('btn-confirm-delete');
             deleteBtn.disabled = true;
             deleteBtn.textContent = 'Deleting...';
@@ -2418,7 +2489,12 @@
                 
                 if (result.success) {
                     closeDeleteModal();
-                    alert('VLAN deleted successfully! Run Deploy to apply changes.');
+                    alert('VLAN deleted successfully! Run Deploy to apply changes.' +
+                        (leaks.length
+                            ? '\nNote: leaking was not removed. ' +
+                                leaks.map(l => `Subnet ${l.subnet} is still in prefix-list ${l.routeMap} (leaked to ${l.targets}).`).join(' ') +
+                                ' Remove such an entry from the device policies by hand, or it applies again when the subnet is reused.'
+                            : ''));
                     await loadData();
                 } else {
                     alert('Error: ' + (result.error || 'Unknown error'));
@@ -2555,7 +2631,14 @@
                 // STP settings (show for all modes if defined)
                 const bpduGuard = profile.stp_bpduguard ? checkIcon : dashIcon;
                 const adminEdge = profile.stp_portadminedge ? checkIcon : dashIcon;
-                const autoEdge = profile.stp_portautoedgedisable ? checkIcon : dashIcon;
+                // As roles/nvue_yaml renders it (swp_ports.j2, bonding_ports.j2):
+                // stp_portautoedge wins -> 'auto-edge: enabled', else
+                // stp_portautoedgedisable -> 'auto-edge: disabled', else nothing
+                const autoEdge = profile.stp_portautoedge
+                    ? checkIcon
+                    : (profile.stp_portautoedgedisable
+                        ? '<span style="color: #ffb74d; font-size: 11px;" title="auto-edge: disabled">OFF</span>'
+                        : dashIcon);
                 
                 const nameEsc = escapeHtml(name);
                 html += `
@@ -2748,12 +2831,19 @@
             document.getElementById('edit-pp-access-fields').style.display = mode === 'access' ? 'block' : 'none';
             document.getElementById('edit-pp-trunk-fields').style.display = mode === 'trunk' ? 'block' : 'none';
             
+            // The dialog is reused, so the controls of the mode this profile
+            // does not use are set as well. The STP boxes show what is stored,
+            // as the table does: a missing key is off (the role renders it
+            // like false). Allow All starts unticked with the VLAN list shown.
+            document.getElementById('edit-pp-stp-bpduguard').checked = !!profile.stp_bpduguard;
+            document.getElementById('edit-pp-stp-portadminedge').checked = !!profile.stp_portadminedge;
+            document.getElementById('edit-pp-trunk-all').checked = false;
+            document.getElementById('edit-pp-trunk-vlans-group').style.display = 'block';
+
             if (mode === 'access') {
                 const accessSelect = document.getElementById('edit-pp-access-vlan');
                 if (profile.access_vlan) ensureVlanOption(accessSelect, profile.access_vlan);
                 accessSelect.value = profile.access_vlan || '';
-                document.getElementById('edit-pp-stp-bpduguard').checked = profile.stp_bpduguard !== false;
-                document.getElementById('edit-pp-stp-portadminedge').checked = profile.stp_portadminedge !== false;
             } else {
                 // Native/Untagged VLAN (check both field names)
                 const nativeVlan = profile.native_vlan || profile.trunk_untagged || '';
@@ -2847,9 +2937,13 @@
                     return;
                 }
                 data.access_vlan = vlanFieldValue(accessVlan);
-                data.stp_bpduguard = document.getElementById('edit-pp-stp-bpduguard').checked;
-                data.stp_portadminedge = document.getElementById('edit-pp-stp-portadminedge').checked;
-                data.stp_portautoedgedisable = true;
+                // Only a box the user changed is sent, and stp_portautoedgedisable
+                // (no control here) never: an unchanged save adds no stp_* key.
+                const stored = portProfiles[originalName] || {};
+                const bpduGuard = document.getElementById('edit-pp-stp-bpduguard').checked;
+                const adminEdge = document.getElementById('edit-pp-stp-portadminedge').checked;
+                if (bpduGuard !== !!stored.stp_bpduguard) data.stp_bpduguard = bpduGuard;
+                if (adminEdge !== !!stored.stp_portadminedge) data.stp_portadminedge = adminEdge;
             } else {
                 const nativeVlan = document.getElementById('edit-pp-native-vlan').value;
                 if (nativeVlan) {
@@ -2860,7 +2954,9 @@
                 if (trunkAll) {
                     data.trunk_allowed_vlan_all = true;
                 } else {
-                    const trunkVlans = Array.from(document.getElementById('edit-pp-trunk-vlans').selectedOptions).map(o => vlanFieldValue(o.value));
+                    // Each VLAN once: the list offers an ID once per VLAN profile
+                    // that defines it, and opening the dialog selects all of them
+                    const trunkVlans = [...new Set(Array.from(document.getElementById('edit-pp-trunk-vlans').selectedOptions).map(o => vlanFieldValue(o.value)))];
                     if (trunkVlans.length === 0) {
                         alert('Please select at least one VLAN for trunk');
                         return;

@@ -309,7 +309,14 @@ class Ipv4EditsTest(UpdateVlanTest):
         self.assertEqual(self.file.read_bytes(), before)
         result = self.post("TWO_VLANS", None, profile_name="TWO_RENAMED", l2vni=None)
         self.assertTrue(result.get("success"), result)
-        self.assertNotIn("warning", result)
+        # The forms post the first VLAN of the profile along with the new
+        # name, and none of that is saved: the result says so
+        self.assertIs(result.get("rename_only"), True)
+        self.assertEqual(
+            result.get("warning"),
+            "Only the profile name was changed. TWO_RENAMED holds 2 VLANs; their description, "
+            "L2VNI and SVI settings cannot be edited in this form and were left unchanged. "
+            "Edit them in inventory/group_vars/all/vlan_profiles.yaml.")
         self.assertEqual(self.profiles()["TWO_RENAMED"], self.before["TWO_VLANS"])
 
 

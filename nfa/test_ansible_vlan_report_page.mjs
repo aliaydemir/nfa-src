@@ -8,6 +8,8 @@ import vm from 'node:vm';
 
 const page = fs.readFileSync(new URL('../html/vlan-report.html', import.meta.url), 'utf8');
 const script = page.match(/<script>([\s\S]*?)<\/script>/)[1];
+// Like a browser, an id the page markup does not declare is null
+const pageIds = new Set([...page.replace(/<script[\s\S]*?<\/script>/g, '').matchAll(/\bid="([^"]+)"/g)].map(m => m[1]));
 
 const decode = text => text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'").replace(/&amp;/g, '&');
@@ -68,6 +70,7 @@ function open(replies = {}) {
     const elements = new Map(), alerts = [], calls = [];
     let checkedDevices = [];
     const element = id => {
+        if (!pageIds.has(id)) return null;
         if (!elements.has(id)) elements.set(id, new Element(controls[id]));
         return elements.get(id);
     };
@@ -108,6 +111,12 @@ function open(replies = {}) {
 }
 
 const optionValues = select => select.options.map(o => o.value);
+
+test('the page declares every element the dialogs fill', () => {
+    for (const id of ['edit-svi-locked-hint', 'edit-leaking-locked-hint', 'delete-vlan-leak-note']) {
+        assert.ok(pageIds.has(id), `vlan-report.html has no element with id="${id}"`);
+    }
+});
 
 // ---------------------------------------------------------------------------
 // VRF list of the Create VLAN dialog

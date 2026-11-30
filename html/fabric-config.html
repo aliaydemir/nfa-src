@@ -3924,7 +3924,11 @@
                 const data = await response.json();
                 
                 if (data.success && data.profiles.length > 0) {
-                    select.innerHTML = data.profiles.map(p => 
+                    // Without an OVERLAY_LEAF profile the first option would be
+                    // selected unseen, so the list opens on an empty choice
+                    const placeholder = data.profiles.some(p => p.name === 'OVERLAY_LEAF')
+                        ? '' : '<option value="">Select BGP profile...</option>';
+                    select.innerHTML = placeholder + data.profiles.map(p =>
                         `<option value="${p.name}" ${p.name === 'OVERLAY_LEAF' ? 'selected' : ''}>${p.name}</option>`
                     ).join('');
                 } else {
@@ -4019,6 +4023,11 @@
                 return;
             }
             
+            if (!leakingEnabled && !document.getElementById('vrf-bgp-profile').value) {
+                showAlert('Please select a BGP profile');
+                return;
+            }
+
             if (customLoopback && !loopbackIp) {
                 showAlert('Please enter a loopback IP address with mask (e.g., 10.10.10.1/32)');
                 return;
@@ -4062,10 +4071,10 @@
                     
                     if (result.leaking_configured) {
                         message += `<div style="color: #4fc3f7; margin-bottom: 10px;">✓ Route leaking configured:</div>`;
-                        message += `<div style="color: #888; margin-left: 15px; margin-bottom: 5px;">• New VRF uses profile: <strong>${result.tenant_profile}</strong></div>`;
-                        message += `<div style="color: #888; margin-left: 15px; margin-bottom: 10px;">• Updated <strong>${result.shared_profile}</strong> to import from ${vrfName}</div>`;
+                        message += `<div style="color: #888; margin-left: 15px; margin-bottom: 5px;">• New VRF uses profile: <strong>${escapeHtml(String(result.tenant_profile))}</strong></div>`;
+                        message += `<div style="color: #888; margin-left: 15px; margin-bottom: 10px;">• Updated <strong>${escapeHtml(String(result.shared_profile))}</strong> to import from ${vrfName}</div>`;
                     } else if (result.warning) {
-                        message += `<div style="color: #ff9800; margin-bottom: 10px;">⚠ ${result.warning}</div>`;
+                        message += `<div style="color: #ff9800; margin-bottom: 10px;">⚠ ${escapeHtml(result.warning)}</div>`;
                     }
                     
                     message += `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`;
@@ -4076,7 +4085,9 @@
                     }
                     showOutputModal('VRF Created', message, 'success', true);
                 } else {
-                    showAlert('Error: ' + (result.error || 'Unknown error'));
+                    // The refusals quote VRF names read from inventory files,
+                    // and showAlert puts its text into innerHTML
+                    showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));
                 }
             } catch (e) {
                 showAlert('Error: ' + e.message);
@@ -5752,7 +5763,7 @@ Without bonds, the EVPN Multihoming configuration will be incomplete.
                         <select id="vrf-bgp-profile" style="width: 100%; padding: 10px 12px; background: #1e1e1e; border: 1px solid #404040; border-radius: 4px; color: #fff; font-size: 14px;">
                             <option value="">Loading...</option>
                         </select>
-                        <div class="form-hint" id="vrf-profile-hint">Overlay BGP profiles (VxLAN_UNDERLAY* excluded)</div>
+                        <div class="form-hint" id="vrf-profile-hint">Profiles with UNDERLAY in the name are hidden</div>
                     </div>
                     
                 </form>

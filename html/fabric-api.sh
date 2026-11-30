@@ -91,6 +91,10 @@ def _v_name(_val):
     import re as _vre
     return bool(_vre.match(r"^[A-Za-z0-9_.-]+$", str(_val)))
 
+def _v_reserved_vrf(_val):
+    # VRFs that Cumulus Linux owns; the role treats both as built in
+    return str(_val) in ("mgmt", "default")
+
 def _v_mac(_val):
     import re as _vre
     return isinstance(_val, str) and bool(_vre.fullmatch(r"([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", _val))
@@ -319,7 +323,162 @@ def _find_leak_profiles(_profiles, _leak_from_vrf):
                 _tenant = _pn
         else:
             _shared.append(_pn)
-    return _tenant, _shared'
+    return _tenant, _shared
+
+def _load_inventory_yaml(_p):
+    # Read-only PyYAML load, as in get_vrf_report, that also takes the tags
+    # Ansible adds (!vault, !unsafe). The plain safe loader rejects a file
+    # with such a value as a whole, which would hide its VRFs from the
+    # checks below although the role and the write path read it.
+    import yaml as _ryaml
+    class _Loader(getattr(_ryaml, "CSafeLoader", _ryaml.SafeLoader)):
+        pass
+    def _any_tag(_ld, _suffix, _node):
+        if isinstance(_node, _ryaml.MappingNode):
+            return _ld.construct_mapping(_node, deep=True)
+        if isinstance(_node, _ryaml.SequenceNode):
+            return _ld.construct_sequence(_node, deep=True)
+        return _ld.construct_scalar(_node)
+    _Loader.add_multi_constructor("!", _any_tag)
+    with open(_p, "r") as _rf:
+        return _ryaml.load(_rf, Loader=_Loader) or {}
+
+def _scan_l3vni_conflicts(_inventory_base, _vrf_name, _l3vni):
+    # A VRF has one L3VNI in the whole inventory (host_vars and group_vars)
+    # and no two VRFs share one. Returns (_dup, _mismatch, _unread): _dup maps
+    # every other VRF that uses _l3vni to where it is defined, _mismatch maps
+    # every other L3VNI of _vrf_name to where it is defined, _unread lists the
+    # files that could not be read, whose VRFs are therefore unknown.
+    import os as _ros
+    _dup = {}
+    _mismatch = {}
+    _unread = []
+    for _p in _iter_inventory_var_files(_inventory_base):
+        # A host_vars file stands for its device. Any other file is named by
+        # its path: its stem would read like a device that does not exist.
+        _rel = _ros.path.relpath(_p, _inventory_base)
+        _dev = _ros.path.basename(_p).rsplit(".", 1)[0] if _ros.path.dirname(_rel) == "host_vars" else _rel
+        try:
+            _cfg = _load_inventory_yaml(_p)
+        except Exception:
+            _unread.append(_rel)
+            continue
+        _vrfs = _cfg.get("vrfs") if hasattr(_cfg, "get") else None
+        if not hasattr(_vrfs, "items"):
+            continue
+        for _vn, _vc in _vrfs.items():
+            if not hasattr(_vc, "get") or _vc.get("l3vni") is None:
+                continue
+            _vni = str(_vc.get("l3vni")).strip()
+            if str(_vn) == str(_vrf_name):
+                if _vni != str(_l3vni):
+                    _mismatch.setdefault(_vni, []).append(_dev)
+            elif _vni == str(_l3vni):
+                _dup.setdefault(str(_vn), []).append(_dev)
+    return _dup, _mismatch, _unread
+
+def _fmt_devices(_devs, _max=5):
+    _devs = sorted(set(str(_d) for _d in _devs))
+    _more = len(_devs) - _max
+    return ", ".join(_devs[:_max]) + (" (+{} more)".format(_more) if _more > 0 else "")
+
+def _l3vni_conflict_error(_inventory_base, _vrf_name, _l3vni):
+    # Error text for create_vrf and create_vrf_bulk, None when there is no conflict
+    _dup, _mismatch, _unread = _scan_l3vni_conflicts(_inventory_base, _vrf_name, _l3vni)
+    if _mismatch:
+        _vni = sorted(_mismatch)[0]
+        return "VRF {} already exists with L3VNI {} on {}; use that L3VNI, or assign the existing VRF to the device instead".format(_vrf_name, _vni, _fmt_devices(_mismatch[_vni]))
+    if _dup:
+        _other = sorted(_dup)[0]
+        return "L3VNI {} is already used by VRF {} on {}; each VRF needs its own L3VNI".format(_l3vni, _other, _fmt_devices(_dup[_other]))
+    if _unread:
+        # A file that was not checked may hold the conflict
+        return "Cannot check that L3VNI {} is free: {} could not be read as YAML; fix the file first".format(_l3vni, _fmt_devices(_unread))
+    return None
+
+def _load_group_vxlan_int(_inventory_base):
+    # Group-level VRF to L3VNI VLAN mappings (top-level vxlan_int). Any
+    # group_vars file can carry one, and for a host Ansible lets a single one
+    # win as a whole. NFA resolves neither group membership nor group
+    # precedence, so the VLAN of a VRF is known only when every mapping that
+    # may apply names the same one. Returns (_agreed, _unsure): VRF to VLAN,
+    # and the VRFs whose VLAN depends on which mapping wins.
+    import os as _ros
+    _group_dir = _ros.path.join(_inventory_base, "group_vars")
+    _maps = []
+    _for_all = False
+    for _p in _iter_inventory_var_files(_inventory_base):
+        _rel = _ros.path.relpath(_p, _group_dir)
+        if _rel.startswith(_ros.pardir):
+            continue
+        _cfg = _load_inventory_yaml(_p)
+        _map = _cfg.get("vxlan_int") if hasattr(_cfg, "get") else None
+        if hasattr(_map, "items"):
+            _maps.append(dict((str(_k), _v) for _k, _v in _map.items()))
+            _for_all = _for_all or _rel.split(_ros.sep)[0] in ("all", "all.yaml", "all.yml")
+    if _maps and not _for_all:
+        # No mapping reaches every host, so none at all may apply to one
+        _maps.append({})
+    _agreed = {}
+    _unsure = set()
+    for _map in _maps:
+        for _name, _gvlan in _map.items():
+            if len(set(str(_m.get(_name)) for _m in _maps)) > 1:
+                _unsure.add(_name)
+            elif _gvlan is not None:
+                _agreed[_name] = _gvlan
+    return _agreed, _unsure
+
+def _pin_l3vni_vlan(_host_data, _group, _vrf_name, _vlan):
+    # The role renders the L3VNI VLAN of a VRF only from the top-level
+    # vxlan_int mapping, so that is where the VLAN of a new VRF is recorded.
+    # _group is the result of _load_group_vxlan_int, _vlan is None when the
+    # form was left empty. Returns an error text, and leaves the host data
+    # alone, when the mapping cannot be written safely.
+    _agreed, _unsure = _group
+    _host_vrfs = _host_data.get("vrfs")
+    _present = set(str(_k) for _k in _host_vrfs) if hasattr(_host_vrfs, "keys") else set()
+    _host_map = _host_data.get("vxlan_int")
+    _what = "VLAN {}".format(_vlan)
+    if _vlan is None:
+        # Nothing asked for: the VRF takes what the group mapping gives it.
+        # A host with a mapping of its own never sees the group one, so the
+        # group entry is copied there and one request renders the same VLAN
+        # on all its devices. Without a group entry, an entry left behind by
+        # an earlier VRF of this name is removed instead of coming back.
+        if "vxlan_int" not in _host_data:
+            return None
+        _vlan = _agreed.get(str(_vrf_name))
+        if _vlan is None:
+            if hasattr(_host_map, "pop"):
+                _host_map.pop(_vrf_name, None)
+            return None
+        _what = "VLAN {} of the group vxlan_int mapping".format(_vlan)
+    if not hasattr(_host_map, "items"):
+        _host_map = {}
+        if "vxlan_int" not in _host_data:
+            # A host-level mapping replaces the group-level one as a whole:
+            # carry over the group entries of the VRFs this host has, so
+            # they keep rendering. That needs their VLAN to be known.
+            _open = sorted(_present & _unsure)
+            if _open:
+                return "Cannot tell which L3VNI VLAN VRF {} has on this device: the vxlan_int mappings in group_vars differ or apply to some groups only, and a vxlan_int mapping on the device would replace them. Add vxlan_int to the host_vars of the device by hand first, or create the VRF without a VLAN".format(", ".join(_open))
+            for _gv, _gvlan in _agreed.items():
+                if _gv in _present:
+                    _host_map[_gv] = _gvlan
+    # The role renders the mapping only for the VRFs the device has, so only
+    # those can clash. Delete and unassign leave the entry of their VRF
+    # behind: such an entry with the wanted VLAN is dropped, as it would
+    # clash the day that VRF comes back.
+    _same = [_k for _k, _v in _host_map.items() if str(_k) != str(_vrf_name) and str(_v) == str(_vlan)]
+    _clash = sorted(str(_k) for _k in _same if str(_k) in _present)
+    if _clash:
+        return "{} is already the L3VNI VLAN of VRF {}".format(_what, ", ".join(_clash))
+    for _k in _same:
+        del _host_map[_k]
+    _host_map[_vrf_name] = _vlan
+    _host_data["vxlan_int"] = _host_map
+    return None'
 # Shared device-name pattern for the telemetry actions below (same charset as
 # the download-file/start-clsupport/start-live-capture validators).
 NFA_DEVICE_NAME_RE='[A-Za-z0-9][A-Za-z0-9_.()-]{0,252}'
@@ -940,7 +1099,7 @@ except Exception as e:
 PYTHON
 }
 
-# Get BGP profiles (filtered - exclude VxLAN_UNDERLAY*)
+# Get BGP profiles (filtered - exclude names containing UNDERLAY)
 # ==================== VRF MANAGEMENT ====================
 
 # Get available VRFs from all devices
@@ -1044,6 +1203,10 @@ if not re.match(r'^[A-Za-z0-9_.-]+$', str(vrf_name)):
     print(json.dumps({'success': False, 'error': 'Invalid VRF name (allowed: letters, digits, _ . -)'}))
     sys.exit(0)
 
+if _v_reserved_vrf(vrf_name):
+    print(json.dumps({'success': False, 'error': f"VRF name '{vrf_name}' is reserved (built-in Cumulus Linux VRF); choose another name"}))
+    sys.exit(0)
+
 if not re.match(r'^[A-Za-z0-9_.-]+$', str(device)):
     print(json.dumps({'success': False, 'error': 'Invalid device name'}))
     sys.exit(0)
@@ -1063,9 +1226,13 @@ if bgp_asn:
         print(json.dumps({'success': False, 'error': 'Invalid BGP ASN (must be 1-4294967295)'}))
         sys.exit(0)
 
-if vxlan_int and not _v_name(vxlan_int):
-    print(json.dumps({'success': False, 'error': 'Invalid VXLAN interface name'}))
-    sys.exit(0)
+if vxlan_int in (None, ''):
+    vxlan_int = None
+else:
+    vxlan_int = _v_int_range(vxlan_int, 1, 4094)
+    if vxlan_int is None:
+        print(json.dumps({'success': False, 'error': 'Invalid VXLAN Interface VLAN (must be 1-4094)'}))
+        sys.exit(0)
 
 _unknown = _v_unknown_devices([device])
 if _unknown:
@@ -1093,6 +1260,16 @@ if 'vrfs' not in host_data:
 # Check if VRF already exists
 if vrf_name in host_data['vrfs']:
     print(json.dumps({'success': False, 'error': f'VRF {vrf_name} already exists on this device'}))
+    sys.exit(0)
+
+_l3vni_error = _l3vni_conflict_error(os.path.join(ansible_dir, 'inventory'), vrf_name, l3vni)
+if _l3vni_error:
+    print(json.dumps({'success': False, 'error': _l3vni_error}))
+    sys.exit(0)
+
+_vlan_error = _pin_l3vni_vlan(host_data, _load_group_vxlan_int(os.path.join(ansible_dir, 'inventory')), vrf_name, vxlan_int)
+if _vlan_error:
+    print(json.dumps({'success': False, 'error': _vlan_error}))
     sys.exit(0)
 
 # If leaking is enabled, find the appropriate profiles
@@ -1140,13 +1317,22 @@ if leaking_enabled and leak_from_vrf:
         print(json.dumps({'success': False, 'error': f'Failed to configure leaking: {str(e)}'}))
         sys.exit(0)
 
+# A profile name that is not defined only fails later, in the role preflight
+if bgp_profile and os.path.exists(bgp_profiles_file):
+    with open(bgp_profiles_file, 'r') as f:
+        _bgp_cfg = yaml.load(f) or {}
+    _known_profiles = _bgp_cfg.get('bgp_profiles') if hasattr(_bgp_cfg, 'get') else None
+    if not isinstance(bgp_profile, str) or not hasattr(_known_profiles, 'get') or bgp_profile not in _known_profiles:
+        print(json.dumps({'success': False, 'error': f"BGP profile '{bgp_profile}' is not defined in bgp_profiles.yaml"}))
+        sys.exit(0)
+
 # Create VRF entry
 vrf_entry = {
     'l3vni': l3vni,
     'lo': '{{ lo_ip }}'
 }
 
-if vxlan_int:
+if vxlan_int is not None:
     vrf_entry['vxlan_int'] = vxlan_int
 
 if bgp_asn or bgp_profile:
@@ -1226,6 +1412,10 @@ if not re.match(r'^[A-Za-z0-9_.-]+$', str(vrf_name)):
     print(json.dumps({'success': False, 'error': 'Invalid VRF name (allowed: letters, digits, _ . -)'}))
     sys.exit(0)
 
+if _v_reserved_vrf(vrf_name):
+    print(json.dumps({'success': False, 'error': f"VRF name '{vrf_name}' is reserved (built-in Cumulus Linux VRF); choose another name"}))
+    sys.exit(0)
+
 for _d in devices:
     if not re.match(r'^[A-Za-z0-9_.-]+$', str(_d)):
         print(json.dumps({'success': False, 'error': f'Invalid device name: {_d}'}))
@@ -1236,9 +1426,13 @@ if l3vni is None:
     print(json.dumps({'success': False, 'error': 'Invalid L3VNI (must be 1-16777215)'}))
     sys.exit(0)
 
-if vxlan_int and not _v_name(vxlan_int):
-    print(json.dumps({'success': False, 'error': 'Invalid VXLAN interface name'}))
-    sys.exit(0)
+if vxlan_int in (None, ''):
+    vxlan_int = None
+else:
+    vxlan_int = _v_int_range(vxlan_int, 1, 4094)
+    if vxlan_int is None:
+        print(json.dumps({'success': False, 'error': 'Invalid VXLAN Interface VLAN (must be 1-4094)'}))
+        sys.exit(0)
 
 if loopback_ip and _v_ip_interface(loopback_ip) is None:
     print(json.dumps({'success': False, 'error': f'Invalid loopback IP: {loopback_ip}'}))
@@ -1252,6 +1446,11 @@ if _unknown:
 ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 host_vars_dir = os.path.join(ansible_dir, 'inventory', 'host_vars')
 bgp_profiles_file = os.path.join(ansible_dir, 'inventory', 'group_vars', 'all', 'bgp_profiles.yaml')
+
+_l3vni_error = _l3vni_conflict_error(os.path.join(ansible_dir, 'inventory'), vrf_name, l3vni)
+if _l3vni_error:
+    print(json.dumps({'success': False, 'error': _l3vni_error}))
+    sys.exit(0)
 
 # Handle leaking profile detection
 leaking_configured = False
@@ -1294,14 +1493,24 @@ if leaking_enabled and leak_from_vrf:
     except Exception as e:
         leaking_error = str(e)
 
+# A profile name that is not defined only fails later, in the role preflight
+if bgp_profile and os.path.exists(bgp_profiles_file):
+    with open(bgp_profiles_file, 'r') as f:
+        _bgp_cfg = yaml.load(f) or {}
+    _known_profiles = _bgp_cfg.get('bgp_profiles') if hasattr(_bgp_cfg, 'get') else None
+    if not isinstance(bgp_profile, str) or not hasattr(_known_profiles, 'get') or bgp_profile not in _known_profiles:
+        print(json.dumps({'success': False, 'error': f"BGP profile '{bgp_profile}' is not defined in bgp_profiles.yaml"}))
+        sys.exit(0)
+
 # Create VRF entry
 vrf_entry = {
     'l3vni': l3vni,
     'lo': loopback_ip if loopback_ip else '{{ lo_ip }}'
 }
 
-if vxlan_int:
+if vxlan_int is not None:
     vrf_entry['vxlan_int'] = vxlan_int
+_group_vxlan_int = _load_group_vxlan_int(os.path.join(ansible_dir, 'inventory'))
 
 devices_created = []
 devices_skipped = []
@@ -1335,6 +1544,10 @@ for device in devices:
         if vrf_name in host_data['vrfs']:
             devices_skipped.append(device)
             continue
+
+        _vlan_error = _pin_l3vni_vlan(host_data, _group_vxlan_int, vrf_name, vxlan_int)
+        if _vlan_error:
+            raise ValueError(_vlan_error)
 
         # Create device-specific VRF entry with its own ASN (nested bgp format, same as create_vrf)
         device_vrf_entry = vrf_entry.copy()
@@ -1843,6 +2056,36 @@ unique_devices = set()
 parse_errors = {}
 seen_hosts = set()
 
+# Group-level VRF -> L3VNI VLAN mappings (top-level vxlan_int). Any
+# group_vars file can carry one, and for a host Ansible lets a single one win
+# as a whole. NFA resolves neither group membership nor group precedence, so
+# a group value is reported only when a mapping reaches every host
+# (group_vars/all) and every mapping names the same VLAN for the VRF. The
+# report still answers when a file is missing or cannot be parsed.
+group_maps = []
+_for_all = False
+_group_dir = os.path.join(ansible_dir, 'inventory', 'group_vars')
+for _group_file in (glob.glob(os.path.join(_group_dir, '**', '*.yaml'), recursive=True)
+                    + glob.glob(os.path.join(_group_dir, '**', '*.yml'), recursive=True)):
+    try:
+        with open(_group_file, 'r') as f:
+            _group_cfg = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
+        if isinstance(_group_cfg.get('vxlan_int'), dict):
+            group_maps.append(_group_cfg['vxlan_int'])
+            _for_all = _for_all or os.path.relpath(_group_file, _group_dir).split(os.sep)[0] in ('all', 'all.yaml', 'all.yml')
+    except Exception:
+        continue
+group_vxlan_int = {}
+if _for_all:
+    for _group_map in group_maps:
+        for _gname, _gvlan in _group_map.items():
+            if len(set(str(_m.get(_gname)) for _m in group_maps)) == 1:
+                group_vxlan_int[_gname] = _gvlan
+# The per-VRF key vrfs.<vrf>.vxlan_int is what an inventory without any
+# vxlan_int mapping uses. Next to a mapping, roles/nvue_yaml does not render
+# it, so the devices that have only that key are reported for the page to mark.
+_mapping_style = bool(group_maps)
+
 for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os.path.join(host_vars_dir, '*.yml')):
     hostname = os.path.basename(host_file).rsplit('.', 1)[0]
     if hostname in seen_hosts:
@@ -1856,19 +2099,53 @@ for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os
             
             if device_vrfs:
                 unique_devices.add(hostname)
+
+            # A host-level vxlan_int (even an empty one) replaces the group
+            # mapping as a whole; the role reads only the one that wins
+            if 'vxlan_int' in host_data:
+                host_vxlan_int = host_data['vxlan_int'] if isinstance(host_data['vxlan_int'], dict) else {}
+                _mapping_style = True
+            else:
+                host_vxlan_int = group_vxlan_int
             
             for vrf_name, vrf_config in device_vrfs.items():
                 if vrf_name not in vrfs:
                     vrfs[vrf_name] = {
                         'name': vrf_name,
                         'l3vni': vrf_config.get('l3vni'),
-                        'vxlan_int': vrf_config.get('vxlan_int'),
+                        'vxlan_int': None,
+                        'vxlan_int_devices': {},
+                        'vxlan_int_vrf_key_only': [],
                         'bgp_profile': vrf_config.get('bgp', {}).get('bgp_profile') if vrf_config.get('bgp') else None,
                         'devices': []
                     }
                 vrfs[vrf_name]['devices'].append(hostname)
+
+                # L3VNI VLAN of the VRF on this device: the mapping, which the
+                # role renders for a non-default VRF with an l3vni, else the
+                # per-VRF key
+                _cfg = vrf_config if isinstance(vrf_config, dict) else {}
+                _vx = None
+                if vrf_name != 'default' and _cfg.get('l3vni') is not None:
+                    _vx = host_vxlan_int.get(vrf_name)
+                _key_only = _vx is None
+                if _key_only:
+                    _vx = _cfg.get('vxlan_int')
+                if _vx is not None and _vx != '':
+                    vrfs[vrf_name]['vxlan_int_devices'].setdefault(str(_vx), []).append(hostname)
+                    if _key_only:
+                        vrfs[vrf_name]['vxlan_int_vrf_key_only'].append(hostname)
     except Exception as e:
         parse_errors[os.path.basename(host_file)] = str(e)
+
+# vxlan_int stays a single value only when every device that has one agrees
+for _vrf in vrfs.values():
+    for _devs in _vrf['vxlan_int_devices'].values():
+        _devs.sort()
+    _vrf['vxlan_int_vrf_key_only'] = sorted(_vrf['vxlan_int_vrf_key_only']) if _mapping_style else []
+    if len(_vrf['vxlan_int_devices']) == 1:
+        _only = next(iter(_vrf['vxlan_int_devices']))
+        _vrf['vxlan_int'] = int(_only) if _only.isdigit() else _only
 
 _resp = {
     'success': True,
@@ -2117,9 +2394,9 @@ try:
         config = yaml.load(f) or {}
 
     bgp_profiles = config.get('bgp_profiles', {})
-    # Filtered name list for dropdowns (exclude underlay profiles)
+    # Filtered name list for dropdowns (exclude names containing UNDERLAY)
     profiles = [{'name': name} for name in sorted(bgp_profiles.keys())
-                if not name.startswith('VxLAN_UNDERLAY')]
+                if 'UNDERLAY' not in str(name).upper()]
 
     print(json.dumps({
         'success': True,
@@ -2297,16 +2574,32 @@ try:
     if not hasattr(profile_entry, 'get'):
         profile_entry = {}
 
+    # The role reads an absent key as off, so an off value is stored only
+    # over a key that is already there: a profile without ipv4_unicast_af
+    # (IPv6-only) keeps none unless something in it is switched on.
+    # A key that is there is rewritten only when the form changes what it
+    # means to the role. Ansible loads the file as YAML 1.1, where yes and on
+    # are true as well, while this loader (YAML 1.2) returns them as text: a
+    # save without changes must not turn such a value into false.
+    def _flag_on(_val):
+        return _val is True or (isinstance(_val, str) and _val.strip().lower() in ('true', 'yes', 'on'))
     af = profile_entry.get('ipv4_unicast_af')
-    if not hasattr(af, 'get'):
+    af_exists = hasattr(af, 'get')
+    if not af_exists:
         af = {}
-        profile_entry['ipv4_unicast_af'] = af
-    af['redistribute_connected_routes'] = redistribute_connected
-    af['redistribute_static_routes'] = redistribute_static
+    for _af_key, _af_val in (('redistribute_connected_routes', redistribute_connected),
+                             ('redistribute_static_routes', redistribute_static)):
+        if _af_key in af:
+            if _flag_on(af[_af_key]) != bool(_af_val):
+                af[_af_key] = _af_val
+        elif _af_val:
+            af[_af_key] = _af_val
     if export_to_evpn_type5:
         af['export_to_evpn_type5'] = True
     else:
         af.pop('export_to_evpn_type5', None)
+    if not af_exists and af:
+        profile_entry['ipv4_unicast_af'] = af
     # NOTE: af['route_import'] intentionally left untouched (route leaking).
 
     if enable_evpn:
@@ -2334,6 +2627,19 @@ try:
                 if hasattr(cur, 'pop'):
                     cur.pop('enable_evpn', None)
             cur = existing_pg.get(pg_name)
+            # enable_bfd from the form is the wanted on/off state of an
+            # existing group. BFD is on when bfd.profile is set (the role
+            # prefers it) or enable_bfd is true; an unchanged state leaves the
+            # keys of the group as they are.
+            if hasattr(cur, 'get') and hasattr(pg_val, 'get') and 'enable_bfd' in pg_val:
+                _bfd = cur.get('bfd')
+                _bfd_profile = _bfd.get('profile') if hasattr(_bfd, 'get') else None
+                _have_bfd = _bfd_profile is not None or bool(cur.get('enable_bfd'))
+                if bool(pg_val.get('enable_bfd')) == _have_bfd:
+                    pg_val.pop('enable_bfd', None)
+                elif _bfd_profile is not None:
+                    print(json.dumps({'success': False, 'error': f'Peer group {pg_name} gets BFD from bfd.profile "{_bfd_profile}", which this form cannot switch off. Remove the bfd block of the peer group in bgp_profiles.yaml to disable BFD.'}))
+                    sys.exit(0)
             if hasattr(cur, 'update') and hasattr(pg_val, 'items'):
                 # Merge peers per-key: the modal sends the authoritative peer
                 # set (values are {}), so keep existing attrs (weight, policy,

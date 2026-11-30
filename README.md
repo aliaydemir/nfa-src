@@ -3495,7 +3495,7 @@ bgp_profiles:
       route_import:
         from_vrf:                  # route leaking structure
           - VRF_SHARED
-  VxLAN_UNDERLAY_LEAF:             # profiles starting with "VxLAN_UNDERLAY" are filtered out
+  VxLAN_UNDERLAY_LEAF:             # profiles with "UNDERLAY" in the name are filtered out
     ...
 ```
 
@@ -3503,7 +3503,7 @@ Key conventions used by NFA:
 - **Fabric Exit peer groups** — shown on the Fabric Exit page for external BGP peer management. Two ways to mark a peer group:
   1. Name it `External` (auto-detected, no extra config needed)
   2. Add `fabric_exit: true` to any peer group with a custom name (e.g. `Juniper_Underlay`, `WAN_Peers`)
-- Profiles prefixed with `VxLAN_UNDERLAY` — automatically excluded from user-facing lists
+- Profiles with `UNDERLAY` in the name — automatically excluded from user-facing lists
 - `ipv4_unicast_af.route_import.from_vrf` — used for inter-VRF route leaking management
 - The `fabric_exit` tag is ignored by Ansible — it only affects NFA's Fabric Exit UI
 - **Fabric Exit interface lists** — in **Add External Peer** the parent

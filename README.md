@@ -1242,6 +1242,13 @@ segments or a peer link. Servers and hosts are not analysed and get no verdict.
 The analysis documents are read again every five minutes; the panel says when
 they were written.
 
+**Export SVG** and **Export PNG** save the whole drawing, not just the part
+the window shows, with a legend of the link states underneath. The file shows
+what is on screen (a selected device, a traced path, Problems Only) as a still
+picture: links are solid and nothing moves. The SVG carries its own styles, so
+it opens the same in a browser, an office document or a drawing program; the
+PNG is drawn at twice the size for sharp text, less for a very large fabric.
+
 ### devices.yaml format
 
 ```yaml

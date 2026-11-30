@@ -557,6 +557,19 @@
         };
     };
 
+    // How much a w x h drawing is enlarged for a PNG: twice, for sharp text,
+    // but never past what a browser canvas can hold.
+    const exportScale = (w, h) => {
+        if (!(w > 0) || !(h > 0)) return 1;
+        return Math.max(0.25, Math.min(2, 12000 / Math.max(w, h), Math.sqrt(60e6 / (w * h))));
+    };
+    // "nfa-topology-2026-11-30_09-50.svg", on the clock of whoever saves it.
+    const exportName = (date, extension) => {
+        const pad = (number) => String(number).padStart(2, '0');
+        return 'nfa-topology-' + date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate())
+            + '_' + pad(date.getHours()) + '-' + pad(date.getMinutes()) + '.' + extension;
+    };
+
     return { GEO, STATES, STATE_RANK, ICONS, ENDPOINTS, natural, clamp, round, family, sharedPrefix,
-             buildModel, structure, layout, edgePath };
+             buildModel, structure, layout, edgePath, exportScale, exportName };
 });

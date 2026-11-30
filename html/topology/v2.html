@@ -267,6 +267,8 @@
                aria-label="Find device">
         <button type="button" id="btn-fit" title="Fit the drawing to the window">Fit</button>
         <button type="button" id="btn-full" title="Toggle fullscreen">Fullscreen</button>
+        <button type="button" id="btn-svg" title="Save the whole drawing as an SVG file">Export SVG</button>
+        <button type="button" id="btn-png" title="Save the whole drawing as a PNG picture">Export PNG</button>
         <span class="sep"></span>
         <label class="toggle" title="Animate links"><input type="checkbox" id="opt-motion" autocomplete="off"><span>Motion</span></label>
         <select id="opt-style" title="How healthy links move" aria-label="Animation style" autocomplete="off">
@@ -912,6 +914,126 @@
             renderLegend();
         };
 
+        // ---------- export ----------
+        // The whole drawing as one SVG document that needs nothing else: every
+        // style the page gives an element through its classes is written onto
+        // the element, so the file reads the same in a browser, an office
+        // document or a drawing program. It shows what is on screen (a selected
+        // device, a traced path, Problems Only), not the part the window shows.
+        const EXPORT_PROPS = {
+            g: ['opacity'],
+            use: ['color', 'opacity'],
+            text: ['fill', 'stroke', 'stroke-width', 'stroke-linejoin', 'opacity', 'font-size', 'font-weight',
+                'letter-spacing', 'text-anchor', 'dominant-baseline', 'paint-order'],
+            shape: ['fill', 'stroke', 'stroke-width', 'stroke-dasharray', 'stroke-linecap', 'stroke-linejoin', 'opacity'],
+        };
+        const EXPORT_SKIP = { opacity: '1', 'letter-spacing': 'normal', 'paint-order': 'normal',
+            'stroke-dasharray': 'none', 'stroke-linecap': 'butt', 'stroke-linejoin': 'miter',
+            'dominant-baseline': 'auto', 'text-anchor': 'start', 'font-weight': '400' };
+        const XLINK = 'http://www.w3.org/1999/xlink';
+        const exportSvg = () => {
+            if (!S.nodeEls.size || !S.size.w) return null;
+            const motion = document.body.dataset.motion;
+            // A still picture: solid links and no travelling dots, whatever is animated on screen.
+            document.body.dataset.motion = 'off';
+            const samples = STATES.map((state) => world.appendChild(svg('path', { class: 'link ' + state })));
+            try {
+                const copy = world.cloneNode(true);
+                copy.removeAttribute('transform');
+                copy.removeAttribute('class');
+                const live = world.querySelectorAll('*'), cloned = copy.querySelectorAll('*'), drop = [];
+                const paint = (from, to, props) => {
+                    const style = getComputedStyle(from);
+                    props.forEach((prop) => {
+                        const value = style.getPropertyValue(prop).trim();
+                        if (!value || EXPORT_SKIP[prop] === value) return;
+                        to.setAttribute(prop, /^(stroke-width|stroke-dasharray|font-size|letter-spacing)$/.test(prop)
+                            ? value.replace(/px/g, '') : value);
+                    });
+                    return style;
+                };
+                for (let i = 0; i < live.length; i++) {
+                    const from = live[i], to = cloned[i], tag = to.tagName.toLowerCase();
+                    const unseen = ['hit', 'halo', 'particle'].some((name) => from.classList.contains(name))
+                        || samples.includes(from) || getComputedStyle(from).display === 'none';
+                    if (unseen) { drop.push(to); continue; }
+                    const style = paint(from, to, EXPORT_PROPS[tag] || EXPORT_PROPS.shape);
+                    if (tag === 'text' && style.textTransform === 'uppercase') to.textContent = to.textContent.toUpperCase();
+                    if (tag === 'use') to.setAttributeNS(XLINK, 'xlink:href', to.getAttribute('href'));
+                    ['class', 'tabindex', 'role', 'aria-label', 'id'].forEach((name) => to.removeAttribute(name));
+                }
+                drop.forEach((node) => node.remove());
+
+                // Under the drawing: what it is, and what each kind of line means.
+                const w = Math.ceil(S.size.w), h = Math.ceil(S.size.h), strip = 40;
+                const page = getComputedStyle(document.body), muted = getComputedStyle($('status')).color;
+                const root = svg('svg', { xmlns: SVG_NS, width: w, height: h + strip, viewBox: '0 0 ' + w + ' ' + (h + strip),
+                    'font-family': page.fontFamily });
+                root.setAttribute('xmlns:xlink', XLINK);
+                root.appendChild(svg('rect', { width: w, height: h + strip, fill: page.backgroundColor }));
+                root.appendChild(topo.querySelector('defs').cloneNode(true));
+                root.appendChild(copy);
+                const counts = { ok: 0, missing: 0, nolldp: 0, unexpected: 0 };
+                S.edgeEls.forEach((g) => g.__edge.cables.forEach((c) => { counts[c.state]++; }));
+                const legend = svg('g', { 'font-size': 11, fill: muted }), y = h + strip / 2;
+                let x = 20;
+                STATES.forEach((state, i) => {
+                    const line = svg('path', { d: 'M' + x + ',' + y + ' h24', fill: 'none' });
+                    paint(samples[i], line, ['stroke', 'stroke-width', 'stroke-dasharray', 'stroke-linecap']);
+                    legend.appendChild(line);
+                    const label = STATE_LABEL[state] + ' ' + counts[state];
+                    legend.appendChild(svg('text', { x: x + 31, y, 'dominant-baseline': 'central' }, label));
+                    x += 31 + label.length * 6.2 + 22;
+                });
+                const caption = 'NFA topology · ' + $('status').textContent;
+                if (x + caption.length * 6.2 + 20 <= w) {
+                    legend.appendChild(svg('text', { x: w - 20, y, 'text-anchor': 'end', 'dominant-baseline': 'central' }, caption));
+                }
+                root.appendChild(legend);
+                return { text: '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(root),
+                         w, h: h + strip };
+            } finally {
+                samples.forEach((node) => node.remove());
+                document.body.dataset.motion = motion;
+            }
+        };
+        const notify = (message) => {
+            if (typeof window.nfaToast === 'function') window.nfaToast(message, 'error');
+            else $('status').textContent = message;
+        };
+        const download = (blob, name) => {
+            const url = URL.createObjectURL(blob), link = el('a', { href: url, download: name });
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 2000);
+        };
+        const saveSvg = () => {
+            const out = exportSvg();
+            if (!out) { notify('There is no drawing to export yet.'); return; }
+            download(new Blob([out.text], { type: 'image/svg+xml;charset=utf-8' }), L.exportName(new Date(), 'svg'));
+        };
+        const savePng = () => {
+            const out = exportSvg();
+            if (!out) { notify('There is no drawing to export yet.'); return; }
+            const scale = L.exportScale(out.w, out.h), image = new Image();
+            image.onload = () => {
+                const canvas = el('canvas');
+                canvas.width = Math.round(out.w * scale);
+                canvas.height = Math.round(out.h * scale);
+                try {
+                    canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+                    canvas.toBlob((blob) => {
+                        if (blob) download(blob, L.exportName(new Date(), 'png'));
+                        else notify('The picture could not be made. Export SVG still works.');
+                    }, 'image/png');
+                } catch (error) { notify('The picture could not be made. Export SVG still works.'); }
+            };
+            image.onerror = () => notify('The picture could not be made. Export SVG still works.');
+            // A data: address, not a blob: one, so no browser treats the canvas as foreign.
+            image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(out.text);
+        };
+
         // ---------- tooltip ----------
         const showTip = (lines, event) => {
             tip.textContent = '';
@@ -1094,6 +1216,8 @@
             centerOn(names[0]);
         });
         $('btn-fit').addEventListener('click', fit);
+        $('btn-svg').addEventListener('click', saveSvg);
+        $('btn-png').addEventListener('click', savePng);
         $('btn-full').addEventListener('click', () => {
             if (document.fullscreenElement) document.exitFullscreen();
             else if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});

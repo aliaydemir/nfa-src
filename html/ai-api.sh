@@ -3763,7 +3763,11 @@ def _ansible_dir_from_conf():
         with open('/etc/nfa.conf', 'r') as f:
             for line in f:
                 if line.startswith('ANSIBLE_DIR='):
-                    value = line.strip().split('=', 1)[1]
+                    # Setup writes the value quoted (ANSIBLE_DIR="/path"), the
+                    # installer bare. Read with the quotes it was not a
+                    # directory, and Ask-AI answered "No Ansible directory
+                    # configured" on every installation set up from the page.
+                    value = line.strip().split('=', 1)[1].strip().strip('"').strip("'")
                     if value and value != 'NoNe' and os.path.isdir(value):
                         return value
                     break
@@ -4143,17 +4147,9 @@ def build_context_for_question(
             # bounded fallback (depth-limited, hidden dirs pruned) so a large
             # home directory cannot burn the request deadline.
             roots = [os.path.join(NFA_DIR, '..'), '/var/www']
-            try:
-                with open('/etc/nfa.conf', 'r') as f:
-                    for line in f:
-                        if line.startswith('ANSIBLE_DIR='):
-                            _ansible_dir = line.strip().split('=', 1)[1]
-                            if (_ansible_dir and _ansible_dir != 'NoNe'
-                                    and os.path.isdir(_ansible_dir)):
-                                roots.insert(0, _ansible_dir)
-                            break
-            except Exception:
-                pass
+            _ansible_dir = _ansible_dir_from_conf()
+            if _ansible_dir:
+                roots.insert(0, _ansible_dir)
             for profile_name in ['vlan_profiles.yaml', 'sw_port_profiles.yaml']:
                 found = False
                 for root in roots:
@@ -4263,17 +4259,8 @@ def build_config_context(devices):
     lines = []
     
     # Find Ansible dir from nfa.conf
-    ansible_dir = ''
-    try:
-        with open('/etc/nfa.conf', 'r') as f:
-            for line in f:
-                if line.startswith('ANSIBLE_DIR='):
-                    ansible_dir = line.strip().split('=', 1)[1]
-                    break
-    except Exception:
-        pass
-    
-    if not ansible_dir or ansible_dir == 'NoNe' or not os.path.isdir(ansible_dir):
+    ansible_dir = _ansible_dir_from_conf()
+    if not ansible_dir:
         return "CONFIG DATA: No Ansible directory configured. Cannot check config consistency."
     
     host_vars_dir = os.path.join(ansible_dir, 'inventory', 'host_vars')
@@ -4372,8 +4359,23 @@ def build_config_context(devices):
                 cache = json.load(f)
             pending = cache.get('pendingDevices', [])
             if pending:
-                lines.append(f"\n--- PENDING CONFIG CHANGES (Ansible diff) ---")
-                lines.append(f"{len(pending)} devices have uncommitted changes: {', '.join(pending[:20])}")
+                # The nightly check compares what Ansible generates with what
+                # runs on the switch. "Uncommitted" read as a git state, and
+                # the model was not told how old the check is.
+                checked = ''
+                try:
+                    checked = datetime.fromtimestamp(
+                        float(cache.get('timestamp')) / 1000.0, timezone.utc
+                    ).strftime(', checked %Y-%m-%d %H:%M UTC')
+                except (TypeError, ValueError, OverflowError, OSError):
+                    pass
+                lines.append(f"\n--- PENDING CONFIG CHANGES (Ansible diff{checked}) ---")
+                lines.append(
+                    f"{len(pending)} device(s) whose running configuration differs from the "
+                    f"configuration Ansible generates (not deployed yet, or changed on the "
+                    f"switch): {', '.join(str(name) for name in pending[:20])}"
+                    + (f" and {len(pending) - 20} more" if len(pending) > 20 else "")
+                )
     except Exception:
         pass
     

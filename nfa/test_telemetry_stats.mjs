@@ -44,3 +44,13 @@ test('an older refresh cannot overwrite a newer reading', async () => {
     assert.equal(cards['#statErrors .value'].innerHTML, '7.0<span class="unit">/s</span>');
     assert.equal(cards['#statErrors .value'].title, '');
 });
+test('the cards follow the selected device like the charts do', async () => {
+    const seen = [];
+    const {context} = setup(async query => { seen.push(query); return reading('1'); });
+    await context.updateStats('leaf-01', '15m');
+    assert.equal(seen.length, 5);
+    for (const query of seen) assert.ok(query.includes('{net_host_name="leaf-01"}'), query);
+    seen.length = 0;
+    await context.updateStats('all', '15m');
+    for (const query of seen) assert.ok(!query.includes('net_host_name='), query);
+});

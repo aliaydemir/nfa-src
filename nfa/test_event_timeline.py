@@ -103,6 +103,16 @@ class PublishEventsTests(unittest.TestCase):
             analysis_events.publish_events(tmp, "flap", [], cap=4, now=self.NOW)
             self.assertEqual(self._read(tmp)["dropped_through"], self.NOW - 41)
 
+    def test_default_cap_keeps_two_thousand_events_per_domain(self):
+        # 500 events were minutes of logs on a busy fabric.
+        self.assertEqual(analysis_events.EVENTS_CAP, 2000)
+        with tempfile.TemporaryDirectory() as tmp:
+            analysis_events.publish_events(
+                tmp, "log", [_event(self.NOW - i) for i in range(2100)], now=self.NOW)
+            payload = self._read(tmp, "log")
+            self.assertEqual(len(payload["events"]), 2000)
+            self.assertEqual(payload["dropped_through"], self.NOW - 2000)
+
     def test_never_raises(self):
         with tempfile.TemporaryDirectory() as tmp:
             blocker = Path(tmp) / "blocker"

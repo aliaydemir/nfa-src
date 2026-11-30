@@ -24,7 +24,9 @@ import tempfile
 import time
 
 EVENTS_SUBDIR = "events"
-EVENTS_CAP = 500
+EVENTS_CAP = 2000
+# The cap before it was raised; a file from then that is full has been cut.
+LEGACY_EVENTS_CAP = 500
 RETENTION_SEC = 30 * 86400
 DETAIL_MAX_LEN = 300
 
@@ -105,7 +107,8 @@ def publish_events(result_dir, domain, new_events, cap=EVENTS_CAP, now=None):
                     dropped_through = int(payload.get("dropped_through") or 0)
                 except (TypeError, ValueError):
                     dropped_through = 0
-            elif isinstance(existing, list) and len(existing) >= max(1, int(cap)):
+            elif isinstance(existing, list) and len(existing) >= min(
+                    max(1, int(cap)), LEGACY_EVENTS_CAP):
                 # A full file written before the mark existed has already
                 # lost its older events; they ended before its oldest one.
                 stamps = [event.get("ts") for event in existing

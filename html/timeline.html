@@ -142,8 +142,9 @@ var KIND_LABELS = {
   'log-critical': 'Log critical', 'log-error': 'Log error'
 };
 var allEvents = [];
+var TABLE_ROW_LIMIT = 2000;
 var domainAvailable = {};
-// Per domain: time of the newest event the 500-event cap discarded (0 = none).
+// Per domain: time of the newest event the per-domain cap discarded (0 = none).
 var domainDroppedThrough = {};
 var activeDomains = new Set(EVENT_SOURCES.map(function(s){ return s.domain; }));
 var rangeSeconds = 604800;
@@ -338,7 +339,11 @@ function renderTable(events){
     body.innerHTML = "<tr><td colspan='7' class='empty'>No events in the selected range.</td></tr>";
     return;
   }
-  body.innerHTML = events.map(function(event){
+  // Events arrive newest first. The table (and the CSV made from it) holds
+  // the newest TABLE_ROW_LIMIT; the cards and the activity chart cover every
+  // event in range.
+  var shown = events.slice(0, TABLE_ROW_LIMIT);
+  body.innerHTML = shown.map(function(event){
     var kind = KIND_LABELS[event.kind] || event.kind;
     // data-sort keeps the machine sort key; data-filter feeds the funnel
     // popup a human label (rendered timestamp / severity name).
@@ -354,7 +359,11 @@ function renderTable(events){
       "<td class='mono'>" + (esc(event.object) || "<span class='dim'>&mdash;</span>") + "</td>" +
       "<td>" + esc(kind) + "</td>" +
       "<td class='mono'>" + esc(event.detail) + "</td></tr>";
-  }).join('');
+  }).join('') + (events.length > shown.length
+    ? "<tr><td colspan='7' class='empty'>Showing the newest " + shown.length.toLocaleString() +
+      " of " + events.length.toLocaleString() + " events in this range. Pick a shorter range, " +
+      "a device or fewer domains to see the rest.</td></tr>"
+    : '');
 }
 
 function domainBadge(domain){

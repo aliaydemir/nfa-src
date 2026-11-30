@@ -1854,12 +1854,15 @@
         let statsRequestId = 0;
         async function updateStats(device, timeRange) {
             const requestId = ++statsRequestId;
+            // The cards follow the device selection like the charts under
+            // them; fabric totals above one device's charts read as its own.
+            const f = device && device !== 'all' ? `{net_host_name="${device}"}` : '';
             const cards = [
-                ['statDevices', 'count(count by (net_host_name) (cumulus_nvswitch_interface_if_out_octets))', null, ''],
-                ['statInterfaces', 'count(cumulus_nvswitch_interface_if_out_octets)', null, ''],
-                ['statThroughput', 'sum(rate(cumulus_nvswitch_interface_if_in_octets[5m]) + rate(cumulus_nvswitch_interface_if_out_octets[5m])) * 8 / 1000000000', 2, 'Gbps'],
-                ['statErrors', 'sum(rate(cumulus_nvswitch_interface_if_in_errors[5m]) + rate(cumulus_nvswitch_interface_if_out_errors[5m]))', 1, '/s'],
-                ['statDrops', 'sum(rate(cumulus_nvswitch_interface_if_in_discards[5m]) + rate(cumulus_nvswitch_interface_if_out_discards[5m]))', 1, '/s']
+                ['statDevices', `count(count by (net_host_name) (cumulus_nvswitch_interface_if_out_octets${f}))`, null, ''],
+                ['statInterfaces', `count(cumulus_nvswitch_interface_if_out_octets${f})`, null, ''],
+                ['statThroughput', `sum(rate(cumulus_nvswitch_interface_if_in_octets${f}[5m]) + rate(cumulus_nvswitch_interface_if_out_octets${f}[5m])) * 8 / 1000000000`, 2, 'Gbps'],
+                ['statErrors', `sum(rate(cumulus_nvswitch_interface_if_in_errors${f}[5m]) + rate(cumulus_nvswitch_interface_if_out_errors${f}[5m]))`, 1, '/s'],
+                ['statDrops', `sum(rate(cumulus_nvswitch_interface_if_in_discards${f}[5m]) + rate(cumulus_nvswitch_interface_if_out_discards${f}[5m]))`, 1, '/s']
             ];
             await Promise.all(cards.map(async ([id, query, digits, unit]) => {
                 let result;

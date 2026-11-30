@@ -192,6 +192,18 @@ test('the age of the analysis is said in words', () => {
     assert.equal(D.index(sources()).analysed, 1010);
 });
 
+test('only a critical finding is marked on the drawing', () => {
+    const page = read('html/topology/v2.html');
+    // Warnings stay in the panel and the tooltip.
+    assert.match(page, /const flagged = level === 'crit';/);
+    assert.doesNotMatch(page, /\.health\.warn/);
+    assert.match(page, /a red dot marks a device with a critical analysis finding/);
+    // "Problems Only" dims what carries no mark.
+    assert.match(page, /g\.classList\.toggle\('calm', g\.__calm && !flagged\);/);
+    // The tooltip still says what the analyses think, whatever the level.
+    assert.match(page, /'analyses: ' \+ health\.label/);
+});
+
 test('the page reads only documents the pipeline already publishes', () => {
     const page = read('html/topology/v2.html');
     assert.match(page, /<script src="v2-layout\.js"><\/script>\s*<script src="v2-details\.js"><\/script>/);

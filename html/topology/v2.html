@@ -142,10 +142,9 @@
             stroke-dasharray: 0.1 100; opacity: .95; pointer-events: none;
         }
 
-        /* What the analyses add: a dot on a device with a finding, a bracket
-           under two devices that back each other up. */
+        /* What the analyses add: a dot on a device with a critical finding, a
+           bracket under two devices that back each other up. */
         .node .health { stroke: var(--bg); stroke-width: 1.5; pointer-events: none; }
-        .node .health.warn { fill: var(--unexpected); }
         .node .health.crit { fill: var(--missing); }
         .pair { fill: none; stroke: #7a8591; stroke-width: 1.1; pointer-events: none; }
         .pair.warn { stroke: var(--unexpected); }
@@ -313,7 +312,7 @@
             <g id="world"></g>
         </svg>
         <div id="message">Loading topology…</div>
-        <div id="hint">Drag to pan · scroll to zoom · click a device for details · Shift+click a second device to trace paths · a dot marks a device with analysis findings</div>
+        <div id="hint">Drag to pan · scroll to zoom · click a device for details · Shift+click a second device to trace paths · a red dot marks a device with a critical analysis finding</div>
         <div id="tip"></div>
         <aside id="panel" aria-live="polite">
             <header><h2 id="panel-title"></h2><button type="button" id="panel-close" title="Close" aria-label="Close">×</button></header>
@@ -501,8 +500,10 @@
                      unreachable: !!node && node.unreachable };
         };
         const linked = (a, b) => (S.adj.get(a) || []).some((item) => item.other === b);
-        // A dot on every device the analyses have a finding for, a bracket under
-        // every redundancy pair. Wiring problems keep their own badge and colour.
+        // A dot on every device the analyses have a critical finding for, a
+        // bracket under every redundancy pair. Warnings are left to the panel and
+        // the tooltip: on a real fabric they are common enough to bury the dots
+        // that matter. Wiring problems keep their own badge and colour.
         const decorate = () => {
             const layer = $('pairs');
             if (!layer) return;
@@ -511,7 +512,7 @@
                 const old = g.querySelector('.health');
                 if (old) old.remove();
                 const p = S.pos.get(name), level = S.details ? D.device(S.details, name, null).level : 'unknown';
-                const flagged = level === 'warn' || level === 'crit';
+                const flagged = level === 'crit';
                 g.classList.toggle('calm', g.__calm && !flagged);
                 if (p && flagged) {
                     g.appendChild(svg('circle', {

@@ -1236,9 +1236,12 @@ it in one place, read from the documents every pipeline run publishes
 - bonds with their member ports and what backs each one up: the EVPN
   multihoming peer or the MLAG peer link, and the per-cable link table
 
-On the drawing, a dot marks a device with a finding, and a bracket labelled
-`EVPN-MH` or `MLAG` joins two neighbouring switches that share Ethernet
-segments or a peer link. Servers and hosts are not analysed and get no verdict.
+On the drawing, a red dot at the lower right of a device marks a critical
+finding; warnings are shown in the panel and the tooltip only. The numbered
+badge at the upper right is the wiring (LLDP) one, as before. A bracket
+labelled `EVPN-MH` or `MLAG` joins two neighbouring switches that share
+Ethernet segments or a peer link. Servers and hosts are not analysed and get
+no verdict.
 The analysis documents are read again every five minutes; the panel says when
 they were written.
 

@@ -99,6 +99,28 @@ def _v_mac(_val):
     import re as _vre
     return isinstance(_val, str) and bool(_vre.fullmatch(r"([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", _val))
 
+def _v_revision_conflict(_path, _expected):
+    # Answer for a save whose form was filled from an older state of _path,
+    # else None. The readers hand out the sha256 of the file bytes they
+    # parsed and the page posts it back as expected_revision; a caller that
+    # sends none is not checked. Call it under the config lock, before the
+    # file is loaded.
+    if _expected is None:
+        return None
+    if not isinstance(_expected, str):
+        return {"success": False, "error": "Invalid expected_revision"}
+    import hashlib as _vh
+    import os as _vos
+    try:
+        with open(_path, "rb") as _vf:
+            _cur = _vh.sha256(_vf.read()).hexdigest()
+    except OSError:
+        _cur = ""
+    if _cur == _expected:
+        return None
+    return {"success": False, "conflict": True, "current_revision": _cur,
+            "error": _vos.path.basename(_path) + " was changed on the server after this page loaded it. Nothing was saved. Reload to see the current values, then repeat your change."}
+
 def _v_new_bond_name_error(_name, _host_data):
     # Error text for a bond name that is about to be created, else None.
     # 15 characters is the Linux interface name limit, a dot would read as a
@@ -1348,6 +1370,8 @@ get_device() {
     python3 << 'PYTHON'
 import sys
 import json
+import hashlib
+import io
 import yaml  # PyYAML - faster for read-only operations
 import os
 import re
@@ -1387,9 +1411,21 @@ vlan_profiles_file = f"{ansible_dir}/inventory/group_vars/all/vlan_profiles.yaml
 try:
     # Read host_vars (optional - some devices like spines may not have it)
     config = {}
+    # sha256 of the bytes parsed below: the page posts it back with a save
+    # (expected_revision). One read, so that the config and its revision
+    # are always the same state of the file.
+    revision = ''
     if os.path.exists(host_vars_file):
-        with open(host_vars_file, 'r') as f:
-            config = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
+        with open(host_vars_file, 'rb') as f:
+            host_vars_raw = f.read()
+        revision = hashlib.sha256(host_vars_raw).hexdigest()
+        # Parsed through a stream that carries the file name: a YAML error
+        # then names the file, as it did when the open file was parsed. A
+        # bare byte string is reported as "<byte string>", which does not
+        # say whether host_vars or vlan_profiles.yaml (below) is broken.
+        host_vars_stream = io.BytesIO(host_vars_raw)
+        host_vars_stream.name = host_vars_file
+        config = yaml.load(host_vars_stream, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
     
     # Find device info from hosts file
     device_info = {'hostname': hostname, 'group': None, 'ip': None}
@@ -1456,10 +1492,16 @@ try:
     vlan_to_vrf = {}
     vlan_profiles_data = {}
     vxlan_int_mapping = {}  # VRF name -> VLAN ID for L3VNI interface
+    vlan_profiles_revision = ''  # same rule as revision, for the Edit VLAN form
     
     if os.path.exists(vlan_profiles_file):
-        with open(vlan_profiles_file, 'r') as f:
-            vp_config = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
+        with open(vlan_profiles_file, 'rb') as f:
+            vlan_profiles_raw = f.read()
+            vlan_profiles_revision = hashlib.sha256(vlan_profiles_raw).hexdigest()
+            # Named like the host_vars stream above, for the error text
+            vlan_profiles_stream = io.BytesIO(vlan_profiles_raw)
+            vlan_profiles_stream.name = vlan_profiles_file
+            vp_config = yaml.load(vlan_profiles_stream, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
             
             # Load vxlan_int mapping (nscale/kddi style: vxlan_int at top level)
             if 'vxlan_int' in vp_config and isinstance(vp_config['vxlan_int'], dict):
@@ -1517,12 +1559,14 @@ try:
     print(json.dumps({
         'success': True,
         'host_vars_warning': host_vars_warning,
+        'revision': revision,
         'config': config,
         'device_info': device_info,
         'port_profiles': port_profiles,
         'fabric_ports': fabric_port_map,
         'vlan_to_vrf': vlan_to_vrf,
         'vlan_profiles': vlan_profiles_data,
+        'vlan_profiles_revision': vlan_profiles_revision,
         'vxlan_int_mapping': vxlan_int_mapping
     }))
 
@@ -2939,6 +2983,8 @@ PYTHON
 get_vlan_report() {
     python3 << 'PYTHON'
 import json
+import hashlib
+import io
 import yaml  # PyYAML - faster for read-only operations
 import os
 import glob
@@ -2951,10 +2997,19 @@ host_vars_dir = os.path.join(inventory_base, 'host_vars')
 # Load VLAN profiles
 vlan_profiles = {}
 vrfs = set()
+# sha256 of the bytes parsed below; the Edit VLAN form posts it back as
+# expected_revision
+vlan_profiles_revision = ''
 
 if os.path.exists(vlan_file):
-    with open(vlan_file, 'r') as f:
-        data = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
+    with open(vlan_file, 'rb') as f:
+        vlan_raw = f.read()
+        vlan_profiles_revision = hashlib.sha256(vlan_raw).hexdigest()
+        # A stream that carries the file name, so that a YAML error (it ends
+        # up in the web server's error log) names the file, not "<byte string>"
+        vlan_stream = io.BytesIO(vlan_raw)
+        vlan_stream.name = vlan_file
+        data = yaml.load(vlan_stream, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
         vlan_profiles = data.get('vlan_profiles', {})
 
 # Collect VRFs from VLAN profiles
@@ -3025,6 +3080,7 @@ for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os
 _resp = {
     'success': True,
     'vlan_profiles': vlan_profiles,
+    'vlan_profiles_revision': vlan_profiles_revision,
     'vlan_device_map': vlan_device_map,
     'host_vlans': sorted(host_vlans, key=lambda v: (int(v['vlan_id']) if v['vlan_id'].isdigit() else 0, v['device'], v['group'])),
     'device_count': len(unique_devices),
@@ -3157,12 +3213,22 @@ ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 port_file = f"{ansible_dir}/inventory/group_vars/all/sw_port_profiles.yaml"
 
 try:
-    with open(port_file, 'r') as f:
-        config = yaml.load(f) or {}
+    # The revision is the sha256 of the bytes that are parsed; the Edit Port
+    # Profile form posts it back as expected_revision
+    import hashlib
+    import io
+    with open(port_file, 'rb') as f:
+        port_raw = f.read()
+    # A stream that carries the file name, so that a YAML error names the
+    # file, not "<byte string>"
+    port_stream = io.BytesIO(port_raw)
+    port_stream.name = port_file
+    config = yaml.load(port_stream) or {}
     
     print(json.dumps({
         'success': True,
-        'port_profiles': config.get('sw_port_profiles', {})
+        'port_profiles': config.get('sw_port_profiles', {}),
+        'port_profiles_revision': hashlib.sha256(port_raw).hexdigest()
     }))
 
 except Exception as e:
@@ -3195,8 +3261,17 @@ ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 bgp_file = f"{ansible_dir}/inventory/group_vars/all/bgp_profiles.yaml"
 
 try:
-    with open(bgp_file, 'r') as f:
-        config = yaml.load(f) or {}
+    # The revision is the sha256 of the bytes that are parsed; the Edit BGP
+    # Profile form posts it back as expected_revision
+    import hashlib
+    import io
+    with open(bgp_file, 'rb') as f:
+        bgp_raw = f.read()
+    # A stream that carries the file name, so that a YAML error names the
+    # file, not "<byte string>"
+    bgp_stream = io.BytesIO(bgp_raw)
+    bgp_stream.name = bgp_file
+    config = yaml.load(bgp_stream) or {}
 
     bgp_profiles = config.get('bgp_profiles', {})
     # Filtered name list for dropdowns (exclude names containing UNDERLAY)
@@ -3207,6 +3282,7 @@ try:
         'success': True,
         'profiles': profiles,
         'bgp_profiles': bgp_profiles,
+        'bgp_profiles_revision': hashlib.sha256(bgp_raw).hexdigest(),
         'infra_vrfs': config.get('infra_vrfs') or ['default']
     }))
 
@@ -3323,6 +3399,7 @@ update_bgp_profile() {
     export POST_DATA
     python3 << PYTHON
 $NFA_MODE_FLOOR_DEF
+$NFA_VALIDATORS_DEF
 $NFA_REF_SCAN_DEF
 import json
 import os
@@ -3362,6 +3439,11 @@ ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 bgp_file = f"{ansible_dir}/inventory/group_vars/all/bgp_profiles.yaml"
 
 try:
+    _conflict = _v_revision_conflict(bgp_file, data.get('expected_revision'))
+    if _conflict:
+        print(json.dumps(_conflict))
+        sys.exit(0)
+
     with open(bgp_file, 'r') as f:
         config = yaml.load(f) or {}
 
@@ -3781,6 +3863,11 @@ if not re.match(r'^[A-Za-z0-9_.-]+$', profile_name):
 
 ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 port_file = f"{ansible_dir}/inventory/group_vars/all/sw_port_profiles.yaml"
+
+_conflict = _v_revision_conflict(port_file, data.get('expected_revision'))
+if _conflict:
+    print(json.dumps(_conflict))
+    sys.exit(0)
 
 config = {}
 if os.path.exists(port_file):
@@ -4700,6 +4787,11 @@ try:
     ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
     inventory_base = os.path.join(ansible_dir, 'inventory')
     vlan_profiles_file = os.path.join(inventory_base, 'group_vars', 'all', 'vlan_profiles.yaml')
+
+    _conflict = _v_revision_conflict(vlan_profiles_file, data.get('expected_revision'))
+    if _conflict:
+        print(json.dumps(_conflict))
+        sys.exit(0)
 
     # Load vlan_profiles
     vlan_config = {}
@@ -6301,6 +6393,11 @@ if not os.path.exists(host_file):
     sys.exit(0)
 
 try:
+    _conflict = _v_revision_conflict(host_file, params.get('expected_revision'))
+    if _conflict:
+        print(json.dumps(_conflict))
+        sys.exit(0)
+
     # Load host_vars
     host_data = {}
     if os.path.exists(host_file):
@@ -6396,6 +6493,7 @@ PYTHON
         export POST_DATA
         python3 << PYTHON
 $NFA_MODE_FLOOR_DEF
+$NFA_VALIDATORS_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -6433,6 +6531,11 @@ if not os.path.exists(host_file):
         host_file = alt_file
 
 try:
+    _conflict = _v_revision_conflict(host_file, params.get('expected_revision'))
+    if _conflict:
+        print(json.dumps(_conflict))
+        sys.exit(0)
+
     # Load host_vars
     host_data = {}
     if os.path.exists(host_file):
@@ -6521,6 +6624,11 @@ try:
 
     if not os.path.exists(host_file):
         print(json.dumps({'success': False, 'error': f'Host file not found: {device}.yaml'}))
+        sys.exit(0)
+
+    _conflict = _v_revision_conflict(host_file, params.get('expected_revision'))
+    if _conflict:
+        print(json.dumps(_conflict))
         sys.exit(0)
 
     with open(host_file, 'r') as f:
@@ -7001,6 +7109,11 @@ if not os.path.exists(host_file):
         host_file = alt_file
 
 try:
+    _conflict = _v_revision_conflict(host_file, data.get('expected_revision'))
+    if _conflict:
+        print(json.dumps(_conflict))
+        sys.exit(0)
+
     # Load host file
     with open(host_file, 'r') as f:
         host_data = yaml.load(f) or {}

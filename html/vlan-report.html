@@ -1122,6 +1122,13 @@
         let availableVrfs = ['default'];
         let leakedSubnets = {};  // subnet -> {target_vrf, route_map}
         let portProfiles = {};
+        // sha256 of vlan_profiles.yaml and sw_port_profiles.yaml as the page last
+        // read them, and as they were when the open edit form was filled. A save
+        // posts the form's one, so the backend refuses a form filled from an
+        // older file instead of writing its values over the newer ones.
+        let vlanProfilesRevision = null, portProfilesRevision = null;
+        let editVlanRevision = null, editPortProfileRevision = null;
+        const STALE_FORM_HINT = '\n\nYour entries are still in the form. Close it and open it again to load the current values.';
         let deletingPortProfile = null;
         let sortState = { column: 'id', dir: 'asc' };
         let parseWarning = '';  // out-of-band warning: some host_vars files failed to parse
@@ -1176,6 +1183,7 @@
                 
                 if (portData.success) {
                     portProfiles = portData.port_profiles || {};
+                    portProfilesRevision = typeof portData.port_profiles_revision === 'string' ? portData.port_profiles_revision : null;
                     renderPortProfilesTable();
                 } else {
                     document.getElementById('port-profiles-content').innerHTML = '<div class="no-data">Failed to load port profiles: ' + escapeHtml(portData.error || 'Unknown error') + '</div>';
@@ -1183,6 +1191,7 @@
                 
                 if (data.success) {
                     vlanProfiles = data.vlan_profiles || {};
+                    vlanProfilesRevision = typeof data.vlan_profiles_revision === 'string' ? data.vlan_profiles_revision : null;
                     vlanDeviceMap = data.vlan_device_map || {};
                     totalDeviceCount = data.device_count || 0;
                     vrfCount = data.vrf_count || 0;
@@ -2040,6 +2049,8 @@
                 alert('VLAN profile not found');
                 return;
             }
+            // Taken together with vp, before anything is awaited
+            editVlanRevision = vlanProfilesRevision;
             
             await loadVrfs();
             const vrfSelect = document.getElementById('edit-vlan-vrf');
@@ -2260,6 +2271,7 @@
                     data.gateway_ip = document.getElementById('edit-vlan-gateway-ip').value;
                 }
             }
+            if (typeof editVlanRevision === 'string') data.expected_revision = editVlanRevision;
             
             saveBtn.disabled = true;
             saveBtn.textContent = 'Saving...';
@@ -2343,6 +2355,11 @@
                         (leakingWarn ? `\nWarning: Leaking was NOT configured: ${leakingWarn}\n` : ' ') +
                         'Run Deploy to apply changes.' +
                         (result.warning ? `\nNote: ${result.warning}` : ''));
+                    await loadData();
+                } else if (result.conflict) {
+                    // The form stays open and keeps the revision it was filled
+                    // from, so it is refused again until it is reopened
+                    alert((result.error || 'Nothing was saved: the VLAN profiles were changed on the server.') + STALE_FORM_HINT);
                     await loadData();
                 } else {
                     alert('Error: ' + (result.error || 'Unknown error'));
@@ -2718,6 +2735,7 @@
         function openEditPortProfileModal(name) {
             const profile = portProfiles[name];
             if (!profile) return;
+            editPortProfileRevision = portProfilesRevision;
             
             populateVlanDropdowns();
             
@@ -2850,6 +2868,7 @@
                     data.trunk_allowed_vlans = trunkVlans;
                 }
             }
+            if (typeof editPortProfileRevision === 'string') data.expected_revision = editPortProfileRevision;
             
             btn.disabled = true;
             btn.textContent = 'Saving...';
@@ -2864,6 +2883,10 @@
                 
                 if (result.success) {
                     closeEditPortProfileModal();
+                    await loadData();
+                } else if (result.conflict) {
+                    // As for the Edit VLAN form: stays open, refused until reopened
+                    alert((result.error || 'Nothing was saved: the port profiles were changed on the server.') + STALE_FORM_HINT);
                     await loadData();
                 } else {
                     alert('Error: ' + (result.error || 'Unknown error'));

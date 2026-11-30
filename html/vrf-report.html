@@ -789,6 +789,11 @@
         // State
         let vrfData = {};
         let bgpProfiles = {};
+        // sha256 of bgp_profiles.yaml as the page last read it, and as it was
+        // when the open Edit BGP Profile form was filled. A save posts the
+        // form's one, so the backend refuses a form filled from an older file
+        // instead of writing its values over the newer ones.
+        let bgpProfilesRevision = null, editBgpProfileRevision = null;
         let totalDeviceCount = 0;
         let infraVrfList = ['default'];  // Will be loaded from config
         let deletingBgpProfile = null;
@@ -876,6 +881,7 @@
                             infraVrfList = configData.infra_vrfs;
                         }
                         bgpProfiles = configData.bgp_profiles || {};
+                        bgpProfilesRevision = typeof configData.bgp_profiles_revision === 'string' ? configData.bgp_profiles_revision : null;
                         renderBgpProfilesTable();
                     } else {
                         bgpProfiles = {};
@@ -1800,6 +1806,7 @@ html += `
         function openEditBgpProfileModal(name) {
             const profile = bgpProfiles[name];
             if (!profile) return;
+            editBgpProfileRevision = bgpProfilesRevision;
             
             document.getElementById('edit-bgp-original-name').value = name;
             document.getElementById('edit-bgp-profile-name').value = name;
@@ -1889,6 +1896,7 @@ html += `
             // Tell the backend which peer groups were removed in the modal
             const originalPeerGroups = (bgpProfiles[originalName] || {}).peer_groups || {};
             data.removed_peer_groups = Object.keys(originalPeerGroups).filter(g => !(g in data.peer_groups));
+            if (typeof editBgpProfileRevision === 'string') data.expected_revision = editBgpProfileRevision;
 
             try {
                 const response = await fetch('/fabric-api.sh?action=update-bgp-profile', {
@@ -1902,6 +1910,12 @@ html += `
                     closeEditBgpProfileModal();
                     loadData();
                     alert('BGP profile updated successfully!');
+                } else if (result.conflict) {
+                    // The form stays open and keeps the revision it was filled
+                    // from, so it is refused again until it is reopened
+                    alert((result.error || 'Nothing was saved: the BGP profiles were changed on the server.') +
+                        '\n\nYour entries are still in the form. Close it and open it again to load the current values.');
+                    loadData();
                 } else {
                     alert('Error: ' + (result.error || 'Unknown error'));
                 }

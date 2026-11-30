@@ -1128,9 +1128,12 @@
         let devices = {};
         let selectedDevice = null;
         let currentDeviceConfig = null;  // Current device's config
+        let currentDeviceRevision = '';  // sha256 of the host_vars file currentDeviceConfig was parsed from
         let currentVxlanIntMapping = {};  // VRF -> VXLAN interface VLAN mapping
         let ansibleDir = '';
         let vlanProfiles = {};  // Global VLAN profiles
+        let vlanProfilesRevision = null;  // sha256 of vlan_profiles.yaml as get-device read it
+        let editVlanRevision = null;  // vlanProfilesRevision when the open Edit VLAN form was filled
         let portProfiles = {};  // Global SW Port profiles
         let leakedSubnets = {};  // Subnet -> {target_vrf, route_map}
         let editVlanInitialLeak = null;  // Leak state when the Edit VLAN modal opened: {subnet, route_map, target_vrf}
@@ -1335,7 +1338,9 @@
             });
         }
         
-        // Select device
+        // Select device. Resolves to true when the device was loaded and
+        // rendered, to false when it could not be loaded (the page then shows
+        // the error), and to nothing when another device was selected meanwhile.
         async function selectDevice(hostname) {
             // Capture target locally to guard against stale async responses
             const target = hostname;
@@ -1376,8 +1381,11 @@
 
                 if (data.success) {
                     currentDeviceConfig = data.config;  // Save for VRF creation
+                    // Set only here, next to the config it belongs to
+                    currentDeviceRevision = typeof data.revision === 'string' ? data.revision : '';
                     currentVxlanIntMapping = data.vxlan_int_mapping || {};  // Save for DHCP relay
                     renderDeviceDashboard(data);
+                    return true;
                 } else {
                     showError('Failed to load device: ' + data.error);
                 }
@@ -1385,6 +1393,7 @@
                 if (selectedDevice !== target) return;
                 showError('Failed to load device: ' + err.message);
             }
+            return false;
         }
         
         function resolveJinja(value, config) {
@@ -1472,6 +1481,7 @@
             portProfiles = data.port_profiles || {};  // Update global
             const vlanToVrf = data.vlan_to_vrf || {};
             vlanProfiles = data.vlan_profiles || {};  // Update global
+            vlanProfilesRevision = typeof data.vlan_profiles_revision === 'string' ? data.vlan_profiles_revision : null;
             const vxlanIntMapping = data.vxlan_int_mapping || {};  // VRF name -> VLAN ID mapping
             
             document.getElementById('content-subtitle').textContent = deviceInfo.ip || '';
@@ -2337,6 +2347,37 @@
             document.getElementById('content-area').innerHTML = html;
         }
         
+        // A write that replaces or indexes into what the page shows of the
+        // device carries the revision of the host_vars file the page loaded,
+        // and the backend refuses it when the file is no longer that one.
+        // Without a revision (no host_vars file) none is sent.
+        function withDeviceRevision(body) {
+            if (currentDeviceRevision) body.expected_revision = currentDeviceRevision;
+            return body;
+        }
+
+        // True when the backend refused a write for that reason. The device is
+        // reloaded; the caller closes its form, because the reload makes the
+        // revision current and the form would then post its old values with it.
+        async function handleDeviceConflict(result) {
+            if (!result || !result.conflict) return false;
+            const device = selectedDevice;
+            const reloaded = await selectDevice(device);
+            // What the page shows now is said only when it is so: the reload
+            // can fail (the changed file may not parse) and another device
+            // can be selected while it runs
+            let message = 'Not saved: the configuration of ' + escapeHtml(device) + ' was changed since this page loaded it';
+            if (reloaded === true) {
+                message += '. The page now shows the current configuration - check it and repeat your change.';
+            } else if (reloaded === false) {
+                message += ', and it could not be reloaded - see the error on the page.';
+            } else {
+                message += '.';
+            }
+            showAlert(message, 'warning');
+            return true;
+        }
+
         // Refresh device
         function refreshDevice() {
             if (selectedDevice) {
@@ -3138,6 +3179,8 @@
                 showAlert('VLAN profile not found');
                 return;
             }
+            // Taken together with vp, before anything is awaited
+            editVlanRevision = vlanProfilesRevision;
             
             // Load VRFs first
             await loadVrfs();
@@ -3332,6 +3375,7 @@
                     data.gateway_ip = document.getElementById('edit-vlan-gateway-ip').value;
                 }
             }
+            if (typeof editVlanRevision === 'string') data.expected_revision = editVlanRevision;
             
             saveBtn.disabled = true;
             saveBtn.textContent = 'Saving...';
@@ -3426,6 +3470,12 @@
                     }
                     msg += `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`;
                     showOutputModal('VLAN Updated', msg, 'success', true);
+                    if (selectedDevice) selectDevice(selectedDevice);
+                } else if (result.conflict) {
+                    // The form stays open and keeps the revision it was filled
+                    // from, so it is refused again until it is reopened
+                    showAlert(escapeHtml(result.error || 'Nothing was saved: the VLAN profiles were changed on the server.') +
+                        ' Your entries are still in the form. Close it and open it again to load the current values.');
                     if (selectedDevice) selectDevice(selectedDevice);
                 } else {
                     showAlert('Error: ' + result.error);
@@ -4660,7 +4710,7 @@
                 const response = await fetch('/fabric-api.sh?action=update-interface', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
+                    body: JSON.stringify(withDeviceRevision({
                         device: selectedDevice,
                         interface_name: `${parentIf}.${subifId}`,
                         interface_type: 'subif',
@@ -4668,12 +4718,14 @@
                         ip: ip,
                         vrf: vrf,
                         description: description
-                    })
+                    }))
                 });
                 
                 const result = await response.json();
                 
-                if (result.success) {
+                if (await handleDeviceConflict(result)) {
+                    closeCreateSubifModal();
+                } else if (result.success) {
                     closeCreateSubifModal();
                     await selectDevice(selectedDevice);
                     showOutputModal('Subinterface Created', 
@@ -5042,12 +5094,14 @@
                 const response = await fetch('/fabric-api.sh?action=update-interface', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(data)
+                    body: JSON.stringify(withDeviceRevision(data))
                 });
                 
                 const result = await response.json();
                 
-                if (result.success) {
+                if (await handleDeviceConflict(result)) {
+                    closeInterfaceEditModal();
+                } else if (result.success) {
                     closeInterfaceEditModal();
                     await selectDevice(selectedDevice);
                     showOutputModal('Interface Updated',
@@ -5348,12 +5402,14 @@
                 const response = await fetch('/fabric-api.sh?action=save-dhcp-relay', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(requestBody)
+                    body: JSON.stringify(withDeviceRevision(requestBody))
                 });
                 
                 const result = await response.json();
                 
-                if (result.success) {
+                if (await handleDeviceConflict(result)) {
+                    closeDhcpRelayModal();
+                } else if (result.success) {
                     closeDhcpRelayModal();
                     await selectDevice(selectedDevice);
                     showOutputModal('DHCP Relay Saved', 
@@ -5411,14 +5467,15 @@
                 const response = await fetch('/fabric-api.sh?action=delete-dhcp-relay', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
+                    body: JSON.stringify(withDeviceRevision({
                         device: selectedDevice,
                         index: idx
-                    })
+                    }))
                 });
                 
                 const result = await response.json();
                 
+                if (await handleDeviceConflict(result)) return;
                 if (result.success) {
                     await selectDevice(selectedDevice);
                     showOutputModal('DHCP Relay Deleted', 
@@ -5485,16 +5542,17 @@
                 const response = await fetch('/fabric-api.sh?action=save-evpn-mh', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
+                    body: JSON.stringify(withDeviceRevision({
                         device: selectedDevice,
                         evpn_mh: {
                             sysmac: sysmac,
                             df_preference: dfPreference
                         }
-                    })
+                    }))
                 });
                 
                 const result = await response.json();
+                if (await handleDeviceConflict(result)) return;
                 if (result.success) {
                     refreshDevice();
                     showOutputModal('EVPN Multihoming Saved', 

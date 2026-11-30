@@ -269,7 +269,16 @@ def _cron_period_minutes(schedule: str) -> int:
     if hour == "*":
         if minute.startswith("*/") and minute[2:].isdigit():
             return int(minute[2:])
-        return 60 if minute.isdigit() else 0
+        # "30" runs hourly; "0,30" every half hour. For an uneven list the
+        # longest wait between two runs is what a report has to survive.
+        marks = minute.split(",")
+        if all(mark.isdigit() and int(mark) < 60 for mark in marks):
+            marks = sorted({int(mark) for mark in marks})
+            return max(
+                (later - earlier) % 60 or 60
+                for earlier, later in zip(marks, marks[1:] + marks[:1])
+            )
+        return 0
     if minute.isdigit() and hour.startswith("*/") and hour[2:].isdigit():
         return int(hour[2:]) * 60
     return 0

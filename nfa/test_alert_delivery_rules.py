@@ -284,9 +284,13 @@ class SlackLinkTests(AlertSite):
         self.assertEqual(action["url"], "https://nfa.example/device.html?device=leaf-01%28a%29")
 
     def test_the_summary_links_to_the_dashboard_not_to_a_device(self):
-        action = self.payload("Network Summary")
-        self.assertEqual(action, {"type": "button", "text": "View Dashboard",
-                                  "url": "https://nfa.example"})
+        # "_fabric" is the name fabric-wide alerts (routes, availability,
+        # configuration changes) are sent under.
+        for name in ("Network Summary", "_fabric"):
+            with self.subTest(name=name):
+                self.assertEqual(self.payload(name), {
+                    "type": "button", "text": "View Dashboard",
+                    "url": "https://nfa.example"})
 
     def test_the_summary_text_uses_the_slack_link_syntax(self):
         source = Path(check_alerts.__file__).read_text(encoding="utf-8")

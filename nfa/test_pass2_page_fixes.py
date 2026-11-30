@@ -97,6 +97,11 @@ class CommandFilterTests(unittest.TestCase):
             "nv show interface | awk '{print ENVIRON[\"HOME\"]}'",
             "nv show interface | awk '{print $1 > \"/tmp/x\"}'",
             "nv show interface | awk '{system(\"id\")}'",
+            # gawk: a function called by name, the symbol table, a program file.
+            "nv show interface | awk 'BEGIN{f=\"system\"} END{@f(\"id\")}'",
+            "nv show interface | awk 'BEGIN{SYMTAB[\"AR\" \"GV\"][1]=\"/etc/hostname\"} {print}'",
+            "nv show interface | awk -f/etc/passwd",
+            "nv show interface | awk '{print PROCINFO[\"pid\"]}'",
             "nv show interface | grep root /etc/passwd",
             "nv show interface | grep -f /etc/passwd",
             "nv show interface | grep -r x",
@@ -150,9 +155,10 @@ class CommandDeadlineTests(unittest.TestCase):
                 "NFA_DIR=%s\nNFA_USER=collector\nANSIBLE_DIR=%s\n" % (home / "nfa", home / "none"))
             (home / "nfa" / "devices.yaml").write_text("devices:\n  192.0.2.1: leaf-01\n")
             (fake / "sudo").write_text("#!%s\nshift 2\nexec \"$@\"\n" % BASH)
+            ending = "kill -9 $$" if exit_code == "kill" else "exit %d" % exit_code
             (fake / "timeout").write_text(
-                "#!%s\nprintf '%%s\\n' \"$@\" > \"%s/argv\"\nprintf 'line one\\r\\n'\nexit %d\n"
-                % (BASH, tmp, exit_code))
+                "#!%s\nprintf '%%s\\n' \"$@\" > \"%s/argv\"\nprintf 'line one\\r\\n'\n%s\n"
+                % (BASH, tmp, ending))
             for name in ("sudo", "timeout"):
                 (fake / name).chmod(0o755)
             env = dict(os.environ, HOME=str(home), FABRIC_LOCK_DIR=str(Path(tmp) / "locks"),
@@ -176,6 +182,12 @@ class CommandDeadlineTests(unittest.TestCase):
         answer, _ = self.run_command("sudo dmesg -H", 124, jump=True)
         self.assertEqual(answer, {"success": False, "error": "Command timed out (30s)",
                                   "timed_out": True, "output": "line one\n"})
+
+    def test_a_command_that_needed_kill_is_a_timeout_too(self):
+        # timeout -k signals its own process group: the caller sees -9.
+        answer, _ = self.run_command("sudo dmesg -H", "kill", jump=True)
+        self.assertTrue(answer.get("timed_out"), answer)
+        self.assertEqual(answer["error"], "Command timed out (30s)")
 
     def test_a_remote_exit_124_before_the_deadline_is_just_an_exit_code(self):
         answer, _ = self.run_command("nv show interface", 124, jump=False)
@@ -351,14 +363,17 @@ class FreshnessCeilingTests(unittest.TestCase):
         # Every 30 minutes with a 30-minute ceiling: the dashboard went to
         # N/A while the next report was still being collected.
         for cron, minutes in (("*/30 * * * *", "60"), ("*/20 * * * *", "40"),
-                              ("0 * * * *", "120"), ("15 */2 * * *", "240")):
+                              ("0 * * * *", "120"), ("15 */2 * * *", "240"),
+                              ("0,30 * * * *", "60"), ("5,35 * * * *", "60"),
+                              # Uneven: the longest wait is 40 minutes.
+                              ("0,20 * * * *", "80")):
             with self.subTest(cron=cron):
                 values = self.render('NFA_DIR=/x\nNFA_CRON="%s"\n' % cron)
                 self.assertEqual(values["MONITOR_DATA_MAX_AGE_MINUTES"], minutes)
 
     def test_the_usual_schedules_keep_the_30_minute_default(self):
         for cron in ("*/5 * * * *", "*/10 * * * *", "*/15 * * * *",
-                     "5,35 * * * *", "0 3 * * 1"):
+                     "0,15,30,45 * * * *", "0-30/10 * * * *", "0 3 * * 1"):
             with self.subTest(cron=cron):
                 values = self.render('NFA_DIR=/x\nNFA_CRON="%s"\n' % cron)
                 self.assertNotIn("MONITOR_DATA_MAX_AGE_MINUTES", values)
@@ -415,6 +430,46 @@ class AssetsInventorySaveTests(unittest.TestCase):
         with self.assertRaisesRegex(self.api.AssetReportError, "inventory is newer"):
             self.payload('devices:\n  10.0.0.9: "leaf-01"\n'
                          '  10.0.0.2: "leaf-02"\n')
+
+    def test_every_time_comes_with_its_instant(self):
+        # The text is this host's wall clock without a zone. One offset for
+        # the whole page put a summer Last Seen an hour off in a winter report.
+        import calendar
+        original = os.environ.get("TZ")
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        try:
+            created = time.time() - 300
+            with tempfile.TemporaryDirectory() as tmp:
+                assets, devices = Path(tmp) / "assets.ini", Path(tmp) / "devices.yaml"
+                assets.write_text(
+                    "Created on %s\n\n"
+                    "DEVICE-NAME IP ETH0-MAC SERIAL MODEL RELEASE UPTIME STATUS LAST-SEEN\n"
+                    "leaf-01 10.0.0.1 aa:bb:cc:dd:ee:01 MT1 MSN3700 5.9.2 1_day OK 2026-07-01_08:00:00\n"
+                    "leaf-02 10.0.0.2 aa:bb:cc:dd:ee:02 MT2 MSN3700 5.9.2 1_day OK 2026-01-15_08:00\n"
+                    "leaf-03 10.0.0.3 aa:bb:cc:dd:ee:03 MT3 MSN3700 5.9.2 - NO-INFO Never\n"
+                    % time.strftime("%Y-%m-%d %H-%M-%S", time.localtime(created)),
+                    encoding="utf-8")
+                os.utime(assets, (created, created))
+                devices.write_text('devices:\n  10.0.0.1: "leaf-01"\n  10.0.0.2: "leaf-02"\n'
+                                   '  10.0.0.3: "leaf-03"\n', encoding="utf-8")
+                os.utime(devices, (created - 60, created - 60))
+                payload = self.api.load_assets_payload(assets, devices)
+        finally:
+            if original is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = original
+            time.tzset()
+        rows = {row["device_name"]: row for row in payload["rows"]}
+        # 08:00 EDT (summer) is 12:00 UTC; 08:00 EST (winter) is 13:00 UTC.
+        self.assertEqual(rows["leaf-01"]["last_seen_epoch"],
+                         calendar.timegm((2026, 7, 1, 12, 0, 0)))
+        self.assertEqual(rows["leaf-02"]["last_seen_epoch"],
+                         calendar.timegm((2026, 1, 15, 13, 0, 0)))
+        self.assertIsNone(rows["leaf-03"]["last_seen_epoch"])
+        self.assertEqual(rows["leaf-01"]["last_seen"], "2026-07-01 08:00:00")
+        self.assertAlmostEqual(payload["created_epoch"], created, delta=1.5)
 
     def test_an_added_device_is_named(self):
         with self.assertRaisesRegex(self.api.AssetReportError, "missing=leaf-03"):

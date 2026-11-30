@@ -10811,11 +10811,17 @@ def validate_filter(tokens):
         if len(args) != 1:
             return False
         program = args[0]
+        # One argument must be the program itself: "-f/etc/passwd" is one
+        # argument too, and names a program file.
+        if program.startswith('-'):
+            return False
         # ARGV/ARGC name input files from inside the program
         # (BEGIN{ARGV[1]="/etc/..."; ARGC=2}); ENVIRON reads the environment.
+        # gawk reaches the same through SYMTAB["AR" "GV"], and calls any
+        # function, system() included, by name with @f(): no "@" at all.
         return not re.search(
-            r'\b(?:system|getline|close)\s*\(|\bgetline\b|@(?:include|load)|\|'
-            r'|\b(?:ARGV|ARGC|ENVIRON)\b',
+            r'\b(?:system|getline|close)\s*\(|\bgetline\b|@|\|'
+            r'|\b(?:ARGV|ARGC|ENVIRON|SYMTAB|FUNCTAB|PROCINFO)\b',
             program,
             re.IGNORECASE,
         )
@@ -11071,9 +11077,11 @@ try:
     if len(stdout) > STDOUT_CAP:
         stdout = stdout[:STDOUT_CAP] + '\n[output truncated at 512 KB]'
 
-    # 124: timeout(1) ended the command; 137: it had to use KILL. A remote
-    # "timeout N tcpdump" also exits 124, but well before this deadline.
-    if (result.returncode in (124, 137)
+    # 124: timeout(1) ended the command. When it has to use KILL it signals
+    # its own process group, itself included, so that case arrives as -9
+    # (or 137 through a shell). A remote "timeout N tcpdump" also exits 124,
+    # but well before this deadline.
+    if (result.returncode in (124, 137, -9)
             and time.monotonic() - started >= cmd_timeout - 1):
         print(json.dumps({
             'success': False,

@@ -299,7 +299,8 @@ access via web UI: `http://<server>/device.html`
   only reads
 - a pipeline filter may use `$` inside single quotes (`awk '{print $1}'`,
   `grep 'Established$'`) and a `/` in its pattern (`grep 10.0.0.0/24`);
-  a `$` anywhere else, a file operand and awk's `ARGV`/`ENVIRON` are refused
+  a `$` anywhere else, a file operand, an awk option, and awk's
+  `ARGV`/`ENVIRON`/`SYMTAB` or any `@` (indirect calls) are refused
 - a command that does not end by its deadline is ended on the NFA host and
   answered as timed out with the output it produced until then
   The Command Runner answers `Command is not allowed from Device Details`;

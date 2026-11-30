@@ -66,6 +66,14 @@ def _inventory_by_hostname(devices_path: Path) -> dict[str, dict[str, str]]:
     return inventory
 
 
+def _collector_epoch(wall_clock: datetime) -> int | None:
+    """Epoch of a time written on this host's clock; None if it cannot be told."""
+    try:
+        return int(time.mktime(wall_clock.timetuple()))
+    except (OverflowError, ValueError):
+        return None
+
+
 def _positive_number(value: float | int, name: str) -> float:
     try:
         result = float(value)
@@ -163,19 +171,21 @@ def load_assets_payload(
                 f"invalid last seen value in Assets row for {device_name}"
             )
         last_seen = " ".join(last_seen_parts).replace("_", " ")
+        last_seen_epoch = None
         if last_seen != "Never":
-            valid_last_seen = False
+            parsed_last_seen = None
             for last_seen_format in LAST_SEEN_FORMATS:
                 try:
-                    datetime.strptime(last_seen, last_seen_format)
+                    parsed_last_seen = datetime.strptime(last_seen, last_seen_format)
                 except ValueError:
                     continue
-                valid_last_seen = True
                 break
-            if not valid_last_seen:
+            if parsed_last_seen is None:
                 raise AssetReportError(
                     f"invalid last seen value in Assets row for {device_name}"
                 )
+            if last_seen_format != "%Y-%m-%d":  # a date alone names no instant
+                last_seen_epoch = _collector_epoch(parsed_last_seen)
         rows.append(
             {
                 "device_name": device_name,
@@ -188,6 +198,10 @@ def load_assets_payload(
                 "uptime": parts[6],
                 "status": status,
                 "last_seen": last_seen,
+                # The instant of last_seen, which is this host's wall clock
+                # without a zone: a page in another zone, or on the other
+                # side of a DST change, cannot work it out from the text.
+                "last_seen_epoch": last_seen_epoch,
             }
         )
 
@@ -215,6 +229,7 @@ def load_assets_payload(
     return {
         "success": True,
         "created_at": created.strftime("%Y-%m-%dT%H:%M:%S"),
+        "created_epoch": int(created_epoch),
         "age_seconds": max(0, int(age_seconds)),
         "total": len(rows),
         "rows": rows,

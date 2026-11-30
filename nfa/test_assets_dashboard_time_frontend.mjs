@@ -28,9 +28,9 @@ function assetsPage(nowMs) {
     };
     vm.createContext(context);
     vm.runInContext(
-        slice(assets, '    // The collector\'s UTC offset in milliseconds', '    function classifyAssetStatus(')
-        + slice(assets, '    // Date and time both on the viewer\'s clock', '    // CSV Download Function')
-        + '\nglobalThis.offset = () => assetCollectorOffsetMs;', context);
+        slice(assets, '    function assetWallClock(text) {', '    function classifyAssetStatus(')
+        + slice(assets, '    // Date and time both on the viewer\'s clock', '    // CSV Download Function'),
+        context);
     return { context, target };
 }
 
@@ -42,46 +42,73 @@ function withZone(zone, run) {
     }
 }
 
+const epoch = (...utc) => Date.UTC(...utc) / 1000;
+
 test('Last Seen is shown in the same zone as Last Updated', () => {
     withZone('Europe/Istanbul', () => {
         // The collector (UTC) wrote 21:10:02; the answer is 40 seconds old.
-        const now = Date.UTC(2026, 10, 29, 21, 10, 42);
-        const page = assetsPage(now);
-        assert.equal(page.context.setLastUpdated('2026-11-29T21:10:02', 40), true);
+        const page = assetsPage(Date.UTC(2026, 10, 29, 21, 10, 42));
+        assert.equal(page.context.setLastUpdated(
+            '2026-11-29T21:10:02', 40, epoch(2026, 10, 29, 21, 10, 2)), true);
         assert.equal(page.target.textContent, '11/30/2026, 00:10:02');
-        assert.equal(page.context.offset(), 0);
-        assert.equal(page.context.formatAssetLastSeen('2026-11-29_21:10:01'), '2026-11-30 00:10:01');
-        assert.equal(page.context.formatAssetLastSeen('Never'), 'Never');
-        assert.equal(page.context.formatAssetLastSeen(''), '-');
+        assert.equal(page.context.formatAssetLastSeen(
+            '2026-11-29_21:10:01', epoch(2026, 10, 29, 21, 10, 1)), '2026-11-30 00:10:01');
+        assert.equal(page.context.formatAssetLastSeen('Never', null), 'Never');
+        assert.equal(page.context.formatAssetLastSeen('', null), '-');
     });
 });
 
-test('a collector in another zone than UTC is followed too', () => {
+test('a Last Seen from the other side of a DST change keeps its hour', () => {
+    withZone('America/New_York', () => {
+        // Collector and viewer both in New York. The report is from winter,
+        // the device was last seen in summer: 08:00 EDT is 12:00 UTC.
+        const page = assetsPage(Date.UTC(2026, 10, 30, 17, 5, 0));
+        page.context.setLastUpdated('2026-11-30T12:00:00', 300, epoch(2026, 10, 30, 17, 0, 0));
+        assert.equal(page.target.textContent, '11/30/2026, 12:00:00');
+        assert.equal(page.context.formatAssetLastSeen(
+            '2026-07-01 08:00:00', epoch(2026, 6, 1, 12, 0, 0)), '2026-07-01 08:00:00');
+        assert.equal(page.context.formatAssetLastSeen(
+            '2026-10-31 23:30:00', epoch(2026, 10, 1, 3, 30, 0)), '2026-10-31 23:30:00');
+    });
+});
+
+test('a viewer clock that runs fast does not move the times', () => {
     withZone('UTC', () => {
-        // Collector wall clock 14:00:00 at UTC+05:30, read 5 minutes later.
-        const now = Date.UTC(2026, 5, 1, 8, 35, 0);
-        const page = assetsPage(now);
-        assert.equal(page.context.setLastUpdated('2026-06-01T14:00:00', 300), true);
-        assert.equal(page.context.offset(), 5.5 * 3600 * 1000);
-        assert.equal(page.context.formatAssetLastSeen('2026-06-01 13:59:30'), '2026-06-01 08:29:30');
+        // Ten minutes fast: the age alone would put the report at 12:20.
+        const page = assetsPage(Date.UTC(2026, 10, 30, 12, 20, 30));
+        page.context.setLastUpdated('2026-11-30T12:10:00', 30, epoch(2026, 10, 30, 12, 10, 0));
+        assert.equal(page.target.textContent, '11/30/2026, 12:10:00');
+        assert.equal(page.context.formatAssetLastSeen(
+            '2026-11-30 11:58:07', epoch(2026, 10, 30, 11, 58, 7)), '2026-11-30 11:58:07');
     });
 });
 
-test('without an age the collector text is left as it is', () => {
+test('the older form without seconds is converted too', () => {
     withZone('Europe/Istanbul', () => {
         const page = assetsPage(Date.UTC(2026, 10, 29, 21, 10, 42));
-        assert.equal(page.context.setLastUpdated('2026-11-29T21:10:02'), true);
-        assert.equal(page.context.offset(), null);
+        assert.equal(page.context.formatAssetLastSeen(
+            '2026-11-29 21:10', epoch(2026, 10, 29, 21, 10, 0)), '2026-11-30 00:10');
+        // A date alone names no instant.
+        assert.equal(page.context.formatAssetLastSeen('2026-11-29', null), '2026-11-29');
+    });
+});
+
+test('without an instant from the server the collector text is left as it is', () => {
+    withZone('Europe/Istanbul', () => {
+        const page = assetsPage(Date.UTC(2026, 10, 29, 21, 10, 42));
+        assert.equal(page.context.setLastUpdated('2026-11-29T21:10:02', 40), true);
+        assert.equal(page.target.textContent, '11/30/2026, 00:10:02');
         assert.equal(page.context.formatAssetLastSeen('2026-11-29_21:10:01'), '2026-11-29 21:10:01');
+        assert.equal(page.context.formatAssetLastSeen('2026-11-29_21:10:01', 'x'), '2026-11-29 21:10:01');
     });
 });
 
 test('a collector time inside the viewer\'s spring-forward hour is valid', () => {
     withZone('America/New_York', () => {
         // 02:30 does not exist in New York on 2027-03-14; it does on the collector.
-        const now = Date.UTC(2027, 2, 14, 2, 31, 0);
-        const page = assetsPage(now);
-        assert.equal(page.context.setLastUpdated('2027-03-14T02:30:00', 60), true);
+        const page = assetsPage(Date.UTC(2027, 2, 14, 2, 31, 0));
+        assert.equal(page.context.setLastUpdated(
+            '2027-03-14T02:30:00', 60, epoch(2027, 2, 14, 2, 30, 0)), true);
         assert.notEqual(page.target.textContent, 'Unavailable');
     });
 });

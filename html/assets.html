@@ -614,13 +614,15 @@
                 uptime: assetText(row.uptime),
                 status: assetText(row.status),
                 last_seen: assetText(row.last_seen),
+                last_seen_epoch: assetEpoch(row.last_seen_epoch),
             };
         });
         const ageSeconds = typeof payload.age_seconds === 'number' &&
             Number.isFinite(payload.age_seconds) && payload.age_seconds >= 0
             ? payload.age_seconds
             : null;
-        return { createdAt: assetText(payload.created_at), ageSeconds, rows };
+        return { createdAt: assetText(payload.created_at), ageSeconds,
+            createdEpoch: assetEpoch(payload.created_epoch), rows };
     }
 
     async function fetchAndDisplayAssetResults() {
@@ -644,7 +646,7 @@
                     `Assets request failed (${response.status})`));
             }
             const report = normalizeAssetReport(payload);
-            if (!setLastUpdated(report.createdAt, report.ageSeconds)) {
+            if (!setLastUpdated(report.createdAt, report.ageSeconds, report.createdEpoch)) {
                 throw new Error('Assets response contained an invalid collection timestamp');
             }
             generateAssetTable(report.rows);
@@ -659,11 +661,6 @@
         }
     }
     
-    // The collector's UTC offset in milliseconds, or null when it is unknown.
-    // created_at and every Last Seen are the collector's wall clock without a
-    // zone; age_seconds gives the real instant of created_at.
-    let assetCollectorOffsetMs = null;
-
     function assetWallClock(text) {
         const match = typeof text === 'string'
             ? text.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/)
@@ -678,42 +675,46 @@
             asUtc.getUTCMinutes() !== minute || asUtc.getUTCSeconds() !== second) {
             return null;
         }
-        return { year, month, day, hour, minute, second, asUtcMs: asUtc.getTime() };
+        return { year, month, day, hour, minute, second };
+    }
+
+    function assetEpoch(value) {
+        return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
     }
 
     // Last Seen in the viewer's zone, like "Last Updated" above the table.
-    function formatAssetLastSeen(value) {
+    // The text is the collector's wall clock without a zone; only the instant
+    // the server sends with it says when that was (another zone, or the other
+    // side of a DST change). Without one the text is shown as collected.
+    function formatAssetLastSeen(value, epoch = null) {
         const text = assetText(value, '-').replace(/_/g, ' ') || '-';
-        const wall = assetCollectorOffsetMs === null ? null : assetWallClock(text);
-        if (!wall) return text;
-        const local = new Date(wall.asUtcMs - assetCollectorOffsetMs);
+        const instant = assetEpoch(epoch);
+        const shape = text.match(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/);
+        if (instant === null || !shape) return text;
+        const local = new Date(instant * 1000);
         const pad = number => String(number).padStart(2, '0');
         return `${local.getFullYear()}-${pad(local.getMonth() + 1)}-${pad(local.getDate())} ` +
-            `${pad(local.getHours())}:${pad(local.getMinutes())}:${pad(local.getSeconds())}`;
+            `${pad(local.getHours())}:${pad(local.getMinutes())}` +
+            (shape[1] ? `:${pad(local.getSeconds())}` : '');
     }
 
-    function setLastUpdated(createdAt, ageSeconds = null) {
+    function setLastUpdated(createdAt, ageSeconds = null, createdEpoch = null) {
         const target = document.getElementById('last-updated');
-        assetCollectorOffsetMs = null;
         const wall = assetWallClock(createdAt);
         if (!wall) {
             target.textContent = 'Unavailable';
             return false;
         }
-        const dateToUse = new Date(wall.year, wall.month - 1, wall.day,
-            wall.hour, wall.minute, wall.second);
         // created_at carries no timezone; parsing it as browser-local can mislabel
-        // the instant. When the API reports age_seconds, derive the moment from it
-        // so the rendered wall-clock time is correct in the viewer's timezone.
-        const hasAge = typeof ageSeconds === 'number' && Number.isFinite(ageSeconds);
-        const displayDate = hasAge ? new Date(Date.now() - ageSeconds * 1000) : dateToUse;
-        if (hasAge) {
-            // Zone offsets are whole quarter hours; the rounding absorbs the
-            // seconds between the server's answer and this line.
-            const quarter = 15 * 60 * 1000;
-            assetCollectorOffsetMs =
-                Math.round((wall.asUtcMs - displayDate.getTime()) / quarter) * quarter;
-        }
+        // the instant. The server's own instant is exact; its age_seconds is the
+        // next best (it leans on this browser's clock); the text is the last resort.
+        const instant = assetEpoch(createdEpoch);
+        const displayDate = instant !== null
+            ? new Date(instant * 1000)
+            : typeof ageSeconds === 'number' && Number.isFinite(ageSeconds)
+                ? new Date(Date.now() - ageSeconds * 1000)
+                : new Date(wall.year, wall.month - 1, wall.day,
+                    wall.hour, wall.minute, wall.second);
         target.textContent = displayDate.toLocaleString('en-US', {
             year: 'numeric',
             month: '2-digit',
@@ -779,7 +780,7 @@
             const model = assetText(asset.model);
             const release = assetText(asset.release);
             const uptime = assetText(asset.uptime);
-            const lastSeenDisplay = formatAssetLastSeen(asset.last_seen);
+            const lastSeenDisplay = formatAssetLastSeen(asset.last_seen, asset.last_seen_epoch);
             const classification = classifyAssetStatus(asset.status, uptime);
             if (classification.category === 'success') successCount++;
             else if (classification.category === 'failed') failCount++;

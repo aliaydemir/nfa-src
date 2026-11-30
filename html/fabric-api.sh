@@ -277,6 +277,204 @@ def _v_unknown_devices(_names):
     if not _known:
         return []
     return [_n for _n in _names if str(_n) not in _known]'
+# Shared VLAN checks for the create-vlan / bulk-create-vlans / assign-vlans
+# heredocs below: what the role refuses later (preflight_asserts.yml,
+# svi_ports.j2) is refused here, before anything is written. Device facts are
+# read from host_vars; a check whose input may come from group_vars stands
+# down instead of refusing.
+NFA_VLAN_CHECK_DEF='def _vc_hosts(_ansible_dir, _yaml):
+    # [(hostname, host_vars mapping)]; .yaml wins when both extensions exist,
+    # unparsable files are skipped
+    import glob as _cglob
+    import os as _cos
+    _hv_dir = _cos.path.join(_ansible_dir, "inventory", "host_vars")
+    _seen = set()
+    _out = []
+    for _p in sorted(_cglob.glob(_cos.path.join(_hv_dir, "*.yaml"))) + sorted(_cglob.glob(_cos.path.join(_hv_dir, "*.yml"))):
+        _h = _cos.path.basename(_p).rsplit(".", 1)[0]
+        if _h in _seen:
+            continue
+        _seen.add(_h)
+        try:
+            with open(_p, "r") as _cf:
+                _cfg = _yaml.load(_cf) or {}
+        except Exception:
+            continue
+        if hasattr(_cfg, "get"):
+            _out.append((_h, _cfg))
+    return _out
+
+def _vc_group_keys(_ansible_dir, _yaml, _keys):
+    # Which of _keys appear at the top level of any group_vars file: such a
+    # device fact cannot be judged from the host file alone
+    import glob as _cglob
+    import os as _cos
+    _gv_dir = _cos.path.join(_ansible_dir, "inventory", "group_vars")
+    _found = set()
+    for _p in _cglob.glob(_cos.path.join(_gv_dir, "**", "*.yaml"), recursive=True) + _cglob.glob(_cos.path.join(_gv_dir, "**", "*.yml"), recursive=True):
+        try:
+            with open(_p, "r") as _cf:
+                _cfg = _yaml.load(_cf) or {}
+        except Exception:
+            continue
+        if hasattr(_cfg, "keys"):
+            _found.update(_k for _k in _keys if _k in _cfg)
+    return _found
+
+def _vc_vlan_defs(_profiles, _hosts):
+    # Every VLAN definition the role can render: [(where, vlan id, config)]
+    _defs = []
+    if hasattr(_profiles, "items"):
+        for _pn, _pd in _profiles.items():
+            _pv = _pd.get("vlans") if hasattr(_pd, "get") else None
+            if hasattr(_pv, "items"):
+                for _vid, _vc in _pv.items():
+                    if hasattr(_vc, "get"):
+                        _defs.append(("profile " + str(_pn), _vid, _vc))
+    for _h, _cfg in _hosts:
+        _vu = _cfg.get("vlan_unique")
+        if not hasattr(_vu, "items"):
+            continue
+        for _gn, _g in _vu.items():
+            _gv = _g.get("vlans") if hasattr(_g, "get") else None
+            if hasattr(_gv, "items"):
+                for _vid, _vc in _gv.items():
+                    if hasattr(_vc, "get"):
+                        _defs.append((str(_h) + " vlan_unique." + str(_gn), _vid, _vc))
+    return _defs
+
+def _vc_vni_conflict(_vni, _vlan_id, _defs):
+    # An L2VNI maps exactly one VLAN id. Returns the error text or None.
+    for _where, _vid, _vc in _defs:
+        if _vc.get("l2vni") is not None and str(_vc.get("l2vni")) == str(_vni) and str(_vid) != str(_vlan_id):
+            return "L2VNI {} is already used by VLAN {} ({})".format(_vni, _vid, _where)
+    return None
+
+def _vc_subnet_conflict(_addrs, _vrf, _vlan_id, _defs):
+    # An SVI subnet belongs to one VLAN id per VRF. Returns the error text or None.
+    import ipaddress as _cip
+    _mine = []
+    for _a in _addrs:
+        if _a:
+            try:
+                _mine.append((_a, _cip.ip_interface(str(_a).strip()).network))
+            except ValueError:
+                pass
+    for _where, _vid, _vc in _defs:
+        if str(_vid) == str(_vlan_id) or str(_vc.get("vrf") or "default") != str(_vrf):
+            continue
+        for _k in ("ip", "vrr_vip", "even_ip", "odd_ip"):
+            if not _vc.get(_k):
+                continue
+            try:
+                _net = _cip.ip_interface(str(_vc.get(_k)).strip()).network
+            except ValueError:
+                continue
+            for _a, _n in _mine:
+                if _n.version == _net.version and _n.overlaps(_net):
+                    return "SVI address {} overlaps {} of VLAN {} ({}) in VRF {}".format(_a, _vc.get(_k), _vid, _where, _vrf)
+    return None
+
+def _vc_assign_problems(_device, _host, _names, _profiles, _group_keys):
+    # Why the profiles in _names cannot join the vlan_templates of _device:
+    # the duplicate VLAN id and VRF reference asserts of preflight_asserts.yml
+    # and the SVI address selection of svi_ports.j2. Empty list = assignable.
+    _out = []
+    _cur = _host.get("vlan_templates")
+    _cur = [str(_x) for _x in _cur] if isinstance(_cur, list) else []
+    _have = {}
+    _vu = _host.get("vlan_unique")
+    if hasattr(_vu, "items"):
+        for _gn, _g in _vu.items():
+            _gv = _g.get("vlans") if hasattr(_g, "get") else None
+            if hasattr(_gv, "keys"):
+                for _vid in _gv.keys():
+                    _have.setdefault(str(_vid), "vlan_unique." + str(_gn))
+    for _pn in _cur:
+        _pd = _profiles.get(_pn) if hasattr(_profiles, "get") else None
+        _pv = _pd.get("vlans") if hasattr(_pd, "get") else None
+        if hasattr(_pv, "keys"):
+            for _vid in _pv.keys():
+                _have.setdefault(str(_vid), "profile " + _pn)
+    _known_vrfs = None
+    if "vrfs" in _host or "vrfs" not in _group_keys:
+        _hv = _host.get("vrfs")
+        _known_vrfs = set(str(_k) for _k in _hv.keys()) if hasattr(_hv, "keys") else set()
+        _known_vrfs.update(("default", "mgmt"))
+    _pair_known = not any(_k in _group_keys and _k not in _host for _k in ("vrr_ip", "mlag", "evpn_mh"))
+    _paired = "mlag" in _host or "evpn_mh" in _host
+    _side = None
+    _hint = None
+    _vi = _host.get("vrr_ip")
+    _ml = _host.get("mlag")
+    _mh = _host.get("evpn_mh")
+    if _vi is not None:
+        if _vi in ("even", "odd"):
+            _side = _vi
+        else:
+            _hint = "vrr_ip is {}, expected even or odd".format(_vi)
+    elif hasattr(_ml, "get") and _ml.get("priority") is not None:
+        if _ml.get("priority") == 1000:
+            _side = "even"
+        elif _ml.get("priority") == 2000:
+            _side = "odd"
+        else:
+            _hint = "mlag.priority {} is neither 1000 (even) nor 2000 (odd); set vrr_ip: even|odd in its host_vars".format(_ml.get("priority"))
+    elif hasattr(_mh, "get") and _mh.get("df_preference") is not None:
+        if _mh.get("df_preference") == 40000:
+            _side = "even"
+        elif _mh.get("df_preference") == 10000:
+            _side = "odd"
+        else:
+            _hint = "evpn_mh.df_preference {} is neither 40000 (even) nor 10000 (odd); set vrr_ip: even|odd in its host_vars".format(_mh.get("df_preference"))
+    for _pn in list(dict.fromkeys(_names)):
+        if _pn in _cur:
+            continue
+        _pd = _profiles.get(_pn) if hasattr(_profiles, "get") else None
+        if not hasattr(_pd, "get"):
+            _out.append("VLAN profile {} does not exist".format(_pn))
+            continue
+        _pv = _pd.get("vlans")
+        if not hasattr(_pv, "items"):
+            continue
+        for _vid, _vc in _pv.items():
+            _tag = "VLAN {} (profile {})".format(_vid, _pn)
+            if str(_vid) in _have:
+                _out.append("{} is already defined on {} by {}; a VLAN id can come from one source only".format(_tag, _device, _have[str(_vid)]))
+                continue
+            _have[str(_vid)] = "profile " + _pn
+            if not hasattr(_vc, "get"):
+                continue
+            _vrf = _vc.get("vrf")
+            if _vrf is not None and _known_vrfs is not None and str(_vrf) not in _known_vrfs:
+                _out.append("{} uses VRF {}, which is not defined on {}; assign the VRF to the device first".format(_tag, _vrf, _device))
+            if not _pair_known:
+                continue
+            # The template picks an IPv4 address when the VLAN has an IPv4 key,
+            # and an IPv6 address when a VLAN that renders an SVI has ipv6 set
+            _families = []
+            if any(_k in _vc for _k in ("ip", "vrr_vip", "even_ip", "odd_ip")):
+                _families.append(("ip", "even_ip", "odd_ip", "IP pair", "gateway IP", "IP", "; edit the VLAN and enable VRR with an even and an odd IP", "edit the VLAN and add them"))
+            if _vc.get("ipv6") and any(_k in _vc for _k in ("ip", "vrr_vip", "even_ip", "odd_ip", "ip6", "vrr_vip6", "even_ip6", "odd_ip6")):
+                _families.append(("ip6", "even_ip6", "odd_ip6", "IPv6 pair", "IPv6 address", "IPv6 address", "; add even_ip6 and odd_ip6 to the VLAN in inventory/group_vars/all/vlan_profiles.yaml", "add them to the VLAN in inventory/group_vars/all/vlan_profiles.yaml"))
+            for _single, _even, _odd, _pair_text, _single_text, _pick_text, _remedy, _add_text in _families:
+                _has_pair = _even in _vc and _odd in _vc
+                if _has_pair and (_side is not None or _hint is not None):
+                    if _side is None:
+                        _out.append("{} has an even/odd {}, but the side of {} cannot be decided: {}".format(_tag, _pair_text, _device, _hint))
+                elif not _paired and _single in _vc:
+                    pass
+                elif _paired and _has_pair:
+                    _out.append("{} has an even/odd {}, but the side of {} cannot be decided: it has no vrr_ip, mlag.priority or evpn_mh.df_preference; set vrr_ip: even|odd in its host_vars".format(_tag, _pair_text, _device))
+                elif _paired:
+                    _out.append("{} has no even/odd {}, but {} is an MLAG/EVPN-MH member and cannot use a single {}{}".format(_tag, _pair_text, _device, _single_text, _remedy))
+                elif _has_pair:
+                    _out.append("{} has no single {}, and {} is not an MLAG/EVPN-MH member and has no vrr_ip (even|odd) to pick an even/odd {}".format(_tag, _single_text, _device, _pick_text))
+                else:
+                    # Neither kind of address (e.g. a VRR VIP only): a vrr_ip on
+                    # the device would not help, the VLAN itself lacks the address
+                    _out.append("{} has neither a single {} nor an even/odd {}, so {} has no address to use; {}".format(_tag, _single_text, _pair_text, _device, _add_text))
+    return _out'
 # Shared in-use/rename scan helpers for the profile-mutating heredocs below:
 # ONE walk over every inventory var file the templates read (host_vars
 # *.yaml/*.yml + recursive group_vars) plus the ownership/selection guards
@@ -1380,6 +1578,7 @@ bulk_create_vlans() {
 $NFA_JSON_EXCEPTHOOK_DEF
 $NFA_MODE_FLOOR_DEF
 $NFA_VALIDATORS_DEF
+$NFA_VLAN_CHECK_DEF
 import json
 from ruamel.yaml import YAML
 yaml = YAML()
@@ -1446,6 +1645,14 @@ for pname, pdata in vlan_profiles.items():
             if vid in pdata['vlans'] or str(vid) in pdata['vlans']:
                 print(json.dumps({'success': False, 'error': f'VLAN ID {vid} already exists in profile {pname}'}))
                 exit(0)
+
+# An L2VNI maps exactly one VLAN id, in the profiles and in host-level vlan_unique
+_defs = _vc_vlan_defs(vlan_profiles, _vc_hosts(ansible_dir, yaml))
+for vid in range(start_id, end_id + 1):
+    _clash = _vc_vni_conflict(l2vni_offset + vid, vid, _defs)
+    if _clash:
+        print(json.dumps({'success': False, 'error': _clash + '. Pick another L2VNI offset.'}))
+        exit(0)
 
 # Create the VLAN profile with multiple VLANs inside
 vlans_dict = {}
@@ -2760,6 +2967,7 @@ for vlan_name, vlan_data in vlan_profiles.items():
 # Build VLAN to device mapping and collect unique devices
 vlan_device_map = {vlan_name: [] for vlan_name in vlan_profiles.keys()}
 unique_devices = set()
+host_vlans = []
 parse_errors = {}
 seen_hosts = set()
 
@@ -2779,6 +2987,33 @@ for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os
             if vlan_templates:
                 unique_devices.add(hostname)
             
+            # Host-local VLANs (vlan_unique) are rendered by the role like
+            # profile VLANs but exist in this host file only
+            vlan_unique = host_data.get('vlan_unique')
+            if isinstance(vlan_unique, dict):
+                for group_name, group in vlan_unique.items():
+                    group_vlans = group.get('vlans') if isinstance(group, dict) else None
+                    if not isinstance(group_vlans, dict):
+                        continue
+                    for vid, vinfo in group_vlans.items():
+                        if not isinstance(vinfo, dict):
+                            vinfo = {}
+                        host_vlans.append({
+                            'device': hostname,
+                            'group': str(group_name),
+                            'vlan_id': str(vid),
+                            'description': vinfo.get('description'),
+                            'l2vni': vinfo.get('l2vni'),
+                            'vrf': vinfo.get('vrf'),
+                            'ip': vinfo.get('ip'),
+                            'vrr_vip': vinfo.get('vrr_vip'),
+                            'ip6': vinfo.get('ip6'),
+                            'vrr_vip6': vinfo.get('vrr_vip6')
+                        })
+                        unique_devices.add(hostname)
+                        if vinfo.get('vrf'):
+                            vrfs.add(vinfo['vrf'])
+            
             for vlan_name in vlan_templates:
                 if vlan_name in vlan_device_map:
                     vlan_device_map[vlan_name].append(hostname)
@@ -2791,6 +3026,7 @@ _resp = {
     'success': True,
     'vlan_profiles': vlan_profiles,
     'vlan_device_map': vlan_device_map,
+    'host_vlans': sorted(host_vlans, key=lambda v: (int(v['vlan_id']) if v['vlan_id'].isdigit() else 0, v['device'], v['group'])),
     'device_count': len(unique_devices),
     'vrf_count': len(vrfs)
 }
@@ -3603,15 +3839,40 @@ elif sw_port_mode == 'trunk':
         profile_entry['trunk_untagged'] = native_vlan
     else:
         profile_entry.pop('trunk_untagged', None)
-    # The modal payload is authoritative for trunk membership: drop both keys
-    # first, then set exactly the one submitted (neither = no tagged VLANs),
-    # so an explicit empty selection cannot leave a stale key behind.
+    # The modal payload is authoritative for trunk membership: only the one
+    # key submitted remains (neither = no tagged VLANs), so an explicit empty
+    # selection cannot leave a stale key behind.
+    # Entries are VLAN IDs or ranges such as 100-199 (the role accepts both in
+    # trunk_allowed_vlan_list); anything else is refused before the write.
+    _allowed = []
+    if not trunk_allowed_vlan_all:
+        if not isinstance(trunk_allowed_vlans, list):
+            print(json.dumps({'success': False, 'error': 'Allowed VLANs must be a list'}))
+            sys.exit(0)
+        for _entry in trunk_allowed_vlans:
+            _vid = _v_int_range(_entry, 1, 4094)
+            # ASCII digits only: the pattern class for digits also matches the
+            # digits of other scripts, and the role renders the text as it is
+            _rng = re.fullmatch(r'([0-9]+)-([0-9]+)', _entry.strip()) if isinstance(_entry, str) else None
+            if _vid is not None:
+                _allowed.append(_vid)
+            elif _rng and 1 <= int(_rng.group(1)) < int(_rng.group(2)) <= 4094:
+                # Stored as lo-hi without leading zeros
+                _allowed.append(f'{int(_rng.group(1))}-{int(_rng.group(2))}')
+            else:
+                print(json.dumps({'success': False, 'error': f'Invalid allowed VLAN {_entry!r} (must be 1-4094 or a range like 100-199)'}))
+                sys.exit(0)
+    _old_allowed = profile_entry.get('trunk_allowed_vlan_list')
     profile_entry.pop('trunk_allowed_vlan_all', None)
-    profile_entry.pop('trunk_allowed_vlan_list', None)
     if trunk_allowed_vlan_all:
+        profile_entry.pop('trunk_allowed_vlan_list', None)
         profile_entry['trunk_allowed_vlan_all'] = True
-    elif trunk_allowed_vlans:
-        profile_entry['trunk_allowed_vlan_list'] = trunk_allowed_vlans
+    elif not _allowed:
+        profile_entry.pop('trunk_allowed_vlan_list', None)
+    elif not (isinstance(_old_allowed, list) and list(_old_allowed) == _allowed):
+        # An unchanged list keeps its node, and with it the way it is written
+        profile_entry.pop('trunk_allowed_vlan_list', None)
+        profile_entry['trunk_allowed_vlan_list'] = _allowed
     # Trunk profiles legitimately carry stp_* options, but the modal does not
     # send them in trunk mode: only set what was submitted, preserve the rest.
     if stp_bpduguard is not None:
@@ -3766,6 +4027,7 @@ create_vlan() {
 $NFA_MODE_FLOOR_DEF
 $NFA_ATOMIC_WRITE_DEF
 $NFA_VALIDATORS_DEF
+$NFA_VLAN_CHECK_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -3847,6 +4109,19 @@ try:
                 print(json.dumps({'success': False, 'error': f'VLAN ID {vlan_id} already exists in profile {pname}'}))
                 sys.exit(0)
     
+    # An L2VNI maps exactly one VLAN id and an SVI subnet one VLAN id per VRF,
+    # in the profiles and in host-level vlan_unique
+    _defs = _vc_vlan_defs(vlan_config['vlan_profiles'], _vc_hosts(ansible_dir, yaml))
+    _clash = _vc_vni_conflict(l2vni, vlan_id, _defs)
+    if _clash:
+        print(json.dumps({'success': False, 'error': _clash + '. Pick another L2VNI.'}))
+        sys.exit(0)
+    if svi_enabled:
+        _clash = _vc_subnet_conflict([vrr_vip, even_ip, odd_ip] if vrr_enabled else [gateway_ip], vrf, vlan_id, _defs)
+        if _clash:
+            print(json.dumps({'success': False, 'error': _clash + '. Two VLANs cannot share a subnet in one VRF.'}))
+            sys.exit(0)
+
     # Build VLAN entry
     vlan_entry = {
         'description': description,
@@ -3933,33 +4208,64 @@ yaml.preserve_quotes = True
 import tempfile
 import shutil
 import os
+import glob
 
 ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 vlan_profiles_file = f"{ansible_dir}/inventory/group_vars/all/vlan_profiles.yaml"
 
 vrfs = set(['default'])
+defined = set(['default'])
 
 try:
-    # Check vxlan_int mapping for VRF names
+    # A VRF exists when a device defines it (host_vars may use either
+    # extension; .yaml wins when both exist). vxlan_int only maps a VRF name
+    # to its L3VNI VLAN and does not show that any device has the VRF.
+    host_vars_dir = os.path.join(ansible_dir, 'inventory', 'host_vars')
+    seen_hosts = set()
+    for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os.path.join(host_vars_dir, '*.yml')):
+        hostname = os.path.basename(host_file).rsplit('.', 1)[0]
+        if hostname in seen_hosts:
+            continue
+        seen_hosts.add(hostname)
+        try:
+            with open(host_file, 'r') as f:
+                host_data = yaml.load(f) or {}
+        except Exception:
+            continue
+        device_vrfs = host_data.get('vrfs') if hasattr(host_data, 'get') else None
+        if hasattr(device_vrfs, 'keys'):
+            defined.update(str(v) for v in device_vrfs.keys())
+    # An inventory may define vrfs per group instead of per host: the devices
+    # of that group have those VRFs, as assign-vlans assumes as well
+    group_vars_dir = os.path.join(ansible_dir, 'inventory', 'group_vars')
+    for group_file in glob.glob(os.path.join(group_vars_dir, '**', '*.yaml'), recursive=True) + glob.glob(os.path.join(group_vars_dir, '**', '*.yml'), recursive=True):
+        try:
+            with open(group_file, 'r') as f:
+                group_data = yaml.load(f) or {}
+        except Exception:
+            continue
+        group_vrfs = group_data.get('vrfs') if hasattr(group_data, 'get') else None
+        if hasattr(group_vrfs, 'keys'):
+            defined.update(str(v) for v in group_vrfs.keys())
+    vrfs.update(defined)
+
+    # A VRF that an existing VLAN profile carries stays listed, so the edit
+    # dialogs can show it; undefined_vrfs names those no device defines
     if os.path.exists(vlan_profiles_file):
         with open(vlan_profiles_file, 'r') as f:
             config = yaml.load(f) or {}
         
-        # Get VRFs from vxlan_int mapping
-        if 'vxlan_int' in config:
-            vrfs.update(config['vxlan_int'].keys())
-        
-        # Get VRFs from vlan_profiles
         if 'vlan_profiles' in config:
             for profile in config['vlan_profiles'].values():
                 if profile and 'vlans' in profile:
                     for vlan in profile['vlans'].values():
-                        if vlan and 'vrf' in vlan:
-                            vrfs.add(vlan['vrf'])
+                        if vlan and 'vrf' in vlan and vlan['vrf']:
+                            vrfs.add(str(vlan['vrf']))
     
     print(json.dumps({
         'success': True,
-        'vrfs': sorted(list(vrfs))
+        'vrfs': sorted(list(vrfs)),
+        'undefined_vrfs': sorted(list(vrfs - defined))
     }))
 
 except Exception as e:
@@ -4120,6 +4426,7 @@ assign_vlans() {
     python3 << PYTHON
 $NFA_JSON_EXCEPTHOOK_DEF
 $NFA_MODE_FLOOR_DEF
+$NFA_VLAN_CHECK_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -4165,6 +4472,22 @@ if os.path.exists(host_vars_file):
 else:
     # Create new file with .yaml extension
     host_vars_file = os.path.join(inventory_base, 'host_vars', device + '.yaml')
+
+# A profile this device cannot render is refused with the reason; nothing is
+# written unless every requested profile fits
+if not isinstance(vlans, list) or any(not isinstance(v, str) or not v for v in vlans):
+    print(json.dumps({'success': False, 'error': 'vlans must be a list of VLAN profile names'}))
+    sys.exit(0)
+_vlan_profiles_file = os.path.join(inventory_base, 'group_vars', 'all', 'vlan_profiles.yaml')
+_vlan_profiles = {}
+if os.path.exists(_vlan_profiles_file):
+    with open(_vlan_profiles_file, 'r') as f:
+        _vlan_profiles = (yaml.load(f) or {}).get('vlan_profiles') or {}
+_problems = _vc_assign_problems(device, host_config, vlans, _vlan_profiles,
+                                _vc_group_keys(ansible_dir, yaml, ('vrfs', 'vrr_ip', 'mlag', 'evpn_mh')))
+if _problems:
+    print(json.dumps({'success': False, 'error': '; '.join(_problems)}))
+    sys.exit(0)
 
 # Add VLANs to vlan_templates
 if 'vlan_templates' not in host_config:
@@ -4322,6 +4645,7 @@ update_vlan() {
 $NFA_MODE_FLOOR_DEF
 $NFA_VALIDATORS_DEF
 $NFA_REF_SCAN_DEF
+$NFA_VLAN_CHECK_DEF
 import json
 import re
 import glob
@@ -4397,6 +4721,7 @@ try:
     # Get existing profile data
     existing = vlan_config['vlan_profiles'][original_name]
     existing_vlans = existing.get('vlans', {}) or {}
+    l3_lock = ''
 
     # Range / multi-VLAN profiles: vlan_id arrives null. Never build a null key
     # or compute '100000 + None'. Only a rename is supported for these.
@@ -4430,9 +4755,43 @@ try:
         if not hasattr(vlan_entry, 'get'):
             vlan_entry = {}
         vlan_entry['description'] = description
-        vlan_entry['l2vni'] = l2vni if l2vni else vlan_entry.get('l2vni', 100000 + vlan_id)
+        # An L2VNI is only written when one is submitted: a VLAN without an
+        # l2vni is not stretched over EVPN and must not be given one here.
+        # An empty field leaves a stored l2vni as it is; the number field of
+        # the form is also empty for a value it cannot show.
+        _new_vni = bool(l2vni) and str(l2vni) != str(vlan_entry.get('l2vni'))
+        if l2vni:
+            vlan_entry['l2vni'] = l2vni
 
-        if svi_enabled:
+        # The form has fields for the IPv4 SVI keys only. A VLAN that carries
+        # IPv6 SVI keys keeps all its L3 keys and the profile vrr as they are.
+        _v6_keys = [k for k in ('ip6', 'even_ip6', 'odd_ip6', 'vrr_vip6', 'ipv6_nd') if k in vlan_entry]
+        if _v6_keys:
+            l3_lock = 'IPv6 SVI settings (' + ', '.join(_v6_keys) + ')'
+
+        # What create-vlan refuses is refused here as well, but only for a
+        # value this save changes: a VLAN that already shares an L2VNI or a
+        # subnet with another one stays editable.
+        _new_addrs = []
+        if svi_enabled and not l3_lock:
+            _vrf_moved = str(vlan_entry.get('vrf') or 'default') != str(vrf)
+            for key, val in ((('vrr_vip', vrr_vip), ('even_ip', even_ip), ('odd_ip', odd_ip)) if vrr_enabled else (('ip', gateway_ip),)):
+                if val and (_vrf_moved or str(vlan_entry.get(key)) != str(val)):
+                    _new_addrs.append(val)
+        if _new_vni or _new_addrs:
+            _defs = _vc_vlan_defs(vlan_config['vlan_profiles'], _vc_hosts(ansible_dir, yaml))
+            _clash = _vc_vni_conflict(l2vni, vlan_id, _defs) if _new_vni else None
+            if _clash:
+                print(json.dumps({'success': False, 'error': _clash + '. Pick another L2VNI.'}))
+                sys.exit(0)
+            _clash = _vc_subnet_conflict(_new_addrs, vrf, vlan_id, _defs)
+            if _clash:
+                print(json.dumps({'success': False, 'error': _clash + '. Two VLANs cannot share a subnet in one VRF.'}))
+                sys.exit(0)
+
+        if l3_lock:
+            pass
+        elif svi_enabled:
             vlan_entry['vrf'] = vrf
             vlan_entry.setdefault('ipv6', False)
 
@@ -4464,7 +4823,9 @@ try:
         # Merge at profile level too (preserve keys other than vrr/vlans)
         profile_entry = existing
         vrr_cfg = profile_entry.get('vrr')
-        if hasattr(vrr_cfg, 'get'):
+        if l3_lock:
+            pass
+        elif hasattr(vrr_cfg, 'get'):
             vrr_cfg['state'] = vrr_enabled if svi_enabled else False
         else:
             profile_entry['vrr'] = {'state': vrr_enabled if svi_enabled else False}
@@ -4532,6 +4893,10 @@ try:
     }
     if update_errors:
         _resp['update_errors'] = update_errors
+    if l3_lock:
+        _resp['warning'] = (f'VLAN {vlan_id} has {l3_lock} that this form cannot edit; '
+                            'its SVI, VRF and VRR settings were left unchanged. '
+                            'Edit them in inventory/group_vars/all/vlan_profiles.yaml.')
     print(json.dumps(_resp))
 
 except Exception as e:
@@ -5638,6 +6003,8 @@ try:
 
     _staged_writes = []
     _staged_hosts = []
+    _pl_hosts = []
+    _present_hosts = []
     for yaml_file, device_data in _loaded:
         hostname = os.path.basename(yaml_file).rsplit('.', 1)[0]
 
@@ -5656,6 +6023,7 @@ try:
         # A None/list-valued policy cannot carry sequence entries
         if not hasattr(prefix_list, 'items'):
             continue
+        _pl_hosts.append(hostname)
 
         # Find the next sequence number (increment by 10), skipping
         # non-numeric bookkeeping keys such as 'type' (ipv6 lists)
@@ -5675,6 +6043,7 @@ try:
         )
 
         if subnet_exists:
+            _present_hosts.append(hostname)
             continue
 
         # Add the new entry (max_prefix_len follows the address family:
@@ -5687,16 +6056,28 @@ try:
         _staged_writes.append((device_data, yaml_file))
         _staged_hosts.append(hostname)
 
+    # Without a prefix-list named like the route-map there is nowhere to add
+    # the subnet; an empty success would read as a leak that does not exist.
+    if not _pl_hosts:
+        print(json.dumps({'success': False, 'error': f"No device has a prefix-list named {route_map}, so subnet {subnet} was not leaked. NFA adds a leaked subnet to the prefix-list that has the same name as the import route-map; edit route-map {route_map} and its prefix-lists by hand in the device policies.", 'devices_updated': [], 'count': 0}))
+        sys.exit(0)
+
     # Pass 2: write all files only after pass 1 succeeded for every device
     if _staged_writes:
         _atomic_write_many(yaml, _staged_writes)
     devices_updated = _staged_hosts
 
+    if devices_updated:
+        _message = f"Subnet {subnet} added to prefix-list {route_map} on {len(devices_updated)} device(s)"
+    else:
+        # count 0 with success means every such prefix-list already holds the subnet
+        _message = f"Subnet {subnet} is already in prefix-list {route_map} on {len(_present_hosts)} device(s); nothing to add"
     print(json.dumps({
         'success': True,
         'devices_updated': devices_updated,
         'count': len(devices_updated),
-        'message': f"Subnet {subnet} added to prefix-list {route_map} on {len(devices_updated)} device(s)"
+        'already_present': _present_hosts,
+        'message': _message
     }))
 except Exception as e:
     print(json.dumps({'success': False, 'error': str(e), 'devices_updated': devices_updated}))

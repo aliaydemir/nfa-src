@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""add-subnet-leak: a leak that cannot be written is refused, not reported as done.
+
+NFA adds a leaked subnet to the prefix-list that has the same name as the
+import route-map. When no device has such a prefix-list the action must say
+so; success with count 0 is kept for "already present" only.
+"""
+
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+from ruamel.yaml import YAML
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "nfa"))
+
+from test_fabric_api_integrity import _heredoc_body, run_action  # noqa: E402
+
+ADD_BODY = _heredoc_body('    "add-subnet-leak")')
+REMOVE_BODY = _heredoc_body('    "remove-subnet-leak")')
+
+BGP_PROFILES = textwrap.dedent("""\
+    bgp_profiles:
+      TENANT_BLUE:
+        ipv4_unicast_af:
+          route_import:
+            from_vrf:
+              - RED
+            route_map: BLUE_IMPORT
+      TENANT_GREEN:
+        ipv4_unicast_af:
+          route_import:
+            from_vrf:
+              - RED
+            route_map: GREEN_IMPORT
+""")
+# The import route-map matches a prefix-list with another name
+OTHER_NAMED_LIST = textwrap.dedent("""\
+    vrfs:
+      BLUE:
+        bgp:
+          bgp_profile: TENANT_BLUE
+    policies:
+      prefix_list:
+        DEFAULT_ONLY:
+          10:
+            match: 0.0.0.0/0
+      route_map:
+        BLUE_IMPORT:
+          10:
+            match:
+              ip_prefix_list: DEFAULT_ONLY
+""")
+SAME_NAMED_LISTS = textwrap.dedent("""\
+    vrfs:
+      BLUE:
+        bgp:
+          bgp_profile: TENANT_BLUE
+      GREEN:
+        bgp:
+          bgp_profile: TENANT_GREEN
+    policies:
+      prefix_list:
+        BLUE_IMPORT:
+          10:
+            match: 10.10.0.0/24
+            max_prefix_len: 32
+        GREEN_IMPORT:
+          10:
+            match: 10.20.0.0/24
+            max_prefix_len: 32
+""")
+LEAK = {"subnet": "10.33.0.0/24", "route_map": "BLUE_IMPORT"}
+
+
+class AddSubnetLeakTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.ansible_dir = Path(self.tmp.name)
+        self.host_vars = self.ansible_dir / "inventory" / "host_vars"
+        self.host_vars.mkdir(parents=True)
+        group_all = self.ansible_dir / "inventory" / "group_vars" / "all"
+        group_all.mkdir(parents=True)
+        (group_all / "bgp_profiles.yaml").write_text(BGP_PROFILES)
+        self.leaf1 = self.host_vars / "leaf1.yaml"
+
+    def assert_refused_for_missing_prefix_list(self, result):
+        self.assertEqual(result, {
+            "success": False,
+            "error": "No device has a prefix-list named BLUE_IMPORT, so subnet 10.33.0.0/24 was not leaked. "
+                     "NFA adds a leaked subnet to the prefix-list that has the same name as the import "
+                     "route-map; edit route-map BLUE_IMPORT and its prefix-lists by hand in the device policies.",
+            "devices_updated": [], "count": 0})
+
+    def test_no_prefix_list_named_like_the_route_map_is_refused(self):
+        self.leaf1.write_text(OTHER_NAMED_LIST)
+        self.assert_refused_for_missing_prefix_list(run_action(ADD_BODY, LEAK, self.ansible_dir))
+        self.assertEqual(self.leaf1.read_text(), OTHER_NAMED_LIST)
+
+    def test_prefix_list_without_a_body_is_refused(self):
+        text = "policies:\n  prefix_list:\n    BLUE_IMPORT:\n"
+        self.leaf1.write_text(text)
+        self.assert_refused_for_missing_prefix_list(run_action(ADD_BODY, LEAK, self.ansible_dir))
+        self.assertEqual(self.leaf1.read_text(), text)
+
+    def test_added_once_then_reported_as_already_present(self):
+        self.leaf1.write_text(SAME_NAMED_LISTS)
+        leaf2 = self.host_vars / "leaf2.yaml"
+        leaf2.write_text(OTHER_NAMED_LIST)
+        self.assertEqual(run_action(ADD_BODY, LEAK, self.ansible_dir), {
+            "success": True, "devices_updated": ["leaf1"], "count": 1, "already_present": [],
+            "message": "Subnet 10.33.0.0/24 added to prefix-list BLUE_IMPORT on 1 device(s)"})
+        stored = YAML(typ="safe").load(self.leaf1.read_text())["policies"]["prefix_list"]["BLUE_IMPORT"]
+        self.assertEqual(stored[20], {"match": "10.33.0.0/24", "max_prefix_len": 32})
+
+        after_first = self.leaf1.read_bytes()
+        self.assertEqual(run_action(ADD_BODY, LEAK, self.ansible_dir), {
+            "success": True, "devices_updated": [], "count": 0, "already_present": ["leaf1"],
+            "message": "Subnet 10.33.0.0/24 is already in prefix-list BLUE_IMPORT on 1 device(s); nothing to add"})
+        self.assertEqual(self.leaf1.read_bytes(), after_first)
+        self.assertEqual(leaf2.read_text(), OTHER_NAMED_LIST)
+
+    def test_subnet_leaked_to_another_vrf_is_still_refused(self):
+        self.leaf1.write_text(SAME_NAMED_LISTS)
+        result = run_action(ADD_BODY, {"subnet": "10.20.0.0/24", "route_map": "BLUE_IMPORT"}, self.ansible_dir)
+        self.assertFalse(result.get("success"), result)
+        self.assertEqual(result["error"],
+                         "Subnet 10.20.0.0/24 is already leaked to GREEN via prefix-list GREEN_IMPORT")
+        self.assertEqual(self.leaf1.read_text(), SAME_NAMED_LISTS)
+
+    def test_remove_stays_a_success_when_the_prefix_list_is_missing(self):
+        self.leaf1.write_text(OTHER_NAMED_LIST)
+        result = run_action(REMOVE_BODY, LEAK, self.ansible_dir)
+        self.assertTrue(result.get("success"), result)
+        self.assertEqual(result["count"], 0)
+        self.assertEqual(self.leaf1.read_text(), OTHER_NAMED_LIST)
+
+
+if __name__ == "__main__":
+    unittest.main()

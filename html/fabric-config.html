@@ -2933,6 +2933,8 @@
         // ==================== VLAN Management ====================
         
         let availableVrfs = ['default'];
+        // VRFs that existing VLAN profiles carry but no device defines
+        let undefinedVrfs = [];
         
         async function loadVrfs() {
             try {
@@ -2940,6 +2942,7 @@
                 const data = await response.json();
                 if (data.success) {
                     availableVrfs = data.vrfs || ['default'];
+                    undefinedVrfs = data.undefined_vrfs || [];
                 }
             } catch (e) {
                 console.error('Failed to load VRFs:', e);
@@ -2950,7 +2953,7 @@
             loadVrfs().then(() => {
                 // Populate VRF dropdown
                 const vrfSelect = document.getElementById('vlan-vrf');
-                vrfSelect.innerHTML = availableVrfs.map(v => 
+                vrfSelect.innerHTML = availableVrfs.filter(v => !undefinedVrfs.includes(v)).map(v => 
                     `<option value="${v}">${v}</option>`
                 ).join('');
                 
@@ -3153,6 +3156,12 @@
             document.getElementById('edit-vlan-description').value = vp.description || '';
             document.getElementById('edit-vlan-l2vni').value = vp.l2vni || '';
             
+            // get-device flattens the profile; the keys it leaves out (vrr_vmac,
+            // the IPv6 SVI keys) are read from the raw VLAN entry it ships alongside
+            const rawVlanIds = vp.vlans && typeof vp.vlans === 'object' ? Object.keys(vp.vlans) : [];
+            const rawVlan = (rawVlanIds.length === 1 && vp.vlans[rawVlanIds[0]]) || {};
+            const hiddenV6Keys = ['ip6', 'even_ip6', 'odd_ip6', 'vrr_vip6', 'ipv6_nd'].filter(k => rawVlan[k] !== undefined);
+            
             // SVI settings
             const hasSvi = vp.vrf || vp.vrr_vip || vp.even_ip || vp.odd_ip || vp.ip;
             document.getElementById('edit-vlan-svi-enabled').checked = hasSvi;
@@ -3170,7 +3179,7 @@
                     document.getElementById('edit-vlan-vrr-vip').value = vp.vrr_vip || '';
                     document.getElementById('edit-vlan-even-ip').value = vp.even_ip || '';
                     document.getElementById('edit-vlan-odd-ip').value = vp.odd_ip || '';
-                    document.getElementById('edit-vlan-vrr-vmac').value = vp.vrr_vmac || '';
+                    document.getElementById('edit-vlan-vrr-vmac').value = rawVlan.vrr_vmac || '';
                 } else {
                     document.getElementById('edit-vrr-fields').classList.remove('visible');
                     document.getElementById('edit-single-ip-field').style.display = 'block';
@@ -3178,6 +3187,18 @@
                     document.getElementById('edit-vlan-vrr-vmac').value = '';
                 }
             } else {
+                document.getElementById('edit-svi-fields').classList.remove('visible');
+            }
+            
+            // The form has no IPv6 fields: such an SVI is shown as present but not editable
+            const sviLocked = hiddenV6Keys.length > 0;
+            const sviLockedHint = document.getElementById('edit-svi-locked-hint');
+            document.getElementById('edit-vlan-svi-enabled').disabled = sviLocked;
+            sviLockedHint.style.display = sviLocked ? 'block' : 'none';
+            sviLockedHint.textContent = sviLocked
+                ? `This VLAN has IPv6 SVI settings (${hiddenV6Keys.join(', ')}) that this form cannot edit. Its SVI, VRF and VRR settings are kept as they are; only the profile name, description and L2VNI can be changed here.`
+                : '';
+            if (sviLocked) {
                 document.getElementById('edit-svi-fields').classList.remove('visible');
             }
             
@@ -3389,12 +3410,19 @@
                             console.error('Leaking error:', e);
                             leakingMsg += `<p style="color: #ff6b6b;"><strong>Leaking failed:</strong> ${escapeHtml(e.message)}</p>`;
                         }
+                    } else if (leakingEnabled && sviEnabled && !editVlanInitialLeak) {
+                        // A ticked leak that is not in place and was not attempted is
+                        // reported like a refused one (an existing leak is left as it is)
+                        leakingMsg += `<p style="color: #ff6b6b;"><strong>Leaking failed:</strong> ${(leakTargetVrf && leakRouteMap) ? 'the SVI address is missing or has no /prefix length.' : 'no target VRF was selected.'}</p>`;
                     }
 
                     closeEditFormModal();
                     let msg = `<div style="color: #76b900; margin-bottom: 15px;">✓ VLAN "${data.profile_name}" updated successfully!</div>`;
                     if (leakingMsg) {
                         msg += `<div style="color: #ccc;">${leakingMsg}</div>`;
+                    }
+                    if (result.warning) {
+                        msg += `<div style="color: #ffb74d; margin-bottom: 10px;">Note: ${escapeHtml(result.warning)}</div>`;
                     }
                     msg += `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`;
                     showOutputModal('VLAN Updated', msg, 'success', true);
@@ -3766,6 +3794,7 @@
                         const createdProfiles = result.created_profiles || [profileName];
 
                         let assignedCount = 0;
+                        let assignError = '';
                         if (selectedDevice && createdProfiles.length > 0) {
                             createBtn.textContent = 'Assigning to device...';
                             try {
@@ -3776,7 +3805,8 @@
                                 });
                                 const assignResult = await assignResp.json();
                                 if (assignResult.success) assignedCount = 1;
-                            } catch (e) {}
+                                else assignError = assignResult.error || 'Unknown error';
+                            } catch (e) { assignError = e.message; }
                         }
                         
                         closeVlanModal();
@@ -3786,6 +3816,9 @@
                             `<p><strong>Range:</strong> ${startId} - ${endId}</p>`;
                         if (assignedCount > 0) {
                             msg += `<p><strong>Assigned to:</strong> ${selectedDevice}</p>`;
+                        }
+                        if (assignError) {
+                            msg += `<p style="color: #ff9800;"><strong>Not assigned to ${escapeHtml(selectedDevice)}:</strong> ${escapeHtml(assignError)}</p>`;
                         }
                         msg += `<p style="margin-top: 15px; color: #888;">Run <strong>Deploy</strong> to apply changes.</p>` +
                             `</div>`;
@@ -3865,6 +3898,7 @@
                     const profileName = data.profile_name;
                     
                     let assignedCount = 0;
+                    let assignError = '';
                     if (selectedDevice) {
                         createBtn.textContent = 'Assigning to device...';
                         try {
@@ -3875,7 +3909,8 @@
                             });
                             const assignResult = await assignResp.json();
                             if (assignResult.success) assignedCount = 1;
-                        } catch (e) {}
+                            else assignError = assignResult.error || 'Unknown error';
+                        } catch (e) { assignError = e.message; }
                     }
                     
                     // Handle leaking if enabled
@@ -3884,6 +3919,10 @@
                     const leakTargetSelect = document.getElementById('vlan-leak-target-vrf');
                     const leakTargetVrf = leakTargetSelect.value;
                     const leakRouteMap = leakTargetSelect.selectedOptions[0]?.dataset?.routemap || '';
+                    // A ticked leak that is never attempted is reported like a refused one
+                    if (leakingEnabled && sviEnabled) {
+                        leakingMsg = `<p style="color: #ff6b6b;"><strong>Leaking failed:</strong> ${(leakTargetVrf && leakRouteMap) ? 'the SVI address is missing or has no /prefix length.' : 'no target VRF was selected.'}</p>`;
+                    }
                     
                     if (leakingEnabled && leakTargetVrf && leakRouteMap && sviEnabled) {
                         let subnet = '';
@@ -3903,11 +3942,17 @@
                                         body: JSON.stringify({ subnet: networkAddr, route_map: leakRouteMap })
                                     });
                                     const leakResult = await leakResp.json();
-                                    if (leakResult.success && leakResult.count > 0) {
-                                        leakingMsg = `<p><strong>Leaking:</strong> ${networkAddr} → ${leakTargetVrf} (${leakResult.count} device(s))</p>`;
+                                    if (leakResult.success) {
+                                        leakingMsg = '';
+                                        if (leakResult.count > 0) {
+                                            leakingMsg = `<p><strong>Leaking:</strong> ${networkAddr} → ${leakTargetVrf} (${leakResult.count} device(s))</p>`;
+                                        }
+                                    } else {
+                                        leakingMsg = `<p style="color: #ff6b6b;"><strong>Leaking failed:</strong> ${escapeHtml(leakResult.error || 'Unknown error')}</p>`;
                                     }
                                 } catch (e) {
                                     console.error('Leaking error:', e);
+                                    leakingMsg = `<p style="color: #ff6b6b;"><strong>Leaking failed:</strong> ${escapeHtml(e.message)}</p>`;
                                 }
                             }
                         }
@@ -3920,6 +3965,9 @@
                         '<p><strong>Port Profile:</strong> ' + result.port_profile + '</p>';
                     if (assignedCount > 0) {
                         msg += '<p><strong>Assigned to:</strong> ' + selectedDevice + '</p>';
+                    }
+                    if (assignError) {
+                        msg += `<p style="color: #ff9800;"><strong>Not assigned to ${escapeHtml(selectedDevice)}:</strong> ${escapeHtml(assignError)}</p>`;
                     }
                     if (leakingMsg) {
                         msg += leakingMsg;
@@ -5777,6 +5825,8 @@ Without bonds, the EVPN Multihoming configuration will be incomplete.
                             <label for="edit-vlan-svi-enabled">Enable SVI / L3 Configuration</label>
                         </div>
                     </div>
+                    
+                    <div class="form-hint" id="edit-svi-locked-hint" style="display: none;"></div>
                     
                     <div id="edit-svi-fields" class="vrr-fields">
                         <div class="form-group">

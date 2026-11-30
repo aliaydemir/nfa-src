@@ -3765,6 +3765,21 @@ EOF
                 echo "$interface:$carrier_count"
             fi
         done < "$_nfa_snapshot_dir/interfaces"
+        # Bonds. A bond goes down on its own when LACP loses its partner
+        # while every member keeps carrier: a peerlink can show hundreds of
+        # transitions over two on each member port. The member rows above
+        # cannot show that.
+        for _nfa_bond_path in "$_nfa_net_class_root"/*/bonding; do
+            [ -d "$_nfa_bond_path" ] || continue
+            interface=${_nfa_bond_path%/bonding}
+            interface=${interface##*/}
+            IFS= read -r carrier_count < "$_nfa_net_class_root/$interface/carrier_changes" 2>/dev/null || carrier_count="unavailable"
+            case "$carrier_count" in
+                *[!0-9]*) carrier_count="unavailable" ;;
+            esac
+            [ -n "$carrier_count" ] || carrier_count="unavailable"
+            echo "$interface:$carrier_count"
+        done
         fi
         echo "===CARRIER_DATA_END==="
         _nfa_timing_end CARRIER_DATA
@@ -4529,6 +4544,20 @@ EOF
             printf "%s\n" "$_source_output" | grep -Ei "(CRIT|ALERT|EMERG|ERROR|fail|crash|panic)" || echo "No high priority journal logs"
         else
             _nfa_log_status JOURNAL_PRIORITY ERROR
+        fi
+
+        # Warnings (priority 4), in a section of their own so that they cannot
+        # push an error out of the lines above. The trail of this collection
+        # (sudo) is left out.
+        echo "JOURNALCTL_WARNING_LOGS:"
+        _source_output=$(_nfa_run_bounded sudo journalctl --since="3 hours ago" --priority=4..4 --no-pager --lines=60 2>/dev/null)
+        _source_status=$?
+        if [ "$_source_output" = "-- No entries --" ]; then _source_status=0; fi
+        if [ "$_source_status" -eq 0 ]; then
+            _nfa_log_status JOURNAL_WARNING OK
+            printf "%s\n" "$_source_output" | grep -v -E "(journalctl|monitor\.sh|-- No entries --| sudo(\[[0-9]+\])?: )" | grep . || echo "No warning journal logs"
+        else
+            _nfa_log_status JOURNAL_WARNING ERROR
         fi
 
         # Hardware and kernel critical messages

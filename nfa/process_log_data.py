@@ -77,6 +77,7 @@ class LogAnalyzer:
         'SYSTEM_CRITICAL_LOGS': 'error',
         'JOURNALCTL_PRIORITY_LOGS': 'error',
     }
+    WARNING_SECTION = 'JOURNALCTL_WARNING_LOGS'
     AGE_RECENT_MINUTES = 30
     AGE_AGING_MINUTES = 120
 
@@ -178,6 +179,7 @@ class LogAnalyzer:
             'AUTH_SECURITY_LOGS',
             'SYSTEM_CRITICAL_LOGS',
             'JOURNALCTL_PRIORITY_LOGS',
+            'JOURNALCTL_WARNING_LOGS',
             'DMESG_HARDWARE_LOGS',
             'NETWORK_INTERFACE_LOGS',
         )
@@ -247,6 +249,11 @@ class LogAnalyzer:
         priority_severity = self._syslog_priority_severity(line)
         if priority_severity:
             return priority_severity
+
+        # journalctl --priority=4..4 collected this section: every line in it
+        # is a warning, whatever words it uses ("error", "failed").
+        if section == self.WARNING_SECTION:
+            return 'warning'
         
         # rsyslog explains a closed forwarding connection in a long sentence
         # ("... shuts down or aborts a connection ..."). It is about the remote
@@ -397,6 +404,7 @@ class LogAnalyzer:
             'not available',
             'no system critical logs',
             'no high priority journal logs',
+            'no warning journal logs',
             'no critical hardware logs',
             'no interface state changes',
         }:

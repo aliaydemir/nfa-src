@@ -95,6 +95,22 @@ class SectionFloorTests(unittest.TestCase):
                     self.analyzer.categorize_log_line(line, section), "error"
                 )
 
+    def test_warning_section_lines_are_warnings_whatever_they_say(self):
+        # Collected with journalctl --priority=4..4; the short output format
+        # drops the priority, and words like "error" would raise the line.
+        for line in ("frr[900]: [EC 100] error reading from socket, retrying",
+                     "systemd[1]: ptp4l.service failed to start, restarting",
+                     "switchd[800]: sync queue is filling up"):
+            with self.subTest(line=line):
+                self.assertEqual(
+                    self.analyzer.categorize_log_line(line, "JOURNALCTL_WARNING_LOGS"),
+                    "warning",
+                )
+
+    def test_warning_section_is_a_known_section_and_its_placeholder_is_skipped(self):
+        self.assertIn("JOURNALCTL_WARNING_LOGS", self.analyzer.section_names)
+        self.assertTrue(self.analyzer._is_placeholder_line("No warning journal logs"))
+
     def test_other_sections_keep_the_pattern_verdict(self):
         line = "nvued: configuration commit applied"
         self.assertEqual(

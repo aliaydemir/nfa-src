@@ -1746,19 +1746,20 @@ class LinkFlapAnalyzer:
         function comparePort(a, b) {
             if (a === 'N/A') return 1;
             if (b === 'N/A') return -1;
-            
-            // Handle port sorting (swp1, swp10, swp1s0, etc.)
-            const extractPortNumber = (port) => {
-                const match = port.match(/swp(\\d+)(?:s(\\d+))?/);
-                if (match) {
-                    const mainPort = parseInt(match[1]);
-                    const subPort = match[2] ? parseInt(match[2]) : 0;
-                    return mainPort * 1000 + subPort;
-                }
-                return port.localeCompare(b, undefined, { numeric: true });
+
+            // Front-panel ports in numeric order (swp1, swp1s0, swp10), then
+            // every other name (bonds) in natural order.
+            const panelKey = (port) => {
+                const match = port.match(/^swp(\\d+)(?:s(\\d+))?$/);
+                return match
+                    ? parseInt(match[1]) * 1000 + (match[2] !== undefined ? parseInt(match[2]) + 1 : 0)
+                    : null;
             };
-            
-            return extractPortNumber(a) - extractPortNumber(b);
+            const keyA = panelKey(a), keyB = panelKey(b);
+            if (keyA !== null && keyB !== null) return keyA - keyB;
+            if (keyA !== null) return -1;
+            if (keyB !== null) return 1;
+            return a.localeCompare(b, undefined, { numeric: true });
         }
         
         function compareFlapStatus(a, b) {

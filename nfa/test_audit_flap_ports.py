@@ -484,6 +484,39 @@ class SubInterfaceTests(FlapSiteTestCase):
         self.assertIn("Warning ports: 1", output)
         self.assertNotIn("swp6.100", output)
 
+    def test_a_bond_that_flaps_while_its_members_stay_up_is_reported(self):
+        # LACP lost the partner 12 times; the member ports never lost carrier.
+        self.cycle({self.A: ["swp31:2", "swp32:2", "peerlink:1361"]})
+        self.assert_reported_ports({
+            f"{self.A}:swp31", f"{self.A}:swp32", f"{self.A}:peerlink"})
+        # The lifetime counter of a bond seen for the first time is a
+        # baseline, not 1361 new flaps.
+        self.assertEqual(self.export_rows()[f"{self.A}:peerlink"]["flaps_1h"], 0)
+
+        self.cycle({self.A: ["swp31:2", "swp32:2", "peerlink:1385"]})
+        rows = self.export_rows()
+        self.assertEqual(rows[f"{self.A}:peerlink"]["flaps_1h"], 12)
+        self.assertEqual(rows[f"{self.A}:peerlink"]["status"], "warning")
+        self.assertEqual(rows[f"{self.A}:swp31"]["flaps_1h"], 0)
+        self.assertEqual(self.timeline_objects(), [(self.A, "peerlink")])
+
+    def test_the_page_sorts_bonds_after_the_front_panel_ports(self):
+        import subprocess
+        self.cycle({self.A: ["swp1:1", "swp1s0:1", "swp10:1", "swp2:1",
+                             "peerlink:1", "bond_fw01:1"]})
+        page = (self.results / "link-flap-analysis.html").read_text(encoding="utf-8")
+        start = page.index("function comparePort(a, b) {")
+        function = page[start:page.index("function compareFlapStatus(a, b) {", start)]
+        script = function + (
+            "\nconsole.log(['peerlink','swp10','bond_fw01','swp1s0','swp1','N/A','swp2']"
+            ".sort(comparePort).join(' '));"
+        )
+        result = subprocess.run(["node", "-e", script], capture_output=True,
+                                text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(),
+                         "swp1 swp1s0 swp2 swp10 bond_fw01 peerlink N/A")
+
     def test_sub_interface_rows_are_not_a_collection_problem(self):
         # Whatever such a row holds, it neither becomes a port nor turns a
         # complete collection into a partial one.

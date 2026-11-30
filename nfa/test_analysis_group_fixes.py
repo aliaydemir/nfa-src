@@ -148,6 +148,16 @@ class CollectorTests(unittest.TestCase):
         self.assertRegex(query, r'res=success\)" \| head -n 50 \| tac')
 
 
+    def test_warnings_are_collected_apart_from_errors(self):
+        # The Warning column of the Logs page was always 0: only priority
+        # 0..3 was read.
+        start = MONITOR.index('echo "JOURNALCTL_WARNING_LOGS:"')
+        block = MONITOR[start:MONITOR.index("_nfa_log_status JOURNAL_WARNING ERROR", start)]
+        self.assertIn("--priority=4..4", block)
+        self.assertIn('if [ "$_source_output" = "-- No entries --" ]; then _source_status=0; fi', block)
+        self.assertIn('echo "No warning journal logs"', block)
+
+
 class DiscoveryProbeTests(unittest.TestCase):
     def test_ssh_port_probe_finishes_the_identification_exchange(self):
         # A bare connect/close is logged by sshd as an error on every switch.

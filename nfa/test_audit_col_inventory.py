@@ -261,7 +261,7 @@ def ip_link_sample(names):
 
 
 def run_collector(test, scope, ports, *, ip_link=True, dom=None,
-                  budget=120, port_timeout=5, blocked=()):
+                  budget=120, port_timeout=5, blocked=(), bonds=()):
     """Run the remote collector for one scope and return what it printed.
 
     ``ports`` maps interface name to ``Port``; the mapping order is the
@@ -287,6 +287,9 @@ def run_collector(test, scope, ports, *, ip_link=True, dom=None,
         )
         if port.device:
             (port_root / "device").mkdir()
+        if name in bonds:
+            # What the kernel gives a bond master and nothing else.
+            (port_root / "bonding").mkdir()
     test.assertIn("_nfa_net_class_root=/sys/class/net", remote)
     remote = remote.replace(
         "_nfa_net_class_root=/sys/class/net",
@@ -451,6 +454,40 @@ class PhysicalPortInventoryTests(unittest.TestCase):
 
         self.assertCountEqual(optical_names(with_ip), PHYSICAL)
         self.assertCountEqual(optical_names(without_ip), PHYSICAL)
+
+
+class BondCarrierTests(unittest.TestCase):
+    """A bond loses carrier on its own when LACP loses the partner.
+
+    On a live border switch the peerlink had 1373 carrier changes and its two
+    member ports 2 each; with member ports only, none of that was collected.
+    """
+
+    def ports(self):
+        ports = switch_ports()
+        ports["peerlink"] = Port(device=False, carrier=1373)
+        ports["bond1"] = Port(device=False, carrier=7)
+        # A VLAN on the bond copies the bond's counter and is not a bond.
+        ports["peerlink.4094"] = Port(device=False, carrier=1373)
+        return ports
+
+    def test_bonds_are_listed_after_the_physical_ports(self):
+        run = run_collector(self, "flap", self.ports(), bonds=("peerlink", "bond1"))
+        self.assertEqual(carrier_names(run), list(PHYSICAL) + ["bond1", "peerlink"])
+        body = section(run.stdout, "CARRIER_DATA")
+        self.assertIn("peerlink:1373\n", body)
+        self.assertIn("bond1:7\n", body)
+        self.assertEqual(body.count(":1373\n"), 1, body)
+
+    def test_bonds_are_listed_when_ip_link_gave_no_inventory(self):
+        run = run_collector(self, "flap", self.ports(), bonds=("peerlink",),
+                            ip_link=False)
+        self.assertIn("peerlink", carrier_names(run))
+
+    def test_bonds_stay_out_of_the_optical_and_pfc_sweeps(self):
+        run = run_collector(self, "all", self.ports(), bonds=("peerlink", "bond1"))
+        self.assertNotIn("peerlink", optical_names(run))
+        self.assertNotIn("peerlink", pfc_names(run))
 
 
 class PortStatusTableTests(unittest.TestCase):

@@ -995,6 +995,20 @@ def summarize_records(
     }
 
 
+def virtual_hosts(hostnames: Iterable[str]) -> List[str]:
+    """The devices whose hardware sample says they are virtual switches.
+
+    A virtual switch has no queueing hardware: its PFC, ECN and discard
+    counters read zero whatever the traffic, and the page presented that as a
+    fabric without congestion.
+    """
+    try:
+        from generate_hardware_html import hardware_platform_is_virtual
+    except Exception:
+        return []
+    return sorted(host for host in hostnames if hardware_platform_is_virtual(host))
+
+
 def render_report(
     records: List[Mapping[str, Any]],
     expected_hosts: Optional[int] = None,
@@ -1003,6 +1017,7 @@ def render_report(
     coverage_failures: Optional[Mapping[str, str]] = None,
     lossless_priority: str = DEFAULT_LOSSLESS_PRIORITY,
     unmatched_priorities: Optional[Iterable[str]] = None,
+    virtual_devices: Optional[Iterable[str]] = None,
 ) -> str:
     records = sorted(records, key=lambda row: (row["hostname"], row["interface"]))
     metrics = summarize_records(
@@ -1173,6 +1188,22 @@ def render_report(
             + '. Set <code>PFC_ECN_PRIORITY</code> in /etc/nfa.conf to the '
             'lossless priority this fabric uses.</div>'
         )
+    virtual_banner = ""
+    virtual_list = sorted(str(host) for host in (virtual_devices or ()))
+    if virtual_list and not collection_unavailable:
+        device_count = len({row["hostname"] for row in records})
+        shown = ", ".join(virtual_list[:6]) + (
+            " (+%d more)" % (len(virtual_list) - 6) if len(virtual_list) > 6 else "")
+        virtual_banner = (
+            '<div class="notice">'
+            + ("Every device" if len(virtual_list) >= device_count > 0
+               else "%d of %d devices" % (len(virtual_list), device_count))
+            + ' on this page is a virtual switch. A virtual switch has no '
+            'queueing hardware: its PFC, ECN and discard counters read zero '
+            'whatever the traffic, so "no congestion" there is not a '
+            'measurement. <span class="notice-detail">['
+            + html.escape(shown) + ']</span></div>'
+        )
     partial_banner = ""
     if coverage_failures and not collection_unavailable:
         failure_text = "; ".join(
@@ -1267,6 +1298,7 @@ tr.detail-row td{{padding:0;white-space:normal;text-align:left;background:#20202
 </div>
 {unavailable_banner}
 {priority_banner}
+{virtual_banner}
 {partial_banner}
 <section class="dashboard-section"><div class="section-header">PFC/ECN Summary</div><div class="section-content"><div class="summary-grid">
 <div id="devices-card" class="summary-card card-info" data-card-filter="all" data-filter-label="All reporting devices" role="button" tabindex="0" aria-pressed="false"><div class="metric">{device_coverage}</div><div class="metric-label">Devices reporting</div></div>
@@ -2152,6 +2184,7 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
         coverage_failures=coverage_failures,
         lossless_priority=lossless_priority,
         unmatched_priorities=unmatched_priorities,
+        virtual_devices=virtual_hosts(hosts_with_ports),
     )
     finish_phase("render")
     _atomic_json(baseline_path, baseline_output)

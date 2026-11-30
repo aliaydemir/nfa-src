@@ -104,6 +104,22 @@ class SmallRouteTableTests(unittest.TestCase):
             self.assertEqual(row["severity"], "critical")
             self.assertIn("all BGP routes lost (34 → 0", row["note"])
 
+    def test_anomaly_card_shows_the_tables_of_its_events(self):
+        # The card counts 24 hours of events; one sample after a drop no row
+        # is critical any more and the filter used to blank the table.
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            self.snapshot(tmp, 34, 2_000_000_000)
+            self.run_analyzer(tmp, 2_000_000_000)
+            page = (Path(tmp) / "monitor-results" / "routes-analysis.html").read_text()
+        self.assertIn("hit[key] || r.getAttribute('data-severity')==='critical'", page)
+        scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
+        self.assertTrue(scripts)
+        for script in scripts:
+            check = subprocess.run(["node", "--check", "-"], input=script,
+                                   capture_output=True, text=True, check=False)
+            self.assertEqual(check.returncode, 0, check.stderr[:400])
+
     def test_a_small_table_that_loses_some_routes_stays_quiet(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.snapshot(tmp, 34, 2_000_000_000)
@@ -156,6 +172,30 @@ class CollectorTests(unittest.TestCase):
         self.assertIn("--priority=4..4", block)
         self.assertIn('if [ "$_source_output" = "-- No entries --" ]; then _source_status=0; fi', block)
         self.assertIn('echo "No warning journal logs"', block)
+
+
+class VirtualPlatformTests(unittest.TestCase):
+    """A virtual switch answers every congestion counter with zero."""
+
+    def test_virtual_hosts_are_read_from_the_hardware_samples(self):
+        import process_pfc_ecn_data as pfc
+        with tempfile.TemporaryDirectory() as tmp:
+            hardware = Path(tmp) / "monitor-results" / "hardware-data"
+            hardware.mkdir(parents=True)
+            (hardware / "vx-1_hardware.txt").write_text("PLATFORM_VIRT: kvm\n")
+            (hardware / "sn-1_hardware.txt").write_text("PLATFORM_VIRT: none\n")
+            previous = os.getcwd()
+            os.chdir(tmp)
+            try:
+                self.assertEqual(pfc.virtual_hosts(["vx-1", "sn-1", "missing"]), ["vx-1"])
+            finally:
+                os.chdir(previous)
+
+    def test_the_page_says_that_zero_is_not_a_measurement_there(self):
+        source = (ROOT / "nfa/process_pfc_ecn_data.py").read_text(encoding="utf-8")
+        self.assertIn("virtual_devices=virtual_hosts(hosts_with_ports),", source)
+        self.assertIn('so "no congestion" there is not a', source)
+        self.assertIn("{virtual_banner}", source)
 
 
 class DiscoveryProbeTests(unittest.TestCase):

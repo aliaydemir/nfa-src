@@ -205,8 +205,9 @@ class AnsibleEditorConcurrencyAndPushTests(unittest.TestCase):
         self.assertEqual(res_b.get("current_revision"), rev2)
         self.assertEqual(target.read_text(encoding="utf-8"), "mtu: 9216\n")
 
-        # create_only rejects overwriting an existing file
-        body_create = json.dumps({"content": "new: true\n", "create_only": True}).encode()
+        # create_only rejects overwriting an existing file. page_api: the
+        # backend creates files only for a page that deletes with POST.
+        body_create = json.dumps({"content": "new: true\n", "create_only": True, "page_api": 2}).encode()
         res_create = self._call_cgi("action=write&file=leaf1.yaml", body=body_create, method="POST")
         self.assertFalse(res_create["success"])
         self.assertTrue(res_create.get("conflict"))

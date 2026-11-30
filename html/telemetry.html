@@ -2633,7 +2633,7 @@
 
             addLogEntry('Stopping and removing collector containers (down -v)...', 'info');
             try {
-                const resp = await fetch('/fabric-api.sh?action=remove-telemetry-stack');
+                const resp = await fetch('/fabric-api.sh?action=remove-telemetry-stack', { method: 'POST' });
                 const data = await resp.json();
                 if (data.success) {
                     addLogEntry(data.message || 'Collector stack removed (containers + stored metrics).', 'success');
@@ -2830,7 +2830,7 @@
             // Ensure telemetry stack is running
             addLogEntry('Checking telemetry stack...', 'info');
             try {
-                const stackResponse = await fetch('/fabric-api.sh?action=start-telemetry-stack');
+                const stackResponse = await fetch('/fabric-api.sh?action=start-telemetry-stack', { method: 'POST' });
                 const stackResult = await stackResponse.json();
                 
                 if (stackResult.success) {

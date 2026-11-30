@@ -1334,6 +1334,24 @@ case "$_FABRIC_ACTION" in
         require_admin ;;
 esac
 
+# State-changing actions that take no request body are POST only: a GET can be
+# issued by an image or a link in a page of this site, also through a redirect
+# from another server, and would run in the admin's session.
+case "$_FABRIC_ACTION" in
+    start-telemetry-stack|stop-telemetry-stack|remove-telemetry-stack)
+        if [ "$REQUEST_METHOD" != "POST" ]; then
+            echo "Status: 405 Method Not Allowed"
+            echo "Allow: POST"
+            echo "Content-Type: application/json"
+            echo ""
+            # The same answer as the ansible-api.sh gate: a page that was
+            # loaded before the update still sends GET and shows this text.
+            echo '{"success": false, "stale_page": true, "error": "POST required. Nothing was changed. If you used a button in an NFA page, that page was loaded before NFA was updated: copy any unsaved text, reload the page and try again."}'
+            exit 0
+        fi
+        ;;
+esac
+
 # Use the same data parser as Setup/Ansible Editor. Setup saves quoted values;
 # treating those quotes as part of the directory breaks every inventory path.
 if [[ ! -x /usr/local/bin/nfa-config ]]; then

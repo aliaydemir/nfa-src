@@ -211,7 +211,8 @@ test('Rename copies the buffer and deletes the old file only at the revision it 
 
     assert.deepEqual(plain(calls), [
         ['read', { file: 'd/a.yaml' }],
-        ['write', '/ansible-api?action=write&file=d%2Fb.yaml', { content: 'a: 2\n', create_only: true }],
+        // page_api: the backend creates a file only for a page that deletes with POST
+        ['write', '/ansible-api?action=write&file=d%2Fb.yaml', { content: 'a: 2\n', create_only: true, page_api: 2 }],
         ['delete', { file: 'd/a.yaml', expected_revision: 'r0' }],
     ]);
     assert.deepEqual(page.shown.at(-1), ['success', 'Renamed: a.yaml → b.yaml']);
@@ -258,6 +259,8 @@ async function resetAll(result) {
         apiCall: async action => { order.push(action); return result; },
         loadFileTree: async () => { order.push('loadFileTree'); },
         reloadFile: async path => { order.push('reloadFile ' + path); page.shown.push(['success', 'File reloaded: a.yaml']); },
+        // Reset All also reads the other open tabs again; these tests open only one
+        syncOpenTabsWithDisk: async () => ({ note: '', warn: false }),
     });
     openTab(page, 'a.yaml', { content: 'a: 2\n', originalContent: 'a: 2\n', revision: 'r0', isNew: false, modified: false });
     await page.run();
@@ -266,7 +269,7 @@ async function resetAll(result) {
 }
 
 test('Reset All says what it keeps and shows the kept files last', async () => {
-    const output = 'Changes to committed files have been discarded.\n1 new file(s) that were never committed were kept:\n  new.yaml\nDelete them in the editor if they are not wanted.';
+    const output = 'Changes to committed files have been discarded.\n1 new file(s) that were never committed were kept:\n  new.yaml\nDelete them in the editor if they are not wanted (a file the editor does not show has to be removed from a shell).';
     const { page, order, message } = await resetAll({ success: true, untracked: ['new.yaml'], output });
 
     assert.equal(message, 'Discard <strong>ALL uncommitted changes</strong> to committed files?<br><br>' +

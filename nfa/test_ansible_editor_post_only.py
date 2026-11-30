@@ -13,7 +13,11 @@ import unittest
 
 from test_ansible_editor_root_git import AnsibleEditorCgiCase, CGI_TOOLS, CGI_TOOLS_REASON
 
-REFUSED = {"success": False, "error": "POST required"}
+# The refusal also tells a page that was loaded before an update (it still
+# sends GET) that nothing happened and that it has to be reloaded.
+REFUSED = {"success": False, "stale_page": True,
+           "error": "POST required. Nothing was changed. If you used a button in an NFA page, that page was "
+                    "loaded before NFA was updated: copy any unsaved text, reload the page and try again."}
 
 
 @unittest.skipUnless(CGI_TOOLS, CGI_TOOLS_REASON)

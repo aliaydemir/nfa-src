@@ -48,7 +48,8 @@ class ResetTests(AnsibleEditorCgiCase):
                          "Changes to committed files have been discarded.\n"
                          "2 new file(s) that were never committed were kept:\n"
                          "  d.yaml\n  e.yaml\n"
-                         "Delete them in the editor if they are not wanted.")
+                         "Delete them in the editor if they are not wanted "
+                         "(a file the editor does not show has to be removed from a shell).")
         self.assertEqual(self.status(), "?? d.yaml\n?? e.yaml\n")
         for name in "abc":
             self.assertEqual((self.repo / f"{name}.yaml").read_text(), f"{name}: 1\n")
@@ -91,6 +92,34 @@ class ResetTests(AnsibleEditorCgiCase):
         inside = self.post("action=git-reset", self.repo / "inventory")
         self.assertEqual(inside["untracked"], ["new é.yaml"])
         self.assertEqual((self.repo / "site.yaml").read_text(), "- hosts: leaf\n")
+
+    def test_reset_all_does_not_promise_that_the_editor_deletes_files_it_does_not_show(self):
+        host_vars = self.repo / "inventory" / "host_vars"
+        host_vars.mkdir(parents=True)
+        (host_vars / "leaf1.yaml").write_text("mtu: 9216\n")
+        self.commit_all()
+        (host_vars / "leaf2.yaml").write_text("mtu: 1500\n")
+        (host_vars / "leaf1.yaml.bak").write_text("mtu: 9000\n")
+        (self.repo / "files").mkdir()
+        (self.repo / "files" / "img.bin").write_bytes(b"\x00\x01\x02")
+        kept = ["files/img.bin", "inventory/host_vars/leaf1.yaml.bak", "inventory/host_vars/leaf2.yaml"]
+
+        result = self.post("action=git-reset")
+        self.assertTrue(result["success"], result)
+        self.assertEqual(result["untracked"], kept)
+        self.assertTrue(result["output"].endswith(
+            "\nDelete them in the editor if they are not wanted "
+            "(a file the editor does not show has to be removed from a shell)."), result["output"])
+
+        # What the sentence is about: the file list leaves the backup out and
+        # the binary type is refused, so only the new YAML file can be deleted
+        listed = self.call("action=list")["files"]
+        self.assertIn("inventory/host_vars/leaf2.yaml", listed)
+        self.assertNotIn("inventory/host_vars/leaf1.yaml.bak", listed)
+        self.assertEqual(self.post("action=delete&file=files/img.bin"),
+                         {"success": False, "error": "Invalid file path"})
+        self.assertEqual(self.post("action=delete&file=inventory/host_vars/leaf2.yaml"), {"success": True})
+        self.assertEqual(self.status(), "?? files/\n?? inventory/host_vars/leaf1.yaml.bak\n")
 
     def test_reset_all_refuses_while_a_merge_or_rebase_is_unfinished(self):
         # main and side change a.yaml differently; side also changes b.yaml and adds c.yaml
@@ -214,7 +243,9 @@ class FileActionTests(AnsibleEditorCgiCase):
     def test_a_directory_is_never_written_as_a_file(self):
         inventory = self.repo / "inventory"
         (inventory / "host_vars").mkdir(parents=True)
-        bodies = ({"content": "x: 1\n"}, {"content": "x: 1\n", "create_only": True},
+        # page_api: a create_only write without it is refused before the path
+        # is looked at (a page from before an update cannot create files)
+        bodies = ({"content": "x: 1\n"}, {"content": "x: 1\n", "create_only": True, "page_api": 2},
                   {"content": "x: 1\n", "expected_revision": ""})
         for body in bodies:
             with self.subTest(body=body):

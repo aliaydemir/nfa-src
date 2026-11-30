@@ -61,10 +61,13 @@ test('links: only external http(s), mailto and in-file anchors are kept', () => 
     for (const url of refused) assert.equal(previewUrlAllowed('A', url, PAGE_URL), false, url);
 });
 
-test('images: only external http(s) and inline raster data are kept', () => {
+// An image on another server is refused as well: the browser requests it when
+// the file is opened, and that server can answer with a redirect to this one.
+test('images: only inline raster data is kept', () => {
     const { previewUrlAllowed } = load();
-    const allowed = ['https://example.com/a.png', 'data:image/png;base64,AAAA'];
-    const refused = ['/ansible-api?action=git-reset', 'x', '#x', 'mailto:a@b', 'data:image/svg+xml;base64,AAAA',
+    const allowed = ['data:image/png;base64,AAAA', 'DATA:image/JPEG;base64,AAAA'];
+    const refused = ['https://example.com/a.png', 'http://10.0.0.9/r', '//cdn.example/x.png',
+        '/ansible-api?action=git-reset', 'x', '#x', 'mailto:a@b', 'data:image/svg+xml;base64,AAAA',
         'data:text/html;base64,AAAA', 'http://nfa.test/png/logo.png', 'javascript:alert(1)'];
     for (const url of allowed) assert.equal(previewUrlAllowed('IMG', url, PAGE_URL), true, url);
     for (const url of refused) assert.equal(previewUrlAllowed('IMG', url, PAGE_URL), false, url);
@@ -91,9 +94,10 @@ test('the tree keeps allowed markup and loses scripts, handlers, embeds and same
         el('A', { href: 'https://example.com/doc', title: 't' }),
         el('A', { href: '#runbook', id: 'loading', name: 'loading' }),
         el('IMG', { src: 'https://example.com/b.png', width: '80', srcset: '/ansible-api?action=git-reset 2x' }),
+        el('IMG', { src: 'data:image/png;base64,AAAA', alt: 'dot' }),
     ]);
 
-    assert.equal(sanitizePreviewTree(root, PAGE_URL), 11);
+    assert.equal(sanitizePreviewTree(root, PAGE_URL), 12);
     assert.deepEqual(root.children.map(child => child.describe()), [
         'H1[id=runbook]',
         'IMG',
@@ -105,7 +109,8 @@ test('the tree keeps allowed markup and loses scripts, handlers, embeds and same
         'CODE',
         'A[href=https://example.com/doc, title=t]',
         'A[href=#runbook]',
-        'IMG[src=https://example.com/b.png, width=80]',
+        'IMG[width=80]',
+        'IMG[src=data:image/png;base64,AAAA, alt=dot]',
     ]);
 });
 
@@ -162,8 +167,8 @@ test('the preview receives the cleaned nodes and says how many items it left out
     assert.equal(note.tag, 'div');
     assert.equal(note.className, 'markdown-preview-note');
     assert.equal(note.textContent, 'Preview: 1 item(s) in this file are not shown. Scripts, event handlers, ' +
-        'embedded content, and links or images that are relative or point at this NFA server are removed from ' +
-        'the preview. The file itself is unchanged.');
+        'embedded content, images that are not embedded in the file, and links that are relative or point at ' +
+        'this NFA server are removed from the preview. The file itself is unchanged.');
 });
 
 test('no notice when nothing was removed or when the caller asks for none', () => {

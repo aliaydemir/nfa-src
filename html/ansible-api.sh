@@ -324,6 +324,7 @@ try:
 except UnicodeDecodeError:
     print(json.dumps({
         "success": False,
+        "not_text": True,
         "error": "File is not valid UTF-8 text and cannot be opened in the editor (saving it would corrupt it)",
     }))
     raise SystemExit(0)
@@ -386,6 +387,13 @@ if expected_revision is not None and not isinstance(expected_revision, str):
     print(json.dumps({"status": "badrevision"}))
     sys.exit(0)
 create_only = bool(data.get("create_only", False))
+# A Fabric Editor tab left open across an NFA update can come from a version
+# that renames with this write followed by a GET delete. That delete is
+# refused, so both copies would stay. A page that deletes with POST says so
+# with page_api.
+if create_only and data.get("page_api") != 2:
+    print(json.dumps({"status": "stalepage"}))
+    sys.exit(0)
 
 full_path = os.environ["FULL_PATH"]
 exists = os.path.isfile(full_path)
@@ -464,6 +472,13 @@ print(json.dumps({
             else
                 json_response '{"success": false, "conflict": true, "error": "File changed on disk"}'
             fi
+            return
+            ;;
+        stalepage)
+            # No "conflict" in the answer: a page of that age would report a
+            # save conflict and hide this text.
+            rm -f "$tmp_file" 2>/dev/null
+            json_response '{"success": false, "stale_page": true, "error": "This page was loaded before NFA was updated and can no longer create or rename files. Nothing was changed. Copy any unsaved text, reload the page and try again."}'
             return
             ;;
         badrevision)
@@ -999,17 +1014,55 @@ git_pull() {
         return
     fi
 
-    # A merge left unfinished by someone working in a shell is not ours to cancel.
-    local merge_in_progress=0
+    # A merge or rebase left unfinished by someone working in a shell is not
+    # ours to cancel.
+    local merge_in_progress=0 rebase_in_progress=0 git_dir
     git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 && merge_in_progress=1
+    git_dir=$(git rev-parse --git-dir 2>/dev/null)
+    { [ -d "$git_dir/rebase-merge" ] || [ -d "$git_dir/rebase-apply" ]; } && rebase_in_progress=1
 
-    # Name the strategy and the committer: with neither configured, git refuses
-    # to pull once local and remote history diverge (after a rejected push).
+    # Name the strategy and the committer only where nothing is configured:
+    # with neither, git refuses to pull once local and remote history diverge
+    # (after a rejected push). Given on the command line they would override
+    # pull.rebase, pull.ff=only and the identity set for the repository.
+    local -a pull_identity=() pull_options=(--no-edit)
+    local pull_branch
+    pull_branch=$(git symbolic-ref -q --short HEAD 2>/dev/null)
+    if [ -z "$(git config --get pull.rebase 2>/dev/null)" ] && \
+       [ -z "$(git config --get pull.ff 2>/dev/null)" ] && \
+       { [ -z "$pull_branch" ] || [ -z "$(git config --get "branch.$pull_branch.rebase" 2>/dev/null)" ]; }; then
+        pull_options+=(--no-rebase)
+    fi
+    [ -n "$(git config --get user.name 2>/dev/null)" ] || pull_identity+=(-c user.name="Ansible Editor")
+    [ -n "$(git config --get user.email 2>/dev/null)" ] || pull_identity+=(-c user.email="ansible-editor@nfa.local")
+
+    # Autostash is switched off: with rebase.autoStash or merge.autoStash git
+    # stashes a saved, uncommitted edit, pulls and puts the edit back. When
+    # that last step conflicts git still exits 0, the file keeps conflict
+    # markers and no merge or rebase is left to cancel. Without it git refuses
+    # such a pull itself and changes nothing. Given as configuration because a
+    # merging pull accepts --no-autostash only from git 2.27 on.
     local output
-    output=$(git -c user.name="Ansible Editor" -c user.email="ansible-editor@nfa.local" pull --no-rebase --no-edit 2>&1)
+    output=$(git -c rebase.autoStash=false -c merge.autoStash=false "${pull_identity[@]}" pull "${pull_options[@]}" 2>&1)
     local exit_code=$?
 
-    if [ $exit_code -ne 0 ] && [ $merge_in_progress -eq 0 ] && \
+    if [ $exit_code -ne 0 ] && [ $rebase_in_progress -eq 0 ] && \
+       { [ -d "$git_dir/rebase-merge" ] || [ -d "$git_dir/rebase-apply" ]; }; then
+        # The repository is set to rebase and the rebase stopped: cancel it so
+        # no conflict markers stay in files that Ansible renders into switch
+        # configs, and so that HEAD is back on the branch. Checked before the
+        # merge below: a rebase that recreates a merge commit
+        # (pull.rebase=merges) stops with MERGE_HEAD set as well.
+        local conflicted
+        conflicted=$(git -c core.quotePath=false diff --name-only --diff-filter=U 2>/dev/null)
+        if git rebase --abort >/dev/null 2>&1; then
+            if [ -n "$conflicted" ]; then
+                output="Pull stopped: local commits and remote changes modify the same lines in:"$'\n'"$conflicted"$'\n'"The rebase was cancelled and no file was changed. Resolve it from a shell in the Ansible directory (git pull, fix the conflicts, git rebase --continue), then use Commit to push."
+            else
+                output="$output"$'\n'"The rebase was cancelled and no file was changed."
+            fi
+        fi
+    elif [ $exit_code -ne 0 ] && [ $merge_in_progress -eq 0 ] && \
        git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
         # Unfinished merge: cancel it so no conflict markers stay in files
         # that Ansible renders into switch configs.
@@ -1113,7 +1166,7 @@ case "$ACTION" in
         if [ "$REQUEST_METHOD" != "POST" ]; then
             echo "Status: 405 Method Not Allowed"
             echo "Allow: POST"
-            json_response '{"success": false, "error": "POST required"}'
+            json_response '{"success": false, "stale_page": true, "error": "POST required. Nothing was changed. If you used a button in an NFA page, that page was loaded before NFA was updated: copy any unsaved text, reload the page and try again."}'
             exit 0
         fi
         ;;
@@ -1258,13 +1311,16 @@ import json, os, sys
 # An editor root that does not contain the repository has no tree path for
 # these files: fall back to the names git prints.
 files = json.load(sys.stdin) or os.environ["UNTRACKED"].splitlines()
+# Not every kept file can be deleted in the editor: the file list leaves out
+# backup and cache files, the tree hides some root folders and binary types
+# are refused. The last line must not promise it for those.
 print(json.dumps({
     "success": True,
     "untracked": files,
     "output": "Changes to committed files have been discarded.\n"
               + str(len(files)) + " new file(s) that were never committed were kept:\n"
               + "".join("  " + name + "\n" for name in files)
-              + "Delete them in the editor if they are not wanted.",
+              + "Delete them in the editor if they are not wanted (a file the editor does not show has to be removed from a shell).",
 }))' 2>/dev/null)
             [ -n "$reset_json" ] || reset_json='{"success": true, "output": "Changes to committed files have been discarded. New files that were never committed were kept."}'
             json_response "$reset_json"
@@ -1407,6 +1463,16 @@ result = subprocess.run(
     text=True
 )
 output = result.stdout
+# grep exits 0 (matches), 1 (no match) or 2 (bad pattern, unreadable file).
+# A failure that printed nothing would otherwise read as "no matches".
+if result.returncode > 1 and not output.strip():
+    reason = (result.stderr or '').strip().split('\n')[0]
+    if reason.startswith('grep: '):
+        reason = reason[len('grep: '):]
+    if not reason:
+        reason = 'grep exited with status %d' % result.returncode
+    print(json.dumps({'success': False, 'error': 'Search failed: ' + reason}))
+    raise SystemExit(0)
 # Limit to 100 lines
 lines = output.split('\n')[:100]
 output = '\n'.join(lines)

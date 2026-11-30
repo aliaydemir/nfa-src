@@ -1232,11 +1232,31 @@ PYEOF
         cd "$ANSIBLE_DIR" || { json_response '{"success": false, "error": "Cannot access ansible directory"}'; exit 0; }
         ensure_safe_directory
 
+        # A git failure (not a repository, dubious ownership, corrupt index)
+        # is reported as success:false, as git-status does: an empty list
+        # would be read as "no device has uncommitted changes".
+        git_err_file="$ANSIBLE_HOME/git-modified-err.$$"
+        git_failed=0
+        if git rev-parse --is-inside-work-tree >/dev/null 2>"$git_err_file"; then
+            { modified_raw=$(git diff --name-only 2>"$git_err_file") &&
+              staged_raw=$(git diff --cached --name-only 2>"$git_err_file") &&
+              untracked_raw=$(git ls-files --others --exclude-standard 2>"$git_err_file"); } || git_failed=1
+        else
+            git_failed=1
+        fi
+        git_errors=$(cat "$git_err_file" 2>/dev/null)
+        rm -f "$git_err_file" 2>/dev/null
+        if [ $git_failed -ne 0 ]; then
+            error_json=$(printf '%s' "${git_errors:-git command failed}" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.buffer.read().decode("utf-8", errors="replace").strip()))')
+            json_response "{\"success\": false, \"error\": $error_json}"
+            exit 0
+        fi
+
         # Get modified files in inventory/host_vars/ (.yaml or .yml):
         # unstaged + staged + untracked
-        modified_files=$(git diff --name-only 2>/dev/null | grep -E "inventory/host_vars/.*\.(yaml|yml)$" || true)
-        staged_files=$(git diff --cached --name-only 2>/dev/null | grep -E "inventory/host_vars/.*\.(yaml|yml)$" || true)
-        untracked_files=$(git ls-files --others --exclude-standard 2>/dev/null | grep -E "inventory/host_vars/.*\.(yaml|yml)$" || true)
+        modified_files=$(printf '%s\n' "$modified_raw" | grep -E "inventory/host_vars/.*\.(yaml|yml)$" || true)
+        staged_files=$(printf '%s\n' "$staged_raw" | grep -E "inventory/host_vars/.*\.(yaml|yml)$" || true)
+        untracked_files=$(printf '%s\n' "$untracked_raw" | grep -E "inventory/host_vars/.*\.(yaml|yml)$" || true)
 
         # Combine, extract hostnames (strip either extension), make unique
         all_hostnames=$(echo -e "${modified_files}\n${staged_files}\n${untracked_files}" | grep -v "^$" | sed 's|.*/||; s/\.yaml$//; s/\.yml$//' | sort -u | grep -v "^$" || true)

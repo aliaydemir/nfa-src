@@ -1,0 +1,215 @@
+"""The nightly scan keeps the pending mark of devices it could not check."""
+
+import grp
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CRON = (ROOT / "nfa" / "fabric-scan-cron.sh").read_text(encoding="utf-8")
+BOX = "╔════════════════════════════════════════════╗\n║ {:<42} ║\n╚════════════════════════════════════════════╝\n\n"
+RECAP = "\nPLAY RECAP *********************************************************************\n"
+
+
+def diff_output(changed=(), unreachable=(), no_result=(), in_sync=0, colour=False):
+    """Text the diff playbook prints for its summary task and the recap."""
+    total = len(changed) + len(unreachable) + len(no_result) + in_sync
+    text = BOX.format("CONFIG DIFF SUMMARY:")
+    text += f"  TOTAL: {total:3d} switches\n  ✓ No changes: {in_sync:3d}\n  ✗ With changes: {len(changed):3d}\n"
+    if unreachable:
+        text += f"  ⚠ Unreachable: {len(unreachable):3d}\n"
+    if no_result:
+        text += f"  ⚠ No diff result: {len(no_result):3d}\n"
+    if unreachable:
+        text += "\n" + BOX.format("UNREACHABLE SWITCHES:")
+        text += "".join(f"⚠ {host}\n" for host in unreachable)
+    if no_result:
+        text += "\n" + BOX.format("SWITCHES WITHOUT DIFF RESULT:")
+        text += "".join(f"⚠ {host} (reachable but diff did not complete)\n" for host in no_result)
+    if changed:
+        text += "\n" + BOX.format("SWITCHES WITH CHANGES:")
+        text += "".join(f"✗ {host}: 3 changes (+2 -1)\n    - set:\n        mtu: 9000\n" for host in changed)
+    if colour:
+        text = "".join(f"\x1b[0;32m{line}\x1b[0m\n" for line in text.splitlines())
+    return "TASK [Display Diff Summary] ****************************************************\n" + text + RECAP
+
+
+@unittest.skipUnless(shutil.which("flock"), "flock is required for runtime locking")
+class FabricScanCronUncheckedTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.tools = self.root / "bin"
+        self.tools.mkdir()
+        # A copy of the script that an installed NFA configuration cannot
+        # point at a real project or web root.
+        self.cron = self.root / "fabric-scan-cron.sh"
+        self.cron.write_text(CRON.replace("/usr/local/bin/nfa-config", str(self.root / "no-nfa-config")),
+                             encoding="utf-8")
+        self.playbook_output = self.root / "playbook-output.txt"
+        self.playbook_status = self.root / "playbook-status.txt"
+        self.playbook_status.write_text("0")
+        # Stand-in for ansible-playbook: replays a prepared output, reaches nothing.
+        playbook = self.tools / "ansible-playbook"
+        playbook.write_text('#!/bin/bash\ncat "$CRON_PLAYBOOK_OUTPUT"\nexit "$(cat "$CRON_PLAYBOOK_STATUS")"\n')
+        playbook.chmod(0o755)
+        hosts = self.root / "repo" / "inventory" / "host_vars"
+        hosts.mkdir(parents=True)
+        for host in ("leaf1", "leaf2", "leaf3", "tor1"):
+            (hosts / f"{host}.yaml").write_text("{}\n")
+        self.web = self.root / "web"
+        self.web.mkdir()
+        self.cache = self.web / "fabric-scan-cache.json"
+        self.environment = dict(
+            os.environ,
+            WEB_ROOT=str(self.web),
+            ANSIBLE_DIR=str(self.root / "repo"),
+            NFA_DIR=str(ROOT / "nfa"),
+            FABRIC_LOCK_DIR=str(self.root / "locks"),
+            FABRIC_LOCK_GROUP=grp.getgrgid(os.getgid()).gr_name,
+            CRON_PLAYBOOK_OUTPUT=str(self.playbook_output),
+            CRON_PLAYBOOK_STATUS=str(self.playbook_status),
+            PATH=str(self.tools) + os.pathsep + os.environ["PATH"])
+        self.environment.pop("FABRIC_LOCK_FILE", None)
+
+    def run_cron(self, output, **extra_env):
+        self.playbook_output.write_text(output, encoding="utf-8")
+        return subprocess.run(["bash", str(self.cron)], env=dict(self.environment, **extra_env),
+                              capture_output=True, text=True, timeout=15)
+
+    def pending(self):
+        return json.loads(self.cache.read_text())["pendingDevices"]
+
+    def previous_cache(self, devices):
+        self.cache.write_text(json.dumps({"timestamp": 1700000000000, "pendingDevices": devices}))
+
+    def deploy_result(self, run, host, **fields):
+        """A per-host result file as the deploy playbook leaves it in backups/<run>/."""
+        result = dict({"host": host, "playbook": "deploy", "status": "applied", "deploy_timestamp": run}, **fields)
+        path = self.root / "repo" / "backups" / run / f"{host}-result.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(result, indent=4) + "\n")
+        return path
+
+    def test_mark_older_than_an_applied_deploy_does_not_come_back(self):
+        # previous_cache() is stamped 2023-11-14T22:13:20Z; tor1 was deployed the next morning.
+        self.previous_cache(["tor1", "leaf3"])
+        self.deploy_result("20231114-090000", "tor1", status="failed", finished_utc="2023-11-14T09:00:40Z")
+        self.deploy_result("20231115-080000", "tor1", finished_utc="2023-11-15T08:00:40Z")
+        self.deploy_result("20231115-080000", "leaf2", finished_utc="2023-11-15T08:00:41Z")
+        result = self.run_cron(diff_output(changed=["leaf1"], unreachable=["tor1"], no_result=["leaf3"], in_sync=1))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # leaf3 has no deploy on record and keeps its mark.
+        self.assertEqual(sorted(self.pending()), ["leaf1", "leaf3"])
+        self.assertIn("2 device(s) could not be checked (unreachable or no diff result); "
+                      "kept 1 earlier pending mark(s)", result.stderr)
+        self.assertIn("1 earlier pending mark(s) not kept: deployed after the previous scan", result.stderr)
+
+    def test_mark_stays_when_no_applied_deploy_is_newer_than_it(self):
+        cases = {
+            "deployed before the scan": [("20231114-090000", dict(finished_utc="2023-11-14T09:00:40Z"))],
+            "deploy failed": [("20231115-080000", dict(status="failed", finished_utc="2023-11-15T08:00:40Z"))],
+            "restored after the deploy": [("20231115-080000", dict(finished_utc="2023-11-15T08:00:40Z")),
+                                          ("20231115-090000", dict(playbook="restore", finished_utc="2023-11-15T09:00:40Z"))],
+            "failed after the deploy": [("20231115-080000", dict(finished_utc="2023-11-15T08:00:40Z")),
+                                        ("20231115-090000", dict(status="failed", finished_utc="2023-11-15T09:00:40Z"))],
+            "no finish time": [("20231115-080000", dict())],
+            "finish time unreadable": [("20231115-080000", dict(finished_utc="tomorrow"))],
+        }
+        for label, results in cases.items():
+            with self.subTest(label):
+                shutil.rmtree(self.root / "repo" / "backups", ignore_errors=True)
+                self.previous_cache(["tor1"])
+                for run, fields in results:
+                    self.deploy_result(run, "tor1", **fields)
+                result = self.run_cron(diff_output(unreachable=["tor1"], in_sync=3))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.pending(), ["tor1"])
+                self.assertIn("kept 1 earlier pending mark(s)", result.stderr)
+                self.assertNotIn("not kept", result.stderr)
+        with self.subTest("result file is not JSON"):
+            shutil.rmtree(self.root / "repo" / "backups", ignore_errors=True)
+            self.previous_cache(["tor1"])
+            self.deploy_result("20231115-080000", "tor1").write_text("{not json")
+            result = self.run_cron(diff_output(unreachable=["tor1"], in_sync=3))
+            self.assertEqual(self.pending(), ["tor1"])
+        with self.subTest("another host with a longer name was deployed"):
+            shutil.rmtree(self.root / "repo" / "backups", ignore_errors=True)
+            self.previous_cache(["tor1"])
+            self.deploy_result("20231115-080000", "lab-tor1", finished_utc="2023-11-15T08:00:40Z")
+            result = self.run_cron(diff_output(unreachable=["tor1"], in_sync=3))
+            self.assertEqual(self.pending(), ["tor1"])
+
+    def test_unchecked_devices_keep_their_mark_and_checked_ones_lose_it(self):
+        mixed = dict(changed=["leaf1"], unreachable=["tor1"], no_result=["leaf3"], in_sync=1)
+        for label, extra_env, colour in (("utf8", {"LC_ALL": "C.UTF-8"}, False),
+                                         ("posix", {"LC_ALL": "C", "LANG": "C"}, False),
+                                         ("coloured", {"LC_ALL": "C"}, True)):
+            with self.subTest(label):
+                self.previous_cache(["leaf3", "tor1", "leaf2"])
+                result = self.run_cron(diff_output(colour=colour, **mixed), **extra_env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                # leaf2 was checked and is in sync; leaf3 and tor1 were not checked.
+                self.assertEqual(sorted(self.pending()), ["leaf1", "leaf3", "tor1"])
+                self.assertEqual(len(self.pending()), 3)
+                self.assertIn("2 device(s) could not be checked (unreachable or no diff result); "
+                              "kept 2 earlier pending mark(s)", result.stderr)
+                cache = json.loads(self.cache.read_text())
+                self.assertEqual(sorted(cache), ["pendingDevices", "timestamp"])
+                self.assertGreater(cache["timestamp"], 1700000000000)
+
+    def test_unreachable_device_without_an_earlier_mark_is_not_added(self):
+        self.previous_cache(["leaf2"])
+        result = self.run_cron(diff_output(changed=["leaf1"], unreachable=["tor1"], in_sync=2))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.pending(), ["leaf1"])
+        self.assertIn("1 device(s) could not be checked", result.stderr)
+        self.assertIn("kept 0 earlier pending mark(s)", result.stderr)
+
+    def test_without_a_previous_cache_only_changed_devices_are_written(self):
+        for content in (None, "{not json", "[]"):
+            with self.subTest(content=content):
+                if content is None:
+                    self.cache.unlink(missing_ok=True)
+                else:
+                    self.cache.write_text(content)
+                result = self.run_cron(diff_output(changed=["leaf1"], unreachable=["tor1"], no_result=["leaf3"]))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.pending(), ["leaf1"])
+
+    def test_device_both_changed_and_listed_as_unchecked_is_written_once(self):
+        self.previous_cache(["leaf1"])
+        result = self.run_cron(diff_output(changed=["leaf1"], unreachable=["leaf1"]))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.pending(), ["leaf1"])
+
+    def test_name_outside_the_inventory_is_ignored(self):
+        self.previous_cache(["ghost", "tor1"])
+        result = self.run_cron(diff_output(unreachable=["ghost", "tor1"], in_sync=3))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.pending(), ["tor1"])
+
+    def test_fully_checked_scan_clears_every_earlier_mark_silently(self):
+        self.previous_cache(["leaf2", "tor1"])
+        result = self.run_cron(diff_output(in_sync=4))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.pending(), [])
+        self.assertNotIn("could not be checked", result.stderr)
+
+    def test_failed_playbook_keeps_the_old_cache(self):
+        self.previous_cache(["leaf2"])
+        before = self.cache.read_text()
+        self.playbook_status.write_text("2")
+        result = self.run_cron(diff_output(unreachable=["tor1"], in_sync=3))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.cache.read_text(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

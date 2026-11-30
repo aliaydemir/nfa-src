@@ -418,9 +418,13 @@ class ReadmeMatchesTheCodeTests(unittest.TestCase):
         self.assertIn('`x-goog-api-key` request header', README)
         security = flat(section(README, '\n### security\n', '> **Authorization:**'))
         policy = read('html/ai_command_policy.py')
-        for word in ('mlxlink', 'onie-install', 'reboot', 'shutdown', 'ztp'):
+        for word in ('mlxlink', 'onie-install', 'shutdown', 'ztp'):
             self.assertIn(rf'r"\b{word}\b"', policy)
             self.assertIn(f'`{word}`', security)
+        # reboot: refused everywhere but in "nv show system reboot ...".
+        self.assertIn(r'r"(?<!\bnv show system )\breboot\b"', policy)
+        self.assertIn('`reboot`', security)
+        self.assertIn('`nv show system reboot ...` (reason, history)', security)
         self.assertIn(r'r"\bnv\s+config\s+(apply|replace|save|delete|patch|edit|detach|history)\b"',
                       policy)
         self.assertIn('`nv config apply|replace|save|delete|patch|edit|detach|history`', security)

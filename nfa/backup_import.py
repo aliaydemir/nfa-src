@@ -1363,7 +1363,60 @@ def _recover_retained_authority(
     return True
 
 
+def _conf_value(text):
+    """One nfa.conf value without its shell quoting."""
+    text = (text or "").strip()
+    try:
+        parts = shlex.split(text)
+    except ValueError:
+        return text.strip('"').strip("'")
+    return parts[0] if parts else ""
+
+
+def _keys_outside_restored_endpoints(original, values):
+    """Credentials that must not follow a restored AI endpoint.
+
+    A key belongs to one provider/endpoint (the AI settings page clears it on
+    such a change). A backup carries the endpoints but never the keys, so a
+    backup of another installation would send this host's key to that
+    installation's endpoint.
+    """
+    current = {}
+    for line in original.splitlines():
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            key, value = stripped.split("=", 1)
+            current[key.strip()] = _conf_value(value)
+
+    def before(key):
+        return current.get(key, "")
+
+    def after(key):
+        return _conf_value(values[key]) if key in values else before(key)
+
+    def endpoint(read):
+        # An empty value means the built-in default (html/ai-api.sh).
+        provider = read("AI_PROVIDER") or "ollama"
+        default = ("https://inference-api.nvidia.com" if provider == "nvidia"
+                   else "https://api.openai.com/v1")
+        return provider, (read("AI_API_URL") or default).rstrip("/")
+
+    def search_endpoint(read):
+        return read("AI_SEARCH_URL").rstrip("/") or endpoint(read)[1]
+
+    cleared = {}
+    if before("AI_API_KEY") and endpoint(before) != endpoint(after):
+        cleared["AI_API_KEY"] = "''"
+    if before("AI_SEARCH_KEY") and (
+            search_endpoint(before) != search_endpoint(after)
+            or (not before("AI_SEARCH_URL") and endpoint(before) != endpoint(after))):
+        cleared["AI_SEARCH_KEY"] = "''"
+    return cleared
+
+
 def _render_conf(original, values):
+    values = dict(values)
+    values.update(_keys_outside_restored_endpoints(original, values))
     keys = set(values)
     output = []
     for line in original.splitlines():
@@ -2244,7 +2297,11 @@ _PORTABLE_OPTIONAL_INTEGER_KEYS = {
 _PORTABLE_URL_KEYS = {
     "PROMETHEUS_URL", "AI_API_URL", "OLLAMA_URL", "AI_PROXY_URL", "AI_SEARCH_URL",
 }
-_PORTABLE_OPTIONAL_URL_KEYS = {"AI_PROXY_URL", "AI_SEARCH_URL"}
+# Empty is a value these can be saved with: it means "use the built-in
+# default" (AI_API_URL, OLLAMA_URL) or "not used" (proxy, search).
+_PORTABLE_OPTIONAL_URL_KEYS = {
+    "AI_API_URL", "OLLAMA_URL", "AI_PROXY_URL", "AI_SEARCH_URL",
+}
 _PORTABLE_MODEL_KEYS = {"AI_MODEL", "AI_FALLBACK_MODEL", "AI_SEARCH_MODEL"}
 _PORTABLE_OPTIONAL_MODEL_KEYS = {"AI_FALLBACK_MODEL", "AI_SEARCH_MODEL"}
 
@@ -2670,6 +2727,7 @@ def restore_bundle(
         entry["snapshot"] = _snapshot_file(entry["target"], reader=nfa_user)
 
     root_entries = []
+    cleared_keys = []
     if pref_values:
         conf_logical = "/etc/nfa.conf"
         conf_target = _safe_root_config_target(conf_logical, nfa_dir)
@@ -2680,6 +2738,8 @@ def restore_bundle(
             original_conf = conf_snapshot["content"].decode("utf-8")
         except UnicodeDecodeError as exc:
             raise BackupImportError("/etc/nfa.conf is not valid UTF-8") from exc
+        cleared_keys = sorted(
+            _keys_outside_restored_endpoints(original_conf, pref_values))
         root_entries.append(
             {
                 "kind": "root-conf",
@@ -2877,6 +2937,9 @@ def restore_bundle(
             if entry["kind"] in ("key-private", "key-public")
         ),
         "prefs": sorted(pref_values),
+        # Credentials blanked because the restored AI endpoint is not the one
+        # they were entered for.
+        "cleared_keys": cleared_keys,
     }
 
 

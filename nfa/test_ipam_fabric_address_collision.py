@@ -78,9 +78,13 @@ class FabricAddressCollisionTest(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def run_check(self, design, *, ansible_dir=None):
+    def run_check(self, design, *, ansible_dir=None, with_generator=False):
         """Run the two helpers, lifted verbatim out of the CGI, in isolation."""
-        source = textwrap.dedent("""\
+        generator = (
+            "import sys\nsys.path.insert(0, %r)\nimport ai_generate\n"
+            % str(Path(__file__).resolve().parents[1] / "html")
+        ) if with_generator else ""
+        source = generator + textwrap.dedent("""\
             import ipaddress
             import json
             import os
@@ -151,6 +155,31 @@ class FabricAddressCollisionTest(unittest.TestCase):
         self.assertIn("10.2.243.60", warnings[0])
         self.assertIn("even_ip", warnings[0])
         self.assertIn("VLAN 7", warnings[0])
+
+    def test_the_switches_own_rows_are_not_collisions(self):
+        # The design lists each switch with its SVI and VRR addresses. On a
+        # live design all 48 "collisions" were these rows, and a real one
+        # past the tenth entry was hidden behind "...".
+        design = {
+            "fabric": [
+                {"hostname": "ctrl-leaf-01", "device": "CTRL-LEAF-01", "role": "leaf"},
+                {"hostname": "ctrl-leaf-02", "device": "CTRL-LEAF-02", "role": "leaf"},
+            ],
+            "hosts": [
+                {"hostname": "ctrl-leaf-01", "assignments": [
+                    {"role_or_interface": "vlan7", "ip": "10.2.243.61"},
+                    {"role_or_interface": "vlan7-v0", "ip": "10.2.243.62"}]},
+                {"hostname": "CTRL-LEAF-02", "assignments": [
+                    {"role_or_interface": "vlan7", "ip": "10.2.243.60"}]},
+                {"hostname": "bmc-17", "assignments": [
+                    {"role_or_interface": "bmc", "ip": "10.2.243.60"}]},
+            ],
+        }
+        _, warnings = self.run_check(design, with_generator=True)
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn("design assigns 1 address(es)", warnings[0])
+        self.assertIn("bmc-17", warnings[0])
+        self.assertNotIn("ctrl-leaf", warnings[0].lower())
 
     def test_both_switch_addresses_are_reported_together(self):
         _owned, warnings = self.run_check({"hosts": [

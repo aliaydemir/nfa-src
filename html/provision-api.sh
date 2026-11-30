@@ -2952,8 +2952,14 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None):
             hostname = binding['hostname']
             binding_mac = binding['mac']
             binding_serial = binding.get('serial', '')
-            if alive and disc_mac:
-                mac_status = 'match' if disc_mac == binding_mac.lower() else 'mismatch'
+            # A binding without a MAC ('-') has nothing to compare: it is
+            # unknown, not a mismatch that inflates the card and blocks
+            # Re-deploy.
+            known_mac = str(binding_mac or '').strip().lower()
+            if known_mac in ('', '-'):
+                known_mac = ''
+            if alive and disc_mac and known_mac:
+                mac_status = 'match' if disc_mac == known_mac else 'mismatch'
             elif alive:
                 mac_status = 'unknown'
             else:
@@ -8497,14 +8503,61 @@ def get_ssh_key_info():
             continue
     return None, None, None
 
+def collector_key_state():
+    """'present', 'absent' or 'unknown' for the collector private key files.
+
+    get_ssh_key_info() returns nothing for a key it cannot read, a key with a
+    passphrase or a pair that does not match. That is still the key the
+    devices trust, so it must not be mistaken for "no key yet".
+    """
+    ssh_dir = os.path.join(os.path.expanduser(f'~{NFA_USER}'), '.ssh')
+    script = ('for path in "$@"; do if [ -e "$path" ] || [ -L "$path" ]; then '
+              'echo present; exit 0; fi; done; echo absent')
+    try:
+        answer = _as_collector([
+            '/usr/bin/bash', '-c', script, 'nfa-key-state',
+            os.path.join(ssh_dir, 'id_ed25519'), os.path.join(ssh_dir, 'id_rsa'),
+        ], timeout=5).stdout.strip()
+    except RuntimeError:
+        return 'unknown'
+    return answer if answer in ('present', 'absent') else 'unknown'
+
+
+def key_replacement_refusal(data, state):
+    """The error for overwriting a collector key without saying so, or None."""
+    if isinstance(data, dict) and data.get('replace') is True:
+        return None
+    if state == 'absent':
+        return None
+    if state == 'present':
+        return ('A collector SSH key already exists. Replacing it locks NFA out '
+                'of every device that trusts the current key until the new one '
+                'is distributed. Confirm the replacement to continue.')
+    return ('Could not check whether a collector SSH key already exists. '
+            'Confirm the replacement to continue.')
+
+
+def refuse_unconfirmed_key_replacement(data):
+    refusal = key_replacement_refusal(data, collector_key_state())
+    if refusal:
+        result_json({"success": False, "code": "key_exists", "error": refusal})
+
+
 def action_get_ssh_key():
     pub_key, key_type, key_file = get_ssh_key_info()
     if pub_key:
-        result_json({"success": True, "public_key": pub_key, "key_type": key_type, "key_file": key_file})
+        result_json({"success": True, "public_key": pub_key, "key_type": key_type,
+                     "key_file": key_file, "key_state": "present"})
     else:
-        result_json({"success": True, "public_key": "", "key_type": "", "key_file": ""})
+        result_json({"success": True, "public_key": "", "key_type": "", "key_file": "",
+                     "key_state": collector_key_state()})
 
 def action_generate_ssh_key():
+    try:
+        data = json.loads(POST_DATA or '{}')
+    except Exception:
+        data = {}
+    refuse_unconfirmed_key_replacement(data)
     try:
         with tempfile.TemporaryDirectory(prefix='nfa-keygen-') as temp_dir:
             candidate = os.path.join(temp_dir, 'id_ed25519')
@@ -8551,6 +8604,11 @@ def action_import_ssh_key():
 
     try:
         key_type, key_name, derived = _validate_private_key_content(private_key)
+    except Exception as e:
+        error_json(str(e))
+    refuse_unconfirmed_key_replacement(data)
+
+    try:
         public_key = derived + f' {NFA_USER}@imported\n'
         installed_public = _install_collector_key_pair(
             private_key, public_key, key_name,

@@ -458,8 +458,8 @@
                     <div class="card-value status-warning" id="log-warnings">--</div>
                     <div class="card-label">Warnings</div>
                 </div>
-                <div class="summary-card card-info" onclick="window.location.href='/monitor-results/log-analysis.html'">
-                    <div class="card-value status-info" id="log-errors">--</div>
+                <div class="summary-card card-warning" onclick="window.location.href='/monitor-results/log-analysis.html'">
+                    <div class="card-value status-warning" id="log-errors">--</div>
                     <div class="card-label">Errors</div>
                 </div>
                 <div class="summary-card card-good" onclick="window.location.href='/monitor-results/log-analysis.html'">
@@ -1130,14 +1130,30 @@
             let formattedDate = reportDate && !Number.isNaN(reportDate.getTime())
                 ? reportDate.toLocaleString('en-US', options)
                 : 'N/A';
+            // A report past its freshness limit still has a time. "N/A" alone
+            // hid both when the last collection finished and why every card
+            // went to N/A.
+            const lastDate = !completedAt && state.manifest?.completed_at
+                ? new Date(state.manifest.completed_at) : null;
+            const outdated = Boolean(lastDate) && !Number.isNaN(lastDate.getTime());
+            if (outdated) {
+                const ageMinutes = Math.floor((Date.now() - lastDate.getTime()) / 60000);
+                const age = ageMinutes >= 60
+                    ? Math.floor(ageMinutes / 60) + ' h ' + (ageMinutes % 60) + ' min old'
+                    : (ageMinutes >= 1 ? ageMinutes + ' min old' : '');
+                formattedDate = lastDate.toLocaleString('en-US', options)
+                    + ' — last completed collection' + (age ? ', ' + age : '')
+                    + '; not current, so the cards show N/A';
+            }
+            const shown = outdated ? '' : '; showing previous report';
             if (state.marker && state.marker.status === 'collecting') {
-                formattedDate += ' — collection in progress; showing previous report';
+                formattedDate += ' — collection in progress' + shown;
             } else if (state.marker && state.marker.status === 'stale') {
                 if (String(state.marker.reason || '').startsWith('disk_full')) {
                     formattedDate += ' — publish blocked: server disk full ('
-                        + state.marker.reason + '); showing previous report';
+                        + state.marker.reason + ')' + shown;
                 } else {
-                    formattedDate += ' — latest collection failed; showing previous report';
+                    formattedDate += ' — latest collection failed' + shown;
                 }
             }
             document.getElementById('last-updated-time').textContent = formattedDate;
@@ -2517,17 +2533,21 @@
                 const pfcCoverageText = pfcCoverageAvailable
                     ? `${pfcData.coverageCurrent}/${pfcData.coverageExpected}`
                     : 'N/A';
-                const pfcReadyText = pfcData.unavailable
+                // An analysis switched off in Setup carries no numbers at all:
+                // the cards read "undefined/undefined" over "All ports have a
+                // usable interval".
+                const pfcOff = pfcData.unavailable || pfcData.skipped;
+                const pfcReadyText = pfcOff
                     ? 'N/A'
                     : `${pfcData.readyPorts}/${pfcData.totalPorts}`;
                 const pfcSignalMetric = value =>
-                    pfcData.unavailable || pfcData.intervalUnavailable ? 'N/A' : value;
-                const pfcDiscardComplete = !pfcData.unavailable &&
+                    pfcOff || pfcData.intervalUnavailable ? 'N/A' : value;
+                const pfcDiscardComplete = !pfcOff &&
                     !pfcData.intervalUnavailable &&
                     pfcData.discardReadyPorts === pfcData.readyPorts;
                 const pfcDiscardMetric = pfcDiscardComplete
                     ? pfcData.discardActivePorts
-                    : !pfcData.unavailable && !pfcData.intervalUnavailable &&
+                    : !pfcOff && !pfcData.intervalUnavailable &&
                         pfcData.discardActivePorts > 0
                         ? `≥${pfcData.discardActivePorts}`
                         : 'N/A';
@@ -2539,7 +2559,9 @@
                 updateDashboardCard('pfc-discards', pfcDiscardMetric);
                 document.getElementById('pfc-coverage-caption').textContent =
                     `${pfcCoverageText} devices reporting`;
-                document.getElementById('pfc-ready-caption').textContent = pfcData.unavailable
+                document.getElementById('pfc-ready-caption').textContent = pfcData.skipped
+                    ? 'Analysis disabled in Setup'
+                    : pfcData.unavailable
                     ? 'Analysis unavailable'
                     : pfcData.notReady > 0
                         ? `${pfcData.notReady} ports need another usable sample`
@@ -2547,7 +2569,9 @@
                             ? 'All collected ports have a usable interval'
                             : 'All ports have a usable interval';
 
-                const pfcCaptionState = pfcData.unavailable
+                const pfcCaptionState = pfcData.skipped
+                    ? 'Analysis disabled in Setup'
+                    : pfcData.unavailable
                     ? 'Analysis unavailable'
                     : pfcData.intervalUnavailable
                         ? 'No usable comparison window'
@@ -2558,7 +2582,7 @@
                     caption.textContent = pfcCaptionState || caption.dataset.defaultCaption;
                 });
                 const discardCaption = document.getElementById('pfc-discards-caption');
-                if (!pfcData.unavailable && !pfcData.intervalUnavailable && !pfcDiscardComplete) {
+                if (!pfcOff && !pfcData.intervalUnavailable && !pfcDiscardComplete) {
                     discardCaption.textContent = pfcData.discardActivePorts > 0
                         ? `At least ${pfcData.discardActivePorts} ports · partial discard data`
                         : 'Discard counters incomplete';
@@ -2766,6 +2790,9 @@
                 'Hardware Critical': hardwareData.critical || 0,
                 'Hardware Warning': hardwareData.warning || 0,
                 'Log Critical': logData.critical || 0,
+                // The log analysis ranks an error above a warning; leaving
+                // it out made the total smaller than its own Warning row.
+                'Log Error': logData.error || 0,
                 'Log Warning': logData.warning || 0,
                 'Active IP Duplicates': dupData.confirmedIpActive || 0,
                 'Quiesced IP Duplicates': dupData.quiescedIp || 0,

@@ -237,8 +237,8 @@ REPRESENTATIVE = KB_RUNBOOK_FORMS + (
 # Read-only by intent, but they carry a word the runner forbids anywhere in a
 # command. The policy must not offer them either.
 RUNNER_FORBIDDEN_WORD_SAMPLES = (
-    "nv show system reboot",
-    "nv show system reboot reason",
+    "nv show interface reboot",
+    "nv show system status reboot",
     "nv show system ztp",
     "nv config find shutdown",
     "sudo vtysh -c 'show running-config | include shutdown'",
@@ -250,7 +250,7 @@ RUNNER_FORBIDDEN_WORD_SAMPLES = (
     'journalctl --no-pager -n 50 -g "nv unset"',
     'journalctl --no-pager -n 50 -g "nv config apply"',
     # The runner matches these words in any letter case; so must the policy.
-    "nv show system REBOOT",
+    "nv show interface REBOOT",
     "nv show system Ztp",
     "nv config find ShutDown",
     "sudo vtysh -c 'show running-config | include SHUTDOWN'",
@@ -367,6 +367,28 @@ class AiPolicyAndRunnerAgreeTests(unittest.TestCase):
                 self.assertFalse(allowed)
                 self.assertIn("not allowed by the device command runner", reason)
         self.assert_no_disagreement(RUNNER_FORBIDDEN_WORD_SAMPLES)
+
+
+class RebootInformationTests(unittest.TestCase):
+    """The one place the word reboot is read, not done."""
+
+    def test_both_layers_let_the_reboot_reason_and_history_through(self):
+        commands = ("nv show system reboot reason", "nv show system reboot history",
+                    "sudo nv show system reboot reason")
+        for command in commands[:2]:
+            with self.subTest(command=command):
+                allowed, reason = validate_ai_readonly_command(command)
+                self.assertTrue(allowed, reason)
+        self.assertEqual(set(runner_verdicts(commands, "").values()), {None})
+        self.assertEqual(set(runner_verdicts(commands[:2], "ai-readonly").values()), {None})
+
+    def test_the_word_is_refused_everywhere_else(self):
+        commands = ("nv action reboot system", "sudo reboot", "nv show system reboot; reboot",
+                    "nv show system  reboot", "nv show interface reboot")
+        for command, verdict in runner_verdicts(commands, "").items():
+            with self.subTest(command=command):
+                self.assertIsNotNone(verdict)
+                self.assertFalse(validate_ai_readonly_command(command)[0])
 
 
 class RunnerStaysReadOnlyTests(unittest.TestCase):

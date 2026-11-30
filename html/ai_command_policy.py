@@ -35,7 +35,8 @@ _VTYSH_SHOW_RE = re.compile(
 _RUNNER_FORBIDDEN_PATTERNS = (
     r"\bmlxlink\b",
     r"\bonie-install\b",
-    r"\breboot\b",
+    # "nv show system reboot ..." (reason, history) only reads.
+    r"(?<!\bnv show system )\breboot\b",
     r"\bshutdown\b",
     r"\bnv\s+config\s+(apply|replace|save|delete|patch|edit|detach|history)\b",
     r"\bnv\s+set\b",

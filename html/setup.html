@@ -1667,14 +1667,23 @@ async function loadSSHKeyInfo() {
             document.getElementById('key-pub').value = d.public_key;
             document.getElementById('key-file').textContent = d.key_file || '\u2014';
             st.textContent = 'present'; st.className = 'badge green';
-        } else {
+        } else if (d.success && (d.key_state || 'absent') === 'absent') {
             keyExists = false;
             document.getElementById('key-pub').value = '';
             document.getElementById('key-file').textContent = '\u2014';
             st.textContent = 'none'; st.className = 'badge gray';
+        } else {
+            // A key that could not be read is not a missing key: replacing it
+            // locks NFA out of the devices that trust it.
+            keyExists = true;
+            document.getElementById('key-pub').value = '';
+            document.getElementById('key-file').textContent = '\u2014';
+            st.textContent = d.success && d.key_state === 'present' ? 'unreadable' : 'unknown';
+            st.className = 'badge gray';
         }
     } catch (e) {
-        st.textContent = 'error'; st.className = 'badge gray';
+        keyExists = true;
+        st.textContent = 'unknown'; st.className = 'badge gray';
     }
 }
 
@@ -1699,17 +1708,22 @@ async function generateKey() {
     if (keyExists && !genArmed) {
         genArmed = true;
         btn.textContent = 'Confirm replace';
-        setStatus('key-progress', 'A key already exists. Generating a new one REPLACES it \u2014 devices trusting the old key must be re-distributed. Click "Confirm replace" to proceed.', 'err');
+        setStatus('key-progress', 'A key already exists or could not be checked. Generating a new one REPLACES it \u2014 devices trusting the old key must be re-distributed. Click "Confirm replace" to proceed.', 'err');
         setTimeout(() => { genArmed = false; btn.textContent = 'Generate'; }, 5000);
         return;
     }
+    const replace = keyExists;
     genArmed = false; btn.textContent = 'Generate';
     setStatus('key-progress', 'Generating key\u2026', 'info');
     try {
-        const r = await fetch('/provision-api.sh?action=generate-ssh-key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const r = await fetch('/provision-api.sh?action=generate-ssh-key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ replace }) });
         const d = await r.json().catch(() => ({}));
         if (d.success) { await loadSSHKeyInfo(); setStatus('key-progress', 'New key generated \u2014 distribute it to the devices below.', 'ok'); }
-        else setStatus('key-progress', d.error || 'Key generation failed', 'err');
+        else {
+            // The server found a key this page did not know about.
+            if (d.code === 'key_exists') keyExists = true;
+            setStatus('key-progress', d.error || 'Key generation failed', 'err');
+        }
     } catch (e) { setStatus('key-progress', 'Generate failed: ' + e.message, 'err'); }
 }
 
@@ -1724,10 +1738,13 @@ async function importKey() {
     if (keyExists && !window.confirm('Replace the existing collector key? Devices trusting the old key will need the new key distributed.')) return;
     setStatus('key-import-msg', 'Saving\u2026', 'info');
     try {
-        const r = await fetch('/provision-api.sh?action=import-ssh-key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ private_key: key }) });
+        const r = await fetch('/provision-api.sh?action=import-ssh-key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ private_key: key, replace: keyExists }) });
         const d = await r.json().catch(() => ({}));
         if (d.success) { setStatus('key-import-msg', 'Key imported \u2713', 'ok'); document.getElementById('key-import-text').value = ''; toggleImport(); loadSSHKeyInfo(); }
-        else setStatus('key-import-msg', d.error || 'Import failed', 'err');
+        else {
+            if (d.code === 'key_exists') keyExists = true;
+            setStatus('key-import-msg', d.error || 'Import failed', 'err');
+        }
     } catch (e) { setStatus('key-import-msg', 'Import failed: ' + e.message, 'err'); }
 }
 
@@ -1741,10 +1758,13 @@ function uploadKey(input) {
         if (keyExists && !window.confirm('Replace the existing collector key? Devices trusting the old key will need the new key distributed.')) return;
         setStatus('key-progress', 'Installing uploaded key\u2026', 'info');
         try {
-            const r = await fetch('/provision-api.sh?action=import-ssh-key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ private_key: key }) });
+            const r = await fetch('/provision-api.sh?action=import-ssh-key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ private_key: key, replace: keyExists }) });
             const d = await r.json().catch(() => ({}));
             if (d.success) { await loadSSHKeyInfo(); setStatus('key-progress', 'Key uploaded & installed \u2713 \u2014 now Verify (or Distribute for new devices).', 'ok'); }
-            else setStatus('key-progress', d.error || 'Import failed', 'err');
+            else {
+                if (d.code === 'key_exists') keyExists = true;
+                setStatus('key-progress', d.error || 'Import failed', 'err');
+            }
         } catch (err) { setStatus('key-progress', 'Upload failed: ' + err.message, 'err'); }
     };
     reader.onerror = () => setStatus('key-progress', 'Could not read the selected file.', 'err');
@@ -2883,7 +2903,8 @@ async function backupImport(){
             var parts=(d.restored||[]).slice();
             if((d.keys||[]).length) parts.push('SSH key');
             if((d.prefs||[]).length) parts.push('settings ('+d.prefs.length+')');
-            setStatus('bk-import-msg','Restored: '+(parts.join(', ')||'nothing')+' \u2713 \u2014 run Step 8 (Run NFA) to apply.','ok');
+            var cleared=(d.cleared_keys||[]).length ? ' The backup points Ask-AI at another endpoint, so the API key saved on this server was cleared: enter the key for that endpoint in AI settings.' : '';
+            setStatus('bk-import-msg','Restored: '+(parts.join(', ')||'nothing')+' \u2713 \u2014 run Step 8 (Run NFA) to apply.'+cleared,'ok');
             fi.value='';
         }
         else setStatus('bk-import-msg', d.error||'Restore failed','err');

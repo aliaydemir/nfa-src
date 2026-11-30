@@ -10091,7 +10091,9 @@ if policy == 'ai-readonly':
 FORBIDDEN_PATTERNS = [
     r'\bmlxlink\b',
     r'\bonie-install\b',
-    r'\breboot\b',
+    # "nv show system reboot ..." (reason, history) only reads; the word is
+    # refused everywhere else.
+    r'(?<!\bnv show system )\breboot\b',
     r'\bshutdown\b',
     # Block write-side nv config subcommands (apply/replace/save/delete/patch)
     r'\bnv\s+config\s+(apply|replace|save|delete|patch|edit|detach|history)\b',
@@ -10184,9 +10186,9 @@ ALLOWED_PATTERNS = [
     r'^find /tmp -name "(?:capture_\*\.pcap|live_\*\.txt|tail_\*\.txt)"(?: -mmin \+[0-9]+ -delete)?$',
     # Packet capture
     r'^sudo timeout ([1-9]|[1-9][0-9]|[12][0-9]{2}|300) tcpdump -U -i [A-Za-z0-9_.:-]+ -nnnn -w /tmp/capture_[A-Za-z0-9_.:-]+\.pcap( -c [1-9][0-9]{0,5})?( [A-Za-z0-9_.:/ -]+)?$',
-    # Port bounce (Fabric Migration)
-    r'^sudo /usr/sbin/ifdown( [A-Za-z0-9_.:-]+)+$',
-    r'^sudo /usr/sbin/ifup( [A-Za-z0-9_.:-]+)+$',
+    # ifdown/ifup are not here on purpose. The migration port bounce runs
+    # its own bounded script (nfa/migration_bounce.py); from this runner
+    # "sudo /usr/sbin/ifdown -a" was accepted for every selected switch.
     # Diagnostic bundle
     # Delete cl-support files only
     r'^sudo rm -f "/var/support/cl_support[A-Za-z0-9_.:-]+\.(?:txz|tar\.xz|tar\.gz)"$',
@@ -10204,9 +10206,30 @@ validation_command = command
 if validation_command.endswith(' 2>/dev/null'):
     validation_command = validation_command[:-len(' 2>/dev/null')].rstrip()
 
+def has_expandable_dollar(text):
+    """A `$` the device's shell would expand: any outside single quotes.
+
+    The command reaches the device as one ssh argument, so its shell parses
+    it once and expands nothing inside single quotes. That is where a filter
+    needs it: awk '{print $1}', grep 'Established$'.
+    """
+    quote = None
+    for char in text:
+        if char in ('"', "'"):
+            if quote is None:
+                quote = char
+            elif quote == char:
+                quote = None
+            continue
+        if char == '$' and quote != "'":
+            return True
+    return False
+
+
 # Reject shell operators before considering command prefixes.  Pipes are
 # parsed separately below and only safe filter commands may appear on the RHS.
-if re.search(r'[;&`$<>\\\r\n]', validation_command):
+if (re.search(r'[;&`<>\\\r\n]', validation_command)
+        or has_expandable_dollar(validation_command)):
     print(json.dumps({'success': False, 'error': 'Command contains unsafe characters'}))
     exit()
 
@@ -10702,7 +10725,9 @@ def validate_grep(args):
     index = 0
     while index < len(args):
         arg = args[index]
-        if '/' in arg or arg in {'-f', '--file', '-r', '-R', '--recursive'}:
+        # A "/" does not make an argument a file: the only operand accepted
+        # below is the pattern itself (grep 10.0.0.0/24), so grep reads stdin.
+        if arg in {'-f', '--file', '-r', '-R', '--recursive'}:
             return False
         if arg in value_options:
             index += 1
@@ -10786,8 +10811,11 @@ def validate_filter(tokens):
         if len(args) != 1:
             return False
         program = args[0]
+        # ARGV/ARGC name input files from inside the program
+        # (BEGIN{ARGV[1]="/etc/..."; ARGC=2}); ENVIRON reads the environment.
         return not re.search(
-            r'\b(?:system|getline|close)\s*\(|\bgetline\b|@(?:include|load)|\|',
+            r'\b(?:system|getline|close)\s*\(|\bgetline\b|@(?:include|load)|\|'
+            r'|\b(?:ARGV|ARGC|ENVIRON)\b',
             program,
             re.IGNORECASE,
         )
@@ -10821,7 +10849,7 @@ def validate_filter(tokens):
                 if len(parts) != 4 or not re.fullmatch(r'[gIp0-9]*', parts[3]):
                     return False
             elif not re.fullmatch(
-                r'(?:[0-9]+(?:,[0-9$]+)?|/[^/]+/)[pd]', script
+                r'(?:(?:[0-9]+|\$)(?:,(?:[0-9]+|\$))?|/[^/]+/)[pd]', script
             ):
                 return False
         return True
@@ -11001,8 +11029,14 @@ try:
             f'sudo pkill -f {shlex.quote(process_pattern)}'
         )
     
+    # The deadline is enforced by timeout(1) running as the collector. The web
+    # user cannot signal the root-owned sudo that holds ssh, so when only
+    # subprocess enforced it the kill failed with EPERM and the request then
+    # waited for a command that never ends (a pager, "free -s 1"), holding
+    # one of the few fcgiwrap workers.
     ssh_command = [
         'sudo', '-u', nfa_user,
+        'timeout', '-k', '5', str(cmd_timeout),
         'ssh', '-tt',  # Force pseudo-tty for unbuffered output
         '-o', 'StrictHostKeyChecking=no',
         '-o', 'ConnectTimeout=10',
@@ -11011,19 +11045,43 @@ try:
         f'{ssh_user}@{device_ip}',  # Use username@IP from devices.yaml/inventory
         execution_command
     ]
-    
-    result = subprocess.run(
-        ssh_command,
-        capture_output=True,
-        text=True,
-        timeout=cmd_timeout
-    )
+
+    import time
+    started = time.monotonic()
+    try:
+        result = subprocess.run(
+            ssh_command,
+            capture_output=True,
+            text=True,
+            timeout=cmd_timeout + 20  # backstop only; timeout(1) ends it first
+        )
+    except PermissionError:
+        # The backstop fired and the kill was refused (see the note above).
+        print(json.dumps({
+            'success': False,
+            'error': f'Command timed out ({cmd_timeout}s)',
+            'timed_out': True,
+            'output': '',
+        }))
+        exit()
     
     stdout = strip_cr(result.stdout)
     stderr = strip_cr(result.stderr)
 
     if len(stdout) > STDOUT_CAP:
         stdout = stdout[:STDOUT_CAP] + '\n[output truncated at 512 KB]'
+
+    # 124: timeout(1) ended the command; 137: it had to use KILL. A remote
+    # "timeout N tcpdump" also exits 124, but well before this deadline.
+    if (result.returncode in (124, 137)
+            and time.monotonic() - started >= cmd_timeout - 1):
+        print(json.dumps({
+            'success': False,
+            'error': f'Command timed out ({cmd_timeout}s)',
+            'timed_out': True,
+            'output': stdout,
+        }))
+        exit()
 
     command_ok = result.returncode == 0
     response = {

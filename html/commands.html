@@ -494,7 +494,10 @@ function failOutput(d) {
     let body = '';
     if (d.output) body += d.output;
     if (d.error_output) body += (body ? '\n' : '') + d.error_output;
-    const err = d.error || 'unknown error';
+    const err = String(d.error || 'unknown error');
+    // For a command that exited non-zero the server's "error" is the start of
+    // the command's own output; printing both showed every message twice.
+    if (body && body.includes(err.trim())) return body;
     return body ? (err + '\n\n' + body) : ('Error: ' + err);
 }
 

@@ -370,17 +370,20 @@ async function uploadDesign(kind, input) {
 function summaryChips(kind, sum) {
     sum = sum || {};
     const chips = [];
+    // The summary comes out of an uploaded file's stored JSON: a count is
+    // text until it is escaped.
+    const n = value => escHtml(value || 0);
     if (kind === 'p2p') {
-        chips.push('<span class="badge gray">' + (sum.total_connections || 0) + ' conns</span>');
-        chips.push('<span class="badge green">' + (sum.resolved_links || 0) + ' links</span>');
-        if (sum.unresolved) chips.push('<span class="badge amber">' + sum.unresolved + ' unresolved</span>');
+        chips.push('<span class="badge gray">' + n(sum.total_connections) + ' conns</span>');
+        chips.push('<span class="badge green">' + n(sum.resolved_links) + ' links</span>');
+        if (sum.unresolved) chips.push('<span class="badge amber">' + n(sum.unresolved) + ' unresolved</span>');
     } else if (kind === 'locations') {
-        chips.push('<span class="badge gray">' + escHtml(sum.total_locations || sum.total_records || 0) + ' locations</span>');
+        chips.push('<span class="badge gray">' + n(sum.total_locations || sum.total_records) + ' locations</span>');
     } else {
-        chips.push('<span class="badge gray">' + (sum.total_records || 0) + ' records</span>');
-        chips.push('<span class="badge green">' + (sum.fabric || 0) + ' fabric</span>');
-        if (sum.hosts) chips.push('<span class="badge blue">' + sum.hosts + ' hosts</span>');
-        if (sum.subnets) chips.push('<span class="badge gray">' + sum.subnets + ' subnets</span>');
+        chips.push('<span class="badge gray">' + n(sum.total_records) + ' records</span>');
+        chips.push('<span class="badge green">' + n(sum.fabric) + ' fabric</span>');
+        if (sum.hosts) chips.push('<span class="badge blue">' + n(sum.hosts) + ' hosts</span>');
+        if (sum.subnets) chips.push('<span class="badge gray">' + n(sum.subnets) + ' subnets</span>');
     }
     return chips.join('');
 }

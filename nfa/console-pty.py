@@ -197,17 +197,28 @@ def _session_is_authorized(sess):
     return ok and role == "admin" and username == sess.get("user")
 
 
-def _load_devices():
-    """hostname(lower) -> (ip, username) from $NFA_DIR/devices.yaml (same source as run-device-command)."""
-    out = {}
+def _devices_yaml():
     path = os.path.join(_conf().get("NFA_DIR", "/home/nfa/nfa"), "devices.yaml")
     try:
         import yaml
         with open(path) as f:
             data = yaml.safe_load(f) or {}
     except Exception:
-        return out
-    default_user = ((data.get("defaults") or {}).get("username")) or "cumulus"
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _default_device_user(data=None):
+    """defaults.username of devices.yaml; "cumulus" when it names none."""
+    data = _devices_yaml() if data is None else data
+    return ((data.get("defaults") or {}).get("username")) or "cumulus"
+
+
+def _load_devices():
+    """hostname(lower) -> (ip, username) from $NFA_DIR/devices.yaml (same source as run-device-command)."""
+    out = {}
+    data = _devices_yaml()
+    default_user = _default_device_user(data)
     for ip, val in (data.get("devices") or {}).items():
         hostname, user = None, default_user
         if isinstance(val, str):
@@ -294,8 +305,10 @@ def _load_ansible_devices():
         variables.update(group_vars.get(group, {}))
         variables.update(inline_vars)
         address = variables.get("ansible_host") or hostname
-        username = variables.get("ansible_user") or "cumulus"
-        if hostname and address and username:
+        # Empty when the inventory names no user: resolve_target() then takes
+        # the user devices.yaml has for the host.
+        username = variables.get("ansible_user") or ""
+        if hostname and address:
             out[hostname.lower()] = (str(address), str(username))
     return out
 
@@ -311,13 +324,17 @@ def resolve_target(target):
     # inventory and for bare inventory rows whose address is just the hostname.
     key = (target or "").lower()
     dev = _load_ansible_devices().get(key)
-    if dev is None or dev[0].lower() == key:
-        yaml_dev = _load_devices().get(key)
-        if yaml_dev:
-            dev = yaml_dev
+    yaml_dev = _load_devices().get(key)
+    if (dev is None or dev[0].lower() == key) and yaml_dev:
+        dev = yaml_dev
     if not dev:
         return (None, None)
     ip, duser = dev
+    if not duser:
+        # An inventory row with an address and no ansible_user. The collector
+        # logs in with the devices.yaml user, so that is the account holding
+        # the key; "cumulus" was assumed here whatever devices.yaml said.
+        duser = (yaml_dev[1] if yaml_dev else "") or _default_device_user()
     ssh = ["ssh", "-tt",
            "-o", "StrictHostKeyChecking=accept-new",
            "-o", "ConnectTimeout=10",

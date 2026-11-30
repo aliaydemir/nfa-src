@@ -498,9 +498,18 @@ def warn_on_fabric_owned_addresses(design):
     owned = fabric_owned_addresses()
     if not owned:
         return
+    # The design also lists the switches with their own SVI and VRR rows,
+    # which are the very addresses this check compares against. Reporting
+    # them filled the first ten entries and hid a real collision behind "...".
+    try:
+        switch_names = ai_generate.switch_names_from_ipam(design)
+    except Exception:
+        switch_names = set()
     collisions = []
     for host in design.get('hosts') or []:
         hostname = (host or {}).get('hostname') or '(unnamed)'
+        if switch_names and (ai_generate.ai_p2p._device_keys(hostname) & switch_names):
+            continue
         for assignment in (host or {}).get('assignments') or []:
             addr = (assignment or {}).get('ip')
             try:

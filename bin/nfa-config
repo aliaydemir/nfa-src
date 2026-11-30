@@ -260,6 +260,37 @@ def parse_config(path: Path, required: bool = False) -> Dict[str, str]:
     return values
 
 
+def _cron_period_minutes(schedule: str) -> int:
+    """Minutes between two runs of a plain periodic schedule; 0 when unknown."""
+    fields = schedule.split()
+    if len(fields) != 5 or fields[2:] != ["*", "*", "*"]:
+        return 0
+    minute, hour = fields[0], fields[1]
+    if hour == "*":
+        if minute.startswith("*/") and minute[2:].isdigit():
+            return int(minute[2:])
+        return 60 if minute.isdigit() else 0
+    if minute.isdigit() and hour.startswith("*/") and hour[2:].isdigit():
+        return int(hour[2:]) * 60
+    return 0
+
+
+def derived_values(values: Dict[str, str]) -> Dict[str, str]:
+    """Settings that follow from other settings unless the operator set them.
+
+    Every reader calls a report stale after 30 minutes. With a collection
+    every 20 or 30 minutes that is one period or less, so the dashboard went
+    to N/A while the next report was still being collected. Allow two periods,
+    as the Assets API already does; 30 minutes stays the floor.
+    """
+    derived: Dict[str, str] = {}
+    if not values.get("MONITOR_DATA_MAX_AGE_MINUTES"):
+        period = _cron_period_minutes(values.get("NFA_CRON", ""))
+        if period * 2 > 30:
+            derived["MONITOR_DATA_MAX_AGE_MINUTES"] = str(period * 2)
+    return derived
+
+
 def render_shell(values: Dict[str, str]) -> str:
     """Return assignments safe to evaluate as one shell fragment."""
     return "\n".join(
@@ -331,6 +362,7 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
+    values.update(derived_values(values))
     output = render_shell(values)
     if output:
         print(output)

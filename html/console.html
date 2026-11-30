@@ -521,13 +521,13 @@
                 data = await resp.json();
             } catch (e) {
                 // Reached the web server but not a bridge that speaks to us
-                showReconnect(sess, `was refused with HTTP ${resp.status} by the web server, which could not get an answer from the console service`);
+                retryOrShowReconnect(sess, `was refused with HTTP ${resp.status} by the web server, which could not get an answer from the console service`);
                 return;
             }
         } catch (e) {
             // The probe travels the same path as the socket, so losing it too
             // means the bridge itself is unreachable rather than unwilling.
-            showReconnect(sess, 'could not reach the console service — it is stopped, or the web server cannot proxy to it');
+            retryOrShowReconnect(sess, 'could not reach the console service — it is stopped, or the web server cannot proxy to it');
             return;
         }
         if (!data || data.reason === 'auth') {
@@ -542,6 +542,14 @@
             return;
         }
         showReconnect(sess, `was rejected: ${data.message || 'the console service gave no reason'}`);
+    }
+    // No answer from the console service at all. While reconnecting a session
+    // that was open a moment ago this is the service restarting (an update
+    // does that): keep the bounded retries going instead of stopping at the
+    // first one. A first connection has nothing to wait for.
+    function retryOrShowReconnect(sess, detail) {
+        if ((sess.reconnectAttempts || 0) > 0) scheduleReconnect(sess, detail);
+        else showReconnect(sess, detail);
     }
     function scheduleReconnect(sess, detail) {
         if (sess.closing) return;

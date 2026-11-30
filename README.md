@@ -282,9 +282,9 @@ access via web UI: `http://<server>/device.html`
 - **page exit warning**: prevents accidental navigation during generation
 
 ### security
-- commands are allowlisted diagnostics, with tightly scoped packet-capture,
-  capture/bundle cleanup, and interface up/down (port bounce) operations used
-  by Fabric Migration
+- commands are allowlisted diagnostics, with tightly scoped packet-capture
+  and capture/bundle cleanup operations. `ifdown`/`ifup` are not accepted
+  here: the Fabric Migration port bounce runs its own bounded script
 - switch configuration commands are blocked
 - the read-only forms accepted here and by Ask-AI include
   `ethtool --show-fec <port>`, `ip -d link|addr|route|neigh show ...`,
@@ -294,7 +294,14 @@ access via web UI: `http://<server>/device.html`
   `ztp`, `nv set`, `nv unset` or
   `nv config apply|replace|save|delete|patch|edit|detach|history` appears
   anywhere in it, also as an argument or filter (whole words, any case):
-  `nv show system reboot reason` is refused, a filter for `rebooted` is not.
+  `nv show interface reboot` is refused, a filter for `rebooted` is not.
+  The one exception is `nv show system reboot ...` (reason, history), which
+  only reads
+- a pipeline filter may use `$` inside single quotes (`awk '{print $1}'`,
+  `grep 'Established$'`) and a `/` in its pattern (`grep 10.0.0.0/24`);
+  a `$` anywhere else, a file operand and awk's `ARGV`/`ENVIRON` are refused
+- a command that does not end by its deadline is ended on the NFA host and
+  answered as timed out with the output it produced until then
   The Command Runner answers `Command is not allowed from Device Details`;
   Ask-AI names the word and shows the command as blocked in a dry run
 

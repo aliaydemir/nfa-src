@@ -135,8 +135,11 @@ def load_assets_payload(
         inventory_mtime = inventory_file.stat().st_mtime
     except OSError as error:
         raise AssetReportError(f"inventory is unavailable: {error}") from error
-    if inventory_mtime > created_epoch + INVENTORY_MTIME_TOLERANCE_SECONDS:
-        raise AssetReportError("inventory is newer than the Assets report")
+    # Decided after the rows are read: a save that changed nothing the report
+    # describes must not empty the page until the next collection.
+    inventory_newer = (
+        inventory_mtime > created_epoch + INVENTORY_MTIME_TOLERANCE_SECONDS
+    )
 
     seen: set[str] = set()
     rows: list[dict[str, str]] = []
@@ -201,6 +204,13 @@ def load_assets_payload(
             "Assets device set does not match inventory"
             + (": " + "; ".join(detail) if detail else "")
         )
+
+    if inventory_newer and any(
+        inventory[row["device_name"]]["address"] != row["ip_address"]
+        for row in rows
+    ):
+        # Same devices, but at least one was collected at another address.
+        raise AssetReportError("inventory is newer than the Assets report")
 
     return {
         "success": True,

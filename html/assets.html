@@ -659,29 +659,61 @@
         }
     }
     
+    // The collector's UTC offset in milliseconds, or null when it is unknown.
+    // created_at and every Last Seen are the collector's wall clock without a
+    // zone; age_seconds gives the real instant of created_at.
+    let assetCollectorOffsetMs = null;
+
+    function assetWallClock(text) {
+        const match = typeof text === 'string'
+            ? text.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/)
+            : null;
+        if (!match) return null;
+        const [, year, month, day, hour, minute, second] = match.map(Number);
+        // Checked on the UTC calendar: the text is not a time in the viewer's
+        // zone, where 02:30 does not exist on the night the clocks go forward.
+        const asUtc = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+        if (asUtc.getUTCFullYear() !== year || asUtc.getUTCMonth() !== month - 1 ||
+            asUtc.getUTCDate() !== day || asUtc.getUTCHours() !== hour ||
+            asUtc.getUTCMinutes() !== minute || asUtc.getUTCSeconds() !== second) {
+            return null;
+        }
+        return { year, month, day, hour, minute, second, asUtcMs: asUtc.getTime() };
+    }
+
+    // Last Seen in the viewer's zone, like "Last Updated" above the table.
+    function formatAssetLastSeen(value) {
+        const text = assetText(value, '-').replace(/_/g, ' ') || '-';
+        const wall = assetCollectorOffsetMs === null ? null : assetWallClock(text);
+        if (!wall) return text;
+        const local = new Date(wall.asUtcMs - assetCollectorOffsetMs);
+        const pad = number => String(number).padStart(2, '0');
+        return `${local.getFullYear()}-${pad(local.getMonth() + 1)}-${pad(local.getDate())} ` +
+            `${pad(local.getHours())}:${pad(local.getMinutes())}:${pad(local.getSeconds())}`;
+    }
+
     function setLastUpdated(createdAt, ageSeconds = null) {
         const target = document.getElementById('last-updated');
-        const match = typeof createdAt === 'string'
-            ? createdAt.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/)
-            : null;
-        if (!match) {
+        assetCollectorOffsetMs = null;
+        const wall = assetWallClock(createdAt);
+        if (!wall) {
             target.textContent = 'Unavailable';
             return false;
         }
-        const [, year, month, day, hour, minute, second] = match.map(Number);
-        const dateToUse = new Date(year, month - 1, day, hour, minute, second);
-        if (dateToUse.getFullYear() !== year || dateToUse.getMonth() !== month - 1 ||
-            dateToUse.getDate() !== day || dateToUse.getHours() !== hour ||
-            dateToUse.getMinutes() !== minute || dateToUse.getSeconds() !== second) {
-            target.textContent = 'Unavailable';
-            return false;
-        }
+        const dateToUse = new Date(wall.year, wall.month - 1, wall.day,
+            wall.hour, wall.minute, wall.second);
         // created_at carries no timezone; parsing it as browser-local can mislabel
         // the instant. When the API reports age_seconds, derive the moment from it
         // so the rendered wall-clock time is correct in the viewer's timezone.
-        const displayDate = typeof ageSeconds === 'number' && Number.isFinite(ageSeconds)
-            ? new Date(Date.now() - ageSeconds * 1000)
-            : dateToUse;
+        const hasAge = typeof ageSeconds === 'number' && Number.isFinite(ageSeconds);
+        const displayDate = hasAge ? new Date(Date.now() - ageSeconds * 1000) : dateToUse;
+        if (hasAge) {
+            // Zone offsets are whole quarter hours; the rounding absorbs the
+            // seconds between the server's answer and this line.
+            const quarter = 15 * 60 * 1000;
+            assetCollectorOffsetMs =
+                Math.round((wall.asUtcMs - displayDate.getTime()) / quarter) * quarter;
+        }
         target.textContent = displayDate.toLocaleString('en-US', {
             year: 'numeric',
             month: '2-digit',
@@ -747,7 +779,7 @@
             const model = assetText(asset.model);
             const release = assetText(asset.release);
             const uptime = assetText(asset.uptime);
-            const lastSeenDisplay = assetText(asset.last_seen, '-').replace(/_/g, ' ') || '-';
+            const lastSeenDisplay = formatAssetLastSeen(asset.last_seen);
             const classification = classifyAssetStatus(asset.status, uptime);
             if (classification.category === 'success') successCount++;
             else if (classification.category === 'failed') failCount++;
@@ -1197,13 +1229,19 @@
         return records.map(record => record.map(escapeCSVField).join(',')).join('\r\n') + '\r\n';
     }
 
+    // Date and time both on the viewer's clock: the UTC date next to the
+    // local time named a file for the wrong day around midnight.
+    function assetCSVFilename(now) {
+        const pad = number => String(number).padStart(2, '0');
+        const dateStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+        const timeStr = `${pad(now.getHours())}-${pad(now.getMinutes())}`;
+        return `Asset_Analysis_Report_${dateStr}_${timeStr}.csv`;
+    }
+
     // CSV Download Function
     function downloadCSV() {
         try {
-            const now = new Date();
-            const dateStr = now.toISOString().slice(0, 10);
-            const timeStr = now.toTimeString().slice(0, 5).replace(':', '-');
-            const filename = `Asset_Analysis_Report_${dateStr}_${timeStr}.csv`;
+            const filename = assetCSVFilename(new Date());
             const csvContent = buildAssetCSV();
             // Create and trigger download
             const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });

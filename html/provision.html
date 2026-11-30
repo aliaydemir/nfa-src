@@ -2647,7 +2647,20 @@ async function loadDiscoverySettings() {
         document.getElementById('autoSetHostname').checked = data.auto_set_hostname !== false;
         // Restore scan interval (default 300 = 5min)
         const interval = data.scan_interval !== undefined ? String(data.scan_interval) : '300';
-        document.getElementById('scanInterval').value = interval;
+        const intervalSelect = document.getElementById('scanInterval');
+        if (intervalSelect.options &&
+            !Array.from(intervalSelect.options).some(option => option.value === interval)) {
+            // A value set outside this page (nfa.conf, a restored backup) is
+            // not one of the presets: without its own option the select went
+            // blank and the next Save wrote 0 (Off).
+            const custom = document.createElement('option');
+            const seconds = parseInt(interval, 10);
+            custom.value = interval;
+            custom.textContent = Number.isFinite(seconds) && seconds > 0 && seconds % 60 === 0
+                ? (seconds / 60) + ' min' : interval + ' s';
+            intervalSelect.appendChild(custom);
+        }
+        intervalSelect.value = interval;
         applyScanInterval();
     }
 }
@@ -2659,16 +2672,18 @@ async function rebuildDevicesYaml() {
         showToast('Inventory has not loaded yet; reload before rebuilding.', 'error');
         return;
     }
-    // Count what will be written (must match server-side logic: inv_status == 'planned' is the sole criterion)
-    const withRole = allBindings.filter(b => b.hostname && b.ip && b.role);
-    const active = withRole.filter(b => b.inv_status !== 'planned');
-    const planned = withRole.filter(b => b.inv_status === 'planned');
-    const noRole = allBindings.filter(b => b.hostname && b.ip && !b.role);
+    // Count what will be written, as the server does it: every entry with a
+    // hostname and an address is written, inv_status == 'planned' alone
+    // decides the comment, and an entry without a role goes under "ungrouped".
+    const written = allBindings.filter(b => b.hostname && b.ip);
+    const active = written.filter(b => b.inv_status !== 'planned');
+    const planned = written.filter(b => b.inv_status === 'planned');
+    const noRole = written.filter(b => !b.role);
 
     let msg = `Rebuild devices.yaml from inventory?<br><br>`;
     msg += `<strong>${active.length}</strong> active entries (written normally)<br>`;
     msg += `<strong>${planned.length}</strong> planned entries (commented with #)<br>`;
-    if (noRole.length > 0) msg += `<span style="color:#ff9800;"><strong>${noRole.length}</strong> entries without role (skipped)</span><br>`;
+    if (noRole.length > 0) msg += `<span style="color:#ff9800;"><strong>${noRole.length}</strong> of them have no role (written under "ungrouped")</span><br>`;
     msg += `<br><span style="color:#888;font-size:12px;">Grouped by role, sorted by IP within each group.</span>`;
 
     showConfirmModal('Rebuild devices.yaml', msg, async () => {
@@ -2727,7 +2742,9 @@ function parseBulkText(text) {
     const errors = [];
 
     const clean = v => (!v || v === '-') ? '' : v.trim();
-    const isMAC = v => /^([0-9a-fx]{2}:){5}[0-9a-fx]{2}$/.test(v);
+    // Case-insensitive: the value is lower-cased below, and a MAC copied
+    // from a label or a spreadsheet is upper case.
+    const isMAC = v => /^([0-9a-fx]{2}:){5}[0-9a-fx]{2}$/i.test(v);
     const isIP = v => !!NFAIP.parse(v);
 
     lines.forEach((line, idx) => {
@@ -2930,12 +2947,15 @@ function renderBindings() {
     const discByIpStats = {};
     (allDiscovered || []).forEach(d => { if (d.ip) discByIpStats[NFAIP.key(d.ip)] = d; });
     
-    let statActive = 0, statUnreachable = 0, statPlanned = 0, statDiscovered = 0;
+    let statActive = 0, statUnreachable = 0, statPlanned = 0, statDiscovered = 0, statOther = 0;
     allBindings.forEach(b => {
         const disc = discByIpStats[NFAIP.key(b.ip)];
         if (disc && disc.device_type === 'provisioned') statActive++;
         else if (disc && disc.device_type === 'not_provisioned') statDiscovered++;
         else if (disc && disc.device_type === 'unreachable') statUnreachable++;
+        // Scanned and answering, but not identified as a switch: the
+        // Discovered tab calls it "Other", it is not "Not Scanned".
+        else if (disc) statOther++;
         else statPlanned++;  // not in discovery cache = not scanned
     });
     
@@ -2949,6 +2969,7 @@ function renderBindings() {
     if (statActive) parts.push(`Active: ${statActive}`);
     if (statDiscovered) parts.push(`Discovered: ${statDiscovered}`);
     if (statUnreachable) parts.push(`Unreachable: ${statUnreachable}`);
+    if (statOther) parts.push(`Other: ${statOther}`);
     if (statPlanned) parts.push(`Not Scanned: ${statPlanned}`);
     
     let statsHtml = parts.join('  |  ');
@@ -3553,6 +3574,9 @@ async function loadDiscoveryCache() {
         renderDiscoveredStats();
         renderDiscovered();
         updateDiscoveryInfo(data.age_seconds || 0);
+    } else if (!data.success && allDiscovered.length > 0) {
+        // A refresh that failed (a save holds the inventory lock, the network
+        // dropped) says nothing about the devices: keep the rows on screen.
     } else {
         // Opening the page is read-only. The server-side scheduler or the Scan
         // button creates a persisted discovery job.
@@ -3611,6 +3635,17 @@ function applyDiscoveryResult(data, interactive) {
     }
 }
 
+const DISCOVERY_POLL_RETRIES = 10;
+
+// A status request that failed for a passing reason: every Provision request
+// waits for the inventory lock (error_code inventory_busy), and a request that
+// never got an answer carries no error_code at all. An answer about the job
+// itself (unknown or invalid job) is final.
+function discoveryPollMayRetry(data) {
+    if (data.error_code) return data.error_code === 'inventory_busy';
+    return !/discovery job/i.test(data.error || '');
+}
+
 function trackDiscoveryJob(jobId, interactive) {
     if (!jobId) return;
     discoveryJobId = jobId;
@@ -3619,9 +3654,18 @@ function trackDiscoveryJob(jobId, interactive) {
     const btn = document.getElementById('btnScan');
     if (btn) { btn.disabled = true; btn.textContent = 'Scanning...'; }
     let pollAttempts = 0;
+    let pollFailures = 0;
 
     const poll = async () => {
         const data = await apiCall('discovery-status', { job_id: jobId });
+        if (!data.success && discoveryPollMayRetry(data) && pollFailures < DISCOVERY_POLL_RETRIES) {
+            // The scan runs on the server whatever this request did: a busy
+            // inventory lock or a dropped request must not end the tracking.
+            pollFailures += 1;
+            discoveryPollTimer = setTimeout(poll, 3000);
+            return;
+        }
+        if (data.success) pollFailures = 0;
         if (!data.success) {
             _scanInProgress = false;
             discoveryJobId = '';
@@ -3718,6 +3762,9 @@ async function exportDiscoveredToDevicesYaml() {
     let msg = `Export ${provisioned.length} provisioned devices to devices.yaml?<br><br>`;
     msg += `<strong>${inInv}</strong> already in inventory<br>`;
     if (notInInv > 0) msg += `<strong>${notInInv}</strong> will be added to inventory<br>`;
+    // devices.yaml is rebuilt from the whole inventory, not from these devices alone.
+    const writtenTotal = allBindings.filter(b => b.hostname && b.ip).length + notInInv;
+    msg += `<strong>${writtenTotal}</strong> inventory entries will be in devices.yaml afterwards<br>`;
     msg += `<br><span style="color:#888;font-size:12px;">Adds missing devices to inventory, saves, then rebuilds devices.yaml (grouped by role, sorted by IP).</span>`;
 
     showConfirmModal('Export to devices.yaml', msg, async () => {
@@ -4227,10 +4274,13 @@ function importBulkSerialMapping() {
 }
 
 async function autoFillFromInventory() {
-    // Load bindings if not already loaded
-    if (allBindings.length === 0) {
-        const data = await apiCall('list-bindings');
-        if (data.success) allBindings = data.bindings || [];
+    // Load bindings if not already loaded. Through loadBindings(), which also
+    // records the revision and draws the table: filling allBindings alone
+    // left the Inventory tab at "Loading inventory..." and its actions
+    // refusing with "Inventory has not loaded yet".
+    if (!inventoryLoaded && !(await loadBindings())) {
+        showToast('Inventory could not be loaded; nothing was filled in.', 'error');
+        return;
     }
     const existing = new Set(serialMappings.map(m => m.serial.toUpperCase()));
     let added = 0;
@@ -4458,23 +4508,40 @@ async function loadSSHKey() {
     const keyInput = document.getElementById('ztpSSHKey');
     const status = document.getElementById('sshKeyStatus');
     if (data.success && data.public_key) {
+        sshKeyMayExist = true;
         keyInput.value = data.public_key;
         status.innerHTML = `<span style="color:#4caf50;">Key found:</span> ${data.key_type || 'ssh'} (${data.key_file || ''})`;
-    } else {
+    } else if (data.success && (data.key_state || 'absent') === 'absent') {
+        sshKeyMayExist = false;
         keyInput.value = '';
         status.innerHTML = '<span style="color:#ff9800;">No SSH key found.</span> Click "Generate New Key" to create one.';
+    } else {
+        // A key that could not be read is not a missing key.
+        sshKeyMayExist = true;
+        keyInput.value = '';
+        status.innerHTML = data.success && data.key_state === 'present'
+            ? '<span style="color:#ff9800;">A collector key exists but could not be read.</span> Generating or importing a key replaces it.'
+            : '<span style="color:#ff9800;">Could not check the collector key.</span> Generating or importing a key replaces any existing one.';
     }
 }
 
+// True unless the server said there is no collector key at all.
+let sshKeyMayExist = true;
+const SSH_KEY_REPLACE_WARNING = 'This REPLACES the current collector key: NFA loses access to every device that trusts it until the new key is distributed.';
+
 function generateSSHKey() {
-    showConfirmModal('Generate SSH Key', 'Generate a new SSH key pair?<br>This will be used for ZTP and device management.', async () => {
+    const question = sshKeyMayExist
+        ? 'Generate a new SSH key pair?<br><b>' + SSH_KEY_REPLACE_WARNING + '</b>'
+        : 'Generate a new SSH key pair?<br>This will be used for ZTP and device management.';
+    showConfirmModal('Generate SSH Key', question, async () => {
         showToast('Generating SSH key...', 'info');
-        const data = await apiCall('generate-ssh-key', {});
+        const data = await apiCall('generate-ssh-key', { replace: sshKeyMayExist });
         if (data.success) {
             document.getElementById('ztpSSHKey').value = data.public_key || '';
             document.getElementById('sshKeyStatus').innerHTML = `<span style="color:#4caf50;">New key generated!</span> ${data.key_type || ''} (${data.key_file || ''})`;
             showToast('SSH key generated. Apply to ZTP script with "Apply to Script".', 'success');
         } else {
+            if (data.code === 'key_exists') sshKeyMayExist = true;
             showToast('Key generation failed: ' + (data.error || 'Unknown error'), 'error');
         }
     });
@@ -4514,17 +4581,22 @@ async function importSSHKey() {
         document.getElementById('importKeyMsg').innerHTML = '<span style="color:#f44336;">Paste a valid private key</span>';
         return;
     }
-    document.getElementById('importKeyMsg').innerHTML = '<span style="color:#888;">Saving...</span>';
-    const data = await apiCall('import-ssh-key', { private_key: key });
-    if (data.success) {
-        document.getElementById('importKeyMsg').innerHTML = '<span style="color:#4caf50;">Key imported!</span>';
-        document.getElementById('importKeyText').value = '';
-        toggleImportKey();
-        loadSSHKey();
-        showToast('SSH key imported successfully', 'success');
-    } else {
-        document.getElementById('importKeyMsg').innerHTML = `<span style="color:#f44336;">${data.error || 'Failed'}</span>`;
-    }
+    const save = async () => {
+        document.getElementById('importKeyMsg').innerHTML = '<span style="color:#888;">Saving...</span>';
+        const data = await apiCall('import-ssh-key', { private_key: key, replace: sshKeyMayExist });
+        if (data.success) {
+            document.getElementById('importKeyMsg').innerHTML = '<span style="color:#4caf50;">Key imported!</span>';
+            document.getElementById('importKeyText').value = '';
+            toggleImportKey();
+            loadSSHKey();
+            showToast('SSH key imported successfully', 'success');
+        } else {
+            if (data.code === 'key_exists') sshKeyMayExist = true;
+            document.getElementById('importKeyMsg').innerHTML = `<span style="color:#f44336;">${escHtml(data.error || 'Failed')}</span>`;
+        }
+    };
+    if (sshKeyMayExist) showConfirmModal('Import SSH Key', 'Import this key?<br><b>' + SSH_KEY_REPLACE_WARNING + '</b>', save);
+    else await save();
 }
 
 // --- Password Toggle ---

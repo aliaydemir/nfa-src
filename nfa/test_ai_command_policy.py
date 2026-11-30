@@ -71,7 +71,7 @@ class ReadOnlyPolicyTest(unittest.TestCase):
         # argument or filter; allowing them here would only make [DRYRUN:]
         # promise what [RUN:] then refuses.
         for command in (
-            "nv show system reboot reason",
+            "nv show interface reboot",
             "nv show system ztp",
             "nv config find shutdown",
             "sudo vtysh -c 'show running-config | include shutdown'",
@@ -90,6 +90,8 @@ class ReadOnlyPolicyTest(unittest.TestCase):
         )
         # Whole words only: neighbouring diagnostics are unaffected.
         self.assert_allowed("journalctl --no-pager -n 100 -g rebooted")
+        # The reboot reason and history are read, not done.
+        self.assert_allowed("nv show system reboot reason")
         self.assert_allowed("nv show system")
 
 

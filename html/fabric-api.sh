@@ -11,11 +11,70 @@ export NFA_CONFIG_WRITE_HELPER
 # heredocs below: mkstemp defaults to 0600; preserve the target's mode with a
 # 0644 read floor so git/backup/ansible sweeps keep read access (same fix as
 # the plan/pattern JSON writers).
+# The _nfa_yaml11_* helpers ride in the same variable because every writer
+# heredoc expands it: each writer calls _nfa_yaml11_guard on its ruamel
+# instance before the first load.
 NFA_MODE_FLOOR_DEF='def _nfa_mode_floor(_ffd, _fdst):
     # mkstemp defaults to 0600; keep inventory readable for git/backup sweeps
     import os as _fos
     _fmode = ((_fos.stat(_fdst).st_mode & 0o777) if _fos.path.exists(_fdst) else 0) | 0o644
-    _fos.fchmod(_ffd, _fmode)'
+    _fos.fchmod(_ffd, _fmode)
+
+def _nfa_yaml11():
+    # nfa/fabric_transactions.py holds the rules the helpers below apply
+    import os as _gos
+    import sys as _gsys
+    _gsys.path.insert(0, _gos.environ.get("NFA_DIR", ""))
+    try:
+        import fabric_transactions as _gtx
+    except ModuleNotFoundError:
+        from nfa import fabric_transactions as _gtx
+    return _gtx
+
+def _nfa_yaml11_guard(_yaml):
+    # ruamel writes yes/no/on/off and base-60 forms (12:30:45, an all-decimal
+    # MAC) unquoted, and Ansible, NVUE and PyYAML read those as booleans and
+    # numbers. A string of that kind which the request adds is written quoted
+    # as a value and refused as a new mapping key; scalars already in a file
+    # are written back as they are.
+    _nfa_yaml11().yaml11_guard(_yaml)
+
+def _nfa_yaml11_name_error(_name):
+    # Error text for a name the role renders as an unquoted mapping key (VRF,
+    # bond, interface, peer group, BGP neighbor) that a YAML reader takes for
+    # something else than text, else None. Quoting it in the inventory does
+    # not help there, so true, null or 123 are refused like yes/no/on/off.
+    return _nfa_yaml11().yaml11_name_error(_name)
+
+def _nfa_yaml11_address_error(_address):
+    # The same for an address the role renders as an unquoted mapping key
+    return _nfa_yaml11().yaml11_address_error(_address)
+
+def _nfa_yaml11_peer_groups_error(_groups, _stored=None):
+    # The same for the peer groups of a BGP profile request: the name of a
+    # group and every neighbor (an interface or an address) that the stored
+    # profile does not hold yet. What it holds stays as it is.
+    for _pg, _val in (_groups.items() if hasattr(_groups, "items") else ()):
+        _old = _stored.get(_pg) if hasattr(_stored, "get") else None
+        _old_peers = _old.get("peers") if hasattr(_old, "get") else None
+        _peers = _val.get("peers") if hasattr(_val, "get") else None
+        _new = [] if hasattr(_stored, "get") and _pg in _stored else [_pg]
+        for _peer in (_peers if isinstance(_peers, (dict, list)) else ()):
+            if not isinstance(_old_peers, (dict, list)) or _peer not in _old_peers:
+                _new.append(_peer)
+        for _name in _new:
+            if _nfa_yaml11_name_error(_name):
+                return _nfa_yaml11_name_error(_name)
+    return None
+
+def _nfa_yaml11_ref(_yaml, _kind, _name):
+    # _name the way group_vars/all/<_kind>.yaml writes the key of that
+    # profile. Ansible reads a plain yes/no/on/off key as a boolean, and only
+    # a reference that is written plain as well still finds the profile.
+    import os as _ros
+    _rfile = _ros.path.join(_ros.environ.get("ANSIBLE_DIR", _ros.path.expanduser("~/ansible")),
+                            "inventory", "group_vars", "all", _kind + ".yaml")
+    return _nfa_yaml11().yaml11_reference(_yaml, _rfile, _kind, _name)'
 # Recoverable multi-file commit. acquire_lock recovers interrupted writes
 # before any reader builds a new inventory mutation.
 NFA_ATOMIC_WRITE_DEF='def _atomic_write_many(_yaml, _writes):
@@ -130,6 +189,10 @@ def _v_new_bond_name_error(_name, _host_data):
     _name = str(_name)
     if not _vre.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,14}", _name):
         return "Invalid bond name: use 1-15 characters, starting with a letter, then letters, digits, _ or -"
+    # bonding_ports.j2 renders the name as an unquoted key (true, null)
+    _yaml_err = _nfa_yaml11_name_error(_name)
+    if _yaml_err:
+        return _yaml_err
     if _vre.fullmatch(r"lo|mgmt|peerlink|br_default|(swp|eth|vlan|vxlan)[0-9].*", _name):
         return "Bond name " + _name + " is reserved for another interface type"
     _ifaces = _host_data.get("interfaces") if hasattr(_host_data, "get") else None
@@ -1568,7 +1631,7 @@ try:
         'vlan_profiles': vlan_profiles_data,
         'vlan_profiles_revision': vlan_profiles_revision,
         'vxlan_int_mapping': vxlan_int_mapping
-    }))
+    }, default=str))
 
 except Exception as e:
     print(json.dumps({
@@ -1603,7 +1666,7 @@ try:
         'success': True,
         'vlan_profiles': config.get('vlan_profiles', {}),
         'vxlan_int': config.get('vxlan_int', {})
-    }))
+    }, default=str))
 
 except Exception as e:
     print(json.dumps({
@@ -1627,6 +1690,7 @@ import json
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import os
@@ -1853,6 +1917,7 @@ import re
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import os
@@ -1878,6 +1943,13 @@ if not device or not vrf_name:
 
 if not re.match(r'^[A-Za-z0-9_.-]+$', str(vrf_name)):
     print(json.dumps({'success': False, 'error': 'Invalid VRF name (allowed: letters, digits, _ . -)'}))
+    sys.exit(0)
+
+# The role renders the name as an unquoted key: true, null or 123 would be
+# quoted here and still reach the device config as a boolean or a number
+_name_error = _nfa_yaml11_name_error(vrf_name)
+if _name_error:
+    print(json.dumps({'success': False, 'error': _name_error}))
     sys.exit(0)
 
 if _v_reserved_vrf(vrf_name):
@@ -2017,7 +2089,7 @@ if bgp_asn or bgp_profile:
     if bgp_asn:
         vrf_entry['bgp']['asn'] = bgp_asn
     if bgp_profile:
-        vrf_entry['bgp']['bgp_profile'] = bgp_profile
+        vrf_entry['bgp']['bgp_profile'] = _nfa_yaml11_ref(yaml, 'bgp_profiles', bgp_profile)
 
 host_data['vrfs'][vrf_name] = vrf_entry
 
@@ -2057,6 +2129,7 @@ import re
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import os
@@ -2087,6 +2160,13 @@ if not vrf_name or not l3vni:
 
 if not re.match(r'^[A-Za-z0-9_.-]+$', str(vrf_name)):
     print(json.dumps({'success': False, 'error': 'Invalid VRF name (allowed: letters, digits, _ . -)'}))
+    sys.exit(0)
+
+# The role renders the name as an unquoted key: true, null or 123 would be
+# quoted here and still reach the device config as a boolean or a number
+_name_error = _nfa_yaml11_name_error(vrf_name)
+if _name_error:
+    print(json.dumps({'success': False, 'error': _name_error}))
     sys.exit(0)
 
 if _v_reserved_vrf(vrf_name):
@@ -2233,7 +2313,7 @@ for device in devices:
             if device_asn:
                 device_vrf_entry['bgp']['asn'] = device_asn
             if bgp_profile:
-                device_vrf_entry['bgp']['bgp_profile'] = bgp_profile
+                device_vrf_entry['bgp']['bgp_profile'] = _nfa_yaml11_ref(yaml, 'bgp_profiles', bgp_profile)
 
         host_data['vrfs'][vrf_name] = device_vrf_entry
         
@@ -2310,6 +2390,7 @@ import re
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import os
@@ -2573,6 +2654,7 @@ import re
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import os
@@ -2729,6 +2811,7 @@ import json
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import os
@@ -3089,7 +3172,7 @@ _resp = {
 if parse_errors:
     _resp['parse_errors'] = parse_errors
     _resp['warning'] = 'Some host_vars files could not be parsed: ' + ', '.join(parse_errors)
-print(json.dumps(_resp))
+print(json.dumps(_resp, default=str))
 PYTHON
 }
 
@@ -3187,7 +3270,7 @@ _resp = {
 if parse_errors:
     _resp['parse_errors'] = parse_errors
     _resp['warning'] = 'Some host_vars files could not be parsed: ' + ', '.join(parse_errors)
-print(json.dumps(_resp))
+print(json.dumps(_resp, default=str))
 PYTHON
 }
 
@@ -3229,7 +3312,7 @@ try:
         'success': True,
         'port_profiles': config.get('sw_port_profiles', {}),
         'port_profiles_revision': hashlib.sha256(port_raw).hexdigest()
-    }))
+    }, default=str))
 
 except Exception as e:
     print(json.dumps({
@@ -3284,7 +3367,7 @@ try:
         'bgp_profiles': bgp_profiles,
         'bgp_profiles_revision': hashlib.sha256(bgp_raw).hexdigest(),
         'infra_vrfs': config.get('infra_vrfs') or ['default']
-    }))
+    }, default=str))
 
 except Exception as e:
     print(json.dumps({
@@ -3311,6 +3394,7 @@ from ruamel.yaml import YAML
 
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 
 try:
     data = json.loads(os.environ.get('POST_DATA') or '{}')
@@ -3330,6 +3414,12 @@ if not profile_name:
 
 if not re.match(r'^[A-Za-z0-9_.-]+$', profile_name):
     print(json.dumps({'success': False, 'error': 'Invalid profile name (allowed: letters, digits, _ . -)'}))
+    sys.exit(0)
+
+# The role renders peer-group names and neighbors as unquoted keys
+_pg_error = _nfa_yaml11_peer_groups_error(peer_groups)
+if _pg_error:
+    print(json.dumps({'success': False, 'error': _pg_error}))
     sys.exit(0)
 
 ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
@@ -3412,6 +3502,7 @@ from ruamel.yaml import YAML
 
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 
 try:
     data = json.loads(os.environ.get('POST_DATA') or '{}')
@@ -3502,6 +3593,11 @@ try:
     # peer groups the modal sends are touched; others are left intact.
     if peer_groups:
         existing_pg = profile_entry.get('peer_groups')
+        # The role renders peer-group names and neighbors as unquoted keys
+        _pg_error = _nfa_yaml11_peer_groups_error(peer_groups, existing_pg)
+        if _pg_error:
+            print(json.dumps({'success': False, 'error': _pg_error}))
+            sys.exit(0)
         if not hasattr(existing_pg, 'get'):
             existing_pg = {}
             profile_entry['peer_groups'] = existing_pg
@@ -3537,9 +3633,14 @@ try:
                     old_peers = cur.get('peers')
                     if hasattr(new_peers, 'items') and hasattr(old_peers, 'get'):
                         merged_peers = {}
+                        # A peer that stays keeps the key the file has, plain
+                        # or quoted: an all-decimal IPv6 neighbor is written
+                        # back as it was, also when the profile is renamed,
+                        # and only a peer the request adds is a new key
+                        _stored_keys = {_k: _k for _k in old_peers}
                         for p, p_val in new_peers.items():
                             prev = old_peers.get(p)
-                            merged_peers[p] = prev if hasattr(prev, 'items') and not p_val else p_val
+                            merged_peers[_stored_keys.get(p, p)] = prev if hasattr(prev, 'items') and not p_val else p_val
                         cur['peers'] = merged_peers
                     else:
                         cur['peers'] = new_peers
@@ -3645,6 +3746,7 @@ from ruamel.yaml import YAML
 
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 
 try:
     data = json.loads(os.environ.get('POST_DATA') or '{}')
@@ -3719,6 +3821,7 @@ import re
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import os
@@ -3826,6 +3929,7 @@ import glob
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import os
@@ -4046,6 +4150,7 @@ import json
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import os
@@ -4120,6 +4225,7 @@ import re
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import os
@@ -4376,6 +4482,7 @@ import glob
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import os
@@ -4519,6 +4626,7 @@ import re
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import os
@@ -4584,7 +4692,7 @@ if 'vlan_templates' not in host_config:
 added = []
 for vlan in vlans:
     if vlan not in host_config['vlan_templates']:
-        host_config['vlan_templates'].append(vlan)
+        host_config['vlan_templates'].append(_nfa_yaml11_ref(yaml, 'vlan_profiles', vlan))
         added.append(vlan)
 
 # Save host_vars
@@ -4622,6 +4730,7 @@ import re
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import os
@@ -4739,6 +4848,7 @@ import glob
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import os
@@ -5038,6 +5148,14 @@ yaml.preserve_quotes = True
 # (dash at parent column); files edited by both endpoints will alternate
 # list-indent styles until those writers adopt the same setting.
 yaml.indent(mapping=2, sequence=4, offset=2)
+# Same guard as _nfa_yaml11_guard; this heredoc is quoted, so the shared
+# definition is not expanded into it
+sys.path.insert(0, os.environ.get('NFA_DIR', ''))
+try:
+    from fabric_transactions import yaml11_guard, yaml11_reference
+except ModuleNotFoundError:
+    from nfa.fabric_transactions import yaml11_guard, yaml11_reference
+yaml11_guard(yaml)
 
 NAME_RE = re.compile(r'^[A-Za-z0-9_.-]+$')
 
@@ -5238,7 +5356,8 @@ for device, sections in changes.items():
                 skipped.append({'section': section, 'name': port, 'reason': 'already on target profile'})
                 continue
             if not dry_run:
-                entry['sw_port_profile'] = new
+                # Written the way sw_port_profiles.yaml keys the profile
+                entry['sw_port_profile'] = yaml11_reference(yaml, spp_file, 'sw_port_profiles', new)
                 if current is None:
                     drop_placeholder_comments(entry, node)
             applied.append({'section': section, 'name': port, 'old': current, 'new': new})
@@ -6002,6 +6121,7 @@ import json
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import os
@@ -6188,6 +6308,7 @@ import json
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import os
@@ -6305,6 +6426,7 @@ import re
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import os
@@ -6362,6 +6484,12 @@ for _s in servers:
     if _v_ip_address(_s) is None:
         print(json.dumps({'success': False, 'error': f'Invalid DHCP server IP: {_s}'}))
         sys.exit(0)
+    # dhcp_relay.j2 renders a server as an unquoted mapping key, so quoting
+    # an all-decimal IPv6 address in the inventory would not keep the device
+    # config from carrying it as a number
+    if _nfa_yaml11_address_error(_s):
+        print(json.dumps({'success': False, 'error': _nfa_yaml11_address_error(_s)}))
+        sys.exit(0)
 upstream = _v_str_list(upstream)
 if upstream is None:
     print(json.dumps({'success': False, 'error': 'upstream must be a list'}))
@@ -6369,6 +6497,12 @@ if upstream is None:
 for _u in upstream:
     if not re.match(r'^[A-Za-z0-9_./-]+$', _u):
         print(json.dumps({'success': False, 'error': f'Invalid upstream interface: {_u}'}))
+        sys.exit(0)
+# The names are rendered unquoted as well: true, on or 123 would be quoted
+# here and still reach the device config as a boolean or a number
+for _n in [vrf, giaddr] + interfaces + upstream:
+    if _n and _nfa_yaml11_name_error(_n):
+        print(json.dumps({'success': False, 'error': _nfa_yaml11_name_error(_n)}))
         sys.exit(0)
 # The role needs at least one upstream interface per server group, but an
 # empty list still renders and passes nv-validate, so it is refused here
@@ -6499,6 +6633,7 @@ import re
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import os
@@ -6582,6 +6717,7 @@ import re
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import os
@@ -6674,6 +6810,7 @@ import re
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import os
@@ -6743,6 +6880,7 @@ import re
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import sys
@@ -6810,7 +6948,7 @@ try:
     bond_entry = {}
     
     if profile:
-        bond_entry['sw_port_profile'] = profile
+        bond_entry['sw_port_profile'] = _nfa_yaml11_ref(yaml, 'sw_port_profiles', profile)
     
     if mh_id is not None:
         bond_entry['evpn_mh_id'] = mh_id
@@ -6859,6 +6997,7 @@ import re
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import sys
@@ -6939,6 +7078,7 @@ import re
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import sys
@@ -7065,6 +7205,7 @@ import re
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import sys
@@ -7097,6 +7238,11 @@ if not re.match(r'^[A-Za-z0-9_.-]+$', str(device)):
 # check the bond member names below already get
 if not re.match(r'^[A-Za-z0-9_./-]+$', str(interface_name)):
     print(json.dumps({'success': False, 'error': f'Invalid interface name: {interface_name}'}))
+    sys.exit(0)
+# ... and unquoted: true, null or 123 would not reach the device as a name
+_name_error = _nfa_yaml11_name_error(interface_name)
+if _name_error:
+    print(json.dumps({'success': False, 'error': _name_error}))
     sys.exit(0)
 
 ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
@@ -7134,7 +7280,7 @@ try:
         # Update profile
         profile = data.get('profile', '')
         if profile:
-            bond['sw_port_profile'] = profile
+            bond['sw_port_profile'] = _nfa_yaml11_ref(yaml, 'sw_port_profiles', profile)
         elif 'sw_port_profile' in bond:
             del bond['sw_port_profile']
         
@@ -7155,6 +7301,10 @@ try:
                 continue
             if not re.match(r'^[A-Za-z0-9_./-]+$', m):
                 print(json.dumps({'success': False, 'error': f'Invalid bond member name: {m}'}))
+                sys.exit(0)
+            # bonding_ports.j2 renders a member as an unquoted key
+            if _nfa_yaml11_name_error(m):
+                print(json.dumps({'success': False, 'error': _nfa_yaml11_name_error(m)}))
                 sys.exit(0)
             seen.add(m)
             members.append(m)
@@ -7428,7 +7578,7 @@ try:
         # Update profile
         profile = data.get('profile', '')
         if profile:
-            iface['sw_port_profile'] = profile
+            iface['sw_port_profile'] = _nfa_yaml11_ref(yaml, 'sw_port_profiles', profile)
         elif 'sw_port_profile' in iface:
             del iface['sw_port_profile']
 
@@ -7480,6 +7630,7 @@ import ipaddress
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import os
@@ -7712,6 +7863,7 @@ import re
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import os
@@ -7959,6 +8111,7 @@ import ipaddress
 from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
+_nfa_yaml11_guard(yaml)
 import tempfile
 import shutil
 import os

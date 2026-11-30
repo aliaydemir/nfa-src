@@ -9,10 +9,166 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 
 JOURNAL = ".nfa-write-journal.json"
+
+# ruamel round-trips as YAML 1.2 and writes these strings as plain scalars.
+# Ansible, NVUE and the read actions parse YAML 1.1 (PyYAML), where the same
+# plain scalars are booleans and base-60 numbers.
+_YAML11_BOOL = frozenset((
+    "yes", "Yes", "YES", "no", "No", "NO",
+    "on", "On", "ON", "off", "Off", "OFF",
+))
+_YAML11_BASE60 = re.compile(
+    r"[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+"            # 12:30:45, 44:38:39:22:01:02
+    r"|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*"  # 1:30.5
+)
+YAML11_NAME_ERROR = (
+    "'{}' cannot be used as a name: Ansible and NVUE read it as a YAML "
+    "boolean or number, not as text. Choose a different name."
+)
+# An address is what it is: there is no other one to choose
+YAML11_ADDRESS_ERROR = (
+    "'{}' cannot be configured: Ansible and NVUE read an address written "
+    "with digits and colons only as a number, not as an address. A spelling "
+    "with '::' or a letter in it is read as text."
+)
+# Attribute of a loaded document: where it holds keys of that kind
+_YAML11_KEYS = "_nfa_yaml11_keys"
+
+
+def yaml11_retyped(value):
+    """True for a plain str that a YAML 1.1 reader would not read back as text."""
+    return type(value) is str and (
+        value in _YAML11_BOOL or _YAML11_BASE60.fullmatch(value) is not None)
+
+
+def _yaml11_key_error(key):
+    # No name may hold a colon, so a key with one is an address
+    return (YAML11_ADDRESS_ERROR if ":" in key else YAML11_NAME_ERROR).format(key)
+
+
+def yaml11_name_error(name):
+    """Why a request may not add this name, or None when it reads as text.
+
+    For what the role renders as an unquoted mapping key (VRF, bond,
+    interface, peer group, BGP neighbor). Quoting the inventory key does not
+    reach the rendered config, so true, null, 123 or 2024-01-02, which ruamel
+    quotes by itself, fail there the same way yes/no/on/off do.
+    """
+    if type(name) is str and not yaml11_retyped(name):
+        from ruamel.yaml import YAML
+        try:
+            # The way the role renders it. What ruamel reads as text here,
+            # PyYAML does too, but for what yaml11_retyped tells apart.
+            if list(YAML(typ="safe", pure=True).load(name + ": {}\n")) == [name]:
+                return None
+        except Exception:
+            pass  # no key at all, or one no reader can build (2024-13-45)
+    return _yaml11_key_error(str(name))
+
+
+def yaml11_address_error(address):
+    """Why this address may not be rendered as an unquoted key, or None."""
+    return YAML11_ADDRESS_ERROR.format(address) if yaml11_retyped(address) else None
+
+
+def yaml11_reference(yaml, path, section, name):
+    """name, as the mapping `section` of the YAML file at path writes that key.
+
+    A reference has to read the way the key it names reads. A profile that a
+    file keys with a plain yes/no/on/off is a boolean key for Ansible, and
+    only a reference that is written plain as well still finds it. yaml is
+    the guarded instance that dumps the reference: the key it loads here is
+    known to it as one a file holds.
+    """
+    if not yaml11_retyped(name):
+        return name
+    try:
+        with open(path, "r") as handle:
+            keys = yaml.load(handle).get(section)
+        return next((key for key in keys if key == name), name)
+    except Exception:
+        return name  # no file, no mapping, not YAML: no key to match
+
+
+def yaml11_guard(yaml):
+    """Make a ruamel round-trip instance safe for YAML 1.1 readers.
+
+    A string of that kind which a request adds is written double-quoted as a
+    value or list item and refused as a mapping key. Scalars that were read
+    from a file and left in place are written back exactly as they were.
+    """
+    if getattr(yaml, "_nfa_yaml11_guarded", False):
+        return yaml
+    from ruamel.yaml.scalarstring import DoubleQuotedScalarString
+
+    # The scalars of that kind a file held: id -> the object itself (the
+    # reference keeps the id from being reused). Only these scalars are kept,
+    # never a document: the reference scans load the whole inventory through
+    # the instance of a writer, once per VLAN when a profile is deleted.
+    on_disk = {}
+    load, dump = yaml.load, yaml.dump
+
+    def added(value):
+        return yaml11_retyped(value) and on_disk.get(id(value)) is not value
+
+    def walk(node, places, writing, seen, path):
+        # places: (mapping keys...) -> key, where the document holds such a
+        # key. A writer that rebuilds a mapping sends the key of an existing
+        # entry as a new object, which only its place identifies.
+        # path is None below a list: an index does not identify an entry
+        if id(node) in seen:
+            return
+        if isinstance(node, dict):
+            seen.add(id(node))
+            # The keys a merge (<<) brings in belong to the mapping it names
+            own = getattr(node, "non_merged_items", node.items)
+            for key, value in list(own()):
+                below = path + (key,) if path is not None else None
+                if yaml11_retyped(key):
+                    if not writing:
+                        on_disk[id(key)] = key
+                        if below is not None:
+                            places[below] = key
+                    elif added(key) and below not in places:
+                        raise ValueError(_yaml11_key_error(key))
+                if not yaml11_retyped(value):
+                    walk(value, places, writing, seen, below)
+                elif not writing:
+                    on_disk[id(value)] = value
+                elif added(value):
+                    node[key] = DoubleQuotedScalarString(value)
+        elif isinstance(node, list):
+            seen.add(id(node))
+            for index, value in enumerate(node):
+                if not yaml11_retyped(value):
+                    walk(value, places, writing, seen, None)
+                elif not writing:
+                    on_disk[id(value)] = value
+                elif added(value):
+                    node[index] = DoubleQuotedScalarString(value)
+
+    def guarded_load(*args, **kwargs):
+        document = load(*args, **kwargs)
+        places = {}
+        walk(document, places, False, set(), ())
+        if places:
+            # Kept on the document, so they are dropped together with it
+            setattr(document, _YAML11_KEYS, places)
+        return document
+
+    def guarded_dump(data, *args, **kwargs):
+        # Raises before the first byte is written
+        walk(data, getattr(data, _YAML11_KEYS, {}), True, set(), ())
+        return dump(data, *args, **kwargs)
+
+    yaml.load, yaml.dump = guarded_load, guarded_dump
+    yaml._nfa_yaml11_guarded = True
+    return yaml
 
 
 def _sync_dir(path):

@@ -221,7 +221,12 @@ class BondEvpnMhIdTest(_BondCase):
 class LegacyBondNameTest(_BondCase):
     """A bond that exists under a name the create rule refuses is not locked out."""
 
+    # This class is about the bond name. The device has EVPN Multihoming
+    # because the edit below also sets an EVPN MH ID, which is refused on a
+    # device without it.
     fixture = textwrap.dedent("""\
+        evpn_mh:
+          sysmac: 44:38:39:ff:0a:00
         bonds:
           bond.legacy_name_long_xx:
             bond_members:

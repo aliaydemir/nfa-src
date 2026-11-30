@@ -3385,9 +3385,20 @@
             const rawVlan = (rawVlanIds.length === 1 && vp.vlans[rawVlanIds[0]]) || {};
             const hiddenV6Keys = ['ip6', 'even_ip6', 'odd_ip6', 'vrr_vip6', 'ipv6_nd'].filter(k => rawVlan[k] !== undefined);
             
-            // SVI settings
-            const hasSvi = vp.vrf || vp.vrr_vip || vp.even_ip || vp.odd_ip || vp.ip;
+            // SVI settings. get-device fills the flattened vrf with 'default' for a
+            // VLAN that has none, so whether there is an SVI is read from the raw
+            // VLAN entry, as on the VLAN Report page
+            const firstRawVlan = (rawVlanIds.length > 0 && vp.vlans[rawVlanIds[0]]) || {};
+            const hasSvi = !!(firstRawVlan.vrf || vp.vrr_vip || vp.even_ip || vp.odd_ip || vp.ip || hiddenV6Keys.length > 0);
             document.getElementById('edit-vlan-svi-enabled').checked = hasSvi;
+
+            // Every open starts from an empty SVI form: a field this VLAN has no
+            // value for must not keep what the VLAN opened before left in it
+            ['edit-vlan-vrr-vip', 'edit-vlan-even-ip', 'edit-vlan-odd-ip', 'edit-vlan-vrr-vmac', 'edit-vlan-gateway-ip']
+                .forEach(id => { document.getElementById(id).value = ''; });
+            document.getElementById('edit-vlan-vrr-enabled').checked = false;
+            document.getElementById('edit-vrr-fields').classList.remove('visible');
+            document.getElementById('edit-single-ip-field').style.display = 'block';
             
             if (hasSvi) {
                 document.getElementById('edit-svi-fields').classList.add('visible');
@@ -3411,6 +3422,9 @@
                 }
             } else {
                 document.getElementById('edit-svi-fields').classList.remove('visible');
+                // A later tick of Enable SVI starts in VRF default, whatever
+                // option the rebuilt list happens to show first
+                document.getElementById('edit-vlan-vrf').value = 'default';
             }
             
             // The form has no IPv6 fields: such an SVI is shown as present but not editable
@@ -3658,10 +3672,12 @@
                         ' Your entries are still in the form. Close it and open it again to load the current values.');
                     if (selectedDevice) selectDevice(selectedDevice);
                 } else {
-                    showAlert('Error: ' + result.error);
+                    // The refusals quote profile and device names read from
+                    // inventory files, and showAlert puts its text into innerHTML
+                    showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));
                 }
             } catch (e) {
-                showAlert('Failed to update VLAN: ' + e.message);
+                showAlert('Failed to update VLAN: ' + escapeHtml(e.message));
             } finally {
                 saveBtn.disabled = false;
                 saveBtn.textContent = 'Save Changes';
@@ -4007,6 +4023,9 @@
                     description: description,
                     l2vni_offset: l2vniOffset
                 };
+                // The device the VLANs are created for: with it the server can
+                // refuse, before anything is written, VLANs it cannot be assigned
+                if (selectedDevice) data.device = selectedDevice;
                 
                 createBtn.textContent = `Creating ${count} VLANs...`;
                 
@@ -4052,18 +4071,18 @@
                         }
                         msg += `<p style="margin-top: 15px; color: #888;">Run <strong>Deploy</strong> to apply changes.</p>` +
                             `</div>`;
-                        showOutputModal('VLANs Created', msg, 'success', true);
+                        showOutputModal(assignError ? 'VLANs Created, Not Assigned' : 'VLANs Created', msg, assignError ? 'warning' : 'success', true);
                         if (selectedDevice) {
                             selectDevice(selectedDevice);
                         }
                     } else {
                         showOutputModal('Creation Failed', 
                             `<div style="color: #ff6b6b; margin-bottom: 15px;">✗ Failed to create VLANs</div>` +
-                            `<div style="color: #ccc;">${result.error || 'Unknown error'}</div>`,
+                            `<div style="color: #ccc;">${escapeHtml(result.error || 'Unknown error')}</div>`,
                             'error', true);
                     }
                 } catch (e) {
-                    showOutputModal('Error', `<div style="color: #ff6b6b;">${e.message}</div>`, 'error', true);
+                    showOutputModal('Error', `<div style="color: #ff6b6b;">${escapeHtml(e.message)}</div>`, 'error', true);
                 }
                 
                 createBtn.disabled = false;
@@ -4111,6 +4130,9 @@
                     data.gateway_ip = document.getElementById('vlan-gateway-ip').value.trim();
                 }
             }
+            // The device the VLAN is created for: with it the server can refuse,
+            // before anything is written, a VLAN it cannot be assigned
+            if (selectedDevice) data.device = selectedDevice;
             
             createBtn.textContent = 'Creating...';
             
@@ -4204,7 +4226,7 @@
                     }
                     msg += '<p style="margin-top: 15px; color: #888;">Run <strong>Deploy</strong> to apply changes to devices.</p>' +
                         '</div>';
-                    showOutputModal('VLAN Created', msg, 'success', true);
+                    showOutputModal(assignError ? 'VLAN Created, Not Assigned' : 'VLAN Created', msg, assignError ? 'warning' : 'success', true);
                     
                     // Refresh current device if one is selected
                     if (selectedDevice) {
@@ -4213,12 +4235,12 @@
                 } else {
                     showOutputModal('VLAN Creation Failed', 
                         `<div style="color: #ff6b6b; margin-bottom: 15px;">✗ Failed to create VLAN</div>` +
-                        `<div style="color: #ccc;">${result.error || 'Unknown error'}</div>`,
+                        `<div style="color: #ccc;">${escapeHtml(result.error || 'Unknown error')}</div>`,
                         'error', true);
                 }
             } catch (e) {
                 showOutputModal('Error', 
-                    `<div style="color: #ff6b6b;">${e.message}</div>`,
+                    `<div style="color: #ff6b6b;">${escapeHtml(e.message)}</div>`,
                     'error', true);
             }
 
@@ -4419,8 +4441,9 @@
                     showOutputModal('VRF Created', message, 'success', true);
                 } else {
                     // The refusals quote VRF names read from inventory files,
-                    // and showAlert puts its text into innerHTML
-                    showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));
+                    // and showAlert puts its text into innerHTML. A VRF the
+                    // device already has is answered with a warning only.
+                    showAlert('Error: ' + escapeHtml(result.error || result.warning || 'Unknown error'));
                 }
             } catch (e) {
                 showAlert('Error: ' + e.message);
@@ -4834,19 +4857,28 @@
         function openCreateSubifModal() {
             const modal = document.getElementById('create-subif-modal');
             
-            // Populate parent interface dropdown with physical ports (not breakout sub-ports)
+            // Populate parent interface dropdown with the ports that can carry a sub-interface
             const parentSelect = document.getElementById('subif-parent');
             parentSelect.innerHTML = '<option value="">Select parent interface...</option>';
             
             if (currentDeviceConfig && currentDeviceConfig.interfaces) {
-                // Get physical ports (swp1, swp2, etc. - not swp1s0)
-                const physicalPorts = Object.keys(currentDeviceConfig.interfaces)
-                    .filter(name => /^swp\d+$/.test(name))
-                    .sort((a, b) => {
-                        const numA = parseInt(a.replace('swp', ''));
-                        const numB = parseInt(b.replace('swp', ''));
-                        return numA - numB;
-                    });
+                // Same rule as getParentPorts() in fabric-exit.html: a broken-out
+                // port exists only as its sNN ports, and a bond member cannot
+                // carry a sub-interface (update-interface refuses both).
+                // One difference: breakout 1x is the unsplit mode, so that
+                // port has no sNN ports and stays a parent here, as it does
+                // in update-interface.
+                const bondMembers = new Set();
+                for (const bond of Object.values(currentDeviceConfig.bonds || {})) {
+                    const members = bond && bond.bond_members;
+                    if (Array.isArray(members)) members.forEach(m => bondMembers.add(String(m)));
+                }
+                const physicalPorts = Object.entries(currentDeviceConfig.interfaces)
+                    .filter(([name, cfg]) => /^swp\d+(s\d+)?$/.test(name)
+                        && !bondMembers.has(name)
+                        && !(cfg && cfg.breakout && !/^0*1x/.test(String(cfg.breakout)) && !/s\d+$/.test(name)))
+                    .map(([name]) => name)
+                    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
                 
                 for (const port of physicalPorts) {
                     parentSelect.innerHTML += `<option value="${port}">${port}</option>`;
@@ -4894,6 +4926,8 @@
                         device: selectedDevice,
                         interface_name: `${parentIf}.${subifId}`,
                         interface_type: 'subif',
+                        // An existing sub-interface is refused instead of overwritten
+                        create: true,
                         vlan_id: vlanId,
                         ip: ip,
                         vrf: vrf,
@@ -5236,6 +5270,10 @@
                 data.previous_bond = currentInterfaceBond;
             } else if (ifType === 'bond-member') {
                 data.target_bond = document.getElementById('interface-edit-bond-select').value;
+                if (!data.target_bond) {
+                    showAlert('Select a bond first. To take the port out of a bond, switch the mode to L2 or L3.');
+                    return;
+                }
                 data.previous_bond = currentInterfaceBond;
             } else if (ifType === 'bond') {
                 data.profile = document.getElementById('interface-edit-profile').value;

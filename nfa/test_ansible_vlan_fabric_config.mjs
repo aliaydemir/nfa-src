@@ -191,7 +191,9 @@ async function createVlan(replies, { leak = false, target = 'blue', gateway = '1
 test('create: a device that refuses the new VLAN is shown with the reason', async () => {
     let p = await createVlan({ 'assign-vlans': { success: false, error: 'uses VRF <red>' } });
     assert.deepEqual(p.posts('assign-vlans'), [{ device: 'edge-<1>', vlans: ['VLAN_330'] }]);
-    assert.equal(p.modal().title, 'VLAN Created');
+    // The VLAN is created for the selected device: without the assignment the
+    // result is not a plain success
+    assert.equal(p.modal().title, 'VLAN Created, Not Assigned');
     assert.ok(p.modal().html.includes('<p style="color: #ff9800;"><strong>Not assigned to edge-&lt;1&gt;:</strong> ' +
         'uses VRF &lt;red&gt;</p>'));
     assert.ok(!p.modal().html.includes('Assigned to:'));
@@ -212,7 +214,8 @@ test('create: a range the device refuses is shown with the reason', async () => 
     p.set('vlan-range-profile-name', { value: 'RANGE' });
     await p.run('createVlan()');
     assert.deepEqual(p.posts('assign-vlans'), [{ device: 'edge-1', vlans: ['RANGE'] }]);
-    assert.equal(p.modal().title, 'VLANs Created');
+    // As for a single VLAN: created for the selected device, but not assigned
+    assert.equal(p.modal().title, 'VLANs Created, Not Assigned');
     assert.ok(p.modal().html.includes('<strong>Not assigned to edge-1:</strong> X</p>'));
     assert.ok(!p.modal().html.includes('Assigned to:'));
 });

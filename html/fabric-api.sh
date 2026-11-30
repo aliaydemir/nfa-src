@@ -217,6 +217,24 @@ def _v_evpn_mh_id(_raw, _bond_name, _bonds):
                 return None, "EVPN MH ID " + str(_num) + " is already used by bond " + str(_on) + " on this device"
     return _num, None
 
+def _v_evpn_mh_in_group_vars(_ansible_dir, _yaml):
+    # bonding_ports.j2 renders the ethernet segment of a bond only when
+    # evpn_mh is defined. A block at the top level of a group_vars file
+    # defines it for hosts this API cannot enumerate, so the callers stand
+    # down when one exists.
+    import glob as _vglob
+    import os as _vos
+    _gv = _vos.path.join(_ansible_dir, "inventory", "group_vars")
+    for _p in _vglob.glob(_vos.path.join(_gv, "**", "*.yaml"), recursive=True) + _vglob.glob(_vos.path.join(_gv, "**", "*.yml"), recursive=True):
+        try:
+            with open(_p, "r") as _vf:
+                _cfg = _yaml.load(_vf) or {}
+        except Exception:
+            continue
+        if hasattr(_cfg, "keys") and "evpn_mh" in _cfg:
+            return True
+    return False
+
 # In-place edits of a ruamel mapping. ruamel stores the full-line comments
 # and blank lines that follow a value on that value, so deleting the key or
 # replacing its list also deletes the lines after it, and a key added at the
@@ -7309,6 +7327,7 @@ PYTHON
         export POST_DATA
         python3 << PYTHON
 $NFA_MODE_FLOOR_DEF
+$NFA_VALIDATORS_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -7352,6 +7371,19 @@ try:
         print(json.dumps({'success': False, 'error': 'EVPN Multihoming not configured'}))
         sys.exit(0)
     
+    # The role renders the Ethernet segment of a bond only while evpn_mh is
+    # defined, so bonds that carry an EVPN MH ID keep it from being deleted
+    _es_bonds = []
+    if hasattr(host_data.get('bonds'), 'items'):
+        _es_bonds = [str(_bn) for _bn, _bc in host_data['bonds'].items()
+                     if hasattr(_bc, 'get') and _bc.get('evpn_mh_id') is not None]
+    if _es_bonds and not _v_evpn_mh_in_group_vars(ansible_dir, yaml):
+        print(json.dumps({
+            'success': False,
+            'error': f'Cannot delete EVPN Multihoming on {device}: {len(_es_bonds)} bond(s) still carry an EVPN MH ID (' + ', '.join(_es_bonds) + '). Without EVPN Multihoming they would be generated as plain bonds with no Ethernet segment. Clear EVPN MH ID on these bonds first.',
+            'bonds': _es_bonds}))
+        sys.exit(0)
+
     # Delete evpn_mh
     del host_data['evpn_mh']
     
@@ -7448,6 +7480,11 @@ try:
         print(json.dumps({'success': False, 'error': _mh_err}))
         sys.exit(0)
     
+    # Without evpn_mh the role renders the bond with no Ethernet segment
+    if mh_id is not None and 'evpn_mh' not in host_data and not _v_evpn_mh_in_group_vars(ansible_dir, yaml):
+        print(json.dumps({'success': False, 'error': f'EVPN MH ID {mh_id} needs EVPN Multihoming, which is not configured on {device}: bond {bond_name} would be generated as a plain bond with no Ethernet segment. Configure EVPN Multihoming on {device} first, or leave EVPN MH ID empty.'}))
+        sys.exit(0)
+
     # Create bond entry
     bond_entry = {}
     
@@ -7821,8 +7858,28 @@ try:
                 if m in other_members:
                     print(json.dumps({'success': False, 'error': f'Member {m} is already in bond {other_name}'}))
                     sys.exit(0)
-        # Strip each member's own L2/L3 keys
+        # ipv6/ipv6_nd are L3 keys this form does not show. The strip below
+        # would take the vrf of such a port and leave its IPv6 address behind
+        # in the default VRF, so it is refused instead of rewritten.
+        # Only a save that would change the port is refused: one that already
+        # is a member and has nothing to strip stays as it is, so the bond and
+        # its other members remain editable.
         _ifaces = host_data.get('interfaces')
+        _old_members = bond.get('bond_members')
+        _old_members = [str(_m) for _m in _old_members] if isinstance(_old_members, list) else []
+        for m in members:
+            mi = _ifaces.get(m) if hasattr(_ifaces, 'get') else None
+            _v6_keys = [k for k in ('ipv6', 'ipv6_nd') if hasattr(mi, 'get') and mi.get(k) is not None]
+            if not _v6_keys:
+                continue
+            _strip_keys = [k for k in ('sw_port_profile', 'ip', 'vrf') if k in mi]
+            if m not in _old_members:
+                print(json.dumps({'success': False, 'error': f"{m} has IPv6 settings ({', '.join(_v6_keys)}) that this form does not edit, so it cannot be made a member of bond {interface_name}. Nothing was changed. Remove those keys in Fabric Editor first."}))
+                sys.exit(0)
+            if _strip_keys:
+                print(json.dumps({'success': False, 'error': f"{m} has IPv6 settings ({', '.join(_v6_keys)}) that this form does not edit, and saving bond {interface_name} would remove its {', '.join(_strip_keys)}. Nothing was changed. Remove those keys in Fabric Editor first."}))
+                sys.exit(0)
+        # Strip each member's own L2/L3 keys
         if hasattr(_ifaces, 'get'):
             for m in members:
                 mi = _ifaces.get(m)
@@ -7838,6 +7895,13 @@ try:
         mh_id, _mh_err = _v_evpn_mh_id(data.get('evpn_mh_id', ''), interface_name, host_data['bonds'])
         if _mh_err:
             print(json.dumps({'success': False, 'error': _mh_err}))
+            sys.exit(0)
+        # Without evpn_mh the role renders the bond with no Ethernet segment.
+        # Only a new or changed ID is refused: a bond that already carries
+        # one stays editable, and its ID can be cleared.
+        if (mh_id is not None and mh_id != _v_int_range(bond.get('evpn_mh_id'), 1, 16777215)
+                and 'evpn_mh' not in host_data and not _v_evpn_mh_in_group_vars(ansible_dir, yaml)):
+            print(json.dumps({'success': False, 'error': f'EVPN MH ID {mh_id} needs EVPN Multihoming, which is not configured on {device}: bond {interface_name} would be generated as a plain bond with no Ethernet segment. Configure EVPN Multihoming on {device} first, or leave EVPN MH ID empty.'}))
             sys.exit(0)
         if mh_id is not None:
             bond['evpn_mh_id'] = mh_id
@@ -7880,6 +7944,30 @@ try:
         # target_bond becomes a YAML key the templates render raw
         if target_bond and not re.match(r'^[A-Za-z0-9_./-]+$', str(target_bond)):
             print(json.dumps({'success': False, 'error': f'Invalid bond name: {target_bond}'}))
+            sys.exit(0)
+
+        # With no bond chosen the rest of this branch would only remove the
+        # port's own sw_port_profile/ip/vrf and report success
+        if not target_bond:
+            print(json.dumps({'success': False, 'error': f'No bond selected for {interface_name}. Nothing was changed. Select a bond, or save the port in L2 or L3 mode to take it out of a bond.'}))
+            sys.exit(0)
+
+        # ipv6/ipv6_nd are L3 keys this form does not show. As a bond member
+        # the port would lose its vrf while the IPv6 address stays behind in
+        # the default VRF, so it is refused instead of rewritten.
+        # A port that already is a member of this bond and has nothing to
+        # strip is not changed by the save, so it is let through.
+        _cur_ifaces = host_data.get('interfaces')
+        _cur = _cur_ifaces.get(interface_name) if hasattr(_cur_ifaces, 'get') else None
+        _v6_keys = [k for k in ('ipv6', 'ipv6_nd') if hasattr(_cur, 'get') and _cur.get(k) is not None]
+        _cur_bonds = host_data.get('bonds')
+        _cur_bond = _cur_bonds.get(target_bond) if hasattr(_cur_bonds, 'get') else None
+        _cur_members = _cur_bond.get('bond_members') if hasattr(_cur_bond, 'get') else None
+        _stays_as_is = (_v6_keys and isinstance(_cur_members, list)
+                        and interface_name in [str(_m) for _m in _cur_members]
+                        and not any(k in _cur for k in ('sw_port_profile', 'ip', 'vrf')))
+        if _v6_keys and not _stays_as_is:
+            print(json.dumps({'success': False, 'error': f"{interface_name} has IPv6 settings ({', '.join(_v6_keys)}) that this form does not edit, so it cannot be saved as a bond member. Nothing was changed. Remove those keys in Fabric Editor first."}))
             sys.exit(0)
 
         # Remove from every bond except the target (guarantees single membership,
@@ -8002,6 +8090,35 @@ try:
                         sub_key = int(sub_id)
                 except ValueError:
                     pass
+            if sub_key in _subs:
+                # Create Subinterface posts create: true. An existing entry is
+                # refused instead of overwritten: empty form fields would remove
+                # its ip and vrf, and it may carry a Fabric Exit link.
+                if data.get('create'):
+                    print(json.dumps({'success': False, 'error': f'Subinterface {interface_name} already exists on {device}. Nothing was changed. To change it, open it from the interface list (Edit).'}))
+                    sys.exit(0)
+            else:
+                # A new sub-interface is refused on a broken-out port (on the
+                # switch it exists only as its sNN ports) and on a bond member.
+                # One already stored there can still be edited and deleted.
+                # 1x is the unsplit mode: the port stays whole and can be a
+                # parent. A value with no count (disabled) gives no sNN ports
+                # to point to.
+                _p_breakout = host_data['interfaces'][parent_if].get('breakout')
+                _p_split = re.match('([0-9]+)x', str(_p_breakout)) if _p_breakout else None
+                _p_count = int(_p_split.group(1)) if _p_split else 0
+                if _p_breakout and _p_count != 1 and not re.fullmatch('.*s[0-9]+', parent_if):
+                    if _p_count > 1:
+                        print(json.dumps({'success': False, 'error': f'{parent_if} is broken out ({_p_breakout}): a sub-interface cannot be created on it. Use one of its ports ({parent_if}s0, {parent_if}s1, ...) as the parent.'}))
+                    else:
+                        print(json.dumps({'success': False, 'error': f'{parent_if} is set to breakout {_p_breakout}: a sub-interface cannot be created on it.'}))
+                    sys.exit(0)
+                _p_bonds = host_data.get('bonds')
+                for _b_name, _b_cfg in (_p_bonds.items() if hasattr(_p_bonds, 'items') else []):
+                    _b_members = (_b_cfg.get('bond_members') or []) if hasattr(_b_cfg, 'get') else []
+                    if parent_if in [str(_m) for _m in _b_members]:
+                        print(json.dumps({'success': False, 'error': f'{parent_if} is a member of bond {_b_name}: a sub-interface cannot be created on a bond member.'}))
+                        sys.exit(0)
             subif = _subs.get(sub_key, {})
 
             # Update VLAN ID

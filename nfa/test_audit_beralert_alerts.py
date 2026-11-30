@@ -258,26 +258,29 @@ class IdlePortImmediateTests(AlertSiteTestCase):
 
         self.collect_ber(ports(1))
         first = self.immediate()
-        # Every port is establishing its baseline: reported as before.
-        self.assertEqual(first.get_device_ber_status(HOST), "unknown")
-        self.assertEqual(first.get_alert_state(HOST, "ber_health"),
-                         "WARNING_UNKNOWN")
+        # Every port is establishing its baseline. That is not a fault: on a
+        # live fabric it sent "BER Warning" for every switch on the first
+        # run and "BER Recovered" on the second.
+        self.assertEqual(first.get_device_ber_status(HOST), "ok")
+        self.assertEqual(first.get_alert_state(HOST, "ber_health"), "OK")
+        self.assertEqual(first.delivered, [])
 
         self.collect_ber(ports(2))
         second = self.immediate()
         self.assertEqual(second.get_device_ber_status(HOST), "excellent")
         self.assertEqual(second.get_alert_state(HOST, "ber_health"), "OK")
-        self.assertEqual(
-            [(severity, title) for severity, title, _ in second.delivered],
-            [("RECOVERED", "BER Recovered")],
-        )
+        self.assertEqual(second.delivered, [])
 
         self.collect_ber(ports(3))
         third = self.immediate()
         self.assertEqual(third.delivered, [])
         self.assertEqual(third.get_alert_state(HOST, "ber_health"), "OK")
 
-    def test_port_still_collecting_a_sample_keeps_the_device_unknown(self):
+    def test_port_with_too_little_traffic_to_grade_raises_no_alert(self):
+        # The BER page leaves such a port ungraded ("awaiting sample"). As
+        # "unknown" it warned on every leaf with a quiet port, and the alert
+        # toggled as ports crossed the traffic limit.
+        delivered = []
         for cycle in (1, 2):
             self.collect_ber({
                 "swp1": (cycle * BUSY, cycle * BUSY, 0, 0),
@@ -285,9 +288,10 @@ class IdlePortImmediateTests(AlertSiteTestCase):
                 "swp3": (0, 0, 0, 0),
             })
             alerts = self.immediate()
-        self.assertEqual(alerts.get_device_ber_status(HOST), "unknown")
-        self.assertEqual(alerts.get_alert_state(HOST, "ber_health"),
-                         "WARNING_UNKNOWN")
+            delivered += alerts.delivered
+        self.assertEqual(alerts.get_device_ber_status(HOST), "excellent")
+        self.assertEqual(alerts.get_alert_state(HOST, "ber_health"), "OK")
+        self.assertEqual(delivered, [])
 
     def test_warning_recovers_when_the_port_goes_quiet(self):
         # 16000 errored frames in 8e9 received bits: density 2e-6 (warning).

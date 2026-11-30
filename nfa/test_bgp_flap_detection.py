@@ -593,6 +593,27 @@ class BgpUpdateStormTests(unittest.TestCase):
         self.assertNotIn(
             "msg_quiet", self.analyzer.flap_baselines["tor-a"]["default|swp1"])
 
+    def test_a_session_that_is_down_does_not_teach_a_quiet_rate_of_zero(self):
+        # A neighbor rebooting for longer than one cycle measured 0 msgs/min;
+        # with that as the floor, keepalives plus ordinary churn were a
+        # storm on every cycle after it came back.
+        now = time.time()
+        self._baseline(msg_rcvd=1000, age=1800)
+        for age in (1200, 600):
+            self.analyzer.update_bgp_flap_stats(
+                "tor-a",
+                summary_json(state="Active", dropped=1, established=1, msg_rcvd=1000),
+                now=now - age)
+        self.assertNotIn(
+            "msg_quiet", self.analyzer.flap_baselines["tor-a"]["default|swp1"])
+        self.analyzer.update_bgp_flap_stats(
+            "tor-a", summary_json(dropped=1, established=2, msg_rcvd=1300))
+        self.assertNotIn("tor-a", self.analyzer.update_storms)
+        self.assertAlmostEqual(
+            20.0,
+            self.analyzer.flap_baselines["tor-a"]["default|swp1"]["msg_quiet"],
+            delta=0.5)
+
     def test_storms_recorded_before_the_quiet_rate_are_judged_against_20(self):
         now = time.time()
         self.analyzer.current_bgp_stats["tor-a"] = {"neighbors": []}
@@ -870,20 +891,23 @@ class BgpStormAlertTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             checker = self._checker(tmp, {"leaf1": [
                 {"ts": time.time() - 120, "vrf": "default",
-                 "neighbor": "swp3", "rate": 150.0, "severity": "critical"},
+                 "neighbor": "swp3", "rate": 170.0, "above_quiet": 150.0,
+                 "severity": "critical"},
             ]})
+            # Graded on the rate above the session's quiet rate, as the page.
             self.assertEqual(
                 {"default/swp3": 150.0},
                 checker.get_device_bgp_update_storms("leaf1"))
             (alert,) = self._run_network_alerts(checker)
             self.assertEqual("CRITICAL", alert["severity"])
-            self.assertIn("default/swp3: 150/min", alert["message"])
+            self.assertIn("default/swp3: 150/min above quiet", alert["message"])
 
     def test_warning_rate_and_old_storms_age_out(self):
         with tempfile.TemporaryDirectory() as tmp:
             checker = self._checker(tmp, {"leaf1": [
                 {"ts": time.time() - 120, "vrf": "vrf-red",
-                 "neighbor": "swp3", "rate": 45.0, "severity": "warning"},
+                 "neighbor": "swp3", "rate": 65.0, "above_quiet": 45.0,
+                 "severity": "warning"},
                 {"ts": time.time() - 7200, "vrf": "vrf-red",
                  "neighbor": "swp3", "rate": 500.0, "severity": "critical"},
             ]})
@@ -892,16 +916,31 @@ class BgpStormAlertTests(unittest.TestCase):
                 checker.get_device_bgp_update_storms("leaf1"))
             (alert,) = self._run_network_alerts(checker)
             self.assertEqual("WARNING", alert["severity"])
-            self.assertIn("vrf-red/swp3: 45/min", alert["message"])
+            self.assertIn("vrf-red/swp3: 45/min above quiet", alert["message"])
+
+    def test_a_storm_recorded_before_the_quiet_rate_assumes_keepalives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checker = self._checker(tmp, {"leaf1": [
+                # 20 keepalives + 15 msgs/min of churn: nothing on the page.
+                {"ts": time.time() - 120, "vrf": "default",
+                 "neighbor": "swp1", "rate": 35.0, "severity": "warning"},
+            ]})
+            self.assertEqual(
+                {"default/swp1": 15.0},
+                checker.get_device_bgp_update_storms("leaf1"))
+            self.assertEqual([], [
+                alert for alert in self._run_network_alerts(checker)
+                if alert["severity"] != "RECOVERED"])
 
     def test_threshold_defaults_when_config_keys_absent(self):
         with tempfile.TemporaryDirectory() as tmp:
             checker = self._checker(tmp, {"leaf1": [
                 {"ts": time.time() - 120, "vrf": "default",
-                 "neighbor": "swp3", "rate": 45.0, "severity": "warning"},
+                 "neighbor": "swp3", "rate": 65.0, "above_quiet": 45.0,
+                 "severity": "warning"},
             ]}, thresholds={})
             (alert,) = self._run_network_alerts(checker)
-            # 45/min sits between the 30/120 code defaults.
+            # 45/min above quiet sits between the 30/120 code defaults.
             self.assertEqual("WARNING", alert["severity"])
 
     def test_stale_collection_skips_storm_evaluation(self):

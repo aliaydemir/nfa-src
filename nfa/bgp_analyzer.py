@@ -954,7 +954,11 @@ class BGPAnalyzer:
                 # The lowest rate this session has shown since it came up is
                 # its keepalive floor; a flap or a counter reset starts over.
                 quiet = None
+                # Only an established session has a quiet rate: one that is
+                # down receives nothing, and folding that 0 in made every
+                # later keepalive count as an update storm.
                 same_session = (previous_msg is not None and flaps == 0
+                                and record["state"] == "established"
                                 and record["msg_rcvd"] >= previous_msg)
                 if same_session:
                     try:
@@ -2187,6 +2191,7 @@ class BGPAnalyzer:
          data-current-evpn-devices="{current_evpn_devices}"
          data-warning-neighbors="{summary['warning_neighbors']}"
          data-critical-neighbors="{summary['critical_neighbors']}"
+         data-down-neighbors="{summary['down_neighbors']}"
          data-evpn-route-coverage="{route_coverage}"
          data-evpn-truncated-devices="{truncated_devices}" style="display:none">
         <span id="warning-neighbors">{summary['warning_neighbors']}</span>

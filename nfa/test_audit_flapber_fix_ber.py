@@ -373,8 +373,12 @@ class BerRecoveryWordingTests(AlertSiteTestCase):
 
     def test_recovery_without_idle_ports_is_healthy(self):
         self.collect_ber({"swp1": (BUSY, BUSY, 0, 0)})
-        self.immediate()
-        self.collect_ber({"swp1": (2 * BUSY, 2 * BUSY, 0, 0)})
+        self.assertEqual(self.immediate().delivered, [])   # a baseline is no fault
+        # 16000 errored frames in 8e9 received bits: density 2e-6 (warning).
+        self.collect_ber({"swp1": (2 * BUSY, 2 * BUSY, 16000, 0)})
+        self.assertEqual(
+            [title for _, title, _ in self.immediate().delivered], ["BER Warning"])
+        self.collect_ber({"swp1": (3 * BUSY, 3 * BUSY, 16000, 0)})
         graded = self.immediate()
         self.assertEqual(graded.delivered, [(
             "RECOVERED", "BER Recovered", "Processed BER analysis is healthy",
@@ -440,10 +444,13 @@ class StoppedPortAlertTests(AlertSiteTestCase):
                 alerts.get_alert_state(ALERT_HOST, "ber_health"),
                 [title for _, title, _ in alerts.delivered],
             ))
+        # A port establishing its baseline or still collecting a sample is
+        # ungraded on the BER page and raises no alert: on a live fabric the
+        # old "BER Warning" / "BER Recovered" pair went out for every switch.
         self.assertEqual(states, [
-            ("unknown", "WARNING_UNKNOWN", ["BER Warning"]),   # baselines
-            ("unknown", "WARNING_UNKNOWN", []),   # swp2 still collecting
-            ("excellent", "OK", ["BER Recovered"]),
+            ("ok", "OK", []),          # baselines
+            ("excellent", "OK", []),   # swp2 still collecting
+            ("excellent", "OK", []),
             ("excellent", "OK", []),
         ])
 

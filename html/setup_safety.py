@@ -605,11 +605,13 @@ def render_notifications(existing_text: Optional[str], payload: dict) -> str:
     network["bgp_down_minutes"] = _notification_number(
         supplied.get("bgp"), "thresholds.bgp", 0, 10080
     )
+    # Whole numbers: the Flap page counts flaps and dropped the fraction,
+    # while the alerts compared against it (2.5 was 2 on the page).
     network["link_flaps_per_hour"] = _notification_number(
-        supplied.get("flap_warn"), "thresholds.flap_warn", 0, 100000
+        supplied.get("flap_warn"), "thresholds.flap_warn", 0, 100000, integer=True
     )
     network["link_flaps_critical"] = _notification_number(
-        supplied.get("flap_crit"), "thresholds.flap_crit", 0, 100000
+        supplied.get("flap_crit"), "thresholds.flap_crit", 0, 100000, integer=True
     )
     if network["link_flaps_critical"] < network["link_flaps_per_hour"]:
         raise SetupSafetyError("thresholds.flap_crit must be greater than or equal to flap_warn")
@@ -624,6 +626,19 @@ def render_notifications(existing_text: Optional[str], payload: dict) -> str:
     hardware["asic_temp_critical"] = _notification_number(
         supplied.get("asic"), "thresholds.asic", 0, 250
     )
+    # The warning levels are not on this page. A critical level at or below
+    # one makes the Hardware page fall back to its defaults while the alerts
+    # use the stored value, so the two would disagree about the same reading.
+    for label, critical_key, warning_key in (
+        ("thresholds.cpu", "cpu_temp_critical", "cpu_temp_warning"),
+        ("thresholds.asic", "asic_temp_critical", "asic_temp_warning"),
+    ):
+        warning_level = hardware.get(warning_key)
+        if (isinstance(warning_level, (int, float)) and not isinstance(warning_level, bool)
+                and hardware[critical_key] <= warning_level):
+            raise SetupSafetyError(
+                f"{label} must be above the warning level ({warning_level:g})"
+            )
     system["disk_usage_critical"] = _notification_number(
         supplied.get("disk"), "thresholds.disk", 0, 100
     )

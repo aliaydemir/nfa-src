@@ -131,6 +131,17 @@ class UnchangedVlanSaveTest(vlan_update.UpdateVlanTest):
         self.assertEqual(profile["vlans"][610], {"description": "bmc", "l2vni": 100610, "vrf": "mgt",
                                                  "ip": "198.51.100.1/24"})
 
+    def test_first_vrr_vip_on_an_even_odd_pair_switches_the_state_on(self):
+        # The box was ticked already (from the pair): the VIP renders only
+        # with vrr.state on
+        vlan_id, fields = self.as_shown("PAIR_ONLY")
+        fields["vrr_vip"] = "192.0.2.1/29"
+        result = self.post("PAIR_ONLY", vlan_id, **fields)
+        self.assertTrue(result.get("success"), result)
+        profile = self.profiles()["PAIR_ONLY"]
+        self.assertEqual(profile["vrr"], {"state": True})
+        self.assertEqual(profile["vlans"][3200]["vrr_vip"], "192.0.2.1/29")
+
     def test_svi_without_a_vrf_key_moved_to_another_vrf_gets_the_key(self):
         vlan_id, fields = self.as_shown("PAIR_ONLY")
         fields["vrf"] = "mgt"

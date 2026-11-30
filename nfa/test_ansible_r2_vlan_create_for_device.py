@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "nfa"))
 
-from test_fabric_api_integrity import run_action  # noqa: E402
+from test_fabric_api_integrity import _heredoc_body, run_action  # noqa: E402
 from ruamel.yaml import YAML  # noqa: E402
 
 from test_ansible_vlan_create_validation import (  # noqa: E402
@@ -72,6 +72,9 @@ class CreateForDeviceTest(VlanInventoryTest):
         self.assertEqual(result["created_profiles"], ["R"])
 
 
+UNASSIGN_VLAN_BODY = _heredoc_body("unassign_vlan() {")
+
+
 class DeviceFileShapeTest(VlanInventoryTest):
     """A device file the assignment cannot work on refuses the creation as
     well; a vlan_templates key without a value is the empty list."""
@@ -91,6 +94,14 @@ class DeviceFileShapeTest(VlanInventoryTest):
         host = self.host("solo")
         self.assertEqual(host["vlan_templates"], ["VLAN_615"])
         self.assertEqual(host["other"], 1)
+
+    def test_unassign_on_a_vlan_templates_key_without_a_value_is_answered(self):
+        text = "lo_ip: 10.0.0.9/32\nvlan_templates:\n  # - OLD\n"
+        self.host_file("solo.yaml", text)
+        result = run_action(UNASSIGN_VLAN_BODY, {"device": "solo", "vlan": "VLAN_L2"}, self.ansible_dir)
+        self.assertIs(result.get("success"), False, result)
+        self.assertNotIn("TypeError", result.get("error", ""))
+        self.assertEqual((self.host_vars / "solo.yaml").read_text(), text)
 
     def test_device_file_that_is_not_a_mapping_refuses_create_and_assign(self):
         self.host_file("solo.yaml", "- a\n- b\n")

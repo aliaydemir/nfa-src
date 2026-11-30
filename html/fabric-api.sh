@@ -5601,7 +5601,7 @@ else:
     host_config = {}
 
 # Check if VLAN is in vlan_templates
-if 'vlan_templates' not in host_config or vlan not in host_config.get('vlan_templates', []):
+if not isinstance(host_config.get('vlan_templates'), list) or vlan not in host_config['vlan_templates']:
     print(json.dumps({'success': False, 'error': f'VLAN {vlan} not found in device config (may be inherited from group_vars)'}))
     sys.exit(0)
 
@@ -5842,6 +5842,9 @@ try:
         # What the Enable VRR box of both dialogs showed for this VLAN: it is
         # ticked from the VRR addresses, not from the profile vrr.state
         _shown_vrr = any(vlan_entry.get(key) for key in ('vrr_vip', 'even_ip', 'odd_ip'))
+        # A first VRR VIP on a VLAN whose box was already ticked (an even/odd
+        # pair alone): the role renders the VIP only with vrr.state on
+        _first_vip = bool(svi_enabled and vrr_enabled and vrr_vip) and not vlan_entry.get('vrr_vip')
         _keeps_svi = bool(svi_enabled and ((vrr_vip or even_ip or odd_ip) if vrr_enabled else gateway_ip))
         if _had_svi and not _keeps_svi and not l3_lock:
             # A device can also have the profile from a group_vars list
@@ -5920,14 +5923,15 @@ try:
         if l3_lock:
             pass
         else:
-            # Written only when the box was changed and the state differs: the
-            # role reads an absent vrr (or state) as off and yes/on as on. A
+            # Written only when this save changes it: the box is not as the
+            # dialog showed it, or the VLAN gets its first VRR VIP. The role
+            # reads an absent vrr (or state) as off and yes/on as on. A
             # profile that keeps VRR addresses while its state is off opens
             # with the box ticked; saving it as shown must not switch VRR on.
             _want_vrr = bool(vrr_enabled) if svi_enabled else False
             _cur_vrr = vrr_cfg.get('state') if hasattr(vrr_cfg, 'get') else None
             _cur_on = _cur_vrr is True or (isinstance(_cur_vrr, str) and _cur_vrr.strip().lower() in ('true', 'yes', 'on'))
-            if _want_vrr != _shown_vrr and _cur_on != _want_vrr:
+            if (_want_vrr != _shown_vrr or _first_vip) and _cur_on != _want_vrr:
                 if hasattr(vrr_cfg, 'get'):
                     vrr_cfg['state'] = _want_vrr
                 else:

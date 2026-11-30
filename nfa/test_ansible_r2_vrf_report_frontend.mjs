@@ -134,3 +134,37 @@ test('a reply without an added list counts as an add', async () => {
     const { alerts } = await assign(() => ({}));
     assert.deepEqual(alerts, ['VRF "oob" updated:\n+ Added to 2 device(s)\n- Removed from 0 device(s)']);
 });
+
+// ---- Remove / Delete VRF: what the server could not clean up ---------------------
+
+const removal = result => url => (url.includes('unassign-vrf') || url.includes('delete-vrf-global')) ? result
+    : url.includes('get-vrf-report') ? { success: true, vrfs: {}, device_count: 0 } : { success: true, bgp_profiles: {} };
+
+test('removing a VRF from a device shows the warning of the server', async () => {
+    const remove = async result => {
+        const { context, alerts } = load(removal(result));
+        vm.runInContext('removeVrfName = "green"; removeDeviceName = "leaf1";', context);
+        await context.confirmRemoveSingle();
+        return alerts[0];
+    };
+    assert.equal(await remove({ success: true, leaking_removed: true }),
+        'VRF "green" removed from leaf1\nLeaking references also cleaned up.');
+    assert.equal(await remove({ success: true, leaking_removed: false, leaking_cleanup_failed: true,
+        warning: 'leak cleanup failed: bgp_profiles.yaml: mapping values are not allowed here' }),
+        'VRF "green" removed from leaf1\n\nNote: leak cleanup failed: bgp_profiles.yaml: mapping values are not allowed here' +
+        '\nIf "green" is still listed under route_import.from_vrf of a BGP profile, remove it before you deploy.');
+    assert.equal(await remove({ success: true, leaking_removed: false,
+        warning: 'VRF is still defined in group_vars; leaking references were kept: group_vars/pod1/vrfs.yaml' }),
+        'VRF "green" removed from leaf1\n\nNote: VRF is still defined in group_vars; leaking references were kept: ' +
+        'group_vars/pod1/vrfs.yaml');
+});
+
+test('deleting a VRF shows the warning of the server', async () => {
+    const { context, alerts, element } = load(removal({ success: true, devices_updated: ['leaf1', 'leaf2'], leaking_removed: false,
+        warning: 'VRF is still defined in group_vars; leaking references were kept: group_vars/pod1/vrfs.yaml' }));
+    vm.runInContext('deletingVrfName = "green";', context);
+    element('delete-vrf-confirm-input').value = 'green';
+    await context.confirmDelete();
+    assert.equal(alerts[0], 'VRF "green" deleted successfully!\n\nRemoved from 2 device(s)\n\nNote: VRF is still defined in ' +
+        'group_vars; leaking references were kept: group_vars/pod1/vrfs.yaml');
+});

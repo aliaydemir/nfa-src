@@ -1166,6 +1166,10 @@
                     if (result.leaking_removed) {
                         msg += '\nLeaking references also cleaned up.';
                     }
+                    // What the server could not clean up or left in place on purpose
+                    if (result.warning) {
+                        msg += `\n\nNote: ${result.warning}`;
+                    }
                     alert(msg);
                     loadData();
                 } else {
@@ -1563,6 +1567,13 @@
                     let msg = `VRF "${vrfName}" removed from ${deviceName}`;
                     if (result.leaking_removed) {
                         msg += '\nLeaking references also cleaned up.';
+                    }
+                    // What the server could not clean up or left in place on purpose
+                    if (result.warning) {
+                        msg += `\n\nNote: ${result.warning}`;
+                        if (result.leaking_cleanup_failed) {
+                            msg += `\nIf "${vrfName}" is still listed under route_import.from_vrf of a BGP profile, remove it before you deploy.`;
+                        }
                     }
                     alert(msg);
                     loadData();

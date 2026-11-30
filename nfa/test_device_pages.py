@@ -4,6 +4,7 @@ wrong priority, configs served from the browser cache, and a column that did
 not sort. Each was reproduced on a Cumulus Linux 5.18 switch or read from the
 deployed files."""
 
+import json
 import re
 import unittest
 from pathlib import Path
@@ -73,6 +74,32 @@ class ConfigPagesTests(unittest.TestCase):
         self.assertIn("Collect Configs", DRIFT)
         self.assertIn(">Collect Configs<", CONFIGS)
 
+
+
+class BondListTests(unittest.TestCase):
+    """The bond list of the device page comes from "nv show interface bonds"."""
+
+    OUTPUT = (
+        "Interface  Admin Status  Oper Status  Mode  Mlag ID  Lacp-rate\n"
+        "---------  ------------  -----------  ----  -------  ---------\n"
+        "bond_fw01  up            up           lacp  1        fast\n"
+        "peerlink   up            up           lacp           fast\n"
+        "po1        down          down         lacp           fast\n"
+        "Error: something went wrong\n"
+    )
+
+    def test_a_bond_is_listed_whatever_it_is_called(self):
+        import subprocess
+        page = (ROOT / "html/device.html").read_text(encoding="utf-8")
+        pattern = re.search(r"const match = line\.match\((/\^\(\[A-Za-z\].*?/)\);", page).group(1)
+        script = (
+            "const out = %s; const bonds = [];"
+            "out.split('\\n').forEach(line => { const match = line.match(%s);"
+            " if (match) bonds.push(match[1]); }); console.log(bonds.join(','));"
+        ) % (json.dumps(self.OUTPUT), pattern)
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "bond_fw01,peerlink,po1")
 
 if __name__ == "__main__":
     unittest.main()

@@ -2679,8 +2679,10 @@
                     const bonds = [];
                     const lines = String(data.output || '').split('\n');
                     lines.forEach(line => {
-                        // Match bond interfaces (type column shows 'bond')
-                        const match = line.match(/^(bond\S+)\s+/);
+                        // Every data row of "nv show interface bonds" is a
+                        // bond, whatever it is called (peerlink, po1): the
+                        // second column is its admin status.
+                        const match = line.match(/^([A-Za-z][\w.-]*)\s+(?:up|down)\s/);
                         if (match) {
                             bonds.push(match[1]);
                         }
@@ -2888,7 +2890,7 @@
                     const interfaces = [];
                     
                     // Valid interface name patterns (vlan80, vlan80-v0, vlan4000_l3, etc.)
-                    const validPatterns = /^(swp\d+|swp\d+s\d+|vlan[a-zA-Z0-9_-]+|bond[a-zA-Z0-9_-]+|eth\d+|lo|mgmt|bridge|peerlink)$/;
+                    const validPatterns = /^(swp\d+|swp\d+s\d+|vlan[a-zA-Z0-9_-]+|bond[a-zA-Z0-9_-]+|eth\d+|lo|mgmt|bridge|br_[a-zA-Z0-9_-]+|vxlan\d+|peerlink(\.\d+)?)$/;
                     
                     for (const line of lines) {
                         // Skip header/separator/error lines

@@ -516,8 +516,12 @@ def _vc_assign_problems(_device, _host, _names, _profiles, _group_keys):
     # Why the profiles in _names cannot join the vlan_templates of _device:
     # the duplicate VLAN id and VRF reference asserts of preflight_asserts.yml
     # and the SVI address selection of svi_ports.j2. Empty list = assignable.
+    if not hasattr(_host, "get"):
+        return ["host_vars of {} is not a mapping; NFA cannot assign a VLAN to it".format(_device)]
     _out = []
     _cur = _host.get("vlan_templates")
+    if _cur is not None and not isinstance(_cur, list):
+        return ["vlan_templates of {} is not a list; NFA cannot assign a VLAN to it".format(_device)]
     _cur = [str(_x) for _x in _cur] if isinstance(_cur, list) else []
     _have = {}
     _vu = _host.get("vlan_unique")
@@ -627,8 +631,6 @@ def _vc_new_profile_problems(_ansible_dir, _yaml, _device, _name, _profiles):
             with open(_p, "r") as _cf:
                 _host = _yaml.load(_cf) or {}
             break
-    if not hasattr(_host, "get"):
-        _host = {}
     return _vc_assign_problems(str(_device), _host, [_name], _profiles,
                                _vc_group_keys(_ansible_dir, _yaml, ("vrfs", "vrr_ip", "mlag", "evpn_mh")))'
 # Shared in-use/rename scan helpers for the profile-mutating heredocs below:
@@ -4224,6 +4226,11 @@ try:
     # save without changes must not turn such a value into false.
     def _flag_on(_val):
         return _val is True or (isinstance(_val, str) and _val.strip().lower() in ('true', 'yes', 'on'))
+    # A peer-group flag as the dialog shows it and as the role reads it: on
+    # when the key holds a value, except the words Ansible reads as false
+    # (no, off) that this loader returns as text
+    def _group_flag_on(_val):
+        return bool(_val) and not (isinstance(_val, str) and _val.strip().lower() in ('false', 'no', 'off'))
     af = profile_entry.get('ipv4_unicast_af')
     af_exists = hasattr(af, 'get')
     if not af_exists:
@@ -4265,16 +4272,19 @@ try:
             existing_pg = {}
             profile_entry['peer_groups'] = existing_pg
         for pg_name, pg_val in peer_groups.items():
-            # Peer-group enable_evpn: false means "off" - existing data omits
-            # the key when EVPN is disabled, so remove instead of storing false.
-            if hasattr(pg_val, 'get') and pg_val.get('enable_evpn') is False:
-                pg_val.pop('enable_evpn', None)
-                cur = existing_pg.get(pg_name)
-                # Only a stored "on" is taken away: an explicit false that is
-                # already in the file means the same to the role and stays
-                if hasattr(cur, 'pop') and _flag_on(cur.get('enable_evpn')):
-                    cur.pop('enable_evpn', None)
+            # Peer-group enable_evpn from the form is the wanted on/off state.
+            # An unchanged state leaves the key as it is written (an explicit
+            # false, a yes); switching it off removes the key, since existing
+            # data omits it when EVPN is disabled.
             cur = existing_pg.get(pg_name)
+            if hasattr(pg_val, 'get') and 'enable_evpn' in pg_val:
+                _evpn_shown = _group_flag_on(cur.get('enable_evpn')) if hasattr(cur, 'get') else False
+                if bool(pg_val.get('enable_evpn')) == _evpn_shown:
+                    pg_val.pop('enable_evpn', None)
+                elif not pg_val.get('enable_evpn'):
+                    pg_val.pop('enable_evpn', None)
+                    if hasattr(cur, 'pop'):
+                        cur.pop('enable_evpn', None)
             # enable_bfd from the form is the wanted on/off state of an
             # existing group. BFD is on when bfd.profile is set (the role
             # prefers it) or enable_bfd is true; an unchanged state leaves the
@@ -4282,7 +4292,7 @@ try:
             if hasattr(cur, 'get') and hasattr(pg_val, 'get') and 'enable_bfd' in pg_val:
                 _bfd = cur.get('bfd')
                 _bfd_profile = _bfd.get('profile') if hasattr(_bfd, 'get') else None
-                _have_bfd = _bfd_profile is not None or bool(cur.get('enable_bfd'))
+                _have_bfd = _bfd_profile is not None or _group_flag_on(cur.get('enable_bfd'))
                 if bool(pg_val.get('enable_bfd')) == _have_bfd:
                     pg_val.pop('enable_bfd', None)
                 elif _bfd_profile is not None:
@@ -5491,8 +5501,9 @@ if _problems:
     print(json.dumps({'success': False, 'error': '; '.join(_problems)}))
     sys.exit(0)
 
-# Add VLANs to vlan_templates
-if 'vlan_templates' not in host_config:
+# Add VLANs to vlan_templates. A key without a value (every entry commented
+# out) is no templates for the role and the empty list here.
+if host_config.get('vlan_templates') is None:
     host_config['vlan_templates'] = []
 
 # Add new VLANs (avoid duplicates). A stored list is extended as a copy and
@@ -5828,6 +5839,9 @@ try:
         # The same question for the keys this form writes (vrf included): a
         # key the save does not change is not added to a VLAN that was an SVI
         _was_l3 = _had_svi or 'vrf' in vlan_entry
+        # What the Enable VRR box of both dialogs showed for this VLAN: it is
+        # ticked from the VRR addresses, not from the profile vrr.state
+        _shown_vrr = any(vlan_entry.get(key) for key in ('vrr_vip', 'even_ip', 'odd_ip'))
         _keeps_svi = bool(svi_enabled and ((vrr_vip or even_ip or odd_ip) if vrr_enabled else gateway_ip))
         if _had_svi and not _keeps_svi and not l3_lock:
             # A device can also have the profile from a group_vars list
@@ -5862,7 +5876,11 @@ try:
         if l3_lock:
             pass
         elif svi_enabled:
-            _yaml_set(vlan_entry, 'vrf', vrf)
+            # The VRF is written when it changes and for a VLAN that becomes
+            # an SVI (as create-vlan writes it): an SVI without a vrf key is in
+            # the default VRF for the role and is not given the key
+            if _vrf_moved or not _was_l3:
+                _yaml_set(vlan_entry, 'vrf', vrf)
             # ipv6: false only when this save makes an L2-only VLAN an SVI (as
             # create-vlan writes it); the role reads an absent key as off
             if not _was_l3 and 'ipv6' not in vlan_entry:
@@ -5902,12 +5920,14 @@ try:
         if l3_lock:
             pass
         else:
-            # Written only when the state changes: the role reads an absent
-            # vrr (or state) as off and yes/on as on
+            # Written only when the box was changed and the state differs: the
+            # role reads an absent vrr (or state) as off and yes/on as on. A
+            # profile that keeps VRR addresses while its state is off opens
+            # with the box ticked; saving it as shown must not switch VRR on.
             _want_vrr = bool(vrr_enabled) if svi_enabled else False
             _cur_vrr = vrr_cfg.get('state') if hasattr(vrr_cfg, 'get') else None
             _cur_on = _cur_vrr is True or (isinstance(_cur_vrr, str) and _cur_vrr.strip().lower() in ('true', 'yes', 'on'))
-            if _cur_on != _want_vrr:
+            if _want_vrr != _shown_vrr and _cur_on != _want_vrr:
                 if hasattr(vrr_cfg, 'get'):
                     vrr_cfg['state'] = _want_vrr
                 else:

@@ -10,8 +10,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "nfa"))
 
 from test_fabric_api_integrity import run_action  # noqa: E402
+from ruamel.yaml import YAML  # noqa: E402
+
 from test_ansible_vlan_create_validation import (  # noqa: E402
-    BULK_CREATE_VLANS_BODY, CREATE_VLAN_BODY, VlanInventoryTest)
+    ASSIGN_VLANS_BODY, BULK_CREATE_VLANS_BODY, CREATE_VLAN_BODY, VlanInventoryTest)
 
 
 class CreateForDeviceTest(VlanInventoryTest):
@@ -68,6 +70,55 @@ class CreateForDeviceTest(VlanInventoryTest):
         result = run_action(BULK_CREATE_VLANS_BODY, dict(request, device="solo"), self.ansible_dir)
         self.assertTrue(result.get("success"), result)
         self.assertEqual(result["created_profiles"], ["R"])
+
+
+class DeviceFileShapeTest(VlanInventoryTest):
+    """A device file the assignment cannot work on refuses the creation as
+    well; a vlan_templates key without a value is the empty list."""
+
+    L2 = {"vlan_id": 615, "description": "new", "svi_enabled": False}
+
+    def host_file(self, name, text):
+        (self.host_vars / name).write_text(text)
+
+    def test_vlan_templates_without_a_value_takes_the_vlan(self):
+        # Every entry commented out: the role reads no templates
+        self.host_file("solo.yaml", "lo_ip: 10.0.0.9/32\nvlan_templates:\n  # - OLD\nother: 1\n")
+        result = run_action(CREATE_VLAN_BODY, dict(self.L2, device="solo"), self.ansible_dir)
+        self.assertIs(result.get("success"), True, result)
+        result = run_action(ASSIGN_VLANS_BODY, {"device": "solo", "vlans": ["VLAN_615"]}, self.ansible_dir)
+        self.assertIs(result.get("success"), True, result)
+        host = self.host("solo")
+        self.assertEqual(host["vlan_templates"], ["VLAN_615"])
+        self.assertEqual(host["other"], 1)
+
+    def test_device_file_that_is_not_a_mapping_refuses_create_and_assign(self):
+        self.host_file("solo.yaml", "- a\n- b\n")
+        before = (self.vlan_file.read_bytes(), self.port_file.read_bytes())
+        for body, post in ((CREATE_VLAN_BODY, dict(self.L2, device="solo")),
+                           (BULK_CREATE_VLANS_BODY, {"start_id": 650, "end_id": 651, "profile_name": "R",
+                                                     "l2vni_offset": 100000, "device": "solo"})):
+            result = run_action(body, post, self.ansible_dir)
+            self.assertEqual(result, {"success": False, "error": "host_vars of solo is not a mapping; NFA cannot "
+                                                                  "assign a VLAN to it. Nothing was created."})
+            self.assertEqual((self.vlan_file.read_bytes(), self.port_file.read_bytes()), before)
+        result = run_action(ASSIGN_VLANS_BODY, {"device": "solo", "vlans": ["VLAN_L2"]}, self.ansible_dir)
+        self.assertEqual(result, {"success": False,
+                                  "error": "host_vars of solo is not a mapping; NFA cannot assign a VLAN to it"})
+        self.assertEqual((self.host_vars / "solo.yaml").read_text(), "- a\n- b\n")
+
+    def test_vlan_templates_that_is_not_a_list_refuses_create_and_assign(self):
+        text = "lo_ip: 10.0.0.9/32\nvlan_templates: VLAN_L2\n"
+        self.host_file("solo.yaml", text)
+        before = (self.vlan_file.read_bytes(), self.port_file.read_bytes())
+        result = run_action(CREATE_VLAN_BODY, dict(self.L2, device="solo"), self.ansible_dir)
+        self.assertEqual(result, {"success": False, "error": "vlan_templates of solo is not a list; NFA cannot "
+                                                              "assign a VLAN to it. Nothing was created."})
+        self.assertEqual((self.vlan_file.read_bytes(), self.port_file.read_bytes()), before)
+        result = run_action(ASSIGN_VLANS_BODY, {"device": "solo", "vlans": ["VLAN_GW"]}, self.ansible_dir)
+        self.assertEqual(result, {"success": False,
+                                  "error": "vlan_templates of solo is not a list; NFA cannot assign a VLAN to it"})
+        self.assertEqual((self.host_vars / "solo.yaml").read_text(), text)
 
 
 if __name__ == "__main__":

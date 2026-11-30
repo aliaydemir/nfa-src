@@ -295,9 +295,11 @@ class Ipv4EditsTest(UpdateVlanTest):
                            vrf="default", vrr_vip="", even_ip="192.0.2.4/29", odd_ip="192.0.2.5/29")
         self.assertTrue(result.get("success"), result)
         profile = self.profiles()["PAIR_ONLY"]
+        # Nothing is added either: an SVI without a vrf key is in the default
+        # VRF for the role, so the untouched form does not write the key
         self.assertEqual(profile["vlans"][3200], {
             "description": "pair", "l2vni": 103200, "even_ip": "192.0.2.4/29", "odd_ip": "192.0.2.5/29",
-            "ipv6": False, "vrf": "default"})
+            "ipv6": False})
 
     def test_multi_vlan_profile_is_rename_only(self):
         before = self.file.read_bytes()

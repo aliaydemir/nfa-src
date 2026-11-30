@@ -1685,6 +1685,14 @@ html += `
             return value === true || (typeof value === 'string' && /^(true|yes|on)$/i.test(value.trim()));
         }
 
+        // A peer-group flag (enable_evpn, enable_bfd) as the role reads it: on
+        // when the key holds a value, except the words Ansible reads as false
+        // (no, off), which the server returns as text. update-bgp-profile
+        // compares a save with this reading.
+        function bgpGroupFlagOn(value) {
+            return Boolean(value) && !(typeof value === 'string' && /^(false|no|off)$/i.test(value.trim()));
+        }
+
         function addPeerGroupEntry(containerId) {
             const container = document.getElementById(containerId);
             const entry = document.createElement('div');
@@ -1892,11 +1900,11 @@ html += `
                     </div>
                     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px;">
                         <label style="display: flex; align-items: center; gap: 8px; color: #ccc; font-size: 13px;">
-                            <input type="checkbox" class="pg-bfd" ${(bfdProfile !== null || pg.enable_bfd) ? 'checked' : ''} ${bfdProfile !== null ? 'disabled' : ''} style="width: 14px; height: 14px;">
+                            <input type="checkbox" class="pg-bfd" ${(bfdProfile !== null || bgpGroupFlagOn(pg.enable_bfd)) ? 'checked' : ''} ${bfdProfile !== null ? 'disabled' : ''} style="width: 14px; height: 14px;">
                             Enable BFD${bfdProfile !== null ? ` <span style="color: #888;" title="Set by bfd.profile in bgp_profiles.yaml; remove the bfd block there to disable BFD">(profile ${escapeHtml(bfdProfile)}, set in YAML)</span>` : ''}
                         </label>
                         <label style="display: flex; align-items: center; gap: 8px; color: #ccc; font-size: 13px;">
-                            <input type="checkbox" class="pg-evpn" ${pg.enable_evpn ? 'checked' : ''} style="width: 14px; height: 14px;">
+                            <input type="checkbox" class="pg-evpn" ${bgpGroupFlagOn(pg.enable_evpn) ? 'checked' : ''} style="width: 14px; height: 14px;">
                             Enable EVPN
                         </label>
                     </div>
@@ -2075,8 +2083,8 @@ html += `
                             </div>
                             ${pg.description ? `<div style="color: #888; font-size: 12px; margin-bottom: 10px;">${escapeHtml(pg.description)}</div>` : ''}
                             <div style="font-size: 12px; margin-bottom: 8px;">
-                                BFD: <strong>${peerGroupBfdProfile(pg) !== null ? 'Yes (profile ' + escapeHtml(peerGroupBfdProfile(pg)) + ')' : (pg.enable_bfd ? 'Yes' : 'No')}</strong> |
-                                EVPN: <strong>${pg.enable_evpn ? 'Yes' : 'No'}</strong>
+                                BFD: <strong>${peerGroupBfdProfile(pg) !== null ? 'Yes (profile ' + escapeHtml(peerGroupBfdProfile(pg)) + ')' : (bgpGroupFlagOn(pg.enable_bfd) ? 'Yes' : 'No')}</strong> |
+                                EVPN: <strong>${bgpGroupFlagOn(pg.enable_evpn) ? 'Yes' : 'No'}</strong>
                             </div>
                             ${peersHtml ? `<div style="margin-top: 10px;"><strong style="color: #888; font-size: 12px;">Peers:</strong><div style="margin-top: 5px;">${peersHtml}</div></div>` : ''}
                         </div>

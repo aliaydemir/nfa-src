@@ -1,10 +1,14 @@
 """Prepare an immutable Ansible port-bounce job from a persisted migration."""
+import ipaddress
 import json
 from pathlib import Path
 import re
 import sys
 
 import yaml
+
+UTC_STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+NO_RESULT = "no deploy result recorded for this run (unreachable or skipped)"
 
 
 # Ansible's async wrapper runs this on the switch independently of the
@@ -41,6 +45,92 @@ echo "Port bounce complete; ifup succeeded."
 '''
 
 
+def _peer_names(peers):
+    """Interface-name peers of a list- or mapping-form 'peers' value."""
+    names = []
+    for name in (peers if isinstance(peers, (dict, list)) else ()):
+        if not isinstance(name, str):
+            continue
+        try:
+            ipaddress.ip_address(name)
+        except ValueError:
+            names.append(name)
+    return names
+
+
+def fabric_ports(config, bgp_profiles):
+    """Ports of one host that never carry a sw_port_profile and are never bounced.
+
+    Returns {port: reason} for every interface the role renders as a BGP
+    unnumbered neighbor and for every mlag.peerlink_members entry. The peer
+    sources follow routing_configs.j2: vrfs.<vrf>.bgp.peers, the peer-groups of
+    the VRF's bgp_profile, and per-host peer_group_overrides that replace a
+    peer-group's peers. Peers named by an IP address are numbered neighbors,
+    not ports.
+    """
+    ports = {}
+    config = config if isinstance(config, dict) else {}
+    bgp_profiles = bgp_profiles if isinstance(bgp_profiles, dict) else {}
+    vrfs = config.get("vrfs")
+    for vrf_name, vrf in (vrfs.items() if isinstance(vrfs, dict) else ()):
+        bgp = vrf.get("bgp") if isinstance(vrf, dict) else None
+        if not isinstance(bgp, dict):
+            continue
+        names = _peer_names(bgp.get("peers"))
+        profile_name = bgp.get("bgp_profile")
+        profile = bgp_profiles.get(profile_name) if isinstance(profile_name, str) else None
+        groups = profile.get("peer_groups") if isinstance(profile, dict) else None
+        overrides = bgp.get("peer_group_overrides")
+        if not isinstance(overrides, dict):
+            overrides = config.get("bgp_peer_group_overrides")
+        if not isinstance(overrides, dict):
+            overrides = {}
+        for group_name, group in (groups.items() if isinstance(groups, dict) else ()):
+            override = overrides.get(group_name)
+            if isinstance(override, dict) and override.get("peers"):
+                names += _peer_names(override["peers"])
+            elif isinstance(group, dict):
+                names += _peer_names(group.get("peers"))
+        for name in names:
+            ports.setdefault(name, f"BGP unnumbered peer in vrf {vrf_name}")
+    mlag = config.get("mlag")
+    if isinstance(mlag, dict):
+        for name in _peer_names(mlag.get("peerlink_members")):
+            ports.setdefault(name, "MLAG peerlink member")
+    return ports
+
+
+# get-device reads bgp_profiles.yaml on every call, so the C loader is used
+# where PyYAML has it; it builds the same objects as safe_load.
+class _ProfilesLoader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
+    """Safe loader that builds a value with an application tag as plain data."""
+
+
+def _untagged(loader, _suffix, node):
+    # Ansible accepts tags PyYAML does not know (password: !vault | ...,
+    # !unsafe '...'). Only peer names are read from the file, so such a value
+    # must not make it unreadable. Tags under tag:yaml.org (python/object) do
+    # not start with '!' and stay refused; syntax errors still propagate.
+    if isinstance(node, yaml.ScalarNode):
+        return loader.construct_scalar(node)
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node, deep=True)
+    return loader.construct_mapping(node, deep=True)
+
+
+_ProfilesLoader.add_multi_constructor("!", _untagged)
+
+
+def load_bgp_profiles(root):
+    """bgp_profiles of inventory/group_vars/all/bgp_profiles.yaml; {} without the file."""
+    path = Path(root) / "inventory" / "group_vars" / "all" / "bgp_profiles.yaml"
+    if not path.exists():
+        return {}
+    data = yaml.load(path.read_text(), Loader=_ProfilesLoader) or {}
+    profiles = data.get("bgp_profiles") if isinstance(data, dict) else None
+    return profiles if isinstance(profiles, dict) else {}
+
+
 def prepare(root, plan_id, limit):
     root = Path(root)
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", plan_id):
@@ -52,6 +142,7 @@ def prepare(root, plan_id, limit):
     if not hosts or len(set(hosts)) != len(hosts):
         raise ValueError("No devices or duplicate devices in bounce request")
     port_map = {}
+    bgp_profiles = load_bgp_profiles(root)
     for host in hosts:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", host):
             raise ValueError("Invalid migration host")
@@ -62,12 +153,16 @@ def prepare(root, plan_id, limit):
         if not path.exists():
             path = path.with_suffix(".yml")
         config = yaml.safe_load(path.read_text()) or {}
+        fabric = fabric_ports(config, bgp_profiles)
         ports = []
         for entry in applied:
             section, port = entry.get("section"), entry.get("name")
             if section not in ("interfaces", "bonds") or not isinstance(port, str) or \
                     not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]*", port):
                 raise ValueError(f"Invalid migration port for {host}")
+            if port in fabric:
+                raise ValueError(f"{host}/{port} is a fabric port ({fabric[port]}) and must not be bounced; "
+                                 "deploy without the port bounce")
             current = (config.get(section) or {}).get(port)
             if not isinstance(current, dict) or \
                     (current.get("sw_port_profile") or "") != (entry.get("new") or ""):
@@ -104,7 +199,83 @@ def prepare(root, plan_id, limit):
     }]
 
 
+def deployed_hosts(root, hosts, since):
+    """Split hosts by the deploy result this run recorded for them.
+
+    The deploy playbook writes backups/<run>/<host>-result.json for every host
+    that gets past its reachability check, and backups/ keeps the results of
+    earlier runs. A host counts as deployed only when a result finished at or
+    after `since` (UTC, YYYY-MM-DDTHH:MM:SSZ) has status "applied". Returns
+    (applied, skipped) where skipped maps host -> reason.
+    """
+    applied, skipped = [], {}
+    for host in hosts:
+        latest = None
+        for path in (Path(root) / "backups").glob(f"*/{host}-result.json"):
+            try:
+                result = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if not isinstance(result, dict) or result.get("host") != host or \
+                    result.get("playbook") != "deploy":
+                continue
+            finished = result.get("finished_utc")
+            if not isinstance(finished, str) or not UTC_STAMP.fullmatch(finished) or finished < since:
+                continue
+            if latest is None or finished > latest["finished_utc"]:
+                latest = result
+        if latest is None:
+            skipped[host] = NO_RESULT
+        elif latest.get("status") != "applied":
+            skipped[host] = f"deploy result is {json.dumps(latest.get('status'))}"
+        else:
+            applied.append(host)
+    return applied, skipped
+
+
+def restrict(playbook_path, root, since):
+    """Narrow a prepared bounce playbook to the hosts this run deployed.
+
+    Returns 0 when every host was deployed and 11 when none was (file untouched
+    in both cases), 10 after dropping the hosts that were not, and 12 (file
+    untouched) when the run recorded no deploy result for any host. Ports
+    always come from the prepared snapshot, never from the plan or host_vars.
+    """
+    if not UTC_STAMP.fullmatch(since):
+        raise ValueError("Invalid deploy start time")
+    playbook_path = Path(playbook_path)
+    playbook = json.loads(playbook_path.read_text())
+    ports = playbook[0]["vars"]["nfa_bounce_ports"]
+    applied, skipped = deployed_hosts(root, playbook[0]["hosts"], since)
+    if skipped and not applied and all(reason == NO_RESULT for reason in skipped.values()):
+        # The deploy playbook belongs to the project. A run that reached no
+        # switch and a playbook that never writes result files look the same
+        # here, and in the second case the switches did get the new config, so
+        # "NOT DEPLOYED" would be a false statement.
+        print("Cannot tell which switches were deployed; no port was bounced: this run recorded no deploy "
+              f"result for {', '.join(skipped)} (backups/<run>/<host>-result.json). Either every switch was "
+              "unreachable or skipped, or the deploy playbook of this project does not write these result files.")
+        return 12
+    for host, reason in skipped.items():
+        print(f"NOT DEPLOYED: {host} - {reason}; ports not bounced: {' '.join(ports[host])}")
+    if not skipped:
+        return 0
+    if not applied:
+        return 11
+    playbook[0]["hosts"] = applied
+    playbook[0]["vars"]["nfa_bounce_ports"] = {host: ports[host] for host in applied}
+    playbook[1]["tasks"][0]["loop"] = applied
+    playbook_path.write_text(json.dumps(playbook))
+    return 10
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--applied-only"]:
+        try:
+            sys.exit(restrict(*sys.argv[2:]))
+        except Exception as exc:
+            print(f"Cannot tell which switches were deployed; no port was bounced: {exc}")
+            sys.exit(1)
     try:
         print(json.dumps(prepare(*sys.argv[1:])))
     except Exception as exc:

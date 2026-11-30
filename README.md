@@ -3423,12 +3423,31 @@ devices:
 5. Generate, Diff and Deploy through the configured Ansible playbooks, then
    verify live bridge VLAN/fabric-table state
 
-L3 interfaces, bond members, breakout parents and management interfaces are
-excluded from profile migration. Plans are saved for audit/rollback; rollback
-uses drift guards and reverses both migrations and first-time assignments.
+L3 interfaces, fabric uplinks, bond members, breakout parents and management
+interfaces are excluded from profile migration. A fabric uplink is a port the
+role renders as a BGP unnumbered neighbor (an interface-name peer in
+`vrfs.<vrf>.bgp.peers`, in a peer-group of the VRF's `bgp_profile` from
+`group_vars/all/bgp_profiles.yaml`, or in a per-host peer-group override) or
+an `mlag.peerlink_members` entry. Such ports are not offered in Assign mode,
+the server refuses to set a profile on them (removing one stays possible) and
+refuses the port bounce for a plan that contains one. Plans are saved for
+audit/rollback; rollback uses drift guards and reverses both migrations and
+first-time assignments. Selection patterns are stored server-side and shared
+by project administrators.
+
 An optional post-deploy bounce performs `ifdown`, waits seven seconds, then
-performs `ifup` only on the ports in the applied plan. Selection patterns are
-stored server-side and shared by project administrators.
+performs `ifup` only on the ports in the applied plan, and only on switches
+that the same Deploy run applied. The deploy playbook exits 0 when it skips an
+unreachable switch, so NFA reads the per-host result the playbook records:
+`backups/<run>/<host>-result.json` with `host`, `playbook: deploy`,
+`status: applied` and a `finished_utc` (UTC, `YYYY-MM-DDTHH:MM:SSZ`) that is
+not older than the start of the run. A switch without such a result is named
+on a `NOT DEPLOYED` line of the job log, its ports are not bounced and the job
+ends with exit code 3. If the run recorded no result for any selected switch,
+NFA cannot tell an unreachable fabric from a project whose deploy playbook does
+not write these files: the log says so, no port is bounced and the job also
+ends with exit code 3. Such a project gets no port bounce until its deploy
+playbook writes the result files.
 
 ### YAML Key Requirements
 

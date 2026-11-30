@@ -157,6 +157,13 @@ class FabricEditorLockTests(unittest.TestCase):
         executable.write_text(f'#!{sys.executable}\n' + '''
 import json, os, pathlib, sys, time
 if not sys.argv[1].endswith('.bounce.json'):
+    # The bounce only runs on switches with an applied deploy result of this
+    # run, so the fake deploy records one the way the deploy playbook does.
+    run = pathlib.Path('backups/run-1')
+    run.mkdir(parents=True)
+    (run / 'leaf1-result.json').write_text(json.dumps({
+        'host': 'leaf1', 'playbook': 'deploy', 'status': 'applied',
+        'finished_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}))
     sys.exit(0)
 snapshot = json.loads(pathlib.Path(sys.argv[1]).read_text())
 assert snapshot[0]['vars']['nfa_bounce_ports'] == {'leaf1': ['swp1']}

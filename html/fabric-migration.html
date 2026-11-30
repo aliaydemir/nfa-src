@@ -385,9 +385,9 @@
 <!-- ============ STEP 1 ============ -->
 <div class="step-section" id="step1">
     <div class="summary-grid">
-        <div class="summary-card card-total"><div class="card-value" id="c1-devices">0</div><div class="card-label">Devices selected</div></div>
+        <div class="summary-card card-total"><div class="card-value" id="c1-devices">0</div><div class="card-label" id="c1-devices-label">Devices selected</div></div>
         <div class="summary-card card-info"><div class="card-value" id="c1-ports">0</div><div class="card-label">Ports loaded</div></div>
-        <div class="summary-card card-success"><div class="card-value" id="c1-checked">0</div><div class="card-label">Ports selected</div></div>
+        <div class="summary-card card-success"><div class="card-value" id="c1-checked">0</div><div class="card-label" id="c1-checked-label">Ports selected</div></div>
         <div class="summary-card card-warning"><div class="card-value" id="c1-profiles">0</div><div class="card-label">Source profiles</div></div>
     </div>
 
@@ -448,7 +448,7 @@
     </div>
 
     <div class="step-foot">
-        <span class="foot-note"><b>Migrate</b> lists ports already carrying a <span class="mono">sw_port_profile</span>; <b>Assign</b> lists ports without one (first-time assignment). L3 ports, bond members and breakout parents are excluded.</span>
+        <span class="foot-note"><b>Migrate</b> lists ports already carrying a <span class="mono">sw_port_profile</span>; <b>Assign</b> lists ports without one (first-time assignment). L3 ports, fabric uplinks (BGP unnumbered peers, MLAG peerlink members), bond members and breakout parents are excluded.</span>
         <button class="btn btn-primary" onclick="goStep(2)">Next: Profile Mapping &rarr;</button>
     </div>
 </div>
@@ -631,7 +631,7 @@
     let mappings = {};          // source profile -> target profile ('' = no profile yet)
     let currentPlan = null;     // {name, changes:{dev:{interfaces:{},bonds:{}}}, entries:[...]}
     let appliedPlan = null;     // plan record after successful apply (or loaded plan)
-    let excludedCount = 0;      // L3 / bond members / breakout parents (never listed)
+    let excludedCount = 0;      // L3 / fabric uplinks / bond members / breakout parents (never listed)
     let mode = 'migrate';       // 'migrate' (has profile) | 'assign' (no profile yet)
     let serverPatterns = null;  // shared selection patterns from the server (null = defaults)
     let design = null;          // P2P enrichment: hostname -> Map(port alias -> design entry)
@@ -732,6 +732,7 @@
         design = null;
         designName = '';
         facetShapes = facetRacks = facetSUs = null;
+        facetExpanded.clear();
         facetRanges.pmin = facetRanges.pmax = facetRanges.omin = facetRanges.omax = '';
         portFilterRe = null;
 
@@ -851,10 +852,19 @@
     function peerShape(peer) { return peer ? peer.replace(/\d+/g, '#') : '(no description)'; }
     function firstNum(s) { const m = String(s || '').match(/\d+/); return m ? parseInt(m[0], 10) : null; }
 
+    // vrfs.<vrf>.bgp.peers is a list of peer names or a mapping keyed by the
+    // peer; any other value names no peer.
+    function bgpPeerNames(peers) {
+        if (Array.isArray(peers)) return peers.map(String);
+        if (peers && typeof peers === 'object') return Object.keys(peers);
+        return [];
+    }
+
     async function loadPorts() {
         const hosts = [...selectedDevices];
         if (!hosts.length) { showAlert('Select at least one device.', 'No Selection'); return; }
         showLoading(true, `Loading host_vars for ${hosts.length} device(s)...`);
+        let swapped = false;
         try {
             const results = await fetchPool(hosts, 8, async h => {
                 try {
@@ -862,62 +872,87 @@
                     return [h, await r.json()];
                 } catch (e) { return [h, { success: false, error: e.message }]; }
             });
-            portRows = [];
-            excludedCount = 0;
+            // Built apart from portRows: the row checkboxes on screen address
+            // portRows by position, so the list and the table change together.
+            const rows = [];
+            let excluded = 0;
             const failed = [];
             for (const [h, data] of results) {
                 if (!data.success) { failed.push(h); continue; }
+                const hostRows = [];
+                let hostExcluded = 0;
+                try {
+                    const cfgAll = data.config || {};
+                    // Not assignable: bond members, fabric uplinks, breakout parents
+                    const bondMembers = new Set();
+                    for (const bcfg of Object.values(cfgAll.bonds || {})) {
+                        if (!bcfg || typeof bcfg !== 'object') continue;
+                        for (const mName of (bcfg.bond_members || bcfg.members || [])) bondMembers.add(String(mName));
+                    }
+                    const bgpPeers = new Set();
+                    for (const vrf of Object.values(cfgAll.vrfs || {})) {
+                        for (const p of bgpPeerNames(((vrf || {}).bgp || {}).peers)) bgpPeers.add(p);
+                    }
+                    // Computed by the server, which also reads bgp_profiles: BGP
+                    // unnumbered peers and MLAG peerlink members, port -> reason
+                    const fabricPorts = data.fabric_ports || {};
+                    for (const section of ['interfaces', 'bonds']) {
+                        const node = cfgAll[section] || {};
+                        for (const [name, cfg] of Object.entries(node)) {
+                            if (!cfg || typeof cfg !== 'object') continue;
+                            let managed;
+                            if (typeof cfg.sw_port_profile === 'string' && cfg.sw_port_profile) {
+                                managed = true;
+                            } else if (cfg.ip || cfg.vrf ||
+                                       Object.prototype.hasOwnProperty.call(fabricPorts, name) ||
+                                       (section === 'interfaces' && (cfg.breakout ||
+                                            bondMembers.has(name) || bgpPeers.has(name) ||
+                                            /^(lo$|eth\d|mgmt)/.test(name)))) {
+                                hostExcluded++; // L3 / fabric uplink / member / breakout parent / mgmt: not profile material
+                                continue;
+                            } else {
+                                managed = false; // assignable: no profile yet
+                            }
+                            const t = peerOf(cfg.description || '');
+                            hostRows.push({ device: h, section, name, desc: cfg.description || '',
+                                            profile: managed ? cfg.sw_port_profile : '', managed,
+                                            checked: false, evidence: '',
+                                            peer: t.peer, shape: peerShape(t.peer),
+                                            peerNum: firstNum(t.peer), portNum: firstNum(name),
+                                            design: null });
+                        }
+                    }
+                } catch (e) {
+                    // host_vars in a shape the wizard cannot read: this device
+                    // contributes no row, the others still load
+                    failed.push(`${h} (unreadable host_vars: ${e.message})`);
+                    continue;
+                }
                 deviceData[h] = data;
                 if (data.port_profiles && Object.keys(data.port_profiles).length) portProfiles = data.port_profiles;
                 if (data.vlan_profiles && Object.keys(data.vlan_profiles).length) vlanProfilesData = data.vlan_profiles;
-                const cfgAll = data.config || {};
-                // Not assignable: bond members, BGP-unnumbered peer ports, breakout parents
-                const bondMembers = new Set();
-                for (const bcfg of Object.values(cfgAll.bonds || {})) {
-                    if (!bcfg || typeof bcfg !== 'object') continue;
-                    for (const mName of (bcfg.bond_members || bcfg.members || [])) bondMembers.add(String(mName));
-                }
-                const bgpPeers = new Set();
-                for (const vrf of Object.values(cfgAll.vrfs || {})) {
-                    for (const p of (((vrf || {}).bgp || {}).peers || [])) bgpPeers.add(String(p));
-                }
-                for (const section of ['interfaces', 'bonds']) {
-                    const node = cfgAll[section] || {};
-                    for (const [name, cfg] of Object.entries(node)) {
-                        if (!cfg || typeof cfg !== 'object') continue;
-                        let managed;
-                        if (typeof cfg.sw_port_profile === 'string' && cfg.sw_port_profile) {
-                            managed = true;
-                        } else if (cfg.ip || cfg.vrf ||
-                                   (section === 'interfaces' && (cfg.breakout ||
-                                        bondMembers.has(name) || bgpPeers.has(name) ||
-                                        /^(lo$|eth\d|mgmt)/.test(name)))) {
-                            excludedCount++; // L3 / member / breakout parent / mgmt: not profile material
-                            continue;
-                        } else {
-                            managed = false; // assignable: no profile yet
-                        }
-                        const t = peerOf(cfg.description || '');
-                        portRows.push({ device: h, section, name, desc: cfg.description || '',
-                                        profile: managed ? cfg.sw_port_profile : '', managed,
-                                        checked: false, evidence: '',
-                                        peer: t.peer, shape: peerShape(t.peer),
-                                        peerNum: firstNum(t.peer), portNum: firstNum(name),
-                                        design: null });
-                    }
-                }
+                rows.push(...hostRows);
+                excluded += hostExcluded;
             }
-            portRows.sort((a, b) => a.device.localeCompare(b.device) ||
+            rows.sort((a, b) => a.device.localeCompare(b.device) ||
                 a.name.localeCompare(b.name, undefined, { numeric: true }));
-            portRows.forEach((r, i) => { r.idx = i; });  // stable index for row checkboxes
+            rows.forEach((r, i) => { r.idx = i; });  // stable index for row checkboxes
+            portRows = rows;
+            excludedCount = excluded;
+            swapped = true;
             activeProfiles = null;
             facetShapes = facetRacks = facetSUs = null;
+            facetExpanded.clear();
             facetRanges.pmin = facetRanges.pmax = facetRanges.omin = facetRanges.omax = '';
+            renderPortTable();  // redrawn in the same step as the swap
             await loadDesignFacets(hosts);
             renderProfileChips();
             renderFacets();
             renderPortTable();
             if (failed.length) showAlert('Failed to load: ' + failed.join(', '), 'Partial Load');
+        } catch (e) {
+            showAlert('Load Ports failed: ' + ((e && e.message) || e) +
+                      (swapped ? '' : '. The port list was not changed.'), 'Load Failed');
         } finally {
             showLoading(false);
         }
@@ -972,6 +1007,7 @@
         mappings = {};
         activeProfiles = null;
         facetShapes = facetRacks = facetSUs = null;
+        facetExpanded.clear();
         $('mode-migrate').classList.toggle('on', mode === 'migrate');
         $('mode-assign').classList.toggle('on', mode === 'assign');
         renderProfileChips();
@@ -994,15 +1030,17 @@
     const designRackOf = r => (r.design && (r.design.peer_rack || r.design.rack)) || '(none)';
     const designSUOf = r => (r.design && r.design.su) ? 'SU' + r.design.su : '(none)';
 
+    const facetExpanded = new Set();  // facet keys whose full chip list is shown
     function facetChips(label, counts, activeSet, facetKey, max = 14) {
         if (counts.size < 2 && !activeSet) return '';
         let html = `<label>${label}:</label>`;
         const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1]);
-        for (const [v, n] of sorted.slice(0, max)) {
+        const limit = facetExpanded.has(facetKey) ? sorted.length : max;
+        for (const [v, n] of sorted.slice(0, limit)) {
             const on = !activeSet || activeSet.has(v);
             html += `<span class="chip ${on ? 'on' : ''}" data-facet="${facetKey}" data-value="${escapeHtml(v)}">${escapeHtml(v)} (${n})</span>`;
         }
-        if (sorted.length > max) html += `<span class="muted" style="font-size:11px;">+${sorted.length - max} more</span>`;
+        if (sorted.length > limit) html += `<span class="chip" data-facet-more="${facetKey}" title="Show every value so each one can be switched on or off">+${sorted.length - limit} more</span>`;
         return `<div class="filter-row">${html}</div>`;
     }
 
@@ -1678,7 +1716,7 @@
         if (otherCount) notes.push(mode === 'migrate'
             ? `${otherCount} port(s) without sw_port_profile are in Assign mode.`
             : `${otherCount} port(s) already carrying a profile are in Migrate mode.`);
-        if (excludedCount) notes.push(`${excludedCount} interface(s)/bond(s) excluded (L3 / bond members / breakout parents / mgmt).`);
+        if (excludedCount) notes.push(`${excludedCount} interface(s)/bond(s) excluded (L3 / fabric uplinks / bond members / breakout parents / mgmt).`);
         $('unmanaged-note').textContent = notes.join('  ');
         updateStep1Cards();
     }
@@ -1690,9 +1728,17 @@
 
     function updateStep1Cards() {
         $('c1-devices').textContent = selectedDevices.size;
+        // The search and the filters narrow what is listed, not what is selected
+        const q = ($('device-search').value || '').toLowerCase();
+        const hiddenDevices = q ? [...selectedDevices].filter(h => !h.toLowerCase().includes(q)).length : 0;
+        $('c1-devices-label').textContent = hiddenDevices
+            ? `Devices selected (${hiddenDevices} not shown by search)` : 'Devices selected';
         $('c1-ports').textContent = rowsOfMode().length;
         const checked = portRows.filter(r => r.checked);
         $('c1-checked').textContent = checked.length;
+        const hiddenChecked = checked.filter(r => !rowVisible(r)).length;
+        $('c1-checked-label').textContent = hiddenChecked
+            ? `Ports selected (${hiddenChecked} not shown by filters)` : 'Ports selected';
         $('c1-profiles').textContent = distinctProfiles(checked).size;
     }
 
@@ -1819,20 +1865,21 @@
     // ---------- Step 3: preview & apply ----------
     function computePlan() {
         const entries = [];
-        let unmapped = 0;
+        let unmapped = 0, hidden = 0;
         for (const r of portRows) {
             if (!r.checked) continue;
             const tgt = mappings[r.profile];
             if (!tgt || tgt === r.profile) { unmapped++; continue; }
             // old:'' = first-time assignment (drift guard: the port must still have NO profile)
             entries.push({ device: r.device, section: r.section, name: r.name, old: r.profile || '', new: tgt });
+            if (!rowVisible(r)) hidden++;  // selected under an earlier Step 1 filter
         }
         const changes = {};
         for (const e of entries) {
             changes[e.device] = changes[e.device] || { interfaces: {}, bonds: {} };
             changes[e.device][e.section][e.name] = { old: e.old, new: e.new };
         }
-        return { entries, changes, unmapped };
+        return { entries, changes, unmapped, hidden };
     }
 
     function buildPreview() {
@@ -1875,6 +1922,10 @@
             const ok = await confirmAsync(
                 `Write ${currentPlan.entries.length} port-profile change(s) into ${devs.length} host_vars file(s)?\n\n` +
                 devs.join('\n') +
+                (currentPlan.hidden
+                    ? `\n\nNote: ${currentPlan.hidden} of these ${currentPlan.entries.length} port(s) are not shown by the current Step 1 filters ` +
+                      `(they were selected under an earlier filter). Check the preview table before applying.`
+                    : '') +
                 `\n\nThis edits Ansible intent only - nothing touches the switches until you Deploy.`,
                 'Apply Change Plan');
             if (!ok) return;
@@ -1887,7 +1938,9 @@
             });
             const data = await resp.json();
             renderApplyResults(data, dryRun);
-            if (data.success && !dryRun) {
+            // A reply that applied nothing carries no plan: the plan of an
+            // earlier Apply stays the one to diff, deploy and roll back
+            if (data.success && !dryRun && data.total_applied > 0) {
                 appliedPlan = {
                     id: data.plan_id,
                     name: $('plan-name').value,
@@ -1934,6 +1987,11 @@
         } else if (!dryRun && data.total_applied > 0) {
             html += ` <span style="color:#ffb74d;">Plan record could not be saved (check ANSIBLE_DIR permissions); rollback stays available in this browser session only.</span>`;
         }
+        if (!dryRun && !data.total_applied) {
+            html += ' <b>Nothing was written to host_vars.</b>' + (appliedPlan
+                ? ` The earlier plan <span class="mono">${escapeHtml(appliedPlan.id || appliedPlan.name || '')}</span> stays active for Diff, Deploy and Rollback.`
+                : '');
+        }
         html += '<br>';
         for (const [dev, res] of Object.entries(data.results || {})) {
             html += `<span class="mono">${escapeHtml(dev)}</span>: ${res.applied} applied`;
@@ -1976,7 +2034,7 @@
         for (const line of stripAnsi(text).split('\n')) {
             let cls = '';
             if (/^(PLAY|TASK|PLAY RECAP)/.test(line)) cls = 'hdr';
-            else if (/failed=[1-9]|unreachable=[1-9]|^fatal|FAILED/.test(line)) cls = 'err';
+            else if (/failed=[1-9]|unreachable=[1-9]|^fatal|FAILED|^NOT DEPLOYED|^Deploy incomplete|^Cannot tell which switches/.test(line)) cls = 'err';
             else if (/^changed:|changed=[1-9]/.test(line)) cls = 'chg';
             else if (/^ok:|failed=0/.test(line)) cls = 'ok';
             termAppend(id, line, cls);
@@ -2096,8 +2154,13 @@
             termAppend('deploy-term', 'A saved migration plan is required for port bounce.', 'err');
             return;
         }
+        // Same set the bounce playbook is prepared for: every applied port of
+        // the plan on the deploy hosts, once per host
+        const bouncePorts = devs.reduce((sum, d) =>
+            sum + new Set((submittedPlan?.changes?.[d]?.applied || []).map(e => e.name)).size, 0);
         const ok = await confirmAsync(
-            `Deploy to ${devs.length} device(s)?\n\n${devs.join('\n')}\n\nThis will apply the new access VLANs on live switches!`,
+            `Deploy to ${devs.length} device(s)?\n\n${devs.join('\n')}\n\nThis will apply the new access VLANs on live switches!` +
+            (bounce ? `\n\nPort bounce is ON: after a successful deploy, ${bouncePorts} migrated port(s) on these device(s) are taken down (ifdown), held for 7 s and brought back up (ifup). Endpoints on those ports lose link during the bounce.` : ''),
             'Confirm Deploy');
         if (!ok) return;
         clearTerm('deploy-term');
@@ -2307,8 +2370,27 @@
                     }
                 }
             }
+            const notReverted = [];
+            for (const dev of Object.keys(inverse)) {
+                const res = (data.results || {})[dev] || {};
+                if (res.error) { notReverted.push(`${dev}: ${String(res.error).split('\n')[0]}`); continue; }
+                for (const s of (res.skipped || [])) notReverted.push(`${dev} ${s.name}: ${s.reason}`);
+            }
+            const missed = n - data.total_applied;
+            if (!data.total_applied) {
+                // Nothing to diff or deploy: the loaded plan stays in place
+                showAlert(`Nothing was reverted: none of the ${n} port(s) could be rolled back, host_vars is unchanged.\n\n` +
+                    notReverted.join('\n') + `\n\nThe plan stays loaded.`, 'Rollback Not Applied');
+                return;
+            }
             appliedPlan = newPlan;
-            showAlert(`Rollback written (${data.total_applied} changes, plan ${data.plan_id || 'n/a'}).\n\nNow run Diff + Deploy in Step 4 to push it to the switches.`, 'Rollback Applied');
+            if (missed > 0) {
+                showAlert(`Rollback written for ${data.total_applied} of ${n} port(s) (plan ${data.plan_id || 'n/a'}).\n\n` +
+                    `${missed} port(s) were NOT reverted:\n` + notReverted.join('\n') +
+                    `\n\nNow run Diff + Deploy in Step 4 to push the reverted ports to the switches.`, 'Rollback Partially Applied');
+            } else {
+                showAlert(`Rollback written (${data.total_applied} changes, plan ${data.plan_id || 'n/a'}).\n\nNow run Diff + Deploy in Step 4 to push it to the switches.`, 'Rollback Applied');
+            }
             goStep(4);
         } catch (e) {
             showAlert('Rollback failed: ' + e.message, 'Error');
@@ -2444,6 +2526,7 @@
         });
         $('facet-box').addEventListener('click', e => {
             const el = e.target.closest('.chip');
+            if (el && el.dataset.facetMore) { facetExpanded.add(el.dataset.facetMore); renderFacets(); return; }
             if (el && el.dataset.facet) toggleFacetChip(el.dataset.facet, el.dataset.value);
         });
         $('mapping-rows').addEventListener('change', e => {

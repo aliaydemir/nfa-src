@@ -523,6 +523,7 @@ start_ansible_job() {
     setsid bash -c '
         echo "$$" > "$5" 2>/dev/null
         cd "$1" || { echo "ERROR: cannot access ansible directory: $1" >> "$2"; echo 1 > "$3.tmp"; mv -f "$3.tmp" "$3"; exit 1; }
+        deploy_started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
         if [ -n "$4" ]; then
             ANSIBLE_FORCE_COLOR=true ansible-playbook "$6" -l "$4" >> "$2" 2>&1
         else
@@ -530,20 +531,36 @@ start_ansible_job() {
         fi
         rc=$?
         if [ "$rc" -eq 0 ] && [ -n "$7" ]; then
-            echo "=== PORT BOUNCE: remote recovery enabled ===" >> "$2"
-            ANSIBLE_FORCE_COLOR=true ansible-playbook "$7" -l "$4" >> "$2" 2>&1
-            rc=$?
-            if [ "$rc" -ne 0 ]; then
-                # An unreachable poll may leave a remote async task running.
-                # Keep the operation lock until its bounded recovery expires.
-                echo "Port bounce failed or could not be confirmed; waiting 240s for remote recovery before releasing the lock." >> "$2"
-                sleep 240
+            # The deploy playbook exits 0 when it skips an unreachable switch,
+            # so the bounce is limited to the switches whose deploy result of
+            # this run is "applied"; a skipped switch still runs the old config.
+            python3 "$8/migration_bounce.py" --applied-only "$7" "$1" "$deploy_started" >> "$2" 2>&1
+            selected=$?
+            if [ "$selected" -eq 0 ] || [ "$selected" -eq 10 ]; then
+                echo "=== PORT BOUNCE: remote recovery enabled ===" >> "$2"
+                ANSIBLE_FORCE_COLOR=true ansible-playbook "$7" -l "$4" >> "$2" 2>&1
+                rc=$?
+                if [ "$rc" -ne 0 ]; then
+                    # An unreachable poll may leave a remote async task running.
+                    # Keep the operation lock until its bounded recovery expires.
+                    echo "Port bounce failed or could not be confirmed; waiting 240s for remote recovery before releasing the lock." >> "$2"
+                    sleep 240
+                fi
+            fi
+            if [ "$selected" -ne 0 ]; then
+                # 12 (the run recorded no deploy result at all) and 1 (helper
+                # error) printed their own line: no switch is known to be undeployed.
+                if [ "$selected" -eq 10 ] || [ "$selected" -eq 11 ]; then
+                    echo "Deploy incomplete: the switches listed as NOT DEPLOYED above did not get the new config and their ports were not bounced. Run Deploy again once they are reachable." >> "$2"
+                fi
+                # A bounce failure keeps its own exit code
+                [ "$rc" -ne 0 ] || rc=3
             fi
         fi
         echo "$rc" > "$3.tmp"
         mv -f "$3.tmp" "$3"
         exit "$rc"
-    ' _ "$ANSIBLE_DIR" "$log_file" "$rc_file" "$limit" "$pid_file" "$playbook" "$bounce_file" </dev/null >/dev/null 2>&1 &
+    ' _ "$ANSIBLE_DIR" "$log_file" "$rc_file" "$limit" "$pid_file" "$playbook" "$bounce_file" "$NFA_DIR" </dev/null >/dev/null 2>&1 &
 
     json_response "{\"success\": true, \"started\": true, \"job_id\": \"$job_id\"}"
 }

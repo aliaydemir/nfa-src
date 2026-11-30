@@ -659,6 +659,25 @@ try:
             pp_config = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
             port_profiles = pp_config.get('sw_port_profiles', {})
     
+    # Ports the role renders as BGP unnumbered neighbors, and MLAG peerlink
+    # members. Fabric Migration does not offer them; migrate-port-profiles
+    # and the port bounce refuse them with the same helper. Informational
+    # here: a problem with it must not fail the pages that only read config.
+    fabric_port_map = {}
+    try:
+        sys.path.insert(0, os.environ.get('NFA_DIR', ''))
+        try:
+            from migration_bounce import fabric_ports, load_bgp_profiles
+        except ModuleNotFoundError:
+            from nfa.migration_bounce import fabric_ports, load_bgp_profiles
+        try:
+            fabric_bgp_profiles = load_bgp_profiles(ansible_dir)
+        except Exception:
+            fabric_bgp_profiles = {}  # host_vars peers and peerlink members still count
+        fabric_port_map = fabric_ports(config, fabric_bgp_profiles)
+    except Exception:
+        fabric_port_map = {}
+
     # Load VLAN profiles for VRF and IP resolution
     vlan_to_vrf = {}
     vlan_profiles_data = {}
@@ -718,6 +737,7 @@ try:
         'config': config,
         'device_info': device_info,
         'port_profiles': port_profiles,
+        'fabric_ports': fabric_port_map,
         'vlan_to_vrf': vlan_to_vrf,
         'vlan_profiles': vlan_profiles_data,
         'vxlan_int_mapping': vxlan_int_mapping
@@ -3724,6 +3744,18 @@ missing = sorted(t for t in targets if t not in profiles)
 if missing:
     fail('Target profiles not found in sw_port_profiles.yaml: ' + ', '.join(missing))
 
+# A fabric port (BGP unnumbered peer, MLAG peerlink member) never takes a
+# profile: the role would render it as a bridge port and keep the neighbor.
+sys.path.insert(0, os.environ.get('NFA_DIR', ''))
+try:
+    from migration_bounce import fabric_ports, load_bgp_profiles
+except ModuleNotFoundError:
+    from nfa.migration_bounce import fabric_ports, load_bgp_profiles
+try:
+    bgp_profiles = load_bgp_profiles(ansible_dir)
+except Exception as e:
+    fail(f'Cannot read bgp_profiles.yaml: {e}')
+
 writes = []
 results = {}
 plan_changes = {}
@@ -3770,6 +3802,15 @@ def drop_placeholder_comments(*nodes):
         except Exception:
             pass  # cosmetic cleanup only; never block the migration
 
+
+def skip_all(sections, reason):
+    # A device that cannot be edited skips every requested port, so the
+    # totals account for each port that was not written.
+    return [{'section': section, 'name': port, 'reason': reason}
+            for section in ('interfaces', 'bonds')
+            for port in (sections.get(section) or {})]
+
+
 for device, sections in changes.items():
     hv_file = os.path.join(inventory_base, 'host_vars', device + '.yaml')
     if not os.path.exists(hv_file):
@@ -3777,10 +3818,7 @@ for device, sections in changes.items():
         if os.path.exists(alt):
             hv_file = alt
     if not os.path.exists(hv_file):
-        skipped = []
-        for section in ('interfaces', 'bonds'):
-            for port in (sections.get(section) or {}):
-                skipped.append({'section': section, 'name': port, 'reason': 'host_vars file not found'})
+        skipped = skip_all(sections, 'host_vars file not found')
         total_skipped += len(skipped)
         results[device] = {'applied': 0, 'skipped': skipped, 'error': 'host_vars file not found'}
         continue
@@ -3789,14 +3827,19 @@ for device, sections in changes.items():
         with open(hv_file, 'r') as f:
             cfg = yaml.load(f) or {}
     except Exception as e:
-        results[device] = {'applied': 0, 'skipped': [], 'error': f'Cannot parse host_vars: {e}'}
+        skipped = skip_all(sections, 'host_vars could not be parsed')
+        total_skipped += len(skipped)
+        results[device] = {'applied': 0, 'skipped': skipped, 'error': f'Cannot parse host_vars: {e}'}
         continue
     if not hasattr(cfg, 'get'):
-        results[device] = {'applied': 0, 'skipped': [], 'error': 'host_vars top level is not a mapping'}
+        skipped = skip_all(sections, 'host_vars top level is not a mapping')
+        total_skipped += len(skipped)
+        results[device] = {'applied': 0, 'skipped': skipped, 'error': 'host_vars top level is not a mapping'}
         continue
 
     applied = []
     skipped = []
+    fabric = fabric_ports(cfg, bgp_profiles)
     for section in ('interfaces', 'bonds'):
         wanted = sections.get(section) or {}
         node = cfg.get(section) or {}
@@ -3806,6 +3849,12 @@ for device, sections in changes.items():
             entry = node.get(port) if hasattr(node, 'get') else None
             if not hasattr(entry, 'get'):
                 skipped.append({'section': section, 'name': port, 'reason': 'not found in host_vars'})
+                continue
+            # Removal stays allowed: it is the way to undo a profile that an
+            # earlier plan put on such a port.
+            if new and port in fabric:
+                skipped.append({'section': section, 'name': port,
+                                'reason': f'{fabric[port]}: fabric ports cannot carry a sw_port_profile'})
                 continue
             current = entry.get('sw_port_profile')
             # old '' = expect NO profile (first-time assignment drift guard);

@@ -1,0 +1,190 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+const source = fs.readFileSync(new URL('../html/fabric-migration.html', import.meta.url), 'utf8');
+function fragment(start, end) { return source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start))); }
+const DRIFT = 'current profile is C, expected B';
+
+// Runs applyPlan() / rollbackPlan() against queued migrate-port-profiles replies.
+function page(replies, globals = {}) {
+    const elements = {}, alerts = [], confirms = [], steps = [], posts = [];
+    const context = vm.createContext({
+        appliedPlan: null, currentPlan: null, portRows: [],
+        $: id => elements[id] || (elements[id] = {innerHTML: '', value: 'move', disabled: true, checked: false}),
+        escapeHtml: value => String(value == null ? '' : value),
+        fetch: async (url, options) => { posts.push(JSON.parse(options.body)); return {json: async () => replies.shift()}; },
+        confirmAsync: async message => { confirms.push(message); return true; },
+        showAlert: (message, title) => alerts.push({title, message}),
+        showLoading() {}, goStepRefresh() {}, buildPreview() {}, goStep: n => steps.push(n),
+        ...globals,
+    });
+    vm.runInContext(fragment('    async function applyPlan(dryRun)', '    // ---------- Step 4: generate'), context);
+    vm.runInContext(fragment('    function planDevices()', '    function buildDeployScope()'), context);
+    vm.runInContext(fragment('    async function rollbackPlan()', '    // ---------- Saved plans'), context);
+    return {context, elements, alerts, confirms, steps, posts};
+}
+const entry = (name, old = 'A', target = 'B') => ({device: 'leaf1', section: 'interfaces', name, old, new: target});
+const applied = (...names) => ({id: 'plan-1', name: 'move', changes: {leaf1: {applied: names.map(name => ({section: 'interfaces', name, old: 'A', new: 'B'}))}}});
+const skip = name => ({section: 'interfaces', name, reason: DRIFT});
+
+test('an Apply that writes nothing keeps the plan of the session', async () => {
+    const {context, elements} = page([
+        {success: true, plan_id: 'plan-1', total_applied: 1, total_skipped: 1, results: {leaf1: {applied: 1, skipped: [skip('swp2')]}}},
+        {success: true, plan_id: null, total_applied: 0, total_skipped: 1, results: {leaf1: {applied: 0, skipped: [skip('swp2')]}}},
+    ]);
+    context.currentPlan = {entries: [entry('swp1'), entry('swp2')], changes: {leaf1: {}}};
+    await context.applyPlan(false);
+    assert.equal(context.appliedPlan.id, 'plan-1');
+    assert.equal(elements['to-step4-btn'].disabled, false);
+    assert.equal(elements['rollback-btn'].disabled, false);
+    assert.doesNotMatch(elements['apply-results'].innerHTML, /Nothing was written/);
+    context.currentPlan = {entries: [entry('swp2')], changes: {leaf1: {}}};
+    await context.applyPlan(false);
+    assert.equal(context.appliedPlan.id, 'plan-1');
+    assert.deepEqual(Array.from(context.planDevices()), ['leaf1']);
+    assert.deepEqual(Array.from(context.appliedPlan.changes.leaf1.applied, e => e.name), ['swp1']);
+    const box = elements['apply-results'].innerHTML;
+    assert.match(box, /note-box warn/);
+    assert.match(box, /Nothing was written to host_vars\./);
+    assert.match(box, /The earlier plan <span class="mono">plan-1<\/span> stays active for Diff, Deploy and Rollback\./);
+});
+
+test('a first Apply that writes nothing leaves steps 4 and 5 closed', async () => {
+    const {context, elements} = page([
+        {success: true, plan_id: null, total_applied: 0, total_skipped: 1, results: {leaf1: {applied: 0, skipped: [skip('swp2')]}}},
+    ]);
+    context.currentPlan = {entries: [entry('swp2')], changes: {leaf1: {}}};
+    await context.applyPlan(false);
+    assert.equal(context.appliedPlan, null);
+    assert.equal(elements['to-step4-btn']?.disabled ?? true, true);
+    assert.equal(elements['rollback-btn']?.disabled ?? true, true);
+    assert.match(elements['apply-results'].innerHTML, /Nothing was written to host_vars\./);
+    assert.doesNotMatch(elements['apply-results'].innerHTML, /stays active/);
+});
+
+test('a dry run never claims that nothing was written', async () => {
+    const {context, elements} = page([
+        {success: true, dry_run: true, plan_id: null, total_applied: 0, total_skipped: 1, results: {leaf1: {applied: 0, skipped: [skip('swp2')]}}},
+    ]);
+    context.currentPlan = {entries: [entry('swp2')], changes: {leaf1: {}}};
+    await context.applyPlan(true);
+    assert.equal(context.appliedPlan, null);
+    assert.doesNotMatch(elements['apply-results'].innerHTML, /Nothing was written/);
+});
+
+test('rollback names every port it could not revert', async () => {
+    const {context, alerts, confirms, steps, posts} = page([
+        {success: true, plan_id: 'plan-2', total_applied: 1, total_skipped: 2,
+         results: {leaf1: {applied: 1, skipped: [skip('swp2'), skip('swp3')]}}},
+    ], {appliedPlan: applied('swp1', 'swp2', 'swp3')});
+    await context.rollbackPlan();
+    assert.match(confirms[0], /^Revert 3 port-profile change\(s\)\?/);
+    assert.deepEqual(posts[0].changes.leaf1.interfaces.swp1, {old: 'B', new: 'A'});
+    assert.equal(alerts.length, 1);
+    assert.equal(alerts[0].title, 'Rollback Partially Applied');
+    assert.equal(alerts[0].message,
+        'Rollback written for 1 of 3 port(s) (plan plan-2).\n\n' +
+        '2 port(s) were NOT reverted:\n' +
+        `leaf1 swp2: ${DRIFT}\nleaf1 swp3: ${DRIFT}\n\n` +
+        'Now run Diff + Deploy in Step 4 to push the reverted ports to the switches.');
+    assert.equal(context.appliedPlan.id, 'plan-2');
+    assert.deepEqual(Array.from(context.appliedPlan.changes.leaf1.applied, e => e.name), ['swp1']);
+    assert.deepEqual(steps, [4]);
+});
+
+test('rollback that reverts nothing keeps the plan and stays on the step', async () => {
+    const {context, alerts, steps} = page([
+        {success: true, plan_id: null, total_applied: 0, total_skipped: 2,
+         results: {leaf1: {applied: 0, skipped: [skip('swp1'), skip('swp2')]}}},
+    ], {appliedPlan: applied('swp1', 'swp2')});
+    await context.rollbackPlan();
+    assert.equal(alerts.length, 1);
+    assert.equal(alerts[0].title, 'Rollback Not Applied');
+    assert.equal(alerts[0].message,
+        'Nothing was reverted: none of the 2 port(s) could be rolled back, host_vars is unchanged.\n\n' +
+        `leaf1 swp1: ${DRIFT}\nleaf1 swp2: ${DRIFT}\n\nThe plan stays loaded.`);
+    assert.equal(context.appliedPlan.id, 'plan-1');
+    assert.deepEqual(Array.from(context.appliedPlan.changes.leaf1.applied, e => e.name), ['swp1', 'swp2']);
+    assert.deepEqual(steps, []);
+});
+
+test('rollback reports a device whose host_vars could not be edited once', async () => {
+    const plan = applied('swp1');
+    plan.changes.leaf2 = {applied: [{section: 'interfaces', name: 'swp7', old: 'A', new: 'B'}, {section: 'bonds', name: 'bond1', old: 'A', new: 'B'}]};
+    const {context, alerts} = page([
+        {success: true, plan_id: 'plan-2', total_applied: 1, total_skipped: 2, results: {
+            leaf1: {applied: 1, skipped: []},
+            leaf2: {applied: 0, error: 'Cannot parse host_vars: while parsing a flow mapping\n  in "/x/leaf2.yaml", line 1', skipped: [
+                {section: 'interfaces', name: 'swp7', reason: 'host_vars could not be parsed'},
+                {section: 'bonds', name: 'bond1', reason: 'host_vars could not be parsed'}]}}},
+    ], {appliedPlan: plan});
+    await context.rollbackPlan();
+    assert.equal(alerts[0].title, 'Rollback Partially Applied');
+    assert.equal(alerts[0].message,
+        'Rollback written for 1 of 3 port(s) (plan plan-2).\n\n2 port(s) were NOT reverted:\n' +
+        'leaf2: Cannot parse host_vars: while parsing a flow mapping\n\n' +
+        'Now run Diff + Deploy in Step 4 to push the reverted ports to the switches.');
+    assert.deepEqual(Array.from(context.planDevices()), ['leaf1']);
+});
+
+test('a complete rollback keeps its message', async () => {
+    const {context, alerts, steps} = page([
+        {success: true, plan_id: 'plan-2', total_applied: 2, total_skipped: 0, results: {leaf1: {applied: 2, skipped: []}}},
+    ], {appliedPlan: applied('swp1', 'swp2')});
+    await context.rollbackPlan();
+    assert.deepEqual(alerts, [{title: 'Rollback Applied', message:
+        'Rollback written (2 changes, plan plan-2).\n\nNow run Diff + Deploy in Step 4 to push it to the switches.'}]);
+    assert.equal(context.appliedPlan.id, 'plan-2');
+    assert.deepEqual(steps, [4]);
+});
+
+function deployConfirm(bounce) {
+    const confirms = [];
+    const context = vm.createContext({
+        appliedPlan: {id: 'plan-1', changes: {
+            leaf1: {applied: [{section: 'interfaces', name: 'swp1'}, {section: 'interfaces', name: 'swp2'}, {section: 'bonds', name: 'bond1'}]},
+            leaf2: {applied: [{section: 'interfaces', name: 'swp1'}]},
+            leaf3: {applied: []}}},
+        $: () => ({checked: bounce}), planDevices: () => ['leaf1', 'leaf2'],
+        confirmAsync: async message => { confirms.push(message); return false; },
+        clearTerm() {}, termAppend() {}, showLoading() {},
+        ansibleApiCall: async () => { throw new Error('deploy must not start'); },
+    });
+    vm.runInContext(fragment('    async function runDeploy()', '    // ---------- Step 5:'), context);
+    return context.runDeploy().then(() => confirms);
+}
+const DEPLOY = 'Deploy to 2 device(s)?\n\nleaf1\nleaf2\n\nThis will apply the new access VLANs on live switches!';
+
+test('deploy confirmation without bounce is unchanged', async () => {
+    assert.deepEqual(await deployConfirm(false), [DEPLOY]);
+});
+
+test('deploy confirmation names the bounce and its port count', async () => {
+    assert.deepEqual(await deployConfirm(true), [DEPLOY +
+        '\n\nPort bounce is ON: after a successful deploy, 4 migrated port(s) on these device(s) are taken down (ifdown), ' +
+        'held for 7 s and brought back up (ifup). Endpoints on those ports lose link during the bounce.']);
+});
+
+test('switches the deploy skipped are shown as errors and the job ends as failed', async () => {
+    const lines = [];
+    const context = vm.createContext({
+        termAppend: (id, text, cls) => lines.push([text, cls || '']),
+        fetch: async () => ({status: 200, json: async () => ({success: false, done: true, exit_code: 3, output:
+            'ok: [leaf1]\nNOT DEPLOYED: leaf2 - no deploy result recorded for this run (unreachable or skipped); ports not bounced: swp7\n' +
+            'Deploy incomplete: the switches listed as NOT DEPLOYED above did not get the new config and their ports were not bounced. Run Deploy again once they are reachable.\n' +
+            'Cannot tell which switches were deployed; no port was bounced: Invalid deploy start time'})}),
+        localStorage: {removeItem() {}}, DEPLOY_JOB_KEY: 'job', DEPLOY_POLL_MAX_ERRORS: 3, DEPLOY_POLL_INTERVAL: 1,
+        showLoading() {}, sleep: async () => {}, encodeURIComponent,
+    });
+    vm.runInContext(fragment('    function stripAnsi(', '    async function ansibleApiCall('), context);
+    vm.runInContext(fragment('    async function pollDeployStatus(', '    function resumeDeployJob('), context);
+    await context.pollDeployStatus('job-1');
+    const cls = Object.fromEntries(lines.map(([text, c]) => [text.split(/[:(;]/)[0].trim(), c]));
+    assert.equal(cls['ok'], 'ok');
+    assert.equal(cls['NOT DEPLOYED'], 'err');
+    assert.equal(cls['Deploy incomplete'], 'err');
+    assert.equal(cls['Cannot tell which switches were deployed'], 'err');
+    assert.deepEqual(lines.at(-1), ['Deploy finished (exit code 3).', 'err']);
+});

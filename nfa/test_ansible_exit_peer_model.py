@@ -6,7 +6,8 @@
   profile the VRF already uses. It never creates a profile, never changes a
   VRF's bgp_profile and never writes bgp_profiles.yaml.
 - delete/update-external-peer act where the peer is defined. A peer stored in
-  a profile that other device/VRFs use is refused without apply_to_shared.
+  a profile that other device/VRFs use is refused until the request names
+  each of them (confirmed_shared).
 - list-external-peers also lists host-level peers and tells which rows are
   one shared profile entry.
 - update-external-peer needs interface/local_ip only for a swpX.VLAN peer.
@@ -387,7 +388,8 @@ class DeleteExternalPeerTest(PeerModelCase):
         self.assertEqual(result.get("shared_with"), ["edge-b/svc"])
         self.assertEqual(self._bytes(), before)
 
-        result = self._delete("192.0.2.20", apply_to_shared=True)
+        # The confirmation names who it covers: the flag alone confirms nobody
+        result = self._delete("192.0.2.20", apply_to_shared=True, confirmed_shared=["edge-b/svc"])
         self.assertTrue(result.get("success"), result)
         self.assertEqual(result["message"],
                          "Deleted external peer 192.0.2.20 from BGP profile SHARED_BLEAF (edge-a/svc, edge-b/svc)")
@@ -411,7 +413,9 @@ class DeleteExternalPeerTest(PeerModelCase):
             self.assertIn("which is also used by: group_vars/leaf/vrfs.yaml (VRF svc). ", refused["error"])
         self.assertEqual(self._bytes(), before)
 
-        result = self._delete("192.0.2.20", apply_to_shared=True)
+        # The confirmation names who it covers: the flag alone confirms nobody
+        result = self._delete("192.0.2.20", apply_to_shared=True,
+                              confirmed_shared=["group_vars/leaf/vrfs.yaml (VRF svc)"])
         self.assertTrue(result.get("success"), result)
         self.assertEqual(result["message"], "Deleted external peer 192.0.2.20 from BGP profile SHARED_BLEAF "
                                             "(edge-a/svc, group_vars/leaf/vrfs.yaml (VRF svc))")
@@ -506,7 +510,9 @@ class UpdateExternalPeerTest(PeerModelCase):
         self.assertEqual(result.get("shared_with"), ["edge-b/svc"])
         self.assertEqual(self._bytes(), before)
 
-        result = self._update(original_peer="192.0.2.20", remote_peer="192.0.2.20", apply_to_shared=True)
+        # The confirmation names who it covers: the flag alone confirms nobody
+        result = self._update(original_peer="192.0.2.20", remote_peer="192.0.2.20", apply_to_shared=True,
+                              confirmed_shared=["edge-b/svc"])
         self.assertTrue(result.get("success"), result)
         peer = self._profiles()["SHARED_BLEAF"]["peer_groups"]["External"]["peers"]["192.0.2.20"]
         self.assertEqual(dict(peer), {"weight": 77})

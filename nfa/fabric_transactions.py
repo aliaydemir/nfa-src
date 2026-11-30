@@ -253,11 +253,35 @@ def recover(root):
     _sync_dir(root)
 
 
+def _require_loadable(text, destination):
+    """Refuse a document that YAML readers cannot read back.
+
+    ruamel writes an emptied mapping or list that still carries a comment as
+    {} / [] at column 0. Only the syntax is checked, with the parser Ansible
+    reads with: nothing is constructed, so a tagged scalar (!vault) needs no
+    constructor, and a save costs no second round-trip load.
+    """
+    import yaml
+    try:
+        for _ in yaml.parse(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
+            pass
+    except Exception as exc:
+        reason = getattr(exc, "problem", None) or type(exc).__name__
+        name = os.path.basename(str(destination))
+        raise ValueError(
+            f"Refusing to write {name}: the YAML generated for it cannot be read back ({reason}). "
+            "Nothing was changed. The usual cause is a comment or blank line directly under a key "
+            f"whose last entry this change removes: move or remove it in {name} and retry."
+        ) from exc
+
+
 def atomic_write_many(yaml, writes, root):
     serialized = []
     for data, destination in writes:
         stream = io.StringIO()
         yaml.dump(data, stream)
+        # Every document is checked before the first file is staged
+        _require_loadable(stream.getvalue(), destination)
         serialized.append((stream.getvalue().encode("utf-8"), destination))
     atomic_write_bytes(serialized, root)
 

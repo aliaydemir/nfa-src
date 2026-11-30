@@ -325,7 +325,9 @@ test('a share the list did not show is named by the backend and confirmed by del
 
 test('a refusal that is still a share after the confirmation is shown as an error', async () => {
     const p = harness(call => /external-peer$/.test(call.action) ? sharedRefusal('Saving changes the neighbor on all of them.') : anyReply(call));
-    p.context.openEditModal(row());
+    // The dialog named everyone the refusal names. A refusal that names
+    // somebody else is a question to confirm, not an error.
+    p.context.openEditModal(row({ shared_with: SHARED_WITH }));
     await p.context.savePeerEdit();
     assert.equal(p.posts('update-external-peer')[0].body.apply_to_shared, true);
     assert.equal(p.element('result-modal-title').textContent, 'Error');

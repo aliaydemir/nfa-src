@@ -3505,7 +3505,18 @@ Key conventions used by NFA:
   2. Add `fabric_exit: true` to any peer group with a custom name (e.g. `Juniper_Underlay`, `WAN_Peers`)
 - Profiles with `UNDERLAY` in the name — automatically excluded from user-facing lists
 - `ipv4_unicast_af.route_import.from_vrf` — used for inter-VRF route leaking management
-- The `fabric_exit` tag is ignored by Ansible — it only affects NFA's Fabric Exit UI
+- The `fabric_exit` key itself is ignored by Ansible (the role never reads it). NFA uses the mark (the tag or the
+  name `External`) in two places: the Fabric Exit page, for the peer groups it lists and the group a new peer joins,
+  and **Fabric Config**, which refuses to delete a subinterface while a Fabric Exit peer (listed in a marked group
+  of the VRF's `bgp_profile`, or saved in `host_vars` as a member of one) lies in that subinterface's subnet. Delete
+  the peer on the Fabric Exit page instead: that removes the peer and the subinterface together.
+- **Where Fabric Exit saves a peer** — **Add External Peer** writes the subinterface and the peer into the device's
+  `host_vars` only: `vrfs.<vrf>.bgp.peers.<address>` with `peer_group` set to the marked group of the VRF's
+  `bgp_profile`. The role renders that entry as a neighbor of the group. `bgp_profiles.yaml` is not written and the
+  VRF keeps its profile. A profile without a marked peer group is refused: name one of its peer groups `External`
+  or add `fabric_exit: true` to it first. Peers listed under a marked group in `bgp_profiles.yaml` (as in the
+  example above) are still shown and editable; such an entry belongs to every device and VRF that uses the profile,
+  so Save and Delete name the others and ask for confirmation.
 - **Fabric Exit interface lists** — in **Add External Peer** the parent
   interface list comes from the device's `host_vars` `interfaces` keys (`swpN`
   and breakout children `swpNsM`), not from the live switch. Breakout parents

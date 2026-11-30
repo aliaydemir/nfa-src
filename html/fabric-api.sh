@@ -724,6 +724,24 @@ def _vrf_autodiscovery_active(_host_data, _vrf, _profile_cfg):
                 continue
     return False
 
+def _plain_empty(_parent, _key):
+    # ruamel writes an emptied mapping or list that still carries a comment
+    # (a line above its first entry, a blank line or a comment after the key)
+    # as {} / [] at column 0, which no YAML parser reads back. The key stays,
+    # as a plain empty value; the comments that stood on it go with the last
+    # entry. A flow-style container that starts on the key line is written
+    # there whatever it holds, and the comment that ends that line also holds
+    # the comment lines after it, which belong to what follows: that one is
+    # left as it is.
+    _fa = getattr(_parent[_key], "fa", None)
+    _own = _parent.ca.items.get(_key) if hasattr(_parent, "ca") else None
+    # _own[3]: the lines between the key and a value that starts below them
+    if _fa is not None and _fa.flow_style() and not (_own and len(_own) > 3 and _own[3]):
+        return
+    _parent[_key] = [] if isinstance(_parent[_key], list) else {}
+    if hasattr(_parent, "ca"):
+        _parent.ca.items.pop(_key, None)
+
 def _find_leak_profiles(_profiles, _leak_from_vrf):
     # Deterministic route-leaking profile selection shared by create_vrf and
     # create_vrf_bulk: tenant = first profile importing FROM _leak_from_vrf;
@@ -7988,6 +8006,8 @@ try:
         # deleting a peer must not add neighbors
         if not _host_peers and not _vrf_autodiscovery_active(host_data, vrf, profiles.get(bgp_profile) if hasattr(profiles, 'get') else None):
             del _vrf_bgp['peers']
+        elif not _host_peers:
+            _plain_empty(_vrf_bgp, 'peers')
 
     if bgp_profile and not peer_removed:
         if bgp_profile in profiles:
@@ -8010,11 +8030,16 @@ try:
             if _found_pg_name:
                 # The entry belongs to the profile: every other device/VRF
                 # on that profile loses the neighbor too, so the caller has
-                # to confirm that. shared_with lets the page name them when
-                # its own list did not (a group_vars file, an unreadable row).
+                # to confirm each of them by name (confirmed_shared). The
+                # list a page holds can miss one (a group_vars file, a
+                # host_vars file its loader cannot read, a user added after
+                # it loaded): shared_with names them all for the next request.
                 _shared_names = _bgp_profile_other_users(os.path.join(ansible_dir, 'inventory'), yaml, bgp_profile, device, vrf)
-                if _shared_names and not data.get('apply_to_shared'):
-                    print(json.dumps({'success': False, 'shared': True, 'shared_with': _shared_names, 'error': f'Peer {remote_peer} is defined in BGP profile {bgp_profile} (peer group {_found_pg_name}), which is also used by: ' + ', '.join(_shared_names) + '. Deleting it removes the neighbor from all of them. Nothing was changed.'}))
+                _confirmed = data.get('confirmed_shared')
+                _confirmed = [str(_n) for _n in _confirmed] if isinstance(_confirmed, list) else []
+                _unnamed = [_n for _n in _shared_names if _n not in _confirmed]
+                if _unnamed:
+                    print(json.dumps({'success': False, 'shared': True, 'shared_with': _shared_names, 'error': f'Peer {remote_peer} is defined in BGP profile {bgp_profile} (peer group {_found_pg_name}), which is also used by: ' + ', '.join(_shared_names) + '. Deleting it removes the neighbor from all of them.' + (' Not named when this was confirmed: ' + ', '.join(_unnamed) + '.' if _confirmed else '') + ' Nothing was changed.'}))
                     sys.exit(0)
 
                 external_pg = peer_groups[_found_pg_name]
@@ -8028,6 +8053,11 @@ try:
                     if remote_peer in peers:
                         del peers[remote_peer]
                         peer_removed = True
+
+                # The emptied key stays: the role gives the 10.254.0.0/16
+                # neighbors it discovers to a peer group without a peers key
+                if peer_removed and not peers:
+                    _plain_empty(external_pg, 'peers')
                 
                 # Check if no peers left and profile is OVERLAY_BORDER_XX
                 remaining_peers = len(peers) if isinstance(peers, (list, dict)) else 0
@@ -8345,6 +8375,26 @@ try:
             print(json.dumps({'success': False, 'error': f'Peer {remote_peer} already exists in VRF {vrf} on {device}'}))
             sys.exit(0)
 
+    def _bfd_profile_guard(_g_name, _g_cfg):
+        # A peer group with bfd.profile has BFD on whatever enable_bfd says
+        # (the role renders bfd.profile first). True = enable_bfd of this
+        # group is not written; a request to switch BFD off is refused.
+        _g_bfd = _g_cfg.get('bfd') if hasattr(_g_cfg, 'get') else None
+        _g_profile = _g_bfd.get('profile') if hasattr(_g_bfd, 'get') else None
+        if _g_profile is None:
+            return False
+        if 'bfd_enabled' in data and not bfd_enabled:
+            print(json.dumps({'success': False, 'error': f'Peer group {_g_name} gets BFD from bfd.profile "{_g_profile}", which this page cannot switch off. Remove the bfd block of the peer group in bgp_profiles.yaml to disable BFD. Nothing was changed.'}))
+            sys.exit(0)
+        return True
+
+    def _bfd_stored(_g_cfg):
+        # enable_bfd of a peer group as Ansible and the list read it. ruamel
+        # loads YAML 1.2 here, where a plain no/off is text and so true for
+        # bool(). A quoted "no" is text for Ansible as well.
+        _g_val = _g_cfg.get('enable_bfd', False)
+        return bool(_g_val) and not (type(_g_val) is str and _g_val in ('no', 'No', 'NO', 'off', 'Off', 'OFF'))
+
     _host_level = _host_key is not None
     _bgp_dirty = not _host_level
     if _host_level:
@@ -8360,7 +8410,8 @@ try:
         _host_node = peers[_search_ip]
         _pg_name = (_host_node.get('peer_group') if hasattr(_host_node, 'get') else None) or _exit_peer_group(profile)
         _pg_config = peer_groups.get(_pg_name) if _pg_name is not None else None
-        if 'bfd_enabled' in data and hasattr(_pg_config, 'get') and bool(_pg_config.get('enable_bfd', False)) != bool(bfd_enabled):
+        _bfd_fixed = _bfd_profile_guard(_pg_name, _pg_config)
+        if 'bfd_enabled' in data and not _bfd_fixed and hasattr(_pg_config, 'get') and _bfd_stored(_pg_config) != bool(bfd_enabled):
             _pg_config['enable_bfd'] = bool(bfd_enabled)
             _bgp_dirty = True
     else:
@@ -8381,20 +8432,29 @@ try:
             print(json.dumps({'success': False, 'error': f'Peer {_search_ip} not found in any fabric_exit peer group of profile {bgp_profile}'}))
             sys.exit(0)
 
+        # Refused before the confirmation below, so nobody confirms a save
+        # that cannot be made
+        _bfd_fixed = _bfd_profile_guard(_found_pg_name, peer_groups[_found_pg_name])
+
         # The entry belongs to the profile: the edit reaches every other
-        # device/VRF on that profile too, so the caller has to confirm that.
-        # shared_with lets the page name them when its own list did not.
+        # device/VRF on that profile too, so the caller has to confirm each
+        # of them by name (confirmed_shared). The list a page holds can miss
+        # one: shared_with names them all for the next request.
         _shared_names = _bgp_profile_other_users(os.path.join(ansible_dir, 'inventory'), yaml, bgp_profile, device, vrf)
-        if _shared_names and not data.get('apply_to_shared'):
-            print(json.dumps({'success': False, 'shared': True, 'shared_with': _shared_names, 'error': f'Peer {_search_ip} is defined in BGP profile {bgp_profile} (peer group {_found_pg_name}), which is also used by: ' + ', '.join(_shared_names) + '. Saving changes the neighbor on all of them. Nothing was changed.'}))
+        _confirmed = data.get('confirmed_shared')
+        _confirmed = [str(_n) for _n in _confirmed] if isinstance(_confirmed, list) else []
+        _unnamed = [_n for _n in _shared_names if _n not in _confirmed]
+        if _unnamed:
+            print(json.dumps({'success': False, 'shared': True, 'shared_with': _shared_names, 'error': f'Peer {_search_ip} is defined in BGP profile {bgp_profile} (peer group {_found_pg_name}), which is also used by: ' + ', '.join(_shared_names) + '. Saving changes the neighbor on all of them.' + (' Not named when this was confirmed: ' + ', '.join(_unnamed) + '.' if _confirmed else '') + ' Nothing was changed.'}))
             sys.exit(0)
 
         external_pg = peer_groups[_found_pg_name]
 
-        # Update BFD setting for the peer group only when the request submitted
-        # it: enable_bfd is group-level in a shared bgp_profiles.yaml, so a
-        # caller that omits bfd_enabled must not flip BFD for every peer
-        if 'bfd_enabled' in data:
+        # enable_bfd is group-level in a shared bgp_profiles.yaml and is
+        # written only when the request changes it. The dialog preselects
+        # the state of the group, so a save that did not touch BFD leaves the
+        # keys of the group alone, as does a caller that omits bfd_enabled.
+        if 'bfd_enabled' in data and not _bfd_fixed and _bfd_stored(external_pg) != bool(bfd_enabled):
             external_pg['enable_bfd'] = bool(bfd_enabled)
 
         # Update peer
@@ -8582,6 +8642,14 @@ try:
             bgp_data = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
             bgp_profiles = bgp_data.get('bgp_profiles', {})
     
+    def _pg_bfd_on(pg_config):
+        # BFD as the role renders it: bfd.profile, when set, comes before
+        # enable_bfd (the rule update-bgp-profile and the VRF Report follow)
+        bfd = pg_config.get('bfd')
+        if isinstance(bfd, dict) and bfd.get('profile') is not None:
+            return True
+        return bool(pg_config.get('enable_bfd', False))
+
     # Find profiles with fabric_exit peer groups (fabric_exit: true tag or name == 'External')
     for profile_name, profile_config in bgp_profiles.items():
         peer_groups = profile_config.get('peer_groups', {})
@@ -8590,7 +8658,7 @@ try:
                 continue
             exit_groups.setdefault(profile_name, {})[pg_name] = {
                 'pg_name': pg_name,
-                'bfd_enabled': pg_config.get('enable_bfd', False),
+                'bfd_enabled': _pg_bfd_on(pg_config),
                 'update_source': pg_config.get('update_source', '')
             }
             
@@ -8627,7 +8695,7 @@ try:
                 profiles_with_external[profile_name].append({
                     'pg_name': pg_name,
                     'peers': peers_with_info,
-                    'bfd_enabled': pg_config.get('enable_bfd', False),
+                    'bfd_enabled': _pg_bfd_on(pg_config),
                     'description': pg_config.get('description', ''),
                     'update_source': pg_config.get('update_source', '')
                 })

@@ -481,6 +481,8 @@
         </div>
     </div>
     
+    <div id="list-warning" style="display: none; color: #ffb74d; font-size: 12px; padding: 8px 12px; margin-bottom: 10px; background: rgba(255, 152, 0, 0.1); border-left: 3px solid #ff9800; border-radius: 4px;"></div>
+
     <!-- Data Table -->
     <div class="table-container">
         <table class="data-table">
@@ -614,6 +616,7 @@
                 <button class="modal-close" onclick="closeModal('add-peer-modal')">&times;</button>
             </div>
             <div class="modal-body">
+                <div class="form-hint" id="add-device-warning" style="display: none; color: #ff9800; margin-bottom: 12px; padding: 8px; background: rgba(255, 152, 0, 0.1); border-radius: 4px;"></div>
                 <div class="form-group">
                     <label>Device</label>
                     <select id="add-device" onchange="onAddDeviceChange()">
@@ -723,9 +726,10 @@
                 <p style="color: #ffb74d; font-family: monospace; font-size: 16px; margin-bottom: 10px;" id="delete-peer-ip"></p>
                 <p style="color: #888; font-size: 12px;">Device: <span id="delete-peer-device" style="color: #4fc3f7;"></span></p>
                 <p style="color: #888; font-size: 12px;">Interface: <span id="delete-peer-interface" style="color: #81c784;"></span></p>
-                <p style="color: #ff9800; font-size: 12px; margin-top: 15px; padding: 10px; background: rgba(255, 152, 0, 0.1); border-radius: 4px;">
+                <p style="color: #ff9800; font-size: 12px; margin-top: 15px; padding: 10px; background: rgba(255, 152, 0, 0.1); border-radius: 4px;" id="delete-subif-note">
                     This will also remove the associated subinterface
                 </p>
+                <p style="display: none; color: #ff9800; font-size: 12px; margin-top: 10px; padding: 10px; background: rgba(255, 152, 0, 0.1); border-radius: 4px;" id="delete-left-subif-warning"></p>
                 <p style="display: none; color: #ff9800; font-size: 12px; margin-top: 10px; padding: 10px; background: rgba(255, 152, 0, 0.1); border-radius: 4px;" id="delete-shared-warning"></p>
             </div>
             <div class="modal-footer" style="justify-content: center; gap: 15px;">
@@ -855,6 +859,14 @@
             loadExternalPeers();
         });
         
+        // The lists skip a host_vars file they cannot parse: say which, and
+        // what is missing because of it. textContent: the text holds file names.
+        function showListWarning(id, warning, consequence) {
+            const box = document.getElementById(id);
+            box.textContent = warning ? `${warning}. ${consequence}` : '';
+            box.style.display = warning ? 'block' : 'none';
+        }
+
         async function loadExternalPeers() {
             try {
                 // Load external peers
@@ -862,6 +874,7 @@
                 const data = await response.json();
                 
                 bgpProfilesLoaded = !!data.success;
+                showListWarning('list-warning', data.success ? data.warning : '', 'External peers of these devices are not shown and the counts above are incomplete.');
                 if (data.success) {
                     allPeers = data.peers || [];
                     allDevices = data.devices || [];
@@ -882,6 +895,7 @@
                 if (vtepData.success && vtepData.devices) {
                     allLeafDevices = vtepData.devices;
                 }
+                showListWarning('add-device-warning', vtepData.success ? vtepData.warning : '', 'These devices cannot be selected until the file is fixed.');
             } catch (e) {
                 showError('Error loading data: ' + e.message);
             }
@@ -1035,7 +1049,8 @@
         let editPeerSharedWith = [];  // Other device/VRF rows that are the same profile-level entry as the peer in the edit dialog
         
         // Name the other users of the profile in the edit dialog; while they
-        // are named, Save and Delete carry the confirmation (apply_to_shared)
+        // are named, Save and Delete carry the confirmation with those names
+        // (confirmed_shared)
         function setEditSharedWith(profile, sharedWith) {
             editPeerSharedWith = sharedWith;
             const sharedWarning = document.getElementById('edit-shared-warning');
@@ -1046,10 +1061,19 @@
         }
 
         // The backend counts every inventory file that uses the profile
-        // (group_vars too, and host_vars the list could not read), so it can
-        // refuse a peer the list did not mark as shared. Its reply names them.
+        // (group_vars too, host_vars the list could not read, users added
+        // since the page loaded) and refuses while one of them was not named
+        // in the request. Its reply names them all. A refusal that names
+        // nobody new is not a question to confirm.
         function unconfirmedShare(result, sent) {
-            return !!result.shared && !sent.apply_to_shared && Array.isArray(result.shared_with) && result.shared_with.length > 0;
+            const confirmed = Array.isArray(sent.confirmed_shared) ? sent.confirmed_shared : [];
+            return !!result.shared && Array.isArray(result.shared_with) && result.shared_with.some(name => !confirmed.includes(name));
+        }
+
+        // Only a swpX.VLAN subinterface is rewritten on save (the backend's
+        // is_subif); lo, a routed port and a blank interface are display only
+        function isManagedSubinterface(name) {
+            return /^[^.]+\.\d+$/.test(name || '');
         }
 
         function openEditModal(peer) {
@@ -1062,12 +1086,16 @@
             setEditSharedWith(peer.bgp_profile, (peer.source === 'profile' && Array.isArray(peer.shared_with)) ? peer.shared_with : []);
 
             // A peer reached over an interface this page does not manage (an
-            // SVI, for example) has no subinterface or local IP to edit
-            const unmanaged = !peer.interface;
+            // SVI, lo or a routed port) has no subinterface or local IP to edit
+            const unmanaged = !isManagedSubinterface(peer.interface);
             document.getElementById('edit-local-ip').readOnly = unmanaged;
-            document.getElementById('edit-interface-hint').textContent = unmanaged
-                ? 'This peer does not use a subinterface managed on this page (for example an SVI). Only its BGP settings are saved.'
-                : 'Subinterface for this external connection';
+            let interfaceHint = 'Subinterface for this external connection';
+            if (!peer.interface) {
+                interfaceHint = 'This peer does not use a subinterface managed on this page (for example an SVI). Only its BGP settings are saved.';
+            } else if (unmanaged) {
+                interfaceHint = `This peer uses ${peer.interface}, which is not a subinterface managed on this page. Only its BGP settings are saved; the Local IP is shown for reference.`;
+            }
+            document.getElementById('edit-interface-hint').textContent = interfaceHint;
 
             document.getElementById('edit-device').value = peer.device;
             document.getElementById('edit-vrf').value = peer.vrf;
@@ -1288,6 +1316,22 @@
                 : 'This VRF has no BGP profile. Assign a BGP profile to the VRF, then add the peer.';
         }
 
+        // Reads again which profiles have an external peer group: the copy
+        // from page load is stale once a profile was edited elsewhere.
+        // false = the list could not be read, bgpProfiles stays as it was
+        async function refreshBgpProfiles() {
+            try {
+                const response = await fetch('/fabric-api.sh?action=list-external-peers');
+                const data = await response.json();
+                if (!data.success) return false;
+                bgpProfiles = data.bgp_profiles || {};
+                bgpProfilesLoaded = true;
+                return true;
+            } catch (e) {
+                return false;
+            }
+        }
+
         // The VRF keeps its BGP profile: the peer is saved in the device's
         // host_vars as a member of the profile's external peer group
         function onAddVrfChange() {
@@ -1319,7 +1363,10 @@
 
             const rp = validateRemotePeer(document.getElementById('edit-remote-peer').value);
             if (!rp.ok) { showResult(false, 'Invalid Input', rp.error); return; }
-            let localIpVal = document.getElementById('edit-local-ip').value.trim();
+            // The Local IP of a peer without a managed subinterface is display
+            // only (it can be an interface name such as lo): not validated, not sent
+            const managed = isManagedSubinterface(document.getElementById('edit-interface').value);
+            let localIpVal = managed ? document.getElementById('edit-local-ip').value.trim() : '';
             if (localIpVal) {
                 const li = normalizeLocalIp(localIpVal);
                 if (!li.ok) { showResult(false, 'Invalid Input', li.error); return; }
@@ -1342,7 +1389,10 @@
                 bfd_enabled: document.getElementById('edit-bfd').value === 'true'
             };
             // The dialog named the other device/VRF rows this profile-level peer is shared with
-            if (editPeerSharedWith.length) data.apply_to_shared = true;
+            if (editPeerSharedWith.length) {
+                data.apply_to_shared = true;
+                data.confirmed_shared = editPeerSharedWith.slice();
+            }
 
             const saveBtn = document.getElementById('edit-save-btn');
             saveBtn.disabled = true;
@@ -1383,6 +1433,30 @@
                 interface: document.getElementById('edit-original-interface').value
             };
             setDeleteSharedWith(editPeerSharedWith, '');
+
+            // Only the subinterface of the row being deleted is removed. Another
+            // row of the same profile-level entry can hold a subinterface on
+            // the link to this peer: the confirmation names it, because it stays.
+            const ownsSubif = pendingDeletePeer.interface.includes('.');
+            document.getElementById('delete-subif-note').style.display = ownsSubif ? 'block' : 'none';
+            const own = allPeers.find(p => p.source === 'profile' && p.device === pendingDeletePeer.device &&
+                p.vrf === pendingDeletePeer.vrf && p.remote_peer === pendingDeletePeer.remote_peer);
+            const kept = own ? allPeers.filter(p => p !== own && p.source === 'profile' && p.bgp_profile === own.bgp_profile &&
+                p.peer_group === own.peer_group && p.remote_peer === own.remote_peer && (p.interface || '').includes('.')) : [];
+            const keptNames = kept.map(p => `subinterface ${p.interface} on ${p.device} (VRF ${p.vrf})`).join(', ');
+            let keptText = '';
+            if (kept.length) {
+                const one = kept.length === 1;
+                // Deleting from the row that holds it removes it with the peer,
+                // unless this row has a subinterface too or several stay
+                const advice = (one && !ownsSubif)
+                    ? `Cancel and delete the peer from the ${kept[0].device} / ${kept[0].vrf} row to remove it with the peer, or delete it afterwards in Fabric Config.`
+                    : `Delete ${one ? 'it' : 'them'} afterwards in Fabric Config.`;
+                keptText = `Not removed: ${keptNames}. ${one ? 'It is on the link' : 'They are on links'} to this peer, and only the subinterface of the row being deleted is removed. ${advice}`;
+            }
+            const keptWarning = document.getElementById('delete-left-subif-warning');
+            keptWarning.textContent = keptText;
+            keptWarning.style.display = keptText ? 'block' : 'none';
             
             // Populate delete modal
             document.getElementById('delete-peer-ip').textContent = pendingDeletePeer.remote_peer;
@@ -1395,9 +1469,12 @@
         }
         
         // Name the other users of the profile in the delete confirmation;
-        // while they are named, the delete carries apply_to_shared
+        // while they are named, the delete carries those names (confirmed_shared)
         function setDeleteSharedWith(sharedWith, note) {
-            if (sharedWith.length) pendingDeletePeer.apply_to_shared = true;
+            if (sharedWith.length) {
+                pendingDeletePeer.apply_to_shared = true;
+                pendingDeletePeer.confirmed_shared = sharedWith.slice();
+            }
             const deleteSharedWarning = document.getElementById('delete-shared-warning');
             deleteSharedWarning.textContent = sharedWith.length
                 ? `This peer is defined in a shared BGP profile. It is also removed from: ${sharedWith.join(', ')}${note}`
@@ -1466,8 +1543,26 @@
             // profile list did not load, the backend makes this check.
             const vrfSelect = document.getElementById('add-vrf');
             const selectedOption = vrfSelect.options[vrfSelect.selectedIndex];
-            if (!selectedOption || selectedOption.dataset.hasExternal === 'false') {
-                showResult(false, 'Cannot Add Peer', noExitGroupHint((selectedOption && selectedOption.dataset.profile) || ''));
+            const profile = (selectedOption && selectedOption.dataset.profile) || '';
+            let hasExternal = selectedOption ? selectedOption.dataset.hasExternal : 'false';
+            if (profile && hasExternal === 'false') {
+                // The option holds what the profile list said when the page
+                // loaded, and the hint tells the user to add the group: read
+                // the list again before refusing. When it cannot be read the
+                // request is sent and the backend decides.
+                const addBtn = document.getElementById('add-save-btn');
+                addBtn.disabled = true;
+                try {
+                    hasExternal = (await refreshBgpProfiles()) ? String(!!bgpProfiles[profile]?.has_external) : '';
+                } finally {
+                    addBtn.disabled = false;
+                }
+                if (hasExternal === 'true') {
+                    document.getElementById('add-profile-hint').textContent = `The peer is saved on this device only (host_vars), in peer group ${bgpProfiles[profile].peer_group} of this profile. The profile is not changed.`;
+                }
+            }
+            if (!selectedOption || hasExternal === 'false') {
+                showResult(false, 'Cannot Add Peer', noExitGroupHint(profile));
                 return;
             }
             

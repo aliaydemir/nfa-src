@@ -577,7 +577,26 @@ def _vc_assign_problems(_device, _host, _names, _profiles, _group_keys):
                     # Neither kind of address (e.g. a VRR VIP only): a vrr_ip on
                     # the device would not help, the VLAN itself lacks the address
                     _out.append("{} has neither a single {} nor an even/odd {}, so {} has no address to use; {}".format(_tag, _single_text, _pair_text, _device, _add_text))
-    return _out'
+    return _out
+
+def _vc_new_profile_problems(_ansible_dir, _yaml, _device, _name, _profiles):
+    # A profile that is being created for one device: why that device would
+    # refuse it. _profiles already holds the new profile. Empty list = it fits.
+    import os as _cos
+    import re as _cre
+    if not _cre.fullmatch("[A-Za-z0-9_.-]+", str(_device)):
+        return ["Invalid device name"]
+    _host = {}
+    for _ext in (".yaml", ".yml"):
+        _p = _cos.path.join(_ansible_dir, "inventory", "host_vars", str(_device) + _ext)
+        if _cos.path.exists(_p):
+            with open(_p, "r") as _cf:
+                _host = _yaml.load(_cf) or {}
+            break
+    if not hasattr(_host, "get"):
+        _host = {}
+    return _vc_assign_problems(str(_device), _host, [_name], _profiles,
+                               _vc_group_keys(_ansible_dir, _yaml, ("vrfs", "vrr_ip", "mlag", "evpn_mh")))'
 # Shared in-use/rename scan helpers for the profile-mutating heredocs below:
 # ONE walk over every inventory var file the templates read (host_vars
 # *.yaml/*.yml + recursive group_vars) plus the ownership/selection guards
@@ -2019,6 +2038,14 @@ new_profile = {
 
 vlan_profiles[profile_name] = new_profile
 existing['vlan_profiles'] = vlan_profiles
+
+# Created for one device (Fabric Config): a range that device would refuse is
+# not created, so no profile is left behind that no device uses
+if data.get('device'):
+    _problems = _vc_new_profile_problems(ansible_dir, yaml, data.get('device'), profile_name, vlan_profiles)
+    if _problems:
+        print(json.dumps({'success': False, 'error': '; '.join(_problems) + '. Nothing was created.'}))
+        exit(0)
 
 # Write back (full config, not just vlan_profiles)
 _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(vlan_file), suffix='.tmp')
@@ -3918,7 +3945,9 @@ try:
             if hasattr(pg_val, 'get') and pg_val.get('enable_evpn') is False:
                 pg_val.pop('enable_evpn', None)
                 cur = existing_pg.get(pg_name)
-                if hasattr(cur, 'pop'):
+                # Only a stored "on" is taken away: an explicit false that is
+                # already in the file means the same to the role and stays
+                if hasattr(cur, 'pop') and _flag_on(cur.get('enable_evpn')):
                     cur.pop('enable_evpn', None)
             cur = existing_pg.get(pg_name)
             # enable_bfd from the form is the wanted on/off state of an
@@ -4713,6 +4742,14 @@ try:
     # Add to vlan_profiles
     vlan_config['vlan_profiles'][profile_name] = profile_entry
 
+    # Created for one device (Fabric Config): a profile that device would
+    # refuse is not created, so no profile is left behind that no device uses
+    if data.get('device'):
+        _problems = _vc_new_profile_problems(ansible_dir, yaml, data.get('device'), profile_name, vlan_config['vlan_profiles'])
+        if _problems:
+            print(json.dumps({'success': False, 'error': '; '.join(_problems) + '. Nothing was created.'}))
+            sys.exit(0)
+
     # Load existing port_profiles BEFORE any write: a corrupt/unreadable
     # sw_port_profiles.yaml must fail the whole action while it is still
     # retryable (nothing persisted yet)
@@ -5419,6 +5456,9 @@ try:
         # preflight nor nv-validate reports that (the end state unassign-vlan
         # refuses). A VLAN that had no SVI stays editable.
         _had_svi = any(key in vlan_entry for key in ('ip', 'vrr_vip', 'even_ip', 'odd_ip'))
+        # The same question for the keys this form writes (vrf included): a
+        # key the save does not change is not added to a VLAN that was an SVI
+        _was_l3 = _had_svi or 'vrf' in vlan_entry
         _keeps_svi = bool(svi_enabled and ((vrr_vip or even_ip or odd_ip) if vrr_enabled else gateway_ip))
         if _had_svi and not _keeps_svi and not l3_lock:
             # A device can also have the profile from a group_vars list
@@ -5454,7 +5494,10 @@ try:
             pass
         elif svi_enabled:
             vlan_entry['vrf'] = vrf
-            vlan_entry.setdefault('ipv6', False)
+            # ipv6: false only when this save makes an L2-only VLAN an SVI (as
+            # create-vlan writes it); the role reads an absent key as off
+            if not _was_l3:
+                vlan_entry.setdefault('ipv6', False)
 
             if vrr_enabled:
                 for key, val in (('vrr_vip', vrr_vip), ('even_ip', even_ip), ('odd_ip', odd_ip), ('vrr_vmac', vrr_vmac)):
@@ -5486,10 +5529,17 @@ try:
         vrr_cfg = profile_entry.get('vrr')
         if l3_lock:
             pass
-        elif hasattr(vrr_cfg, 'get'):
-            vrr_cfg['state'] = vrr_enabled if svi_enabled else False
         else:
-            profile_entry['vrr'] = {'state': vrr_enabled if svi_enabled else False}
+            # Written only when the state changes: the role reads an absent
+            # vrr (or state) as off and yes/on as on
+            _want_vrr = bool(vrr_enabled) if svi_enabled else False
+            _cur_vrr = vrr_cfg.get('state') if hasattr(vrr_cfg, 'get') else None
+            _cur_on = _cur_vrr is True or (isinstance(_cur_vrr, str) and _cur_vrr.strip().lower() in ('true', 'yes', 'on'))
+            if _cur_on != _want_vrr:
+                if hasattr(vrr_cfg, 'get'):
+                    vrr_cfg['state'] = _want_vrr
+                else:
+                    profile_entry['vrr'] = {'state': _want_vrr}
         profile_entry['vlans'] = existing_vlans
 
     # If profile name changed, remove old and add new

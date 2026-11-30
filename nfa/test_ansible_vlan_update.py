@@ -158,9 +158,7 @@ class L2vniTest(UpdateVlanTest):
         result = self.post("V4_NO_VNI", vlan_id, **fields)
         self.assertTrue(result.get("success"), result)
         self.assertNotIn("warning", result)
-        expected = copy.deepcopy(self.before["V4_NO_VNI"])
-        expected["vlans"][2100]["ipv6"] = False
-        self.assertEqual(self.profiles()["V4_NO_VNI"], expected)
+        self.assertEqual(self.profiles()["V4_NO_VNI"], self.before["V4_NO_VNI"])
         self.assertNotIn("l2vni", self.profiles()["V4_NO_VNI"]["vlans"][2100])
 
     def test_request_without_the_l2vni_key_keeps_the_existing_value(self):
@@ -261,7 +259,7 @@ class Ipv4EditsTest(UpdateVlanTest):
         profile = self.profiles()["V4_VNI"]
         self.assertEqual(profile["vrr"], {"state": False})
         self.assertEqual(profile["vlans"][610], {
-            "description": "bmc", "l2vni": 100610, "vrf": "mgt", "ipv6": False,
+            "description": "bmc", "l2vni": 100610, "vrf": "mgt",
             "ip": "198.51.100.1/24", "mcast_group": "239.1.1.10"})
 
     def test_svi_off_strips_the_l3_keys(self):

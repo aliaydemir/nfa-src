@@ -135,8 +135,7 @@ class SviOffDhcpUsersTest(UpdateVlanTest):
         result = self.post("V4_VNI", 610, **NO_ADDRESS["single IP"])
         self.assertTrue(result.get("success"), result)
         self.assertEqual(self.profiles()["V4_VNI"]["vlans"][610],
-                         {"description": "bmc", "l2vni": 100610, "vrf": "mgt", "mcast_group": "239.1.1.10",
-                          "ipv6": False})
+                         {"description": "bmc", "l2vni": 100610, "vrf": "mgt", "mcast_group": "239.1.1.10"})
 
     def test_save_that_leaves_an_address_is_not_refused(self):
         self.host("tor1.yaml", "vlan_templates:\n  - V4_VNI\n  - PAIR_ONLY\n" + RELAY.replace("vlan999", "vlan3200"))

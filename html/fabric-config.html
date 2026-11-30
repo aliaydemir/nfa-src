@@ -4651,12 +4651,18 @@
                     await selectDevice(selectedDevice);
                     
                     let message = `<div style="color: #76b900; margin-bottom: 15px;">✓ "${escapeHtml(vrfName)}" removed from ${escapeHtml(selectedDevice)}</div>`;
-                    if (result.leaking_removed) {
+                    if (result.leaking_removed && !result.leaking_cleanup_failed) {
                         message += `<div style="color: #4fc3f7; margin-bottom: 10px;">✓ Leaking references also removed from BGP profiles</div>`;
+                    }
+                    if (result.leaking_cleanup_failed) {
+                        // The clean-up can fail before it has read the file, so whether a reference exists is not known
+                        message += `<div style="color: #ff9800; margin-bottom: 10px;">⚠ Leaking references to "${escapeHtml(vrfName)}" could not be checked or removed in group_vars/all/bgp_profiles.yaml (${escapeHtml(String(result.warning || 'unknown error'))}). If "${escapeHtml(vrfName)}" is still listed under route_import.from_vrf there, remove it before you deploy.</div>`;
+                    } else if (result.warning) {
+                        message += `<div style="color: #ff9800; margin-bottom: 10px;">⚠ ${escapeHtml(String(result.warning))}</div>`;
                     }
                     message += `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`;
                     
-                    showOutputModal('VRF Removed', message, 'success', true);
+                    showOutputModal('VRF Removed', message, (result.warning || result.leaking_cleanup_failed) ? 'warning' : 'success', true);
                 } else {
                     showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));
                 }

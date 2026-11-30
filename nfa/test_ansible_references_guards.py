@@ -10,8 +10,9 @@
   at all. Both actions share one reference scan.
 - unassign-vlan: access ports and DHCP entries would keep naming a VLAN the
   device no longer defines; nothing downstream reports that.
-- delete-subinterface: a Fabric Exit BGP peer would stay in the shared BGP
-  profile with no interface in its subnet.
+- delete-subinterface: a Fabric Exit BGP peer would stay in the device's
+  vrfs.<vrf>.bgp.peers or in the shared BGP profile with no interface in its
+  subnet.
 
 A refusal names what still uses the object and writes nothing.
 """
@@ -503,7 +504,8 @@ class UnassignVlanTest(GuardTestBase):
             with self.subTest(case=name):
                 leaf, _, result = self.unassign(text)
                 self.assertEqual(result, {"success": True, "device": "leaf1", "removed_vlan": "VLAN_20"})
-                self.assertNotIn("VLAN_20", self.load(leaf).get("vlan_templates"))
+                # A list the removal empties leaves the host file with its key
+                self.assertNotIn("VLAN_20", self.load(leaf).get("vlan_templates") or [])
 
     def test_profile_name_that_no_longer_exists_can_be_removed(self):
         _, _, result = self.unassign(

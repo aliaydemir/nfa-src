@@ -292,6 +292,21 @@ def _yaml_tail_give(_map, _key, _rest):
         _head = _toks[_slot].value
         _toks[_slot].value = _head + ("" if _head.endswith(chr(10)) else chr(10)) + _rest
 
+def _yaml_commented(_node):
+    # A plain dict or list cannot carry the lines behind its last entry
+    from ruamel.yaml.comments import CommentedMap, CommentedSeq
+    if isinstance(_node, dict) and not hasattr(_node, "ca"):
+        _out = CommentedMap()
+        for _k, _v in _node.items():
+            _out[_k] = _yaml_commented(_v)
+        return _out
+    if isinstance(_node, list) and not hasattr(_node, "ca"):
+        _out = CommentedSeq()
+        for _v in _node:
+            _out.append(_yaml_commented(_v))
+        return _out
+    return _node
+
 def _yaml_set(_map, _key, _value):
     # _map[_key] = _value. A new key goes in front of the lines that follow
     # the mapping. A stored list is rewritten in place: entries that stay
@@ -319,10 +334,8 @@ def _yaml_set(_map, _key, _value):
                     if str(_item) in _kept:
                         _seq.ca.items[_i] = _kept.pop(str(_item))
                 _value = _seq
-        if _rest and isinstance(_value, list) and not hasattr(_value, "ca"):
-            # A plain list cannot carry the lines behind its last entry
-            from ruamel.yaml.comments import CommentedSeq
-            _value = CommentedSeq(_value)
+        if _rest:
+            _value = _yaml_commented(_value)
     except Exception:
         pass
     _map[_key] = _value
@@ -399,13 +412,34 @@ NFA_VLAN_CHECK_DEF='def _vc_hosts(_ansible_dir, _yaml):
             continue
         _seen.add(_h)
         try:
-            with open(_p, "r") as _cf:
-                _cfg = _yaml.load(_cf) or {}
+            _cfg = _vc_load_ro(_p, _yaml)
         except Exception:
             continue
         if hasattr(_cfg, "get"):
             _out.append((_h, _cfg))
     return _out
+
+def _vc_load_ro(_p, _yaml):
+    # One inventory file for a check that only reads it: PyYAML, as Ansible
+    # reads it, taking the tags Ansible adds (!vault, !unsafe). The
+    # round-trip loader is many times slower, which adds up over every host
+    # file; it is the fallback for a file PyYAML rejects.
+    try:
+        import yaml as _cy
+        class _Loader(getattr(_cy, "CSafeLoader", _cy.SafeLoader)):
+            pass
+        def _any_tag(_ld, _suffix, _node):
+            if isinstance(_node, _cy.MappingNode):
+                return _ld.construct_mapping(_node, deep=True)
+            if isinstance(_node, _cy.SequenceNode):
+                return _ld.construct_sequence(_node, deep=True)
+            return _ld.construct_scalar(_node)
+        _Loader.add_multi_constructor("!", _any_tag)
+        with open(_p, "r") as _cf:
+            return _cy.load(_cf, Loader=_Loader) or {}
+    except Exception:
+        with open(_p, "r") as _cf:
+            return _yaml.load(_cf) or {}
 
 def _vc_group_keys(_ansible_dir, _yaml, _keys):
     # Which of _keys appear at the top level of any group_vars file: such a
@@ -1008,12 +1042,14 @@ def _load_group_vxlan_int(_inventory_base):
                 _agreed[_name] = _gvlan
     return _agreed, _unsure
 
-def _pin_l3vni_vlan(_host_data, _group, _vrf_name, _vlan):
+def _pin_l3vni_vlan(_host_data, _group, _vrf_name, _vlan, _or_else=", or create the VRF without a VLAN"):
     # The role renders the L3VNI VLAN of a VRF only from the top-level
     # vxlan_int mapping, so that is where the VLAN of a new VRF is recorded.
     # _group is the result of _load_group_vxlan_int, _vlan is None when the
     # form was left empty. Returns an error text, and leaves the host data
-    # alone, when the mapping cannot be written safely.
+    # alone, when the mapping cannot be written safely. _or_else closes the
+    # advice of that text: what the caller can do instead differs between
+    # Create and Assign. Needs NFA_VALIDATORS_DEF (_yaml_set, _yaml_del).
     _agreed, _unsure = _group
     _host_vrfs = _host_data.get("vrfs")
     _present = set(str(_k) for _k in _host_vrfs) if hasattr(_host_vrfs, "keys") else set()
@@ -1031,6 +1067,12 @@ def _pin_l3vni_vlan(_host_data, _group, _vrf_name, _vlan):
         if _vlan is None:
             if hasattr(_host_map, "pop"):
                 _host_map.pop(_vrf_name, None)
+                if not len(_host_map):
+                    # ruamel writes an emptied block mapping as {} on a line
+                    # of its own behind the comments it carried, and that
+                    # file does not parse. A plain empty mapping is written
+                    # next to the key and still hides the group mapping.
+                    _host_data["vxlan_int"] = {}
             return None
         _what = "VLAN {} of the group vxlan_int mapping".format(_vlan)
     if not hasattr(_host_map, "items"):
@@ -1041,21 +1083,24 @@ def _pin_l3vni_vlan(_host_data, _group, _vrf_name, _vlan):
             # they keep rendering. That needs their VLAN to be known.
             _open = sorted(_present & _unsure)
             if _open:
-                return "Cannot tell which L3VNI VLAN VRF {} has on this device: the vxlan_int mappings in group_vars differ or apply to some groups only, and a vxlan_int mapping on the device would replace them. Add vxlan_int to the host_vars of the device by hand first, or create the VRF without a VLAN".format(", ".join(_open))
+                _who = ("VRF {} has" if len(_open) == 1 else "VRFs {} have").format(", ".join(_open))
+                return "Cannot tell which L3VNI VLAN {} on this device: the vxlan_int mappings in group_vars differ or apply to some groups only, and a vxlan_int mapping on the device would replace them. Add vxlan_int to the host_vars of the device by hand first{}".format(_who, _or_else)
             for _gv, _gvlan in _agreed.items():
                 if _gv in _present:
                     _host_map[_gv] = _gvlan
     # The role renders the mapping only for the VRFs the device has, so only
-    # those can clash. Delete and unassign leave the entry of their VRF
+    # those can clash. Delete and unassign leave an entry written by hand
     # behind: such an entry with the wanted VLAN is dropped, as it would
     # clash the day that VRF comes back.
     _same = [_k for _k, _v in _host_map.items() if str(_k) != str(_vrf_name) and str(_v) == str(_vlan)]
     _clash = sorted(str(_k) for _k in _same if str(_k) in _present)
     if _clash:
         return "{} is already the L3VNI VLAN of VRF {}".format(_what, ", ".join(_clash))
+    # _yaml_del and _yaml_set keep the comment lines that follow the mapping
+    # behind it
     for _k in _same:
-        del _host_map[_k]
-    _host_map[_vrf_name] = _vlan
+        _yaml_del(_host_map, _k)
+    _yaml_set(_host_map, _vrf_name, _vlan)
     _host_data["vxlan_int"] = _host_map
     return None
 
@@ -1105,9 +1150,15 @@ def _scan_vrf_refs(_inventory_base, _yaml, _vrf, _device=None):
         _dev = _ros.path.basename(_p).rsplit(".", 1)[0]
         if _device is not None and _dev != str(_device):
             continue
+        # Nothing read here is written back: the PyYAML load is many times
+        # faster than the round-trip one, which is the fallback for a file
+        # PyYAML rejects.
         try:
-            with open(_p, "r") as _rf:
-                _cfg = _yaml.load(_rf) or {}
+            try:
+                _cfg = _load_inventory_yaml(_p)
+            except Exception:
+                with open(_p, "r") as _rf:
+                    _cfg = _yaml.load(_rf) or {}
         except Exception:
             continue
         _vrfs = _cfg.get("vrfs") if hasattr(_cfg, "get") else None
@@ -1323,9 +1374,11 @@ def _subif_external_peers(_cfg, _profiles, _sub_cfg):
     # Fabric Exit peers that live on a subinterface: the peers of a
     # fabric_exit / "External" peer group, in the bgp_profile of the
     # subinterface VRF, whose address lies inside the subinterface subnet
-    # (the pairing list-external-peers shows). The role renders an ipv6 key
-    # of the subinterface as well as ip, so both subnets count. A missing vrf
-    # key means the default VRF.
+    # (the pairing list-external-peers shows). A peer is a member of such a
+    # group in the profile (peer_groups.<group>.peers) or on the device
+    # (vrfs.<vrf>.bgp.peers, where add-external-peer saves it); both count.
+    # The role renders an ipv6 key of the subinterface as well as ip, so both
+    # subnets count. A missing vrf key means the default VRF.
     import ipaddress as _ipa
     _out = []
     if not hasattr(_sub_cfg, "get") or not hasattr(_cfg, "get") or not hasattr(_profiles, "get"):
@@ -1358,6 +1411,157 @@ def _subif_external_peers(_cfg, _profiles, _sub_cfg):
                 continue
             if any(_addr in _n for _n in _nets):
                 _out.append({"peer": str(_pr), "vrf": _vrf, "bgp_profile": str(_pn), "peer_group": str(_gn)})
+    # Peers of the device itself. One without a peer_group of its own is in
+    # the group the role puts it in: the first peer group of the profile that
+    # is not a dynamic-neighbor listen-range group (as list-external-peers).
+    _exit = set(str(_gn) for _gn, _gc in _pgs.items()
+                if _gn == "External" or (hasattr(_gc, "get") and _gc.get("fabric_exit", False)))
+    _hp = _bgp.get("peers")
+    if _exit and (hasattr(_hp, "keys") or isinstance(_hp, list)):
+        _dn = _bgp.get("dynamic_neighbor")
+        _lr = _dn.get("listen_range") if hasattr(_dn, "get") else None
+        _dyn = set(str(_v) for _v in _lr.values()) if hasattr(_lr, "values") else set()
+        _first = next((str(_gn) for _gn in _pgs if str(_gn) not in _dyn), None)
+        _seen = set(_peer_canon(_e["peer"]) for _e in _out)
+        for _pr in list(_hp):
+            _pc = _hp.get(_pr) if hasattr(_hp, "get") else None
+            _gn = (_pc.get("peer_group") if hasattr(_pc, "get") else None) or _first
+            if _gn is None or str(_gn) not in _exit or _peer_canon(_pr) in _seen:
+                continue
+            try:
+                _addr = _ipa.ip_address(str(_pr))
+            except ValueError:
+                continue
+            if any(_addr in _n for _n in _nets):
+                _seen.add(_peer_canon(_pr))
+                _out.append({"peer": str(_pr), "vrf": _vrf, "bgp_profile": str(_pn), "peer_group": str(_gn)})
+    return _out
+
+def _unpin_l3vni_vlan(_host_data, _group, _vrf_name, _elsewhere=()):
+    # Takes the top-level vxlan_int entry of a VRF away with the VRF, before
+    # the VRF leaves vrfs. Only an entry NFA wrote goes: its VLAN is the
+    # vxlan_int key of the VRF stanza, the VLAN the group mappings agree on,
+    # or one of _elsewhere, the VLANs the other devices that have the VRF map
+    # it to (Assign VRF copies the entry of such a device). Any other entry
+    # was written by hand and stays. _group is the result of
+    # _load_group_vxlan_int, or None when the group mappings could not be
+    # read. Returns True when the mapping changed.
+    _host_map = _host_data.get("vxlan_int")
+    _host_vrfs = _host_data.get("vrfs")
+    if not hasattr(_host_map, "items") or not hasattr(_host_vrfs, "keys"):
+        return False
+    _stanza = _host_vrfs.get(_vrf_name)
+    _written = set(str(_v) for _v in _elsewhere)
+    if hasattr(_stanza, "get") and _stanza.get("vxlan_int") is not None:
+        _written.add(str(_stanza.get("vxlan_int")))
+    if _group is not None and _group[0].get(str(_vrf_name)) is not None:
+        _written.add(str(_group[0][str(_vrf_name)]))
+    _gone = [_k for _k, _v in _host_map.items() if str(_k) == str(_vrf_name) and str(_v) in _written]
+    if not _gone:
+        return False
+    # An empty mapping on the device still hides the group mappings. The key
+    # goes only when no group mapping names a VRF the device keeps, so that
+    # nothing starts to render.
+    _left = set(str(_k) for _k in _host_vrfs.keys() if str(_k) != str(_vrf_name))
+    _yaml_keep(_host_data, "vxlan_int", [_k for _k in _host_map if _k not in _gone],
+               _group is not None and not (_left & (set(_group[0]) | set(_group[1]))))
+    return True
+
+def _vlan_templates_in_group_vars(_inventory_base):
+    # True when a group_vars file sets vlan_templates. An empty list in a host
+    # file then overrides the inherited one, so removing the last entry must
+    # leave it there. A group_vars file that cannot be read counts as one.
+    _host_files = set(_iter_inventory_var_files(_inventory_base, _include_group_vars=False))
+    for _p in _iter_inventory_var_files(_inventory_base):
+        if _p in _host_files:
+            continue
+        try:
+            _cfg = _load_inventory_yaml(_p)
+        except Exception:
+            return True
+        if hasattr(_cfg, "get") and "vlan_templates" in _cfg:
+            return True
+    return False
+
+def _yaml_keep(_parent, _pkey, _left, _drop_empty=False):
+    # Shrinks the mapping or list _parent[_pkey] to the keys or items in
+    # _left. ruamel stores the comment lines that follow a block on its last
+    # entry, and a plain del or remove of that entry deletes them: here they
+    # stay behind what is left, or, when the emptied block goes as well
+    # (_drop_empty), move behind the key in front of it. A block that stays
+    # empty becomes a plain {} or [] next to its key, with the lines that
+    # stood between the key and the first entry behind it: ruamel writes an
+    # emptied block whose key carries a comment as {} or [] at column 0, and
+    # a plain [] behind such lines without the line break after it. Neither
+    # file parses. Needs NFA_VALIDATORS_DEF (_yaml_set, _yaml_del).
+    _coll = _parent[_pkey]
+    if _left and isinstance(_coll, list):
+        _yaml_set(_parent, _pkey, list(_left))
+    elif _left:
+        for _k in [_k for _k in _coll if _k not in _left]:
+            _yaml_del(_coll, _k)
+    elif _drop_empty:
+        _yaml_del(_parent, _pkey)
+    else:
+        _rest = ""
+        try:
+            _rest = _yaml_tail_take(_parent, _pkey)
+        except Exception:
+            pass
+        _parent[_pkey] = [] if isinstance(_coll, list) else {}
+        try:
+            _toks = _parent.ca.items.get(_pkey)
+            _inner = (_toks[3] if _toks else None) or []
+            if _inner:
+                # Taken off the key first, so that a failure below loses the
+                # lines but still leaves a file that parses
+                _toks[3] = None
+                _rest = "".join(" " * _t.start_mark.column + _t.value for _t in _inner) + _rest
+        except Exception:
+            pass
+        try:
+            _yaml_tail_give(_parent, _pkey, _rest)
+        except Exception:
+            pass
+
+def _yaml_del_in(_parent, _pkey, _key):
+    # del _parent[_pkey][_key] for a caller that drops the mapping
+    # _parent[_pkey] once it is empty. The comment lines that follow the key
+    # move behind the key in front of it, or, when it is the only key, behind
+    # the key in front of _pkey, where a del of the emptied mapping leaves
+    # them. Needs NFA_VALIDATORS_DEF.
+    _coll = _parent[_pkey]
+    if len(_coll) == 1:
+        try:
+            _own = _yaml_own_keys(_parent)
+            _pos = _own.index(_pkey)
+            if _pos > 0:
+                _yaml_tail_give(_parent, _own[_pos - 1], _yaml_tail_take(_parent, _pkey))
+        except Exception:
+            pass
+    _yaml_del(_coll, _key)
+
+def _l3vni_vlan_by_device(_inventory_base, _vrf_name):
+    # {device: VLAN} for the devices that have the VRF and name it in their
+    # own top-level vxlan_int mapping. Assign VRF copies that entry to
+    # another device, so removing the VRF there recognises it by this. A
+    # host file that cannot be read is left out: its entry is not known.
+    import os as _ros
+    _out = {}
+    for _p in _iter_inventory_var_files(_inventory_base, _include_group_vars=False):
+        try:
+            _cfg = _load_inventory_yaml(_p)
+        except Exception:
+            continue
+        _vrfs = _cfg.get("vrfs") if hasattr(_cfg, "get") else None
+        _map = _cfg.get("vxlan_int") if hasattr(_cfg, "get") else None
+        if not hasattr(_vrfs, "keys") or not hasattr(_map, "items"):
+            continue
+        if str(_vrf_name) not in [str(_k) for _k in _vrfs.keys()]:
+            continue
+        for _k, _v in _map.items():
+            if str(_k) == str(_vrf_name) and _v is not None:
+                _out[_ros.path.basename(_p).rsplit(".", 1)[0]] = _v
     return _out'
 # Shared device-name pattern for the telemetry actions below (same charset as
 # the download-file/start-clsupport/start-live-capture validators).
@@ -2584,7 +2788,8 @@ for device in devices:
             device_asn = bgp_config.get('asn')
 
         # Initialize vrfs if not exists
-        if 'vrfs' not in host_data:
+        _new_vrfs = 'vrfs' not in host_data
+        if _new_vrfs:
             host_data['vrfs'] = {}
 
         # Skip devices where this VRF already exists (mirror single-device create_vrf)
@@ -2605,7 +2810,14 @@ for device in devices:
             if bgp_profile:
                 device_vrf_entry['bgp']['bgp_profile'] = _nfa_yaml11_ref(yaml, 'bgp_profiles', bgp_profile)
 
-        host_data['vrfs'][vrf_name] = device_vrf_entry
+        # _yaml_set keeps the comment lines that follow the vrfs mapping
+        # behind it. A mapping that is new goes in whole: set empty first, it
+        # would get those lines between its key and the VRF.
+        if _new_vrfs:
+            del host_data['vrfs']
+            _yaml_set(host_data, 'vrfs', {vrf_name: device_vrf_entry})
+        else:
+            _yaml_set(host_data['vrfs'], vrf_name, device_vrf_entry)
         
         # Write back
         target_file = host_file if os.path.exists(host_file) else os.path.join(host_vars_dir, f'{device}.yaml')
@@ -2679,6 +2891,7 @@ assign_vrfs() {
 $NFA_JSON_EXCEPTHOOK_DEF
 $NFA_MODE_FLOOR_DEF
 $NFA_VALIDATORS_DEF
+$NFA_REF_SCAN_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -2738,6 +2951,7 @@ if 'vrfs' not in host_data:
 # Every definition is kept, in host name order, so the choice of what to
 # copy does not depend on the order the directory lists its files in.
 all_vrf_configs = {}
+_src_l3vni_vlan = {}
 _harvest_errors = {}
 _seen_hosts = set()
 for hf in sorted(glob.glob(os.path.join(host_vars_dir, '*.yaml'))) + sorted(glob.glob(os.path.join(host_vars_dir, '*.yml'))):
@@ -2748,8 +2962,11 @@ for hf in sorted(glob.glob(os.path.join(host_vars_dir, '*.yaml'))) + sorted(glob
     try:
         with open(hf, 'r') as f:
             hd = yaml.load(f) or {}
+            _src_map = hd.get('vxlan_int')
             for vrf_name, vrf_config in hd.get('vrfs', {}).items():
                 all_vrf_configs.setdefault(vrf_name, []).append((_stem, vrf_config, set(hd.keys())))
+                if hasattr(_src_map, 'get') and _src_map.get(vrf_name) is not None:
+                    _src_l3vni_vlan[(_stem, vrf_name)] = _src_map.get(vrf_name)
     except Exception as e:
         _harvest_errors[os.path.basename(hf)] = str(e)
 
@@ -2827,6 +3044,7 @@ def _vrf_asn_neutral(_cfg):
 # request before anything is written
 _dst_vars = set(host_data.keys())
 _vrf_source = {}
+_vrf_source_host = {}
 _refused = []
 for vrf_name in vrf_names:
     if vrf_name in host_data['vrfs']:
@@ -2866,6 +3084,7 @@ for vrf_name in vrf_names:
             _v[0] + (f' (+{len(_v) - 1} more)' if len(_v) > 1 else '') for _v in _variants.values()))
         continue
     _vrf_source[vrf_name] = _usable[0][1]
+    _vrf_source_host[vrf_name] = _usable[0][0]
 if _refused:
     print(json.dumps({
         'success': False,
@@ -2916,8 +3135,68 @@ for vrf_name in vrf_names:
             vrf_bgp = vrf_config.get('bgp')
             if isinstance(vrf_bgp, dict) and 'asn' in vrf_bgp:
                 _normalize_copied_asn(vrf_bgp, 'asn')
-            host_data['vrfs'][vrf_name] = vrf_config
+            # Only the stanza is copied: the comment lines that follow it in
+            # the source file introduce what comes next there. _yaml_set
+            # keeps the lines that follow the vrfs of this device behind them.
+            try:
+                _yaml_tail_take({vrf_name: vrf_config}, vrf_name)
+            except Exception:
+                pass
+            _yaml_set(host_data['vrfs'], vrf_name, vrf_config)
             added.append(vrf_name)
+
+# The role renders the L3VNI VLAN of a VRF only from the top-level vxlan_int
+# mapping, so the VLAN the source device renders (its own mapping entry, else
+# the vxlan_int key of the copied stanza) is recorded there, as Create VRF
+# does. All stanzas are in place first: a mapping that is new on this device
+# hides the group one, and carries over the entries of every VRF it has.
+try:
+    _group_vxlan_int = _load_group_vxlan_int(os.path.join(ansible_dir, 'inventory'))
+    _group_vxlan_error = None
+except Exception as e:
+    _group_vxlan_int = None
+    _group_vxlan_error = str(e)
+_vlan_error = None
+# What helps when the VLAN cannot be recorded: there is no VLAN field to
+# leave empty here, as there is in Create VRF
+_or_else = ', then assign the VRF again'
+for vrf_name in added:
+    _src_host = _vrf_source_host[vrf_name]
+    _l3_vlan = _src_l3vni_vlan.get((_src_host, vrf_name))
+    if _l3_vlan is None:
+        _l3_vlan = host_data['vrfs'][vrf_name].get('vxlan_int')
+    if _l3_vlan in (None, ''):
+        continue
+    _vlan = _v_int_range(_l3_vlan, 1, 4094)
+    if _vlan is None:
+        _vlan_error = f'vxlan_int {_l3_vlan} on {_src_host} is not a VLAN id (1-4094). Correct it there first'
+    elif _group_vxlan_int is None:
+        _vlan_error = f'the vxlan_int mappings in group_vars could not be read ({_group_vxlan_error}). Fix that file first'
+    else:
+        # The VLAN of this VRF is given, whatever the group mappings say
+        _vlan_error = _pin_l3vni_vlan(
+            host_data, (_group_vxlan_int[0], _group_vxlan_int[1] - {str(vrf_name)}), vrf_name, _vlan, _or_else)
+    if _vlan_error:
+        break
+if not _vlan_error and _group_vxlan_int is not None:
+    # A VRF without a VLAN of its own renders the group entry everywhere
+    # else. A mapping on this device hides that entry, so it is copied in.
+    # An entry the device already has for the VRF stays as it is.
+    for vrf_name in added:
+        _host_map = host_data.get('vxlan_int')
+        if 'vxlan_int' not in host_data or _group_vxlan_int[0].get(str(vrf_name)) is None:
+            continue
+        if hasattr(_host_map, 'keys') and str(vrf_name) in [str(_k) for _k in _host_map.keys()]:
+            continue
+        _vlan_error = _pin_l3vni_vlan(host_data, _group_vxlan_int, vrf_name, None, _or_else)
+        if _vlan_error:
+            break
+if _vlan_error:
+    print(json.dumps({
+        'success': False,
+        'error': f'Nothing was assigned to {device}. VRF {vrf_name} cannot get its L3VNI VLAN on this device: {_vlan_error}'
+    }))
+    sys.exit(0)
 
 # Write back
 _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
@@ -2942,6 +3221,7 @@ unassign_vrf() {
     python3 << PYTHON
 $NFA_JSON_EXCEPTHOOK_DEF
 $NFA_MODE_FLOOR_DEF
+$NFA_VALIDATORS_DEF
 $NFA_REF_SCAN_DEF
 import json
 import re
@@ -3011,8 +3291,15 @@ if in_use:
     }))
     sys.exit(0)
 
-# Remove VRF
-del host_data['vrfs'][vrf_name]
+# Remove VRF, and the L3VNI VLAN entry NFA recorded for it
+try:
+    _group_vxlan_int = _load_group_vxlan_int(os.path.join(ansible_dir, 'inventory'))
+except Exception:
+    _group_vxlan_int = None
+_unpin_l3vni_vlan(host_data, _group_vxlan_int, vrf_name, [
+    _v for _d, _v in _l3vni_vlan_by_device(os.path.join(ansible_dir, 'inventory'), vrf_name).items() if _d != device])
+# _yaml_keep leaves the comment lines that follow the vrfs behind them
+_yaml_keep(host_data, 'vrfs', [_k for _k in host_data['vrfs'] if _k != vrf_name])
 
 # Write back host_vars
 _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
@@ -3053,15 +3340,18 @@ if remaining_devices == 0 and not group_vars_refs:
             with open(bgp_profiles_file, 'r') as f:
                 bgp_data = yaml.load(f) or {}
             
-            bgp_profiles = bgp_data.get('bgp_profiles', {})
+            bgp_profiles = bgp_data.get('bgp_profiles') if hasattr(bgp_data, 'get') else None
             modified = False
             
-            for profile_name, profile_config in bgp_profiles.items():
-                ipv4_af = profile_config.get('ipv4_unicast_af', {})
-                route_import = ipv4_af.get('route_import', {})
-                from_vrf_list = route_import.get('from_vrf', [])
+            # A profile or stanza that is empty (route_import: with nothing
+            # under it) holds no reference: it is skipped, so the profiles
+            # after it are still looked at
+            for profile_name, profile_config in (bgp_profiles.items() if hasattr(bgp_profiles, 'items') else ()):
+                ipv4_af = profile_config.get('ipv4_unicast_af') if hasattr(profile_config, 'get') else None
+                route_import = ipv4_af.get('route_import') if hasattr(ipv4_af, 'get') else None
+                from_vrf_list = route_import.get('from_vrf') if hasattr(route_import, 'get') else None
                 
-                if vrf_name in from_vrf_list:
+                if isinstance(from_vrf_list, list) and vrf_name in from_vrf_list:
                     from_vrf_list.remove(vrf_name)
                     modified = True
                     leaking_removed = True
@@ -3080,6 +3370,8 @@ if remaining_devices == 0 and not group_vars_refs:
         # Surface the failure instead of silently leaving a stale
         # from_vrf leak entry behind (mirrors delete_vrf_global's file_errors)
         _leak_cleanup_error = str(e)
+        # Nothing was written, so the removal done in memory is not reported
+        leaking_removed = False
 
 result = {'success': True, 'leaking_removed': leaking_removed, 'remaining_devices': remaining_devices}
 if group_vars_refs:
@@ -3100,6 +3392,7 @@ delete_vrf_global() {
     python3 << PYTHON
 $NFA_JSON_EXCEPTHOOK_DEF
 $NFA_MODE_FLOOR_DEF
+$NFA_VALIDATORS_DEF
 $NFA_REF_SCAN_DEF
 import json
 from ruamel.yaml import YAML
@@ -3148,14 +3441,25 @@ if in_use:
     }))
     sys.exit(0)
 
-# Remove VRF from all host_vars files
+# Remove VRF from all host_vars files, with the L3VNI VLAN entry NFA
+# recorded for it
+try:
+    _group_vxlan_int = _load_group_vxlan_int(os.path.join(ansible_dir, 'inventory'))
+except Exception:
+    _group_vxlan_int = None
+# Read before the first file changes: what the other devices map the VRF to
+_l3vni_vlans = _l3vni_vlan_by_device(os.path.join(ansible_dir, 'inventory'), vrf_name)
 for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os.path.join(host_vars_dir, '*.yml')):
     try:
         with open(host_file, 'r') as f:
             host_data = yaml.load(f) or {}
 
         if 'vrfs' in host_data and vrf_name in host_data['vrfs']:
-            del host_data['vrfs'][vrf_name]
+            _this = os.path.basename(host_file).rsplit('.', 1)[0]
+            _unpin_l3vni_vlan(host_data, _group_vxlan_int, vrf_name,
+                              [_v for _d, _v in _l3vni_vlans.items() if _d != _this])
+            # _yaml_keep leaves the comment lines that follow the vrfs behind them
+            _yaml_keep(host_data, 'vrfs', [_k for _k in host_data['vrfs'] if _k != vrf_name])
             _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
             _nfa_mode_floor(_tmp_fd, host_file)
             try:
@@ -3193,15 +3497,18 @@ try:
         with open(bgp_profiles_file, 'r') as f:
             bgp_data = yaml.load(f) or {}
 
-        bgp_profiles = bgp_data.get('bgp_profiles', {})
+        bgp_profiles = bgp_data.get('bgp_profiles') if hasattr(bgp_data, 'get') else None
         modified = False
 
-        for profile_name, profile_config in bgp_profiles.items():
-            ipv4_af = profile_config.get('ipv4_unicast_af', {})
-            route_import = ipv4_af.get('route_import', {})
-            from_vrf_list = route_import.get('from_vrf', [])
+        # A profile or stanza that is empty (route_import: with nothing under
+        # it) holds no reference: it is skipped, so the profiles after it
+        # are still looked at
+        for profile_name, profile_config in (bgp_profiles.items() if hasattr(bgp_profiles, 'items') else ()):
+            ipv4_af = profile_config.get('ipv4_unicast_af') if hasattr(profile_config, 'get') else None
+            route_import = ipv4_af.get('route_import') if hasattr(ipv4_af, 'get') else None
+            from_vrf_list = route_import.get('from_vrf') if hasattr(route_import, 'get') else None
 
-            if vrf_name in from_vrf_list:
+            if isinstance(from_vrf_list, list) and vrf_name in from_vrf_list:
                 from_vrf_list.remove(vrf_name)
                 modified = True
                 leaking_removed = True
@@ -4827,6 +5134,28 @@ vlan_profiles_file = f"{ansible_dir}/inventory/group_vars/all/vlan_profiles.yaml
 vrfs = set(['default'])
 defined = set(['default'])
 
+# The host_vars and group_vars files are only read here: PyYAML, as Ansible
+# reads them, taking the tags Ansible adds (!vault, !unsafe). The round-trip
+# loader is many times slower, which adds up over every host file; it is the
+# fallback for a file PyYAML rejects.
+def _load_ro(_path):
+    try:
+        import yaml as _pyyaml
+        class _RoLoader(getattr(_pyyaml, 'CSafeLoader', _pyyaml.SafeLoader)):
+            pass
+        def _any_tag(_ld, _suffix, _node):
+            if isinstance(_node, _pyyaml.MappingNode):
+                return _ld.construct_mapping(_node, deep=True)
+            if isinstance(_node, _pyyaml.SequenceNode):
+                return _ld.construct_sequence(_node, deep=True)
+            return _ld.construct_scalar(_node)
+        _RoLoader.add_multi_constructor('!', _any_tag)
+        with open(_path, 'r') as f:
+            return _pyyaml.load(f, Loader=_RoLoader) or {}
+    except Exception:
+        with open(_path, 'r') as f:
+            return yaml.load(f) or {}
+
 try:
     # A VRF exists when a device defines it (host_vars may use either
     # extension; .yaml wins when both exist). vxlan_int only maps a VRF name
@@ -4839,8 +5168,7 @@ try:
             continue
         seen_hosts.add(hostname)
         try:
-            with open(host_file, 'r') as f:
-                host_data = yaml.load(f) or {}
+            host_data = _load_ro(host_file)
         except Exception:
             continue
         device_vrfs = host_data.get('vrfs') if hasattr(host_data, 'get') else None
@@ -4851,8 +5179,7 @@ try:
     group_vars_dir = os.path.join(ansible_dir, 'inventory', 'group_vars')
     for group_file in glob.glob(os.path.join(group_vars_dir, '**', '*.yaml'), recursive=True) + glob.glob(os.path.join(group_vars_dir, '**', '*.yml'), recursive=True):
         try:
-            with open(group_file, 'r') as f:
-                group_data = yaml.load(f) or {}
+            group_data = _load_ro(group_file)
         except Exception:
             continue
         group_vrfs = group_data.get('vrfs') if hasattr(group_data, 'get') else None
@@ -4894,6 +5221,7 @@ delete_vlan() {
 $NFA_JSON_EXCEPTHOOK_DEF
 $NFA_MODE_FLOOR_DEF
 $NFA_ATOMIC_WRITE_DEF
+$NFA_VALIDATORS_DEF
 $NFA_REF_SCAN_DEF
 import json
 import glob
@@ -5044,6 +5372,7 @@ if _pp_changed:
 updated_hosts = []
 update_errors = {}
 host_vars_dir = os.path.join(inventory_base, 'host_vars')
+_group_templates = _vlan_templates_in_group_vars(inventory_base)
 for hv in _iter_inventory_var_files(inventory_base, _exclude=(vlan_profiles_file, port_profiles_file)):
     try:
         with open(hv, 'r') as f:
@@ -5055,8 +5384,12 @@ for hv in _iter_inventory_var_files(inventory_base, _exclude=(vlan_profiles_file
     templates = hv_cfg.get('vlan_templates')
     if not isinstance(templates, list) or profile_name not in templates:
         continue
-    while profile_name in templates:
-        templates.remove(profile_name)
+    templates = [_t for _t in templates if _t != profile_name]
+    # A host list this empties goes with it, unless group_vars set
+    # vlan_templates: there the empty list overrides the inherited one.
+    # _yaml_keep leaves the comment lines that follow the list in the file.
+    _yaml_keep(hv_cfg, 'vlan_templates', templates,
+               os.path.dirname(hv) == host_vars_dir and not _group_templates)
     _hfd, _hpath = tempfile.mkstemp(dir=os.path.dirname(hv), suffix='.tmp')
     _nfa_mode_floor(_hfd, hv)
     try:
@@ -5093,6 +5426,7 @@ assign_vlans() {
     python3 << PYTHON
 $NFA_JSON_EXCEPTHOOK_DEF
 $NFA_MODE_FLOOR_DEF
+$NFA_VALIDATORS_DEF
 $NFA_VLAN_CHECK_DEF
 import json
 import re
@@ -5161,12 +5495,19 @@ if _problems:
 if 'vlan_templates' not in host_config:
     host_config['vlan_templates'] = []
 
-# Add new VLANs (avoid duplicates)
+# Add new VLANs (avoid duplicates). A stored list is extended as a copy and
+# written back through _yaml_set, which keeps the comment lines that follow
+# the list behind it.
+_templates = host_config['vlan_templates']
+if isinstance(_templates, list):
+    _templates = list(_templates)
 added = []
 for vlan in vlans:
-    if vlan not in host_config['vlan_templates']:
-        host_config['vlan_templates'].append(_nfa_yaml11_ref(yaml, 'vlan_profiles', vlan))
+    if vlan not in _templates:
+        _templates.append(_nfa_yaml11_ref(yaml, 'vlan_profiles', vlan))
         added.append(vlan)
+if added:
+    _yaml_set(host_config, 'vlan_templates', _templates)
 
 # Save host_vars
 _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_vars_file), suffix='.tmp')
@@ -5197,6 +5538,7 @@ unassign_vlan() {
     python3 << PYTHON
 $NFA_JSON_EXCEPTHOOK_DEF
 $NFA_MODE_FLOOR_DEF
+$NFA_VALIDATORS_DEF
 $NFA_REF_SCAN_DEF
 import json
 import re
@@ -5282,8 +5624,14 @@ if _ports or _services:
     }))
     sys.exit(0)
 
-# Remove VLAN from vlan_templates
-host_config['vlan_templates'].remove(vlan)
+# Remove VLAN from vlan_templates. A list this empties goes with it, unless
+# group_vars set vlan_templates: there the empty list overrides what the
+# device would inherit, and stays. _yaml_keep leaves the comment lines that
+# follow the list in the file.
+_templates = list(host_config['vlan_templates'])
+_templates.remove(vlan)
+_yaml_keep(host_config, 'vlan_templates', _templates,
+           not _templates and not _vlan_templates_in_group_vars(inventory_base))
 
 # Save host_vars
 _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_vars_file), suffix='.tmp')
@@ -5431,14 +5779,17 @@ try:
         vlan_entry = existing_vlans.get(vlan_id, existing_vlans.get(str(vlan_id)))
         if not hasattr(vlan_entry, 'get'):
             vlan_entry = {}
-        vlan_entry['description'] = description
+        # _yaml_set / _yaml_del: a key added to or taken from the end of the
+        # entry leaves the comment lines that introduce the next profile
+        # where they are
+        _yaml_set(vlan_entry, 'description', description)
         # An L2VNI is only written when one is submitted: a VLAN without an
         # l2vni is not stretched over EVPN and must not be given one here.
         # An empty field leaves a stored l2vni as it is; the number field of
         # the form is also empty for a value it cannot show.
         _new_vni = bool(l2vni) and str(l2vni) != str(vlan_entry.get('l2vni'))
         if l2vni:
-            vlan_entry['l2vni'] = l2vni
+            _yaml_set(vlan_entry, 'l2vni', l2vni)
 
         # The form has fields for the IPv4 SVI keys only. A VLAN that carries
         # IPv6 SVI keys keeps all its L3 keys and the profile vrr as they are.
@@ -5511,30 +5862,33 @@ try:
         if l3_lock:
             pass
         elif svi_enabled:
-            vlan_entry['vrf'] = vrf
+            _yaml_set(vlan_entry, 'vrf', vrf)
             # ipv6: false only when this save makes an L2-only VLAN an SVI (as
             # create-vlan writes it); the role reads an absent key as off
-            if not _was_l3:
-                vlan_entry.setdefault('ipv6', False)
+            if not _was_l3 and 'ipv6' not in vlan_entry:
+                _yaml_set(vlan_entry, 'ipv6', False)
 
             if vrr_enabled:
                 for key, val in (('vrr_vip', vrr_vip), ('even_ip', even_ip), ('odd_ip', odd_ip), ('vrr_vmac', vrr_vmac)):
                     if val:
-                        vlan_entry[key] = val
-                    else:
-                        vlan_entry.pop(key, None)
-                vlan_entry.pop('ip', None)
+                        _yaml_set(vlan_entry, key, val)
+                    elif key in vlan_entry:
+                        _yaml_del(vlan_entry, key)
+                if 'ip' in vlan_entry:
+                    _yaml_del(vlan_entry, 'ip')
             else:
                 if gateway_ip:
-                    vlan_entry['ip'] = gateway_ip
-                else:
-                    vlan_entry.pop('ip', None)
+                    _yaml_set(vlan_entry, 'ip', gateway_ip)
+                elif 'ip' in vlan_entry:
+                    _yaml_del(vlan_entry, 'ip')
                 for key in ('vrr_vip', 'even_ip', 'odd_ip', 'vrr_vmac'):
-                    vlan_entry.pop(key, None)
+                    if key in vlan_entry:
+                        _yaml_del(vlan_entry, key)
         else:
             # SVI disabled: drop only the modal-managed L3 keys
             for key in ('vrf', 'ipv6', 'ip', 'vrr_vip', 'even_ip', 'odd_ip', 'vrr_vmac'):
-                vlan_entry.pop(key, None)
+                if key in vlan_entry:
+                    _yaml_del(vlan_entry, key)
 
         # Update this VLAN in the profile's existing vlans (preserve other VLANs)
         if vlan_id not in existing_vlans and str(vlan_id) in existing_vlans:
@@ -5557,7 +5911,7 @@ try:
                 if hasattr(vrr_cfg, 'get'):
                     vrr_cfg['state'] = _want_vrr
                 else:
-                    profile_entry['vrr'] = {'state': _want_vrr}
+                    _yaml_set(profile_entry, 'vrr', {'state': _want_vrr})
         profile_entry['vlans'] = existing_vlans
 
     # If profile name changed, remove old and add new
@@ -7736,8 +8090,9 @@ try:
         host_data = yaml.load(f) or {}
     
     # Refuse while a Fabric Exit peer lives on this subinterface: the peer
-    # stays in the shared BGP profile and keeps rendering as a neighbor with
-    # no interface in its subnet. Fabric Exit removes the two together.
+    # stays where it is defined (vrfs.<vrf>.bgp.peers of this device, or the
+    # shared BGP profile) and keeps rendering as a neighbor with no interface
+    # in its subnet. Fabric Exit removes the two together.
     _ifaces = host_data.get('interfaces') if hasattr(host_data, 'get') else None
     _iface = _ifaces.get(parent_if) if hasattr(_ifaces, 'get') else None
     _subs = _iface.get('subinterfaces') if hasattr(_iface, 'get') else None
@@ -8519,8 +8874,12 @@ try:
         host_peers = {str(p): {} for p in host_peers}
     elif not hasattr(host_peers, 'get'):
         host_peers = {}
-    host_peers[remote_peer] = new_peer
-    vrf_bgp['peers'] = host_peers
+    # _yaml_set keeps the comment lines that follow the peers behind them
+    if host_peers is vrf_bgp.get('peers'):
+        _yaml_set(host_peers, remote_peer, new_peer)
+    else:
+        host_peers[remote_peer] = new_peer
+        _yaml_set(vrf_bgp, 'peers', host_peers)
 
     # The subinterface and the peer live in the same file: one atomic write
     _atomic_write_many(yaml, [(host_data, host_file)])
@@ -8546,6 +8905,7 @@ PYTHON
         python3 << PYTHON
 $NFA_MODE_FLOOR_DEF
 $NFA_ATOMIC_WRITE_DEF
+$NFA_VALIDATORS_DEF
 $NFA_REF_SCAN_DEF
 import json
 import re
@@ -8669,7 +9029,8 @@ try:
         if isinstance(_host_peers, list):
             _host_peers.remove(_host_key)
         else:
-            del _host_peers[_host_key]
+            # The comment lines that follow the peers stay in the file
+            _yaml_del_in(_vrf_bgp, 'peers', _host_key)
         peer_removed = True
         _host_dirty = True
         # An emptied peers key is dropped, unless the role would then turn
@@ -9083,7 +9444,9 @@ try:
         _pg_config = peer_groups.get(_pg_name) if _pg_name is not None else None
         _bfd_fixed = _bfd_profile_guard(_pg_name, _pg_config)
         if 'bfd_enabled' in data and not _bfd_fixed and hasattr(_pg_config, 'get') and _bfd_stored(_pg_config) != bool(bfd_enabled):
-            _pg_config['enable_bfd'] = bool(bfd_enabled)
+            # _yaml_set: a new key stays in front of the comment lines that
+            # introduce the next peer group
+            _yaml_set(_pg_config, 'enable_bfd', bool(bfd_enabled))
             _bgp_dirty = True
     else:
         # Find the peer group containing this peer (fabric_exit or 'External')
@@ -9126,7 +9489,7 @@ try:
         # the state of the group, so a save that did not touch BFD leaves the
         # keys of the group alone, as does a caller that omits bfd_enabled.
         if 'bfd_enabled' in data and not _bfd_fixed and _bfd_stored(external_pg) != bool(bfd_enabled):
-            external_pg['enable_bfd'] = bool(bfd_enabled)
+            _yaml_set(external_pg, 'enable_bfd', bool(bfd_enabled))
 
         # Update peer
         peers = external_pg.get('peers', {})

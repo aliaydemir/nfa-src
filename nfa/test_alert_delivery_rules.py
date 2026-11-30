@@ -259,5 +259,59 @@ class SecretAndStateTests(unittest.TestCase):
         self.assertIn("previous, failed = 'UNKNOWN', set()", body)
 
 
+class SlackLinkTests(AlertSite):
+    """What the Slack message links to; nothing leaves the test."""
+
+    def payload(self, device):
+        from unittest import mock
+        posted = []
+
+        def post(url, json=None, timeout=None):
+            posted.append(json)
+            return mock.Mock(status_code=200)
+
+        instance = check_alerts.NFAAlerts(self.root)
+        instance.config.setdefault("notifications", {})["server_url"] = "https://nfa.example/"
+        with mock.patch.object(check_alerts.requests, "post", post):
+            self.assertTrue(instance.send_slack_message(
+                "title", "text", "#FF0000", device, "2026-01-01 00:00:00",
+                {"webhook": "https://hooks.invalid/x"}))
+        return posted[0]["attachments"][0]["actions"][0]
+
+    def test_a_device_alert_links_to_its_device_page(self):
+        action = self.payload("leaf-01(a)")
+        self.assertEqual(action["text"], "View Details")
+        self.assertEqual(action["url"], "https://nfa.example/device.html?device=leaf-01%28a%29")
+
+    def test_the_summary_links_to_the_dashboard_not_to_a_device(self):
+        action = self.payload("Network Summary")
+        self.assertEqual(action, {"type": "button", "text": "View Dashboard",
+                                  "url": "https://nfa.example"})
+
+    def test_the_summary_text_uses_the_slack_link_syntax(self):
+        source = Path(check_alerts.__file__).read_text(encoding="utf-8")
+        self.assertIn("<{server_url}|View Full Dashboard>", source)
+        self.assertNotIn("[View Full Dashboard]({server_url})", source)
+
+
+class TelemetryAlertLabelTests(unittest.TestCase):
+    """telemetry/config: Alertmanager groups on labels the rules really carry."""
+
+    def test_grouping_and_inhibition_use_the_metric_labels(self):
+        import re
+        import yaml
+        config = Path(__file__).resolve().parents[1] / "telemetry" / "config"
+        manager = yaml.safe_load((config / "alertmanager.yaml").read_text(encoding="utf-8"))
+        rules = (config / "alert_rules.yaml").read_text(encoding="utf-8")
+        carried = set(re.findall(r"\$labels\.(\w+)", rules)) | {"alertname", "severity"}
+        used = set(manager["route"]["group_by"])
+        for rule in manager["inhibit_rules"]:
+            used.update(rule["equal"])
+        # "device" is on no metric: a label missing on both sides counts as
+        # equal, so the same port of every switch fell into one group.
+        self.assertEqual(used - carried, set())
+        self.assertIn("net_host_name", manager["route"]["group_by"])
+
+
 if __name__ == "__main__":
     unittest.main()

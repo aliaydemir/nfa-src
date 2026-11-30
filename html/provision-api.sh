@@ -10181,7 +10181,8 @@ def action_load_ztp_tab():
     # SSH key
     try:
         pub_key, key_type, key_file = get_ssh_key_info()
-        result['ssh_key'] = {"success": True, "public_key": pub_key or "", "key_type": key_type or "", "key_file": key_file or ""}
+        result['ssh_key'] = {"success": True, "public_key": pub_key or "", "key_type": key_type or "", "key_file": key_file or "",
+                             "key_state": "present" if pub_key else collector_key_state()}
     except Exception as e:
         result['ssh_key'] = {"success": False, "error": str(e)}
 

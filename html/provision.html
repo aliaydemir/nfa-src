@@ -4474,17 +4474,7 @@ async function loadZTPScript() {
     }
 
     // SSH key
-    if (data.ssh_key) {
-        const keyInput = document.getElementById('ztpSSHKey');
-        const status = document.getElementById('sshKeyStatus');
-        if (data.ssh_key.success && data.ssh_key.public_key) {
-            keyInput.value = data.ssh_key.public_key;
-            status.innerHTML = `<span style="color:#76b900;">Key found:</span> ${data.ssh_key.key_type || 'ssh'} (${data.ssh_key.key_file || ''})`;
-        } else {
-            keyInput.value = '';
-            status.innerHTML = '<span style="color:#ff9800;">No SSH key found.</span> Click Generate to create one.';
-        }
-    }
+    if (data.ssh_key) showSSHKeyState(data.ssh_key);
 
     // OS images
     if (data.os_images && data.os_images.success) {
@@ -4503,14 +4493,22 @@ async function loadZTPScript() {
 }
 
 // --- SSH Key ---
+// True unless the server said there is no collector key at all.
+let sshKeyMayExist = true;
+const SSH_KEY_REPLACE_WARNING = 'This REPLACES the current collector key: NFA loses access to every device that trusts it until the new key is distributed.';
+
 async function loadSSHKey() {
-    const data = await apiCall('get-ssh-key');
+    showSSHKeyState(await apiCall('get-ssh-key'));
+}
+
+// One answer about the collector key, from get-ssh-key or the page's first load.
+function showSSHKeyState(data) {
     const keyInput = document.getElementById('ztpSSHKey');
     const status = document.getElementById('sshKeyStatus');
     if (data.success && data.public_key) {
         sshKeyMayExist = true;
         keyInput.value = data.public_key;
-        status.innerHTML = `<span style="color:#4caf50;">Key found:</span> ${data.key_type || 'ssh'} (${data.key_file || ''})`;
+        status.innerHTML = `<span style="color:#4caf50;">Key found:</span> ${escHtml(data.key_type || 'ssh')} (${escHtml(data.key_file || '')})`;
     } else if (data.success && (data.key_state || 'absent') === 'absent') {
         sshKeyMayExist = false;
         keyInput.value = '';
@@ -4524,10 +4522,6 @@ async function loadSSHKey() {
             : '<span style="color:#ff9800;">Could not check the collector key.</span> Generating or importing a key replaces any existing one.';
     }
 }
-
-// True unless the server said there is no collector key at all.
-let sshKeyMayExist = true;
-const SSH_KEY_REPLACE_WARNING = 'This REPLACES the current collector key: NFA loses access to every device that trusts it until the new key is distributed.';
 
 function generateSSHKey() {
     const question = sshKeyMayExist

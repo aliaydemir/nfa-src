@@ -5,7 +5,9 @@ global:
   resolve_timeout: 5m
 
 route:
-  group_by: ['alertname', 'device', 'interface']
+  # The switch label of the telemetry metrics is net_host_name; there is no
+  # "device" label, so grouping on it merged the same port of every switch.
+  group_by: ['alertname', 'net_host_name', 'interface']
   group_wait: 30s
   group_interval: 5m
   repeat_interval: 4h
@@ -52,4 +54,4 @@ inhibit_rules:
       severity: 'critical'
     target_match:
       severity: 'warning'
-    equal: ['alertname', 'device', 'interface']
+    equal: ['alertname', 'net_host_name', 'interface']

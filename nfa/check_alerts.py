@@ -19,6 +19,7 @@ import time
 import datetime
 import fcntl
 import re
+import urllib.parse
 from pathlib import Path
 
 try:
@@ -611,6 +612,18 @@ class NFAAlerts:
         """Send message to Slack"""
         try:
             server_url = self.config.get('notifications', {}).get('server_url', 'http://localhost')
+            base_url = str(server_url).rstrip('/')
+            if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.()-]*', str(device)):
+                details = {
+                    "type": "button",
+                    "text": "View Details",
+                    "url": f"{base_url}/device.html?device="
+                           f"{urllib.parse.quote(str(device), safe='')}",
+                }
+            else:
+                # "Network Summary" is not a device: its button led to
+                # device.html?device=Network Summary, a page for nothing.
+                details = {"type": "button", "text": "View Dashboard", "url": base_url}
             payload = {
                 "channel": slack_config.get('channel', '#network-alerts'),
                 "username": slack_config.get('username', 'NFA Bot'),
@@ -623,11 +636,7 @@ class NFAAlerts:
                         {"title": "Device", "value": device, "short": True},
                         {"title": "Time", "value": timestamp, "short": True}
                     ],
-                    "actions": [{
-                        "type": "button",
-                        "text": "View Details",
-                        "url": f"{server_url}/device.html?device={device}"
-                    }]
+                    "actions": [details]
                 }]
             }
             
@@ -2650,7 +2659,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 if len(metric_changes) > 10:
                     message += f"\n... and {len(metric_changes) - 10} more changes"
                     
-            message += f"\n\n─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ──\n\n[View Full Dashboard]({server_url})"
+            # Slack link syntax; "[text](url)" is printed there as typed.
+            message += f"\n\n─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ──\n\n<{server_url}|View Full Dashboard>"
             
             # Send notification
             if critical_issues:

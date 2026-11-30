@@ -245,6 +245,11 @@ class CollectorKeyReplacementTests(unittest.TestCase):
         self.assertIn("apiCall('import-ssh-key', { private_key: key, replace: sshKeyMayExist })", page)
         self.assertIn("showConfirmModal('Import SSH Key'", page)
         self.assertIn("This REPLACES the current collector key", page)
+        # The page's first load goes through the same reading of the answer.
+        self.assertIn("if (data.ssh_key) showSSHKeyState(data.ssh_key);", page)
+        self.assertIn('"key_state": "present" if pub_key else collector_key_state()}', PROVISION_API)
+        self.assertLess(page.index("let sshKeyMayExist = true;"),
+                        page.index("function showSSHKeyState(data) {"))
 
 
 class RestoredAiEndpointTests(unittest.TestCase):

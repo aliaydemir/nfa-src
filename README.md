@@ -1474,6 +1474,11 @@ you want to target the whole inventory.
 password. **Distribute selected** uses the supplied switch admin password to
 authorize the existing collector key and prepare sudo only on those targets;
 it does not regenerate the key. Already-trusting devices skip key copying.
+**Generate**, **Import** and **Upload** replace the collector key, which locks
+NFA out of every device that trusts the current one until the new key is
+distributed. They ask first whenever a key exists, also when it could not be
+read (the badge then says `unknown` or `unreadable`, not `none`), and the
+server refuses an unconfirmed replacement.
 **Retry failed devices** targets only failures from the last distribution.
 Save inventory edits first and refresh the device list when the inventory changes.
 The **Assets → SSH Setup** window also offers device selection before sending
@@ -1521,6 +1526,7 @@ complete runtime or bare-metal backup.
 - **SSH key** (optional checkbox, on by default): includes the collector key pair so the restored install can reach devices immediately. Bundles can already contain notification webhooks; always store them securely, especially when the private key is included.
 - **Not included:** monitoring/config history, DHCP leases and full DHCP configuration, uploaded OS images, generated provisioning files, NFA users/sessions, private Ask-AI analysis/learnings, or active job state.
 - **Import** restores every file to the right location, merges the portable prefs into `/etc/nfa.conf`, and applies any schedule changes to cron.
+- **AI keys on restore:** a bundle carries the Ask-AI provider and endpoint but never a key. When the restored provider or endpoint is not the one this server's key was saved for, the key is cleared instead of being sent to the restored endpoint, and the page says so; enter the key for that endpoint in the AI settings.
 - LLDPq Setup bundles can be imported on an NFA host. Restore reads `prefs/lldpq.conf` and maps the LLDPq dashboard name and monitor schedule to their NFA settings.
 - **Transactional restore:** every included file is validated and staged before activation. Restore is all-or-rollback; native systemd recovery and Docker startup recovery consume retained rollback authority after an interruption.
 - **Optical margin:** a restored `notifications.yaml` is held to the same range as the Setup form: `thresholds.network.optical_power_margin` must be between 0 and 30 (dB), otherwise the restore is refused.
@@ -1871,7 +1877,15 @@ schedule is:
 
 `NFA_CRON` and `GETCONF_CRON` can override the first two schedules. Docker
 installs run the operational jobs but omit native-host Git and optional
-Ansible maintenance jobs. During an upgrade, only legacy entries that invoke
+Ansible maintenance jobs.
+
+A report is treated as current for 30 minutes after its collection finished.
+When the pipeline runs less often than every 15 minutes the window is two
+collection periods instead (60 minutes for `*/30 * * * *`), so the dashboard
+does not go to N/A while the next report is still being collected.
+`MONITOR_DATA_MAX_AGE_MINUTES` in `/etc/nfa.conf` sets the window explicitly.
+Past it, the dashboard shows when the last collection finished and how old
+it is. During an upgrade, only legacy entries that invoke
 recognized NFA command paths or backup patterns are removed from
 `/etc/crontab`.
 

@@ -1856,6 +1856,14 @@ class BGPAnalyzer:
             flaps_metric_class = "bgp-excellent"
         flap_warning_threshold = self.thresholds["bgp_flaps_warning"]
         flap_critical_threshold = self.thresholds["bgp_flaps_critical"]
+        # A session appears once per address family in the table.
+        session_count = len({
+            (hostname, row.get("vrf") or "default",
+             row.get("interface") or row.get("neighbor_name"))
+            for hostname, stats in self.current_bgp_stats.items()
+            for row in stats.get("neighbors") or []
+            if isinstance(row, dict)
+        })
         
         html_content = f"""
 <!DOCTYPE html>
@@ -2018,6 +2026,7 @@ class BGPAnalyzer:
         .card-info {{ border-left-color: #4fc3f7; }}
         .metric {{ font-size: 22px; font-weight: bold; color: #d4d4d4; }}
         .metric-label {{ font-size: 12px; color: #888; margin-top: 4px; }}
+        .metric-sub {{ font-size: 10px; color: #666; margin-top: 2px; }}
         
         /* BGP Status Colors */
         .bgp-excellent {{ color: #76b900; font-weight: bold; }}
@@ -2232,6 +2241,7 @@ class BGPAnalyzer:
                 <div class="summary-card card-info" id="total-neighbors-card" data-metric-key="bgp_total_neighbors" data-metric-value="{summary['total_neighbors']}">
                     <div class="metric" id="total-neighbors">{summary['total_neighbors']}</div>
                     <div class="metric-label">Total Neighbors</div>
+                    <div class="metric-sub" title="The table has one row per address family of a session">{session_count} sessions, one row per address family</div>
                 </div>
                 <div class="summary-card card-excellent" id="established-card" data-metric-key="bgp_established_neighbors" data-metric-value="{summary['established_neighbors']}">
                     <div class="metric bgp-excellent" id="established-neighbors">{summary['established_neighbors']}</div>
@@ -2244,6 +2254,7 @@ class BGPAnalyzer:
                 <div class="summary-card {flaps_card_class}" id="flaps-card" data-metric-key="bgp_flaps_24h" data-metric-value="{flaps_24h_total}">
                     <div class="metric {flaps_metric_class}" id="bgp-flaps-24h">{flaps_24h_total}</div>
                     <div class="metric-label">Session Flaps (24h)</div>
+                    <div class="metric-sub" title="A flap between two managed switches is recorded by both of them">as seen by each device</div>
                 </div>
                 <div class="summary-card card-warning" id="stale-devices-card" data-metric-key="bgp_stale_devices" data-metric-value="{summary['stale_devices']}">
                     <div class="metric bgp-warning" id="stale-devices">{summary['stale_devices']}</div>
@@ -2528,13 +2539,27 @@ class BGPAnalyzer:
                 ' title="estimated from uptime regression"'
                 if neighbor.flaps_estimated else ''
             )
-            if flaps_24h >= flap_critical_threshold:
+            # The thresholds are per hour, as in the Health column: four
+            # flaps this morning must not sit in red next to HEALTHY. A day's
+            # count without a recent flap is history.
+            flaps_1h = int(neighbor.flaps_1h or 0)
+            if flaps_24h:
+                flaps_title = ' title="%d in the last hour%s"' % (
+                    flaps_1h,
+                    "; estimated from uptime regression"
+                    if neighbor.flaps_estimated else "",
+                )
+            if flaps_1h >= flap_critical_threshold:
                 flaps_cell = (
                     f'<span class="badge badge-red"{flaps_title}>{flaps_display}</span>'
                 )
-            elif flaps_24h >= flap_warning_threshold:
+            elif flaps_1h >= flap_warning_threshold:
                 flaps_cell = (
                     f'<span class="badge badge-orange"{flaps_title}>{flaps_display}</span>'
+                )
+            elif flaps_24h:
+                flaps_cell = (
+                    f'<span class="badge badge-gray"{flaps_title}>{flaps_display}</span>'
                 )
             elif neighbor.flaps_estimated:
                 flaps_cell = f'<span{flaps_title}>{flaps_display}</span>'

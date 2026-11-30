@@ -347,14 +347,40 @@ class BgpFlapDetectionTests(unittest.TestCase):
         report = Path(output_file).read_text(encoding="utf-8")
         self.assertIn("Flaps (24h)", report)
         self.assertIn('data-type="flaps"', report)
-        self.assertIn('<span class="badge badge-red">3</span>', report)
+        # Three flaps in the last hour: red, like the Health column.
+        self.assertIn(
+            '<span class="badge badge-red" title="3 in the last hour">3</span>',
+            report)
         self.assertIn('id="bgp-flaps-24h">3<', report)
+        self.assertIn("1 sessions, one row per address family", report)
 
         export = json.loads(
             (Path(self.tmp.name) / "export" / "bgp.json").read_text())
         self.assertEqual(1, export["row_count"])
         self.assertNotIn("flaps_24h", export["rows"][0])
         self.assertEqual(3, export["counts"]["flaps_24h"])
+
+    def test_flaps_from_earlier_today_are_history_not_an_alarm(self):
+        # The hourly thresholds were applied to the 24 hour count: four
+        # flaps this morning stayed red next to a HEALTHY verdict.
+        self.analyzer.update_bgp_stats(
+            "tor-a", ESTABLISHED_SUMMARY,
+            bgp_json_data=summary_json(dropped=0, established=1))
+        self.analyzer.update_bgp_stats(
+            "tor-a", ESTABLISHED_SUMMARY,
+            bgp_json_data=summary_json(dropped=4, established=5))
+        for event in self.analyzer.flap_events["tor-a"]:
+            event["ts"] = int(time.time() - 6 * 3600)
+        self.analyzer.update_bgp_stats(
+            "tor-a", ESTABLISHED_SUMMARY,
+            bgp_json_data=summary_json(dropped=4, established=5))
+        output_file = str(Path(self.tmp.name) / "bgp-analysis.html")
+        self.analyzer.export_bgp_data_for_web(output_file)
+        report = Path(output_file).read_text(encoding="utf-8")
+        self.assertIn(
+            '<span class="badge badge-gray" title="0 in the last hour">4</span>',
+            report)
+        self.assertNotIn('badge badge-red" title=', report)
 
     def test_hostname_wrapped_text_neighbor_matches_json_key(self):
         wrapped = ESTABLISHED_SUMMARY.replace(

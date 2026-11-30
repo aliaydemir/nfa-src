@@ -501,6 +501,15 @@ test('the list and option builders interpolate no unescaped name', () => {
     // No option list anywhere in the page takes a value as it is
     assert.deepEqual(script.split('\n').map(line => line.trim()).filter(line =>
         /<option value="\$\{(?!escapeHtml\()/.test(line)), []);
+    // The same for the text and the route-map of an option built from a
+    // value: every interpolation is escaped (modeLabel is a fixed word)
+    const options = [...script.matchAll(/<option value="\$\{[^`\n]*<\/option>/g)].map(m => m[0]);
+    assert.ok(options.length >= 15, String(options.length));
+    for (const option of options) {
+        const text = option.slice(option.lastIndexOf('>', option.length - '</option>'.length - 1) + 1);
+        assert.deepEqual([...text.matchAll(/\$\{(?!escapeHtml\(|modeLabel\})[^}]*\}/g)].map(m => m[0]), [], option);
+        assert.doesNotMatch(option, /data-routemap="\$\{(?!escapeHtml\()/);
+    }
 });
 
 // What a click on the button of a list entry runs: the handler text with `this`
@@ -594,4 +603,21 @@ test('Leak To shows every VRF that imports through the route-map of the leak', a
     // The answer of a server that names one target only
     p = await open(reply(config, { vlan_profiles: profiles }), leaked({ target_vrf: 'BLUE', route_map: 'IMPORT_X' }));
     assert.ok([...content(p).matchAll(/<span class="badge [^"]*">([^<]*)<\/span>/g)].some(m => m[1] === 'BLUE'));
+});
+
+test('Leak To names only the VRFs that import from the VRF of the VLAN', async () => {
+    const profiles = { P_X: { vlan_id: '101', vlan_count: 1, vrf: 'RED', ip: '198.51.100.1/24',
+        vlans: { 101: { vrf: 'RED', ip: '198.51.100.1/24' } } } };
+    const config = { lo_ip: '10.0.0.31/32', vlan_templates: ['P_X'], vrfs: { RED: {} } };
+    const names = p => [...content(p).matchAll(/<span class="badge [^"]*">([^<]*)<\/span>/g)].map(m => m[1]);
+    const leaked = sources => ({ 'get-all-leaked-subnets': { success: true, leaked_subnets: { '198.51.100.0/24': {
+        target_vrf: 'GREEN', target_vrfs: ['BLUE', 'GREEN'], route_map: 'IMPORT_X', target_sources: sources } } } });
+
+    // GREEN imports from another VRF through a route-map of the same name
+    let p = await open(reply(config, { vlan_profiles: profiles }), leaked({ BLUE: ['RED'], GREEN: ['OTHER'] }));
+    assert.ok(names(p).includes('BLUE') && !names(p).includes('GREEN'), names(p).join(' | '));
+
+    // Nobody imports from RED through it: the entry leaks nothing for this VLAN
+    p = await open(reply(config, { vlan_profiles: profiles }), leaked({ BLUE: ['OTHER'], GREEN: ['OTHER'] }));
+    assert.ok(!names(p).includes('BLUE') && !names(p).includes('GREEN'), names(p).join(' | '));
 });

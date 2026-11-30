@@ -429,7 +429,7 @@ test('create VRF: text the browser could not read as a number is refused on the 
 test('create VRF: the server warning is shown with route leaking as well, names as text', async () => {
     const run = async result => {
         const p = open({ 'create-vrf-bulk': result });
-        p.seed({ selectedDevice: 'leaf1' });
+        p.seed({ selectedDevice: 'leaf<1>' });
         p.set('vrf-name', { value: 'gr<b>een' });
         p.set('vrf-l3vni', { value: '10002' });
         p.choose('vrf-bgp-profile', 'POD_OVERLAY_LEAF');
@@ -443,9 +443,9 @@ test('create VRF: the server warning is shown with route leaking as well, names 
     assert.equal(m.title, 'VRF Created');
     assert.ok(m.html.includes('Route leaking configured'));
     assert.ok(m.html.includes(shown), m.html);
-    assert.ok(m.html.includes('✓ VRF "gr&lt;b&gt;een" created on leaf1'), m.html);
+    assert.ok(m.html.includes('✓ VRF "gr&lt;b&gt;een" created on leaf&lt;1&gt;'), m.html);
     assert.ok(m.html.includes('to import from gr&lt;b&gt;een'), m.html);
-    assert.ok(!m.html.includes('<b>'));
+    assert.ok(!m.html.includes('<b>') && !m.html.includes('<1>'));
     m = await run({ success: true, warning });
     assert.ok(m.html.includes(shown), m.html);
     m = await run({ success: true });

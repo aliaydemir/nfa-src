@@ -1138,7 +1138,8 @@
         let editVlanRevision = null;  // vlanProfilesRevision when the open Edit VLAN form was filled
         let portProfiles = {};  // Global SW Port profiles
         let leakedSubnets = {};  // Subnet -> {target_vrf, route_map}
-        let editVlanInitialLeak = null;  // Leak state when the Edit VLAN modal opened: {subnet, route_map, target_vrf}
+        let editVlanInitialLeak = null;  // Leak state when the Edit VLAN modal opened: {subnet, route_map, target_vrf, vrf}
+        let editVlanLeakTargetsVrf = null;  // VRF the Edit VLAN leak target list was loaded for (null: not loaded)
 
         // Helper: Escape a value for safe insertion into innerHTML / HTML attributes
         function escapeHtml(value) {
@@ -1221,12 +1222,34 @@
             return [...select.options].filter(o => o.value && o.dataset?.routemap === routeMap).map(o => o.value);
         }
 
-        // The leak a VLAN profile's subnet has, as the Leak To column shows it
-        function leakOfProfile(profileName) {
+        // The VRFs a leak entry reaches from the VRF of a VLAN. The entry is
+        // one prefix-list line named like an import route-map, so it reaches
+        // every VRF that imports through that route-map (target_vrfs) from
+        // that VRF (target_sources: target VRF -> the VRFs it imports from).
+        // BGP profiles that import from different VRFs can share a route-map
+        // name, and the entry does not leak into all of those. A reply without
+        // target_sources names every VRF of the route-map, one without
+        // target_vrfs the first. The rule of VLAN Report.
+        function leakTargetsFor(info, vrf) {
+            const targets = (info.target_vrfs && info.target_vrfs.length) ? info.target_vrfs : [info.target_vrf];
+            return info.target_sources ? targets.filter(v => (info.target_sources[v] || []).includes(vrf)) : targets;
+        }
+
+        // The leaks the subnets of a VLAN profile have, one entry per VLAN of
+        // the profile whose subnet is leaked to at least one VRF
+        function leaksOfProfile(profileName) {
             const vp = vlanProfiles[profileName];
-            const subnet = vp ? ipToNetwork(vp.vrr_vip || vp.ip) : null;
-            const info = subnet ? leakedSubnets[subnet] : null;
-            return info ? { subnet, route_map: info.route_map, targets: info.target_vrfs || [info.target_vrf] } : null;
+            if (!vp) return [];
+            const raw = (vp.vlans && typeof vp.vlans === 'object') ? Object.values(vp.vlans) : [];
+            const leaks = [];
+            for (const vlan of (raw.length ? raw : [vp])) {
+                if (!vlan || typeof vlan !== 'object') continue;
+                const subnet = ipToNetwork(vlan.vrr_vip || vlan.ip);
+                const info = subnet ? leakedSubnets[subnet] : null;
+                const targets = info ? leakTargetsFor(info, vlan.vrf || 'default') : [];
+                if (targets.length) leaks.push({ subnet, route_map: info.route_map, targets });
+            }
+            return leaks;
         }
 
         // Initialize
@@ -1882,10 +1905,13 @@
                         const subnetForLeak = ipToNetwork(vrrVip || vp.ip);
                         let leakToDisplay = '-';
                         if (subnetForLeak && leakedSubnets[subnetForLeak]) {
-                            // One prefix-list entry serves every VRF that imports through the route-map
-                            const leakInfo = leakedSubnets[subnetForLeak];
-                            leakToDisplay = (leakInfo.target_vrfs || [leakInfo.target_vrf])
-                                .map(v => `<span class="badge ${getVrfBadgeClass(v)}">${escapeHtml(v)}</span>`).join(' ');
+                            // One prefix-list entry serves every VRF that imports
+                            // through the route-map from the VRF of this VLAN
+                            const leakTargets = leakTargetsFor(leakedSubnets[subnetForLeak], vp.vrf || 'default');
+                            if (leakTargets.length) {
+                                leakToDisplay = leakTargets
+                                    .map(v => `<span class="badge ${getVrfBadgeClass(v)}">${escapeHtml(v)}</span>`).join(' ');
+                            }
                         }
 
                         html += `
@@ -3458,15 +3484,22 @@
             }
             
             // Check if subnet is already leaked and pre-populate
+            // The target list of the VLAN opened before is not this VLAN's list
+            editVlanLeakTargetsVrf = null;
             const subnetForLeak = ipToNetwork(vp.vrr_vip || vp.ip);
             if (subnetForLeak && leakedSubnets[subnetForLeak]) {
                 const leakInfo = leakedSubnets[subnetForLeak];
                 // Remember the initial leak so saveVlanEdit can remove it when
-                // leaking is disabled or the leaked subnet changes
+                // leaking is disabled, the leaked subnet changes or the VLAN
+                // moves to another VRF
+                // The target shown is one the entry reaches from this VRF
+                // (none when no VRF imports from it through that route-map)
+                const leakTargetNow = leakTargetsFor(leakInfo, vp.vrf || 'default')[0] || '';
                 editVlanInitialLeak = {
                     subnet: subnetForLeak,
                     route_map: leakInfo.route_map,
-                    target_vrf: leakInfo.target_vrf
+                    target_vrf: leakTargetNow,
+                    vrf: document.getElementById('edit-vlan-vrf').value
                 };
                 document.getElementById('edit-vlan-leaking-enabled').checked = true;
                 document.getElementById('edit-vlan-leaking-fields').classList.add('visible');
@@ -3475,7 +3508,7 @@
                 loadEditVlanLeakingTargets().then(() => {
                     const select = document.getElementById('edit-vlan-leak-target-vrf');
                     for (let opt of select.options) {
-                        if (opt.value === leakInfo.target_vrf) {
+                        if (leakTargetNow && opt.value === leakTargetNow) {
                             opt.selected = true;
                             break;
                         }
@@ -3531,16 +3564,29 @@
             }
         }
         
+        // The targets depend on the VRF of the VLAN: a VRF is offered when it
+        // imports from that VRF
+        function onEditVlanVrfChange() {
+            if (document.getElementById('edit-vlan-leaking-enabled').checked) {
+                loadEditVlanLeakingTargets();
+            }
+        }
+
         async function loadEditVlanLeakingTargets() {
             const select = document.getElementById('edit-vlan-leak-target-vrf');
             const selectedVrf = document.getElementById('edit-vlan-vrf').value;
+            // Until the list for this VRF is in, a save must not use the old one
+            editVlanLeakTargetsVrf = null;
             
             try {
                 const response = await fetch('/fabric-api.sh?action=get-leaking-targets');
                 const data = await response.json();
+                // The VRF was changed again while this reply was on its way
+                if (document.getElementById('edit-vlan-vrf').value !== selectedVrf) return;
                 
                 if (data.success && data.leaking_map) {
                     const targets = data.leaking_map[selectedVrf] || [];
+                    editVlanLeakTargetsVrf = selectedVrf;
                     
                     select.innerHTML = '<option value="">Select VRF...</option>';
                     targets.forEach(t => {
@@ -3606,8 +3652,14 @@
                     let leakingMsg = '';
                     const leakingEnabled = document.getElementById('edit-vlan-leaking-enabled').checked;
                     const leakTargetSelect = document.getElementById('edit-vlan-leak-target-vrf');
-                    const leakTargetVrf = leakTargetSelect.value;
-                    const leakRouteMap = leakTargetSelect.selectedOptions[0]?.dataset?.routemap || '';
+                    // A target is taken only from the list loaded for the VRF
+                    // that was saved: a target offered for another VRF imports
+                    // from that VRF, not from this one
+                    const leakTargetsLoaded = sviEnabled && editVlanLeakTargetsVrf === data.vrf;
+                    const leakTargetVrf = leakTargetsLoaded ? leakTargetSelect.value : '';
+                    const leakRouteMap = leakTargetsLoaded ? (leakTargetSelect.selectedOptions[0]?.dataset?.routemap || '') : '';
+                    // The initial leak is an entry for the VRF the VLAN was in
+                    const leakVrfMoved = !!editVlanInitialLeak && sviEnabled && data.vrf !== editVlanInitialLeak.vrf;
 
                     let networkAddr = '';
                     if (sviEnabled) {
@@ -3620,11 +3672,12 @@
                     const wantsLeak = leakingEnabled && leakTargetVrf && leakRouteMap && sviEnabled && networkAddr;
 
                     // Remove the old leak when leaking was enabled at open and is
-                    // now off, or when the subnet/route-map changed while enabled.
+                    // now off, or when the subnet/route-map/VRF changed while enabled.
                     // An empty leakRouteMap while still enabled means the target
-                    // list has not loaded - leave the existing leak untouched.
+                    // list has not loaded - leave the existing leak untouched,
+                    // unless the VLAN left the VRF that leak was for.
                     if (editVlanInitialLeak &&
-                        (!leakingEnabled || !sviEnabled || networkAddr !== editVlanInitialLeak.subnet ||
+                        (!leakingEnabled || !sviEnabled || networkAddr !== editVlanInitialLeak.subnet || leakVrfMoved ||
                          (leakRouteMap && leakRouteMap !== editVlanInitialLeak.route_map))) {
                         try {
                             const removeResp = await fetch('/fabric-api.sh?action=remove-subnet-leak', {
@@ -3658,7 +3711,7 @@
                             if (leakResult.success) {
                                 if (leakResult.count > 0) {
                                     leakingMsg += `<p><strong>Leaking:</strong> ${networkAddr} → ${escapeHtml(leakTargetsOf(leakTargetSelect).join(', '))} (${leakResult.count} device(s))</p>`;
-                                } else if (editVlanInitialLeak && leakRouteMap === editVlanInitialLeak.route_map && leakTargetVrf !== editVlanInitialLeak.target_vrf) {
+                                } else if (editVlanInitialLeak && editVlanInitialLeak.target_vrf && leakRouteMap === editVlanInitialLeak.route_map && leakTargetVrf !== editVlanInitialLeak.target_vrf) {
                                     // Another target behind the same route-map: nothing to change
                                     leakingMsg += `<p style="color: #ffb74d;"><strong>Leak target not changed:</strong> ${escapeHtml(editVlanInitialLeak.target_vrf)} and ${escapeHtml(leakTargetVrf)} import through the same route-map ${escapeHtml(leakRouteMap)}; ${networkAddr} stays leaked to ${escapeHtml(leakTargetsOf(leakTargetSelect).join(', '))}.</p>`;
                                 }
@@ -3715,15 +3768,20 @@
             deleteBtn.disabled = false;
             affectedList.innerHTML = `<div style="color: #888;">Checking device usage...</div>`;
 
-            // Deleting the profile does not remove a leak of its subnet
-            const leak = leakOfProfile(profileName);
-            modal.dataset.leakNote = leak
-                ? `Subnet ${leak.subnet} is still in prefix-list ${leak.route_map} (leaked to ${leak.targets.join(', ')}).`
-                : '';
+            // Deleting the profile does not remove a leak of its subnets
+            const leaks = leaksOfProfile(profileName);
+            modal.dataset.leakNote = leaks
+                .map(l => `Subnet ${l.subnet} is still in prefix-list ${l.route_map} (leaked to ${l.targets.join(', ')}).`).join(' ');
             const leakNote = document.getElementById('delete-vlan-leak-note');
-            leakNote.style.display = leak ? 'block' : 'none';
-            leakNote.textContent = leak
-                ? `Subnet ${leak.subnet} of this VLAN is leaked to ${leak.targets.join(', ')} (prefix-list ${leak.route_map}). Deleting the VLAN does not remove that entry. To remove it, cancel, open Edit and untick "Add Subnet to Leaking" first.`
+            leakNote.style.display = leaks.length ? 'block' : 'none';
+            // Edit shows the first VLAN of a profile only: the entries of a
+            // profile with several VLANs cannot all be removed there
+            const severalVlans = Object.keys((vlanProfiles[profileName] || {}).vlans || {}).length > 1;
+            leakNote.textContent = leaks.length
+                ? leaks.map(l => `Subnet ${l.subnet} of this VLAN is leaked to ${l.targets.join(', ')} (prefix-list ${l.route_map}).`).join(' ') +
+                    (severalVlans
+                        ? ' Deleting the profile does not remove a leak. Remove the entries from the device policies by hand after the delete.'
+                        : ' Deleting the VLAN does not remove that entry. To remove it, cancel, open Edit and untick "Add Subnet to Leaking" first.')
                 : '';
             modal.classList.add('visible');
 
@@ -6203,7 +6261,7 @@ Without bonds, the EVPN Multihoming configuration will be incomplete.
                     <div id="edit-svi-fields" class="vrr-fields">
                         <div class="form-group">
                             <label>VRF</label>
-                            <select id="edit-vlan-vrf">
+                            <select id="edit-vlan-vrf" onchange="onEditVlanVrfChange()">
                                 <option value="default">default</option>
                             </select>
                         </div>

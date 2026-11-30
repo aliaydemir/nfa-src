@@ -234,6 +234,24 @@ test('create: a refused leak is shown, a confirmed one reads as before', async (
     assert.ok(!p.modal().html.includes('Leaking'));
 });
 
+test('create: a confirmed leak names every VRF behind the route-map', async () => {
+    const p = open({ 'create-vlan': { success: true, vlan_profile: 'VLAN_330', port_profile: 'ACCESS_VLAN_330' },
+        'add-subnet-leak': { success: true, count: 2 } });
+    p.seed({ selectedDevice: 'edge-1' });
+    p.set('vlan-description', { value: 'test' });
+    p.set('vlan-id', { value: '330' });
+    p.set('vlan-svi-enabled', { checked: true });
+    p.choose('vlan-vrf', 'red');
+    p.set('vlan-gateway-ip', { value: '10.33.0.1/24' });
+    p.set('vlan-leaking-enabled', { checked: true });
+    // blue and green import through the same route-map, grey through another
+    p.element('vlan-leak-target-vrf').innerHTML = '<option value="blue" data-routemap="IMPORT_X">blue</option>' +
+        '<option value="green" data-routemap="IMPORT_X">green</option><option value="grey" data-routemap="IMPORT_Y">grey</option>';
+    await p.run('createVlan()');
+    assert.deepEqual(p.posts('add-subnet-leak'), [{ subnet: '10.33.0.0/24', route_map: 'IMPORT_X' }]);
+    assert.ok(p.modal().html.includes('<p><strong>Leaking:</strong> 10.33.0.0/24 → blue, green (2 device(s))</p>'), p.modal().html);
+});
+
 test('create: a ticked leak that is never attempted is reported', async () => {
     let p = await createVlan({}, { leak: true, target: '' });
     assert.deepEqual(p.posts('add-subnet-leak'), []);

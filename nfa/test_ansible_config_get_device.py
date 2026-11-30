@@ -124,6 +124,40 @@ class GetDeviceTest(unittest.TestCase):
             "NFA shows and edits leaf-03.yaml, so this page and any change made here do not reach the generated "
             "config. Merge them into one file and delete the other."))
 
+    def test_host_vars_directory_next_to_the_file_is_named(self):
+        # Ansible stops at host_vars/<host> and never loads <host>.yaml
+        self._host("leaf-06.yaml", "lo_ip: 10.0.0.6/32\n")
+        (self.ansible_dir / "inventory" / "host_vars" / "leaf-06").mkdir()
+        self._host("leaf-06/main.yaml", "lo_ip: 10.0.0.66/32\n")
+        data = get_device(self.ansible_dir, "leaf-06")
+        self.assertTrue(data["success"], data)
+        self.assertEqual(data["config"]["lo_ip"], "10.0.0.6/32")
+        self.assertEqual(data["host_vars_warning"], (
+            "leaf-06 has host_vars/leaf-06/ next to leaf-06.yaml. Ansible loads only host_vars/leaf-06/; "
+            "NFA shows and edits leaf-06.yaml, so this page and any change made here do not reach the generated "
+            "config. Merge them into one and delete the other."))
+
+    def test_host_vars_file_without_extension_outranks_both_files(self):
+        self._host("leaf-07", "lo_ip: 10.0.0.77/32\n")
+        self._host("leaf-07.yaml", "lo_ip: 10.0.0.7/32\n")
+        self._host("leaf-07.yml", "lo_ip: 10.0.0.70/32\n")
+        data = get_device(self.ansible_dir, "leaf-07")
+        self.assertEqual(data["config"]["lo_ip"], "10.0.0.7/32")
+        self.assertTrue(data["host_vars_warning"].startswith(
+            "leaf-07 has host_vars/leaf-07 next to leaf-07.yaml. Ansible loads only host_vars/leaf-07;"),
+            data["host_vars_warning"])
+
+    def test_host_vars_directory_alone_is_named(self):
+        (self.ansible_dir / "inventory" / "host_vars" / "leaf-08").mkdir()
+        self._host("leaf-08/main.yaml", "lo_ip: 10.0.0.8/32\n")
+        data = get_device(self.ansible_dir, "leaf-08")
+        self.assertTrue(data["success"], data)
+        self.assertEqual(data["config"], {})
+        self.assertEqual(data["host_vars_warning"], (
+            "leaf-08 keeps its variables in host_vars/leaf-08/, which NFA does not read. What this page shows "
+            "is not what Ansible loads, and a change made here would be written to leaf-08.yaml, which Ansible "
+            "ignores next to host_vars/leaf-08/."))
+
     def test_host_without_host_vars_still_succeeds_with_empty_config(self):
         data = get_device(self.ansible_dir, "leaf-05")
         self.assertTrue(data["success"], data)

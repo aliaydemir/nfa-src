@@ -1672,6 +1672,24 @@ if os.path.exists(_yml_file):
             "Merge them into one file and delete the other.")
     else:
         host_vars_file = _yml_file
+# Ansible looks for host_vars/<host> itself (a directory, or a file without an
+# extension) before any extension and stops there, so the file read here is
+# then never loaded (the rule migrate-port-profiles refuses a device by).
+_bare = f"{ansible_dir}/inventory/host_vars/{hostname}"
+if os.path.exists(_bare):
+    _shadow = f"host_vars/{hostname}/" if os.path.isdir(_bare) else f"host_vars/{hostname}"
+    if os.path.exists(host_vars_file):
+        _edited = os.path.basename(host_vars_file)
+        host_vars_warning = (
+            f"{hostname} has {_shadow} next to {_edited}. "
+            f"Ansible loads only {_shadow}; NFA shows and edits {_edited}, "
+            "so this page and any change made here do not reach the generated config. "
+            "Merge them into one and delete the other.")
+    else:
+        host_vars_warning = (
+            f"{hostname} keeps its variables in {_shadow}, which NFA does not read. "
+            f"What this page shows is not what Ansible loads, and a change made here "
+            f"would be written to {hostname}.yaml, which Ansible ignores next to {_shadow}.")
 # Fallback: try inventory.ini first, then hosts
 hosts_file = None
 for name in ['inventory.ini', 'hosts']:

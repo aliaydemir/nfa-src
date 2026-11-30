@@ -629,7 +629,14 @@ def parse_resources_from_hardware_file(device_name):
         # Memory usage from the "Mem:" row
         # Example: Mem: 15Gi 3.9Gi 9.9Gi 286Mi 2.1Gi 11Gi
         mem_line = re.search(r'^Mem:\s+(\S+)\s+(\S+)\s+\S+\s+\S+\s+\S+\s+(\S+)', content, re.MULTILINE)
-        if mem_line:
+        # Newer collections add the exact /proc/meminfo figures; the rounded
+        # "free -h" row above them stays the fallback for older samples.
+        mem_exact = re.search(r'^MEM_KB:\s+(\d+)\s+(\d+)\s*$', content, re.MULTILINE)
+        if mem_exact and int(mem_exact.group(1)) > 0:
+            total_kb, avail_kb = int(mem_exact.group(1)), int(mem_exact.group(2))
+            usage_percent = (1.0 - (avail_kb / total_kb)) * 100.0
+            results['memory_usage'] = max(0.0, min(100.0, usage_percent))
+        elif mem_line:
             total_s, used_s, avail_s = mem_line.group(1), mem_line.group(2), mem_line.group(3)
             total_gi = _parse_size_to_gib(total_s)
             avail_gi = _parse_size_to_gib(avail_s)

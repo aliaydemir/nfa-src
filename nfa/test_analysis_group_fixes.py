@@ -198,6 +198,41 @@ class VirtualPlatformTests(unittest.TestCase):
         self.assertIn("{virtual_banner}", source)
 
 
+class HardwareMemoryTests(unittest.TestCase):
+    """free -h rounds to whole GiB from 10 GiB up."""
+
+    SAMPLE = (
+        "MEMORY_INFO:\n__NFA_HARDWARE_SOURCE_STATUS__:MEMORY:OK\n"
+        "               total        used        free      shared  buff/cache   available\n"
+        "Mem:            15Gi       3.9Gi       9.9Gi       286Mi       2.1Gi        11Gi\n"
+        "%sCPU_INFO:\n0.10 0.20 0.30 1/100 999\n"
+    )
+
+    def usage(self, exact_line):
+        import generate_hardware_html as hardware
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp) / "monitor-results" / "hardware-data"
+            data.mkdir(parents=True)
+            (data / "sw1_hardware.txt").write_text(self.SAMPLE % exact_line)
+            previous = os.getcwd()
+            os.chdir(tmp)
+            try:
+                return hardware.parse_resources_from_hardware_file("sw1")["memory_usage"]
+            finally:
+                os.chdir(previous)
+
+    def test_exact_figures_are_used_when_the_collector_sends_them(self):
+        # 16303108 kB total, 11923456 kB available: 26.9 % in use; the
+        # rounded row says 1 - 11/15 = 26.7 %, and worse on other sizes.
+        self.assertAlmostEqual(self.usage("MEM_KB: 16303108 11923456\n"), 26.86, places=1)
+
+    def test_older_samples_fall_back_to_the_rounded_row(self):
+        self.assertAlmostEqual(self.usage(""), (1 - 11 / 15) * 100, places=1)
+
+    def test_collector_reads_proc_meminfo(self):
+        self.assertIn("printf \\\"MEM_KB: %d %d\\n\\\", t, a}\" /proc/meminfo", MONITOR)
+
+
 class DiscoveryProbeTests(unittest.TestCase):
     def test_ssh_port_probe_finishes_the_identification_exchange(self):
         # A bare connect/close is logged by sshd as an error on every switch.

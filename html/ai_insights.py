@@ -1940,10 +1940,17 @@ def _correlate(events: Sequence[Mapping[str, Any]], seconds: int) -> List[Dict[s
                 event_ids = [str(item["id"]) for item in group]
                 approximate = any(item.get("timing") != "exact" for item in group)
                 if approximate:
+                    span = max(0.0, end_stamp - start_stamp)
+                    # Analyzers of one pipeline run stamp their samples within
+                    # the same second; "within 0s" reads as a measured
+                    # coincidence, which it is not.
                     summary = (
-                        "%s: %s observations were recorded within %.0fs; actual event timing "
+                        "%s: %s observations were recorded %s; actual event timing "
                         "may differ and causality is not established"
-                    ) % (device, " + ".join(categories), max(0.0, end_stamp - start_stamp))
+                    ) % (
+                        device, " + ".join(categories),
+                        "in the same collection cycle" if span < 1 else "within %.0fs" % span,
+                    )
                 else:
                     summary = "%s: %s event timestamps coincided within %.0fs; causality is not established" % (
                         device, " + ".join(categories), max(0.0, end_stamp - start_stamp)

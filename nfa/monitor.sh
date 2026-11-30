@@ -4293,6 +4293,9 @@ EOF
         if [ "$_hardware_status" -eq 0 ]; then
             echo "__NFA_HARDWARE_SOURCE_STATUS__:MEMORY:OK"
             printf "%s\n" "$_hardware_output"
+            # Exact figures for the usage percentage: free -h rounds to whole
+            # GiB from 10 GiB up, a step of several points on a 16 GiB switch.
+            awk "/^MemTotal:/ {t=\$2} /^MemAvailable:/ {a=\$2} END {if (t > 0 && a != \"\") printf \"MEM_KB: %d %d\n\", t, a}" /proc/meminfo 2>/dev/null
         else
             echo "__NFA_HARDWARE_SOURCE_STATUS__:MEMORY:ERROR"
             echo "No memory info"

@@ -61,6 +61,9 @@ class ModifiedDevicesGitErrorTests(unittest.TestCase):
     def call(self, action):
         env = {
             **self.base_env,
+            # git translates its messages (LANG=tr_TR.UTF-8, LANGUAGE=de); the
+            # assertions read the untranslated ones. LC_ALL=C overrides them all.
+            "LC_ALL": "C",
             "REQUEST_METHOD": "GET",
             "QUERY_STRING": f"action={action}",
             "ANSIBLE_DIR": str(self.ansible),
@@ -82,6 +85,15 @@ class ModifiedDevicesGitErrorTests(unittest.TestCase):
         self.assertNotIn("modified_devices", result)
         # Same verdict as git-status on the same tree.
         self.assertFalse(self.call("git-status")["success"])
+
+    def test_git_wording_is_read_untranslated_whatever_the_callers_locale(self):
+        # A shell with LANG=tr_TR.UTF-8 or LANGUAGE=de makes git translate
+        # "fatal: not a git repository"; the CGI under test runs with LC_ALL=C.
+        self.base_env.update({"LANG": "de_DE.UTF-8", "LC_ALL": "de_DE.UTF-8",
+                              "LC_MESSAGES": "de_DE.UTF-8", "LANGUAGE": "de"})
+        result = self.call("get-modified-devices")
+        self.assertFalse(result["success"], result)
+        self.assertIn("not a git repository", result["error"])
 
     def test_corrupt_index_is_an_error_and_not_an_empty_list(self):
         self.commit_all()

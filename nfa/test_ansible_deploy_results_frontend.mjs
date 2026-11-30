@@ -279,18 +279,25 @@ test('a clean deploy clears the scan mark and leaves the uncommitted mark', () =
 });
 
 // ---- diff ----
+// A job that exited non-zero carries the log and an error line, as
+// deploy-status answers it; a result with the log alone does not occur.
+const jobResult = (success, log) => (success ? { success, output: log }
+    : { success, output: log, error: 'Diff failed with exit code 2', exit_code: 2 });
+
 async function runDiff(log, selected, success = true) {
     const page = loadPage();
     page.context.setDevices(selected);
-    Object.assign(page.context, { getSelectedDevices: () => selected, runAnsibleJob: async () => ({ success, output: log }) });
+    Object.assign(page.context, { getSelectedDevices: () => selected, runAnsibleJob: async () => jobResult(success, log) });
     await page.context.runDiff();
     return page;
 }
 
 test('a diff that reached no device is not called synchronized', async () => {
     const outcome = plain(loadPage().context.parseDiffOutcome(BOTH_UNREACHABLE));
-    assert.deepEqual(outcome, { changes: 0, unreachable: ['leaf1', 'tor1'], noResult: [], unreachableCount: 2, noResultCount: 0,
-        uncheckedCount: 2, namesComplete: true });
+    // notTargeted: devices that were sent but that no play of the run covered
+    // (none here: parseDiffOutcome is called without the list that was sent).
+    assert.deepEqual(outcome, { changes: 0, unreachable: ['leaf1', 'tor1'], noResult: [], notTargeted: [], unreachableCount: 2, noResultCount: 0,
+        notTargetedCount: 0, uncheckedCount: 2, namesComplete: true });
     for (const log of [BOTH_UNREACHABLE, coloured(BOTH_UNREACHABLE)]) {
         const page = await runDiff(log, ['leaf1', 'tor1']);
         const output = page.output();
@@ -346,7 +353,7 @@ async function runScan(log, all, marked, success = true) {
     const page = loadPage();
     page.context.setDevices(all);
     page.context.setMarks(marked);
-    page.context.runAnsibleJob = async () => ({ success, output: log });
+    page.context.runAnsibleJob = async () => jobResult(success, log);
     await page.context.scanFabric();
     return page;
 }
@@ -473,7 +480,10 @@ test('a later nightly scan is not hidden by a tab that deployed in between', asy
 test('the newer of the server scan and the local Fabric Scan still wins', async () => {
     const olderServer = loadPage({
         serverCache: { timestamp: NOW - 5 * HOUR, pendingDevices: ['leaf1'] },
-        store: { [SCAN_CACHE]: JSON.stringify({ timestamp: NOW - HOUR / 2, pendingDevices: ['leaf2'] }) },
+        // source: what a Fabric Scan of this page writes. A record without it
+        // comes from an earlier page version and does not replace the server
+        // scan (test_ansible_r2_deploy_results_frontend.mjs).
+        store: { [SCAN_CACHE]: JSON.stringify({ timestamp: NOW - HOUR / 2, pendingDevices: ['leaf2'], source: 'fabric-scan' }) },
     });
     await olderServer.context.applyScanCache();
     assert.deepEqual(olderServer.marks().scan, ['leaf2']);

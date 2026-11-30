@@ -16,7 +16,7 @@ const CLEAN_STATUS = { success: true, output: 'On branch main\nnothing to commit
 function page() {
     const elements = {};
     for (const id of ['group-vars-banner', 'group-vars-message', 'git-error-banner', 'git-error-message',
-        'pending-changes', 'synced-devices', 'device-search']) {
+        'git-no-repo-note', 'unlisted-marks-note', 'pending-changes', 'synced-devices', 'device-search']) {
         elements[id] = { textContent: '', value: '', style: {} };
     }
     const replies = { devices: null, status: CLEAN_STATUS };
@@ -31,7 +31,11 @@ function page() {
         renderDeviceList: () => { calls.render++; }, getSelectedDevices: () => [], syncDeviceCheckboxes() {},
         filterDevices() {}, updateCounts() {},
     });
-    vm.runInContext(`let totalDeviceCount = 6, lastAutoScanTime = 0;
+    // The summary cards read the device list (Pending counts listed names only)
+    // and whether list-devices was refused; the six devices match the total.
+    vm.runInContext(`let totalDeviceCount = 6, lastAutoScanTime = 0, deviceListError = '';
+        let devices = { spine: [{ hostname: 'spine1' }, { hostname: 'spine2' }],
+            leaf: [{ hostname: 'leaf1' }, { hostname: 'leaf2' }, { hostname: 'leaf3' }, { hostname: 'leaf4' }] };
         let scanModifiedDevices = new Set(), gitModifiedDevices = new Set(), modifiedDevices = new Set();` +
         fragment('        function rebuildModifiedDevices()', '        // Cache configuration') +
         fragment('        // Show the "git status unavailable" banner', '        async function loadDevices()') +

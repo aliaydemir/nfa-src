@@ -3408,6 +3408,39 @@ $ANSIBLE_DIR/
 | Generate (create host_vars from templates) | `playbooks/generate_switch_nvue_yaml_configs.yaml` | Playbook name is hardcoded |
 | VLAN/VRF/BGP reports | `group_vars/all/*.yaml` + `host_vars/` | Read-only analysis |
 
+### Playbook output NFA reads
+
+Fabric Deploy does not infer per-device results from the PLAY RECAP alone: a
+host that was skipped as unreachable, or whose batch never started, also ends
+with `failed=0 unreachable=0`. The page reads the summary the playbooks print.
+The summary must appear in the job log on lines of its own, not JSON-escaped
+inside one line: set `stdout_callback = debug` or
+`callback_result_format = yaml` in the project's `ansible.cfg`. A box title is
+a line of the form `║ <TITLE>: ║`.
+
+- `playbooks/deploy_switch_configs.yaml` prints `║ DEPLOY SUMMARY: ║`, then
+  `Deployed: <n>` and, when not zero, `Failed: <n>` and `Unreachable: <n>`;
+  then `║ FAILED SWITCHES: ║` with one `✗ <host>: <reason>` line per host and
+  `║ UNREACHABLE SWITCHES: ║` with one `⚠ <host>` line per host. The listed
+  names must add up to the counts.
+- `playbooks/diff_switch_configs.yaml` prints `║ CONFIG DIFF SUMMARY: ║`, then
+  `TOTAL: <n>` (the hosts the run targeted), `With changes: <n>` and, when not
+  zero, `Unreachable: <n>` and `No diff result: <n>`; then
+  `║ UNREACHABLE SWITCHES: ║` and `║ SWITCHES WITHOUT DIFF RESULT: ║` with one
+  `⚠ <host>` line per host, and `║ SWITCHES WITH CHANGES: ║` with one
+  `✗ <host>: <n> changes` line per host. When `TOTAL` is smaller than the
+  number of devices the page asked for, the page reports the others as not
+  targeted by the diff playbook (not checked) and names the devices that have
+  no PLAY RECAP line.
+
+A project whose playbooks do not print these boxes can still run Generate,
+Diff and Deploy from the page and read the raw log, but the page reports no
+per-device result: a deploy leaves every pending mark as it is, Diff opens no
+result window and Fabric Scan changes no mark. The nightly
+`fabric-scan-cron.sh` needs only the `SWITCHES WITH CHANGES` heading and the
+`<host>: <n> changes` lines to mark a device; it reads the two `⚠ <host>`
+lists to keep the earlier mark of a device it could not check.
+
 ### Fabric Migration
 
 The admin-only **Fabric Migration** page bulk-assigns a first

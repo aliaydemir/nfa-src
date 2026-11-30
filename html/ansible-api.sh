@@ -1423,18 +1423,38 @@ PYEOF
         # would be read as "no device has uncommitted changes".
         git_err_file="$ANSIBLE_HOME/git-modified-err.$$"
         git_failed=0
+        git_no_worktree=0
         if git rev-parse --is-inside-work-tree >/dev/null 2>"$git_err_file"; then
             { modified_raw=$(git diff --name-only 2>"$git_err_file") &&
               staged_raw=$(git diff --cached --name-only 2>"$git_err_file") &&
               untracked_raw=$(git ls-files --others --exclude-standard 2>"$git_err_file"); } || git_failed=1
         else
             git_failed=1
+            git_no_worktree=1
         fi
         git_errors=$(cat "$git_err_file" 2>/dev/null)
         rm -f "$git_err_file" 2>/dev/null
         if [ $git_failed -ne 0 ]; then
+            # A project that is not under git at all is a supported setup, not
+            # a fault; the page tells the two apart by no_repository. It is
+            # true only when git runs, finds no work tree, and no .git entry
+            # (directory, gitfile or link) exists here or above: a damaged .git
+            # draws the same git message as none, and the wording of that
+            # message depends on the locale.
+            no_repository=false
+            if [ "$git_no_worktree" = 1 ] && command -v git >/dev/null 2>&1; then
+                no_repository=true
+                probe_dir=$(pwd -P)
+                while [ -n "$probe_dir" ]; do
+                    if [ -e "$probe_dir/.git" ] || [ -L "$probe_dir/.git" ]; then no_repository=false; break; fi
+                    [ "$probe_dir" = "/" ] && break
+                    probe_dir=$(dirname "$probe_dir")
+                    # Stop where git stops looking.
+                    case ":${GIT_CEILING_DIRECTORIES:-}:" in *":$probe_dir:"*) break ;; esac
+                done
+            fi
             error_json=$(printf '%s' "${git_errors:-git command failed}" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.buffer.read().decode("utf-8", errors="replace").strip()))')
-            json_response "{\"success\": false, \"error\": $error_json}"
+            json_response "{\"success\": false, \"no_repository\": $no_repository, \"error\": $error_json}"
             exit 0
         fi
 

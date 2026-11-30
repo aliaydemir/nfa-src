@@ -724,6 +724,8 @@
     </div>
     <div class="summary-note">Pending = devices that differed in the last Fabric Scan, plus devices with uncommitted host_vars. Changes that were committed but not deployed, and group_vars changes, only show up after a Fabric Scan.</div>
     <div class="summary-note">Synchronized = all devices without a pending mark, including devices the last scan could not check (unreachable or no diff result).</div>
+    <div class="summary-note" id="unlisted-marks-note" style="display: none;"></div>
+    <div id="git-no-repo-note" class="summary-note" style="display: none;">This project is not a git repository, so uncommitted host_vars are not detected: Pending shows only what the last Fabric Scan found.</div>
     
     <!-- Group Vars Warning Banner -->
     <div id="group-vars-banner" class="group-vars-banner" style="display: none;">
@@ -885,6 +887,8 @@
     <script>
         let devices = {};
         let totalDeviceCount = 0;
+        // Non-empty while list-devices is refused: the list is unknown, not empty
+        let deviceListError = '';
         // Pending-change devices come from two independent sources and are
         // unioned for display: Fabric Scan / scan cache (config diff) and quick
         // git scans. A git scan must never clear scan-derived marks; only a new
@@ -898,6 +902,17 @@
 
         function rebuildModifiedDevices() {
             modifiedDevices = new Set([...scanModifiedDevices, ...gitModifiedDevices]);
+        }
+
+        // Marks whose name has no row in the device list. None while no list
+        // is loaded: an unknown list is not a list without that name.
+        function unlistedMarks() {
+            const listed = new Set();
+            for (const groupDevices of Object.values(devices)) {
+                for (const device of groupDevices) listed.add(device.hostname || device);
+            }
+            if (listed.size === 0) return [];
+            return [...modifiedDevices].filter(hostname => !listed.has(hostname)).sort();
         }
 
         // Cache configuration
@@ -997,17 +1012,42 @@
         }
         
         // Show the "git status unavailable" banner, or hide it for an empty message.
-        function showGitScanError(message) {
+        // noRepository: the project is not under git at all. That is a way to
+        // run NFA, not a fault, so it gets the plain note instead of the banner.
+        function showGitScanError(message, noRepository) {
             const banner = document.getElementById('git-error-banner');
             const bannerMsg = document.getElementById('git-error-message');
+            const note = document.getElementById('git-no-repo-note');
+            if (note) note.style.display = (message && noRepository) ? '' : 'none';
             if (!banner || !bannerMsg) return;
-            if (!message) {
+            if (!message || noRepository) {
                 banner.style.display = 'none';
                 return;
             }
             const firstLine = String(message).split('\n')[0].trim();
             bannerMsg.textContent = `Git status unavailable: ${firstLine} - uncommitted changes cannot be detected, so device marks and the Pending/Synchronized counts may be incomplete.`;
             banner.style.display = 'flex';
+        }
+
+        // A git scan that did not succeed. After a fault the last known marks
+        // stay: a failed scan says nothing about the tree. A project that is
+        // not under git has nothing uncommitted, so what an earlier answer
+        // left (the repository was removed while the page was open) goes;
+        // the note says Pending is then the last Fabric Scan alone. Marks of
+        // a Fabric Scan are never a git scan's to clear.
+        function gitScanFailed(data) {
+            const noRepository = !!(data && data.no_repository === true);
+            if (noRepository) {
+                const groupBanner = document.getElementById('group-vars-banner');
+                if (groupBanner) groupBanner.style.display = 'none';
+                if (gitModifiedDevices.size > 0) {
+                    gitModifiedDevices = new Set();
+                    rebuildModifiedDevices();
+                    renderDeviceList();
+                    updateSummaryCards();
+                }
+            }
+            showGitScanError((data && data.error) || 'unknown error', noRepository);
         }
 
         // group_vars changes come from git status (the device endpoint carries
@@ -1091,8 +1131,7 @@
 
                     await refreshGroupVarsBanner();
                 } else {
-                    // Keep the last known marks: a failed scan says nothing about the tree
-                    showGitScanError((data && data.error) || 'unknown error');
+                    gitScanFailed(data);
                 }
             } catch (e) {
                 console.error('[silentGitScan] Error:', e.message);
@@ -1101,11 +1140,24 @@
         
         async function loadDevices() {
             try {
-                const devicesResp = await fetch('/fabric-api.sh?action=list-devices');
-                const devicesData = await devicesResp.json();
-                
-                if (devicesData.success && devicesData.devices) {
+                let devicesData, devicesResp = null;
+                try {
+                    devicesResp = await fetch('/fabric-api.sh?action=list-devices');
+                    devicesData = await devicesResp.json();
+                } catch (e) {
+                    // No answer, or one that is not JSON (a gateway error
+                    // page): the list is as unknown as after a refusal, and
+                    // the reason has to outlive the repaints of the git scans
+                    const reason = (e && e.message) || 'unknown error';
+                    devicesData = { success: false, error: (devicesResp && !devicesResp.ok) ? `HTTP ${devicesResp.status}: ${reason}` : reason };
+                }
+
+                if (devicesData && devicesData.success && devicesData.devices) {
                     devices = devicesData.devices;
+                    deviceListError = '';
+                } else {
+                    devices = {};
+                    deviceListError = (devicesData && devicesData.error) || 'unknown error';
                 }
 
                 // Apply last scan result (nightly cron / local cache) for instant paint + age
@@ -1129,7 +1181,10 @@
             const cache = {
                 timestamp: Date.now(),
                 pendingDevices: Array.from(pendingDevices),
-                totalDevices: totalDeviceCount
+                totalDevices: totalDeviceCount,
+                // Tells a Fabric Scan result from the record an earlier page
+                // version leaves in the same key (see loadScanMarks)
+                source: 'fabric-scan'
             };
             scanMarksTime = cache.timestamp;
             try {
@@ -1178,25 +1233,39 @@
 
         // Take the scan marks from the most recent scan result (newer of server
         // cron cache and local cache). Returns that cache, or null when there
-        // is none or its timestamp is not above newerThan.
+        // is none or the marks are not newer than newerThan.
         async function loadScanMarks(newerThan = -1) {
             // Prefer the newer of the two scans: the nightly server scan or
             // the last Fabric Scan run from this browser.
             let cache = await loadServerCache();
             const local = loadScanCache();
+            let legacy = null;
             if (local && Array.isArray(local.pendingDevices) &&
                 (!cache || (local.timestamp || 0) > (cache.timestamp || 0))) {
-                cache = local;
+                if (local.source === 'fabric-scan' || !cache || !Array.isArray(cache.pendingDevices)) {
+                    cache = local;
+                } else {
+                    // A record without a source comes from an earlier page
+                    // version, which also rewrites it after every deploy with
+                    // the marks of that deploy removed. It does not stand in
+                    // for the server scan: it can add a mark, never remove
+                    // one, and the age shown stays that of the server scan.
+                    legacy = local;
+                }
             }
             if (!cache || !Array.isArray(cache.pendingDevices)) return null;
-            if ((cache.timestamp || 0) <= newerThan) return null;
+            const scanTime = cache.timestamp || 0;
+            // The newest scan the marks are taken from. The legacy record may
+            // be a real Fabric Scan of that version, so its marks are as new
+            // as it is, for another scan and for a deploy alike.
+            const marksTime = legacy ? legacy.timestamp : scanTime;
+            if (marksTime <= newerThan) return null;
 
             scanModifiedDevices = new Set(cache.pendingDevices);
-            scanMarksTime = cache.timestamp || 0;
+            scanMarksTime = marksTime;
             // A deploy outranks the scan for the hosts it applied only when
             // the scan is older than that deploy; a later scan is the newer truth.
             const deployCleared = loadDeployCleared();
-            const scanTime = cache.timestamp || 0;
             let pruned = false;
             for (const [host, when] of Object.entries(deployCleared)) {
                 if (when > scanTime) {
@@ -1207,6 +1276,14 @@
                 }
             }
             if (pruned) saveDeployCleared(deployCleared);
+            if (legacy) {
+                // Each mark is weighed against a deploy by the time of the
+                // record that carries it: only a deploy after the legacy
+                // record clears a mark that record holds.
+                for (const host of legacy.pendingDevices) {
+                    if (!(deployCleared[host] > marksTime)) scanModifiedDevices.add(host);
+                }
+            }
             rebuildModifiedDevices();
             return cache;
         }
@@ -1268,12 +1345,28 @@
             syncedEl.title = 'Data may be stale - click Fabric Scan to refresh';
         }
         
+        // Pending counts the marks that have a row in the device list; a mark
+        // for any other name is named in the note instead of being counted.
         function updateSummaryCards() {
-            const pendingCount = modifiedDevices.size;
+            const unlisted = unlistedMarks();
+            const pendingCount = modifiedDevices.size - unlisted.length;
             const syncedCount = totalDeviceCount - pendingCount;
             
             document.getElementById('pending-changes').textContent = pendingCount;
-            document.getElementById('synced-devices').textContent = syncedCount;
+            // No count from a list that failed to load
+            document.getElementById('synced-devices').textContent = deviceListError ? '-' : syncedCount;
+
+            const note = document.getElementById('unlisted-marks-note');
+            if (note) {
+                if (unlisted.length > 0) {
+                    const shown = unlisted.slice(0, 10).join(', ') + (unlisted.length > 10 ? `, and ${unlisted.length - 10} more` : '');
+                    note.textContent = `Not counted: ${unlisted.length} pending mark(s) for names that are not in the device list: ${shown}. ` +
+                        'Each is a host_vars file without an inventory host, or a scan result for a device no longer in the inventory; it cannot be selected or deployed here.';
+                    note.style.display = '';
+                } else {
+                    note.style.display = 'none';
+                }
+            }
         }
         
         // Quick git-based scan (fast - milliseconds)
@@ -1309,8 +1402,7 @@
                     
                     console.log('[quickGitScan] Complete:', gitPendingDevices.size, 'host_vars,', modifiedGroups.size, 'group_vars');
                 } else {
-                    // Keep the last known marks: a failed scan says nothing about the tree
-                    showGitScanError((data && data.error) || 'unknown error');
+                    gitScanFailed(data);
                 }
             } catch (e) {
                 console.error('[quickGitScan] FAILED:', e.message, e);
@@ -1367,8 +1459,20 @@
         
         function renderDeviceList() {
             const container = document.getElementById('device-list');
+            // Rebuilding innerHTML drops the ticks and the search classes:
+            // take the selection first and put both back at the end.
+            const checkedSnapshot = getSelectedDevices();
             let html = '';
             
+            // The reason stays in the panel across the repaints of the git scans
+            if (deviceListError) {
+                totalDeviceCount = 0;
+                container.innerHTML = `<div class="output-placeholder" style="color: #f44336;">Could not load the device list: ${escapeHtml(deviceListError)}</div>`;
+                document.getElementById('total-devices').textContent = '-';
+                updateCounts();
+                return;
+            }
+
             // Count unique devices (same device may be in multiple groups)
             const uniqueDevices = new Set();
             for (const [group, groupDevices] of Object.entries(devices)) {
@@ -1424,6 +1528,9 @@
             
             container.innerHTML = html;
             document.getElementById('total-devices').textContent = totalDeviceCount;
+            checkedSnapshot.forEach(hostname => syncDeviceCheckboxes(hostname, true));
+            const searchInput = document.getElementById('device-search');
+            if (searchInput && searchInput.value) filterDevices(searchInput.value);
             updateCounts();
         }
         
@@ -1601,6 +1708,14 @@
             output.scrollTop = output.scrollHeight;
         }
         
+        // A failed generate/diff job: the playbook log names the reason (assert,
+        // validator message, host), so print it and then the error line - never
+        // one instead of the other.
+        function appendJobFailure(result) {
+            if (result && result.output) appendFormattedOutput(result.output);
+            appendOutput((result && result.error) || 'Unknown error', 'error');
+        }
+
         function clearOutput() {
             document.getElementById('output-area').innerHTML = '';
         }
@@ -1654,6 +1769,12 @@
             return html;
         }
         
+        // Printed when a run exits 0 without the summary box: the cause is the
+        // project's playbook (or its stdout callback), not this run, and a
+        // Fabric Scan from this page reads the same kind of box.
+        const SUMMARY_CONTRACT_HINT = 'The playbook exited 0 but did not print the summary box this page reads, on lines of its own. ' +
+            'Until this project\'s playbooks print it, runs started here cannot update pending marks - see "Playbook output NFA reads" in the README.';
+
         // Read the summary box a playbook prints (DEPLOY SUMMARY / CONFIG DIFF
         // SUMMARY): the count lines under it and the host names listed in each
         // following "... SWITCHES:" box. Returns null when the box is missing.
@@ -1688,25 +1809,63 @@
             return summary;
         }
 
+        // Hosts that have a PLAY RECAP line: some play of the run targeted them.
+        function parseRecapHosts(output) {
+            const hosts = new Set();
+            let inRecap = false;
+            for (const line of parseAnsiOutput(output || '').split('\n')) {
+                if (line.includes('PLAY RECAP')) { inRecap = true; continue; }
+                const m = inRecap && line.match(/^\s*(\S+)\s*:\s*ok=\d+/);
+                if (m) hosts.add(m[1]);
+            }
+            return hosts;
+        }
+
         // What a diff run reports besides "with changes": the hosts it could
         // not check. Returns null when the run printed no CONFIG DIFF SUMMARY.
-        function parseDiffOutcome(output) {
+        // sent: the devices the run was asked for. The playbook runs on its
+        // own host group only, so a device outside it is covered by no play:
+        // TOTAL is then smaller than the number sent or, when no play matched
+        // at all, the summary falls back to the whole group and lists hosts
+        // that were never sent.
+        function parseDiffOutcome(output, sent = null) {
             const block = parseRunSummary(output, 'CONFIG DIFF SUMMARY');
             if (!block || !('With changes' in block.counts)) return null;
-            const unreachable = block.sections['UNREACHABLE SWITCHES'] || [];
-            const noResult = block.sections['SWITCHES WITHOUT DIFF RESULT'] || [];
-            const unreachableCount = block.counts['Unreachable'] || 0;
-            const noResultCount = block.counts['No diff result'] || 0;
+            let unreachable = block.sections['UNREACHABLE SWITCHES'] || [];
+            let noResult = block.sections['SWITCHES WITHOUT DIFF RESULT'] || [];
+            let unreachableCount = block.counts['Unreachable'] || 0;
+            let noResultCount = block.counts['No diff result'] || 0;
+            // false: the listed names do not add up to the printed counts,
+            // so which hosts were not checked is unknown
+            let namesComplete = unreachable.length === unreachableCount && noResult.length === noResultCount;
+            let notTargeted = [];
+            let notTargetedCount = 0;
+            const total = block.counts['TOTAL'];
+            if (sent && namesComplete && Number.isInteger(total)) {
+                const wasSent = h => sent.includes(h);
+                const foreign = unreachable.filter(h => !wasSent(h)).length + noResult.filter(h => !wasSent(h)).length;
+                unreachable = unreachable.filter(wasSent);
+                noResult = noResult.filter(wasSent);
+                unreachableCount = unreachable.length;
+                noResultCount = noResult.length;
+                notTargetedCount = Math.max(0, sent.length - (total - foreign));
+                if (notTargetedCount > 0) {
+                    const targeted = parseRecapHosts(output);
+                    const names = sent.filter(h => !targeted.has(h));
+                    if (names.length === notTargetedCount) notTargeted = names;
+                    else namesComplete = false;
+                }
+            }
             return {
                 changes: block.counts['With changes'],
                 unreachable,
                 noResult,
+                notTargeted,
                 unreachableCount,
                 noResultCount,
-                uncheckedCount: unreachableCount + noResultCount,
-                // false: the listed names do not add up to the printed counts,
-                // so which hosts were not checked is unknown
-                namesComplete: unreachable.length === unreachableCount && noResult.length === noResultCount
+                notTargetedCount,
+                uncheckedCount: unreachableCount + noResultCount + notTargetedCount,
+                namesComplete
             };
         }
 
@@ -1717,6 +1876,9 @@
             }
             if (outcome.noResultCount > 0) {
                 parts.push(`no diff result: ${outcome.noResult.join(', ') || outcome.noResultCount}`);
+            }
+            if (outcome.notTargetedCount > 0) {
+                parts.push(`not targeted by the diff playbook (outside its host group): ${outcome.notTargeted.join(', ') || outcome.notTargetedCount}`);
             }
             return parts.join('; ');
         }
@@ -1749,6 +1911,9 @@
             }
             if (outcome && outcome.noResultCount > 0) {
                 html += `<div>No diff result (not checked): <span style="color: #ff9800; font-weight: bold;">${outcome.noResultCount}</span> ${escapeHtml(outcome.noResult.join(', '))}</div>`;
+            }
+            if (outcome && outcome.notTargetedCount > 0) {
+                html += `<div>Not targeted by the diff playbook (not checked): <span style="color: #ff9800; font-weight: bold;">${outcome.notTargetedCount}</span> ${escapeHtml(outcome.notTargeted.join(', '))}</div>`;
             }
             html += '</div></div>';
             
@@ -2036,7 +2201,7 @@
                     appendFormattedOutput(result.output || '');
                 } else {
                     appendOutput('Generation failed!', 'error');
-                    appendFormattedOutput(result.error || result.output || 'Unknown error');
+                    appendJobFailure(result);
                 }
             } catch (e) {
                 appendOutput('Error: ' + e.message, 'error');
@@ -2204,9 +2369,10 @@
                     const output = result.output || '';
 
                     // Check for changes and for devices the run could not check
-                    const outcome = parseDiffOutcome(output);
+                    const outcome = parseDiffOutcome(output, selected);
                     if (!outcome) {
                         appendOutput('The diff finished but printed no summary, so nothing can be said about these devices.', 'warning');
+                        appendOutput(SUMMARY_CONTRACT_HINT, 'warning');
                         appendFormattedOutput(output);
                         showLoading(false);
                         return;
@@ -2230,7 +2396,7 @@
                     showDiffModal(output, changesCount, selected, outcome);
                 } else {
                     appendOutput('Diff failed!', 'error');
-                    appendFormattedOutput(result.error || result.output || 'Unknown error');
+                    appendJobFailure(result);
                 }
             } catch (e) {
                 appendOutput('Error: ' + e.message, 'error');
@@ -2266,9 +2432,10 @@
                     const output = result.output || '';
                     const cleanedOutput = parseAnsiOutput(output);
 
-                    const outcome = parseDiffOutcome(output);
+                    const outcome = parseDiffOutcome(output, Array.from(allDevices));
                     if (!outcome) {
                         appendOutput('The scan finished but the diff printed no summary. Pending marks were left unchanged.', 'error');
+                        appendOutput(SUMMARY_CONTRACT_HINT, 'warning');
                         appendFormattedOutput(output);
                         showLoading(false);
                         return;
@@ -2323,7 +2490,7 @@
                     // not check keeps the mark an earlier scan gave it. When the
                     // listed names do not add up, every earlier mark is kept.
                     const changedDevices = Array.from(pendingDevices);
-                    const unchecked = new Set([...outcome.unreachable, ...outcome.noResult]);
+                    const unchecked = new Set([...outcome.unreachable, ...outcome.noResult, ...outcome.notTargeted]);
                     const keptMarks = [...earlierMarks].filter(h =>
                         !pendingDevices.has(h) && (!outcome.namesComplete || unchecked.has(h)));
                     keptMarks.forEach(h => pendingDevices.add(h));
@@ -2384,7 +2551,7 @@
                     }
                 } else {
                     appendOutput('Scan failed!', 'error');
-                    appendFormattedOutput(result.error || result.output || 'Unknown error');
+                    appendJobFailure(result);
                 }
             } catch (e) {
                 appendOutput('Error: ' + e.message, 'error');
@@ -2407,8 +2574,18 @@
             try {
                 const response = await fetch(`/edit-config?action=validate&devices=${encodeURIComponent(hosts)}`);
                 const data = await response.json();
-                if (data && data.success) {
-                    return (data.result && data.result.generate_state) || data.generate_state || null;
+                if (data) {
+                    const state = (data.result && data.result.generate_state) || data.generate_state || null;
+                    if (state) return state;
+                    // Generated folder missing: needs_generate without a per-device list.
+                    // Without the folder every selected device lacks a generated config.
+                    if (data.needs_generate) {
+                        return {
+                            needs_generate: true,
+                            missing_devices: String(hosts || '').split(',').map(h => h.trim()).filter(Boolean),
+                            stale_devices: []
+                        };
+                    }
                 }
             } catch (e) {
                 console.warn('[checkGenerateState] failed:', e.message);
@@ -2471,7 +2648,9 @@
         // startedAt: when the deploy job started. No scan runs while a deploy
         // holds the lock, so a scan stamped after it is newer than the deploy
         // (a job that finished unwatched and is read after the nightly scan).
-        function applyDeployOutcome(selected, output, startedAt = Date.now()) {
+        // exitedClean: the job exited 0. Only then is a missing summary box
+        // the playbook's doing; an aborted run prints none either.
+        function applyDeployOutcome(selected, output, startedAt = Date.now(), exitedClean = false) {
             const outcome = parseDeployOutcome(output, selected);
             const scanIsNewer = scanMarksTime >= startedAt;
             const stillMarked = scanIsNewer ? outcome.applied.filter(h => scanModifiedDevices.has(h)) : [];
@@ -2484,6 +2663,7 @@
 
             if (!outcome.summary) {
                 appendOutput('This run printed no deploy summary, so it does not say which devices were applied. Pending marks were left unchanged - run Fabric Scan to refresh them.', 'warning');
+                if (exitedClean && parseRunSummary(output, 'DEPLOY SUMMARY') === null) appendOutput(SUMMARY_CONTRACT_HINT, 'warning');
             } else if (outcome.applied.length < selected.length) {
                 appendOutput(`Applied: ${outcome.applied.length} of ${selected.length} device(s).`, 'warning');
                 if (outcome.unreachable.length > 0) {
@@ -2522,7 +2702,7 @@
             }
 
             // Per-host truth: only clear a badge for hosts the run reports as applied
-            applyDeployOutcome(selected, fullOutput, startedAt);
+            applyDeployOutcome(selected, fullOutput, startedAt, data.success === true);
         }
 
         // Poll deploy-status until done, streaming the growing log into the output area.
@@ -2686,7 +2866,7 @@
                 }
                 if (output) appendFormattedOutput(output);
 
-                applyDeployOutcome(selected, output, startedAt);
+                applyDeployOutcome(selected, output, startedAt, result.success === true);
             } catch (e) {
                 appendOutput('Error: ' + e.message, 'error');
                 showLoading(false);

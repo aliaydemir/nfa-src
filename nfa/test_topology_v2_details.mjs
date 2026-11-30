@@ -1,0 +1,204 @@
+// Topology v2 device panel: what the published analysis documents say about
+// one device, and the redundancy pairs marked on the drawing. The page and
+// these tests run the same module.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+
+const require = createRequire(import.meta.url);
+const D = require('../html/topology/v2-details.js');
+const read = name => readFileSync(new URL('../' + name, import.meta.url), 'utf8');
+
+const bgpRow = (device, neighbor, extra = {}) => Object.assign({
+    device, neighbor: neighbor + '(swp1) [IPv4 Unicast]', neighbor_ip: neighbor, vrf: 'default',
+    address_family: 'IPv4 Unicast', state: 'ESTABLISHED', health: 'HEALTHY', asn: 65001,
+}, extra);
+const sources = (extra = {}) => Object.assign({
+    bgp: { generated_at: 1000, rows: [
+        bgpRow('leaf-1', 'spine-1', { asn: 65100 }),
+        bgpRow('leaf-1', 'spine-1', { asn: 65100, address_family: 'L2VPN EVPN',
+            neighbor: 'spine-1(swp1) [L2VPN EVPN]' }),
+        bgpRow('leaf-1', 'spine-2', { asn: 65100, state: 'IDLE', health: 'CRITICAL' }),
+        bgpRow('spine-1', 'leaf-1', { asn: 65011 }),
+        bgpRow('spine-2', 'leaf-1', { asn: 65011 }),
+        bgpRow('spine-1', 'leaf-2', { asn: 65012 }),
+        // Seen with two numbers: nothing is said about leaf-2's AS.
+        bgpRow('spine-2', 'leaf-2', { asn: 65099, health: 'WARNING' }),
+        bgpRow('border-1', 'fw-1', { neighbor: 'exit / fw-1(10.0.0.1)', neighbor_ip: '10.0.0.1', vrf: 'exit', asn: 65200 }),
+    ] },
+    hardware: { generated_at: 1010, rows: [
+        { device: 'leaf-1', health: 'EXCELLENT' }, { device: 'spine-1', health: 'WARNING' }] },
+    flap: { generated_at: 1005, rows: [
+        { device: 'leaf-1', interface: 'swp1', status: 'ok' },
+        { device: 'leaf-2', interface: 'swp1', status: 'warning' },
+        { device: 'leaf-2', interface: 'swp2', status: 'critical' },
+        { device: 'border-1', interface: 'peerlink', status: 'ok' },
+        { device: 'border-2', interface: 'peerlink', status: 'ok' },
+        { device: 'border-3', interface: 'peerlink', status: 'ok' }] },
+    ber: { generated_at: 1005, rows: [{ device: 'leaf-1', interface: 'swp1', status: 'WARNING' }] },
+    optical: { generated_at: 1005, rows: [] },
+    mh: { generated_at: 1005, rows: [
+        { esi: '03:01', status: 'healthy', reason: 'operational and synchronized',
+          device_a: 'leaf-1', bond_a: 'bond1', device_b: 'leaf-2', bond_b: 'bond1' },
+        { esi: '03:02', status: 'warning', reason: 'LACP not fully synchronized',
+          device_a: 'leaf-1', bond_a: 'bond2', device_b: 'leaf-2', bond_b: 'bond2' },
+        { esi: '03:03', status: 'healthy', reason: 'peer PE not found',
+          device_a: 'leaf-9', bond_a: 'bond1', device_b: '', bond_b: '' }] },
+    drift: { generated_at: 1005, rows: [
+        { device: 'spine-2', detected_at: '2026-11-29 10:00:00', lines_added: 1, lines_removed: 0 },
+        { device: 'spine-2', detected_at: '2026-11-30 00:00:12', lines_added: 4, lines_removed: 2 }] },
+    routes: { generated_at: 1005, rows: [
+        { device: 'leaf-1', vrf: 'default', routes_total: 30, bgp_routes: 25, max_ecmp_width: 4 },
+        { device: 'leaf-1', vrf: 'red', routes_total: 10, bgp_routes: 8, max_ecmp_width: 2 }] },
+    logs: { timestamp: '1970-01-01T00:16:40+00:00', device_counts: {
+        'spine-2': { critical: 3, error: 9, warning: 1 }, 'leaf-1': { critical: 0, error: 2, warning: 0 } } },
+    assets: { success: true, rows: [
+        { device_name: 'leaf-1', role: 'leaf', uptime: 'up-10-weeks-12-hours-8-minutes', status: 'OK' },
+        { device_name: 'spine-1', role: 'N/A', uptime: '-', status: 'OK' }] },
+    locations: { success: true, locations: { 'LEAF-1': { rack: 'C04', unit: '38' } } },
+}, extra);
+
+test('two address families to one neighbour are one session', () => {
+    const detail = D.device(D.index(sources()), 'leaf-1', {});
+    assert.deepEqual(detail.routing.sessions, { total: 2, established: 1, down: 1 });
+    assert.deepEqual(detail.routing.families, ['IPv4 Unicast', 'L2VPN EVPN']);
+    assert.deepEqual(detail.routing.routes, { vrfs: 2, total: 40, bgp: 33, ecmp: 4 });
+});
+
+test('a device has the AS its neighbours see it with, when they agree', () => {
+    const idx = D.index(sources());
+    assert.equal(D.device(idx, 'leaf-1', {}).routing.asn, 65011);
+    assert.equal(D.device(idx, 'leaf-2', {}).routing, null);         // two numbers, no rows of its own
+    assert.equal(D.device(idx, 'spine-1', {}).routing.asn, 65100);
+    // "exit / fw-1(10.0.0.1)" names fw-1, which is not a device here.
+    assert.equal(D.device(idx, 'fw-1', {}).level, 'unknown');
+});
+
+test('the level is the worst finding and every finding says why', () => {
+    const idx = D.index(sources());
+    const leaf1 = D.device(idx, 'leaf-1', {});
+    assert.equal(leaf1.level, 'crit');
+    assert.equal(leaf1.label, 'critical · 3 findings');
+    assert.deepEqual(leaf1.findings.map(f => [f.level, f.domain, f.text]), [
+        ['crit', 'bgp', 'BGP: 1 critical of 2 sessions'],
+        ['warn', 'ber', '1 port with bit errors'],
+        ['warn', 'mh', '1 Ethernet segment not healthy: LACP not fully synchronized'],
+    ]);
+    assert.ok(leaf1.findings.every(f => f.href.startsWith('/')));
+
+    const leaf2 = D.device(idx, 'leaf-2', {});
+    assert.deepEqual(leaf2.findings.map(f => [f.level, f.text]), [
+        ['crit', '2 ports flapping (1 critical)'],
+        ['warn', '1 Ethernet segment not healthy: LACP not fully synchronized']]);
+
+    const spine1 = D.device(idx, 'spine-1', {});
+    assert.deepEqual(spine1.findings.map(f => [f.level, f.text]), [['warn', 'Hardware health warning']]);
+});
+
+test('log lines flag a device, a configuration change does not', () => {
+    const spine2 = D.device(D.index(sources()), 'spine-2', {});
+    assert.deepEqual(spine2.findings.map(f => [f.level, f.domain, f.text]), [
+        ['warn', 'bgp', 'BGP: 1 warning of 2 sessions'],
+        ['warn', 'logs', '3 critical log messages'],
+        ['info', 'drift', 'Configuration change detected 2026-11-30 00:00 (+4 −2 lines)']]);
+    assert.equal(spine2.label, 'warning · 2 findings');
+
+    const quiet = D.device(D.index(sources({ bgp: null, logs: null })), 'spine-2', {});
+    assert.equal(quiet.level, 'ok');
+    assert.equal(quiet.label, 'ok');
+    assert.equal(quiet.findings.length, 1);
+});
+
+test('wiring problems come from the drawing and are named first', () => {
+    const idx = D.index(sources());
+    const detail = D.device(idx, 'leaf-9', { problems: 2, missing: true, unreachable: true });
+    assert.deepEqual(detail.findings.slice(0, 2).map(f => [f.level, f.text]), [
+        ['crit', 'Unreachable in the last LLDP collection'], ['crit', '2 links with a wiring problem']]);
+    assert.equal(D.device(idx, 'leaf-9', { problems: 1 }).findings[0].level, 'warn');
+});
+
+test('a device no analysis covers is not called healthy', () => {
+    const idx = D.index(sources());
+    const host = D.device(idx, 'server-1', {});
+    assert.equal(host.level, 'unknown');
+    assert.equal(host.label, 'no analysis data');
+    assert.equal(D.device(null, 'leaf-1', null).level, 'unknown');
+    assert.equal(D.device(D.index({}), 'leaf-1', {}).level, 'unknown');
+    // A document that could not be read is left out, the rest still counts.
+    assert.equal(D.device(D.index({ hardware: sources().hardware }), 'leaf-1', {}).level, 'ok');
+});
+
+test('role, uptime and place read as text a person would write', () => {
+    const idx = D.index(sources());
+    const leaf1 = D.device(idx, 'leaf-1', {});
+    assert.equal(leaf1.role, 'leaf');
+    assert.equal(leaf1.uptime, '10 weeks 12 hours 8 minutes');
+    assert.deepEqual([leaf1.rack, leaf1.unit], ['C04', '38']);       // matched whatever the case
+    const spine1 = D.device(idx, 'spine-1', {});
+    assert.deepEqual([spine1.role, spine1.uptime, spine1.rack], ['', '', '']);
+    assert.equal(D.meaningful('Not-Specified'), '');
+    assert.equal(D.meaningful('MSN4600'), 'MSN4600');
+    // A refused Assets answer says nothing.
+    assert.equal(D.device(D.index(sources({ assets: { success: false, rows: [] } })), 'leaf-1', {}).role, '');
+});
+
+test('bonds name their ports and what backs them up', () => {
+    const idx = D.index(sources());
+    const table = { bonds: { bond1: ['swp10'], bond2: ['swp11', 'swp12'], bond_fw: ['swp20'], peerlink: ['swp31', 'swp32'] },
+                    loopbacks: ['192.0.2.1'] };
+    const neighbours = new Map([['swp31', 'border-2'], ['swp32', 'border-2'], ['swp20', 'fw-1']]);
+    const rows = D.bonds(table, D.device(idx, 'leaf-1', {}).segments, neighbours);
+    assert.deepEqual(rows.map(r => [r.bond, r.ports.join(','), r.kind, r.peer, r.level]), [
+        ['bond_fw', 'swp20', '', '', 'ok'],
+        ['bond1', 'swp10', 'es', 'leaf-2', 'ok'],
+        ['bond2', 'swp11,swp12', 'es', 'leaf-2', 'warn'],
+        ['peerlink', 'swp31,swp32', 'mlag', 'border-2', 'ok']]);
+    assert.equal(D.loopback(table), '192.0.2.1');
+    // Without the scan table the segments are still listed, without ports.
+    assert.deepEqual(D.bonds(null, D.device(idx, 'leaf-1', {}).segments, null).map(r => [r.bond, r.ports.length]),
+        [['bond1', 0], ['bond2', 0]]);
+    assert.deepEqual(D.bonds(null, [], null), []);
+    assert.equal(D.loopback(null), '');
+});
+
+test('redundancy pairs: shared segments, or two peer links cabled together', () => {
+    const idx = D.index(sources());
+    const cabled = new Set(['border-1|border-2']);
+    const linked = (a, b) => cabled.has(a + '|' + b) || cabled.has(b + '|' + a);
+    assert.deepEqual(D.pairs(idx, linked), [
+        { a: 'border-1', b: 'border-2', kind: 'MLAG', level: 'ok' },     // border-3 is cabled to neither
+        { a: 'leaf-1', b: 'leaf-2', kind: 'EVPN-MH', level: 'warn' },    // once, at its worst segment
+    ]);
+    assert.deepEqual(D.pairs(null, linked), []);
+});
+
+test('a bracket is drawn only under two neighbours on one row', () => {
+    const box = (x, y) => ({ x, y, w: 80, h: 26 });
+    const pos = new Map([['a', box(100, 50)], ['b', box(200, 50)], ['c', box(300, 50)], ['d', box(200, 150)]]);
+    const at = D.bracket(pos, 'b', 'a');
+    assert.equal(at.d, 'M120,65 v5 H180 v-5');
+    assert.deepEqual([at.x, at.y], [150, 70]);
+    assert.equal(D.bracket(pos, 'a', 'c'), null);          // b stands between them
+    assert.equal(D.bracket(pos, 'a', 'd'), null);          // another row
+    assert.equal(D.bracket(pos, 'a', 'missing'), null);
+});
+
+test('the age of the analysis is said in words', () => {
+    assert.equal(D.ago(20), 'just now');
+    assert.equal(D.ago(240), '4 min ago');
+    assert.equal(D.ago(7500), '2 h 5 min ago');
+    assert.equal(D.ago(3 * 86400), '3 days ago');
+    assert.equal(D.index(sources()).analysed, 1010);
+});
+
+test('the page reads only documents the pipeline already publishes', () => {
+    const page = read('html/topology/v2.html');
+    assert.match(page, /<script src="v2-layout\.js"><\/script>\s*<script src="v2-details\.js"><\/script>/);
+    assert.deepEqual(Object.values(D.SOURCES).filter(url => url.startsWith('/monitor-results/export/')).length, 8);
+    // Names from the data are written as text, never as markup.
+    assert.doesNotMatch(page, /innerHTML/);
+    assert.doesNotMatch(read('html/topology/v2-details.js'), /innerHTML|document\./);
+    // The internal row number is no longer shown as "Layer".
+    assert.doesNotMatch(page, /\['Layer', node\.layer\]/);
+});

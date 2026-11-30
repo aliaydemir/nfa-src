@@ -142,6 +142,20 @@
             stroke-dasharray: 0.1 100; opacity: .95; pointer-events: none;
         }
 
+        /* What the analyses add: a dot on a device with a finding, a bracket
+           under two devices that back each other up. */
+        .node .health { stroke: var(--bg); stroke-width: 1.5; pointer-events: none; }
+        .node .health.warn { fill: var(--unexpected); }
+        .node .health.crit { fill: var(--missing); }
+        .pair { fill: none; stroke: #7a8591; stroke-width: 1.1; pointer-events: none; }
+        .pair.warn { stroke: var(--unexpected); }
+        .pair.crit { stroke: var(--missing); }
+        .pair-label {
+            fill: var(--muted); font-size: 8px; letter-spacing: .7px; text-anchor: middle; dominant-baseline: central;
+            paint-order: stroke; stroke: var(--bg); stroke-width: 5px; stroke-linejoin: round; pointer-events: none;
+        }
+        .focus .pair, .focus .pair-label { opacity: .35; }
+
         .focus .node:not(.on), .focus .edge:not(.on), .focus .particle { opacity: .1; }
         .focus .frame, .focus .frame-label { opacity: .45; }
         body[data-problems="on"] .edge.s-ok, body[data-problems="on"] .particle { display: none; }
@@ -216,6 +230,24 @@
         }
         #panel td button:hover { text-decoration: underline; }
         #panel .note { color: var(--muted); margin-top: 10px; line-height: 1.5; }
+        #panel .pill {
+            display: inline-flex; align-items: center; gap: 7px; padding: 3px 11px 3px 9px; margin-bottom: 12px;
+            border-radius: 999px; border: 1px solid var(--line); background: var(--surface-2); font-size: 12px;
+        }
+        #panel .pill i, #panel .findings i {
+            display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none;
+        }
+        #panel .ok > i { background: var(--ok); }
+        #panel .warn > i { background: var(--unexpected); }
+        #panel .crit > i { background: var(--missing); }
+        #panel .findings { list-style: none; }
+        #panel .findings li {
+            display: flex; gap: 9px; padding: 5px 0; border-top: 1px solid #333941; line-height: 1.45;
+        }
+        #panel .findings li:first-child { border-top: none; }
+        #panel .findings i { margin-top: 5px; }
+        #panel .findings a { color: var(--text); }
+        #panel .findings a:hover { color: var(--accent); }
         .st-ok { color: var(--ok); }
         .st-missing { color: var(--missing); }
         .st-nolldp { color: var(--nolldp); }
@@ -279,7 +311,7 @@
             <g id="world"></g>
         </svg>
         <div id="message">Loading topology…</div>
-        <div id="hint">Drag to pan · scroll to zoom · click a device for details · Shift+click a second device to trace paths</div>
+        <div id="hint">Drag to pan · scroll to zoom · click a device for details · Shift+click a second device to trace paths · a dot marks a device with analysis findings</div>
         <div id="tip"></div>
         <aside id="panel" aria-live="polite">
             <header><h2 id="panel-title"></h2><button type="button" id="panel-close" title="Close" aria-label="Close">×</button></header>
@@ -288,6 +320,7 @@
     </div>
 
     <script src="v2-layout.js"></script>
+    <script src="v2-details.js"></script>
     <script>
     (() => {
         'use strict';
@@ -299,6 +332,9 @@
         const REFRESH_MS = 60000;
         // Model and layout live in v2-layout.js so the tests run the same code.
         const L = window.TopologyV2Layout;
+        // What the analyses say about a device lives in v2-details.js, same reason.
+        const D = window.TopologyV2Details;
+        const DETAILS_MS = 5 * 60000, TABLE_MS = 2 * 60000;
         const STATES = L.STATES, STATE_RANK = L.STATE_RANK, GEO = L.GEO;
         const STATE_LABEL = { ok: 'Normal', missing: 'Missing', nolldp: 'No LLDP', unexpected: 'Unexpected' };
         // More drawn links than this: healthy links stay still unless a style is chosen.
@@ -327,6 +363,8 @@
             frames: [], size: { w: 0, h: 0 }, view: { x: 0, y: 0, k: 1 }, userView: false,
             sel: null, hover: null, nodeEls: new Map(), edgeEls: new Map(),
             prefs: { motion: true, style: '', endpoints: true },
+            // Analysis documents as last read, their index, and per-device scan tables.
+            sources: {}, details: null, detailsState: 'loading', tables: new Map(),
         };
         const topo = $('topo'), world = $('world'), tip = $('tip'), panel = $('panel');
 
@@ -394,6 +432,7 @@
             S.nodeEls = new Map();
             S.edgeEls = new Map();
             const frames = svg('g'), links = svg('g'), particles = svg('g', { id: 'particles' }), nodes = svg('g');
+            const pairsLayer = svg('g', { id: 'pairs' });
             S.frames.forEach((f) => {
                 frames.appendChild(svg('rect', {
                     class: 'frame ' + f.kind, x: round(f.x), y: round(f.y), width: round(f.w), height: round(f.h), rx: 10 }));
@@ -440,14 +479,99 @@
                     g.appendChild(badge);
                 }
                 g.__node = node;
+                g.__calm = cls.includes('calm');
                 nodes.appendChild(g);
                 S.nodeEls.set(name, g);
             });
             world.appendChild(frames);
+            world.appendChild(pairsLayer);
             world.appendChild(links);
             world.appendChild(particles);
             world.appendChild(nodes);
             drawParticles();
+            decorate();
+        };
+
+        // ---------- analysis details ----------
+        const wiringOf = (name) => {
+            const node = S.nodes.get(name);
+            return { problems: problemCount(name), missing: worstState(name) === 'missing',
+                     unreachable: !!node && node.unreachable };
+        };
+        const linked = (a, b) => (S.adj.get(a) || []).some((item) => item.other === b);
+        // A dot on every device the analyses have a finding for, a bracket under
+        // every redundancy pair. Wiring problems keep their own badge and colour.
+        const decorate = () => {
+            const layer = $('pairs');
+            if (!layer) return;
+            layer.textContent = '';
+            S.nodeEls.forEach((g, name) => {
+                const old = g.querySelector('.health');
+                if (old) old.remove();
+                const p = S.pos.get(name), level = S.details ? D.device(S.details, name, null).level : 'unknown';
+                const flagged = level === 'warn' || level === 'crit';
+                g.classList.toggle('calm', g.__calm && !flagged);
+                if (p && flagged) {
+                    g.appendChild(svg('circle', {
+                        class: 'health ' + level, cx: round(p.w / 2 - 2), cy: round(p.h / 2 - 2), r: 4.2 }));
+                }
+            });
+            if (!S.details) return;
+            D.pairs(S.details, linked).forEach((pair) => {
+                const at = D.bracket(S.pos, pair.a, pair.b);
+                if (!at) return;
+                layer.appendChild(svg('path', { class: 'pair ' + pair.level, d: at.d }));
+                layer.appendChild(svg('text', { class: 'pair-label', x: at.x, y: at.y }, pair.kind));
+            });
+        };
+        const loadDetails = async () => {
+            const keys = Object.keys(D.SOURCES);
+            const docs = await Promise.all(keys.map(async (key) => {
+                try {
+                    const res = await fetch(D.SOURCES[key], { credentials: 'same-origin', cache: 'no-cache' });
+                    return res.ok ? await res.json() : null;
+                } catch (error) { return null; }
+            }));
+            // A document that could not be read this time keeps its last reading.
+            keys.forEach((key, i) => { if (docs[i] && typeof docs[i] === 'object') S.sources[key] = docs[i]; });
+            if (Object.keys(S.sources).length) {
+                S.details = D.index(S.sources);
+                S.detailsState = 'ready';
+            } else S.detailsState = 'none';
+            decorate();
+            if (S.sel && S.sel.type === 'node') renderPanel();
+        };
+        // The scan table of one switch (bonds, loopbacks), read when it is selected.
+        const tableFor = (name) => {
+            const node = S.nodes.get(name);
+            if (!node || node.endpoint) return null;
+            const known = S.tables.get(name);
+            if (known && (known.pending || Date.now() - known.at < TABLE_MS)) return known.doc;
+            const entry = { doc: known ? known.doc : null, at: Date.now(), pending: true };
+            S.tables.set(name, entry);
+            fetch('/monitor-results/fabric-tables/' + encodeURIComponent(name) + '.json',
+                { credentials: 'same-origin', cache: 'no-cache' })
+                .then((res) => (res.ok ? res.json() : null)).catch(() => null)
+                .then((doc) => {
+                    entry.doc = doc && typeof doc === 'object' ? doc : null;
+                    entry.pending = false;
+                    entry.at = Date.now();
+                    if (S.sel && S.sel.type === 'node' && S.sel.name === name) renderPanel();
+                });
+            return entry.doc;
+        };
+        // The frames a device stands in, outermost first: "ns / pod 2".
+        const groupOf = (name) => {
+            const p = S.pos.get(name);
+            if (!p) return '';
+            const labels = S.frames
+                .filter((f) => f.label && p.x >= f.x && p.x <= f.x + f.w && p.y >= f.y && p.y <= f.y + f.h)
+                .sort((x, y) => (y.w * y.h) - (x.w * x.h)).map((f) => f.label);
+            return Array.from(new Set(labels)).join(' / ');
+        };
+        const clock = (epoch) => {
+            const when = new Date(epoch * 1000), pad = (n) => String(n).padStart(2, '0');
+            return pad(when.getHours()) + ':' + pad(when.getMinutes());
         };
         // One travelling dot per healthy link; drawn only while that style is on.
         const drawParticles = () => {
@@ -656,11 +780,91 @@
                 const node = S.nodes.get(sel.name);
                 if (!node || !S.adj.has(sel.name)) { panel.classList.remove('open'); return; }
                 $('panel-title').textContent = node.name;
+                const detail = D.device(S.details, sel.name, wiringOf(sel.name));
+                const table = tableFor(sel.name);
+                // A server or host is not analysed at all: it gets no verdict and
+                // no findings section, like before.
+                const noData = detail.level === 'unknown', judged = !(noData && node.endpoint);
+                if (judged) {
+                    const pill = el('div', { class: 'pill ' + detail.level });
+                    pill.appendChild(el('i'));
+                    pill.appendChild(el('span', null, !noData ? detail.label
+                        : S.detailsState === 'loading' ? 'reading the analyses…'
+                        : S.detailsState === 'none' ? 'analyses not available' : detail.label));
+                    body.appendChild(pill);
+                }
+                const unit = detail.unit ? (/^u/i.test(detail.unit) ? detail.unit : 'U' + detail.unit) : '';
                 body.appendChild(info([
-                    ['Type', node.icon + (node.unreachable ? ' · unreachable' : '')], ['Address', node.ip],
-                    ['Model', node.model], ['Version', node.version], ['Serial', node.serial], ['Layer', node.layer],
+                    ['Type', node.icon + (node.unreachable ? ' · unreachable' : '')],
+                    ['Role', detail.role], ['Group', groupOf(sel.name)],
+                    ['Rack / unit', [detail.rack, unit].filter(Boolean).join(' ')],
+                    ['Address', D.meaningful(node.ip)], ['Loopback', D.loopback(table)],
+                    ['Model', D.meaningful(node.model)], ['Version', D.meaningful(node.version)],
+                    ['Serial', D.meaningful(node.serial)], ['Uptime', detail.uptime],
                 ]));
                 if (node.href) body.appendChild(el('a', { href: node.href, target: '_self' }, 'Open device page'));
+
+                if (judged) body.appendChild(el('h3', null, 'Findings'));
+                if (!judged) { /* nothing to say about an endpoint */ } else if (detail.findings.length) {
+                    const list = el('ul', { class: 'findings' });
+                    detail.findings.forEach((finding) => {
+                        const item = el('li', { class: finding.level });
+                        item.appendChild(el('i'));
+                        if (finding.href) item.appendChild(el('a', { href: finding.href, target: '_self' }, finding.text));
+                        else item.appendChild(el('span', null, finding.text));
+                        list.appendChild(item);
+                    });
+                    body.appendChild(list);
+                } else {
+                    body.appendChild(el('p', { class: 'note' }, !noData ? 'Nothing found in the last analysis.'
+                        : S.detailsState === 'loading' ? 'Reading the analyses…'
+                        : S.detailsState === 'none'
+                            ? 'The analysis documents could not be read. They are tried again every few minutes.'
+                            : 'The analyses do not cover this device.'));
+                }
+                if (detail.analysed && !noData) {
+                    body.appendChild(el('p', { class: 'note' }, 'Analysed ' + clock(detail.analysed)
+                        + ' (' + D.ago(Date.now() / 1000 - detail.analysed) + ').'));
+                }
+
+                if (detail.routing) {
+                    const r = detail.routing;
+                    body.appendChild(el('h3', null, 'Routing'));
+                    body.appendChild(info([
+                        ['AS', r.asn],
+                        ['BGP', r.sessions ? r.sessions.established + ' established · ' + r.sessions.down + ' not established' : ''],
+                        ['Families', r.families.join(', ')],
+                        ['Routes', r.routes ? r.routes.total + ' in ' + r.routes.vrfs + (r.routes.vrfs === 1 ? ' VRF' : ' VRFs')
+                            + ' · ' + r.routes.bgp + ' from BGP' + (r.routes.ecmp > 1 ? ' · ECMP up to ' + r.routes.ecmp : '') : ''],
+                    ]));
+                }
+
+                const ports = new Map();
+                (S.adj.get(sel.name) || []).forEach((item) => item.edge.cables.forEach((cable) => {
+                    const here = cable.ends[sel.name];
+                    if (here && here.port) ports.set(here.port, item.other);
+                }));
+                const bondRows = D.bonds(table, detail.segments, ports);
+                if (bondRows.length) {
+                    body.appendChild(el('h3', null, 'Bonds and peers'));
+                    body.appendChild(cableTable(bondRows.map((row) => [
+                        row.bond, row.ports.join(', ') || '—',
+                        row.peer && S.adj.has(row.peer) && row.kind
+                            ? (() => {
+                                const cell = el('span', { class: row.level === 'ok' ? '' : 'st-' + (row.level === 'crit' ? 'missing' : 'unexpected') },
+                                    row.kind === 'es' ? 'EVPN-MH with ' : 'MLAG peer link to ');
+                                cell.appendChild(deviceButton(row.peer));
+                                return cell;
+                            })()
+                            : row.note,
+                    ]), ['Bond', 'Ports', 'Redundancy']));
+                    if (detail.segments.length) {
+                        body.appendChild(el('p', { class: 'note' },
+                            detail.segments.length + (detail.segments.length === 1 ? ' Ethernet segment' : ' Ethernet segments')
+                            + ' on this device' + (detail.peers.length ? ', shared with ' + detail.peers.join(', ') : '') + '.'));
+                    }
+                }
+
                 const rows = [];
                 (S.adj.get(sel.name) || []).slice().sort((x, y) => natural(x.other, y.other)).forEach((item) => {
                     item.edge.cables.forEach((cable) => {
@@ -726,10 +930,12 @@
         const nodeTip = (node) => {
             const links = (S.adj.get(node.name) || []).reduce((sum, item) => sum + item.edge.cables.length, 0);
             const problems = problemCount(node.name);
+            const health = S.details ? D.device(S.details, node.name, null) : null;
             return [node.name, [node.icon, node.ip].filter(Boolean).join(' · '),
-                [node.model, node.version].filter(Boolean).join(' · '),
+                [D.meaningful(node.model), node.version].filter(Boolean).join(' · '),
                 links + ' links' + (problems ? ' · ' + problems + ' with a problem' : '')
-                    + (node.unreachable ? ' · unreachable' : '')].filter(Boolean);
+                    + (node.unreachable ? ' · unreachable' : ''),
+                health && health.level !== 'unknown' ? 'analyses: ' + health.label : ''].filter(Boolean);
         };
         const edgeTip = (edge) => {
             const speeds = new Set();
@@ -924,6 +1130,8 @@
             if (typeof NFAAuth !== 'undefined' && NFAAuth.check) await NFAAuth.check();
             await load();
             setInterval(load, REFRESH_MS);
+            loadDetails();
+            setInterval(loadDetails, DETAILS_MS);
         })();
     })();
     </script>

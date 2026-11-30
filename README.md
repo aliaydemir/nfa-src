@@ -1220,6 +1220,28 @@ switch as many hops above them as it is away). The status line then says
 `rows from cabling`. A configuration file, when present, decides layers and
 icons as before.
 
+Clicking a switch in Topology v2 opens a panel that puts what NFA knows about
+it in one place, read from the documents every pipeline run publishes
+(`monitor-results/export/*.json`, the log summary and the device's scan table):
+
+- a verdict (`ok`, `warning`, `critical`) with the findings behind it, each a
+  link to its analysis page: BGP sessions the BGP analysis flags, hardware
+  health, flapping ports, ports with bit errors or optical findings, Ethernet
+  segments that are not healthy, critical log messages, wiring problems. A
+  configuration change is listed but does not change the verdict; critical log
+  lines flag a device as `warning`, because they are history rather than state
+- role, group, rack / unit (when Inventory holds locations), loopback, uptime
+- routing: the device's AS (the one its BGP neighbours see it with), sessions
+  established / not established, address families and route counts
+- bonds with their member ports and what backs each one up: the EVPN
+  multihoming peer or the MLAG peer link, and the per-cable link table
+
+On the drawing, a dot marks a device with a finding, and a bracket labelled
+`EVPN-MH` or `MLAG` joins two neighbouring switches that share Ethernet
+segments or a peer link. Servers and hosts are not analysed and get no verdict.
+The analysis documents are read again every five minutes; the panel says when
+they were written.
+
 ### devices.yaml format
 
 ```yaml

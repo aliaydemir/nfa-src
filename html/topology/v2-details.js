@@ -1,0 +1,370 @@
+/* Topology v2: what the analyses say about one device. Pure functions, no DOM
+ * and no network, so the page (v2.html) and the tests run the same code.
+ *
+ * Every document read here is one the pipeline already publishes after each
+ * run (monitor-results/export/<domain>.json and friends). Any of them may be
+ * missing or refused; what is missing is left out of the panel, never guessed.
+ */
+(function (root, factory) {
+    if (typeof module === 'object' && module.exports) module.exports = factory();
+    else root.TopologyV2Details = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+    'use strict';
+
+    // Where the page gets each document from.
+    const SOURCES = {
+        bgp: '/monitor-results/export/bgp.json',
+        hardware: '/monitor-results/export/hardware.json',
+        flap: '/monitor-results/export/flap.json',
+        ber: '/monitor-results/export/ber.json',
+        optical: '/monitor-results/export/optical.json',
+        mh: '/monitor-results/export/evpn-mh.json',
+        drift: '/monitor-results/export/config-drift.json',
+        routes: '/monitor-results/export/routes.json',
+        logs: '/monitor-results/log_summary.json',
+        assets: '/assets-api',
+        locations: '/inventory-api.sh?action=device-locations',
+    };
+    // The page a finding of each domain is read on.
+    const PAGES = {
+        bgp: '/monitor-results/bgp-analysis.html',
+        hardware: '/monitor-results/hardware-analysis.html',
+        flap: '/monitor-results/link-flap-analysis.html',
+        ber: '/monitor-results/ber-analysis.html',
+        optical: '/monitor-results/optical-analysis.html',
+        mh: '/monitor-results/evpn-mh-analysis.html',
+        drift: '/monitor-results/config-drift-analysis.html',
+        logs: '/monitor-results/log-analysis.html',
+        wiring: '/lldp.html',
+    };
+    const LEVEL_RANK = { unknown: 0, ok: 1, info: 1, warn: 2, crit: 3 };
+    const LEVEL_LABEL = { ok: 'ok', warn: 'warning', crit: 'critical', unknown: 'no analysis data' };
+    // A device reports these when it has nothing to say (a virtual switch).
+    const EMPTY_VALUES = new Set(['', '-', 'n/a', 'na', 'none', 'unknown', 'not-specified', 'not specified']);
+
+    const text = (value) => (value == null ? '' : String(value).trim());
+    const upper = (value) => text(value).toUpperCase();
+    const meaningful = (value) => (EMPTY_VALUES.has(text(value).toLowerCase()) ? '' : text(value));
+    // "up-10-weeks-12-hours-8-minutes" -> "10 weeks 12 hours 8 minutes"
+    const uptimeText = (value) => meaningful(value).replace(/[-_]+/g, ' ').replace(/^up\s+/i, '').trim();
+    const rowsOf = (doc) => (doc && Array.isArray(doc.rows) ? doc.rows : []);
+    const count = (number, one, many) => number + ' ' + (number === 1 ? one : (many || one + 's'));
+    const worse = (a, b) => (LEVEL_RANK[b] > LEVEL_RANK[a] ? b : a);
+    // WARNING / CRITICAL in whatever case and wording a domain uses.
+    const levelOf = (value) => {
+        const word = upper(value);
+        if (word.includes('CRIT')) return 'crit';
+        if (word.includes('WARN')) return 'warn';
+        return '';
+    };
+    const epochOf = (doc) => {
+        if (!doc) return 0;
+        const stamp = doc.generated_epoch != null ? doc.generated_epoch
+            : doc.generated_at != null ? doc.generated_at : doc.timestamp;
+        if (typeof stamp === 'number' && Number.isFinite(stamp)) return stamp;
+        const parsed = Date.parse(text(stamp));
+        return Number.isFinite(parsed) ? parsed / 1000 : 0;
+    };
+    // "ns-spine-01(swp41s0) [IPv4 Unicast]", "exit / external-fw-01(10.9.1.4)"
+    const peerName = (neighbor) => text(neighbor).split('(')[0].split(' / ').pop().trim();
+
+    // One pass over the documents: what each of them says about each device.
+    const index = (sources) => {
+        const src = sources || {};
+        const devices = new Map(), lower = new Map(), seenAs = new Map();
+        // One entry per device whatever the case a document spells it in.
+        const at = (name) => {
+            const given = text(name);
+            if (!given) return null;
+            const key = lower.get(given.toLowerCase()) || given;
+            if (!devices.has(key)) {
+                devices.set(key, { name: key, domains: new Set() });
+                lower.set(key.toLowerCase(), key);
+            }
+            return devices.get(key);
+        };
+        const mark = (name, domain) => {
+            const device = at(name);
+            if (device) device.domains.add(domain);
+            return device;
+        };
+
+        rowsOf(src.bgp).forEach((row) => {
+            const device = mark(row.device, 'bgp');
+            if (!device) return;
+            const bgp = device.bgp || (device.bgp = { sessions: new Map(), families: new Set() });
+            const key = text(row.vrf) + '|' + (text(row.neighbor_ip) || peerName(row.neighbor));
+            const session = bgp.sessions.get(key) || { established: true, level: 'ok' };
+            if (upper(row.state) !== 'ESTABLISHED') session.established = false;
+            session.level = worse(session.level, levelOf(row.health) || 'ok');
+            bgp.sessions.set(key, session);
+            if (text(row.address_family)) bgp.families.add(text(row.address_family));
+            // The AS a neighbour is seen with is that neighbour's own AS.
+            const peer = peerName(row.neighbor), number = Number(row.asn);
+            if (peer && Number.isFinite(number) && number > 0) {
+                if (!seenAs.has(peer)) seenAs.set(peer, new Set());
+                seenAs.get(peer).add(number);
+            }
+        });
+
+        rowsOf(src.hardware).forEach((row) => {
+            const device = mark(row.device, 'hardware');
+            if (device) device.hardware = { health: upper(row.health), memory: row.memory_pct, cpu: row.cpu_temp_c };
+        });
+
+        const perPort = (rows, domain, field) => rows.forEach((row) => {
+            const device = mark(row.device, domain);
+            if (!device) return;
+            const tally = device[domain] || (device[domain] = { ports: 0, warn: 0, crit: 0 });
+            tally.ports += 1;
+            const level = levelOf(row[field]);
+            if (level) tally[level] += 1;
+            if (domain === 'flap' && /^peerlink/i.test(text(row.interface))) device.peerlink = true;
+        });
+        perPort(rowsOf(src.flap), 'flap', 'status');
+        perPort(rowsOf(src.ber), 'ber', 'status');
+        perPort(rowsOf(src.optical), 'optical', 'health');
+
+        rowsOf(src.mh).forEach((row) => {
+            [['device_a', 'bond_a', 'device_b', 'bond_b'], ['device_b', 'bond_b', 'device_a', 'bond_a']].forEach((side) => {
+                const device = mark(row[side[0]], 'mh');
+                if (!device) return;
+                (device.mh || (device.mh = [])).push({
+                    esi: text(row.esi), bond: text(row[side[1]]), peer: text(row[side[2]]), peerBond: text(row[side[3]]),
+                    status: text(row.status), reason: text(row.reason),
+                    level: upper(row.status) === 'HEALTHY' ? 'ok' : (levelOf(row.status) || 'warn'),
+                });
+            });
+        });
+
+        rowsOf(src.drift).forEach((row) => {
+            const device = mark(row.device, 'drift');
+            if (!device) return;
+            const seen = text(row.detected_at);
+            if (!device.drift || seen > device.drift.at) {
+                device.drift = { at: seen, added: Number(row.lines_added) || 0, removed: Number(row.lines_removed) || 0 };
+            }
+        });
+
+        rowsOf(src.routes).forEach((row) => {
+            const device = mark(row.device, 'routes');
+            if (!device) return;
+            const routes = device.routes || (device.routes = { vrfs: 0, total: 0, bgp: 0, ecmp: 0 });
+            routes.vrfs += 1;
+            routes.total += Number(row.routes_total) || 0;
+            routes.bgp += Number(row.bgp_routes) || 0;
+            routes.ecmp = Math.max(routes.ecmp, Number(row.max_ecmp_width) || 0);
+        });
+
+        const logCounts = src.logs && src.logs.device_counts;
+        if (logCounts && typeof logCounts === 'object') {
+            Object.keys(logCounts).forEach((name) => {
+                const counts = logCounts[name] || {}, device = mark(name, 'logs');
+                if (device) {
+                    device.logs = {
+                        critical: Number(counts.critical) || 0, error: Number(counts.error) || 0,
+                        warning: Number(counts.warning) || 0,
+                    };
+                }
+            });
+        }
+
+        if (src.assets && src.assets.success === true) {
+            rowsOf(src.assets).forEach((row) => {
+                const device = at(row.device_name);
+                if (!device) return;
+                device.assets = { role: meaningful(row.role), uptime: uptimeText(row.uptime),
+                                  status: upper(row.status) };
+            });
+        }
+        const places = src.locations && src.locations.success !== false && src.locations.locations;
+        if (places && typeof places === 'object') {
+            Object.keys(places).forEach((name) => {
+                const place = places[name] || {}, device = at(name);
+                if (device) device.place = { rack: meaningful(place.rack), unit: meaningful(place.unit) };
+            });
+        }
+
+        seenAs.forEach((numbers, name) => {
+            const key = devices.has(name) ? name : lower.get(name.toLowerCase());
+            // Seen with two numbers (local-as, two fabrics sharing a name): say nothing.
+            if (key && numbers.size === 1) devices.get(key).asn = Array.from(numbers)[0];
+        });
+
+        const generated = {};
+        ['bgp', 'hardware', 'flap', 'ber', 'optical', 'mh', 'drift', 'routes', 'logs'].forEach((domain) => {
+            const stamp = epochOf(src[domain]);
+            if (stamp) generated[domain] = stamp;
+        });
+        const stamps = Object.keys(generated).map((domain) => generated[domain]);
+        return { devices, lower, generated, analysed: stamps.length ? Math.max.apply(null, stamps) : 0 };
+    };
+
+    const lookup = (idx, name) => {
+        if (!idx || !idx.devices) return null;
+        return idx.devices.get(name) || idx.devices.get(idx.lower.get(text(name).toLowerCase())) || null;
+    };
+
+    // The panel's view of one device. `wiring` is what the drawing itself knows:
+    // { problems, missing, unreachable }.
+    const device = (idx, name, wiring) => {
+        const found = lookup(idx, name), wire = wiring || {};
+        const findings = [], add = (level, domain, message) => {
+            findings.push({ level, domain, text: message, href: PAGES[domain] || '' });
+        };
+
+        if (wire.unreachable) add('crit', 'wiring', 'Unreachable in the last LLDP collection');
+        if (wire.problems) {
+            add(wire.missing ? 'crit' : 'warn', 'wiring', count(wire.problems, 'link') + ' with a wiring problem');
+        }
+        if (found && found.bgp) {
+            let crit = 0, warn = 0;
+            found.bgp.sessions.forEach((session) => { if (session.level === 'crit') crit += 1; else if (session.level === 'warn') warn += 1; });
+            if (crit || warn) {
+                add(crit ? 'crit' : 'warn', 'bgp', 'BGP: ' + [crit ? crit + ' critical' : '', warn ? warn + ' warning' : '']
+                    .filter(Boolean).join(', ') + ' of ' + count(found.bgp.sessions.size, 'session'));
+            }
+        }
+        if (found && found.hardware && levelOf(found.hardware.health)) {
+            add(levelOf(found.hardware.health), 'hardware', 'Hardware health ' + found.hardware.health.toLowerCase());
+        }
+        [['flap', 'flapping'], ['ber', 'with bit errors'], ['optical', 'with an optical finding']].forEach((entry) => {
+            const tally = found && found[entry[0]];
+            if (!tally || !(tally.crit + tally.warn)) return;
+            add(tally.crit ? 'crit' : 'warn', entry[0], count(tally.crit + tally.warn, 'port') + ' ' + entry[1]
+                + (tally.crit && tally.warn ? ' (' + tally.crit + ' critical)' : ''));
+        });
+        if (found && found.mh) {
+            const bad = found.mh.filter((segment) => segment.level !== 'ok');
+            if (bad.length) {
+                add(bad.some((segment) => segment.level === 'crit') ? 'crit' : 'warn', 'mh',
+                    count(bad.length, 'Ethernet segment') + ' not healthy: ' + (bad[0].reason || bad[0].status));
+            }
+        }
+        if (found && found.logs && found.logs.critical) {
+            // Log lines are history, not state: they flag the device, not fail it.
+            add('warn', 'logs', count(found.logs.critical, 'critical log message'));
+        }
+        if (found && found.drift && found.drift.at) {
+            add('info', 'drift', 'Configuration change detected ' + found.drift.at.slice(0, 16)
+                + ' (+' + found.drift.added + ' −' + found.drift.removed + ' lines)');
+        }
+
+        let level = found && found.domains.size ? 'ok' : (findings.length ? 'ok' : 'unknown');
+        findings.forEach((finding) => { if (LEVEL_RANK[finding.level] > 1) level = worse(level, finding.level); });
+        const problems = findings.filter((finding) => LEVEL_RANK[finding.level] > 1).length;
+
+        let routing = null;
+        if (found && (found.bgp || found.routes || found.asn)) {
+            let established = 0;
+            if (found.bgp) found.bgp.sessions.forEach((session) => { if (session.established) established += 1; });
+            routing = {
+                asn: found.asn || null,
+                sessions: found.bgp ? { total: found.bgp.sessions.size, established,
+                                        down: found.bgp.sessions.size - established } : null,
+                families: found.bgp ? Array.from(found.bgp.families).sort() : [],
+                routes: found.routes || null,
+            };
+        }
+        const peers = found && found.mh
+            ? Array.from(new Set(found.mh.map((segment) => segment.peer).filter(Boolean))).sort() : [];
+        return {
+            level, label: LEVEL_LABEL[level] + (problems ? ' · ' + count(problems, 'finding') : ''),
+            findings, routing,
+            role: found && found.assets ? found.assets.role : '',
+            uptime: found && found.assets ? found.assets.uptime : '',
+            rack: found && found.place ? found.place.rack : '',
+            unit: found && found.place ? found.place.unit : '',
+            segments: found && found.mh ? found.mh.slice() : [],
+            peers,
+            logs: found && found.logs ? found.logs : null,
+            analysed: idx ? idx.analysed : 0,
+        };
+    };
+
+    // Bond rows for the panel from the device's own scan table
+    // (monitor-results/fabric-tables/<device>.json). `neighbours` maps a local
+    // port to the device cabled to it.
+    const bonds = (table, segments, neighbours) => {
+        const members = table && table.bonds && typeof table.bonds === 'object' ? table.bonds : {};
+        const bySegment = new Map();
+        (segments || []).forEach((segment) => { if (segment.bond) bySegment.set(segment.bond, segment); });
+        const names = new Set(Object.keys(members));
+        bySegment.forEach((segment, bond) => names.add(bond));
+        const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
+        return Array.from(names).sort(collator.compare).map((bond) => {
+            const ports = Array.isArray(members[bond]) ? members[bond].map(text).filter(Boolean) : [];
+            const segment = bySegment.get(bond);
+            if (segment) {
+                return { bond, ports, kind: 'es', peer: segment.peer, level: segment.level,
+                         note: segment.peer ? 'EVPN-MH with ' + segment.peer : 'EVPN-MH, no peer seen' };
+            }
+            if (/^peerlink/i.test(bond)) {
+                const peer = Array.from(new Set(ports.map((port) => neighbours && neighbours.get(port)).filter(Boolean)));
+                return { bond, ports, kind: 'mlag', peer: peer.join(', '), level: 'ok',
+                         note: peer.length ? 'MLAG peer link to ' + peer.join(', ') : 'MLAG peer link' };
+            }
+            return { bond, ports, kind: '', peer: '', level: 'ok', note: '' };
+        });
+    };
+    const loopback = (table) => (table && Array.isArray(table.loopbacks)
+        ? table.loopbacks.map(text).filter(Boolean).join(', ') : '');
+
+    // Redundancy pairs to mark on the drawing: two devices sharing Ethernet
+    // segments, or two devices that both carry a peer link and are cabled to
+    // each other. `linked(a, b)` says whether the drawing has a link between them.
+    const pairs = (idx, linked) => {
+        const out = new Map();
+        if (!idx || !idx.devices) return [];
+        const put = (a, b, kind, level) => {
+            if (!a || !b || a === b) return;
+            const key = [a, b].sort().join('\u0000');
+            const known = out.get(key);
+            if (known) known.level = worse(known.level, level);
+            else out.set(key, { a: [a, b].sort()[0], b: [a, b].sort()[1], kind, level });
+        };
+        idx.devices.forEach((entry) => {
+            (entry.mh || []).forEach((segment) => put(entry.name, segment.peer, 'EVPN-MH', segment.level));
+        });
+        const carriers = Array.from(idx.devices.values()).filter((entry) => entry.peerlink).map((entry) => entry.name);
+        carriers.forEach((a, i) => carriers.slice(i + 1).forEach((b) => {
+            if (typeof linked === 'function' && linked(a, b)) put(a, b, 'MLAG', 'ok');
+        }));
+        return Array.from(out.values()).sort((x, y) => (x.a + x.b < y.a + y.b ? -1 : 1));
+    };
+
+    // Where a pair's bracket goes: under two devices that stand next to each
+    // other on one row. Anything else (another device between them, two rows)
+    // gets no bracket rather than one that seems to include its neighbours.
+    const bracket = (pos, a, b) => {
+        const pa = pos && pos.get(a), pb = pos && pos.get(b);
+        if (!pa || !pb || Math.abs(pa.y - pb.y) > 1) return null;
+        const left = pa.x <= pb.x ? pa : pb, right = left === pa ? pb : pa;
+        let between = false;
+        pos.forEach((p) => {
+            if (p !== left && p !== right && Math.abs(p.y - left.y) <= 1 && p.x > left.x && p.x < right.x) between = true;
+        });
+        if (between) return null;
+        // From the inner quarter of one box to the inner quarter of the other:
+        // the middle of a box is where its links to the row below leave.
+        const y = left.y + left.h / 2 + 2, drop = 5;
+        const x1 = left.x + left.w / 4, x2 = right.x - right.w / 4;
+        const r = (value) => Math.round(value * 10) / 10;
+        return {
+            d: 'M' + r(x1) + ',' + r(y) + ' v' + drop + ' H' + r(x2) + ' v-' + drop,
+            x: r((x1 + x2) / 2), y: r(y + drop),      // the label sits on the line
+        };
+    };
+
+    // "4 min ago", "2 h 5 min ago"
+    const ago = (seconds) => {
+        const minutes = Math.floor(Math.max(0, seconds) / 60);
+        if (minutes < 1) return 'just now';
+        if (minutes < 60) return minutes + ' min ago';
+        const hours = Math.floor(minutes / 60);
+        if (hours < 48) return hours + ' h ' + (minutes % 60) + ' min ago';
+        return Math.floor(hours / 24) + ' days ago';
+    };
+
+    return { SOURCES, PAGES, LEVEL_RANK, LEVEL_LABEL, meaningful, index, device, bonds, loopback, pairs, bracket, ago };
+});

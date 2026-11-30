@@ -522,6 +522,7 @@
                 <input type="hidden" id="edit-original-vrf">
                 <input type="hidden" id="edit-original-peer">
                 <input type="hidden" id="edit-original-interface">
+                <div class="form-hint" id="edit-shared-warning" style="display: none; color: #ff9800; margin-bottom: 12px; padding: 8px; background: rgba(255, 152, 0, 0.1); border-radius: 4px;"></div>
                 
                 <div class="form-group">
                     <label>Device</label>
@@ -543,7 +544,7 @@
                     <select id="edit-interface">
                         <option value="">Select interface...</option>
                     </select>
-                    <div class="form-hint">Subinterface for this external connection</div>
+                    <div class="form-hint" id="edit-interface-hint">Subinterface for this external connection</div>
                 </div>
                 
                 <div class="form-group">
@@ -630,7 +631,7 @@
                 <div class="form-group">
                     <label>BGP Profile</label>
                     <input type="text" id="add-profile" readonly style="background: #333;">
-                    <div class="form-hint">Profile is determined by the VRF configuration</div>
+                    <div class="form-hint" id="add-profile-hint">Profile is determined by the VRF configuration</div>
                 </div>
                 
                 <div class="form-group">
@@ -725,6 +726,7 @@
                 <p style="color: #ff9800; font-size: 12px; margin-top: 15px; padding: 10px; background: rgba(255, 152, 0, 0.1); border-radius: 4px;">
                     This will also remove the associated subinterface
                 </p>
+                <p style="display: none; color: #ff9800; font-size: 12px; margin-top: 10px; padding: 10px; background: rgba(255, 152, 0, 0.1); border-radius: 4px;" id="delete-shared-warning"></p>
             </div>
             <div class="modal-footer" style="justify-content: center; gap: 15px;">
                 <button class="btn btn-secondary" onclick="closeModal('delete-peer-modal')">Cancel</button>
@@ -740,6 +742,7 @@
         let allDevices = [];
         let allLeafDevices = [];  // All leaf devices for Add Peer
         let bgpProfiles = {};
+        let bgpProfilesLoaded = false;  // bgpProfiles only says which profiles have an external peer group after list-external-peers succeeded
         let currentDeviceConfig = null;  // Current device config for Add Peer
         let currentFilteredPeers = [];  // Peers currently rendered in the table (for delegated edit)
 
@@ -858,6 +861,7 @@
                 const response = await fetch('/fabric-api.sh?action=list-external-peers');
                 const data = await response.json();
                 
+                bgpProfilesLoaded = !!data.success;
                 if (data.success) {
                     allPeers = data.peers || [];
                     allDevices = data.devices || [];
@@ -1028,12 +1032,43 @@
         }
         
         let originalBfdValue = false;
+        let editPeerSharedWith = [];  // Other device/VRF rows that are the same profile-level entry as the peer in the edit dialog
         
+        // Name the other users of the profile in the edit dialog; while they
+        // are named, Save and Delete carry the confirmation (apply_to_shared)
+        function setEditSharedWith(profile, sharedWith) {
+            editPeerSharedWith = sharedWith;
+            const sharedWarning = document.getElementById('edit-shared-warning');
+            sharedWarning.textContent = sharedWith.length
+                ? `This peer is defined in BGP profile ${profile} and is shared with: ${sharedWith.join(', ')}. Saving or deleting it changes all of them.`
+                : '';
+            sharedWarning.style.display = sharedWith.length ? 'block' : 'none';
+        }
+
+        // The backend counts every inventory file that uses the profile
+        // (group_vars too, and host_vars the list could not read), so it can
+        // refuse a peer the list did not mark as shared. Its reply names them.
+        function unconfirmedShare(result, sent) {
+            return !!result.shared && !sent.apply_to_shared && Array.isArray(result.shared_with) && result.shared_with.length > 0;
+        }
+
         function openEditModal(peer) {
             document.getElementById('edit-original-device').value = peer.device;
             document.getElementById('edit-original-vrf').value = peer.vrf;
             document.getElementById('edit-original-peer').value = peer.remote_peer;
             
+            // A profile-level peer is one entry of a BGP profile: saving or
+            // deleting it reaches every device/VRF that uses the profile
+            setEditSharedWith(peer.bgp_profile, (peer.source === 'profile' && Array.isArray(peer.shared_with)) ? peer.shared_with : []);
+
+            // A peer reached over an interface this page does not manage (an
+            // SVI, for example) has no subinterface or local IP to edit
+            const unmanaged = !peer.interface;
+            document.getElementById('edit-local-ip').readOnly = unmanaged;
+            document.getElementById('edit-interface-hint').textContent = unmanaged
+                ? 'This peer does not use a subinterface managed on this page (for example an SVI). Only its BGP settings are saved.'
+                : 'Subinterface for this external connection';
+
             document.getElementById('edit-device').value = peer.device;
             document.getElementById('edit-vrf').value = peer.vrf;
             document.getElementById('edit-profile').value = peer.bgp_profile;
@@ -1166,6 +1201,7 @@
             document.getElementById('add-device').value = '';
             document.getElementById('add-vrf').innerHTML = '<option value="">Select VRF...</option>';
             document.getElementById('add-profile').value = '';
+            document.getElementById('add-profile-hint').textContent = 'Profile is determined by the VRF configuration';
             document.getElementById('add-parent-interface').innerHTML = '<option value="">Select interface...</option>';
             document.getElementById('add-vlan-id').value = '';
             document.getElementById('add-local-ip').value = '';
@@ -1224,8 +1260,10 @@
                     for (const [vrfName, vrfConfig] of Object.entries(vrfs)) {
                         if (vrfName !== 'default' && vrfName !== 'mgmt' && vrfName !== 'oob') {
                             const profileName = vrfConfig.bgp?.bgp_profile || '';
-                            const hasExternal = bgpProfiles[profileName]?.has_external || false;
-                            vrfSelect.innerHTML += `<option value="${escapeHtml(vrfName)}" data-profile="${escapeHtml(profileName)}" data-has-external="${hasExternal}">${escapeHtml(vrfName)}</option>`;
+                            // '' = not known here (the profile list did not load): the backend decides on save
+                            const hasExternal = (bgpProfilesLoaded || !profileName) ? (bgpProfiles[profileName]?.has_external || false) : '';
+                            const peerGroup = bgpProfiles[profileName]?.peer_group || '';
+                            vrfSelect.innerHTML += `<option value="${escapeHtml(vrfName)}" data-profile="${escapeHtml(profileName)}" data-has-external="${hasExternal}" data-peer-group="${escapeHtml(peerGroup)}">${escapeHtml(vrfName)}</option>`;
                         }
                     }
                     
@@ -1242,25 +1280,32 @@
             }
         }
         
+        // Why a peer cannot be added to a VRF whose BGP profile has no
+        // external peer group, and what to change first
+        function noExitGroupHint(profile) {
+            return profile
+                ? `BGP profile ${profile} has no external peer group. Add a peer group named External to it (VRF Report > BGP Profiles), or set fabric_exit: true on the peer group that holds its external peers, then add the peer.`
+                : 'This VRF has no BGP profile. Assign a BGP profile to the VRF, then add the peer.';
+        }
+
+        // The VRF keeps its BGP profile: the peer is saved in the device's
+        // host_vars as a member of the profile's external peer group
         function onAddVrfChange() {
             const vrfSelect = document.getElementById('add-vrf');
             const selectedOption = vrfSelect.options[vrfSelect.selectedIndex];
-            const currentProfile = selectedOption.dataset.profile || '';
-            const hasExternal = selectedOption.dataset.hasExternal === 'true';
+            const currentProfile = (selectedOption && selectedOption.dataset.profile) || '';
+            const hasExternal = selectedOption ? selectedOption.dataset.hasExternal : 'false';
+            const hint = document.getElementById('add-profile-hint');
             
-            // Get device IP for OVERLAY_BORDER_XX naming
-            const deviceSelect = document.getElementById('add-device');
-            const deviceOption = deviceSelect.options[deviceSelect.selectedIndex];
-            const deviceIp = deviceOption.dataset.ip || '';
-            const lastOctet = deviceIp ? deviceIp.split('.').pop() : '00';
-            
-            if (hasExternal) {
-                // Profile already has External - use it
-                document.getElementById('add-profile').value = currentProfile;
+            document.getElementById('add-profile').value = currentProfile;
+            if (!vrfSelect.value) {
+                hint.textContent = 'Profile is determined by the VRF configuration';
+            } else if (hasExternal === 'true') {
+                hint.textContent = `The peer is saved on this device only (host_vars), in peer group ${selectedOption.dataset.peerGroup} of this profile. The profile is not changed.`;
+            } else if (hasExternal === 'false') {
+                hint.textContent = noExitGroupHint(currentProfile);
             } else {
-                // No External - will create OVERLAY_BORDER_XX
-                const newProfile = `OVERLAY_BORDER_${lastOctet}`;
-                document.getElementById('add-profile').value = `${newProfile} (will be created)`;
+                hint.textContent = 'The BGP profile list could not be loaded. Whether this profile has an external peer group is checked when the peer is saved.';
             }
         }
         
@@ -1296,6 +1341,8 @@
                 soft_reconfiguration: softReconfig,
                 bfd_enabled: document.getElementById('edit-bfd').value === 'true'
             };
+            // The dialog named the other device/VRF rows this profile-level peer is shared with
+            if (editPeerSharedWith.length) data.apply_to_shared = true;
 
             const saveBtn = document.getElementById('edit-save-btn');
             saveBtn.disabled = true;
@@ -1312,6 +1359,10 @@
                     closeModal('edit-peer-modal');
                     loadExternalPeers();
                     showResult(true, 'Success', 'Peer updated successfully!');
+                } else if (unconfirmedShare(result, data)) {
+                    // The dialog stays open and now names them: the next Save confirms
+                    setEditSharedWith(document.getElementById('edit-profile').value, result.shared_with);
+                    showResult(false, 'Shared Peer', result.error, 'Save again to change all of them.');
                 } else {
                     showResult(false, 'Error', result.error || 'Failed to update peer');
                 }
@@ -1331,6 +1382,7 @@
                 // The peer's saved interface, not an unsaved selection in the dropdown
                 interface: document.getElementById('edit-original-interface').value
             };
+            setDeleteSharedWith(editPeerSharedWith, '');
             
             // Populate delete modal
             document.getElementById('delete-peer-ip').textContent = pendingDeletePeer.remote_peer;
@@ -1342,6 +1394,17 @@
             document.getElementById('delete-peer-modal').classList.add('visible');
         }
         
+        // Name the other users of the profile in the delete confirmation;
+        // while they are named, the delete carries apply_to_shared
+        function setDeleteSharedWith(sharedWith, note) {
+            if (sharedWith.length) pendingDeletePeer.apply_to_shared = true;
+            const deleteSharedWarning = document.getElementById('delete-shared-warning');
+            deleteSharedWarning.textContent = sharedWith.length
+                ? `This peer is defined in a shared BGP profile. It is also removed from: ${sharedWith.join(', ')}${note}`
+                : '';
+            deleteSharedWarning.style.display = sharedWith.length ? 'block' : 'none';
+        }
+
         async function confirmDeletePeer() {
             if (!pendingDeletePeer) return;
 
@@ -1360,7 +1423,11 @@
                     closeModal('delete-peer-modal');
                     pendingDeletePeer = null;
                     loadExternalPeers();
-                    showResult(true, 'Peer Deleted', 'External peer removed successfully');
+                    showResult(true, 'Peer Deleted', 'External peer removed successfully', result.message || '');
+                } else if (unconfirmedShare(result, pendingDeletePeer)) {
+                    // Nothing was deleted. The confirmation stays open and now
+                    // names them: the next Delete Peer confirms
+                    setDeleteSharedWith(result.shared_with, '. Nothing was deleted yet: press Delete Peer again to remove it from all of them.');
                 } else {
                     showResult(false, 'Delete Failed', result.error || 'Failed to delete peer');
                 }
@@ -1394,16 +1461,15 @@
             const li = normalizeLocalIp(localIp);
             if (!li.ok) { showResult(false, 'Invalid Input', li.error); return; }
 
-            // Check if we need to create OVERLAY_BORDER_XX profile
+            // The peer joins the external peer group of the VRF's own
+            // profile; without one there is nothing to save it in. When the
+            // profile list did not load, the backend makes this check.
             const vrfSelect = document.getElementById('add-vrf');
             const selectedOption = vrfSelect.options[vrfSelect.selectedIndex];
-            const hasExternal = selectedOption.dataset.hasExternal === 'true';
-            
-            // Get device IP for profile naming
-            const deviceSelect = document.getElementById('add-device');
-            const deviceOption = deviceSelect.options[deviceSelect.selectedIndex];
-            const deviceIp = deviceOption.dataset.ip || '';
-            const lastOctet = deviceIp ? deviceIp.split('.').pop() : '00';
+            if (!selectedOption || selectedOption.dataset.hasExternal === 'false') {
+                showResult(false, 'Cannot Add Peer', noExitGroupHint((selectedOption && selectedOption.dataset.profile) || ''));
+                return;
+            }
             
             const weightToggle = document.getElementById('add-weight-toggle').checked;
             const policyToggle = document.getElementById('add-policy-toggle').checked;
@@ -1421,9 +1487,7 @@
                 weight: (weightToggle && weightVal) ? parseInt(weightVal) : null,
                 policy_name: (policyToggle && policyName) ? policyName : null,
                 policy_direction: (policyToggle && policyDirection) ? policyDirection : null,
-                soft_reconfiguration: softReconfig,
-                create_border_profile: !hasExternal,
-                border_profile_suffix: lastOctet
+                soft_reconfiguration: softReconfig
             };
 
             const saveBtn = document.getElementById('add-save-btn');
@@ -1440,7 +1504,7 @@
                 if (result.success) {
                     closeModal('add-peer-modal');
                     loadExternalPeers();
-                    const details = result.profile_created ? `Created profile: ${result.bgp_profile}` : `Using profile: ${result.bgp_profile}`;
+                    const details = `Saved in host_vars of ${device}: peer group ${result.peer_group} of profile ${result.bgp_profile}`;
                     showResult(true, 'Peer Added', 'External peer configured successfully', details);
                 } else {
                     showResult(false, 'Add Failed', result.error || 'Failed to add peer');

@@ -156,7 +156,7 @@ NFA_REF_SCAN_DEF='def _iter_inventory_var_files(_inventory_base, _include_group_
     _skip = set(_ros.path.abspath(_p) for _p in _exclude)
     return [_p for _p in _files if _ros.path.abspath(_p) not in _skip]
 
-def _scan_bgp_profile_refs(_inventory_base, _yaml, _profile):
+def _scan_bgp_profile_refs(_inventory_base, _yaml, _profile, _with_file=False):
     # Devices/VRFs whose vrfs.*.bgp.bgp_profile still points at _profile
     # (host_vars AND group_vars, which can also carry vrfs)
     import os as _ros
@@ -177,6 +177,8 @@ def _scan_bgp_profile_refs(_inventory_base, _yaml, _profile):
                 _bgp = _vc.get("bgp")
                 if hasattr(_bgp, "get") and _bgp.get("bgp_profile") == _profile:
                     _refs.append({"device": _ros.path.basename(_p).rsplit(".", 1)[0], "vrf": _vn})
+                    if _with_file:
+                        _refs[-1]["file"] = _p
     return _refs
 
 def _scan_port_profile_refs(_inventory_base, _yaml, _profile):
@@ -208,6 +210,91 @@ def _subif_owned_by_vrf(_sub_cfg, _vrf):
     if not hasattr(_sub_cfg, "get"):
         return True
     return _sub_cfg.get("vrf", "default") == str(_vrf)
+
+def _exit_peer_group(_profile_cfg):
+    # Name of the peer group of a BGP profile that holds its fabric-exit peers
+    # (fabric_exit: true, or named External); None when the profile has none.
+    _pgs = _profile_cfg.get("peer_groups") if hasattr(_profile_cfg, "get") else None
+    if not hasattr(_pgs, "items"):
+        return None
+    for _n, _c in _pgs.items():
+        if _n == "External" or (hasattr(_c, "get") and _c.get("fabric_exit", False)):
+            return _n
+    return None
+
+def _peer_canon(_peer):
+    # One spelling per neighbor: an IPv6 address may be written in upper case
+    # or uncompressed. Names that are not addresses (unnumbered interfaces)
+    # are compared as they are.
+    import ipaddress as _ip
+    try:
+        return str(_ip.ip_address(str(_peer)))
+    except ValueError:
+        return str(_peer)
+
+def _peer_key(_peers, _peer):
+    # The key (or list item) under which peers, a mapping (peer -> settings)
+    # or a plain list, holds this neighbor; None when it does not
+    if hasattr(_peers, "get") or isinstance(_peers, list):
+        _want = _peer_canon(_peer)
+        for _k in _peers:
+            if _peer_canon(_k) == _want:
+                return _k
+    return None
+
+def _peer_listed(_peers, _peer):
+    return _peer_key(_peers, _peer) is not None
+
+def _bgp_profile_other_users(_inventory_base, _yaml, _profile, _device, _vrf):
+    # Everything else that renders a BGP profile, named for whoever edits a
+    # peer stored in it: "device/vrf" for a host_vars file, and
+    # "group_vars/<file> (VRF <vrf>)" for a group_vars file, whose vrfs reach
+    # the hosts of that group and are not one device.
+    import os as _ros
+    _hv_dir = _ros.path.abspath(_ros.path.join(_inventory_base, "host_vars"))
+    _users = []
+    for _r in _scan_bgp_profile_refs(_inventory_base, _yaml, _profile, True):
+        if _ros.path.dirname(_ros.path.abspath(_r["file"])) != _hv_dir:
+            _users.append(_ros.path.relpath(_r["file"], _inventory_base) + " (VRF " + str(_r["vrf"]) + ")")
+        elif not (_r["device"] == _device and _r["vrf"] == _vrf):
+            _users.append(_r["device"] + "/" + str(_r["vrf"]))
+    return sorted(_users)
+
+def _vrf_autodiscovery_active(_host_data, _vrf, _profile_cfg):
+    # True when roles/nvue_yaml derives the BGP neighbors of this VRF from its
+    # interfaces inside 10.254.0.0/16: the profile has a peer group without a
+    # peers key (other than a dynamic-neighbor listen-range group) and such an
+    # interface exists. A vrfs.<vrf>.bgp.peers key, even an empty mapping,
+    # switches that discovery off.
+    import ipaddress as _ip
+    _pgs = _profile_cfg.get("peer_groups") if hasattr(_profile_cfg, "get") else None
+    if not hasattr(_pgs, "items"):
+        return False
+    _vrfs = _host_data.get("vrfs") if hasattr(_host_data, "get") else None
+    _vc = _vrfs.get(_vrf) if hasattr(_vrfs, "get") else None
+    _bgp = _vc.get("bgp") if hasattr(_vc, "get") else None
+    _dn = _bgp.get("dynamic_neighbor") if hasattr(_bgp, "get") else None
+    _lr = _dn.get("listen_range") if hasattr(_dn, "get") else None
+    _dyn = set(str(_v) for _v in _lr.values()) if hasattr(_lr, "values") else set()
+    if not any(str(_n) not in _dyn and not (hasattr(_c, "get") and "peers" in _c) for _n, _c in _pgs.items()):
+        return False
+    _ifs = _host_data.get("interfaces") if hasattr(_host_data, "get") else None
+    if not hasattr(_ifs, "items"):
+        return False
+    _net = _ip.ip_network("10.254.0.0/16")
+    for _in, _ic in _ifs.items():
+        if not hasattr(_ic, "get") or not _ic.get("ip"):
+            continue
+        if (_ic.get("vrf") or "default") != str(_vrf):
+            continue
+        _addrs = _ic.get("ip")
+        for _a in (_addrs if isinstance(_addrs, list) else [_addrs]):
+            try:
+                if _ip.ip_interface(str(_a)).ip in _net:
+                    return True
+            except ValueError:
+                continue
+    return False
 
 def _find_leak_profiles(_profiles, _leak_from_vrf):
     # Deterministic route-leaking profile selection shared by create_vrf and
@@ -5820,8 +5907,10 @@ PYTHON
         ;;
     add-external-peer)
         # Add a new external BGP peer
-        # Creates subinterface + adds peer to BGP profile
-        # If create_border_profile=true, creates OVERLAY_BORDER_XX profile with External peer group
+        # Creates the subinterface and saves the peer in the device host_vars
+        # (vrfs.<vrf>.bgp.peers), as a member of the fabric-exit peer group of
+        # the BGP profile the VRF already uses. The VRF keeps its profile and
+        # the shared bgp_profiles.yaml is only read.
         acquire_lock
         read_post_body
         export POST_DATA
@@ -5829,6 +5918,7 @@ PYTHON
 $NFA_MODE_FLOOR_DEF
 $NFA_ATOMIC_WRITE_DEF
 $NFA_VALIDATORS_DEF
+$NFA_REF_SCAN_DEF
 import json
 import re
 import ipaddress
@@ -5857,8 +5947,6 @@ try:
     policy_name = data.get('policy_name')
     policy_direction = data.get('policy_direction')
     soft_reconfiguration = data.get('soft_reconfiguration', False)
-    create_border_profile = data.get('create_border_profile', False)
-    border_profile_suffix = data.get('border_profile_suffix', '00')
 
     if not all([device, vrf, interface, local_ip, remote_peer]):
         print(json.dumps({'success': False, 'error': 'Missing required fields'}))
@@ -5868,7 +5956,7 @@ try:
         print(json.dumps({'success': False, 'error': 'Invalid device name'}))
         exit(0)
 
-    # Validate the optional peer fields written into bgp_profiles.yaml
+    # Validate the optional peer fields written into host_vars
     if weight is not None:
         weight = _v_int_range(weight, 0, 65535)
         if weight is None:
@@ -5881,13 +5969,11 @@ try:
         if policy_direction not in ('inbound', 'outbound'):
             print(json.dumps({'success': False, 'error': 'Invalid policy direction (inbound/outbound)'}))
             exit(0)
-    if create_border_profile and not re.match(r'^[A-Za-z0-9_]{1,8}$', str(border_profile_suffix)):
-        print(json.dumps({'success': False, 'error': f'Invalid border profile suffix: {border_profile_suffix}'}))
-        exit(0)
 
-    # Validate remote_peer as a bare IP address
+    # Validate remote_peer as a bare IP address. It is stored in its canonical
+    # spelling, so one neighbor cannot be added twice under two spellings.
     try:
-        ipaddress.ip_address(str(remote_peer))
+        remote_peer = str(ipaddress.ip_address(str(remote_peer)))
     except ValueError:
         print(json.dumps({'success': False, 'error': f'Invalid remote peer IP: {remote_peer}'}))
         exit(0)
@@ -5916,7 +6002,6 @@ try:
         peer_config['policy'] = {'name': policy_name, 'direction': policy_direction}
     if soft_reconfiguration:
         peer_config['soft_reconfiguration'] = True
-    new_peer_value = peer_config if peer_config else None
 
     # Parse interface name
     if '.' in interface:
@@ -5959,8 +6044,11 @@ try:
         exit(0)
     
     vrf_config = vrfs[vrf]
-    bgp_profile = vrf_config.get('bgp', {}).get('bgp_profile', '')
-    profile_created = False
+    vrf_bgp = vrf_config.get('bgp') if hasattr(vrf_config, 'get') else None
+    bgp_profile = vrf_bgp.get('bgp_profile', '') if hasattr(vrf_bgp, 'get') else ''
+    if not bgp_profile:
+        print(json.dumps({'success': False, 'error': f'No BGP profile configured for VRF {vrf}'}))
+        exit(0)
 
     # Refuse to overwrite an existing subinterface: it may carry another VRF's
     # external link, and this check must run before any file is written below.
@@ -5971,77 +6059,44 @@ try:
         print(json.dumps({'success': False, 'error': f'Subinterface {parent_if}.{sub_id} already exists on {device}'}))
         exit(0)
 
-    # Load BGP profiles
+    # Load BGP profiles (read only: this action never writes bgp_profiles.yaml)
     bgp_profiles_file = os.path.join(ansible_dir, 'inventory', 'group_vars', 'all', 'bgp_profiles.yaml')
     with open(bgp_profiles_file, 'r') as f:
         bgp_data = yaml.load(f) or {}
     
     profiles = bgp_data.get('bgp_profiles', {})
-    
-    # Check if current profile has any fabric_exit peer group (fabric_exit: true or name == 'External')
-    has_external = False
-    external_pg_name = 'External'
-    if bgp_profile and bgp_profile in profiles:
-        peer_groups = profiles[bgp_profile].get('peer_groups', {})
-        for _pg_name, _pg_config in peer_groups.items():
-            if _pg_config.get('fabric_exit', False) or _pg_name == 'External':
-                has_external = True
-                external_pg_name = _pg_name
-                break
-
-    # Refuse if this remote_peer already exists in that peer group (do not clobber
-    # the existing peer and its subinterface)
-    if has_external and bgp_profile in profiles:
-        _existing_peers = profiles[bgp_profile].get('peer_groups', {}).get(external_pg_name, {}).get('peers', {})
-        _dup = (hasattr(_existing_peers, 'get') and remote_peer in _existing_peers) or \
-               (isinstance(_existing_peers, list) and remote_peer in _existing_peers)
-        if _dup:
-            print(json.dumps({'success': False, 'error': f'Peer {remote_peer} already exists in {external_pg_name}'}))
-            exit(0)
-
-    # If no External and create_border_profile requested, create new OVERLAY_BORDER_XX profile
-    if not has_external and create_border_profile:
-        new_profile_name = f'OVERLAY_BORDER_{border_profile_suffix}'
-
-        # bgp_profiles are shared across devices/VRFs; the suffix is only the
-        # mgmt IP's last octet, so two devices can collide. Never clobber an
-        # existing profile (that would silently drop another device's peers).
-        if new_profile_name in profiles:
-            print(json.dumps({'success': False, 'error': f'BGP profile {new_profile_name} already exists; select it for this VRF or choose a different suffix'}))
-            exit(0)
-
-        # Create new profile with External peer group (template from OVERLAY_BORDER_XX)
-        profiles[new_profile_name] = {
-            'ipv4_unicast_af': {
-                'redistribute_connected_routes': True,
-                'redistribute_static_routes': False,
-                'export_to_evpn_type5': True
-            },
-            'peer_groups': {
-                'External': {
-                    'description': 'External-Connections',
-                    'peer_type': 'external',
-                    'enable_bfd': False,
-                    'peers': {
-                        remote_peer: new_peer_value
-                    }
-                }
-            }
-        }
-        
-        # Update VRF to use new profile (both files are committed together
-        # at the end, so host_vars can never reference a profile that was
-        # never written to bgp_profiles.yaml)
-        if 'bgp' not in vrf_config:
-            vrf_config['bgp'] = {}
-        vrf_config['bgp']['bgp_profile'] = new_profile_name
-        bgp_profile = new_profile_name
-        profile_created = True
-
-    elif not has_external:
-        print(json.dumps({'success': False, 'error': f'External peer group not found in profile {bgp_profile}. Enable "Create Border Profile" option.'}))
+    if bgp_profile not in profiles:
+        print(json.dumps({'success': False, 'error': f'BGP profile {bgp_profile} not found'}))
         exit(0)
-    
+    profile = profiles[bgp_profile]
+
+    # The peer joins the fabric-exit peer group (fabric_exit: true or named
+    # External) of the profile the VRF uses. Without one the request is
+    # refused: pointing the VRF at another profile would drop everything its
+    # profile carries (route imports, other peer groups, EVPN).
+    external_pg_name = _exit_peer_group(profile)
+    if external_pg_name is None:
+        print(json.dumps({'success': False, 'error': f'BGP profile {bgp_profile} (VRF {vrf} on {device}) has no external peer group. Add a peer group named External to that profile, or set fabric_exit: true on the peer group that holds its external peers, then add the peer. Nothing was changed.'}))
+        exit(0)
+
+    # Host-level peers and the peers of every peer group of the profile render
+    # into one neighbor mapping, so a VRF can hold each neighbor only once
+    host_peers = vrf_bgp.get('peers')
+    if _peer_listed(host_peers, remote_peer):
+        print(json.dumps({'success': False, 'error': f'Peer {remote_peer} already exists in VRF {vrf} on {device}'}))
+        exit(0)
+    for _pg_name, _pg_config in profile['peer_groups'].items():
+        if hasattr(_pg_config, 'get') and _peer_listed(_pg_config.get('peers'), remote_peer):
+            print(json.dumps({'success': False, 'error': f'Peer {remote_peer} already exists in peer group {_pg_name} of BGP profile {bgp_profile}'}))
+            exit(0)
+
+    # A vrfs.<vrf>.bgp.peers key switches off the role's 10.254.0.0/16
+    # neighbor auto-discovery for the VRF, so the first explicit peer would
+    # remove every discovered neighbor
+    if host_peers is None and _vrf_autodiscovery_active(host_data, vrf, profile):
+        print(json.dumps({'success': False, 'error': f'VRF {vrf} on {device} takes its BGP neighbors from 10.254.0.0/16 auto-discovery, which an explicit peer would switch off. List those neighbors under vrfs.{vrf}.bgp.peers in host_vars first. Nothing was changed.'}))
+        exit(0)
+
     # Create subinterface
     if 'interfaces' not in host_data:
         host_data['interfaces'] = {}
@@ -6059,36 +6114,28 @@ try:
         'vrf': vrf
     }
 
-    # If profile already had a fabric_exit peer group, add peer to it
-    # (in memory; bgp_data was loaded above and not written yet)
-    if has_external and not profile_created:
-        profile = profiles[bgp_profile]
-        external_pg = profile['peer_groups'][external_pg_name]
+    # Save the peer on this device only. peer_group is always written:
+    # without it the role attaches the peer to the first static peer group of
+    # the profile, which need not be the fabric-exit group.
+    new_peer = {'peer_group': external_pg_name}
+    new_peer.update(peer_config)
+    if isinstance(host_peers, list):
+        # Promote to dict form so the peer settings can be stored
+        host_peers = {str(p): {} for p in host_peers}
+    elif not hasattr(host_peers, 'get'):
+        host_peers = {}
+    host_peers[remote_peer] = new_peer
+    vrf_bgp['peers'] = host_peers
 
-        # Initialize peers dict if needed
-        if 'peers' not in external_pg:
-            external_pg['peers'] = {}
-
-        # Handle both list and dict formats
-        if isinstance(external_pg['peers'], list):
-            if new_peer_value is not None:
-                # Promote to dict form so the modal fields can be stored
-                external_pg['peers'] = {str(p): {} for p in external_pg['peers']}
-                external_pg['peers'][remote_peer] = new_peer_value
-            elif remote_peer not in external_pg['peers']:
-                external_pg['peers'].append(remote_peer)
-        else:
-            external_pg['peers'][remote_peer] = new_peer_value
-
-    # Two-phase commit: stage both dumps first, rename both only after both
-    # succeeded (no half-applied subinterface/peer edit on failure)
-    _atomic_write_many(yaml, [(host_data, host_file), (bgp_data, bgp_profiles_file)])
+    # The subinterface and the peer live in the same file: one atomic write
+    _atomic_write_many(yaml, [(host_data, host_file)])
 
     print(json.dumps({
         'success': True, 
         'message': f'Added external peer {remote_peer} on {device} ({interface})',
         'bgp_profile': bgp_profile,
-        'profile_created': profile_created
+        'peer_group': external_pg_name,
+        'profile_created': False
     }))
 
 except Exception as e:
@@ -6201,10 +6248,13 @@ try:
         if vrf in vrfs:
             bgp_profile = vrfs[vrf].get('bgp', {}).get('bgp_profile', '')
 
-    # 3. Remove peer from BGP profile External group
+    # 3. Remove the peer where it is defined: this device's host_vars
+    # (vrfs.<vrf>.bgp.peers) first, else the fabric-exit group of the profile
     peer_removed = False
     profile_deleted = False
     _bgp_dirty = False
+    _shared_names = []
+    profiles = {}
 
     if bgp_profile:
         bgp_profiles_file = os.path.join(ansible_dir, 'inventory', 'group_vars', 'all', 'bgp_profiles.yaml')
@@ -6213,7 +6263,26 @@ try:
             bgp_data = yaml.load(f) or {}
         
         profiles = bgp_data.get('bgp_profiles', {})
-        
+
+    _vrfs = host_data.get('vrfs')
+    _vrf_cfg = _vrfs.get(vrf) if hasattr(_vrfs, 'get') else None
+    _vrf_bgp = _vrf_cfg.get('bgp') if hasattr(_vrf_cfg, 'get') else None
+    _host_peers = _vrf_bgp.get('peers') if hasattr(_vrf_bgp, 'get') else None
+    _host_key = _peer_key(_host_peers, remote_peer)
+    if _host_key is not None:
+        if isinstance(_host_peers, list):
+            _host_peers.remove(_host_key)
+        else:
+            del _host_peers[_host_key]
+        peer_removed = True
+        _host_dirty = True
+        # An emptied peers key is dropped, unless the role would then turn
+        # its 10.254.0.0/16 neighbor auto-discovery back on for this VRF:
+        # deleting a peer must not add neighbors
+        if not _host_peers and not _vrf_autodiscovery_active(host_data, vrf, profiles.get(bgp_profile) if hasattr(profiles, 'get') else None):
+            del _vrf_bgp['peers']
+
+    if bgp_profile and not peer_removed:
         if bgp_profile in profiles:
             profile = profiles[bgp_profile]
             peer_groups = profile.get('peer_groups', {})
@@ -6232,6 +6301,15 @@ try:
                     break
             
             if _found_pg_name:
+                # The entry belongs to the profile: every other device/VRF
+                # on that profile loses the neighbor too, so the caller has
+                # to confirm that. shared_with lets the page name them when
+                # its own list did not (a group_vars file, an unreadable row).
+                _shared_names = _bgp_profile_other_users(os.path.join(ansible_dir, 'inventory'), yaml, bgp_profile, device, vrf)
+                if _shared_names and not data.get('apply_to_shared'):
+                    print(json.dumps({'success': False, 'shared': True, 'shared_with': _shared_names, 'error': f'Peer {remote_peer} is defined in BGP profile {bgp_profile} (peer group {_found_pg_name}), which is also used by: ' + ', '.join(_shared_names) + '. Deleting it removes the neighbor from all of them. Nothing was changed.'}))
+                    sys.exit(0)
+
                 external_pg = peer_groups[_found_pg_name]
                 peers = external_pg.get('peers', {})
                 
@@ -6294,9 +6372,12 @@ try:
         }))
         sys.exit(0)
 
+    _deleted_from = device
+    if _shared_names:
+        _deleted_from = f'BGP profile {bgp_profile} (' + ', '.join(sorted([f'{device}/{vrf}'] + _shared_names)) + ')'
     print(json.dumps({
         'success': True,
-        'message': f'Deleted external peer {remote_peer} from {device}',
+        'message': f'Deleted external peer {remote_peer} from {_deleted_from}',
         'subinterface_removed': subif_removed,
         'peer_removed': peer_removed,
         'profile_deleted': profile_deleted
@@ -6349,7 +6430,11 @@ try:
     soft_reconfiguration = data.get('soft_reconfiguration', False)  # Boolean
     bfd_enabled = data.get('bfd_enabled')  # tri-state: absent = leave group setting unchanged
 
-    if not all([device, vrf, interface, local_ip, remote_peer]):
+    # interface and local_ip only describe a swpX.VLAN subinterface to
+    # rewrite. A peer reached over an SVI or another interface this action
+    # does not manage is listed with both blank and stays editable.
+    interface = str(interface or '')
+    if not all([device, vrf, remote_peer]) or ('.' in interface and interface != 'lo' and not local_ip):
         print(json.dumps({'success': False, 'error': 'Missing required fields'}))
         sys.exit(0)
 
@@ -6379,7 +6464,10 @@ try:
         sys.exit(0)
 
     # Normalize local_ip consistently with add-external-peer (append /31 when no prefix)
-    if '/' in str(local_ip):
+    local_ip_norm = ''
+    if not local_ip:
+        pass
+    elif '/' in str(local_ip):
         try:
             ipaddress.ip_interface(str(local_ip))
         except ValueError:
@@ -6468,6 +6556,7 @@ try:
 
         # When the interface field changed, drop the old subinterface in the
         # same write so no stale L3 config (and its IP) is left behind.
+        _moved = None
         if original_interface and original_interface != interface and '.' in original_interface and original_interface != 'lo':
             _old_parent, _old_sub = original_interface.split('.', 1)
             _old_pcfg = _ifaces.get(_old_parent) if hasattr(_ifaces, 'get') else None
@@ -6480,7 +6569,7 @@ try:
                     _old_key = _old_sub
                 # Only remove the old subinterface if it belongs to this VRF
                 if _old_key is not None and _subif_owned_by_vrf(_old_subs.get(_old_key), vrf):
-                    del _old_subs[_old_key]
+                    _moved = _old_subs.pop(_old_key)
                     if not _old_subs:
                         _old_pcfg.pop('subinterfaces', None)
 
@@ -6496,12 +6585,18 @@ try:
 
         # Update subinterface config (staged; committed together with the
         # peer update below so an error in the BGP phase - e.g. peer not
-        # found - cannot leave a half-applied subinterface edit)
-        host_data['interfaces'][parent_if]['subinterfaces'][int(sub_id)] = {
-            'ip': local_ip_norm,
-            'vlan': int(sub_id),
-            'vrf': vrf
-        }
+        # found - cannot leave a half-applied subinterface edit).
+        # The subinterface may be hand-written: the keys this page does not
+        # manage (description, ipv6) are rendered by the role, so they stay.
+        if hasattr(_cur, 'get'):
+            # It exists and belongs to this VRF (guard above): its address is
+            # the only thing this dialog can change
+            _cur['ip'] = local_ip_norm
+        else:
+            # New, or moved here from the previous port with its other keys
+            _sub = _moved if hasattr(_moved, 'get') else {}
+            _sub.update({'ip': local_ip_norm, 'vlan': int(sub_id), 'vrf': vrf})
+            host_data['interfaces'][parent_if]['subinterfaces'][int(sub_id)] = _sub
 
     # 2. Update BGP profile - update peer in External group
     bgp_profiles_file = os.path.join(ansible_dir, 'inventory', 'group_vars', 'all', 'bgp_profiles.yaml')
@@ -6518,51 +6613,96 @@ try:
     profile = profiles[bgp_profile]
     peer_groups = profile.get('peer_groups', {})
     
-    # Find the peer group containing this peer (fabric_exit or 'External')
     _search_ip = original_peer if original_peer else remote_peer
-    _found_pg_name = None
-    for _pg_name, _pg_config in peer_groups.items():
-        if not (_pg_config.get('fabric_exit', False) or _pg_name == 'External'):
-            continue
-        _pg_peers = _pg_config.get('peers', {})
-        if isinstance(_pg_peers, dict) and _search_ip in _pg_peers:
-            _found_pg_name = _pg_name
-            break
-        elif isinstance(_pg_peers, list) and _search_ip in _pg_peers:
-            _found_pg_name = _pg_name
-            break
-    
-    if not _found_pg_name:
-        print(json.dumps({'success': False, 'error': f'Peer {_search_ip} not found in any fabric_exit peer group of profile {bgp_profile}'}))
-        sys.exit(0)
-    
-    external_pg = peer_groups[_found_pg_name]
-    
-    # Update BFD setting for the peer group only when the request submitted
-    # it: enable_bfd is group-level in a shared bgp_profiles.yaml, so a
-    # caller that omits bfd_enabled must not flip BFD for every peer
-    if 'bfd_enabled' in data:
-        external_pg['enable_bfd'] = bool(bfd_enabled)
-    
-    # Update peer
-    peers = external_pg.get('peers', {})
-    
-    if isinstance(peers, list):
-        # Convert list format to dict format for weight support
-        peers = {str(p): {} for p in peers}
-        external_pg['peers'] = peers
-    
+    _vrf_bgp = vrfs[vrf].get('bgp')
+    _host_peers = _vrf_bgp.get('peers') if hasattr(_vrf_bgp, 'get') else None
+
+    # Addresses are compared by value: another spelling of an IPv6 address is
+    # the same neighbor. The entry keeps its stored key unless the address
+    # really changes; a new address is stored in its canonical spelling.
+    _host_key = _peer_key(_host_peers, _search_ip)
+    if _host_key is not None:
+        _search_ip = _host_key
+    remote_peer = _search_ip if _peer_canon(remote_peer) == _peer_canon(_search_ip) else _peer_canon(remote_peer)
+
+    # Host-level peers and the peers of every peer group of the profile render
+    # into one neighbor mapping: a changed peer IP must not land on a neighbor
+    # this VRF already has
+    if remote_peer != _search_ip:
+        _taken = _peer_listed(_host_peers, remote_peer)
+        for _pg_name, _pg_config in peer_groups.items():
+            if hasattr(_pg_config, 'get') and _peer_listed(_pg_config.get('peers'), remote_peer):
+                _taken = True
+        if _taken:
+            print(json.dumps({'success': False, 'error': f'Peer {remote_peer} already exists in VRF {vrf} on {device}'}))
+            sys.exit(0)
+
+    _host_level = _host_key is not None
+    _bgp_dirty = not _host_level
+    if _host_level:
+        # The peer is defined on this device (vrfs.<vrf>.bgp.peers): only its
+        # host_vars entry is edited
+        if isinstance(_host_peers, list):
+            _host_peers = {str(p): {} for p in _host_peers}
+            _vrf_bgp['peers'] = _host_peers
+        peers = _host_peers
+
+        # BFD is a setting of the peer group in the shared profile, so
+        # bgp_profiles.yaml is written only when the request changes it
+        _host_node = peers[_search_ip]
+        _pg_name = (_host_node.get('peer_group') if hasattr(_host_node, 'get') else None) or _exit_peer_group(profile)
+        _pg_config = peer_groups.get(_pg_name) if _pg_name is not None else None
+        if 'bfd_enabled' in data and hasattr(_pg_config, 'get') and bool(_pg_config.get('enable_bfd', False)) != bool(bfd_enabled):
+            _pg_config['enable_bfd'] = bool(bfd_enabled)
+            _bgp_dirty = True
+    else:
+        # Find the peer group containing this peer (fabric_exit or 'External')
+        _found_pg_name = None
+        for _pg_name, _pg_config in peer_groups.items():
+            if not (_pg_config.get('fabric_exit', False) or _pg_name == 'External'):
+                continue
+            _pg_peers = _pg_config.get('peers', {})
+            if isinstance(_pg_peers, dict) and _search_ip in _pg_peers:
+                _found_pg_name = _pg_name
+                break
+            elif isinstance(_pg_peers, list) and _search_ip in _pg_peers:
+                _found_pg_name = _pg_name
+                break
+
+        if not _found_pg_name:
+            print(json.dumps({'success': False, 'error': f'Peer {_search_ip} not found in any fabric_exit peer group of profile {bgp_profile}'}))
+            sys.exit(0)
+
+        # The entry belongs to the profile: the edit reaches every other
+        # device/VRF on that profile too, so the caller has to confirm that.
+        # shared_with lets the page name them when its own list did not.
+        _shared_names = _bgp_profile_other_users(os.path.join(ansible_dir, 'inventory'), yaml, bgp_profile, device, vrf)
+        if _shared_names and not data.get('apply_to_shared'):
+            print(json.dumps({'success': False, 'shared': True, 'shared_with': _shared_names, 'error': f'Peer {_search_ip} is defined in BGP profile {bgp_profile} (peer group {_found_pg_name}), which is also used by: ' + ', '.join(_shared_names) + '. Saving changes the neighbor on all of them. Nothing was changed.'}))
+            sys.exit(0)
+
+        external_pg = peer_groups[_found_pg_name]
+
+        # Update BFD setting for the peer group only when the request submitted
+        # it: enable_bfd is group-level in a shared bgp_profiles.yaml, so a
+        # caller that omits bfd_enabled must not flip BFD for every peer
+        if 'bfd_enabled' in data:
+            external_pg['enable_bfd'] = bool(bfd_enabled)
+
+        # Update peer
+        peers = external_pg.get('peers', {})
+
+        if isinstance(peers, list):
+            # Convert list format to dict format for weight support
+            peers = {str(p): {} for p in peers}
+            external_pg['peers'] = peers
+
     # Preserve the existing peer node (description and any unknown keys) across the edit
-    _prev = None
-    if original_peer and original_peer in peers and hasattr(peers[original_peer], 'items'):
-        _prev = peers[original_peer]
-    elif remote_peer in peers and hasattr(peers[remote_peer], 'items'):
-        _prev = peers[remote_peer]
+    _prev = peers[_search_ip] if _search_ip in peers and hasattr(peers[_search_ip], 'items') else None
 
     # Handle peer IP change
-    if original_peer and original_peer != remote_peer:
-        if original_peer in peers:
-            del peers[original_peer]
+    if _search_ip != remote_peer and _search_ip in peers:
+        del peers[_search_ip]
 
     # Start from the existing config so description/unknown keys survive
     peer_config = _prev if hasattr(_prev, 'items') else {}
@@ -6572,12 +6712,32 @@ try:
         peer_config['weight'] = int(weight)
     else:
         peer_config.pop('weight', None)
+    # The dialog shows and sends one policy as {name, direction}. The role
+    # also reads {inbound, outbound}, before name/direction, and an
+    # address_family key. What the dialog cannot show is not its to change:
+    # a save without a policy removes only the one it showed, and a policy
+    # that is set keeps the other keys of the mapping.
+    _pol = peer_config.get('policy')
+    _pol_map = hasattr(_pol, 'get')
+    _pol_shown = _pol_map and bool(_pol.get('name') and _pol.get('direction'))
     if policy_name and policy_direction:
-        peer_config['policy'] = {
-            'name': policy_name,
-            'direction': policy_direction
-        }
-    else:
+        if _pol_map and _pol.get(policy_direction) and (_pol.get('name'), _pol.get('direction')) != (policy_name, policy_direction):
+            # name/direction would be stored but never rendered
+            print(json.dumps({'success': False, 'error': f'Peer {_search_ip} already has an {policy_direction} route policy ({_pol.get(policy_direction)}) stored as policy.{policy_direction}, which this page cannot change. Edit it in the inventory, or switch Policy off to save the other settings. Nothing was changed.'}))
+            sys.exit(0)
+        if _pol_map:
+            _pol['name'] = policy_name
+            _pol['direction'] = policy_direction
+        else:
+            peer_config['policy'] = {
+                'name': policy_name,
+                'direction': policy_direction
+            }
+    elif _pol_shown and (_pol.get('inbound') or _pol.get('outbound')):
+        # switched off in the dialog: the direction it did not show stays
+        del _pol['name']
+        del _pol['direction']
+    elif _pol_shown or not _pol_map:
         peer_config.pop('policy', None)
     if soft_reconfiguration:
         peer_config['soft_reconfiguration'] = True
@@ -6585,17 +6745,19 @@ try:
         peer_config.pop('soft_reconfiguration', None)
     peers[remote_peer] = peer_config if peer_config else {}
 
-    # Two-phase commit: stage host_vars (when a subinterface was rewritten)
-    # and bgp_profiles together, rename only after all dumps succeeded
+    # Two-phase commit: stage host_vars (when a subinterface or a host-level
+    # peer was rewritten) and bgp_profiles together, rename only after all
+    # dumps succeeded
     _writes = []
-    if is_subif:
+    if is_subif or _host_level:
         _writes.append((host_data, host_file))
-    _writes.append((bgp_data, bgp_profiles_file))
+    if _bgp_dirty:
+        _writes.append((bgp_data, bgp_profiles_file))
     _atomic_write_many(yaml, _writes)
 
     print(json.dumps({
         'success': True,
-        'message': f'Updated external peer {remote_peer} on {device} ({interface})',
+        'message': f'Updated external peer {remote_peer} on {device}' + (f' ({interface})' if interface else ''),
         'bgp_profile': bgp_profile,
         'bfd_updated': True
     }))
@@ -6703,6 +6865,9 @@ try:
     bgp_profiles_file = os.path.join(ansible_dir, 'inventory', 'group_vars', 'all', 'bgp_profiles.yaml')
     bgp_profiles = {}
     profiles_with_external = {}
+    # Fabric-exit peer groups of every profile, with or without peers of their
+    # own: host-level peers (vrfs.<vrf>.bgp.peers) are members of them too
+    exit_groups = {}
     
     if os.path.exists(bgp_profiles_file):
         with open(bgp_profiles_file, 'r') as f:
@@ -6715,6 +6880,11 @@ try:
         for pg_name, pg_config in peer_groups.items():
             if not (pg_config.get('fabric_exit', False) or pg_name == 'External'):
                 continue
+            exit_groups.setdefault(profile_name, {})[pg_name] = {
+                'pg_name': pg_name,
+                'bfd_enabled': pg_config.get('enable_bfd', False),
+                'update_source': pg_config.get('update_source', '')
+            }
             
             peers_data = pg_config.get('peers', {})
             
@@ -6754,6 +6924,80 @@ try:
                     'update_source': pg_config.get('update_source', '')
                 })
     
+    def _peer_row(hostname, vrf_name, profile_name, interfaces, ext_pg, peer_ip, peer_info, source):
+        # One table row. interface/local IP are the device's own end of the
+        # link to the peer; source says where the peer is defined (the shared
+        # profile, or the device's vrfs.<vrf>.bgp.peers).
+        local_ip = ''
+        interface_name = ''
+
+        # Non-IP peer keys (e.g. BGP unnumbered interface names) skip subnet matching
+        try:
+            peer_addr = ipaddress.ip_address(str(peer_ip))
+        except ValueError:
+            peer_addr = None
+
+        # 1) Check subinterfaces (swpX.VLAN)
+        if peer_addr:
+            for if_name, if_config in interfaces.items():
+                if not isinstance(if_config, dict):
+                    continue
+                subinterfaces = if_config.get('subinterfaces') or {}
+                if not isinstance(subinterfaces, dict):
+                    continue
+                for sub_id, sub_config in subinterfaces.items():
+                    if not isinstance(sub_config, dict):
+                        continue
+                    sub_ip = sub_config.get('ip', '')
+                    sub_vrf = sub_config.get('vrf', '')
+
+                    if sub_vrf == vrf_name and sub_ip and '/' in sub_ip:
+                        if peer_addr in ipaddress.ip_network(sub_ip, strict=False):
+                            local_ip = sub_ip
+                            interface_name = f"{if_name}.{sub_id}"
+                            break
+                if local_ip:
+                    break
+
+        # 2) Check direct interface IPs (subnet match)
+        if not local_ip and peer_addr:
+            for if_name, if_config in interfaces.items():
+                if not isinstance(if_config, dict):
+                    continue
+                if_ip = if_config.get('ip', '')
+                if not if_ip or '/' not in if_ip:
+                    continue
+                if_vrf = if_config.get('vrf', 'default')
+                if if_vrf != vrf_name:
+                    continue
+                if peer_addr in ipaddress.ip_network(if_ip, strict=False):
+                    local_ip = if_ip
+                    interface_name = if_name
+                    break
+
+        # 3) Fallback to update_source (eBGP multihop / loopback)
+        if not local_ip and ext_pg.get('update_source', ''):
+            local_ip = ext_pg['update_source']
+            interface_name = 'lo'
+
+        return {
+            'device': hostname,
+            'vrf': vrf_name,
+            'bgp_profile': profile_name,
+            'peer_group': ext_pg['pg_name'],
+            'source': source,
+            'shared_with': [],
+            'interface': interface_name,
+            'local_ip': local_ip.split('/')[0] if local_ip else '',
+            'local_ip_cidr': local_ip if local_ip else '',
+            'remote_peer': str(peer_ip),
+            'weight': peer_info.get('weight'),
+            'policy_name': peer_info.get('policy_name'),
+            'policy_direction': peer_info.get('policy_direction'),
+            'soft_reconfiguration': peer_info.get('soft_reconfiguration', False),
+            'bfd_enabled': ext_pg['bfd_enabled']
+        }
+
     # Load all devices and find those using external profiles
     # (host_vars may use either extension; .yaml wins when both exist)
     peers = []
@@ -6799,73 +7043,37 @@ try:
                         peers_data = ext_pg['peers']
 
                         for peer_ip, peer_info in peers_data.items():
-                            local_ip = ''
-                            interface_name = ''
+                            peers.append(_peer_row(hostname, vrf_name, profile_name, interfaces, ext_pg, peer_ip, peer_info, 'profile'))
 
-                            # Non-IP peer keys (e.g. BGP unnumbered interface names) skip subnet matching
-                            try:
-                                peer_addr = ipaddress.ip_address(str(peer_ip))
-                            except ValueError:
-                                peer_addr = None
-
-                            # 1) Check subinterfaces (swpX.VLAN)
-                            if peer_addr:
-                                for if_name, if_config in interfaces.items():
-                                    if not isinstance(if_config, dict):
-                                        continue
-                                    subinterfaces = if_config.get('subinterfaces') or {}
-                                    if not isinstance(subinterfaces, dict):
-                                        continue
-                                    for sub_id, sub_config in subinterfaces.items():
-                                        if not isinstance(sub_config, dict):
-                                            continue
-                                        sub_ip = sub_config.get('ip', '')
-                                        sub_vrf = sub_config.get('vrf', '')
-
-                                        if sub_vrf == vrf_name and sub_ip and '/' in sub_ip:
-                                            if peer_addr in ipaddress.ip_network(sub_ip, strict=False):
-                                                local_ip = sub_ip
-                                                interface_name = f"{if_name}.{sub_id}"
-                                                break
-                                    if local_ip:
-                                        break
-
-                            # 2) Check direct interface IPs (subnet match)
-                            if not local_ip and peer_addr:
-                                for if_name, if_config in interfaces.items():
-                                    if not isinstance(if_config, dict):
-                                        continue
-                                    if_ip = if_config.get('ip', '')
-                                    if not if_ip or '/' not in if_ip:
-                                        continue
-                                    if_vrf = if_config.get('vrf', 'default')
-                                    if if_vrf != vrf_name:
-                                        continue
-                                    if peer_addr in ipaddress.ip_network(if_ip, strict=False):
-                                        local_ip = if_ip
-                                        interface_name = if_name
-                                        break
-
-                            # 3) Fallback to update_source (eBGP multihop / loopback)
-                            if not local_ip and ext_pg.get('update_source', ''):
-                                local_ip = ext_pg['update_source']
-                                interface_name = 'lo'
-
-                            peers.append({
-                                'device': hostname,
-                                'vrf': vrf_name,
-                                'bgp_profile': profile_name,
-                                'peer_group': ext_pg['pg_name'],
-                                'interface': interface_name,
-                                'local_ip': local_ip.split('/')[0] if local_ip else '',
-                                'local_ip_cidr': local_ip if local_ip else '',
-                                'remote_peer': str(peer_ip),
-                                'weight': peer_info.get('weight'),
-                                'policy_name': peer_info.get('policy_name'),
-                                'policy_direction': peer_info.get('policy_direction'),
-                                'soft_reconfiguration': peer_info.get('soft_reconfiguration', False),
-                                'bfd_enabled': ext_pg['bfd_enabled']
-                            })
+                # Host-level peers (vrfs.<vrf>.bgp.peers) that are members of
+                # a fabric-exit peer group of the VRF's profile. A peer without
+                # its own peer_group is in the group the role puts it in: the
+                # first peer group of the profile that is not a
+                # dynamic-neighbor listen-range group.
+                host_peers = bgp_config.get('peers') if isinstance(bgp_config, dict) else None
+                profile_exit = exit_groups.get(profile_name) or {}
+                if isinstance(host_peers, (dict, list)) and profile_exit:
+                    dyn = bgp_config.get('dynamic_neighbor')
+                    ranges = dyn.get('listen_range') if isinstance(dyn, dict) else None
+                    dyn_pgs = set(str(v) for v in ranges.values()) if isinstance(ranges, dict) else set()
+                    default_pg = next((n for n in bgp_profiles[profile_name].get('peer_groups', {}) if str(n) not in dyn_pgs), None)
+                    for peer_ip in host_peers:
+                        peer_config = host_peers[peer_ip] if isinstance(host_peers, dict) else None
+                        if not isinstance(peer_config, dict):
+                            peer_config = {}
+                        pg_name = peer_config.get('peer_group') or default_pg
+                        if pg_name not in profile_exit:
+                            continue
+                        policy = peer_config.get('policy')
+                        if not isinstance(policy, dict):
+                            policy = {}
+                        has_external = True
+                        peers.append(_peer_row(hostname, vrf_name, profile_name, interfaces, profile_exit[pg_name], peer_ip, {
+                            'weight': peer_config.get('weight'),
+                            'policy_name': policy.get('name'),
+                            'policy_direction': policy.get('direction'),
+                            'soft_reconfiguration': peer_config.get('soft_reconfiguration', False)
+                        }, 'host'))
 
             if has_external:
                 devices.append({'hostname': hostname})
@@ -6877,11 +7085,23 @@ try:
     # Sort peers by device, then vrf
     peers.sort(key=lambda x: (x['device'], x['vrf'], x['remote_peer']))
 
+    # A profile-level peer is one entry of the shared bgp_profiles.yaml: each
+    # of its rows names the other device/VRF rows that are the same entry.
+    # Only rows of this list are named: the write actions also count
+    # group_vars files and name every user when they ask for confirmation.
+    same_entry = {}
+    for row in peers:
+        if row['source'] == 'profile':
+            same_entry.setdefault((row['bgp_profile'], row['peer_group'], row['remote_peer']), []).append(row)
+    for rows in same_entry.values():
+        for row in rows:
+            row['shared_with'] = [f"{other['device']}/{other['vrf']}" for other in rows if other is not row]
+
     _resp = {
         'success': True,
         'peers': peers,
         'devices': devices,
-        'bgp_profiles': {k: {'has_external': True, 'bfd_enabled': any(pg['bfd_enabled'] for pg in v)} for k, v in profiles_with_external.items()}
+        'bgp_profiles': {k: {'has_external': True, 'peer_group': next(iter(v)), 'bfd_enabled': any(pg['bfd_enabled'] for pg in v.values())} for k, v in exit_groups.items()}
     }
     if load_errors:
         _resp['errors'] = load_errors

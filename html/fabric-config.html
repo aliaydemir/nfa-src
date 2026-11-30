@@ -1129,7 +1129,9 @@
         let selectedDevice = null;
         let currentDeviceConfig = null;  // Current device's config
         let currentDeviceRevision = '';  // sha256 of the host_vars file currentDeviceConfig was parsed from
+        let currentHostVarsFile = null;  // Name of the host_vars file get-device read for selectedDevice (<host>.yaml or <host>.yml)
         let currentVxlanIntMapping = {};  // VRF -> VXLAN interface VLAN mapping
+        let currentVxlanIntUnsure = [];  // VRFs whose VLAN depends on which group-level vxlan_int mapping applies to the device
         let ansibleDir = '';
         let vlanProfiles = {};  // Global VLAN profiles
         let vlanProfilesRevision = null;  // sha256 of vlan_profiles.yaml as get-device read it
@@ -1350,6 +1352,7 @@
                 item.classList.toggle('selected', item.dataset.hostname === hostname);
             });
 
+            if (selectedDevice !== hostname) currentHostVarsFile = null;
             selectedDevice = hostname;
             
             // Show refresh button when device is selected
@@ -1375,6 +1378,10 @@
                 // Bail if selection changed while awaiting (stale response)
                 if (selectedDevice !== target) return;
 
+                // A failure reply names the file too: a host file that does
+                // not parse is the one Git Reset is needed for
+                if (data.host_vars_file !== undefined) currentHostVarsFile = data.host_vars_file || null;
+
                 if (leakData.success) {
                     leakedSubnets = leakData.leaked_subnets || {};
                 }
@@ -1384,6 +1391,7 @@
                     // Set only here, next to the config it belongs to
                     currentDeviceRevision = typeof data.revision === 'string' ? data.revision : '';
                     currentVxlanIntMapping = data.vxlan_int_mapping || {};  // Save for DHCP relay
+                    currentVxlanIntUnsure = Array.isArray(data.vxlan_int_unsure) ? data.vxlan_int_unsure : [];
                     renderDeviceDashboard(data);
                     return true;
                 } else {
@@ -1479,10 +1487,10 @@
             const config = data.config;
             const deviceInfo = data.device_info;
             portProfiles = data.port_profiles || {};  // Update global
-            const vlanToVrf = data.vlan_to_vrf || {};
             vlanProfiles = data.vlan_profiles || {};  // Update global
             vlanProfilesRevision = typeof data.vlan_profiles_revision === 'string' ? data.vlan_profiles_revision : null;
             const vxlanIntMapping = data.vxlan_int_mapping || {};  // VRF name -> VLAN ID mapping
+            const vxlanIntUnsure = Array.isArray(data.vxlan_int_unsure) ? data.vxlan_int_unsure : [];
             
             document.getElementById('content-subtitle').textContent = deviceInfo.ip || '';
             
@@ -1547,10 +1555,34 @@
                 return result;
             }
             
+            // VLAN -> VRF of the SVI the role renders on this host (svi_ports.j2).
+            // Only the profiles the host attaches (vlan_templates) and its own
+            // vlan_unique groups define its SVIs; data.vlan_to_vrf covers every
+            // profile in vlan_profiles.yaml, attached or not, so it is not used.
+            // No entry: the host renders no SVI for the VLAN (L2-only or undefined).
+            const hostVlanToVrf = {};
+            const addHostVlans = (vlans, sviKeys) => {
+                if (!vlans || typeof vlans !== 'object') return;
+                for (const [vlanId, vlanCfg] of Object.entries(vlans)) {
+                    if (!vlanCfg || typeof vlanCfg !== 'object') continue;
+                    if (!sviKeys.some(key => vlanCfg[key] !== undefined)) continue;
+                    hostVlanToVrf[String(vlanId)] = vlanCfg.vrf ? String(vlanCfg.vrf) : 'default';
+                }
+            };
+            if (Array.isArray(config.vlan_templates)) {
+                for (const name of config.vlan_templates) {
+                    addHostVlans(vlanProfiles[name] && vlanProfiles[name].vlans,
+                        ['ip', 'ip6', 'vrr_vip', 'vrr_vip6', 'even_ip', 'odd_ip', 'even_ip6', 'odd_ip6']);
+                }
+            }
+            if (config.vlan_unique && typeof config.vlan_unique === 'object') {
+                for (const group of Object.values(config.vlan_unique)) addHostVlans(group && group.vlans, ['ip', 'ip6']);
+            }
+
             // Helper function to resolve VRF from VLAN ID
             function getVrfFromVlan(vlanId) {
                 if (!vlanId) return null;
-                return vlanToVrf[String(vlanId)] || null;
+                return hostVlanToVrf[String(vlanId)] || null;
             }
             
             // Build interface to bond mapping
@@ -1562,6 +1594,7 @@
                             interfaceToBond[member] = {
                                 bondName,
                                 profile: bondConfig.sw_port_profile,
+                                vrf: bondConfig.vrf,
                                 description: bondConfig.description
                             };
                         }
@@ -1670,20 +1703,9 @@
                 `;
                 
                 for (const [vrfName, vrfConfig] of Object.entries(config.vrfs)) {
-                    // Build VXLAN interface name from multiple sources:
-                    // 1. VRF config itself (dt-mvp style): vrfConfig.vxlan_int
-                    // 2. vxlan_int_mapping from vlan_profiles.yaml (nscale/kddi style)
+                    // VXLAN interface name of the L3VNI VLAN the role renders
                     let vxlanInt = '-';
-                    let vxlanVlanId = null;
-                    
-                    // Check VRF config first
-                    if (vrfConfig.vxlan_int) {
-                        vxlanVlanId = vrfConfig.vxlan_int;
-                    }
-                    // Fallback to vxlan_int_mapping from vlan_profiles.yaml
-                    else if (vxlanIntMapping && vxlanIntMapping[vrfName]) {
-                        vxlanVlanId = vxlanIntMapping[vrfName];
-                    }
+                    const vxlanVlanId = renderedL3vniVlan(config, vxlanIntMapping, vrfName, vxlanIntUnsure);
                     
                     if (vxlanVlanId) {
                         vxlanInt = `vlan${vxlanVlanId}_l3`;
@@ -2199,12 +2221,22 @@
                         if (!vlan && cfg.access_vlan) vlan = String(cfg.access_vlan);
                         if (!vlan && cfg.native_vlan) vlan = String(cfg.native_vlan);
                         
-                        // Get VRF - check direct vrf field first, then derive from VLAN
-                        let vrf = cfg.vrf || null;
-                        if (!vrf) vrf = getVrfFromVlan(vlan);
+                        // Get VRF - check direct vrf field first (a bond member shows the
+                        // vrf key of its bond, which bonding_ports.j2 renders), then
+                        // derive from VLAN.
+                        // The vlan of a routed sub-interface is its dot1q tag, not a
+                        // bridge VLAN: swp_ports.j2 renders only its own vrf key.
+                        let vrf = cfg.vrf || bondInfo?.vrf || null;
+                        const bridgeVlan = cfg._isVlanSubInterface ? null : vlan;
+                        if (!vrf) vrf = getVrfFromVlan(bridgeVlan);
                         
                         const displayProfile = profile || '-';
-                        const displayVrf = vrf || (hasDefaultVrf ? 'default' : null);
+                        // The role bridges a port whose port profile exists, a trunk
+                        // without a native VLAN included. A bridged port is in the VRF of
+                        // the SVI of its untagged VLAN, and in none when this host has no
+                        // such SVI; only a routed port falls back to the default VRF.
+                        const bridged = !cfg._isVlanSubInterface && !!(portProfiles[profile] || bridgeVlan);
+                        const displayVrf = vrf || (!bridged && hasDefaultVrf ? 'default' : null);
                         // A routed port has an IPv4 address (ip), an IPv6 one (ipv6) or both
                         const ipAddrs = [cfg.ip, cfg.ipv6].filter(Boolean);
                         const description = cfg.description || (bondInfo?.description) || '-';
@@ -2289,8 +2321,8 @@
                     const profile = cfg.sw_port_profile || '';
                     const profileInfo = getPortProfileInfo(profile);
                     const vlan = getVlanFromProfile(profile);
-                    const vrf = getVrfFromVlan(vlan);
-                    const displayVrf = vrf || (vlan ? 'default' : null);
+                    // bonding_ports.j2 renders the vrf key of a (routed) bond
+                    const displayVrf = cfg.vrf || getVrfFromVlan(vlan);
                     const members = cfg.bond_members?.join(', ') || '-';
                     const esi = cfg.evpn_mh_id ? `ES-${cfg.evpn_mh_id}` : '-';
                     // bonding_ports.j2 renders 'mode: static' only for mode == "static"
@@ -2540,6 +2572,15 @@
             return selectedDevice || '';
         }
         
+        // Failure text of Generate / Deploy: the one-line reason of the backend
+        // and, under it, the Ansible output that names the actual cause.
+        function ansibleFailureText(result, fallback) {
+            const error = (result && result.error) || '';
+            const output = (result && result.output) || '';
+            if (error && output) return error + '\n\n' + output;
+            return error || output || fallback;
+        }
+
         // Run Generate
         async function runGenerate() {
             const host = getTargetHost();
@@ -2563,7 +2604,7 @@
                 } else {
                     showOutputModal(
                         'Generate Failed',
-                        result.error || result.output || 'Unknown error',
+                        ansibleFailureText(result, 'Unknown error'),
                         'error'
                     );
                 }
@@ -2681,6 +2722,147 @@
             setStatus('Ready');
         }
         
+        // Read the summary box a playbook prints (DEPLOY SUMMARY / CONFIG DIFF
+        // SUMMARY): the count lines under it and the host names listed in each
+        // following "... SWITCHES:" box. Returns null when the box is missing.
+        function parseRunSummary(output, title) {
+            const lines = String(output || '').replace(/\x1b\[[0-9;]*m/g, '').split('\n');
+            const boxTitle = (line) => {
+                const m = line.trim().match(/^║\s*(.+?):\s*║$/);
+                return m ? m[1] : null;
+            };
+            const start = lines.findIndex(line => boxTitle(line) === title);
+            if (start < 0) return null;
+
+            const summary = { counts: {}, sections: {} };
+            let section = null;
+            for (let i = start + 1; i < lines.length; i++) {
+                const line = lines[i];
+                if (/^(PLAY|TASK|TASKS|PLAYBOOK) .*\*{3}/.test(line)) break;
+                const nextTitle = boxTitle(line);
+                if (nextTitle !== null) {
+                    section = nextTitle;
+                    summary.sections[section] = [];
+                    continue;
+                }
+                if (section === null) {
+                    const countMatch = line.match(/^\s*(?:[✓✗⚠]\s*)?([A-Za-z][A-Za-z ]*?):\s*(\d+)\b/);
+                    if (countMatch) summary.counts[countMatch[1]] = parseInt(countMatch[2], 10);
+                } else {
+                    const hostMatch = line.match(/^\s*[✓✗⚠]\s+([A-Za-z0-9_.-]+?)(?::|\s|$)/);
+                    if (hostMatch) summary.sections[section].push(hostMatch[1]);
+                }
+            }
+            return summary;
+        }
+
+        // What a diff run reports besides "with changes": the hosts it could
+        // not check. Returns null when the run printed no CONFIG DIFF SUMMARY.
+        function parseDiffOutcome(output) {
+            const block = parseRunSummary(output, 'CONFIG DIFF SUMMARY');
+            if (!block || !('With changes' in block.counts)) return null;
+            const unreachable = block.sections['UNREACHABLE SWITCHES'] || [];
+            const noResult = block.sections['SWITCHES WITHOUT DIFF RESULT'] || [];
+            const unreachableCount = block.counts['Unreachable'] || 0;
+            const noResultCount = block.counts['No diff result'] || 0;
+            return {
+                changes: block.counts['With changes'],
+                unreachable,
+                noResult,
+                unreachableCount,
+                noResultCount,
+                uncheckedCount: unreachableCount + noResultCount,
+                // false: the listed names do not add up to the printed counts,
+                // so which hosts were not checked is unknown
+                namesComplete: unreachable.length === unreachableCount && noResult.length === noResultCount
+            };
+        }
+
+        // Parse the ansible PLAY RECAP and return the set of hosts that finished
+        // with failed=0 AND unreachable=0.
+        function parseRecapCleanHosts(output) {
+            const clean = new Set();
+            const cleaned = String(output || '').replace(/\x1b\[[0-9;]*m/g, '');
+            let inRecap = false;
+            for (const line of cleaned.split('\n')) {
+                if (line.includes('PLAY RECAP')) { inRecap = true; continue; }
+                if (!inRecap) continue;
+                const m = line.match(/^\s*(\S+)\s*:\s*(.*(?:ok=|changed=|failed=).*)$/);
+                if (!m) continue;
+                const host = m[1];
+                const stats = m[2];
+                const failedMatch = stats.match(/failed=(\d+)/);
+                const unreachableMatch = stats.match(/unreachable=(\d+)/);
+                if (failedMatch && unreachableMatch &&
+                    parseInt(failedMatch[1], 10) === 0 && parseInt(unreachableMatch[1], 10) === 0) {
+                    clean.add(host);
+                }
+            }
+            return clean;
+        }
+
+        // Which of the selected hosts the deploy run itself reports as applied.
+        // The recap alone cannot tell: a host dropped by the reachability check
+        // or one whose batch never started also ends with failed=0 unreachable=0.
+        // summary=false: the run printed no DEPLOY SUMMARY, or one that does
+        // not add up, so nothing is concluded about any host.
+        function parseDeployOutcome(output, selected) {
+            const none = { summary: false, applied: [], failed: [], unreachable: [], noResult: [...selected] };
+            const block = parseRunSummary(output, 'DEPLOY SUMMARY');
+            if (!block || !('Deployed' in block.counts)) return none;
+            const failedNames = block.sections['FAILED SWITCHES'] || [];
+            const unreachableNames = block.sections['UNREACHABLE SWITCHES'] || [];
+            if (failedNames.length !== (block.counts['Failed'] || 0) ||
+                unreachableNames.length !== (block.counts['Unreachable'] || 0)) {
+                return none;
+            }
+            const cleanHosts = parseRecapCleanHosts(output);
+            const applied = selected.filter(h =>
+                cleanHosts.has(h) && !failedNames.includes(h) && !unreachableNames.includes(h));
+            if (applied.length > block.counts['Deployed']) return none;
+            const failed = selected.filter(h => failedNames.includes(h));
+            const unreachable = selected.filter(h => unreachableNames.includes(h));
+            const noResult = selected.filter(h =>
+                !applied.includes(h) && !failed.includes(h) && !unreachable.includes(h));
+            return { summary: true, applied, failed, unreachable, noResult };
+        }
+
+        // Result of a diff of the selected device that ended with exit code 0.
+        // The diff playbook also exits 0 when it could not reach the switch,
+        // so "Synchronized" is said only when the summary of the run itself
+        // counts the device as compared.
+        function showDiffResult(output, host) {
+            const outcome = parseDiffOutcome(output);
+            if (!outcome) {
+                showOutputModal(`Diff Finished - ${host}`, `The diff finished but printed no summary this page can read, so it does not say whether ${host} is synchronized. Check the log below.\n\n${output}`, 'warning');
+            } else if (outcome.unreachableCount > 0) {
+                showOutputModal(`Not Checked - ${host}`, `${host} was unreachable, so its running configuration was not compared. It is NOT known to be synchronized. Run Diff again once it is reachable.\n\n${output}`, 'warning');
+            } else if (outcome.noResultCount > 0) {
+                showOutputModal(`Not Checked - ${host}`, `${host} answered but the diff did not complete, so its running configuration was not compared. It is NOT known to be synchronized. Check the log below.\n\n${output}`, 'warning');
+            } else {
+                showDiffSummaryModal(output, outcome.changes, host);
+            }
+        }
+
+        // Result of a deploy of the selected device that ended with exit code 0.
+        // The deploy playbook also exits 0 when it skips an unreachable switch,
+        // so "Deploy Complete" is said only when the summary of the run itself
+        // reports the device as applied.
+        function showDeployResult(output, host) {
+            const outcome = parseDeployOutcome(output, [host]);
+            if (!outcome.summary) {
+                showOutputModal(`Deploy Finished - ${host}`, `The run ended with exit code 0 but printed no deploy summary this page can read, so it does not say whether ${host} was deployed. Check the log below, then run Diff.\n\n${output}`, 'warning');
+            } else if (outcome.applied.includes(host)) {
+                showOutputModal(`Deploy Complete - ${host}`, output, 'success');
+            } else if (outcome.unreachable.includes(host)) {
+                showOutputModal(`Not Deployed - ${host}`, `${host} was unreachable: nothing was deployed and it still runs its previous configuration. Run Deploy again once it is reachable.\n\n${output}`, 'error');
+            } else if (outcome.failed.includes(host)) {
+                showOutputModal(`Deploy Failed - ${host}`, `The deploy summary lists ${host} as failed. See FAILED SWITCHES in the log below.\n\n${output}`, 'error');
+            } else {
+                showOutputModal(`Deploy Finished - ${host}`, `The deploy summary does not report ${host} as deployed. Check the log below, then run Diff.\n\n${output}`, 'warning');
+            }
+        }
+
         // Run Diff
         async function runDiff() {
             const host = getTargetHost();
@@ -2697,13 +2879,7 @@
                 const output = result.output || result.error || '';
                 
                 if (result.success) {
-                    // Check if there are changes
-                    const hasChanges = output.includes('DIFF SUMMARY') && output.includes('With changes:');
-                    const changesMatch = output.match(/With changes:\s*(\d+)/);
-                    const changesCount = changesMatch ? parseInt(changesMatch[1]) : 0;
-                    
-                    // Show diff popup
-                    showDiffSummaryModal(output, changesCount, host);
+                    showDiffResult(output, host);
                 } else {
                     showOutputModal('Diff Failed', output, 'error');
                 }
@@ -2723,23 +2899,27 @@
                 return;
             }
             
+            // The file get-device read, so that a host whose file is <host>.yml
+            // is reset too; the confirmation names the file that is reset
+            const fileName = currentHostVarsFile || `${host}.yaml`;
+
             // Show confirmation modal
             showConfirm(
                 'Git Reset',
-                `Are you sure you want to reset <strong>${escapeHtml(host)}.yaml</strong> to the last commit?<br><br>This only reverts this device's host_vars file. Uncommitted changes to shared group_vars files (VLAN / VRF / port &amp; BGP profile definitions) are NOT affected.`,
+                `Are you sure you want to reset <strong>${escapeHtml(fileName)}</strong> to the last commit?<br><br>This only reverts this device's host_vars file. Uncommitted changes to shared group_vars files (VLAN / VRF / port &amp; BGP profile definitions) are NOT affected.`,
                 async () => {
-                    showLoading(true, `Resetting ${host}.yaml...`);
+                    showLoading(true, `Resetting ${fileName}...`);
                     setStatus('Resetting...');
                     
                     try {
                         // base=ansible: this page has no file tree, so the path
                         // is relative to the Ansible directory, not the editor root
-                        const file = `inventory/host_vars/${host}.yaml`;
+                        const file = `inventory/host_vars/${fileName}`;
                         const result = await fetch(`/ansible-api.sh?action=git-reset-file&base=ansible&file=${encodeURIComponent(file)}`, { method: 'POST' });
                         const data = await result.json();
                         
                         if (data.success) {
-                            showOutputModal('Success', `<div style="color: #76b900; font-size: 16px;">✓ ${escapeHtml(host)}.yaml has been reset to last commit</div>`, 'success', true);
+                            showOutputModal('Success', `<div style="color: #76b900; font-size: 16px;">✓ ${escapeHtml(fileName)} has been reset to last commit</div>`, 'success', true);
                             // Reload device config to reflect changes
                             if (selectedDevice === host) {
                                 selectDevice(host);
@@ -2769,7 +2949,7 @@
             html += `<div style="padding: 15px; background: ${hasChanges ? 'rgba(255,152,0,0.1)' : 'rgba(118,185,0,0.1)'}; border-radius: 8px; margin-bottom: 15px; border: 1px solid ${statusColor};">`;
             html += `<div style="font-size: 18px; color: ${statusColor}; margin-bottom: 10px;">${statusIcon} ${hasChanges ? 'Changes Detected' : 'No Changes - Synchronized'}</div>`;
             html += `<div style="color: #ccc;">`;
-            html += `<div>Device: <span style="color: #4fc3f7; font-weight: bold;">${host}</span></div>`;
+            html += `<div>Device: <span style="color: #4fc3f7; font-weight: bold;">${escapeHtml(host)}</span></div>`;
             if (hasChanges) {
                 html += `<div>Pending Changes: <span style="color: #ff9800; font-weight: bold;">${changesCount}</span></div>`;
             }
@@ -2835,7 +3015,7 @@
                     const diff = deviceDiffs[device];
                     if (diff.lines.length > 0) {
                         html += `<div style="background: #2a2a2a; border-radius: 6px; padding: 12px; margin-bottom: 10px;">`;
-                        html += `<div style="color: #f44336; margin-bottom: 8px; font-weight: bold;">✗ ${diff.header}</div>`;
+                        html += `<div style="color: #f44336; margin-bottom: 8px; font-weight: bold;">✗ ${escapeHtml(diff.header)}</div>`;
                         html += '<div style="background: #1a1a1a; border-radius: 4px; padding: 8px; overflow-x: auto; font-family: monospace; font-size: 12px;">';
                         
                         diff.lines.forEach(line => {
@@ -2909,9 +3089,9 @@
 
                 // Fallback: older backend returned a synchronous result.
                 if (result && result.success) {
-                    showOutputModal(`Deploy Complete - ${host}`, result.output || 'Configuration deployed successfully', 'success');
+                    showDeployResult(result.output || '', host);
                 } else {
-                    showOutputModal(`Deploy Failed - ${host}`, (result && (result.error || result.output)) || 'Unknown error', 'error');
+                    showOutputModal(`Deploy Failed - ${host}`, ansibleFailureText(result, 'Unknown error'), 'error');
                 }
             } catch (err) {
                 showOutputModal('Error', 'Failed to deploy: ' + err.message, 'error');
@@ -2955,9 +3135,9 @@
 
                 if (data.done) {
                     if (data.success) {
-                        showOutputModal(`Deploy Complete - ${host}`, data.output || 'Configuration deployed successfully', 'success');
+                        showDeployResult(data.output || '', host);
                     } else {
-                        showOutputModal(`Deploy Failed - ${host}`, data.error || data.output || `Deploy failed (exit ${data.exit_code})`, 'error');
+                        showOutputModal(`Deploy Failed - ${host}`, ansibleFailureText(data, `Deploy failed (exit ${data.exit_code})`), 'error');
                     }
                     return;
                 }
@@ -2995,7 +3175,7 @@
                 // Populate VRF dropdown
                 const vrfSelect = document.getElementById('vlan-vrf');
                 vrfSelect.innerHTML = availableVrfs.filter(v => !undefinedVrfs.includes(v)).map(v => 
-                    `<option value="${v}">${v}</option>`
+                    `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`
                 ).join('');
                 
                 // Reset form
@@ -3146,12 +3326,12 @@
                                         <span class="vlan-info">VLAN ${escapeHtml(vlanId)}${desc ? ' - ' + escapeHtml(desc) : ''}</span>
                                     </div>
                                     <div class="vlan-edit-actions">
-                                        <button class="btn-icon btn-icon-edit" onclick="editVlan('${v}')" title="Edit">
+                                        <button class="btn-icon btn-icon-edit" data-vlan="${escapeHtml(v)}" onclick="editVlan(this.dataset.vlan)" title="Edit">
                                             <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
                                                 <path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/>
                                             </svg>
                                         </button>
-                                        <button class="btn-icon btn-icon-delete" onclick="closeEditVlanModal(); confirmDeleteVlan('${v}')" title="Delete">
+                                        <button class="btn-icon btn-icon-delete" data-vlan="${escapeHtml(v)}" onclick="closeEditVlanModal(); confirmDeleteVlan(this.dataset.vlan)" title="Delete">
                                             <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
                                                 <path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/>
                                             </svg>
@@ -3763,7 +3943,7 @@
                     
                     select.innerHTML = '<option value="">Select VRF...</option>';
                     targets.forEach(t => {
-                        select.innerHTML += `<option value="${t.target_vrf}" data-routemap="${t.route_map}">${t.target_vrf}</option>`;
+                        select.innerHTML += `<option value="${escapeHtml(t.target_vrf)}" data-routemap="${escapeHtml(t.route_map)}">${escapeHtml(t.target_vrf)}</option>`;
                     });
                     
                     if (targets.length === 0) {
@@ -4455,7 +4635,7 @@
                                 <span class="vlan-info">${v.l3vniLabel}: ${escapeHtml(v.l3vni)}</span>
                             </div>
                             <div class="vlan-edit-actions">
-                                <button class="btn-icon btn-icon-delete" onclick="closeEditVrfModal(); confirmUnassignVrf('${v.name}')" title="Remove from device">
+                                <button class="btn-icon btn-icon-delete" data-vrf="${escapeHtml(v.name)}" onclick="closeEditVrfModal(); confirmUnassignVrf(this.dataset.vrf)" title="Remove from device">
                                     <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
                                         <path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/>
                                     </svg>
@@ -4791,7 +4971,7 @@
                 for (const vrfName of Object.keys(currentDeviceConfig.vrfs)) {
                     if (vrfName !== 'default') {
                         const selected = vrfName === currentValue ? 'selected' : '';
-                        select.innerHTML += `<option value="${vrfName}" ${selected}>${vrfName}</option>`;
+                        select.innerHTML += `<option value="${escapeHtml(vrfName)}" ${selected}>${escapeHtml(vrfName)}</option>`;
                     }
                 }
             }
@@ -4879,7 +5059,7 @@
             if (currentDeviceConfig && currentDeviceConfig.bonds) {
                 for (const bondName of Object.keys(currentDeviceConfig.bonds)) {
                     const selected = bondName === currentBond ? 'selected' : '';
-                    select.innerHTML += `<option value="${bondName}" ${selected}>${bondName}</option>`;
+                    select.innerHTML += `<option value="${escapeHtml(bondName)}" ${selected}>${escapeHtml(bondName)}</option>`;
                 }
             }
         }
@@ -4929,7 +5109,7 @@
                     const mode = profile.sw_port_mode || 'access';
                     const modeLabel = mode === 'trunk' ? '[T]' : '[A]';
                     const selected = profileName === currentValue ? 'selected' : '';
-                    select.innerHTML += `<option value="${profileName}" ${selected}>${modeLabel} ${profileName}</option>`;
+                    select.innerHTML += `<option value="${escapeHtml(profileName)}" ${selected}>${modeLabel} ${escapeHtml(profileName)}</option>`;
                 }
             }
             // A stored profile that sw_port_profiles.yaml does not define stays
@@ -5150,12 +5330,40 @@
             return '';
         }
 
-        // Upstream (L3VNI transit SVI) of a VRF. A host-level vxlan_int
-        // replaces the group-level mapping as a whole, as Ansible resolves it.
+        // L3VNI VLAN the role renders for a VRF of this device (evpn.vlan in
+        // routing_configs.j2), or null. The role reads only the top-level
+        // vxlan_int mapping: the one in host_vars, which replaces the
+        // group-level mapping as a whole, as Ansible resolves it, else a
+        // group-level one. Of the group-level mappings get-device reports
+        // what holds whichever of them applies (mapping); for the VRFs it
+        // lists in unsure the VLAN depends on the one that applies, which is
+        // not known here, so the page keeps to vrfs.<vrf>.vxlan_int for
+        // them, as it did before it read the mapping.
+        // Known limit, left as it was: in an inventory without any top-level
+        // mapping the page shows vrfs.<vrf>.vxlan_int as well, although the
+        // role renders no evpn.vlan from that key. Inventories written
+        // before Create VRF recorded the mapping carry only the key;
+        // refusing their relays is a decision on whether they are still
+        // supported, which has not been taken.
+        function renderedL3vniVlan(cfg, mapping, vrf, unsure) {
+            cfg = cfg || {};
+            const key = cfg.vrfs?.[vrf]?.vxlan_int || null;
+            if (cfg.vxlan_int !== undefined) {
+                const hostMap = (cfg.vxlan_int && typeof cfg.vxlan_int === 'object') ? cfg.vxlan_int : {};
+                return hostMap[vrf] || null;
+            }
+            mapping = mapping || {};
+            unsure = Array.isArray(unsure) ? unsure : [];
+            if (unsure.includes(vrf)) return key;
+            // Group-level mappings exist (unsure lists entries of them too):
+            // a VRF that none of them has gets no VLAN, whichever applies
+            if (Object.keys(mapping).length > 0 || unsure.length > 0) return mapping[vrf] || null;
+            return key;
+        }
+
+        // Upstream (L3VNI transit SVI) of a VRF
         function dhcpComputedUpstream(vrf) {
-            const cfg = currentDeviceConfig || {};
-            const hostMap = (cfg.vxlan_int && typeof cfg.vxlan_int === 'object') ? cfg.vxlan_int : null;
-            const vlanId = cfg.vrfs?.[vrf]?.vxlan_int || (hostMap ? hostMap[vrf] : currentVxlanIntMapping[vrf]);
+            const vlanId = renderedL3vniVlan(currentDeviceConfig, currentVxlanIntMapping, vrf, currentVxlanIntUnsure);
             return vlanId ? `vlan${vlanId}_l3` : '';
         }
         
@@ -5191,7 +5399,7 @@
                 if (vrfs.length === 0) {
                     vrfSelect.innerHTML = '<option value="">No tenant VRFs available</option>';
                 } else {
-                    vrfSelect.innerHTML = vrfs.map(v => `<option value="${v}">${v}</option>`).join('');
+                    vrfSelect.innerHTML = vrfs.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
                 }
                 
                 // Populate L3 interfaces (vlanXX interfaces from vlan_templates)
@@ -5219,7 +5427,7 @@
                     return numA - numB;
                 });
                 
-                interfaceSelect.innerHTML = vlanInterfaces.map(v => `<option value="${v}">${v}</option>`).join('');
+                interfaceSelect.innerHTML = vlanInterfaces.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
                 
                 // Reset giaddr toggle and field
                 const giaddrToggle = document.getElementById('dhcp-relay-giaddr-toggle');
@@ -5370,6 +5578,22 @@
                 return;
             }
             if (upstream.length === 0) {
+                // A VLAN recorded only in the VRF entry while a top-level
+                // mapping is in effect: the transit SVI does not exist
+                const keyOnly = currentDeviceConfig?.vrfs?.[vrf]?.vxlan_int;
+                if (keyOnly) {
+                    const entry = `"${escapeHtml(vrf)}: ${escapeHtml(keyOnly)}"`;
+                    const fix = currentDeviceConfig.vxlan_int !== undefined
+                        ? `Add ${entry} to the top-level vxlan_int mapping in the host_vars of this device (Fabric Editor), then save the relay again.`
+                        : `This device uses the group-level vxlan_int mapping, which has no entry for the VRF. In the Fabric Editor, add ${entry} to that mapping, or give the device a top-level vxlan_int mapping of its own in host_vars that lists every VRF of the device (it replaces the group-level mapping as a whole). Then save the relay again.`;
+                    showAlert(`VRF ${escapeHtml(vrf)} has vxlan_int ${escapeHtml(keyOnly)} only inside its vrfs entry, which the role does not render, so vlan${escapeHtml(keyOnly)}_l3 does not exist on this device and the upstream interface cannot be derived. ${fix}`);
+                    return;
+                }
+                if (currentDeviceConfig?.vxlan_int === undefined && currentVxlanIntUnsure.includes(vrf)) {
+                    // The role may well render a VLAN for the VRF; which one is not known here
+                    showAlert(`Cannot tell which L3VNI VLAN VRF ${escapeHtml(vrf)} has on this device: the vxlan_int mappings in group_vars differ or apply to some groups only, so the upstream interface cannot be derived. Give the device a top-level vxlan_int mapping of its own in host_vars that lists every VRF of the device (it replaces the group-level mapping as a whole), or add the relay in the Fabric Editor.`);
+                    return;
+                }
                 showAlert(`No L3VNI VLAN (vxlan_int) is defined for VRF ${escapeHtml(vrf)} on this device, so the upstream interface cannot be derived. Define vxlan_int for the VRF, or add the relay in the Fabric Editor.`);
                 return;
             }

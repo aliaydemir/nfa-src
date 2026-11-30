@@ -1608,6 +1608,7 @@ get_device() {
     python3 << 'PYTHON'
 import sys
 import json
+import glob
 import hashlib
 import io
 import yaml  # PyYAML - faster for read-only operations
@@ -1741,10 +1742,6 @@ try:
             vlan_profiles_stream.name = vlan_profiles_file
             vp_config = yaml.load(vlan_profiles_stream, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
             
-            # Load vxlan_int mapping (nscale/kddi style: vxlan_int at top level)
-            if 'vxlan_int' in vp_config and isinstance(vp_config['vxlan_int'], dict):
-                vxlan_int_mapping = {str(k): str(v) for k, v in vp_config['vxlan_int'].items()}
-            
             vlan_profiles = vp_config.get('vlan_profiles', {})
             # Build VLAN ID to VRF mapping and VLAN profile data
             for profile_name, profile_data in vlan_profiles.items():
@@ -1786,6 +1783,46 @@ try:
                         'vlans': profile_data['vlans']  # Include raw vlans data
                     }
     
+    # Group-level vxlan_int mappings (VRF -> L3VNI VLAN, top level). Any
+    # group_vars file can carry one, and for a host Ansible lets a single one
+    # win as a whole; neither group membership nor group precedence is
+    # resolved here. So, by the rule of _load_group_vxlan_int (which the VRF
+    # writers use), the VLAN of a VRF is reported only when every mapping
+    # that may apply names the same one. The other VRFs go to
+    # vxlan_int_unsure: what the role renders for them depends on the mapping
+    # that wins, and the page must not conclude anything from their absence.
+    class _GroupVarsLoader(getattr(yaml, 'CSafeLoader', yaml.SafeLoader)):
+        pass
+    # Values Ansible tags (!vault, !unsafe) are not needed; without a
+    # constructor for them the safe loader rejects the whole file
+    _GroupVarsLoader.add_multi_constructor('!', lambda _loader, _suffix, _node: None)
+    _group_dir = os.path.join(ansible_dir, 'inventory', 'group_vars')
+    _group_maps = []
+    _reaches_all = False
+    for _path in (glob.glob(os.path.join(_group_dir, '**', '*.yaml'), recursive=True)
+                  + glob.glob(os.path.join(_group_dir, '**', '*.yml'), recursive=True)):
+        try:
+            with open(_path, 'r') as f:
+                _group_text = f.read()
+            # Only a file that mentions the key can carry a mapping
+            _group_cfg = yaml.load(_group_text, Loader=_GroupVarsLoader) if 'vxlan_int' in _group_text else None
+        except Exception:
+            continue  # a file that does not parse is not loaded by Ansible either
+        _map = _group_cfg.get('vxlan_int') if isinstance(_group_cfg, dict) else None
+        if isinstance(_map, dict):
+            _group_maps.append({str(k): v for k, v in _map.items()})
+            _reaches_all = _reaches_all or os.path.relpath(_path, _group_dir).split(os.sep)[0] in ('all', 'all.yaml', 'all.yml')
+    if _group_maps and not _reaches_all:
+        # No mapping reaches every host, so none at all may apply to this one
+        _group_maps.append({})
+    vxlan_int_unsure = set()
+    for _map in _group_maps:
+        for _vrf, _vlan in _map.items():
+            if len(set(str(_m.get(_vrf)) for _m in _group_maps)) > 1:
+                vxlan_int_unsure.add(_vrf)
+            elif _vlan is not None:
+                vxlan_int_mapping[_vrf] = str(_vlan)
+
     # A host-level vxlan_int replaces the group mapping as a whole (Ansible
     # does not merge dictionaries across precedence levels), and it is the
     # one routing_configs.j2 renders as vrf.<vrf>.evpn.vlan for this host
@@ -1793,10 +1830,14 @@ try:
         _host_vxlan_int = config.get('vxlan_int')
         vxlan_int_mapping = ({str(k): str(v) for k, v in _host_vxlan_int.items()}
                              if isinstance(_host_vxlan_int, dict) else {})
+        vxlan_int_unsure = set()
 
     print(json.dumps({
         'success': True,
         'host_vars_warning': host_vars_warning,
+        # Name of the file read above (None: the host has no host_vars file);
+        # Git Reset of the page resets this file
+        'host_vars_file': os.path.basename(host_vars_file) if os.path.exists(host_vars_file) else None,
         'revision': revision,
         'config': config,
         'device_info': device_info,
@@ -1805,12 +1846,16 @@ try:
         'vlan_to_vrf': vlan_to_vrf,
         'vlan_profiles': vlan_profiles_data,
         'vlan_profiles_revision': vlan_profiles_revision,
-        'vxlan_int_mapping': vxlan_int_mapping
+        'vxlan_int_mapping': vxlan_int_mapping,
+        'vxlan_int_unsure': sorted(vxlan_int_unsure)
     }, default=str))
 
 except Exception as e:
     print(json.dumps({
         'success': False,
+        # Named here too: a host file that does not parse is the one Git
+        # Reset of the page is needed for
+        'host_vars_file': os.path.basename(host_vars_file) if os.path.exists(host_vars_file) else None,
         'error': str(e)
     }))
 PYTHON

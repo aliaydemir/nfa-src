@@ -220,13 +220,15 @@ test('Create derives the upstream from the host-level vxlan_int', async () => {
     assert.match(alertText(p), /DHCP Relay created successfully/);
 });
 
-test('upstream precedence: VRF key, then the host mapping, which replaces the group mapping', async () => {
+test('upstream precedence: the host mapping, which replaces the group mapping, before the VRF key', async () => {
     const upstreamFor = async reply => {
         const p = await open(reply);
         await p.context.openDhcpRelayModal();
         return p.element('dhcp-relay-upstream').value;
     };
-    assert.equal(await upstreamFor(deviceReply({ vrfs: { MGMT: { l3vni: 60000, vxlan_int: 4011 } } })), 'vlan4011_l3');
+    // routing_configs.j2 renders evpn.vlan from the top-level vxlan_int mapping only, so
+    // with the host mapping MGMT: 4001 in effect vlan4011_l3 would not exist on the switch
+    assert.equal(await upstreamFor(deviceReply({ vrfs: { MGMT: { l3vni: 60000, vxlan_int: 4011 } } })), 'vlan4001_l3');
     assert.equal(await upstreamFor(deviceReply({ vxlan_int: undefined }, { vxlan_int_mapping: { MGMT: '3999' } })),
         'vlan3999_l3');
     assert.equal(await upstreamFor(deviceReply({ vxlan_int: { OTHER: 4000 } }, { vxlan_int_mapping: { MGMT: '3999' } })),

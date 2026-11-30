@@ -73,7 +73,8 @@ test('Fabric Config posts generate, diff and deploy with the host in the query s
 test('Fabric Config posts Git Reset and names the file relative to the Ansible directory', async () => {
     let confirmed;
     const { context, requests } = recorder('fabric-config.html', 'confirmGitReset', {
-        selectedDevice: 'leaf1', getTargetHost: () => 'leaf1', escapeHtml: text => text,
+        // currentHostVarsFile: the file name get-device reported; null = not known, <host>.yaml is used
+        selectedDevice: 'leaf1', currentHostVarsFile: null, getTargetHost: () => 'leaf1', escapeHtml: text => text,
         showOutputModal() {}, showLoading() {}, setStatus() {}, selectDevice() {},
         showConfirm: (title, message, onConfirm) => { confirmed = onConfirm; },
     });

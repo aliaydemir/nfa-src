@@ -249,10 +249,13 @@ class GetDeviceListsFabricPorts(Inventory):
         self.assertEqual(result['fabric_ports'],
                          {'swp49': UNDERLAY, 'swp51': UNDERLAY, 'swp7': TENANT, 'swp31': PEERLINK})
         # revision and vlan_profiles_revision are the file revisions Fabric
-        # Config posts back with a save (test_ansible_staleness_*.py)
-        self.assertEqual(sorted(result), ['config', 'device_info', 'fabric_ports', 'host_vars_warning',
-                                          'port_profiles', 'revision', 'success', 'vlan_profiles',
-                                          'vlan_profiles_revision', 'vlan_to_vrf', 'vxlan_int_mapping'])
+        # Config posts back with a save (test_ansible_staleness_*.py);
+        # host_vars_file is the file its Git Reset resets; vxlan_int_unsure
+        # lists the VRFs the group-level vxlan_int mappings differ on
+        self.assertEqual(sorted(result), ['config', 'device_info', 'fabric_ports', 'host_vars_file',
+                                          'host_vars_warning', 'port_profiles', 'revision', 'success',
+                                          'vlan_profiles', 'vlan_profiles_revision', 'vlan_to_vrf',
+                                          'vxlan_int_mapping', 'vxlan_int_unsure'])
 
     def test_an_unreadable_profiles_file_does_not_fail_the_reply(self):
         (self.all / 'bgp_profiles.yaml').write_text('bgp_profiles: [\n')

@@ -4486,10 +4486,12 @@ EOF
             # case-sensitively, so "Failed password" and "Invalid user" never
             # matched at all. Newest first, so the limit that follows the
             # noise filter keeps the latest lines; tac restores the order.
-            _source_output=$(_nfa_run_bounded sudo journalctl --since="2 hours ago" -t sshd -t sudo -t su -t login --grep="fail|invalid|denied|unauthorized|incorrect|not in sudoers|illegal|maximum authentication" --no-pager --reverse --lines=300 2>/dev/null)
+            _source_output=$(_nfa_run_bounded sudo journalctl --since="2 hours ago" -t sshd -t sudo -t su -t login --grep="fail|invalid|denied|unauthorized|incorrect|not in sudoers|illegal|maximum authentication" --no-pager --quiet --reverse --lines=300 2>/dev/null)
             _source_status=$?
-            # journalctl --grep exits 1 with this line when nothing matched.
-            if [ "$_source_output" = "-- No entries --" ]; then _source_status=0; fi
+            # journalctl --grep exits 1 when nothing matched. --quiet keeps
+            # the "-- Logs begin at ..." header of older systemd out of the
+            # output, where it would be read as a log line.
+            if [ -z "$_source_output" ] || [ "$_source_output" = "-- No entries --" ]; then _source_status=0; fi
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status AUTH OK
                 printf "%s\n" "$_source_output" | grep -v -E "(journalctl|monitor\.sh|-- No entries --|--since|--grep|swp|bond|vlan|carrier|link|vtysh|sudo.*authentication.*grantor=pam_permit|USER_AUTH.*res=success)" | head -n 50 | tac | grep . || echo "No recent auth issues"
@@ -4553,7 +4555,7 @@ EOF
         # push an error out of the lines above. The trail of this collection
         # (sudo) is left out.
         echo "JOURNALCTL_WARNING_LOGS:"
-        _source_output=$(_nfa_run_bounded sudo journalctl --since="3 hours ago" --priority=4..4 --no-pager --lines=60 2>/dev/null)
+        _source_output=$(_nfa_run_bounded sudo journalctl --since="3 hours ago" --priority=4..4 --no-pager --quiet --lines=60 2>/dev/null)
         _source_status=$?
         if [ "$_source_output" = "-- No entries --" ]; then _source_status=0; fi
         if [ "$_source_status" -eq 0 ]; then
@@ -4580,13 +4582,14 @@ EOF
         # the newest lines and push real link events out.
         echo "NETWORK_INTERFACE_LOGS:"
         _nfa_interface_pattern="swp|bond|vlan|carrier|link.*up|link.*down|port.*up|port.*down"
-        _source_output=$(_nfa_run_bounded sudo journalctl -k --since="3 hours ago" --grep="$_nfa_interface_pattern" --no-pager --lines=40 2>/dev/null)
+        _source_output=$(_nfa_run_bounded sudo journalctl -k --since="3 hours ago" --grep="$_nfa_interface_pattern" --no-pager --quiet --lines=40 2>/dev/null)
         _source_status=$?
-        _source_daemons=$(_nfa_run_bounded sudo journalctl --since="3 hours ago" --priority=0..5 --grep="$_nfa_interface_pattern" --no-pager --lines=40 2>/dev/null)
+        _source_daemons=$(_nfa_run_bounded sudo journalctl --since="3 hours ago" --priority=0..5 --grep="$_nfa_interface_pattern" --no-pager --quiet --lines=40 2>/dev/null)
         _source_daemon_status=$?
-        # journalctl --grep exits 1 with this line when nothing matched.
-        if [ "$_source_output" = "-- No entries --" ]; then _source_status=0; fi
-        if [ "$_source_daemons" = "-- No entries --" ]; then _source_daemon_status=0; fi
+        # journalctl --grep exits 1 when nothing matched; with --quiet the
+        # output is then empty, without it the line below.
+        if [ -z "$_source_output" ] || [ "$_source_output" = "-- No entries --" ]; then _source_status=0; fi
+        if [ -z "$_source_daemons" ] || [ "$_source_daemons" = "-- No entries --" ]; then _source_daemon_status=0; fi
         if [ "$_source_status" -eq 0 ] && [ "$_source_daemon_status" -eq 0 ]; then
             _nfa_log_status NETWORK_INTERFACE OK
             printf "%s\n%s\n" "$_source_output" "$_source_daemons" | grep -v -E "(journalctl|monitor\.sh|-- No entries --| sudo(\[[0-9]+\])?: )" | grep . || echo "No interface state changes"

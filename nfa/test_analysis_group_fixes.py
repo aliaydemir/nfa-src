@@ -158,9 +158,9 @@ class CollectorTests(unittest.TestCase):
         query = self.auth_query()
         self.assertIn("-t sshd -t sudo -t su -t login", query)
         # An empty match is not a collection error.
-        self.assertIn('if [ "$_source_output" = "-- No entries --" ]; then _source_status=0; fi', query)
-        # The limit follows the noise filter, newest lines first.
-        self.assertIn("--reverse --lines=300", query)
+        self.assertIn('if [ -z "$_source_output" ] || [ "$_source_output" = "-- No entries --" ]; then _source_status=0; fi', query)
+        # Older systemd prints a "-- Logs begin at ..." header on stdout.
+        self.assertIn("--no-pager --quiet --reverse --lines=300", query)
         self.assertRegex(query, r'res=success\)" \| head -n 50 \| tac')
 
 
@@ -169,7 +169,7 @@ class CollectorTests(unittest.TestCase):
         # 0..3 was read.
         start = MONITOR.index('echo "JOURNALCTL_WARNING_LOGS:"')
         block = MONITOR[start:MONITOR.index("_nfa_log_status JOURNAL_WARNING ERROR", start)]
-        self.assertIn("--priority=4..4", block)
+        self.assertIn("--priority=4..4 --no-pager --quiet", block)
         self.assertIn('if [ "$_source_output" = "-- No entries --" ]; then _source_status=0; fi', block)
         self.assertIn('echo "No warning journal logs"', block)
 

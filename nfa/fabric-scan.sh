@@ -203,8 +203,10 @@ collect_device_data() {
         fi
         echo "===IFACEVRF==="
         for i in /sys/class/net/*/master; do
-            n=$(basename $(dirname $i) 2>/dev/null)
-            m=$(readlink $i 2>/dev/null | xargs basename 2>/dev/null)
+            n=${i%/master}
+            n=${n##*/}
+            m=$(readlink "$i" 2>/dev/null)
+            m=${m##*/}
             [ -n "$m" ] && echo "$n $m"
         done 2>/dev/null
         echo "===MAC==="

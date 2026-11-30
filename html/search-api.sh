@@ -1443,6 +1443,7 @@ def prefix_match(ip, prefix):
 try:
     vrfs_found = set()
     loopback_owned = False
+    locally_attached_vrfs = set()
     
     if os.path.exists(tables_dir):
         for filename in os.listdir(tables_dir):
@@ -1461,14 +1462,17 @@ try:
                     loopback_owned = True
 
                 # Check ARP entries
+                device_arp_vrfs = set()
                 for arp in data.get('arp', []):
                     if arp.get('ip') == search_ip:
                         vrf = arp.get('vrf', 'default')
                         vrfs_found.add(vrf if vrf else 'default')
+                        device_arp_vrfs.add(vrf if vrf else 'default')
                 
                 # Check routes for connected networks. A default route
                 # (mgmt has a kernel one) matches every address and is not
                 # a connected subnet.
+                device_connected_vrfs = set()
                 routes = data.get('routes', {})
                 for vrf, vrf_routes in routes.items():
                     for route in vrf_routes:
@@ -1477,11 +1481,17 @@ try:
                         if protocol in ['kernel', 'connected', 'local']:
                             if prefix and prefix_match(search_ip, prefix) > 0:
                                 vrfs_found.add(vrf)
+                                device_connected_vrfs.add(vrf)
+                # A neighbor entry on the switch that has its subnet
+                # connected is a host there, whatever else the address is.
+                locally_attached_vrfs.update(device_arp_vrfs & device_connected_vrfs)
             except:
                 pass
     
     if loopback_owned:
-        vrfs_found = {'default'}
+        # The L3 VNI entries every VTEP holds for the loopback are dropped;
+        # a tenant VRF where the same address is a locally attached host stays.
+        vrfs_found = {'default'} | (locally_attached_vrfs - {'mgmt'})
     result_vrfs = sorted(list(vrfs_found)) if vrfs_found else []
     # Sort: mgmt at the end so tenant/production VRFs get selected first
     def vrf_sort_key(v):
@@ -2155,6 +2165,29 @@ try:
             'Some LLDP rows were incomplete or had no usable actual neighbor.',
             invalid_rows=lldp_quality['invalid_rows'],
         )
+    # LLDP and the scan can spell a hostname differently (SPINE-01 against
+    # spine-01.json). Every comparison below is exact, so LLDP names take
+    # the scan's spelling here, once.
+    scan_spelling = {base(key).casefold(): base(key) for key in all_data}
+
+    def scan_name(name):
+        return scan_spelling.get(str(name).casefold(), name)
+
+    respelled_neighbors, respelled_ports, respelled_links = {}, {}, {}
+    for device, nbrs in lldp_neighbors.items():
+        respelled_neighbors.setdefault(scan_name(device), set()).update(
+            scan_name(n) for n in nbrs)
+    for device, ports in lldp_port_neighbors.items():
+        respelled_ports.setdefault(scan_name(device), {}).update(
+            {port: scan_name(n) for port, n in ports.items()})
+    for pair, status in lldp_link_status.items():
+        respelled = tuple(sorted(scan_name(name) for name in pair))
+        merged = respelled_links.setdefault(respelled, {'up': 0, 'down': 0, 'fail': 0})
+        for state, count in status.items():
+            merged[state] = merged.get(state, 0) + count
+    lldp_neighbors, lldp_port_neighbors = respelled_neighbors, respelled_ports
+    lldp_link_status = respelled_links
+
     known_hosts = build_host_set(all_data, lldp_port_neighbors)
     # Only switches are scanned, so an LLDP neighbor without a snapshot is an
     # endpoint (routed GPU server, firewall) even when it is not on a bond.
@@ -2195,11 +2228,15 @@ try:
         # neighbor on every other VTEP, so ARP evidence would pick whichever
         # device sorts first instead of the owner.
         owners = loopback_owners(ip)
+        attached_only = False
         if owners:
-            if require_vrf and prefer_vrf and prefer_vrf != 'default':
-                return None, None
-            owners.sort(key=lambda h: (fabric_degree(h), base(h), h))
-            return owners[0], 'default'
+            if not (require_vrf and prefer_vrf and prefer_vrf != 'default'):
+                owners.sort(key=lambda h: (fabric_degree(h), base(h), h))
+                return owners[0], 'default'
+            # A tenant VRF was asked for. The address can also be a host
+            # there (overlapping address space), but only a neighbor entry
+            # on a switch with the subnet connected in that VRF shows it.
+            attached_only = True
         candidates = []
         for hostname in sorted(all_data):
             data = all_data[hostname]
@@ -2220,13 +2257,15 @@ try:
                                 has_connected = True
                                 break
                     is_local = 0 if has_connected else 1
+                    if attached_only and not has_connected:
+                        continue
                     # Fabric degree: leaf has fewer fabric neighbors than spine.
                     # Use this to prefer leaf over spine when both have connected routes.
                     b = base(hostname)
                     fab_degree = len([n for n in lldp_neighbors.get(b, set())
                                      if n not in known_hosts])
                     candidates.append((hostname, v if v else 'default', is_local, fab_degree))
-        if not candidates and allow_route_fallback:
+        if not candidates and allow_route_fallback and not attached_only:
             for hostname in sorted(all_data):
                 data = all_data[hostname]
                 for v in sorted(data.get('routes', {})):
@@ -2958,8 +2997,10 @@ def find_device_by_nexthop(nexthop_ip, all_data, exclude_devices, vrf):
                 # Connected/kernel routes indicate local IPs
                 if protocol in ['kernel', 'connected', 'local']:
                     if prefix and '/' in prefix:
-                        # Check if nexthop is in this connected network
-                        if prefix_match(nexthop_ip, prefix) >= 0:
+                        # Check if nexthop is in this connected network. A
+                        # kernel default route matches every address and is
+                        # not a connected network.
+                        if prefix_match(nexthop_ip, prefix) > 0:
                             return hostname
 
     return None
@@ -2974,7 +3015,7 @@ def is_destination_local(dest_ip, device_data, vrf):
         protocol = route.get('protocol', '')
         
         if protocol in ['kernel', 'connected', 'local']:
-            if prefix and prefix_match(dest_ip, prefix) >= 0:
+            if prefix and prefix_match(dest_ip, prefix) > 0:
                 return True
     
     # An ARP observation only proves reachability in its recorded VRF.

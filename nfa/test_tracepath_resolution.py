@@ -197,10 +197,50 @@ class TracepathResolutionTests(unittest.TestCase):
             result = fabric.trace("10.0.0.1", "10.0.0.2", "red", "red")
         self.assertIn("switch loopback in VRF default", result["error"])
 
+    def test_a_tenant_host_that_shares_an_address_with_a_loopback_is_found(self):
+        # Overlapping address space: 10.0.0.2 is leaf-02's loopback in the
+        # default VRF and also a host behind leaf-01 in a tenant VRF.
+        with Fabric() as fabric:
+            path = fabric.tables_dir / "leaf-01.json"
+            data = json.loads(path.read_text())
+            data["routes"]["blue"] = [
+                {"prefix": "10.0.0.0/24", "nexthop": "", "interface": "vlan70",
+                 "protocol": "kernel", "metric": ""},
+                dict(ecmp("10.0.0.31", "10.0.0.32"), prefix="0.0.0.0/0"),
+            ]
+            data["arp"].append({"ip": "10.0.0.2", "mac": "00:00:00:00:07:02",
+                                "interface": "vlan70", "vrf": "blue", "state": "REACHABLE"})
+            path.write_text(json.dumps(data))
+            vrfs = fabric.run("find_ip_vrf", "10.0.0.2")["vrfs"]
+            tenant = fabric.trace("10.0.0.2", "8.8.8.8", "blue")
+            underlay = fabric.trace("10.0.0.2", "10.0.0.3")
+        self.assertEqual(sorted(vrfs), ["blue", "default"])
+        self.assertEqual(tenant.get("source_device"), "leaf-01", tenant)
+        # Without a VRF it is still the loopback of its owner.
+        self.assertEqual(underlay["source_device"], "leaf-02")
+
     def test_unknown_source_is_not_found_through_a_default_route(self):
         with Fabric() as fabric:
             result = fabric.trace("172.31.1.1", "8.8.8.8")
         self.assertIn("not found in any device", result["error"])
+
+    def test_a_hostname_spelled_differently_in_lldp_is_the_same_switch(self):
+        # LLDP said SPINE-01, the scan wrote spine-01.json: the spine was
+        # first taken for a host and then dropped from the path.
+        with Fabric() as fabric:
+            lldp = fabric.env["WEB_ROOT"] + "/lldp_results.ini"
+            text = Path(lldp).read_text(encoding="utf-8")
+            Path(lldp).write_text(
+                text.replace("spine-01", "SPINE-01").replace("sspine-02", "SSpine-02"),
+                encoding="utf-8")
+            result = fabric.trace("10.1.1.10", "8.8.8.8", "red")
+        self.assertNotIn("error", result)
+        self.assertEqual(warning_codes(result), [])
+        self.assertEqual(hop_devices(result), [
+            "10.1.1.10", "leaf-01", ["spine-01", "spine-02"],
+            ["sspine-01", "sspine-02"], ["border-01", "border-02"],
+            "External Network", "8.8.8.8",
+        ])
 
     def test_same_pod_trace_is_unchanged(self):
         with Fabric() as fabric:

@@ -151,6 +151,17 @@ class EvpnMhAnalyzerTests(unittest.TestCase):
             "nv set interface swp1-2 link state up\n"
         )
         self.assertEqual(sorted(configured), ["bond_1_14_17", "bond_1_14_18"])
+        # A fabric-wide segment MAC applies to every bond that has a segment.
+        fabric_wide = evpn_mh.config_interfaces(
+            "nv set evpn multihoming segment mac-address 44:38:39:be:ef:aa\n"
+            "nv set evpn multihoming segment df-preference 50000\n"
+            "nv set interface bond1 evpn multihoming segment local-id 1\n"
+            "nv set interface bond2 bond mode lacp\n"
+        )
+        self.assertEqual(
+            fabric_wide["bond1"]["evpn"]["multihoming"]["segment"],
+            {"local-id": "1", "mac-address": "44:38:39:be:ef:aa", "df-preference": "50000"})
+        self.assertNotIn("evpn", fabric_wide["bond2"])
         first = snapshot("leaf-06", df=True)
         # What 5.18 returns for a bond in the list view.
         first["interfaces"] = {"bond_1_14_18": {"type": "bond", "link": {}}}

@@ -521,6 +521,33 @@ class AskAiInsightsTest(unittest.TestCase):
         self.assertIs(pfc["window_limited"], True)
         self.assertIn("begins after the requested window", pfc["detail"])
 
+    def test_a_one_hour_window_missing_half_its_history_is_partial(self):
+        rows = [{"timestamp": NOW - 1900 + index * 300, "sample_status": "analyzed",
+                 "signal": "quiet", "loss_delta": 0} for index in range(7)]
+        self.write_monitor("pfc_ecn_history.json", {"history": {"leaf01:swp1": rows}})
+        timeline = build_timeline(
+            monitor_dir=self.monitor, web_root=self.web, window="1h", now=NOW
+        )
+        pfc = next(row for row in timeline["coverage"] if row["source"] == "pfc_ecn")
+        self.assertEqual(pfc["status"], "partial", pfc)
+
+    def test_a_check_that_was_not_run_gives_medium_whatever_the_timeline(self):
+        metadata = {"complete": True, "sources": {
+            "bgp": {"required": True, "available": True, "current": True,
+                    "complete": True, "age_seconds": 1},
+        }}
+        skipped = [{"kind": "command", "status": "error", "source": "not-executed",
+                    "label": "Live device command", "detail": "nv show interface"}]
+        levels = {}
+        for name, coverage in (("complete", [{"source": "bgp", "status": "ok"}]),
+                               ("partial", [{"source": "bgp", "status": "ok"},
+                                            {"source": "ber", "status": "partial"}])):
+            timeline = {"window": "1h", "to": NOW, "events": [], "correlations": [],
+                        "truncated": False, "coverage": coverage}
+            levels[name] = ai_insights._confidence(metadata, skipped, timeline)["level"]
+        levels["none"] = ai_insights._confidence(metadata, skipped, None)["level"]
+        self.assertEqual(levels, {"complete": "medium", "partial": "medium", "none": "medium"})
+
     def test_window_limited_history_gives_medium_confidence_not_low(self):
         metadata = {"complete": True, "sources": {
             "bgp": {"required": True, "available": True, "current": True,

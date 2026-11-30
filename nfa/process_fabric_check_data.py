@@ -28,7 +28,6 @@ Copyright (c) 2024 LLDPq Project - MIT License
 """
 
 import html
-import itertools
 import json
 import os
 import re
@@ -50,7 +49,8 @@ OUTPUT_HTML = "fabric-check-analysis.html"
 # "swp1-8,33-34" (a bare number inherits the name before it), "swp41-44s0"
 # (a range in front of the breakout suffix), "swp1-4s0-1" (two ranges).
 _NV_MTU_RE = re.compile(r"^nv set interface (\S+) link mtu (\d+)\s*$")
-_RANGE_PART_RE = re.compile(r"(\d+)-(\d+)")
+# name + first-last, optionally followed by a breakout leg or a range of legs
+_RANGE_TOKEN_RE = re.compile(r"^(.*?)(\d+)-(\d+)(?:s(\d+)(?:-(\d+))?)?$")
 _RANGE_EXPANSION_CAP = 4096
 # The LLDP stage republishes the sidecar with every pipeline run. Past this
 # age it has stopped (SKIP_LLDP, a failing stage), and the page would keep
@@ -119,7 +119,13 @@ def load_managed_devices(script_dir):
 
 
 def expand_interface_spec(spec):
-    """Expand an NVUE compacted interface list into individual port names."""
+    """Expand an NVUE compacted interface list into individual port names.
+
+    NVUE writes "swp1-8,33-34" (a bare number inherits the name before it),
+    "swp41-44s0" (a range in front of the breakout suffix) and "swp1-4s0-1"
+    (two ranges in one name). Only a range in one of those places is a
+    range: "bond-r10-12-srv3" is a name.
+    """
     ports = []
     prefix = ""
     for token in str(spec).split(","):
@@ -130,25 +136,34 @@ def expand_interface_spec(spec):
             token = prefix + token
         else:
             prefix = re.match(r"\D*", token).group(0)
-        pieces, cursor, total = [], 0, 1
-        for match in _RANGE_PART_RE.finditer(token):
-            start, end = int(match.group(1)), int(match.group(2))
-            if end < start:
-                pieces = None
-                break
-            total *= end - start + 1
-            # "bond01-06" keeps its zero padding.
-            width = len(match.group(1)) if match.group(1).startswith("0") else 0
-            pieces.append([token[cursor:match.start()]])
-            pieces.append([str(number).zfill(width) for number in range(start, end + 1)])
-            cursor = match.end()
-        if not pieces or total > _RANGE_EXPANSION_CAP:
+        match = _RANGE_TOKEN_RE.match(token)
+        if not match:
             ports.append(token)
             continue
-        pieces.append([token[cursor:]])
-        ports.extend("".join(parts) for parts in itertools.product(*pieces))
-    return ports
+        head, start_text, end_text, leg, leg_end = match.groups()
 
+        def numbers(first_text, last_text):
+            first, last = int(first_text), int(last_text)
+            if last < first:
+                return None
+            # "bond01-06" keeps its zero padding.
+            width = len(first_text) if first_text.startswith("0") else 0
+            return [str(number).zfill(width) for number in range(first, last + 1)]
+
+        outer = numbers(start_text, end_text)
+        if leg is None:
+            legs = [""]
+        elif leg_end is None:
+            legs = ["s" + leg]
+        else:
+            inner = numbers(leg, leg_end)
+            legs = None if inner is None else ["s" + number for number in inner]
+        if outer is None or legs is None \
+                or len(outer) * len(legs) > _RANGE_EXPANSION_CAP:
+            ports.append(token)
+            continue
+        ports.extend(head + number + suffix for number in outer for suffix in legs)
+    return ports
 
 def parse_configured_mtus(config_text):
     """{port: configured_mtu} from an `nv config show -o commands` export."""

@@ -375,6 +375,11 @@ class FabricCheckAnalyzerTests(unittest.TestCase):
                          ["swp1", "swp2", "swp50", "peerlink"])
         self.assertEqual(expand("uplink-1,swp9-3"), ["uplink-1", "swp9-3"])
         self.assertEqual(expand("bond01-03"), ["bond01", "bond02", "bond03"])
+        # A range inside a name is part of the name.
+        self.assertEqual(expand("bond-r10-12-srv3,bond_h1-2a"),
+                         ["bond-r10-12-srv3", "bond_h1-2a"])
+        self.assertEqual(expand("swp1s0-1,2s0-1"),
+                         ["swp1s0", "swp1s1", "swp2s0", "swp2s1"])
         self.assertEqual(expand("bond_cpu01,bond_cpu02"), ["bond_cpu01", "bond_cpu02"])
         self.assertEqual(
             fabric_check.parse_configured_mtus(

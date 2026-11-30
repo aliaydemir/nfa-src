@@ -188,6 +188,8 @@ def _bridge_vlans(interface: Mapping[str, Any]) -> List[str]:
 
 
 _NV_INTERFACE_RE = re.compile(r"^nv set interface (\S+) (.+)$")
+_NV_SEGMENT_DEFAULT_RE = re.compile(
+    r"^nv set evpn multihoming segment (mac-address|df-preference) (\S+)$")
 
 
 def config_interfaces(config_text: str) -> Dict[str, Dict[str, Any]]:
@@ -206,8 +208,15 @@ def config_interfaces(config_text: str) -> Dict[str, Dict[str, Any]]:
             node = node.setdefault(key, {})
         return node
 
+    # Fabric-wide defaults: "nv set evpn multihoming segment mac-address ..."
+    defaults: Dict[str, str] = {}
     for line in config_text.splitlines():
-        match = _NV_INTERFACE_RE.match(line.strip())
+        line = line.strip()
+        fabric_wide = _NV_SEGMENT_DEFAULT_RE.match(line)
+        if fabric_wide:
+            defaults[fabric_wide.group(1)] = fabric_wide.group(2)
+            continue
+        match = _NV_INTERFACE_RE.match(line)
         if not match:
             continue
         spec, rest = match.groups()
@@ -228,6 +237,11 @@ def config_interfaces(config_text: str) -> Dict[str, Dict[str, Any]]:
                 else:
                     for vlan in words[4].split(","):
                         domain.setdefault("vlan", {})[vlan] = {}
+    for settings in interfaces.values():
+        segment = _mapping(_mapping(settings.get("evpn")).get("multihoming")).get("segment")
+        if isinstance(segment, dict):
+            for key, value in defaults.items():
+                segment.setdefault(key, value)
     return interfaces
 
 

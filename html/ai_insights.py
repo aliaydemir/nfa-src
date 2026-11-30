@@ -1177,9 +1177,11 @@ def _mark_history_window(
         reason = "No retained baseline proves full-window coverage"
         window_limited = True
     # A history pruned at its retention limit always starts up to one
-    # collection interval inside the window, so the start gets the same
-    # slack as the end.
-    elif earliest is not None and earliest > start + max_source_age_seconds:
+    # collection interval inside the window. The slack is the freshness
+    # limit, but never more than a twentieth of the window: on a one hour
+    # window half an hour of missing history is not a detail.
+    elif earliest is not None and earliest > start + min(
+            max_source_age_seconds, max(1.0, (now - start) / 20.0)):
         reason = "Retained history begins after the requested window"
         window_limited = True
     if reason:
@@ -2277,7 +2279,9 @@ def _confidence(
         )
     elif (
         timeline is not None
-        and timeline_quality == "partial"
+        # "complete" lands here when a requested check was not run: a
+        # complete timeline must not rate lower than a partial one.
+        and timeline_quality in {"partial", "complete"}
         and collection_complete
         and failed_tools == 0
         and unknown_tools == 0

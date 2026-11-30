@@ -106,7 +106,9 @@
         var limit = Number(manifest.max_age_seconds);
         if (!Number.isFinite(limit) || limit < 0) limit = 1800;
         var age = state.observedAt - completed;
-        return Number.isFinite(age) && age > limit ? age : null;
+        // Ten minutes of grace: with a schedule as long as the limit the
+        // next run is still collecting when the limit passes.
+        return Number.isFinite(age) && age > limit + 600 ? age : null;
     }
 
     function describeAge(seconds) {

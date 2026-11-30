@@ -959,10 +959,13 @@
             renderPortTable();
             const notes = [];
             if (failed.length) notes.push('Failed to load: ' + failed.join(', '));
+            // The warning of get-device says which of its cases it is: a
+            // <host>.yaml next to a <host>.yml, or a host_vars/<host> directory
+            // or bare file that Ansible loads instead of the file NFA edits
             if (conflicts.length) notes.push(conflicts.join('\n\n') +
                 '\n\nApply to host_vars skips ' + (conflicts.length === 1 ? 'this device' : 'these devices') +
-                ' until only one host_vars file is left.');
-            if (notes.length) showAlert(notes.join('\n\n'), failed.length ? 'Partial Load' : 'Two host_vars Files');
+                ' until Ansible loads the file NFA edits.');
+            if (notes.length) showAlert(notes.join('\n\n'), failed.length ? 'Partial Load' : 'host_vars Warning');
         } catch (e) {
             showAlert('Load Ports failed: ' + ((e && e.message) || e) +
                       (swapped ? '' : '. The port list was not changed.'), 'Load Failed');

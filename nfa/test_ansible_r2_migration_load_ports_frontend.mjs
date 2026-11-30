@@ -55,21 +55,31 @@ const leaf = (extra = {}) => ({success: true, port_profiles: {}, vlan_profiles: 
 const warning = host => `${host} has two host_vars files: ${host}.yaml and ${host}.yml. Ansible loads only ` +
     `${host}.yml; NFA shows and edits ${host}.yaml, so this page and any change made here do not reach the ` +
     'generated config. Merge them into one file and delete the other.';
-const ONE = '\n\nApply to host_vars skips this device until only one host_vars file is left.';
+const ONE = '\n\nApply to host_vars skips this device until Ansible loads the file NFA edits.';
 
 test('a device with two host_vars files is named after the load', async () => {
     const {load, alerts} = page({'leaf-01': leaf({host_vars_warning: warning('leaf-01')}), 'leaf-02': leaf()});
     // Its ports stay listed: the page shows what get-device read
     assert.deepEqual(await load('leaf-01', 'leaf-02'), ['leaf-01/swp1', 'leaf-02/swp1']);
-    assert.deepEqual(alerts, [['Two host_vars Files', warning('leaf-01') + ONE]]);
+    assert.deepEqual(alerts, [['host_vars Warning', warning('leaf-01') + ONE]]);
 });
 
 test('several such devices are listed one by one', async () => {
     const {load, alerts} = page({'leaf-01': leaf({host_vars_warning: warning('leaf-01')}),
                                  'leaf-02': leaf({host_vars_warning: warning('leaf-02')})});
     await load('leaf-01', 'leaf-02');
-    assert.deepEqual(alerts, [['Two host_vars Files', warning('leaf-01') + '\n\n' + warning('leaf-02') +
-        '\n\nApply to host_vars skips these devices until only one host_vars file is left.']]);
+    assert.deepEqual(alerts, [['host_vars Warning', warning('leaf-01') + '\n\n' + warning('leaf-02') +
+        '\n\nApply to host_vars skips these devices until Ansible loads the file NFA edits.']]);
+});
+
+test('a device whose variables are in a host_vars directory is named with its own warning', async () => {
+    // No <host>.yaml: the device has no rows, and there is no second file to remove
+    const text = 'leaf-03 keeps its variables in host_vars/leaf-03/, which NFA does not read. What this page shows ' +
+        'is not what Ansible loads, and a change made here would be written to leaf-03.yaml, which Ansible ' +
+        'ignores next to host_vars/leaf-03/.';
+    const {load, alerts} = page({'leaf-03': leaf({host_vars_warning: text, config: {}}), 'leaf-02': leaf()});
+    assert.deepEqual(await load('leaf-03', 'leaf-02'), ['leaf-02/swp1']);
+    assert.deepEqual(alerts, [['host_vars Warning', text + ONE]]);
 });
 
 test('a device that failed to load and a device with two files share one alert', async () => {

@@ -1,0 +1,110 @@
+"""State-changing Ansible API actions refuse GET.
+
+A GET needs no script: an image or a link in any page of the site (a Markdown
+preview, for example) issues it with the admin's session cookie. Actions that
+change files, git state or switches therefore answer 405 unless they are
+POSTed; read-only actions stay reachable with GET.
+"""
+
+import json
+import shutil
+import time
+import unittest
+
+from test_ansible_editor_root_git import AnsibleEditorCgiCase, CGI_TOOLS, CGI_TOOLS_REASON
+
+REFUSED = {"success": False, "error": "POST required"}
+
+
+@unittest.skipUnless(CGI_TOOLS, CGI_TOOLS_REASON)
+class PostOnlyTests(AnsibleEditorCgiCase):
+    def setUp(self):
+        super().setUp()
+        self.leaf = self.repo / "inventory" / "host_vars" / "leaf1.yaml"
+        self.leaf.parent.mkdir(parents=True)
+        self.leaf.write_text("mtu: 9000\n")
+        self.git("init", "-q", ".")
+        self.commit_all()
+        self.leaf.write_text("mtu: 9216\n")                         # uncommitted edit
+
+    def playbook_calls(self):
+        return self.playbook_log.read_text().splitlines() if self.playbook_log.exists() else []
+
+    def test_get_is_refused_for_every_state_changing_action(self):
+        queries = (
+            "action=git-reset",
+            "action=delete&file=inventory/host_vars/leaf1.yaml",
+            "action=deploy&host=leaf1",
+            "action=generate&host=leaf1",
+            "action=diff&host=leaf1",
+            "action=git-pull",
+            "action=git-reset-file&file=inventory/host_vars/leaf1.yaml",
+            "action=write&file=inventory/host_vars/leaf1.yaml",
+            "action=git-commit",
+        )
+        for query in queries:
+            with self.subTest(query=query):
+                self.assertEqual(self.call(query), REFUSED)
+                self.assertIn("Status: 405", self.headers)
+                self.assertIn("Allow: POST", self.headers)
+                self.assertEqual(self.leaf.read_text(), "mtu: 9216\n")
+        self.assertEqual(self.git("status", "--porcelain"), " M inventory/host_vars/leaf1.yaml\n")
+        self.assertEqual(self.git("rev-list", "--count", "HEAD"), "1\n")
+        self.assertEqual(self.playbook_calls(), [])
+
+    def test_the_last_action_parameter_decides(self):
+        # The backend acts on the last action= of the query string
+        self.assertEqual(self.call("action=read&file=inventory/host_vars/leaf1.yaml&action=git-reset"), REFUSED)
+        self.assertEqual(self.leaf.read_text(), "mtu: 9216\n")
+
+    def test_read_only_actions_stay_reachable_with_get(self):
+        queries = (
+            "action=list",
+            "action=read&file=inventory/host_vars/leaf1.yaml",
+            "action=git-status",
+            "action=git-log",
+            "action=git-diff",
+            "action=deploy-status&job=deploy-00000000-000000-1",
+            "action=grep&query=mtu",
+            "action=get-modified-files",
+            "action=get-modified-devices",
+            "action=get-jinja-variables",
+        )
+        for query in queries:
+            with self.subTest(query=query):
+                result = self.call(query)
+                self.assertNotIn("Status: 405", self.headers)
+                self.assertNotEqual(result, REFUSED)
+        self.assertTrue(self.call("action=read&file=inventory/host_vars/leaf1.yaml")["success"])
+
+    def test_post_needs_no_body(self):
+        self.assertEqual(self.post("action=git-reset"),
+                         {"success": True, "output": "All uncommitted changes have been discarded."})
+        self.assertEqual(self.leaf.read_text(), "mtu: 9000\n")
+
+        self.leaf.write_text("mtu: 9216\n")
+        self.assertEqual(self.post("action=git-reset-file&file=inventory/host_vars/leaf1.yaml"),
+                         {"success": True, "output": "File reset to last commit."})
+        self.assertEqual(self.post("action=delete&file=inventory/host_vars/leaf1.yaml"), {"success": True})
+        self.assertFalse(self.leaf.exists())
+
+    @unittest.skipUnless(shutil.which("setsid"), "setsid is required for detached jobs")
+    def test_post_deploy_takes_the_host_from_the_query_string_or_the_body(self):
+        for query, body in (("action=deploy&host=leaf1", b""),
+                            ("action=deploy", json.dumps({"host": "leaf2"}).encode())):
+            with self.subTest(query=query):
+                started = self.post(query, body=body)
+                self.assertTrue(started.get("started"), started)
+                # The detached job holds the config lock until the stub exits
+                deadline = time.monotonic() + 15
+                while not self.call("action=deploy-status&job=" + started["job_id"]).get("done"):
+                    self.assertLess(time.monotonic(), deadline, "deploy job did not finish")
+                    time.sleep(0.2)
+        self.assertEqual(self.playbook_calls(), [
+            "playbooks/deploy_switch_configs.yaml -l leaf1,localhost",
+            "playbooks/deploy_switch_configs.yaml -l leaf2,localhost",
+        ])
+
+
+if __name__ == "__main__":
+    unittest.main()

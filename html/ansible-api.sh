@@ -180,12 +180,48 @@ validate_path() {
         return 1
     fi
 
-    # Block system files
-    if [[ "$rel" =~ ^\.git(/|$) ]] || [[ "$rel" =~ ^\.vscode(/|$) ]] || [[ "$rel" =~ ^\.crossnote(/|$) ]] || [[ "$rel" =~ (^|/)__pycache__(/|$) ]]; then
+    # Block system files. .git in any capitalisation: a file system that
+    # ignores case opens the repository internals as .GIT too.
+    if [[ "$rel" =~ (^|/)\.[Gg][Ii][Tt](/|$) ]] || [[ "$rel" =~ ^\.vscode(/|$) ]] || [[ "$rel" =~ ^\.crossnote(/|$) ]] || [[ "$rel" =~ (^|/)__pycache__(/|$) ]]; then
         return 1
     fi
     
     return 0
+}
+
+# Translate an EDITOR_ROOT-relative path (what the page shows and sends) into
+# the ANSIBLE_DIR-relative path git expects. Fails when the path is outside
+# the Ansible repository. Only the directory is resolved: git tracks a symlink
+# under its own name, not under the name of its target.
+editor_to_repo_path() {
+    local path="$EDITOR_ROOT/$1" abs repo
+    case "${path##*/}" in
+        ""|.|..) abs=$(realpath -m "$path" 2>/dev/null) ;;
+        *) abs="$(realpath -m "${path%/*}" 2>/dev/null)/${path##*/}" ;;
+    esac
+    repo=$(realpath "$ANSIBLE_DIR" 2>/dev/null)
+    [[ -n "$abs" && -n "$repo" && "$abs" == "$repo"/* ]] || return 1
+    printf '%s\n' "${abs#"$repo"/}"
+}
+
+# Read paths (one per line, as git prints them) relative to the directory in
+# $1, ANSIBLE_DIR when it is not given, and print them as a JSON array of
+# EDITOR_ROOT-relative paths, the form the file tree uses. Files outside the
+# editor root are left out.
+repo_paths_to_editor_json() {
+    REPO_REAL="$(realpath "${1:-$ANSIBLE_DIR}" 2>/dev/null)" EDITOR_REAL="$(realpath "$EDITOR_ROOT" 2>/dev/null)" python3 -c '
+import json, os, sys
+repo = os.environ.get("REPO_REAL", "")
+root = os.environ.get("EDITOR_REAL", "") + "/"
+out = []
+for line in sys.stdin.buffer.read().decode("utf-8", errors="replace").splitlines():
+    name = line.strip()
+    if not name:
+        continue
+    full = repo + "/" + name
+    if full.startswith(root):
+        out.append(full[len(root):])
+print(json.dumps(out))'
 }
 
 # List editable files
@@ -281,9 +317,19 @@ read_file() {
 import hashlib, json, os
 with open(os.environ["FULL_PATH"], "rb") as fh:
     raw = fh.read()
+# A lossy decode would hand the editor replacement characters together with
+# the revision of the real bytes, and the next save would write them back.
+try:
+    text = raw.decode("utf-8")
+except UnicodeDecodeError:
+    print(json.dumps({
+        "success": False,
+        "error": "File is not valid UTF-8 text and cannot be opened in the editor (saving it would corrupt it)",
+    }))
+    raise SystemExit(0)
 print(json.dumps({
     "success": True,
-    "content": raw.decode("utf-8", errors="replace"),
+    "content": text,
     "revision": hashlib.sha256(raw).hexdigest(),
 }))
 ' 2>/dev/null)
@@ -343,6 +389,11 @@ create_only = bool(data.get("create_only", False))
 
 full_path = os.environ["FULL_PATH"]
 exists = os.path.isfile(full_path)
+# A directory is not an existing file, so it would pass create_only and an
+# empty expected_revision, and the final mv would drop the temp file into it.
+if os.path.isdir(full_path):
+    print(json.dumps({"status": "isdir"}))
+    sys.exit(0)
 current_revision = ""
 if exists:
     try:
@@ -420,6 +471,11 @@ print(json.dumps({
             json_response '{"success": false, "error": "Invalid expected_revision"}'
             return
             ;;
+        isdir)
+            rm -f "$tmp_file" 2>/dev/null
+            json_response '{"success": false, "error": "Path is a directory, not a file"}'
+            return
+            ;;
         nocontent|badjson)
             rm -f "$tmp_file" 2>/dev/null
             json_response '{"success": false, "error": "No content provided"}'
@@ -452,6 +508,7 @@ print(json.loads(os.environ["WRITE_JSON"]).get("revision", ""))
 # Delete file
 delete_file() {
     local file="$1"
+    local expected_revision="${2:-}"
     
     if ! validate_path "$file"; then
         json_response '{"success": false, "error": "Invalid file path"}'
@@ -465,9 +522,30 @@ delete_file() {
         return
     fi
 
+    if [ -n "$expected_revision" ] && [[ ! "$expected_revision" =~ ^[0-9a-f]{64}$ ]]; then
+        json_response '{"success": false, "error": "Invalid expected_revision"}'
+        return
+    fi
+
     # Working-tree mutation: must not overlap a running deploy/diff/generate.
     if ! acquire_deploy_lock; then
         return
+    fi
+
+    # Optional optimistic check (same revision as read/write), compared under
+    # the lock: a rename deletes the old file only if it is still the content
+    # that was copied to the new name.
+    if [ -n "$expected_revision" ]; then
+        local current_revision
+        current_revision=$(FULL_PATH="$full_path" python3 -c '
+import hashlib, os
+with open(os.environ["FULL_PATH"], "rb") as fh:
+    print(hashlib.sha256(fh.read()).hexdigest())
+' 2>/dev/null)
+        if [ "$current_revision" != "$expected_revision" ]; then
+            json_response '{"success": false, "conflict": true, "error": "File was modified on disk since it was opened. Reload to review external changes first."}'
+            return
+        fi
     fi
 
     rm -f "$full_path" 2>/dev/null
@@ -921,9 +999,34 @@ git_pull() {
         return
     fi
 
+    # A merge left unfinished by someone working in a shell is not ours to cancel.
+    local merge_in_progress=0
+    git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 && merge_in_progress=1
+
+    # Name the strategy and the committer: with neither configured, git refuses
+    # to pull once local and remote history diverge (after a rejected push).
     local output
-    output=$(git pull 2>&1)
+    output=$(git -c user.name="Ansible Editor" -c user.email="ansible-editor@nfa.local" pull --no-rebase --no-edit 2>&1)
     local exit_code=$?
+
+    if [ $exit_code -ne 0 ] && [ $merge_in_progress -eq 0 ] && \
+       git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+        # Unfinished merge: cancel it so no conflict markers stay in files
+        # that Ansible renders into switch configs.
+        local conflicted
+        conflicted=$(git -c core.quotePath=false diff --name-only --diff-filter=U 2>/dev/null)
+        if git merge --abort >/dev/null 2>&1; then
+            if [ -n "$conflicted" ]; then
+                # A plain "git pull" refuses diverged history unless told how
+                # to reconcile it, so the command to run names the strategy.
+                output="Pull stopped: local commits and remote changes modify the same lines in:"$'\n'"$conflicted"$'\n'"The merge was cancelled and no file was changed. Resolve it from a shell in the Ansible directory (git pull --no-rebase, fix the conflicts, git commit), then use Commit to push."
+            else
+                # No conflict: the merge commit itself failed (a commit hook,
+                # signing). git's own output says why.
+                output="$output"$'\n'"The merge was cancelled and no file was changed."
+            fi
+        fi
+    fi
 
     # Fix git permissions after pull
     fix_git_permissions
@@ -1003,6 +1106,19 @@ git_diff() {
 # Main
 parse_query
 
+# State-changing actions are POST only: a GET can be issued by an image, a link
+# or a prefetch in any page of this site and would run in the admin's session.
+case "$ACTION" in
+    write|delete|generate|diff|deploy|git-commit|git-pull|git-reset|git-reset-file)
+        if [ "$REQUEST_METHOD" != "POST" ]; then
+            echo "Status: 405 Method Not Allowed"
+            echo "Allow: POST"
+            json_response '{"success": false, "error": "POST required"}'
+            exit 0
+        fi
+        ;;
+esac
+
 # Large host lists overflow the URL length limit: diff/deploy/generate also
 # accept the same comma-joined list via a POST body of JSON {"host": "..."}.
 # The action stays in the query string, and a host query param still wins.
@@ -1057,7 +1173,8 @@ case "$ACTION" in
         write_file "$FILE"
         ;;
     delete)
-        delete_file "$FILE"
+        EXPECTED_REVISION=$(echo "$QUERY_STRING" | sed -n 's/.*expected_revision=\([^&]*\).*/\1/p')
+        delete_file "$FILE" "$EXPECTED_REVISION"
         ;;
     generate)
         run_generate "$HOST"
@@ -1095,22 +1212,62 @@ case "$ACTION" in
         # Working-tree mutation: must not overlap a running deploy/diff/generate.
         acquire_deploy_lock || exit 0
 
+        # A merge, rebase, cherry-pick or revert left unfinished in a shell
+        # has its result only in the index and the working tree. Resetting
+        # those keeps the operation open with HEAD's content, and the next
+        # Commit would conclude a merge without the other side's changes and
+        # push that.
+        git_dir=$(git rev-parse --git-dir 2>/dev/null)
+        unfinished=""
+        [ -e "$git_dir/MERGE_HEAD" ] && unfinished="merge"
+        [ -e "$git_dir/CHERRY_PICK_HEAD" ] && unfinished="cherry-pick"
+        [ -e "$git_dir/REVERT_HEAD" ] && unfinished="revert"
+        { [ -d "$git_dir/rebase-merge" ] || [ -d "$git_dir/rebase-apply" ]; } && unfinished="rebase"
+        [ -e "$git_dir/rebase-apply/applying" ] && unfinished="am"
+        if [ -n "$git_dir" ] && [ -n "$unfinished" ]; then
+            json_response "{\"success\": false, \"error\": \"A git $unfinished started outside the editor is still in progress in the Ansible directory. Finish it (git $unfinished --continue) or cancel it (git $unfinished --abort) from a shell, then reset.\"}"
+            exit 0
+        fi
+
         # Discard uncommitted changes only within the editor-managed subtree
         # (like git-commit staging), never the whole repo working tree.
         editor_rel=$(realpath -m --relative-to="$ANSIBLE_DIR" "$EDITOR_ROOT" 2>/dev/null)
         if [ -z "$editor_rel" ] || [ "$editor_rel" = "." ] || [[ "$editor_rel" == ..* ]]; then
             # EDITOR_ROOT is the repo root itself (or outside it): reset the repo tree.
-            output=$(git checkout -- . 2>&1)
-        else
-            output=$(git checkout -- "$editor_rel" 2>&1)
+            editor_rel="."
         fi
+        # Unstage first: "git checkout -- <path>" restores from the index, so
+        # staged edits, staged deletions and staged new files would survive it.
+        # With nothing tracked below the path there is nothing to restore, and
+        # checkout would fail on the pathspec.
+        output=$(git reset -q -- "$editor_rel" 2>&1) && \
+            { [ -z "$(git ls-files -- "$editor_rel" 2>/dev/null | head -n 1)" ] || output=$(git checkout -- "$editor_rel" 2>&1); }
         reset_code=$?
+        # Files that were never committed are kept (deleting them cannot be
+        # undone) and reported, so the result does not claim a clean tree.
+        untracked=$(git -c core.quotePath=false ls-files --others --exclude-standard -- "$editor_rel" 2>/dev/null)
         
         # Fix git permissions after reset
         fix_git_permissions
         
-        if [ $reset_code -eq 0 ]; then
+        if [ $reset_code -eq 0 ] && [ -z "$untracked" ]; then
             json_response '{"success": true, "output": "All uncommitted changes have been discarded."}'
+        elif [ $reset_code -eq 0 ]; then
+            reset_json=$(printf '%s\n' "$untracked" | repo_paths_to_editor_json | UNTRACKED="$untracked" python3 -c '
+import json, os, sys
+# An editor root that does not contain the repository has no tree path for
+# these files: fall back to the names git prints.
+files = json.load(sys.stdin) or os.environ["UNTRACKED"].splitlines()
+print(json.dumps({
+    "success": True,
+    "untracked": files,
+    "output": "Changes to committed files have been discarded.\n"
+              + str(len(files)) + " new file(s) that were never committed were kept:\n"
+              + "".join("  " + name + "\n" for name in files)
+              + "Delete them in the editor if they are not wanted.",
+}))' 2>/dev/null)
+            [ -n "$reset_json" ] || reset_json='{"success": true, "output": "Changes to committed files have been discarded. New files that were never committed were kept."}'
+            json_response "$reset_json"
         else
             # git stderr can be multi-line: encode it, never interpolate raw
             error_json=$(printf '%s' "Failed to reset: $output" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.buffer.read().decode("utf-8", errors="replace")))')
@@ -1126,13 +1283,17 @@ case "$ACTION" in
             exit 0
         fi
 
-        # Confine the reset target within EDITOR_ROOT (the path is repo-relative
-        # for git checkout): apply the editor path rules AND require the resolved
-        # repo path to sit under EDITOR_ROOT, rejecting traversal/.git internals.
-        RESET_REALPATH=$(realpath -m "$ANSIBLE_DIR/$FILE" 2>/dev/null)
-        EDITOR_REALPATH=$(realpath "$EDITOR_ROOT" 2>/dev/null)
-        if ! validate_path "$FILE" || [ -z "$RESET_REALPATH" ] || [ -z "$EDITOR_REALPATH" ] || \
-           { [ "$RESET_REALPATH" != "$EDITOR_REALPATH" ] && [[ "$RESET_REALPATH" != "$EDITOR_REALPATH"/* ]]; }; then
+        # The editor sends the path its file tree shows (EDITOR_ROOT-relative).
+        # A page without a file tree names the file relative to ANSIBLE_DIR and
+        # says so with base=ansible; express that in editor terms first.
+        if [[ "$QUERY_STRING" =~ (^|&)base=ansible(&|$) ]]; then
+            FILE=$(realpath -m -s --relative-to="$(realpath "$EDITOR_ROOT" 2>/dev/null)" "$(realpath "$ANSIBLE_DIR" 2>/dev/null)/$FILE" 2>/dev/null)
+        fi
+
+        # Confine the reset target within EDITOR_ROOT with the editor path
+        # rules that read and write use (traversal and .git internals are
+        # rejected).
+        if ! validate_path "$FILE"; then
             json_response '{"success": false, "error": "Invalid file path"}'
             exit 0
         fi
@@ -1140,13 +1301,25 @@ case "$ACTION" in
         cd "$ANSIBLE_DIR" || { json_response '{"success": false, "error": "Cannot access ansible directory"}'; exit 0; }
         ensure_safe_directory
 
+        # git needs the path relative to the repository, which is not the
+        # editor root in every layout.
+        if ! FILE=$(editor_to_repo_path "$FILE"); then
+            json_response '{"success": false, "error": "File is outside the Ansible repository"}'
+            exit 0
+        fi
+
         # Working-tree mutation: must not overlap a running deploy/diff/generate.
         acquire_deploy_lock || exit 0
 
-        # Check if file exists in git
-        if ! git ls-files --error-unmatch "$FILE" >/dev/null 2>&1; then
+        # The argument is one path, never a pathspec: globs and pathspec magic
+        # are taken literally, and it has to name exactly one tracked file (a
+        # directory would reset every file below it). -z: without it git
+        # prints a name with a double quote or a backslash in quoted form.
+        if [ "$(git --literal-pathspecs ls-files -z -- "$FILE" 2>/dev/null | tr '\0' '\n' | sort -u)" != "$FILE" ]; then
             # File not tracked, check if it's a new file
-            if [ -f "$FILE" ]; then
+            if [ -d "$FILE" ]; then
+                json_response '{"success": false, "error": "Not a file: only a single file can be reset"}'
+            elif [ -f "$FILE" ]; then
                 json_response '{"success": false, "error": "File is not tracked by git (new file)"}'
             else
                 json_response '{"success": false, "error": "File not found"}'
@@ -1155,7 +1328,7 @@ case "$ACTION" in
         fi
         
         # Reset single file
-        output=$(git checkout HEAD -- "$FILE" 2>&1)
+        output=$(git --literal-pathspecs checkout HEAD -- "$FILE" 2>&1)
         reset_code=$?
         
         # Fix git permissions after reset
@@ -1173,7 +1346,13 @@ case "$ACTION" in
         # Search in specified path (default: inventory) - like mgrep
         QUERY=$(echo "$QUERY_STRING" | sed -n 's/.*query=\([^&]*\).*/\1/p' | python3 -c "import sys, urllib.parse; print(urllib.parse.unquote(sys.stdin.read().strip()))")
         SEARCH_PATH=$(echo "$QUERY_STRING" | sed -n 's/.*path=\([^&]*\).*/\1/p' | python3 -c "import sys, urllib.parse; print(urllib.parse.unquote(sys.stdin.read().strip()))")
-        SEARCH_PATH="${SEARCH_PATH:-inventory}"
+        if [ -z "$SEARCH_PATH" ]; then
+            # Default: the Ansible inventory, wherever it sits under the editor root.
+            SEARCH_PATH="inventory"
+            if [ -n "$ANSIBLE_DIR" ] && [ "$ANSIBLE_DIR" != "NoNe" ]; then
+                SEARCH_PATH=$(realpath -m --relative-to="$EDITOR_ROOT" "$ANSIBLE_DIR/inventory" 2>/dev/null) || SEARCH_PATH="inventory"
+            fi
+        fi
 
         if [ -z "$QUERY" ]; then
             json_response '{"success": false, "error": "No search query provided"}'
@@ -1198,6 +1377,13 @@ case "$ACTION" in
             REL_SEARCH_PATH="${SEARCH_REALPATH#"$EDITOR_REALPATH"/}"
         fi
 
+        # grep reports a missing path on stderr only, which would read as
+        # "no matches".
+        if [ ! -e "$SEARCH_REALPATH" ]; then
+            json_response '{"success": false, "error": "Search path not found"}'
+            exit 0
+        fi
+
         # Run grep like mgrep and properly preserve ANSI escape sequences via Python
         export GREP_QUERY="$QUERY"
         export GREP_PATH="$REL_SEARCH_PATH"
@@ -1216,7 +1402,7 @@ query = os.environ.get('GREP_QUERY', '')
 path = os.environ.get('GREP_PATH', 'inventory')
 
 result = subprocess.run(
-    ['grep', '-rnIi', '--color=always', '--', query, path],
+    ['grep', '-rnIi', '--color=always', '--exclude-dir=.git', '--', query, path],
     capture_output=True,
     text=True
 )
@@ -1280,7 +1466,9 @@ PYEOF
         # non-ASCII paths raw instead of C-quoted (which broke the JSON below).
         modified=$(git -c core.quotePath=false diff --name-only 2>/dev/null || true)
         staged=$(git -c core.quotePath=false diff --cached --name-only 2>/dev/null || true)
-        untracked=$(git -c core.quotePath=false ls-files --others --exclude-standard 2>/dev/null || true)
+        # git diff names files from the top of the repository, which can be
+        # above ANSIBLE_DIR; --full-name makes ls-files do the same.
+        untracked=$(git -c core.quotePath=false ls-files --full-name --others --exclude-standard 2>/dev/null || true)
 
         # Combine all, make unique, filter hidden (printf: no backslash mangling)
         all_files=$(printf '%s\n%s\n%s\n' "${modified}" "${staged}" "${untracked}" | grep -v "^$" | grep -v "^\.git" | sort -u || true)
@@ -1289,8 +1477,9 @@ PYEOF
         if [ -z "$all_files" ]; then
             json_response '{"success": true, "modified_files": [], "count": 0}'
         else
-            files_json=$(echo "$all_files" | python3 -c 'import sys,json; print(json.dumps([l.strip() for l in sys.stdin.buffer.read().decode("utf-8", errors="replace").splitlines() if l.strip()]))')
-            count=$(echo "$all_files" | wc -l | tr -d ' ')
+            # git prints repository paths; the file tree marks editor paths.
+            files_json=$(echo "$all_files" | repo_paths_to_editor_json "$(git rev-parse --show-toplevel 2>/dev/null)")
+            count=$(printf '%s' "$files_json" | python3 -c 'import sys,json; print(len(json.load(sys.stdin)))')
             json_response "{\"success\": true, \"modified_files\": ${files_json}, \"count\": ${count}}"
         fi
         ;;

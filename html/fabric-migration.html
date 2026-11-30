@@ -2056,7 +2056,8 @@
             return await response.json();
         }
         if (hosts) params.append('host', hosts);
-        const response = await fetch(`/ansible-api?${params}`);
+        // generate/diff/deploy are refused over GET by the backend
+        const response = await fetch(`/ansible-api?${params}`, { method: 'POST' });
         return await response.json();
     }
 

@@ -2437,7 +2437,8 @@
         // Ansible API call
         async function ansibleApiCall(action, params = {}) {
             const queryParams = new URLSearchParams({ action, ...params });
-            const response = await fetch(`/ansible-api?${queryParams}`);
+            // generate/diff/deploy are refused over GET by the backend
+            const response = await fetch(`/ansible-api?${queryParams}`, { method: 'POST' });
             return await response.json();
         }
         
@@ -2638,8 +2639,10 @@
                     setStatus('Resetting...');
                     
                     try {
+                        // base=ansible: this page has no file tree, so the path
+                        // is relative to the Ansible directory, not the editor root
                         const file = `inventory/host_vars/${host}.yaml`;
-                        const result = await fetch(`/ansible-api.sh?action=git-reset-file&file=${encodeURIComponent(file)}`);
+                        const result = await fetch(`/ansible-api.sh?action=git-reset-file&base=ansible&file=${encodeURIComponent(file)}`, { method: 'POST' });
                         const data = await result.json();
                         
                         if (data.success) {

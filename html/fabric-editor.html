@@ -503,6 +503,15 @@
         #markdown-preview th {
             background: #2d2d2d;
         }
+        #markdown-preview .markdown-preview-note {
+            margin: 0 0 16px;
+            padding: 8px 12px;
+            border: 1px solid #5a4a1a;
+            border-radius: 4px;
+            background: #3a3220;
+            color: #e2c08d;
+            font-size: 12px;
+        }
         
         .no-file-open {
             flex: 1;
@@ -975,6 +984,11 @@
         body.light-theme #markdown-preview {
             background: #ffffff;
             color: #333;
+        }
+        body.light-theme #markdown-preview .markdown-preview-note {
+            background: #fff8e1;
+            border-color: #f0d58c;
+            color: #7a5d00;
         }
         
         body.light-theme .help-modal {
@@ -2205,8 +2219,11 @@
                 });
                 return response.json();
             }
+            // The backend refuses state-changing actions over GET; their
+            // parameters stay in the query string and no body is needed.
+            const postOnly = ['delete', 'generate', 'diff', 'deploy', 'git-pull', 'git-reset', 'git-reset-file'];
             const response = await fetch('/ansible-api?' + new URLSearchParams({ action, ...data }), {
-                method: data.content !== undefined ? 'POST' : 'GET',
+                method: data.content !== undefined || postOnly.includes(action) ? 'POST' : 'GET',
                 headers: data.content !== undefined ? { 'Content-Type': 'application/json' } : {},
                 body: data.content !== undefined ? JSON.stringify({ content: data.content }) : undefined
             });
@@ -2924,6 +2941,7 @@
             const file = state.files[path];
             
             // If file is modified, ask for confirmation (dark modal)
+            const discardEdits = file.modified;
             if (file.modified) {
                 const confirmed = await confirmAsync('Unsaved Changes', 'File has unsaved changes.<br><br>Reload and discard changes?');
                 if (!confirmed) return;
@@ -2937,7 +2955,9 @@
                     const newContent = result.content;
                     const newRevision = typeof result.revision === 'string' ? result.revision : '';
                     
-                    if (oldContent !== newContent) {
+                    // A confirmed discard replaces the buffer even when the
+                    // file on disk is the same as when the tab was opened.
+                    if (discardEdits || oldContent !== newContent) {
                         // Update file state
                         state.files[path] = {
                             content: newContent,
@@ -3297,6 +3317,99 @@
             return html;
         }
         
+        // Markdown files come from the repository (Git Pull, other admins) and
+        // may carry raw HTML. The preview renders only what is listed here.
+        const PREVIEW_ALLOWED_ATTRS = {
+            A: ['href', 'title'],
+            IMG: ['src', 'alt', 'title', 'width', 'height'],
+            CODE: ['class'],
+            OL: ['start'],
+            DETAILS: ['open'],
+            INPUT: ['type', 'checked', 'disabled'],
+            TD: ['align', 'colspan', 'rowspan'],
+            TH: ['align', 'colspan', 'rowspan'],
+            P: ['align'],
+            DIV: ['align'],
+            H1: ['id', 'align'], H2: ['id', 'align'], H3: ['id', 'align'],
+            H4: ['id', 'align'], H5: ['id', 'align'], H6: ['id', 'align']
+        };
+        const PREVIEW_ALLOWED_TAGS = new Set(Object.keys(PREVIEW_ALLOWED_ATTRS).concat([
+            'B', 'BLOCKQUOTE', 'BR', 'DD', 'DEL', 'DL', 'DT', 'EM', 'HR', 'I', 'KBD', 'LI', 'PRE', 'S',
+            'SPAN', 'STRONG', 'SUB', 'SUMMARY', 'SUP', 'TABLE', 'TBODY', 'TFOOT', 'THEAD', 'TR', 'U', 'UL'
+        ]));
+
+        // A link or image in the preview is requested with the admin's session.
+        // Relative and same-host URLs are refused without exception: the
+        // browser would send them to this NFA server, where a plain GET can
+        // start an action.
+        function previewUrlAllowed(tag, value, pageUrl) {
+            if (tag === 'A' && value.charAt(0) === '#') return true;
+            if (tag === 'IMG' && /^data:image\/(png|gif|jpeg|webp);base64,/i.test(value)) return true;
+            let url, page;
+            try {
+                url = new URL(value, pageUrl);
+                page = new URL(pageUrl);
+            } catch (e) {
+                return false;
+            }
+            if (tag === 'A' && url.protocol === 'mailto:') return true;
+            if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+            return url.hostname !== page.hostname;
+        }
+
+        // Remove everything that is not allowed from a parsed, still inert
+        // tree. Returns how many elements, links, images and event handlers
+        // were removed.
+        function sanitizePreviewTree(root, pageUrl) {
+            let removed = 0;
+            Array.from(root.querySelectorAll('*')).forEach(el => {
+                if (!root.contains(el)) return;
+                const tag = el.tagName;
+                if (el.namespaceURI !== 'http://www.w3.org/1999/xhtml' || !PREVIEW_ALLOWED_TAGS.has(tag) ||
+                    (tag === 'INPUT' && el.getAttribute('type') !== 'checkbox')) {
+                    el.remove();
+                    removed++;
+                    return;
+                }
+                const allowed = PREVIEW_ALLOWED_ATTRS[tag] || [];
+                Array.from(el.attributes).forEach(attr => {
+                    const name = attr.name;
+                    let keep = allowed.includes(name);
+                    if (keep && (name === 'href' || name === 'src')) keep = previewUrlAllowed(tag, attr.value, pageUrl);
+                    if (keep && name === 'class') keep = /^language-\S+$/.test(attr.value);
+                    if (!keep) {
+                        el.removeAttribute(name);
+                        if (name === 'href' || name === 'src' || name.indexOf('on') === 0) removed++;
+                    }
+                });
+                if (tag === 'INPUT') el.setAttribute('disabled', '');
+            });
+            return removed;
+        }
+
+        // Parse the HTML in a <template> (nothing loads or runs there), clean
+        // it, and move the nodes themselves into the page: serialising the
+        // clean tree and parsing it again could bring removed markup back.
+        function setPreviewHtml(preview, html, quiet) {
+            const holder = document.createElement('template');
+            let removed;
+            try {
+                holder.innerHTML = html;
+                removed = sanitizePreviewTree(holder.content, location.href);
+            } catch (e) {
+                preview.textContent = 'Preview unavailable: this file contains HTML that could not be checked. Use the MD button to switch to the editor view.';
+                return;
+            }
+            preview.textContent = '';
+            preview.appendChild(holder.content);
+            if (removed && !quiet) {
+                const note = document.createElement('div');
+                note.className = 'markdown-preview-note';
+                note.textContent = 'Preview: ' + removed + ' item(s) in this file are not shown. Scripts, event handlers, embedded content, and links or images that are relative or point at this NFA server are removed from the preview. The file itself is unchanged.';
+                preview.insertBefore(note, preview.firstChild);
+            }
+        }
+
         function updateMarkdownPreview() {
             const preview = document.getElementById('markdown-preview');
             if (!preview.classList.contains('visible')) return;
@@ -3304,7 +3417,7 @@
             const content = state.editor ? state.editor.getValue() : '';
             if (typeof marked !== 'undefined') {
                 // Parse markdown directly (no preprocessing)
-                preview.innerHTML = marked.parse(content);
+                setPreviewHtml(preview, marked.parse(content));
                 
                 // Double-check: Remove any remaining inline styles
                 preview.querySelectorAll('[style]').forEach(el => {
@@ -3326,7 +3439,9 @@
                     codeBlock.textContent = '\u200B' + plainText;
                 });
             } else {
-                preview.innerHTML = simpleMarkdown(content);
+                // Quiet: the fallback's own Copy buttons and file links are
+                // removed as well and would be counted in the notice.
+                setPreviewHtml(preview, simpleMarkdown(content), true);
             }
         }
         
@@ -3342,14 +3457,18 @@
             
             showLoading(true, 'Saving...');
             try {
-                const file = state.files[state.currentFile];
-                const payload = { content: file.content };
+                // The user can keep typing or switch tabs while the request is
+                // in flight: remember which file and which content were sent.
+                const path = state.currentFile;
+                const file = state.files[path];
+                const sentContent = file.content;
+                const payload = { content: sentContent };
                 if (file.isNew) {
                     payload.create_only = true;
                 } else if (typeof file.revision === 'string') {
                     payload.expected_revision = file.revision;
                 }
-                const result = await fetch('/ansible-api?action=write&file=' + encodeURIComponent(state.currentFile), {
+                const result = await fetch('/ansible-api?action=write&file=' + encodeURIComponent(path), {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload)
@@ -3357,13 +3476,17 @@
                 
                 if (result.success) {
                     const wasNewFile = !!file.isNew || !file.originalContent;
-                    file.originalContent = file.content;
+                    file.originalContent = sentContent;
                     if (typeof result.revision === 'string') {
                         file.revision = result.revision;
                     }
                     file.isNew = false;
-                    file.modified = false;
-                    showOutput('Saved: ' + state.currentFile, 'success');
+                    file.modified = file.content !== sentContent;
+                    if (file.modified) {
+                        showOutput('Saved: ' + path + ' (changes typed while saving are not saved yet - save again)', 'info');
+                    } else {
+                        showOutput('Saved: ' + path, 'success');
+                    }
                     updateUI();
                     
                     // Refresh file tree if this was a new file
@@ -3402,7 +3525,8 @@
             
             for (const [path, file] of modifiedFiles) {
                 try {
-                    const payload = { content: file.content };
+                    const sentContent = file.content;
+                    const payload = { content: sentContent };
                     if (file.isNew) {
                         payload.create_only = true;
                     } else if (typeof file.revision === 'string') {
@@ -3415,12 +3539,13 @@
                     }).then(r => r.json());
                     
                     if (result.success) {
-                        file.originalContent = file.content;
+                        file.originalContent = sentContent;
                         if (typeof result.revision === 'string') {
                             file.revision = result.revision;
                         }
                         file.isNew = false;
-                        file.modified = false;
+                        // Stays dirty when the buffer changed during the request
+                        file.modified = file.content !== sentContent;
                         saved++;
                     } else if (result.conflict) {
                         conflicts.push(path);
@@ -3960,8 +4085,29 @@
             
             const newPath = folder ? folder + '/' + newName : newName;
             
+            // A tab that was never saved has no file on disk to check or delete
+            const oldFile = state.files[oldPath];
+            const oldOnDisk = !!oldFile && !oldFile.isNew;
+            const oldRevision = oldOnDisk && typeof oldFile.revision === 'string' ? oldFile.revision : '';
+
             showLoading(true, 'Renaming file...');
             try {
+                // The old file is deleted below. If it changed on disk after
+                // this tab loaded it, that change exists nowhere else.
+                if (oldOnDisk && oldRevision) {
+                    const check = await apiCall('read', { file: oldPath });
+                    if (!check.success) {
+                        showOutput('Rename cancelled: could not re-read ' + oldName + ': ' + check.error, 'error');
+                        showLoading(false);
+                        return;
+                    }
+                    if (check.revision !== oldRevision) {
+                        showOutput('Rename cancelled: ' + oldName + ' was changed on disk since it was opened. Double-click the tab to reload it, then rename again.', 'error');
+                        showLoading(false);
+                        return;
+                    }
+                }
+
                 // Save content to new path
                 const saveResult = await fetch('/ansible-api?action=write&file=' + encodeURIComponent(newPath), {
                     method: 'POST',
@@ -3978,10 +4124,15 @@
                     return;
                 }
                 
-                // Delete old file
-                const deleteResult = await apiCall('delete', { file: oldPath });
-                if (!deleteResult.success) {
-                    showOutput('Warning: new file created but old file not deleted', 'error');
+                // Delete old file, only if it is still the content that was copied
+                let deleteError = '';
+                if (oldOnDisk) {
+                    const deleteArgs = { file: oldPath };
+                    if (oldRevision) deleteArgs.expected_revision = oldRevision;
+                    const deleteResult = await apiCall('delete', deleteArgs);
+                    if (!deleteResult.success) {
+                        deleteError = deleteResult.error || 'Failed to delete file';
+                    }
                 }
                 
                 // Update state
@@ -4001,7 +4152,11 @@
                 state.editor.setValue(state.files[newPath].content);
                 updateUI();
                 
-                showOutput('Renamed: ' + oldName + ' → ' + newName, 'success');
+                if (deleteError) {
+                    showOutput('Copied to ' + newName + ', but ' + oldName + ' was NOT deleted: ' + deleteError + ' Both files now exist.', 'error');
+                } else {
+                    showOutput('Renamed: ' + oldName + ' → ' + newName, 'success');
+                }
             } catch (e) {
                 showOutput('Error: ' + e.message, 'error');
             }
@@ -4012,7 +4167,7 @@
             if (!state.currentFile) return;
             
             const file = state.files[state.currentFile];
-            const isNewFile = file && !file.originalContent;
+            const isNewFile = !!(file && file.isNew);
             
             // If file was never saved, just remove from state
             if (isNewFile) {
@@ -4144,7 +4299,7 @@
             
             showLoading(true, 'Searching in inventory...');
             try {
-                const response = await fetch('/ansible-api?action=grep&query=' + encodeURIComponent(query.trim()) + '&path=inventory');
+                const response = await fetch('/ansible-api?action=grep&query=' + encodeURIComponent(query.trim()));
                 const result = await response.json();
                 
                 if (result.success) {
@@ -4197,19 +4352,24 @@
         async function gitReset() {
             showConfirmModal(
                 'Reset All Changes',
-                'Are you sure you want to discard <strong>ALL uncommitted changes</strong>?<br><br>This action cannot be undone!',
+                'Discard <strong>ALL uncommitted changes</strong> to committed files?<br><br>New files that were never committed are kept and listed afterwards.<br><br>This action cannot be undone!',
                 async () => {
                     showLoading(true, 'Resetting changes...');
                     try {
                         const result = await apiCall('git-reset');
-                        showOutput(result.output || result.error, result.success ? '' : 'error');
                         if (result.success) {
-                            // Refresh git modified status immediately
-                            loadGitModifiedFiles();
+                            // Restored files reappear in the tree (this also
+                            // refreshes the git modified status)
+                            await loadFileTree();
                             // Reload current file to show reverted content
                             if (state.currentFile) {
                                 await reloadFile(state.currentFile);
                             }
+                            // Shown last: the reload prints its own message,
+                            // which would replace the list of kept files
+                            showOutput(result.output, result.untracked && result.untracked.length ? 'info' : '');
+                        } else {
+                            showOutput(result.output || result.error, 'error');
                         }
                     } catch (e) {
                         showOutput('Error: ' + e.message, 'error');

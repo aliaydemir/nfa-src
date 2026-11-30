@@ -1416,6 +1416,55 @@
             return 'N/A';
         }
         
+        // Which side of an MLAG / EVPN-MH pair this switch is on, by the rule
+        // of roles/nvue_yaml/templates/svi_ports.j2: vrr_ip wins, then
+        // mlag.priority (1000 even, 2000 odd), then evpn_mh.df_preference
+        // (40000 even, 10000 odd). hint is set when a selector is present but
+        // has a value the template refuses.
+        function resolveSviPairSide(config) {
+            const c = config || {};
+            if (c.vrr_ip !== undefined && c.vrr_ip !== null) {
+                if (c.vrr_ip === 'even' || c.vrr_ip === 'odd') return { side: c.vrr_ip, hint: null };
+                return { side: null, hint: `vrr_ip is '${c.vrr_ip}', expected 'even' or 'odd'` };
+            }
+            const priority = c.mlag ? c.mlag.priority : undefined;
+            if (priority !== undefined && priority !== null) {
+                if (priority === 1000) return { side: 'even', hint: null };
+                if (priority === 2000) return { side: 'odd', hint: null };
+                return { side: null, hint: `mlag.priority ${priority} is neither 1000 (even_ip) nor 2000 (odd_ip); set vrr_ip: even|odd` };
+            }
+            const dfPreference = c.evpn_mh ? c.evpn_mh.df_preference : undefined;
+            if (dfPreference !== undefined && dfPreference !== null) {
+                if (dfPreference === 40000) return { side: 'even', hint: null };
+                if (dfPreference === 10000) return { side: 'odd', hint: null };
+                return { side: null, hint: `evpn_mh.df_preference ${dfPreference} is neither 40000 (even_ip) nor 10000 (odd_ip); set vrr_ip: even|odd` };
+            }
+            return { side: null, hint: null };
+        }
+
+        // The IPv4 address svi_ports.j2 renders on this switch for a VLAN:
+        // { ip, error }. Both are null when the VLAN has no IPv4 key at all;
+        // error is set when the template fails the render. With suffix '6'
+        // the same rule gives the IPv6 address (ip6 / even_ip6 / odd_ip6).
+        function resolveSviAddress(config, vlan, suffix = '') {
+            const c = config || {};
+            const v = vlan || {};
+            const set = key => v[key] !== undefined && v[key] !== null && v[key] !== '';
+            const has = key => set(key + suffix);
+            const names = ['ip', 'vrr_vip', 'even_ip', 'odd_ip'];
+            // IPv6 is rendered only with ipv6: true, and then the template
+            // requires an IPv6 address on every VLAN that has an SVI at all
+            const rendered = suffix ? !!v.ipv6 && names.some(key => set(key) || has(key)) : names.some(has);
+            if (!rendered) return { ip: null, error: null };
+            const pair = resolveSviPairSide(c);
+            if (has('even_ip') && has('odd_ip') && (pair.side || pair.hint)) {
+                if (!pair.side) return { ip: null, error: pair.hint };
+                return { ip: v[(pair.side === 'even' ? 'even_ip' : 'odd_ip') + suffix], error: null };
+            }
+            if (c.mlag === undefined && c.evpn_mh === undefined && has('ip')) return { ip: v['ip' + suffix], error: null };
+            return { ip: null, error: `no ${suffix ? 'IPv6 ' : ''}address matches this host - check mlag / evpn_mh / vrr_ip against ip${suffix} / even_ip${suffix} / odd_ip${suffix}` };
+        }
+
         // Render device dashboard
         function renderDeviceDashboard(data) {
             const config = data.config;
@@ -1429,9 +1478,12 @@
             
             // Check if config is empty (no host_vars file)
             const hasConfig = config && Object.keys(config).length > 0;
+            const hostVarsWarning = data.host_vars_warning
+                ? `<div class="host-vars-warning" style="margin-bottom: 16px; padding: 10px 14px; border: 1px solid #b8860b; border-radius: 4px; background: rgba(184, 134, 11, 0.12); color: #e6c36a;"><strong>Warning:</strong> ${escapeHtml(data.host_vars_warning)}</div>`
+                : '';
             
             if (!hasConfig) {
-                document.getElementById('content-area').innerHTML = `
+                document.getElementById('content-area').innerHTML = hostVarsWarning + `
                     <div class="welcome-screen">
                         <svg viewBox="0 0 24 24" fill="#808080" style="opacity: 0.5;">
                             <path d="M20 5H4c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 12H4V7h16v10z"/>
@@ -1510,7 +1562,7 @@
             // Check if device has a "default" VRF defined
             const hasDefaultVrf = config.vrfs && config.vrfs['default'];
             
-            let html = '';
+            let html = hostVarsWarning;
             
             // Overview Section
             html += `
@@ -1718,15 +1770,6 @@
             // SVI / Gateway IPs Section - show IP info for used VLANs
             const usedVlanProfiles = (config.vlan_templates || []).filter(v => vlanProfiles[v]);
             if (usedVlanProfiles.length > 0) {
-                    // Determine if this is an odd or even switch based on lo_ip or hostname
-                    let isOddSwitch = false;
-                    if (config.lo_ip) {
-                        const lastOctet = config.lo_ip.split('.')[3]?.split('/')[0];
-                        if (lastOctet) {
-                            isOddSwitch = parseInt(lastOctet) % 2 === 1;
-                        }
-                    }
-                    
                     html += `
                         <div class="dashboard-section">
                             <div class="section-header">
@@ -1755,18 +1798,23 @@
                     for (const templateName of usedVlanProfiles) {
                         const vp = vlanProfiles[templateName];
                         const vrrVip = vp.vrr_vip || null;
-                        let switchIp = null;
-                        
-                        if (vp.vrr_enabled) {
-                            // VRR enabled - use even_ip or odd_ip based on switch
-                            switchIp = isOddSwitch ? (vp.odd_ip || null) : (vp.even_ip || null);
-                        } else {
-                            // VRR disabled - use regular ip
-                            switchIp = vp.ip || null;
-                        }
+                        // The address the role renders on this switch
+                        const sviAddress = resolveSviAddress(config, vp);
+                        const switchIp = sviAddress.ip;
+                        const sviError = sviAddress.error;
+                        // IPv6 of the same VLAN (the first of the profile); its
+                        // keys are only in the raw vlans data. An SVI with only
+                        // IPv6 addresses is routed, not L2 Only.
+                        const firstVlanId = Object.keys(vp.vlans || {}).map(Number).sort((a, b) => a - b)[0];
+                        const firstVlan = (vp.vlans || {})[firstVlanId] || {};
+                        const sviAddress6 = resolveSviAddress(config, firstVlan, '6');
+                        const vrrVip6 = (firstVlan.ipv6 && firstVlan.vrr_vip6) || null;
+                        const vrrVip6Cell = vrrVip6 ? `<span class="badge badge-orange" style="word-break: break-all;">${escapeHtml(vrrVip6)}</span>` : '';
+                        const switchIp6Cell = sviAddress6.ip ? `<span class="badge badge-blue" style="word-break: break-all;">${escapeHtml(sviAddress6.ip)}</span>`
+                            : (sviAddress6.error ? `<span class="badge badge-red" title="${escapeHtml('Generate fails for this device: ' + sviAddress6.error)}">unresolved</span>` : '');
                         
                         // Check if this is L2-only (no IP addresses at all)
-                        const isL2Only = !vrrVip && !switchIp;
+                        const isL2Only = !vrrVip && !switchIp && !sviError && !vrrVip6Cell && !switchIp6Cell;
                         
                         // VRF display - show "L2 Only" badge for L2-only VLANs
                         const vrfDisplay = isL2Only ? 'L2 Only' : (vp.vrf || 'default');
@@ -1794,8 +1842,8 @@
                             <tr>
                                 <td><span class="badge badge-green">${escapeHtml(templateName)}</span></td>
                                 <td>${escapeHtml(vlanIdDisplay)}</td>
-                                <td>${vrrVip ? `<span class="badge badge-orange">${escapeHtml(vrrVip)}</span>` : '-'}</td>
-                                <td>${switchIp ? `<span class="badge badge-blue">${escapeHtml(switchIp)}</span>` : '-'}</td>
+                                <td>${vrrVip ? `<span class="badge badge-orange">${escapeHtml(vrrVip)}</span>` : (vrrVip6Cell ? '' : '-')} ${vrrVip6Cell}</td>
+                                <td>${switchIp ? `<span class="badge badge-blue">${escapeHtml(switchIp)}</span>` : (sviError ? `<span class="badge badge-red" title="${escapeHtml('Generate fails for this device: ' + sviError)}">unresolved</span>` : (switchIp6Cell ? '' : '-'))} ${switchIp6Cell}</td>
                                 <td><span class="badge ${vrfBadgeClass}">${escapeHtml(vrfDisplay)}</span></td>
                                 <td>${escapeHtml(descDisplay)}</td>
                                 <td>${escapeHtml(l2vniDisplay)}</td>
@@ -1846,12 +1894,13 @@
                     for (let idx = 0; idx < dhcpRelays.length; idx++) {
                         const relay = dhcpRelays[idx];
                         const vrfBadgeClass = getVrfBadgeClass(relay.vrf);
+                        const relaySummary = dhcpRelaySummary(relay);
                         html += `
                             <tr>
                                 <td><span class="badge ${vrfBadgeClass}">${escapeHtml(relay.vrf)}</span></td>
-                                <td>${escapeHtml(relay.interfaces?.join(', ') || '-')}</td>
-                                <td>${escapeHtml(relay.servers?.join(', ') || '-')}</td>
-                                <td>${escapeHtml(relay.upstream?.join(', ') || '-')}</td>
+                                <td>${escapeHtml(relaySummary.interfaces.join(', ') || '-')}</td>
+                                <td>${escapeHtml(relaySummary.servers.join(', ') || '-')}</td>
+                                <td>${escapeHtml(relaySummary.upstream.join(', ') || '-')}</td>
                                 <td style="text-align: right;">
                                     <div style="display: flex; gap: 6px; justify-content: flex-end;">
                                         <button class="btn-icon btn-icon-edit" onclick="editDhcpRelay(${idx})" title="Edit">
@@ -2146,7 +2195,8 @@
                         
                         const displayProfile = profile || '-';
                         const displayVrf = vrf || (hasDefaultVrf ? 'default' : null);
-                        const ipAddr = cfg.ip || '-';
+                        // A routed port has an IPv4 address (ip), an IPv6 one (ipv6) or both
+                        const ipAddrs = [cfg.ip, cfg.ipv6].filter(Boolean);
                         const description = cfg.description || (bondInfo?.description) || '-';
                         
                         // Format VLAN(s) display based on profile mode
@@ -2171,7 +2221,7 @@
                             <tr>
                                 <td>${escapeHtml(ifName)}</td>
                                 <td>${bondInfo ? `<span class="badge badge-orange">${escapeHtml(bondInfo.bondName)}</span>` : '-'}</td>
-                                <td>${ipAddr !== '-' ? `<span class="badge badge-blue">${escapeHtml(ipAddr)}</span>` : '-'}</td>
+                                <td>${ipAddrs.length ? ipAddrs.map(addr => `<span class="badge badge-blue">${escapeHtml(addr)}</span>`).join(' ') : '-'}</td>
                                 <td>${escapeHtml(displayProfile)}</td>
                                 <td>${vlanDisplay}</td>
                                 <td>${nativeDisplay}</td>
@@ -2215,7 +2265,7 @@
                                         <th>Native</th>
                                         <th>VRF</th>
                                         <th>ESI</th>
-                                        <th>LACP Mode</th>
+                                        <th>Bond Mode</th>
                                         <th>LACP Bypass</th>
                                         <th>Description</th>
                                         <th style="width: 60px; text-align: right;">Actions</th>
@@ -2233,12 +2283,14 @@
                     const displayVrf = vrf || (vlan ? 'default' : null);
                     const members = cfg.bond_members?.join(', ') || '-';
                     const esi = cfg.evpn_mh_id ? `ES-${cfg.evpn_mh_id}` : '-';
-                    // Protocol mode lives under 'mode' (sferical template key);
-                    // legacy files may still carry 'bond_mode: static'. The
-                    // active/passive checkbox is stored separately in bond_mode.
-                    const isStatic = cfg.mode === 'static' || cfg.bond_mode === 'static';
-                    const isActive = !isStatic && cfg.bond_mode === 'active';
-                    const lacpMode = isStatic ? 'STATIC' : (isActive ? 'ACTIVE' : 'PASSIVE');
+                    // bonding_ports.j2 renders 'mode: static' only for mode == "static"
+                    // and 'mode: lacp' otherwise; it never reads bond_mode, and NVUE
+                    // has no LACP active/passive setting.
+                    const isStatic = cfg.mode === 'static';
+                    const lacpMode = isStatic ? 'STATIC' : 'LACP';
+                    const bondModeTitle = cfg.bond_mode !== undefined && cfg.bond_mode !== null
+                        ? `host_vars has bond_mode: ${cfg.bond_mode}, which the role does not read; it renders mode: ${isStatic ? 'static' : 'lacp'}`
+                        : '';
                     const lacpBypass = cfg.lacp_bypass ? true : false;
                     
                     // Format VLAN(s) display based on mode
@@ -2265,7 +2317,7 @@
                             <td>${nativeDisplay}</td>
                             <td>${displayVrf ? `<span class="badge badge-blue">${escapeHtml(displayVrf)}</span>` : '-'}</td>
                             <td>${esi !== '-' ? `<span class="badge badge-orange">${escapeHtml(esi)}</span>` : '-'}</td>
-                            <td><span class="badge ${isStatic ? 'badge-blue' : (isActive ? 'badge-green' : 'badge-orange')}">${lacpMode}</span></td>
+                            <td><span class="badge ${isStatic ? 'badge-blue' : 'badge-green'}" title="${escapeHtml(bondModeTitle)}">${lacpMode}</span></td>
                             <td>${lacpBypass ? '<span class="badge badge-green">Yes</span>' : '<span class="badge badge-red">No</span>'}</td>
                             <td>${escapeHtml(cfg.description || '-')}</td>
                             <td style="text-align: right;">
@@ -2788,7 +2840,7 @@
             // Confirm deployment with custom modal
             showConfirm(
                 'Confirm Deploy',
-                `Are you sure you want to deploy configuration to <strong>${host}</strong>?<br><br>This will apply changes to the live network device.`,
+                `Are you sure you want to deploy configuration to <strong>${escapeHtml(host)}</strong>?<br><br>This will apply changes to the live network device.`,
                 () => executeDeployment(host)
             );
         }
@@ -3008,15 +3060,15 @@
                 
                 if (result.success) {
                     showOutputModal('VLAN Removed',
-                        `<div style="color: #76b900; margin-bottom: 15px;">✓ "${profileName}" removed from ${selectedDevice}</div>` +
+                        `<div style="color: #76b900; margin-bottom: 15px;">✓ "${escapeHtml(profileName)}" removed from ${escapeHtml(selectedDevice)}</div>` +
                         `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`,
                         'success', true);
                     selectDevice(selectedDevice);
                 } else {
-                    showAlert('Error: ' + result.error);
+                    showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));
                 }
             } catch (e) {
-                showAlert('Failed to unassign VLAN: ' + e.message);
+                showAlert('Failed to unassign VLAN: ' + escapeHtml(e.message));
             }
         }
         
@@ -3508,9 +3560,9 @@
                 if (result.success) {
                     closeAssignVlanModal();
                     showOutputModal('VLANs Assigned',
-                        `<div style="color: #76b900; margin-bottom: 15px;">✓ ${vlansToAssign.length} VLAN(s) assigned to ${selectedDevice}!</div>` +
+                        `<div style="color: #76b900; margin-bottom: 15px;">✓ ${vlansToAssign.length} VLAN(s) assigned to ${escapeHtml(selectedDevice)}!</div>` +
                         `<div style="color: #ccc;">` +
-                        `<p>Assigned: ${vlansToAssign.join(', ')}</p>` +
+                        `<p>Assigned: ${vlansToAssign.map(v => escapeHtml(v)).join(', ')}</p>` +
                         `<p style="margin-top: 15px; color: #888;">Run <strong>Deploy</strong> to apply changes.</p>` +
                         `</div>`,
                         'success', true);
@@ -3518,10 +3570,10 @@
                     // Refresh device view
                     selectDevice(selectedDevice);
                 } else {
-                    showAlert('Error: ' + result.error);
+                    showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));
                 }
             } catch (e) {
-                showAlert('Failed to assign VLANs: ' + e.message);
+                showAlert('Failed to assign VLANs: ' + escapeHtml(e.message));
             } finally {
                 assignBtn.disabled = false;
                 assignBtn.textContent = 'Assign Selected';
@@ -3548,10 +3600,10 @@
                 if (result.success) {
                     closeDeleteModal();
                     showOutputModal('VLAN Deleted', 
-                        `<div style="color: #76b900; margin-bottom: 15px;">✓ VLAN profile "${profileName}" deleted successfully!</div>` +
+                        `<div style="color: #76b900; margin-bottom: 15px;">✓ VLAN profile "${escapeHtml(profileName)}" deleted successfully!</div>` +
                         `<div style="color: #ccc;">` +
                         `<p>Removed from: vlan_profiles.yaml</p>` +
-                        (result.port_profile_deleted ? `<p>Port profile also removed: ${result.port_profile}</p>` : '') +
+                        (result.port_profile_deleted ? `<p>Port profile also removed: ${escapeHtml(result.port_profile)}</p>` : '') +
                         `<p style="margin-top: 15px; color: #888;">Run <strong>Deploy</strong> to apply changes.</p>` +
                         `</div>`,
                         'success', true);
@@ -3561,10 +3613,10 @@
                         selectDevice(selectedDevice);
                     }
                 } else {
-                    showAlert('Error: ' + result.error);
+                    showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));
                 }
             } catch (e) {
-                showAlert('Failed to delete VLAN: ' + e.message);
+                showAlert('Failed to delete VLAN: ' + escapeHtml(e.message));
             } finally {
                 deleteBtn.disabled = false;
                 deleteBtn.textContent = 'Delete';
@@ -4411,6 +4463,10 @@
         
         // ==================== CREATE BOND ====================
         
+        // bonding_ports.j2 renders an empty bond as 'member:' with no value,
+        // which config validation rejects, so members come before Deploy.
+        const BOND_NO_MEMBERS_HINT = 'This bond has no member interfaces yet. Add at least one (edit the bond and fill in Bond Members, or edit a port and set its mode to Bond Member) <strong>before</strong> you run <strong>Deploy</strong>: a bond without members fails config validation.';
+
         function openCreateBondModal() {
             const modal = document.getElementById('create-bond-modal');
             
@@ -4470,7 +4526,7 @@
                     await selectDevice(selectedDevice);
                     showOutputModal('Bond Created',
                         `<div style="color: #76b900; margin-bottom: 15px;">✓ Bond ${escapeHtml(bondName)} created successfully</div>` +
-                        `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes. Then assign interfaces as bond members.</div>`,
+                        `<div style="color: #ffc107;">${BOND_NO_MEMBERS_HINT}</div>`,
                         'success', true);
                 } else {
                     showAlert('Error: ' + escapeHtml(result.error || 'Failed to create bond'));
@@ -4561,14 +4617,14 @@
                     closeCreateSubifModal();
                     await selectDevice(selectedDevice);
                     showOutputModal('Subinterface Created', 
-                        `<div style="color: #76b900; margin-bottom: 15px;">✓ Subinterface ${parentIf}.${subifId} created successfully</div>` +
+                        `<div style="color: #76b900; margin-bottom: 15px;">✓ Subinterface ${escapeHtml(parentIf)}.${escapeHtml(subifId)} created successfully</div>` +
                         `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`,
                         'success', true);
                 } else {
-                    showAlert('Error: ' + (result.error || 'Unknown error'));
+                    showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));
                 }
             } catch (e) {
-                showAlert('Error: ' + e.message);
+                showAlert('Error: ' + escapeHtml(e.message));
             }
             
             saveBtn.disabled = false;
@@ -4627,6 +4683,11 @@
                     }
                 }
             }
+            // A stored VRF this device does not define stays selected, so a save
+            // that does not touch the field posts it back instead of clearing it
+            if (currentValue && currentValue !== 'default' && !Object.keys((currentDeviceConfig && currentDeviceConfig.vrfs) || {}).includes(currentValue)) {
+                select.innerHTML += `<option value="${escapeHtml(currentValue)}" selected>${escapeHtml(currentValue)} (not defined on this device)</option>`;
+            }
         }
         
         let currentInterfaceBond = '';  // Track current bond for comparison
@@ -4653,7 +4714,7 @@
                 mode = 'subif';
             } else if (bondName) {
                 mode = 'bond-member';
-            } else if (config.ip) {
+            } else if (config.ip || config.ipv6 || config.ipv6_nd || config.vrf) {
                 mode = 'l3';
             } else if (config.subinterfaces) {
                 mode = 'l3';
@@ -4728,7 +4789,6 @@
             populateVlanProfilesDropdown('interface-edit-profile', currentProfile);
             document.getElementById('interface-edit-members').value = config.bond_members?.join(', ') || '';
             document.getElementById('interface-edit-mh-id').value = config.evpn_mh_id || '';
-            document.getElementById('interface-edit-bond-mode').checked = config.bond_mode === 'active';
             document.getElementById('interface-edit-lacp-bypass').checked = config.lacp_bypass === true;
             document.getElementById('interface-edit-description').value = currentDesc || '';
             
@@ -4760,8 +4820,32 @@
                     select.innerHTML += `<option value="${profileName}" ${selected}>${modeLabel} ${profileName}</option>`;
                 }
             }
+            // A stored profile that sw_port_profiles.yaml does not define stays
+            // selected, so a save that does not touch the field posts it back
+            // instead of removing sw_port_profile from the port or bond
+            if (currentValue && !Object.keys(portProfiles).includes(currentValue)) {
+                select.innerHTML += `<option value="${escapeHtml(currentValue)}" selected>${escapeHtml(currentValue)} (not defined)</option>`;
+            }
         }
         
+        // A <select> can only hold a value it has an option for; assigning any
+        // other value leaves nothing selected. The stored value is added as an
+        // extra option so an edit that does not touch the field posts it back.
+        function selectStoredValue(select, storedValue) {
+            const value = (storedValue === null || storedValue === undefined) ? '' : String(storedValue);
+            const stale = select.querySelector('option[data-stored-value]');
+            if (stale) stale.remove();
+            select.value = value;
+            if (value !== '' && select.value !== value) {
+                const option = document.createElement('option');
+                option.value = value;
+                option.textContent = value + ' (current value)';
+                option.setAttribute('data-stored-value', '1');
+                select.appendChild(option);
+                select.value = value;
+            }
+        }
+
         function openBreakoutEditModal(ifName, currentBreakout, currentDesc) {
             const modal = document.getElementById('interface-edit-modal');
             
@@ -4775,8 +4859,7 @@
             showInterfaceFields('breakout', false);
             
             // Set current breakout value
-            const breakoutSelect = document.getElementById('interface-edit-breakout');
-            breakoutSelect.value = currentBreakout || '';
+            selectStoredValue(document.getElementById('interface-edit-breakout'), currentBreakout || '');
             
             document.getElementById('interface-edit-description').value = currentDesc || '';
             
@@ -4797,7 +4880,7 @@
             
             showConfirm(
                 `Delete ${typeLabel}`,
-                `Are you sure you want to delete <strong>${ifName}</strong>?<br><br>This action cannot be undone.`,
+                `Are you sure you want to delete <strong>${escapeHtml(ifName)}</strong>?<br><br>This action cannot be undone.`,
                 () => executeDeleteInterface(ifName, ifType)
             );
         }
@@ -4821,14 +4904,14 @@
                     await selectDevice(selectedDevice);
                     const typeLabel = ifType === 'bond' ? 'Bond' : 'Subinterface';
                     showOutputModal(`${typeLabel} Deleted`, 
-                        `<div style="color: #76b900; margin-bottom: 15px;">✓ ${ifName} deleted successfully</div>` +
+                        `<div style="color: #76b900; margin-bottom: 15px;">✓ ${escapeHtml(ifName)} deleted successfully</div>` +
                         `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`,
                         'success', true);
                 } else {
-                    showAlert('Error: ' + (result.error || 'Unknown error'));
+                    showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));
                 }
             } catch (e) {
-                showAlert('Error: ' + e.message);
+                showAlert('Error: ' + escapeHtml(e.message));
             }
         }
         
@@ -4888,7 +4971,6 @@
                 }
                 data.bond_members = members;
                 data.evpn_mh_id = document.getElementById('interface-edit-mh-id').value;
-                data.bond_mode = document.getElementById('interface-edit-bond-mode').checked ? 'active' : '';
                 data.lacp_bypass = document.getElementById('interface-edit-lacp-bypass').checked;
             }
             
@@ -4910,7 +4992,9 @@
                     await selectDevice(selectedDevice);
                     showOutputModal('Interface Updated',
                         `<div style="color: #76b900; margin-bottom: 15px;">✓ ${ifType === 'bond' ? 'Bond' : 'Interface'} ${escapeHtml(ifName)} updated successfully</div>` +
-                        `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`,
+                        (ifType === 'bond' && data.bond_members.length === 0
+                            ? `<div style="color: #ffc107;">${BOND_NO_MEMBERS_HINT}</div>`
+                            : `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`),
                         'success', true);
                 } else {
                     showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));
@@ -4925,6 +5009,41 @@
         
         // ==================== DHCP RELAY ====================
         let editingDhcpRelayIdx = null;
+
+        // Interfaces / servers / upstream of a relay for display: its own
+        // lists, or the union over named server_groups (the role renders those)
+        function dhcpRelaySummary(relay) {
+            const out = { interfaces: [], servers: [], upstream: [] };
+            const sg = relay && relay.server_groups;
+            const groups = (sg && typeof sg === 'object' && Object.keys(sg).length > 0) ? Object.values(sg) : [relay || {}];
+            for (const group of groups) {
+                for (const key of Object.keys(out)) {
+                    for (const value of (group && Array.isArray(group[key]) ? group[key] : [])) {
+                        if (!out[key].includes(String(value))) out[key].push(String(value));
+                    }
+                }
+            }
+            return out;
+        }
+
+        // Why the form cannot show a stored relay ('' when it can); the same
+        // rule as save-dhcp-relay in fabric-api.sh
+        function dhcpRelayUnsupported(relay) {
+            if (!relay || typeof relay !== 'object') return 'the stored entry is not a mapping';
+            const sg = relay.server_groups;
+            if (sg && (typeof sg !== 'object' || Object.keys(sg).length > 0)) return 'it uses named server groups (server_groups)';
+            if (relay.giaddr != null && typeof relay.giaddr !== 'string') return 'its gateway interface (giaddr) is a list or pins an address';
+            return '';
+        }
+
+        // Upstream (L3VNI transit SVI) of a VRF. A host-level vxlan_int
+        // replaces the group-level mapping as a whole, as Ansible resolves it.
+        function dhcpComputedUpstream(vrf) {
+            const cfg = currentDeviceConfig || {};
+            const hostMap = (cfg.vxlan_int && typeof cfg.vxlan_int === 'object') ? cfg.vxlan_int : null;
+            const vlanId = cfg.vrfs?.[vrf]?.vxlan_int || (hostMap ? hostMap[vrf] : currentVxlanIntMapping[vrf]);
+            return vlanId ? `vlan${vlanId}_l3` : '';
+        }
         
         async function openDhcpRelayModal(editIdx = null) {
             if (!selectedDevice) {
@@ -4996,18 +5115,17 @@
                 // If editing, populate form with existing values
                 if (editIdx !== null && config.dhcp_relay && config.dhcp_relay[editIdx]) {
                     const relay = config.dhcp_relay[editIdx];
+                    // Keep the stored VRF selectable when the list above does not offer it
+                    if (relay.vrf && !vrfs.includes(relay.vrf)) {
+                        vrfSelect.innerHTML += `<option value="${escapeHtml(relay.vrf)}">${escapeHtml(relay.vrf)}</option>`;
+                    }
                     vrfSelect.value = relay.vrf || '';
                     
-                    // Select multiple interfaces
-                    if (relay.interfaces && relay.interfaces.length > 0) {
-                        for (const opt of interfaceSelect.options) {
-                            opt.selected = relay.interfaces.includes(opt.value);
-                        }
-                    }
+                    // The stored interfaces are selected by updateDhcpUpstream(), which rebuilds the list
                     document.getElementById('dhcp-relay-servers').value = relay.servers?.join(', ') || '';
                     
                     // Set giaddr if exists
-                    if (relay.giaddr) {
+                    if (typeof relay.giaddr === 'string' && relay.giaddr) {
                         giaddrToggle.checked = true;
                         giaddrContainer.style.display = 'block';
                         giaddrInput.value = relay.giaddr;
@@ -5065,18 +5183,13 @@
                 return;
             }
             
-            // Get vxlan_int from VRF config
-            const vrfConfig = currentDeviceConfig.vrfs?.[selectedVrf];
-            if (vrfConfig && vrfConfig.vxlan_int) {
-                upstreamField.value = `vlan${vrfConfig.vxlan_int}_l3`;
-            } else {
-                // Try to get from currentVxlanIntMapping (loaded from vlan_profiles.yaml)
-                if (currentVxlanIntMapping[selectedVrf]) {
-                    upstreamField.value = `vlan${currentVxlanIntMapping[selectedVrf]}_l3`;
-                } else {
-                    upstreamField.value = '';
-                }
-            }
+            // While the stored VRF of the relay being edited is selected, its stored
+            // upstream list and interfaces are kept; otherwise the upstream is derived
+            const storedRelay = editingDhcpRelayIdx !== null ? currentDeviceConfig.dhcp_relay?.[editingDhcpRelayIdx] : null;
+            const sameVrf = !!storedRelay && storedRelay.vrf === selectedVrf;
+            const storedUpstream = sameVrf && Array.isArray(storedRelay.upstream) ? storedRelay.upstream.filter(u => typeof u === 'string' && u) : [];
+            const storedInterfaces = sameVrf && Array.isArray(storedRelay.interfaces) ? storedRelay.interfaces.map(String) : [];
+            upstreamField.value = storedUpstream.length > 0 ? storedUpstream.join(', ') : dhcpComputedUpstream(selectedVrf);
             
             // Filter interfaces by VRF - get SVIs (vlanXX) that belong to this VRF
             const vrfInterfaces = [];
@@ -5110,8 +5223,13 @@
                 return numA - numB;
             });
             
+            // Stored interfaces the list does not offer stay selectable
+            for (const name of storedInterfaces) {
+                if (!vrfInterfaces.includes(name)) vrfInterfaces.push(name);
+            }
+
             if (vrfInterfaces.length > 0) {
-                interfaceSelect.innerHTML = vrfInterfaces.map(v => `<option value="${v}">${v}</option>`).join('');
+                interfaceSelect.innerHTML = vrfInterfaces.map(v => `<option value="${escapeHtml(v)}"${storedInterfaces.includes(v) ? ' selected' : ''}>${escapeHtml(v)}</option>`).join('');
             } else {
                 interfaceSelect.innerHTML = '<option value="">No interfaces in this VRF</option>';
             }
@@ -5122,7 +5240,7 @@
             const interfaceSelect = document.getElementById('dhcp-relay-interface');
             const selectedInterfaces = Array.from(interfaceSelect.selectedOptions).map(opt => opt.value);
             const serversStr = document.getElementById('dhcp-relay-servers').value.trim();
-            const upstream = document.getElementById('dhcp-relay-upstream').value.trim();
+            const upstream = document.getElementById('dhcp-relay-upstream').value.split(/[,\s]+/).filter(s => s);
             const giaddr = document.getElementById('dhcp-relay-giaddr').value.trim();
             
             if (!vrf) {
@@ -5137,6 +5255,10 @@
                 showAlert('Please enter at least one DHCP server');
                 return;
             }
+            if (upstream.length === 0) {
+                showAlert(`No L3VNI VLAN (vxlan_int) is defined for VRF ${escapeHtml(vrf)} on this device, so the upstream interface cannot be derived. Define vxlan_int for the VRF, or add the relay in the Fabric Editor.`);
+                return;
+            }
             
             // Parse servers (comma or space separated)
             const servers = serversStr.split(/[,\s]+/).map(s => s.trim()).filter(s => s);
@@ -5144,6 +5266,8 @@
             const saveBtn = document.getElementById('btn-save-dhcp-relay');
             saveBtn.disabled = true;
             saveBtn.textContent = 'Saving...';
+            // closeDhcpRelayModal() resets editingDhcpRelayIdx before the texts below are built
+            const wasEdit = editingDhcpRelayIdx !== null;
             
             try {
                 // Build request body
@@ -5153,7 +5277,7 @@
                     vrf: vrf,
                     interfaces: selectedInterfaces,
                     servers: servers,
-                    upstream: upstream ? [upstream] : []
+                    upstream: upstream
                 };
                 
                 // Only include giaddr if provided
@@ -5173,21 +5297,28 @@
                     closeDhcpRelayModal();
                     await selectDevice(selectedDevice);
                     showOutputModal('DHCP Relay Saved', 
-                        `<div style="color: #76b900; margin-bottom: 15px;">✓ DHCP Relay ${editingDhcpRelayIdx !== null ? 'updated' : 'created'} successfully</div>` +
+                        `<div style="color: #76b900; margin-bottom: 15px;">✓ DHCP Relay ${wasEdit ? 'updated' : 'created'} successfully</div>` +
                         `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`,
                         'success', true);
                 } else {
-                    showAlert('Error: ' + (result.error || 'Unknown error'));
+                    showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));
                 }
             } catch (e) {
-                showAlert('Error: ' + e.message);
+                showAlert('Error: ' + escapeHtml(e.message));
             }
             
             saveBtn.disabled = false;
-            saveBtn.textContent = editingDhcpRelayIdx !== null ? 'Save Changes' : 'Create';
+            saveBtn.textContent = wasEdit ? 'Save Changes' : 'Create';
         }
         
         function editDhcpRelay(idx) {
+            const why = dhcpRelayUnsupported(currentDeviceConfig?.dhcp_relay?.[idx]);
+            if (why) {
+                // The page does not know whether the host file is .yaml or .yml
+                // (get-device reads either), so it must not name one of them
+                showAlert(`This DHCP relay cannot be edited here: ${why}. Edit the host_vars file of ${escapeHtml(selectedDevice)} (inventory/host_vars/${escapeHtml(selectedDevice)}.yaml or .yml) in the Fabric Editor instead; nothing was changed.`, 'warning');
+                return;
+            }
             openDhcpRelayModal(idx);
         }
         
@@ -5201,7 +5332,7 @@
             deletingDhcpRelayIdx = idx;
             const relay = currentDeviceConfig.dhcp_relay[idx];
             document.getElementById('delete-dhcp-relay-vrf').textContent = relay.vrf;
-            document.getElementById('delete-dhcp-relay-interface').textContent = relay.interfaces?.join(', ') || '-';
+            document.getElementById('delete-dhcp-relay-interface').textContent = dhcpRelaySummary(relay).interfaces.join(', ') || '-';
             document.getElementById('delete-dhcp-relay-modal').classList.add('visible');
         }
         
@@ -5235,10 +5366,10 @@
                         `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`,
                         'success', true);
                 } else {
-                    showAlert('Error: ' + (result.error || 'Unknown error'));
+                    showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));
                 }
             } catch (e) {
-                showAlert('Error: ' + e.message);
+                showAlert('Error: ' + escapeHtml(e.message));
             }
         }
         
@@ -5262,10 +5393,11 @@
             // If editing, populate with existing values
             if (isEdit && currentDeviceConfig && currentDeviceConfig.evpn_mh) {
                 document.getElementById('evpn-mh-sysmac').value = currentDeviceConfig.evpn_mh.sysmac || '';
-                document.getElementById('evpn-mh-df-preference').value = currentDeviceConfig.evpn_mh.df_preference || '50000';
+                selectStoredValue(document.getElementById('evpn-mh-df-preference'), currentDeviceConfig.evpn_mh.df_preference || '50000');
             } else {
                 // Default template
                 document.getElementById('evpn-mh-sysmac').value = '44:38:39:ff:XX:XX';
+                selectStoredValue(document.getElementById('evpn-mh-df-preference'), '50000');
             }
             
             modal.classList.add('visible');
@@ -5307,8 +5439,8 @@
                     refreshDevice();
                     showOutputModal('EVPN Multihoming Saved', 
                         `<div style="color: #76b900; margin-bottom: 15px;">✓ EVPN Multihoming configured successfully</div>` +
-                        `<div style="color: #888;">System MAC: <strong>${sysmac}</strong></div>` +
-                        `<div style="color: #888;">DF Preference: <strong>${dfPreference}</strong></div>` +
+                        `<div style="color: #888;">System MAC: <strong>${escapeHtml(sysmac)}</strong></div>` +
+                        `<div style="color: #888;">DF Preference: <strong>${escapeHtml(dfPreference)}</strong></div>` +
                         `<div style="color: #ffb74d; margin-top: 15px; padding: 12px 12px 12px 12px; background: rgba(255, 183, 77, 0.1); border-left: 3px solid #ffb74d; border-radius: 4px; text-align: left;">
 <strong>⚠️ Important:</strong> Please create bond interfaces with <code>evpn_mh_id</code> to complete the configuration.<br>
 Without bonds, the EVPN Multihoming configuration will be incomplete.
@@ -5316,10 +5448,10 @@ Without bonds, the EVPN Multihoming configuration will be incomplete.
                         `<div style="color: #888; margin-top: 10px;">Run <strong>Deploy</strong> to apply changes.</div>`,
                         'success', true);
                 } else {
-                    showAlert('Error: ' + (result.error || 'Unknown error'));
+                    showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));
                 }
             } catch (e) {
-                showAlert('Error: ' + e.message);
+                showAlert('Error: ' + escapeHtml(e.message));
             }
         }
         
@@ -5349,10 +5481,10 @@ Without bonds, the EVPN Multihoming configuration will be incomplete.
                         `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`,
                         'success', true);
                 } else {
-                    showAlert('Error: ' + (result.error || 'Unknown error'));
+                    showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));
                 }
             } catch (e) {
-                showAlert('Error: ' + e.message);
+                showAlert('Error: ' + escapeHtml(e.message));
             }
         }
         
@@ -5868,8 +6000,8 @@ Without bonds, the EVPN Multihoming configuration will be incomplete.
                 <form id="create-bond-form" onsubmit="event.preventDefault(); saveCreateBond();">
                     <div class="form-group">
                         <label>Bond Name *</label>
-                        <input type="text" id="bond-name" placeholder="e.g., bond_dgx01" style="width: 100%; padding: 10px 12px; background: #1e1e1e; border: 1px solid #404040; border-radius: 4px; color: #fff; font-size: 14px;">
-                        <div class="form-hint">Name for the bond interface</div>
+                        <input type="text" id="bond-name" maxlength="15" placeholder="e.g., bond_dgx01" style="width: 100%; padding: 10px 12px; background: #1e1e1e; border: 1px solid #404040; border-radius: 4px; color: #fff; font-size: 14px;">
+                        <div class="form-hint">Up to 15 characters, starting with a letter; letters, digits, _ and - only</div>
                     </div>
                     
                     <div class="form-group">
@@ -5882,8 +6014,8 @@ Without bonds, the EVPN Multihoming configuration will be incomplete.
                     
                     <div class="form-group">
                         <label>EVPN MH ID</label>
-                        <input type="number" id="bond-mh-id" min="1" placeholder="e.g., 1" style="width: 100%; padding: 10px 12px; background: #1e1e1e; border: 1px solid #404040; border-radius: 4px; color: #fff; font-size: 14px;">
-                        <div class="form-hint">EVPN Multihoming ID for ESI</div>
+                        <input type="number" id="bond-mh-id" min="1" max="16777215" placeholder="e.g., 1" style="width: 100%; padding: 10px 12px; background: #1e1e1e; border: 1px solid #404040; border-radius: 4px; color: #fff; font-size: 14px;">
+                        <div class="form-hint">EVPN Multihoming ID for ESI (1-16777215, unique per device)</div>
                     </div>
                     
                     <div class="form-group">
@@ -6062,17 +6194,13 @@ Without bonds, the EVPN Multihoming configuration will be incomplete.
                     <!-- Bond: EVPN MH ID -->
                     <div class="form-group" id="interface-edit-mh-id-group" style="display: none;">
                         <label>EVPN Multihoming ID (ESI)</label>
-                        <input type="number" id="interface-edit-mh-id" min="1" max="65535" placeholder="e.g., 1" style="width: 100%; padding: 10px 12px; background: #1e1e1e; border: 1px solid #404040; border-radius: 4px; color: #fff; font-size: 14px;">
+                        <input type="number" id="interface-edit-mh-id" min="1" max="16777215" placeholder="e.g., 1" style="width: 100%; padding: 10px 12px; background: #1e1e1e; border: 1px solid #404040; border-radius: 4px; color: #fff; font-size: 14px;">
                         <div class="form-hint">Leave empty if not using EVPN Multihoming</div>
                     </div>
                     
                     <!-- Bond: Checkboxes -->
                     <div class="form-group" id="interface-edit-bond-options-group" style="display: none;">
                         <div style="display: flex; gap: 20px; flex-wrap: wrap;">
-                            <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
-                                <input type="checkbox" id="interface-edit-bond-mode" style="width: 18px; height: 18px;">
-                                <span>bond_mode: active</span>
-                            </label>
                             <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
                                 <input type="checkbox" id="interface-edit-lacp-bypass" style="width: 18px; height: 18px;">
                                 <span>lacp_bypass: true</span>

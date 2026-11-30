@@ -248,8 +248,9 @@ class GetDeviceListsFabricPorts(Inventory):
         self.assertTrue(result['success'], result)
         self.assertEqual(result['fabric_ports'],
                          {'swp49': UNDERLAY, 'swp51': UNDERLAY, 'swp7': TENANT, 'swp31': PEERLINK})
-        self.assertEqual(sorted(result), ['config', 'device_info', 'fabric_ports', 'port_profiles', 'success',
-                                          'vlan_profiles', 'vlan_to_vrf', 'vxlan_int_mapping'])
+        self.assertEqual(sorted(result), ['config', 'device_info', 'fabric_ports', 'host_vars_warning',
+                                          'port_profiles', 'success', 'vlan_profiles', 'vlan_to_vrf',
+                                          'vxlan_int_mapping'])
 
     def test_an_unreadable_profiles_file_does_not_fail_the_reply(self):
         (self.all / 'bgp_profiles.yaml').write_text('bgp_profiles: [\n')

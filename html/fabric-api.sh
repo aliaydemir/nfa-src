@@ -99,6 +99,147 @@ def _v_mac(_val):
     import re as _vre
     return isinstance(_val, str) and bool(_vre.fullmatch(r"([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", _val))
 
+def _v_new_bond_name_error(_name, _host_data):
+    # Error text for a bond name that is about to be created, else None.
+    # 15 characters is the Linux interface name limit, a dot would read as a
+    # sub-interface, and the reserved names are interface keys the role or
+    # the switch already owns.
+    import re as _vre
+    _name = str(_name)
+    if not _vre.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,14}", _name):
+        return "Invalid bond name: use 1-15 characters, starting with a letter, then letters, digits, _ or -"
+    if _vre.fullmatch(r"lo|mgmt|peerlink|br_default|(swp|eth|vlan|vxlan)[0-9].*", _name):
+        return "Bond name " + _name + " is reserved for another interface type"
+    _ifaces = _host_data.get("interfaces") if hasattr(_host_data, "get") else None
+    if hasattr(_ifaces, "keys") and _name in _ifaces:
+        return "Bond name " + _name + " is already used by an interface on this device"
+    return None
+
+def _v_evpn_mh_id(_raw, _bond_name, _bonds):
+    # Returns (id, error); id is None when the field is empty. 1-16777215 is
+    # the NVUE range of evpn multihoming segment local-id, and two bonds of
+    # one device with the same id render the same ethernet segment.
+    if _raw is None or str(_raw).strip() == "":
+        return None, None
+    _num = _v_int_range(_raw, 1, 16777215)
+    if _num is None:
+        return None, "EVPN MH ID must be a whole number between 1 and 16777215"
+    if hasattr(_bonds, "items"):
+        for _on, _ob in _bonds.items():
+            if _on == _bond_name or not hasattr(_ob, "get"):
+                continue
+            if _v_int_range(_ob.get("evpn_mh_id"), 1, 16777215) == _num:
+                return None, "EVPN MH ID " + str(_num) + " is already used by bond " + str(_on) + " on this device"
+    return _num, None
+
+# In-place edits of a ruamel mapping. ruamel stores the full-line comments
+# and blank lines that follow a value on that value, so deleting the key or
+# replacing its list also deletes the lines after it, and a key added at the
+# end lands behind them. _yaml_set and _yaml_del move those lines instead.
+# Best effort: comment plumbing differs between ruamel versions, so any
+# failure falls back to the plain assignment or del and never blocks a save.
+def _yaml_own_keys(_map):
+    # The keys stored in the mapping itself: a merge key (<<) also shows
+    # the keys of the mapping it points to, which belong to that mapping
+    if hasattr(_map, "non_merged_items"):
+        return [_k for _k, _v in _map.non_merged_items()]
+    return list(_map.keys())
+
+def _yaml_anchored(_node):
+    # An anchored collection is shared with its aliases, so it is neither
+    # rewritten in place nor searched for the lines that follow one use
+    return getattr(_node.yaml_anchor(), "value", None) is not None
+
+def _yaml_tail_slot(_map, _key):
+    # Where the lines that follow the value of _map[_key] are stored: on the
+    # key for a scalar or a flow collection, else on the last entry of the
+    # block collection. Returns (holder, key, slot index).
+    _val = _map[_key]
+    while hasattr(_val, "ca") and not _val.fa.flow_style() and not _yaml_anchored(_val):
+        _last = _yaml_own_keys(_val)[-1:] if hasattr(_val, "keys") else list(range(len(_val)))[-1:]
+        if not _last:
+            break
+        _map, _key = _val, _last[0]
+        _val = _map[_key]
+    return _map, _key, (2 if hasattr(_map, "keys") else 0)
+
+def _yaml_tail_take(_map, _key):
+    # Detach and return the lines that follow the value of _map[_key]; the
+    # end-of-line comment of the value stays where it is.
+    _holder, _k, _slot = _yaml_tail_slot(_map, _key)
+    _tok = (_holder.ca.items.get(_k) or [None] * 4)[_slot]
+    _head, _nl, _rest = _tok.value.partition(chr(10)) if _tok is not None else ("", "", "")
+    # Only comment lines and blank lines are ever moved
+    if not _rest or any(_l.strip() and not _l.lstrip().startswith("#") for _l in _rest.split(chr(10))):
+        return ""
+    _tok.value = _head + _nl
+    return _rest
+
+def _yaml_tail_give(_map, _key, _rest):
+    # Put lines returned by _yaml_tail_take behind the value of _map[_key]
+    if not _rest:
+        return
+    from ruamel.yaml.error import CommentMark
+    from ruamel.yaml.tokens import CommentToken
+    _holder, _k, _slot = _yaml_tail_slot(_map, _key)
+    _toks = _holder.ca.items.setdefault(_k, [None, None, None, None])
+    if _toks[_slot] is None:
+        _toks[_slot] = CommentToken(chr(10) + _rest, CommentMark(0), None)
+    else:
+        _head = _toks[_slot].value
+        _toks[_slot].value = _head + ("" if _head.endswith(chr(10)) else chr(10)) + _rest
+
+def _yaml_set(_map, _key, _value):
+    # _map[_key] = _value. A new key goes in front of the lines that follow
+    # the mapping. A stored list is rewritten in place: entries that stay
+    # keep their comments and the lines after the list stay after it.
+    _rest = ""
+    try:
+        _own = _yaml_own_keys(_map)
+        if _key not in _own:
+            if _own:
+                _rest = _yaml_tail_take(_map, _own[-1])
+        else:
+            _seq = _map[_key]
+            _rest = _yaml_tail_take(_map, _key)
+            if (hasattr(_seq, "ca") and isinstance(_seq, list) and not _yaml_anchored(_seq)
+                    and isinstance(_value, list) and _value):
+                _kept = {}
+                for _i, _item in enumerate(_seq):
+                    if _i in _seq.ca.items:
+                        _kept.setdefault(str(_item), _seq.ca.items[_i])
+                _seq.ca.items.clear()
+                while len(_seq):
+                    del _seq[len(_seq) - 1]
+                for _i, _item in enumerate(_value):
+                    _seq.append(_item)
+                    if str(_item) in _kept:
+                        _seq.ca.items[_i] = _kept.pop(str(_item))
+                _value = _seq
+        if _rest and isinstance(_value, list) and not hasattr(_value, "ca"):
+            # A plain list cannot carry the lines behind its last entry
+            from ruamel.yaml.comments import CommentedSeq
+            _value = CommentedSeq(_value)
+    except Exception:
+        pass
+    _map[_key] = _value
+    try:
+        _yaml_tail_give(_map, _key, _rest)
+    except Exception:
+        pass
+
+def _yaml_del(_map, _key):
+    # del _map[_key]; the lines that follow the key move behind the key
+    # before it (the first key of a mapping has none to move them to).
+    try:
+        _own = _yaml_own_keys(_map)
+        _pos = _own.index(_key)
+        if _pos > 0:
+            _yaml_tail_give(_map, _own[_pos - 1], _yaml_tail_take(_map, _key))
+    except Exception:
+        pass
+    del _map[_key]
+
 def _v_unknown_devices(_names):
     # Refuse device names not present in the Ansible inventory or host_vars
     # (a typo would silently create an orphan host_vars file no host uses).
@@ -757,6 +898,20 @@ if not re.match(r'^[A-Za-z0-9_.-]+$', hostname):
     print(json.dumps({'success': False, 'error': 'Invalid hostname'}))
     sys.exit(0)
 host_vars_file = f"{ansible_dir}/inventory/host_vars/{hostname}.yaml"
+# Same rule as the writers: <host>.yaml, else <host>.yml. With both present
+# Ansible loads only <host>.yml (the first match of its extension list), so
+# what is shown and edited here never reaches the generated config.
+host_vars_warning = None
+_yml_file = f"{ansible_dir}/inventory/host_vars/{hostname}.yml"
+if os.path.exists(_yml_file):
+    if os.path.exists(host_vars_file):
+        host_vars_warning = (
+            f"{hostname} has two host_vars files: {hostname}.yaml and {hostname}.yml. "
+            f"Ansible loads only {hostname}.yml; NFA shows and edits {hostname}.yaml, "
+            "so this page and any change made here do not reach the generated config. "
+            "Merge them into one file and delete the other.")
+    else:
+        host_vars_file = _yml_file
 # Fallback: try inventory.ini first, then hosts
 hosts_file = None
 for name in ['inventory.ini', 'hosts']:
@@ -891,8 +1046,17 @@ try:
                         'vlans': profile_data['vlans']  # Include raw vlans data
                     }
     
+    # A host-level vxlan_int replaces the group mapping as a whole (Ansible
+    # does not merge dictionaries across precedence levels), and it is the
+    # one routing_configs.j2 renders as vrf.<vrf>.evpn.vlan for this host
+    if 'vxlan_int' in config:
+        _host_vxlan_int = config.get('vxlan_int')
+        vxlan_int_mapping = ({str(k): str(v) for k, v in _host_vxlan_int.items()}
+                             if isinstance(_host_vxlan_int, dict) else {})
+
     print(json.dumps({
         'success': True,
+        'host_vars_warning': host_vars_warning,
         'config': config,
         'device_info': device_info,
         'port_profiles': port_profiles,
@@ -5258,12 +5422,29 @@ if not re.match(r'^[A-Za-z0-9_.-]+$', str(device)):
     print(json.dumps({'success': False, 'error': 'Invalid device name'}))
     sys.exit(0)
 
+# dhcp_relay.j2 renders vrf, the interfaces and giaddr as mapping keys, so
+# anything but a plain name would add YAML of its own to the device config
+if not isinstance(vrf, str) or not re.fullmatch(r'[A-Za-z0-9_.-]+', vrf):
+    print(json.dumps({'success': False, 'error': 'Invalid VRF name (allowed: letters, digits, _ . -)'}))
+    sys.exit(0)
+if giaddr is None or giaddr == '':
+    giaddr = ''
+elif not isinstance(giaddr, str) or not re.fullmatch(r'[A-Za-z0-9_.-]+', giaddr.strip()):
+    print(json.dumps({'success': False, 'error': 'Invalid gateway interface (giaddr): enter one interface or VRF name (letters, digits, _ . -)'}))
+    sys.exit(0)
+else:
+    giaddr = giaddr.strip()
+
 # List-typed fields the template iterates: reject scalars (a bare string
 # would render per-character) and validate entries before writing anything
 interfaces = _v_str_list(interfaces)
 if not interfaces:
     print(json.dumps({'success': False, 'error': 'interfaces must be a non-empty list'}))
     sys.exit(0)
+for _if in interfaces:
+    if not re.fullmatch(r'[A-Za-z0-9_.-]+', _if):
+        print(json.dumps({'success': False, 'error': 'Invalid interface name (allowed: letters, digits, _ . -)'}))
+        sys.exit(0)
 servers = _v_str_list(servers)
 if not servers:
     print(json.dumps({'success': False, 'error': 'servers must be a non-empty list'}))
@@ -5280,6 +5461,11 @@ for _u in upstream:
     if not re.match(r'^[A-Za-z0-9_./-]+$', _u):
         print(json.dumps({'success': False, 'error': f'Invalid upstream interface: {_u}'}))
         sys.exit(0)
+# The role needs at least one upstream interface per server group, but an
+# empty list still renders and passes nv-validate, so it is refused here
+if not upstream:
+    print(json.dumps({'success': False, 'error': f'No upstream interface was given for VRF {vrf}; a DHCP relay needs at least one. The form derives it from the L3VNI VLAN (vxlan_int) of the VRF: reload the page and retry, define vxlan_int for the VRF if it has none, or add the relay in the Fabric Editor.'}))
+    sys.exit(0)
 
 ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 host_vars_dir = f"{ansible_dir}/inventory/host_vars"
@@ -5337,8 +5523,35 @@ try:
             sys.exit(0)
 
     if index is not None:
-        # Update existing
-        host_data['dhcp_relay'][index] = relay_entry
+        # Update existing in place: only the keys the form models are
+        # written, so source_ip, agent and the comments of the entry stay.
+        # A shape the form cannot show is refused instead of flattened.
+        _old = host_data['dhcp_relay'][index]
+        _why = ''
+        if not hasattr(_old, 'get'):
+            _why = 'the stored entry is not a mapping'
+        elif _old.get('server_groups'):
+            _why = 'it uses named server groups (server_groups)'
+        elif _old.get('giaddr') is not None and not isinstance(_old.get('giaddr'), str):
+            _why = 'its gateway interface (giaddr) is a list or pins an address'
+        if _why:
+            print(json.dumps({'success': False, 'error': f'This DHCP relay cannot be edited here: {_why}. Edit inventory/host_vars/{os.path.basename(host_file)} in the Fabric Editor instead; nothing was changed.'}))
+            sys.exit(0)
+        for _k, _v in (('vrf', vrf), ('interfaces', interfaces), ('servers', servers), ('upstream', upstream)):
+            # The page posts the interfaces in the order of its own list,
+            # not the stored one. They render as mapping keys, so the same
+            # members in another order are no change and the list stays.
+            if _k == 'interfaces' and isinstance(_old.get(_k), list) and sorted(map(str, _old[_k])) == sorted(_v):
+                continue
+            if _k not in _old or _old[_k] != _v:
+                _yaml_set(_old, _k, _v)
+        # _yaml_set / _yaml_del: giaddr is the last key of the flat form, so
+        # the comments that follow the entry in the file hang on it
+        if giaddr:
+            if _old.get('giaddr') != giaddr:
+                _yaml_set(_old, 'giaddr', giaddr)
+        elif 'giaddr' in _old:
+            _yaml_del(_old, 'giaddr')
     else:
         # Create new
         host_data['dhcp_relay'].append(relay_entry)
@@ -5496,11 +5709,17 @@ try:
     with open(host_file, 'r') as f:
         host_data = yaml.load(f) or {}
 
-    # Set evpn_mh
-    host_data['evpn_mh'] = {
-        'sysmac': evpn_mh.get('sysmac'),
-        'df_preference': df_preference
-    }
+    # Set evpn_mh: update an existing mapping in place so its other keys
+    # and comments stay
+    current_mh = host_data.get('evpn_mh')
+    if isinstance(current_mh, dict):
+        current_mh['sysmac'] = evpn_mh.get('sysmac')
+        current_mh['df_preference'] = df_preference
+    else:
+        host_data['evpn_mh'] = {
+            'sysmac': evpn_mh.get('sysmac'),
+            'df_preference': df_preference
+        }
     
     # Write back
     _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
@@ -5593,6 +5812,7 @@ PYTHON
         export POST_DATA
         python3 << PYTHON
 $NFA_MODE_FLOOR_DEF
+$NFA_VALIDATORS_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -5628,10 +5848,6 @@ if not re.match(r'^[A-Za-z0-9_.-]+$', str(device)):
     print(json.dumps({'success': False, 'error': 'Invalid device name'}))
     sys.exit(0)
 
-if not re.match(r'^[A-Za-z0-9_./-]+$', str(bond_name)):
-    print(json.dumps({'success': False, 'error': 'Invalid bond name'}))
-    sys.exit(0)
-
 ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 host_file = f"{ansible_dir}/inventory/host_vars/{device}.yaml"
 
@@ -5654,6 +5870,16 @@ try:
     if bond_name in host_data['bonds']:
         print(json.dumps({'success': False, 'error': f'Bond {bond_name} already exists'}))
         sys.exit(0)
+
+    _name_err = _v_new_bond_name_error(bond_name, host_data)
+    if _name_err:
+        print(json.dumps({'success': False, 'error': _name_err}))
+        sys.exit(0)
+
+    mh_id, _mh_err = _v_evpn_mh_id(mh_id, bond_name, host_data['bonds'])
+    if _mh_err:
+        print(json.dumps({'success': False, 'error': _mh_err}))
+        sys.exit(0)
     
     # Create bond entry
     bond_entry = {}
@@ -5661,8 +5887,8 @@ try:
     if profile:
         bond_entry['sw_port_profile'] = profile
     
-    if mh_id:
-        bond_entry['evpn_mh_id'] = int(mh_id)
+    if mh_id is not None:
+        bond_entry['evpn_mh_id'] = mh_id
     
     if bond_mode and bond_mode != 'lacp':
         # sferical's bonding_ports.j2 reads bonds[<bond>].mode (== "static"),
@@ -5942,6 +6168,10 @@ try:
         if 'bonds' not in host_data:
             host_data['bonds'] = {}
         if interface_name not in host_data['bonds']:
+            _name_err = _v_new_bond_name_error(interface_name, host_data)
+            if _name_err:
+                print(json.dumps({'success': False, 'error': _name_err}))
+                sys.exit(0)
             host_data['bonds'][interface_name] = {}
         
         bond = host_data['bonds'][interface_name]
@@ -5996,18 +6226,14 @@ try:
         bond['bond_members'] = members
         
         # Update evpn_mh_id
-        mh_id = data.get('evpn_mh_id', '')
-        if mh_id:
-            bond['evpn_mh_id'] = int(mh_id)
+        mh_id, _mh_err = _v_evpn_mh_id(data.get('evpn_mh_id', ''), interface_name, host_data['bonds'])
+        if _mh_err:
+            print(json.dumps({'success': False, 'error': _mh_err}))
+            sys.exit(0)
+        if mh_id is not None:
+            bond['evpn_mh_id'] = mh_id
         elif 'evpn_mh_id' in bond:
             del bond['evpn_mh_id']
-        
-        # Update bond_mode
-        bond_mode = data.get('bond_mode', '')
-        if bond_mode:
-            bond['bond_mode'] = bond_mode
-        elif 'bond_mode' in bond:
-            del bond['bond_mode']
         
         # Update lacp_bypass
         lacp_bypass = data.get('lacp_bypass', False)
@@ -6061,6 +6287,10 @@ try:
             if 'bonds' not in host_data:
                 host_data['bonds'] = {}
             if target_bond not in host_data['bonds']:
+                _name_err = _v_new_bond_name_error(target_bond, host_data)
+                if _name_err:
+                    print(json.dumps({'success': False, 'error': _name_err}))
+                    sys.exit(0)
                 host_data['bonds'][target_bond] = {}
 
             bond = host_data['bonds'][target_bond]
@@ -6194,11 +6424,18 @@ try:
             elif 'vrf' in subif:
                 del subif['vrf']
             
+            # The description belongs to the sub-interface itself (the role
+            # renders subinterfaces[id].description); the parent port keeps
+            # its own. Key absent = not submitted, empty = clear.
+            # _yaml_set / _yaml_del: as the last key of the sub-interface it
+            # carries the comments that follow the parent port in the file.
+            if 'description' in data:
+                if description:
+                    _yaml_set(subif, 'description', description)
+                elif 'description' in subif:
+                    _yaml_del(subif, 'description')
+
             host_data['interfaces'][parent_if]['subinterfaces'][sub_key] = subif
-            
-            # Update parent description
-            if description:
-                host_data['interfaces'][parent_if]['description'] = description
         else:
             print(json.dumps({'success': False, 'error': 'Invalid subinterface format'}))
             sys.exit(0)
@@ -6219,6 +6456,14 @@ try:
             host_data['interfaces'][interface_name] = {}
         
         iface = host_data['interfaces'][interface_name]
+
+        # ipv6/ipv6_nd are L3 keys no mode of this form shows. Saving the port
+        # as L2 would strip its vrf and leave the IPv6 address behind in the
+        # default VRF, so it is refused instead of rewritten.
+        _v6_keys = [k for k in ('ipv6', 'ipv6_nd') if k in iface and iface[k] is not None]
+        if _v6_keys:
+            print(json.dumps({'success': False, 'error': f"{interface_name} has IPv6 settings ({', '.join(_v6_keys)}) that this form does not edit, so it cannot be saved as an L2 port. Nothing was changed. Edit it in L3 mode, or remove those keys in Fabric Editor first."}))
+            sys.exit(0)
 
         # Switching to L2/access: drop any L3 addressing left over
         for _k in ('ip', 'vrf'):

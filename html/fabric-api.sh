@@ -8385,6 +8385,10 @@ try:
         print(json.dumps({'success': False, 'error': 'Invalid system MAC (expected xx:xx:xx:xx:xx:xx)'}))
         sys.exit(0)
 
+    # A request without df_preference leaves the key of a stored evpn_mh as it
+    # is: the role renders no df-preference for a block without it. 50000 is
+    # only the default of a block that is created.
+    df_given = 'df_preference' in evpn_mh
     df_preference = _v_int_range(evpn_mh.get('df_preference', 50000), 1, 65535)
     if df_preference is None:
         print(json.dumps({'success': False, 'error': 'Invalid DF preference (must be 1-65535)'}))
@@ -8416,7 +8420,8 @@ try:
     current_mh = host_data.get('evpn_mh')
     if isinstance(current_mh, dict):
         current_mh['sysmac'] = evpn_mh.get('sysmac')
-        current_mh['df_preference'] = df_preference
+        if df_given:
+            current_mh['df_preference'] = df_preference
     else:
         host_data['evpn_mh'] = {
             'sysmac': evpn_mh.get('sysmac'),

@@ -265,16 +265,19 @@ test('EVPN-MH Create after such an Edit offers the fixed list with the default',
     assert.equal(value(p, 'evpn-mh-sysmac'), '44:38:39:ff:XX:XX');
 });
 
-test('EVPN-MH Edit with a listed or missing DF preference adds no option', async () => {
+test('EVPN-MH Edit with a listed DF preference adds no option, a missing one shows "Not set"', async () => {
     let p = await open({ ...BASE_CONFIG, vtep: true, evpn_mh: { ...MH, df_preference: 40000 } });
     p.context.openEvpnMhModal(true);
     assert.deepEqual(optionValues(p, 'evpn-mh-df-preference'), ['50000', '40000']);
     assert.equal(value(p, 'evpn-mh-df-preference'), '40000');
 
+    // no df_preference stored: the role renders none, and an untouched save posts none
     p = await open({ ...BASE_CONFIG, vtep: true, evpn_mh: { sysmac: MH.sysmac } });
     p.context.openEvpnMhModal(true);
-    assert.deepEqual(optionValues(p, 'evpn-mh-df-preference'), ['50000', '40000']);
-    assert.equal(value(p, 'evpn-mh-df-preference'), '50000');
+    assert.deepEqual(optionValues(p, 'evpn-mh-df-preference'), ['50000', '40000', '']);
+    assert.equal(value(p, 'evpn-mh-df-preference'), '');
+    await p.context.saveEvpnMh(submit);
+    assert.deepEqual(bodies(p, 'save-evpn-mh'), [{ device: DEVICE, evpn_mh: { sysmac: MH.sysmac } }]);
 });
 
 test('breakout Edit keeps a value the list does not offer', async () => {

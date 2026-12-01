@@ -6010,14 +6010,31 @@
             document.getElementById('evpn-mh-modal-title').textContent = isEdit ? 'Edit EVPN Multihoming' : 'Configure EVPN Multihoming';
             document.getElementById('btn-save-evpn-mh').textContent = isEdit ? 'Save Changes' : 'Create';
             
+            const dfSelect = document.getElementById('evpn-mh-df-preference');
+            const staleUnset = dfSelect.querySelector('option[data-not-set]');
+            if (staleUnset) staleUnset.remove();
+
             // If editing, populate with existing values
             if (isEdit && currentDeviceConfig && currentDeviceConfig.evpn_mh) {
+                const storedDf = currentDeviceConfig.evpn_mh.df_preference;
                 document.getElementById('evpn-mh-sysmac').value = currentDeviceConfig.evpn_mh.sysmac || '';
-                selectStoredValue(document.getElementById('evpn-mh-df-preference'), currentDeviceConfig.evpn_mh.df_preference || '50000');
+                if (storedDf === undefined || storedDf === null || storedDf === '') {
+                    // The role renders no df-preference for an evpn_mh without the key.
+                    // That state is shown and stays as it is unless a value is picked.
+                    selectStoredValue(dfSelect, '');
+                    const option = document.createElement('option');
+                    option.value = '';
+                    option.textContent = 'Not set (switch default)';
+                    option.setAttribute('data-not-set', '1');
+                    dfSelect.appendChild(option);
+                    dfSelect.value = '';
+                } else {
+                    selectStoredValue(dfSelect, storedDf);
+                }
             } else {
                 // Default template
                 document.getElementById('evpn-mh-sysmac').value = '44:38:39:ff:XX:XX';
-                selectStoredValue(document.getElementById('evpn-mh-df-preference'), '50000');
+                selectStoredValue(dfSelect, '50000');
             }
             
             modal.classList.add('visible');
@@ -6032,7 +6049,12 @@
             event.preventDefault();
             
             const sysmac = document.getElementById('evpn-mh-sysmac').value.trim();
-            const dfPreference = parseInt(document.getElementById('evpn-mh-df-preference').value);
+            // '' is the "Not set" entry of a device that stores no df_preference:
+            // the key is left out of the request and the backend keeps it out of the file
+            const dfValue = document.getElementById('evpn-mh-df-preference').value;
+            const dfPreference = dfValue === '' ? null : parseInt(dfValue);
+            const evpnMh = { sysmac: sysmac };
+            if (dfPreference !== null) evpnMh.df_preference = dfPreference;
             
             if (!sysmac) {
                 showAlert('System MAC is required');
@@ -6047,10 +6069,7 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(withDeviceRevision({
                         device: selectedDevice,
-                        evpn_mh: {
-                            sysmac: sysmac,
-                            df_preference: dfPreference
-                        }
+                        evpn_mh: evpnMh
                     }))
                 });
                 
@@ -6061,7 +6080,7 @@
                     showOutputModal('EVPN Multihoming Saved', 
                         `<div style="color: #76b900; margin-bottom: 15px;">✓ EVPN Multihoming configured successfully</div>` +
                         `<div style="color: #888;">System MAC: <strong>${escapeHtml(sysmac)}</strong></div>` +
-                        `<div style="color: #888;">DF Preference: <strong>${escapeHtml(dfPreference)}</strong></div>` +
+                        `<div style="color: #888;">DF Preference: <strong>${dfPreference === null ? 'not set' : escapeHtml(dfPreference)}</strong></div>` +
                         `<div style="color: #ffb74d; margin-top: 15px; padding: 12px 12px 12px 12px; background: rgba(255, 183, 77, 0.1); border-left: 3px solid #ffb74d; border-radius: 4px; text-align: left;">
 <strong>⚠️ Important:</strong> Please create bond interfaces with <code>evpn_mh_id</code> to complete the configuration.<br>
 Without bonds, the EVPN Multihoming configuration will be incomplete.
@@ -6944,7 +6963,7 @@ Without bonds, the EVPN Multihoming configuration will be incomplete.
                     </div>
                     <div class="form-group">
                         <label>DF Preference</label>
-                        <select id="evpn-mh-df-preference" required style="width: 100%; padding: 10px 12px; background: #1e1e1e; border: 1px solid #404040; border-radius: 4px; color: #fff; font-size: 14px;">
+                        <select id="evpn-mh-df-preference" style="width: 100%; padding: 10px 12px; background: #1e1e1e; border: 1px solid #404040; border-radius: 4px; color: #fff; font-size: 14px;">
                             <option value="50000">50000 (Primary)</option>
                             <option value="40000">40000 (Secondary)</option>
                         </select>

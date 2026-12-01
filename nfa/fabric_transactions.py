@@ -70,6 +70,24 @@ def yaml11_truth(value):
     return bool(value)
 
 
+def yaml11_plain(value):
+    """What a YAML 1.1 reader makes of a plain scalar that yaml11_retyped names.
+
+    The boolean of yes/no/on/off and the number of a base-60 form, computed
+    the way PyYAML does.
+    """
+    if value in _YAML11_BOOL:
+        return value.lower() in ("yes", "on")
+    digits = value.replace("_", "")
+    sign = -1 if digits[0] == "-" else 1
+    number = float if "." in digits else int
+    result, base = number(0), 1
+    for part in reversed(digits.lstrip("+-").split(":")):
+        result += number(part) * base
+        base *= 60
+    return sign * result
+
+
 def _yaml11_key_error(key):
     # No name may hold a colon, so a key with one is an address
     return (YAML11_ADDRESS_ERROR if ":" in key else YAML11_NAME_ERROR).format(key)
@@ -167,6 +185,13 @@ def yaml11_guard(yaml):
 
     A plain y or n of a %YAML 1.1 document is read as the text it is for
     PyYAML (see _pyyaml_booleans), and so written back as it stands.
+
+    A plain yes/no/on/off or base-60 scalar is text for ruamel in a file
+    without a directive and a boolean or a number in one with %YAML 1.1. One
+    that a writer copies from the first kind of file into the second (Assign
+    VRF copies the stanza of another device) is written there as the value
+    Ansible reads in the file it comes from. ruamel would quote it as the
+    text it took it for.
     """
     if getattr(yaml, "_nfa_yaml11_guarded", False):
         return yaml
@@ -179,12 +204,27 @@ def yaml11_guard(yaml):
     # never a document: the reference scans load the whole inventory through
     # the instance of a writer, once per VLAN when a profile is deleted.
     on_disk = {}
+    # Those of them that a document with %YAML 1.1 held. A plain one is no
+    # str there, so these were written as text some other way (a tag, or
+    # quotes that the instance does not preserve) and stay text.
+    text11 = {}
     load, dump = yaml.load, yaml.dump
 
     def added(value):
         return yaml11_retyped(value) and on_disk.get(id(value)) is not value
 
-    def walk(node, places, writing, seen, path):
+    def keep(value, as11):
+        on_disk[id(value)] = value
+        if as11:
+            text11[id(value)] = value
+
+    def plain_elsewhere(value):
+        # Read as text from a file without %YAML 1.1, where a YAML 1.1
+        # reader takes the same plain scalar for a boolean or a number
+        return text11.get(id(value)) is not value
+
+    def walk(node, places, writing, seen, path, as11):
+        # as11: the document is read, or is written, with %YAML 1.1
         # places: (mapping keys...) -> key, where the document holds such a
         # key. A writer that rebuilds a mapping sends the key of an existing
         # entry as a new object, which only its place identifies.
@@ -199,26 +239,30 @@ def yaml11_guard(yaml):
                 below = path + (key,) if path is not None else None
                 if yaml11_retyped(key):
                     if not writing:
-                        on_disk[id(key)] = key
+                        keep(key, as11)
                         if below is not None:
                             places[below] = key
                     elif added(key) and below not in places:
                         raise ValueError(_yaml11_key_error(key))
                 if not yaml11_retyped(value):
-                    walk(value, places, writing, seen, below)
+                    walk(value, places, writing, seen, below, as11)
                 elif not writing:
-                    on_disk[id(value)] = value
+                    keep(value, as11)
                 elif added(value):
                     node[key] = DoubleQuotedScalarString(value)
+                elif as11 and plain_elsewhere(value):
+                    node[key] = yaml11_plain(value)
         elif isinstance(node, list):
             seen.add(id(node))
             for index, value in enumerate(node):
                 if not yaml11_retyped(value):
-                    walk(value, places, writing, seen, None)
+                    walk(value, places, writing, seen, None, as11)
                 elif not writing:
-                    on_disk[id(value)] = value
+                    keep(value, as11)
                 elif added(value):
                     node[index] = DoubleQuotedScalarString(value)
+                elif as11 and plain_elsewhere(value):
+                    node[index] = yaml11_plain(value)
 
     def directives():
         # The scanner of older ruamel releases keeps the version as well
@@ -230,6 +274,9 @@ def yaml11_guard(yaml):
         scanner = getattr(yaml, "_scanner", None)
         if hasattr(scanner, "yaml_version"):
             scanner.yaml_version = state[2]
+
+    def is11(state):
+        return (1, 1) in (state[0], state[2])
 
     plain = directives()  # what a document without a directive is read with
 
@@ -244,8 +291,9 @@ def yaml11_guard(yaml):
             _name_source(exc, stream)
             raise
         places = {}
-        walk(document, places, False, set(), ())
-        kept = [(_DIRECTIVES, directives())]
+        own = directives()
+        walk(document, places, False, set(), (), is11(own))
+        kept = [(_DIRECTIVES, own)]
         if places:
             # Kept on the document, so they are dropped together with it
             kept.append((_YAML11_KEYS, places))
@@ -262,9 +310,9 @@ def yaml11_guard(yaml):
         return document
 
     def guarded_dump(data, stream=None, *args, **kwargs):
-        # Raises before the first byte is written
-        walk(data, getattr(data, _YAML11_KEYS, {}), True, set(), ())
         held, own = directives(), getattr(data, _DIRECTIVES, plain)
+        # Raises before the first byte is written
+        walk(data, getattr(data, _YAML11_KEYS, {}), True, set(), (), is11(own))
         try:
             use(own)
             source = getattr(data, _SOURCE_TEXT, None)

@@ -8887,9 +8887,24 @@ def _leave_bond(_bond, _member):
         # before anything is written
         _members.remove(_member)
 
-def _keep_emptied(_parent, _key):
+def _port_stanza(_ports, _name):
+    # The mapping of a port. A port written without a value (swp30:) loads
+    # as None: it is edited as an empty mapping, which _keep_emptied puts in
+    # the file once it holds a key.
+    _stanza = _ports[_name]
+    return {} if _stanza is None else _stanza
+
+def _keep_emptied(_parent, _key, _edited=None):
     # For a port or sub-interface stanza after its keys were removed: one
-    # that is left without a key stays in the file as an empty mapping
+    # that is left without a key stays in the file as an empty mapping.
+    # A port written without a value (_edited is its mapping from
+    # _port_stanza) stays that way while it holds no key, so a save that
+    # sets nothing leaves the file as it is. _yaml_set: the lines that
+    # follow the port in the file go behind its new keys.
+    if _parent[_key] is None and _edited is not None:
+        if _edited:
+            _yaml_set(_parent, _key, _edited)
+        return
     _stanza = _parent[_key]
     if hasattr(_stanza, 'ca') and not _stanza:
         _yaml_keep(_parent, _key, [])
@@ -9074,7 +9089,7 @@ try:
         if interface_name not in host_data['interfaces']:
             host_data['interfaces'][interface_name] = {}
         
-        iface = host_data['interfaces'][interface_name]
+        iface = _port_stanza(host_data['interfaces'], interface_name)
         
         # Update breakout
         breakout = data.get('breakout', '')
@@ -9088,7 +9103,7 @@ try:
             iface['description'] = description
         elif 'description' in iface:
             del iface['description']
-        _keep_emptied(host_data['interfaces'], interface_name)
+        _keep_emptied(host_data['interfaces'], interface_name, iface)
     
     elif interface_type == 'bond-member':
         # Bond member - manage bond membership
@@ -9157,7 +9172,7 @@ try:
         if interface_name not in host_data['interfaces']:
             host_data['interfaces'][interface_name] = {}
 
-        iface = host_data['interfaces'][interface_name]
+        iface = _port_stanza(host_data['interfaces'], interface_name)
         for _k in ('sw_port_profile', 'ip', 'vrf'):
             if _k in iface:
                 del iface[_k]
@@ -9165,7 +9180,7 @@ try:
             iface['description'] = description
         elif 'description' in iface:
             del iface['description']
-        _keep_emptied(host_data['interfaces'], interface_name)
+        _keep_emptied(host_data['interfaces'], interface_name, iface)
             
     elif interface_type == 'l3':
         # L3 interface
@@ -9182,7 +9197,7 @@ try:
         if interface_name not in host_data['interfaces']:
             host_data['interfaces'][interface_name] = {}
         
-        iface = host_data['interfaces'][interface_name]
+        iface = _port_stanza(host_data['interfaces'], interface_name)
 
         # Switching to L3: drop any L2 switchport profile left over
         if 'sw_port_profile' in iface:
@@ -9213,7 +9228,7 @@ try:
             iface['description'] = description
         elif 'description' in iface:
             del iface['description']
-        _keep_emptied(host_data['interfaces'], interface_name)
+        _keep_emptied(host_data['interfaces'], interface_name, iface)
 
     elif interface_type == 'subif':
         # Subinterface - format: swp1.1001
@@ -9232,12 +9247,13 @@ try:
                 host_data['interfaces'] = {}
             if parent_if not in host_data['interfaces']:
                 host_data['interfaces'][parent_if] = {}
-            if 'subinterfaces' not in host_data['interfaces'][parent_if]:
-                host_data['interfaces'][parent_if]['subinterfaces'] = {}
+            _parent_port = _port_stanza(host_data['interfaces'], parent_if)
+            if 'subinterfaces' not in _parent_port:
+                _parent_port['subinterfaces'] = {}
             
             # YAML keys subinterfaces as int (unquoted) or str; edit whichever
             # form exists so the update cannot land in a duplicate parallel key
-            _subs = host_data['interfaces'][parent_if]['subinterfaces']
+            _subs = _parent_port['subinterfaces']
             sub_key = sub_id
             if sub_id not in _subs:
                 try:
@@ -9259,7 +9275,7 @@ try:
                 # 1x is the unsplit mode: the port stays whole and can be a
                 # parent. A value with no count (disabled) gives no sNN ports
                 # to point to.
-                _p_breakout = host_data['interfaces'][parent_if].get('breakout')
+                _p_breakout = _parent_port.get('breakout')
                 _p_split = re.match('([0-9]+)x', str(_p_breakout)) if _p_breakout else None
                 _p_count = int(_p_split.group(1)) if _p_split else 0
                 if _p_breakout and _p_count != 1 and not re.fullmatch('.*s[0-9]+', parent_if):
@@ -9316,8 +9332,9 @@ try:
                 elif 'description' in subif:
                     _yaml_del(subif, 'description')
 
-            host_data['interfaces'][parent_if]['subinterfaces'][sub_key] = subif
+            _subs[sub_key] = subif
             _keep_emptied(_subs, sub_key)
+            _keep_emptied(host_data['interfaces'], parent_if, _parent_port)
         else:
             print(json.dumps({'success': False, 'error': 'Invalid subinterface format'}))
             sys.exit(0)
@@ -9337,7 +9354,7 @@ try:
         if interface_name not in host_data['interfaces']:
             host_data['interfaces'][interface_name] = {}
         
-        iface = host_data['interfaces'][interface_name]
+        iface = _port_stanza(host_data['interfaces'], interface_name)
 
         # ipv6/ipv6_nd are L3 keys no mode of this form shows. Saving the port
         # as L2 would strip its vrf and leave the IPv6 address behind in the
@@ -9364,7 +9381,7 @@ try:
             iface['description'] = description
         elif 'description' in iface:
             del iface['description']
-        _keep_emptied(host_data['interfaces'], interface_name)
+        _keep_emptied(host_data['interfaces'], interface_name, iface)
 
     else:
         # Never map an unknown discriminator onto a destructive default

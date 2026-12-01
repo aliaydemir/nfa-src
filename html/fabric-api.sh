@@ -7834,6 +7834,7 @@ PYTHON
         export POST_DATA
         python3 << PYTHON
 $NFA_MODE_FLOOR_DEF
+$NFA_ATOMIC_WRITE_DEF
 $NFA_VALIDATORS_DEF
 import json
 import re
@@ -7905,16 +7906,9 @@ try:
             'df_preference': df_preference
         }
     
-    # Write back
-    _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
-    _nfa_mode_floor(_tmp_fd, host_file)
-    try:
-        with os.fdopen(_tmp_fd, 'w') as _tmp_f:
-            yaml.dump(host_data, _tmp_f)
-        shutil.move(_tmp_path, host_file)
-    except:
-        if os.path.exists(_tmp_path): os.unlink(_tmp_path)
-        raise
+    # Write back. The generated file is read back first: one that no YAML
+    # parser reads is refused and the host file stays as it is.
+    _atomic_write_many(yaml, [(host_data, host_file)])
     
     print(json.dumps({'success': True, 'message': 'EVPN Multihoming saved'}))
 except Exception as e:
@@ -7928,6 +7922,7 @@ PYTHON
         export POST_DATA
         python3 << PYTHON
 $NFA_MODE_FLOOR_DEF
+$NFA_ATOMIC_WRITE_DEF
 $NFA_VALIDATORS_DEF
 import json
 import re
@@ -7988,16 +7983,9 @@ try:
     # Delete evpn_mh
     del host_data['evpn_mh']
     
-    # Write back
-    _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
-    _nfa_mode_floor(_tmp_fd, host_file)
-    try:
-        with os.fdopen(_tmp_fd, 'w') as _tmp_f:
-            yaml.dump(host_data, _tmp_f)
-        shutil.move(_tmp_path, host_file)
-    except:
-        if os.path.exists(_tmp_path): os.unlink(_tmp_path)
-        raise
+    # Write back. The generated file is read back first: one that no YAML
+    # parser reads is refused and the host file stays as it is.
+    _atomic_write_many(yaml, [(host_data, host_file)])
     
     print(json.dumps({'success': True, 'message': 'EVPN Multihoming deleted'}))
 except Exception as e:
@@ -8011,6 +7999,7 @@ PYTHON
         export POST_DATA
         python3 << PYTHON
 $NFA_MODE_FLOOR_DEF
+$NFA_ATOMIC_WRITE_DEF
 $NFA_VALIDATORS_DEF
 import json
 import re
@@ -8111,16 +8100,9 @@ try:
     
     host_data['bonds'][bond_name] = bond_entry
     
-    # Write back
-    _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
-    _nfa_mode_floor(_tmp_fd, host_file)
-    try:
-        with os.fdopen(_tmp_fd, 'w') as _tmp_f:
-            yaml.dump(host_data, _tmp_f)
-        shutil.move(_tmp_path, host_file)
-    except:
-        if os.path.exists(_tmp_path): os.unlink(_tmp_path)
-        raise
+    # Write back. The generated file is read back first: one that no YAML
+    # parser reads is refused and the host file stays as it is.
+    _atomic_write_many(yaml, [(host_data, host_file)])
     
     print(json.dumps({'success': True, 'message': f'Bond {bond_name} created'}))
 except Exception as e:
@@ -8134,6 +8116,7 @@ PYTHON
         export POST_DATA
         python3 << PYTHON
 $NFA_MODE_FLOOR_DEF
+$NFA_ATOMIC_WRITE_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -8192,15 +8175,9 @@ try:
     if not host_data['bonds']:
         del host_data['bonds']
     
-    _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
-    _nfa_mode_floor(_tmp_fd, host_file)
-    try:
-        with os.fdopen(_tmp_fd, 'w') as _tmp_f:
-            yaml.dump(host_data, _tmp_f)
-        shutil.move(_tmp_path, host_file)
-    except:
-        if os.path.exists(_tmp_path): os.unlink(_tmp_path)
-        raise
+    # The generated file is read back first: one that no YAML parser reads
+    # is refused and the host file stays as it is
+    _atomic_write_many(yaml, [(host_data, host_file)])
     
     print(json.dumps({'success': True, 'message': f'Bond {bond_name} deleted'}))
 except Exception as e:
@@ -8214,6 +8191,8 @@ PYTHON
         export POST_DATA
         python3 << PYTHON
 $NFA_MODE_FLOOR_DEF
+$NFA_ATOMIC_WRITE_DEF
+$NFA_VALIDATORS_DEF
 $NFA_REF_SCAN_DEF
 import json
 import re
@@ -8315,20 +8294,21 @@ try:
                         del iface['subinterfaces']
             except:
                 pass
+        # A port whose only key was subinterfaces stays as an empty mapping.
+        # ruamel writes it as {} at column 0 when the port carries a comment
+        # (on its key line, or on a line above subinterfaces), and no YAML
+        # parser reads that file. _yaml_keep writes the empty mapping next to
+        # the port name and keeps the comment lines behind it.
+        if deleted and not iface:
+            _yaml_keep(host_data['interfaces'], parent_if, [])
     
     if not deleted:
         print(json.dumps({'success': False, 'error': f'Subinterface {subif_name} not found'}))
         sys.exit(0)
     
-    _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
-    _nfa_mode_floor(_tmp_fd, host_file)
-    try:
-        with os.fdopen(_tmp_fd, 'w') as _tmp_f:
-            yaml.dump(host_data, _tmp_f)
-        shutil.move(_tmp_path, host_file)
-    except:
-        if os.path.exists(_tmp_path): os.unlink(_tmp_path)
-        raise
+    # The generated file is read back first: one that no YAML parser reads
+    # is refused and the host file stays as it is
+    _atomic_write_many(yaml, [(host_data, host_file)])
     
     print(json.dumps({'success': True, 'message': f'Subinterface {subif_name} deleted'}))
 except Exception as e:
@@ -8342,7 +8322,9 @@ PYTHON
         export POST_DATA
         python3 << PYTHON
 $NFA_MODE_FLOOR_DEF
+$NFA_ATOMIC_WRITE_DEF
 $NFA_VALIDATORS_DEF
+$NFA_REF_SCAN_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -8353,6 +8335,42 @@ import tempfile
 import shutil
 import sys
 import os
+
+# ruamel writes a block list or mapping that lost its last entry as [] or {}
+# at column 0 when its key carries a comment (on the key line, or on a line
+# between the key and the first entry), and no YAML parser reads that file.
+# _yaml_keep writes the empty value next to its key and keeps the comment
+# lines behind it.
+def _keep_members(_bond, _left):
+    # bond_members shrunk to the members in _left. For a list that starts at
+    # the column of its key, which is how every save writes it, ruamel holds
+    # the lines between a commented key and the first member as an empty
+    # list instead of None. _yaml_keep takes only lines away from there, and
+    # ruamel then writes the emptied list without the line break after the
+    # value that follows it: a file that does not parse, or one that ends
+    # without a line break.
+    _yaml_keep(_bond, 'bond_members', _left)
+    _toks = _bond.ca.items.get('bond_members') if hasattr(_bond, 'ca') else None
+    if not _left and _toks and len(_toks) > 3 and _toks[3] is not None and not _toks[3]:
+        _toks[3] = None
+
+def _leave_bond(_bond, _member):
+    # Takes _member out of bond_members. The comments of the members that
+    # stay and the lines after the list stay as well.
+    _members = _bond['bond_members']
+    if isinstance(_members, list):
+        _keep_members(_bond, [_m for _m in _members if _m != _member])
+    else:
+        # Not a list: there is no member to take out, and the save fails
+        # before anything is written
+        _members.remove(_member)
+
+def _keep_emptied(_parent, _key):
+    # For a port or sub-interface stanza after its keys were removed: one
+    # that is left without a key stays in the file as an empty mapping
+    _stanza = _parent[_key]
+    if hasattr(_stanza, 'ca') and not _stanza:
+        _yaml_keep(_parent, _key, [])
 
 # Read POST data
 try:
@@ -8488,10 +8506,16 @@ try:
                 if hasattr(mi, 'pop'):
                     for _k in ('sw_port_profile', 'ip', 'vrf'):
                         mi.pop(_k, None)
+                    _keep_emptied(_ifaces, m)
         # Always keep the key (empty list when no members): bonding_ports.j2
         # iterates bonds[bond].bond_members without an 'is defined' guard, so
         # a missing key breaks the whole device render
-        bond['bond_members'] = members
+        if not members and isinstance(bond.get('bond_members'), list) and bond['bond_members']:
+            # The last members leave: the comments on the key and the lines
+            # after the list stay behind the empty list
+            _keep_members(bond, [])
+        else:
+            bond['bond_members'] = members
         
         # Update evpn_mh_id
         mh_id, _mh_err = _v_evpn_mh_id(data.get('evpn_mh_id', ''), interface_name, host_data['bonds'])
@@ -8538,6 +8562,7 @@ try:
             iface['description'] = description
         elif 'description' in iface:
             del iface['description']
+        _keep_emptied(host_data['interfaces'], interface_name)
     
     elif interface_type == 'bond-member':
         # Bond member - manage bond membership
@@ -8579,7 +8604,7 @@ try:
                 continue
             _bm = _b.get('bond_members')
             if _bm and interface_name in _bm:
-                _bm.remove(interface_name)
+                _leave_bond(_b, interface_name)
 
         # Add to target bond
         if target_bond:
@@ -8614,6 +8639,7 @@ try:
             iface['description'] = description
         elif 'description' in iface:
             del iface['description']
+        _keep_emptied(host_data['interfaces'], interface_name)
             
     elif interface_type == 'l3':
         # L3 interface
@@ -8623,7 +8649,7 @@ try:
             if 'bonds' in host_data and previous_bond in host_data['bonds']:
                 old_bond = host_data['bonds'][previous_bond]
                 if 'bond_members' in old_bond and interface_name in old_bond['bond_members']:
-                    old_bond['bond_members'].remove(interface_name)
+                    _leave_bond(old_bond, interface_name)
         
         if 'interfaces' not in host_data:
             host_data['interfaces'] = {}
@@ -8661,6 +8687,7 @@ try:
             iface['description'] = description
         elif 'description' in iface:
             del iface['description']
+        _keep_emptied(host_data['interfaces'], interface_name)
 
     elif interface_type == 'subif':
         # Subinterface - format: swp1.1001
@@ -8670,7 +8697,7 @@ try:
             if 'bonds' in host_data and previous_bond in host_data['bonds']:
                 old_bond = host_data['bonds'][previous_bond]
                 if 'bond_members' in old_bond and interface_name in old_bond['bond_members']:
-                    old_bond['bond_members'].remove(interface_name)
+                    _leave_bond(old_bond, interface_name)
         
         if '.' in interface_name:
             parent_if, sub_id = interface_name.rsplit('.', 1)
@@ -8764,6 +8791,7 @@ try:
                     _yaml_del(subif, 'description')
 
             host_data['interfaces'][parent_if]['subinterfaces'][sub_key] = subif
+            _keep_emptied(_subs, sub_key)
         else:
             print(json.dumps({'success': False, 'error': 'Invalid subinterface format'}))
             sys.exit(0)
@@ -8776,7 +8804,7 @@ try:
             if 'bonds' in host_data and previous_bond in host_data['bonds']:
                 old_bond = host_data['bonds'][previous_bond]
                 if 'bond_members' in old_bond and interface_name in old_bond['bond_members']:
-                    old_bond['bond_members'].remove(interface_name)
+                    _leave_bond(old_bond, interface_name)
         
         if 'interfaces' not in host_data:
             host_data['interfaces'] = {}
@@ -8810,6 +8838,7 @@ try:
             iface['description'] = description
         elif 'description' in iface:
             del iface['description']
+        _keep_emptied(host_data['interfaces'], interface_name)
 
     else:
         # Never map an unknown discriminator onto a destructive default
@@ -8817,16 +8846,9 @@ try:
         print(json.dumps({'success': False, 'error': f'Unknown interface_type: {interface_type}'}))
         sys.exit(0)
 
-    # Write back
-    _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
-    _nfa_mode_floor(_tmp_fd, host_file)
-    try:
-        with os.fdopen(_tmp_fd, 'w') as _tmp_f:
-            yaml.dump(host_data, _tmp_f)
-        shutil.move(_tmp_path, host_file)
-    except:
-        if os.path.exists(_tmp_path): os.unlink(_tmp_path)
-        raise
+    # Write back. The generated file is read back first: one that no YAML
+    # parser reads is refused and the host file stays as it is.
+    _atomic_write_many(yaml, [(host_data, host_file)])
     
     print(json.dumps({'success': True, 'message': f'{interface_type} {interface_name} updated'}))
 except Exception as e:

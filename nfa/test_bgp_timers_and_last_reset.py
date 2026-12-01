@@ -306,6 +306,16 @@ class PendingTimersTest(AnalyzerTest):
         self.analyzer.current_bgp_stats["leaf-a"]["neighbors"][0]["state"] = "active"
         self.assertEqual(self.analyzer.mark_pending_timers(), 0)
 
+    def test_session_with_two_address_families_counts_once(self):
+        two = SUMMARY.format(name="swp1") + "\nL2VPN EVPN Summary:\n" + SUMMARY.format(name="swp1").split("\n\n", 1)[1]
+        old = dict(keepalive=60, hold=180, configured=(10, 30))
+        self.analyzer.update_bgp_stats("leaf-a", two, bgp_neighbors_data=detail({"default": {"swp1": peer(**old)}}))
+        self.analyzer.current_bgp_stats["leaf-a"]["data_status"] = "current"
+        neighbors = self.analyzer.current_bgp_stats["leaf-a"]["neighbors"]
+        self.assertEqual(len(neighbors), 2)
+        self.assertEqual(self.analyzer.mark_pending_timers(), 1)
+        self.assertEqual([item["timers_pending"] for item in neighbors], [True, True])
+
     def test_page_marks_the_row_and_says_how_many(self):
         old = dict(keepalive=3, hold=9, configured=(10, 30))
         self.update("leaf-a", {"swp1": peer(hostname="spine-a", **old)})

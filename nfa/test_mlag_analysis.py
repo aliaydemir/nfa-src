@@ -194,6 +194,17 @@ class PairTest(unittest.TestCase):
         degraded = device(peerlink=(3, bonding_file(partner=7)), bond1=(2, bonding_file()))
         self.assertEqual(self.grade(first=degraded), ("warning", ["peerlink of border-01 is degraded"]))
 
+    def test_pair_that_lost_its_peer_is_still_one_row(self):
+        # Neither switch names the other any more; they share the system MAC
+        rows = mlag_analysis.correlate({
+            "border-01": device(clag(peer="", alive=False)),
+            "border-02": device(clag("secondary", our="48:b0:2d:00:02:5c", peer="", alive=False)),
+            "leaf-01": device(clag(our="aa", peer="", sys_mac="44:38:39:ff:00:77")),
+        })
+        self.assertEqual([[side["hostname"] for side in row["sides"]] for row in rows],
+                         [["border-01", "border-02"], ["leaf-01"]])
+        self.assertEqual(rows[0]["severity"], "critical")
+
     def test_peer_outside_the_collection(self):
         rows = mlag_analysis.correlate({"border-01": device()})
         self.assertEqual((rows[0]["severity"], rows[0]["reasons"], len(rows[0]["sides"])),

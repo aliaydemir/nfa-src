@@ -267,6 +267,14 @@ def correlate(devices: Mapping[str, Mapping[str, Any]]) -> List[Dict[str, Any]]:
             continue
         first = sides[hostname]
         partners = [name for name in by_id.get(first["peer_id"], []) if name != hostname and name not in seen]
+        if not partners and first["sys_mac"]:
+            # A switch that lost its peer may not name it any more: the two
+            # switches of a pair still share the system MAC
+            partners = [
+                name for name, side in sides.items()
+                if name != hostname and name not in seen and side["sys_mac"] == first["sys_mac"]
+                and side["peer_id"] in ("", first["id"])
+            ]
         partner = partners[0] if len(partners) == 1 else None
         second = sides[partner] if partner else None
         # The primary first, as clagctl lists it

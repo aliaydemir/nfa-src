@@ -901,7 +901,8 @@ class BGPAnalyzer:
         before the configuration changed, and keeps its timers until it is
         reset. The configured hold time of the far end is known when that
         device is in the collection; without it only a hold time above the
-        configured one is certain. Returns the number of marked sessions.
+        configured one is certain. Returns the number of marked sessions (a
+        session has one row per address family).
         """
         configured = {}  # device -> far-end hostname -> configured hold times
         names = {}
@@ -914,7 +915,7 @@ class BGPAnalyzer:
                 far, hold = item.get("peer_hostname"), item.get("configured_hold_time")
                 if isinstance(far, str) and isinstance(hold, int):
                     configured.setdefault(hostname, {}).setdefault(far.lower(), set()).add(hold)
-        pending = 0
+        pending = set()
         for hostname, stats in self.current_bgp_stats.items():
             if not isinstance(stats, dict) or stats.get("data_status") not in (None, "current"):
                 continue
@@ -931,8 +932,10 @@ class BGPAnalyzer:
                     item["timers_pending"] = hold not in {min(own, value) for value in theirs}
                 else:
                     item["timers_pending"] = hold > own
-                pending += bool(item["timers_pending"])
-        return pending
+                if item["timers_pending"]:
+                    pending.add((hostname, self.flap_peer_key(
+                        item.get("vrf"), str(item.get("neighbor_name") or ""), item.get("interface"))))
+        return len(pending)
 
     def update_bgp_flap_stats(self, hostname, bgp_json_data, now=None, reset_reasons=None):
         """Detect session flaps for one CURRENT host from the JSON summary.

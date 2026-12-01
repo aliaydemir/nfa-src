@@ -4557,6 +4557,82 @@
             createBtn.textContent = 'Create VRF';
         }
         
+        // Assign VRF dialog: the VRFs that assign-vrfs cannot copy without being
+        // told from which device, as { vrf, options, notOffered, chosen }
+        let assignVrfSources = [];
+
+        function resetAssignVrfSources() {
+            assignVrfSources = [];
+            document.getElementById('assign-vrf-sources').innerHTML = '';
+            document.getElementById('btn-assign-vrfs').textContent = 'Assign Selected';
+        }
+
+        // One block per VRF that needs a choice: a radio button per definition
+        // it can be copied from, with what tells the definitions apart, and
+        // the devices whose definition cannot be copied
+        function renderAssignVrfSources() {
+            const more = (items, max) => items.slice(0, max).join(', ') + (items.length > max ? `, +${items.length - max} more` : '');
+            document.getElementById('assign-vrf-sources').innerHTML = assignVrfSources.map((entry, index) => {
+                const options = entry.options.map((option, optionIndex) => {
+                    const devices = Array.isArray(option.devices) ? option.devices : [];
+                    const others = devices.filter(d => d !== option.device);
+                    const differs = (Array.isArray(option.differs) ? option.differs : []).map(d => {
+                        const text = d.value === null || d.value === undefined ? 'not set' : String(d.value);
+                        return `${escapeHtml(d.key)}: ` + (text.length > 60
+                            ? `<span title="${escapeHtml(text)}">${escapeHtml(text.slice(0, 60))}...</span>` : escapeHtml(text));
+                    });
+                    return `<label style="display: flex; align-items: baseline; gap: 8px; padding: 4px 0; cursor: pointer;">
+                        <input type="radio" name="assign-vrf-source-${index}" value="${optionIndex}"${option === entry.chosen ? ' checked' : ''}>
+                        <span><span class="vlan-name">${escapeHtml(option.device)}</span>${others.length > 0
+                            ? ` <span class="vlan-info" title="${escapeHtml(others.join(', '))}">(+${others.length} more)</span>` : ''}
+                        <span class="vlan-info">${more(differs, 6)}</span></span>
+                    </label>`;
+                }).join('');
+                const notOffered = entry.notOffered.map(n =>
+                    `${escapeHtml(n.device)} (${escapeHtml((Array.isArray(n.reasons) ? n.reasons : []).join('; '))})`);
+                return `<div style="margin-top: 14px; font-size: 13px;">
+                    <div style="color: #ffc107; margin-bottom: 4px;">VRF "${escapeHtml(entry.vrf)}" is defined differently on the devices that have it. Copy it from:</div>
+                    ${options}
+                    ${notOffered.length > 0 ? `<div class="form-hint">Not offered, they hold values of their own device: ${more(notOffered, 6)}</div>` : ''}
+                </div>`;
+            }).join('');
+        }
+
+        // Takes the choices an answer of assign-vrfs asks for into the dialog.
+        // A VRF it asks about again gets the new options and keeps a choice
+        // that is still offered; true when the answer asks for a choice.
+        function updateAssignVrfSources(result) {
+            const needed = result.needs_source && typeof result.needs_source === 'object' ? result.needs_source : {};
+            let asks = false;
+            const asked = new Set();
+            for (const [vrf, options] of Object.entries(needed)) {
+                if (!Array.isArray(options) || options.length === 0) continue;
+                asks = true;
+                asked.add(vrf);
+                const position = assignVrfSources.findIndex(entry => entry.vrf === vrf);
+                const before = position < 0 ? null : assignVrfSources[position].chosen;
+                const entry = {
+                    vrf, options,
+                    notOffered: result.not_offered && Array.isArray(result.not_offered[vrf]) ? result.not_offered[vrf] : [],
+                    chosen: (before && options.find(o => o.device === before.device && o.variant === before.variant)) || null,
+                };
+                if (position < 0) assignVrfSources.push(entry);
+                else assignVrfSources[position] = entry;
+            }
+            // A VRF the answer refuses (its texts start with 'VRF <name>')
+            // without asking about it again has no choice left to make: its
+            // block goes, or every further click would send the choice that
+            // was refused. Without one the backend copies the definition
+            // that is left, or asks anew.
+            const refused = Array.isArray(result.refused) ? result.refused.map(String) : [];
+            const kept = assignVrfSources.filter(entry => asked.has(entry.vrf)
+                || !refused.some(text => text.startsWith(`VRF ${entry.vrf} `) || text.startsWith(`VRF ${entry.vrf}:`)));
+            const dropped = kept.length < assignVrfSources.length;
+            assignVrfSources = kept;
+            if (asks || dropped) renderAssignVrfSources();
+            return asks;
+        }
+
         // Open Assign VRF Modal
         async function openAssignVrfModal() {
             if (!selectedDevice) {
@@ -4564,6 +4640,7 @@
                 return;
             }
             
+            resetAssignVrfSources();
             const modal = document.getElementById('assign-vrf-modal');
             const listDiv = document.getElementById('assign-vrf-list');
             
@@ -4615,6 +4692,7 @@
         
         function closeAssignVrfModal() {
             document.getElementById('assign-vrf-modal').classList.remove('visible');
+            resetAssignVrfSources();
         }
         
         async function assignVrfs() {
@@ -4630,6 +4708,25 @@
                 vxlan_int: cb.dataset.vxlanInt || null
             }));
             
+            // Every ticked VRF the dialog asks about needs its device chosen
+            assignVrfSources.forEach((entry, index) => {
+                const picked = document.querySelector(`#assign-vrf-sources input[name="assign-vrf-source-${index}"]:checked`);
+                entry.chosen = (picked && entry.options[Number(picked.value)]) || null;
+            });
+            const asked = assignVrfSources.filter(entry => vrfs.some(v => v.name === entry.vrf));
+            const unchosen = asked.find(entry => !entry.chosen);
+            if (unchosen) {
+                showAlert('Choose the device to copy VRF ' + escapeHtml(unchosen.vrf) + ' from.');
+                return;
+            }
+            const request = { device: selectedDevice, vrfs: vrfs.map(v => v.name) };
+            if (asked.length > 0) {
+                request.sources = Object.fromEntries(asked.map(entry => [entry.vrf, entry.chosen.device]));
+                // The variant tells the backend which definition was offered:
+                // it refuses one that was edited since
+                request.source_variants = Object.fromEntries(asked.map(entry => [entry.vrf, entry.chosen.variant]));
+            }
+
             const assignBtn = document.getElementById('btn-assign-vrfs');
             assignBtn.disabled = true;
             assignBtn.textContent = 'Assigning...';
@@ -4638,31 +4735,39 @@
                 const response = await fetch('/fabric-api.sh?action=assign-vrfs', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        device: selectedDevice,
-                        vrfs: vrfs.map(v => v.name)
-                    })
+                    body: JSON.stringify(request)
                 });
                 
                 const result = await response.json();
                 
                 if (result.success) {
+                    const copiedFrom = result.copied_from && typeof result.copied_from === 'object' ? result.copied_from : {};
+                    const copied = asked.filter(entry => typeof copiedFrom[entry.vrf] === 'string')
+                        .map(entry => `${escapeHtml(entry.vrf)} copied from ${escapeHtml(copiedFrom[entry.vrf])}`);
                     closeAssignVrfModal();
                     // Refresh first, then show modal
                     await selectDevice(selectedDevice);
                     showOutputModal('VRFs Assigned', 
                         `<div style="color: #76b900; margin-bottom: 15px;">✓ ${vrfs.length} VRF(s) assigned to ${selectedDevice}</div>` +
+                        (copied.length > 0 ? `<div style="color: #888; margin-bottom: 15px;">${copied.join('<br>')}</div>` : '') +
                         `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`,
                         'success', true);
                 } else {
-                    showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));
+                    // The blocks of a first question say what to choose. The
+                    // text of the answer is shown when it says more than that:
+                    // a choice that was made is refused, or another VRF is.
+                    const asks = updateAssignVrfSources(result);
+                    const refused = Array.isArray(result.refused) ? result.refused.length : 0;
+                    if (!asks || asked.length > 0 || refused > Object.keys(result.needs_source).length) {
+                        showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));
+                    }
                 }
             } catch (e) {
                 showAlert('Error: ' + e.message);
             }
             
             assignBtn.disabled = false;
-            assignBtn.textContent = 'Assign Selected';
+            assignBtn.textContent = assignVrfSources.length > 0 ? 'Assign from selected devices' : 'Assign Selected';
         }
         
         // Unassign VRF from device
@@ -6411,6 +6516,7 @@ Without bonds, the EVPN Multihoming configuration will be incomplete.
             </div>
             <div class="vlan-modal-body">
                 <div id="assign-vrf-list"></div>
+                <div id="assign-vrf-sources"></div>
             </div>
             <div class="vlan-modal-footer">
                 <button class="btn-secondary" onclick="closeAssignVrfModal()">Cancel</button>

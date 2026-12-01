@@ -1403,9 +1403,82 @@
         
         // ===== Assign VRF to Devices Modal =====
         let assigningVrfName = '';
+        // Set while the dialog asks which device to copy the VRF from: the
+        // devices that wait for the answer, the options and notOffered lists
+        // of assign-vrfs, why a choice that was sent is asked for again
+        // (reason), what the dialog did before it asked (done), and the
+        // devices the VRF is removed from once the choice is made (toRemove)
+        let assignSourceChoice = null;
+
+        // Shows the device checkboxes or, in their place, the choice of the
+        // device to copy from
+        function showAssignSourceChoice(asking) {
+            document.getElementById('assign-device-hint').style.display = asking ? 'none' : '';
+            document.getElementById('assign-device-controls').style.display = asking ? 'none' : 'flex';
+            document.getElementById('assign-device-list').style.display = asking ? 'none' : '';
+            const choice = document.getElementById('assign-source-choice');
+            choice.style.display = asking ? '' : 'none';
+            if (!asking) choice.innerHTML = '';
+            document.querySelector('#assign-vrf-modal .btn-create').textContent = asking ? 'Assign from selected device' : 'Apply Changes';
+        }
+
+        // What was done so far, the devices that wait, and a radio button per
+        // definition the VRF can be copied from with what tells them apart
+        function renderAssignSourceChoice(vrfName) {
+            const { devices, options, notOffered, reason, done, toRemove } = assignSourceChoice;
+            const more = (items, max) => items.slice(0, max).join(', ') + (items.length > max ? `, +${items.length - max} more` : '');
+            let html = `<div style="color:#888; margin-bottom:10px;">Added to ${done.added} device(s), removed from ${done.removed} device(s).${toRemove.length > 0
+                ? ` The VRF is removed from ${toRemove.map(escapeHtml).join(', ')} after this choice.` : ''}</div>`;
+            if (done.errors.length > 0) {
+                html += `<div style="color:#f44336; margin-bottom:10px;">Some operations failed:<br>${done.errors.map(escapeHtml).join('<br>')}</div>`;
+            }
+            if (reason) html += `<div style="color:#f44336; margin-bottom:10px;">${escapeHtml(reason)}</div>`;
+            html += `<div style="color:#ffc107; margin-bottom:6px;">VRF "${escapeHtml(vrfName)}" is defined differently on the devices that have it. Choose the device to copy it from for: ${devices.map(escapeHtml).join(', ')}</div>`;
+            options.forEach((option, index) => {
+                const others = (Array.isArray(option.devices) ? option.devices : []).filter(d => d !== option.device);
+                const differs = (Array.isArray(option.differs) ? option.differs : []).map(d => {
+                    const text = d.value === null || d.value === undefined ? 'not set' : String(d.value);
+                    return `${escapeHtml(d.key)}: ` + (text.length > 60
+                        ? `<span title="${escapeHtml(text)}">${escapeHtml(text.slice(0, 60))}...</span>` : escapeHtml(text));
+                });
+                html += `<label style="display:flex; align-items:baseline; gap:6px; padding:4px 0; cursor:pointer; color:#ccc;">
+                    <input type="radio" name="assign-vrf-source" value="${index}">
+                    <span>${escapeHtml(option.device)}${others.length > 0
+                        ? ` <span style="color:#888;" title="${escapeHtml(others.join(', '))}">(+${others.length} more)</span>` : ''}
+                    <span style="color:#888; font-size:11px;">${more(differs, 6)}</span></span>
+                </label>`;
+            });
+            if (notOffered.length > 0) {
+                const blocked = notOffered.map(n =>
+                    `${escapeHtml(n.device)} (${escapeHtml((Array.isArray(n.reasons) ? n.reasons : []).join('; '))})`);
+                html += `<div style="color:#888; font-size:11px; margin-top:4px;">Not offered, they hold values of their own device: ${more(blocked, 6)}</div>`;
+            }
+            document.getElementById('assign-source-choice').innerHTML = html;
+            showAssignSourceChoice(true);
+        }
+
+        // The message that ends an Assign: the failed operations or the
+        // totals, the devices that were left without a choice, and the
+        // devices that keep the VRF because the removals were to follow that
+        // choice
+        function assignResultText(vrfName, done, notChosen, notRemoved) {
+            let msg;
+            if (done.errors.length > 0) {
+                msg = 'Some operations failed:\n' + done.errors.join('\n');
+            } else {
+                msg = `VRF "${vrfName}" updated:\n+ Added to ${done.added} device(s)\n- Removed from ${done.removed} device(s)`;
+                if (done.alreadyThere.length > 0) msg += `\n\nNothing added on ${done.alreadyThere.length} device(s), the VRF is already defined there: ${done.alreadyThere.join(', ')}`;
+            }
+            if (notChosen.length > 0) msg += `\n\nNot assigned, no device to copy from was chosen: ${notChosen.join(', ')}`;
+            if (notRemoved.length > 0) msg += `\nNot removed, the removals were to follow that choice: ${notRemoved.join(', ')}`;
+            return msg;
+        }
         
         async function openAssignVrfToDevices(vrfName) {
             assigningVrfName = vrfName;
+            // A choice an earlier opening left unanswered is not asked here
+            assignSourceChoice = null;
+            showAssignSourceChoice(false);
             document.getElementById('assign-vrf-title').textContent = `Assign "${vrfName}" to Devices`;
             
             const container = document.getElementById('assign-device-list');
@@ -1445,7 +1518,16 @@
         
         function closeAssignVrfModal() {
             document.getElementById('assign-vrf-modal').classList.remove('visible');
+            const unanswered = assignSourceChoice, vrfName = assigningVrfName;
             assigningVrfName = '';
+            assignSourceChoice = null;
+            showAssignSourceChoice(false);
+            if (unanswered) {
+                // Closed instead of choosing: the devices that waited get
+                // nothing, and nothing is removed
+                alert(assignResultText(vrfName, unanswered.done, unanswered.devices, unanswered.toRemove));
+                loadData();
+            }
         }
         
         async function assignVrfToDevices() {
@@ -1456,9 +1538,28 @@
             const currentDevices = vrfData[vrfName]?.devices || [];
             
             // Find devices to add (newly checked)
-            const toAdd = selectedDevices.filter(d => !currentDevices.includes(d));
+            let toAdd = selectedDevices.filter(d => !currentDevices.includes(d));
             // Find devices to remove (unchecked that were previously checked)
-            const toRemove = currentDevices.filter(d => !selectedDevices.includes(d));
+            let toRemove = currentDevices.filter(d => !selectedDevices.includes(d));
+
+            // While the dialog asks which device to copy from, the button
+            // assigns the VRF to the devices that wait for that choice and
+            // then runs the removals that waited with them. The question is
+            // over once it is answered: a close while the requests run
+            // reports nothing as left without a choice.
+            const answered = assignSourceChoice;
+            let source = null;
+            if (answered) {
+                const picked = document.querySelector('#assign-source-choice input[name="assign-vrf-source"]:checked');
+                source = (picked && answered.options[Number(picked.value)]) || null;
+                if (!source) {
+                    alert(`Choose the device to copy VRF ${vrfName} from.`);
+                    return;
+                }
+                toAdd = answered.devices;
+                toRemove = answered.toRemove;
+                assignSourceChoice = null;
+            }
             
             if (toAdd.length === 0 && toRemove.length === 0) {
                 alert('No changes made');
@@ -1469,23 +1570,44 @@
             btn.disabled = true;
             btn.textContent = 'Applying...';
             
-            let errors = [];
+            // A pass that follows a choice adds to the results of the pass before it
+            let errors = answered ? answered.done.errors : [];
             // An add counts only when the reply lists the VRF as added: the
             // backend answers success with an empty list for a device that
             // has the VRF already
-            let addedCount = 0;
-            const alreadyThere = [];
+            let addedCount = answered ? answered.done.added : 0;
+            const alreadyThere = answered ? answered.done.alreadyThere : [];
+            let removedCount = answered ? answered.done.removed : 0;
+            // Devices the backend cannot assign the VRF to before it is told
+            // which device to copy from, and its first answer of that kind
+            const waiting = [];
+            let question = null;
             
             // Add VRF to new devices
             for (const device of toAdd) {
                 try {
+                    const request = { device: device, vrfs: [vrfName] };
+                    if (source) {
+                        request.sources = { [vrfName]: source.device };
+                        // The backend refuses a definition that was edited
+                        // after this variant of it was offered
+                        request.source_variants = { [vrfName]: source.variant };
+                    }
                     const resp = await fetch('/fabric-api.sh?action=assign-vrfs', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ device: device, vrfs: [vrfName] })
+                        body: JSON.stringify(request)
                     });
                     const result = await resp.json();
-                    if (!result.success) errors.push(`Add ${device}: ${result.error}`);
+                    const options = !result.success && result.needs_source ? result.needs_source[vrfName] : null;
+                    if (Array.isArray(options) && options.length > 0) {
+                        waiting.push(device);
+                        question = question || {
+                            options,
+                            notOffered: result.not_offered && Array.isArray(result.not_offered[vrfName]) ? result.not_offered[vrfName] : [],
+                            reason: source ? result.error : '',
+                        };
+                    } else if (!result.success) errors.push(`Add ${device}: ${result.error}`);
                     else if (Array.isArray(result.added) && !result.added.includes(vrfName)) alreadyThere.push(device);
                     else addedCount++;
                 } catch (e) {
@@ -1493,8 +1615,11 @@
                 }
             }
             
-            // Remove VRF from unchecked devices
-            for (const device of toRemove) {
+            // Remove VRF from unchecked devices. Not while a device waits
+            // for the choice of what to copy: a removal can take away the
+            // very definition that is offered (a VRF that moves from one
+            // device to another), so the removals follow the choice.
+            for (const device of waiting.length > 0 ? [] : toRemove) {
                 try {
                     const resp = await fetch('/fabric-api.sh?action=unassign-vrf', {
                         method: 'POST',
@@ -1503,20 +1628,25 @@
                     });
                     const result = await resp.json();
                     if (!result.success) errors.push(`Remove ${device}: ${result.error}`);
+                    else removedCount++;
                 } catch (e) {
                     errors.push(`Remove ${device}: ${e.message}`);
                 }
             }
             
+            const done = { added: addedCount, removed: removedCount, alreadyThere, errors };
+            // The dialog stays open to ask, unless it was closed meanwhile
+            if (waiting.length > 0 && assigningVrfName === vrfName) {
+                assignSourceChoice = { devices: waiting, ...question, done, toRemove };
+                renderAssignSourceChoice(vrfName);
+                loadData();
+                btn.disabled = false;
+                return;
+            }
+
             closeAssignVrfModal();
             
-            if (errors.length > 0) {
-                alert('Some operations failed:\n' + errors.join('\n'));
-            } else {
-                let msg = `VRF "${vrfName}" updated:\n+ Added to ${addedCount} device(s)\n- Removed from ${toRemove.length} device(s)`;
-                if (alreadyThere.length > 0) msg += `\n\nNothing added on ${alreadyThere.length} device(s), the VRF is already defined there: ${alreadyThere.join(', ')}`;
-                alert(msg);
-            }
+            alert(assignResultText(vrfName, done, waiting, waiting.length > 0 ? toRemove : []));
             
             loadData();
             
@@ -2192,14 +2322,15 @@ html += `
                 <button class="modal-close" onclick="closeAssignVrfModal()">×</button>
             </div>
             <div class="modal-body">
-                <p style="color:#888; font-size:13px; margin-bottom:15px;">Check devices to assign this VRF, uncheck to remove.</p>
-                <div style="display:flex; justify-content:flex-end; margin-bottom:10px;">
+                <p id="assign-device-hint" style="color:#888; font-size:13px; margin-bottom:15px;">Check devices to assign this VRF, uncheck to remove.</p>
+                <div id="assign-device-controls" style="display:flex; justify-content:flex-end; margin-bottom:10px;">
                     <span style="font-size:11px; color:#888;">
                         <a href="#" onclick="selectAllAssignDevices(true); return false;" style="color:#4fc3f7;">All</a> | 
                         <a href="#" onclick="selectAllAssignDevices(false); return false;" style="color:#4fc3f7;">None</a>
                     </span>
                 </div>
                 <div id="assign-device-list" style="max-height:300px; overflow-y:auto; background:#1a1a1a; border:1px solid #404040; border-radius:4px; padding:8px;"></div>
+                <div id="assign-source-choice" style="display:none; font-size:13px;"></div>
             </div>
             <div class="modal-footer">
                 <button class="btn btn-secondary" onclick="closeAssignVrfModal()">Cancel</button>

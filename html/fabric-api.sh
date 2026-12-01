@@ -2906,6 +2906,7 @@ import os
 import sys
 import glob
 import copy
+import hashlib
 
 try:
     data = json.loads(os.environ.get('POST_DATA') or '{}')
@@ -2927,6 +2928,17 @@ _unknown = _v_unknown_devices([device])
 if _unknown:
     print(json.dumps({'success': False, 'error': f'Unknown device: {_unknown[0]}'}))
     sys.exit(0)
+
+# Optional: the device each VRF is copied from, and the variant id that
+# device was offered with (a definition edited since then is not copied)
+_sources = data.get('sources', {})
+if not isinstance(_sources, dict) or not all(
+        isinstance(_s, str) and re.fullmatch('[A-Za-z0-9_.-]+', _s) for _s in _sources.values()):
+    print(json.dumps({'success': False, 'error': 'sources must map a VRF name to the name of the device to copy it from'}))
+    sys.exit(0)
+_source_variants = data.get('source_variants')
+if not isinstance(_source_variants, dict):
+    _source_variants = {}
 
 ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 host_vars_dir = os.path.join(ansible_dir, 'inventory', 'host_vars')
@@ -3042,12 +3054,104 @@ def _vrf_asn_neutral(_cfg):
             _c['bgp'].pop('asn', None)
     return json.dumps(_c, sort_keys=True)
 
+def _vrf_variant_key(_vrf, _src, _cfg):
+    # What the choice of a device decides: the stanza that is copied and the
+    # L3VNI VLAN that is recorded on the target with it. That VLAN is the
+    # vxlan_int key of the stanza, unless the device's own vxlan_int mapping
+    # lists the VRF with another value: only then it is kept next to the
+    # stanza (the second item, else null).
+    _vlan = _src_l3vni_vlan.get((_src, _vrf))
+    if _vlan == _cfg.get('vxlan_int'):
+        _vlan = None
+    return (_vrf_asn_neutral(_cfg), json.dumps(_vlan, sort_keys=True, default=str))
+
+def _vrf_variant_id(_key):
+    # Names one definition towards the page; it changes when the definition
+    # does. A definition whose VLAN is that of its stanza has the id of the
+    # stanza alone.
+    return hashlib.sha256((_key[0] + ('' if _key[1] == 'null' else ' vxlan_int ' + _key[1])).encode()).hexdigest()[:12]
+
+# The key the L3VNI VLAN of a copy is listed under in 'differs': it is not a
+# key of the stanza where the vxlan_int mapping of a device decides it
+_VRF_VLAN_KEY = 'L3VNI VLAN (vxlan_int)'
+
+def _vrf_flat(_node, _path=''):
+    # (dotted path, key, value) of every value of a stanza. Only non-empty
+    # mappings are descended into: a list or an empty mapping is a value.
+    for _k, _v in _node.items():
+        _p = (_path + '.' if _path else '') + str(_k)
+        if isinstance(_v, dict) and _v:
+            yield from _vrf_flat(_v, _p)
+        else:
+            yield _p, _k, _v
+
+def _vrf_names_secret(_key, _v):
+    # True when the key, or a key anywhere below it, reads like a credential
+    if any(_w in str(_key).lower() for _w in ('password', 'secret', 'token', 'key')):
+        return True
+    if isinstance(_v, dict):
+        return any(_vrf_names_secret(_k, _x) for _k, _x in _v.items())
+    if isinstance(_v, list):
+        return any(_vrf_names_secret('', _x) for _x in _v)
+    return False
+
+def _vrf_source_options(_vrf, _usable_defs):
+    # One option per distinct copyable definition (a mapping) of a VRF, with
+    # the keys that tell it from the other options. Devices whose stanzas are
+    # equal are separate options when the L3VNI VLAN of the copy differs.
+    _hosts = {}
+    for _src, _cfg in _usable_defs:
+        _hosts.setdefault(_vrf_variant_key(_vrf, _src, _cfg), []).append(_src)
+    # The VLAN of the copy is listed once the mapping of a device decides
+    # it: until then the vxlan_int key of the stanzas says all there is
+    _mapped = any(_n[1] != 'null' for _n in _hosts)
+    _flat = {}
+    for _n in _hosts:
+        _c = json.loads(_n[0])
+        _flat[_n] = {}
+        for _p, _k, _v in _vrf_flat(_c):
+            if _vrf_names_secret(_k, _v):
+                _text = '(hidden)'
+            else:
+                _text = _v if isinstance(_v, str) else json.dumps(_v, separators=(',', ':'), sort_keys=True)
+            # Compared as JSON text: 1 and true are different values
+            _flat[_n][_p] = [json.dumps(_v, sort_keys=True), _text]
+        _v = _c.get('vxlan_int') if _n[1] == 'null' else json.loads(_n[1])
+        if _mapped and _v is not None:
+            _flat[_n][_VRF_VLAN_KEY] = [json.dumps(_v, sort_keys=True),
+                                        _v if isinstance(_v, str) else json.dumps(_v, separators=(',', ':'), sort_keys=True)]
+    _paths = sorted({_p for _f in _flat.values() for _p in _f
+                     if any(_g.get(_p, (None,))[0] != _f[_p][0] for _g in _flat.values())})
+    for _p in _paths:
+        # Two values that differ in their type only (5120 and '5120') would
+        # read alike: at such a key a string is shown as JSON writes it, in
+        # quotes. A hidden value stays hidden.
+        _read = {}
+        for _f in _flat.values():
+            if _p in _f and _f[_p][1] != '(hidden)':
+                _read.setdefault(_f[_p][1], set()).add(_f[_p][0])
+        if any(len(_j) > 1 for _j in _read.values()):
+            for _f in _flat.values():
+                if _p in _f and _f[_p][1] != '(hidden)' and _f[_p][0][:1] == '"':
+                    _f[_p][1] = _f[_p][0]
+    _options = [{
+        'device': min(_h), 'devices': sorted(_h), 'variant': _vrf_variant_id(_n),
+        'differs': [{'key': _p, 'value': _flat[_n][_p][1] if _p in _flat[_n] else None} for _p in _paths],
+    } for _n, _h in _hosts.items()]
+    return sorted(_options, key=lambda _o: (-len(_o['devices']), _o['device']))
+
 # Pick the definition to copy for each requested VRF, or refuse the whole
 # request before anything is written
 _dst_vars = set(host_data.keys())
 _vrf_source = {}
 _vrf_source_host = {}
 _refused = []
+# The refusals a choice of the source device answers: no choice was made, or
+# the chosen device is not what it was when it was offered
+_refused_unchosen = []
+_refused_rechoose = []
+_needs_source = {}
+_not_offered = {}
 for vrf_name in vrf_names:
     if vrf_name in host_data['vrfs']:
         continue
@@ -3081,18 +3185,65 @@ for vrf_name in vrf_names:
     _variants = {}
     for _src, _cfg in _usable:
         _variants.setdefault(_vrf_asn_neutral(_cfg), []).append(_src)
-    if len(_variants) > 1:
+    # A definition that is not a mapping (a valueless 'name:', a list) is a
+    # definition of its own, but there is nothing in it this action can copy:
+    # it is never offered and cannot be named as the source
+    _offer = [(_src, _cfg) for _src, _cfg in _usable if isinstance(_cfg, dict)]
+    _chosen = _sources.get(vrf_name)
+    _ask = False
+    if _chosen is None:
+        if len(_variants) == 1:
+            # One stanza is copied unasked, as before there was a choice,
+            # with the L3VNI VLAN of the first device that has it: devices
+            # that differ in that VLAN alone are no reason to ask
+            _vrf_source[vrf_name] = _usable[0][1]
+            _vrf_source_host[vrf_name] = _usable[0][0]
+            continue
+        _groups = sorted(sorted(_v) for _v in _variants.values())
         _refused.append(f'VRF {vrf_name} is defined differently on ' + ' and '.join(
-            _v[0] + (f' (+{len(_v) - 1} more)' if len(_v) > 1 else '') for _v in _variants.values()))
-        continue
-    _vrf_source[vrf_name] = _usable[0][1]
-    _vrf_source_host[vrf_name] = _usable[0][0]
+            _v[0] + (f' (+{len(_v) - 1} more)' if len(_v) > 1 else '') for _v in _groups))
+        if _offer:
+            _refused_unchosen.append(_refused[-1])
+            _ask = True
+    elif _chosen in dict(_blocked):
+        # Never copied, also not on request: the values belong to that device
+        _refused.append(f'VRF {vrf_name} on {_chosen} holds device-specific values (' + '; '.join(dict(_blocked)[_chosen]) + f') and cannot be copied to {device}')
+    elif _chosen not in dict(_usable):
+        _refused.append(f'VRF {vrf_name}: {_chosen} does not define it (the inventory may have changed). Choose the device again.')
+        _refused_rechoose.append(_refused[-1])
+        _ask = True
+    elif _chosen not in dict(_offer):
+        _refused.append(f'VRF {vrf_name} on {_chosen} is not a mapping and cannot be copied to {device}')
+    elif _source_variants.get(vrf_name) not in (None, _vrf_variant_id(_vrf_variant_key(vrf_name, _chosen, dict(_usable)[_chosen]))):
+        _refused.append(f'VRF {vrf_name} on {_chosen} was changed after the choice was offered. Choose the device again.')
+        _refused_rechoose.append(_refused[-1])
+        _ask = True
+    else:
+        # The stanza of the chosen device itself, not that of the first
+        # device with an equal definition: its L3VNI VLAN follows it
+        _vrf_source[vrf_name] = dict(_usable)[_chosen]
+        _vrf_source_host[vrf_name] = _chosen
+    if _ask and len(_variants) > 1 and _offer:
+        _needs_source[vrf_name] = _vrf_source_options(vrf_name, _offer)
+        _unread = [(_src, ['the definition is not a mapping']) for _src, _cfg in _usable if not isinstance(_cfg, dict)]
+        if _blocked or _unread:
+            _not_offered[vrf_name] = [{'device': _src, 'reasons': _b} for _src, _b in sorted(_blocked + _unread)]
 if _refused:
-    print(json.dumps({
-        'success': False,
-        'error': f'Nothing was assigned to {device}. ' + '; '.join(_refused) + f'. Add the VRF to {os.path.basename(host_file)} in Fabric Editor with the values of this device.',
-        'refused': _refused
-    }))
+    # A page that cannot ask shows only this text, so it says what to do
+    _error = f'Nothing was assigned to {device}.'
+    if _refused_unchosen:
+        _error += ' ' + '; '.join(_t + ': choose the device to copy it from' for _t in _refused_unchosen) + ' (reload this page if it does not ask).'
+    if _refused_rechoose:
+        _error += ' ' + ' '.join(_refused_rechoose)
+    _refused_values = [_t for _t in _refused if _t not in _refused_unchosen and _t not in _refused_rechoose]
+    if _refused_values:
+        _error += ' ' + '; '.join(_refused_values) + f'. Add the VRF to {os.path.basename(host_file)} in Fabric Editor with the values of this device.'
+    _answer = {'success': False, 'error': _error, 'refused': _refused}
+    if _needs_source:
+        _answer['needs_source'] = _needs_source
+        if _not_offered:
+            _answer['not_offered'] = _not_offered
+    print(json.dumps(_answer))
     sys.exit(0)
 
 # Get this device's own BGP ASN. sferical stores it as a top-level 'bgp_asn'
@@ -3211,7 +3362,11 @@ except:
     if os.path.exists(_tmp_path): os.unlink(_tmp_path)
     raise
 
-print(json.dumps({'success': True, 'added': added}))
+_answer = {'success': True, 'added': added}
+if 'sources' in data:
+    # Only a caller that knows about the choice is told where each VRF came from
+    _answer['copied_from'] = {_name: _vrf_source_host[_name] for _name in added}
+print(json.dumps(_answer))
 PYTHON
 }
 

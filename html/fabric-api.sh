@@ -9533,7 +9533,13 @@ try:
                     _dyn = _vrf_bgp.get('dynamic_neighbor')
                     _names_groups = (_host_peers or _vrf_bgp.get('peer_group_overrides')
                                      or (hasattr(_dyn, 'get') and _dyn.get('listen_range')))
-                    if not _other_refs and 'OVERLAY_LEAF' in profiles and not _names_groups:
+                    # Another peer group of the profile that still has peers:
+                    # the profile is not empty, and deleting it would take
+                    # those neighbors from the VRF without a word
+                    _other_group_peers = any(
+                        _n != _found_pg_name and hasattr(_g, 'get') and _g.get('peers')
+                        for _n, _g in peer_groups.items())
+                    if not _other_refs and 'OVERLAY_LEAF' in profiles and not _names_groups and not _other_group_peers:
                         # Delete the empty OVERLAY_BORDER_XX profile. The
                         # comment lines that follow it introduce the next
                         # profile: _yaml_del leaves them in the file

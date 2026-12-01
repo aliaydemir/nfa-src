@@ -278,5 +278,34 @@ class VrfWithoutOwnPeersTest(BorderProfileTestBase):
                 self.assertEqual(_dangling_peer_groups(host, profiles), [])
 
 
+class ProfileWithAnotherPeerGroupTest(BorderProfileTestBase):
+    """A border profile whose other peer group still has peers is not empty:
+    it stays, and the VRF stays on it."""
+
+    def test_profile_with_peers_in_another_group_stays(self):
+        for name, group in (
+                ("mapping of peers", "      Transit:\n        peer_type: external\n        peers:\n          203.0.113.9: {}\n"),
+                ("list of peers", "      Transit:\n        peer_type: external\n        peers:\n        - swp9\n")):
+            with self.subTest(other_group=name):
+                self.profiles.write_text(PROFILES + group)
+                self.host.write_text(HOST % "")
+                result = run_action(DELETE_EXTERNAL_PEER_BODY, DELETE, self.ansible_dir)
+                self.assertIs(result["success"], True, result)
+                self.assertIs(result["peer_removed"], True)
+                self.assertIs(result["profile_deleted"], False)
+                host, profiles = self._loaded()
+                self.assertEqual(list(profiles), ["OVERLAY_LEAF", "OVERLAY_BORDER_01"])
+                self.assertEqual(host["vrfs"]["red"]["bgp"]["bgp_profile"], "OVERLAY_BORDER_01")
+                self.assertTrue(profiles["OVERLAY_BORDER_01"]["peer_groups"]["Transit"]["peers"])
+                self.assertEqual(profiles["OVERLAY_BORDER_01"]["peer_groups"]["External"]["peers"], {})
+
+    def test_profile_whose_other_group_has_no_peers_still_goes(self):
+        self.profiles.write_text(PROFILES + SERVERS_GROUP)
+        self.host.write_text(HOST % "")
+        result = run_action(DELETE_EXTERNAL_PEER_BODY, DELETE, self.ansible_dir)
+        self.assertIs(result["profile_deleted"], True, result)
+        self.assertEqual(list(self._loaded()[1]), ["OVERLAY_LEAF"])
+
+
 if __name__ == "__main__":
     unittest.main()

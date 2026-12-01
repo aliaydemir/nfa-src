@@ -40,6 +40,10 @@ YAML11_ADDRESS_ERROR = (
 _YAML11_KEYS = "_nfa_yaml11_keys"
 # The text a document was read from, kept on the document itself
 _SOURCE_TEXT = "_nfa_source_text"
+# Set on a document whose file ends every line with CR LF
+_SOURCE_CRLF = "_nfa_source_crlf"
+# What ruamel holds of the %YAML and %TAG directives of a document
+_DIRECTIVES = "_nfa_directives"
 
 
 def yaml11_retyped(value):
@@ -109,6 +113,12 @@ def yaml11_guard(yaml):
     first write (the leading ---, aligned values and indented lists go), so
     a save that changes nothing would otherwise show the file, and its
     device, as modified in git.
+
+    Every document is read and written with its own %YAML and %TAG
+    directives. ruamel keeps those of the document it read last on the
+    instance, so one file that starts with %YAML 1.1 had the plain no and
+    off of the files written after it quoted, which makes them text, and
+    true, for Ansible.
     """
     if getattr(yaml, "_nfa_yaml11_guarded", False):
         return yaml
@@ -160,38 +170,80 @@ def yaml11_guard(yaml):
                 elif added(value):
                     node[index] = DoubleQuotedScalarString(value)
 
+    def directives():
+        # The scanner of older ruamel releases keeps the version as well
+        scanner = getattr(yaml, "_scanner", None)
+        return (yaml.version, yaml.tags, getattr(scanner, "yaml_version", None))
+
+    def use(state):
+        yaml.version, yaml.tags = state[0], state[1]
+        scanner = getattr(yaml, "_scanner", None)
+        if hasattr(scanner, "yaml_version"):
+            scanner.yaml_version = state[2]
+
+    plain = directives()  # what a document without a directive is read with
+
     def guarded_load(stream=None, *args, **kwargs):
-        # A stream is read here so that its text can be kept
+        # A stream is read here so that its text can be kept. ruamel is
+        # given the text: after an error in a stream it reads no other one
         text = stream.read() if hasattr(stream, "read") else stream
-        document = load(text, *args, **kwargs)
+        use(plain)
+        try:
+            document = load(text, *args, **kwargs)
+        except Exception as exc:
+            _name_source(exc, stream)
+            raise
         places = {}
         walk(document, places, False, set(), ())
+        kept = [(_DIRECTIVES, directives())]
         if places:
             # Kept on the document, so they are dropped together with it
-            setattr(document, _YAML11_KEYS, places)
+            kept.append((_YAML11_KEYS, places))
         if isinstance(text, str):
-            try:
-                setattr(document, _SOURCE_TEXT, text)
-            except AttributeError:
-                pass  # a scalar or an empty document carries nothing
+            kept.append((_SOURCE_TEXT, text))
+            # A text stream hands \r\n over as \n and tells which it read
+            if getattr(stream, "newlines", None) == "\r\n":
+                kept.append((_SOURCE_CRLF, True))
+        try:
+            for name, value in kept:
+                setattr(document, name, value)
+        except AttributeError:
+            pass  # a scalar or an empty document carries nothing
         return document
 
     def guarded_dump(data, stream=None, *args, **kwargs):
         # Raises before the first byte is written
         walk(data, getattr(data, _YAML11_KEYS, {}), True, set(), ())
-        source = getattr(data, _SOURCE_TEXT, None)
-        if not isinstance(source, str) or stream is None or args or kwargs:
-            return dump(data, stream, *args, **kwargs)
-        # Unchanged means: written the way a fresh copy of the same text is
-        # written. Only a document that is dumped pays for the second load.
-        written, untouched = io.StringIO(), io.StringIO()
-        dump(data, written)
+        held, own = directives(), getattr(data, _DIRECTIVES, plain)
         try:
-            dump(load(source), untouched)
-            unchanged = written.getvalue() == untouched.getvalue()
-        except Exception:
-            unchanged = False
-        text = source if unchanged else written.getvalue()
+            use(own)
+            source = getattr(data, _SOURCE_TEXT, None)
+            if not isinstance(source, str) or not hasattr(stream, "write") or args or kwargs:
+                return dump(data, stream, *args, **kwargs)
+            written = io.StringIO()
+            dump(data, written)
+            text = written.getvalue()
+            unchanged = text == source
+            if not unchanged:
+                # Unchanged means: written the way a fresh copy of the same
+                # text is written. Only a document that is dumped, and that
+                # ruamel does not lay out the way its file is, pays for the
+                # second load.
+                try:
+                    use(plain)
+                    fresh = load(source)
+                    use(own)
+                    untouched = io.StringIO()
+                    dump(fresh, untouched)
+                    unchanged = text == untouched.getvalue()
+                except Exception:
+                    unchanged = False
+            if unchanged:
+                text = source
+                if getattr(data, _SOURCE_CRLF, False):
+                    text = text.replace("\n", "\r\n")
+        finally:
+            use(held)
         try:
             stream.write(text)
         except TypeError:
@@ -201,6 +253,27 @@ def yaml11_guard(yaml):
     yaml.load, yaml.dump = guarded_load, guarded_dump
     yaml._nfa_yaml11_guarded = True
     return yaml
+
+
+def _name_source(exc, stream):
+    """Name the file in a YAML error that was raised for its text.
+
+    ruamel names the stream it reads in the error. The guard reads the file
+    itself and hands over the text, for which that name is <unicode string>:
+    with two files read by one action the message no longer told which one
+    is broken.
+    """
+    name = getattr(stream, "name", None)
+    if not isinstance(name, str):
+        return
+    for holder in (exc, getattr(exc, "context_mark", None), getattr(exc, "problem_mark", None)):
+        if getattr(holder, "name", None) == "<unicode string>":
+            try:
+                holder.name = name
+                if holder is not exc:
+                    holder.buffer = None  # as for a stream: no line of the file
+            except AttributeError:
+                pass
 
 
 def _sync_dir(path):
@@ -291,7 +364,7 @@ def _require_loadable(text, destination):
     ruamel writes an emptied mapping or list that still carries a comment as
     {} / [] at column 0. Only the syntax is checked, with the parser Ansible
     reads with: nothing is constructed, so a tagged scalar (!vault) needs no
-    constructor, and a save costs no second round-trip load.
+    constructor, and the check itself costs no round-trip load.
     """
     import yaml
     try:
@@ -307,14 +380,39 @@ def _require_loadable(text, destination):
         ) from exc
 
 
+def _laid_out(yaml, data):
+    """data as ruamel lays it out, also when it is unchanged; None without a kept text."""
+    source = getattr(data, _SOURCE_TEXT, None)
+    if source is None:
+        return None
+    delattr(data, _SOURCE_TEXT)
+    try:
+        stream = io.StringIO()
+        yaml.dump(data, stream)
+        return stream.getvalue()
+    finally:
+        setattr(data, _SOURCE_TEXT, source)
+
+
 def atomic_write_many(yaml, writes, root):
     serialized = []
     for data, destination in writes:
         stream = io.StringIO()
         yaml.dump(data, stream)
+        text = stream.getvalue()
         # Every document is checked before the first file is staged
-        _require_loadable(stream.getvalue(), destination)
-        serialized.append((stream.getvalue().encode("utf-8"), destination))
+        try:
+            _require_loadable(text, destination)
+        except ValueError:
+            # The text of an unchanged document is its file as it is, and
+            # ruamel reads some files that the parser of Ansible does not
+            # (a tab in a flow list). Such a file is written the way ruamel
+            # lays it out, as every document is that changed.
+            text = _laid_out(yaml, data)
+            if text is None:
+                raise
+            _require_loadable(text, destination)
+        serialized.append((text.encode("utf-8"), destination))
     atomic_write_bytes(serialized, root)
 
 

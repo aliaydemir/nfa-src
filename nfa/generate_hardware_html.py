@@ -20,6 +20,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 import analysis_events
+import deploy_events
 import export_artifacts
 from hardware_environment import read_platform_environment
 from hardware_fans import FAN_COHORT_RATIO_THRESHOLDS, grade_fans_relative, read_fan_health
@@ -1372,6 +1373,13 @@ def generate_hardware_html(collection_unavailable=False):
             "monitor-results", "system", watchdog_timeline)
     except Exception as e:
         print(f"⚠️  Warning: system watchdog detection failed: {e}")
+    # Fabric Deploy runs of the Ansible project, in the same sidecar. Apart
+    # from the watchdog: a failure there must not hide them.
+    try:
+        analysis_events.publish_events(
+            "monitor-results", "system", deploy_events.recent_events())
+    except Exception as e:
+        print(f"⚠️  Warning: deploy events not published: {e}")
 
     # Data age reflects the newest raw sample on disk, not the moment this
     # report happens to be regenerated, so a stale collection reads as stale.

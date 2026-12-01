@@ -139,11 +139,22 @@ cd nfa-src
   of route drops / disappeared VRFs, config drift, link flaps, BGP down-count
   transitions and ISO-stamped critical/error log lines, with an activity
   histogram, range/domain/device filters and CSV export. Analyzers publish
-  compact per-domain sidecars under `monitor-results/events/` (capped at 500
+  compact per-domain sidecars under `monitor-results/events/` (capped at 2000
   events / 30 days per domain; best-effort, outside the analyzer rollback
   transaction), so the page stays lightweight at any fabric size. Detail
   panels on the Routes and PFC/ECN pages additionally render inline
   trend sparklines from the per-device history shards.
+  What three or more devices report in the same collection is **one row**
+  (same event, at most two minutes between two of them, ten minutes in all):
+  a stalled control plane or a deploy shows up as "BGP session flap, 42
+  devices" instead of 80 rows, and a click lists the events. The **Grouped**
+  button switches this off; a device filter lists every event of the device.
+  **Fabric Deploy runs** are events of the System domain: the deploy playbook
+  of the Ansible project leaves `backups/<run>/<host>-result.json`, and a
+  result that changed a switch becomes "Config deployed" (one that did not
+  end as applied "Config deploy failed"), whether the run was started from
+  the Fabric Deploy page or from a shell. What a switch reports in the 20
+  minutes after its deploy carries an **after deploy** mark.
 - **config drift**: change tracking over the collected `nv config show -o
   commands` exports. get-conf keeps only the current file per device, so the
   analyzer maintains its own per-device baseline copy, diffs every new

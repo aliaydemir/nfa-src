@@ -47,6 +47,14 @@ table.tl-table { width:100%; border-collapse:collapse; font-size:13px; }
 .badge-gray { background:rgba(158,158,158,0.2); color:#999; }
 .badge-blue { background:rgba(79,195,247,0.2); color:#4fc3f7; }
 .badge-purple { background:rgba(186,104,200,0.2); color:#ba68c8; }
+.tag-deploy { margin-left:6px; text-transform:none; font-weight:500; }
+.tl-table tr.incident { cursor:pointer; border-left:3px solid #ffb74d; }
+.tl-table tr.incident td:first-child::before { content:'\25B8'; color:#ffb74d; margin-right:6px; }
+.tl-table tr.incident.open td:first-child::before { content:'\25BE'; }
+.tl-table tr.incident-child { background:#202020; }
+.tl-table tr.incident-child td:first-child { padding-left:26px; }
+.group-btn { padding:8px 14px; font-size:13px; background:#2d2d2d; color:#d4d4d4; border:1px solid #404040; border-radius:6px; cursor:pointer; }
+.group-btn.active { background:#76b900; color:#000; font-weight:600; border-color:#76b900; }
 .action-buttons { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
 .btn { padding:8px 14px; border:none; border-radius:4px; font-size:13px; font-weight:500; cursor:pointer; display:flex; align-items:center; gap:6px; background:#333; color:#d4d4d4; border:1px solid #404040; }
 .btn:hover { background:#3c3c3c; border-color:#76b900; }
@@ -88,6 +96,7 @@ table.tl-table { width:100%; border-collapse:collapse; font-size:13px; }
       <button class="range-btn" data-range="2592000">30d</button>
       <button class="range-btn" data-range="0">All</button>
     </div>
+    <button class="group-btn active" id="groupToggle" onclick="toggleGrouping()" title="One row for what many devices reported in the same collection">Grouped</button>
     <button class="btn btn-primary" onclick="downloadCSV()">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M14,2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V8L14,2M18,20H6V4H13V9H18V20Z"/></svg>
       Download CSV</button>
@@ -139,6 +148,7 @@ var KIND_LABELS = {
   'bgp-neighbors-recovered': 'BGP neighbors recovered',
   'bgp-session-flap': 'BGP session flap', 'bgp-update-storm': 'BGP update storm',
   'device-reboot': 'Device reboot',
+  'config-deploy': 'Config deployed', 'config-deploy-failed': 'Config deploy failed',
   'log-critical': 'Log critical', 'log-error': 'Log error'
 };
 var allEvents = [];
@@ -149,6 +159,18 @@ var domainDroppedThrough = {};
 var activeDomains = new Set(EVENT_SOURCES.map(function(s){ return s.domain; }));
 var rangeSeconds = 604800;
 var deviceFilter = '';
+// One row for what many devices reported together. An analyzer stamps the
+// events of one collection within seconds of each other, and a cause that
+// hits the whole fabric (a stalled control plane, a deploy) shows up on
+// many devices in the same collection: 80 rows that say one thing.
+var groupIncidents = true;
+var INCIDENT_MIN_DEVICES = 3;   // fewer devices are listed as they are
+var INCIDENT_GAP = 120;         // seconds between two events of one incident
+var INCIDENT_SPAN = 600;        // an incident is never longer than this
+// What a device reports this long after its configuration was deployed is
+// marked: most often it is the consequence of the change.
+var DEPLOY_WINDOW = 1200;
+var incidentsShown = [];
 
 function noCacheUrl(path){ return path + (path.includes('?') ? '&' : '?') + '_=' + Date.now(); }
 function esc(value){
@@ -330,6 +352,138 @@ function renderActivity(events){
   document.getElementById('activityTo').textContent = 'now';
 }
 
+// The events as rows: [{event}] or [{incident}], in the order of the events.
+// An incident stands where its newest event stood.
+function groupedItems(events){
+  if (!groupIncidents || deviceFilter) {
+    return events.map(function(event){ return {event: event}; });
+  }
+  var lists = {};
+  events.forEach(function(event){
+    var key = event.domain + '|' + event.kind;
+    (lists[key] = lists[key] || []).push(event);
+  });
+  var incidentOf = new Map();
+  Object.keys(lists).forEach(function(key){
+    var list = lists[key], run = [];
+    function close(){
+      var devices = new Set(run.map(function(event){ return event.device; }));
+      if (devices.size >= INCIDENT_MIN_DEVICES) {
+        var incident = { events: run, devices: Array.from(devices).sort() };
+        run.forEach(function(event){ incidentOf.set(event, incident); });
+      }
+    }
+    list.forEach(function(event){   // newest first
+      var last = run[run.length - 1];
+      if (last && (last.ts - event.ts > INCIDENT_GAP || run[0].ts - event.ts > INCIDENT_SPAN)) {
+        close();
+        run = [];
+      }
+      run.push(event);
+    });
+    close();
+  });
+  var items = [], seen = new Set();
+  events.forEach(function(event){
+    var incident = incidentOf.get(event);
+    if (!incident) items.push({event: event});
+    else if (!seen.has(incident)) { seen.add(incident); items.push({incident: incident}); }
+  });
+  return items;
+}
+
+// device -> the times its configuration was deployed, from every loaded
+// event: the mark does not depend on the range or on the domain cards.
+function deployTimes(){
+  var times = {};
+  allEvents.forEach(function(event){
+    if (event.kind !== 'config-deploy') return;
+    (times[event.device.toLowerCase()] = times[event.device.toLowerCase()] || []).push(event.ts);
+  });
+  return times;
+}
+function deployedBefore(event, times){
+  if (event.kind === 'config-deploy' || event.kind === 'config-deploy-failed') return 0;
+  var list = times[event.device.toLowerCase()] || [];
+  for (var i = 0; i < list.length; i++) {
+    if (event.ts >= list[i] && event.ts - list[i] <= DEPLOY_WINDOW) return list[i];
+  }
+  return 0;
+}
+function deployTag(deployedAt, count){
+  if (!deployedAt) return '';
+  return " <span class='badge badge-blue tag-deploy' title='" +
+    esc((count ? count + ' of these devices got a new configuration' : 'The configuration of this device was deployed') +
+      ' at ' + fmtTime(deployedAt) + ', within ' + (DEPLOY_WINDOW / 60) + ' minutes before this') +
+    "'>after deploy</span>";
+}
+
+function eventRow(event, times, extraClass){
+  var kind = KIND_LABELS[event.kind] || event.kind;
+  // data-sort keeps the machine sort key; data-filter feeds the funnel
+  // popup a human label (rendered timestamp / severity name).
+  var severityLabel = event.severity === 'critical' ? 'critical'
+    : event.severity === 'warning' ? 'warning' : 'info';
+  return "<tr" + (extraClass ? " class='" + extraClass + "'" : '') + " data-devices='" + esc(event.device.toLowerCase()) + "'>" +
+    "<td class='mono' data-sort='" + event.ts + "' data-filter='" + esc(fmtTime(event.ts)) + "'>" + esc(fmtTime(event.ts)) + "</td>" +
+    "<td>" + domainBadge(event.domain) + "</td>" +
+    "<td data-sort='" + (event.severity === 'critical' ? 0 : event.severity === 'warning' ? 1 : 2) +
+      "' data-filter='" + severityLabel + "'>" +
+      severityBadge(event.severity) + "</td>" +
+    "<td>" + esc(event.device) + "</td>" +
+    "<td class='mono'>" + (esc(event.object) || "<span class='dim'>&mdash;</span>") + "</td>" +
+    "<td data-filter='" + esc(kind) + "'>" + esc(kind) + deployTag(deployedBefore(event, times)) + "</td>" +
+    "<td class='mono'>" + esc(event.detail) + "</td></tr>";
+}
+
+function incidentRow(incident, index, times){
+  var events = incident.events, newest = events[0];
+  var kind = KIND_LABELS[newest.kind] || newest.kind;
+  var severity = events.some(function(e){ return e.severity === 'critical'; }) ? 'critical'
+    : events.some(function(e){ return e.severity === 'warning'; }) ? 'warning' : 'info';
+  var objects = new Set(events.map(function(e){ return e.device + '|' + e.object; }));
+  var after = events.map(function(e){ return deployedBefore(e, times); }).filter(Boolean);
+  var deployedDevices = new Set(events.filter(function(e){ return deployedBefore(e, times); })
+    .map(function(e){ return e.device; }));
+  var names = incident.devices.slice(0, 4).join(', ') +
+    (incident.devices.length > 4 ? ' and ' + (incident.devices.length - 4) + ' more' : '');
+  return "<tr class='incident' data-incident='" + index + "' data-devices='" + esc(incident.devices.join(' ').toLowerCase()) + "'>" +
+    "<td class='mono' data-sort='" + newest.ts + "' data-filter='" + esc(fmtTime(newest.ts)) + "'>" + esc(fmtTime(newest.ts)) + "</td>" +
+    "<td>" + domainBadge(newest.domain) + "</td>" +
+    "<td data-sort='" + (severity === 'critical' ? 0 : severity === 'warning' ? 1 : 2) + "' data-filter='" + severity + "'>" +
+      severityBadge(severity) + "</td>" +
+    "<td data-filter='" + incident.devices.length + " devices'><b>" + incident.devices.length + " devices</b></td>" +
+    "<td class='mono'>" + (objects.size > incident.devices.length ? objects.size + ' objects' : "<span class='dim'>&mdash;</span>") + "</td>" +
+    "<td data-filter='" + esc(kind) + "'>" + esc(kind) +
+      deployTag(after.length ? Math.max.apply(null, after) : 0, deployedDevices.size) + "</td>" +
+    "<td class='mono'>" + events.length + " events on " + incident.devices.length + " devices in one collection: " +
+      esc(names) + ". Click to list them.</td></tr>";
+}
+
+function toggleIncident(row){
+  var incident = incidentsShown[Number(row.getAttribute('data-incident'))];
+  if (!incident) return;
+  var open = row.classList.toggle('open');
+  var next = row.nextElementSibling;
+  while (next && next.classList.contains('incident-child')) {
+    var after = next.nextElementSibling;
+    next.remove();
+    next = after;
+  }
+  if (!open) return;
+  var times = deployTimes();
+  row.insertAdjacentHTML('afterend', incident.events.map(function(event){
+    return eventRow(event, times, 'incident-child');
+  }).join(''));
+}
+function toggleGrouping(){
+  groupIncidents = !groupIncidents;
+  var button = document.getElementById('groupToggle');
+  button.classList.toggle('active', groupIncidents);
+  button.textContent = groupIncidents ? 'Grouped' : 'Ungrouped';
+  render();
+}
+
 function renderTable(events){
   var body = document.querySelector('#tlt tbody');
   // tbody is rebuilt in default order (newest first), so drop the stored
@@ -340,28 +494,19 @@ function renderTable(events){
     return;
   }
   // Events arrive newest first. The table (and the CSV made from it) holds
-  // the newest TABLE_ROW_LIMIT; the cards and the activity chart cover every
-  // event in range.
-  var shown = events.slice(0, TABLE_ROW_LIMIT);
-  body.innerHTML = shown.map(function(event){
-    var kind = KIND_LABELS[event.kind] || event.kind;
-    // data-sort keeps the machine sort key; data-filter feeds the funnel
-    // popup a human label (rendered timestamp / severity name).
-    var severityLabel = event.severity === 'critical' ? 'critical'
-      : event.severity === 'warning' ? 'warning' : 'info';
-    return "<tr data-devices='" + esc(event.device.toLowerCase()) + "'>" +
-      "<td class='mono' data-sort='" + event.ts + "' data-filter='" + esc(fmtTime(event.ts)) + "'>" + esc(fmtTime(event.ts)) + "</td>" +
-      "<td>" + domainBadge(event.domain) + "</td>" +
-      "<td data-sort='" + (event.severity === 'critical' ? 0 : event.severity === 'warning' ? 1 : 2) +
-        "' data-filter='" + severityLabel + "'>" +
-        severityBadge(event.severity) + "</td>" +
-      "<td>" + esc(event.device) + "</td>" +
-      "<td class='mono'>" + (esc(event.object) || "<span class='dim'>&mdash;</span>") + "</td>" +
-      "<td>" + esc(kind) + "</td>" +
-      "<td class='mono'>" + esc(event.detail) + "</td></tr>";
-  }).join('') + (events.length > shown.length
+  // the newest TABLE_ROW_LIMIT rows; the cards and the activity chart cover
+  // every event in range.
+  var items = groupedItems(events);
+  var shown = items.slice(0, TABLE_ROW_LIMIT);
+  var times = deployTimes();
+  incidentsShown = [];
+  body.innerHTML = shown.map(function(item){
+    if (item.event) return eventRow(item.event, times, '');
+    incidentsShown.push(item.incident);
+    return incidentRow(item.incident, incidentsShown.length - 1, times);
+  }).join('') + (items.length > shown.length
     ? "<tr><td colspan='7' class='empty'>Showing the newest " + shown.length.toLocaleString() +
-      " of " + events.length.toLocaleString() + " events in this range. Pick a shorter range, " +
+      " of " + items.length.toLocaleString() + " rows in this range. Pick a shorter range, " +
       "a device or fewer domains to see the rest.</td></tr>"
     : '');
 }
@@ -422,6 +567,10 @@ document.getElementById('rangeGroup').addEventListener('click', function(event){
 function sortKey(cell){ if(!cell) return ''; var v=cell.getAttribute('data-sort'); return v!==null ? v : (cell.innerText||'').trim(); }
 function sortTable(tid, col, numeric) {
   var t = document.getElementById(tid), tb = t.tBodies[0];
+  // The events of an open incident follow their row: they are folded away
+  // before the rows are put in another order
+  Array.prototype.slice.call(tb.querySelectorAll('tr.incident-child')).forEach(function(r){ r.remove(); });
+  Array.prototype.slice.call(tb.querySelectorAll('tr.incident.open')).forEach(function(r){ r.classList.remove('open'); });
   var rows = Array.prototype.slice.call(tb.rows).filter(function(r){return !r.querySelector('.empty');});
   if (!rows.length) return;
   var asc = t.getAttribute('data-sc') != (col+(numeric?'n':''));
@@ -452,6 +601,11 @@ function downloadCSV(){
   var blob=new Blob([csv],{type:'text/csv;charset=utf-8;'}); var a=document.createElement('a');
   a.href=URL.createObjectURL(blob); a.download='Event_Timeline_'+ts+'.csv'; document.body.appendChild(a); a.click(); a.remove();
 }
+
+document.querySelector('#tlt tbody').addEventListener('click', function(event){
+  var row = event.target.closest('tr.incident');
+  if (row) toggleIncident(row);
+});
 
 loadEvents();
 

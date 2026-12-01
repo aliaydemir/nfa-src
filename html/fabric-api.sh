@@ -3378,6 +3378,7 @@ unassign_vrf() {
     python3 << PYTHON
 $NFA_JSON_EXCEPTHOOK_DEF
 $NFA_MODE_FLOOR_DEF
+$NFA_ATOMIC_WRITE_DEF
 $NFA_VALIDATORS_DEF
 $NFA_REF_SCAN_DEF
 import json
@@ -3509,20 +3510,31 @@ if remaining_devices == 0 and not group_vars_refs:
                 from_vrf_list = route_import.get('from_vrf') if hasattr(route_import, 'get') else None
                 
                 if isinstance(from_vrf_list, list) and vrf_name in from_vrf_list:
-                    from_vrf_list.remove(vrf_name)
+                    if _yaml_anchored(from_vrf_list) or 'from_vrf' not in _yaml_own_keys(route_import):
+                        # A list that other places share, through an anchor or
+                        # a merge key, is edited in place: the VRF leaves every
+                        # use of it and the anchor stays in the file
+                        while vrf_name in from_vrf_list:
+                            from_vrf_list.remove(vrf_name)
+                    else:
+                        # A comment on the key line of a list whose entries
+                        # start at the column of the key (where ruamel writes
+                        # them) leaves an empty list of lines on the key, and
+                        # the emptied list is then written without the line
+                        # break after it
+                        _slots = route_import.ca.items.get('from_vrf')
+                        if _slots and len(_slots) > 3 and _slots[3] == []:
+                            _slots[3] = None
+                        # _yaml_keep writes a list this empties as a plain [] next to
+                        # its key: a comment or blank line under from_vrf: would else
+                        # put [] at column 0, which no YAML reader parses
+                        _yaml_keep(route_import, 'from_vrf', [_v for _v in from_vrf_list if _v != vrf_name])
                     modified = True
                     leaking_removed = True
             
             if modified:
-                _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(bgp_profiles_file), suffix='.tmp')
-                _nfa_mode_floor(_tmp_fd, bgp_profiles_file)
-                try:
-                    with os.fdopen(_tmp_fd, 'w') as _tmp_f:
-                        yaml.dump(bgp_data, _tmp_f)
-                    shutil.move(_tmp_path, bgp_profiles_file)
-                except:
-                    if os.path.exists(_tmp_path): os.unlink(_tmp_path)
-                    raise
+                # Read back before it replaces the file every host loads
+                _atomic_write_many(yaml, [(bgp_data, bgp_profiles_file)])
     except Exception as e:
         # Surface the failure instead of silently leaving a stale
         # from_vrf leak entry behind (mirrors delete_vrf_global's file_errors)
@@ -3549,6 +3561,7 @@ delete_vrf_global() {
     python3 << PYTHON
 $NFA_JSON_EXCEPTHOOK_DEF
 $NFA_MODE_FLOOR_DEF
+$NFA_ATOMIC_WRITE_DEF
 $NFA_VALIDATORS_DEF
 $NFA_REF_SCAN_DEF
 import json
@@ -3666,22 +3679,34 @@ try:
             from_vrf_list = route_import.get('from_vrf') if hasattr(route_import, 'get') else None
 
             if isinstance(from_vrf_list, list) and vrf_name in from_vrf_list:
-                from_vrf_list.remove(vrf_name)
+                if _yaml_anchored(from_vrf_list) or 'from_vrf' not in _yaml_own_keys(route_import):
+                    # A list that other places share, through an anchor or a
+                    # merge key, is edited in place: the VRF leaves every use
+                    # of it and the anchor stays in the file
+                    while vrf_name in from_vrf_list:
+                        from_vrf_list.remove(vrf_name)
+                else:
+                    # A comment on the key line of a list whose entries start
+                    # at the column of the key (where ruamel writes them)
+                    # leaves an empty list of lines on the key, and the emptied
+                    # list is then written without the line break after it
+                    _slots = route_import.ca.items.get('from_vrf')
+                    if _slots and len(_slots) > 3 and _slots[3] == []:
+                        _slots[3] = None
+                    # _yaml_keep writes a list this empties as a plain [] next to its
+                    # key: a comment or blank line under from_vrf: would else put []
+                    # at column 0, which no YAML reader parses
+                    _yaml_keep(route_import, 'from_vrf', [_v for _v in from_vrf_list if _v != vrf_name])
                 modified = True
                 leaking_removed = True
 
         if modified:
-            _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(bgp_profiles_file), suffix='.tmp')
-            _nfa_mode_floor(_tmp_fd, bgp_profiles_file)
-            try:
-                with os.fdopen(_tmp_fd, 'w') as _tmp_f:
-                    yaml.dump(bgp_data, _tmp_f)
-                shutil.move(_tmp_path, bgp_profiles_file)
-            except:
-                if os.path.exists(_tmp_path): os.unlink(_tmp_path)
-                raise
+            # Read back before it replaces the file every host loads
+            _atomic_write_many(yaml, [(bgp_data, bgp_profiles_file)])
 except Exception as e:
     file_errors['bgp_profiles.yaml'] = str(e)
+    # Nothing was written, so the removal done in memory is not reported
+    leaking_removed = False
 
 result = {
     'success': not file_errors,
@@ -9418,20 +9443,24 @@ try:
     _host_peers = _vrf_bgp.get('peers') if hasattr(_vrf_bgp, 'get') else None
     _host_key = _peer_key(_host_peers, remote_peer)
     if _host_key is not None:
-        if isinstance(_host_peers, list):
-            _host_peers.remove(_host_key)
-        else:
-            # The comment lines that follow the peers stay in the file
-            _yaml_del_in(_vrf_bgp, 'peers', _host_key)
-        peer_removed = True
-        _host_dirty = True
+        _left = [_k for _k in _host_peers if _k != _host_key]
         # An emptied peers key is dropped, unless the role would then turn
         # its 10.254.0.0/16 neighbor auto-discovery back on for this VRF:
         # deleting a peer must not add neighbors
-        if not _host_peers and not _vrf_autodiscovery_active(host_data, vrf, profiles.get(bgp_profile) if hasattr(profiles, 'get') else None):
-            del _vrf_bgp['peers']
-        elif not _host_peers:
-            _plain_empty(_vrf_bgp, 'peers')
+        _drop_key = not _left and not _vrf_autodiscovery_active(host_data, vrf, profiles.get(bgp_profile) if hasattr(profiles, 'get') else None)
+        # A comment on the key line of a list whose entries start at the
+        # column of the key (where ruamel writes them) leaves an empty list
+        # of lines on the key, and an emptied list that stays is then
+        # written without the line break after it
+        _slots = _vrf_bgp.ca.items.get('peers')
+        if _slots and len(_slots) > 3 and _slots[3] == []:
+            _slots[3] = None
+        # The comment lines that follow the peers stay in the file: behind
+        # what is left of the peers, or behind the key in front of a peers
+        # key that goes. _yaml_keep is told which, so they are moved once
+        _yaml_keep(_vrf_bgp, 'peers', _left, _drop_key)
+        peer_removed = True
+        _host_dirty = True
 
     if bgp_profile and not peer_removed:
         if bgp_profile in profiles:
@@ -9469,19 +9498,19 @@ try:
                 external_pg = peer_groups[_found_pg_name]
                 peers = external_pg.get('peers', {})
                 
-                if isinstance(peers, list):
-                    if remote_peer in peers:
-                        peers.remove(remote_peer)
-                        peer_removed = True
-                else:
-                    if remote_peer in peers:
-                        del peers[remote_peer]
-                        peer_removed = True
-
                 # The emptied key stays: the role gives the 10.254.0.0/16
-                # neighbors it discovers to a peer group without a peers key
-                if peer_removed and not peers:
-                    _plain_empty(external_pg, 'peers')
+                # neighbors it discovers to a peer group without a peers key.
+                # _yaml_keep leaves the comment lines that follow the peers,
+                # which introduce the next peer group, behind them
+                if remote_peer in peers:
+                    # As for the peers of the VRF above: a comment on the
+                    # key line of a list of peers
+                    _slots = external_pg.ca.items.get('peers')
+                    if _slots and len(_slots) > 3 and _slots[3] == []:
+                        _slots[3] = None
+                    _yaml_keep(external_pg, 'peers', [_k for _k in peers if _k != remote_peer])
+                    peers = external_pg['peers']
+                    peer_removed = True
                 
                 # Check if no peers left and profile is OVERLAY_BORDER_XX
                 remaining_peers = len(peers) if isinstance(peers, (list, dict)) else 0
@@ -9494,9 +9523,21 @@ try:
                     # fallback profile that actually exists.
                     _other_refs = [_r for _r in _scan_bgp_profile_refs(os.path.join(ansible_dir, 'inventory'), yaml, bgp_profile)
                                    if not (_r.get('device') == device and _r.get('vrf') == vrf)]
-                    if not _other_refs and 'OVERLAY_LEAF' in profiles:
-                        # Delete the empty OVERLAY_BORDER_XX profile
-                        del profiles[bgp_profile]
+                    # The peers of the VRF itself (vrfs.<vrf>.bgp.peers) are
+                    # members of the peer groups of this profile, and the role
+                    # refuses a peer whose group the profile of its VRF does
+                    # not have: while the VRF holds one, profile and VRF stay.
+                    # The VRF names peer groups of its profile in two more
+                    # keys, which the role refuses in the same way:
+                    # peer_group_overrides and dynamic-neighbor listen ranges
+                    _dyn = _vrf_bgp.get('dynamic_neighbor')
+                    _names_groups = (_host_peers or _vrf_bgp.get('peer_group_overrides')
+                                     or (hasattr(_dyn, 'get') and _dyn.get('listen_range')))
+                    if not _other_refs and 'OVERLAY_LEAF' in profiles and not _names_groups:
+                        # Delete the empty OVERLAY_BORDER_XX profile. The
+                        # comment lines that follow it introduce the next
+                        # profile: _yaml_del leaves them in the file
+                        _yaml_del(profiles, bgp_profile)
                         profile_deleted = True
 
                         # Update VRF to use OVERLAY_LEAF instead (same

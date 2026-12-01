@@ -52,6 +52,18 @@ def yaml11_retyped(value):
         value in _YAML11_BOOL or _YAML11_BASE60.fullmatch(value) is not None)
 
 
+def yaml11_truth(value):
+    """bool(value) the way Ansible reads a scalar that ruamel loaded.
+
+    ruamel (YAML 1.2) returns a plain yes/no/on/off as text and Ansible reads
+    a boolean. A quoted one is text for both (with preserve_quotes a subclass
+    of str here) and true for a template, like any other text.
+    """
+    if type(value) is str and value in _YAML11_BOOL:
+        return value.lower() in ("yes", "on")
+    return bool(value)
+
+
 def _yaml11_key_error(key):
     # No name may hold a colon, so a key with one is an address
     return (YAML11_ADDRESS_ERROR if ":" in key else YAML11_NAME_ERROR).format(key)

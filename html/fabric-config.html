@@ -2377,7 +2377,7 @@
                     const bondModeTitle = cfg.bond_mode !== undefined && cfg.bond_mode !== null
                         ? `host_vars has bond_mode: ${cfg.bond_mode}, which the role does not read; it renders mode: ${isStatic ? 'static' : 'lacp'}`
                         : '';
-                    const lacpBypass = cfg.lacp_bypass ? true : false;
+                    const lacpBypass = bondLacpBypass(cfg);
                     
                     // Format VLAN(s) display based on mode
                     let vlanDisplay = '-';
@@ -5330,6 +5330,15 @@
             }
         }
         
+        // bonding_ports.j2 renders lacp-bypass for every value Jinja takes as
+        // true (1, "yes", any text), not only for the boolean
+        function bondLacpBypass(cfg) {
+            const value = cfg ? cfg.lacp_bypass : undefined;
+            if (Array.isArray(value)) return value.length > 0;
+            if (value !== null && typeof value === 'object') return Object.keys(value).length > 0;
+            return Boolean(value);
+        }
+
         function openBondEditModal(bondName, currentProfile, currentDesc, bondConfig) {
             const modal = document.getElementById('interface-edit-modal');
             const config = bondConfig ? JSON.parse(decodeURIComponent(bondConfig)) : {};
@@ -5347,7 +5356,7 @@
             populateVlanProfilesDropdown('interface-edit-profile', currentProfile);
             document.getElementById('interface-edit-members').value = config.bond_members?.join(', ') || '';
             document.getElementById('interface-edit-mh-id').value = config.evpn_mh_id || '';
-            document.getElementById('interface-edit-lacp-bypass').checked = config.lacp_bypass === true;
+            document.getElementById('interface-edit-lacp-bypass').checked = bondLacpBypass(config);
             document.getElementById('interface-edit-description').value = currentDesc || '';
             
             // Show delete button for bonds

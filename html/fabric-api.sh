@@ -39,6 +39,11 @@ def _nfa_yaml11_guard(_yaml):
     # are written back as they are.
     _nfa_yaml11().yaml11_guard(_yaml)
 
+def _nfa_yaml11_truth(_value):
+    # bool(_value) as Ansible reads a scalar this loader returned: a plain
+    # yes/no/on/off is a boolean there and text here
+    return _nfa_yaml11().yaml11_truth(_value)
+
 def _nfa_yaml11_name_error(_name):
     # Error text for a name the role renders as an unquoted mapping key (VRF,
     # bond, interface, peer group, BGP neighbor) that a YAML reader takes for
@@ -9046,12 +9051,16 @@ try:
         elif 'evpn_mh_id' in bond:
             del bond['evpn_mh_id']
         
-        # Update lacp_bypass
-        lacp_bypass = data.get('lacp_bypass', False)
-        if lacp_bypass:
-            bond['lacp_bypass'] = True
-        elif 'lacp_bypass' in bond:
-            del bond['lacp_bypass']
+        # Update lacp_bypass. bonding_ports.j2 renders lacp-bypass for every
+        # value that is true for Ansible, so the key is written only when the
+        # request asks for the other state: a hand-written yes, 1 or
+        # "{{ var }}" (and a false or no) stays as it is.
+        lacp_bypass = bool(data.get('lacp_bypass', False))
+        if lacp_bypass != _nfa_yaml11_truth(bond.get('lacp_bypass')):
+            if lacp_bypass:
+                bond['lacp_bypass'] = True
+            else:
+                del bond['lacp_bypass']
     
     elif interface_type == 'breakout':
         # Physical port with breakout config

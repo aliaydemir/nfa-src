@@ -815,6 +815,7 @@ tr.status-inactive {{ border-left-color:#777; }} tr.status-critical {{ border-le
 .member-table th,.member-table td {{ border:1px solid #3a3a3a; padding:3px 7px; text-align:left; word-break:break-word; overflow-wrap:anywhere; }}
 .member-table th {{ background:#2f2f2f; color:#9ccc3f; font-weight:600; }}
 .member-table code {{ color:#6fc7df; }}
+.member-table .status-badge {{ display:inline-block; padding:1px 6px; line-height:1.2; vertical-align:middle; }}
 .detail-note {{ margin-top:12px; padding:10px 12px; background:#362b10; border:1px solid #8b6700; color:#ffc107; }}
 .coverage-banner {{ margin:12px 0; padding:9px 12px; background:#35270f; color:#ffb74d; border:1px solid #6d511d; }}
 .empty-row td {{ text-align:center; color:#888; padding:30px; }}

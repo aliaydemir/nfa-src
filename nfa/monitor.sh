@@ -3127,6 +3127,7 @@ EOF
         : > "$_nfa_snapshot_dir/fdb"
         : > "$_nfa_snapshot_dir/bgp-summary"
         : > "$_nfa_snapshot_dir/bgp-summary-json"
+        : > "$_nfa_snapshot_dir/bgp-neighbors"
         : > "$_nfa_snapshot_dir/evpn-vni"
         : > "$_nfa_snapshot_dir/vlan"
         _nfa_link_status=1
@@ -3135,6 +3136,7 @@ EOF
         _nfa_fdb_status=1
         _nfa_bgp_status=1
         _nfa_bgp_json_status=1
+        _nfa_bgp_neighbors_status=1
         _nfa_evpn_vni_status=1
         _nfa_vlan_status=1
 
@@ -3167,6 +3169,11 @@ EOF
             _nfa_run_bounded sudo vtysh -c "show bgp vrf all summary json" \
                 > "$_nfa_snapshot_dir/bgp-summary-json" 2>/dev/null
             _nfa_bgp_json_status=$?
+            # The timers a session runs with, the configured ones and the
+            # reason of the last reset are only in the neighbor detail.
+            _nfa_run_bounded sudo vtysh -c "show bgp vrf all neighbors json" \
+                > "$_nfa_snapshot_dir/bgp-neighbors" 2>/dev/null
+            _nfa_bgp_neighbors_status=$?
         fi
         if _nfa_scope_selected bgp || _nfa_scope_selected duplicate; then
             _nfa_run_bounded sudo vtysh -c "show evpn vni" \
@@ -3400,6 +3407,19 @@ EOF
             echo "__NFA_BGP_JSON_ERROR__"
         fi
         echo "===BGP_JSON_END==="
+        # Neighbor detail sub-section, inside BGP_DATA for the same reason.
+        # The detail is some KB per neighbor: only the lines that open or
+        # close an object and the fields the analyzer reads are sent, which
+        # leaves JSON with a comma in front of some closing braces
+        # (bgp_analyzer.parse_bgp_neighbor_details reads it).
+        echo "===BGP_NEIGHBORS_START==="
+        if [ "$_nfa_bgp_neighbors_status" -eq 0 ]; then
+            grep -E "^[[:space:]]*([][{}],?|,|\"[^\"]*\":[[:space:]]*[[{]|\"(vrfName|hostname|peerGroup|remoteAs|localAs|bgpState|bgpTimerUpMsec|bgpTimerHoldTimeMsecs|bgpTimerKeepAliveIntervalMsecs|bgpTimerConfiguredHoldTimeMsecs|bgpTimerConfiguredKeepAliveIntervalMsecs|lastResetTimerMsecs|lastResetDueTo|lastNotificationReason|lastErrorCodeSubcode|connectionsEstablished|connectionsDropped)\":.*)[[:space:]]*\$" \
+                "$_nfa_snapshot_dir/bgp-neighbors"
+        else
+            echo "__NFA_BGP_NEIGHBORS_ERROR__"
+        fi
+        echo "===BGP_NEIGHBORS_END==="
         fi
         echo "===BGP_DATA_END==="
         _nfa_timing_end BGP_DATA

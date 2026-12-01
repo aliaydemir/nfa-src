@@ -33,6 +33,28 @@ BGP_JSON_START_MARKER = "===BGP_JSON_START==="
 BGP_JSON_END_MARKER = "===BGP_JSON_END==="
 BGP_JSON_ERROR_MARKER = "__NFA_BGP_JSON_ERROR__"
 
+# Neighbor detail sub-section (timers, last reset), inside the BGP_DATA
+# markers for the same reason. Absent in the raw files of an older collector.
+BGP_NEIGHBORS_START_MARKER = "===BGP_NEIGHBORS_START==="
+BGP_NEIGHBORS_END_MARKER = "===BGP_NEIGHBORS_END==="
+BGP_NEIGHBORS_ERROR_MARKER = "__NFA_BGP_NEIGHBORS_ERROR__"
+
+
+def split_bgp_neighbor_details(bgp_data):
+    """Split the neighbor detail off one raw BGP file: (rest, detail_text).
+
+    detail_text is None when the sub-section is absent, empty, or carries
+    its failure marker; the page then shows no timers for the host.
+    """
+    if BGP_NEIGHBORS_START_MARKER not in bgp_data:
+        return bgp_data, None
+    before, _, rest = bgp_data.partition(BGP_NEIGHBORS_START_MARKER)
+    detail_text, _, after = rest.partition(BGP_NEIGHBORS_END_MARKER)
+    detail_text = detail_text.strip()
+    if not detail_text or BGP_NEIGHBORS_ERROR_MARKER in detail_text:
+        return before + after, None
+    return before + after, detail_text
+
 
 def split_bgp_sections(bgp_data):
     """Split one raw BGP file into (summary_text, json_text).
@@ -41,6 +63,8 @@ def split_bgp_sections(bgp_data):
     empty, or carries the JSON-only failure marker; the flap detector then
     skips this host without advancing its baselines.
     """
+    # The summary text never carries the neighbor detail
+    bgp_data, _ = split_bgp_neighbor_details(bgp_data)
     if BGP_JSON_START_MARKER not in bgp_data:
         return bgp_data, None
     before, _, rest = bgp_data.partition(BGP_JSON_START_MARKER)
@@ -233,9 +257,10 @@ def process_bgp_data_files(data_dir="monitor-results/bgp-data"):
             
             # Parse BGP data file; the flap-detection JSON travels inside the
             # same section and is split back out before text-summary checks.
-            bgp_data, bgp_json_data = split_bgp_sections(
+            raw_bgp_data, bgp_neighbors_data = split_bgp_neighbor_details(
                 parse_data_file(filepath)
             )
+            bgp_data, bgp_json_data = split_bgp_sections(raw_bgp_data)
 
             collection_problem = get_collection_problem(
                 filepath, hostname, assets_file, asset_statuses
@@ -267,6 +292,7 @@ def process_bgp_data_files(data_dir="monitor-results/bgp-data"):
                 bgp_data,
                 previous_current_stats.get(hostname),
                 bgp_json_data=bgp_json_data,
+                bgp_neighbors_data=bgp_neighbors_data,
             )
             bgp_analyzer.current_bgp_stats[hostname].update({
                 "data_status": "current",

@@ -142,6 +142,20 @@ class BGPNeighbor:
     msg_rcvd_per_min: Optional[float] = None
     # "Idle (Admin)": shut down on purpose, not a failed session.
     admin_down: bool = False
+    # From the neighbor detail, None when the collector did not send it: the
+    # timers the session runs with and the configured ones (seconds), and
+    # why and when the session was last reset.
+    keepalive: Optional[int] = None
+    hold_time: Optional[int] = None
+    configured_keepalive: Optional[int] = None
+    configured_hold_time: Optional[int] = None
+    last_reset: Optional[str] = None
+    last_reset_at: Optional[float] = None
+    peer_hostname: Optional[str] = None
+    bfd: Optional[bool] = None
+    # The session runs with the timers it was established with: the
+    # configured ones apply after its next reset (see mark_pending_timers).
+    timers_pending: bool = False
 
 @dataclass
 class EVPNStats:
@@ -821,7 +835,106 @@ class BGPAnalyzer:
                         self._merge_flap_peer_records(existing, record)
         return peers_by_key
 
-    def update_bgp_flap_stats(self, hostname, bgp_json_data, now=None):
+    _TRAILING_COMMA = re.compile(r",(\s*[}\]])")
+
+    def parse_bgp_neighbor_details(self, text):
+        """Parse the neighbor detail of the collector into per-session records.
+
+        The collector sends ``show bgp vrf all neighbors json`` without the
+        lines the analyzer does not read, which leaves a comma in front of
+        some closing braces. Returns {"<vrf>|<neighbor>": record}, or None
+        when the document is unusable.
+        """
+        if not text or not str(text).strip():
+            return None
+        try:
+            data = json.loads(self._TRAILING_COMMA.sub(r"\1", str(text)))
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+
+        def is_peer(block):
+            return isinstance(block, dict) and any(
+                key in block for key in ("bgpState", "remoteAs", "bgpTimerHoldTimeMsecs"))
+
+        def seconds(value):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+                return None
+            return int(round(value / 1000.0))
+
+        details = {}
+        for top_key, block in data.items():
+            if is_peer(block):
+                # Single-VRF form: the top-level keys are the neighbors
+                peers = [("default", str(top_key), block)]
+            elif isinstance(block, dict):
+                vrf = str(block.get("vrfName") or top_key)
+                peers = [(vrf, str(name), peer) for name, peer in block.items() if is_peer(peer)]
+            else:
+                continue
+            for vrf, name, peer in peers:
+                reason = peer.get("lastResetDueTo")
+                reason = " ".join(str(reason).split())[:160] if isinstance(reason, str) else ""
+                notification = peer.get("lastNotificationReason")
+                if reason and isinstance(notification, str) and notification.strip():
+                    reason = "%s (%s)" % (reason, " ".join(notification.split())[:120])
+                peer_host = peer.get("hostname")
+                details[self.flap_peer_key(vrf, name)] = {
+                    "keepalive": seconds(peer.get("bgpTimerKeepAliveIntervalMsecs")),
+                    "hold_time": seconds(peer.get("bgpTimerHoldTimeMsecs")),
+                    "configured_keepalive": seconds(peer.get("bgpTimerConfiguredKeepAliveIntervalMsecs")),
+                    "configured_hold_time": seconds(peer.get("bgpTimerConfiguredHoldTimeMsecs")),
+                    "last_reset": reason or None,
+                    "last_reset_age": seconds(peer.get("lastResetTimerMsecs")),
+                    "peer_hostname": str(peer_host)[:128] if isinstance(peer_host, str) and peer_host else None,
+                    "bfd": isinstance(peer.get("peerBfdInfo"), dict),
+                }
+        return details
+
+    def mark_pending_timers(self):
+        """Mark the sessions that still run with the timers of an older configuration.
+
+        BGP agrees on the timers when a session comes up: the hold time is
+        the lower of the two configured ones. A session that runs with
+        another value than its two ends would agree on now was established
+        before the configuration changed, and keeps its timers until it is
+        reset. The configured hold time of the far end is known when that
+        device is in the collection; without it only a hold time above the
+        configured one is certain. Returns the number of marked sessions.
+        """
+        configured = {}  # device -> far-end hostname -> configured hold times
+        names = {}
+        for hostname, stats in self.current_bgp_stats.items():
+            names[str(hostname).lower()] = hostname
+            for item in (stats.get("neighbors") or []) if isinstance(stats, dict) else []:
+                if not isinstance(item, dict):
+                    continue
+                item["timers_pending"] = False
+                far, hold = item.get("peer_hostname"), item.get("configured_hold_time")
+                if isinstance(far, str) and isinstance(hold, int):
+                    configured.setdefault(hostname, {}).setdefault(far.lower(), set()).add(hold)
+        pending = 0
+        for hostname, stats in self.current_bgp_stats.items():
+            if not isinstance(stats, dict) or stats.get("data_status") not in (None, "current"):
+                continue
+            for item in stats.get("neighbors") or []:
+                if not isinstance(item, dict) or coerce_bgp_state(item.get("state")) != BGPState.ESTABLISHED:
+                    continue
+                hold, own = item.get("hold_time"), item.get("configured_hold_time")
+                if not isinstance(hold, int) or not isinstance(own, int) or not hold or not own:
+                    continue
+                far = names.get(str(item.get("peer_hostname") or "").lower())
+                theirs = configured.get(far, {}).get(str(hostname).lower()) if far is not None else None
+                if theirs:
+                    # Not what the two ends agree on today
+                    item["timers_pending"] = hold not in {min(own, value) for value in theirs}
+                else:
+                    item["timers_pending"] = hold > own
+                pending += bool(item["timers_pending"])
+        return pending
+
+    def update_bgp_flap_stats(self, hostname, bgp_json_data, now=None, reset_reasons=None):
         """Detect session flaps for one CURRENT host from the JSON summary.
 
         Counter path: delta of monotonic connectionsDropped against the
@@ -919,16 +1032,18 @@ class BGPAnalyzer:
                 events.append(event)
                 cycle_flaps += int(flaps)
                 severity = self.flap_severity(flaps) or "warning"
+                reason = (reset_reasons or {}).get(key)
                 self.cycle_events.append({
                     "ts": int(now),
                     "severity": severity,
                     "device": hostname,
                     "object": neighbor,
                     "kind": "bgp-session-flap",
-                    "detail": "BGP session flap: %s vrf %s %s (%d drop%s)%s" % (
+                    "detail": "BGP session flap: %s vrf %s %s (%d drop%s)%s%s" % (
                         hostname, vrf, neighbor, flaps,
                         "" if flaps == 1 else "s",
-                        " [estimated]" if estimated else ""),
+                        " [estimated]" if estimated else "",
+                        "; last reset: %s" % reason if reason else ""),
                 })
 
             # Update-storm evaluation: msgRcvd inflow rate against the same
@@ -1073,15 +1188,25 @@ class BGPAnalyzer:
         bgp_data: str,
         previous_stats: Optional[Dict[str, Any]] = None,
         bgp_json_data: Optional[str] = None,
+        bgp_neighbors_data: Optional[str] = None,
     ):
         """Update BGP statistics for a device"""
         neighbors = self.parse_bgp_output(bgp_data)
         current_time = time.time()
 
+        # Timers and last reset of each session, from the neighbor detail of
+        # the same generation. None (old raw file / failed command): the
+        # fields stay empty and the page shows no timers for the device.
+        neighbor_details = self.parse_bgp_neighbor_details(bgp_neighbors_data) or {}
+
         # Session-flap detection from the same-generation JSON summary.
         # None (old raw file / JSON-only failure) leaves baselines untouched.
         cycle_flap_count = self.update_bgp_flap_stats(
-            hostname, bgp_json_data, now=current_time
+            hostname, bgp_json_data, now=current_time,
+            reset_reasons={
+                key: detail["last_reset"] for key, detail in neighbor_details.items()
+                if detail.get("last_reset")
+            },
         )
 
         if previous_stats is None:
@@ -1110,6 +1235,14 @@ class BGPAnalyzer:
         # Set hostname for all neighbors
         for neighbor in neighbors:
             neighbor.hostname = hostname
+            detail = neighbor_details.get(self.flap_peer_key(
+                neighbor.vrf, neighbor.neighbor_name, neighbor.interface))
+            if detail:
+                for name in ("keepalive", "hold_time", "configured_keepalive",
+                             "configured_hold_time", "last_reset", "peer_hostname", "bfd"):
+                    setattr(neighbor, name, detail[name])
+                if detail["last_reset"] and detail["last_reset_age"] is not None:
+                    neighbor.last_reset_at = max(0.0, current_time - detail["last_reset_age"])
             if neighbor.state == BGPState.ESTABLISHED:
                 neighbor.down_since = None
                 continue
@@ -1777,6 +1910,7 @@ class BGPAnalyzer:
     
     def export_bgp_data_for_web(self, output_file: str):
         """Export BGP data for web display"""
+        timers_pending_total = self.mark_pending_timers()
         summary = self.get_bgp_summary()
         evpn_summary = self.get_evpn_summary()
         anomalies = self.detect_bgp_anomalies()
@@ -1828,6 +1962,17 @@ class BGPAnalyzer:
                     if missing_detail else ""
                 )
                 + "</div>"
+            )
+        timers_banner = ""
+        if timers_pending_total:
+            timers_banner = (
+                '<div class="coverage-banner" id="timers-pending-banner">'
+                f"{timers_pending_total} session"
+                f"{'' if timers_pending_total == 1 else 's'} still run"
+                f"{'s' if timers_pending_total == 1 else ''} with the timers of an "
+                "older configuration (marked in the Keepalive/Hold column). "
+                "BGP agrees on the timers when a session comes up: the "
+                "configured ones apply after the session is reset.</div>"
             )
         route_coverage = (
             "partial" if evpn_summary.get("route_counts_partial") else "complete"
@@ -2229,6 +2374,7 @@ class BGPAnalyzer:
         </div>
     </div>
     {coverage_banner}
+    {timers_banner}
     <!-- BGP Summary Section -->
     <div class="dashboard-section">
         <div class="section-header">
@@ -2467,6 +2613,7 @@ class BGPAnalyzer:
                     <th class="sortable" data-column="8" data-type="ratio">Queue In/Out <span class="sort-arrow"></span></th>
                     <th class="sortable" data-column="9" data-type="bgp-health">Health <span class="sort-arrow"></span></th>
                     <th class="sortable" data-column="10" data-type="flaps">Flaps (24h) <span class="sort-arrow"></span></th>
+                    <th class="sortable" data-column="11" data-type="ratio" title="The keepalive interval and hold time the session runs with, in seconds">Keepalive/Hold <span class="sort-arrow"></span></th>
                 </tr>
                 </thead>
                 <tbody id="bgp-data">
@@ -2571,6 +2718,40 @@ class BGPAnalyzer:
             else:
                 flaps_cell = flaps_display
 
+            # The timers the session runs with. Not shown for a session that
+            # is down: it has none, and FRR reports the configured ones there.
+            def timer_pair(keepalive, hold):
+                if isinstance(keepalive, int) and isinstance(hold, int):
+                    return f"{keepalive}/{hold}"
+                return None
+
+            running_timers = (
+                timer_pair(neighbor.keepalive, neighbor.hold_time)
+                if state_val == 'established' else None
+            )
+            configured_timers = timer_pair(
+                neighbor.configured_keepalive, neighbor.configured_hold_time)
+            if running_timers is None:
+                timers_cell = "—"
+            elif neighbor.timers_pending:
+                timers_cell = (
+                    '<span class="badge badge-orange" title="Configured: '
+                    f'{html.escape(configured_timers or "n/a", quote=True)}. '
+                    'Applies after the session is reset.">'
+                    f'{running_timers}</span>'
+                )
+            else:
+                timers_cell = running_timers
+            last_reset_display = "—"
+            if neighbor.last_reset:
+                last_reset_display = str(neighbor.last_reset)
+                try:
+                    last_reset_display += " — " + datetime.fromtimestamp(
+                        float(neighbor.last_reset_at)
+                    ).strftime("%Y-%m-%d %H:%M:%S")
+                except (TypeError, ValueError, OSError, OverflowError):
+                    pass
+
             down_since_display = "—"
             if neighbor.down_since:
                 try:
@@ -2606,6 +2787,11 @@ class BGPAnalyzer:
                     if isinstance(neighbor.msg_rcvd_per_min, (int, float))
                     else None
                 ),
+                "timers": running_timers,
+                "timers_configured": configured_timers,
+                "timers_pending": bool(neighbor.timers_pending and running_timers),
+                "last_reset": last_reset_display,
+                "bfd": neighbor.bfd,
             }
 
             html_content += f"""
@@ -2621,6 +2807,7 @@ class BGPAnalyzer:
             <td>{neighbor.in_queue}/{neighbor.out_queue}</td>
             <td><span class="{health_badge_class}">{health_val.upper()}</span></td>
             <td>{flaps_cell}</td>
+            <td>{timers_cell}</td>
         </tr>
 """
 
@@ -2638,7 +2825,7 @@ class BGPAnalyzer:
                     "an empty neighbor set."
                 )
             html_content += (
-                f'        <tr class="empty-row"><td colspan="11">{empty_msg}</td></tr>\n'
+                f'        <tr class="empty-row"><td colspan="12">{empty_msg}</td></tr>\n'
             )
 
         html_content += """
@@ -2728,6 +2915,11 @@ class BGPAnalyzer:
                 kvRow('Messages RX / TX', d.messages_received + ' / ' + d.messages_sent) +
                 kvRow('Queue In / Out', d.in_queue + ' / ' + d.out_queue) +
                 kvRow('Flaps (24h)', d.flaps_24h == null ? '0' : d.flaps_24h) +
+                kvRow('Keepalive / Hold (s)', d.timers == null ? 'n/a' : d.timers +
+                    (d.timers_pending ? ' — older than the configuration, applies after a session reset' : '')) +
+                kvRow('Configured Keepalive / Hold (s)', d.timers_configured == null ? 'n/a' : d.timers_configured) +
+                kvRow('Last Reset', d.last_reset == null ? '—' : d.last_reset) +
+                kvRow('BFD', d.bfd == null ? 'n/a' : (d.bfd ? 'on' : 'off')) +
                 kvRow('Messages RX (msgs/min, keepalives included)', d.msg_rate_per_min == null ? 'n/a' : d.msg_rate_per_min) +
                 kvRow('Description', d.description) +
                 '</div></div>';
@@ -2749,7 +2941,7 @@ class BGPAnalyzer:
             if (!detail) return;
             const tr = document.createElement('tr');
             tr.className = 'detail-row';
-            tr.innerHTML = '<td colspan="11">' + buildBgpDetailPanel(detail) + '</td>';
+            tr.innerHTML = '<td colspan="12">' + buildBgpDetailPanel(detail) + '</td>';
             row.parentNode.insertBefore(tr, row.nextSibling);
         }
 
@@ -3462,7 +3654,8 @@ class BGPAnalyzer:
                     'Messages RX/TX',
                     'Queue In/Out',
                     'Health',
-                    'Flaps (24h)'
+                    'Flaps (24h)',
+                    'Keepalive/Hold'
                 ];
                 
                 let csvContent = '';
@@ -3514,7 +3707,8 @@ class BGPAnalyzer:
                                 cells[7].textContent.trim(), // Messages RX/TX
                                 cells[8].textContent.trim(), // Queue In/Out
                                 cells[9].textContent.trim(), // Health
-                                cells[10] ? cells[10].textContent.trim() : '0' // Flaps (24h)
+                                cells[10] ? cells[10].textContent.trim() : '0', // Flaps (24h)
+                                cells[11] ? cells[11].textContent.trim() : '' // Keepalive/Hold
                             ];
                             
                             // Escape commas and quotes in data
@@ -3687,7 +3881,9 @@ class BGPAnalyzer:
         # registry gains the columns.
         export_rows = [
             {key: value for key, value in row.items()
-             if key not in ("flaps_24h", "msg_rate_per_min")}
+             if key not in ("flaps_24h", "msg_rate_per_min", "timers",
+                            "timers_configured", "timers_pending",
+                            "last_reset", "bfd")}
             for row in row_details.values()
         ]
         export_artifacts.write_export(

@@ -99,7 +99,7 @@ cd nfa-src
 
 ## [02] analysis coverage
 
-- **bgp neighbors**: state, uptime, prefix counts, health status
+- **bgp neighbors**: state, uptime, prefix counts, health status, and the keepalive/hold timers each session runs with. A session that still runs with the timers of an older configuration is marked (BGP agrees on the timers when a session comes up, so a changed timer applies after the session is reset); the row details and the flap events name the reason of the last reset
 - **evpn summary**: VNI counts (L2/L3), Type-2/Type-5 route analysis
 - **evpn multi-homing**: ESI correlation across PEs, DF/non-DF election,
   bond/LACP member state, bypass activity, VNI consistency and BGP ES state

@@ -199,25 +199,23 @@ class EmptiedFromVrfListTest(LeakCleanupTestBase):
                         self.assertIn(comment, text)
                     self.assertNotIn("BLUE", pyyaml.safe_load(self.leaf.read_text())["vrfs"])
 
-    def test_list_nfa_has_saved_is_emptied_under_its_key_line_comment(self):
-        # The first removal rewrites the list with its entries at the column
-        # of the key; the second one then empties it
+    def test_list_is_shortened_then_emptied_under_its_key_line_comment(self):
+        # The first removal leaves the other entry where the file has it,
+        # indented or at the column of the key; the second one empties the list
         posts = {"unassign-vrf": lambda vrf: {"device": "leaf1", "vrf": vrf},
                  "delete-vrf-global": lambda vrf: {"vrf_name": vrf}}
         for action, (body, _post, answer) in ACTIONS.items():
-            with self.subTest(action=action):
-                self.leaf.write_text(LEAF + "  RED:\n    l3vni: 4002\n")
-                self.profiles.write_text(
-                    HEAD + "        from_vrf:   # tenants that leak into shared\n"
-                    "          - BLUE\n          - RED\n" + TAIL)
-                self.assertEqual(run_action(body, posts[action]("RED"), self.ansible_dir), answer)
-                self.assertEqual(
-                    self.profiles.read_text(),
-                    HEAD + "        from_vrf:   # tenants that leak into shared\n        - BLUE\n" + TAIL)
-                self.assertEqual(run_action(body, posts[action]("BLUE"), self.ansible_dir), answer)
-                self.assertEqual(
-                    self.profiles.read_text(),
-                    HEAD + "        from_vrf: [] # tenants that leak into shared\n" + TAIL)
+            for pad in ("          ", "        "):
+                with self.subTest(action=action, entries=pad + "- BLUE"):
+                    self.leaf.write_text(LEAF + "  RED:\n    l3vni: 4002\n")
+                    key = "        from_vrf:   # tenants that leak into shared\n"
+                    self.profiles.write_text(HEAD + key + pad + "- BLUE\n" + pad + "- RED\n" + TAIL)
+                    self.assertEqual(run_action(body, posts[action]("RED"), self.ansible_dir), answer)
+                    self.assertEqual(self.profiles.read_text(), HEAD + key + pad + "- BLUE\n" + TAIL)
+                    self.assertEqual(run_action(body, posts[action]("BLUE"), self.ansible_dir), answer)
+                    self.assertEqual(
+                        self.profiles.read_text(),
+                        HEAD + "        from_vrf: [] # tenants that leak into shared\n" + TAIL)
 
     def test_list_that_keeps_an_entry_keeps_its_comments(self):
         for action, (body, post, answer) in ACTIONS.items():

@@ -182,7 +182,7 @@ def anchors(text):
 
 
 def resaved(text):
-    """The file as a save that changes nothing writes it."""
+    """The file as ruamel alone writes it (other test modules compare with it)."""
     yaml = YAML()
     yaml.preserve_quotes = True
     out = io.StringIO()
@@ -318,11 +318,12 @@ GREEN = {"devices": ["sw1"], "vrf_name": "green", "l3vni": 4003, "vxlan_int": No
 
 
 class AddThenRemoveTest(CommentTailTestBase):
-    """Add -> remove gives the file a save without a change gives: the comment
-    block the added entry carried is not deleted with it."""
+    """Add -> remove gives the file back as it was: the comment block the
+    added entry carried is not deleted with it, and the lines neither save
+    reached keep the layout they have in the file."""
 
     def assert_back(self, host=HOST):
-        self.assertEqual(self.host_file.read_text(), resaved(host))
+        self.assertEqual(self.host_file.read_text(), host)
 
     def test_create_vrf_then_unassign(self):
         self.assert_comments_stay(self.run_ok(CREATE_VRF_BULK_BODY, GREEN))
@@ -331,7 +332,7 @@ class AddThenRemoveTest(CommentTailTestBase):
 
     def test_create_vrf_then_delete(self):
         self.run_ok(CREATE_VRF_BULK_BODY, GREEN)
-        self.assertNotEqual(self.host_file.read_text(), resaved(HOST))
+        self.assertNotEqual(self.host_file.read_text(), HOST)
         self.run_ok(DELETE_VRF_GLOBAL_BODY, {"vrf_name": "green"})
         self.assert_back()
 
@@ -352,7 +353,7 @@ class AddThenRemoveTest(CommentTailTestBase):
 
     def test_assign_vlan_then_unassign(self):
         self.run_ok(ASSIGN_VLANS_BODY, {"device": "sw1", "vlans": ["VLAN_20"]})
-        self.assertNotEqual(self.host_file.read_text(), resaved(HOST))
+        self.assertNotEqual(self.host_file.read_text(), HOST)
         self.run_ok(UNASSIGN_VLAN_BODY, {"device": "sw1", "vlan": "VLAN_20"})
         self.assert_back()
 
@@ -434,9 +435,9 @@ class AssignVrfTest(CommentTailTestBase):
                 self.source_file.write_text(SOURCE + mapping)
                 self.host_file.write_text(host)
                 self.assign()
-                self.assertNotEqual(self.host_file.read_text(), resaved(host))
+                self.assertNotEqual(self.host_file.read_text(), host)
                 self.run_ok(UNASSIGN_VRF_BODY, {"device": "sw1", "vrf": "green"})
-                self.assertEqual(self.host_file.read_text(), resaved(host))
+                self.assertEqual(self.host_file.read_text(), host)
 
 
 class UpdateWritersTest(CommentTailTestBase):

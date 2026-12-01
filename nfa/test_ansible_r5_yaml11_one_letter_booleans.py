@@ -125,8 +125,9 @@ class GuardReadsBooleansAsPyYAMLTest(unittest.TestCase):
         document = yaml.load(source)
         self.assertEqual(dumped(yaml, document), source)
         document["name"] = "changed"
+        # and the list stays indented the way the file has it
         self.assertEqual(dumped(yaml, document),
-                         V11 + "a: y\nb: Y\nc: n\nd: N\ny: 1\nlist:\n- n\n- y\nname: changed\n")
+                         V11 + "a: y\nb: Y\nc: n\nd: N\ny: 1\nlist:\n  - n\n  - y\nname: changed\n")
 
     def test_truth_of_a_one_letter_scalar_is_the_one_ansible_sees(self):
         document = guarded().load(V11 + "a: n\nb: N\nc: y\nd: no\ne: yes\nf: off\n")

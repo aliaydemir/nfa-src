@@ -5,6 +5,8 @@ durable, recovery restores every original file, including after process death.
 Recovery must run before reading inventory, never after building new payloads.
 """
 import base64
+import collections
+import difflib
 import io
 import json
 import os
@@ -53,6 +55,11 @@ _SOURCE_CRLF = "_nfa_source_crlf"
 _DIRECTIVES = "_nfa_directives"
 # The name of the file a document was read from
 _SOURCE_NAME = "_nfa_source_name"
+# How that file is laid out, as far as ruamel can be told (_file_style)
+_SOURCE_STYLE = "_nfa_source_style"
+# A file longer than this is written the way ruamel lays it out: comparing
+# it line by line would cost more than its diff is worth
+_KEEP_LAYOUT_MAX_LINES = 20000
 
 
 class UnreadableYaml(ValueError):
@@ -214,6 +221,13 @@ def yaml11_guard(yaml):
     A plain y or n of a %YAML 1.1 document is read as the text it is for
     PyYAML (see _pyyaml_booleans), and so written back as it stands.
 
+    A document that did change keeps the layout of its file where the change
+    did not reach: ruamel is told to write the --- and the list indentation
+    the file has, and the lines the change left alone are taken from the
+    file as they are (_keep_layout), so the diff of a save shows what the
+    save changed. The result is used only when it reads back as the data of
+    the document; otherwise the output of ruamel is written, as before.
+
     What a dump writes is read back first, by the parser Ansible reads with.
     ruamel writes some documents in a way that no parser reads (an emptied
     block below a comment, at column 0 on ruamel 0.17), and half of the
@@ -338,6 +352,23 @@ def yaml11_guard(yaml):
     def is11(state):
         return (1, 1) in (state[0], state[2])
 
+    def layout():
+        return (yaml.explicit_start, yaml.map_indent, yaml.sequence_indent, yaml.sequence_dash_offset)
+
+    def lay_out(as_set):
+        yaml.explicit_start, yaml.map_indent, yaml.sequence_indent, yaml.sequence_dash_offset = as_set
+
+    def layout_of(style, default):
+        # The --- and the list indentation of the file; what the file does
+        # not show (no list in it) stays as the writer configured it
+        if style is None:
+            return default
+        explicit, offset = style
+        start = True if explicit else default[0]
+        if offset is None:
+            return (start,) + default[1:]
+        return (start, default[1], 4, 2) if offset else (start, default[1], None, 0)
+
     plain = directives()  # what a document without a directive is read with
 
     def guarded_load(stream=None, *args, **kwargs):
@@ -365,6 +396,7 @@ def yaml11_guard(yaml):
             kept.append((_SOURCE_NAME, os.path.basename(stream.name)))
         if isinstance(text, str):
             kept.append((_SOURCE_TEXT, text))
+            kept.append((_SOURCE_STYLE, _file_style(text)))
             # A text stream hands \r\n over as \n and tells which it read
             if getattr(stream, "newlines", None) == "\r\n":
                 kept.append((_SOURCE_CRLF, True))
@@ -377,10 +409,12 @@ def yaml11_guard(yaml):
 
     def guarded_dump(data, stream=None, *args, **kwargs):
         held, own = directives(), getattr(data, _DIRECTIVES, plain)
+        configured = layout()
         # Raises before the first byte is written
         walk(data, getattr(data, _YAML11_KEYS, {}), True, set(), (), is11(own))
         try:
             use(own)
+            lay_out(layout_of(getattr(data, _SOURCE_STYLE, None), configured))
             source = getattr(data, _SOURCE_TEXT, None)
             if not isinstance(source, str) or not hasattr(stream, "write") or args or kwargs:
                 return emit(data, stream, *args, **kwargs)
@@ -393,6 +427,7 @@ def yaml11_guard(yaml):
                 # although the document changed.
                 raise RuntimeError("The YAML writer returned no text. Nothing was written.")
             unchanged = text == source
+            relaid = None  # the file as ruamel lays it out, when that was needed
             if not unchanged:
                 # Unchanged means: written the way a fresh copy of the same
                 # text is written. Only a document that is dumped, and that
@@ -404,20 +439,38 @@ def yaml11_guard(yaml):
                     use(own)
                     untouched = io.StringIO()
                     emit(fresh, untouched)
-                    unchanged = text == untouched.getvalue()
+                    relaid = untouched.getvalue()
+                    unchanged = text == relaid
                 except Exception:
                     unchanged = False
             laid_out = text
+            as_file = unchanged
+            # \r\n line ends: a text stream told which it read; a text
+            # given as str holds them itself
+            crlf = bool(getattr(data, _SOURCE_CRLF, False))
+            in_text = not crlf and "\r\n" in source and "\n" not in source.replace("\r\n", "")
             if unchanged:
                 text = source
-                if getattr(data, _SOURCE_CRLF, False):
-                    text = text.replace("\n", "\r\n")
+            elif relaid is not None:
+                kept = _keep_layout(source.replace("\r\n", "\n") if in_text else source, relaid, text)
+                as_file = kept == text  # ruamel lays the file out the way it stands
+                if kept is not None and not as_file:
+                    try:
+                        use(plain)
+                        as_file = _same_data(load(kept), data)
+                    except Exception:
+                        as_file = False
+                    use(own)
+                if as_file:
+                    text = kept.replace("\n", "\r\n") if in_text else kept
+            if as_file and crlf:
+                text = text.replace("\n", "\r\n")
             problem = _parse_problem(text)
-            if problem is not None and unchanged:
+            if problem is not None and text is not laid_out:
                 # The text of an unchanged document is its file as it is, and
                 # ruamel reads some files that the parser of Ansible does not
                 # (a NEL character inside a value). Such a file is written
-                # the way ruamel lays it out, as every document is that
+                # the way ruamel lays it out, as every document was that
                 # changed.
                 text = laid_out
                 problem = _parse_problem(text)
@@ -425,6 +478,7 @@ def yaml11_guard(yaml):
                 raise UnreadableYaml(problem[0], problem[1], getattr(data, _SOURCE_NAME, None))
         finally:
             use(held)
+            lay_out(configured)
         try:
             stream.write(text)
         except TypeError:
@@ -434,6 +488,184 @@ def yaml11_guard(yaml):
     yaml.load, yaml.dump = guarded_load, guarded_dump
     yaml._nfa_yaml11_guarded = True
     return yaml
+
+
+def _file_style(text):
+    """How the file of text is laid out, as far as ruamel can be told.
+
+    (starts with ---, how far a list stands in from its key: 2, 0, or None
+    when no list in the file shows it).
+    """
+    explicit = None
+    offsets = collections.Counter()
+    key_indent = None
+    for line in text.split("\n"):
+        stripped = line.lstrip(" ")
+        if not stripped or stripped[0] in "#%":
+            continue
+        if explicit is None:
+            explicit = stripped.rstrip() == "---" or stripped.startswith("--- ")
+        indent = len(line) - len(stripped)
+        if stripped.startswith("- ") or stripped.rstrip() == "-":
+            if key_indent is not None and indent - key_indent in (0, 2):
+                offsets[indent - key_indent] += 1
+        elif stripped.split(" #")[0].rstrip().endswith(":"):
+            key_indent = indent  # a key that opens a block
+        else:
+            key_indent = None
+    if not offsets:
+        return (bool(explicit), None)
+    return (bool(explicit), 2 if offsets[2] > offsets[0] else 0)
+
+
+def _layout_key(line):
+    # What a line says, without how it is laid out: alignment spaces and
+    # indentation do not count
+    return " ".join(line.split())
+
+
+def _line_changes(left, right):
+    """The opcodes of difflib for two lists of lines.
+
+    A save changes a few lines of a file: the lines both lists start and
+    end with are set aside first, so that difflib, which takes seconds for
+    some thousand lines, only sees what lies between them.
+    """
+    head, limit = 0, min(len(left), len(right))
+    while head < limit and left[head] == right[head]:
+        head += 1
+    tail = 0
+    while tail < limit - head and left[len(left) - 1 - tail] == right[len(right) - 1 - tail]:
+        tail += 1
+    if head:
+        yield "equal", 0, head, 0, head
+    matcher = difflib.SequenceMatcher(None, left[head:len(left) - tail], right[head:len(right) - tail],
+                                      autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        yield tag, i1 + head, i2 + head, j1 + head, j2 + head
+    if tail:
+        yield "equal", len(left) - tail, len(left), len(right) - tail, len(right)
+
+
+def _keep_layout(source, relaid, written):
+    """written, with the lines the change did not reach as source has them.
+
+    source is the text of the file, relaid what ruamel makes of that text
+    unchanged, written what it makes of the changed document. The lines
+    that relaid and written share are the ones the change left alone: for
+    them the lines of the file are taken, byte for byte; what the change
+    added or rewrote comes from written. Returns None when the lines of
+    source and relaid cannot be told apart safely; the caller checks that
+    the result reads back as the document.
+    """
+    src, old, new = (text.splitlines(keepends=True) for text in (source, relaid, written))
+    if not src or len(src) > _KEEP_LAYOUT_MAX_LINES:
+        return None
+    # 1. Where in the file each line of relaid begins and ends
+    begins, ends, folded = {}, {}, []
+    for tag, i1, i2, j1, j2 in _line_changes([_layout_key(line) for line in src],
+                                             [_layout_key(line) for line in old]):
+        if tag == "equal" or (tag == "replace" and i2 - i1 == j2 - j1):
+            # replace: the same lines, written another way ([a,b] and [a, b])
+            for step in range(j2 - j1):
+                begins[j1 + step] = i1 + step
+                ends[j1 + step] = i1 + step + 1
+        elif tag == "delete":
+            # Lines only the file has: the document start and end, comment
+            # and blank lines that ruamel drops. They stay where they are.
+            if any(_layout_key(line) not in ("", "---", "...") and not line.lstrip().startswith(("#", "%"))
+                   for line in src[i1:i2]):
+                return None
+        elif tag == "replace":
+            # ruamel lays these lines out over another number of lines (a
+            # long line it folds, a flow collection that spans lines): they
+            # stay or go together
+            begins[j1] = i1
+            ends[j2 - 1] = i2
+            folded.append(range(j1, j2))
+        else:
+            return None  # lines the file does not have
+    # 2. What the change did, read off the two texts of ruamel: each line of
+    # relaid stays or goes, each line only written has comes in
+    steps = []
+    for tag, j1, j2, n1, n2 in _line_changes(old, new):
+        if tag == "equal":
+            steps += [(j1 + step, n1 + step) for step in range(j2 - j1)]
+        else:
+            steps += [(line, None) for line in range(j1, j2)] + [(None, line) for line in range(n1, n2)]
+    stays = {j for j, n in steps if j is not None and n is not None}
+    for lines in folded:
+        if not stays.issuperset(lines):
+            stays.difference_update(lines)
+    out, at, first_line = [], 0, True  # at: the next line of the file that has not been dealt with
+
+    def take(lines):
+        for line in lines:
+            if out and not out[-1].endswith("\n"):
+                out[-1] += "\n"  # the file ended without a line end here
+            out.append(line)
+
+    for j, n in steps:
+        if j is None:
+            if first_line and old:
+                # In front of the first line: after the document start and
+                # what else only the file has there
+                head = begins.get(0, at)
+                take(src[at:head])
+                at = max(at, head)
+            take(new[n:n + 1])
+            continue
+        first_line = False
+        if j in begins:
+            if begins[j] < at:
+                return None
+            take(src[at:begins[j]])  # lines only the file has in front of this one
+            at = begins[j]
+        if j in stays:
+            if j in ends:
+                take(src[at:ends[j]])
+                at = ends[j]
+            continue
+        if n is not None:
+            take(new[n:n + 1])  # a line of a folded stretch that changed elsewhere
+        if j in ends:
+            at = max(at, ends[j])
+    take(src[at:])  # what only the file has at its end
+    return "".join(out)
+
+
+def _data_kind(value):
+    if value is None:
+        return "null"
+    for kind in (bool, int, float, str):
+        if isinstance(value, kind):
+            return kind.__name__
+    return type(value).__name__
+
+
+def _same_data(left, right, depth=0):
+    """True when two documents hold the same data, whatever their layout,
+    quoting and comments."""
+    if depth > 200:
+        return False
+    if isinstance(left, dict) or isinstance(right, dict):
+        if not (isinstance(left, dict) and isinstance(right, dict)) or len(left) != len(right):
+            return False
+        for (lk, lv), (rk, rv) in zip(left.items(), right.items()):
+            if _data_kind(lk) != _data_kind(rk) or lk != rk or not _same_data(lv, rv, depth + 1):
+                return False
+        return True
+    if isinstance(left, (list, tuple)) or isinstance(right, (list, tuple)):
+        if not (isinstance(left, (list, tuple)) and isinstance(right, (list, tuple))) or len(left) != len(right):
+            return False
+        return all(_same_data(lv, rv, depth + 1) for lv, rv in zip(left, right))
+    if _data_kind(left) != _data_kind(right):
+        return False
+    if _data_kind(left) in ("null", "bool", "int", "float", "str"):
+        return left == right
+    # A tagged scalar (!vault) and whatever else ruamel builds an object for
+    return (str(getattr(left, "tag", "")) == str(getattr(right, "tag", ""))
+            and getattr(left, "value", left) == getattr(right, "value", right))
 
 
 def _name_source(exc, stream):

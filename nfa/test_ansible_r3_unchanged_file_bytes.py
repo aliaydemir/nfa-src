@@ -73,15 +73,19 @@ class GuardTest(unittest.TestCase):
         plain.preserve_quotes = True
         self.assertNotEqual(dumped(plain, plain.load(HAND_WRITTEN)), HAND_WRITTEN)
 
-    def test_changed_document_is_written_by_ruamel(self):
+    def test_changed_document_keeps_the_lines_the_change_did_not_reach(self):
         yaml, plain = guarded(), YAML()
         plain.preserve_quotes = True
         document, expected = yaml.load(HAND_WRITTEN), plain.load(HAND_WRITTEN)
         for doc in (document, expected):
             doc["interfaces"]["swp1"]["description"] = "to spine 2"
         text = dumped(yaml, document)
-        self.assertEqual(text, dumped(plain, expected))
-        self.assertIn("description: to spine 2", text)
+        # One line differs from the file, and it holds what ruamel wrote
+        self.assertEqual(text, HAND_WRITTEN.replace("    description:  to spine 1\n",
+                                                    "    description: to spine 2\n"))
+        self.assertNotEqual(text, dumped(plain, expected))
+        # the same data as the output of ruamel alone
+        self.assertEqual(plain.load(text), plain.load(dumped(plain, expected)))
 
     def test_value_that_is_set_to_what_it_was_counts_as_untouched(self):
         # What a writer does that assigns every field of a form
@@ -108,7 +112,7 @@ class GuardTest(unittest.TestCase):
         first, second = yaml.load(HAND_WRITTEN), yaml.load(other)
         second["vrfs"]["blue"] = {}
         self.assertEqual(dumped(yaml, first), HAND_WRITTEN)
-        self.assertEqual(dumped(yaml, second), "vrfs:\n  red: {}\n  blue: {}\n")
+        self.assertEqual(dumped(yaml, second), "---\nvrfs:\n  red:   {}\n  blue: {}\n")
 
     def test_document_that_was_not_loaded_is_written_by_ruamel(self):
         yaml = guarded()
@@ -140,8 +144,9 @@ class GuardTest(unittest.TestCase):
             second["lo_ip"] = "10.0.0.12/32"
             fabric_transactions.atomic_write_many(yaml, [(first, kept), (second, changed)], root)
             self.assertEqual(kept.read_text(), HAND_WRITTEN)
-            self.assertIn("lo_ip: 10.0.0.12/32", changed.read_text())
-            self.assertFalse(changed.read_text().startswith("---"))
+            # The changed file differs in the line that changed
+            self.assertEqual(changed.read_text(),
+                             HAND_WRITTEN.replace("lo_ip:    10.0.0.11/32\n", "lo_ip: 10.0.0.12/32\n"))
 
 
 def hand_written(text):

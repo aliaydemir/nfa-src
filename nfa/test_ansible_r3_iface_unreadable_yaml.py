@@ -188,10 +188,9 @@ class _HostFileCase(unittest.TestCase):
 class BondMembersEmptiedTest(_HostFileCase):
     """The only member of a bond leaves, in each of the ways a save removes it."""
 
-    # A hand-written file may indent the members under their key. ruamel
-    # writes them at the column of the key, so that is the layout of every
-    # host file after its first save, and ruamel stores the comments of the
-    # key differently for it.
+    # A hand-written file may indent the members under their key or keep
+    # them at the column of the key, which is where ruamel alone writes
+    # them. ruamel stores the comments of the key differently for the two.
     INDENTED, KEY_COLUMN = "      ", "    "
     # (indentation of the members, placement of the comment)
     SHAPES = tuple((pad, placement) for pad in (INDENTED, KEY_COLUMN) for placement in PLACEMENTS + ("keyline_after",))
@@ -281,12 +280,12 @@ class BondMembersEmptiedTest(_HostFileCase):
                 self.assertEqual(self._save_bond([]), {"success": True, "message": "bond bond1 updated"})
                 self.assertEqual(self._text(), "bonds:\n  bond1:\n" + expected)
 
-    def test_member_leaves_after_another_save_rewrote_the_list(self):
+    def test_member_leaves_after_another_save_of_the_file(self):
         fixture = self._fixture("keyline")
         self._saved(self._run("update-interface", interface_name="swp9", interface_type="l2", profile="",
                               description="spare", previous_bond=""), fixture)
-        # The save of another port moved the members to the column of their key
-        self.assertIn("    bond_members:   # note on the key line\n    - swp1\n", self._text())
+        # The save of another port left the members where the file has them
+        self.assertIn("    bond_members:   # note on the key line\n      - swp1\n", self._text())
         self._assert_emptied(self._run("update-interface", interface_name="swp1", interface_type="l2",
                                        profile="TRUNK", description="to_srv-a", previous_bond="bond1"), fixture)
 

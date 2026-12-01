@@ -71,11 +71,12 @@ def alone(source, change):
 
 class EveryDocumentOnItsOwnTest(unittest.TestCase):
     def test_reference_is_what_the_file_means(self):
-        # The comparison below is against these, so they are pinned
-        self.assertEqual(alone(EXPLICIT, True), "guard: no\nedge: off\nname: changed\n")
-        self.assertEqual(alone(IMPLICIT, True), "guard: no\nedge: off\nname: changed\n")
-        self.assertEqual(alone(QUOTED, True), "guard: 'no'\nedge: \"off\"\nname: changed\n")
-        self.assertEqual(alone(V11, True), "%YAML 1.1\n---\nflag: true\nname: changed\n")
+        # The comparison below is against these, so they are pinned. The
+        # lines the change did not reach are the lines of the file.
+        self.assertEqual(alone(EXPLICIT, True), "---\nguard:   no\nedge: off\nname: changed\n")
+        self.assertEqual(alone(IMPLICIT, True), "guard:   no\nedge: off\nname: changed\n")
+        self.assertEqual(alone(QUOTED, True), "---\nguard:   'no'\nedge: \"off\"\nname: changed\n")
+        self.assertEqual(alone(V11, True), "%YAML 1.1\n---\nflag:   yes\nname: changed\n")
         for name, source in SOURCES.items():
             with self.subTest(source=name):
                 self.assertEqual(alone(source, False), source)
@@ -150,7 +151,7 @@ class EveryDocumentOnItsOwnTest(unittest.TestCase):
                 dumped(yaml, first)
                 text = dumped(yaml, second)
                 self.assertIn('added: "no"\n', text)
-                self.assertIn("guard: no\n", text)
+                self.assertIn("guard:   no\n", text)
                 self.assertEqual(pyyaml.safe_load(text),
                                  {"guard": False, "edge": False, "name": "b", "added": "no"})
 
@@ -258,7 +259,7 @@ class FailedDumpTest(unittest.TestCase):
         document = yaml.load(EXPLICIT)
         self.failed(yaml)
         document["name"] = "changed"
-        self.assertEqual(dumped(yaml, document), "guard: no\nedge: off\nname: changed\n")
+        self.assertEqual(dumped(yaml, document), "---\nguard:   no\nedge: off\nname: changed\n")
 
     def test_unchanged_document_keeps_its_text_after_a_failed_dump(self):
         yaml = guarded()
@@ -277,7 +278,7 @@ class FailedDumpTest(unittest.TestCase):
         document["name"] = "changed"
         with self.assertRaises(OSError):
             yaml.dump(document, Full())
-        self.assertEqual(dumped(yaml, document), "guard: no\nedge: off\nname: changed\n")
+        self.assertEqual(dumped(yaml, document), "---\nguard:   no\nedge: off\nname: changed\n")
 
 
 TWICE_ANCHORED = "a: &x 1\nb: &x 2\nc: *x\n"
@@ -336,11 +337,13 @@ class LineEndsTest(unittest.TestCase):
         yaml = guarded()
         self.assertEqual(written_bytes(yaml, yaml.load(text_stream(data))), data)
 
-    def test_changed_crlf_file_is_written_as_ruamel_writes(self):
+    def test_changed_crlf_file_keeps_its_line_ends(self):
+        # The lines the change did not reach are the lines of the file, and
+        # the line it wrote ends the way they do
         yaml = guarded()
         document = yaml.load(text_stream(self.CRLF))
         document["name"] = "changed"
-        self.assertEqual(written_bytes(yaml, document), b"guard: no\nedge: off\nname: changed\n")
+        self.assertEqual(written_bytes(yaml, document), b"---\r\nguard:   no\r\nedge: off\r\nname: changed\r\n")
 
     def test_lf_file_is_not_given_other_line_ends(self):
         yaml = guarded()
@@ -394,10 +397,17 @@ class CostTest(unittest.TestCase):
         self.assertEqual((text, loads, dumps), ("guard: no\nname: b\n", 0, 1))
 
     def test_other_documents_cost_one_load_and_one_dump_more(self):
-        for source, change in ((EXPLICIT, False), (EXPLICIT, True), ("guard: no\nname: b\n", True)):
+        for source, change in ((EXPLICIT, False), ("guard: no\nname: b\n", True)):
             with self.subTest(source=source, change=change):
                 _, loads, dumps = self.counted(source, change)
                 self.assertEqual((loads, dumps), (1, 2))
+
+    def test_changed_document_in_a_layout_of_its_own_costs_one_load_more(self):
+        # The text that keeps the lines of the file is read back once, to
+        # make sure it holds the data of the document
+        text, loads, dumps = self.counted(EXPLICIT, True)
+        self.assertEqual(text, "---\nguard:   no\nedge: off\nname: changed\n")
+        self.assertEqual((loads, dumps), (2, 2))
 
     def test_document_that_is_only_read_costs_nothing(self):
         yaml = CountingYAML()

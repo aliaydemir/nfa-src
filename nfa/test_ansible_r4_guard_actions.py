@@ -78,7 +78,8 @@ class DirectiveNextToAnotherFileTest(Project):
         self.create()
         text = self.ports.read_text()
         self.assertFalse(text.startswith("%"), text)
-        self.assertIn("    stp_bpduguard: no\n", text)
+        # as the file has them: the save did not reach these lines
+        self.assertIn("    stp_bpduguard:  no\n", text)
         self.assertIn("    trunk_allowed_vlan_all: off\n", text)
         profile = pyyaml.safe_load(text)["sw_port_profiles"]["ACCESS_EDGE"]
         self.assertIs(profile["stp_bpduguard"], False)

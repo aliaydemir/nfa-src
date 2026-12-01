@@ -188,9 +188,11 @@ class EmptiedPeersTest(PeerModelCase):
         self.assertEqual(loaded["g"]["peers"], {})
         self.assertNotIn("peers", loaded["g"].ca.items)
 
-    def test_emptied_key_the_action_does_not_handle_is_refused_and_nothing_changes(self):
-        # The delete also drops the port it emptied, which leaves interfaces
-        # empty under its comment: the writer refuses what it cannot read back
+    def test_last_sub_interface_of_the_only_port_under_a_comment_leaves_a_loadable_file(self):
+        # The port the delete empties stays, as an empty mapping. The delete
+        # dropped it, which left interfaces empty under its comment: the
+        # writer refused what it could not read back, and the peer could not
+        # be deleted (UnloadableDumpTest below holds the writer to that)
         host = textwrap.dedent("""\
             vrfs:
               svc:
@@ -210,15 +212,15 @@ class EmptiedPeersTest(PeerModelCase):
                     vrf: svc
         """)
         (self.host_vars / "edge-a.yaml").write_text(host)
-        before = self._bytes()
         result = self._delete("192.0.2.30", interface="swp25.3101")
-        self.assertFalse(result.get("success"), result)
-        self.assertEqual(result["error"],
-                         "Refusing to write edge-a.yaml: the YAML generated for it cannot be read back "
-                         "(could not find expected ':'). Nothing was changed. The usual cause is a comment or "
-                         "blank line directly under a key whose last entry this change removes: move or remove "
-                         "it in edge-a.yaml and retry.")
-        self.assertEqual(self._bytes(), before)
+        self.assertTrue(result.get("success"), result)
+        self.assertIs(result["subinterface_removed"], True)
+        text = (self.host_vars / "edge-a.yaml").read_text()
+        # PyYAML is what Ansible and the list read with
+        loaded = pyyaml.safe_load(text)
+        self.assertEqual(loaded["interfaces"], {"swp25": {}})
+        self.assertEqual(loaded["vrfs"]["svc"]["bgp"]["peers"], {"192.0.2.31": {}})
+        self.assertIn("interfaces:\n  # links to the firewall\n  swp25: {}\n", text)
         self.assertEqual(sorted(p.name for p in self.ansible_dir.iterdir()), ["inventory"])
 
 

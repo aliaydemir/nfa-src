@@ -9735,7 +9735,11 @@ try:
 
         # Remove subinterface
         if 'interfaces' in host_data and parent_if in host_data['interfaces']:
-            subifs = host_data['interfaces'][parent_if].get('subinterfaces', {})
+            # A port written without a value (swp30:) holds no sub-interface
+            _port = host_data['interfaces'][parent_if]
+            subifs = _port.get('subinterfaces') if hasattr(_port, 'get') else None
+            if not hasattr(subifs, 'get'):
+                subifs = {}
             
             # Try both int and string keys
             _sub_key = None
@@ -9752,16 +9756,26 @@ try:
                     _owner = _sub_cfg.get('vrf', 'default') if hasattr(_sub_cfg, 'get') else 'unknown'
                     print(json.dumps({'success': False, 'error': f'Subinterface {interface} belongs to VRF {_owner}, not {vrf}; refusing to delete it'}))
                     sys.exit(0)
-                del subifs[_sub_key]
+                # The sub-interface goes and its port stays, as with
+                # delete-subinterface: the port was in the file before the
+                # peer (add-external-peer gives a port it creates a
+                # description, so one without any other key is hand-written
+                # or was written without a value), and the role renders it
+                # as a plain port. Removed with the last sub-interface, it
+                # left the generated config together with the comment lines
+                # that follow it, which introduce the next port.
+                # _yaml_del / _yaml_del_in / _yaml_keep leave those lines in
+                # the file, behind what is left.
+                if len(subifs) > 1:
+                    _yaml_del(subifs, _sub_key)
+                elif len(_port) > 1:
+                    # The emptied subinterfaces key goes
+                    _yaml_del_in(_port, 'subinterfaces', _sub_key)
+                    del _port['subinterfaces']
+                else:
+                    # Nothing else in the port: it stays as an empty mapping
+                    _yaml_keep(host_data['interfaces'], parent_if, [])
                 subif_removed = True
-            
-            # Clean up empty subinterfaces dict
-            if subif_removed and not subifs:
-                del host_data['interfaces'][parent_if]['subinterfaces']
-            
-            # Clean up empty interface dict
-            if subif_removed and len(host_data['interfaces'][parent_if]) == 0:
-                del host_data['interfaces'][parent_if]
 
         if subif_removed:
             _host_dirty = True

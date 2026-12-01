@@ -65,7 +65,7 @@ def yaml11_truth(value):
     a boolean. A quoted one is text for both (with preserve_quotes a subclass
     of str here) and true for a template, like any other text.
     """
-    if type(value) is str and value in _YAML11_BOOL:
+    if isinstance(value, str) and value in _YAML11_BOOL and _plain_scalar(value):
         return value.lower() in ("yes", "on")
     return bool(value)
 
@@ -86,6 +86,16 @@ def yaml11_plain(value):
         result += number(part) * base
         base *= 60
     return sign * result
+
+
+def _plain_scalar(value):
+    # A plain scalar that carries an anchor, and every alias of it, is not a
+    # str but a PlainScalarString. The other subclasses of str are quoted or
+    # block scalars: text for Ansible as well.
+    if type(value) is str:
+        return True
+    from ruamel.yaml.scalarstring import PlainScalarString
+    return isinstance(value, PlainScalarString)
 
 
 def _yaml11_key_error(key):

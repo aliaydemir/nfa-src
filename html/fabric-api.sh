@@ -9051,7 +9051,9 @@ try:
             # The last members leave: the comments on the key and the lines
             # after the list stay behind the empty list
             _keep_members(bond, [])
-        else:
+        elif not isinstance(bond.get('bond_members'), list) or _old_members != members:
+            # A list that already holds these members stays as it is written:
+            # its comments and its layout are not this save's to change
             bond['bond_members'] = members
         
         # Update evpn_mh_id
@@ -9597,16 +9599,21 @@ try:
     
     if parent_if not in host_data['interfaces']:
         host_data['interfaces'][parent_if] = {'description': 'External BGP'}
-    
-    if 'subinterfaces' not in host_data['interfaces'][parent_if]:
-        host_data['interfaces'][parent_if]['subinterfaces'] = {}
-    
+
     # Add subinterface
-    host_data['interfaces'][parent_if]['subinterfaces'][int(sub_id)] = {
+    _new_sub = {
         'ip': local_ip_norm,
         'vlan': int(sub_id),
         'vrf': vrf
     }
+    if host_data['interfaces'][parent_if] is None:
+        # A port written without a value (swp30:). _yaml_set: the lines that
+        # follow the port in the file stay behind its new key
+        _yaml_set(host_data['interfaces'], parent_if, {'subinterfaces': {int(sub_id): _new_sub}})
+    else:
+        if 'subinterfaces' not in host_data['interfaces'][parent_if]:
+            host_data['interfaces'][parent_if]['subinterfaces'] = {}
+        host_data['interfaces'][parent_if]['subinterfaces'][int(sub_id)] = _new_sub
 
     # Save the peer on this device only. peer_group is always written:
     # without it the role attaches the peer to the first static peer group of
@@ -10116,7 +10123,10 @@ try:
         if parent_if not in host_data['interfaces']:
             host_data['interfaces'][parent_if] = {'description': 'External BGP'}
 
-        if 'subinterfaces' not in host_data['interfaces'][parent_if]:
+        # A port written without a value (swp30:) gets its mapping with the
+        # sub-interface below
+        _bare_parent = host_data['interfaces'][parent_if] is None
+        if not _bare_parent and 'subinterfaces' not in host_data['interfaces'][parent_if]:
             host_data['interfaces'][parent_if]['subinterfaces'] = {}
 
         # Update subinterface config (staged; committed together with the
@@ -10132,7 +10142,12 @@ try:
             # New, or moved here from the previous port with its other keys
             _sub = _moved if hasattr(_moved, 'get') else {}
             _sub.update({'ip': local_ip_norm, 'vlan': int(sub_id), 'vrf': vrf})
-            host_data['interfaces'][parent_if]['subinterfaces'][int(sub_id)] = _sub
+            if _bare_parent:
+                # _yaml_set: the lines that follow the port in the file stay
+                # behind its new key
+                _yaml_set(host_data['interfaces'], parent_if, {'subinterfaces': {int(sub_id): _sub}})
+            else:
+                host_data['interfaces'][parent_if]['subinterfaces'][int(sub_id)] = _sub
 
     # 2. Update BGP profile - update peer in External group
     bgp_profiles_file = os.path.join(ansible_dir, 'inventory', 'group_vars', 'all', 'bgp_profiles.yaml')
@@ -10307,10 +10322,13 @@ try:
         del _pol['direction']
     elif _pol_shown or not _pol_map:
         peer_config.pop('policy', None)
-    if soft_reconfiguration:
-        peer_config['soft_reconfiguration'] = True
-    else:
-        peer_config.pop('soft_reconfiguration', None)
+    # Written only when the request asks for the other state: a hand-written
+    # yes (or a false) is the same setting for the role and stays as it is
+    if bool(soft_reconfiguration) != _nfa_yaml11_truth(peer_config.get('soft_reconfiguration')):
+        if soft_reconfiguration:
+            peer_config['soft_reconfiguration'] = True
+        else:
+            peer_config.pop('soft_reconfiguration', None)
     peers[remote_peer] = peer_config if peer_config else {}
 
     # Two-phase commit: stage host_vars (when a subinterface or a host-level

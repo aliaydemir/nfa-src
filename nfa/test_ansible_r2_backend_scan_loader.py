@@ -159,7 +159,8 @@ class ScanLoaderTest(unittest.TestCase):
         result, loads = run_action(DELETE_VRF_GLOBAL_BODY, {"vrf_name": "gone"}, self.ansible_dir)
         self.assertIs(result["success"], True, result)
         self.assertEqual(set(result["devices_updated"]), {"sw00", "sw01"})
-        # the pass that rewrites the files, plus the group_vars files
+        # the pass that rewrites the files, the group_vars files, and one
+        # load more for each of the two host files that are written
         self.assertLessEqual(loads, HOSTS + 8)
 
     def test_file_with_ansible_tags_is_read(self):

@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+import warnings
 
 JOURNAL = ".nfa-write-journal.json"
 
@@ -284,6 +285,32 @@ def yaml11_guard(yaml):
         scanner = getattr(yaml, "_scanner", None)
         if hasattr(scanner, "yaml_version"):
             scanner.yaml_version = state[2]
+        # ruamel 0.17 builds one resolver, while it reads the first document
+        # of the instance, and gives it the version it holds by then as the
+        # version of every document that names none
+        resolver = getattr(yaml, "_resolver", None)
+        if hasattr(resolver, "_loader_version"):
+            resolver._loader_version = state[0]
+
+    def emit(data, stream, *args, **kwargs):
+        # ruamel leaves the writer of a dump that failed on the instance. The
+        # next dump then goes to the stream of the failed one, and the stream
+        # it was given stays empty: a writer that goes on to the next device
+        # would write an empty file.
+        try:
+            return dump(data, stream, *args, **kwargs)
+        except BaseException:
+            for name in ("_context_manager", "_output"):
+                if hasattr(yaml, name):
+                    setattr(yaml, name, None)
+            for name in ("_serializer", "_emitter"):
+                vars(yaml).pop(name, None)
+            representer = vars(yaml).get("_representer")
+            if hasattr(representer, "represented_objects"):
+                representer.represented_objects = {}
+                representer.object_keeper = []
+                representer.alias_key = None
+            raise
 
     def is11(state):
         return (1, 1) in (state[0], state[2])
@@ -296,10 +323,14 @@ def yaml11_guard(yaml):
         text = stream.read() if hasattr(stream, "read") else stream
         use(plain)
         try:
-            document = load(text, *args, **kwargs)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                document = load(text, *args, **kwargs)
         except Exception as exc:
             _name_source(exc, stream)
             raise
+        for warning in caught:
+            _warn_again(warning, stream)
         places = {}
         own = directives()
         walk(document, places, False, set(), (), is11(own))
@@ -327,10 +358,15 @@ def yaml11_guard(yaml):
             use(own)
             source = getattr(data, _SOURCE_TEXT, None)
             if not isinstance(source, str) or not hasattr(stream, "write") or args or kwargs:
-                return dump(data, stream, *args, **kwargs)
+                return emit(data, stream, *args, **kwargs)
             written = io.StringIO()
-            dump(data, written)
+            emit(data, written)
             text = written.getvalue()
+            if not text:
+                # No document is written as nothing. Not judged below: both
+                # texts would be empty, and the file would be kept as it is
+                # although the document changed.
+                raise RuntimeError("The YAML writer returned no text. Nothing was written.")
             unchanged = text == source
             if not unchanged:
                 # Unchanged means: written the way a fresh copy of the same
@@ -342,7 +378,7 @@ def yaml11_guard(yaml):
                     fresh = load(source)
                     use(own)
                     untouched = io.StringIO()
-                    dump(fresh, untouched)
+                    emit(fresh, untouched)
                     unchanged = text == untouched.getvalue()
                 except Exception:
                     unchanged = False
@@ -382,6 +418,23 @@ def _name_source(exc, stream):
                     holder.buffer = None  # as for a stream: no line of the file
             except AttributeError:
                 pass
+
+
+_MARK_SNIPPET = re.compile(r"(, line \d+, column \d+):\n[^\n]*\n *\^[^\n]*")
+
+
+def _warn_again(warning, stream):
+    """Issue a warning of ruamel for a file with the name of that file.
+
+    As for an error (_name_source): the text the guard hands over has no
+    name, and ruamel copies the lines of such a text into the message, which
+    the web server writes to its error log.
+    """
+    message = str(warning.message)
+    name = getattr(stream, "name", None)
+    if isinstance(name, str) and "<unicode string>" in message:
+        message = _MARK_SNIPPET.sub(r"\1", message.replace("<unicode string>", name))
+    warnings.warn_explicit(message, warning.category, warning.filename, warning.lineno)
 
 
 def _sync_dir(path):

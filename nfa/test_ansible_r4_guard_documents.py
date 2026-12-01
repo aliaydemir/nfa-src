@@ -22,6 +22,7 @@ import io
 import itertools
 import sys
 import unittest
+import warnings
 from pathlib import Path
 
 import yaml as pyyaml
@@ -33,13 +34,17 @@ import fabric_transactions as tx  # noqa: E402
 
 V11 = "%YAML 1.1\n---\nflag:   yes\nname: a\n"
 V12 = "%YAML 1.2\n---\nflag:   yes\nname: a\n"
+# ruamel 0.17 builds its resolver while it reads the first document of the
+# instance, with the version it holds by then: behind a comment line that is
+# the one of the directive, and it stayed the version of every later document
+V11_COMMENT = "%YAML 1.1\n---\n# site settings\nflag:   yes\nname: a\n"
 TAGGED = "%TAG !e! tag:example.com,2000:\n---\nflag:   !e!x 1\nname: a\n"
 EXPLICIT = "---\nguard:   no\nedge: off\nname: b\n"
 IMPLICIT = "guard:   no\nedge: off\nname: b\n"
 QUOTED = "---\nguard:   'no'\nedge: \"off\"\nname: b\n"
 SOURCES = {"V11": V11, "V12": V12, "TAGGED": TAGGED, "EXPLICIT": EXPLICIT, "IMPLICIT": IMPLICIT,
-           "QUOTED": QUOTED}
-WITH_DIRECTIVE = ("V11", "V12", "TAGGED")
+           "QUOTED": QUOTED, "V11_COMMENT": V11_COMMENT}
+WITH_DIRECTIVE = ("V11", "V12", "TAGGED", "V11_COMMENT")
 
 
 def guarded():
@@ -227,6 +232,80 @@ class ErrorNamesTheFileTest(unittest.TestCase):
             with self.subTest(name=name):
                 message = self.error(guarded(), BROKEN["scanner"], name)
                 self.assertIn("mapping values are not allowed", message)
+
+
+class FailedDumpTest(unittest.TestCase):
+    """ruamel keeps the writer of a dump that failed on the instance and sends
+    the next document to the stream of the failed one: the stream it was
+    given stays empty. A writer that goes on to the next device (bulk create,
+    a cascade) wrote an empty file that way."""
+
+    def failed(self, yaml):
+        broken = yaml.load(EXPLICIT)
+        broken["bad"] = object()  # nothing ruamel can represent
+        with self.assertRaises(Exception):
+            yaml.dump(broken, io.StringIO())
+
+    def test_plain_ruamel_writes_nothing_after_a_failed_dump(self):
+        # If this fails, ruamel no longer does it and the recovery can go
+        yaml = YAML()
+        document = yaml.load(EXPLICIT)
+        self.failed(yaml)
+        self.assertEqual(dumped(yaml, document), "")
+
+    def test_changed_document_is_written_after_a_failed_dump(self):
+        yaml = guarded()
+        document = yaml.load(EXPLICIT)
+        self.failed(yaml)
+        document["name"] = "changed"
+        self.assertEqual(dumped(yaml, document), "guard: no\nedge: off\nname: changed\n")
+
+    def test_unchanged_document_keeps_its_text_after_a_failed_dump(self):
+        yaml = guarded()
+        document = yaml.load(EXPLICIT)
+        self.failed(yaml)
+        self.assertEqual(dumped(yaml, document), EXPLICIT)
+        self.assertEqual(dumped(yaml, yaml.load(V11)), V11)
+
+    def test_stream_that_fails_leaves_the_instance_usable(self):
+        class Full(io.StringIO):
+            def write(self, text):
+                raise OSError("No space left on device")
+
+        yaml = guarded()
+        document = yaml.load(EXPLICIT)
+        document["name"] = "changed"
+        with self.assertRaises(OSError):
+            yaml.dump(document, Full())
+        self.assertEqual(dumped(yaml, document), "guard: no\nedge: off\nname: changed\n")
+
+
+TWICE_ANCHORED = "a: &x 1\nb: &x 2\nc: *x\n"
+
+
+class WarningNamesTheFileTest(unittest.TestCase):
+    PATH = "/srv/project/inventory/host_vars/leaf-01.yaml"
+
+    def warned(self, stream):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            document = guarded().load(stream)
+        self.assertEqual(dict(document), {"a": 1, "b": 2, "c": 2})
+        return [str(warning.message) for warning in caught]
+
+    def test_warning_names_the_file_and_copies_no_line_of_it(self):
+        messages = self.warned(NamedStream(TWICE_ANCHORED, self.PATH))
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("found duplicate anchor", messages[0])
+        self.assertEqual(messages[0].count('in "%s", line' % self.PATH), 2)
+        self.assertNotIn("<unicode string>", messages[0])
+        self.assertNotIn("&x", messages[0])
+        self.assertNotIn("^", messages[0])
+
+    def test_warning_for_a_text_without_a_file_is_left_as_it_is(self):
+        messages = self.warned(TWICE_ANCHORED)
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("<unicode string>", messages[0])
 
 
 def text_stream(data):

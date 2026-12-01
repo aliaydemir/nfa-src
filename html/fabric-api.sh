@@ -8814,33 +8814,39 @@ try:
 
     deleted = False
     
-    # Check in interfaces -> parent -> subinterfaces
+    # Check in interfaces -> parent -> subinterfaces. A port or a
+    # subinterfaces key that is written without a value holds none.
     if 'interfaces' in host_data and parent_if in host_data['interfaces']:
         iface = host_data['interfaces'][parent_if]
-        if 'subinterfaces' in iface and subif_id in iface['subinterfaces']:
-            del iface['subinterfaces'][subif_id]
-            deleted = True
-            # Clean up empty subinterfaces dict
-            if not iface['subinterfaces']:
+        _dsubs = iface.get('subinterfaces') if hasattr(iface, 'get') else None
+        _dkey = None
+        if hasattr(_dsubs, 'get'):
+            if subif_id in _dsubs:
+                _dkey = subif_id
+            else:
+                # Try numeric key
+                try:
+                    if int(subif_id) in _dsubs:
+                        _dkey = int(subif_id)
+                except ValueError:
+                    pass
+        if _dkey is not None:
+            # _yaml_del / _yaml_del_in leave the comment lines that follow
+            # the sub-interface in the file, behind what is left. A port
+            # whose only key was subinterfaces stays as an empty mapping:
+            # ruamel writes an emptied block as {} at column 0 when the port
+            # carries a comment (on its key line, or on a line above
+            # subinterfaces), and no YAML parser reads that file. _yaml_keep
+            # writes the empty mapping next to the port name and keeps the
+            # comment lines behind it.
+            if len(_dsubs) > 1:
+                _yaml_del(_dsubs, _dkey)
+            elif len(iface) > 1:
+                _yaml_del_in(iface, 'subinterfaces', _dkey)
                 del iface['subinterfaces']
-        elif 'subinterfaces' in iface:
-            # Try numeric key
-            try:
-                subif_id_int = int(subif_id)
-                if subif_id_int in iface['subinterfaces']:
-                    del iface['subinterfaces'][subif_id_int]
-                    deleted = True
-                    if not iface['subinterfaces']:
-                        del iface['subinterfaces']
-            except:
-                pass
-        # A port whose only key was subinterfaces stays as an empty mapping.
-        # ruamel writes it as {} at column 0 when the port carries a comment
-        # (on its key line, or on a line above subinterfaces), and no YAML
-        # parser reads that file. _yaml_keep writes the empty mapping next to
-        # the port name and keeps the comment lines behind it.
-        if deleted and not iface:
-            _yaml_keep(host_data['interfaces'], parent_if, [])
+            else:
+                _yaml_keep(host_data['interfaces'], parent_if, [])
+            deleted = True
     
     if not deleted:
         print(json.dumps({'success': False, 'error': f'Subinterface {subif_name} not found'}))
@@ -9069,10 +9075,15 @@ try:
             # The last members leave: the comments on the key and the lines
             # after the list stay behind the empty list
             _keep_members(bond, [])
-        elif not isinstance(bond.get('bond_members'), list) or _old_members != members:
-            # A list that already holds these members stays as it is written:
-            # its comments and its layout are not this save's to change
+        elif not isinstance(bond.get('bond_members'), list):
             bond['bond_members'] = members
+        elif _old_members != members:
+            # A list that already holds these members stays as it is written:
+            # its comments and its layout are not this save's to change. A
+            # changed one is rewritten in place (_yaml_set): the members that
+            # stay keep their comments and the lines after the list stay
+            # behind it.
+            _yaml_set(bond, 'bond_members', members)
         
         # Update evpn_mh_id
         mh_id, _mh_err = _v_evpn_mh_id(data.get('evpn_mh_id', ''), interface_name, host_data['bonds'])
@@ -9099,8 +9110,13 @@ try:
         if lacp_bypass != _nfa_yaml11_truth(bond.get('lacp_bypass')):
             if lacp_bypass:
                 bond['lacp_bypass'] = True
-            else:
+            elif 'lacp_bypass' in _yaml_own_keys(bond):
                 del bond['lacp_bypass']
+            else:
+                # The bond takes the flag from a merge key (<<): there is no
+                # key of its own to remove, and only one of its own that says
+                # false switches it off
+                bond['lacp_bypass'] = False
     
     elif interface_type == 'breakout':
         # Physical port with breakout config
@@ -9268,7 +9284,8 @@ try:
             if parent_if not in host_data['interfaces']:
                 host_data['interfaces'][parent_if] = {}
             _parent_port = _port_stanza(host_data['interfaces'], parent_if)
-            if 'subinterfaces' not in _parent_port:
+            # Also for a subinterfaces key that is written without a value
+            if _parent_port.get('subinterfaces') is None:
                 _parent_port['subinterfaces'] = {}
             
             # YAML keys subinterfaces as int (unquoted) or str; edit whichever
@@ -9310,7 +9327,11 @@ try:
                     if parent_if in [str(_m) for _m in _b_members]:
                         print(json.dumps({'success': False, 'error': f'{parent_if} is a member of bond {_b_name}: a sub-interface cannot be created on a bond member.'}))
                         sys.exit(0)
-            subif = _subs.get(sub_key, {})
+            # A sub-interface written without a value (1001:) loads as None.
+            # Like such a port it is edited as an empty mapping, which goes
+            # into the file once it holds a key.
+            _bare_sub = sub_key in _subs and _subs[sub_key] is None
+            subif = {} if _bare_sub else _subs.get(sub_key, {})
 
             # Update VLAN ID
             vlan_id = data.get('vlan_id', '')
@@ -9352,8 +9373,11 @@ try:
                 elif 'description' in subif:
                     _yaml_del(subif, 'description')
 
-            _subs[sub_key] = subif
-            _keep_emptied(_subs, sub_key)
+            if _bare_sub:
+                _keep_emptied(_subs, sub_key, subif)
+            else:
+                _subs[sub_key] = subif
+                _keep_emptied(_subs, sub_key)
             _keep_emptied(host_data['interfaces'], parent_if, _parent_port)
         else:
             print(json.dumps({'success': False, 'error': 'Invalid subinterface format'}))
@@ -9629,7 +9653,8 @@ try:
         # follow the port in the file stay behind its new key
         _yaml_set(host_data['interfaces'], parent_if, {'subinterfaces': {int(sub_id): _new_sub}})
     else:
-        if 'subinterfaces' not in host_data['interfaces'][parent_if]:
+        # Also for a subinterfaces key that is written without a value
+        if host_data['interfaces'][parent_if].get('subinterfaces') is None:
             host_data['interfaces'][parent_if]['subinterfaces'] = {}
         host_data['interfaces'][parent_if]['subinterfaces'][int(sub_id)] = _new_sub
 
@@ -10144,9 +10169,21 @@ try:
                     _old_key = _old_sub
                 # Only remove the old subinterface if it belongs to this VRF
                 if _old_key is not None and _subif_owned_by_vrf(_old_subs.get(_old_key), vrf):
-                    _moved = _old_subs.pop(_old_key)
-                    if not _old_subs:
-                        _old_pcfg.pop('subinterfaces', None)
+                    # The sub-interface leaves and its port stays, as in
+                    # delete-external-peer. A plain pop left a port that held
+                    # nothing else as an emptied block: with a comment on its
+                    # line ruamel writes that at column 0 and the move was
+                    # refused as unreadable. _yaml_del / _yaml_del_in /
+                    # _yaml_keep also leave the lines that follow the port
+                    # in front of the next one.
+                    _moved = _old_subs[_old_key]
+                    if len(_old_subs) > 1:
+                        _yaml_del(_old_subs, _old_key)
+                    elif len(_old_pcfg) > 1:
+                        _yaml_del_in(_old_pcfg, 'subinterfaces', _old_key)
+                        del _old_pcfg['subinterfaces']
+                    else:
+                        _yaml_keep(_ifaces, _old_parent, [])
 
         # Update subinterface
         if 'interfaces' not in host_data:
@@ -10158,7 +10195,7 @@ try:
         # A port written without a value (swp30:) gets its mapping with the
         # sub-interface below
         _bare_parent = host_data['interfaces'][parent_if] is None
-        if not _bare_parent and 'subinterfaces' not in host_data['interfaces'][parent_if]:
+        if not _bare_parent and host_data['interfaces'][parent_if].get('subinterfaces') is None:
             host_data['interfaces'][parent_if]['subinterfaces'] = {}
 
         # Update subinterface config (staged; committed together with the
@@ -10524,7 +10561,9 @@ try:
                     soft_reconfiguration = False
                     if isinstance(peer_config, dict):
                         weight = peer_config.get('weight')
-                        soft_reconfiguration = peer_config.get('soft_reconfiguration', False)
+                        # As the role reads it: an empty list or mapping is
+                        # false there and true for the page
+                        soft_reconfiguration = bool(peer_config.get('soft_reconfiguration', False))
                         policy = peer_config.get('policy', {})
                         if isinstance(policy, dict):
                             policy_name = policy.get('name')
@@ -10620,7 +10659,7 @@ try:
             'weight': peer_info.get('weight'),
             'policy_name': peer_info.get('policy_name'),
             'policy_direction': peer_info.get('policy_direction'),
-            'soft_reconfiguration': peer_info.get('soft_reconfiguration', False),
+            'soft_reconfiguration': bool(peer_info.get('soft_reconfiguration', False)),
             'bfd_enabled': ext_pg['bfd_enabled']
         }
 
@@ -10698,7 +10737,7 @@ try:
                             'weight': peer_config.get('weight'),
                             'policy_name': policy.get('name'),
                             'policy_direction': policy.get('direction'),
-                            'soft_reconfiguration': peer_config.get('soft_reconfiguration', False)
+                            'soft_reconfiguration': bool(peer_config.get('soft_reconfiguration', False))
                         }, 'host'))
 
             if has_external:

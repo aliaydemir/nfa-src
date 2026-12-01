@@ -119,6 +119,14 @@ class ValuelessPortTest(unittest.TestCase):
         self.assertIsNone(stored["interfaces"]["swp30"])
         self.assert_rest_of_file_kept()
 
+    def test_port_joins_a_bond_with_a_description(self):
+        result = self.save(interface_type="bond-member", description="to srv-9", target_bond="bond1")
+        self.assertTrue(result.get("success"), result)
+        stored = self.stored()
+        self.assertEqual(stored["bonds"]["bond1"]["bond_members"], ["swp1", "swp30"])
+        self.assertEqual(stored["interfaces"]["swp30"], {"description": "to srv-9"})
+        self.assert_rest_of_file_kept()
+
     def test_subinterface_is_created_on_the_port(self):
         result = self.save(interface_name="swp30.100", interface_type="subif", vlan_id="100",
                            ip="10.9.9.3/31", vrf="", description="to_fw", create=True)

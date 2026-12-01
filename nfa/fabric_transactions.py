@@ -26,6 +26,12 @@ _YAML11_BASE60 = re.compile(
     r"[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+"            # 12:30:45, 44:38:39:22:01:02
     r"|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*"  # 1:30.5
 )
+# The booleans of a %YAML 1.1 document, as PyYAML resolves them. ruamel takes
+# the one-letter y, Y, n and N of the YAML 1.1 type list as well, which
+# PyYAML, and with it Ansible, reads as text.
+_PYYAML_BOOL = re.compile(
+    r"^(?:yes|Yes|YES|no|No|NO|true|True|TRUE|false|False|FALSE|on|On|ON|off|Off|OFF)$")
+_BOOL_TAG = "tag:yaml.org,2002:bool"
 YAML11_NAME_ERROR = (
     "'{}' cannot be used as a name: Ansible and NVUE read it as a YAML "
     "boolean or number, not as text. Choose a different name."
@@ -113,6 +119,33 @@ def yaml11_reference(yaml, path, section, name):
         return name  # no file, no mapping, not YAML: no key to match
 
 
+def _pyyaml_booleans(yaml):
+    """Make yaml read the booleans of a %YAML 1.1 document the way PyYAML does.
+
+    Under that directive ruamel resolves a plain y, Y, n or N as a boolean
+    and writes it back as true or false. For Ansible the scalar is text, and
+    true in a template: lacp_bypass: n renders lacp-bypass until a save of
+    anything else in the file turns it into false.
+
+    The rule is replaced where the resolver collects the rules of a version.
+    The class is replaced, not the resolver the instance holds: newer ruamel
+    releases build a new resolver whenever the version changes.
+    """
+    base = getattr(yaml, "Resolver", None)
+    if not hasattr(base, "add_version_implicit_resolver"):
+        return
+
+    class Resolver(base):
+        def add_version_implicit_resolver(self, version, tag, regexp, first):
+            if version == (1, 1) and tag == _BOOL_TAG:
+                regexp = _PYYAML_BOOL
+            super().add_version_implicit_resolver(version, tag, regexp, first)
+
+    yaml.Resolver = Resolver
+    # One that was built before the guard: the next document gets a new one
+    vars(yaml).pop("_resolver", None)
+
+
 def yaml11_guard(yaml):
     """Make a ruamel round-trip instance safe for YAML 1.1 readers.
 
@@ -131,10 +164,15 @@ def yaml11_guard(yaml):
     instance, so one file that starts with %YAML 1.1 had the plain no and
     off of the files written after it quoted, which makes them text, and
     true, for Ansible.
+
+    A plain y or n of a %YAML 1.1 document is read as the text it is for
+    PyYAML (see _pyyaml_booleans), and so written back as it stands.
     """
     if getattr(yaml, "_nfa_yaml11_guarded", False):
         return yaml
     from ruamel.yaml.scalarstring import DoubleQuotedScalarString
+
+    _pyyaml_booleans(yaml)
 
     # The scalars of that kind a file held: id -> the object itself (the
     # reference keeps the id from being reused). Only these scalars are kept,

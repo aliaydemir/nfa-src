@@ -127,7 +127,10 @@ class ScanLoaderTest(unittest.TestCase):
         result, loads = run_action(CREATE_VLAN_BODY, {
             "profile_name": "P1", "vlan_id": 300, "l2vni": 100300, "svi_enabled": False}, self.ansible_dir)
         self.assertIs(result["success"], True, result)
-        self.assertLessEqual(loads, 3)
+        # The two profile files it writes are loaded once more each, to tell
+        # whether the save changed them; the hosts are not
+        self.assertLessEqual(loads, 5)
+        self.assertLess(loads, HOSTS)
 
     def test_create_vlan_still_finds_an_l2vni_a_host_uses(self):
         before = self.files()

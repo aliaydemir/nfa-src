@@ -38,6 +38,8 @@ YAML11_ADDRESS_ERROR = (
 )
 # Attribute of a loaded document: where it holds keys of that kind
 _YAML11_KEYS = "_nfa_yaml11_keys"
+# The text a document was read from, kept on the document itself
+_SOURCE_TEXT = "_nfa_source_text"
 
 
 def yaml11_retyped(value):
@@ -101,6 +103,12 @@ def yaml11_guard(yaml):
     A string of that kind which a request adds is written double-quoted as a
     value or list item and refused as a mapping key. Scalars that were read
     from a file and left in place are written back exactly as they were.
+
+    A document that a writer loads and dumps without changing it is written
+    as the text it was read from. ruamel lays a file out its own way on the
+    first write (the leading ---, aligned values and indented lists go), so
+    a save that changes nothing would otherwise show the file, and its
+    device, as modified in git.
     """
     if getattr(yaml, "_nfa_yaml11_guarded", False):
         return yaml
@@ -152,19 +160,43 @@ def yaml11_guard(yaml):
                 elif added(value):
                     node[index] = DoubleQuotedScalarString(value)
 
-    def guarded_load(*args, **kwargs):
-        document = load(*args, **kwargs)
+    def guarded_load(stream=None, *args, **kwargs):
+        # A stream is read here so that its text can be kept
+        text = stream.read() if hasattr(stream, "read") else stream
+        document = load(text, *args, **kwargs)
         places = {}
         walk(document, places, False, set(), ())
         if places:
             # Kept on the document, so they are dropped together with it
             setattr(document, _YAML11_KEYS, places)
+        if isinstance(text, str):
+            try:
+                setattr(document, _SOURCE_TEXT, text)
+            except AttributeError:
+                pass  # a scalar or an empty document carries nothing
         return document
 
-    def guarded_dump(data, *args, **kwargs):
+    def guarded_dump(data, stream=None, *args, **kwargs):
         # Raises before the first byte is written
         walk(data, getattr(data, _YAML11_KEYS, {}), True, set(), ())
-        return dump(data, *args, **kwargs)
+        source = getattr(data, _SOURCE_TEXT, None)
+        if not isinstance(source, str) or stream is None or args or kwargs:
+            return dump(data, stream, *args, **kwargs)
+        # Unchanged means: written the way a fresh copy of the same text is
+        # written. Only a document that is dumped pays for the second load.
+        written, untouched = io.StringIO(), io.StringIO()
+        dump(data, written)
+        try:
+            dump(load(source), untouched)
+            unchanged = written.getvalue() == untouched.getvalue()
+        except Exception:
+            unchanged = False
+        text = source if unchanged else written.getvalue()
+        try:
+            stream.write(text)
+        except TypeError:
+            stream.write(text.encode("utf-8"))  # a stream opened for bytes
+        return None
 
     yaml.load, yaml.dump = guarded_load, guarded_dump
     yaml._nfa_yaml11_guarded = True

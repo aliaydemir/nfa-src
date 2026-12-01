@@ -508,8 +508,15 @@ class DeleteSubinterfaceTest(_HostFileCase):
         self.assertEqual(data["interfaces"], {"swp4": {"description": "uplink"}})
 
 
+_REAL_DUMP = YAML.dump
+
+
 def _unreadable_dump(self, data, stream=None, **kwargs):
-    # What ruamel generates for an emptied block mapping whose key carries a comment
+    # What ruamel generates for an emptied block mapping whose key carries a
+    # comment, behind the document itself: the output still follows the
+    # document, as that of the real dump does (a document that comes out as
+    # it went in is written back as the text it was read from)
+    _REAL_DUMP(self, data, stream, **kwargs)
     stream.write("interfaces:\n  swp1:   # uplink\n{}\n")
 
 

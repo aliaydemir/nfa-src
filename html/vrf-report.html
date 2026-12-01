@@ -1769,12 +1769,15 @@
                 const l2vpn = profile.l2vpn_evpn_af || {};
                 const peerGroups = profile.peer_groups || {};
                 
-                const redistConnected = ipv4.redistribute_connected_routes ? '✓ Connected' : '';
-                const redistStatic = ipv4.redistribute_static_routes ? '✓ Static' : '';
+                // The flags are shown the way the role and the Edit dialog read
+                // them (bgpFlagOn): the server returns a no or an off as text,
+                // which is on to a plain truth test
+                const redistConnected = bgpFlagOn(ipv4.redistribute_connected_routes) ? '✓ Connected' : '';
+                const redistStatic = bgpFlagOn(ipv4.redistribute_static_routes) ? '✓ Static' : '';
                 const redistText = [redistConnected, redistStatic].filter(Boolean).join(', ') || '-';
                 
-                const evpnType5 = ipv4.export_to_evpn_type5 ? '<span class="badge badge-green">Yes</span>' : '<span class="badge badge-gray">No</span>';
-                const l2vpnEvpn = l2vpn.enable_evpn ? '<span class="badge badge-cyan">Yes</span>' : '<span class="badge badge-gray">No</span>';
+                const evpnType5 = bgpFlagOn(ipv4.export_to_evpn_type5) ? '<span class="badge badge-green">Yes</span>' : '<span class="badge badge-gray">No</span>';
+                const l2vpnEvpn = bgpFlagOn(l2vpn.enable_evpn) ? '<span class="badge badge-cyan">Yes</span>' : '<span class="badge badge-gray">No</span>';
                 
                 const pgCount = Object.keys(peerGroups).length;
                 const pgNames = escapeHtml(Object.keys(peerGroups).slice(0, 2).join(', '));
@@ -1839,6 +1842,21 @@ html += `
             return Boolean(value) && !(typeof value === 'string' && /^(false|no|off)$/i.test(value.trim()));
         }
 
+        // The Type options of a stored peer group. The role renders peer_type
+        // as remote-as, so the file can hold a remote AS number as well, or
+        // no key at all (no remote-as). Such a group gets an option of its
+        // own, which an untouched dialog posts back: with External and
+        // Internal alone the box would show External and a save would write
+        // that.
+        function peerTypeOptions(stored) {
+            const value = (stored === undefined || stored === null) ? '' : String(stored).trim();
+            const own = (value === 'external' || value === 'internal') ? '' :
+                `<option value="${escapeHtml(value)}" selected>${value === '' ? '(not set)' : escapeHtml(value)}</option>`;
+            return own +
+                `<option value="external" ${value === 'external' ? 'selected' : ''}>External</option>` +
+                `<option value="internal" ${value === 'internal' ? 'selected' : ''}>Internal</option>`;
+        }
+
         function addPeerGroupEntry(containerId) {
             const container = document.getElementById(containerId);
             const entry = document.createElement('div');
@@ -1884,10 +1902,11 @@ html += `
                 const description = entry.querySelector('.pg-description').value.trim();
                 const peersText = entry.querySelector('.pg-peers').value.trim();
                 
-                const pg = {
-                    peer_type: peerType,
-                    enable_bfd: enableBfd
-                };
+                // A stored group without peer_type that keeps "(not set)"
+                // sends no peer_type, so the save adds none
+                const pg = {};
+                if (peerType !== '') pg.peer_type = peerType;
+                pg.enable_bfd = enableBfd;
                 
                 // Always send enable_evpn so the backend can remove it when unchecked
                 pg.enable_evpn = enableEvpn;
@@ -2039,8 +2058,7 @@ html += `
                     <div style="display: grid; grid-template-columns: 1fr 1fr auto; gap: 10px; margin-bottom: 10px;">
                         <input type="text" class="pg-name" value="${escapeHtml(pgName)}" style="padding: 8px; background: #2d2d2d; border: 1px solid #404040; border-radius: 4px; color: #fff;">
                         <select class="pg-type" style="padding: 8px; background: #2d2d2d; border: 1px solid #404040; border-radius: 4px; color: #fff;">
-                            <option value="external" ${pg.peer_type === 'external' ? 'selected' : ''}>External</option>
-                            <option value="internal" ${pg.peer_type === 'internal' ? 'selected' : ''}>Internal</option>
+                            ${peerTypeOptions(pg.peer_type)}
                         </select>
                         <button type="button" onclick="this.closest('.peer-group-entry').remove()" style="background: #c53030; color: white; border: none; padding: 8px 12px; border-radius: 4px; cursor: pointer;">×</button>
                     </div>
@@ -2192,14 +2210,14 @@ html += `
                 <div style="background: #1e1e1e; padding: 15px; border-radius: 4px; margin-bottom: 15px;">
                     <h4 style="margin: 0 0 10px 0; color: #76b900;">IPv4 Unicast Address Family</h4>
                     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
-                        <div>Redistribute Connected: <strong>${ipv4.redistribute_connected_routes ? 'Yes' : 'No'}</strong></div>
-                        <div>Redistribute Static: <strong>${ipv4.redistribute_static_routes ? 'Yes' : 'No'}</strong></div>
-                        <div>Export to EVPN Type-5: <strong>${ipv4.export_to_evpn_type5 ? 'Yes' : 'No'}</strong></div>
+                        <div>Redistribute Connected: <strong>${bgpFlagOn(ipv4.redistribute_connected_routes) ? 'Yes' : 'No'}</strong></div>
+                        <div>Redistribute Static: <strong>${bgpFlagOn(ipv4.redistribute_static_routes) ? 'Yes' : 'No'}</strong></div>
+                        <div>Export to EVPN Type-5: <strong>${bgpFlagOn(ipv4.export_to_evpn_type5) ? 'Yes' : 'No'}</strong></div>
                     </div>
                 </div>
             `;
             
-            if (l2vpn.enable_evpn) {
+            if (bgpFlagOn(l2vpn.enable_evpn)) {
                 html += `
                     <div style="background: #1e1e1e; padding: 15px; border-radius: 4px; margin-bottom: 15px;">
                         <h4 style="margin: 0 0 10px 0; color: #4fc3f7;">L2VPN EVPN Address Family</h4>
@@ -2221,11 +2239,17 @@ html += `
                         }
                     }
 
+                    // The type as the file has it, like the Type box of the
+                    // Edit dialog: a group without peer_type renders no
+                    // remote-as, so it is not shown as external
+                    const peerType = (pg.peer_type === undefined || pg.peer_type === null) ? '' : String(pg.peer_type).trim();
+                    const peerTypeBadge = peerType === '' ? 'badge-gray' : (peerType === 'external' ? 'badge-orange' : 'badge-purple');
+
                     html += `
                         <div style="background: #1e1e1e; padding: 15px; border-radius: 4px; margin-bottom: 10px;">
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
                                 <strong style="color: #76b900;">${escapeHtml(pgName)}</strong>
-                                <span class="badge ${pg.peer_type === 'external' ? 'badge-orange' : 'badge-purple'}">${escapeHtml(pg.peer_type || 'external')}</span>
+                                <span class="badge ${peerTypeBadge}">${peerType === '' ? '(not set)' : escapeHtml(peerType)}</span>
                             </div>
                             ${pg.description ? `<div style="color: #888; font-size: 12px; margin-bottom: 10px;">${escapeHtml(pg.description)}</div>` : ''}
                             <div style="font-size: 12px; margin-bottom: 8px;">

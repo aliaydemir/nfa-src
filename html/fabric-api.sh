@@ -4295,6 +4295,40 @@ yaml = YAML()
 yaml.preserve_quotes = True
 _nfa_yaml11_guard(yaml)
 
+def _drop_key(_map, _key):
+    # _map.pop(_key, None) where only the lines of the key go. ruamel holds
+    # the comment lines and blank lines that follow a key on that key, and
+    # they introduce what comes after it. They move behind the key in front
+    # (_yaml_del) or, with the first key, in front of the key that follows.
+    # The lines ruamel holds in front of the key (it does so behind a flow
+    # value, and an earlier call here does) stay as well. Nothing is moved
+    # behind a block mapping or list that this save has emptied: ruamel
+    # writes such a value at column 0 once its key carries a comment, which
+    # is not YAML. Best effort, like _yaml_del: a failure leaves the plain pop.
+    try:
+        _own = _yaml_own_keys(_map)
+        _pos = _own.index(_key)
+        _lines = list((_map.ca.items.get(_key) or [None, None])[1] or [])
+        if _pos > 0:
+            _holder, _k, _slot = _yaml_tail_slot(_map, _own[_pos - 1])
+            _leaf = _holder[_k]
+            if not (hasattr(_leaf, "ca") and not len(_leaf) and _leaf.fa.flow_style() is False):
+                if _lines:
+                    _yaml_tail_give(_map, _own[_pos - 1], "".join(" " * _t.start_mark.column + _t.value for _t in _lines))
+                _yaml_del(_map, _key)
+        elif len(_own) > 1:
+            _rest = _yaml_tail_take(_map, _key)
+            if _rest:
+                from ruamel.yaml.error import CommentMark
+                from ruamel.yaml.tokens import CommentToken
+                _lines.append(CommentToken(_rest, CommentMark(0), None))
+            if _lines:
+                _toks = _map.ca.items.setdefault(_own[1], [None, None, None, None])
+                _toks[1] = _lines + list(_toks[1] or [])
+    except Exception:
+        pass
+    _map.pop(_key, None)
+
 try:
     data = json.loads(os.environ.get('POST_DATA') or '{}')
 except:
@@ -4397,22 +4431,27 @@ try:
                 af[_af_key] = _af_val
         elif _af_val:
             af[_af_key] = _af_val
-    if export_to_evpn_type5:
-        af['export_to_evpn_type5'] = True
-    else:
-        af.pop('export_to_evpn_type5', None)
+    # The two EVPN boxes follow the same rule: a box that is saved the way
+    # the dialog opened it leaves the key as it is written (a yes, an
+    # explicit false, the other keys of l2vpn_evpn_af)
+    if _flag_on(af.get('export_to_evpn_type5')) != bool(export_to_evpn_type5):
+        if export_to_evpn_type5:
+            af['export_to_evpn_type5'] = True
+        else:
+            _drop_key(af, 'export_to_evpn_type5')
     if not af_exists and af:
         profile_entry['ipv4_unicast_af'] = af
     # NOTE: af['route_import'] intentionally left untouched (route leaking).
 
-    if enable_evpn:
-        evpn = profile_entry.get('l2vpn_evpn_af')
-        if not hasattr(evpn, 'get'):
-            evpn = {}
-            profile_entry['l2vpn_evpn_af'] = evpn
-        evpn['enable_evpn'] = True
-    else:
-        profile_entry.pop('l2vpn_evpn_af', None)
+    evpn = profile_entry.get('l2vpn_evpn_af')
+    if _flag_on(evpn.get('enable_evpn') if hasattr(evpn, 'get') else None) != bool(enable_evpn):
+        if enable_evpn:
+            if not hasattr(evpn, 'get'):
+                evpn = {}
+                profile_entry['l2vpn_evpn_af'] = evpn
+            evpn['enable_evpn'] = True
+        else:
+            _drop_key(profile_entry, 'l2vpn_evpn_af')
 
     # Merge peer_groups so existing per-peer dict attributes survive. Only the
     # peer groups the modal sends are touched; others are left intact.
@@ -4439,7 +4478,7 @@ try:
                 elif not pg_val.get('enable_evpn'):
                     pg_val.pop('enable_evpn', None)
                     if hasattr(cur, 'pop'):
-                        cur.pop('enable_evpn', None)
+                        _drop_key(cur, 'enable_evpn')
             # enable_bfd from the form is the wanted on/off state of an
             # existing group. BFD is on when bfd.profile is set (the role
             # prefers it) or enable_bfd is true; an unchanged state leaves the
@@ -4453,12 +4492,32 @@ try:
                 elif _bfd_profile is not None:
                     print(json.dumps({'success': False, 'error': f'Peer group {pg_name} gets BFD from bfd.profile "{_bfd_profile}", which this form cannot switch off. Remove the bfd block of the peer group in bgp_profiles.yaml to disable BFD.'}))
                     sys.exit(0)
+            # The role renders peer_type as remote-as, so the file can hold a
+            # remote AS number as well, which it has as an integer and the
+            # form posts as text. The key is written only when the form
+            # changes it; an empty value adds none, and a number that is new
+            # to a group (a renamed group) is stored as a number.
+            if hasattr(pg_val, 'get') and 'peer_type' in pg_val:
+                _pt = pg_val.get('peer_type')
+                _pt = '' if _pt is None else str(_pt).strip()
+                _cur_pt = cur.get('peer_type') if hasattr(cur, 'get') else None
+                if not _pt or (_cur_pt is not None and str(_cur_pt).strip() == _pt):
+                    pg_val.pop('peer_type', None)
+                elif _pt.isascii() and _pt.isdigit() and not _pt.startswith('0'):
+                    pg_val['peer_type'] = int(_pt)
             if hasattr(cur, 'update') and hasattr(pg_val, 'items'):
                 # An emptied Description box arrives as an empty string and
                 # removes the key; the role reads an absent key as none.
                 if 'description' in pg_val and not str(pg_val.get('description') or '').strip():
                     pg_val.pop('description', None)
-                    cur.pop('description', None)
+                    _drop_key(cur, 'description')
+                # The box shows the stored description as trimmed text. The
+                # same text coming back leaves the key as the file has it: a
+                # number stays a number, and a plain yes, which Ansible reads
+                # as true, is not quoted into text.
+                elif ('description' in pg_val and cur.get('description') is not None
+                        and str(cur.get('description')).strip() == str(pg_val.get('description')).strip()):
+                    pg_val.pop('description', None)
                 # Merge peers per-key: the modal sends the authoritative peer
                 # set (values are {}), so keep existing attrs (weight, policy,
                 # soft_reconfiguration) for retained peers and drop absent ones.
@@ -4473,6 +4532,16 @@ try:
                         # WITHOUT that key. A group that names no peer is left
                         # as it is.
                         if old_peers:
+                            # The lines that follow the peers introduce what
+                            # comes after the group and stay behind the key.
+                            # Peers that come through a merge key are not
+                            # searched: their lines follow another group.
+                            _rest = ''
+                            try:
+                                if 'peers' in _yaml_own_keys(cur):
+                                    _rest = _yaml_tail_take(cur, 'peers')
+                            except Exception:
+                                pass
                             cur['peers'] = [] if isinstance(old_peers, list) else {}
                             # The comments of the peers go with them. One above
                             # the first peer is held on this key, and ruamel
@@ -4480,19 +4549,68 @@ try:
                             # value, which is not YAML.
                             if hasattr(cur, 'ca'):
                                 cur.ca.items.pop('peers', None)
-                    elif hasattr(new_peers, 'items') and hasattr(old_peers, 'get'):
-                        merged_peers = {}
-                        # A peer that stays keeps the key the file has, plain
-                        # or quoted: an all-decimal IPv6 neighbor is written
-                        # back as it was, also when the profile is renamed,
-                        # and only a peer the request adds is a new key
-                        _stored_keys = {_k: _k for _k in old_peers}
-                        for p, p_val in new_peers.items():
-                            prev = old_peers.get(p)
-                            merged_peers[_stored_keys.get(p, p)] = prev if hasattr(prev, 'items') and not p_val else p_val
-                        cur['peers'] = merged_peers
-                    else:
+                            try:
+                                _yaml_tail_give(cur, 'peers', _rest)
+                            except Exception:
+                                pass
+                    elif not isinstance(new_peers, (dict, list)):
                         cur['peers'] = new_peers
+                    else:
+                        # The request names the peers and the file keeps its
+                        # shape. The form shows the names only and posts them
+                        # by their look, whatever the file holds: a list when
+                        # no line is an address, a mapping of empty values
+                        # when one is. The role reads the settings of a peer
+                        # (weight, policy, password) from a mapping only, so
+                        # the stored peers are edited in place: a peer that
+                        # stays keeps its key, plain or quoted (an all-decimal
+                        # IPv6 neighbor is written back as it was, also when
+                        # the profile is renamed), its settings and its
+                        # comments, only a peer the request adds is a new
+                        # key, and the lines after the peers stay there.
+                        _want = new_peers if hasattr(new_peers, 'items') else dict.fromkeys(new_peers)
+                        if hasattr(old_peers, 'items') and old_peers:
+                            _add = [p for p in _want if p not in old_peers]
+                            _put = [p for p in _want if p in old_peers and _want[p]]
+                            _drop = [_k for _k in old_peers if _k not in _want]
+                            if (_add or _put or _drop) and ('peers' not in _yaml_own_keys(cur)
+                                    or (hasattr(old_peers, 'yaml_anchor') and _yaml_anchored(old_peers))):
+                                # Shared through an alias or a merge key with
+                                # groups that keep the peers they have: this
+                                # group gets a mapping of its own
+                                old_peers = dict(old_peers)
+                                cur['peers'] = old_peers
+                            # The copy still holds the values of the shared
+                            # peers, and the lines that follow those peers
+                            # are kept on the last of them, in the group they
+                            # are shared with. _yaml_set and _yaml_del would
+                            # take them from there, so only the stored
+                            # mapping (.ca) is edited through them.
+                            _stored = hasattr(old_peers, 'ca')
+                            for p in _add:
+                                if _stored:
+                                    _yaml_set(old_peers, p, _want[p] or {})
+                                else:
+                                    old_peers[p] = _want[p] or {}
+                            for p in _put:
+                                old_peers[p] = _want[p]
+                            for p in _drop:
+                                if _stored:
+                                    _yaml_del(old_peers, p)
+                                else:
+                                    del old_peers[p]
+                        elif isinstance(old_peers, list) and old_peers and not any(_want.values()):
+                            # Names only: a list stays a list, and the same
+                            # names in the same order are not written
+                            _names = [str(p) for p in new_peers]
+                            if _names != [str(_i) for _i in old_peers]:
+                                _stored_items = {str(_i): _i for _i in old_peers}
+                                _yaml_set(cur, 'peers', [_stored_items.get(p, p) for p in _names])
+                        else:
+                            # No peer is stored, or the request carries
+                            # settings, which a list cannot hold: the request
+                            # decides the shape
+                            _yaml_set(cur, 'peers', new_peers)
             else:
                 existing_pg[pg_name] = pg_val
 
@@ -4500,25 +4618,44 @@ try:
     if removed_peer_groups:
         existing_pg = profile_entry.get('peer_groups')
         if hasattr(existing_pg, 'pop'):
-            for pg_name in removed_peer_groups:
-                if pg_name not in peer_groups:
-                    existing_pg.pop(pg_name, None)
+            _gone = [g for g in removed_peer_groups if g not in peer_groups and g in existing_pg]
             # The last group is gone: drop the key. The role reads an absent
             # peer_groups like an empty one, and ruamel writes an emptied block
             # mapping that carried a comment as "{}" at column 0 (not YAML).
             # The same would happen to the profile itself when this was its
             # only key, so there the key stays, with a plain empty mapping.
-            if not existing_pg:
-                if len(profile_entry) > 1:
-                    profile_entry.pop('peer_groups', None)
-                else:
-                    profile_entry['peer_groups'] = {}
+            # The lines that follow a removed group, or the dropped key,
+            # stay in the file (_drop_key).
+            if _gone and len(set(_gone)) == len(existing_pg) and len(profile_entry) > 1:
+                _drop_key(profile_entry, 'peer_groups')
+            else:
+                for pg_name in _gone:
+                    _drop_key(existing_pg, pg_name)
+                if not existing_pg:
+                    if len(profile_entry) > 1:
+                        profile_entry.pop('peer_groups', None)
+                    else:
+                        profile_entry['peer_groups'] = {}
 
-    # Remove old profile if renaming
     if original_name != profile_name:
-        del config['bgp_profiles'][original_name]
-
-    config['bgp_profiles'][profile_name] = profile_entry
+        # A renamed profile keeps its place in the file. The comment lines
+        # that introduce the profile after it are held behind this one, and
+        # at the end of the file they would stand under the wrong profile.
+        _profiles = config['bgp_profiles']
+        _own = _yaml_own_keys(_profiles)
+        _behind = _own[_own.index(original_name) + 1:] if original_name in _own else []
+        del _profiles[original_name]
+        _profiles[profile_name] = profile_entry
+        try:
+            for _k in _behind:
+                _profiles.move_to_end(_k)
+            # A comment on the line of the name stays on that line
+            if original_name in _profiles.ca.items:
+                _profiles.ca.items[profile_name] = _profiles.ca.items.pop(original_name)
+        except Exception:
+            pass
+    else:
+        config['bgp_profiles'][profile_name] = profile_entry
 
     # The file is replaced only by text that reads back as YAML: Ansible loads
     # it for every host, so one unreadable line stops generate and deploy.
@@ -4607,6 +4744,7 @@ delete_bgp_profile() {
     export POST_DATA
     python3 << PYTHON
 $NFA_MODE_FLOOR_DEF
+$NFA_VALIDATORS_DEF
 $NFA_REF_SCAN_DEF
 import json
 import os
@@ -4619,6 +4757,40 @@ from ruamel.yaml import YAML
 yaml = YAML()
 yaml.preserve_quotes = True
 _nfa_yaml11_guard(yaml)
+
+def _drop_key(_map, _key):
+    # _map.pop(_key, None) where only the lines of the key go. ruamel holds
+    # the comment lines and blank lines that follow a key on that key, and
+    # they introduce what comes after it. They move behind the key in front
+    # (_yaml_del) or, with the first key, in front of the key that follows.
+    # The lines ruamel holds in front of the key (it does so behind a flow
+    # value, and an earlier call here does) stay as well. Nothing is moved
+    # behind a block mapping or list that this save has emptied: ruamel
+    # writes such a value at column 0 once its key carries a comment, which
+    # is not YAML. Best effort, like _yaml_del: a failure leaves the plain pop.
+    try:
+        _own = _yaml_own_keys(_map)
+        _pos = _own.index(_key)
+        _lines = list((_map.ca.items.get(_key) or [None, None])[1] or [])
+        if _pos > 0:
+            _holder, _k, _slot = _yaml_tail_slot(_map, _own[_pos - 1])
+            _leaf = _holder[_k]
+            if not (hasattr(_leaf, "ca") and not len(_leaf) and _leaf.fa.flow_style() is False):
+                if _lines:
+                    _yaml_tail_give(_map, _own[_pos - 1], "".join(" " * _t.start_mark.column + _t.value for _t in _lines))
+                _yaml_del(_map, _key)
+        elif len(_own) > 1:
+            _rest = _yaml_tail_take(_map, _key)
+            if _rest:
+                from ruamel.yaml.error import CommentMark
+                from ruamel.yaml.tokens import CommentToken
+                _lines.append(CommentToken(_rest, CommentMark(0), None))
+            if _lines:
+                _toks = _map.ca.items.setdefault(_own[1], [None, None, None, None])
+                _toks[1] = _lines + list(_toks[1] or [])
+    except Exception:
+        pass
+    _map.pop(_key, None)
 
 try:
     data = json.loads(os.environ.get('POST_DATA') or '{}')
@@ -4654,13 +4826,32 @@ try:
         }))
         sys.exit(0)
 
-    del config['bgp_profiles'][profile_name]
-    
+    # Only the lines of the profile go: the comment lines behind it introduce
+    # the profile that follows
+    _drop_key(config['bgp_profiles'], profile_name)
+    # The last profile is gone: the key stays, with a plain empty mapping.
+    # ruamel writes an emptied block mapping whose key still carries a
+    # comment (a line above the first profile, one after the key) as "{}" at
+    # column 0, which no YAML reader takes.
+    if not config['bgp_profiles']:
+        _plain_empty(config, 'bgp_profiles')
+
+    # The file is replaced only by text that reads back as YAML: Ansible loads
+    # it for every host, so one unreadable line stops generate and deploy
+    import io
+    _out = io.StringIO()
+    yaml.dump(config, _out)
+    try:
+        YAML().load(_out.getvalue())
+    except Exception as _yexc:
+        print(json.dumps({'success': False, 'error': f'BGP profile {profile_name} was not deleted: the result would not be valid YAML (line {_yexc.problem_mark.line + 1 if getattr(_yexc, "problem_mark", None) else "?"}). bgp_profiles.yaml is unchanged; remove the profile in the file itself (Fabric Editor).'}))
+        sys.exit(0)
+
     _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(bgp_file), suffix='.tmp')
     _nfa_mode_floor(_tmp_fd, bgp_file)
     try:
         with os.fdopen(_tmp_fd, 'w') as _tmp_f:
-            yaml.dump(config, _tmp_f)
+            _tmp_f.write(_out.getvalue())
         shutil.move(_tmp_path, bgp_file)
     except:
         if os.path.exists(_tmp_path): os.unlink(_tmp_path)

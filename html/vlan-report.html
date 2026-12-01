@@ -868,6 +868,7 @@
                                 <input type="text" id="edit-vlan-vrr-vmac" placeholder="44:38:39:ff:XX:XX" style="font-family: monospace;">
                                 <div class="form-hint">Custom virtual MAC for VRR (leave empty for auto)</div>
                             </div>
+                            <div class="form-hint" id="edit-vlan-kept-ip-hint" style="display: none;"></div>
                         </div>
                         
                         <!-- Leaking Section for Edit -->
@@ -913,7 +914,7 @@
                 <p style="color: #76b900; font-weight: bold; font-size: 18px; margin-bottom: 15px;" id="delete-vlan-name"></p>
                 <div id="affected-devices-list" style="margin-bottom: 15px; padding: 10px; background: rgba(0,0,0,0.2); border-radius: 6px;"></div>
                 <div id="delete-vlan-leak-note" style="display: none; color: #ffb74d; font-size: 12px; margin-bottom: 15px;"></div>
-                <p style="color: #888; font-size: 12px;">This will also remove the associated port profile</p>
+                <p style="color: #888; font-size: 12px;">The ACCESS_VLAN port profile that Create VLAN made for it is removed as well. One that a port still uses, that has other settings than Create VLAN writes, or whose VLAN ID is still defined elsewhere is kept.</p>
             </div>
             <div class="modal-footer" style="justify-content: center; gap: 15px;">
                 <button class="btn btn-secondary" onclick="closeDeleteModal()">Cancel</button>
@@ -2087,7 +2088,10 @@
             document.getElementById('edit-vlan-original-name').value = vlanName;
             document.getElementById('edit-vlan-profile-name').value = vlanName;
             document.getElementById('edit-vlan-id').value = details.vlanId;
-            document.getElementById('edit-vlan-description').value = (!nameOnly && details.description !== '-') ? details.description : '';
+            // The description as it is stored, not as the table shows it: there
+            // "-" stands for none, and a VLAN can be described by that very text
+            const firstVlan = (vp.vlans && typeof vp.vlans === 'object' && Object.values(vp.vlans)[0]) || {};
+            document.getElementById('edit-vlan-description').value = (!nameOnly && (vp.description || firstVlan.description)) || '';
             document.getElementById('edit-vlan-l2vni').value = (!nameOnly && details.l2vni !== '-') ? details.l2vni : '';
             document.getElementById('edit-vlan-description').disabled = nameOnly;
             document.getElementById('edit-vlan-l2vni').disabled = nameOnly;
@@ -2100,6 +2104,7 @@
             let oddIp = '';
             let vrrVmac = '';
             let gatewayIp = '';
+            let keptIp = '';
             let hiddenV6Keys = [];
             
             if (!nameOnly && vp.vlans && typeof vp.vlans === 'object') {
@@ -2120,6 +2125,8 @@
                             evenIp = vlanInfo.even_ip || '';
                             oddIp = vlanInfo.odd_ip || '';
                             vrrVmac = vlanInfo.vrr_vmac || '';
+                            // An ip next to VRR addresses has no field here
+                            keptIp = vlanInfo.ip || '';
                         } else if (vlanInfo.ip) {
                             gatewayIp = vlanInfo.ip || '';
                         }
@@ -2137,6 +2144,13 @@
             document.getElementById('edit-vlan-even-ip').value = evenIp;
             document.getElementById('edit-vlan-odd-ip').value = oddIp;
             document.getElementById('edit-vlan-vrr-vmac').value = vrrVmac;
+            // update-vlan keeps that ip while the VLAN stays on VRR and refuses
+            // a VIP outside its subnet, so it is shown with the VRR fields
+            const keptIpHint = document.getElementById('edit-vlan-kept-ip-hint');
+            keptIpHint.style.display = keptIp ? 'block' : 'none';
+            keptIpHint.textContent = keptIp
+                ? `This VLAN also has ip ${keptIp}, the address of a switch outside an MLAG / EVPN-MH pair. This form cannot edit it and keeps it as it is; a VRR VIP outside its subnet is refused. Change it in inventory/group_vars/all/vlan_profiles.yaml.`
+                : '';
             if (hasSvi) {
                 document.getElementById('edit-svi-fields').classList.add('visible');
                 // Only for an SVI: the select was just rebuilt and shows its
@@ -2489,7 +2503,15 @@
                 
                 if (result.success) {
                     closeDeleteModal();
+                    // delete-vlan takes the ACCESS_VLAN_<id> port profile along only
+                    // when nothing else needs it; one it leaves in place is named
+                    const keptProfiles = (result.port_profiles_kept || [])
+                        .map(k => `Port profile ${k.profile} was kept: ${k.reason}.`);
                     alert('VLAN deleted successfully! Run Deploy to apply changes.' +
+                        (keptProfiles.length
+                            ? '\nNote: ' + keptProfiles.join(' ') +
+                                ' A port profile that is no longer needed can be deleted under Port Profiles.'
+                            : '') +
                         (leaks.length
                             ? '\nNote: leaking was not removed. ' +
                                 leaks.map(l => `Subnet ${l.subnet} is still in prefix-list ${l.routeMap} (leaked to ${l.targets}).`).join(' ') +
@@ -2561,6 +2583,15 @@
         // Init on load
         // ============= PORT PROFILES =============
         
+        // A port profile flag (trunk_allowed_vlan_all, stp_*) as the role reads
+        // it: on when the key holds a value. get-port-profiles hands a plain
+        // yes / no / on / off out as the boolean Ansible (YAML 1.1) reads; a
+        // word that arrives as text was written in quotes, which is text for
+        // Ansible as well and on for the role.
+        function portFlagOn(value) {
+            return Boolean(value);
+        }
+
         function renderPortProfilesTable() {
             const container = document.getElementById('port-profiles-content');
             const profiles = Object.entries(portProfiles);
@@ -2573,8 +2604,8 @@
             // Sort: the "all VLANs" trunk profile is pinned to the very top, then
             // trunk before access; natural number ordering within each group.
             profiles.sort((a, b) => {
-                const allA = (a[1].sw_port_mode === 'trunk') && a[1].trunk_allowed_vlan_all === true;
-                const allB = (b[1].sw_port_mode === 'trunk') && b[1].trunk_allowed_vlan_all === true;
+                const allA = (a[1].sw_port_mode === 'trunk') && portFlagOn(a[1].trunk_allowed_vlan_all);
+                const allB = (b[1].sw_port_mode === 'trunk') && portFlagOn(b[1].trunk_allowed_vlan_all);
                 if (allA !== allB) return allA ? -1 : 1;
                 const modeA = a[1].sw_port_mode || 'access';
                 const modeB = b[1].sw_port_mode || 'access';
@@ -2612,7 +2643,7 @@
                 if (mode === 'access' && profile.access_vlan) {
                     vlanInfo = escapeHtml(profile.access_vlan);
                 } else if (mode === 'trunk') {
-                    if (profile.trunk_allowed_vlan_all) {
+                    if (portFlagOn(profile.trunk_allowed_vlan_all)) {
                         vlanInfo = '<span style="color: #4fc3f7;">ALL</span>';
                     } else if (profile.trunk_allowed_vlan_range) {
                         vlanInfo = `<span style="color: #4fc3f7;">${escapeHtml(profile.trunk_allowed_vlan_range)}</span>`;
@@ -2629,14 +2660,14 @@
                 const nativeVlan = profile.native_vlan || profile.trunk_untagged || '-';
                 
                 // STP settings (show for all modes if defined)
-                const bpduGuard = profile.stp_bpduguard ? checkIcon : dashIcon;
-                const adminEdge = profile.stp_portadminedge ? checkIcon : dashIcon;
+                const bpduGuard = portFlagOn(profile.stp_bpduguard) ? checkIcon : dashIcon;
+                const adminEdge = portFlagOn(profile.stp_portadminedge) ? checkIcon : dashIcon;
                 // As roles/nvue_yaml renders it (swp_ports.j2, bonding_ports.j2):
                 // stp_portautoedge wins -> 'auto-edge: enabled', else
                 // stp_portautoedgedisable -> 'auto-edge: disabled', else nothing
-                const autoEdge = profile.stp_portautoedge
+                const autoEdge = portFlagOn(profile.stp_portautoedge)
                     ? checkIcon
-                    : (profile.stp_portautoedgedisable
+                    : (portFlagOn(profile.stp_portautoedgedisable)
                         ? '<span style="color: #ffb74d; font-size: 11px;" title="auto-edge: disabled">OFF</span>'
                         : dashIcon);
                 
@@ -2835,8 +2866,8 @@
             // does not use are set as well. The STP boxes show what is stored,
             // as the table does: a missing key is off (the role renders it
             // like false). Allow All starts unticked with the VLAN list shown.
-            document.getElementById('edit-pp-stp-bpduguard').checked = !!profile.stp_bpduguard;
-            document.getElementById('edit-pp-stp-portadminedge').checked = !!profile.stp_portadminedge;
+            document.getElementById('edit-pp-stp-bpduguard').checked = portFlagOn(profile.stp_bpduguard);
+            document.getElementById('edit-pp-stp-portadminedge').checked = portFlagOn(profile.stp_portadminedge);
             document.getElementById('edit-pp-trunk-all').checked = false;
             document.getElementById('edit-pp-trunk-vlans-group').style.display = 'block';
 
@@ -2851,24 +2882,22 @@
                 if (nativeVlan) ensureVlanOption(nativeSelect, nativeVlan);
                 nativeSelect.value = nativeVlan;
                 
-                const trunkAll = profile.trunk_allowed_vlan_all === true;
+                const trunkAll = portFlagOn(profile.trunk_allowed_vlan_all);
                 document.getElementById('edit-pp-trunk-all').checked = trunkAll;
                 document.getElementById('edit-pp-trunk-vlans-group').style.display = trunkAll ? 'none' : 'block';
                 
                 // Get allowed VLANs (check both field names)
                 let allowedVlansList = profile.trunk_allowed_vlans || profile.trunk_allowed_vlan_list || [];
                 
-                // Handle range format like "50-255"
+                // trunk_allowed_vlan_range is what the role renders when both
+                // keys are set, as it is written: a VLAN ID (a number in YAML),
+                // a range like "50-255" or several of them separated by
+                // commas. Each entry is offered and sent back as it is, so an
+                // unchanged save keeps all of them.
                 if (profile.trunk_allowed_vlan_range) {
-                    const rangeMatch = profile.trunk_allowed_vlan_range.match(/(\d+)-(\d+)/);
-                    if (rangeMatch) {
-                        const start = parseInt(rangeMatch[1]);
-                        const end = parseInt(rangeMatch[2]);
-                        allowedVlansList = [];
-                        for (let i = start; i <= end; i++) {
-                            allowedVlansList.push(i);
-                        }
-                    }
+                    const rangeEntries = String(profile.trunk_allowed_vlan_range).split(',')
+                        .map(entry => entry.trim()).filter(Boolean);
+                    if (rangeEntries.length > 0) allowedVlansList = rangeEntries;
                 }
                 
                 if (!trunkAll && allowedVlansList.length > 0) {
@@ -2882,6 +2911,7 @@
                             opt.value = vid;
                             opt.textContent = `${vid} (custom)`;
                             select.appendChild(opt);
+                            existingValues.add(String(vid));
                         }
                     }
                     
@@ -2942,8 +2972,8 @@
                 const stored = portProfiles[originalName] || {};
                 const bpduGuard = document.getElementById('edit-pp-stp-bpduguard').checked;
                 const adminEdge = document.getElementById('edit-pp-stp-portadminedge').checked;
-                if (bpduGuard !== !!stored.stp_bpduguard) data.stp_bpduguard = bpduGuard;
-                if (adminEdge !== !!stored.stp_portadminedge) data.stp_portadminedge = adminEdge;
+                if (bpduGuard !== portFlagOn(stored.stp_bpduguard)) data.stp_bpduguard = bpduGuard;
+                if (adminEdge !== portFlagOn(stored.stp_portadminedge)) data.stp_portadminedge = adminEdge;
             } else {
                 const nativeVlan = document.getElementById('edit-pp-native-vlan').value;
                 if (nativeVlan) {

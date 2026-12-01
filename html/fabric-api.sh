@@ -4116,7 +4116,22 @@ try:
     port_stream = io.BytesIO(port_raw)
     port_stream.name = port_file
     config = yaml.load(port_stream) or {}
-    
+
+    # The flags are handed out as the role reads them. Ansible (YAML 1.1)
+    # takes a plain yes / no / on / off for a boolean, and this loader
+    # returns it as text. A quoted word is text for Ansible as well (and
+    # true for the role, like any text): with preserve_quotes it is a
+    # subclass of str here and stays what it is.
+    _words = {'yes': True, 'Yes': True, 'YES': True, 'on': True, 'On': True, 'ON': True,
+              'no': False, 'No': False, 'NO': False, 'off': False, 'Off': False, 'OFF': False}
+    _profiles = config.get('sw_port_profiles') if hasattr(config, 'get') else None
+    for _pd in (_profiles.values() if hasattr(_profiles, 'values') else ()):
+        for _fk in ('trunk_allowed_vlan_all', 'stp_bpduguard', 'stp_portadminedge', 'stp_portautoedge',
+                    'stp_portautoedgedisable', 'stp_portbpdufilter'):
+            _fv = _pd.get(_fk) if hasattr(_pd, 'get') else None
+            if type(_fv) is str and _fv in _words:
+                _pd[_fk] = _words[_fv]
+
     print(json.dumps({
         'success': True,
         'port_profiles': config.get('sw_port_profiles', {}),
@@ -5083,12 +5098,20 @@ if not hasattr(existing_entry, 'get'):
 profile_entry = existing_entry
 profile_entry['sw_port_mode'] = sw_port_mode
 
+def _unset(_key):
+    # An empty field takes a key away only when the key holds a value. One
+    # that is written without a value shows as empty in the dialog as well:
+    # the field that stays empty is no change, and the key stays as it is
+    # written
+    if profile_entry.get(_key):
+        profile_entry.pop(_key, None)
+
 # description: absent/None = leave unchanged, '' = explicit clear
 if description is not None:
     if description:
         profile_entry['description'] = description
     else:
-        profile_entry.pop('description', None)
+        _unset('description')
 
 if sw_port_mode == 'access':
     if access_vlan:
@@ -5098,7 +5121,7 @@ if sw_port_mode == 'access':
             sys.exit(0)
         profile_entry['access_vlan'] = access_vlan
     else:
-        profile_entry.pop('access_vlan', None)
+        _unset('access_vlan')
     # Only what was submitted is written (the modal sends a box only when the
     # user changed it): an unchanged save adds no stp_* key and keeps the rest.
     if stp_bpduguard is not None:
@@ -5109,12 +5132,41 @@ if sw_port_mode == 'access':
         profile_entry['stp_portautoedgedisable'] = stp_portautoedgedisable
     # Access profiles carry no trunk keys
     for k in ('trunk_untagged', 'trunk_allowed_vlan_all', 'trunk_allowed_vlan_list', 'trunk_allowed_vlan_range'):
-        profile_entry.pop(k, None)
+        _unset(k)
 elif sw_port_mode == 'trunk':
-    # The modal expresses membership as trunk_allowed_vlan_list/_all only, so
-    # drop any pre-existing trunk_allowed_vlan_range: template precedence is
-    # all > range > list (swp_ports.j2), and a stale range would shadow the edit.
-    profile_entry.pop('trunk_allowed_vlan_range', None)
+    # The modal expresses membership as trunk_allowed_vlan_list/_all only.
+    # Template precedence is all > range > list (swp_ports.j2), so a
+    # pre-existing trunk_allowed_vlan_range would shadow the edit and is
+    # dropped - unless the membership sent is the one the profile has. The
+    # role renders the range as it is written (one VLAN ID, one range or
+    # several separated by commas) and the modal sends them back entry by
+    # entry: an unchanged selection keeps the key, and the list it shadows,
+    # untouched. Allow All that is on and stays on keeps all three keys.
+    def _trunk_entry_key(_entry):
+        # An ID or a range as the list would store it, else the text itself
+        if isinstance(_entry, bool) or not isinstance(_entry, (int, str)):
+            return None
+        _text = str(_entry).strip()
+        _num = _v_int_range(_text, 1, 4094)
+        if _num is not None:
+            return str(_num)
+        _span = re.fullmatch(r'([0-9]+)-([0-9]+)', _text)
+        return f'{int(_span.group(1))}-{int(_span.group(2))}' if _span else _text
+    # Allow All as the role reads it: on when the key holds a value, except
+    # the plain words Ansible (YAML 1.1) reads as false, which this loader
+    # returns as text. A quoted word is text for Ansible as well, and on:
+    # with preserve_quotes it is a subclass of str here.
+    _stored_all = profile_entry.get('trunk_allowed_vlan_all')
+    _all_off = not _stored_all or (type(_stored_all) is str and _stored_all in ('no', 'No', 'NO', 'off', 'Off', 'OFF'))
+    _all_kept = bool(trunk_allowed_vlan_all) and not _all_off
+    _range_kept = False
+    _stored_range = profile_entry.get('trunk_allowed_vlan_range')
+    if (_stored_range and not isinstance(_stored_range, (bool, list, dict))
+            and not trunk_allowed_vlan_all and isinstance(trunk_allowed_vlans, list)):
+        _range_keys = {_trunk_entry_key(_t) for _t in str(_stored_range).split(',') if _t.strip()}
+        _range_kept = bool(_range_keys) and {_trunk_entry_key(_e) for _e in trunk_allowed_vlans} == _range_keys
+    if not _range_kept and not _all_kept:
+        _unset('trunk_allowed_vlan_range')
     if native_vlan:
         native_vlan = _v_int_range(native_vlan, 1, 4094)
         if native_vlan is None:
@@ -5122,14 +5174,14 @@ elif sw_port_mode == 'trunk':
             sys.exit(0)
         profile_entry['trunk_untagged'] = native_vlan
     else:
-        profile_entry.pop('trunk_untagged', None)
-    # The modal payload is authoritative for trunk membership: only the one
-    # key submitted remains (neither = no tagged VLANs), so an explicit empty
-    # selection cannot leave a stale key behind.
+        _unset('trunk_untagged')
+    # Otherwise the modal payload is authoritative for trunk membership: only
+    # the one key submitted remains (neither = no tagged VLANs), so an explicit
+    # empty selection cannot leave a stale key behind.
     # Entries are VLAN IDs or ranges such as 100-199 (the role accepts both in
     # trunk_allowed_vlan_list); anything else is refused before the write.
     _allowed = []
-    if not trunk_allowed_vlan_all:
+    if not trunk_allowed_vlan_all and not _range_kept:
         if not isinstance(trunk_allowed_vlans, list):
             print(json.dumps({'success': False, 'error': 'Allowed VLANs must be a list'}))
             sys.exit(0)
@@ -5152,12 +5204,17 @@ elif sw_port_mode == 'trunk':
             if _vid not in _allowed:
                 _allowed.append(_vid)
     _old_allowed = profile_entry.get('trunk_allowed_vlan_list')
-    profile_entry.pop('trunk_allowed_vlan_all', None)
-    if trunk_allowed_vlan_all:
-        profile_entry.pop('trunk_allowed_vlan_list', None)
+    # The key is rewritten only when this save changes what it says to the
+    # role: a stored value that already reads as off stays as it is written
+    if bool(trunk_allowed_vlan_all) == _all_off:
+        profile_entry.pop('trunk_allowed_vlan_all', None)
+    if _range_kept or _all_kept:
+        pass
+    elif trunk_allowed_vlan_all:
+        _unset('trunk_allowed_vlan_list')
         profile_entry['trunk_allowed_vlan_all'] = True
     elif not _allowed:
-        profile_entry.pop('trunk_allowed_vlan_list', None)
+        _unset('trunk_allowed_vlan_list')
     elif not (isinstance(_old_allowed, list) and list(_old_allowed) == _allowed):
         # An unchanged list keeps its node, and with it the way it is written
         profile_entry.pop('trunk_allowed_vlan_list', None)
@@ -5171,13 +5228,25 @@ elif sw_port_mode == 'trunk':
     if stp_portautoedgedisable is not None:
         profile_entry['stp_portautoedgedisable'] = stp_portautoedgedisable
     # Access-only key does not belong on a trunk profile
-    profile_entry.pop('access_vlan', None)
+    _unset('access_vlan')
 
-# Remove old if renaming
+# A renamed profile keeps its place in the file: the comment lines that
+# follow it introduce the profile after it, and the comment that ends its
+# key line stays on that line
 if original_name != profile_name:
-    del config['sw_port_profiles'][original_name]
-
-config['sw_port_profiles'][profile_name] = profile_entry
+    _profiles = config['sw_port_profiles']
+    try:
+        _pos = _yaml_own_keys(_profiles).index(original_name)
+        _key_note = _profiles.ca.items.pop(original_name, None)
+        del _profiles[original_name]
+        _profiles.insert(_pos, profile_name, profile_entry)
+        if _key_note is not None:
+            _profiles.ca.items[profile_name] = _key_note
+    except Exception:
+        _profiles.pop(original_name, None)
+        _profiles[profile_name] = profile_entry
+else:
+    config['sw_port_profiles'][profile_name] = profile_entry
 
 _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(port_file), suffix='.tmp')
 _nfa_mode_floor(_tmp_fd, port_file)
@@ -5243,6 +5312,8 @@ delete_port_profile() {
     python3 << PYTHON
 $NFA_JSON_EXCEPTHOOK_DEF
 $NFA_MODE_FLOOR_DEF
+$NFA_ATOMIC_WRITE_DEF
+$NFA_VALIDATORS_DEF
 $NFA_REF_SCAN_DEF
 import json
 from ruamel.yaml import YAML
@@ -5290,17 +5361,41 @@ if in_use:
     }))
     sys.exit(0)
 
-del config['sw_port_profiles'][profile_name]
+def _yaml_drop_profiles(_parent, _pkey, _gone):
+    # _yaml_keep for the profiles _gone of the mapping _parent[_pkey]. The
+    # comment lines that follow a profile introduce the one after it:
+    # _yaml_keep moves them behind the profile in front, and the first
+    # profile of the file has none. Its lines go where the lines between the
+    # parent key and the first profile are stored, so that they still stand
+    # in front of the profile that comes first afterwards. Best effort, as in
+    # _yaml_keep: a failure loses the lines, never the save.
+    _coll = _parent[_pkey]
+    _left = [_k for _k in _coll if _k not in _gone]
+    _lead = ''
+    if _left:
+        try:
+            for _k in _yaml_own_keys(_coll):
+                if _k in _left:
+                    break
+                _lead += _yaml_tail_take(_coll, _k)
+        except Exception:
+            pass
+    _yaml_keep(_parent, _pkey, _left)
+    if _lead:
+        try:
+            from ruamel.yaml.error import CommentMark
+            from ruamel.yaml.tokens import CommentToken
+            _toks = _parent.ca.items.setdefault(_pkey, [None, None, None, None])
+            _toks[3] = (_toks[3] or []) + [CommentToken(_lead, CommentMark(0), None)]
+        except Exception:
+            pass
 
-_tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(port_file), suffix='.tmp')
-_nfa_mode_floor(_tmp_fd, port_file)
-try:
-    with os.fdopen(_tmp_fd, 'w') as _tmp_f:
-        yaml.dump(config, _tmp_f)
-    shutil.move(_tmp_path, port_file)
-except:
-    if os.path.exists(_tmp_path): os.unlink(_tmp_path)
-    raise
+# The comment lines that follow the profile introduce the one after it and
+# stay, and the last profile leaves a plain empty mapping (an emptied block
+# under a comment line is written as {} at column 0, which no YAML parser
+# reads back). The write is read back before it replaces the file.
+_yaml_drop_profiles(config, 'sw_port_profiles', [profile_name])
+_atomic_write_many(yaml, [(config, port_file)])
 
 print(json.dumps({'success': True, 'deleted': profile_name}))
 PYTHON
@@ -5467,10 +5562,12 @@ try:
     if 'sw_port_profiles' not in port_config:
         port_config['sw_port_profiles'] = {}
 
-    # Create ACCESS_VLAN_{id} profile
+    # Create ACCESS_VLAN_{id} profile. One that is already there is left as
+    # it is, and the reply says so: it was not made for this VLAN.
     access_profile_name = f'ACCESS_VLAN_{vlan_id}'
     _writes = [(vlan_config, vlan_profiles_file)]
-    if access_profile_name not in port_config['sw_port_profiles']:
+    _port_profile_created = access_profile_name not in port_config['sw_port_profiles']
+    if _port_profile_created:
         port_config['sw_port_profiles'][access_profile_name] = {
             'description': description,
             'sw_port_mode': 'access',
@@ -5487,7 +5584,8 @@ try:
         'success': True,
         'message': f'VLAN {vlan_id} created successfully',
         'vlan_profile': profile_name,
-        'port_profile': access_profile_name
+        'port_profile': access_profile_name,
+        'port_profile_created': _port_profile_created
     }))
 
 except json.JSONDecodeError as e:
@@ -5656,8 +5754,30 @@ if profile_data and 'vlans' in profile_data:
 # that can have the profile from such a list is judged the same way.
 _port_profiles = _load_group_all(inventory_base, yaml, 'sw_port_profiles.yaml', 'sw_port_profiles')
 _group_lists = _group_vlan_template_lists(inventory_base, yaml, profile_name)
+# Ports and bonds can also be defined in a group_vars file (written by hand:
+# NFA writes them to host_vars only). NFA does not resolve group membership,
+# so a device that loses a VLAN is judged as a possible member of each such
+# file, for the sections (interfaces, bonds) it does not define itself: a
+# section of its own replaces the one of the group.
+_host_files = _iter_inventory_var_files(inventory_base, _include_group_vars=False)
+_group_ports = []
+for _gp in sorted(_iter_inventory_var_files(inventory_base, _exclude=(vlan_profiles_file, port_profiles_file))):
+    if _gp in _host_files:
+        continue
+    try:
+        try:
+            _gcfg = _load_inventory_yaml(_gp)
+        except Exception:
+            with open(_gp, 'r') as _gh:
+                _gcfg = yaml.load(_gh) or {}
+    except Exception:
+        continue
+    _gsect = {_s: _gcfg[_s] for _s in ('interfaces', 'bonds')
+              if hasattr(_gcfg, 'get') and hasattr(_gcfg.get(_s), 'items')}
+    if _gsect:
+        _group_ports.append((os.path.relpath(_gp, inventory_base), _gsect))
 _still_used = []
-for _hv in _iter_inventory_var_files(inventory_base, _include_group_vars=False):
+for _hv in _host_files:
     try:
         with open(_hv, 'r') as _hf:
             _hcfg = yaml.load(_hf) or {}
@@ -5671,6 +5791,9 @@ for _hv in _iter_inventory_var_files(inventory_base, _include_group_vars=False):
         _via = _vlans_only_from_group_lists(_hcfg, vlan_config['vlan_profiles'], profile_name, _group_lists)
         _orphaned = set(_via)
     _ports, _services = _host_vlan_users(_hcfg, _port_profiles, _orphaned)
+    for _gfile, _gsect in _group_ports:
+        _inherited = {_s: _c for _s, _c in _gsect.items() if not hasattr(_hcfg, 'get') or _s not in _hcfg}
+        _ports += [dict(_p, file=_gfile) for _p in _host_vlan_users(_inherited, _port_profiles, _orphaned)[0]]
     if _ports or _services:
         _still_used.append({'device': os.path.basename(_hv).rsplit('.', 1)[0],
                             'ports': _ports, 'services': _services})
@@ -5684,7 +5807,8 @@ if _still_used:
         if 'group_files' in _u:
             _parts.append('via ' + ', '.join(_u['group_files']))
         if _u['ports']:
-            _parts.append(f"{len(_u['ports'])} access port(s): " + _ref_summary([_p['port'] for _p in _u['ports']], 8, ', '))
+            _parts.append(f"{len(_u['ports'])} access port(s): " + _ref_summary(
+                [_p['port'] + (' in ' + _p['file'] if 'file' in _p else '') for _p in _u['ports']], 8, ', '))
         if _u['services']:
             _parts.append(_ref_summary(_u['services']))
         _labels.append(_u['device'] + ' (' + '; '.join(_parts) + ')')
@@ -5702,30 +5826,70 @@ if _still_used:
     }))
     sys.exit(0)
 
-# Refuse when any port still references a cascade-deleted ACCESS_VLAN_{id}
-# profile (same guard as delete_port_profile): the templates silently skip
-# a dangling sw_port_profile ref, stripping the port's bridge stanza on the
-# next deploy.
-in_use = []
-for _vid in vlan_ids:
-    in_use += _scan_port_profile_refs(inventory_base, yaml, f'ACCESS_VLAN_{_vid}')
-if in_use:
-    print(json.dumps({
-        'success': False,
-        'error': f'VLAN profile {profile_name}: ACCESS_VLAN port profile(s) still in use by {len(in_use)} port(s)',
-        'in_use': in_use
-    }))
-    sys.exit(0)
+def _yaml_drop_profiles(_parent, _pkey, _gone):
+    # (as in delete-port-profile)
+    # _yaml_keep for the profiles _gone of the mapping _parent[_pkey]. The
+    # comment lines that follow a profile introduce the one after it:
+    # _yaml_keep moves them behind the profile in front, and the first
+    # profile of the file has none. Its lines go where the lines between the
+    # parent key and the first profile are stored, so that they still stand
+    # in front of the profile that comes first afterwards. Best effort, as in
+    # _yaml_keep: a failure loses the lines, never the save.
+    _coll = _parent[_pkey]
+    _left = [_k for _k in _coll if _k not in _gone]
+    _lead = ''
+    if _left:
+        try:
+            for _k in _yaml_own_keys(_coll):
+                if _k in _left:
+                    break
+                _lead += _yaml_tail_take(_coll, _k)
+        except Exception:
+            pass
+    _yaml_keep(_parent, _pkey, _left)
+    if _lead:
+        try:
+            from ruamel.yaml.error import CommentMark
+            from ruamel.yaml.tokens import CommentToken
+            _toks = _parent.ca.items.setdefault(_pkey, [None, None, None, None])
+            _toks[3] = (_toks[3] or []) + [CommentToken(_lead, CommentMark(0), None)]
+        except Exception:
+            pass
 
-# Delete from vlan_profiles
-del vlan_config['vlan_profiles'][profile_name]
+# Delete from vlan_profiles. The comment lines that follow the profile
+# introduce the one after it and stay in the file.
+_yaml_drop_profiles(vlan_config, 'vlan_profiles', [profile_name])
+
+def _vlan_still_defined_by(_want):
+    # Where a VLAN ID is still defined once the profile is gone: another VLAN
+    # profile, or a vlan_unique group of a host or group file
+    for _on, _od in vlan_config['vlan_profiles'].items():
+        if _want in _profile_vlan_ids(_od):
+            return 'VLAN profile ' + str(_on)
+    _hv_dir = os.path.join(inventory_base, 'host_vars')
+    for _vf in sorted(_iter_inventory_var_files(inventory_base, _exclude=(vlan_profiles_file, port_profiles_file))):
+        try:
+            try:
+                _vcfg = _load_inventory_yaml(_vf)
+            except Exception:
+                with open(_vf, 'r') as _vh:
+                    _vcfg = yaml.load(_vh) or {}
+        except Exception:
+            continue
+        _vu = _vcfg.get('vlan_unique') if hasattr(_vcfg, 'get') else None
+        if hasattr(_vu, 'values') and any(_want in _profile_vlan_ids(_gc) for _gc in _vu.values()):
+            if os.path.dirname(_vf) == _hv_dir:
+                return 'vlan_unique of ' + os.path.basename(_vf).rsplit('.', 1)[0]
+            return 'vlan_unique in ' + os.path.relpath(_vf, inventory_base)
+    return None
 
 # Load the corresponding port profile(s) - one per VLAN ID - BEFORE writing
 # vlan_profiles, so a parse error aborts before any file was mutated
 port_profile_deleted = False
 port_profile_name = None
 port_config = {}
-_pp_changed = False
+_pp_gone = []
+_pp_kept = []
 if vlan_ids:
     port_profile_name = f'ACCESS_VLAN_{vlan_ids[0]}'
 
@@ -5733,19 +5897,47 @@ if vlan_ids:
         with open(port_profiles_file, 'r') as f:
             port_config = yaml.load(f) or {}
 
-    if 'sw_port_profiles' in port_config:
-        for _vid in vlan_ids:
-            _pp = f'ACCESS_VLAN_{_vid}'
-            if _pp in port_config['sw_port_profiles']:
-                del port_config['sw_port_profiles'][_pp]
-                _pp_changed = True
+    # The ACCESS_VLAN_{id} profile of a VLAN goes with it only when it is the
+    # one create-vlan writes and nothing else needs it. It stays, and the
+    # reply says why, when a port or bond still names it (the templates skip
+    # a dangling sw_port_profile and strip the bridge stanza of that port),
+    # when it is not what create-vlan writes (made or edited by hand), or
+    # when the VLAN ID is still defined elsewhere in the inventory. A port
+    # profile that stays is no reason to keep the VLAN profile: the devices
+    # that would lose a VLAN they use, on a port of their own or of a
+    # group_vars file, are refused above.
+    _pp_all = port_config.get('sw_port_profiles') if hasattr(port_config, 'get') else None
+    for _vid in vlan_ids:
+        _pp = f'ACCESS_VLAN_{_vid}'
+        if not hasattr(_pp_all, 'get') or _pp not in _pp_all:
+            continue
+        _pd = _pp_all[_pp]
+        _extra = sorted(str(_k) for _k in _pd.keys()
+                        if _k not in ('description', 'sw_port_mode', 'access_vlan', 'stp_bpduguard')) if hasattr(_pd, 'keys') else []
+        _users = _scan_port_profile_refs(inventory_base, yaml, _pp)
+        if _users:
+            _why = f'it is still used by {len(_users)} port(s)'
+        elif _extra:
+            _why = 'it has settings Create VLAN does not write (' + ', '.join(_extra) + ')'
+        elif not hasattr(_pd, 'get') or _pd.get('sw_port_mode') != 'access' or str(_pd.get('access_vlan')) != str(_vid):
+            _why = f'it is not an access profile for VLAN {_vid}'
+        else:
+            _where = _vlan_still_defined_by(int(_vid)) if str(_vid).isdigit() else None
+            _why = f'VLAN {_vid} is still defined by {_where}' if _where else None
+        if _why:
+            _pp_kept.append({'profile': _pp, 'reason': _why})
+        else:
+            _pp_gone.append(_pp)
+    if _pp_gone:
+        _yaml_drop_profiles(port_config, 'sw_port_profiles', _pp_gone)
+        port_profile_name = _pp_gone[0]
 
 # Two-phase commit: stage both dumps, rename only after every dump succeeded
 _writes = [(vlan_config, vlan_profiles_file)]
-if _pp_changed:
+if _pp_gone:
     _writes.append((port_config, port_profiles_file))
 _atomic_write_many(yaml, _writes)
-if _pp_changed:
+if _pp_gone:
     port_profile_deleted = True
 
 # Cascade: remove the deleted profile from vlan_templates in every inventory
@@ -5792,6 +5984,8 @@ _resp = {
     'port_profile_deleted': port_profile_deleted,
     'updated_hosts': updated_hosts
 }
+if _pp_kept:
+    _resp['port_profiles_kept'] = _pp_kept
 if update_errors:
     _resp['update_errors'] = update_errors
 print(json.dumps(_resp))
@@ -6128,6 +6322,7 @@ try:
     existing_vlans = existing.get('vlans', {}) or {}
     l3_lock = ''
     rename_only = False
+    _kept_note = ''
 
     # Range / multi-VLAN profiles: vlan_id arrives null. Never build a null key
     # or compute '100000 + None'. Only a rename is supported for these.
@@ -6159,18 +6354,39 @@ try:
         # Merge onto the existing VLAN entry so schema keys the modal doesn't
         # cover (e.g. mcast_group, MLAG primary_ip/secondary_ip) survive.
         vlan_entry = existing_vlans.get(vlan_id, existing_vlans.get(str(vlan_id)))
-        if not hasattr(vlan_entry, 'get'):
+        _had_entry = hasattr(vlan_entry, 'get')
+        if not _had_entry:
             vlan_entry = {}
         # _yaml_set / _yaml_del: a key added to or taken from the end of the
         # entry leaves the comment lines that introduce the next profile
         # where they are
-        _yaml_set(vlan_entry, 'description', description)
+        def _entry_del(_key):
+            # A VLAN entry is never emptied: a save can take every key away
+            # (SVI off on a VLAN that has SVI keys only), and ruamel writes
+            # an emptied mapping that still carries a comment as {} at column
+            # 0, which no YAML parser reads back. The last key that goes
+            # leaves an empty description: it is added first and so takes
+            # over the comment lines that follow the entry.
+            if len(vlan_entry) == 1:
+                _yaml_set(vlan_entry, 'description', '')
+            _yaml_del(vlan_entry, _key)
+
+        # The description is written only when the field differs from what
+        # both dialogs show for the stored value (nothing for a missing or
+        # empty one): the role renders a description for every value but
+        # none, so a VLAN without the key is not given an empty one, and a
+        # value that stays keeps the way it is written. A box that was
+        # emptied takes the key away, once the other keys are settled.
+        _cur_desc = vlan_entry.get('description')
+        _desc_emptied = bool(_cur_desc) and not description
+        if description and description != (str(_cur_desc) if _cur_desc else ''):
+            _yaml_set(vlan_entry, 'description', description)
         # An L2VNI is only written when one is submitted: a VLAN without an
         # l2vni is not stretched over EVPN and must not be given one here.
         # An empty field leaves a stored l2vni as it is; the number field of
         # the form is also empty for a value it cannot show.
         _new_vni = bool(l2vni) and str(l2vni) != str(vlan_entry.get('l2vni'))
-        if l2vni:
+        if _new_vni:
             _yaml_set(vlan_entry, 'l2vni', l2vni)
 
         # The form has fields for the IPv4 SVI keys only. A VLAN that carries
@@ -6213,11 +6429,52 @@ try:
         # What the Enable VRR box of both dialogs showed for this VLAN: it is
         # ticked from the VRR addresses, not from the profile vrr.state
         _shown_vrr = any(vlan_entry.get(key) for key in ('vrr_vip', 'even_ip', 'odd_ip'))
+        # The same for the Enable SVI box. A field that stays empty, or a
+        # box that stays unticked, removes no key: one the dialog showed
+        # nothing for (written without a value, or not an SVI address) stays
+        # as it is written.
+        _shown_svi = _shown_vrr or any(vlan_entry.get(key) for key in ('vrf', 'ip'))
         # A first VRR VIP on a VLAN whose box was already ticked (an even/odd
         # pair alone): the role renders the VIP only with vrr.state on
         _first_vip = bool(svi_enabled and vrr_enabled and vrr_vip) and not vlan_entry.get('vrr_vip')
-        _keeps_svi = bool(svi_enabled and ((vrr_vip or even_ip or odd_ip) if vrr_enabled else gateway_ip))
-        if _had_svi and not _keeps_svi and not l3_lock:
+        # An ip next to VRR addresses is the address of a switch that is in
+        # no MLAG / EVPN-MH pair (svi_ports.j2). Both dialogs open such a
+        # VLAN with the VRR fields and have no field for it: it stays while
+        # the VLAN stays on VRR, and goes only when this save switches a
+        # single gateway to VRR.
+        _kept_ip = bool(_shown_vrr and vlan_entry.get('ip'))
+        # A VIP this save changes must leave that ip in its subnet: a switch
+        # outside a pair would render an SVI address and a VRR address in two
+        # subnets, and neither the role preflight nor nv-validate reports
+        # that. Any other change of the VRR addresses or the VRF is saved,
+        # and the reply names the ip the form did not show.
+        if _kept_ip and svi_enabled and vrr_enabled and not l3_lock:
+            import ipaddress
+            _kept_text = str(vlan_entry.get('ip')).strip()
+            if vrr_vip and str(vlan_entry.get('vrr_vip')) != str(vrr_vip):
+                try:
+                    _fits = ipaddress.ip_interface(_kept_text).ip in ipaddress.ip_interface(str(vrr_vip).strip()).network
+                except ValueError:
+                    _fits = True
+                if not _fits:
+                    print(json.dumps({
+                        'success': False,
+                        'error': f'Cannot change the VRR VIP of VLAN {vlan_id} (profile {original_name}) to {vrr_vip}: '
+                                 f'the VLAN also has ip {_kept_text}, the address of a switch outside an MLAG / EVPN-MH pair, '
+                                 'which is not in that subnet and which this form cannot edit. '
+                                 'Change the ip in inventory/group_vars/all/vlan_profiles.yaml first.'
+                    }))
+                    sys.exit(0)
+            if _vrf_moved or any(str(vlan_entry.get(key) or '') != str(val or '')
+                                 for key, val in (('vrr_vip', vrr_vip), ('even_ip', even_ip), ('odd_ip', odd_ip))):
+                _kept_note = (f'VLAN {vlan_id} also has ip {_kept_text}, the address of a switch outside an MLAG / EVPN-MH pair, '
+                              'which this form cannot edit; it was left unchanged. '
+                              + ('' if vrr_vip or even_ip or odd_ip else 'With no VRR address left it is the only address of the SVI. ')
+                              + 'Edit it in inventory/group_vars/all/vlan_profiles.yaml.')
+        _keeps_svi = bool(svi_enabled and ((vrr_vip or even_ip or odd_ip or _kept_ip) if vrr_enabled else gateway_ip))
+        # A VLAN both dialogs showed without an SVI loses nothing while the
+        # box stays unticked
+        if _had_svi and not _keeps_svi and not l3_lock and (svi_enabled or _shown_svi):
             # A device can also have the profile from a group_vars list
             _group_lists = _group_vlan_template_lists(inventory_base, yaml, original_name)
             _svi_users = []
@@ -6260,30 +6517,55 @@ try:
             if not _was_l3 and 'ipv6' not in vlan_entry:
                 _yaml_set(vlan_entry, 'ipv6', False)
 
+            # An address that stays is not written again: it keeps the way it
+            # is written, and one the entry has from a merge stays there
             if vrr_enabled:
                 for key, val in (('vrr_vip', vrr_vip), ('even_ip', even_ip), ('odd_ip', odd_ip), ('vrr_vmac', vrr_vmac)):
                     if val:
-                        _yaml_set(vlan_entry, key, val)
-                    elif key in vlan_entry:
-                        _yaml_del(vlan_entry, key)
-                if 'ip' in vlan_entry:
-                    _yaml_del(vlan_entry, 'ip')
+                        if str(vlan_entry.get(key)) != str(val):
+                            _yaml_set(vlan_entry, key, val)
+                    elif vlan_entry.get(key):
+                        _entry_del(key)
+                if 'ip' in vlan_entry and not _shown_vrr:
+                    _entry_del('ip')
             else:
                 if gateway_ip:
-                    _yaml_set(vlan_entry, 'ip', gateway_ip)
-                elif 'ip' in vlan_entry:
-                    _yaml_del(vlan_entry, 'ip')
-                for key in ('vrr_vip', 'even_ip', 'odd_ip', 'vrr_vmac'):
-                    if key in vlan_entry:
-                        _yaml_del(vlan_entry, key)
-        else:
-            # SVI disabled: drop only the modal-managed L3 keys
+                    if str(vlan_entry.get('ip')) != str(gateway_ip):
+                        _yaml_set(vlan_entry, 'ip', gateway_ip)
+                elif vlan_entry.get('ip'):
+                    _entry_del('ip')
+                # The VRR keys go when this save switches VRR to a single
+                # gateway
+                if _shown_vrr:
+                    for key in ('vrr_vip', 'even_ip', 'odd_ip', 'vrr_vmac'):
+                        if key in vlan_entry:
+                            _entry_del(key)
+        elif _shown_svi:
+            # SVI switched off: drop only the modal-managed L3 keys
             for key in ('vrf', 'ipv6', 'ip', 'vrr_vip', 'even_ip', 'odd_ip', 'vrr_vmac'):
                 if key in vlan_entry:
-                    _yaml_del(vlan_entry, key)
+                    _entry_del(key)
+
+        if _desc_emptied:
+            # An emptied box takes the key away: the role renders an empty
+            # description as description: "" on the SVI. The key stays, with
+            # an empty value, as the only key of the entry (see _entry_del),
+            # in an anchored entry (other VLANs merge it, and ruamel 0.19
+            # fails on a key that is taken from such an entry) and in an
+            # entry that merges another one (the description of that one
+            # would show through).
+            _own = _yaml_own_keys(vlan_entry)
+            if ('description' in _own and len(_own) > 1 and len(_own) == len(vlan_entry)
+                    and not _yaml_anchored(vlan_entry)):
+                _yaml_del(vlan_entry, 'description')
+            else:
+                _yaml_set(vlan_entry, 'description', '')
 
         # Update this VLAN in the profile's existing vlans (preserve other VLANs)
-        if vlan_id not in existing_vlans and str(vlan_id) in existing_vlans:
+        if not vlan_entry and not _had_entry:
+            # A VLAN that is written without a value and gets no key stays so
+            pass
+        elif vlan_id not in existing_vlans and str(vlan_id) in existing_vlans:
             existing_vlans[str(vlan_id)] = vlan_entry
         else:
             existing_vlans[vlan_id] = vlan_entry
@@ -6309,11 +6591,23 @@ try:
                     _yaml_set(profile_entry, 'vrr', {'state': _want_vrr})
         profile_entry['vlans'] = existing_vlans
 
-    # If profile name changed, remove old and add new
+    # A renamed profile keeps its place in the file: the comment lines that
+    # follow it introduce the profile after it, and the comment that ends
+    # its key line stays on that line
     if is_rename:
-        del vlan_config['vlan_profiles'][original_name]
-
-    vlan_config['vlan_profiles'][profile_name] = profile_entry
+        _profiles = vlan_config['vlan_profiles']
+        try:
+            _pos = _yaml_own_keys(_profiles).index(original_name)
+            _key_note = _profiles.ca.items.pop(original_name, None)
+            del _profiles[original_name]
+            _profiles.insert(_pos, profile_name, profile_entry)
+            if _key_note is not None:
+                _profiles.ca.items[profile_name] = _key_note
+        except Exception:
+            _profiles.pop(original_name, None)
+            _profiles[profile_name] = profile_entry
+    else:
+        vlan_config['vlan_profiles'][profile_name] = profile_entry
 
     # Save
     _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(vlan_profiles_file), suffix='.tmp')
@@ -6371,6 +6665,8 @@ try:
     }
     if update_errors:
         _resp['update_errors'] = update_errors
+    if _kept_note:
+        _resp['warning'] = _kept_note
     if l3_lock:
         _resp['warning'] = (f'VLAN {vlan_id} has {l3_lock} that this form cannot edit; '
                             'its SVI, VRF and VRR settings were left unchanged. '

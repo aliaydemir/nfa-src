@@ -122,14 +122,24 @@ class DeleteVlanTest(GuardTestBase):
         self.host("leaf1.yaml", "vlan_templates:\n  - VLAN_20\n")
         self.assertTrue(self.delete()["success"])
 
-    def test_access_vlan_profile_in_use_keeps_its_refusal(self):
-        # a port on the cascade-deleted ACCESS_VLAN_<id> profile, on a device without the VLAN profile
-        self.host("leaf1.yaml", "vlan_templates:\n  - VLAN_10\ninterfaces:\n  swp1:\n    sw_port_profile: ACCESS_VLAN_20\n")
-        before = self.inventory_bytes()
+    def test_access_vlan_profile_in_use_is_kept_and_does_not_block(self):
+        # A port on the ACCESS_VLAN_<id> profile, on a device without the VLAN
+        # profile, does not depend on the VLAN profile: a refusal would leave
+        # a VLAN profile that no page can remove. What the port needs is its
+        # port profile, so that one is kept and the reply says so.
+        port_file = self.group_all / "sw_port_profiles.yaml"
+        port_file.write_text(port_file.read_text() + "  ACCESS_VLAN_20:\n    description: servers\n"
+                             "    sw_port_mode: access\n    access_vlan: 20\n    stp_bpduguard: true\n")
+        leaf = self.host("leaf1.yaml", "vlan_templates:\n  - VLAN_10\ninterfaces:\n  swp1:\n"
+                                       "    sw_port_profile: ACCESS_VLAN_20\n")
+        before = port_file.read_bytes(), leaf.read_bytes()
         result = self.delete()
-        self.assertEqual(result["error"], "VLAN profile VLAN_20: ACCESS_VLAN port profile(s) still in use by 1 port(s)")
-        self.assertEqual(result["in_use"], [{"device": "leaf1", "port": "swp1"}])
-        self.assertEqual(self.inventory_bytes(), before)
+        self.assertIs(result["success"], True, result)
+        self.assertIs(result["port_profile_deleted"], False)
+        self.assertEqual(result["port_profiles_kept"],
+                         [{"profile": "ACCESS_VLAN_20", "reason": "it is still used by 1 port(s)"}])
+        self.assertNotIn("VLAN_20", self.load(self.group_all / "vlan_profiles.yaml")["vlan_profiles"])
+        self.assertEqual((port_file.read_bytes(), leaf.read_bytes()), before)
 
     def group(self, name, text):
         path = self.ansible_dir / "inventory" / "group_vars" / name

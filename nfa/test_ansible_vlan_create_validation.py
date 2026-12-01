@@ -362,8 +362,11 @@ class CreateVlanTest(VlanInventoryTest):
         self.vlan_file.write_text(VLAN_PROFILES.replace(
             "  VLAN_LOCAL_604:\n    vlans:\n      604:\n        description: same id as the host-local one\n", ""))
         result = self.create(vlan_id=604, l2vni=100604, profile_name="VLAN_604")
+        # port_profile_created: the reply also says whether ACCESS_VLAN_<id>
+        # was made for this VLAN or was already there
         self.assertEqual(result, {"success": True, "message": "VLAN 604 created successfully",
-                                  "vlan_profile": "VLAN_604", "port_profile": "ACCESS_VLAN_604"})
+                                  "vlan_profile": "VLAN_604", "port_profile": "ACCESS_VLAN_604",
+                                  "port_profile_created": True})
         self.assertEqual(self.profiles()["VLAN_604"]["vlans"][604]["l2vni"], 100604)
 
     def test_svi_subnet_of_another_vlan_in_the_same_vrf_is_refused(self):

@@ -168,3 +168,44 @@ test('deleting a VRF shows the warning of the server', async () => {
     assert.equal(alerts[0], 'VRF "green" deleted successfully!\n\nRemoved from 2 device(s)\n\nNote: VRF is still defined in ' +
         'group_vars; leaking references were kept: group_vars/pod1/vrfs.yaml');
 });
+
+// Assign dialog of VRF green, which leaf1 and leaf2 have: both are unticked
+async function unassignBoth(reply) {
+    const loaded = load((url, body) => url.includes('unassign-vrf') ? reply(body.device) : report({})(url));
+    vm.runInContext(`vrfData = { green: { devices: ['leaf1', 'leaf2'] } }; assigningVrfName = 'green'; loadData = () => {};`,
+        loaded.context);
+    loaded.check([]);
+    await loaded.context.assignVrfToDevices();
+    return loaded;
+}
+
+test('the assign dialog shows the warning of the server for a removal', async () => {
+    const UPDATED = 'VRF "green" updated:\n+ Added to 0 device(s)\n- Removed from 2 device(s)';
+    const KEPT = 'VRF is still defined in group_vars; leaking references were kept: group_vars/pod1/vrfs.yaml';
+    const FAILED = 'leak cleanup failed: bgp_profiles.yaml: mapping values are not allowed here';
+    const HINT = '\nIf "green" is still listed under route_import.from_vrf of a BGP profile, remove it before you deploy.';
+
+    // Without a warning the text is the usual one
+    let { alerts, posts } = await unassignBoth(() => ({ success: true, leaking_removed: false }));
+    assert.deepEqual(posts.map(p => [p.url.split('action=')[1], p.body]), [
+        ['unassign-vrf', { device: 'leaf1', vrf: 'green' }],
+        ['unassign-vrf', { device: 'leaf2', vrf: 'green' }],
+    ]);
+    assert.deepEqual(alerts, [UPDATED]);
+
+    // The clean-up runs with the last device and fails there
+    ({ alerts } = await unassignBoth(device => device === 'leaf1'
+        ? { success: true, leaking_removed: false, remaining_devices: 1 }
+        : { success: true, leaking_removed: false, leaking_cleanup_failed: true, warning: FAILED }));
+    assert.deepEqual(alerts, [`${UPDATED}\n\nNote:\nleaf2: ${FAILED}${HINT}`]);
+
+    // group_vars still define the VRF: nothing failed, so no hint
+    ({ alerts } = await unassignBoth(() => ({ success: true, leaking_removed: false, warning: KEPT })));
+    assert.deepEqual(alerts, [`${UPDATED}\n\nNote:\nleaf1: ${KEPT}\nleaf2: ${KEPT}`]);
+
+    // A removal that failed next to one that carried a warning: both are shown
+    ({ alerts } = await unassignBoth(device => device === 'leaf1'
+        ? { success: false, error: 'host_vars file not found' }
+        : { success: true, leaking_removed: false, warning: KEPT }));
+    assert.deepEqual(alerts, [`Some operations failed:\nRemove leaf1: host_vars file not found\n\nNote:\nleaf2: ${KEPT}`]);
+});

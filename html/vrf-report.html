@@ -1469,6 +1469,14 @@
                 msg = `VRF "${vrfName}" updated:\n+ Added to ${done.added} device(s)\n- Removed from ${done.removed} device(s)`;
                 if (done.alreadyThere.length > 0) msg += `\n\nNothing added on ${done.alreadyThere.length} device(s), the VRF is already defined there: ${done.alreadyThere.join(', ')}`;
             }
+            // What the server could not clean up, or left in place on purpose,
+            // when it removed the VRF from a device
+            if (done.notes.length > 0) {
+                msg += '\n\nNote:\n' + done.notes.join('\n');
+                if (done.leakCleanupFailed) {
+                    msg += `\nIf "${vrfName}" is still listed under route_import.from_vrf of a BGP profile, remove it before you deploy.`;
+                }
+            }
             if (notChosen.length > 0) msg += `\n\nNot assigned, no device to copy from was chosen: ${notChosen.join(', ')}`;
             if (notRemoved.length > 0) msg += `\nNot removed, the removals were to follow that choice: ${notRemoved.join(', ')}`;
             return msg;
@@ -1578,6 +1586,8 @@
             let addedCount = answered ? answered.done.added : 0;
             const alreadyThere = answered ? answered.done.alreadyThere : [];
             let removedCount = answered ? answered.done.removed : 0;
+            const notes = answered ? answered.done.notes : [];
+            let leakCleanupFailed = answered ? answered.done.leakCleanupFailed : false;
             // Devices the backend cannot assign the VRF to before it is told
             // which device to copy from, and its first answer of that kind
             const waiting = [];
@@ -1628,13 +1638,19 @@
                     });
                     const result = await resp.json();
                     if (!result.success) errors.push(`Remove ${device}: ${result.error}`);
-                    else removedCount++;
+                    else {
+                        removedCount++;
+                        if (result.warning) {
+                            notes.push(`${device}: ${result.warning}`);
+                            if (result.leaking_cleanup_failed) leakCleanupFailed = true;
+                        }
+                    }
                 } catch (e) {
                     errors.push(`Remove ${device}: ${e.message}`);
                 }
             }
             
-            const done = { added: addedCount, removed: removedCount, alreadyThere, errors };
+            const done = { added: addedCount, removed: removedCount, alreadyThere, errors, notes, leakCleanupFailed };
             // The dialog stays open to ask, unless it was closed meanwhile
             if (waiting.length > 0 && assigningVrfName === vrfName) {
                 assignSourceChoice = { devices: waiting, ...question, done, toRemove };

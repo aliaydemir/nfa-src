@@ -121,6 +121,23 @@
             padding: 0;
             overflow-x: auto;
         }
+
+        /* A muted label in a section header, and a line of text above a table */
+        .section-tag {
+            font-size: 11px;
+            font-weight: 500;
+            color: #888;
+            border: 1px solid #484848;
+            border-radius: 4px;
+            padding: 2px 8px;
+        }
+
+        .section-note {
+            padding: 10px 16px;
+            color: #888;
+            font-size: 12px;
+            border-bottom: 1px solid #333;
+        }
         
         /* Data Table */
         .data-table {
@@ -151,6 +168,11 @@
         
         .data-table tr.expandable {
             cursor: pointer;
+        }
+
+        /* While the column grid is measured (alignVlanTables) */
+        .data-table.measuring tr.device-list-row {
+            display: none !important;
         }
         
         /* Sortable Headers */
@@ -574,6 +596,19 @@
         </div>
     </div>
     
+    <!-- Host-local VLANs Section: shown while a host defines VLANs of its own (vlan_unique) -->
+    <div class="dashboard-section" id="host-vlans" style="margin-top: 30px; display: none;">
+        <div class="section-header">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M20 13H4c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h16c.55 0 1-.45 1-1v-6c0-.55-.45-1-1-1zM7 19c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zM20 3H4c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h16c.55 0 1-.45 1-1V4c0-.55-.45-1-1-1zM7 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z"/>
+            </svg>
+            Host-local VLANs
+            <span class="section-tag">vlan_unique</span>
+            <span class="section-tag" style="margin-left: auto;" title="These VLANs are edited in the host file (Fabric Editor), not on this page">Read-only</span>
+        </div>
+        <div class="section-content" id="host-vlans-content"></div>
+    </div>
+
     <!-- Port Profiles Section -->
     <div class="dashboard-section" style="margin-top: 30px;">
         <div class="section-header">
@@ -1332,43 +1367,133 @@
             return devices;
         }
         
-        // Read-only table of the host-local VLANs (vlan_unique)
+        // Read-only table of the host-local VLANs (vlan_unique), in a section of
+        // its own under the VLAN profiles. The section is hidden while no host
+        // defines such a VLAN. The table has the columns of the profile table,
+        // in the same order: the vlan_unique group stands where the profile
+        // name is, the device where the devices of a profile are, and the
+        // first and the last column, which hold the expand arrow and the
+        // actions there, are empty.
         function renderHostVlans() {
-            if (!hostVlans.length) return '';
+            const section = document.getElementById('host-vlans');
+            const content = document.getElementById('host-vlans-content');
+            if (!hostVlans.length) {
+                section.style.display = 'none';
+                content.innerHTML = '';
+                return;
+            }
             // One entry per device and VLAN: a VLAN ID that several devices define
             // is several entries, so the IDs are counted next to them
             const vlanCount = hostVlans.length;
             const idCount = new Set(hostVlans.map(hv => String(hv.vlan_id))).size;
             const deviceCount = new Set(hostVlans.map(hv => hv.device)).size;
             let html = `
-                <div id="host-vlans" style="margin-top: 20px;">
-                    <div style="color: #ccc; font-size: 13px; font-weight: 600; margin-bottom: 4px;">Host-local VLANs (vlan_unique)</div>
-                    <div style="color: #888; font-size: 12px; margin-bottom: 8px;">${vlanCount} VLAN ${vlanCount !== 1 ? 'entries' : 'entry'} (${idCount} VLAN ID${idCount !== 1 ? 's' : ''}) on ${deviceCount} device${deviceCount !== 1 ? 's' : ''} ${vlanCount !== 1 ? 'are' : 'is'} defined directly in host_vars (vlan_unique), not through a VLAN profile. ${vlanCount !== 1 ? 'They are' : 'It is'} deployed like profile VLANs but cannot be edited on this page.</div>
-                    <table class="data-table" id="host-vlan-table">
-                        <thead>
-                            <tr><th>ID</th><th>Device</th><th>Group</th><th>VRR VIP</th><th>IP</th><th>VRF</th><th>L2VNI</th><th>Description</th></tr>
-                        </thead>
-                        <tbody>
+                <div class="section-note">${vlanCount} VLAN ${vlanCount !== 1 ? 'entries' : 'entry'} (${idCount} VLAN ID${idCount !== 1 ? 's' : ''}) on ${deviceCount} device${deviceCount !== 1 ? 's' : ''} ${vlanCount !== 1 ? 'are' : 'is'} defined directly in host_vars (vlan_unique), not through a VLAN profile. ${vlanCount !== 1 ? 'They are' : 'It is'} deployed like profile VLANs but cannot be edited on this page.</div>
+                <table class="data-table" id="host-vlan-table">
+                    <colgroup>${'<col>'.repeat(11)}</colgroup>
+                    <thead>
+                        <tr>
+                            <th></th>
+                            <th>Group</th>
+                            <th>ID</th>
+                            <th>VRR VIP</th>
+                            <th>IP</th>
+                            <th>VRF</th>
+                            <th>L2VNI</th>
+                            <th>Leak To</th>
+                            <th>Description</th>
+                            <th>Device</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
             `;
             for (const hv of hostVlans) {
                 const vip = hv.vrr_vip || hv.vrr_vip6 || '';
                 const ip = hv.ip || hv.ip6 || '';
                 // The role renders a vlan_unique SVI only when ip or ip6 is set
                 const vrf = ip ? (hv.vrf || 'default') : 'L2 Only';
+                // A leak is stored for a subnet, whichever VLAN holds it: the
+                // IPv4 subnet of the VIP, else of the address, as for a profile
+                const v4 = hv.vrr_vip || hv.ip || '';
+                const leaks = ip && v4.includes('/') ? leakTargets({ subnet: ipToNetwork(v4), vrf: vrf }) : [];
                 html += `
                     <tr>
+                        <td><span class="expand-icon" style="visibility: hidden;">›</span></td>
+                        <td><span class="vlan-name">${escapeHtml(hv.group)}</span></td>
                         <td>${escapeHtml(hv.vlan_id)}</td>
-                        <td><span class="device-chip" style="display: inline-flex;" data-action="open-device" data-device="${escapeHtml(hv.device)}" title="Open ${escapeHtml(hv.device)} config in Fabric Config">${escapeHtml(hv.device)}</span></td>
-                        <td>${escapeHtml(hv.group)}</td>
                         <td>${vip ? `<span class="badge badge-orange">${escapeHtml(vip)}</span>` : '-'}</td>
                         <td>${ip ? `<span class="badge badge-blue">${escapeHtml(ip)}</span>` : '-'}</td>
                         <td><span class="badge ${getVrfBadgeClass(vrf)}">${escapeHtml(vrf)}</span></td>
                         <td>${hv.l2vni ? escapeHtml(hv.l2vni) : '-'}</td>
+                        <td>${leaks.length ? leaks.map(v => `<span class="badge ${getVrfBadgeClass(v)}">${escapeHtml(v)}</span>`).join(' ') : '-'}</td>
                         <td style="color: #888;">${escapeHtml(hv.description || '-')}</td>
+                        <td><span class="device-chip" style="display: inline-flex;" data-action="open-device" data-device="${escapeHtml(hv.device)}" title="Open ${escapeHtml(hv.device)} config in Fabric Config">${escapeHtml(hv.device)}</span></td>
+                        <td></td>
                     </tr>
                 `;
             }
-            return html + '</tbody></table></div>';
+            content.innerHTML = html + '</tbody></table>';
+            section.style.display = '';
+            watchVlanTables();
+        }
+
+        // The profile table and the host-local table share one column grid, so
+        // that a value stands under the same heading in both. Each column is
+        // as wide as the wider of the two tables needs it (the profile table
+        // has no address in its IP column where the host-local one has), and
+        // what is left of the section goes to the columns in proportion. In a
+        // window too narrow for that grid both tables keep it and their
+        // sections scroll sideways.
+        let vlanTablesObserver = null;
+        let vlanTablesRoom = 0;
+
+        function alignVlanTables() {
+            const tables = [document.getElementById('vlan-table'), document.getElementById('host-vlan-table')];
+            if (!tables[0] || !tables[1]) return;
+            const cols = tables.map(table => [...table.querySelectorAll('col')]);
+            if (!cols[0].length || cols[0].length !== cols[1].length) return;
+            // What each column needs: both tables at the width of their content,
+            // without the expanded rows, which span every column
+            for (const [n, table] of tables.entries()) {
+                cols[n].forEach(col => { col.style.width = ''; });
+                table.style.tableLayout = 'auto';
+                table.style.width = 'auto';
+                table.classList.add('measuring');
+            }
+            const needs = tables.map(table => [...table.querySelectorAll('thead th')].map(th => th.getBoundingClientRect().width));
+            for (const table of tables) {
+                table.style.width = '';
+                table.classList.remove('measuring');
+            }
+            const room = tables[0].parentElement.getBoundingClientRect().width;
+            vlanTablesRoom = room;
+            const widths = needs[0].map((width, n) => Math.ceil(Math.max(width, needs[1][n])));
+            const total = widths.reduce((sum, width) => sum + width, 0);
+            if (!total) return;
+            const scale = Math.max(1, room / total);
+            for (const [n, table] of tables.entries()) {
+                cols[n].forEach((col, c) => { col.style.width = (widths[c] * scale) + 'px'; });
+                table.style.width = total > room ? total + 'px' : '';
+                table.style.tableLayout = 'fixed';
+            }
+        }
+
+        function watchVlanTables() {
+            if (vlanTablesObserver) vlanTablesObserver.disconnect();
+            vlanTablesObserver = null;
+            const area = document.getElementById('content-area');
+            if (!document.getElementById('vlan-table') || !document.getElementById('host-vlan-table')) return;
+            alignVlanTables();
+            // Once more after the column filter has put its buttons into the
+            // header cells, which it does right after the table is in the page
+            setTimeout(alignVlanTables, 0);
+            if (typeof ResizeObserver === 'undefined') return;
+            // A row that expands changes the height only: the grid depends on the width
+            vlanTablesObserver = new ResizeObserver(entries => {
+                if (Math.abs(entries[0].contentRect.width - vlanTablesRoom) >= 1) alignVlanTables();
+            });
+            vlanTablesObserver.observe(area);
         }
         
         // Convert IP/mask to network address
@@ -1419,7 +1544,8 @@
                 : '';
             
             if (vlanNames.length === 0) {
-                document.getElementById('content-area').innerHTML = warnHtml + '<div class="no-data">No VLAN profiles found.</div>' + renderHostVlans();
+                document.getElementById('content-area').innerHTML = warnHtml + '<div class="no-data">No VLAN profiles found.</div>';
+                renderHostVlans();
                 return;
             }
             
@@ -1455,6 +1581,7 @@
 
             let html = warnHtml + `
                 <table class="data-table" id="vlan-table">
+                    <colgroup>${'<col>'.repeat(11)}</colgroup>
                     <thead>
                         <tr>
                             <th style="width: 30px;"></th>
@@ -1550,7 +1677,8 @@
             }
             
             html += '</tbody></table>';
-            document.getElementById('content-area').innerHTML = html + renderHostVlans();
+            document.getElementById('content-area').innerHTML = html;
+            renderHostVlans();
         }
         
         // Toggle device list

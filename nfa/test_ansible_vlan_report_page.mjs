@@ -438,11 +438,14 @@ const HOST_VLANS = [
 ];
 const UNASSIGNED_100 = { vlans: { 100: { description: 'unassigned', l2vni: 100100, vrf: 'other' } } };
 
+// html: the VLAN Profiles table. hostHtml: what the Host-local VLANs section,
+// a section of its own under it, holds; hostShown: whether that section shows
 function report(state) {
     const p = open();
     p.seed({ vlanProfiles: {}, vlanDeviceMap: {}, hostVlans: [], ...state });
     p.run('renderTable()');
-    return { p, html: p.element('content-area').innerHTML };
+    return { p, html: p.element('content-area').innerHTML, hostHtml: p.element('host-vlans-content').innerHTML,
+        hostShown: p.element('host-vlans').style.display !== 'none' };
 }
 // The main row and the expanded row of one profile
 const rowsOf = (html, name) => {
@@ -470,7 +473,7 @@ test('report: getVlanRows gives every VLAN of a profile its own values', () => {
 });
 
 test('report: a multi-VLAN profile row names every VRF and leaves the values to the expanded row', () => {
-    const { html } = report({ vlanProfiles: { TRANSIT: MULTI }, vlanDeviceMap: { TRANSIT: ['edge-1', 'edge-2'] },
+    const { html, hostShown } = report({ vlanProfiles: { TRANSIT: MULTI }, vlanDeviceMap: { TRANSIT: ['edge-1', 'edge-2'] },
         leakedSubnets: { '192.0.2.8/29': { target_vrf: 'amber', route_map: 'IMPORT_X' } } });
     const { main, expanded } = rowsOf(html, 'TRANSIT');
     for (const vrf of ['default', 'core', 'amber']) assert.ok(main.includes(`>${vrf}</span>`), vrf);
@@ -486,7 +489,7 @@ test('report: a multi-VLAN profile row names every VRF and leaves the values to 
     assert.ok(expanded.includes('data-device="edge-1"') && expanded.includes('data-device="edge-2"'));
     // the device chips (with their remove buttons) come before the per-VLAN lines
     assert.ok(expanded.indexOf('data-device="edge-2"') < expanded.indexOf('<span class="vlan-name">VLAN 2001</span>'));
-    assert.ok(!html.includes('id="host-vlans"'));
+    assert.ok(!hostShown);
 });
 
 test('report: an L2-only range profile gets no per-VLAN lines', () => {
@@ -519,12 +522,41 @@ test('report: a single-VLAN profile row shows its own values', () => {
 });
 
 test('report: host-local VLANs are listed and flagged on the profile with the same ID', () => {
-    const { p, html } = report({ vlanProfiles: { VLAN_100: UNASSIGNED_100 }, vlanDeviceMap: { VLAN_100: [] },
-        hostVlans: HOST_VLANS });
+    const { p, html, hostHtml, hostShown } = report({ vlanProfiles: { VLAN_100: UNASSIGNED_100 },
+        vlanDeviceMap: { VLAN_100: [] }, hostVlans: HOST_VLANS });
     const { main } = rowsOf(html, 'VLAN_100');
     assert.ok(main.includes('title="Defined in vlan_unique on: leaf-a, leaf-b">+ host-local on 2 devices</div>'));
-    const block = html.slice(html.indexOf('<div id="host-vlans"'));
-    assert.ok(block.includes('Host-local VLANs (vlan_unique)'));
+    // The section has the header bar the other sections have, and the table
+    // is not part of the VLAN Profiles section
+    const section = page.slice(page.indexOf('<div class="dashboard-section" id="host-vlans"'), page.indexOf('<!-- Port Profiles Section -->'));
+    assert.match(section, /<div class="section-header">\s*<svg [\s\S]*?<\/svg>\s*Host-local VLANs\s*<span class="section-tag">vlan_unique<\/span>/);
+    assert.ok(section.includes('<div class="section-content" id="host-vlans-content"></div>'));
+    assert.ok(page.indexOf('id="content-area"') < page.indexOf('id="host-vlans"'));
+    assert.ok(hostShown && !html.includes('host-vlan-table'));
+    const block = hostHtml;
+    assert.ok(block.startsWith('\n                <div class="section-note">2 VLAN entries'));
+    // The table has the columns of the profile table, in the same order. The
+    // vlan_unique group stands where the profile name is and the device where
+    // the devices of a profile are; the columns of the expand arrow and of
+    // the actions are empty.
+    const heads = table => [...table.slice(table.indexOf('<thead>'), table.indexOf('</thead>'))
+        .matchAll(/<th\b[^>]*>([^<]*)/g)].map(m => m[1].trim());
+    const profileHeads = heads(html), hostHeads = heads(block);
+    assert.deepEqual(profileHeads, ['', 'VLAN Profile', 'ID', 'VRR VIP', 'IP', 'VRF', 'L2VNI', 'Leak To', 'Description',
+        'Devices', 'Actions']);
+    assert.deepEqual(hostHeads, ['', 'Group', 'ID', 'VRR VIP', 'IP', 'VRF', 'L2VNI', 'Leak To', 'Description',
+        'Device', '']);
+    assert.deepEqual(hostHeads.slice(2, 9), profileHeads.slice(2, 9));
+    // one <col> per column: the page gives them the widths of the profile table
+    assert.ok(block.includes('<colgroup>' + '<col>'.repeat(11) + '</colgroup>'));
+    const cells = block.slice(block.indexOf('<tbody>')).split('<tr>')[1].split('<td').slice(1);
+    assert.equal(cells.length, 11);
+    // the first column holds a hidden arrow where the profile table has its expand arrow
+    assert.ok(cells[0].includes('<span class="expand-icon" style="visibility: hidden;">›</span>'));
+    assert.ok(cells[1].includes('<span class="vlan-name">inband</span>'));
+    assert.ok(cells[2].startsWith('>100</td>'));
+    assert.ok(cells[9].includes('data-action="open-device" data-device="leaf-a"'));
+    assert.ok(cells[10].startsWith('></td>'));
     // VLAN 100 on two devices is two entries of one VLAN ID
     assert.ok(block.includes('2 VLAN entries (1 VLAN ID) on 2 devices are defined directly in host_vars (vlan_unique), ' +
         'not through a VLAN profile. They are deployed like profile VLANs but cannot be edited on this page.'));
@@ -542,18 +574,44 @@ test('report: host-local VLANs are listed and flagged on the profile with the sa
 });
 
 test('report: host-local VLANs are shown when there is no VLAN profile', () => {
-    const { html } = report({ hostVlans: HOST_VLANS.slice(0, 1) });
-    assert.ok(html.indexOf('No VLAN profiles found.') < html.indexOf('<div id="host-vlans"'));
-    assert.ok(html.includes('1 VLAN entry (1 VLAN ID) on 1 device is defined directly in host_vars (vlan_unique), ' +
+    const { html, hostHtml, hostShown } = report({ hostVlans: HOST_VLANS.slice(0, 1) });
+    assert.ok(html.includes('No VLAN profiles found.') && hostShown);
+    assert.ok(hostHtml.includes('1 VLAN entry (1 VLAN ID) on 1 device is defined directly in host_vars (vlan_unique), ' +
         'not through a VLAN profile. It is deployed like profile VLANs but cannot be edited on this page.'));
-    assert.ok(!report({}).html.includes('host-vlans'));
+    // No host-local VLAN: the section is hidden and empty
+    const none = report({});
+    assert.ok(!none.hostShown && none.hostHtml === '' && !none.html.includes('host-vlan'));
+    // and it empties again when the last one is gone
+    const p = open();
+    p.seed({ vlanProfiles: {}, vlanDeviceMap: {}, hostVlans: HOST_VLANS });
+    p.run('renderTable()');
+    assert.equal(p.element('host-vlans').style.display, '');
+    p.seed({ hostVlans: [] });
+    p.run('renderTable()');
+    assert.equal(p.element('host-vlans').style.display, 'none');
+    assert.equal(p.element('host-vlans-content').innerHTML, '');
+});
+
+test('report: a host-local VLAN shows the leak of its subnet like a profile VLAN', () => {
+    const leaked = { '198.51.100.0/24': { target_vrf: 'amber', route_map: 'IMPORT_X' } };
+    const withLeak = report({ hostVlans: HOST_VLANS, leakedSubnets: leaked }).hostHtml;
+    const cell = row => row.split('<td').slice(1)[7];
+    const rows = withLeak.slice(withLeak.indexOf('<tbody>')).split('<tr>').slice(1);
+    assert.equal(rows.length, HOST_VLANS.length);
+    for (const row of rows) assert.match(cell(row), /^><span class="badge [a-z-]+">amber<\/span><\/td>/);
+    // no leak for the subnet, and no leak for a VLAN without an address
+    const none = report({ hostVlans: HOST_VLANS }).hostHtml;
+    for (const row of none.slice(none.indexOf('<tbody>')).split('<tr>').slice(1)) assert.ok(cell(row).startsWith('>-</td>'));
+    const l2 = report({ hostVlans: [{ device: 'leaf-a', group: 'g', vlan_id: '51', l2vni: 100051 }],
+        leakedSubnets: leaked }).hostHtml;
+    assert.ok(cell(l2.slice(l2.indexOf('<tbody>')).split('<tr>')[1]).startsWith('>-</td>'));
 });
 
 test('report: the VRF of a host-local VLAN follows what the role renders', () => {
     const v6 = { device: 'leaf-a', group: 'g', vlan_id: '50', ip6: 'fd00:50::2/64', vrr_vip6: 'fd00:50::1/64' };
     const l2 = { device: 'leaf-a', group: 'g', vlan_id: '51', vrf: 'core', l2vni: 100051 };
     const escaped = { device: 'leaf-<a>', group: 'g', vlan_id: '52', description: '<b>x</b>' };
-    const { html } = report({ hostVlans: [v6, l2, escaped] });
+    const html = report({ hostVlans: [v6, l2, escaped] }).hostHtml;
     assert.ok(html.includes('3 VLAN entries (3 VLAN IDs) on 2 devices are defined directly in host_vars'));
     const rows = html.slice(html.indexOf('<tbody>')).split('<tr>').slice(1);
     // an SVI without a vrf key is in the default VRF

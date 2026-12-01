@@ -180,6 +180,16 @@ server {
             add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0";
             add_header Pragma "no-cache";
             add_header Expires "Thu, 01 Jan 1970 00:00:00 GMT";
+            # The pages ask for this marker again and again to learn whether a
+            # collection is running or its results are stale. While there is
+            # none the answer is 404, which is how they read "current": no
+            # error, and not worth a line per request in either log. The
+            # session check, the error page and the headers come from the
+            # location around this one.
+            location = /monitor-results/.nfa-stale {
+                log_not_found off;
+                access_log off;
+            }
             location ~ \.(?:sh|pyc?)$ {
                 return 404;
             }

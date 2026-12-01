@@ -249,6 +249,32 @@ class SessionGatedDirectoryTests(SiteFile):
             directive(self.chain("/monitor-results/bgp-analysis.html"), "add_header"),
         )
 
+    def test_the_stale_marker_is_asked_for_without_a_log_line(self):
+        # The pages poll the marker; 404 means the results are current. That
+        # filled the error log (one "open() failed" per request) and the
+        # access log. Only the logging changes: the session check, the login
+        # page and the headers still come from the tree.
+        uri = "/monitor-results/.nfa-stale"
+        chain = self.chain(uri)
+        self.assertEqual(chain[-1].header, "location = " + uri)
+        self.assertEqual(chain[-1].statements, ["log_not_found off", "access_log off"])
+        self.assertEqual(chain[-1].blocks, [])
+        self.assertTrue(self.gated(uri))
+        self.assertEqual(directive(chain, "error_page"), "401 /login.html")
+        self.assertIn("no-store", directive(chain, "add_header"))
+        # Declared inside the gated tree, not next to it
+        self.assertEqual(chain[0].header, "location ^~ /monitor-results/")
+        # and only for that file
+        for other in ("/monitor-results/.nfa-current.json", "/monitor-results/.nfa-stale.tmp.x",
+                      "/monitor-results/bgp-analysis.html", "/configs/.nfa-stale"):
+            with self.subTest(uri=other):
+                self.assertIsNone(directive(self.chain(other), "log_not_found"))
+                self.assertIsNone(directive(self.chain(other), "access_log"))
+        # The pages read "no marker" from the status, so the file is not
+        # replaced by an answer of its own
+        self.assertIsNone(directive(chain, "return"))
+        self.assertIsNone(directive(chain, "try_files"))
+
     def test_an_unauthenticated_request_gets_the_login_page_with_401(self):
         for prefix in GATED_PREFIXES:
             with self.subTest(prefix=prefix):

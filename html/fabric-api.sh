@@ -4726,7 +4726,12 @@ try:
     # takes the tags Ansible adds (!vault).
     import io
     _out = io.StringIO()
-    yaml.dump(config, _out)
+    try:
+        yaml.dump(config, _out)
+    except _nfa_yaml11().UnreadableYaml as _yexc:
+        # The read-back of the dump itself, by the parser Ansible reads with
+        print(json.dumps({'success': False, 'error': f'BGP profile {original_name} was not saved: the result would not be valid YAML (line {_yexc.line or "?"}). bgp_profiles.yaml is unchanged; make this change in the file itself (Fabric Editor).'}))
+        sys.exit(0)
     try:
         YAML().load(_out.getvalue())
     except Exception as _yexc:
@@ -4903,7 +4908,12 @@ try:
     # it for every host, so one unreadable line stops generate and deploy
     import io
     _out = io.StringIO()
-    yaml.dump(config, _out)
+    try:
+        yaml.dump(config, _out)
+    except _nfa_yaml11().UnreadableYaml as _yexc:
+        # The read-back of the dump itself, by the parser Ansible reads with
+        print(json.dumps({'success': False, 'error': f'BGP profile {profile_name} was not deleted: the result would not be valid YAML (line {_yexc.line or "?"}). bgp_profiles.yaml is unchanged; remove the profile in the file itself (Fabric Editor).'}))
+        sys.exit(0)
     try:
         YAML().load(_out.getvalue())
     except Exception as _yexc:

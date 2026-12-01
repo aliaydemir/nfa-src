@@ -51,6 +51,23 @@ _SOURCE_TEXT = "_nfa_source_text"
 _SOURCE_CRLF = "_nfa_source_crlf"
 # What ruamel holds of the %YAML and %TAG directives of a document
 _DIRECTIVES = "_nfa_directives"
+# The name of the file a document was read from
+_SOURCE_NAME = "_nfa_source_name"
+
+
+class UnreadableYaml(ValueError):
+    """What was generated for a file is not YAML for the parser Ansible reads with.
+
+    reason and line come from that parser; name is the file, when it is known.
+    """
+
+    def __init__(self, reason, line=None, name=None):
+        self.reason, self.line, self.name = reason, line, name
+        where = name or "the file"
+        super().__init__(
+            f"Refusing to write {where}: the YAML generated for it cannot be read back ({reason}). "
+            "Nothing was changed. The usual cause is a comment or blank line directly under a key "
+            f"whose last entry this change removes: move or remove it in {where} and retry.")
 
 
 def yaml11_retyped(value):
@@ -197,6 +214,12 @@ def yaml11_guard(yaml):
     A plain y or n of a %YAML 1.1 document is read as the text it is for
     PyYAML (see _pyyaml_booleans), and so written back as it stands.
 
+    What a dump writes is read back first, by the parser Ansible reads with.
+    ruamel writes some documents in a way that no parser reads (an emptied
+    block below a comment, at column 0 on ruamel 0.17), and half of the
+    writers put the text straight into the file: text that is refused raises
+    UnreadableYaml before the first byte reaches the stream.
+
     A plain yes/no/on/off or base-60 scalar is text for ruamel in a file
     without a directive and a boolean or a number in one with %YAML 1.1. One
     that a writer copies from the first kind of file into the second (Assign
@@ -338,6 +361,8 @@ def yaml11_guard(yaml):
         if places:
             # Kept on the document, so they are dropped together with it
             kept.append((_YAML11_KEYS, places))
+        if isinstance(getattr(stream, "name", None), str):
+            kept.append((_SOURCE_NAME, os.path.basename(stream.name)))
         if isinstance(text, str):
             kept.append((_SOURCE_TEXT, text))
             # A text stream hands \r\n over as \n and tells which it read
@@ -382,10 +407,22 @@ def yaml11_guard(yaml):
                     unchanged = text == untouched.getvalue()
                 except Exception:
                     unchanged = False
+            laid_out = text
             if unchanged:
                 text = source
                 if getattr(data, _SOURCE_CRLF, False):
                     text = text.replace("\n", "\r\n")
+            problem = _parse_problem(text)
+            if problem is not None and unchanged:
+                # The text of an unchanged document is its file as it is, and
+                # ruamel reads some files that the parser of Ansible does not
+                # (a NEL character inside a value). Such a file is written
+                # the way ruamel lays it out, as every document is that
+                # changed.
+                text = laid_out
+                problem = _parse_problem(text)
+            if problem is not None:
+                raise UnreadableYaml(problem[0], problem[1], getattr(data, _SOURCE_NAME, None))
         finally:
             use(held)
         try:
@@ -519,61 +556,49 @@ def recover(root):
     _sync_dir(root)
 
 
-def _require_loadable(text, destination):
-    """Refuse a document that YAML readers cannot read back.
+def _parse_problem(text):
+    """Why the parser Ansible reads with refuses text, as (reason, line), or None.
 
-    ruamel writes an emptied mapping or list that still carries a comment as
-    {} / [] at column 0. Only the syntax is checked, with the parser Ansible
-    reads with: nothing is constructed, so a tagged scalar (!vault) needs no
-    constructor, and the check itself costs no round-trip load.
+    Only the syntax is checked: nothing is constructed, so a tagged scalar
+    (!vault) needs no constructor, and the check costs no round-trip load.
     """
     import yaml
     try:
         for _ in yaml.parse(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
             pass
     except Exception as exc:
-        reason = getattr(exc, "problem", None) or type(exc).__name__
-        name = os.path.basename(str(destination))
-        raise ValueError(
-            f"Refusing to write {name}: the YAML generated for it cannot be read back ({reason}). "
-            "Nothing was changed. The usual cause is a comment or blank line directly under a key "
-            f"whose last entry this change removes: move or remove it in {name} and retry."
-        ) from exc
+        mark = getattr(exc, "problem_mark", None)
+        return (getattr(exc, "problem", None) or type(exc).__name__,
+                mark.line + 1 if mark is not None else None)
+    return None
 
 
-def _laid_out(yaml, data):
-    """data as ruamel lays it out, also when it is unchanged."""
-    source = getattr(data, _SOURCE_TEXT)
-    delattr(data, _SOURCE_TEXT)
-    try:
-        stream = io.StringIO()
-        yaml.dump(data, stream)
-        return stream.getvalue()
-    finally:
-        setattr(data, _SOURCE_TEXT, source)
+def _require_loadable(text, destination):
+    """Refuse a document that YAML readers cannot read back.
+
+    ruamel writes an emptied mapping or list that still carries a comment as
+    {} / [] at column 0.
+    """
+    problem = _parse_problem(text)
+    if problem is not None:
+        raise UnreadableYaml(problem[0], problem[1], os.path.basename(str(destination)))
 
 
 def atomic_write_many(yaml, writes, root):
     serialized = []
+    # A guarded instance reads back what it dumps
+    guarded = getattr(yaml, "_nfa_yaml11_guarded", False)
     for data, destination in writes:
         stream = io.StringIO()
-        yaml.dump(data, stream)
-        text = stream.getvalue()
         # Every document is checked before the first file is staged
         try:
-            _require_loadable(text, destination)
-        except ValueError:
-            # The text of an unchanged document is its file as it is, and
-            # ruamel reads some files that the parser of Ansible does not
-            # (a NEL character inside a value). Such a file is written the
-            # way ruamel lays it out, as every document is that changed.
-            # What ruamel itself generated stays refused.
-            source = getattr(data, _SOURCE_TEXT, None)
-            if source is None or text.replace("\r\n", "\n") != source:
-                raise
-            text = _laid_out(yaml, data)
-            _require_loadable(text, destination)
-        serialized.append((text.encode("utf-8"), destination))
+            yaml.dump(data, stream)
+        except UnreadableYaml as exc:
+            # Named after the file it is meant for: a new document has none yet
+            raise UnreadableYaml(exc.reason, exc.line, os.path.basename(str(destination))) from exc
+        if not guarded:
+            _require_loadable(stream.getvalue(), destination)
+        serialized.append((stream.getvalue().encode("utf-8"), destination))
     atomic_write_bytes(serialized, root)
 
 

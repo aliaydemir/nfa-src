@@ -25,6 +25,8 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 import mlag_analysis  # noqa: E402
 import process_evpn_mh_data as evpn_mh  # noqa: E402
+# Imported as a module: its test classes would run a second time here
+import test_evpn_mh_analyzer as mh_fixture  # noqa: E402
 
 MONITOR = (SCRIPT_DIR / "monitor.sh").read_text(encoding="utf-8")
 
@@ -329,6 +331,20 @@ class EsBondRateTest(unittest.TestCase):
         item = self.attachment(self.links(), bonds(bond1=(0, bonding_file(rate="fast", members=(("swp1", 0),)))))
         self.assertEqual(item["lacp_rate"], "fast")
         self.assertEqual(self.attachment(self.links())["lacp_rate"], "")
+
+    def test_row_shows_the_rate_next_to_the_state(self):
+        self.assertEqual(evpn_mh._lacp_text({"lacp": "Synced", "lacp_rate": "slow"}), "Synced (slow)")
+        self.assertEqual(evpn_mh._lacp_text({"lacp": "Down"}), "Down")
+        self.assertEqual(evpn_mh._lacp_text({}), "—")
+        snapshots = {"leaf-06": mh_fixture.snapshot("leaf-06", df=True),
+                     "leaf-08": mh_fixture.snapshot("leaf-08", df=False)}
+        for host, rate in (("leaf-06", "slow"), ("leaf-08", "fast")):
+            snapshots[host]["links"][0]["linkinfo"]["info_data"]["ad_lacp_rate"] = rate
+        page = evpn_mh.render_report(evpn_mh.correlate_snapshots(snapshots), coverage_status="current",
+                                     coverage_failures={}, generated_at=datetime(2026, 12, 1, tzinfo=timezone.utc))
+        self.assertIn('<td class="cell-lacp">Synced (slow) / Synced (fast)</td>', page)
+        # and when the page turns the row around for the selected device
+        self.assertIn("const lacp=item=>(item.lacp||'—')+(item.lacp_rate?' ('+item.lacp_rate+')':'');", page)
 
     def test_panel_has_the_rate(self):
         page = evpn_mh.render_report([], coverage_status="current", coverage_failures={},

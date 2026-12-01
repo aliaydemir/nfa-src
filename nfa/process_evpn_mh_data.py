@@ -576,6 +576,13 @@ def _df_text(item: Mapping[str, Any]) -> str:
     return "—"
 
 
+def _lacp_text(item: Mapping[str, Any]) -> str:
+    """The LACP state of a bond with its rate: Synced (slow)."""
+    state = str(item.get("lacp") or "—")
+    rate = str(item.get("lacp_rate") or "")
+    return f"{state} ({rate})" if rate else state
+
+
 def _row_html(row: Mapping[str, Any]) -> str:
     first, second = _display_values(row["attachments"])
     endpoint = first.get("description") or second.get("description") or "—"
@@ -612,7 +619,7 @@ def _row_html(row: Mapping[str, Any]) -> str:
   <td><code>{_h(row['esi'])}</code></td>
   <td title="{_h(endpoint)}">{_h(endpoint)}</td>
   <td class="cell-df">{_h(_df_text(first))} / {_h(_df_text(second))}</td>
-  <td class="cell-lacp">{_h(first.get('lacp', '—'))} / {_h(second.get('lacp', '—'))}</td>
+  <td class="cell-lacp">{_h(_lacp_text(first))} / {_h(_lacp_text(second))}</td>
   <td>{_h(vni_text)}</td>
   <td><span class="status-badge badge-{_h(status)}">{_h(status.replace('_', ' ').upper())}</span></td>
 </tr>"""
@@ -942,7 +949,8 @@ function orientRow(row){{
   setCell(row.querySelector('.cell-local-bond'),a.bond,'interfaces');
   setCell(row.querySelector('.cell-peer-bond'),b.bond,'interfaces');
   setCell(row.querySelector('.cell-df'),`${{a.df?'DF '+a.df_preference:(a.non_df?'non-DF '+a.df_preference:'—')}} / ${{b.df?'DF '+b.df_preference:(b.non_df?'non-DF '+b.df_preference:'—')}}`);
-  setCell(row.querySelector('.cell-lacp'),`${{a.lacp||'—'}} / ${{b.lacp||'—'}}`);
+  const lacp=item=>(item.lacp||'—')+(item.lacp_rate?' ('+item.lacp_rate+')':'');
+  setCell(row.querySelector('.cell-lacp'),`${{lacp(a)}} / ${{lacp(b)}}`);
 }}
 function visibleByLifecycle(row){{return !row.classList.contains('nfa-lifecycle-hidden');}}
 function filterRows(){{

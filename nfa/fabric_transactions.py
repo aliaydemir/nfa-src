@@ -393,10 +393,8 @@ def _require_loadable(text, destination):
 
 
 def _laid_out(yaml, data):
-    """data as ruamel lays it out, also when it is unchanged; None without a kept text."""
-    source = getattr(data, _SOURCE_TEXT, None)
-    if source is None:
-        return None
+    """data as ruamel lays it out, also when it is unchanged."""
+    source = getattr(data, _SOURCE_TEXT)
     delattr(data, _SOURCE_TEXT)
     try:
         stream = io.StringIO()
@@ -418,11 +416,13 @@ def atomic_write_many(yaml, writes, root):
         except ValueError:
             # The text of an unchanged document is its file as it is, and
             # ruamel reads some files that the parser of Ansible does not
-            # (a tab in a flow list). Such a file is written the way ruamel
-            # lays it out, as every document is that changed.
-            text = _laid_out(yaml, data)
-            if text is None:
+            # (a NEL character inside a value). Such a file is written the
+            # way ruamel lays it out, as every document is that changed.
+            # What ruamel itself generated stays refused.
+            source = getattr(data, _SOURCE_TEXT, None)
+            if source is None or text.replace("\r\n", "\n") != source:
                 raise
+            text = _laid_out(yaml, data)
             _require_loadable(text, destination)
         serialized.append((text.encode("utf-8"), destination))
     atomic_write_bytes(serialized, root)

@@ -519,8 +519,11 @@ class CreateWithoutVlanTest(L3vniVlanTestBase):
                     self.assertEqual(host["vxlan_int"], {})
                     self.assertEqual(host["after"], 1)
                     self.assertIn("green", host["vrfs"])
-                    if "comment" in block:
+                    if name != "no comment":
                         self.assertIn("# L3VNI VLAN pins of this leaf", path.read_text())
+                    # The empty mapping stands next to its key: ruamel 0.17
+                    # writes one that is left below its comment at column 0
+                    self.assertIn("\nvxlan_int: {}", path.read_text())
 
 
 if __name__ == "__main__":

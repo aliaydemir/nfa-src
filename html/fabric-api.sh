@@ -1076,10 +1076,12 @@ def _pin_l3vni_vlan(_host_data, _group, _vrf_name, _vlan, _or_else=", or create 
                 _host_map.pop(_vrf_name, None)
                 if not len(_host_map):
                     # ruamel writes an emptied block mapping as {} on a line
-                    # of its own behind the comments it carried, and that
-                    # file does not parse. A plain empty mapping is written
-                    # next to the key and still hides the group mapping.
-                    _host_data["vxlan_int"] = {}
+                    # of its own behind the comments it carried: ruamel 0.17
+                    # at column 0, and that file does not parse. _yaml_keep
+                    # writes a plain empty mapping next to the key, which
+                    # still hides the group mapping, with those comment
+                    # lines behind it.
+                    _yaml_keep(_host_data, "vxlan_int", [])
             return None
         _what = "VLAN {} of the group vxlan_int mapping".format(_vlan)
     if not hasattr(_host_map, "items"):
@@ -1515,14 +1517,24 @@ def _yaml_keep(_parent, _pkey, _left, _drop_empty=False):
             _rest = _yaml_tail_take(_parent, _pkey)
         except Exception:
             pass
+        # ruamel 0.17 holds the lines above the first entry of a list that
+        # starts at the column of its key on that entry, not on the key
+        _lead = []
+        try:
+            _first = _coll.ca.items.get(0 if isinstance(_coll, list) else next(iter(_coll)))
+            _lead = list((_first[1] if _first else None) or [])
+        except Exception:
+            pass
         _parent[_pkey] = [] if isinstance(_coll, list) else {}
         try:
             _toks = _parent.ca.items.get(_pkey)
-            _inner = (_toks[3] if _toks else None) or []
+            _inner = list((_toks[3] if _toks else None) or [])
             if _inner:
                 # Taken off the key first, so that a failure below loses the
                 # lines but still leaves a file that parses
                 _toks[3] = None
+            _inner += [_t for _t in _lead if not any(_t is _i for _i in _inner)]
+            if _inner:
                 _rest = "".join(" " * _t.start_mark.column + _t.value for _t in _inner) + _rest
         except Exception:
             pass
@@ -4673,6 +4685,12 @@ try:
             # stay in the file (_drop_key).
             if _gone and len(set(_gone)) == len(existing_pg) and len(profile_entry) > 1:
                 _drop_key(profile_entry, 'peer_groups')
+            elif _gone and len(set(_gone)) == len(existing_pg):
+                # The only key of the profile: _yaml_keep writes the empty
+                # mapping next to it, with the comment lines that stood above
+                # the first group behind it. ruamel 0.17 writes the emptied
+                # block itself at column 0.
+                _yaml_keep(profile_entry, 'peer_groups', [])
             else:
                 for pg_name in _gone:
                     _drop_key(existing_pg, pg_name)

@@ -114,6 +114,10 @@ class RemovePeerGroupTest(unittest.TestCase):
                 after = self.profiles()
                 self.assertFalse(after[name].get("peer_groups"))
                 self.assertNotIn("\n{}", self.file.read_text())
+                if not before[name].keys() - {"peer_groups"}:
+                    # The only key stays, with the empty mapping next to it:
+                    # ruamel 0.17 writes one left below a comment at column 0
+                    self.assertIn("    peer_groups: {}", self.file.read_text())
                 # The rest of the profile and every other profile are as they
                 # were. A profile with nothing else keeps the key, empty.
                 del before[name]["peer_groups"]

@@ -171,21 +171,23 @@ class LineEndsTest(Project):
         self.assertEqual(self.ports.read_bytes(), data)
 
 
-# ruamel reads a tab inside a flow list, the parser Ansible reads with does not
-TAB_IN_FLOW = "h_name:   leaf-a1\nnote_ports: [swp1,\tswp2]\n"
+# ruamel reads a NEL (U+0085, pasted from a document) inside a plain value as
+# a line break and folds it; the parser Ansible reads with refuses the file
+ONLY_RUAMEL = "h_name:   leaf-a1\nnote: a\u0085b\n"
 
 
 class FileOnlyRuamelReadsTest(Project):
     def setUp(self):
         super().setUp()
         self.host = self.root / "inventory" / "host_vars" / "sw01.yaml"
-        self.host.write_text(TAB_IN_FLOW)
+        self.host.write_text(ONLY_RUAMEL, encoding="utf-8")
         with self.assertRaises(pyyaml.YAMLError):
-            pyyaml.safe_load(TAB_IN_FLOW)
+            for _ in pyyaml.parse(ONLY_RUAMEL, Loader=getattr(pyyaml, "CSafeLoader", pyyaml.SafeLoader)):
+                pass
 
     def write(self, change):
         yaml = guarded()
-        with open(self.host) as handle:
+        with open(self.host, encoding="utf-8") as handle:
             document = yaml.load(handle)
         if change:
             document["h_name"] = "leaf-a2"
@@ -195,17 +197,17 @@ class FileOnlyRuamelReadsTest(Project):
     def test_untouched_save_is_not_refused(self):
         # As before the text of an unchanged document was kept: the file is
         # written the way ruamel lays it out, which Ansible reads
-        self.assertEqual(self.write(False), {"h_name": "leaf-a1", "note_ports": ["swp1", "swp2"]})
+        self.assertEqual(self.write(False), {"h_name": "leaf-a1", "note": "a b"})
 
     def test_real_edit_is_written(self):
-        self.assertEqual(self.write(True), {"h_name": "leaf-a2", "note_ports": ["swp1", "swp2"]})
+        self.assertEqual(self.write(True), {"h_name": "leaf-a2", "note": "a b"})
 
     def test_document_keeps_its_text_for_the_next_dump(self):
         yaml = guarded()
-        with open(self.host) as handle:
+        with open(self.host, encoding="utf-8") as handle:
             document = yaml.load(handle)
         tx.atomic_write_many(yaml, [(document, self.host)], self.root)
-        self.assertEqual(getattr(document, "_nfa_source_text"), TAB_IN_FLOW)
+        self.assertEqual(getattr(document, "_nfa_source_text"), ONLY_RUAMEL)
 
     def test_output_no_reader_takes_is_still_refused(self):
         # An emptied mapping that keeps a comment: ruamel writes {} at column 0

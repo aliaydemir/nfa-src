@@ -487,3 +487,62 @@ test('delete: a leak answer of an older server (one target only) is still named'
     await p.run('confirmDeleteVlan("V4")');
     assert.match(p.element('delete-vlan-leak-note').textContent, /is leaked to blue \(prefix-list IMPORT_X\)/);
 });
+
+// ---- port profiles that create-vlan reused and delete-vlan kept ---------------
+
+test('create: a port profile that already existed is not announced as created', async () => {
+    const create = async reply => {
+        const p = open({ 'create-vlan': { success: true, vlan_profile: 'VLAN_330', port_profile: 'ACCESS_VLAN_330', ...reply } });
+        p.seed({ selectedDevice: 'leaf1' });
+        p.set('vlan-description', { value: 'test' });
+        p.set('vlan-id', { value: '330' });
+        await p.run('createVlan()');
+        await settle();
+        return p.modal().html;
+    };
+    assert.ok((await create({ port_profile_created: false }))
+        .includes('<p><strong>Port Profile:</strong> ACCESS_VLAN_330 (already existed, left as it is)</p>'));
+    assert.ok((await create({ port_profile_created: true })).includes('<p><strong>Port Profile:</strong> ACCESS_VLAN_330</p>'));
+    // the answer of a server that does not say
+    assert.ok((await create({})).includes('<p><strong>Port Profile:</strong> ACCESS_VLAN_330</p>'));
+});
+
+test('delete: a port profile that was kept is named with the reason', async () => {
+    const p = open({ 'get-vlan-report': { success: true, vlan_device_map: {} }, 'delete-vlan': { success: true,
+        port_profile_deleted: false, port_profiles_kept: [{ profile: 'ACCESS_VLAN_<610>', reason: 'still used by 2 port(s) <x>' }] } });
+    p.seed({ vlanProfiles: { V4: flat(610, VRR_VLAN, true) }, leakedSubnets: {} });
+    await p.run('confirmDeleteVlan("V4")');
+    await p.run('deleteVlan()');
+    await settle();
+    const html = p.modal().html;
+    assert.ok(html.includes('<p style="color: #ffb74d;">Port profile ACCESS_VLAN_&lt;610&gt; was kept: ' +
+        'still used by 2 port(s) &lt;x&gt;.</p>'), html);
+    assert.ok(html.includes('can be deleted in VLAN Report under Port Profiles.'), html);
+    assert.ok(!html.includes('Port profile also removed'), html);
+});
+
+test('delete: without a kept port profile the result reads as before', async () => {
+    const p = open({ 'get-vlan-report': { success: true, vlan_device_map: {} }, 'delete-vlan': { success: true,
+        port_profile_deleted: true, port_profile: 'ACCESS_VLAN_610' } });
+    p.seed({ vlanProfiles: { V4: flat(610, VRR_VLAN, true) }, leakedSubnets: {} });
+    await p.run('confirmDeleteVlan("V4")');
+    await p.run('deleteVlan()');
+    await settle();
+    assert.ok(p.modal().html.includes('<p>Port profile also removed: ACCESS_VLAN_610</p>'));
+    assert.ok(!p.modal().html.includes('was kept'));
+});
+
+test('edit: the ip a VRR VLAN keeps next to its VRR addresses is named, and only there', async () => {
+    const withIp = { description: 'gpu', l2vni: 100120, ip: '10.15.120.251/24', vrr_vip: '10.15.120.254/24', vrf: 'blue' };
+    const p = editDialog({ BOTH: { ...flat(120, withIp, true), ip: '10.15.120.251/24' }, V4: flat(610, VRR_VLAN, true),
+        L2: flat(602, L2_VLAN, false) });
+    await p.run('editVlan("BOTH")');
+    const hint = p.element('edit-vlan-kept-ip-hint');
+    assert.equal(hint.style.display, 'block');
+    assert.match(hint.textContent, /^This VLAN also has ip 10\.15\.120\.251\/24, .* keeps it as it is; a VRR VIP outside its subnet is refused\./);
+    for (const name of ['V4', 'L2']) {
+        await p.run(`editVlan("${name}")`);
+        assert.equal(hint.style.display, 'none', name);
+        assert.equal(hint.textContent, '', name);
+    }
+});

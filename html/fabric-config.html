@@ -3443,6 +3443,8 @@
             document.getElementById('edit-vlan-vrr-enabled').checked = false;
             document.getElementById('edit-vrr-fields').classList.remove('visible');
             document.getElementById('edit-single-ip-field').style.display = 'block';
+            document.getElementById('edit-vlan-kept-ip-hint').style.display = 'none';
+            document.getElementById('edit-vlan-kept-ip-hint').textContent = '';
             
             if (hasSvi) {
                 document.getElementById('edit-svi-fields').classList.add('visible');
@@ -3450,6 +3452,14 @@
                 
                 const hasVrr = vp.vrr_vip || vp.even_ip || vp.odd_ip;
                 document.getElementById('edit-vlan-vrr-enabled').checked = hasVrr;
+                // A VRR VLAN can hold an ip as well, which no field shows:
+                // update-vlan keeps it, and the dialog says that it is there
+                const keptIp = (hasVrr && rawVlan.ip) ? String(rawVlan.ip) : '';
+                const keptIpHint = document.getElementById('edit-vlan-kept-ip-hint');
+                keptIpHint.style.display = keptIp ? 'block' : 'none';
+                keptIpHint.textContent = keptIp
+                    ? `This VLAN also has ip ${keptIp}, the address of a switch outside an MLAG / EVPN-MH pair. This form cannot edit it and keeps it as it is; a VRR VIP outside its subnet is refused. Change it in inventory/group_vars/all/vlan_profiles.yaml.`
+                    : '';
                 
                 if (hasVrr) {
                     document.getElementById('edit-vrr-fields').classList.add('visible');
@@ -3969,6 +3979,12 @@
                         `<div style="color: #ccc;">` +
                         `<p>Removed from: vlan_profiles.yaml</p>` +
                         (result.port_profile_deleted ? `<p>Port profile also removed: ${escapeHtml(result.port_profile)}</p>` : '') +
+                        // delete-vlan takes the ACCESS_VLAN_<id> port profile along only
+                        // when nothing else needs it; one it leaves in place is named
+                        (Array.isArray(result.port_profiles_kept) && result.port_profiles_kept.length
+                            ? result.port_profiles_kept.map(k => `<p style="color: #ffb74d;">Port profile ${escapeHtml(k.profile)} was kept: ${escapeHtml(k.reason)}.</p>`).join('') +
+                                `<p style="color: #888;">A port profile that is no longer needed can be deleted in VLAN Report under Port Profiles.</p>`
+                            : '') +
                         (leakNote ? `<p style="color: #ffb74d;">Note: the leak was not removed. ${escapeHtml(leakNote)} Remove the entry from the device policies by hand, or it applies again when the subnet is reused.</p>` : '') +
                         `<p style="margin-top: 15px; color: #888;">Run <strong>Deploy</strong> to apply changes.</p>` +
                         `</div>`,
@@ -4305,8 +4321,10 @@
                     closeVlanModal();
                     let msg = '<div style="color: #76b900; margin-bottom: 15px;">✓ VLAN ' + vlanId + ' created successfully!</div>' +
                         '<div style="color: #ccc;">' +
-                        '<p><strong>VLAN Profile:</strong> ' + result.vlan_profile + '</p>' +
-                        '<p><strong>Port Profile:</strong> ' + result.port_profile + '</p>';
+                        '<p><strong>VLAN Profile:</strong> ' + escapeHtml(result.vlan_profile) + '</p>' +
+                        // create-vlan reuses an ACCESS_VLAN_<id> profile that is already there
+                        '<p><strong>Port Profile:</strong> ' + escapeHtml(result.port_profile) +
+                        (result.port_profile_created === false ? ' (already existed, left as it is)' : '') + '</p>';
                     if (assignedCount > 0) {
                         msg += '<p><strong>Assigned to:</strong> ' + selectedDevice + '</p>';
                     }
@@ -6279,7 +6297,7 @@ Without bonds, the EVPN Multihoming configuration will be incomplete.
                 <p style="color: #76b900; font-weight: bold; font-size: 18px; margin-bottom: 15px;" id="delete-vlan-name"></p>
                 <div id="affected-devices-list" style="margin-bottom: 15px; padding: 10px; background: rgba(0,0,0,0.2); border-radius: 6px;"></div>
                 <div id="delete-vlan-leak-note" style="display: none; color: #ffb74d; margin-bottom: 15px;"></div>
-                <p style="color: #888; font-size: 12px;">This will also remove the associated port profile from sw_port_profiles.yaml</p>
+                <p style="color: #888; font-size: 12px;">The ACCESS_VLAN port profile that Create VLAN made for it is removed as well. One that a port still uses, that has other settings than Create VLAN writes, or whose VLAN ID is still defined elsewhere is kept.</p>
             </div>
             <div class="vlan-modal-footer" style="justify-content: center; gap: 15px;">
                 <button class="btn-secondary" onclick="closeDeleteModal()">Cancel</button>
@@ -6403,6 +6421,7 @@ Without bonds, the EVPN Multihoming configuration will be incomplete.
                                 <input type="text" id="edit-vlan-vrr-vmac" placeholder="44:38:39:ff:XX:XX" style="font-family: monospace;">
                                 <div class="form-hint">Custom virtual MAC for VRR (leave empty for auto)</div>
                             </div>
+                            <div class="form-hint" id="edit-vlan-kept-ip-hint" style="display: none;"></div>
                         </div>
                         
                         <!-- Leaking Section for Edit -->

@@ -109,8 +109,31 @@ class WebUiUpdateHintTests(unittest.TestCase):
         command = 'git archive --format=tar.gz --prefix=nfa-src/ -o nfa-src.tar.gz HEAD'
         for text in (SETUP, README):
             self.assertIn(command, text)
-        for text in (SETUP, README, DOCKER_DOC):
+        for text in (SETUP, README):
             self.assertNotIn('aliaydemir.com/nfa-', text)
+        # The guide names where the image archives are, never a source archive.
+        self.assertNotIn('aliaydemir.com/nfa-src', DOCKER_DOC)
+
+    def test_guide_names_the_download_paths_of_the_image_and_its_checksum(self):
+        quick_start = section(DOCKER_DOC, '\n## Quick start\n', '\n### On a Linux server\n')
+        download = section(quick_start, '\n### Download the image\n', '\n### Or build the image\n')
+        for arch in ('amd64', 'arm64'):
+            for name in (f'nfa-{arch}.tar.gz', f'nfa-{arch}.tar.gz.sha256'):
+                self.assertIn(f'<https://aliaydemir.com/{name}>', download)
+        self.assertIn('\ncurl -fLO https://aliaydemir.com/nfa-amd64.tar.gz\n'
+                      'curl -fLO https://aliaydemir.com/nfa-amd64.tar.gz.sha256\n', download)
+        # The names are the ones the build writes and the load line reads.
+        self.assertIn('OUTPUT_FILE="$HOME/nfa-${ARCH_LABEL}.tar.gz"', read('docker/docker-build.sh'))
+        self.assertIn('not who built the image', flat(download))
+        # Whichever way the archive came, it is verified before it is loaded.
+        self.assertLess(quick_start.index('\n### Or build the image\n'),
+                        quick_start.index('\n### Verify and load the image\n'))
+        load = quick_start[quick_start.index('\n### Verify and load the image\n'):]
+        self.assertIn('\nsha256sum -c nfa-amd64.tar.gz.sha256 && sudo docker load -i nfa-amd64.tar.gz\n',
+                      load)
+        self.assertIn('"${IMAGE_NAME}:${IMAGE_TAG}" "${IMAGE_NAME}:${VERSION}"',
+                      read('docker/docker-build.sh'))
+        self.assertIn('`sudo docker image ls nfa`', load)
 
     def test_guide_says_that_loading_alone_does_not_update(self):
         updating = flat(section(DOCKER_DOC, '\n## Updating\n', '\n### Compose deployments\n'))

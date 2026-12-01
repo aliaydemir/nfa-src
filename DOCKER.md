@@ -25,8 +25,8 @@ For native Linux installation and application features, see the
 
 ## Quick start
 
-Build the NFA 0.1.1 image from a reviewed NFA checkout on a Docker machine
-with the same CPU architecture as the destination host.
+Download the pre-built NFA image for the CPU architecture of the destination
+host, or build it from a reviewed NFA checkout.
 
 The examples use `sudo` for a typical Linux Docker Engine; omit it when the
 Docker CLI already runs as your user, as is usual with Docker Desktop.
@@ -36,17 +36,48 @@ file and run it with `bash <file>`. Pasted into a login shell, its `set` and
 `exit` lines act on that shell, and the next failing command closes the
 session.
 
-The image runs with host-level privileges. Use a trusted build machine and
-transfer the image archive and its checksum together. From the checkout root:
+### Download the image
+
+Every image archive is published with its checksum file:
+
+| Architecture | Image archive | Checksum |
+| --- | --- | --- |
+| amd64: x86_64 Linux servers, Cumulus switches | <https://aliaydemir.com/nfa-amd64.tar.gz> | <https://aliaydemir.com/nfa-amd64.tar.gz.sha256> |
+| arm64: Apple Silicon Mac, Ampere, Raspberry Pi | <https://aliaydemir.com/nfa-arm64.tar.gz> | <https://aliaydemir.com/nfa-arm64.tar.gz.sha256> |
+
+Download both files into one directory, on the destination host or on a
+machine that reaches the internet:
+
+```bash
+cd ~
+curl -fLO https://aliaydemir.com/nfa-amd64.tar.gz
+curl -fLO https://aliaydemir.com/nfa-amd64.tar.gz.sha256
+```
+
+The image runs with host-level privileges. The checksum file comes from the
+same site as the archive: it shows that the download is complete and
+undamaged, not who built the image. Where that is not enough, build the image
+yourself.
+
+### Or build the image
+
+Use a trusted Docker machine with the same CPU architecture as the
+destination host, and transfer the image archive and its checksum together.
+From the root of a reviewed checkout:
 
 ```bash
 ./docker/docker-build.sh
 scp ~/nfa-amd64.tar.gz ~/nfa-amd64.tar.gz.sha256 user@host:~/
 ```
 
-The example uses amd64 for x86_64 Linux servers and Cumulus switches. For an
-ARM64 destination, build on ARM64 and use `nfa-arm64.tar.gz` and its
-matching `.sha256` file. On the destination host, verify and load the image:
+The build also loads `nfa:latest` on the builder, so a local deployment can
+proceed directly to the run command. See [Building and checking an image](#building-and-checking-an-image).
+
+### Verify and load the image
+
+The examples use amd64 for x86_64 Linux servers and Cumulus switches. For an
+ARM64 destination, use `nfa-arm64.tar.gz` and its matching `.sha256` file.
+On the destination host, verify and load the image:
 
 ```bash
 cd ~
@@ -54,8 +85,8 @@ sha256sum -c nfa-amd64.tar.gz.sha256 && sudo docker load -i nfa-amd64.tar.gz
 ```
 
 On macOS use `shasum -a 256 -c nfa-amd64.tar.gz.sha256` for verification.
-The build also loads `nfa:latest` on the builder, so a local deployment can
-proceed directly to the run command. See [Building and checking an image](#building-and-checking-an-image).
+The archive holds the image as `nfa:latest` and under its version, which
+`sudo docker image ls nfa` lists after the load.
 
 ### On a Linux server
 
@@ -562,7 +593,7 @@ last-known-good source data when a container is recreated.
 
 ### Docker Compose
 
-After loading the image built in [Quick start](#quick-start), obtain the
+After loading the image from [Quick start](#quick-start), obtain the
 Compose file from the source checkout and start the monitoring deployment from
 that checkout directory:
 
@@ -1011,7 +1042,8 @@ create it. The example below is monitoring mode; substitute
 `docker/docker-compose.provisioning.yml` and export its required interface/IP
 values for provisioning mode. If the deployment used `-p`, export that exact
 name as `NFA_COMPOSE_PROJECT_NAME` first. The manifest check below prevents
-loading an archive with the wrong tag. Verify the build and transfer as described in [Quick start](#quick-start).
+loading an archive with the wrong tag. Download or build the new archive and
+verify it as described in [Quick start](#quick-start).
 
 Save the block as a file in the checkout directory, for example
 `nfa-update.sh`, and run it with `bash ./nfa-update.sh`. Do not paste it

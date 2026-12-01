@@ -102,7 +102,17 @@ cd nfa-src
 - **bgp neighbors**: state, uptime, prefix counts, health status, and the keepalive/hold timers each session runs with. A session that still runs with the timers of an older configuration is marked (BGP agrees on the timers when a session comes up, so a changed timer applies after the session is reset); the row details and the flap events name the reason of the last reset
 - **evpn summary**: VNI counts (L2/L3), Type-2/Type-5 route analysis
 - **evpn multi-homing**: ESI correlation across PEs, DF/non-DF election,
-  bond/LACP member state, bypass activity, VNI consistency and BGP ES state
+  bond/LACP member state and LACP rate (fast or slow, of the switch and of
+  what the far end asked for), bypass activity, VNI consistency and BGP ES
+  state
+- **mlag**: the pairs of the fabric from clagd and the bonding driver of both
+  switches (menu **MLAG**, the EVPN-MH report opened with `?view=mlag`, so it
+  is collected and refreshed with it): peer alive, backup link, roles, system
+  MAC and peerlink; each MLAG interface dual or single connected, with
+  conflicts and proto-down; LACP state and rate of both ends; and how often a
+  bond went down against how often its member links failed (counters since
+  boot): a bond that is lost while its links stay up is lost to LACP
+  timeouts, not to the links
 - **duplicate address detection**: duplicate IP/MAC detection via EVPN DAD + MAC-mobility sequences, with severity, quiesced/aged lifecycle, and per-port interface descriptions (see [02e])
 - **optical diagnostics**: power levels, temperature, bias current, link
   margins, unplugged modules and ports whose diagnostics are unavailable.
@@ -195,7 +205,36 @@ Summary cards filter the device-first table by health, bypass, inactive,
 inconsistent and orphan state. Expanding a row shows both PE attachments and
 member-level MII/synchronization/bypass evidence. Missing device collections
 remain visible through a partial-coverage banner and are never converted into
-healthy zeros.
+healthy zeros. Each PE panel shows the **LACP rate** of the bond (fast or
+slow) and, when it differs, the rate the far end asked for.
+
+### MLAG
+
+Access via the **MLAG** menu
+(`/monitor-results/evpn-mh-analysis.html?view=mlag`). It is a second view of
+the same report: the collector sends the state of `clagd` and the bonding
+files of the kernel with the EVPN-MH data of every device, so both views come
+from one collection and `SKIP_EVPN_MH` switches both off.
+
+One row per MLAG pair, the primary first:
+
+- **Healthy** — both switches see the peer alive, the backup link is active,
+  the peerlink is up and every MLAG interface is dual connected
+- **Warning** — inactive or missing backup link, a single-connected or down
+  MLAG interface, LACP not fully synchronized, an LACP rate that differs
+  between the two switches, or a peer switch outside the collection
+- **Critical** — the peer is not alive, both switches hold the same role, the
+  system MAC differs, the peerlink is down, or `clagd` reports a conflict or
+  proto-down
+
+Expanding a row shows both switches (role, priority, backup, system MAC,
+peerlink with its members) and each MLAG interface on both of them: LACP
+state, **LACP rate** (fast expects a partner frame every second and gives up
+after 3 seconds, slow every 30 and gives up after 90), members up, and
+**bond downs / link failures**. The last two are counters since boot: a bond
+that went down more often than its member links failed was lost to LACP
+timeouts or to a restart of the far end, not to the links. The view has its
+own CSV download with one line per switch and bond.
 
 ## [02b] fabric search (live queries)
 

@@ -1,0 +1,529 @@
+#!/usr/bin/env python3
+"""MLAG pair health, read from clagd and the bonding driver of each switch.
+
+The collector sends two things inside the EVPN-MH section of a device: the
+JSON of clagctl and the bonding files of the kernel, one per bond, with the
+carrier changes of the bond in front. This module pairs the two switches of
+an MLAG, grades the pair and renders the MLAG view of the EVPN-MH report
+(the same artifact, opened with ?view=mlag).
+
+- Pair: peer alive, backup link, roles, system MAC, peerlink.
+- Bonds of the pair: dual or single connected, conflicts, proto-down, LACP
+  state of the members and the LACP rate of both ends (fast or slow).
+- How often a bond went down against how often its member links failed:
+  a bond that is lost while its links stay up is lost to LACP timeouts.
+  Both are counters since boot.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import re
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+
+BOND_MARKER = "@@BOND "
+_BOND_MARKER_RE = re.compile(r"^@@BOND (\S+)(?: (\d*))?$")
+
+# LACP port state bits (IEEE 802.1AX)
+_SHORT_TIMEOUT = 0x02
+_SYNCHRONIZED = 0x08 | 0x10 | 0x20  # in sync, collecting, distributing
+
+
+def _mapping(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _int(value: Any) -> Optional[int]:
+    try:
+        return int(str(value).split()[0])
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
+def parse_clag(lines: Sequence[str]) -> Optional[Dict[str, Any]]:
+    """The clagctl JSON of a device, or None when it runs no MLAG."""
+    text = "\n".join(lines).strip()
+    if not text:
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("status"), dict):
+        return None  # {"errorMsg": ...}: clagd is not running
+    return {
+        "status": dict(data["status"]),
+        "interfaces": {
+            str(name): dict(item) for name, item in _mapping(data.get("clagIntfs")).items()
+            if isinstance(item, dict)
+        },
+    }
+
+
+def parse_bonds(lines: Iterable[str]) -> Dict[str, Dict[str, Any]]:
+    """The bonding files of a device: {bond: state}."""
+    bonds: Dict[str, Dict[str, Any]] = {}
+    bond: Optional[Dict[str, Any]] = None
+    member: Optional[Dict[str, Any]] = None
+    pdu = ""
+    for raw in lines:
+        match = _BOND_MARKER_RE.match(raw.strip())
+        if match:
+            bond = bonds.setdefault(match.group(1), {
+                "name": match.group(1), "carrier_changes": _int(match.group(2)), "mode": "",
+                "mii": "", "lacp_rate": "", "partner_mac": "", "members": [],
+            })
+            member, pdu = None, ""
+            continue
+        if bond is None or ":" not in raw:
+            continue
+        key, _, value = raw.strip().partition(":")
+        key, value = key.strip().lower(), value.strip()
+        if key == "slave interface":
+            member = {"name": value, "mii": "", "speed": "", "link_failures": None,
+                      "actor_churned": None, "partner_churned": None,
+                      "actor_state": None, "partner_state": None}
+            bond["members"].append(member)
+            pdu = ""
+        elif key == "details actor lacp pdu":
+            pdu = "actor"
+        elif key == "details partner lacp pdu":
+            pdu = "partner"
+        elif member is None:
+            if key == "bonding mode":
+                bond["mode"] = "802.3ad" if "802.3ad" in value else value
+            elif key == "mii status":
+                bond["mii"] = value
+            elif key == "lacp rate":
+                bond["lacp_rate"] = value
+            elif key == "partner mac address":
+                bond["partner_mac"] = value
+        elif key == "mii status":
+            member["mii"] = value
+        elif key == "speed":
+            member["speed"] = value
+        elif key == "link failure count":
+            member["link_failures"] = _int(value)
+        elif key == "actor churned count":
+            member["actor_churned"] = _int(value)
+        elif key == "partner churned count":
+            member["partner_churned"] = _int(value)
+        elif key == "port state" and pdu:
+            member[pdu + "_state"] = _int(value)
+    for item in bonds.values():
+        _grade_bond(item)
+    return bonds
+
+
+def _grade_bond(bond: Dict[str, Any]) -> None:
+    """LACP state and rate of a bond, and what its counters say."""
+    members = bond["members"]
+    lacp = bond["mode"] == "802.3ad"
+    up = [item for item in members if item["mii"].lower() == "up"]
+    for item in members:
+        actor, partner = item["actor_state"], item["partner_state"]
+        item["synced"] = (
+            None if actor is None or partner is None
+            else actor & _SYNCHRONIZED == _SYNCHRONIZED and partner & _SYNCHRONIZED == _SYNCHRONIZED
+        )
+        # What the far end asked for: its LACP rate
+        item["partner_rate"] = (
+            "" if partner is None or not lacp
+            else "fast" if partner & _SHORT_TIMEOUT else "slow"
+        )
+    if not members:
+        state = "No members"
+    elif bond["mii"].lower() != "up":
+        state = "Down"
+    elif not lacp:
+        state = "Static" if len(up) == len(members) else "Degraded"
+    elif len(up) < len(members) or any(item["synced"] is False for item in members):
+        state = "Degraded"
+    elif all(item["synced"] for item in members):
+        state = "Synced"
+    else:
+        state = "Up"  # the port states were not readable
+    bond["lacp"] = state
+    rates = sorted({item["partner_rate"] for item in members if item["partner_rate"]})
+    bond["partner_rate"] = "/".join(rates)
+    bond["members_up"] = len(up)
+    # Each time a bond goes down and comes back its carrier changes twice.
+    # Every member is down when that happens for a physical reason, so the
+    # member that failed least bounds how often the links explain it.
+    changes = bond["carrier_changes"]
+    failures = [item["link_failures"] for item in members if item["link_failures"] is not None]
+    bond["downs"] = None if changes is None else changes // 2
+    bond["link_failures"] = sum(failures) if failures else None
+    bond["downs_with_links_up"] = (
+        None if changes is None or len(failures) != len(members) or not members
+        else max(0, changes // 2 - min(failures))
+    )
+
+
+def parse_device(clag_lines: Sequence[str], bond_lines: Sequence[str]) -> Dict[str, Any]:
+    return {"clag": parse_clag(clag_lines), "bonds": parse_bonds(bond_lines)}
+
+
+def _truthy(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in {"true", "yes", "on", "1"}
+    return bool(value)
+
+
+def _side(hostname: str, device: Mapping[str, Any]) -> Dict[str, Any]:
+    status = _mapping(_mapping(device.get("clag")).get("status"))
+    peer_if = str(status.get("peerIf") or "")
+    peerlink = peer_if.split(".")[0]
+    backup_ip = str(status.get("backupIp") or "")
+    return {
+        "hostname": hostname,
+        "role": str(status.get("ourRole") or ""),
+        "priority": status.get("ourPriority", ""),
+        "id": str(status.get("ourId") or "").lower(),
+        "peer_id": str(status.get("peerId") or "").lower(),
+        "peer_alive": _truthy(status.get("peerAlive")),
+        "backup_ip": backup_ip,
+        "backup_vrf": str(status.get("backupVrf") or ""),
+        "backup_active": _truthy(status.get("backupActive")),
+        "backup_reason": str(status.get("backupReason") or ""),
+        "sys_mac": str(status.get("sysMac") or "").lower(),
+        "anycast_ip": str(status.get("vxlanAnycast") or ""),
+        "peer_interface": peer_if,
+        "peerlink": _mapping(device.get("bonds")).get(peerlink) or {"name": peerlink},
+    }
+
+
+def _interface_side(name: str, device: Mapping[str, Any]) -> Dict[str, Any]:
+    item = _mapping(_mapping(_mapping(device.get("clag")).get("interfaces")).get(name))
+    conflicts = item.get("conflicts", item.get("clagConflicts", ""))
+    if isinstance(conflicts, (list, tuple)):
+        conflicts = ", ".join(str(value) for value in conflicts)
+    proto_down = item.get("protoDownReason", item.get("protoDown", ""))
+    if isinstance(proto_down, (list, tuple)):
+        proto_down = ", ".join(str(value) for value in proto_down)
+    return {
+        "present": bool(item),
+        "clag_id": item.get("clagId", ""),
+        "operstate": str(item.get("operstate") or ""),
+        "status": str(item.get("status") or ""),
+        "peer_if": str(item.get("peerIf") or ""),
+        "conflicts": "" if str(conflicts).strip() in ("", "-", "None", "False") else str(conflicts),
+        "proto_down": "" if str(proto_down).strip() in ("", "-", "None", "False") else str(proto_down),
+        "bond": _mapping(device.get("bonds")).get(name) or {},
+    }
+
+
+def _rate(side: Mapping[str, Any]) -> str:
+    return str(_mapping(side.get("bond")).get("lacp_rate") or "")
+
+
+def _grade_interface(name: str, first: Mapping[str, Any], second: Optional[Mapping[str, Any]]) -> Tuple[str, List[str]]:
+    reasons: List[str] = []
+    severity = "healthy"
+
+    def raise_to(level: str, reason: str) -> None:
+        nonlocal severity
+        reasons.append(reason)
+        if level == "critical" or severity == "healthy":
+            severity = level
+
+    sides = [side for side in (first, second) if side is not None]
+    for side in sides:
+        if side["conflicts"]:
+            raise_to("critical", f"conflict: {side['conflicts']}")
+        if side["proto_down"]:
+            raise_to("critical", f"proto-down: {side['proto_down']}")
+    present = [side for side in sides if side["present"]]
+    if second is not None and len(present) == 1:
+        raise_to("warning", "configured on one switch of the pair only")
+    if any(side["operstate"].lower() not in ("", "up") for side in present):
+        raise_to("warning", "down on a switch of the pair")
+    elif any(side["status"].lower() == "single" for side in present):
+        raise_to("warning", "single connected")
+    bonds = [side["bond"] for side in present if side["bond"]]
+    if any(bond.get("lacp") == "Degraded" for bond in bonds):
+        raise_to("warning", "LACP not fully synchronized")
+    rates = {_rate(side) for side in present if _rate(side)}
+    if len(rates) > 1:
+        raise_to("warning", "LACP rate differs between the two switches")
+    return severity, reasons
+
+
+def correlate(devices: Mapping[str, Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """One row per MLAG pair of the collection."""
+    sides = {
+        hostname: _side(hostname, device) for hostname, device in devices.items()
+        if _mapping(device.get("clag")).get("status")
+    }
+    by_id: Dict[str, List[str]] = {}
+    for hostname, side in sides.items():
+        if side["id"]:
+            by_id.setdefault(side["id"], []).append(hostname)
+    rows: List[Dict[str, Any]] = []
+    seen = set()
+    for hostname in sorted(sides, key=str.lower):
+        if hostname in seen:
+            continue
+        first = sides[hostname]
+        partners = [name for name in by_id.get(first["peer_id"], []) if name != hostname and name not in seen]
+        partner = partners[0] if len(partners) == 1 else None
+        second = sides[partner] if partner else None
+        # The primary first, as clagctl lists it
+        if second is not None and second["role"] == "primary" and first["role"] != "primary":
+            first, second = second, first
+        seen.update(side["hostname"] for side in (first, second) if side)
+        reasons: List[str] = []
+        severity = "healthy"
+
+        def raise_to(level: str, reason: str) -> None:
+            nonlocal severity
+            reasons.append(reason)
+            if level == "critical" or severity == "healthy":
+                severity = level
+
+        both = [side for side in (first, second) if side]
+        for side in both:
+            if not side["peer_alive"]:
+                raise_to("critical", f"{side['hostname']} does not see its peer alive")
+        if second is None:
+            if first["peer_alive"]:
+                raise_to("warning", "the peer switch is not in the collection")
+        else:
+            if first["role"] and first["role"] == second["role"]:
+                raise_to("critical", f"both switches are {first['role']}")
+            if first["sys_mac"] and second["sys_mac"] and first["sys_mac"] != second["sys_mac"]:
+                raise_to("critical", "the system MAC differs between the two switches")
+        for side in both:
+            if side["backup_ip"] and not side["backup_active"]:
+                raise_to("warning", f"backup link of {side['hostname']} is inactive"
+                         + (f" ({side['backup_reason']})" if side["backup_reason"] else ""))
+            elif not side["backup_ip"]:
+                raise_to("warning", f"{side['hostname']} has no backup link")
+            peerlink = side["peerlink"]
+            if peerlink.get("lacp") in ("Down", "No members"):
+                raise_to("critical", f"peerlink of {side['hostname']} is down")
+            elif peerlink.get("lacp") == "Degraded":
+                raise_to("warning", f"peerlink of {side['hostname']} is degraded")
+        peer_rates = {str(side["peerlink"].get("lacp_rate") or "") for side in both} - {""}
+        if len(peer_rates) > 1:
+            raise_to("warning", "LACP rate of the peerlink differs between the two switches")
+
+        names = sorted({
+            name for side in both
+            for name in _mapping(_mapping(devices[side["hostname"]].get("clag")).get("interfaces"))
+        }, key=str.lower)
+        interfaces = []
+        for name in names:
+            left = _interface_side(name, devices[first["hostname"]])
+            right = _interface_side(name, devices[second["hostname"]]) if second else None
+            level, why = _grade_interface(name, left, right)
+            interfaces.append({"name": name, "severity": level, "reasons": why,
+                               "sides": [left, right] if right else [left]})
+            if level != "healthy":
+                raise_to(level, f"{name}: {'; '.join(why)}")
+        dual = sum(
+            1 for item in interfaces
+            if all(side["status"].lower() == "dual" for side in item["sides"] if side["present"])
+            and any(side["present"] for side in item["sides"])
+        )
+        rows.append({
+            "key": first["hostname"] + "|" + (second["hostname"] if second else ""),
+            "sides": both,
+            "interfaces": interfaces,
+            "dual": dual,
+            "severity": severity,
+            "reasons": reasons,
+        })
+    order = {"critical": 0, "warning": 1, "healthy": 2}
+    rows.sort(key=lambda row: (order[row["severity"]], row["key"].lower()))
+    return rows
+
+
+def summary_counts(rows: Sequence[Mapping[str, Any]]) -> Dict[str, int]:
+    interfaces = [item for row in rows for item in row["interfaces"]]
+    return {
+        "pairs": len(rows),
+        "healthy": sum(row["severity"] == "healthy" for row in rows),
+        "warning": sum(row["severity"] == "warning" for row in rows),
+        "critical": sum(row["severity"] == "critical" for row in rows),
+        "interfaces": len(interfaces),
+        "single": sum(
+            any(side["status"].lower() == "single" for side in item["sides"]) for item in interfaces
+        ),
+    }
+
+
+def _h(value: Any) -> str:
+    return html.escape(str(value), quote=True)
+
+
+def _rate_text(bond: Mapping[str, Any]) -> str:
+    """fast or slow of this end, with what the far end asked for when it differs."""
+    own, far = str(bond.get("lacp_rate") or ""), str(bond.get("partner_rate") or "")
+    if not own:
+        return "—"
+    return own if not far or far == own else f"{own} (partner {far})"
+
+
+def _row_html(index: int, row: Mapping[str, Any]) -> str:
+    first = row["sides"][0]
+    second = row["sides"][1] if len(row["sides"]) > 1 else {}
+    peerlink = first["peerlink"]
+
+    def device(side: Mapping[str, Any]) -> str:
+        if not side:
+            return "—"
+        role = f" ({side['role']})" if side.get("role") else ""
+        return _h(side["hostname"]) + _h(role)
+
+    alive = all(side["peer_alive"] for side in row["sides"])
+    backup = all(side["backup_active"] for side in row["sides"])
+    rates = sorted({_rate_text(side["peerlink"]) for side in row["sides"]} - {"—"})
+    status = row["severity"]
+    return (
+        f'<tr class="mlag-row status-{_h(status)}" data-mlag="{index}" data-status="{_h(status)}" '
+        f'data-devices="{_h("|".join(side["hostname"] for side in row["sides"]))}" onclick="toggleMlag(this)">'
+        f'<td class="cell-device">{device(first)}</td>'
+        f'<td class="cell-peer">{device(second)}</td>'
+        f'<td class="{"good" if alive else "bad"}">{"yes" if alive else "no"}</td>'
+        f'<td class="{"good" if backup else "warn"}">{_h(first["backup_ip"] or "—")}'
+        f'{"" if backup else " (inactive)"}</td>'
+        f'<td><code>{_h(first["sys_mac"] or "—")}</code></td>'
+        f'<td><code>{_h(peerlink.get("name") or "—")}</code> {_h(peerlink.get("lacp") or "")}</td>'
+        f'<td>{_h(" / ".join(rates) or "—")}</td>'
+        f'<td>{row["dual"]} / {len(row["interfaces"])}</td>'
+        f'<td><span class="status-badge badge-{_h(status)}">{_h(status.upper())}</span></td>'
+        "</tr>"
+    )
+
+
+def render_view(rows: Sequence[Mapping[str, Any]], *, updated: str, coverage_message: str = "") -> str:
+    """The MLAG view of the EVPN-MH report: markup and the script that drives it."""
+    counts = summary_counts(rows)
+    body = "\n".join(_row_html(index, row) for index, row in enumerate(rows))
+    if not body:
+        body = ('<tr class="empty-row"><td colspan="9">No MLAG pair was found in the current '
+                "collection.</td></tr>")
+    details = json.dumps(list(rows), separators=(",", ":"), ensure_ascii=True).replace("</", "<\\/")
+    return f"""
+<div class="page-header">
+  <div><div class="page-title">MLAG Analysis</div><div class="last-updated">Last Updated: {_h(updated)}</div></div>
+  <div class="action-buttons">
+    <button class="btn btn-secondary" onclick="openMlagRules()">⚙ Thresholds</button>
+    <button id="mlag-run-analysis" class="btn btn-secondary" onclick="runAnalysis(this)">↻ Run Analysis</button>
+    <button class="btn btn-primary" onclick="downloadMlagCSV()">⇩ Download CSV</button>
+  </div>
+</div>
+{coverage_message}
+<div class="summary-grid">
+  <div class="summary-card" onclick="setMlagStatus('')"><div class="metric" id="mlag-pairs">{counts['pairs']}</div><div class="metric-label">MLAG Pairs</div></div>
+  <div class="summary-card sev-healthy" onclick="setMlagStatus('healthy')"><div class="metric" id="mlag-healthy">{counts['healthy']}</div><div class="metric-label">Healthy</div></div>
+  <div class="summary-card sev-warning" onclick="setMlagStatus('warning')"><div class="metric" id="mlag-warning">{counts['warning']}</div><div class="metric-label">Warning</div></div>
+  <div class="summary-card sev-critical" onclick="setMlagStatus('critical')"><div class="metric" id="mlag-critical">{counts['critical']}</div><div class="metric-label">Critical</div></div>
+  <div class="summary-card sev-inactive"><div class="metric" id="mlag-interfaces">{counts['interfaces']}</div><div class="metric-label">MLAG Interfaces</div></div>
+  <div class="summary-card sev-bypass"><div class="metric" id="mlag-single">{counts['single']}</div><div class="metric-label">Single Connected</div></div>
+</div>
+<div class="dashboard-section">
+  <div class="section-header">MLAG Pair Health ({counts['pairs']} total)</div>
+  <div class="table-wrap">
+  <table id="mlag-table">
+    <thead><tr>
+      <th>Device</th><th>Peer Device</th><th>Peer Alive</th><th>Backup</th><th>System MAC</th>
+      <th>Peerlink</th><th>Peerlink LACP Rate</th><th>Dual / Interfaces</th><th>Status</th>
+    </tr></thead>
+    <tbody id="mlag-body">{body}</tbody>
+  </table>
+  </div>
+</div>
+<div id="mlagRules" class="threshold-modal" role="dialog" aria-modal="true">
+ <div class="modal-card"><div class="modal-head"><span>MLAG Health Rules</span><span class="close" onclick="closeMlagRules()">×</span></div>
+ <div class="modal-body"><ul>
+   <li><b>Healthy:</b> both switches see the peer alive, the backup link is active, the peerlink is up and every MLAG interface is dual connected.</li>
+   <li><b>Warning:</b> inactive or missing backup link, a single-connected or down MLAG interface, LACP not fully synchronized, an LACP rate that differs between the two switches, or a peer switch outside the collection.</li>
+   <li><b>Critical:</b> the peer is not alive, both switches hold the same role, the system MAC differs, the peerlink is down, or clagd reports a conflict or proto-down.</li>
+   <li><b>LACP rate:</b> fast expects a partner frame every second and gives up after 3 seconds, slow every 30 seconds and gives up after 90. "partner" is what the far end asked for.</li>
+   <li><b>Bond downs / link failures:</b> counters since boot. A bond that went down more often than its member links failed was lost to LACP timeouts (or a restart of the far end), not to the links.</li>
+ </ul></div></div>
+</div>
+<script>
+const MLAG_ROWS={details};
+let mlagStatus='';
+function mlagBond(b){{
+  if(!b||!b.name)return '<div class="kv"><span>Bond</span><span>—</span></div>';
+  const flaps=b.downs==null?'—':b.downs+' / '+(b.link_failures==null?'—':b.link_failures);
+  const lost=b.downs_with_links_up>0;
+  const members=(b.members||[]).map(m=>`<tr><td><code>${{esc(m.name)}}</code></td>
+    <td class="${{String(m.mii).toLowerCase()==='up'?'good':'bad'}}">${{esc(m.mii||'—')}}</td>
+    <td class="${{m.synced===false?'bad':(m.synced?'good':'')}}">${{m.synced==null?'—':(m.synced?'in-sync':'unsynced')}}</td>
+    <td>${{esc(m.partner_rate||'—')}}</td>
+    <td>${{m.link_failures==null?'—':m.link_failures}}</td>
+    <td>${{m.actor_churned==null?'—':m.actor_churned}} / ${{m.partner_churned==null?'—':m.partner_churned}}</td></tr>`).join('');
+  return `<div class="kv"><span>LACP</span><span class="${{b.lacp==='Synced'||b.lacp==='Static'||b.lacp==='Up'?'good':'warn'}}">${{esc(b.lacp||'—')}}</span></div>
+    <div class="kv"><span>LACP Rate</span><span>${{esc(b.lacp_rate||'—')}}${{b.partner_rate&&b.partner_rate!==b.lacp_rate?' (partner '+esc(b.partner_rate)+')':''}}</span></div>
+    <div class="kv"><span>Members Up</span><span>${{b.members_up??'—'}} / ${{(b.members||[]).length}}</span></div>
+    <div class="kv"><span>Bond Downs / Link Failures</span><span class="${{lost?'warn':''}}">${{flaps}}${{lost?' — '+b.downs_with_links_up+' with the links up':''}}</span></div>
+    ${{members?`<table class="member-table"><thead><tr><th>Member</th><th>MII</th><th>Actor/Partner Sync</th><th>Partner Rate</th><th>Link Failures</th><th>Churned A / P</th></tr></thead><tbody>${{members}}</tbody></table>`:''}}`;
+}}
+function mlagSide(side){{
+  return `<div class="peer-card"><div class="peer-title">${{esc((side.role||'').toUpperCase()||'DEVICE')}} · ${{esc(side.hostname)}}</div>
+    <div class="kv"><span>Priority</span><span>${{esc(side.priority??'—')}}</span></div>
+    <div class="kv"><span>Peer Alive</span><span class="${{side.peer_alive?'good':'bad'}}">${{side.peer_alive?'yes':'no'}}</span></div>
+    <div class="kv"><span>Backup</span><span class="${{side.backup_active?'good':'warn'}}">${{esc(side.backup_ip||'—')}}${{side.backup_vrf?' vrf '+esc(side.backup_vrf):''}} ${{side.backup_active?'(active)':'(inactive)'}}</span></div>
+    <div class="kv"><span>System MAC</span><code>${{esc(side.sys_mac||'—')}}</code></div>
+    <div class="kv"><span>Anycast IP</span><span>${{esc(side.anycast_ip||'—')}}</span></div>
+    <div class="kv"><span>Peerlink</span><code>${{esc(side.peer_interface||'—')}}</code></div>
+    ${{mlagBond(side.peerlink)}}</div>`;
+}}
+function mlagInterfaces(row){{
+  if(!row.interfaces.length)return '';
+  const cell=s=>{{
+    if(!s||!s.present)return '<td colspan="4" class="warn">not configured</td>';
+    const b=s.bond||{{}};
+    const lost=b.downs_with_links_up>0;
+    const rate=b.lacp_rate?(b.lacp_rate+(b.partner_rate&&b.partner_rate!==b.lacp_rate?' (partner '+b.partner_rate+')':'')):'—';
+    return `<td class="${{s.status==='dual'?'good':'warn'}}">${{esc(s.status||'—')}}${{s.conflicts?' · conflict: '+esc(s.conflicts):''}}${{s.proto_down?' · proto-down: '+esc(s.proto_down):''}}</td>
+      <td>${{esc(b.lacp||'—')}}${{b.members?' ('+b.members_up+'/'+b.members.length+')':''}}</td>
+      <td>${{esc(rate)}}</td>
+      <td class="${{lost?'warn':''}}">${{b.downs==null?'—':b.downs+' / '+(b.link_failures==null?'—':b.link_failures)}}</td>`;
+  }};
+  const head=row.sides.map(s=>`<th>${{esc(s.hostname)}}</th><th>LACP (members up)</th><th>LACP Rate</th><th>Bond Downs / Link Failures</th>`).join('');
+  const lines=row.interfaces.map(i=>`<tr><td><code>${{esc(i.name)}}</code></td><td>${{esc(i.sides[0].clag_id??'')}}</td>${{i.sides.map(cell).join('')}}
+    <td><span class="status-badge badge-${{esc(i.severity)}}">${{esc(i.severity.toUpperCase())}}</span></td></tr>`).join('');
+  return `<table class="member-table mlag-interfaces"><thead><tr><th>MLAG Interface</th><th>ID</th>${{head}}<th>Status</th></tr></thead><tbody>${{lines}}</tbody></table>`;
+}}
+function toggleMlag(tr){{
+  const open=tr.nextElementSibling&&tr.nextElementSibling.classList.contains('detail-row');
+  document.querySelectorAll('#mlag-body tr.detail-row').forEach(r=>r.remove());
+  if(open)return;
+  const row=MLAG_ROWS[Number(tr.dataset.mlag)];
+  if(!row)return;
+  const detail=document.createElement('tr');
+  detail.className='detail-row';
+  const note=row.reasons.length?`<div class="detail-note">${{row.reasons.map(esc).join('<br>')}}</div>`:'';
+  detail.innerHTML=`<td colspan="9"><div class="detail-panel"><div class="detail-title">${{row.sides.map(s=>esc(s.hostname)).join(' ↔ ')}}</div>
+    <div class="compare-grid">${{row.sides.map(mlagSide).join('')}}</div>${{mlagInterfaces(row)}}${{note}}</div></td>`;
+  tr.after(detail);
+}}
+function setMlagStatus(value){{
+  mlagStatus=value;
+  document.querySelectorAll('#mlag-body tr.detail-row').forEach(r=>r.remove());
+  document.querySelectorAll('#mlag-body tr.mlag-row').forEach(r=>{{r.style.display=!value||r.dataset.status===value?'':'none';}});
+}}
+function openMlagRules(){{document.getElementById('mlagRules').classList.add('show');}}
+function closeMlagRules(){{document.getElementById('mlagRules').classList.remove('show');}}
+document.getElementById('mlagRules').addEventListener('click',e=>{{if(e.target.id==='mlagRules')closeMlagRules();}});
+function downloadMlagCSV(){{
+  const lines=[['Device','Role','Peer Device','Peer Alive','Backup','Backup Active','System MAC','MLAG Interface','ID','Connection','LACP','LACP Rate','Partner Rate','Members Up','Members','Bond Downs','Link Failures','Status']];
+  MLAG_ROWS.forEach(row=>row.sides.forEach((side,n)=>{{
+    const other=row.sides[1-n]||{{}};
+    const base=[side.hostname,side.role,other.hostname||'',side.peer_alive?'yes':'no',side.backup_ip,side.backup_active?'yes':'no',side.sys_mac];
+    const line=(name,id,connection,b,status)=>lines.push(base.concat([name,id,connection,b.lacp||'',b.lacp_rate||'',b.partner_rate||'',b.members_up??'',(b.members||[]).length,b.downs??'',b.link_failures??'',status]));
+    line(side.peerlink.name||'','','peerlink',side.peerlink,row.severity);
+    row.interfaces.forEach(i=>{{const s=i.sides[n];if(s&&s.present)line(i.name,s.clag_id,s.status,s.bond||{{}},i.severity);}});
+  }}));
+  const csv=lines.map(line=>line.map(v=>`"${{String(v??'').replace(/"/g,'""')}}"`).join(',')).join('\\n');
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{{type:'text/csv'}}));a.download='mlag-analysis.csv';a.click();URL.revokeObjectURL(a.href);
+}}
+</script>
+"""

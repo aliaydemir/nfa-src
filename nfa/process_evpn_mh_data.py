@@ -26,6 +26,7 @@ from collection_freshness import (
     read_asset_snapshot,
 )
 import export_artifacts
+import mlag_analysis
 from process_fabric_check_data import expand_interface_spec, get_configs_dir
 
 try:
@@ -44,6 +45,9 @@ SECTION_HEADERS = {
     "=== EVPN MH INTERFACES APPLIED JSON ===": "interfaces",
     "=== EVPN MH LINK DETAIL JSON ===": "links",
     "=== EVPN MH BYPASS STATE ===": "bypass",
+    # MLAG travels in the same section: clagd and the bonds of the kernel
+    "=== MLAG CLAG JSON ===": "mlag_clag",
+    "=== MLAG BONDS ===": "mlag_bonds",
 }
 COLLECTION_ERROR = "__NFA_COLLECTION_ERROR__:"
 COVERAGE_RE = re.compile(
@@ -121,6 +125,7 @@ def parse_snapshot(content: str) -> Dict[str, Any]:
     parsed["es_evi"] = _parse_evi_lines(bodies["es_evi"])
     parsed["bgp_es_evi"] = _parse_evi_lines(bodies["bgp_es_evi"])
     parsed["bypass"] = _parse_bypass_lines(bodies["bypass"])
+    parsed["mlag"] = mlag_analysis.parse_device(bodies["mlag_clag"], bodies["mlag_bonds"])
     return parsed
 
 
@@ -282,6 +287,11 @@ def _lacp_state(
             "partner": partner,
             "bypass": member_bypass,
             "synced": synced,
+            # What the far end asked for: fast when it set the short timeout
+            "partner_rate": (
+                "" if not partner
+                else "fast" if any("short_timeout" in flag for flag in partner) else "slow"
+            ),
             "speed": links.get(member, {}).get("linkinfo", {}).get(
                 "info_slave_data", {}
             ).get("speed", ""),
@@ -338,6 +348,13 @@ def build_attachment(
         )
     runtime = _bond_runtime(bond_link)
     bond_mode = str(bond_config.get("mode") or runtime.get("mode") or "")
+    # fast or slow: the kernel says what the bond runs with; the bonding
+    # file of the MLAG block has it too, for every bond of the device
+    lacp_rate = str(
+        runtime.get("ad_lacp_rate")
+        or _mapping(_mapping(_mapping(snapshot.get("mlag")).get("bonds")).get(bond)).get("lacp_rate")
+        or ""
+    ).lower()
     ad_info = _mapping(runtime.get("ad_info"))
     bond_up = _flag(operational, "oper-up") or str(
         bond_link.get("operstate", "")
@@ -392,6 +409,10 @@ def build_attachment(
         "members": members,
         "member_details": member_details,
         "lacp": lacp,
+        "lacp_rate": lacp_rate,
+        "partner_rate": "/".join(sorted({
+            item["partner_rate"] for item in member_details if item["partner_rate"]
+        })),
         "bypass_configured": str(bond_config.get("lacp-bypass", "")).lower()
             in {"on", "enabled", "true"},
         "bypass_active": bypass_active,
@@ -674,6 +695,7 @@ def render_report(
     coverage_status: str,
     coverage_failures: Mapping[str, str],
     generated_at: datetime,
+    mlag_rows: Sequence[Mapping[str, Any]] = (),
 ) -> str:
     counts = summary_counts(rows)
     device_names = sorted({
@@ -717,6 +739,10 @@ def render_report(
         )
     updated = generated_at.astimezone().strftime("%Y-%m-%d %H:%M:%S")
     partial = "true" if coverage_status != "current" else "false"
+    # The MLAG page is this report opened with ?view=mlag: one artifact,
+    # one collection, two views
+    mlag_view = mlag_analysis.render_view(
+        mlag_rows, updated=updated, coverage_message=coverage_message)
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -760,6 +786,9 @@ th {{ background:#333; color:#76b900; font-weight:600; font-size:12px; white-spa
 .sortable.desc .sort-arrow::before {{ content:'▼'; color:#76b900; opacity:1; }}
 .sortable.asc .sort-arrow,.sortable.desc .sort-arrow {{ opacity:1; }}
 td {{ color:#ccc; white-space:nowrap; max-width:220px; overflow:hidden; text-overflow:ellipsis; }}
+tr.mlag-row {{ cursor:pointer; border-left:3px solid #76b900; }} tr.mlag-row:hover {{ background:#2d2d2d; }}
+.mlag-interfaces {{ margin-top:14px; }} #mlag-table {{ min-width:1100px; }}
+#view-mlag .member-table th {{ white-space:normal; vertical-align:bottom; }}
 tbody tr {{ background:#252526; }} tr.mh-row {{ cursor:pointer; border-left:3px solid #76b900; }} tr.mh-row:hover {{ background:#2d2d2d; }}
 tr.status-bypass {{ border-left-color:#ff9800; }} tr.status-warning {{ border-left-color:#ffc107; }}
 tr.status-inactive {{ border-left-color:#777; }} tr.status-critical {{ border-left-color:#f44336; }}
@@ -798,6 +827,7 @@ tr.status-inactive {{ border-left-color:#777; }} tr.status-critical {{ border-le
      data-warning-es="{counts['warning']}" data-inconsistent-es="{counts['inconsistent']}"
      data-orphan-es="{counts['orphan']}" data-metric-key="total_es"
      data-metric-value="{counts['total']}"></div>
+<div id="view-evpn-mh">
 <div class="page-header">
   <div><div class="page-title">EVPN Multi-Homing Analysis</div><div class="last-updated">Last Updated: {_h(updated)}</div></div>
   <div class="action-buttons">
@@ -851,7 +881,14 @@ tr.status-inactive {{ border-left-color:#777; }} tr.status-critical {{ border-le
    <li><b>Critical:</b> BGP inconsistent VNI, or dual/no DF while every remote PE is active and bypass is not active.</li>
  </ul></div></div>
 </div>
+</div>
+<div id="view-mlag" hidden>{mlag_view}</div>
 <script>
+if(new URLSearchParams(location.search).get('view')==='mlag'){{
+  document.getElementById('view-evpn-mh').hidden=true;
+  document.getElementById('view-mlag').hidden=false;
+  document.title='MLAG Analysis';
+}}
 const MH_DETAILS={details_json};
 const SEV_RANK={{critical:5,warning:4,bypass:3,inactive:2,healthy:1}};
 let statusFilter='';
@@ -882,6 +919,7 @@ function side(item,role){{
     <div class="kv"><span>DF State</span><span class="${{item.df?'warn':''}}">${{item.df?'Designated':(item.non_df?'non-DF':'—')}}</span></div>
     <div class="kv"><span>Members</span><span>${{esc(members)}}</span></div>
     <div class="kv"><span>LACP</span><span class="${{item.lacp==='Synced'?'good':'warn'}}">${{esc(state)}}</span></div>
+    <div class="kv"><span>LACP Rate</span><span>${{esc(item.lacp_rate||'—')}}${{item.partner_rate&&item.partner_rate!==item.lacp_rate?' (partner '+esc(item.partner_rate)+')':''}}</span></div>
     <div class="kv"><span>Actor / Partner Key</span><span>${{esc(item.actor_key||'—')}} / ${{esc(item.partner_key||'—')}}</span></div>
     <div class="kv"><span>Partner MAC</span><code>${{esc(item.partner_mac||'—')}}</code></div>
     <div class="kv"><span>ES MAC / Local ID</span><span>${{esc(item.segment_mac||'—')}} / ${{esc(item.local_id??'—')}}</span></div>
@@ -1020,8 +1058,8 @@ function downloadCSV(){{
   const csv=lines.map(line=>line.map(v=>`"${{String(v).replace(/"/g,'""')}}"`).join(',')).join('\\n');
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{{type:'text/csv'}}));a.download='evpn-mh-analysis.csv';a.click();URL.revokeObjectURL(a.href);
 }}
-async function runAnalysis(){{
-  const button=document.getElementById('run-analysis'),original=button.innerHTML;
+async function runAnalysis(source){{
+  const button=source||document.getElementById('run-analysis'),original=button.innerHTML;
   button.disabled=true;button.textContent='Running...';
   try{{
     const response=await fetch('/trigger-monitor?scope=evpn-mh',{{method:'POST'}});
@@ -1133,6 +1171,9 @@ def process_evpn_mh_data_files(
         snapshots[hostname] = snapshot
 
     rows = correlate_snapshots(snapshots)
+    mlag_rows = mlag_analysis.correlate({
+        hostname: snapshot.get("mlag") or {} for hostname, snapshot in snapshots.items()
+    })
     coverage_status = "partial" if coverage_failures else "current"
     generated_at = datetime.now(timezone.utc)
     report = render_report(
@@ -1140,6 +1181,7 @@ def process_evpn_mh_data_files(
         coverage_status=coverage_status,
         coverage_failures=coverage_failures,
         generated_at=generated_at,
+        mlag_rows=mlag_rows,
     )
     counts = summary_counts(rows)
     summary_payload = {

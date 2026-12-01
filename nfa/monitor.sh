@@ -3576,6 +3576,35 @@ EOF
         else
             echo "__NFA_EVPN_MH_COVERAGE__:DETAIL:SKIPPED_NO_LOCAL_ESI"
         fi
+
+        # MLAG: the pair state of clagd and the bonds as the kernel sees
+        # them (LACP rate, member state, link failures). A device without
+        # MLAG answers that clagd is not running; its bonds are still sent,
+        # the EVPN-MH report reads the LACP rate of its ES bonds from them.
+        echo "=== MLAG CLAG JSON ==="
+        _mlag_coverage=ABSENT
+        if command -v clagctl >/dev/null 2>&1; then
+            _nfa_run_bounded sudo clagctl -j \
+                > "$_nfa_snapshot_dir/mlag-clag" 2>/dev/null
+            if [ -s "$_nfa_snapshot_dir/mlag-clag" ]; then
+                cat "$_nfa_snapshot_dir/mlag-clag"
+                _mlag_coverage=OK
+            else
+                _mlag_coverage=ERROR
+            fi
+        fi
+        echo "__NFA_EVPN_MH_COVERAGE__:MLAG:${_mlag_coverage}"
+        echo "=== MLAG BONDS ==="
+        for _mlag_bond_path in /proc/net/bonding/*; do
+            [ -e "$_mlag_bond_path" ] || continue
+            _mlag_bond=${_mlag_bond_path##*/}
+            _mlag_carrier=$(
+                cat "/sys/class/net/${_mlag_bond}/carrier_changes" 2>/dev/null
+            ) || _mlag_carrier=""
+            echo "@@BOND ${_mlag_bond} ${_mlag_carrier}"
+            # Read as root: the LACP port states are not shown otherwise
+            _nfa_run_bounded sudo cat "$_mlag_bond_path" 2>/dev/null
+        done
         fi
         fi
         echo "===EVPN_MH_DATA_END==="

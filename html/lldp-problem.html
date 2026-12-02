@@ -98,13 +98,20 @@
             color: #888;
         }
         
+        /* A column of its own: the list around it keeps spaces and line
+           breaks as written, which pushed the icon off the centre. */
         .no-problems {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            white-space: normal;
             text-align: center;
             padding: 40px;
             color: #76b900;
         }
         
         .no-problems svg {
+            display: block;
             width: 48px;
             height: 48px;
             margin-bottom: 15px;

@@ -1,0 +1,159 @@
+// Setup > NetAgent: what the step shows of an installation, and that an
+// install is an upload followed by a job whose log is followed to its end.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import test from 'node:test';
+import vm from 'node:vm';
+
+const page = fs.readFileSync(new URL('../html/setup.html', import.meta.url), 'utf8');
+
+function slice(from, to) {
+    const start = page.indexOf(from);
+    const end = page.indexOf(to, start);
+    assert.ok(start > 0 && end > start, from);
+    return page.slice(start, end);
+}
+
+function harness({ replies = [], upload = { success: true, path: '/tmp/nfa-upload-src.abc123.tar.gz' }, confirm = true } = {}) {
+    const elements = new Map();
+    const element = id => {
+        if (!elements.has(id)) elements.set(id, { textContent: '', style: {}, value: '', disabled: false, files: [], scrollTop: 0, scrollHeight: 10 });
+        return elements.get(id);
+    };
+    const posts = [], statuses = new Map(), timers = [];
+    const context = {
+        document: { getElementById: element },
+        location: { hostname: 'nfa.example' },
+        window: { confirm: () => confirm },
+        setStatus: (id, message, kind) => statuses.set(id, { message, kind }),
+        setTimeout: fn => { timers.push(fn); return timers.length; },
+        uploadOfflinePackage: async (file, progress) => { progress(50, 100); return upload; },
+        fetch: async (url, options) => {
+            posts.push(JSON.parse(options.body));
+            const next = replies.shift();
+            if (next instanceof Error) throw next;
+            return { json: async () => next };
+        },
+    };
+    vm.createContext(context);
+    vm.runInContext(slice('/* ---- Add-on: NetAgent', '/* ---- A container without volumes'), context);
+    return {
+        context, posts, element, timers,
+        status: () => statuses.get('na-status'),
+        text: id => element(id).textContent,
+    };
+}
+
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+const installed = { success: true, docker: false, installed: true, version: '1.3.0', directory: '/home/nfa/netagent', unit: true, service: 'active', port: 8787 };
+
+test('the step is part of Setup and loads its state when it is opened', () => {
+    assert.match(page, /\{ key:'netagent', label:'NetAgent', +desc:'[^']+', group:'Add-ons', optional:true \}/);
+    assert.ok(page.includes("if (key === 'netagent') loadNetAgent();"));
+    assert.ok(page.includes('<div class="su-panel" data-step-key="netagent">'));
+});
+
+test('a host without NetAgent offers the install and no link', async () => {
+    const h = harness({ replies: [{ success: true, docker: false, installed: false, unit: false, service: 'inactive', port: 8787 }] });
+    await h.context.loadNetAgent();
+    assert.deepEqual(h.posts, [{ action: 'netagent-status' }]);
+    assert.equal(h.text('na-installed'), 'no');
+    assert.equal(h.text('na-service'), 'not installed');
+    assert.equal(h.element('na-link').style.display, 'none');
+    assert.equal(h.text('na-install-btn'), 'Upload & install');
+    assert.equal(h.element('na-remove-btn').style.display, 'none');
+});
+
+test('a running NetAgent shows its version, a link to its web UI and the removal', async () => {
+    const h = harness({ replies: [installed] });
+    await h.context.loadNetAgent();
+    assert.equal(h.text('na-installed'), 'NetAgent 1.3.0 in /home/nfa/netagent');
+    assert.equal(h.text('na-service'), 'active');
+    assert.equal(h.element('na-link').href, 'http://nfa.example:8787/');
+    assert.equal(h.element('na-link').style.display, '');
+    assert.equal(h.text('na-install-btn'), 'Upload & upgrade');
+    assert.equal(h.element('na-remove-btn').style.display, '');
+});
+
+test('a service that is not running gets no link', async () => {
+    const h = harness({ replies: [{ ...installed, service: 'failed' }] });
+    await h.context.loadNetAgent();
+    assert.equal(h.text('na-service'), 'failed');
+    assert.equal(h.element('na-link').style.display, 'none');
+});
+
+test('in a container the step says why it cannot install', async () => {
+    const h = harness({ replies: [{ success: true, docker: true, installed: false, error: 'NetAgent cannot be installed from inside a container: host only.' }] });
+    await h.context.loadNetAgent();
+    assert.equal(h.element('na-docker').style.display, 'block');
+    assert.equal(h.text('na-docker'), 'NetAgent cannot be installed from inside a container: host only.');
+    assert.equal(h.element('na-body').style.display, 'none');
+});
+
+test('install uploads the archive, starts the job and follows its log to the end', async () => {
+    const h = harness({ replies: [
+        { success: true, job_id: 'a'.repeat(32) },
+        { success: true, done: false, log: '=== NetAgent install ===' },
+        { success: true, done: true, ok: true, exit_code: 0, log: '=== NetAgent install ===\nnetagent 1.3.0' },
+        installed,
+    ] });
+    h.element('na-file').files = [{ name: 'netagent.tar.gz', size: 2 * 1048576 }];
+    await h.context.installNetAgent();
+    await flush();                     // the first poll is not waited for
+    assert.deepEqual(h.posts.slice(0, 2), [
+        { action: 'netagent-install', path: '/tmp/nfa-upload-src.abc123.tar.gz' }, { action: 'netagent-log' }]);
+    assert.equal(h.element('na-install-btn').disabled, true);
+    assert.equal(h.text('na-output'), '=== NetAgent install ===');
+    await h.timers.shift()();          // the next poll
+    await flush();
+    assert.equal(h.text('na-output'), '=== NetAgent install ===\nnetagent 1.3.0');
+    assert.deepEqual(h.status(), { message: 'NetAgent is installed ✓', kind: 'ok' });
+    assert.equal(h.element('na-install-btn').disabled, false);
+    assert.equal(h.posts.at(-1).action, 'netagent-status');
+    assert.equal(h.text('na-installed'), 'NetAgent 1.3.0 in /home/nfa/netagent');
+});
+
+test('a failed install says so with its exit status and frees the buttons', async () => {
+    const h = harness({ replies: [
+        { success: true, job_id: 'a'.repeat(32) },
+        { success: true, done: true, ok: false, exit_code: 1, log: 'ERROR: the archive lacks web/login.html' },
+        { success: true, docker: false, installed: false, unit: false },
+    ] });
+    h.element('na-file').files = [{ name: 'netagent.tar.gz', size: 100 }];
+    await h.context.installNetAgent();
+    await flush();
+    assert.deepEqual(h.status(), { message: 'The install failed (exit 1); the log above says where.', kind: 'err' });
+    assert.equal(h.element('na-install-btn').disabled, false);
+});
+
+test('nothing is started without a file, after a refused upload or a refused start', async () => {
+    const none = harness();
+    await none.context.installNetAgent();
+    assert.deepEqual(none.posts, []);
+    assert.equal(none.status().message, 'Choose the NetAgent archive (.tar.gz) first.');
+
+    const refusedUpload = harness({ upload: { success: false, error: 'Upload is not a valid .tar.gz (gzip) file.' } });
+    refusedUpload.element('na-file').files = [{ name: 'x.zip', size: 10 }];
+    await refusedUpload.context.installNetAgent();
+    assert.deepEqual(refusedUpload.posts, []);
+    assert.equal(refusedUpload.status().message, 'Not installed: Upload is not a valid .tar.gz (gzip) file.');
+
+    const busy = harness({ replies: [{ success: false, conflict: true, error: 'Another netagent job is already active' }] });
+    busy.element('na-file').files = [{ name: 'netagent.tar.gz', size: 10 }];
+    await busy.context.installNetAgent();
+    assert.equal(busy.status().message, 'Not installed: Another netagent job is already active');
+    assert.equal(busy.element('na-install-btn').disabled, false);
+});
+
+test('the service is removed only after a confirmation, and the answer is shown', async () => {
+    const declined = harness({ confirm: false });
+    await declined.context.removeNetAgent();
+    assert.deepEqual(declined.posts, []);
+
+    const h = harness({ replies: [{ success: true, docker: false, installed: true, version: '1.3.0', directory: '/home/nfa/netagent', unit: false, service: 'inactive', message: 'The service was stopped and removed. NetAgent\'s files were kept.' }] });
+    await h.context.removeNetAgent();
+    assert.deepEqual(h.posts, [{ action: 'netagent-uninstall', confirm: true }]);
+    assert.equal(h.text('na-service'), 'not installed');
+    assert.equal(h.status().message, 'The service was stopped and removed. NetAgent\'s files were kept.');
+});

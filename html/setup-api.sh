@@ -2232,6 +2232,172 @@ if action == 'update-log':
                       'log': display}))
     sys.exit(0)
 
+# ─── NetAgent add-on ───
+# NetAgent is another program with its own service and web UI (port 8787). It
+# is installed from one archive, into ~/netagent of the NFA service user, by
+# its own installer. NFA starts that job, shows its log and the state of the
+# service; it does not ship NetAgent and does not run inside it.
+NETAGENT_UNIT = '/etc/systemd/system/netagent.service'
+NETAGENT_DOCKER_ERROR = ('NetAgent cannot be installed from inside a container: it runs as a '
+                         'systemd service of the host. Install it on the host, see NetAgent\'s README.')
+
+def netagent_directory():
+    return os.path.join(os.path.expanduser('~' + nfa_user), 'netagent')
+
+def netagent_state():
+    """What is installed and whether the service runs; never raises."""
+    directory = netagent_directory()
+    state = {'directory': directory, 'installed': False, 'version': '', 'service': 'unknown',
+             'unit': os.path.exists(NETAGENT_UNIT), 'port': 8787}
+    try:
+        probe = _as_service(['/usr/bin/bash', '-c',
+                             'cd "$1" 2>/dev/null && [ -f netagent ] && [ -f netagent_part2.py ] || exit 3; '
+                             'NO_COLOR=1 python3 ./netagent --version 2>/dev/null | tail -n 1',
+                             '--', directory], timeout=60)
+        if probe.returncode == 0:
+            state['installed'] = True
+            line = (probe.stdout or '').strip().splitlines()[-1:] or ['']
+            if re.fullmatch(r'netagent [A-Za-z0-9._+-]{1,40}', line[0]):
+                state['version'] = line[0].split(' ', 1)[1]
+    except Exception:
+        pass
+    try:
+        active = subprocess.run(['systemctl', 'is-active', 'netagent'],
+                                capture_output=True, text=True, timeout=10)
+        word = (active.stdout or '').strip().splitlines()[:1]
+        if word and re.fullmatch(r'[a-z-]{1,20}', word[0]):
+            state['service'] = word[0]
+    except Exception:
+        pass
+    return state
+
+if action == 'netagent-status':
+    if os.path.exists('/.dockerenv'):
+        print(json.dumps({'success': True, 'docker': True, 'installed': False,
+                          'error': NETAGENT_DOCKER_ERROR}))
+        sys.exit(0)
+    print(json.dumps(dict(netagent_state(), success=True, docker=False)))
+    sys.exit(0)
+
+# ─── Action: install or upgrade NetAgent from an uploaded archive ───
+if action == 'netagent-install':
+    raw_archive = post_data.get('path')
+    archive = raw_archive.strip() if isinstance(raw_archive, str) else ''
+    if os.path.exists('/.dockerenv'):
+        cleanup_uploaded_tarball(archive)
+        print(json.dumps({'success': False, 'docker': True, 'error': NETAGENT_DOCKER_ERROR}))
+        sys.exit(0)
+    # Only the buffer the upload action of this CGI wrote: the path goes into
+    # the job script.
+    if not re.fullmatch(r'/tmp/nfa-upload-src\.[A-Za-z0-9]{6}\.tar\.gz', archive):
+        print(json.dumps({'success': False, 'error': 'Upload the NetAgent archive first.'}))
+        sys.exit(0)
+    home_dir = os.path.expanduser('~' + nfa_user)
+    state_dir = os.path.join(home_dir, '.nfa-state')
+    try:
+        prepared = subprocess.run(['sudo', '-u', nfa_user, 'mkdir', '-p', state_dir],
+                                  capture_output=True, text=True, timeout=10)
+        if prepared.returncode != 0:
+            raise RuntimeError('Could not prepare the state directory of the install')
+        if web_root not in sys.path:
+            sys.path.insert(0, web_root)
+        import netagent_setup
+    except Exception as exc:
+        cleanup_uploaded_tarball(archive)
+        print(json.dumps({'success': False, 'error': str(exc)[:200]}))
+        sys.exit(0)
+    script_path = os.path.join(state_dir, 'netagent-run.sh')
+    log_path = os.path.join(state_dir, 'netagent.log')
+    try:
+        with setup_job_start_guard():
+            job_id, job_error = reserve_background_job(state_dir, 'netagent', log_path)
+    except Exception as exc:
+        cleanup_uploaded_tarball(archive)
+        print(json.dumps({'success': False, 'error': 'Could not reserve the install: ' + str(exc)[:160]}))
+        sys.exit(0)
+    if job_error:
+        cleanup_uploaded_tarball(archive)
+        print(json.dumps({'success': False, 'conflict': True, 'error': job_error}))
+        sys.exit(0)
+    try:
+        script = netagent_setup.render_install_script(
+            archive=archive, log=log_path,
+            helper=os.path.join(web_root, 'netagent_setup.py'),
+            destination=netagent_directory(),
+            active=os.path.join(state_dir, 'netagent.active'),
+            pid=os.path.join(state_dir, 'netagent.pid'), job=job_id, unit=NETAGENT_UNIT)
+        w = subprocess.run(['sudo', '-u', nfa_user, 'tee', script_path],
+                           input=script, capture_output=True, text=True, timeout=10)
+        if w.returncode != 0:
+            raise RuntimeError('Could not stage the install script')
+        # A unit of its own, as for the NFA update: the job outlives this request.
+        launch = ('if sudo systemd-run --no-block --collect '
+                  '--uid=' + shlex.quote(nfa_user) + ' '
+                  '--setenv=HOME=' + shlex.quote(home_dir) + ' '
+                  '/bin/bash ' + shlex.quote(script_path) + ' 2>/dev/null; then :; '
+                  'else nohup setsid /bin/bash ' + shlex.quote(script_path) + ' >/dev/null 2>&1 & fi')
+        launcher = subprocess.Popen(['sudo', '-u', nfa_user, 'bash', '-c', launch],
+                                    start_new_session=True, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            launcher_rc = launcher.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            launcher_rc = None
+        if launcher_rc not in (None, 0):
+            raise RuntimeError('The install could not be started')
+        record_pending_upload(archive)
+        print(json.dumps({'success': True, 'message': 'NetAgent install started', 'job_id': job_id}))
+    except Exception as exc:
+        release_background_job(state_dir, 'netagent', job_id)
+        cleanup_uploaded_tarball(archive)
+        print(json.dumps({'success': False, 'error': str(exc)[:200]}))
+    sys.exit(0)
+
+# ─── Action: tail the log of the NetAgent install ───
+if action == 'netagent-log':
+    state_dir = os.path.join(os.path.expanduser('~' + nfa_user), '.nfa-state')
+    content = ''
+    try:
+        r = subprocess.run(['sudo', '-u', nfa_user, 'cat', os.path.join(state_dir, 'netagent.log')],
+                           capture_output=True, text=True, timeout=10)
+        if r.returncode == 0:
+            content = r.stdout
+    except Exception:
+        content = ''
+    display, raw_done, exit_code, ok, log_job_id = parse_completion_log(content)
+    status = background_job_status(state_dir, 'netagent', raw_done, log_job_id)
+    if status['done'] and not status['running']:
+        cleanup_pending_upload()
+    print(json.dumps({'success': True, 'done': status['done'], 'ok': ok and status['done'],
+                      'running': status['running'], 'job_id': status['job_id'],
+                      'exit_code': exit_code if status['done'] else None, 'log': display}))
+    sys.exit(0)
+
+# ─── Action: stop NetAgent and remove its service; its files and settings stay ───
+if action == 'netagent-uninstall':
+    if os.path.exists('/.dockerenv'):
+        print(json.dumps({'success': False, 'docker': True, 'error': NETAGENT_DOCKER_ERROR}))
+        sys.exit(0)
+    if post_data.get('confirm') is not True:
+        print(json.dumps({'success': False, 'error': 'Removing the service has to be confirmed.'}))
+        sys.exit(0)
+    try:
+        removed = _as_service(['/usr/bin/bash', '-c',
+                               'sudo -n systemctl disable --now netagent 2>&1; '
+                               'sudo -n rm -f -- "$1" 2>&1 && sudo -n systemctl daemon-reload 2>&1',
+                               '--', NETAGENT_UNIT], timeout=90)
+        output = ((removed.stdout or '') + (removed.stderr or '')).strip()
+    except Exception as exc:
+        removed, output = None, str(exc)
+    if removed is None or removed.returncode != 0 or os.path.exists(NETAGENT_UNIT):
+        print(json.dumps({'success': False,
+                          'error': 'The service could not be removed: ' + (output[-300:] or 'no output')}))
+        sys.exit(0)
+    print(json.dumps(dict(netagent_state(), success=True, docker=False,
+                          message='The service was stopped and removed. NetAgent\'s files in '
+                                  + netagent_directory() + ' and its settings in /etc/netagent were kept.')))
+    sys.exit(0)
+
 def cron_command(parts):
     """Command token of a system-crontab line: first token after the user
     field that is not a NAME=value environment assignment (install.sh may

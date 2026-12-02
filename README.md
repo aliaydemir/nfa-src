@@ -1682,6 +1682,37 @@ Both web update methods are for native installations. Docker images must be
 updated from the Docker host using the [Docker update
 procedure](DOCKER.md#updating).
 
+### NetAgent add-on (step 12)
+
+NetAgent is the AI agent for the fabric: a program of its own, with its own
+service and web UI (port 8787), that reads this NFA's inventory and results.
+NFA does not contain it. Step 12 installs it from NetAgent's install archive:
+
+1. In a NetAgent checkout run `python3 make-install-archive.py`; it writes
+   `~/netagent.tar.gz` (the two code files, `web/`, the self-test and the
+   README of one commit) and checks that NetAgent starts from it.
+2. In **Setup → NetAgent** choose that file and click **Upload & install**.
+
+The job runs as the NFA service user and shows its log on the page. It checks
+the archive (regular files only, nothing outside its directory, the parts
+NetAgent needs), starts NetAgent once from the unpacked copy, which fails
+when the two code files are not of one version, copies it to `~/netagent` and
+runs NetAgent's own installer (`./netagent --install`): that writes
+`/etc/systemd/system/netagent.service` and `/etc/netagent` with `sudo`, so the
+service user needs passwordless `sudo`, as for an NFA update. A new NetAgent
+starts in its setup mode; the log shows the address and the login to enter
+the API key with.
+
+- **Upgrade:** upload a newer archive the same way. The files are copied over
+  the installed ones and the service is restarted; `reports/`, `.netagent/` and
+  `netagent.conf` stay as they are.
+- **State:** the step shows the installed version, the state of the service
+  and, while it runs, the link to its web UI.
+- **Remove service:** stops and disables the service and removes its unit.
+  NetAgent's directory, reports and `/etc/netagent` are kept.
+- **Docker:** not from inside a container: NetAgent runs as a systemd service
+  of the host. The step says so there.
+
 ### Uninstall NFA (Danger Zone)
 
 Uninstall is deliberately **not** a numbered wizard step. It appears in a

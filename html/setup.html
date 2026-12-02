@@ -516,6 +516,32 @@
                     </div>
                 </div>
 
+                <!-- Add-on: NetAgent, another program that NFA installs from its own archive -->
+                <div class="su-panel" data-step-key="netagent">
+                    <h2>12. NetAgent</h2>
+                    <p class="p-desc">NetAgent is the AI agent for the fabric: a separate program with its own service and web UI, which reads this NFA's inventory and results. Upload its install archive (<code>netagent.tar.gz</code>, made in a NetAgent checkout with <code>python3 make-install-archive.py</code>) and NFA installs it for the NFA service user, or upgrades the one that is there. Its reports and settings are kept across an upgrade.</p>
+                    <div class="note" id="na-docker" style="display:none;"></div>
+                    <div id="na-body">
+                        <div class="sched-card">
+                            <div class="key-row"><span class="k">Installed</span><span id="na-installed">&hellip;</span></div>
+                            <div class="key-row"><span class="k">Service</span><span id="na-service">&hellip;</span></div>
+                            <div class="key-row"><span class="k">Web UI</span><a id="na-link" href="#" target="_blank" rel="noopener" style="color:#76b900; display:none;"></a><span id="na-nolink">&mdash;</span></div>
+                        </div>
+                        <div class="note">Installing writes a systemd service and <code>/etc/netagent</code>, so the NFA service user needs passwordless <code>sudo</code>, as for an NFA update. A new NetAgent starts in its setup mode: open its web UI, sign in with the login the log below prints, and enter the API key there.</div>
+                        <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:8px;">
+                            <input type="file" id="na-file" accept=".tar.gz,.tgz,application/gzip,application/x-gzip" style="flex:1; min-width:240px; padding:8px; background:#1a1a1a; color:#d4d4d4; border:1px solid #404040; border-radius:6px;">
+                        </div>
+                        <div class="p-toolbar">
+                            <button class="btn primary" id="na-install-btn" onclick="installNetAgent()">Upload &amp; install</button>
+                            <button class="btn secondary" id="na-refresh-btn" onclick="loadNetAgent()">Refresh</button>
+                            <div class="spacer"></div>
+                            <button class="btn danger" id="na-remove-btn" onclick="removeNetAgent()" style="display:none;">Remove service</button>
+                        </div>
+                        <div class="status info" id="na-status"></div>
+                        <pre id="na-output" class="run-output">The output of the install appears here&hellip;</pre>
+                    </div>
+                </div>
+
                 <!-- Step 7: Notifications & Alerting -->
                 <div class="su-panel" data-step-key="notifications">
                     <h2>7. Notifications <span class="p-file">notifications.yaml</span></h2>
@@ -717,7 +743,7 @@
 
             <div class="su-nav">
                 <button class="btn secondary" id="nav-back" onclick="goStep(current-1)"><svg viewBox="0 0 24 24"><path d="M15.41,16.58L10.83,12L15.41,7.41L14,6L8,12L14,18L15.41,16.58Z"/></svg>Back</button>
-                <span class="ind" id="nav-ind">Step 1 of 11</span>
+                <span class="ind" id="nav-ind">Step 1 of 12</span>
                 <div class="spacer"></div>
                 <button class="btn primary" id="nav-next" onclick="goStep(current+1)">Next<svg viewBox="0 0 24 24"><path d="M8.59,16.58L13.17,12L8.59,7.41L10,6L16,12L10,18L8.59,16.58Z"/></svg></button>
             </div>
@@ -737,6 +763,7 @@ const STEPS = [
     { key:'backup',      label:'Backup & Restore', desc:'Export / import config bundle' },
     { key:'maintenance', label:'Maintenance',      desc:'Disk usage & safe cleanup' },
     { key:'update',   label:'Update NFA',     desc:'git pull + reinstall (live output)' },
+    { key:'netagent', label:'NetAgent',       desc:'AI agent — install from its archive', group:'Add-ons', optional:true },
 ];
 const FILES = {
     devices:  { url:'/edit-devices',  file:'devices.yaml',          ta:'ta-devices',  st:'st-devices',  loaded:false, dirty:false, editVersion:0, loadSeq:0, opSeq:0, revision:null },
@@ -961,6 +988,7 @@ function goStep(i) {
     }
     if (key === 'notifications' && !notifLoaded) { notifLoaded = true; loadNotifications(); }
     if (key === 'maintenance' && !maintLoaded) { maintLoaded = true; loadMaintenance(); }
+    if (key === 'netagent') loadNetAgent();
     try {
         const u = new URL(location.href);
         u.searchParams.set('step', key);
@@ -2485,6 +2513,121 @@ async function saveSchedules() {
         if (d.success) { runSettingsDirty = false; setStatus('sched-status', 'Saved \u2713  (NFA: ' + shown(mins, d.nfa_cron) + ', get-conf: ' + shown(hours, d.getconf_cron) + ', fabric scan: every ' + (scan / 60) + ' min)', 'ok'); }
         else setStatus('sched-status', d.error || 'Save failed', 'err');
     } catch (e) { setStatus('sched-status', 'Save failed: ' + e.message, 'err'); }
+}
+
+/* ---- Add-on: NetAgent (installed from its archive; state of its service) ---- */
+let naBusy = false;       // an upload or an install is under way
+let naPollTimer = null;
+
+async function naPost(body) {
+    const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    return r.json().catch(() => ({}));
+}
+
+function naShow(d) {
+    const docker = document.getElementById('na-docker');
+    const body = document.getElementById('na-body');
+    if (d.docker) {
+        docker.textContent = d.error || 'NetAgent cannot be installed from inside a container.';
+        docker.style.display = 'block';
+        body.style.display = 'none';
+        return;
+    }
+    docker.style.display = 'none';
+    body.style.display = '';
+    document.getElementById('na-installed').textContent = d.installed
+        ? (d.version ? 'NetAgent ' + d.version : 'yes, version unknown') + ' in ' + (d.directory || '')
+        : 'no';
+    document.getElementById('na-service').textContent = d.unit ? (d.service || 'unknown') : 'not installed';
+    const link = document.getElementById('na-link');
+    const nolink = document.getElementById('na-nolink');
+    const running = d.unit && d.service === 'active';
+    if (running) {
+        link.href = 'http://' + location.hostname + ':' + (d.port || 8787) + '/';
+        link.textContent = link.href;
+    }
+    link.style.display = running ? '' : 'none';
+    nolink.style.display = running ? 'none' : '';
+    document.getElementById('na-install-btn').textContent = d.installed ? 'Upload & upgrade' : 'Upload & install';
+    document.getElementById('na-remove-btn').style.display = d.unit ? '' : 'none';
+}
+
+async function loadNetAgent() {
+    if (naBusy) return;
+    try {
+        const d = await naPost({ action: 'netagent-status' });
+        if (!d.success) throw new Error(d.error || 'no answer');
+        naShow(d);
+    } catch (e) {
+        setStatus('na-status', 'Could not read the state of NetAgent (' + e.message + ').', 'err');
+    }
+}
+
+function naSetBusy(busy) {
+    naBusy = busy;
+    ['na-install-btn', 'na-refresh-btn', 'na-remove-btn', 'na-file'].forEach(function (id) {
+        const el = document.getElementById(id); if (el) el.disabled = busy;
+    });
+}
+
+async function naPollLog() {
+    naPollTimer = null;
+    let d = {};
+    try { d = await naPost({ action: 'netagent-log' }); } catch (e) { d = {}; }
+    const output = document.getElementById('na-output');
+    if (d.success && typeof d.log === 'string' && d.log) {
+        output.textContent = d.log;
+        output.scrollTop = output.scrollHeight;
+    }
+    if (d.success && d.done) {
+        naSetBusy(false);
+        setStatus('na-status', d.ok ? 'NetAgent is installed \u2713' : 'The install failed (exit ' + d.exit_code + '); the log above says where.', d.ok ? 'ok' : 'err');
+        loadNetAgent();
+        return;
+    }
+    naPollTimer = setTimeout(naPollLog, 2000);
+}
+
+async function installNetAgent() {
+    if (naBusy) return;
+    const input = document.getElementById('na-file');
+    const file = input && input.files && input.files[0];
+    if (!file) { setStatus('na-status', 'Choose the NetAgent archive (.tar.gz) first.', 'err'); return; }
+    naSetBusy(true);
+    const mb = Math.max(1, Math.round(file.size / 1048576));
+    setStatus('na-status', 'Uploading ' + file.name + ' (~' + mb + ' MB)\u2026', 'info');
+    document.getElementById('na-output').textContent = 'Uploading\u2026\n';
+    try {
+        const uploaded = await uploadOfflinePackage(file, function (loaded, total) {
+            const pct = total ? Math.min(100, Math.round(loaded * 100 / total)) : 0;
+            setStatus('na-status', 'Uploading ' + file.name + ' (~' + mb + ' MB)\u2026 ' + pct + '%', 'info');
+        });
+        if (!uploaded.success) throw new Error(uploaded.error || 'upload failed');
+        const started = await naPost({ action: 'netagent-install', path: uploaded.path });
+        if (!started.success) throw new Error(started.error || 'the install did not start');
+        input.value = '';
+        setStatus('na-status', 'Installing\u2026', 'info');
+        naPollLog();
+    } catch (e) {
+        naSetBusy(false);
+        setStatus('na-status', 'Not installed: ' + e.message, 'err');
+    }
+}
+
+async function removeNetAgent() {
+    if (naBusy) return;
+    if (!window.confirm('Stop NetAgent and remove its service? Its files, reports and settings are kept.')) return;
+    naSetBusy(true);
+    try {
+        const d = await naPost({ action: 'netagent-uninstall', confirm: true });
+        naSetBusy(false);
+        if (!d.success) throw new Error(d.error || 'no answer');
+        naShow(d);
+        setStatus('na-status', d.message || 'The service was removed.', 'ok');
+    } catch (e) {
+        naSetBusy(false);
+        setStatus('na-status', 'Not removed: ' + e.message, 'err');
+    }
 }
 
 /* ---- A container without volumes loses its settings when it is created again ---- */

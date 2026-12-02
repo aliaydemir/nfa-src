@@ -13,8 +13,8 @@ SETUP_SAFETY_HELPER=/usr/local/libexec/nfa-setup-safety.py
 # print the banner only on the first pass.
 if [ -z "${NFA_VRF_REEXEC:-}" ]; then
     echo "╔══════════════════════════════════════╗"
-    echo "║      NFA Network Monitoring        ║"
-    echo "║      Docker Container v$(cat /var/www/html/VERSION 2>/dev/null || echo '?')         ║"
+    echo "║      NFA Network Monitoring          ║"
+    printf '║      %-32s║\n' "Docker Container v$(cat /var/www/html/VERSION 2>/dev/null || echo '?')"
     echo "╚══════════════════════════════════════╝"
 fi
 

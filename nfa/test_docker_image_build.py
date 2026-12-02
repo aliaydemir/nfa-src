@@ -231,5 +231,36 @@ class BuildScriptTextTests(unittest.TestCase):
         # It is the last thing printed, where it is read.
         self.assertEqual(BUILD_SCRIPT.rstrip().splitlines()[-1], reminder[0])
 
+
+class BannerTests(unittest.TestCase):
+    """The boxed titles stay as wide as their box, whatever the version is."""
+
+    def widths(self, program, **env):
+        result = subprocess.run([shutil.which('bash'), '-c', program], env={**os.environ, **env},
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertEqual(len(lines), len(program.strip().splitlines()) - 1, result.stdout)
+        return {len(line) for line in lines}
+
+    def test_build_title_fits_its_box(self):
+        box = re.search(r'(?m)^echo -e "\$\{CYAN\}╔.*\n.*\n^echo -e "\$\{CYAN\}╚.*$', BUILD_SCRIPT).group(0)
+        for version in ('0.1.2', '0.1.10', 'dev'):
+            with self.subTest(version=version):
+                self.assertEqual(self.widths("CYAN='' NC=''\n" + box, VERSION=version), {40})
+
+    def test_container_title_fits_its_box(self):
+        entrypoint = (ROOT / 'docker/docker-entrypoint.sh').read_text()
+        box = re.search(r'(?m)^    echo "╔.*\n(?:.*\n)*?^    echo "╚.*$', entrypoint).group(0)
+        with tempfile.TemporaryDirectory() as tmp:
+            for version in ('0.1.2', '0.1.10', None):
+                with self.subTest(version=version):
+                    version_file = Path(tmp) / 'VERSION'
+                    version_file.unlink(missing_ok=True)
+                    if version is not None:
+                        version_file.write_text(version + '\n')
+                    program = box.replace('/var/www/html/VERSION', str(version_file))
+                    self.assertEqual(self.widths(':\n' + program), {40})
+
 if __name__ == '__main__':
     unittest.main()

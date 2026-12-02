@@ -35,7 +35,7 @@ VERSION=$(cat "$REPO_ROOT/VERSION" 2>/dev/null || echo "dev")
 GIT_COMMIT=$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || printf 'unknown')
 
 echo -e "${CYAN}╔══════════════════════════════════════╗${NC}"
-echo -e "${CYAN}║    NFA Docker Build v${VERSION}         ║${NC}"
+echo -e "${CYAN}║$(printf '    %-34s' "NFA Docker Build v${VERSION}")║${NC}"
 echo -e "${CYAN}╚══════════════════════════════════════╝${NC}"
 echo ""
 

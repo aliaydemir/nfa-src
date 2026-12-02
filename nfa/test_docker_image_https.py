@@ -676,10 +676,10 @@ class HttpsContractTests(unittest.TestCase):
         self.assertLess(call, ENTRYPOINT.index("\nexec nginx -g 'daemon off;'\n"))
 
     def test_plain_http_is_exactly_as_before(self):
-        self.assertIn('echo "  ✓ nginx (port 80)"\n', ENTRYPOINT)
+        self.assertIn('echo "  ✓ nginx (port ${NFA_HTTP_LISTEN_PORT:-80})"\n', ENTRYPOINT)
         self.assertTrue(ENTRYPOINT.endswith("\nexec nginx -g 'daemon off;'\n"))
         self.assertIn('EXPOSE 80 2033\n', DOCKERFILE)
-        self.assertIn("CMD nfa-vrf curl -fsS 'http://127.0.0.1:80/auth-api?action=check'",
+        self.assertIn('CMD nfa-vrf curl -fsS "http://127.0.0.1:${NFA_HTTP_PORT:-80}/auth-api?action=check"',
                       DOCKERFILE)
         # Nothing here redirects to HTTPS or touches a cookie.
         for word in ('return 30', 'rewrite ^', 'add_header', 'Strict-Transport', 'Cookie'):

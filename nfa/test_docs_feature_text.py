@@ -259,7 +259,7 @@ class DockerGuideMatchesTheImageTests(unittest.TestCase):
         self.assertIn('`-p 8443:8443`', prose)
         # Port 80 stays.
         self.assertIn('Port 80 stays plain HTTP and is not redirected', prose)
-        self.assertIn('echo "  ✓ nginx (port 80)"', ENTRYPOINT)
+        self.assertIn('echo "  ✓ nginx (port ${NFA_HTTP_LISTEN_PORT:-80})"', ENTRYPOINT)
         # Certificate paths.
         self.assertIn('HTTPS_SUPPLIED_DIR=/etc/nfa-tls\n', ENTRYPOINT)
         self.assertIn('cert="$HTTPS_SUPPLIED_DIR/tls.crt"', ENTRYPOINT)

@@ -2613,10 +2613,99 @@ _supervise_services() {
 
 _supervise_services &
 
+# ─── HTTP port (optional) ───
+# NFA_HTTP_PORT=<port> moves the plain HTTP listener of nginx from 80 to that
+# port: for a container on the host's network, next to a service that already
+# holds port 80. Unset, empty or 80: the site file is as the image ships it.
+#
+# ONIE and ZTP clients fetch from port 80, so another port is refused together
+# with NFA_DHCP_MODE=host. A value that is no port, or a port something else
+# listens on, stops the start: listening on 80 instead would collide with
+# that other service, or leave the UI where nobody looks for it.
+HTTP_SITE_FILE=/etc/nginx/sites-available/nfa
+# Ends every listen line that is on another port than 80, so that a later
+# start finds it again. A restarted container keeps its writable layer.
+HTTP_SITE_MARK='# nfa-http'
+NFA_HTTP_LISTEN_PORT=80
+
+# Give the plain HTTP listen lines of the site the port $1: the marked lines
+# of an earlier start and the packaged port-80 ones.
+_http_write_site() {
+    local staged
+    staged=$(mktemp) || return 1
+    if HTTP_PORT="$1" HTTP_MARK="$HTTP_SITE_MARK" \
+        awk '
+            BEGIN { port = ENVIRON["HTTP_PORT"]; mark = ENVIRON["HTTP_MARK"] }
+            {
+                line = $0
+                was = (length(line) >= length(mark) &&
+                       substr(line, length(line) - length(mark) + 1) == mark)
+                if (was) {
+                    line = substr(line, 1, length(line) - length(mark))
+                    sub(/[ \t]+$/, "", line)
+                }
+                if ((was || line ~ /^[ \t]*listen[ \t]+(\[::\]:)?80([ \t][^;]*)?;[ \t]*$/) &&
+                    match(line, /^[ \t]*listen[ \t]+(\[::\]:)?/)) {
+                    head = substr(line, 1, RLENGTH)
+                    rest = substr(line, RLENGTH + 1)
+                    sub(/^[0-9]+/, "", rest)
+                    line = head port rest
+                    if (port != "80") line = line " " mark
+                    changed++
+                }
+                print line
+            }
+            END { exit !changed }
+        ' "$HTTP_SITE_FILE" > "$staged" && cat "$staged" > "$HTTP_SITE_FILE"; then
+        rm -f "$staged"
+        return 0
+    fi
+    rm -f "$staged"
+    return 1
+}
+
+_setup_http_port() {
+    local port="${NFA_HTTP_PORT:-}" listeners
+    case "$port" in
+        "") port=80 ;;
+        *[!0-9]*|0*|??????*) port="" ;;
+        *) [ "$port" -le 65535 ] 2>/dev/null || port="" ;;
+    esac
+    if [ -z "$port" ]; then
+        echo "ERROR: NFA_HTTP_PORT must be a TCP port (1-65535): '${NFA_HTTP_PORT:-}'" >&2
+        exit 1
+    fi
+    if [ "$port" != 80 ]; then
+        if [ "${NFA_DHCP_MODE:-disabled}" = host ]; then
+            echo "ERROR: NFA_HTTP_PORT=$port cannot be used with NFA_DHCP_MODE=host: ONIE and ZTP clients fetch from port 80" >&2
+            exit 1
+        fi
+        # With host networking the host's own listeners are visible as well.
+        if ! listeners=$(ss -H -ltn "sport = :$port" 2>/dev/null); then
+            echo "ERROR: NFA_HTTP_PORT=$port could not be checked for another listener ('ss' failed)" >&2
+            exit 1
+        fi
+        if [ -n "$listeners" ]; then
+            echo "ERROR: NFA_HTTP_PORT=$port is already in use" >&2
+            exit 1
+        fi
+    fi
+    # Also back to 80: the lines of an earlier start must not stay behind.
+    if [ "$port" != 80 ] || grep -q "$HTTP_SITE_MARK\$" "$HTTP_SITE_FILE" 2>/dev/null; then
+        if ! _http_write_site "$port"; then
+            echo "ERROR: the HTTP listener could not be moved to port $port in $HTTP_SITE_FILE (no listen line, or the file cannot be written)" >&2
+            exit 1
+        fi
+    fi
+    NFA_HTTP_LISTEN_PORT=$port
+}
+_setup_http_port
+
 # ─── HTTPS (optional) ───
 # NFA_HTTPS_PORT=<port> adds a TLS listener on that port to the same nginx
 # server block, so every location answers there as well. Plain HTTP on port 80
-# stays exactly as it is: ONIE/ZTP clients and the health probes use it. Unset
+# (or NFA_HTTP_PORT) stays exactly as it is: ONIE/ZTP clients and the health
+# probes use it. Unset
 # or empty: no listener, no certificate, and the site file is not touched.
 #
 # The certificate is the operator's own pair when one is mounted in
@@ -2646,19 +2735,25 @@ _https_write_site() {
     local staged
     staged=$(mktemp) || return 1
     if HTTPS_PORT="${1:-}" HTTPS_CERT="${2:-}" HTTPS_KEY="${3:-}" HTTPS_MARK="$HTTPS_SITE_MARK" \
+        HTTP_PORT="${NFA_HTTP_LISTEN_PORT:-80}" \
         awk '
-            BEGIN { port = ENVIRON["HTTPS_PORT"]; mark = ENVIRON["HTTPS_MARK"] }
+            BEGIN {
+                port = ENVIRON["HTTPS_PORT"]; mark = ENVIRON["HTTPS_MARK"]
+                # The plain HTTP listen lines: on 80, or where NFA_HTTP_PORT put them.
+                http = ENVIRON["HTTP_PORT"]
+                plain = "^[ \t]*listen[ \t]+(\\[::\\]:)?" http "([ \t][^;]*)?;"
+            }
             length($0) >= length(mark) &&
                 substr($0, length($0) - length(mark) + 1) == mark { next }
             { print }
-            port != "" && /^[ \t]*listen[ \t]+(\[::\]:)?80([ \t][^;]*)?;/ {
+            port != "" && $0 ~ plain {
                 match($0, /^[ \t]*/)
                 indent = substr($0, 1, RLENGTH)
                 match($0, /^[ \t]*listen[ \t]+/)
                 rest = substr($0, RLENGTH + 1)
                 address = ""
                 if (substr(rest, 1, 5) == "[::]:") { address = "[::]:"; rest = substr(rest, 6) }
-                rest = substr(rest, 3)
+                rest = substr(rest, length(http) + 1)
                 sub(/;.*/, "", rest)
                 print indent "listen " address port " ssl" rest "; " mark
                 if (!added++) {
@@ -2725,6 +2820,10 @@ _setup_https() {
         _https_not_enabled "the value is not a usable TCP port (1-65535, and not 80)"
         return 0
     fi
+    if [ "$port" = "${NFA_HTTP_LISTEN_PORT:-80}" ]; then
+        _https_not_enabled "TCP port $port is the plain HTTP port (NFA_HTTP_PORT)"
+        return 0
+    fi
     # Every other listener of this container is up by now, and with host
     # networking the host's own are visible as well.
     if ! listeners=$(ss -H -ltn "sport = :$port" 2>/dev/null); then
@@ -2765,7 +2864,7 @@ _setup_https() {
         fi
     fi
     if ! _https_write_site "$port" "$cert" "$key" 2>/dev/null; then
-        _https_not_enabled "the listener could not be added to $HTTPS_SITE_FILE (no port-80 listen line, or the file cannot be written)"
+        _https_not_enabled "the listener could not be added to $HTTPS_SITE_FILE (no port-${NFA_HTTP_LISTEN_PORT:-80} listen line, or the file cannot be written)"
         return 0
     fi
     # nginx loads the certificate and key here exactly as it will at start.
@@ -2780,12 +2879,12 @@ _setup_https() {
 _setup_https
 
 # Start nginx (foreground - keeps container alive)
-echo "  ✓ nginx (port 80)"
+echo "  ✓ nginx (port ${NFA_HTTP_LISTEN_PORT:-80})"
 echo ""
 # NFA_PORT is normally a host-side compose variable and is not passed into
 # the container; only print a URL when it is known. It may be 'port' or 'ip:port'.
 case "${NFA_PORT:-}" in
-    "")  echo "NFA is ready! Web UI on container port 80 (use the host port published to it)" ;;
+    "")  echo "NFA is ready! Web UI on container port ${NFA_HTTP_LISTEN_PORT:-80} (use the host port published to it)" ;;
     *:*) echo "NFA is ready! Access: http://${NFA_PORT}" ;;
     *)   echo "NFA is ready! Access: http://localhost:${NFA_PORT}" ;;
 esac

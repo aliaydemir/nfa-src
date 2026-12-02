@@ -171,6 +171,34 @@ down.
 ip -6 route show | grep 'proto ra'
 ```
 
+#### Next to another web server
+
+Bridge networking needs a free host port only, as above. With host networking
+the container shares the host's addresses, IPv6 included, and needs no Docker
+network of its own, but nginx then listens on the host's port 80. Where
+another web server holds that port, `NFA_HTTP_PORT` moves the listener:
+
+```bash
+sudo docker run -d --name nfa \
+  --privileged \
+  --restart unless-stopped \
+  --network host \
+  -e NFA_HTTP_PORT=8080 \
+  -e CONSOLE_PTY_PORT=18765 \
+  -e NFA_DHCP_MODE=disabled \
+  -e DHCP_AUTOSTART=false \
+  -e NFA_SSHD=no \
+  nfa:latest
+```
+
+The web UI is then on `http://<host>:8080`, and the health probe and an
+`NFA_HTTPS_PORT` listener follow the port. `CONSOLE_PTY_PORT` is needed where
+loopback TCP/8765 is taken, as it is next to a native LLDPq or NFA
+installation. A value that is no port, or a port that is already in use,
+stops the start with one `ERROR:` line in `docker logs nfa`. ONIE and ZTP
+clients fetch from port 80, so `NFA_HTTP_PORT` cannot be combined with
+`NFA_DHCP_MODE=host`.
+
 ### On a Cumulus switch
 
 Docker's bridge networking is not always usable on a switch. Depending on how

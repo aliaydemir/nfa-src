@@ -1201,7 +1201,7 @@ class ShippedContractTests(unittest.TestCase):
         self.assertIn('chmod 0755 /usr/local/bin/nfa-vrf', DOCKERFILE)
         self.assertEqual(len(re.findall(r'(?m)^HEALTHCHECK\b', DOCKERFILE)), 1)
         self.assertIn(
-            "    CMD nfa-vrf curl -fsS 'http://127.0.0.1:80/auth-api?action=check'"
+            '    CMD nfa-vrf curl -fsS "http://127.0.0.1:${NFA_HTTP_PORT:-80}/auth-api?action=check"'
             " | grep -q '\"authenticated\"' || exit 1\n", DOCKERFILE)
         self.assertLess(DOCKERFILE.index('/usr/local/bin/nfa-vrf'),
                         DOCKERFILE.index('HEALTHCHECK --interval'))

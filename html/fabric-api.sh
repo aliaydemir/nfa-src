@@ -643,7 +643,11 @@ def _vc_new_profile_problems(_ansible_dir, _yaml, _device, _name, _profiles):
 # *.yaml/*.yml + recursive group_vars) plus the ownership/selection guards
 # built on top of it, so the delete/rename cascades never diverge on coverage.
 NFA_REF_SCAN_DEF='def _iter_inventory_var_files(_inventory_base, _include_group_vars=True, _exclude=()):
-    # host_vars *.yaml/*.yml plus (optionally) recursive group_vars
+    # host_vars *.yaml/*.yml plus (optionally) recursive group_vars and the
+    # files of host_vars/<device>/. Ansible loads such a directory for the
+    # device (and instead of its file). NFA edits one file per device, so
+    # these are no host file here: they are scanned with the group files, so
+    # that what they define or name is found (_var_file_owner names them).
     import glob as _rglob
     import os as _ros
     _hv_dir = _ros.path.join(_inventory_base, "host_vars")
@@ -657,10 +661,21 @@ NFA_REF_SCAN_DEF='def _iter_inventory_var_files(_inventory_base, _include_group_
         _seen_stems.add(_hstem)
         _files.append(_hp)
     if _include_group_vars:
+        _files += sorted(_rglob.glob(_ros.path.join(_hv_dir, "*", "**", "*.yaml"), recursive=True))
+        _files += sorted(_rglob.glob(_ros.path.join(_hv_dir, "*", "**", "*.yml"), recursive=True))
         _files += _rglob.glob(_ros.path.join(_inventory_base, "group_vars", "**", "*.yaml"), recursive=True)
         _files += _rglob.glob(_ros.path.join(_inventory_base, "group_vars", "**", "*.yml"), recursive=True)
     _skip = set(_ros.path.abspath(_p) for _p in _exclude)
     return [_p for _p in _files if _ros.path.abspath(_p) not in _skip]
+
+def _var_file_owner(_p, _inventory_base):
+    # The device a reference found in _p is reported for: the directory of
+    # host_vars/<device>/<file>, else the stem of the file, as before.
+    import os as _ros
+    _parts = _ros.path.relpath(_p, _inventory_base).split(_ros.sep)
+    if len(_parts) > 2 and _parts[0] == "host_vars":
+        return _parts[1]
+    return _ros.path.basename(_p).rsplit(".", 1)[0]
 
 def _scan_bgp_profile_refs(_inventory_base, _yaml, _profile, _with_file=False):
     # Devices/VRFs whose vrfs.*.bgp.bgp_profile still points at _profile
@@ -682,7 +697,7 @@ def _scan_bgp_profile_refs(_inventory_base, _yaml, _profile, _with_file=False):
             if hasattr(_vc, "get"):
                 _bgp = _vc.get("bgp")
                 if hasattr(_bgp, "get") and _bgp.get("bgp_profile") == _profile:
-                    _refs.append({"device": _ros.path.basename(_p).rsplit(".", 1)[0], "vrf": _vn})
+                    _refs.append({"device": _var_file_owner(_p, _inventory_base), "vrf": _vn})
                     if _with_file:
                         _refs[-1]["file"] = _p
     return _refs
@@ -743,7 +758,7 @@ def _scan_port_profile_refs(_inventory_base, _yaml, _profile):
                 continue
             for _pn, _pc in _sect.items():
                 if hasattr(_pc, "get") and _pc.get("sw_port_profile") == _profile:
-                    _refs.append({"device": _ros.path.basename(_p).rsplit(".", 1)[0], "port": str(_pn)})
+                    _refs.append({"device": _var_file_owner(_p, _inventory_base), "port": str(_pn)})
     return _refs
 
 def _subif_owned_by_vrf(_sub_cfg, _vrf):
@@ -936,6 +951,49 @@ def _inventory_group_names(_inventory_base):
         if not _groups:
             return None
         return _groups | set(["all", "ungrouped"])
+    return None
+
+def _inventory_host_groups(_inventory_base, _host):
+    # Groups of the INI inventory _host is in, with the groups they are
+    # children of and all. None when that cannot be told for sure (no such
+    # file, a line that is no INI section header, a host pattern such as
+    # leaf[01:04]): the host then counts as a member of every group.
+    import os as _ros
+    for _name in ("inventory.ini", "hosts"):
+        _inv = _ros.path.join(_inventory_base, _name)
+        if not _ros.path.isfile(_inv):
+            continue
+        _hosts = {}
+        _parents = {}
+        _section, _kind = "ungrouped", ""
+        try:
+            with open(_inv) as _gf:
+                for _ln in _gf:
+                    _ln = _ln.strip()
+                    if not _ln or _ln[0] in "#;":
+                        continue
+                    if _ln[0] == "[":
+                        _sec = _ln[1:-1]
+                        _section, _sep, _kind = _sec.partition(":")
+                        if not _ln.endswith("]") or not _section or len(_section.split()) != 1 or "[" in _sec or "]" in _sec or _kind not in ("", "children", "vars"):
+                            return None
+                    elif _kind == "children":
+                        _parents.setdefault(_ln.split()[0], set()).add(_section)
+                    elif _kind == "":
+                        _first = _ln.split()[0]
+                        if "[" in _first or "]" in _first:
+                            return None
+                        _hosts.setdefault(_first, set()).add(_section)
+        except (OSError, ValueError):
+            return None
+        _member = set(_hosts.get(str(_host), ()))
+        _todo = list(_member)
+        while _todo:
+            for _up in _parents.get(_todo.pop(), ()):
+                if _up not in _member:
+                    _member.add(_up)
+                    _todo.append(_up)
+        return _member | set(["all"])
     return None
 
 def _var_file_never_loaded(_rel, _groups):
@@ -1147,13 +1205,71 @@ def _scan_vrf_refs(_inventory_base, _yaml, _vrf, _device=None):
     # longer has. A host that names the VRF without defining it is already in
     # that state and is not reported. default and mgmt exist on every switch,
     # so they never dangle.
+    # What a group_vars file sets for the services is in effect on a host of
+    # that group whose own file does not set the same variable: these are
+    # reported with the group file they come from.
     import os as _ros
     _vrf = str(_vrf)
     if _vrf in ("default", "mgmt"):
         return []
     def _is(_c, _key="vrf"):
         return hasattr(_c, "get") and _c.get(_key) is not None and str(_c.get(_key)) == _vrf
+    def _services(_cfg):
+        # (variable, where it names the VRF) for the variables a group sets too
+        _out = []
+        for _key in ("dhcp_relay", "dhcp_relay6", "dhcp_server"):
+            _rl = _cfg.get(_key)
+            if isinstance(_rl, list):
+                for _i, _r in enumerate(_rl):
+                    if _is(_r):
+                        _out.append((_key, _key + "[" + str(_i) + "]"))
+        for _key in ("dns", "ntp", "syslog", "snmp"):
+            if _is(_cfg.get(_key)):
+                _out.append((_key, _key + ".vrf"))
+        _ss = _cfg.get("syslog")
+        _ss = _ss.get("servers") if hasattr(_ss, "get") else None
+        if hasattr(_ss, "items"):
+            for _sn, _sc in _ss.items():
+                if _is(_sc):
+                    _out.append(("syslog", "syslog.servers." + str(_sn) + ".vrf"))
+        if _is(_cfg.get("tacacs")):
+            _out.append(("tacacs", "tacacs.vrf"))
+        _te = _cfg.get("telemetry")
+        _te = _te.get("export") if hasattr(_te, "get") else None
+        if _is(_te):
+            _out.append(("telemetry", "telemetry.export.vrf"))
+        if hasattr(_te, "get") and _is(_te.get("ipfix")):
+            _out.append(("telemetry", "telemetry.export.ipfix.vrf"))
+        if _is(_cfg.get("mlag"), "keepalive_vrf"):
+            _out.append(("mlag", "mlag.keepalive_vrf"))
+        if _is(_cfg, "ssh_vrf"):
+            _out.append(("ssh_vrf", "ssh_vrf"))
+        return _out
     _profiles = _load_group_all(_inventory_base, _yaml, "vlan_profiles.yaml", "vlan_profiles")
+    # (group, file, variable, where): what the group files name the VRF in
+    _inherited = []
+    _declared = _inventory_group_names(_inventory_base)
+    _group_dir = _ros.path.join(_inventory_base, "group_vars")
+    _host_files = set(_iter_inventory_var_files(_inventory_base, _include_group_vars=False))
+    for _p in sorted(_iter_inventory_var_files(_inventory_base)):
+        _rel = _ros.path.relpath(_p, _inventory_base)
+        _parts = _rel.split(_ros.sep)
+        if _p in _host_files or _parts[0] != "group_vars" or len(_parts) < 2:
+            continue
+        if _var_file_never_loaded(_rel, _declared):
+            continue
+        try:
+            with open(_p, "r") as _rf:
+                _text = _rf.read()
+            # most group files are large profile files that do not name it
+            _gcfg = _load_inventory_yaml(_p) if _vrf in _text else None
+        except Exception:
+            continue
+        if not hasattr(_gcfg, "get"):
+            continue
+        _group = _parts[1] if len(_parts) > 2 else _ros.path.splitext(_parts[1])[0]
+        for _var, _where in _services(_gcfg):
+            _inherited.append((_group, _rel, _var, _where))
     _refs = []
     for _p in sorted(_iter_inventory_var_files(_inventory_base, _include_group_vars=False)):
         _dev = _ros.path.basename(_p).rsplit(".", 1)[0]
@@ -1205,33 +1321,16 @@ def _scan_vrf_refs(_inventory_base, _yaml, _vrf, _device=None):
                     for _vid, _vc in _vl.items():
                         if _is(_vc):
                             _found.append("vlan_profiles." + str(_tn) + " VLAN " + str(_vid))
-        for _key in ("dhcp_relay", "dhcp_relay6", "dhcp_server"):
-            _rl = _cfg.get(_key)
-            if isinstance(_rl, list):
-                for _i, _r in enumerate(_rl):
-                    if _is(_r):
-                        _found.append(_key + "[" + str(_i) + "]")
-        for _key in ("dns", "ntp", "syslog", "snmp"):
-            if _is(_cfg.get(_key)):
-                _found.append(_key + ".vrf")
-        _ss = _cfg.get("syslog")
-        _ss = _ss.get("servers") if hasattr(_ss, "get") else None
-        if hasattr(_ss, "items"):
-            for _sn, _sc in _ss.items():
-                if _is(_sc):
-                    _found.append("syslog.servers." + str(_sn) + ".vrf")
-        if _is(_cfg.get("tacacs")):
-            _found.append("tacacs.vrf")
-        _te = _cfg.get("telemetry")
-        _te = _te.get("export") if hasattr(_te, "get") else None
-        if _is(_te):
-            _found.append("telemetry.export.vrf")
-        if hasattr(_te, "get") and _is(_te.get("ipfix")):
-            _found.append("telemetry.export.ipfix.vrf")
-        if _is(_cfg.get("mlag"), "keepalive_vrf"):
-            _found.append("mlag.keepalive_vrf")
-        if _is(_cfg, "ssh_vrf"):
-            _found.append("ssh_vrf")
+        _found += [_where for _var, _where in _services(_cfg)]
+        if _inherited:
+            _member = _inventory_host_groups(_inventory_base, _dev)
+            for _group, _rel, _var, _where in _inherited:
+                # The variable of the host file is the one in effect, whole
+                if _var in _cfg:
+                    continue
+                if _member is not None and _group not in _member:
+                    continue
+                _found.append(_where + " (" + _rel + ")")
         for _f in _found:
             _refs.append({"device": _dev, "ref": _f})
     return _refs

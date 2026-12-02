@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""What a Fabric action writes means for Ansible what its source meant.
+"""What a Fabric action writes means for Ansible what its source meant,
+and its checks read what Ansible reads.
 
 An anchored plain yes/no (or base-60 number) is a boolean (a number) for
 Ansible and a PlainScalarString for ruamel. Copied into a file with
@@ -10,6 +11,12 @@ A warning class of ruamel that takes more than a message
 (MantissaNoDotYAML1_1Warning, for 1e3 under %YAML 1.1) failed the save of
 the whole file when it was issued again under the name of that file.
 
+Ansible loads host_vars/<device>/ like a file of that device. The scans
+that decide whether an L3VNI is free or a port profile is still used read
+those files as well. A VRF that a group_vars file names for a service
+(dns.vrf and the like) is in use on every host of that group whose own
+file does not set the service.
+
 The actions' Python is taken verbatim from html/fabric-api.sh.
 """
 
@@ -17,6 +24,7 @@ from __future__ import annotations
 
 import copy
 import io
+import json
 import tempfile
 import textwrap
 import unittest
@@ -198,6 +206,162 @@ class WarningOfRuamelTest(_Inventory):
         data = pyyaml.safe_load(written)["interfaces"]
         self.assertEqual(data["swp4"]["description"], "1e3")
         self.assertEqual(data["swp1"]["description"], "to_srv2")
+
+
+class HostDirectoryTest(_Inventory):
+    """host_vars/leaf1/ holds what the checks of another device must see."""
+
+    def setUp(self):
+        super().setUp()
+        self.host("leaf1/vrfs", """\
+            vrfs:
+              default: {}
+              red:
+                l3vni: 10001
+            """, ".yml")
+        self.leaf2 = self.host("leaf2", """\
+            h_name: leaf2
+            vrfs:
+              default: {}
+            """)
+
+    def test_create_vrf_refuses_an_l3vni_that_a_host_directory_uses(self):
+        before = self.leaf2.read_text()
+        result = run_action(_body("create_vrf() {"),
+                            {"device": "leaf2", "vrf_name": "green", "l3vni": 10001},
+                            self.ansible_dir)
+        self.assertFalse(result.get("success"), result)
+        self.assertIn("10001", result["error"])
+        self.assertIn("red", result["error"])
+        self.assertEqual(self.leaf2.read_text(), before)
+
+    def test_bulk_create_refuses_it_as_well(self):
+        before = self.leaf2.read_text()
+        result = run_action(_body("create_vrf_bulk() {"),
+                            {"devices": ["leaf2"], "vrf_name": "green", "l3vni": 10001},
+                            self.ansible_dir)
+        self.assertFalse(result.get("success"), result)
+        self.assertIn("10001", json.dumps(result))
+        self.assertEqual(self.leaf2.read_text(), before)
+
+    def test_a_free_l3vni_is_created(self):
+        result = run_action(_body("create_vrf() {"),
+                            {"device": "leaf2", "vrf_name": "green", "l3vni": 10002},
+                            self.ansible_dir)
+        self.assertTrue(result.get("success"), result)
+        self.assertEqual(pyyaml.safe_load(self.leaf2.read_text())["vrfs"]["green"]["l3vni"], 10002)
+
+
+class PortProfileOfAHostDirectoryTest(_Inventory):
+    def setUp(self):
+        super().setUp()
+        self.profiles = self.group_all / "sw_port_profiles.yaml"
+        self.profiles.write_text(textwrap.dedent("""\
+            sw_port_profiles:
+              ACCESS_RACK1:
+                sw_port_mode: access
+                access_vlan: 10
+              OTHER:
+                sw_port_mode: access
+                access_vlan: 20
+            """))
+        self.ports = self.host("leaf1/ports", """\
+            interfaces:
+              swp1:
+                sw_port_profile: ACCESS_RACK1
+            """, ".yml")
+
+    def test_a_profile_a_host_directory_names_is_not_deleted(self):
+        result = run_action(_body("delete_port_profile() {"),
+                            {"profile_name": "ACCESS_RACK1"}, self.ansible_dir)
+        self.assertFalse(result.get("success"), result)
+        self.assertIn("leaf1", json.dumps(result))
+        self.assertIn("ACCESS_RACK1", pyyaml.safe_load(self.profiles.read_text())["sw_port_profiles"])
+        self.assertIn("sw_port_profile: ACCESS_RACK1", self.ports.read_text())
+
+    def test_it_is_deleted_once_nothing_names_it(self):
+        self.ports.write_text("interfaces:\n  swp1:\n    sw_port_profile: OTHER\n")
+        result = run_action(_body("delete_port_profile() {"),
+                            {"profile_name": "ACCESS_RACK1"}, self.ansible_dir)
+        self.assertTrue(result.get("success"), result)
+        self.assertEqual(list(pyyaml.safe_load(self.profiles.read_text())["sw_port_profiles"]), ["OTHER"])
+
+
+class InheritedVrfReferenceTest(_Inventory):
+    def setUp(self):
+        super().setUp()
+        (self.inventory / "inventory.ini").write_text(textwrap.dedent("""\
+            [leaf]
+            leaf1 ansible_host=192.0.2.11
+            leaf2 ansible_host=192.0.2.12
+
+            [spine]
+            spine1 ansible_host=192.0.2.21
+
+            [fabric:children]
+            leaf
+            spine
+            """))
+        self.leaf1 = self.host("leaf1", """\
+            h_name: leaf1
+            vrfs:
+              default: {}
+              RED:
+                l3vni: 4001
+            """)
+
+    def group(self, name, text):
+        path = self.inventory / "group_vars" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(textwrap.dedent(text))
+        return path
+
+    def remove(self):
+        return run_action(_body("unassign_vrf() {"), {"device": "leaf1", "vrf": "RED"},
+                          self.ansible_dir)
+
+    def test_a_vrf_the_dns_of_all_uses_is_not_removed(self):
+        self.group("all/dns.yaml", "dns:\n  vrf: RED\n  servers: [192.0.2.53]\n")
+        before = self.leaf1.read_text()
+        for action, post in (("unassign_vrf() {", {"device": "leaf1", "vrf": "RED"}),
+                             ("delete_vrf_global() {", {"vrf_name": "RED"})):
+            with self.subTest(action=action):
+                result = run_action(_body(action), post, self.ansible_dir)
+                self.assertFalse(result.get("success"), result)
+                answer = json.dumps(result)
+                for part in ("leaf1", "dns.vrf", "RED", "group_vars/all/dns.yaml"):
+                    self.assertIn(part, answer)
+                self.assertEqual(self.leaf1.read_text(), before)
+
+    def test_a_group_the_device_is_a_child_member_of_counts(self):
+        self.group("fabric.yml", "ntp:\n  vrf: RED\n")
+        result = self.remove()
+        self.assertFalse(result.get("success"), result)
+        self.assertIn("ntp.vrf", json.dumps(result))
+
+    def test_the_setting_of_the_device_itself_is_the_one_in_effect(self):
+        self.group("all/dns.yaml", "dns:\n  vrf: RED\n  servers: [192.0.2.53]\n")
+        self.leaf1.write_text(self.leaf1.read_text() + "dns:\n  vrf: mgmt\n")
+        result = self.remove()
+        self.assertTrue(result.get("success"), result)
+        self.assertNotIn("RED", pyyaml.safe_load(self.leaf1.read_text())["vrfs"])
+
+    def test_a_group_the_device_is_not_in_does_not_count(self):
+        self.group("spine/dns.yaml", "dns:\n  vrf: RED\n")
+        result = self.remove()
+        self.assertTrue(result.get("success"), result)
+
+    def test_a_group_the_inventory_does_not_declare_does_not_count(self):
+        self.group("border/dns.yaml", "dns:\n  vrf: RED\n")
+        result = self.remove()
+        self.assertTrue(result.get("success"), result)
+
+    def test_a_host_pattern_makes_every_group_count(self):
+        ini = self.inventory / "inventory.ini"
+        ini.write_text(ini.read_text().replace("spine1 ansible_host=192.0.2.21", "spine[1:2]"))
+        self.group("spine/dns.yaml", "dns:\n  vrf: RED\n")
+        result = self.remove()
+        self.assertFalse(result.get("success"), result)
 
 
 if __name__ == "__main__":

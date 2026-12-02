@@ -1621,6 +1621,11 @@ complete runtime or bare-metal backup.
   inventory. The page shows that sentence after its download message.
 - **Excluded from portable prefs:** host-specific paths and secrets (e.g. the
   AI API key), plus host-bound telemetry collector IP/port/VRF settings
+- **Inventory designs:** the P2P cabling, IP allocation and Rack / Unit Mapping in use, in the
+  parsed form the Inventory page stores (the uploaded workbooks themselves are not kept).
+  A restore adds each as a version in Inventory. Where the host has no design of that
+  kind in use it is put in use; otherwise it waits in the version list for **Use as
+  Design**. A restore on a release before 0.1.4 skips these entries.
 - **SSH key** (optional checkbox, on by default): includes the collector key pair so the restored install can reach devices immediately. Bundles can already contain notification webhooks; always store them securely, especially when the private key is included.
 - **Not included:** monitoring/config history, DHCP leases and full DHCP configuration, uploaded OS images, generated provisioning files, NFA users/sessions, private Ask-AI analysis/learnings, or active job state.
 - **Import** restores every file to the right location, merges the portable prefs into `/etc/nfa.conf`, and applies any schedule changes to cron.

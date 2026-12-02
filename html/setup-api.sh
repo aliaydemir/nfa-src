@@ -888,6 +888,8 @@ if not isinstance(post_data, dict):
 nfa_user = os.environ.get('NFA_USER', 'nfa')
 nfa_dir = os.environ.get('NFA_DIR', '/home/nfa/nfa')
 web_root = os.environ.get('WEB_ROOT', '/var/www/html')
+# Where the Inventory page keeps its design versions (inventory-api.sh).
+INVENTORY_STATE_DIR = os.path.join(os.environ.get('AI_STATE_DIR', '/var/lib/nfa/ai'), 'inventory')
 config_owner = f'{nfa_user}:www-data'
 devices_yaml = os.path.join(nfa_dir, 'devices.yaml')
 
@@ -2582,6 +2584,22 @@ if action == 'backup-export':
                         # The importer validates this file on restore.  If it is
                         # malformed, conservatively mark it sensitive here.
                         sensitive_files.append('notifications.yaml (unparsed)')
+            # The Inventory design in use of each kind, as the Inventory page
+            # stores it. A restore older than these entries skips them.
+            # They are an addition: a bundle without them is still a bundle.
+            try:
+                if web_root not in sys.path:
+                    sys.path.insert(0, web_root)
+                import inventory_bundle
+                designs = inventory_bundle.collect_active(INVENTORY_STATE_DIR)
+            except Exception as exc:
+                designs = []
+                left_out.append('The Inventory designs were left out of the bundle: ' + str(exc)[:200])
+            for kind, design in designs:
+                backup_tools.add_regular_tar_member(
+                    tar, inventory_bundle.member_name(kind), design, mode=0o600
+                )
+                added.append(inventory_bundle.member_name(kind))
             # Collector SSH key (private + public). Opt-in — makes the bundle SECRET, but lets a
             # restore reach the switches immediately (true "move to another host" bundle).
             if include_key:
@@ -2665,6 +2683,21 @@ if action == 'backup-import':
     except Exception as exc:
         print(json.dumps({'success': False, 'error': 'Backup restore failed: ' + str(exc)[:300]}))
         sys.exit(0)
+    # The Inventory designs are no part of that transaction: they are added as
+    # versions afterwards, and a design that cannot be stored leaves the
+    # restored configuration as it is.
+    if isinstance(result, dict) and result.get('success'):
+        try:
+            import base64
+            if web_root not in sys.path:
+                sys.path.insert(0, web_root)
+            import device_locations
+            import inventory_bundle
+            result['inventory'] = inventory_bundle.restore(
+                base64.b64decode(b64, validate=True), INVENTORY_STATE_DIR,
+                device_locations.validate_design)
+        except Exception as exc:
+            result['inventory'] = ['Inventory designs not restored: ' + str(exc)[:200]]
     print(json.dumps(result))
     sys.exit(0)
 

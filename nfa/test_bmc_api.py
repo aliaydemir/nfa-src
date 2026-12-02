@@ -222,6 +222,10 @@ class BMCSetupBackupRoundTripTest(unittest.TestCase):
         for directory in (self.application, self.web, self.home):
             directory.mkdir()
         (self.application / "bmc_config.py").symlink_to(REPO / "nfa/bmc_config.py")
+        # The web root of an installation holds the helper modules of the pages.
+        for module in sorted((REPO / "html").glob("*.py")):
+            (self.web / module.name).symlink_to(module)
+        self.inventory_state = self.root / "inventory-state"
         self.account = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid(),
                                        pw_dir=str(self.home), pw_name="nfa-backup-test")
         self.group = SimpleNamespace(gr_gid=os.getgid())
@@ -278,6 +282,7 @@ class BMCSetupBackupRoundTripTest(unittest.TestCase):
                 "action": action, "post_data": body, "json": json, "sys": sys,
                 "nfa_dir": str(self.application), "web_root": str(self.web),
                 "nfa_user": self.account.pw_name, "NFA_PREF_KEYS": set(),
+                "INVENTORY_STATE_DIR": str(self.inventory_state),
                 "load_backup_import_helper": lambda _name: backup_import,
                 "ensure_backup_locks": acquire_lock,
                 "ensure_restore_locks": acquire_lock,

@@ -577,7 +577,7 @@
                 <!-- Step 9: Backup & Restore -->
                 <div class="su-panel" data-step-key="backup">
                     <h2>9. Backup &amp; Restore <span class="p-file">config bundle</span></h2>
-                    <p class="p-desc">Export NFA config &mdash; <code>devices.yaml</code>, <code>tracking.yaml</code>, <code>bmc.yaml</code>, <code>topology.dot</code>, <code>topology_config.yaml</code>, <code>notifications.yaml</code>, <code>display-aliases.json</code> &mdash; plus your tunable <strong>settings</strong> (schedules, parallelism, toggles) and (optionally) the collector <strong>SSH key</strong>, as one <code>.tar.gz</code> to migrate NFA to another host or keep as a restore point. On restore, settings are merged back <em>by key</em> &mdash; host paths &amp; secrets (e.g. AI key) are never carried or overwritten.</p>
+                    <p class="p-desc">Export NFA config &mdash; <code>devices.yaml</code>, <code>tracking.yaml</code>, <code>bmc.yaml</code>, <code>topology.dot</code>, <code>topology_config.yaml</code>, <code>notifications.yaml</code>, <code>display-aliases.json</code> &mdash; the <strong>Inventory designs</strong> in use (P2P cabling, IP allocation, Rack / Unit Mapping), plus your tunable <strong>settings</strong> (schedules, parallelism, toggles) and (optionally) the collector <strong>SSH key</strong>, as one <code>.tar.gz</code> to migrate NFA to another host or keep as a restore point. On restore, settings are merged back <em>by key</em> &mdash; host paths &amp; secrets (e.g. AI key) are never carried or overwritten.</p>
                     <div class="sched-card">
                         <label style="display:flex;align-items:center;gap:8px;color:#d4d4d4;font-size:13px;cursor:pointer;margin-bottom:10px;"><input type="checkbox" id="bk-include-key" checked style="width:16px;height:16px;accent-color:#76b900;"> Include the collector SSH key &mdash; complete set for migration <strong style="color:#ffb74d;">(adds the private key)</strong></label>
                         <div class="p-toolbar">
@@ -2948,7 +2948,10 @@ async function backupImport(){
             if((d.keys||[]).length) parts.push('SSH key');
             if((d.prefs||[]).length) parts.push('settings ('+d.prefs.length+')');
             var cleared=(d.cleared_keys||[]).length ? ' The backup points Ask-AI at another endpoint, so the API key saved on this server was cleared: enter the key for that endpoint in AI settings.' : '';
-            setStatus('bk-import-msg','Restored: '+(parts.join(', ')||'nothing')+' \u2713 \u2014 run Step 8 (Run NFA) to apply.'+cleared,'ok');
+            // Inventory designs are stored as versions; listing them publishes the ones now in use.
+            var designs=(d.inventory||[]).length ? ' Inventory: '+d.inventory.join('; ')+'.' : '';
+            if(designs) fetch('/inventory-api.sh?action=list').catch(function(){});
+            setStatus('bk-import-msg','Restored: '+(parts.join(', ')||'nothing')+' \u2713 \u2014 run Step 8 (Run NFA) to apply.'+designs+cleared,'ok');
             fi.value='';
         }
         else setStatus('bk-import-msg', d.error||'Restore failed','err');

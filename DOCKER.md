@@ -134,6 +134,43 @@ on the Docker host, so the forward reaches the published port over the host's ow
 loopback and needs no firewall change. Publish with `-p 127.0.0.1:8080:80`
 instead when the tunnel should be the only way in.
 
+#### IPv6 management network
+
+Docker's default bridge network gives a container no IPv6 address. Switches
+whose management addresses are IPv6 are then out of reach, and a ping from
+the container answers `Network is unreachable` (put the address of one of
+your switches in place of `2001:db8::1`):
+
+```bash
+sudo docker exec nfa ping -6 -c 2 2001:db8::1
+```
+
+Create a Docker network with IPv6 once and attach the running container to
+it. The container is not created again and keeps its data and its published
+port:
+
+```bash
+sudo docker network create --ipv6 --subnet fd00:6e66:6100::/64 nfa-v6
+sudo docker network connect nfa-v6 nfa
+```
+
+Any unused `/64` of `fd00::/8` serves as the subnet. The container's traffic
+leaves with the IPv6 address of the host, which needs Docker's `ip6tables`
+support; current Docker Engine releases have it on by default. The attachment
+survives a restart of the container. A container that was created again, as
+an update does, has to be attached again with the `network connect` line.
+
+The host forwards the container's traffic, so IPv6 forwarding is on
+afterwards. Linux accepts router advertisements on an interface that
+forwards only with `accept_ra=2`. Where the host learns its own IPv6 routes
+from router advertisements, check before and after that they are still
+refreshed: the `expires` value of a route has to go up again, not only count
+down.
+
+```bash
+ip -6 route show | grep 'proto ra'
+```
+
 ### On a Cumulus switch
 
 Docker's bridge networking is not always usable on a switch. Depending on how

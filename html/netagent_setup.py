@@ -139,6 +139,12 @@ UNIT="__UNIT__"
     echo "ERROR: the uploaded archive is not there (or not readable by $(whoami)): $ARCHIVE"
     exit 1
   fi
+  # A checkout is updated by git: files copied over it would leave it with
+  # changes that NetAgent's own update then refuses to pull over.
+  if [ -e "$DEST/.git" ]; then
+    echo "ERROR: $DEST is a git checkout of NetAgent. Update it with NetAgent itself (./netagent --update, or Update in its web UI); nothing was changed."
+    exit 1
+  fi
   STAGE="$(mktemp -d "$HOME/.nfa-netagent-src.XXXXXXXX")" || exit 12
   echo "--- checking and unpacking the archive ---"
   SRC="$(python3 "$HELPER" stage "$ARCHIVE" "$STAGE")" || exit 1

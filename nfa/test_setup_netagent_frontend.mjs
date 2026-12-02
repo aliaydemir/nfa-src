@@ -157,3 +157,16 @@ test('the service is removed only after a confirmation, and the answer is shown'
     assert.equal(h.text('na-service'), 'not installed');
     assert.equal(h.status().message, 'The service was stopped and removed. NetAgent\'s files were kept.');
 });
+
+test('a git checkout is shown as one and takes no archive', async () => {
+    const h = harness({ replies: [{ ...installed, checkout: true }] });
+    await h.context.loadNetAgent();
+    assert.equal(h.text('na-installed'), 'NetAgent 1.3.0 in /home/nfa/netagent (git checkout)');
+    assert.equal(h.element('na-install-btn').disabled, true);
+    assert.equal(h.element('na-file').disabled, true);
+    assert.match(h.status().message, /^This NetAgent is a git checkout: update it with NetAgent itself/);
+    h.element('na-file').files = [{ name: 'netagent.tar.gz', size: 10 }];
+    await h.context.installNetAgent();
+    assert.equal(h.posts.length, 1);   // the status only: nothing was uploaded or started
+    assert.equal(h.element('na-remove-btn').style.display, '');
+});

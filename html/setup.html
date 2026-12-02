@@ -2517,6 +2517,7 @@ async function saveSchedules() {
 
 /* ---- Add-on: NetAgent (installed from its archive; state of its service) ---- */
 let naBusy = false;       // an upload or an install is under way
+let naCheckout = false;   // the installed NetAgent is a git checkout: no upload over it
 let naPollTimer = null;
 
 async function naPost(body) {
@@ -2537,7 +2538,13 @@ function naShow(d) {
     body.style.display = '';
     document.getElementById('na-installed').textContent = d.installed
         ? (d.version ? 'NetAgent ' + d.version : 'yes, version unknown') + ' in ' + (d.directory || '')
+            + (d.checkout ? ' (git checkout)' : '')
         : 'no';
+    // A checkout is updated by git; an archive copied over it would get in the way of that.
+    naCheckout = !!d.checkout;
+    document.getElementById('na-install-btn').disabled = naCheckout;
+    document.getElementById('na-file').disabled = naCheckout;
+    if (naCheckout) setStatus('na-status', 'This NetAgent is a git checkout: update it with NetAgent itself (Update in its web UI, or ./netagent --update). An archive is for a NetAgent that was installed from one.', 'info');
     document.getElementById('na-service').textContent = d.unit ? (d.service || 'unknown') : 'not installed';
     const link = document.getElementById('na-link');
     const nolink = document.getElementById('na-nolink');
@@ -2566,7 +2573,8 @@ async function loadNetAgent() {
 function naSetBusy(busy) {
     naBusy = busy;
     ['na-install-btn', 'na-refresh-btn', 'na-remove-btn', 'na-file'].forEach(function (id) {
-        const el = document.getElementById(id); if (el) el.disabled = busy;
+        const el = document.getElementById(id);
+        if (el) el.disabled = busy || (naCheckout && (id === 'na-install-btn' || id === 'na-file'));
     });
 }
 
@@ -2589,7 +2597,7 @@ async function naPollLog() {
 }
 
 async function installNetAgent() {
-    if (naBusy) return;
+    if (naBusy || naCheckout) return;
     const input = document.getElementById('na-file');
     const file = input && input.files && input.files[0];
     if (!file) { setStatus('na-status', 'Choose the NetAgent archive (.tar.gz) first.', 'err'); return; }

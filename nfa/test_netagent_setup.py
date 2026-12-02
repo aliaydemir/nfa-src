@@ -225,6 +225,18 @@ class InstallJobTests(Scratch):
         self.assert_slot_released()
 
     @unittest.skipUnless(shutil.which("flock"), "the job releases its slot with flock")
+    def test_a_git_checkout_is_left_to_git(self):
+        (self.destination / ".git").mkdir(parents=True)
+        (self.destination / "netagent").write_text("# from git\n")
+        code, log = self.run_job(archive(self.root / "a.tar.gz"))
+        self.assertEqual(code, 1)
+        self.assertIn("is a git checkout of NetAgent. Update it with NetAgent itself", log)
+        self.assertIn("nothing was changed.", log)
+        self.assertEqual((self.destination / "netagent").read_text(), "# from git\n")
+        self.assertEqual(self.sudo_calls(), [])
+        self.assert_slot_released()
+
+    @unittest.skipUnless(shutil.which("flock"), "the job releases its slot with flock")
     def test_an_incomplete_archive_installs_nothing_and_says_what_is_missing(self):
         code, log = self.run_job(archive(self.root / "a.tar.gz", without=("web/login.html",)))
         self.assertEqual(code, 1)

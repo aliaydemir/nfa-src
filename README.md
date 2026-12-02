@@ -1710,6 +1710,9 @@ the API key with.
   and, while it runs, the link to its web UI.
 - **Remove service:** stops and disables the service and removes its unit.
   NetAgent's directory, reports and `/etc/netagent` are kept.
+- **A git checkout:** where `~/netagent` is a checkout, NetAgent is updated
+  by git (its own Update). The step shows it as one and takes no archive:
+  files copied over a checkout would be changes its update refuses to pull over.
 - **Docker:** not from inside a container: NetAgent runs as a systemd service
   of the host. The step says so there.
 

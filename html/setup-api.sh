@@ -2248,7 +2248,7 @@ def netagent_state():
     """What is installed and whether the service runs; never raises."""
     directory = netagent_directory()
     state = {'directory': directory, 'installed': False, 'version': '', 'service': 'unknown',
-             'unit': os.path.exists(NETAGENT_UNIT), 'port': 8787}
+             'unit': os.path.exists(NETAGENT_UNIT), 'port': 8787, 'checkout': False}
     try:
         probe = _as_service(['/usr/bin/bash', '-c',
                              'cd "$1" 2>/dev/null && [ -f netagent ] && [ -f netagent_part2.py ] || exit 3; '
@@ -2256,6 +2256,10 @@ def netagent_state():
                              '--', directory], timeout=60)
         if probe.returncode == 0:
             state['installed'] = True
+            # A git checkout is updated by NetAgent itself, not from an archive.
+            state['checkout'] = _as_service(
+                ['/usr/bin/bash', '-c', '[ -e "$1/.git" ]', '--', directory], timeout=10
+            ).returncode == 0
             line = (probe.stdout or '').strip().splitlines()[-1:] or ['']
             if re.fullmatch(r'netagent [A-Za-z0-9._+-]{1,40}', line[0]):
                 state['version'] = line[0].split(' ', 1)[1]

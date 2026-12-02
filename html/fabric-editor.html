@@ -1046,6 +1046,24 @@
             color: #999;
         }
 
+        /* The inventory search of the bottom bar: its colours are here, not
+           on the element, so that the light theme can change them. */
+        #inventory-search {
+            background: #333;
+            border: 1px solid #555;
+            color: #ccc;
+        }
+
+        body.light-theme #inventory-search {
+            background: #ffffff;
+            border-color: #d0d0d0;
+            color: #333;
+        }
+
+        body.light-theme #inventory-search::placeholder {
+            color: #999;
+        }
+
         body.light-theme .status {
             background: #e0e0e0;
         }
@@ -1453,7 +1471,7 @@
                       style="position: absolute; left: 6px; cursor: pointer; color: #888; font-size: 14px; display: none; z-index: 1;"
                       title="Clear search">✕</span>
                 <input type="text" id="inventory-search" autocomplete="off" placeholder="mgrep inventory" 
-                       style="background: #333; border: 1px solid #555; color: #ccc; padding: 4px 10px 4px 24px; border-radius: 4px; font-size: 12px; width: 190px;"
+                       style="padding: 4px 10px 4px 24px; border-radius: 4px; font-size: 12px; width: 190px;"
                        onkeydown="if(event.key==='Enter') searchInventory(this.value)"
                        oninput="document.getElementById('search-clear').style.display = this.value ? 'block' : 'none'">
             </div>

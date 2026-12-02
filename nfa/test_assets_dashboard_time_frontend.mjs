@@ -176,3 +176,18 @@ test('log errors count as open issues and look like the Logs page', () => {
     assert.match(start, /'Log Error': logData\.error \|\| 0,/);
     assert.match(start, /<div class="card-value status-warning" id="log-errors">/);
 });
+
+test('a 24-hour clock is asked for as h23, so midnight is 00 and not 24', () => {
+    // hour12: false leaves the choice between h23 and h24 to the locale data
+    // of the engine: older ones print 24:10:02 for ten past midnight.
+    for (const name of ['assets.html', 'lldp.html', 'lldp-problem.html']) {
+        const page = fs.readFileSync(new URL('../html/' + name, import.meta.url), 'utf8');
+        assert.equal((page.match(/hour12: *false/g) || []).length, 0, name);
+        assert.equal((page.match(/hourCycle: 'h23'/g) || []).length, 1, name);
+    }
+    const midnight = new Date(Date.UTC(2026, 10, 29, 0, 10, 2));
+    assert.equal(midnight.toLocaleString('en-US', {
+        year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+        second: '2-digit', hourCycle: 'h23', timeZone: 'UTC',
+    }), '11/29/2026, 00:10:02');
+});

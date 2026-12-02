@@ -48,6 +48,9 @@ elif "--no-tty" in sys.argv:
     with open(os.path.join(here, "starts"), "a") as record:
         record.write("%s %d %s %s %s\n" % (version, os.getpid(), os.environ.get("NETAGENT_DAEMON_ALIGN"),
                                          os.environ.get("NETAGENT_BATCH_SIZE"), os.environ.get("NOT_THIS")))
+    # A version that starts for --version and ends at once as a service.
+    if version.endswith("-bad"):
+        sys.exit(3)
     # A test leaves these files to say when the first line comes, or that none does.
     late = os.path.join(here, "first-line-after")
     time.sleep(float(open(late).read()) if os.path.exists(late) else 0)
@@ -207,6 +210,21 @@ class ServiceTests(ContainerCase):
         self.assertRegex(log, r"--- NetAgent is running \(pid \d+\); it has printed nothing yet, see %s ---"
                               % re.escape(str(self.log)))
         self.assertNotIn("what it printed at its start", log)
+
+    def test_a_version_the_container_cannot_keep_running_is_taken_back(self):
+        self.install("1.3.0")
+        self.env["NETAGENT_START_ATTEMPTS"] = "12"
+        code, log = self.install("1.4.0-bad")
+        self.assertEqual(code, 1, log)
+        self.assertIn("\nnetagent 1.4.0-bad\n", log)
+        self.assertIn("ERROR: the container did not start netagent 1.4.0-bad; the version that was "
+                      "installed was put back and is started again; see %s" % self.log, log)
+        self.assertEqual(sorted(path.name for path in self.directory.iterdir()
+                                if path.name.startswith((".nfa-new.", ".nfa-old."))), [])
+        self.assertIn('version = "1.3.0"', (self.directory / "netagent").read_text())
+        # The container runs what was installed before again.
+        self.assertTrue(wait_for(lambda: self.running_pid() is not None
+                                 and self.starts()[-1].startswith("1.3.0 %d " % self.running_pid())))
 
     def test_upgrade_ends_the_running_netagent_and_the_new_one_starts_at_once(self):
         self.install("1.3.0")

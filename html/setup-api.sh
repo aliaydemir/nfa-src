@@ -634,48 +634,56 @@ PENDING_UPLOAD_MARKERS = {
 }
 
 def _recorded_pending_upload(kind):
-    """The upload buffer the marker of this kind of job names, or ''."""
+    """(upload buffer, id of the job it was handed to) of the marker of this
+    kind of job; ('', '') without one. A marker from before the id has none."""
     try:
         descriptor = os.open(PENDING_UPLOAD_MARKERS[kind],
                              os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
     except OSError:
-        return ''
+        return '', ''
     try:
         marker = os.fstat(descriptor)
         if not stat.S_ISREG(marker.st_mode) or marker.st_uid != os.geteuid():
-            return ''
-        return os.read(descriptor, 4096).decode('ascii', 'replace').strip()
+            return '', ''
+        lines = os.read(descriptor, 4096).decode('ascii', 'replace').split('\n')
     finally:
         os.close(descriptor)
+    job = lines[1].strip() if len(lines) > 1 else ''
+    return lines[0].strip(), job if re.fullmatch(r'[a-f0-9]{32}', job) else ''
 
-def record_pending_upload(path, kind='update'):
-    """Remember an upload buffer so it can be deleted once the job of this
-    kind finishes. The runner executes as the service user and cannot unlink
-    this www-data-owned file from sticky /tmp, so the CGI principal cleans it
-    up on the 'done' poll of that job's log instead of leaking it until the
-    24h sweeper."""
+def record_pending_upload(path, kind='update', job_id=''):
+    """Remember an upload buffer so it can be deleted once the job it was
+    handed to finishes. The runner executes as the service user and cannot
+    unlink this www-data-owned file from sticky /tmp, so the CGI principal
+    cleans it up on the 'done' poll of that job's log instead of leaking it
+    until the 24h sweeper."""
     if not isinstance(path, str) or not re.fullmatch(
             r'/tmp/nfa-upload-src\.[A-Za-z0-9]{6}\.tar\.gz', path):
         return
     # A job of this kind has just been started, so the one before it has
     # ended: its buffer, if no poll took it away, goes now.
-    previous = _recorded_pending_upload(kind)
+    previous, _previous_job = _recorded_pending_upload(kind)
     if previous and previous != path:
         cleanup_uploaded_tarball(previous)
     try:
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0)
         descriptor = os.open(PENDING_UPLOAD_MARKERS[kind], flags, 0o600)
         try:
-            os.write(descriptor, path.encode('ascii'))
+            os.write(descriptor, (path + '\n' + (job_id or '') + '\n').encode('ascii'))
         finally:
             os.close(descriptor)
     except OSError:
         pass
 
-def cleanup_pending_upload(kind='update'):
-    """Delete the upload buffer recorded at launch, after that job completed."""
-    recorded = _recorded_pending_upload(kind)
-    if not recorded:
+def cleanup_pending_upload(kind='update', job_id=''):
+    """Delete the upload buffer of the job that completed, and of no other.
+
+    `job_id` is the job the log that was read belongs to. A poll that read
+    the end of one job can get here after the next job of that kind was
+    handed its upload: the marker then names that one, and stays.
+    """
+    recorded, recorded_job = _recorded_pending_upload(kind)
+    if not recorded or (recorded_job and recorded_job != (job_id or '')):
         return
     cleanup_uploaded_tarball(recorded)
     try:
@@ -2216,7 +2224,7 @@ exit "$rc"
             sys.exit(0)
         # The service-user runner cannot delete this www-data-owned tarball from
         # sticky /tmp; record it so update-log removes it once the update ends.
-        record_pending_upload(tarball)
+        record_pending_upload(tarball, 'update', job_id)
         print(json.dumps({'success': True, 'message': 'Offline update started', 'job_id': job_id}))
     except Exception as e:
         release_background_job(state_dir, 'update', job_id)
@@ -2243,7 +2251,7 @@ if action == 'update-log':
     if status['done'] and not status['running']:
         # The service-user runner could not unlink a browser-uploaded tarball
         # (www-data-owned, sticky /tmp); reap it now that the update has ended.
-        cleanup_pending_upload()
+        cleanup_pending_upload('update', log_job_id)
     print(json.dumps({'success': True, 'done': status['done'],
                       'ok': ok and status['done'],
                       'running': status['running'], 'job_id': status['job_id'],
@@ -2456,7 +2464,7 @@ if action == 'netagent-install':
             launcher_rc = None
         if launcher_rc not in (None, 0):
             raise RuntimeError('The install could not be started')
-        record_pending_upload(archive, 'netagent')
+        record_pending_upload(archive, 'netagent', job_id)
         print(json.dumps({'success': True, 'message': 'NetAgent install started', 'job_id': job_id}))
     except Exception as exc:
         release_background_job(state_dir, 'netagent', job_id)
@@ -2478,7 +2486,7 @@ if action == 'netagent-log':
     display, raw_done, exit_code, ok, log_job_id = parse_completion_log(content)
     status = background_job_status(state_dir, 'netagent', raw_done, log_job_id)
     if status['done'] and not status['running']:
-        cleanup_pending_upload('netagent')
+        cleanup_pending_upload('netagent', log_job_id)
     print(json.dumps({'success': True, 'done': status['done'], 'ok': ok and status['done'],
                       'running': status['running'], 'job_id': status['job_id'],
                       'exit_code': exit_code if status['done'] else None, 'log': display}))

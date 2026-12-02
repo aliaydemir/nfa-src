@@ -118,20 +118,74 @@ def stage(archive_path, destination):
     return find_source(destination)
 
 
-def unit_executable(unit_path):
-    """The program the ExecStart of a unit file starts; "" when it names none."""
-    try:
-        with open(unit_path, encoding="utf-8", errors="replace") as handle:
-            lines = handle.read().splitlines()
-    except OSError:
-        return ""
-    command, section = "", ""
+SYSTEM_UNIT_DIRECTORY = "/etc/systemd/system"
+# Where systemd reads drop-ins of a unit of /etc/systemd/system besides
+# its own directory, the ones it prefers first.
+_OTHER_UNIT_DIRECTORIES = ("/run/systemd/system", "/usr/local/lib/systemd/system",
+                           "/usr/lib/systemd/system", "/lib/systemd/system")
+
+
+def _exec_start(lines, command):
+    """The ExecStart the [Service] section of these lines leaves `command` as."""
+    section = ""
     for line in lines:
         line = line.strip()
         if line.startswith("[") and line.endswith("]"):
             section = line
         elif section == "[Service]" and line.startswith("ExecStart="):
             command = line[len("ExecStart="):].strip()  # an empty one resets it
+    return command
+
+
+def _unit_files(unit_path):
+    """The unit file, then its drop-ins in the order systemd applies them."""
+    directory, name = os.path.split(unit_path)
+    places = [directory]
+    if directory == SYSTEM_UNIT_DIRECTORY:
+        places += _OTHER_UNIT_DIRECTORIES
+    dropins = {}
+    for place in reversed(places):  # the preferred directory has the last word on a name
+        try:
+            names = os.listdir(os.path.join(place, name + ".d"))
+        except OSError:
+            continue
+        for found in names:
+            if found.endswith(".conf"):
+                dropins[found] = os.path.join(place, name + ".d", found)
+    return [unit_path] + [dropins[found] for found in sorted(dropins)]
+
+
+def _loaded_command(unit_path):
+    """The command systemd has loaded for the unit: what a restart starts."""
+    if os.path.dirname(unit_path) != SYSTEM_UNIT_DIRECTORY:
+        return ""
+    try:
+        import subprocess
+        shown = subprocess.run(
+            ["systemctl", "show", "-p", "ExecStart", os.path.basename(unit_path)],
+            capture_output=True, text=True, timeout=10).stdout
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+    found = re.search(r"argv\[\]=(.*?) ; ", shown)
+    return found.group(1).strip() if found else ""
+
+
+def unit_executable(unit_path, loaded=_loaded_command):
+    """The program a unit starts; "" when it names none.
+
+    What systemd has loaded decides, where it tells: that is what a restart
+    starts. Otherwise the unit file and its drop-ins are read: an
+    ExecStart in netagent.service.d/override.conf replaces the unit's own.
+    """
+    command = loaded(unit_path) if loaded else ""
+    if not command:
+        for index, path in enumerate(_unit_files(unit_path)):
+            try:
+                with open(path, encoding="utf-8", errors="replace") as handle:
+                    command = _exec_start(handle.read().splitlines(), command)
+            except OSError:
+                if index == 0:
+                    return ""
     try:
         words = shlex.split(command)
     except ValueError:
@@ -221,7 +275,7 @@ SERVICE_LOG="__SERVICE_LOG__"
   # The new files are complete below $DEST before one installed file is
   # touched, and each is then put in place by a rename: a copy that fails
   # half-way leaves the installed version as it was, and one that does not
-  # start afterwards is taken back.
+  # start afterwards, or whose service does not come up, is taken back.
   rm -rf -- "$DEST"/.nfa-new.* "$DEST"/.nfa-old.* 2>/dev/null
   NEW="$DEST/.nfa-new.$$"
   OLD="$DEST/.nfa-old.$$"
@@ -261,7 +315,11 @@ SERVICE_LOG="__SERVICE_LOG__"
     echo "ERROR: could not put NetAgent in place in $DEST ($failed); what was installed there was put back"
     exit 1
   fi
-  rm -rf -- "$NEW" "$OLD"
+  rm -rf -- "$NEW"
+  # The files that were installed stay in $OLD until NetAgent runs from the
+  # new ones: a version that does not come up is taken back to them.
+  previous=""
+  [ ! -e "$OLD/netagent" ] || previous=yes
   cd "$DEST" || exit 12
   if [ -n "$SUPERVISOR_PID" ]; then
     # No systemd in a container: nfa-netagent-service runs NetAgent once it
@@ -302,6 +360,17 @@ SERVICE_LOG="__SERVICE_LOG__"
           cat "$SERVICE_LOG" 2>/dev/null
         fi | tail -n 40 | sed 's/\x1b\[[0-9;]*m//g'
       fi
+      # One that ended at its start is no install.
+      kill -0 "$new" 2>/dev/null || rc=1
+    fi
+    if [ "$rc" -eq 0 ]; then
+      rm -rf -- "$OLD"
+    elif [ -n "$previous" ]; then
+      put_back
+      : > "$DEST/.nfa-service/restart"
+      running="$(cat "$SUPERVISOR_PID" 2>/dev/null || true)"
+      [ -z "$running" ] || kill "$running" 2>/dev/null || true
+      echo "ERROR: the container did not start $VERSION; the version that was installed was put back and is started again; see $SERVICE_LOG"
     else
       echo "ERROR: the container did not start NetAgent; see $SERVICE_LOG"
     fi
@@ -319,12 +388,32 @@ SERVICE_LOG="__SERVICE_LOG__"
         if [ "$(systemctl is-active netagent 2>/dev/null)" = "active" ]; then rc=0; break; fi
         sleep "${NETAGENT_START_PAUSE:-2}"
       done
-      [ "$rc" -eq 0 ] || echo "ERROR: netagent.service did not come up with $VERSION; see: journalctl -u netagent"
+    fi
+    if [ "$rc" -eq 0 ]; then
+      rm -rf -- "$OLD"
+    else
+      echo "ERROR: netagent.service did not come up with $VERSION; see: journalctl -u netagent"
+      if [ -n "$previous" ]; then
+        put_back
+        echo "--- the version that was installed was put back: restarting it ---"
+        sudo -n systemctl restart netagent 2>&1
+        back=no
+        for attempt in $(seq 1 "${NETAGENT_START_ATTEMPTS:-10}"); do
+          if [ "$(systemctl is-active netagent 2>/dev/null)" = "active" ]; then back=yes; break; fi
+          sleep "${NETAGENT_START_PAUSE:-2}"
+        done
+        if [ "$back" = yes ]; then
+          echo "--- netagent.service runs the version that was installed again ---"
+        else
+          echo "ERROR: netagent.service did not come up with the version that was installed either"
+        fi
+      fi
     fi
   else
     echo "--- ./netagent --install ---"
     NO_COLOR=1 ./netagent --install 2>&1 | sed 's/\x1b\[[0-9;]*m//g'
     rc=${PIPESTATUS[0]}
+    rm -rf -- "$OLD"
   fi
   echo "--- netagent.service: $(systemctl is-active netagent 2>/dev/null || true) (exit $rc) ---"
   exit "$rc"

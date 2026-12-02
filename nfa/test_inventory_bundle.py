@@ -218,6 +218,18 @@ class RestoreOntoTheSameHostTests(InventoryCase):
         self.assertEqual(self.versions("ipam"), ["100-5ca1ab1e.json"])
         self.assertEqual(self.in_use("ipam"), "100-5ca1ab1e.json")
 
+    def test_of_two_versions_of_one_workbook_the_one_in_use_is_the_one_meant(self):
+        # The same workbook uploaded twice: two versions, the second in use.
+        stored = dict(wrapper("ipam", {"subnets": [{"name": "loopbacks", "cidr": "10.0.0.0/24"}]}),
+                      sha="5ca1ab1e")
+        self.put("ipam", "100-5ca1ab1e.json", dict(stored, ts=100))
+        self.put("ipam", "200-5ca1ab1e.json", dict(stored, ts=200), in_use=True)
+        ((kind, content),) = inventory_bundle.collect_active(str(self.state))
+        notes = self.restore({inventory_bundle.member_name(kind): content})
+        self.assertEqual(notes, ["IP allocation is already the design in use"])
+        self.assertEqual(self.versions("ipam"), ["100-5ca1ab1e.json", "200-5ca1ab1e.json"])
+        self.assertEqual(self.in_use("ipam"), "200-5ca1ab1e.json")
+
     def test_a_design_whose_data_changed_is_another_version(self):
         stored = dict(wrapper("ipam", {"subnets": [{"name": "loopbacks", "cidr": "10.0.0.0/24"}]}),
                       sha="5ca1ab1e", ts=100)

@@ -1709,14 +1709,16 @@ the API key with.
 
 - **Upgrade:** upload a newer archive the same way. The new files are
   complete beside the installed ones before one of those is touched, and are
-  then put in place and the service restarted: a copy that fails, or a version
-  that does not start once in place, leaves the installed version as it was.
+  then put in place and the service restarted: a copy that fails, a version
+  that does not start once in place, or one whose service does not come up
+  leaves the installed version as it was, and the service is started with it.
   `reports/`, `.netagent/` and `netagent.conf` stay as they are.
 - **State:** the step shows the installed version, the state of the service
   and, while it runs, the link to its web UI on the port NetAgent is set to
   (`NETAGENT_WEB_PORT` in its `netagent.conf`, 8787 otherwise).
 - **A NetAgent installed elsewhere:** where `netagent.service` starts NetAgent
-  from another directory than `~/netagent` of the NFA service user, the step
+  from another directory than `~/netagent` of the NFA service user (also
+  through a drop-in such as `netagent.service.d/override.conf`), the step
   says what the service runs and neither installs nor removes anything: that
   NetAgent is updated and removed where it is installed.
 - **Remove service:** stops and disables the service and removes its unit.

@@ -128,7 +128,11 @@ def _held_version(directory, design, stored, ids):
     a bundle carries the design as it was stored, not the workbook: the name
     the design had where it comes from is tried too, and the data decides.
     """
-    for name in sorted(os.listdir(directory)):
+    # The version in use first: the same workbook uploaded twice is two
+    # versions of one name ending, and the restore is about the one in use.
+    in_use = _version_in_use(directory)
+    names = sorted(os.listdir(directory))
+    for name in ([in_use] if in_use in names else []) + [name for name in names if name != in_use]:
         if not _VERSION_RE.match(name) or name[-13:-5] not in ids:
             continue
         try:

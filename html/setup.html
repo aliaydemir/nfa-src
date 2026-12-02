@@ -362,6 +362,7 @@
                                 <option value="15">every 15 minutes</option>
                                 <option value="20">every 20 minutes</option>
                                 <option value="30">every 30 minutes</option>
+                                <option value="0">off (manual runs only)</option>
                             </select>
                         </div>
                         <div class="key-row">
@@ -370,8 +371,10 @@
                                 <option value="6">every 6 hours</option>
                                 <option value="12" selected>every 12 hours</option>
                                 <option value="24">every 24 hours</option>
+                                <option value="0">off</option>
                             </select>
                         </div>
+                        <label class="key-lbl" style="margin:8px 0 0;">Off stops the scheduled collection and the fabric scan that runs between collections. Run NFA, the Refresh buttons and a scan started from Search still work.</label>
                         <div class="p-toolbar" style="margin-top:8px;">
                             <button class="btn secondary" id="save-sched-btn" onclick="saveSchedules()"><svg viewBox="0 0 24 24"><use href="#i-save"/></svg>Save schedules</button>
                             <span class="status info" id="sched-status" style="margin-top:0;"></span>
@@ -2431,9 +2434,9 @@ async function loadSchedules() {
         const sl = document.getElementById('sched-nfa');
         const sg = document.getElementById('sched-getconf');
         const custom = [];
-        if (d.nfa_minutes && sl && [...sl.options].some(o => +o.value === d.nfa_minutes)) sl.value = String(d.nfa_minutes);
+        if (d.nfa_minutes != null && sl && [...sl.options].some(o => +o.value === d.nfa_minutes)) sl.value = String(d.nfa_minutes);
         else if (d.nfa_cron) custom.push('collection "' + d.nfa_cron + '"');
-        if (d.getconf_hours && sg && [...sg.options].some(o => +o.value === d.getconf_hours)) sg.value = String(d.getconf_hours);
+        if (d.getconf_hours != null && sg && [...sg.options].some(o => +o.value === d.getconf_hours)) sg.value = String(d.getconf_hours);
         else if (d.getconf_cron) custom.push('get-conf "' + d.getconf_cron + '"');
         runSettingsDirty = false;
         if (save) save.disabled = false;
@@ -2460,7 +2463,9 @@ async function saveSchedules() {
     try {
         const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'set-schedules', nfa_minutes: mins, getconf_hours: hours }) });
         const d = await r.json().catch(() => ({}));
-        if (d.success) { runSettingsDirty = false; setStatus('sched-status', 'Saved \u2713  (NFA: ' + d.nfa_cron + ', get-conf: ' + d.getconf_cron + ')', 'ok'); }
+        // 0 is the off choice: its cron expression names a day that never comes.
+        const shown = (value, cron) => value === 0 ? 'off' : cron;
+        if (d.success) { runSettingsDirty = false; setStatus('sched-status', 'Saved \u2713  (NFA: ' + shown(mins, d.nfa_cron) + ', get-conf: ' + shown(hours, d.getconf_cron) + ')', 'ok'); }
         else setStatus('sched-status', d.error || 'Save failed', 'err');
     } catch (e) { setStatus('sched-status', 'Save failed: ' + e.message, 'err'); }
 }
@@ -2604,7 +2609,7 @@ async function disableAnsible() {
 
 /* ---- Collection parallelism (Run step) ---- */
 async function loadParallel() {
-    const opts = [50, 100, 150, 200, 250, 300, 500, 750, 1000];
+    const opts = [50, 100, 150, 200, 250, 300, 500, 750, 1000, 1250, 1500, 2000];
     const sels = { monitor: 'par-monitor', lldp: 'par-lldp', assets: 'par-assets', getconfigs: 'par-getconfigs' };
     const save = document.getElementById('save-parallel-btn');
     try {

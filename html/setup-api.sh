@@ -511,6 +511,12 @@ def release_configuration_lock():
         _CONFIG_LOCK_HANDLE.close()
         _CONFIG_LOCK_HANDLE = None
 
+# The schedule Setup writes for "off": 31 February never comes, so cron keeps a
+# valid line that never runs. Every reader of NFA_CRON and GETCONF_CRON (the
+# installer, the container start, the backup import) takes it as it stands.
+CRON_OFF = '0 0 31 2 *'
+
+
 def valid_cron_schedule(schedule):
     if not isinstance(schedule, str):
         return False
@@ -1673,7 +1679,7 @@ if action == 'get-parallel':
 
 # ─── Action: set collection parallelism ───
 if action == 'set-parallel':
-    # Accept any integer in the same 1-1000 range the backup importer allows
+    # Accept any integer in the same 1-2000 range the backup importer allows
     # (nfa/backup_import.py _PORTABLE_INTEGER_RANGES) so a persisted custom
     # value the UI shows as the current option can always be saved back.
     keymap = {'monitor': 'MONITOR_MAX_PARALLEL', 'lldp': 'LLDP_MAX_PARALLEL',
@@ -1685,8 +1691,8 @@ if action == 'set-parallel':
         except Exception:
             print(json.dumps({'success': False, 'error': 'Invalid value for ' + fk}))
             sys.exit(0)
-        if not 1 <= v <= 1000:
-            print(json.dumps({'success': False, 'error': 'Value for ' + fk + ' must be between 1 and 1000'}))
+        if not 1 <= v <= 2000:
+            print(json.dumps({'success': False, 'error': 'Value for ' + fk + ' must be between 1 and 2000'}))
             sys.exit(0)
         pairs[ck] = v
     conf_status = write_conf(pairs)
@@ -2238,10 +2244,14 @@ if action == 'get-schedules':
         pass
 
     def _mins(e):
+        if e == CRON_OFF:
+            return 0
         m = re.match(r'^\*/(\d+) \* \* \* \*$', e)
         return int(m.group(1)) if m else None
 
     def _hours(e):
+        if e == CRON_OFF:
+            return 0
         m = re.match(r'^0 \*/(\d+) \* \* \*$', e)
         if m:
             return int(m.group(1))
@@ -2255,8 +2265,8 @@ if action == 'get-schedules':
 # ─── Action: Change cron schedules (presets only) + persist to nfa.conf ───
 if action == 'set-schedules':
     ensure_configuration_lock()
-    NFA_PRESETS = {5: '*/5 * * * *', 10: '*/10 * * * *', 15: '*/15 * * * *', 20: '*/20 * * * *', 30: '*/30 * * * *'}
-    GETCONF_PRESETS = {6: '0 */6 * * *', 12: '0 */12 * * *', 24: '0 0 * * *'}
+    NFA_PRESETS = {0: CRON_OFF, 5: '*/5 * * * *', 10: '*/10 * * * *', 15: '*/15 * * * *', 20: '*/20 * * * *', 30: '*/30 * * * *'}
+    GETCONF_PRESETS = {0: CRON_OFF, 6: '0 */6 * * *', 12: '0 */12 * * *', 24: '0 0 * * *'}
     try:
         mins = int(post_data.get('nfa_minutes'))
         hours = int(post_data.get('getconf_hours'))

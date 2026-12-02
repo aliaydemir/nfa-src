@@ -1529,9 +1529,16 @@ portable Setup preferences.
 
 The same step edits collection/get-config schedules and the Monitor, LLDP,
 Assets and Get Configs SSH parallelism. Presets cover 5–30 minute collection,
-6–24 hour config backup, and parallel widths up to 1000. If an existing custom
+6–24 hour config backup, and parallel widths up to 2000. If an existing custom
 cron expression is not representable by a preset, Setup shows the real
 expression and warns that saving will replace it.
+
+Both schedules also have an **off** choice. Setup writes it as the cron
+expression `0 0 31 2 *`, a day that never comes, so the cron line stays in
+place and survives updates like any other schedule. With the collection off,
+the fabric scan that otherwise runs between collections stays off too. **Run
+NFA**, the Refresh buttons and a scan started from Search still work; reports
+age until the next manual run and are marked stale after 30 minutes.
 
 Managed editors use revision-checked writes: loading establishes the expected
 revision, concurrent external changes cause a review/reload prompt, and Save

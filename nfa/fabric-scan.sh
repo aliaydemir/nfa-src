@@ -33,6 +33,15 @@ case "$(printf '%s' "${SKIP_FABRIC_SCAN:-false}" | tr '[:upper:]' '[:lower:]')" 
         ;;
 esac
 
+# Setup switches the collection schedule off by writing a day that never
+# comes. The one-minute cron must then not keep scanning the fabric on its
+# own. A scan inside a pipeline run and the explicit web "scan now" still run.
+if [[ "${NFA_CRON:-}" == "0 0 31 2 *" && "${NFA_FABRIC_SCAN_FORCE:-0}" != "1" && \
+      "${NFA_MONITOR_LOCK_HELD:-0}" != "1" ]]; then
+    echo "fabric scan not started: the collection schedule is off (NFA_FABRIC_SCAN_FORCE=1 runs it once)" >&2
+    exit 0
+fi
+
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 cd "$NFA_DIR" || exit 1
 

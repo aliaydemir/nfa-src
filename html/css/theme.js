@@ -1,0 +1,65 @@
+// Dark / Light / Auto for the web UI.
+//
+// The pages are drawn dark, with their colours written into each page. The
+// light look is that same drawing turned over: one filter on the top document
+// inverts the lightness and turns the hue back, so green stays green. A page
+// shown inside the NFA shell is turned over by the shell and only puts its
+// pictures back; a page opened on its own turns itself over.
+//
+// The choice is kept in this browser (localStorage "nfa.theme"); nothing
+// stored, or a value that is none of the three, is dark.
+(function () {
+    'use strict';
+    var KEY = 'nfa.theme';
+    var TURN = 'invert(1) hue-rotate(180deg)';
+    var system = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+
+    function valid(value) { return value === 'light' || value === 'auto' ? value : 'dark'; }
+    function choice() {
+        try { return valid(localStorage.getItem(KEY)); } catch (error) { return 'dark'; }
+    }
+    function shown() {
+        var value = choice();
+        return value === 'auto' ? (system && system.matches ? 'light' : 'dark') : value;
+    }
+    function framed() {
+        // A parent of another origin throws; the page then looks after itself.
+        try { return window.top !== window && !!window.top.NFATheme; } catch (error) { return false; }
+    }
+    function apply() {
+        var root = document.documentElement;
+        root.setAttribute('data-theme', shown());
+        if (framed()) root.setAttribute('data-theme-framed', '');
+        else root.removeAttribute('data-theme-framed');
+        listeners.forEach(function (listener) { listener(choice(), shown()); });
+    }
+    function set(value) {
+        try { localStorage.setItem(KEY, valid(value)); } catch (error) { /* lasts for this page only */ }
+        apply();
+    }
+
+    var listeners = [];
+    var style = document.createElement('style');
+    style.id = 'nfa-theme-style';
+    style.textContent =
+        'html[data-theme="light"]:not([data-theme-framed]) { filter: ' + TURN + '; }\n' +
+        // Pictures and video are not part of the drawing: turn them back. The
+        // NFA marks are: they are drawn for the dark page and turn with it.
+        'html[data-theme="light"] img:not([src^="/png/nfa-"]), html[data-theme="light"] video,\n' +
+        'html[data-theme="light"] .theme-keep { filter: ' + TURN + '; }\n';
+    (document.head || document.documentElement).appendChild(style);
+
+    window.NFATheme = {
+        choice: choice,
+        shown: shown,
+        set: set,
+        // Dark -> Light -> Auto -> Dark, for a single button.
+        next: function () { set({ dark: 'light', light: 'auto', auto: 'dark' }[choice()]); },
+        onChange: function (listener) { listeners.push(listener); listener(choice(), shown()); },
+    };
+    apply();
+    // The other documents of this browser, the pages inside the shell among
+    // them, hear of a change through the storage event.
+    window.addEventListener('storage', function (event) { if (event.key === KEY || event.key === null) apply(); });
+    if (system && system.addEventListener) system.addEventListener('change', apply);
+})();

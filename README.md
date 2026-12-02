@@ -96,6 +96,9 @@ cd nfa-src
 - tracepath: visual path tracing between any two IPs (intra-VRF, inter-VRF, external)
 - device details page with command runner
 - responsive web UI with an off-canvas mobile navigation sidebar
+- dark, light or system-following theme, chosen with the button at the foot of the
+  sidebar and kept per browser; the light theme is the dark design with its
+  colours turned over, so every page and generated report follows it
 
 ## [02] analysis coverage
 

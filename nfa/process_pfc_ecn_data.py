@@ -72,6 +72,9 @@ INVENTORY_COUNT_RE = re.compile(
     r"^__NFA_PFC_ECN_INVENTORY_COUNT__:([0-9]+)$"
 )
 
+# How a marker line of either generation begins, whatever its letter case.
+_MARKER_STARTS = ("__", "==")
+
 PRIORITY_RE = re.compile(r"[0-7]")
 DEFAULT_LOSSLESS_PRIORITY = "3"
 
@@ -220,6 +223,13 @@ def parse_pfc_ecn_snapshot(content: str) -> Dict[str, Dict[str, Any]]:
 
     for raw_line in content.splitlines():
         line = raw_line.strip()
+        # Every marker begins with "__NFA_" or "===". The JSON between two
+        # markers is nearly all of a snapshot: such a line is body text, and
+        # is spared the five patterns below.
+        if line[:2] not in _MARKER_STARTS:
+            if current is not None:
+                current_body.append(raw_line)
+            continue
         start = COLLECTOR_START_RE.fullmatch(line) or LEGACY_START_RE.fullmatch(line)
         if start:
             saw_markers = True
@@ -279,6 +289,8 @@ def validate_inventory_contract(
     separate_count: Optional[int] = None
     for raw_line in content.splitlines():
         line = raw_line.strip()
+        if line[:2] != "__":
+            continue
         match = INVENTORY_STATUS_RE.fullmatch(line)
         if match:
             if status is not None:

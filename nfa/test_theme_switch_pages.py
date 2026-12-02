@@ -27,6 +27,57 @@ class ThemeOnEveryPageTests(unittest.TestCase):
         self.assertIn(r"location ~* ^/(?:css/|png/|monaco/|topology/).+\.(?:js|css|", SITE)
 
 
+class GeneratedReportTests(unittest.TestCase):
+    """A report opened in a tab of its own has no shell around it to turn it over."""
+
+    GENERATORS = ("bgp_analyzer", "ber_analyzer", "generate_hardware_html", "duplicate_analyzer",
+                  "optical_analyzer", "link_flap_analyzer", "process_fabric_check_data",
+                  "process_evpn_mh_data", "process_config_drift_data", "process_log_data",
+                  "process_routes_data", "process_pfc_ecn_data")
+
+    def test_every_report_generator_writes_the_theme_into_its_head(self):
+        for name in self.GENERATORS:
+            with self.subTest(generator=name):
+                source = (ROOT / "nfa" / (name + ".py")).read_text(encoding="utf-8")
+                self.assertEqual(source.count(TAG), 1)
+                self.assertLess(source.index("<head>"), source.index(TAG))
+                self.assertLess(source.index(TAG), source.index("</head>", source.index(TAG)))
+
+    def test_no_generator_with_a_page_of_its_own_is_left_out(self):
+        writers = sorted(path.stem for path in (ROOT / "nfa").glob("*.py")
+                         if not path.name.startswith("test_")
+                         and "<head>" in path.read_text(encoding="utf-8"))
+        self.assertEqual(writers, sorted(self.GENERATORS))
+
+    def test_pages_written_by_the_collector_carry_it_too(self):
+        monitor = (ROOT / "nfa" / "monitor.sh").read_text(encoding="utf-8")
+        self.assertEqual(monitor.count("<head>"), monitor.count(TAG))
+        self.assertGreaterEqual(monitor.count(TAG), 9)
+
+
+class EditorFollowsTheThemeTests(unittest.TestCase):
+    EDITOR = (ROOT / "html" / "fabric-editor.html").read_text(encoding="utf-8")
+
+    def test_its_button_changes_the_theme_of_the_whole_ui(self):
+        self.assertIn("if (window.NFATheme) NFATheme.set(isDarkTheme ? 'light' : 'dark');", self.EDITOR)
+        self.assertIn("NFATheme.onChange(function (choice, shown) { applyEditorTheme(shown !== 'light'); });",
+                      self.EDITOR)
+        # The choice of the page alone is gone: one theme everywhere.
+        self.assertNotIn("editor-theme", self.EDITOR)
+
+    def test_its_own_light_design_is_shown_not_the_dark_one_turned_over(self):
+        self.assertRegex(self.EDITOR, r'(?m)^<html[^>]* data-theme-own>$')
+        theme = (ROOT / "html" / "css" / "theme.js").read_text(encoding="utf-8")
+        # On its own the page is left alone; inside the shell its root turns
+        # back what the shell turns over.
+        self.assertIn(':not([data-theme-framed]):not([data-theme-own]) { filter: \' + TURN', theme)
+        self.assertIn('[data-theme-framed][data-theme-own] { filter: \' + TURN', theme)
+
+    def test_no_other_page_claims_a_light_design(self):
+        for page in PAGES:
+            if page.name != "fabric-editor.html":
+                self.assertNotIn("data-theme-own", page.read_text(encoding="utf-8"), page.name)
+
 class ShellButtonTests(unittest.TestCase):
     def test_button_sits_in_the_footer_left_of_the_sidebar_toggle(self):
         footer = SHELL[SHELL.index('<div class="footer-wrapper">'):SHELL.index('class="mobile-menu-btn"')]

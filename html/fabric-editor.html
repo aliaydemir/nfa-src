@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme-own>
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -1586,39 +1586,36 @@
             btnEl.style.color = autocompleteEnabled ? '#4EC9B0' : '#858585';
         }
         
-        // Theme toggle
+        // Theme: the editor follows the theme of the whole UI (css/theme.js) and
+        // has a light design of its own. <html data-theme-own> tells the theme
+        // to show that design instead of the dark one turned over.
         let isDarkTheme = true;
-        
-        function toggleTheme() {
-            isDarkTheme = !isDarkTheme;
-            const theme = isDarkTheme ? 'vs-dark' : 'vs';
-            
-            // Change Monaco theme
+
+        function applyEditorTheme(dark) {
+            isDarkTheme = dark;
             if (typeof monaco !== 'undefined' && state.editor) {
-                monaco.editor.setTheme(theme);
+                monaco.editor.setTheme(isDarkTheme ? 'vs-dark' : 'vs');
             }
-            
-            // Change UI theme
             document.body.classList.toggle('light-theme', !isDarkTheme);
-            
-            // Update button icon
             const btn = document.getElementById('theme-toggle');
             btn.title = isDarkTheme ? 'Switch to Light Theme' : 'Switch to Dark Theme';
             btn.style.color = isDarkTheme ? '#858585' : '#FDB813';
-            
-            // Save preference
-            localStorage.setItem('editor-theme', isDarkTheme ? 'dark' : 'light');
         }
-        
-        // Load saved theme on startup
+
+        // The button changes the theme of the whole UI, not only of this page.
+        function toggleTheme() {
+            if (window.NFATheme) NFATheme.set(isDarkTheme ? 'light' : 'dark');
+            else applyEditorTheme(!isDarkTheme);
+        }
+
+        // Follow the theme from the first paint on, and on every later change.
+        if (window.NFATheme) NFATheme.onChange(function (choice, shown) { applyEditorTheme(shown !== 'light'); });
+
+        // Called once the editor exists: it was created dark.
         function loadSavedTheme() {
-            const saved = localStorage.getItem('editor-theme');
-            if (saved === 'light') {
-                isDarkTheme = true;
-                toggleTheme();
-            }
+            applyEditorTheme(isDarkTheme);
         }
-        
+
         // Help modal functions
         function showHelpModal() {
             document.getElementById('help-modal').classList.add('visible');

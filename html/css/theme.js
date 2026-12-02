@@ -42,11 +42,17 @@
     var style = document.createElement('style');
     style.id = 'nfa-theme-style';
     style.textContent =
-        'html[data-theme="light"]:not([data-theme-framed]) { filter: ' + TURN + '; }\n' +
+        'html[data-theme="light"]:not([data-theme-framed]):not([data-theme-own]) { filter: ' + TURN + '; }\n' +
+        // A page with a light design of its own (<html data-theme-own>) shows
+        // that design: on its own it is left alone, inside the shell it turns
+        // back what the shell turns over. The filter is on its root, because
+        // the background of a page is painted behind its body.
+        'html[data-theme="light"][data-theme-framed][data-theme-own] { filter: ' + TURN + '; }\n' +
         // Pictures and video are not part of the drawing: turn them back. The
         // NFA marks are: they are drawn for the dark page and turn with it.
-        'html[data-theme="light"] img:not([src^="/png/nfa-"]), html[data-theme="light"] video,\n' +
-        'html[data-theme="light"] .theme-keep { filter: ' + TURN + '; }\n';
+        'html[data-theme="light"]:not([data-theme-own]) img:not([src^="/png/nfa-"]),\n' +
+        'html[data-theme="light"]:not([data-theme-own]) video,\n' +
+        'html[data-theme="light"]:not([data-theme-own]) .theme-keep { filter: ' + TURN + '; }\n';
     (document.head || document.documentElement).appendChild(style);
 
     window.NFATheme = {

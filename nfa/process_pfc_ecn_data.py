@@ -1249,7 +1249,7 @@ def render_report(
         separators=(",", ":"), ensure_ascii=True,
     ).replace("</", "<\\/")
     return f'''<!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
+<html lang="en"><head><meta charset="UTF-8"><script src="/css/theme.js"></script><meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>PFC/ECN Analysis</title>
 <link rel="shortcut icon" href="/png/favicon.ico">
 <link rel="stylesheet" type="text/css" href="/css/select2.min.css">

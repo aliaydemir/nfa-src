@@ -96,7 +96,9 @@ test('only the top document turns the page over', () => {
     assert.equal(foreign.attributes.has('data-theme-framed'), false);
 
     const rules = alone.styles[0].textContent;
-    assert.match(rules, /html\[data-theme="light"\]:not\(\[data-theme-framed\]\) \{ filter: invert\(1\) hue-rotate\(180deg\); \}/);
+    assert.match(rules, /html\[data-theme="light"\]:not\(\[data-theme-framed\]\):not\(\[data-theme-own\]\) \{ filter: invert\(1\) hue-rotate\(180deg\); \}/);
+    // A page with a light design of its own turns back only what the shell turned over.
+    assert.match(rules, /html\[data-theme="light"\]\[data-theme-framed\]\[data-theme-own\] \{ filter: invert\(1\) hue-rotate\(180deg\); \}/);
     // Pictures are turned back, the NFA marks drawn for the dark page are not.
-    assert.match(rules, /html\[data-theme="light"\] img:not\(\[src\^="\/png\/nfa-"\]\)/);
+    assert.match(rules, /html\[data-theme="light"\]:not\(\[data-theme-own\]\) img:not\(\[src\^="\/png\/nfa-"\]\)/);
 });

@@ -1491,7 +1491,7 @@ publish_full_monitor_results() {
                 "$stage_dir/export/optical.csv.sha256" ||
            ! "${NFA_PRIV[@]}" tee "$stage_dir/optical-analysis.html" >/dev/null <<'EOF'
 <!DOCTYPE html>
-<html><head><meta charset="UTF-8"><title>Optical Analysis - Skipped</title>
+<html><head><meta charset="UTF-8"><script src="/css/theme.js"></script><title>Optical Analysis - Skipped</title>
 <link rel="stylesheet" type="text/css" href="/css/styles2.css"></head>
 <body data-analysis-status="skipped"><h1>Optical Diagnostics</h1>
 <p style="color:#ff9800;font-weight:bold">Optical collection was skipped for this monitoring run.</p>
@@ -1516,7 +1516,7 @@ EOF
                 "$stage_dir/export/duplicate.csv.sha256" ||
            ! "${NFA_PRIV[@]}" tee "$stage_dir/duplicate-analysis.html" >/dev/null <<'EOF'
 <!DOCTYPE html>
-<html><head><meta charset="UTF-8"><title>Duplicate IP/MAC Analysis - Skipped</title>
+<html><head><meta charset="UTF-8"><script src="/css/theme.js"></script><title>Duplicate IP/MAC Analysis - Skipped</title>
 <link rel="stylesheet" type="text/css" href="/css/styles2.css"></head>
 <body data-analysis-status="skipped"><h1>Duplicate IP/MAC Detection</h1>
 <p style="color:#ff9800;font-weight:bold">Duplicate detection was skipped for this monitoring run.</p>
@@ -1537,7 +1537,7 @@ EOF
                 "$stage_dir/export/evpn-mh.csv.sha256" ||
            ! "${NFA_PRIV[@]}" tee "$stage_dir/evpn-mh-analysis.html" >/dev/null <<'EOF'
 <!DOCTYPE html>
-<html><head><meta charset="UTF-8"><title>EVPN Multihoming Analysis - Skipped</title>
+<html><head><meta charset="UTF-8"><script src="/css/theme.js"></script><title>EVPN Multihoming Analysis - Skipped</title>
 <link rel="stylesheet" type="text/css" href="/css/styles2.css"></head>
 <body data-analysis-status="skipped"><h1>EVPN Multihoming</h1>
 <p style="color:#ff9800;font-weight:bold">EVPN-MH collection was skipped for this monitoring run.</p>
@@ -1562,7 +1562,7 @@ EOF
                 "$stage_dir/export/pfc-ecn.csv.sha256" ||
            ! "${NFA_PRIV[@]}" tee "$stage_dir/pfc-ecn-analysis.html" >/dev/null <<'EOF'
 <!DOCTYPE html>
-<html><head><meta charset="UTF-8"><title>PFC/ECN Analysis - Skipped</title>
+<html><head><meta charset="UTF-8"><script src="/css/theme.js"></script><title>PFC/ECN Analysis - Skipped</title>
 <link rel="stylesheet" type="text/css" href="/css/styles2.css"></head>
 <body data-analysis-status="skipped"><h1>PFC/ECN Analysis</h1>
 <p style="color:#ff9800;font-weight:bold">PFC/ECN collection was skipped for this monitoring run.</p>
@@ -1588,7 +1588,7 @@ EOF
                 "$stage_dir/export/config-drift.csv.sha256" ||
            ! "${NFA_PRIV[@]}" tee "$stage_dir/config-drift-analysis.html" >/dev/null <<'EOF'
 <!DOCTYPE html>
-<html><head><meta charset="UTF-8"><title>Config Drift Analysis - Skipped</title>
+<html><head><meta charset="UTF-8"><script src="/css/theme.js"></script><title>Config Drift Analysis - Skipped</title>
 <link rel="stylesheet" type="text/css" href="/css/styles2.css"></head>
 <body data-analysis-status="skipped"><h1>Config Drift</h1>
 <p style="color:#ff9800;font-weight:bold">Config-drift analysis was skipped for this monitoring run.</p>
@@ -1613,7 +1613,7 @@ EOF
                 "$stage_dir/export/routes.csv.sha256" ||
            ! "${NFA_PRIV[@]}" tee "$stage_dir/routes-analysis.html" >/dev/null <<'EOF'
 <!DOCTYPE html>
-<html><head><meta charset="UTF-8"><title>Routes Analysis - Skipped</title>
+<html><head><meta charset="UTF-8"><script src="/css/theme.js"></script><title>Routes Analysis - Skipped</title>
 <link rel="stylesheet" type="text/css" href="/css/styles2.css"></head>
 <body data-analysis-status="skipped"><h1>Routes Analysis</h1>
 <p style="color:#ff9800;font-weight:bold">Routes analysis was skipped for this monitoring run.</p>
@@ -1634,7 +1634,7 @@ EOF
                 "$stage_dir/export/fabric-check.csv.sha256" ||
            ! "${NFA_PRIV[@]}" tee "$stage_dir/fabric-check-analysis.html" >/dev/null <<'EOF'
 <!DOCTYPE html>
-<html><head><meta charset="UTF-8"><title>Fabric Check Analysis - Skipped</title>
+<html><head><meta charset="UTF-8"><script src="/css/theme.js"></script><title>Fabric Check Analysis - Skipped</title>
 <link rel="stylesheet" type="text/css" href="/css/styles2.css"></head>
 <body data-analysis-status="skipped"><h1>Fabric Check</h1>
 <p style="color:#ff9800;font-weight:bold">Fabric-check analysis was skipped for this monitoring run.</p>
@@ -2107,7 +2107,7 @@ write_unreachable_device_report() {
     local html_temp="${html_file}.tmp.${BASHPID:-$$}"
     cat > "$html_temp" <<EOF
 <!DOCTYPE html>
-<html><head><meta charset="UTF-8"><title>Monitor Results - ${hostname}</title>
+<html><head><meta charset="UTF-8"><script src="/css/theme.js"></script><title>Monitor Results - ${hostname}</title>
 <link rel="stylesheet" type="text/css" href="/css/styles2.css"></head>
 <body><h1>Monitor Results - ${hostname}</h1>
 <p style="color:#ff9800;font-weight:bold">Current collection unavailable</p>
@@ -2993,6 +2993,7 @@ execute_commands_optimized() {
 <!DOCTYPE html>
 <html>
 <head>
+    <script src="/css/theme.js"></script>
     <title>Monitor Results - ${hostname}</title>
     <link rel="stylesheet" type="text/css" href="/css/styles2.css">
     <style>

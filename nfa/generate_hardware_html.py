@@ -1425,6 +1425,7 @@ def generate_hardware_html(collection_unavailable=False):
     html_content = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
+    <script src="/css/theme.js"></script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Hardware Health Analysis</title>

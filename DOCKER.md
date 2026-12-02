@@ -1027,7 +1027,7 @@ project structure.
 
 NetAgent, the AI agent that reads this NFA's inventory and results, is not
 part of the image. **Setup → NetAgent** installs it from its archive
-(`netagent.tar.gz`, made in a NetAgent checkout with
+(`netagent.tar.gz`, kept in the NetAgent repository and made there with
 `python3 make-install-archive.py`), as on a native host. What a container
 adds:
 

@@ -1688,8 +1688,9 @@ NetAgent is the AI agent for the fabric: a program of its own, with its own
 service and web UI (port 8787), that reads this NFA's inventory and results.
 NFA does not contain it. Step 12 installs it from NetAgent's install archive:
 
-1. In a NetAgent checkout run `python3 make-install-archive.py`; it writes
-   `~/netagent.tar.gz` (the two code files, `web/`, the self-test and the
+1. Take `netagent.tar.gz` from the NetAgent repository, where it is kept, or
+   make it in a checkout with `python3 make-install-archive.py`: that writes
+   it into the checkout (the two code files, `web/`, the self-test and the
    README of one commit) and checks that NetAgent starts from it.
 2. In **Setup → NetAgent** choose that file and click **Upload & install**.
 

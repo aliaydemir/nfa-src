@@ -49,9 +49,18 @@ jobs:
         run: |
           set -o pipefail
           make ${{ matrix.leg }} 2>&1 | tee make.log
-      # The log of a run needs a login; an annotation does not.
+      # The log of a run needs a login; an annotation does not. The first
+      # annotation holds the whole list, the next ones why the first tests failed.
       - name: Name what failed
         if: failure()
         run: |
-          grep -E '^(FAILED|ERROR|SUBFAILED) |^✖ |bash -n failed' make.log | sort -u | head -10 |
-            while IFS= read -r line; do echo "::error::${line}"; done
+          annotate() {
+            python3 -c 'import sys; print("::error title=" + sys.argv[1][:120] + "::" + sys.stdin.read().replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))' "$1"
+          }
+          grep -E '^(FAILED|ERROR|SUBFAILED) |^✖ |bash -n failed|passed|failed' make.log | sort -u |
+            head -c 60000 | annotate "Failed in make ${{ matrix.leg }}"
+          grep -E '^FAILED ' make.log | sed -E 's/^FAILED ([^ ]+).*/\1/' | sort -u | head -8 |
+            while IFS= read -r failed; do
+              python3 -m pytest "$failed" -q --tb=short -p no:cacheprovider 2>&1 | tail -c 6000 |
+                annotate "$failed" || true
+            done

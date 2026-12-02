@@ -3,10 +3,10 @@
 the expected neighbor."""
 
 import importlib.util
-import sys
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest

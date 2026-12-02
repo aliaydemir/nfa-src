@@ -1365,7 +1365,8 @@ result = renameat2(
 if result != 0:
     error = ctypes.get_errno()
     # Exit 2 tells the shell to use its rollback-capable compatibility path.
-    if error in {22, 38, 95}:
+    # 18 (EXDEV): overlayfs refuses to rename a directory of a lower layer.
+    if error in {18, 22, 38, 95}:
         raise SystemExit(2)
     raise OSError(error, os.strerror(error))
 PYTHON

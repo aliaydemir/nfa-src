@@ -618,6 +618,9 @@ exchange_publish_tree() {
     # Linux renameat2(RENAME_EXCHANGE) and macOS renamex_np(RENAME_SWAP) swap
     # two same-filesystem directory names atomically. Return 2 when the host
     # lacks either primitive so the guarded rollback fallback can be used.
+    # EXDEV counts as lacking it: overlayfs refuses to rename a directory of
+    # a lower layer, which is what the active tree is in a container that has
+    # no volume on monitor-results. mv copies such a directory instead.
     python3 - "$OUTPUT_DIR" "$PUBLISH_DIR" <<'PYEOF'
 import ctypes
 import errno
@@ -649,7 +652,7 @@ else:
 if result == 0:
     sys.exit(0)
 error = ctypes.get_errno()
-if error in {errno.ENOSYS, errno.EINVAL, errno.ENOTSUP}:
+if error in {errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EXDEV}:
     sys.exit(2)
 raise OSError(error, os.strerror(error))
 PYEOF

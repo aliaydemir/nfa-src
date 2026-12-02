@@ -123,6 +123,39 @@ def _plain_scalar(value):
     return isinstance(value, PlainScalarString)
 
 
+def _anchored_plain11(value):
+    """An anchored plain scalar that a YAML 1.1 reader does not read as text.
+
+    yaml11_retyped tells the plain str apart. With an anchor (and for every
+    alias of it) the same scalar is a PlainScalarString: text for ruamel in
+    a file without a directive, a boolean or a number for Ansible.
+    """
+    if type(value) is str or not isinstance(value, str):
+        return False
+    from ruamel.yaml.scalarstring import PlainScalarString
+    return isinstance(value, PlainScalarString) and (
+        value in _YAML11_BOOL or _YAML11_BASE60.fullmatch(value) is not None)
+
+
+def _typed11(value):
+    """yaml11_plain of an anchored plain scalar, under the anchor it carries."""
+    plain = yaml11_plain(value)
+    try:
+        anchor = value.yaml_anchor()
+    except AttributeError:
+        anchor = None
+    name = getattr(anchor, "value", None)
+    if not name:
+        return plain
+    if isinstance(plain, bool):
+        from ruamel.yaml.scalarbool import ScalarBoolean
+        return ScalarBoolean(plain, anchor=name)
+    if isinstance(plain, int):
+        from ruamel.yaml.scalarint import ScalarInt
+        return ScalarInt(plain, anchor=name)
+    return plain
+
+
 def _yaml11_key_error(key):
     # No name may hold a colon, so a key with one is an address
     return (YAML11_ADDRESS_ERROR if ":" in key else YAML11_NAME_ERROR).format(key)
@@ -256,6 +289,9 @@ def yaml11_guard(yaml):
     # str there, so these were written as text some other way (a tag, or
     # quotes that the instance does not preserve) and stay text.
     text11 = {}
+    # What an anchored plain scalar became in the dump that is under way:
+    # id -> (the scalar, its value), so that every alias of it stays one
+    typed = {}
     load, dump = yaml.load, yaml.dump
 
     def added(value):
@@ -270,6 +306,22 @@ def yaml11_guard(yaml):
         # Read as text from a file without %YAML 1.1, where a YAML 1.1
         # reader takes the same plain scalar for a boolean or a number
         return text11.get(id(value)) is not value
+
+    def anchored(value, writing, as11):
+        # None when value is no anchored plain scalar of that kind, else
+        # what the document holds in its place (the scalar itself when
+        # nothing changes). In a document with %YAML 1.1 ruamel would quote
+        # it as the text it took it for, like the plain str above.
+        if not _anchored_plain11(value):
+            return None
+        if not writing:
+            if as11:
+                text11[id(value)] = value
+        elif as11 and plain_elsewhere(value):
+            if typed.get(id(value), (None,))[0] is not value:
+                typed[id(value)] = (value, _typed11(value))
+            return typed[id(value)][1]
+        return value
 
     def walk(node, places, writing, seen, path, as11):
         # as11: the document is read, or is written, with %YAML 1.1
@@ -292,7 +344,11 @@ def yaml11_guard(yaml):
                             places[below] = key
                     elif added(key) and below not in places:
                         raise ValueError(_yaml11_key_error(key))
-                if not yaml11_retyped(value):
+                held = anchored(value, writing, as11)
+                if held is not None:
+                    if held is not value:
+                        node[key] = held
+                elif not yaml11_retyped(value):
                     walk(value, places, writing, seen, below, as11)
                 elif not writing:
                     keep(value, as11)
@@ -303,7 +359,11 @@ def yaml11_guard(yaml):
         elif isinstance(node, list):
             seen.add(id(node))
             for index, value in enumerate(node):
-                if not yaml11_retyped(value):
+                held = anchored(value, writing, as11)
+                if held is not None:
+                    if held is not value:
+                        node[index] = held
+                elif not yaml11_retyped(value):
                     walk(value, places, writing, seen, None, as11)
                 elif not writing:
                     keep(value, as11)
@@ -411,6 +471,7 @@ def yaml11_guard(yaml):
         held, own = directives(), getattr(data, _DIRECTIVES, plain)
         configured = layout()
         # Raises before the first byte is written
+        typed.clear()
         walk(data, getattr(data, _YAML11_KEYS, {}), True, set(), (), is11(own))
         try:
             use(own)
@@ -699,11 +760,29 @@ def _warn_again(warning, stream):
     name, and ruamel copies the lines of such a text into the message, which
     the web server writes to its error log.
     """
-    message = str(warning.message)
+    again = warning.message
+    message = str(again)
     name = getattr(stream, "name", None)
     if isinstance(name, str) and "<unicode string>" in message:
-        message = _MARK_SNIPPET.sub(r"\1", message.replace("<unicode string>", name))
-    warnings.warn_explicit(message, warning.category, warning.filename, warning.lineno)
+        again = _warning_of(
+            warning.category,
+            _MARK_SNIPPET.sub(r"\1", message.replace("<unicode string>", name)))
+    # The warning itself and not its text: a class of ruamel may take more
+    # than a message (MantissaNoDotYAML1_1Warning, for 1e3 under %YAML 1.1),
+    # and building it from the text alone fails the save of the whole file.
+    warnings.warn_explicit(again, warning.category, warning.filename, warning.lineno)
+
+
+def _warning_of(category, message):
+    """A warning of that class with this text, whatever its class is built from."""
+    try:
+        return category(message)
+    except TypeError:
+        named = type(category.__name__, (category,), {
+            "__init__": lambda self, text: Warning.__init__(self, text),
+            "__str__": lambda self: self.args[0],
+        })
+        return named(message)
 
 
 def _sync_dir(path):

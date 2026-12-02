@@ -3122,7 +3122,9 @@ async function backupImport(){
             // Inventory designs are stored as versions; listing them publishes the ones now in use.
             var designs=(d.inventory||[]).length ? ' Inventory: '+d.inventory.join('; ')+'.' : '';
             if(designs) fetch('/inventory-api.sh?action=list').catch(function(){});
-            setStatus('bk-import-msg','Restored: '+(parts.join(', ')||'nothing')+' \u2713 \u2014 run Step 8 (Run NFA) to apply.'+designs+cleared,'ok');
+            // A backup of designs only restores no configuration file.
+            if(!parts.length && designs) setStatus('bk-import-msg','Restored the Inventory designs of the backup \u2713; it holds no configuration file.'+designs,'ok');
+            else setStatus('bk-import-msg','Restored: '+(parts.join(', ')||'nothing')+' \u2713 \u2014 run Step 8 (Run NFA) to apply.'+designs+cleared,'ok');
             fi.value='';
         }
         else setStatus('bk-import-msg', d.error||'Restore failed','err');

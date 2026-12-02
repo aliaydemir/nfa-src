@@ -34,6 +34,14 @@ class BackupImportError(RuntimeError):
     """A bundle could not be validated, committed, or rolled back safely."""
 
 
+class EmptyBundleError(BackupImportError):
+    """The archive holds nothing this restore takes.
+
+    A backup of a host that had only Inventory designs to carry is such an
+    archive: Setup restores those separately and tells the two apart by this.
+    """
+
+
 # Keep these aligned with Setup's editor limits. This helper is also installed
 # standalone for privileged recovery, so it must not import the web application.
 MAX_CONFIG_BYTES = 2 * 1024 * 1024
@@ -2549,7 +2557,7 @@ def _parse_bundle(raw, allowed, key_names, pref_keys, validate_cron, nfa_dir):
                     }
                 )
     if not entries and not pref_values:
-        raise BackupImportError("No recognized config files inside the archive")
+        raise EmptyBundleError("No recognized config files inside the archive")
     return entries, pref_values
 
 

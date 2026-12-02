@@ -74,7 +74,8 @@ class InventoryCase(unittest.TestCase):
 
     def restore(self, members, now=2000):
         return inventory_bundle.restore(bundle(members), str(self.state),
-                                        device_locations.validate_design, now=now)
+                                        device_locations.validate_design, now=now,
+                                        resolve_locations=device_locations.resolve_locations)
 
 
 class ExportTests(InventoryCase):
@@ -160,6 +161,74 @@ class RestoreTests(InventoryCase):
         self.assertEqual(key(restored), key(LOCATIONS["locations"]))
 
 
+# Cabling that says where its devices are, as a P2P workbook with rack columns does.
+P2P_PLACED = {"connections": [{"source_name": "leaf-01", "source_rack": "R7", "source_ru": "20",
+                               "dest_name": "spine-01", "dest_rack": "R2", "dest_ru": "40-41"}]}
+
+
+class RestoreAgainstTheCablingTests(InventoryCase):
+    def test_a_mapping_that_moves_a_device_of_the_cabling_is_not_put_in_use(self):
+        self.put("p2p", "100-aaaaaaaa.json", wrapper("p2p", P2P_PLACED), in_use=True)
+        (note,) = self.restore({"inventory/locations.json": wrapper("locations", LOCATIONS)})
+        self.assertTrue(note.startswith(
+            "Rack / Unit Mapping restored as a version and not put in use, because it places "
+            "devices elsewhere than the P2P cabling in use ("), note)
+        # Which device, and the two places.
+        for part in ("leaf-01", "R7 / U20 (p2p)", "R1 / U12 (locations)"):
+            self.assertIn(part, note)
+        self.assertTrue(note.endswith("resolve that in Inventory, then choose Use as Design"))
+        self.assertEqual(len(self.versions("locations")), 1)
+        self.assertFalse((self.state / "locations" / "active.json").exists())
+        self.assertTrue(inventory_bundle.restored_any([note]))
+
+    def test_a_mapping_that_agrees_with_the_cabling_is_put_in_use(self):
+        agreeing = dict(P2P_PLACED, connections=[dict(P2P_PLACED["connections"][0],
+                                                      source_rack="R1", source_ru="12")])
+        self.put("p2p", "100-aaaaaaaa.json", wrapper("p2p", agreeing), in_use=True)
+        notes = self.restore({"inventory/locations.json": wrapper("locations", LOCATIONS)})
+        self.assertEqual(notes, ["Rack / Unit Mapping restored and in use"])
+        self.assertEqual(self.in_use("locations"), self.versions("locations")[0])
+
+    def test_the_cabling_of_the_same_bundle_is_the_one_the_mapping_is_checked_against(self):
+        notes = self.restore({"inventory/p2p.json": wrapper("p2p", P2P_PLACED),
+                              "inventory/locations.json": wrapper("locations", LOCATIONS)})
+        self.assertEqual(notes[0], "P2P cabling restored and in use")
+        self.assertIn("not put in use", notes[1])
+        self.assertFalse((self.state / "locations" / "active.json").exists())
+
+    def test_cabling_is_put_in_use_and_names_what_the_mapping_in_use_places_elsewhere(self):
+        self.put("locations", "100-bbbbbbbb.json", wrapper("locations", LOCATIONS), in_use=True)
+        (note,) = self.restore({"inventory/p2p.json": wrapper("p2p", P2P_PLACED)})
+        self.assertTrue(note.startswith("P2P cabling restored and in use; the Rack / Unit Mapping "
+                                        "in use places devices elsewhere ("), note)
+        self.assertIn("leaf-01", note)
+        self.assertEqual(self.in_use("p2p"), self.versions("p2p")[0])
+
+
+class RestoreOntoTheSameHostTests(InventoryCase):
+    def test_the_design_in_use_restored_from_its_own_backup_stays_one_version(self):
+        # As the Inventory page stores an upload: named after the bytes of the workbook.
+        stored = dict(wrapper("ipam", {"subnets": [{"name": "loopbacks", "cidr": "10.0.0.0/24"}]}),
+                      sha="5ca1ab1e", ts=100)
+        self.put("ipam", "100-5ca1ab1e.json", stored, in_use=True)
+        ((kind, content),) = inventory_bundle.collect_active(str(self.state))
+        members = {inventory_bundle.member_name(kind): content}
+        self.assertEqual(self.restore(members), ["IP allocation is already the design in use"])
+        self.assertEqual(self.restore(members, now=3000), ["IP allocation is already the design in use"])
+        self.assertEqual(self.versions("ipam"), ["100-5ca1ab1e.json"])
+        self.assertEqual(self.in_use("ipam"), "100-5ca1ab1e.json")
+
+    def test_a_design_whose_data_changed_is_another_version(self):
+        stored = dict(wrapper("ipam", {"subnets": [{"name": "loopbacks", "cidr": "10.0.0.0/24"}]}),
+                      sha="5ca1ab1e", ts=100)
+        self.put("ipam", "100-5ca1ab1e.json", stored, in_use=True)
+        changed = dict(stored, data={"subnets": [{"name": "loopbacks", "cidr": "10.0.1.0/24"}]})
+        (note,) = self.restore({"inventory/ipam.json": changed})
+        self.assertIn("restored as a version; choose Use as Design", note)
+        self.assertEqual(len(self.versions("ipam")), 2)
+        self.assertEqual(self.in_use("ipam"), "100-5ca1ab1e.json")
+
+
 class BundleStaysRestorableTests(unittest.TestCase):
     def test_the_configuration_restore_skips_entries_it_does_not_know(self):
         raw = bundle({"inventory/p2p.json": wrapper("p2p", P2P),
@@ -216,6 +285,44 @@ class SetupRoundTripTests(backup_fixture.BMCSetupBackupRoundTripTest):
         (version,) = sorted(path.name for path in versions.glob("*-*.json"))
         self.assertEqual(json.loads((versions / version).read_text())["data"], P2P)
         self.assertEqual(json.loads((versions / "active.json").read_text())["active"], version)
+
+    def test_a_backup_of_designs_only_is_restored(self):
+        designs = {"p2p": P2P, "ipam": {"subnets": [{"name": "loopbacks", "cidr": "10.0.0.0/24"}]},
+                   "locations": LOCATIONS}
+        for kind, data in designs.items():
+            with self.subTest(kind=kind):
+                versions = self.inventory_state / kind
+                versions.mkdir(parents=True, exist_ok=True)
+                (versions / "100-aaaaaaaa.json").write_text(json.dumps(wrapper(kind, data)))
+                (versions / "active.json").write_text(
+                    json.dumps({"active": "100-aaaaaaaa.json", "ts": 1}))
+                exported = self.call_setup("backup-export", {"include_key": False})
+                self.assertTrue(exported["success"], exported)
+                self.assertEqual(exported["files"], ["inventory/%s.json" % kind])
+                # An empty host.
+                for path in versions.iterdir():
+                    path.unlink()
+                restored = self.call_setup("backup-import", {"data": exported["data"]})
+                self.assertTrue(restored["success"], restored)
+                self.assertEqual(restored["restored"], [])
+                self.assertEqual(restored["inventory"],
+                                 ["%s restored and in use" % inventory_bundle.LABELS[kind]])
+                (version,) = sorted(path.name for path in versions.glob("*-*.json"))
+                self.assertEqual(json.loads((versions / "active.json").read_text())["active"], version)
+                for path in versions.iterdir():
+                    path.unlink()
+
+    def test_an_archive_that_holds_nothing_is_still_refused(self):
+        import base64
+        for members in ({}, {"README.txt": b"nothing of a backup\n"},
+                        {"inventory/p2p.json": b"not a design"}):
+            with self.subTest(members=sorted(members)):
+                answer = self.call_setup(
+                    "backup-import", {"data": base64.b64encode(bundle(members)).decode()})
+                self.assertFalse(answer["success"], answer)
+                self.assertIn("No recognized config files inside the archive", answer["error"])
+        self.assertIn("' Inventory: '+d.inventory.join('; ')+'.'", SETUP_PAGE)
+        self.assertIn("Restored the Inventory designs of the backup", SETUP_PAGE)
 
     def test_a_bundle_without_designs_restores_as_before(self):
         (self.application / "tracking.yaml").write_text(

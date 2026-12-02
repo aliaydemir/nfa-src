@@ -2977,6 +2977,7 @@ if action == 'backup-import':
     if not b64:
         print(json.dumps({'success': False, 'error': 'No file data'}))
         sys.exit(0)
+    designs_only_error = ''
     try:
         importer = load_backup_import_helper('nfa_backup_import')
         result = importer.restore_bundle(
@@ -2985,8 +2986,13 @@ if action == 'backup-import':
             acquire_lock=ensure_restore_locks,
         )
     except Exception as exc:
-        print(json.dumps({'success': False, 'error': 'Backup restore failed: ' + str(exc)[:300]}))
-        sys.exit(0)
+        # A host that has Inventory designs and no configuration file to
+        # carry exports a bundle of designs only: those are restored below.
+        if type(exc).__name__ != 'EmptyBundleError':
+            print(json.dumps({'success': False, 'error': 'Backup restore failed: ' + str(exc)[:300]}))
+            sys.exit(0)
+        designs_only_error = 'Backup restore failed: ' + str(exc)[:300]
+        result = {'success': True, 'restored': [], 'keys': [], 'prefs': [], 'cleared_keys': []}
     # The Inventory designs are no part of that transaction: they are added as
     # versions afterwards, and a design that cannot be stored leaves the
     # restored configuration as it is.
@@ -2999,8 +3005,16 @@ if action == 'backup-import':
             import inventory_bundle
             result['inventory'] = inventory_bundle.restore(
                 base64.b64decode(b64, validate=True), INVENTORY_STATE_DIR,
-                device_locations.validate_design)
+                device_locations.validate_design,
+                resolve_locations=device_locations.resolve_locations)
+            if designs_only_error and not inventory_bundle.restored_any(result['inventory']):
+                raise ValueError('; '.join(result['inventory']) or 'the bundle holds no design')
         except Exception as exc:
+            if designs_only_error:
+                # Nothing of the archive was taken at all.
+                print(json.dumps({'success': False, 'error': designs_only_error
+                                  + (' (' + str(exc)[:200] + ')' if result.get('inventory') else '')}))
+                sys.exit(0)
             result['inventory'] = ['Inventory designs not restored: ' + str(exc)[:200]]
     print(json.dumps(result))
     sys.exit(0)

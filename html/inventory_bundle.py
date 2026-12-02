@@ -6,10 +6,14 @@ directory; the workbook it came from is not kept. A bundle carries the
 design in use of each kind as inventory/<kind>.json, in that stored form, so
 a move to another host does not need the workbooks again.
 
-A restore stores each design as one more version. Where the host has no
-design of that kind in use it becomes the one in use; otherwise it waits in
-the version list, to be chosen there. The Inventory page publishes a design
-in use that has no published copy the next time it lists its versions.
+A restore stores each design as one more version, unless the host already
+holds that design: the version it has is then the one meant. Where the host
+has no design of that kind in use it becomes the one in use; otherwise it
+waits in the version list, to be chosen there. A Rack / Unit Mapping that
+names another place for a device than the P2P cabling in use is not put in
+use, as on the Inventory page: the device would lose its location. The
+Inventory page publishes a design in use that has no published copy the next
+time it lists its versions.
 """
 
 import fcntl
@@ -27,6 +31,7 @@ LABELS = {"p2p": "P2P cabling", "ipam": "IP allocation", "locations": "Rack / Un
 # The limit of an upload on the Inventory page.
 MAX_DESIGN_BYTES = 64 * 1024 * 1024
 _VERSION_RE = re.compile(r"^\d+-[0-9a-f]{8}\.json$")
+_SHA_RE = re.compile(r"^[0-9a-f]{8}$")
 
 
 def member_name(kind):
@@ -104,43 +109,125 @@ def _design(archive, kind, validate_locations):
         raise ValueError("the design has no data")
     filename = str(wrapper.get("filename") or kind + ".json")
     filename = "".join(c for c in filename if c.isprintable())[:255] or kind + ".json"
+    stored = data
     if kind == "locations":
         data = validate_locations(data, filename)
     summary = wrapper.get("summary")
-    return {"kind": kind, "filename": filename, "data": data,
-            "summary": summary if isinstance(summary, dict) else {}}
+    recorded = wrapper.get("sha")
+    # Beside the design: what the bundle held before it was checked, and the
+    # id the version had on the host it comes from. Neither is written.
+    return ({"kind": kind, "filename": filename, "data": data,
+             "summary": summary if isinstance(summary, dict) else {}},
+            stored, recorded if isinstance(recorded, str) and _SHA_RE.match(recorded) else "")
 
 
-def restore(raw, inventory_dir, validate_locations, now=None):
-    """Store the designs of a bundle; one sentence per kind the bundle carries."""
+def _held_version(directory, design, stored, ids):
+    """The version of this host that is the design of the bundle, or ''.
+
+    A version is named after the bytes of the workbook it was read from, and
+    a bundle carries the design as it was stored, not the workbook: the name
+    the design had where it comes from is tried too, and the data decides.
+    """
+    for name in sorted(os.listdir(directory)):
+        if not _VERSION_RE.match(name) or name[-13:-5] not in ids:
+            continue
+        try:
+            held = _load(os.path.join(directory, name))
+        except (OSError, ValueError):
+            continue
+        if isinstance(held, dict) and held.get("data") in (stored, design["data"]):
+            return name
+    return ""
+
+
+def _data_in_use(directory):
+    version = _version_in_use(directory)
+    if not version:
+        return None
+    try:
+        wrapper = _load(os.path.join(directory, version))
+    except (OSError, ValueError):
+        return None
+    return wrapper.get("data") if isinstance(wrapper, dict) else None
+
+
+def _conflicts(resolve_locations, p2p, locations, only_of=None):
+    """Messages of the devices the cabling and the mapping place differently."""
+    if resolve_locations is None or not isinstance(p2p, dict) or not isinstance(locations, dict):
+        return []
+    found = resolve_locations(p2p, locations).get("conflicts", [])
+    if only_of is not None:
+        rows = only_of.get("locations", [])
+        names = {str(row.get("hostname", "")).lower() for row in rows if isinstance(row, dict)}
+        found = [conflict for conflict in found if str(conflict.get("hostname", "")).lower() in names]
+    return [str(conflict.get("message", conflict.get("hostname", ""))) for conflict in found]
+
+
+def _listed(messages):
+    more = len(messages) - 3
+    return "; ".join(messages[:3]) + (" and %d more" % more if more > 0 else "")
+
+
+def restored_any(notes):
+    """Whether a restore stored or found at least one design of the bundle."""
+    return any(" not restored: " not in note for note in notes)
+
+
+def restore(raw, inventory_dir, validate_locations, now=None, resolve_locations=None):
+    """Store the designs of a bundle; one sentence per kind the bundle carries.
+
+    `resolve_locations` is device_locations.resolve_locations: with it a Rack
+    / Unit Mapping is checked against the P2P cabling in use, as the
+    Inventory page does before it puts one in use.
+    """
     notes = []
     now = int(time.time() if now is None else now)
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
         for kind in KINDS:
             label = LABELS[kind]
             try:
-                design = _design(archive, kind, validate_locations)
-                if design is None:
+                found = _design(archive, kind, validate_locations)
+                if found is None:
                     continue
+                design, stored, recorded = found
                 canonical = json.dumps(design["data"], sort_keys=True, ensure_ascii=False)
                 sha = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:8]
                 directory = os.path.join(inventory_dir, kind)
                 os.makedirs(directory, mode=0o2770, exist_ok=True)
-                # The same design restored twice stays one version.
-                version = next((name for name in sorted(os.listdir(directory))
-                                if _VERSION_RE.match(name) and name.endswith("-%s.json" % sha)), "")
+                # The design this host already holds stays the one version it is.
+                version = _held_version(directory, design, stored, {sha, recorded} - {""})
                 if not version:
                     version = "%d-%s.json" % (now, sha)
                     design.update(ts=now, sha=sha)
                     _write(os.path.join(directory, version), json.dumps(design, ensure_ascii=False))
+                conflicts = []
                 # The lock the Inventory page takes to change the design in use.
                 with open(os.path.join(inventory_dir, ".activation.lock"), "a") as lock:
                     fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
                     in_use = _version_in_use(directory)
                     if not in_use:
-                        _write(os.path.join(directory, "active.json"),
-                               json.dumps({"active": version, "ts": now}))
-                if not in_use:
+                        if kind == "locations":
+                            conflicts = _conflicts(
+                                resolve_locations, _data_in_use(os.path.join(inventory_dir, "p2p")),
+                                design["data"], only_of=design["data"])
+                        elif kind == "p2p":
+                            conflicts = _conflicts(
+                                resolve_locations, design["data"],
+                                _data_in_use(os.path.join(inventory_dir, "locations")))
+                        if not (conflicts and kind == "locations"):
+                            _write(os.path.join(directory, "active.json"),
+                                   json.dumps({"active": version, "ts": now}))
+                if not in_use and conflicts and kind == "locations":
+                    notes.append("%s restored as a version and not put in use, because it places "
+                                 "devices elsewhere than the P2P cabling in use (%s); resolve that "
+                                 "in Inventory, then choose Use as Design"
+                                 % (label, _listed(conflicts)))
+                elif not in_use and conflicts:
+                    # As on the Inventory page: the cabling is put in use and
+                    # the devices in question are left out of the locations.
+                    notes.append("%s restored and in use; the Rack / Unit Mapping in use places "
+                                 "devices elsewhere (%s)" % (label, _listed(conflicts)))
+                elif not in_use:
                     notes.append("%s restored and in use" % label)
                 elif in_use == version:
                     notes.append("%s is already the design in use" % label)

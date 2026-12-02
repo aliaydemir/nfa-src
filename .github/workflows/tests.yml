@@ -1,4 +1,12 @@
-# Runs the suites of the Makefile on every push to main and on pull requests.
+# Runs the suites of the Makefile on pull requests, on branches named ci/...
+# and when started by hand.
+#
+# Not yet on pushes to main: the first run (2 Dec 2026) found tests that pass
+# on a developer's macOS and fail on this runner, among them
+# test_monitor_command_timeout_contract.py, test_wiring_group_fixes.py and
+# test_docker_image_inventory.py. A run that is red for that reason on every
+# push says nothing about the push. Add "main" to the branches below once the
+# suite passes here.
 #
 # Ubuntu 22.04 with Python 3.10 is where a native installation runs. The two
 # legs differ in ruamel.yaml only: the current release, and the one that
@@ -7,8 +15,9 @@ name: tests
 
 on:
   push:
-    branches: [main]
+    branches: ['ci/**']
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read

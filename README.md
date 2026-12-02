@@ -1713,8 +1713,10 @@ the API key with.
 - **A git checkout:** where `~/netagent` is a checkout, NetAgent is updated
   by git (its own Update). The step shows it as one and takes no archive:
   files copied over a checkout would be changes its update refuses to pull over.
-- **Docker:** not from inside a container: NetAgent runs as a systemd service
-  of the host. The step says so there.
+- **Docker:** the same step. The container starts NetAgent itself, keeps it in
+  the volume on `/home/nfa/netagent`, and its web UI needs port 8787 published;
+  see [NetAgent](DOCKER.md#netagent) in the Docker guide. An image that has no
+  service for it yet says that it cannot run NetAgent.
 
 ### Uninstall NFA (Danger Zone)
 

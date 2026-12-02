@@ -23,6 +23,8 @@ services:
       - nfa-system-config:/home/nfa/nfa/system-config
       - nfa-ssh:/home/nfa/.ssh
       - nfa-ansible:/home/nfa/ansible
+      # NetAgent, when Setup installs it: its code, reports and settings.
+      - nfa-netagent:/home/nfa/netagent
       - nfa-data:/home/nfa/nfa/monitor-results
       - nfa-lldp-data:/home/nfa/nfa/lldp-results
       - nfa-alert-state:/home/nfa/nfa/alert-states
@@ -79,3 +81,4 @@ volumes:
   nfa-app-config:
   nfa-ssh:
   nfa-ansible:
+  nfa-netagent:

@@ -287,11 +287,16 @@ class BackendTests(unittest.TestCase):
         # Started the way an NFA update is: as the service user, in a unit of its own.
         self.assertIn("'if sudo systemd-run --no-block --collect '", install)
 
-    def test_a_container_is_told_why_not(self):
+    def test_an_image_that_cannot_run_netagent_is_told_so(self):
+        # A container runs NetAgent with the image's own service; an image
+        # from before it has none, and nothing is installed there.
         for name in ("netagent-status", "netagent-install", "netagent-uninstall"):
             with self.subTest(action=name):
-                self.assertIn("if os.path.exists('/.dockerenv'):", self.action(name))
+                self.assertIn("if netagent_in_container() and not netagent_container_ready():",
+                              self.action(name))
                 self.assertIn("NETAGENT_DOCKER_ERROR", self.action(name))
+        self.assertIn("return netagent_in_container() and os.path.isfile(NETAGENT_SUPERVISOR)",
+                      SETUP_API)
 
     def test_removal_is_confirmed_and_keeps_netagents_files(self):
         removal = self.action("netagent-uninstall")

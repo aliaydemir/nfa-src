@@ -2238,8 +2238,31 @@ if action == 'update-log':
 # its own installer. NFA starts that job, shows its log and the state of the
 # service; it does not ship NetAgent and does not run inside it.
 NETAGENT_UNIT = '/etc/systemd/system/netagent.service'
-NETAGENT_DOCKER_ERROR = ('NetAgent cannot be installed from inside a container: it runs as a '
-                         'systemd service of the host. Install it on the host, see NetAgent\'s README.')
+# In a container no systemd runs NetAgent: the image's nfa-netagent-service
+# does (docker/nfa-netagent-service). An image from before it cannot.
+NETAGENT_SUPERVISOR = '/usr/local/libexec/nfa-netagent-service'
+NETAGENT_SUPERVISOR_PID = '/run/nfa-netagent.pid'
+NETAGENT_SERVICE_LOG = '/var/log/nfa/netagent.log'
+NETAGENT_DOCKER_ERROR = ('This image cannot run NetAgent: it has no service that starts it. '
+                         'Update the container to a current NFA image (see NetAgent in DOCKER.md).')
+
+def netagent_in_container():
+    return os.path.exists('/.dockerenv')
+
+def netagent_container_ready():
+    return netagent_in_container() and os.path.isfile(NETAGENT_SUPERVISOR)
+
+def netagent_process_alive():
+    """Whether the NetAgent the container started is still there."""
+    try:
+        with open(NETAGENT_SUPERVISOR_PID) as handle:
+            pid = int(handle.read().strip())
+        os.kill(pid, 0)
+    except PermissionError:
+        return True   # it runs as another user: it is there
+    except (OSError, ValueError):
+        return False
+    return True
 
 def netagent_directory():
     return os.path.join(os.path.expanduser('~' + nfa_user), 'netagent')
@@ -2265,6 +2288,19 @@ def netagent_state():
                 state['version'] = line[0].split(' ', 1)[1]
     except Exception:
         pass
+    if netagent_in_container():
+        # "Installed as a service" is the mark an install leaves for the
+        # container; a volume on the directory is what keeps NetAgent.
+        try:
+            state['unit'] = _as_service(
+                ['/usr/bin/bash', '-c', '[ -e "$1/.nfa-service/enabled" ]', '--', directory],
+                timeout=10).returncode == 0
+        except Exception:
+            state['unit'] = False
+        state['service'] = 'active' if netagent_process_alive() else 'inactive'
+        state['container'] = True
+        state['volume'] = os.path.ismount(directory)
+        return state
     try:
         active = subprocess.run(['systemctl', 'is-active', 'netagent'],
                                 capture_output=True, text=True, timeout=10)
@@ -2276,7 +2312,7 @@ def netagent_state():
     return state
 
 if action == 'netagent-status':
-    if os.path.exists('/.dockerenv'):
+    if netagent_in_container() and not netagent_container_ready():
         print(json.dumps({'success': True, 'docker': True, 'installed': False,
                           'error': NETAGENT_DOCKER_ERROR}))
         sys.exit(0)
@@ -2287,7 +2323,7 @@ if action == 'netagent-status':
 if action == 'netagent-install':
     raw_archive = post_data.get('path')
     archive = raw_archive.strip() if isinstance(raw_archive, str) else ''
-    if os.path.exists('/.dockerenv'):
+    if netagent_in_container() and not netagent_container_ready():
         cleanup_uploaded_tarball(archive)
         print(json.dumps({'success': False, 'docker': True, 'error': NETAGENT_DOCKER_ERROR}))
         sys.exit(0)
@@ -2329,7 +2365,9 @@ if action == 'netagent-install':
             helper=os.path.join(web_root, 'netagent_setup.py'),
             destination=netagent_directory(),
             active=os.path.join(state_dir, 'netagent.active'),
-            pid=os.path.join(state_dir, 'netagent.pid'), job=job_id, unit=NETAGENT_UNIT)
+            pid=os.path.join(state_dir, 'netagent.pid'), job=job_id, unit=NETAGENT_UNIT,
+            supervisor_pid=NETAGENT_SUPERVISOR_PID if netagent_in_container() else '',
+            service_log=NETAGENT_SERVICE_LOG if netagent_in_container() else '')
         w = subprocess.run(['sudo', '-u', nfa_user, 'tee', script_path],
                            input=script, capture_output=True, text=True, timeout=10)
         if w.returncode != 0:
@@ -2379,11 +2417,34 @@ if action == 'netagent-log':
 
 # ─── Action: stop NetAgent and remove its service; its files and settings stay ───
 if action == 'netagent-uninstall':
-    if os.path.exists('/.dockerenv'):
+    if netagent_in_container() and not netagent_container_ready():
         print(json.dumps({'success': False, 'docker': True, 'error': NETAGENT_DOCKER_ERROR}))
         sys.exit(0)
     if post_data.get('confirm') is not True:
         print(json.dumps({'success': False, 'error': 'Removing the service has to be confirmed.'}))
+        sys.exit(0)
+    if netagent_in_container():
+        # Take the mark away first, so that the container does not start
+        # NetAgent again, then end the one that runs.
+        try:
+            stopped = _as_service(['/usr/bin/bash', '-c',
+                                   'rm -f -- "$1/.nfa-service/enabled" "$1/.nfa-service/restart" || exit 1; '
+                                   'pid=$(cat "$2" 2>/dev/null || true); '
+                                   '[ -z "$pid" ] || kill "$pid" 2>/dev/null; exit 0',
+                                   '--', netagent_directory(), NETAGENT_SUPERVISOR_PID], timeout=30)
+            failed = stopped.returncode != 0
+        except Exception:
+            failed = True
+        if failed:
+            print(json.dumps({'success': False, 'error': 'NetAgent could not be stopped.'}))
+            sys.exit(0)
+        for _ in range(20):
+            if not netagent_process_alive():
+                break
+            time.sleep(0.5)
+        print(json.dumps(dict(netagent_state(), success=True, docker=False,
+                              message='NetAgent was stopped and is not started again. Its files in '
+                                      + netagent_directory() + ' were kept.')))
         sys.exit(0)
     try:
         removed = _as_service(['/usr/bin/bash', '-c',

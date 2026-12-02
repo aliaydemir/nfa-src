@@ -2613,6 +2613,14 @@ _supervise_services() {
 
 _supervise_services &
 
+# ─── NetAgent (optional) ───
+# NetAgent is installed by Setup into its volume, not shipped in the image.
+# Started here so that, on a switch, it runs inside the management VRF like
+# the other services. It does nothing until an install enabled it.
+if [ -x /usr/local/libexec/nfa-netagent-service ]; then
+    /usr/local/libexec/nfa-netagent-service &
+fi
+
 # ─── HTTP port (optional) ───
 # NFA_HTTP_PORT=<port> moves the plain HTTP listener of nginx from 80 to that
 # port: for a container on the host's network, next to a service that already

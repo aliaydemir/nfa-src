@@ -26,6 +26,8 @@ services:
       - "${NFA_PORT:-80}:80"
       # With NFA_HTTPS_PORT below: publish the HTTPS port as well.
       # - "8443:8443"
+      # With NetAgent installed in Setup: the port of its web UI.
+      # - "8787:8787"
     volumes:
       # Recommended: manage ALL config from ONE directory (single mount).
       # On first run the files self-seed from the baked-in defaults; afterwards
@@ -42,6 +44,8 @@ services:
       - nfa-system-config:/home/nfa/nfa/system-config
       - nfa-ssh:/home/nfa/.ssh
       - nfa-ansible:/home/nfa/ansible
+      # NetAgent, when Setup installs it: its code, reports and settings.
+      - nfa-netagent:/home/nfa/netagent
 
       # Legacy migration compatibility. Setup can journal writes to the first
       # three files because nfa-provision-state is mounted below. Changing
@@ -117,3 +121,4 @@ volumes:
   nfa-app-config: # inventory, topology, notifications, users, ZTP settings
   nfa-ssh:       # SSH keys used to connect to switches
   nfa-ansible:   # Ansible inventory, playbooks and host/group vars
+  nfa-netagent:  # NetAgent, when Setup installs it: code, reports, settings

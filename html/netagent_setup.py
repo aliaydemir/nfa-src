@@ -131,6 +131,10 @@ LOG="__LOG__"
 HELPER="__HELPER__"
 DEST="__DEST__"
 UNIT="__UNIT__"
+# Set in a container only: where nfa-netagent-service leaves the process id
+# of the NetAgent it runs, and where that NetAgent's output goes.
+SUPERVISOR_PID="__SUPERVISOR_PID__"
+SERVICE_LOG="__SERVICE_LOG__"
 (
   STAGE=""
   trap '[ -z "$STAGE" ] || rm -rf "$STAGE"' EXIT
@@ -165,6 +169,29 @@ UNIT="__UNIT__"
   echo "--- copying into $DEST (reports/, .netagent/ and netagent.conf stay as they are) ---"
   cp -a "$SRC"/. "$DEST"/ || { echo "ERROR: could not copy NetAgent into $DEST"; exit 1; }
   cd "$DEST" || exit 12
+  if [ -n "$SUPERVISOR_PID" ]; then
+    # No systemd in a container: nfa-netagent-service runs NetAgent once it
+    # is enabled, and starts it again at once when a restart is asked for.
+    echo "--- enabling NetAgent; the container starts it ---"
+    old="$(cat "$SUPERVISOR_PID" 2>/dev/null || true)"
+    mkdir -p "$DEST/.nfa-service" && : > "$DEST/.nfa-service/restart" && : > "$DEST/.nfa-service/enabled" \
+      || { echo "ERROR: could not write $DEST/.nfa-service"; exit 12; }
+    [ -z "$old" ] || kill "$old" 2>/dev/null || true
+    rc=1
+    for attempt in $(seq 1 "${NETAGENT_START_ATTEMPTS:-45}"); do
+      sleep "${NETAGENT_START_PAUSE:-2}"
+      new="$(cat "$SUPERVISOR_PID" 2>/dev/null || true)"
+      if [ -n "$new" ] && [ "$new" != "$old" ] && kill -0 "$new" 2>/dev/null; then rc=0; break; fi
+    done
+    if [ "$rc" -eq 0 ]; then
+      echo "--- NetAgent is running (pid $new); what it printed at its start: ---"
+      sleep "${NETAGENT_START_PAUSE:-2}"
+      tail -n 40 "$SERVICE_LOG" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g'
+    else
+      echo "ERROR: the container did not start NetAgent; see $SERVICE_LOG"
+    fi
+    exit "$rc"
+  fi
   if [ -f "$UNIT" ]; then
     echo "--- the service is installed already: restarting it ---"
     sudo -n systemctl restart netagent 2>&1
@@ -186,12 +213,23 @@ UNIT_PATH = "/etc/systemd/system/netagent.service"
 _PLAIN_PATH = re.compile(r"^/[A-Za-z0-9._/-]+$")
 
 
-def render_install_script(*, archive, log, helper, destination, active, pid, job, unit=UNIT_PATH):
-    """The job script with its paths filled in. Every path is a plain one."""
+def render_install_script(*, archive, log, helper, destination, active, pid, job, unit=UNIT_PATH,
+                          supervisor_pid="", service_log=""):
+    """The job script with its paths filled in. Every path is a plain one.
+
+    `supervisor_pid` and `service_log` are given in a container, where
+    nfa-netagent-service runs NetAgent instead of systemd.
+    """
     values = {"__ARCHIVE__": archive, "__LOG__": log, "__HELPER__": helper,
               "__DEST__": destination, "__ACTIVE__": active, "__PID__": pid,
-              "__UNIT__": unit}
+              "__UNIT__": unit, "__SUPERVISOR_PID__": supervisor_pid,
+              "__SERVICE_LOG__": service_log}
+    optional = ("__SUPERVISOR_PID__", "__SERVICE_LOG__")
+    if bool(supervisor_pid) != bool(service_log):
+        raise ValueError("the supervisor's pid file and log are given together")
     for name, value in values.items():
+        if name in optional and value == "":
+            continue
         if not isinstance(value, str) or not _PLAIN_PATH.match(value) or ".." in value:
             raise ValueError("unsafe path for %s" % name.strip("_").lower())
     if not re.fullmatch(r"[a-f0-9]{32}", job or ""):

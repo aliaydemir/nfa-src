@@ -22,7 +22,8 @@ test:
 	@# bin/ also holds python scripts: only a python shebang takes a file out.
 	@for f in install.sh uninstall.sh nfa/*.sh html/*.sh bin/* docker/*.sh telemetry/*.sh \
 			nfa/sw-base/*.sh nfa/sw-base/cmd nfa/sw-base/nvc nfa/sw-base/nvt \
-			nfa/sw-base/bash.bashrc docker/dotf/bashrc docker/nfa-vrf docker/curl-vrf; do \
+			nfa/sw-base/bash.bashrc docker/dotf/bashrc docker/nfa-vrf docker/curl-vrf \
+			docker/nfa-netagent-service; do \
 		[ -f "$$f" ] || continue; \
 		head -1 "$$f" | grep -q '^#!.*python' && continue; \
 		bash -n "$$f" || { echo "bash -n failed: $$f"; exit 1; }; \

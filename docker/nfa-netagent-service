@@ -1,0 +1,153 @@
+#!/bin/bash
+# Keeps NetAgent running inside the NFA container, where no systemd does.
+#
+# NetAgent is another program. Setup > NetAgent installs it from its archive
+# into NETAGENT_DIR, which is a volume, so that it outlives the container.
+# NetAgent's own unit (./netagent --print-service) says how it is started:
+# its Environment= lines and its ExecStart. This script starts it exactly
+# that way as the NFA user and starts it again whenever it ends. That is also
+# what the Restart button of NetAgent's web UI relies on: NetAgent then exits
+# with a failure and expects whoever started it to start it again.
+#
+# What Setup asks for is written into NETAGENT_DIR/.nfa-service, which
+# belongs to the NFA user:
+#   enabled   NetAgent is to run. Written by an install, removed by
+#             "Remove service".
+#   restart   Start again at once instead of after the restart delay. Written
+#             by an install over a running NetAgent, removed here.
+# The process id of the running NetAgent is in NETAGENT_PIDFILE, and what it
+# prints is appended to NETAGENT_LOG_FILE.
+
+NETAGENT_DIR=${NETAGENT_DIR:-/home/nfa/netagent}
+NETAGENT_USER=${NETAGENT_USER:-nfa}
+NETAGENT_PIDFILE=${NETAGENT_PIDFILE:-/run/nfa-netagent.pid}
+NETAGENT_LOG_FILE=${NETAGENT_LOG_FILE:-/var/log/nfa/netagent.log}
+NETAGENT_CONFIG_DIR=${NETAGENT_CONFIG_DIR:-/etc/netagent}
+# RestartSec of NetAgent's unit.
+NETAGENT_RESTART_SECONDS=${NETAGENT_RESTART_SECONDS:-15}
+NETAGENT_POLL_SECONDS=${NETAGENT_POLL_SECONDS:-5}
+# A log larger than this is set aside when NetAgent is started.
+NETAGENT_LOG_MAX_BYTES=${NETAGENT_LOG_MAX_BYTES:-52428800}
+STATE_DIR="$NETAGENT_DIR/.nfa-service"
+netagent_pid=""
+
+wanted() {
+    [ -e "$STATE_DIR/enabled" ] && [ -f "$NETAGENT_DIR/netagent" ] &&
+        [ -f "$NETAGENT_DIR/netagent_part2.py" ]
+}
+
+# NetAgent keeps its settings in /etc/netagent, which a new container does
+# not have. They live in the volume and are linked there.
+link_config_dir() {
+    local kept="$NETAGENT_DIR/.etc"
+    mkdir -p "$kept" && chown "$NETAGENT_USER" "$kept" && chmod 700 "$kept" || return 1
+    if [ -L "$NETAGENT_CONFIG_DIR" ] || [ ! -e "$NETAGENT_CONFIG_DIR" ]; then
+        ln -sfn "$kept" "$NETAGENT_CONFIG_DIR"
+    fi
+}
+
+rotate_log() {
+    local size
+    mkdir -p "$(dirname "$NETAGENT_LOG_FILE")" || return 1
+    size=$(stat -c %s "$NETAGENT_LOG_FILE" 2>/dev/null || echo 0)
+    if [ "$size" -gt "$NETAGENT_LOG_MAX_BYTES" ]; then
+        mv -f "$NETAGENT_LOG_FILE" "$NETAGENT_LOG_FILE.1"
+    fi
+    : >> "$NETAGENT_LOG_FILE" && chown "$NETAGENT_USER" "$NETAGENT_LOG_FILE" &&
+        chmod 640 "$NETAGENT_LOG_FILE"
+}
+
+# Start NetAgent the way its unit says and leave its process id in
+# netagent_pid. setpriv becomes the NFA user without a process in between, so
+# that the id is NetAgent's own and the NFA user may signal it.
+start_netagent() {
+    local unit line value home
+    local -a environment=() arguments=()
+    home=$(getent passwd "$NETAGENT_USER" | cut -d: -f6)
+    [ -n "$home" ] || home="/home/$NETAGENT_USER"
+    unit=$(cd "$NETAGENT_DIR" && setpriv --reuid="$NETAGENT_USER" --regid="$NETAGENT_USER" \
+        --init-groups -- env HOME="$home" NO_COLOR=1 python3 ./netagent --print-service \
+        --service-user "$NETAGENT_USER" --service-group "$NETAGENT_USER" \
+        --service-workdir "$NETAGENT_DIR" --service-exec-path "$NETAGENT_DIR/netagent" \
+        2>/dev/null) || unit=""
+    while IFS= read -r line; do
+        case "$line" in
+            Environment=*)
+                value=${line#Environment=}
+                value=${value#\"}; value=${value%\"}
+                case "$value" in
+                    [A-Za-z_]*=*) environment+=("$value") ;;
+                esac ;;
+            ExecStart=*)
+                # The words after the program: its arguments.
+                read -r -a arguments <<< "${line#ExecStart=}"
+                arguments=("${arguments[@]:1}") ;;
+        esac
+    done <<< "$unit"
+    if [ -z "$unit" ] || [ "${#arguments[@]}" -eq 0 ]; then
+        # No unit to read: the start NetAgent's guide names.
+        arguments=(--no-tty)
+    fi
+    rotate_log || return 1
+    (
+        cd "$NETAGENT_DIR" || exit 126
+        exec setpriv --reuid="$NETAGENT_USER" --regid="$NETAGENT_USER" --init-groups -- \
+            env HOME="$home" USER="$NETAGENT_USER" LOGNAME="$NETAGENT_USER" \
+            "${environment[@]}" "$NETAGENT_DIR/netagent" "${arguments[@]}"
+    ) >> "$NETAGENT_LOG_FILE" 2>&1 &
+    netagent_pid=$!
+    printf '%s\n' "$netagent_pid" > "$NETAGENT_PIDFILE" && chmod 644 "$NETAGENT_PIDFILE"
+}
+
+stop_netagent() {
+    if [ -n "$netagent_pid" ] && kill -0 "$netagent_pid" 2>/dev/null; then
+        kill "$netagent_pid" 2>/dev/null
+        wait "$netagent_pid" 2>/dev/null
+    fi
+    netagent_pid=""
+    rm -f "$NETAGENT_PIDFILE"
+}
+
+# Wait up to $1 seconds; return early when a restart is asked for or NetAgent
+# is no longer wanted.
+pause() {
+    local left=$1
+    while [ "$left" -gt 0 ]; do
+        if [ -e "$STATE_DIR/restart" ] || ! wanted; then
+            return 0
+        fi
+        sleep 1
+        left=$((left - 1))
+    done
+}
+
+trap 'stop_netagent; exit 0' TERM INT
+rm -f "$NETAGENT_PIDFILE"
+
+while true; do
+    if ! wanted; then
+        sleep "$NETAGENT_POLL_SECONDS"
+        continue
+    fi
+    rm -f "$STATE_DIR/restart"
+    if ! link_config_dir || ! start_netagent; then
+        echo "  ⚠ NetAgent could not be started; trying again in ${NETAGENT_RESTART_SECONDS}s" >&2
+        pause "$NETAGENT_RESTART_SECONDS"
+        continue
+    fi
+    echo "  ✓ NetAgent started (pid $netagent_pid)"
+    wait "$netagent_pid"
+    status=$?
+    netagent_pid=""
+    rm -f "$NETAGENT_PIDFILE"
+    if [ -e "$STATE_DIR/restart" ]; then
+        echo "  NetAgent is started again after an install"
+        continue
+    fi
+    if ! wanted; then
+        echo "  NetAgent was stopped (its service was removed in Setup)"
+        continue
+    fi
+    echo "  ⚠ NetAgent ended (status $status); starting it again in ${NETAGENT_RESTART_SECONDS}s" >&2
+    pause "$NETAGENT_RESTART_SECONDS"
+done

@@ -30,6 +30,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && pip3 install --no-cache-dir \
         ruamel.yaml requests \
         ansible-core==2.17.14 netaddr==1.3.0 \
+        openpyxl rich "websocket-client>=1.8,<2" \
     && rm -rf /var/lib/apt/lists/*
 
 # Shell usability tools (eza as exa, syntax-highlighted nano, custom bashrc)
@@ -78,6 +79,10 @@ RUN mkdir -p /home/nfa/nfa/monitor-results/fabric-tables \
     && chown nfa:www-data /home/nfa/ansible/NOTES.txt \
     && chmod 664 /home/nfa/ansible/NOTES.txt \
     && chmod 700 /home/nfa/.ssh
+
+# Where Setup installs NetAgent. The directory exists in the image and belongs
+# to the NFA user, so that a new volume mounted on it does as well.
+RUN install -d -o nfa -g nfa -m 0755 /home/nfa/netagent
 
 # Copy web content
 COPY html/ /var/www/html/
@@ -262,6 +267,12 @@ COPY --chown=root:root docker/nfa-vrf /usr/local/bin/nfa-vrf
 # `docker exec`, which starts outside that VRF; this curl joins it first.
 COPY --chown=root:root docker/curl-vrf /usr/local/bin/curl
 RUN chmod 0755 /usr/local/bin/nfa-vrf /usr/local/bin/curl
+
+# NetAgent is no part of the image: Setup installs it from its archive into the
+# volume on /home/nfa/netagent. This keeps it running where no systemd does.
+# openpyxl, rich and websocket-client above are the packages it can use.
+COPY --chown=root:root docker/nfa-netagent-service /usr/local/libexec/nfa-netagent-service
+RUN chmod 0755 /usr/local/libexec/nfa-netagent-service
 
 EXPOSE 80 2033
 

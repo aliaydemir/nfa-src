@@ -14,6 +14,7 @@ For native Linux installation and application features, see the
 - [HTTPS](#https)
 - [DHCP/ONIE provisioning](#dhcponie-provisioning)
 - [Ansible integration](#ansible-integration)
+- [NetAgent](#netagent)
 - [Updating](#updating)
 - [Building and checking an image](#building-and-checking-an-image)
 - [Streaming telemetry](#streaming-telemetry)
@@ -625,6 +626,7 @@ sudo docker run -d --name nfa \
   -v nfa-app-config:/home/nfa/nfa/config \
   -v nfa-ssh:/home/nfa/.ssh \
   -v nfa-ansible:/home/nfa/ansible \
+  -v nfa-netagent:/home/nfa/netagent \
   nfa:latest
 ```
 
@@ -634,6 +636,7 @@ paths as symlinks. `nfa-app-config` stores inventory, lifecycle tracking,
 topology, notification, login, ZTP, serial-mapping and display-alias settings;
 `nfa-ssh` stores switch SSH keys, and `nfa-ansible` stores
 inventory/playbooks/host and group vars.
+`nfa-netagent` holds NetAgent once Setup installed it (see [NetAgent](#netagent)).
 `nfa-lldp-data` stores the current LLDP validation result and
 `nfa-alert-state` stores notification history/deduplication state, preventing
 duplicate recovery/outage notifications after a container replacement.
@@ -1019,6 +1022,49 @@ ownership may be changed; do not bind-mount an unrelated source worktree.
 
 See [Ansible Integration](README.md#15-ansible-integration) for the required
 project structure.
+
+## NetAgent
+
+NetAgent, the AI agent that reads this NFA's inventory and results, is not
+part of the image. **Setup → NetAgent** installs it from its archive
+(`netagent.tar.gz`, made in a NetAgent checkout with
+`python3 make-install-archive.py`), as on a native host. What a container
+adds:
+
+- **It is kept in a volume.** The archive is unpacked into
+  `/home/nfa/netagent`. NetAgent's reports are there as well, and its
+  settings: `/etc/netagent` is a link into that directory. Without a volume
+  on it NetAgent is lost when the container is created again, and Setup says
+  so. The Compose files and the command under
+  [Persistent deployment](#persistent-deployment) mount `nfa-netagent` there.
+- **Its web UI answers on port 8787.** Publish it with `-p 8787:8787` (in
+  Compose: the commented line under `ports:`), unless the container is on the
+  network of the host.
+- **The container starts it.** No systemd runs in a container. The image has
+  a small service instead: it starts NetAgent the way NetAgent's own unit
+  says, as the `nfa` user, and starts it again whenever it ends, which is
+  also what the Restart button of NetAgent's web UI relies on. After a
+  failure it waits 15 seconds; after an install it starts at once. On a
+  Cumulus switch NetAgent runs inside the management VRF, like the other
+  services.
+
+A container that exists already is created again with the volume and the
+port: follow [Updating](#updating) and add the two options to its
+`docker run` line, or uncomment the port in the Compose file.
+
+What NetAgent prints goes to a file in the container:
+
+```bash
+sudo docker exec nfa tail -n 40 /var/log/nfa/netagent.log
+```
+
+A new NetAgent starts in its setup mode. The log of the install in Setup,
+and this file, show the address and the login to enter the API key with.
+
+Not available in a container: `./netagent --update` and `./netagent --logs`
+need a git checkout and the systemd journal. An upgrade is a newer archive
+uploaded in Setup. **Remove service** in Setup stops NetAgent and keeps the
+volume.
 
 ## Updating
 

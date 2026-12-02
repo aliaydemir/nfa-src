@@ -83,12 +83,38 @@ test('a service that is not running gets no link', async () => {
     assert.equal(h.element('na-link').style.display, 'none');
 });
 
-test('in a container the step says why it cannot install', async () => {
-    const h = harness({ replies: [{ success: true, docker: true, installed: false, error: 'NetAgent cannot be installed from inside a container: host only.' }] });
+test('an image that cannot run NetAgent says so and offers nothing', async () => {
+    const h = harness({ replies: [{ success: true, docker: true, installed: false, error: 'This image cannot run NetAgent: update the container.' }] });
     await h.context.loadNetAgent();
     assert.equal(h.element('na-docker').style.display, 'block');
-    assert.equal(h.text('na-docker'), 'NetAgent cannot be installed from inside a container: host only.');
+    assert.equal(h.text('na-docker'), 'This image cannot run NetAgent: update the container.');
     assert.equal(h.element('na-body').style.display, 'none');
+});
+
+test('in a container the step installs, and says what NetAgent needs from outside', async () => {
+    const state = { success: true, docker: false, container: true, installed: true, version: '1.3.0', directory: '/home/nfa/netagent', unit: true, service: 'active', port: 8787 };
+    const kept = harness({ replies: [{ ...state, volume: true }] });
+    await kept.context.loadNetAgent();
+    assert.equal(kept.element('na-body').style.display, '');
+    assert.equal(kept.element('na-container').style.display, 'block');
+    assert.equal(kept.element('na-container').className, 'note');
+    assert.match(kept.text('na-container'), /has to be published \(-p 8787:8787\) unless the container is on the network of the host\. It is kept in the volume on \/home\/nfa\/netagent\.$/);
+    // What is true of a host with systemd is not shown here.
+    assert.equal(kept.element('na-native-note').style.display, 'none');
+    assert.equal(kept.text('na-service'), 'active');
+    assert.equal(kept.element('na-link').href, 'http://nfa.example:8787/');
+
+    const lost = harness({ replies: [{ ...state, volume: false }] });
+    await lost.context.loadNetAgent();
+    assert.equal(lost.element('na-container').className, 'note danger-note');
+    assert.match(lost.text('na-container'), /No volume is mounted on \/home\/nfa\/netagent: NetAgent, its reports and its settings are lost when the container is created again\. See NetAgent in DOCKER\.md\.$/);
+});
+
+test('on a host the container note is hidden and the systemd note shown', async () => {
+    const h = harness({ replies: [installed] });
+    await h.context.loadNetAgent();
+    assert.equal(h.element('na-container').style.display, 'none');
+    assert.equal(h.element('na-native-note').style.display, '');
 });
 
 test('install uploads the archive, starts the job and follows its log to the end', async () => {

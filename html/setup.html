@@ -522,12 +522,13 @@
                     <p class="p-desc">NetAgent is the AI agent for the fabric: a separate program with its own service and web UI, which reads this NFA's inventory and results. Upload its install archive (<code>netagent.tar.gz</code>, made in a NetAgent checkout with <code>python3 make-install-archive.py</code>) and NFA installs it for the NFA service user, or upgrades the one that is there. Its reports and settings are kept across an upgrade.</p>
                     <div class="note" id="na-docker" style="display:none;"></div>
                     <div id="na-body">
+                        <div class="note" id="na-container" style="display:none;"></div>
                         <div class="sched-card">
                             <div class="key-row"><span class="k">Installed</span><span id="na-installed">&hellip;</span></div>
                             <div class="key-row"><span class="k">Service</span><span id="na-service">&hellip;</span></div>
                             <div class="key-row"><span class="k">Web UI</span><a id="na-link" href="#" target="_blank" rel="noopener" style="color:#76b900; display:none;"></a><span id="na-nolink">&mdash;</span></div>
                         </div>
-                        <div class="note">Installing writes a systemd service and <code>/etc/netagent</code>, so the NFA service user needs passwordless <code>sudo</code>, as for an NFA update. A new NetAgent starts in its setup mode: open its web UI, sign in with the login the log below prints, and enter the API key there.</div>
+                        <div class="note" id="na-native-note">Installing writes a systemd service and <code>/etc/netagent</code>, so the NFA service user needs passwordless <code>sudo</code>, as for an NFA update. A new NetAgent starts in its setup mode: open its web UI, sign in with the login the log below prints, and enter the API key there.</div>
                         <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:8px;">
                             <input type="file" id="na-file" accept=".tar.gz,.tgz,application/gzip,application/x-gzip" style="flex:1; min-width:240px; padding:8px; background:#1a1a1a; color:#d4d4d4; border:1px solid #404040; border-radius:6px;">
                         </div>
@@ -2536,6 +2537,18 @@ function naShow(d) {
     }
     docker.style.display = 'none';
     body.style.display = '';
+    // In a container the image runs NetAgent; what it needs from outside is a
+    // volume to keep it and a way to its port.
+    const container = document.getElementById('na-container');
+    if (d.container) {
+        container.textContent = 'In a container NetAgent is started by the container itself. Its web UI answers on port 8787, which has to be published (-p 8787:8787) unless the container is on the network of the host. '
+            + (d.volume
+                ? 'It is kept in the volume on ' + (d.directory || '') + '.'
+                : 'No volume is mounted on ' + (d.directory || '') + ': NetAgent, its reports and its settings are lost when the container is created again. See NetAgent in DOCKER.md.');
+        container.className = d.volume ? 'note' : 'note danger-note';
+    }
+    container.style.display = d.container ? 'block' : 'none';
+    document.getElementById('na-native-note').style.display = d.container ? 'none' : '';
     document.getElementById('na-installed').textContent = d.installed
         ? (d.version ? 'NetAgent ' + d.version : 'yes, version unknown') + ' in ' + (d.directory || '')
             + (d.checkout ? ' (git checkout)' : '')

@@ -252,6 +252,79 @@ class HostDirectoryTest(_Inventory):
         self.assertEqual(pyyaml.safe_load(self.leaf2.read_text())["vrfs"]["green"]["l3vni"], 10002)
 
 
+class FilesAnsibleLoadsTest(_Inventory):
+    """A name without an extension and .json are loaded like .yml; a hidden
+    file, a backup and a directory with an extension are not."""
+
+    VRF = "vrfs:\n  default: {}\n  red:\n    l3vni: 10001\n"
+
+    def setUp(self):
+        super().setUp()
+        self.leaf2 = self.host("leaf2", """\
+            h_name: leaf2
+            vrfs:
+              default: {}
+            """)
+
+    def create(self, bulk=False):
+        if bulk:
+            return run_action(_body("create_vrf_bulk() {"),
+                              {"devices": ["leaf2"], "vrf_name": "green", "l3vni": 10001},
+                              self.ansible_dir)
+        return run_action(_body("create_vrf() {"),
+                          {"device": "leaf2", "vrf_name": "green", "l3vni": 10001}, self.ansible_dir)
+
+    def test_an_l3vni_is_seen_in_every_file_ansible_loads(self):
+        loaded = {
+            "leaf1/vrfs": self.VRF,
+            "leaf1/vrfs.json": json.dumps({"vrfs": {"default": {}, "red": {"l3vni": 10001}}}),
+            "leaf1/sub/vrfs.yaml": self.VRF,
+            "leaf1": self.VRF,
+            "leaf1.json": json.dumps({"vrfs": {"red": {"l3vni": 10001}}}),
+        }
+        for name, text in loaded.items():
+            for bulk in (False, True):
+                with self.subTest(file=name, bulk=bulk):
+                    path = self.host_vars / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(text)
+                    before = self.leaf2.read_text()
+                    try:
+                        result = self.create(bulk)
+                        self.assertFalse(result.get("success"), result)
+                        self.assertIn("10001", json.dumps(result))
+                        self.assertEqual(self.leaf2.read_text(), before)
+                    finally:
+                        path.unlink()
+                        for parent in (path.parent, path.parent.parent):
+                            if parent != self.host_vars and parent.is_dir() and not any(parent.iterdir()):
+                                parent.rmdir()
+
+    def test_what_ansible_does_not_load_does_not_count(self):
+        for name in ("leaf1/.vrfs.yml", "leaf1/vrfs.yml~", "leaf1/old.d/vrfs.yml", "leaf1/vrfs.txt"):
+            with self.subTest(file=name):
+                path = self.host_vars / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(self.VRF)
+                self.leaf2.write_text("h_name: leaf2\nvrfs:\n  default: {}\n")
+                result = self.create()
+                self.assertTrue(result.get("success"), result)
+                path.unlink()
+
+    def test_a_port_profile_named_in_a_file_without_an_extension_is_not_deleted(self):
+        profiles = self.group_all / "sw_port_profiles.yaml"
+        profiles.write_text("sw_port_profiles:\n  ACCESS_RACK1:\n    sw_port_mode: access\n"
+                            "    access_vlan: 10\n")
+        (self.host_vars / "leaf1").mkdir()
+        (self.host_vars / "leaf1" / "ports").write_text(
+            "interfaces:\n  swp1:\n    sw_port_profile: ACCESS_RACK1\n")
+        result = run_action(_body("delete_port_profile() {"),
+                            {"profile_name": "ACCESS_RACK1"}, self.ansible_dir)
+        self.assertFalse(result.get("success"), result)
+        self.assertIn("leaf1", json.dumps(result))
+        self.assertIn("ACCESS_RACK1", profiles.read_text())
+
+
 class PortProfileOfAHostDirectoryTest(_Inventory):
     def setUp(self):
         super().setUp()
@@ -345,6 +418,32 @@ class InheritedVrfReferenceTest(_Inventory):
         result = self.remove()
         self.assertTrue(result.get("success"), result)
         self.assertNotIn("RED", pyyaml.safe_load(self.leaf1.read_text())["vrfs"])
+
+    def test_a_group_file_without_an_extension_counts(self):
+        self.group("all/dns", "dns:\n  vrf: RED\n")
+        result = self.remove()
+        self.assertFalse(result.get("success"), result)
+        self.assertIn("group_vars/all/dns", json.dumps(result))
+
+    def test_the_deeper_group_is_the_one_in_effect(self):
+        # Ansible: leaf (depth 1) over all (depth 0), and a child over its parent.
+        self.group("all/dns.yaml", "dns:\n  vrf: RED\n")
+        self.group("leaf/dns.yaml", "dns:\n  vrf: default\n")
+        result = self.remove()
+        self.assertTrue(result.get("success"), result)
+
+    def test_the_deeper_group_that_names_the_vrf_counts(self):
+        self.group("all/dns.yaml", "dns:\n  vrf: default\n")
+        self.group("leaf/dns.yaml", "dns:\n  vrf: RED\n")
+        result = self.remove()
+        self.assertFalse(result.get("success"), result)
+        self.assertIn("group_vars/leaf/dns.yaml", json.dumps(result))
+
+    def test_a_child_group_is_over_its_parent(self):
+        self.group("fabric.yml", "ntp:\n  vrf: RED\n")
+        self.group("leaf.yml", "ntp:\n  vrf: mgmt\n")
+        result = self.remove()
+        self.assertTrue(result.get("success"), result)
 
     def test_a_group_the_device_is_not_in_does_not_count(self):
         self.group("spine/dns.yaml", "dns:\n  vrf: RED\n")

@@ -642,12 +642,38 @@ def _vc_new_profile_problems(_ansible_dir, _yaml, _device, _name, _profiles):
 # ONE walk over every inventory var file the templates read (host_vars
 # *.yaml/*.yml + recursive group_vars) plus the ownership/selection guards
 # built on top of it, so the delete/rename cascades never diverge on coverage.
-NFA_REF_SCAN_DEF='def _iter_inventory_var_files(_inventory_base, _include_group_vars=True, _exclude=()):
-    # host_vars *.yaml/*.yml plus (optionally) recursive group_vars and the
-    # files of host_vars/<device>/. Ansible loads such a directory for the
-    # device (and instead of its file). NFA edits one file per device, so
-    # these are no host file here: they are scanned with the group files, so
-    # that what they define or name is found (_var_file_owner names them).
+NFA_REF_SCAN_DEF='def _ansible_var_files(_path, _top=False):
+    # The files Ansible loads from a vars directory (its _get_dir_vars_files):
+    # a name without an extension or with .yml, .yaml or .json, no hidden
+    # file and no backup (~), and what the directories without an extension
+    # hold, recursively. Directly in group_vars or host_vars (_top) a
+    # directory is that of a group or a host whatever its name is.
+    import os as _ros
+    _found = []
+    try:
+        _names = sorted(_ros.listdir(_path))
+    except OSError:
+        return _found
+    for _name in _names:
+        if _name.startswith(".") or _name.endswith("~"):
+            continue
+        _ext = _ros.path.splitext(_name)[1]
+        _full = _ros.path.join(_path, _name)
+        if _ros.path.isdir(_full):
+            if _top or not _ext:
+                _found += _ansible_var_files(_full)
+        elif _ros.path.isfile(_full) and _ext in ("", ".yml", ".yaml", ".json"):
+            _found.append(_full)
+    return _found
+
+def _iter_inventory_var_files(_inventory_base, _include_group_vars=True, _exclude=()):
+    # host_vars *.yaml/*.yml plus (optionally) everything else Ansible loads:
+    # group_vars, the files of host_vars/<device>/ and a host file without
+    # an extension or with .json. Ansible loads such a directory for the
+    # device (and instead of its file). NFA edits one .yaml/.yml file per
+    # device, so the others are no host file here: they are scanned with the
+    # group files, so that what they define or name is found
+    # (_var_file_owner names them).
     import glob as _rglob
     import os as _ros
     _hv_dir = _ros.path.join(_inventory_base, "host_vars")
@@ -661,10 +687,12 @@ NFA_REF_SCAN_DEF='def _iter_inventory_var_files(_inventory_base, _include_group_
         _seen_stems.add(_hstem)
         _files.append(_hp)
     if _include_group_vars:
-        _files += sorted(_rglob.glob(_ros.path.join(_hv_dir, "*", "**", "*.yaml"), recursive=True))
-        _files += sorted(_rglob.glob(_ros.path.join(_hv_dir, "*", "**", "*.yml"), recursive=True))
-        _files += _rglob.glob(_ros.path.join(_inventory_base, "group_vars", "**", "*.yaml"), recursive=True)
-        _files += _rglob.glob(_ros.path.join(_inventory_base, "group_vars", "**", "*.yml"), recursive=True)
+        _device_files = set(_ros.path.abspath(_p) for _p in _files)
+        _files += [_p for _p in _ansible_var_files(_hv_dir, True)
+                   if _ros.path.abspath(_p) not in _device_files
+                   and not (_ros.path.dirname(_ros.path.abspath(_p)) == _ros.path.abspath(_hv_dir)
+                            and _ros.path.splitext(_p)[1] in (".yaml", ".yml"))]
+        _files += _ansible_var_files(_ros.path.join(_inventory_base, "group_vars"), True)
     _skip = set(_ros.path.abspath(_p) for _p in _exclude)
     return [_p for _p in _files if _ros.path.abspath(_p) not in _skip]
 
@@ -954,10 +982,13 @@ def _inventory_group_names(_inventory_base):
     return None
 
 def _inventory_host_groups(_inventory_base, _host):
-    # Groups of the INI inventory _host is in, with the groups they are
-    # children of and all. None when that cannot be told for sure (no such
-    # file, a line that is no INI section header, a host pattern such as
-    # leaf[01:04]): the host then counts as a member of every group.
+    # {group: depth} of the groups of the INI inventory _host is in, with the
+    # groups they are children of and all. The depth is the one Ansible
+    # orders group variables by: all is 0, a group is one deeper than its
+    # deepest parent. None when that cannot be told for sure (no such file,
+    # a line that is no INI section header, a host pattern such as
+    # leaf[01:04], groups that are children of each other): the host then
+    # counts as a member of every group.
     import os as _ros
     for _name in ("inventory.ini", "hosts"):
         _inv = _ros.path.join(_inventory_base, _name)
@@ -993,7 +1024,20 @@ def _inventory_host_groups(_inventory_base, _host):
                 if _up not in _member:
                     _member.add(_up)
                     _todo.append(_up)
-        return _member | set(["all"])
+        _member.add("all")
+        _depths = {"all": 0}
+        def _depth(_group, _below=()):
+            if _group in _depths:
+                return _depths[_group]
+            if _group in _below:
+                raise ValueError(_group)
+            _ups = [_depth(_up, _below + (_group,)) for _up in _parents.get(_group, ())]
+            _depths[_group] = 1 + max(_ups or [0])
+            return _depths[_group]
+        try:
+            return dict((_group, _depth(_group)) for _group in _member)
+        except ValueError:
+            return None
     return None
 
 def _var_file_never_loaded(_rel, _groups):
@@ -1248,6 +1292,11 @@ def _scan_vrf_refs(_inventory_base, _yaml, _vrf, _device=None):
     _profiles = _load_group_all(_inventory_base, _yaml, "vlan_profiles.yaml", "vlan_profiles")
     # (group, file, variable, where): what the group files name the VRF in
     _inherited = []
+    # variable -> the groups whose files set it, to whatever value: of the
+    # groups of a host that set a variable, one is in effect
+    _defines = {}
+    _service_vars = ("dhcp_relay", "dhcp_relay6", "dhcp_server", "dns", "ntp", "syslog", "snmp",
+                     "tacacs", "telemetry", "mlag", "ssh_vrf")
     _declared = _inventory_group_names(_inventory_base)
     _group_dir = _ros.path.join(_inventory_base, "group_vars")
     _host_files = set(_iter_inventory_var_files(_inventory_base, _include_group_vars=False))
@@ -1261,13 +1310,16 @@ def _scan_vrf_refs(_inventory_base, _yaml, _vrf, _device=None):
         try:
             with open(_p, "r") as _rf:
                 _text = _rf.read()
-            # most group files are large profile files that do not name it
-            _gcfg = _load_inventory_yaml(_p) if _vrf in _text else None
+            # most group files are large profile files that set none of them
+            _gcfg = _load_inventory_yaml(_p) if any(_v in _text for _v in _service_vars) else None
         except Exception:
             continue
         if not hasattr(_gcfg, "get"):
             continue
         _group = _parts[1] if len(_parts) > 2 else _ros.path.splitext(_parts[1])[0]
+        for _v in _service_vars:
+            if _v in _gcfg:
+                _defines.setdefault(_v, set()).add(_group)
         for _var, _where in _services(_gcfg):
             _inherited.append((_group, _rel, _var, _where))
     _refs = []
@@ -1324,13 +1376,19 @@ def _scan_vrf_refs(_inventory_base, _yaml, _vrf, _device=None):
         _found += [_where for _var, _where in _services(_cfg)]
         if _inherited:
             _member = _inventory_host_groups(_inventory_base, _dev)
-            for _group, _rel, _var, _where in _inherited:
+            for _var in sorted(set(_i[2] for _i in _inherited)):
                 # The variable of the host file is the one in effect, whole
                 if _var in _cfg:
                     continue
-                if _member is not None and _group not in _member:
-                    continue
-                _found.append(_where + " (" + _rel + ")")
+                _setting = [_g for _g in _defines.get(_var, ()) if _member is None or _g in _member]
+                if _member is not None and _setting:
+                    # Of the groups of the host that set the variable Ansible
+                    # takes the deepest, the last by name among equals: a
+                    # group that sets it over all is the one in effect
+                    _setting = [max(_setting, key=lambda _g: (_member[_g], _g))]
+                for _group, _rel, _v, _where in _inherited:
+                    if _v == _var and _group in _setting:
+                        _found.append(_where + " (" + _rel + ")")
         for _f in _found:
             _refs.append({"device": _dev, "ref": _f})
     return _refs

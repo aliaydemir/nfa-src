@@ -1623,9 +1623,12 @@ complete runtime or bare-metal backup.
   AI API key), plus host-bound telemetry collector IP/port/VRF settings
 - **Inventory designs:** the P2P cabling, IP allocation and Rack / Unit Mapping in use, in the
   parsed form the Inventory page stores (the uploaded workbooks themselves are not kept).
-  A restore adds each as a version in Inventory. Where the host has no design of that
-  kind in use it is put in use; otherwise it waits in the version list for **Use as
-  Design**. A restore on a release before 0.1.4 skips these entries.
+  A restore adds each as a version in Inventory, unless the host holds that design
+  already. Where the host has no design of that kind in use it is put in use; otherwise
+  it waits in the version list for **Use as Design**. A Rack / Unit Mapping that places
+  a device elsewhere than the P2P cabling in use is stored and not put in use, and the
+  restore names the device. A backup of designs only is restored as well. A restore on a
+  release before 0.1.4 skips these entries.
 - **SSH key** (optional checkbox, on by default): includes the collector key pair so the restored install can reach devices immediately. Bundles can already contain notification webhooks; always store them securely, especially when the private key is included.
 - **Not included:** monitoring/config history, DHCP leases and full DHCP configuration, uploaded OS images, generated provisioning files, NFA users/sessions, private Ask-AI analysis/learnings, or active job state.
 - **Import** restores every file to the right location, merges the portable prefs into `/etc/nfa.conf`, and applies any schedule changes to cron.
@@ -1704,11 +1707,18 @@ service user needs passwordless `sudo`, as for an NFA update. A new NetAgent
 starts in its setup mode; the log shows the address and the login to enter
 the API key with.
 
-- **Upgrade:** upload a newer archive the same way. The files are copied over
-  the installed ones and the service is restarted; `reports/`, `.netagent/` and
-  `netagent.conf` stay as they are.
+- **Upgrade:** upload a newer archive the same way. The new files are
+  complete beside the installed ones before one of those is touched, and are
+  then put in place and the service restarted: a copy that fails, or a version
+  that does not start once in place, leaves the installed version as it was.
+  `reports/`, `.netagent/` and `netagent.conf` stay as they are.
 - **State:** the step shows the installed version, the state of the service
-  and, while it runs, the link to its web UI.
+  and, while it runs, the link to its web UI on the port NetAgent is set to
+  (`NETAGENT_WEB_PORT` in its `netagent.conf`, 8787 otherwise).
+- **A NetAgent installed elsewhere:** where `netagent.service` starts NetAgent
+  from another directory than `~/netagent` of the NFA service user, the step
+  says what the service runs and neither installs nor removes anything: that
+  NetAgent is updated and removed where it is installed.
 - **Remove service:** stops and disables the service and removes its unit.
   NetAgent's directory, reports and `/etc/netagent` are kept.
 - **A git checkout:** where `~/netagent` is a checkout, NetAgent is updated

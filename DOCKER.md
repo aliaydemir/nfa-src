@@ -1039,7 +1039,8 @@ adds:
   [Persistent deployment](#persistent-deployment) mount `nfa-netagent` there.
 - **Its web UI answers on port 8787.** Publish it with `-p 8787:8787` (in
   Compose: the commented line under `ports:`), unless the container is on the
-  network of the host.
+  network of the host. Setup links to the port NetAgent is set to; published
+  on another host port, it is that port to open.
 - **The container starts it.** No systemd runs in a container. The image has
   a small service instead: it starts NetAgent the way NetAgent's own unit
   says, as the `nfa` user, and starts it again whenever it ends, which is

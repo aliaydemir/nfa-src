@@ -382,6 +382,7 @@ load_nfa_config() {
             PFC_ECN_PRIORITY|\
             OPTICAL_COLLECTION_BUDGET_SECONDS|OPTICAL_PORT_TIMEOUT_SECONDS|\
             LLDP_MAX_PARALLEL|ASSETS_MAX_PARALLEL|FABRIC_SCAN_MAX_PARALLEL|\
+            FABRIC_SCAN_MIN_INTERVAL_SECONDS|\
             GET_CONFIGS_MAX_PARALLEL|GET_CONFIGS_SSH_TIMEOUT|SEND_CMD_MAX_PARALLEL|TELEMETRY_MAX_PARALLEL|\
             TRANSCEIVER_FW_SKIP_MODELS|TRANSCEIVER_FW_UNKNOWN_MODEL_POLICY|\
             TRANSCEIVER_FW_MAX_PARALLEL|TRANSCEIVER_FW_MIN_INTERVAL|\
@@ -948,6 +949,11 @@ render_runtime_tuning_config() {
     case "$fabric_scan_parallel" in
         ''|*[!0-9]*|0) fabric_scan_parallel=100 ;;
     esac
+    # Carried the same way: the shortest time between two fabric scans.
+    local fabric_scan_min_interval="${FABRIC_SCAN_MIN_INTERVAL_SECONDS:-300}"
+    case "$fabric_scan_min_interval" in
+        ''|*[!0-9]*) fabric_scan_min_interval=300 ;;
+    esac
     # Lossless priority the PFC/ECN report reads. 3 is the common RoCE choice,
     # not a universal one, so it has to survive as an operator setting.
     local pfc_priority="${PFC_ECN_PRIORITY:-3}"
@@ -1000,6 +1006,7 @@ render_runtime_tuning_config() {
     printf 'SEND_CMD_MAX_PARALLEL=%s\n' "$send_parallel"
     printf 'TELEMETRY_MAX_PARALLEL=%s\n' "$telemetry_parallel"
     printf 'FABRIC_SCAN_MAX_PARALLEL=%s\n' "$fabric_scan_parallel"
+    printf 'FABRIC_SCAN_MIN_INTERVAL_SECONDS=%s\n' "$fabric_scan_min_interval"
     printf 'SCAN_INTERVAL=%s\n' "$scan_interval"
 }
 

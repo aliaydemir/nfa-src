@@ -560,6 +560,11 @@ state, prefer the complete named-volume Compose stack below.
 
 ## Persistent deployment
 
+A container started without volumes, like the one in Quick start, keeps its
+settings, SSH keys and results only inside itself: creating it again, as an
+update does, discards them. Setup shows a warning at its top while that is
+so, and names what has no volume.
+
 
 
 ### Direct `docker run`

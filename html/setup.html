@@ -158,6 +158,7 @@
             Setup
         </div>
         <div class="su-sub">First-run wizard &mdash; prepare inventory, distribute SSH keys and define the topology. You can also come back here anytime to edit and download these files.</div>
+        <div class="note danger-note" id="volatile-note" style="display:none; margin:12px 0 0;"></div>
     </div>
 
     <div class="su-wrap">
@@ -373,6 +374,16 @@
                                 <option value="12" selected>every 12 hours</option>
                                 <option value="24">every 24 hours</option>
                                 <option value="0">off</option>
+                            </select>
+                        </div>
+                        <div class="key-row">
+                            <span class="k">Fabric scan (tables for Search)</span>
+                            <select id="sched-fabric-scan" class="sched-sel">
+                                <option value="300" selected>every 5 minutes</option>
+                                <option value="600">every 10 minutes</option>
+                                <option value="900">every 15 minutes</option>
+                                <option value="1800">every 30 minutes</option>
+                                <option value="3600">every 60 minutes</option>
                             </select>
                         </div>
                         <label class="key-lbl" style="margin:8px 0 0;">Off stops the scheduled collection and the fabric scan that runs between collections. Run NFA, the Refresh buttons and a scan started from Search still work.</label>
@@ -814,6 +825,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     const ok = await NFAAuth.check();
     if (!ok) return;
+    checkContainerStorage();
     if (!NFAAuth.isAdmin()) {
         document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;color:#888;font-family:sans-serif;">Access denied. Setup is admin only.</div>';
         return;
@@ -2434,11 +2446,14 @@ async function loadSchedules() {
         if (!d.success) throw new Error(d.error || 'could not read the schedule');
         const sl = document.getElementById('sched-nfa');
         const sg = document.getElementById('sched-getconf');
+        const sf = document.getElementById('sched-fabric-scan');
         const custom = [];
         if (d.nfa_minutes != null && sl && [...sl.options].some(o => +o.value === d.nfa_minutes)) sl.value = String(d.nfa_minutes);
         else if (d.nfa_cron) custom.push('collection "' + d.nfa_cron + '"');
         if (d.getconf_hours != null && sg && [...sg.options].some(o => +o.value === d.getconf_hours)) sg.value = String(d.getconf_hours);
         else if (d.getconf_cron) custom.push('get-conf "' + d.getconf_cron + '"');
+        if (sf && [...sf.options].some(o => +o.value === d.fabric_scan_seconds)) sf.value = String(d.fabric_scan_seconds);
+        else if (d.fabric_scan_seconds != null) custom.push('fabric scan every ' + d.fabric_scan_seconds + ' s');
         runSettingsDirty = false;
         if (save) save.disabled = false;
         // A non-preset cron the dropdowns cannot represent must not masquerade as
@@ -2460,15 +2475,38 @@ async function saveSchedules() {
     }
     const mins = parseInt(document.getElementById('sched-nfa').value, 10);
     const hours = parseInt(document.getElementById('sched-getconf').value, 10);
+    const scan = parseInt(document.getElementById('sched-fabric-scan').value, 10);
     setStatus('sched-status', 'Saving\u2026', 'info');
     try {
-        const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'set-schedules', nfa_minutes: mins, getconf_hours: hours }) });
+        const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'set-schedules', nfa_minutes: mins, getconf_hours: hours, fabric_scan_seconds: scan }) });
         const d = await r.json().catch(() => ({}));
         // 0 is the off choice: its cron expression names a day that never comes.
         const shown = (value, cron) => value === 0 ? 'off' : cron;
-        if (d.success) { runSettingsDirty = false; setStatus('sched-status', 'Saved \u2713  (NFA: ' + shown(mins, d.nfa_cron) + ', get-conf: ' + shown(hours, d.getconf_cron) + ')', 'ok'); }
+        if (d.success) { runSettingsDirty = false; setStatus('sched-status', 'Saved \u2713  (NFA: ' + shown(mins, d.nfa_cron) + ', get-conf: ' + shown(hours, d.getconf_cron) + ', fabric scan: every ' + (scan / 60) + ' min)', 'ok'); }
         else setStatus('sched-status', d.error || 'Save failed', 'err');
     } catch (e) { setStatus('sched-status', 'Save failed: ' + e.message, 'err'); }
+}
+
+/* ---- A container without volumes loses its settings when it is created again ---- */
+async function checkContainerStorage() {
+    const note = document.getElementById('volatile-note');
+    if (!note) return;
+    let lost = [];
+    try {
+        const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'env' }) });
+        const d = await r.json().catch(() => ({}));
+        if (d && d.docker && Array.isArray(d.volatile)) lost = d.volatile.map(String);
+    } catch (e) { /* no answer: say nothing rather than warn wrongly */ }
+    note.replaceChildren();
+    note.style.display = lost.length ? 'block' : 'none';
+    if (!lost.length) return;
+    const lead = document.createElement('strong');
+    lead.textContent = 'This container keeps its ' + lost.join(', ') + ' only inside itself.';
+    const guide = document.createElement('a');
+    guide.href = 'https://github.com/aliaydemir/nfa-src/blob/main/DOCKER.md#persistent-deployment';
+    guide.target = '_blank'; guide.rel = 'noopener'; guide.style.color = '#76b900';
+    guide.textContent = 'Persistent deployment';
+    note.append(lead, ' No volume is mounted for them, so creating the container again, as an update does, discards them. Export a bundle under Backup & Restore first, and see ', guide, ' in DOCKER.md.');
 }
 
 /* ---- Docker detection for the Update step (a container can't replace its own image) ---- */

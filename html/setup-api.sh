@@ -516,6 +516,10 @@ def release_configuration_lock():
 # installer, the container start, the backup import) takes it as it stands.
 CRON_OFF = '0 0 31 2 *'
 
+# The fabric scan has a one-minute cron of its own and leaves at once while
+# its last scan is younger than this many seconds (fabric-scan.sh).
+FABRIC_SCAN_INTERVALS = (300, 600, 900, 1800, 3600)
+
 
 def valid_cron_schedule(schedule):
     if not isinstance(schedule, str):
@@ -903,7 +907,7 @@ NFA_PREF_KEYS = (
     'LLDP_MAX_PARALLEL', 'ASSETS_MAX_PARALLEL',
     'GET_CONFIGS_MAX_PARALLEL', 'GET_CONFIGS_SSH_TIMEOUT',
     'SEND_CMD_MAX_PARALLEL', 'TELEMETRY_MAX_PARALLEL',
-    'FABRIC_SCAN_MAX_PARALLEL',
+    'FABRIC_SCAN_MAX_PARALLEL', 'FABRIC_SCAN_MIN_INTERVAL_SECONDS',
     'AUTO_BASE_CONFIG', 'AUTO_ZTP_DISABLE', 'AUTO_SET_HOSTNAME',
     'TRANSCEIVER_FW_SKIP_MODELS', 'TRANSCEIVER_FW_UNKNOWN_MODEL_POLICY',
     'TRANSCEIVER_FW_MAX_PARALLEL', 'TRANSCEIVER_FW_MIN_INTERVAL', 'TRANSCEIVER_FW_SSH_TIMEOUT',
@@ -1826,7 +1830,19 @@ if action == 'set-transceiver-fw':
 
 # ─── Action: environment info (is this running inside Docker?) ───
 if action == 'env':
-    print(json.dumps({'success': True, 'docker': os.path.exists('/.dockerenv')}))
+    docker = os.path.exists('/.dockerenv')
+    # What a container holds without a volume is gone when it is created
+    # again, as an update does. Name what has no mount of its own.
+    volatile = []
+    if docker:
+        home = os.path.expanduser('~' + nfa_user)
+        for label, path in (('settings', os.path.join(nfa_dir, 'config')),
+                            ('system settings', os.path.join(nfa_dir, 'system-config')),
+                            ('SSH keys', os.path.join(home, '.ssh')),
+                            ('results', os.path.join(nfa_dir, 'monitor-results'))):
+            if not os.path.ismount(path):
+                volatile.append(label)
+    print(json.dumps({'success': True, 'docker': docker, 'volatile': volatile}))
     sys.exit(0)
 
 # ─── Action: Update NFA (git pull + ./install.sh -y [--backup]) into a tailable log ───
@@ -2257,9 +2273,14 @@ if action == 'get-schedules':
             return int(m.group(1))
         return 24 if e == '0 0 * * *' else None
 
+    try:
+        fabric_scan_seconds = int(read_conf().get('FABRIC_SCAN_MIN_INTERVAL_SECONDS', 300))
+    except Exception:
+        fabric_scan_seconds = 300
     print(json.dumps({'success': True, 'cron_file': cron_file,
                       'nfa_minutes': _mins(nfa_expr), 'nfa_cron': nfa_expr,
-                      'getconf_hours': _hours(getconf_expr), 'getconf_cron': getconf_expr}))
+                      'getconf_hours': _hours(getconf_expr), 'getconf_cron': getconf_expr,
+                      'fabric_scan_seconds': fabric_scan_seconds}))
     sys.exit(0)
 
 # ─── Action: Change cron schedules (presets only) + persist to nfa.conf ───
@@ -2278,6 +2299,17 @@ if action == 'set-schedules':
         sys.exit(0)
     nfa_cron = NFA_PRESETS[mins]
     getconf_cron = GETCONF_PRESETS[hours]
+    # Optional, so an older page that does not send it changes nothing.
+    schedule_conf = {}
+    if post_data.get('fabric_scan_seconds') is not None:
+        try:
+            fabric_scan_seconds = int(post_data.get('fabric_scan_seconds'))
+        except Exception:
+            fabric_scan_seconds = None
+        if fabric_scan_seconds not in FABRIC_SCAN_INTERVALS:
+            print(json.dumps({'success': False, 'error': 'Unsupported fabric scan interval'}))
+            sys.exit(0)
+        schedule_conf['FABRIC_SCAN_MIN_INTERVAL_SECONDS'] = fabric_scan_seconds
     if not valid_cron_schedule(nfa_cron) or not valid_cron_schedule(getconf_cron):
         print(json.dumps({'success': False, 'error': 'Generated cron schedule failed validation'}))
         sys.exit(0)
@@ -2325,10 +2357,10 @@ if action == 'set-schedules':
                      'Could not update cron file and automatic cron rollback failed')
             print(json.dumps({'success': False, 'error': error}))
             sys.exit(0)
-        conf_status = write_conf({
+        conf_status = write_conf(dict({
             'NFA_CRON': nfa_cron,
             'GETCONF_CRON': getconf_cron,
-        })
+        }, **schedule_conf))
         if conf_status is not True:
             if conf_status is False:
                 # /etc/nfa.conf was safely restored to the old schedule, so

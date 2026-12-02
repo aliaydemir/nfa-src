@@ -1543,6 +1543,11 @@ the fabric scan that otherwise runs between collections stays off too. **Run
 NFA**, the Refresh buttons and a scan started from Search still work; reports
 age until the next manual run and are marked stale after 30 minutes.
 
+A third select sets how often the fabric scan runs between collections: every
+5, 10, 15, 30 or 60 minutes (`FABRIC_SCAN_MIN_INTERVAL_SECONDS`). The scan
+connects to every switch, so a longer interval halves or quarters the SSH
+sessions NFA opens on a large fabric; Search then works on tables that old.
+
 Managed editors use revision-checked writes: loading establishes the expected
 revision, concurrent external changes cause a review/reload prompt, and Save
 is disabled while a request is in flight. The step rail and Save buttons mark

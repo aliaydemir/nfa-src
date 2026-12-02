@@ -29,6 +29,27 @@ class MonitorCommandTimeoutContractTests(unittest.TestCase):
     def setUpClass(cls):
         cls.source = MONITOR.read_text(encoding="utf-8")
 
+    def _host_tools(self, root: Path, *absent: str) -> str:
+        """A PATH directory with the tools of this host, minus `absent`.
+
+        The collector lists ports with `ip` and bounds its commands with
+        `timeout`, and takes another path where one of them is missing. A
+        developer's macOS has neither in /usr/bin:/bin; a Linux host has both.
+        """
+        tools = root / "host-tools"
+        tools.mkdir(exist_ok=True)
+        for directory in ("/usr/bin", "/bin", "/usr/sbin", "/sbin"):
+            try:
+                entries = sorted(Path(directory).iterdir())
+            except OSError:
+                continue
+            for entry in entries:
+                link = tools / entry.name
+                if entry.name in absent or link.exists() or link.is_symlink():
+                    continue
+                link.symlink_to(entry)
+        return str(tools)
+
     def _interpolate_remote(self, root: Path, scope: str):
         start = self.source.index(
             '    timeout "$ssh_umbrella_timeout" ssh -o ConnectTimeout='
@@ -233,7 +254,7 @@ class MonitorCommandTimeoutContractTests(unittest.TestCase):
                 encoding="utf-8",
             )
             sort_stub.chmod(0o755)
-            env["PATH"] = str(root) + os.pathsep + "/usr/bin:/bin"
+            env["PATH"] = str(root) + os.pathsep + self._host_tools(root, "ip")
 
             collected = subprocess.run(
                 ["/bin/sh"],
@@ -305,7 +326,7 @@ class MonitorCommandTimeoutContractTests(unittest.TestCase):
                 encoding="utf-8",
             )
             sort_stub.chmod(0o755)
-            env["PATH"] = str(root) + os.pathsep + "/usr/bin:/bin"
+            env["PATH"] = str(root) + os.pathsep + self._host_tools(root, "ip")
 
             collected = subprocess.run(
                 ["/bin/sh"],
@@ -380,7 +401,7 @@ class MonitorCommandTimeoutContractTests(unittest.TestCase):
                 encoding="utf-8",
             )
             sort_stub.chmod(0o755)
-            env["PATH"] = str(root) + os.pathsep + "/usr/bin:/bin"
+            env["PATH"] = str(root) + os.pathsep + self._host_tools(root, "ip")
 
             collected = subprocess.run(
                 ["/bin/sh"],
@@ -455,7 +476,7 @@ class MonitorCommandTimeoutContractTests(unittest.TestCase):
                 encoding="utf-8",
             )
             sort_stub.chmod(0o755)
-            env["PATH"] = str(root) + os.pathsep + "/usr/bin:/bin"
+            env["PATH"] = str(root) + os.pathsep + self._host_tools(root, "ip")
 
             collected = subprocess.run(
                 ["/bin/sh"],
@@ -512,7 +533,7 @@ class MonitorCommandTimeoutContractTests(unittest.TestCase):
                 encoding="utf-8",
             )
             sort_stub.chmod(0o755)
-            env["PATH"] = str(root) + os.pathsep + "/usr/bin:/bin:/usr/sbin:/sbin"
+            env["PATH"] = str(root) + os.pathsep + self._host_tools(root, "ip", "timeout")
             env["NFA_SUDO_CALLS"] = str(sudo_calls)
 
             collected = subprocess.run(

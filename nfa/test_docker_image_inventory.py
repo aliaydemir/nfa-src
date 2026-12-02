@@ -356,9 +356,12 @@ class ScheduledCollectorTests(ScratchCase):
             self.assertFalse(left.exists(), left)
 
     def test_pipeline_on_the_sample_inventory_records_its_failure_as_before(self):
-        # The other side: with devices that do not answer, asset discovery
-        # does fail, and that is still marked for the dashboard and logged.
+        # The other side: a polled inventory whose asset discovery fails is
+        # still marked for the dashboard and logged. Devices that do not answer
+        # are no failure by themselves; what fails here is handing the result
+        # to the web group, which this host must not have for that.
         tree, env = self.installation(SAMPLE)
+        env['ASSETS_WEB_GROUP'] = 'nfa-test-no-such-group'
         result, calls = self.start(tree, env, 'nfa')
         self.assertEqual((result.returncode, result.stdout, result.stderr),
                          (1, '', 'Asset discovery failed; monitoring was not published.\n'))

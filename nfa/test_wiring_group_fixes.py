@@ -3,6 +3,7 @@
 the expected neighbor."""
 
 import importlib.util
+import sys
 import os
 import shutil
 import subprocess
@@ -115,6 +116,10 @@ class ExpectedNeighborSpellingTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location(
             "wiring_topology_edges", ROOT / "nfa" / "topology_edges.py")
         module = importlib.util.module_from_spec(spec)
+        # Its dataclasses look their module up in sys.modules; Python 3.11 and
+        # older fail where it is not there.
+        sys.modules[spec.name] = module
+        self.addCleanup(sys.modules.pop, spec.name, None)
         spec.loader.exec_module(module)
         resolver = module.DeviceNameResolver(["ew-p1-spine-01", "ew-p1-leaf-02"])
         self.assertEqual(resolver.canonical("EW-P1-SPINE-01"), "ew-p1-spine-01")

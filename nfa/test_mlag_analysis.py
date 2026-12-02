@@ -217,6 +217,41 @@ class PairTest(unittest.TestCase):
                                                    interfaces={})))
         self.assertEqual((level, why), ("warning", ["bond1: configured on one switch of the pair only"]))
 
+    def test_bonds_of_one_mlag_id_are_one_interface_whatever_their_names(self):
+        up = {"clagId": 17, "operstate": "up", "status": "dual"}
+        rows = pair(
+            device(clag(interfaces={"bond10": dict(up, peerIf="bond20")}),
+                   peerlink=(2, bonding_file()), bond10=(2, bonding_file(members=(("swp1", 0),)))),
+            device(clag("secondary", our="48:b0:2d:00:02:5c", peer="48:b0:2d:00:00:04",
+                        interfaces={"bond20": dict(up, peerIf="bond10")}),
+                   peerlink=(2, bonding_file()), bond20=(2, bonding_file(members=(("swp1", 0),)))))
+        (row,) = rows
+        self.assertEqual((row["severity"], row["reasons"], row["dual"]), ("healthy", [], 1))
+        (interface,) = row["interfaces"]
+        self.assertEqual((interface["name"], interface["severity"]), ("bond10 / bond20", "healthy"))
+        # Each switch keeps the name the bond has there, and its own bond.
+        self.assertEqual([side["name"] for side in interface["sides"]], ["bond10", "bond20"])
+        self.assertTrue(all(side["present"] and side["bond"] for side in interface["sides"]))
+
+    def test_a_bond_of_another_mlag_id_is_no_partner_even_under_the_same_name(self):
+        rows = pair(
+            device(clag(interfaces={"bond1": {"clagId": 1, "operstate": "up", "status": "single"}})),
+            device(clag("secondary", our="48:b0:2d:00:02:5c", peer="48:b0:2d:00:00:04",
+                        interfaces={"bond1": {"clagId": 2, "operstate": "up", "status": "single"}})))
+        names = [(item["name"], [side["present"] for side in item["sides"]])
+                 for item in rows[0]["interfaces"]]
+        self.assertEqual(names, [("bond1", [True, False]), ("bond1", [False, True])])
+        self.assertEqual(rows[0]["severity"], "warning")
+
+    def test_a_bond_without_an_mlag_id_is_paired_by_its_name(self):
+        plain = {"operstate": "up", "status": "dual"}
+        rows = pair(device(clag(interfaces={"bond1": plain})),
+                    device(clag("secondary", our="48:b0:2d:00:02:5c", peer="48:b0:2d:00:00:04",
+                                interfaces={"bond1": plain})))
+        (interface,) = rows[0]["interfaces"]
+        self.assertEqual((interface["name"], [side["present"] for side in interface["sides"]]),
+                         ("bond1", [True, True]))
+
     def test_problems_come_first(self):
         rows = mlag_analysis.correlate({
             "a1": device(clag(our="aa", peer="ab")), "a2": device(clag("secondary", our="ab", peer="aa")),
@@ -298,6 +333,122 @@ class ReportTest(unittest.TestCase):
                 path.write_text(script, encoding="utf-8")
                 result = subprocess.run(["node", "--check", str(path)], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class CollectionFailureTest(unittest.TestCase):
+    """clagctl that returned nothing is said, and hides no pair that was read."""
+
+    def marked(self, marker, clag_lines=()):
+        text = snapshot_text(clag_lines, bonds(peerlink=(2, bonding_file()),
+                                               bond1=(2, bonding_file(members=(("swp1", 0),)))))
+        return text.replace("__NFA_EVPN_MH_COVERAGE__:MLAG:OK", "__NFA_EVPN_MH_COVERAGE__:MLAG:" + marker)
+
+    def test_only_an_error_is_a_failure(self):
+        for marker, reason in (("OK", ""), ("ABSENT", ""),
+                               ("ERROR", "MLAG state not collected (clagctl returned nothing)")):
+            with self.subTest(marker=marker):
+                snapshot = evpn_mh.parse_snapshot(self.marked(marker))
+                self.assertEqual(evpn_mh.mlag_coverage_failure(snapshot), reason)
+        # clagd that is not running answers, and is no failure.
+        answered = evpn_mh.parse_snapshot(self.marked(
+            "OK", ['{"errorMsg": "Unable to communicate with clagd. Is it running?"}']))
+        self.assertEqual(evpn_mh.mlag_coverage_failure(answered), "")
+        self.assertEqual(evpn_mh.mlag_coverage_failure({}), "")
+
+    def test_the_report_names_the_switch_and_keeps_the_pairs_that_were_read(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp) / "monitor-results" / "evpn-mh-data"
+            data.mkdir(parents=True)
+            (data / "border-01_evpn_mh.txt").write_text(self.marked("OK", clag()))
+            (data / "border-02_evpn_mh.txt").write_text(self.marked(
+                "OK", clag("secondary", our="48:b0:2d:00:02:5c", peer="48:b0:2d:00:00:04")))
+            (data / "leaf-07_evpn_mh.txt").write_text(self.marked("ERROR"))
+            (data / "leaf-08_evpn_mh.txt").write_text(self.marked("ABSENT"))
+            statuses = {name: "OK" for name in ("border-01", "border-02", "leaf-07", "leaf-08")}
+            with mock.patch.object(evpn_mh, "read_asset_snapshot", return_value=(statuses, 1.0, True)), \
+                    mock.patch.object(evpn_mh, "asset_snapshot_is_valid", return_value=True), \
+                    mock.patch.object(evpn_mh, "asset_snapshot_is_authoritative", return_value=True), \
+                    mock.patch.object(evpn_mh, "is_current_collection", return_value=True):
+                self.assertTrue(evpn_mh.process_evpn_mh_data_files(str(data)))
+            page = (data.parent / "evpn-mh-analysis.html").read_text()
+        self.assertIn('<body data-coverage-status="partial">', page)
+        self.assertEqual(page.count("leaf-07: MLAG state not collected (clagctl returned nothing)"), 2)
+        self.assertNotIn("leaf-08:", page)
+        # The pair that was read is there, healthy.
+        self.assertIn('id="mlag-pairs">1<', page)
+        self.assertIn('<td class="cell-device">border-01 (primary)</td>', page)
+        self.assertIn('id="mlag-healthy">1<', page)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class TableFilterTest(unittest.TestCase):
+    """What the CSV holds and the cards count is what the table shows."""
+
+    HARNESS = r"""
+const rows = __ROWS__;
+const made = (index, row) => ({
+  dataset: { mlag: String(index), status: row.severity }, style: { display: '' },
+  _classes: new Set(), _attributes: {},
+  classList: { contains(name) { return this.owner._classes.has(name); } },
+  getAttribute(name) { return this._attributes[name] ?? null; },
+  remove() {},
+});
+const table = rows.map((row, index) => made(index, row));
+table.forEach(row => { row.classList.owner = row; });
+const cards = {};
+let saved = null;
+globalThis.window = globalThis;
+globalThis.document = {
+  querySelectorAll: selector => selector === '#mlag-body tr.mlag-row' ? table : [],
+  getElementById: id => id === 'mlag-body' ? null
+    : (cards[id] || (cards[id] = { textContent: '', classList: { add() {}, remove() {} }, addEventListener() {} })),
+  createElement: () => ({ click() {}, set href(value) {}, set download(value) {} }),
+};
+globalThis.Blob = function (parts) { saved = parts.join(''); };
+globalThis.URL = { createObjectURL: () => 'blob:', revokeObjectURL() {} };
+globalThis.esc = value => String(value);
+__SCRIPT__
+const csvDevices = () => { downloadMlagCSV(); return saved.split('\n').slice(1).map(line => line.split('","')[0].slice(1)); };
+const counted = () => ['pairs', 'healthy', 'warning', 'critical', 'interfaces', 'single'].map(name => Number(cards['mlag-' + name].textContent));
+const out = {};
+recountMlagCards();
+out.all = { devices: [...new Set(csvDevices())], cards: counted() };
+setMlagStatus('critical');
+out.critical = { devices: csvDevices(), lines: saved.split('\n').length, cards: counted() };
+setMlagStatus('');
+// The lifecycle scope of the page keeps the first pair only.
+table.forEach((row, index) => { row._attributes['data-lifecycle-scoped-row'] = '1'; if (index) row._classes.add('nfa-lifecycle-hidden'); });
+recountMlagCards();
+out.scoped = { devices: [...new Set(csvDevices())], cards: counted() };
+// A column filter of the table hides it as well.
+table[0]._classes.add('tf-hidden');
+out.filtered = { lines: (downloadMlagCSV(), saved.split('\n').length) };
+console.log(JSON.stringify(out));
+"""
+
+    def test_csv_and_cards_follow_the_filter_and_the_scope(self):
+        single = {"clagId": 1, "operstate": "up", "status": "single"}
+        rows = mlag_analysis.correlate({
+            "a1": device(clag(our="aa", peer="ab")), "a2": device(clag("secondary", our="ab", peer="aa")),
+            "b1": device(clag(our="ba", peer="bb", interfaces={"bond1": single})),
+            "b2": device(clag("secondary", our="bb", peer="ba", interfaces={})),
+        })
+        self.assertEqual([row["severity"] for row in rows], ["warning", "healthy"])
+        page = mlag_analysis.render_view(rows, updated="now")
+        script = re.search(r"<script>(.*?)</script>", page, re.S).group(1)
+        program = self.HARNESS.replace("__ROWS__", json.dumps(rows)).replace("__SCRIPT__", script)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mlag.js"
+            path.write_text(program, encoding="utf-8")
+            result = subprocess.run(["node", str(path)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertEqual(out["all"], {"devices": ["b1", "b2", "a1", "a2"], "cards": [2, 1, 1, 0, 2, 1]})
+        # No pair is critical: the header line alone, and the cards as they were.
+        self.assertEqual(out["critical"], {"devices": [], "lines": 1, "cards": [2, 1, 1, 0, 2, 1]})
+        self.assertEqual(out["scoped"], {"devices": ["b1", "b2"], "cards": [1, 0, 1, 0, 1, 1]})
+        self.assertEqual(out["filtered"], {"lines": 1})
 
 
 class EsBondRateTest(unittest.TestCase):

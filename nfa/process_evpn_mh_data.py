@@ -1105,6 +1105,19 @@ recountSeverityCards();
 </body></html>"""
 
 
+def mlag_coverage_failure(snapshot: Mapping[str, Any]) -> str:
+    """Why the MLAG view lacks this device, '' when it does not.
+
+    The collector marks ABSENT on a switch without clagctl and OK when
+    clagctl answered, also with "clagd is not running": neither is a failure.
+    ERROR is clagctl that returned nothing in its time. Without this the
+    report came out current, with no pair and no word about that switch.
+    """
+    if _mapping(snapshot.get("coverage")).get("MLAG") == "ERROR":
+        return "MLAG state not collected (clagctl returned nothing)"
+    return ""
+
+
 def process_evpn_mh_data_files(
     data_dir: str = "monitor-results/evpn-mh-data",
 ) -> bool:
@@ -1171,6 +1184,10 @@ def process_evpn_mh_data_files(
             esi_failed or snapshot.get("local_count", 0) > 0
         ):
             coverage_failures[hostname] = ", ".join(snapshot["errors"][:3])
+        mlag_failure = mlag_coverage_failure(snapshot)
+        if mlag_failure:
+            coverage_failures[hostname] = ", ".join(
+                part for part in (coverage_failures.get(hostname), mlag_failure) if part)
         try:
             snapshot["config_interfaces"] = config_interfaces(
                 (configs_path / f"{hostname}.txt").read_text(

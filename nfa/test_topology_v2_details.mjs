@@ -66,6 +66,23 @@ test('two address families to one neighbour are one session', () => {
     assert.deepEqual(detail.routing.routes, { vrfs: 2, total: 40, bgp: 33, ecmp: 4 });
 });
 
+test('two unnumbered sessions to one spine are two sessions', () => {
+    // What the analyzer writes for spine-1(swp1) and spine-1(swp2): one
+    // neighbour name, two local ports. One link down is one session down.
+    const twoLinks = { bgp: { generated_at: 1000, rows: [
+        bgpRow('leaf-9', 'spine-1', { neighbor: 'spine-1(swp1) [IPv4 Unicast]', interface: 'swp1' }),
+        bgpRow('leaf-9', 'spine-1', { neighbor: 'spine-1(swp1) [L2VPN EVPN]', interface: 'swp1', address_family: 'L2VPN EVPN' }),
+        bgpRow('leaf-9', 'spine-1', { neighbor: 'spine-1(swp2) [IPv4 Unicast]', interface: 'swp2', state: 'IDLE', health: 'CRITICAL' }),
+    ] } };
+    const detail = D.device(D.index(sources(twoLinks)), 'leaf-9', {});
+    assert.deepEqual(detail.routing.sessions, { total: 2, established: 1, down: 1 });
+
+    // An export from before the interface column: the port is in the name.
+    const older = { bgp: { generated_at: 1000, rows: twoLinks.bgp.rows.map(({ interface: _port, ...row }) => row) } };
+    assert.deepEqual(D.device(D.index(sources(older)), 'leaf-9', {}).routing.sessions,
+        { total: 2, established: 1, down: 1 });
+});
+
 test('a device has the AS its neighbours see it with, when they agree', () => {
     const idx = D.index(sources());
     assert.equal(D.device(idx, 'leaf-1', {}).routing.asn, 65011);

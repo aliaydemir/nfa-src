@@ -67,6 +67,9 @@
     };
     // "ns-spine-01(swp41s0) [IPv4 Unicast]", "exit / external-fw-01(10.9.1.4)"
     const peerName = (neighbor) => text(neighbor).split('(')[0].split(' / ').pop().trim();
+    // "ns-spine-01(swp41s0) [IPv4 Unicast]" -> "swp41s0": the port of an
+    // unnumbered session, the address of a numbered one
+    const peerPort = (neighbor) => { const found = /\(([^)]*)\)/.exec(text(neighbor)); return found ? found[1].trim() : ''; };
 
     // One pass over the documents: what each of them says about each device.
     const index = (sources) => {
@@ -93,7 +96,11 @@
             const device = mark(row.device, 'bgp');
             if (!device) return;
             const bgp = device.bgp || (device.bgp = { sessions: new Map(), families: new Set() });
-            const key = text(row.vrf) + '|' + (text(row.neighbor_ip) || peerName(row.neighbor));
+            // Two unnumbered sessions to one spine are two sessions: the
+            // port tells them apart. The address families of one session
+            // share it and stay one.
+            const key = text(row.vrf) + '|' + (text(row.neighbor_ip) || peerName(row.neighbor))
+                + '|' + (text(row.interface) || peerPort(row.neighbor));
             const session = bgp.sessions.get(key) || { established: true, level: 'ok' };
             if (upper(row.state) !== 'ESTABLISHED') session.established = false;
             session.level = worse(session.level, levelOf(row.health) || 'ok');

@@ -204,6 +204,7 @@ def _interface_side(name: str, device: Mapping[str, Any]) -> Dict[str, Any]:
         proto_down = ", ".join(str(value) for value in proto_down)
     return {
         "present": bool(item),
+        "name": name,
         "clag_id": item.get("clagId", ""),
         "operstate": str(item.get("operstate") or ""),
         "status": str(item.get("status") or ""),
@@ -248,6 +249,45 @@ def _grade_interface(name: str, first: Mapping[str, Any], second: Optional[Mappi
     if len(rates) > 1:
         raise_to("warning", "LACP rate differs between the two switches")
     return severity, reasons
+
+
+def _paired_interfaces(first: Mapping[str, Any],
+                       second: Optional[Mapping[str, Any]]) -> List[Tuple[str, str]]:
+    """(name on the first switch, name on the second) of every MLAG interface.
+
+    clagd pairs two bonds by their MLAG id, whatever they are called: the id
+    decides, then the name. '' stands for the switch that has no such bond.
+    """
+    def interfaces(device: Optional[Mapping[str, Any]]) -> Mapping[str, Any]:
+        return _mapping(_mapping(_mapping(device).get("clag")).get("interfaces"))
+
+    def mlag_id(item: Any) -> str:
+        value = str(_mapping(item).get("clagId", "")).strip()
+        return "" if value in ("", "0", "None") else value
+
+    left, right = interfaces(first), interfaces(second)
+    by_id: Dict[str, List[str]] = {}
+    for name in right:
+        by_id.setdefault(mlag_id(right[name]), []).append(name)
+    pairs: List[Tuple[str, str]] = []
+    taken = set()
+    for name in left:
+        same_id = [other for other in by_id.get(mlag_id(left[name]), [])
+                   if other not in taken] if mlag_id(left[name]) else []
+        # One bond of that id on the other switch, else the bond of that name
+        if len(same_id) == 1:
+            partner = same_id[0]
+        elif name in right and name not in taken and not (
+                mlag_id(left[name]) and mlag_id(right[name])
+                and mlag_id(left[name]) != mlag_id(right[name])):
+            partner = name
+        else:
+            partner = ""
+        if partner:
+            taken.add(partner)
+        pairs.append((name, partner))
+    pairs.extend(("", name) for name in right if name not in taken)
+    return sorted(pairs, key=lambda pair: (pair[0] or pair[1]).lower())
 
 
 def correlate(devices: Mapping[str, Mapping[str, Any]]) -> List[Dict[str, Any]]:
@@ -317,14 +357,16 @@ def correlate(devices: Mapping[str, Mapping[str, Any]]) -> List[Dict[str, Any]]:
         if len(peer_rates) > 1:
             raise_to("warning", "LACP rate of the peerlink differs between the two switches")
 
-        names = sorted({
-            name for side in both
-            for name in _mapping(_mapping(devices[side["hostname"]].get("clag")).get("interfaces"))
-        }, key=str.lower)
         interfaces = []
-        for name in names:
-            left = _interface_side(name, devices[first["hostname"]])
-            right = _interface_side(name, devices[second["hostname"]]) if second else None
+        for left_name, right_name in _paired_interfaces(
+                devices[first["hostname"]], devices[second["hostname"]] if second else None):
+            # '' is no interface of a switch: that side is not configured
+            left = _interface_side(left_name, devices[first["hostname"]])
+            right = _interface_side(right_name, devices[second["hostname"]]) if second else None
+            # The two bonds of one MLAG interface may be named differently
+            name = (f"{left_name} / {right_name}"
+                    if left_name and right_name and left_name != right_name
+                    else left_name or right_name)
             level, why = _grade_interface(name, left, right)
             interfaces.append({"name": name, "severity": level, "reasons": why,
                                "sides": [left, right] if right else [left]})
@@ -521,14 +563,41 @@ function setMlagStatus(value){{
 function openMlagRules(){{document.getElementById('mlagRules').classList.add('show');}}
 function closeMlagRules(){{document.getElementById('mlagRules').classList.remove('show');}}
 document.getElementById('mlagRules').addEventListener('click',e=>{{if(e.target.id==='mlagRules')closeMlagRules();}});
+// The pairs the table shows: not hidden by a status card, by a column
+// filter or by the lifecycle scope of the page.
+function mlagShown(){{
+  const rows=Array.from(document.querySelectorAll('#mlag-body tr.mlag-row'));
+  return rows.filter(r=>r.style.display!=='none'&&!r.classList.contains('tf-hidden')&&!r.classList.contains('nfa-lifecycle-hidden'))
+    .map(r=>MLAG_ROWS[Number(r.dataset.mlag)]).filter(Boolean);
+}}
+// A lifecycle scope hides the pairs outside it: the cards count what is left.
+// A status card is a filter of the table and leaves the cards as they are.
+function recountMlagCards(){{
+  const all=Array.from(document.querySelectorAll('#mlag-body tr.mlag-row'));
+  const scoped=all.some(r=>r.getAttribute('data-lifecycle-scoped-row')==='1');
+  const rows=(scoped?all.filter(r=>r.getAttribute('data-lifecycle-scoped-row')==='1'&&!r.classList.contains('nfa-lifecycle-hidden')):all)
+    .map(r=>MLAG_ROWS[Number(r.dataset.mlag)]).filter(Boolean);
+  const interfaces=rows.flatMap(row=>row.interfaces);
+  const set=(id,n)=>{{const el=document.getElementById(id);if(el&&el.textContent!==String(n))el.textContent=n;}};
+  set('mlag-pairs',rows.length);
+  ['healthy','warning','critical'].forEach(level=>set('mlag-'+level,rows.filter(row=>row.severity===level).length));
+  set('mlag-interfaces',interfaces.length);
+  set('mlag-single',interfaces.filter(i=>i.sides.some(s=>String(s.status||'').toLowerCase()==='single')).length);
+}}
+{{
+  const mlagBody=document.getElementById('mlag-body');
+  if(mlagBody&&window.MutationObserver){{
+    new MutationObserver(recountMlagCards).observe(mlagBody,{{subtree:true,attributes:true,attributeFilter:['class','data-lifecycle-scoped-row']}});
+  }}
+}}
 function downloadMlagCSV(){{
   const lines=[['Device','Role','Peer Device','Peer Alive','Backup','Backup Active','System MAC','MLAG Interface','ID','Connection','LACP','LACP Rate','Partner Rate','Members Up','Members','Bond Downs','Link Failures','Status']];
-  MLAG_ROWS.forEach(row=>row.sides.forEach((side,n)=>{{
+  mlagShown().forEach(row=>row.sides.forEach((side,n)=>{{
     const other=row.sides[1-n]||{{}};
     const base=[side.hostname,side.role,other.hostname||'',side.peer_alive?'yes':'no',side.backup_ip,side.backup_active?'yes':'no',side.sys_mac];
     const line=(name,id,connection,b,status)=>lines.push(base.concat([name,id,connection,b.lacp||'',b.lacp_rate||'',b.partner_rate||'',b.members_up??'',(b.members||[]).length,b.downs??'',b.link_failures??'',status]));
     line(side.peerlink.name||'','','peerlink',side.peerlink,row.severity);
-    row.interfaces.forEach(i=>{{const s=i.sides[n];if(s&&s.present)line(i.name,s.clag_id,s.status,s.bond||{{}},i.severity);}});
+    row.interfaces.forEach(i=>{{const s=i.sides[n];if(s&&s.present)line(s.name||i.name,s.clag_id,s.status,s.bond||{{}},i.severity);}});
   }}));
   const csv=lines.map(line=>line.map(v=>`"${{String(v??'').replace(/"/g,'""')}}"`).join(',')).join('\\n');
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{{type:'text/csv'}}));a.download='mlag-analysis.csv';a.click();URL.revokeObjectURL(a.href);

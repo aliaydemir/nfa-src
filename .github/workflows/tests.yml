@@ -1,0 +1,48 @@
+# Runs the suites of the Makefile on every push to main and on pull requests.
+#
+# Ubuntu 22.04 with Python 3.10 is where a native installation runs. The two
+# legs differ in ruamel.yaml only: the current release, and the one that
+# distribution ships (see the Makefile for why both matter).
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: make ${{ matrix.leg }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [test, test-ruamel-distro]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install the test dependencies
+        run: python3 -m pip install --quiet --disable-pip-version-check pytest pyyaml requests jinja2 ruamel.yaml
+      - name: make ${{ matrix.leg }}
+        run: |
+          set -o pipefail
+          make ${{ matrix.leg }} 2>&1 | tee make.log
+      # The log of a run needs a login; an annotation does not.
+      - name: Name what failed
+        if: failure()
+        run: |
+          grep -E '^(FAILED|ERROR|SUBFAILED) |^✖ |bash -n failed' make.log | sort -u | head -10 |
+            while IFS= read -r line; do echo "::error::${line}"; done

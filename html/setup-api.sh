@@ -624,19 +624,47 @@ def cleanup_uploaded_tarball(path):
     except OSError:
         return False
 
-PENDING_UPLOAD_MARKER = '/tmp/nfa-upload-src.pending'
+# One marker per kind of job. The NFA update and the NetAgent install have a
+# slot and a log each: with one marker for both, the 'done' poll of an update
+# that ended long ago deleted the archive a NetAgent install had just been
+# handed.
+PENDING_UPLOAD_MARKERS = {
+    'update': '/tmp/nfa-upload-src.pending',
+    'netagent': '/tmp/nfa-upload-src.netagent.pending',
+}
 
-def record_pending_upload(path):
-    """Remember an upload buffer so it can be deleted once the offline update
-    finishes. The runner executes as the service user and cannot unlink this
-    www-data-owned file from sticky /tmp, so the CGI principal cleans it up on
-    the update-log 'done' poll instead of leaking it until the 24h sweeper."""
+def _recorded_pending_upload(kind):
+    """The upload buffer the marker of this kind of job names, or ''."""
+    try:
+        descriptor = os.open(PENDING_UPLOAD_MARKERS[kind],
+                             os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+    except OSError:
+        return ''
+    try:
+        marker = os.fstat(descriptor)
+        if not stat.S_ISREG(marker.st_mode) or marker.st_uid != os.geteuid():
+            return ''
+        return os.read(descriptor, 4096).decode('ascii', 'replace').strip()
+    finally:
+        os.close(descriptor)
+
+def record_pending_upload(path, kind='update'):
+    """Remember an upload buffer so it can be deleted once the job of this
+    kind finishes. The runner executes as the service user and cannot unlink
+    this www-data-owned file from sticky /tmp, so the CGI principal cleans it
+    up on the 'done' poll of that job's log instead of leaking it until the
+    24h sweeper."""
     if not isinstance(path, str) or not re.fullmatch(
             r'/tmp/nfa-upload-src\.[A-Za-z0-9]{6}\.tar\.gz', path):
         return
+    # A job of this kind has just been started, so the one before it has
+    # ended: its buffer, if no poll took it away, goes now.
+    previous = _recorded_pending_upload(kind)
+    if previous and previous != path:
+        cleanup_uploaded_tarball(previous)
     try:
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0)
-        descriptor = os.open(PENDING_UPLOAD_MARKER, flags, 0o600)
+        descriptor = os.open(PENDING_UPLOAD_MARKERS[kind], flags, 0o600)
         try:
             os.write(descriptor, path.encode('ascii'))
         finally:
@@ -644,22 +672,14 @@ def record_pending_upload(path):
     except OSError:
         pass
 
-def cleanup_pending_upload():
-    """Delete the upload buffer recorded at launch, after the update completed."""
-    try:
-        descriptor = os.open(PENDING_UPLOAD_MARKER, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
-    except OSError:
+def cleanup_pending_upload(kind='update'):
+    """Delete the upload buffer recorded at launch, after that job completed."""
+    recorded = _recorded_pending_upload(kind)
+    if not recorded:
         return
-    try:
-        marker = os.fstat(descriptor)
-        if not stat.S_ISREG(marker.st_mode) or marker.st_uid != os.geteuid():
-            return
-        recorded = os.read(descriptor, 4096).decode('ascii', 'replace').strip()
-    finally:
-        os.close(descriptor)
     cleanup_uploaded_tarball(recorded)
     try:
-        os.unlink(PENDING_UPLOAD_MARKER)
+        os.unlink(PENDING_UPLOAD_MARKERS[kind])
     except OSError:
         pass
 
@@ -1151,11 +1171,12 @@ def background_job_status(state_dir, kind, raw_done, log_job_id):
             'stale_reservation': decision['stale_reservation'], 'done': done}
 
 def active_setup_job_names():
-    """Return active collector/update jobs that must not race an uninstall."""
+    """Return active collector/update/NetAgent jobs that must not race an uninstall."""
     state_dir = os.path.join(os.path.expanduser('~' + nfa_user), '.nfa-state')
     jobs = (
         ('run', os.path.join(nfa_dir, '.run.log')),
         ('update', os.path.join(state_dir, 'update.log')),
+        ('netagent', os.path.join(state_dir, 'netagent.log')),
     )
     active = []
     for kind, log_path in jobs:
@@ -2267,11 +2288,54 @@ def netagent_process_alive():
 def netagent_directory():
     return os.path.join(os.path.expanduser('~' + nfa_user), 'netagent')
 
+def netagent_foreign_unit():
+    """The program netagent.service starts when that is not the NetAgent of
+    this page ('' otherwise): a NetAgent installed somewhere else, which an
+    install here would not update and a removal here would take away."""
+    if netagent_in_container() or not os.access(NETAGENT_UNIT, os.R_OK):
+        return ''
+    try:
+        if web_root not in sys.path:
+            sys.path.insert(0, web_root)
+        import netagent_setup
+        if netagent_setup.unit_runs(NETAGENT_UNIT, netagent_directory()):
+            return ''
+        return (netagent_setup.unit_executable(NETAGENT_UNIT) or 'another program')[:300]
+    except Exception:
+        return ''
+
+def netagent_foreign_error(program):
+    return ('netagent.service runs ' + program + ', not ' + netagent_directory() + '/netagent. '
+            'That NetAgent was not installed from this page: update or remove it where it is '
+            'installed. Nothing was changed.')
+
+def netagent_port():
+    """The port NetAgent's web UI listens on: NETAGENT_WEB_PORT of the
+    netagent.conf it loads, 8787 when that sets none. Only that line is read."""
+    home = os.path.expanduser('~' + nfa_user)
+    try:
+        found = _as_service(
+            ['/usr/bin/bash', '-c',
+             'for f in "$@"; do [ -f "$f" ] || continue; '
+             'grep -E "^[[:space:]]*(export[[:space:]]+)?NETAGENT_WEB_PORT[[:space:]]*=" "$f" | tail -n 1; '
+             'break; done',
+             '--', '/etc/netagent/netagent.conf', os.path.join(home, '.netagent', 'netagent.conf')],
+            timeout=10)
+        value = (found.stdout or '').partition('=')[2].strip().strip('\'"')
+        if re.fullmatch(r'[0-9]{1,5}', value) and 0 < int(value) < 65536:
+            return int(value)
+    except Exception:
+        pass
+    return 8787
+
 def netagent_state():
     """What is installed and whether the service runs; never raises."""
     directory = netagent_directory()
     state = {'directory': directory, 'installed': False, 'version': '', 'service': 'unknown',
-             'unit': os.path.exists(NETAGENT_UNIT), 'port': 8787, 'checkout': False}
+             'unit': os.path.exists(NETAGENT_UNIT), 'port': netagent_port(), 'checkout': False}
+    foreign = netagent_foreign_unit()
+    if foreign:
+        state['foreign'] = foreign
     try:
         probe = _as_service(['/usr/bin/bash', '-c',
                              'cd "$1" 2>/dev/null && [ -f netagent ] && [ -f netagent_part2.py ] || exit 3; '
@@ -2332,6 +2396,11 @@ if action == 'netagent-install':
     if not re.fullmatch(r'/tmp/nfa-upload-src\.[A-Za-z0-9]{6}\.tar\.gz', archive):
         print(json.dumps({'success': False, 'error': 'Upload the NetAgent archive first.'}))
         sys.exit(0)
+    foreign = netagent_foreign_unit()
+    if foreign:
+        cleanup_uploaded_tarball(archive)
+        print(json.dumps({'success': False, 'error': netagent_foreign_error(foreign)}))
+        sys.exit(0)
     home_dir = os.path.expanduser('~' + nfa_user)
     state_dir = os.path.join(home_dir, '.nfa-state')
     try:
@@ -2387,7 +2456,7 @@ if action == 'netagent-install':
             launcher_rc = None
         if launcher_rc not in (None, 0):
             raise RuntimeError('The install could not be started')
-        record_pending_upload(archive)
+        record_pending_upload(archive, 'netagent')
         print(json.dumps({'success': True, 'message': 'NetAgent install started', 'job_id': job_id}))
     except Exception as exc:
         release_background_job(state_dir, 'netagent', job_id)
@@ -2409,7 +2478,7 @@ if action == 'netagent-log':
     display, raw_done, exit_code, ok, log_job_id = parse_completion_log(content)
     status = background_job_status(state_dir, 'netagent', raw_done, log_job_id)
     if status['done'] and not status['running']:
-        cleanup_pending_upload()
+        cleanup_pending_upload('netagent')
     print(json.dumps({'success': True, 'done': status['done'], 'ok': ok and status['done'],
                       'running': status['running'], 'job_id': status['job_id'],
                       'exit_code': exit_code if status['done'] else None, 'log': display}))
@@ -2445,6 +2514,10 @@ if action == 'netagent-uninstall':
         print(json.dumps(dict(netagent_state(), success=True, docker=False,
                               message='NetAgent was stopped and is not started again. Its files in '
                                       + netagent_directory() + ' were kept.')))
+        sys.exit(0)
+    foreign = netagent_foreign_unit()
+    if foreign:
+        print(json.dumps({'success': False, 'error': netagent_foreign_error(foreign)}))
         sys.exit(0)
     try:
         removed = _as_service(['/usr/bin/bash', '-c',

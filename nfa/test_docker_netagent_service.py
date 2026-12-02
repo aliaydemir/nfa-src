@@ -9,6 +9,7 @@ the real service script and the real job against a stand-in NetAgent.
 
 import io
 import os
+import re
 import shutil
 import signal
 import stat
@@ -47,7 +48,11 @@ elif "--no-tty" in sys.argv:
     with open(os.path.join(here, "starts"), "a") as record:
         record.write("%s %d %s %s %s\n" % (version, os.getpid(), os.environ.get("NETAGENT_DAEMON_ALIGN"),
                                          os.environ.get("NETAGENT_BATCH_SIZE"), os.environ.get("NOT_THIS")))
-    print("  Login:      admin / bootstrap", file=sys.stderr, flush=True)
+    # A test leaves these files to say when the first line comes, or that none does.
+    late = os.path.join(here, "first-line-after")
+    time.sleep(float(open(late).read()) if os.path.exists(late) else 0)
+    if not os.path.exists(os.path.join(here, "silent")):
+        print("  Login:      admin / bootstrap", file=sys.stderr, flush=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     crash = os.path.join(here, "crash-once")
     if os.path.exists(crash):
@@ -175,6 +180,33 @@ class ServiceTests(ContainerCase):
         self.assertFalse((self.directory / ".nfa-service" / "restart").exists())
         # Its settings directory is a link into the volume.
         self.assertEqual(os.readlink(self.config), str(self.directory / ".etc"))
+
+    def test_a_first_line_that_comes_late_is_waited_for(self):
+        # Longer than the pause between two looks at the log.
+        (self.directory / "first-line-after").write_text("1.5")
+        code, log = self.install("1.3.0")
+        self.assertEqual(code, 0, log)
+        self.assertRegex(log, r"--- NetAgent is running \(pid \d+\); what it printed at its start: ---\n"
+                              r"  Login:      admin / bootstrap\n__NFA_DONE__:0\n$")
+
+    def test_only_what_the_new_netagent_printed_is_shown(self):
+        self.install("1.3.0")
+        with open(self.log, "a") as service_log:
+            service_log.write("a line of the NetAgent that ran before\n")
+        code, log = self.install("1.4.0")
+        self.assertEqual(code, 0, log)
+        self.assertNotIn("a line of the NetAgent that ran before", log)
+        self.assertEqual(log.count("  Login:      admin / bootstrap"), 1)
+        self.assertEqual(self.log.read_text().count("=== NetAgent start "), 2)
+
+    def test_a_netagent_that_prints_nothing_is_reported_as_running(self):
+        (self.directory / "silent").write_text("")
+        self.env["NETAGENT_SAID_ATTEMPTS"] = "3"
+        code, log = self.install("1.3.0")
+        self.assertEqual(code, 0, log)
+        self.assertRegex(log, r"--- NetAgent is running \(pid \d+\); it has printed nothing yet, see %s ---"
+                              % re.escape(str(self.log)))
+        self.assertNotIn("what it printed at its start", log)
 
     def test_upgrade_ends_the_running_netagent_and_the_new_one_starts_at_once(self):
         self.install("1.3.0")

@@ -89,6 +89,9 @@ start_netagent() {
         arguments=(--no-tty)
     fi
     rotate_log || return 1
+    # A line of its own before every start: what follows it in the log is
+    # what this NetAgent printed, which Setup shows after an install.
+    printf '=== NetAgent start %s ===\n' "$(date '+%Y-%m-%d %H:%M:%S')" >> "$NETAGENT_LOG_FILE"
     (
         cd "$NETAGENT_DIR" || exit 126
         exec setpriv --reuid="$NETAGENT_USER" --regid="$NETAGENT_USER" --init-groups -- \

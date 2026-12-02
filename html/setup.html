@@ -2519,6 +2519,7 @@ async function saveSchedules() {
 /* ---- Add-on: NetAgent (installed from its archive; state of its service) ---- */
 let naBusy = false;       // an upload or an install is under way
 let naCheckout = false;   // the installed NetAgent is a git checkout: no upload over it
+let naForeign = '';       // what netagent.service runs when that is another NetAgent
 let naPollTimer = null;
 
 async function naPost(body) {
@@ -2541,7 +2542,8 @@ function naShow(d) {
     // volume to keep it and a way to its port.
     const container = document.getElementById('na-container');
     if (d.container) {
-        container.textContent = 'In a container NetAgent is started by the container itself. Its web UI answers on port 8787, which has to be published (-p 8787:8787) unless the container is on the network of the host. '
+        const naPort = d.port || 8787;
+        container.textContent = 'In a container NetAgent is started by the container itself. Its web UI answers on port ' + naPort + ' of the container, which has to be published (-p ' + naPort + ':' + naPort + ') unless the container is on the network of the host; published on another host port, it is that port to open. '
             + (d.volume
                 ? 'It is kept in the volume on ' + (d.directory || '') + '.'
                 : 'No volume is mounted on ' + (d.directory || '') + ': NetAgent, its reports and its settings are lost when the container is created again. See NetAgent in DOCKER.md.');
@@ -2554,10 +2556,14 @@ function naShow(d) {
             + (d.checkout ? ' (git checkout)' : '')
         : 'no';
     // A checkout is updated by git; an archive copied over it would get in the way of that.
-    naCheckout = !!d.checkout;
+    // A service that runs NetAgent from somewhere else is not this page's to change either.
+    naForeign = typeof d.foreign === 'string' && d.foreign ? d.foreign : '';
+    naCheckout = !!d.checkout || !!naForeign;
     document.getElementById('na-install-btn').disabled = naCheckout;
     document.getElementById('na-file').disabled = naCheckout;
-    if (naCheckout) setStatus('na-status', 'This NetAgent is a git checkout: update it with NetAgent itself (Update in its web UI, or ./netagent --update). An archive is for a NetAgent that was installed from one.', 'info');
+    document.getElementById('na-remove-btn').disabled = !!naForeign;
+    if (naForeign) setStatus('na-status', 'netagent.service runs ' + naForeign + ', not ' + (d.directory || '') + '/netagent: that NetAgent was not installed from this page. Update or remove it where it is installed.', 'info');
+    if (d.checkout && !naForeign) setStatus('na-status', 'This NetAgent is a git checkout: update it with NetAgent itself (Update in its web UI, or ./netagent --update). An archive is for a NetAgent that was installed from one.', 'info');
     document.getElementById('na-service').textContent = d.unit ? (d.service || 'unknown') : 'not installed';
     const link = document.getElementById('na-link');
     const nolink = document.getElementById('na-nolink');
@@ -2587,7 +2593,8 @@ function naSetBusy(busy) {
     naBusy = busy;
     ['na-install-btn', 'na-refresh-btn', 'na-remove-btn', 'na-file'].forEach(function (id) {
         const el = document.getElementById(id);
-        if (el) el.disabled = busy || (naCheckout && (id === 'na-install-btn' || id === 'na-file'));
+        if (el) el.disabled = busy || (naCheckout && (id === 'na-install-btn' || id === 'na-file'))
+            || (!!naForeign && id === 'na-remove-btn');
     });
 }
 

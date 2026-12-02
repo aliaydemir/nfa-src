@@ -98,7 +98,7 @@ test('in a container the step installs, and says what NetAgent needs from outsid
     assert.equal(kept.element('na-body').style.display, '');
     assert.equal(kept.element('na-container').style.display, 'block');
     assert.equal(kept.element('na-container').className, 'note');
-    assert.match(kept.text('na-container'), /has to be published \(-p 8787:8787\) unless the container is on the network of the host\. It is kept in the volume on \/home\/nfa\/netagent\.$/);
+    assert.match(kept.text('na-container'), /answers on port 8787 of the container, which has to be published \(-p 8787:8787\) unless the container is on the network of the host; published on another host port, it is that port to open\. It is kept in the volume on \/home\/nfa\/netagent\.$/);
     // What is true of a host with systemd is not shown here.
     assert.equal(kept.element('na-native-note').style.display, 'none');
     assert.equal(kept.text('na-service'), 'active');
@@ -108,6 +108,34 @@ test('in a container the step installs, and says what NetAgent needs from outsid
     await lost.context.loadNetAgent();
     assert.equal(lost.element('na-container').className, 'note danger-note');
     assert.match(lost.text('na-container'), /No volume is mounted on \/home\/nfa\/netagent: NetAgent, its reports and its settings are lost when the container is created again\. See NetAgent in DOCKER\.md\.$/);
+});
+
+test('the link and the container note use the port NetAgent is set to', async () => {
+    const h = harness({ replies: [{ ...installed, port: 9441 }] });
+    await h.context.loadNetAgent();
+    assert.equal(h.element('na-link').href, 'http://nfa.example:9441/');
+    const c = harness({ replies: [{ ...installed, container: true, volume: true, port: 9441 }] });
+    await c.context.loadNetAgent();
+    assert.match(c.text('na-container'), /answers on port 9441 of the container, which has to be published \(-p 9441:9441\)/);
+    assert.equal(c.element('na-link').href, 'http://nfa.example:9441/');
+});
+
+test('a service that runs another NetAgent is shown and left alone', async () => {
+    const h = harness({ replies: [{ ...installed, installed: false, version: '', foreign: '/opt/other/netagent' }] });
+    await h.context.loadNetAgent();
+    assert.equal(h.element('na-install-btn').disabled, true);
+    assert.equal(h.element('na-file').disabled, true);
+    assert.equal(h.element('na-remove-btn').disabled, true);
+    assert.deepEqual(h.status(), { message: 'netagent.service runs /opt/other/netagent, not /home/nfa/netagent/netagent: that NetAgent was not installed from this page. Update or remove it where it is installed.', kind: 'info' });
+    // A refresh that ends leaves the buttons as they are.
+    h.context.naSetBusy(false);
+    assert.equal(h.element('na-install-btn').disabled, true);
+    assert.equal(h.element('na-remove-btn').disabled, true);
+
+    const own = harness({ replies: [installed] });
+    await own.context.loadNetAgent();
+    assert.equal(own.element('na-install-btn').disabled, false);
+    assert.equal(own.element('na-remove-btn').disabled, false);
 });
 
 test('on a host the container note is hidden and the systemd note shown', async () => {

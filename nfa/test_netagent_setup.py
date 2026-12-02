@@ -43,7 +43,8 @@ if "--version" in sys.argv:
     print("netagent __VERSION__")
 elif "--install" in sys.argv:
     print("\x1b[36m  Installing netagent service\x1b[0m")
-    open(os.environ["STAND_IN_UNIT"], "w").write("[Service]\n")
+    open(os.environ["STAND_IN_UNIT"], "w").write(
+        "[Service]\nExecStart=%s --no-tty\n" % os.path.join(here, "netagent"))
     print("    Login:  admin / bootstrap")
     sys.exit(int(os.environ.get("STAND_IN_INSTALL_RC", "0")))
 '''
@@ -251,6 +252,130 @@ class InstallJobTests(Scratch):
         self.assertTrue(log.endswith("(exit 3) ---\n__NFA_DONE__:3\n"))
         self.assert_slot_released()
 
+    def installed_version(self):
+        answer = subprocess.run([sys.executable, str(self.destination / "netagent"), "--version"],
+                                capture_output=True, text=True, timeout=60)
+        return answer.returncode, answer.stdout.strip().splitlines()[-1:]
+
+    def leftovers(self):
+        return sorted(path.name for path in self.destination.iterdir()
+                      if path.name.startswith((".nfa-new.", ".nfa-old.")))
+
+    @unittest.skipUnless(shutil.which("flock"), "the job releases its slot with flock")
+    def test_a_copy_that_fails_half_way_leaves_the_installed_version(self):
+        self.run_job(archive(self.root / "a.tar.gz", "1.3.0"))
+        (self.destination / "reports").mkdir()
+        (self.destination / "reports" / "findings.json").write_text("{}")
+        # One file of the new version arrives, then the copy fails.
+        self.stand_in("cp", 'src="${@: -2:1}"; dst="${@: -1}"\n'
+                            '/bin/cp -a "$src/netagent" "$dst"\nexit 1\n')
+        code, log = self.run_job(archive(self.root / "b.tar.gz", "1.4.0"))
+        self.assertEqual(code, 1, log)
+        self.assertIn("ERROR: could not copy NetAgent into %s; what was installed there was "
+                      "not touched" % self.destination, log)
+        self.assertEqual(self.installed_version(), (0, ["netagent 1.3.0"]))
+        self.assertEqual((self.destination / "web" / "app.html").read_text(), "<html>app 1.3.0</html>")
+        self.assertEqual((self.destination / "reports" / "findings.json").read_text(), "{}")
+        self.assertEqual(self.leftovers(), [])
+        # The service that runs the installed version was not restarted.
+        self.assertEqual(self.sudo_calls(), [])
+        self.assert_slot_released()
+
+    @unittest.skipUnless(shutil.which("flock"), "the job releases its slot with flock")
+    def test_a_file_that_cannot_be_put_in_place_takes_the_others_back(self):
+        self.run_job(archive(self.root / "a.tar.gz", "1.3.0"))
+        self.stand_in("mv", 'case "$2" in */.nfa-new.*/web) exit 1 ;; esac\nexec /bin/mv "$@"\n')
+        code, log = self.run_job(archive(self.root / "b.tar.gz", "1.4.0"))
+        self.assertEqual(code, 1, log)
+        self.assertIn("(web); what was installed there was put back", log)
+        self.assertEqual(self.installed_version(), (0, ["netagent 1.3.0"]))
+        self.assertEqual((self.destination / "web" / "app.html").read_text(), "<html>app 1.3.0</html>")
+        self.assertEqual((self.destination / "netagent_part2.py").read_text(), "part of 1.3.0\n")
+        self.assertEqual(self.leftovers(), [])
+        self.assertEqual(self.sudo_calls(), [])
+        self.assert_slot_released()
+
+    @unittest.skipUnless(shutil.which("flock"), "the job releases its slot with flock")
+    def test_an_upgrade_replaces_the_pages_and_never_the_reports(self):
+        self.run_job(archive(self.root / "a.tar.gz", "1.3.0"))
+        (self.destination / "web" / "gone.html").write_text("a page 1.4.0 no longer has")
+        (self.destination / "reports").mkdir()
+        (self.destination / "reports" / "findings.json").write_text("{}")
+        report = tarfile.TarInfo("reports/findings.json")
+        report.size = 0
+        code, log = self.run_job(archive(self.root / "b.tar.gz", "1.4.0", extra=[report]))
+        self.assertEqual(code, 0, log)
+        self.assertEqual(self.installed_version(), (0, ["netagent 1.4.0"]))
+        self.assertFalse((self.destination / "web" / "gone.html").exists())
+        self.assertEqual((self.destination / "reports" / "findings.json").read_text(), "{}")
+        self.assertEqual(self.leftovers(), [])
+        self.assert_slot_released()
+
+    @unittest.skipUnless(shutil.which("flock"), "the job releases its slot with flock")
+    def test_a_service_that_runs_another_netagent_is_left_alone(self):
+        self.unit.write_text("[Unit]\nDescription=netagent\n[Service]\nUser=other\n"
+                             "ExecStart=/opt/other/netagent --no-tty\n")
+        code, log = self.run_job(archive(self.root / "a.tar.gz", "1.4.0"))
+        self.assertEqual(code, 1, log)
+        self.assertIn("ERROR: netagent.service runs /opt/other/netagent, not %s/netagent. "
+                      "That NetAgent was not installed from this page" % self.destination, log)
+        self.assertIn("nothing was changed.", log)
+        self.assertFalse(self.destination.exists())
+        self.assertEqual(self.sudo_calls(), [])
+        self.assertEqual(self.unit.read_text().count("/opt/other/netagent"), 1)
+        self.assert_slot_released()
+
+    @unittest.skipUnless(shutil.which("flock"), "the job releases its slot with flock")
+    def test_a_service_that_does_not_come_up_is_the_result_of_the_job(self):
+        self.run_job(archive(self.root / "a.tar.gz", "1.3.0"))
+        self.stand_in("systemctl", 'echo activating\n')
+        code, log = self.run_job(archive(self.root / "b.tar.gz", "1.4.0"),
+                                 NETAGENT_START_ATTEMPTS="2", NETAGENT_START_PAUSE="0")
+        self.assertEqual(code, 1, log)
+        self.assertIn("ERROR: netagent.service did not come up with netagent 1.4.0", log)
+        self.assertTrue(log.endswith("--- netagent.service: activating (exit 1) ---\n__NFA_DONE__:1\n"))
+        self.assert_slot_released()
+
+
+class UnitProgramTests(Scratch):
+    def unit(self, text):
+        path = self.root / "netagent.service"
+        path.write_text(text)
+        return str(path)
+
+    def test_the_program_of_the_service_section_is_read(self):
+        cases = {
+            "[Service]\nExecStart=/home/nfa/netagent/netagent --no-tty\n": "/home/nfa/netagent/netagent",
+            "[Service]\nExecStart=-/usr/bin/python3 /srv/na/netagent --no-tty\n": "/srv/na/netagent",
+            "[Service]\nExecStart=\nExecStart=/opt/x/run.sh\n": "/opt/x/run.sh",
+            "[Unit]\nExecStart=/not/this\n[Service]\nUser=nfa\n": "",
+            "[Service]\nExecStart='unterminated\n": "",
+        }
+        for text, program in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(netagent_setup.unit_executable(self.unit(text)), program)
+        self.assertEqual(netagent_setup.unit_executable(str(self.root / "none.service")), "")
+
+    def test_a_unit_runs_the_netagent_of_a_directory_or_another(self):
+        home = self.root / "home" / "netagent"
+        home.mkdir(parents=True)
+        (self.root / "link").symlink_to(home)
+        mine = self.unit("[Service]\nExecStart=%s/netagent --no-tty\n" % (self.root / "link"))
+        self.assertTrue(netagent_setup.unit_runs(mine, str(home)))
+        self.assertFalse(netagent_setup.unit_runs(mine, str(self.root / "elsewhere")))
+        self.assertFalse(netagent_setup.unit_runs(self.unit("[Service]\nUser=nfa\n"), str(home)))
+
+    def test_the_job_asks_with_the_exit_status(self):
+        home = self.root / "netagent"
+        unit = self.unit("[Service]\nExecStart=%s/netagent --no-tty\n" % home)
+        helper = str(ROOT / "html" / "netagent_setup.py")
+        for directory, status in ((home, 0), (self.root / "other", 4)):
+            with self.subTest(directory=directory.name):
+                answer = subprocess.run([sys.executable, helper, "unit-runs", unit, str(directory)],
+                                        capture_output=True, text=True, timeout=60)
+                self.assertEqual(answer.returncode, status)
+                self.assertEqual(answer.stdout.strip(), "%s/netagent" % home)
+
 
 class JobScriptTests(unittest.TestCase):
     PATHS = dict(archive="/tmp/nfa-upload-src.abc123.tar.gz", log="/home/nfa/.nfa-state/netagent.log",
@@ -283,7 +408,7 @@ class BackendTests(unittest.TestCase):
         install = self.action("netagent-install")
         self.assertIn(r"re.fullmatch(r'/tmp/nfa-upload-src\.[A-Za-z0-9]{6}\.tar\.gz', archive)", install)
         self.assertIn("reserve_background_job(state_dir, 'netagent', log_path)", install)
-        self.assertIn("record_pending_upload(archive)", install)
+        self.assertIn("record_pending_upload(archive, 'netagent')", install)
         # Started the way an NFA update is: as the service user, in a unit of its own.
         self.assertIn("'if sudo systemd-run --no-block --collect '", install)
 
@@ -304,6 +429,125 @@ class BackendTests(unittest.TestCase):
         self.assertIn("'sudo -n systemctl disable --now netagent 2>&1; '", removal)
         self.assertNotIn("rm -rf", removal)
         self.assertIn("its settings in /etc/netagent were kept", removal)
+
+    def functions(self, *names, **given):
+        """The named top-level functions and constants of the CGI, executable."""
+        import re as _re
+        scope = {"os": os, "re": _re, "stat": stat, "sys": sys}
+        scope.update(given)
+        for name in names:
+            found = _re.search(r"^(?:def %s\(|%s = ).*?(?=^\S)" % (name, name), SETUP_API,
+                               _re.M | _re.S)
+            self.assertIsNotNone(found, name)
+            exec(found.group(0), scope)
+        return scope
+
+    def test_a_service_that_runs_another_netagent_is_neither_updated_nor_removed(self):
+        for name in ("netagent-install", "netagent-uninstall"):
+            with self.subTest(action=name):
+                text = self.action(name)
+                self.assertIn("foreign = netagent_foreign_unit()", text)
+                self.assertIn("'error': netagent_foreign_error(foreign)", text)
+        # Before the service is stopped, and before a job is reserved.
+        removal = self.action("netagent-uninstall")
+        self.assertLess(removal.index("netagent_foreign_unit()"),
+                        removal.index("systemctl disable --now netagent"))
+        install = self.action("netagent-install")
+        self.assertLess(install.index("netagent_foreign_unit()"),
+                        install.index("reserve_background_job("))
+
+    def test_the_state_names_the_program_of_a_service_that_is_not_this_pages(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            unit = os.path.join(scratch, "netagent.service")
+            mine = os.path.join(scratch, "home", "netagent")
+            scope = self.functions(
+                "netagent_foreign_unit", "netagent_foreign_error",
+                NETAGENT_UNIT=unit, web_root=str(ROOT / "html"),
+                netagent_in_container=lambda: False, netagent_directory=lambda: mine)
+            self.assertEqual(scope["netagent_foreign_unit"](), "")  # no unit at all
+            Path(unit).write_text("[Service]\nExecStart=%s/netagent --no-tty\n" % mine)
+            self.assertEqual(scope["netagent_foreign_unit"](), "")
+            Path(unit).write_text("[Service]\nExecStart=/opt/other/netagent --no-tty\n")
+            self.assertEqual(scope["netagent_foreign_unit"](), "/opt/other/netagent")
+            self.assertIn("netagent.service runs /opt/other/netagent, not %s/netagent." % mine,
+                          scope["netagent_foreign_error"]("/opt/other/netagent"))
+            scope["netagent_in_container"] = lambda: True
+            self.assertEqual(scope["netagent_foreign_unit"](), "")
+
+    def test_the_link_goes_to_the_port_netagent_is_set_to(self):
+        answers = {"": 8787, "NETAGENT_WEB_PORT=9441\n": 9441, 'export NETAGENT_WEB_PORT = "9441"\n': 9441,
+                   "NETAGENT_WEB_PORT=0\n": 8787, "NETAGENT_WEB_PORT=99999\n": 8787,
+                   "NETAGENT_WEB_PORT=http\n": 8787}
+        asked = []
+        for line, port in answers.items():
+            with self.subTest(line=line):
+                def as_service(argv, timeout=10, _line=line):
+                    asked.append(argv)
+                    return subprocess.CompletedProcess(argv, 0, stdout=_line, stderr="")
+                scope = self.functions("netagent_port", nfa_user="nobody", _as_service=as_service)
+                self.assertEqual(scope["netagent_port"](), port)
+        # Only that one line of the file NetAgent loads is read.
+        self.assertIn("NETAGENT_WEB_PORT[[:space:]]*=", asked[0][2])
+        self.assertEqual(asked[0][4], "/etc/netagent/netagent.conf")
+        self.assertIn("'port': netagent_port()", SETUP_API)
+
+    def test_each_kind_of_job_cleans_up_its_own_upload(self):
+        made = []
+        def upload():
+            descriptor, path = tempfile.mkstemp(prefix="nfa-upload-src.", suffix=".tar.gz", dir="/tmp")
+            os.close(descriptor)
+            # The CGI names its buffers with six characters.
+            short = "/tmp/nfa-upload-src.%s.tar.gz" % os.path.basename(path)[15:21].replace("_", "x")
+            os.rename(path, short)
+            made.append(short)
+            return short
+        with tempfile.TemporaryDirectory() as scratch:
+            scope = self.functions("cleanup_uploaded_tarball", "_recorded_pending_upload",
+                                   "record_pending_upload", "cleanup_pending_upload",
+                                   PENDING_UPLOAD_MARKERS={
+                                       "update": os.path.join(scratch, "update.pending"),
+                                       "netagent": os.path.join(scratch, "netagent.pending")})
+            try:
+                update, agent = upload(), upload()
+                scope["record_pending_upload"](update)
+                scope["record_pending_upload"](agent, "netagent")
+                # The log of the update that ended is opened again, twice.
+                scope["cleanup_pending_upload"]()
+                scope["cleanup_pending_upload"]()
+                self.assertFalse(os.path.exists(update))
+                self.assertTrue(os.path.exists(agent))
+                scope["cleanup_pending_upload"]("netagent")
+                self.assertFalse(os.path.exists(agent))
+                # A job that no poll cleaned up after: the next of its kind does.
+                first, second = upload(), upload()
+                scope["record_pending_upload"](first, "netagent")
+                scope["record_pending_upload"](second, "netagent")
+                self.assertFalse(os.path.exists(first))
+                self.assertTrue(os.path.exists(second))
+            finally:
+                for path in made:
+                    if os.path.exists(path):
+                        os.unlink(path)
+        self.assertIn("cleanup_pending_upload('netagent')", self.action("netagent-log"))
+        self.assertEqual(SETUP_API.count("'/tmp/nfa-upload-src.netagent.pending'"), 1)
+
+    def test_an_uninstall_waits_for_a_netagent_install(self):
+        start = SETUP_API.index("def active_setup_job_names():")
+        names = SETUP_API[start:SETUP_API.index("\ndef ", start + 1)]
+        self.assertIn("('netagent', os.path.join(state_dir, 'netagent.log')),", names)
+        sys.path.insert(0, str(ROOT / "nfa"))
+        try:
+            import uninstall_web
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as home:
+            state = Path(home) / ".nfa-state"
+            state.mkdir()
+            self.assertFalse(uninstall_web.setup_job_state_active(home))
+            (state / "netagent.active").mkdir()
+            self.assertTrue(uninstall_web.setup_job_state_active(home))
+            (state / "netagent.active").rmdir()
+            self.assertFalse(uninstall_web.setup_job_state_active(home))
 
     def test_the_web_server_may_run_these_as_the_service_user(self):
         # bash, tee, cat and mkdir are what the actions ask sudo for.

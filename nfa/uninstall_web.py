@@ -928,7 +928,8 @@ def setup_job_state_active(home: str) -> bool:
     state = os.path.join(home, ".nfa-state")
     if os.path.islink(state):
         raise GatewayError("NFA state directory is a symlink")
-    return any(os.path.lexists(os.path.join(state, name)) for name in ("run.active", "update.active"))
+    return any(os.path.lexists(os.path.join(state, name))
+               for name in ("run.active", "update.active", "netagent.active"))
 
 
 def cleanup_expired_tokens(now: int) -> None:

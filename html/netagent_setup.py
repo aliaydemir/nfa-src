@@ -11,11 +11,18 @@ installs it runs this file as the NFA service user:
 unpacks the archive into DIRECTORY, checks that the parts NetAgent needs are
 there, and prints the directory that holds them. Anything else ends with one
 line on stderr and status 1, and nothing of the archive is used.
+
+    python3 netagent_setup.py unit-runs UNIT DIRECTORY
+
+prints the program netagent.service starts and ends with status 0 when that
+is DIRECTORY/netagent, with status 4 when it is another one: a service that
+runs NetAgent from somewhere else was not installed here and is left alone.
 """
 
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import sys
 import tarfile
@@ -111,6 +118,41 @@ def stage(archive_path, destination):
     return find_source(destination)
 
 
+def unit_executable(unit_path):
+    """The program the ExecStart of a unit file starts; "" when it names none."""
+    try:
+        with open(unit_path, encoding="utf-8", errors="replace") as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        return ""
+    command, section = "", ""
+    for line in lines:
+        line = line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            section = line
+        elif section == "[Service]" and line.startswith("ExecStart="):
+            command = line[len("ExecStart="):].strip()  # an empty one resets it
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return ""
+    if not words:
+        return ""
+    words[0] = words[0].lstrip("-@:+!")
+    # NetAgent itself, also when the unit starts it through an interpreter
+    for word in words:
+        if os.path.basename(word) == "netagent":
+            return word
+    return words[0]
+
+
+def unit_runs(unit_path, directory):
+    """Whether the unit starts the NetAgent of `directory`."""
+    program = unit_executable(unit_path)
+    return bool(program) and os.path.realpath(program) == os.path.realpath(
+        os.path.join(directory, "netagent"))
+
+
 # The job Setup starts as the NFA service user. The first lines keep the
 # bookkeeping every Setup job keeps (see reserve_background_job in
 # setup-api.sh): who runs it, and that the slot is free again afterwards.
@@ -149,6 +191,15 @@ SERVICE_LOG="__SERVICE_LOG__"
     echo "ERROR: $DEST is a git checkout of NetAgent. Update it with NetAgent itself (./netagent --update, or Update in its web UI); nothing was changed."
     exit 1
   fi
+  # A service that runs NetAgent from somewhere else was not installed
+  # here: its restart would start the version it has, not the one copied.
+  if [ -z "$SUPERVISOR_PID" ] && [ -f "$UNIT" ]; then
+    RUNS="$(python3 "$HELPER" unit-runs "$UNIT" "$DEST")"
+    if [ $? -ne 0 ]; then
+      echo "ERROR: netagent.service runs ${RUNS:-another program}, not $DEST/netagent. That NetAgent was not installed from this page: update it where it is installed; nothing was changed."
+      exit 1
+    fi
+  fi
   STAGE="$(mktemp -d "$HOME/.nfa-netagent-src.XXXXXXXX")" || exit 12
   echo "--- checking and unpacking the archive ---"
   SRC="$(python3 "$HELPER" stage "$ARCHIVE" "$STAGE")" || exit 1
@@ -167,7 +218,50 @@ SERVICE_LOG="__SERVICE_LOG__"
   esac
   mkdir -p "$DEST" || { echo "ERROR: cannot create $DEST"; exit 12; }
   echo "--- copying into $DEST (reports/, .netagent/ and netagent.conf stay as they are) ---"
-  cp -a "$SRC"/. "$DEST"/ || { echo "ERROR: could not copy NetAgent into $DEST"; exit 1; }
+  # The new files are complete below $DEST before one installed file is
+  # touched, and each is then put in place by a rename: a copy that fails
+  # half-way leaves the installed version as it was, and one that does not
+  # start afterwards is taken back.
+  rm -rf -- "$DEST"/.nfa-new.* "$DEST"/.nfa-old.* 2>/dev/null
+  NEW="$DEST/.nfa-new.$$"
+  OLD="$DEST/.nfa-old.$$"
+  placed=()
+  put_back() {
+    local name
+    for name in "${placed[@]}"; do
+      rm -rf -- "$DEST/$name"
+      if [ -e "$OLD/$name" ] || [ -L "$OLD/$name" ]; then mv -- "$OLD/$name" "$DEST/$name"; fi
+    done
+    rm -rf -- "$NEW" "$OLD"
+  }
+  if ! mkdir "$NEW" "$OLD" || ! cp -a "$SRC"/. "$NEW"/; then
+    rm -rf -- "$NEW" "$OLD"
+    echo "ERROR: could not copy NetAgent into $DEST; what was installed there was not touched"
+    exit 1
+  fi
+  failed=""
+  while IFS= read -r -d '' entry; do
+    name="${entry##*/}"
+    case "$name" in
+      # What NetAgent and this page keep there is never the archive's.
+      reports|.netagent|netagent.conf|.nfa-service|.etc) continue ;;
+    esac
+    if [ -e "$DEST/$name" ] || [ -L "$DEST/$name" ]; then
+      mv -- "$DEST/$name" "$OLD/$name" || { failed="$name"; break; }
+    fi
+    placed+=("$name")
+    mv -- "$entry" "$DEST/$name" || { failed="$name"; break; }
+  done < <(find "$NEW" -mindepth 1 -maxdepth 1 -print0)
+  if [ -z "$failed" ]; then
+    INSTALLED="$(cd "$DEST" && NO_COLOR=1 python3 ./netagent --version 2>&1 | tail -n 1)"
+    [ "$INSTALLED" = "$VERSION" ] || failed="netagent --version"
+  fi
+  if [ -n "$failed" ]; then
+    put_back
+    echo "ERROR: could not put NetAgent in place in $DEST ($failed); what was installed there was put back"
+    exit 1
+  fi
+  rm -rf -- "$NEW" "$OLD"
   cd "$DEST" || exit 12
   if [ -n "$SUPERVISOR_PID" ]; then
     # No systemd in a container: nfa-netagent-service runs NetAgent once it
@@ -184,9 +278,30 @@ SERVICE_LOG="__SERVICE_LOG__"
       if [ -n "$new" ] && [ "$new" != "$old" ] && kill -0 "$new" 2>/dev/null; then rc=0; break; fi
     done
     if [ "$rc" -eq 0 ]; then
-      echo "--- NetAgent is running (pid $new); what it printed at its start: ---"
-      sleep "${NETAGENT_START_PAUSE:-2}"
-      tail -n 40 "$SERVICE_LOG" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g'
+      # What it prints arrives after the process is there. The container
+      # writes a line of its own into the log before every start: wait, for
+      # a limited time, until something follows the last one.
+      marked() { grep -q '^=== NetAgent start ' "$SERVICE_LOG" 2>/dev/null; }
+      printed() { awk '/^=== NetAgent start /{mark=NR} END{exit !(mark && NR>mark)}' "$SERVICE_LOG" 2>/dev/null; }
+      said=unknown
+      if marked; then
+        said=no
+        for attempt in $(seq 1 "${NETAGENT_SAID_ATTEMPTS:-15}"); do
+          if printed; then said=yes; break; fi
+          sleep "${NETAGENT_START_PAUSE:-2}"
+        done
+      fi
+      if [ "$said" = no ]; then
+        echo "--- NetAgent is running (pid $new); it has printed nothing yet, see $SERVICE_LOG ---"
+      else
+        echo "--- NetAgent is running (pid $new); what it printed at its start: ---"
+        sleep "${NETAGENT_START_PAUSE:-2}"
+        if [ "$said" = yes ]; then
+          awk '/^=== NetAgent start /{n=0; next} {line[++n]=$0} END{for(i=1;i<=n;i++) print line[i]}' "$SERVICE_LOG" 2>/dev/null
+        else
+          cat "$SERVICE_LOG" 2>/dev/null
+        fi | tail -n 40 | sed 's/\x1b\[[0-9;]*m//g'
+      fi
     else
       echo "ERROR: the container did not start NetAgent; see $SERVICE_LOG"
     fi
@@ -196,6 +311,16 @@ SERVICE_LOG="__SERVICE_LOG__"
     echo "--- the service is installed already: restarting it ---"
     sudo -n systemctl restart netagent 2>&1
     rc=$?
+    if [ "$rc" -eq 0 ]; then
+      # A restart is accepted at once; the service that does not stay up
+      # is the result of this job.
+      rc=1
+      for attempt in $(seq 1 "${NETAGENT_START_ATTEMPTS:-10}"); do
+        if [ "$(systemctl is-active netagent 2>/dev/null)" = "active" ]; then rc=0; break; fi
+        sleep "${NETAGENT_START_PAUSE:-2}"
+      done
+      [ "$rc" -eq 0 ] || echo "ERROR: netagent.service did not come up with $VERSION; see: journalctl -u netagent"
+    fi
   else
     echo "--- ./netagent --install ---"
     NO_COLOR=1 ./netagent --install 2>&1 | sed 's/\x1b\[[0-9;]*m//g'
@@ -241,6 +366,9 @@ def render_install_script(*, archive, log, helper, destination, active, pid, job
 
 
 def main(argv):
+    if len(argv) == 4 and argv[1] == "unit-runs":
+        print(unit_executable(argv[2]))
+        return 0 if unit_runs(argv[2], argv[3]) else 4
     if len(argv) != 4 or argv[1] != "stage":
         print("usage: netagent_setup.py stage ARCHIVE DIRECTORY", file=sys.stderr)
         return 2

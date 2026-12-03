@@ -19,6 +19,8 @@
         nodeH: 26, charW: 6.7, padW: 34, minW: 74, maxW: 168, gapX: 10, lineGap: 14, wrap: 16,
         tierGap: 88, tierGapMax: 190, blockPad: 16, blockTop: 34, blockBottom: 16,
         podPad: 10, podGap: 24, blockGapX: 44, blockGapY: 40, margin: 20,
+        // Wide: devices on one line of a row, and how far its rows may stand apart.
+        wideWrap: 32, wideGapMax: 240,
     };
 
     const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
@@ -462,8 +464,13 @@
             }
             y += band.h + band.gapAfter;
         });
-        // Endpoints sit under (or over) the switches they are cabled to; the
-        // switches keep their name order, which is what people look for.
+        settle(slots, pos, adj, nodes);
+        return { w: innerW + 2 * G.blockPad, h: y + G.blockBottom, pos, label: block.label, pods: frames };
+    };
+
+    // Endpoints sit under (or over) the switches they are cabled to; the
+    // switches keep their name order, which is what people look for.
+    const settle = (slots, pos, adj, nodes) => {
         slots.forEach((slot) => {
             const movable = slot.list.filter((name) => nodes.get(name).endpoint);
             if (movable.length < 2) return;
@@ -484,19 +491,139 @@
             const places = slot.list.map((name) => pos.get(name));
             next.forEach((name, i) => pos.set(name, places[i]));
         });
-        return { w: innerW + 2 * G.blockPad, h: y + G.blockBottom, pos, label: block.label, pods: frames };
+    };
+
+    // The drawing for a window of any width. The fabrics stand side by side
+    // on one set of rows: counted from the bottom, a row holds the same kind
+    // of device in every fabric (the servers, the switches that serve them,
+    // the switches above those, ...), so the hierarchy reads across the whole
+    // drawing and a fabric with more layers rises above the others. The rows
+    // are spread over the height of the window, as far apart as it allows.
+    const layoutWide = (built, model, G, viewH) => {
+        const nodes = model.nodes, adj = built.adj;
+        const height = (lines) => (lines ? lines * G.nodeH + (lines - 1) * G.lineGap : 0);
+        const dims = (count, nodeW) => {
+            if (!count) return { lines: 0, per: 0, w: 0 };
+            const lines = Math.ceil(count / G.wideWrap), per = Math.ceil(count / lines);
+            return { lines, per, w: per * nodeW + (per - 1) * G.gapX };
+        };
+        // Each fabric: its rows from top to bottom, as the fitted drawing
+        // has them (shared layers above the pods, the pods, shared layers
+        // at or below them), and how wide it has to be.
+        const plans = built.blocks.map((block) => {
+            const tiers = block.tiers, podOf = block.podOf;
+            const longest = block.nodes.reduce((max, name) => Math.max(max, name.length), 0);
+            const nodeW = clamp(Math.round(longest * G.charW + G.padW), G.minW, G.maxW);
+            const pods = block.pods.map((pod) => ({ label: pod.label, rows: new Map(), w: 0 }));
+            const shared = new Map();
+            block.nodes.forEach((name) => {
+                if (podOf.has(name)) push(pods[podOf.get(name)].rows, tiers.get(name), name);
+                else push(shared, tiers.get(name), name);
+            });
+            pods.forEach((pod) => {
+                pod.w = Math.max(...Array.from(pod.rows.values()).map((list) => dims(list.length, nodeW).w)) + 2 * G.podPad;
+            });
+            const podLevels = Array.from(new Set(pods.flatMap((pod) => Array.from(pod.rows.keys())))).sort((x, y) => x - y);
+            const sharedLevels = Array.from(shared.keys()).sort((x, y) => x - y);
+            const rows = [];
+            sharedLevels.filter((tier) => !pods.length || tier < podLevels[0])
+                .forEach((tier) => rows.push({ shared: shared.get(tier) }));
+            podLevels.forEach((tier) => rows.push({ pods: pods.map((pod) => pod.rows.get(tier) || []) }));
+            sharedLevels.filter((tier) => pods.length && tier >= podLevels[0])
+                .forEach((tier) => rows.push({ shared: shared.get(tier) }));
+            // The bottom row is row 0 where it holds the endpoints; a fabric
+            // without any starts one row up, beside the switches of the others.
+            const last = rows[rows.length - 1], lowest = last.shared || last.pods.flat();
+            const base = lowest.filter((name) => nodes.get(name).endpoint).length * 2 >= lowest.length ? 0 : 1;
+            rows.forEach((row, i) => {
+                row.rank = rows.length - 1 - i + base;
+                row.lines = row.shared ? dims(row.shared.length, nodeW).lines
+                    : Math.max(...row.pods.map((list) => dims(list.length, nodeW).lines));
+            });
+            const podsW = pods.reduce((sum, pod) => sum + pod.w, 0) + Math.max(0, pods.length - 1) * G.podGap;
+            const inner = Math.max(block.label.length * 9 + 10, podsW,
+                ...rows.filter((row) => row.shared).map((row) => dims(row.shared.length, nodeW).w));
+            return { block, nodeW, pods, podsW, rows, inner, w: inner + 2 * G.blockPad };
+        });
+
+        // The rows of the drawing, the top one first, and where each begins.
+        const lines = new Map();
+        plans.forEach((plan) => plan.rows.forEach((row) => lines.set(row.rank, Math.max(lines.get(row.rank) || 0, row.lines))));
+        const ranks = Array.from(lines.keys()).sort((x, y) => y - x);
+        const anyPods = plans.some((plan) => plan.pods.length);
+        const chrome = 2 * G.margin + G.blockTop + G.blockBottom + (anyPods ? 34 : 0);
+        const used = ranks.reduce((sum, rank) => sum + height(lines.get(rank)), 0);
+        const gap = ranks.length > 1
+            ? clamp((viewH - chrome - used) / (ranks.length - 1), G.tierGap, G.wideGapMax) : 0;
+        const top = new Map();
+        let y = G.margin + G.blockTop + (anyPods ? 24 : 0);
+        ranks.forEach((rank) => { top.set(rank, y); y += height(lines.get(rank)) + gap; });
+
+        const out = { pos: new Map(), frames: [], size: { w: 0, h: 0 }, blocks: built.blocks, adj,
+                      inferred: built.inferred };
+        const slots = [];
+        const place = (list, x0, width, rowTop, nodeW) => {
+            const d = dims(list.length, nodeW);
+            list.forEach((name, i) => {
+                const line = Math.floor(i / d.per), col = i % d.per;
+                const inLine = Math.min(d.per, list.length - line * d.per);
+                const lineW = inLine * nodeW + (inLine - 1) * G.gapX;
+                out.pos.set(name, {
+                    x: x0 + (width - lineW) / 2 + col * (nodeW + G.gapX) + nodeW / 2,
+                    y: rowTop + line * (G.nodeH + G.lineGap) + G.nodeH / 2, w: nodeW, h: G.nodeH,
+                });
+            });
+            if (list.length) slots.push({ list });
+            return rowTop + height(d.lines);
+        };
+        let x = G.margin, bottom = 0, tallest = 0;
+        plans.forEach((plan) => {
+            // What is shown first: the fabric with the most rows, in the middle of the window.
+            if (plan.rows.length > tallest) { tallest = plan.rows.length; out.focus = x + plan.w / 2; }
+            const left = x + G.blockPad;
+            let px = left + (plan.inner - plan.podsW) / 2;
+            const podAt = plan.pods.map((pod) => { const at = px; px += pod.w + G.podGap; return at; });
+            const spans = plan.pods.map(() => ({ top: Infinity, bottom: -Infinity }));
+            let first = Infinity, low = -Infinity;
+            plan.rows.forEach((row, i) => {
+                const rowTop = top.get(row.rank);
+                if (row.shared) {
+                    low = Math.max(low, place(row.shared, left, plan.inner, rowTop, plan.nodeW));
+                    first = Math.min(first, rowTop);
+                    return;
+                }
+                row.pods.forEach((list, at) => {
+                    if (!list.length) return;
+                    const end = place(list, podAt[at] + G.podPad, plan.pods[at].w - 2 * G.podPad, rowTop, plan.nodeW);
+                    spans[at].top = Math.min(spans[at].top, rowTop);
+                    spans[at].bottom = Math.max(spans[at].bottom, end);
+                    // The frame of a pod stands 24 above its first row and 10 below its last.
+                    first = Math.min(first, rowTop - 24);
+                    low = Math.max(low, end + 10);
+                });
+            });
+            const frame = { kind: 'block', label: plan.block.label, x, y: first - G.blockTop, w: plan.w,
+                            h: low + G.blockBottom - (first - G.blockTop) };
+            out.frames.push(frame);
+            plan.pods.forEach((pod, at) => out.frames.push({
+                kind: 'pod', label: pod.label, x: podAt[at], y: spans[at].top - 24, w: pod.w,
+                h: spans[at].bottom - spans[at].top + 24 + 10 }));
+            bottom = Math.max(bottom, frame.y + frame.h);
+            x += plan.w + G.blockGapX;
+        });
+        settle(slots, out.pos, adj, nodes);
+        if (plans.length) out.size = { w: x - G.blockGapX + G.margin, h: bottom + G.margin };
+        return out;
     };
 
     // Places every shown device. The fabrics keep their order and wrap into
     // rows; the wrapping that lets the drawing be shown largest wins. With
-    // opt.wide the width does not count: the fabrics stand side by side, and
-    // so do the pods of a fabric, which is the lowest drawing there is.
+    // opt.wide the width of the window does not count (layoutWide).
     const layout = (model, opt) => {
         const G = Object.assign({}, GEO, opt && opt.geo);
-        const wide = !!(opt && opt.wide);
-        const viewW = wide ? Infinity : Math.max(320, (opt && opt.viewW) || 1400);
-        const viewH = Math.max(240, (opt && opt.viewH) || 800);
+        const viewW = Math.max(320, (opt && opt.viewW) || 1400), viewH = Math.max(240, (opt && opt.viewH) || 800);
         const built = structure(model, opt);
+        if (opt && opt.wide) return layoutWide(built, model, G, viewH);
         const list = built.blocks.map((block) => layoutBlock(block, model, built.adj, G, { w: viewW, h: viewH }));
         const out = { pos: new Map(), frames: [], size: { w: 0, h: 0 }, blocks: built.blocks, adj: built.adj,
                       inferred: built.inferred };
@@ -570,16 +697,19 @@
     // How a drawing of this size is first shown in a window: { x, y, k }.
     // Fitted, all of it is in the window. Wide, it has the size it reads
     // best at: the size it is drawn in, or a little smaller where that
-    // brings its whole height into the window. What does not fit is reached
-    // by dragging.
+    // brings its whole height into the window. What does not fit is to the
+    // left and right, and is reached by dragging.
     const WIDE_ZOOM = { min: 0.8, max: 1 };
-    const viewFor = (size, box, wide) => {
+    const viewFor = (size, box, wide, focus) => {
         if (!(size.w > 0) || !(size.h > 0) || !(box.w > 0) || !(box.h > 0)) return { x: 0, y: 0, k: 1 };
         const k = wide ? clamp(box.h / size.h, WIDE_ZOOM.min, WIDE_ZOOM.max)
             : clamp(Math.min(box.w / size.w, box.h / size.h), 0.05, 1.6);
+        const room = box.w - size.w * k;
         return {
-            // Fitted, it is centred. Wide, it starts at its left edge and at its top.
-            x: wide ? Math.max(0, (box.w - size.w * k) / 2) : (box.w - size.w * k) / 2,
+            // Centred where it fits. A wide drawing that does not is shown
+            // with `focus` (an x of the drawing) in the middle of the window,
+            // as far as its edges allow; without one, from its left edge.
+            x: wide && room < 0 ? clamp(box.w / 2 - (focus > 0 ? focus : 0) * k, room, 0) : room / 2,
             y: Math.max(0, (box.h - size.h * k) / 2),
             k,
         };

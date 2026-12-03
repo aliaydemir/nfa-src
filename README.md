@@ -1266,11 +1266,14 @@ decide the grouping yourself, give a `topology_config.yaml` category an
 optional `group`: `"Frontend"` names the block, `"Frontend/Pod 1"` also the
 pod. The first Topology page ignores `group`.
 
-**Fit** shows the whole drawing in the window. **Wide** stands the fabrics
-side by side, and the pods of a fabric as well, at the size the drawing reads
-best at; what is outside the window is reached by dragging. The page
-remembers which of the two was chosen, and an export saves the drawing as it
-is laid out.
+**Fit** shows the whole drawing in the window. **Wide** is for reading it:
+the fabrics stand side by side on one set of rows, so that the servers, the
+leaves and the spines of every fabric are on the same line and a fabric with
+more layers rises above the others. The rows are spread over the height of
+the window and the drawing has the size it reads best at. It opens on the
+fabric with the most rows; what is to the left and right is reached by
+dragging. The page remembers which of the two was chosen, and an export
+saves the drawing as it is laid out.
 
 Topology v2 also works without `topology_config.yaml`: the devices of
 `devices.yaml` are drawn as switches, everything else LLDP reports as an

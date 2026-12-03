@@ -350,25 +350,89 @@ test('Wide stands the fabrics side by side; fitted, they are stacked to fill the
     const blockRows = out => new Set(out.frames.filter(frame => frame.kind === 'block').map(frame => Math.round(frame.y))).size;
     const fitted = lay(f.data(), { viewW: 1500, viewH: 800 }).out;
     const wide = lay(f.data(), { viewW: 1500, viewH: 800, wide: true }).out;
-    assert.equal(blockRows(wide), 1);
     assert.ok(blockRows(fitted) > 1, 'the fitted drawing wraps its fabrics');
-    assert.ok(wide.size.h < fitted.size.h && wide.size.w > fitted.size.w);
+    assert.ok(wide.size.w > fitted.size.w);
     // The same devices in the same fabrics, in the same order from left to right.
     assert.deepEqual(shape(wide), shape(fitted));
-    const left = wide.frames.filter(frame => frame.kind === 'block').map(frame => frame.x);
-    assert.deepEqual(left, left.slice().sort((a, b) => a - b));
+    const blocks = wide.frames.filter(frame => frame.kind === 'block');
+    blocks.forEach((frame, i) => { if (i) assert.ok(frame.x >= blocks[i - 1].x + blocks[i - 1].w, 'beside the one before'); });
     assertSound(f.data(), wide, f.nodes.length);
     // The width of the window plays no part in it.
     assert.deepEqual(lay(f.data(), { viewW: 600, viewH: 800, wide: true }).out.size, wide.size);
 });
 
-test('Wide keeps the pods of a fabric on one row', () => {
+test('Wide draws every fabric on the same rows, counted from the bottom', () => {
+    const f = threeFabrics();
+    // A fourth fabric with a layer more than the others.
+    threeTier(f, (role, pod, i) => (role === 'super' ? `core-ss-${i}` : `core-p${pod}-${role}-${i}`),
+        { pods: 2, layers: [31, 32, 33, 34], hosts: 1 });
+    const { out } = lay(f.data(), { viewH: 900, wide: true });
+    const row = name => rowOf(out, name);
+    // Servers on one line, the switches that serve them on the next, and so on.
+    assert.equal(new Set(['fe-host-1', 'be-host-1', 'core-p1-host-11'].map(row)).size, 1);
+    assert.equal(new Set(['oob-leaf-1', 'fe-leaf-1', 'be-leaf-1', 'core-p1-leaf-1', 'core-p2-leaf-1'].map(row)).size, 1);
+    assert.equal(new Set(['oob-spine-1', 'fe-spine-1', 'be-spine-1', 'core-p1-spine-1'].map(row)).size, 1);
+    // A fabric with no servers starts beside the leaves, not beside the servers.
+    assert.ok(row('oob-leaf-1') < row('fe-host-1'));
+    // The fabric with a layer more rises above the others, and the rows are evenly apart.
+    const levels = [row('core-ss-1'), row('fe-spine-1'), row('fe-leaf-1'), row('fe-host-1')];
+    assert.ok(levels[0] < levels[1]);
+    const steps = levels.slice(1).map((y, i) => y - levels[i]);
+    assert.ok(steps.every(step => Math.abs(step - steps[0]) < 0.01), 'even steps');
+    const tops = Object.fromEntries(out.frames.filter(frame => frame.kind === 'block').map(frame => [frame.label, frame.y]));
+    assert.ok(tops.core < tops.fe && tops.fe === tops.be);
+    assertSound(f.data(), out, f.nodes.length);
+});
+
+test('Wide spreads its rows over the height of the window, within what reads well', () => {
+    const f = threeFabrics();
+    const step = out => rowOf(out, 'fe-leaf-1') - rowOf(out, 'fe-spine-1');
+    // Room to spare: the rows stand no further apart than a link is easy to follow.
+    const tall = lay(f.data(), { viewH: 1600, wide: true }).out;
+    assert.equal(step(tall), L.GEO.nodeH + L.GEO.wideGapMax);
+    assert.ok(tall.size.h < 1600);
+    // The window decides: the drawing is as high as it is.
+    const fitting = lay(f.data(), { viewH: 600, wide: true }).out;
+    assert.ok(Math.abs(fitting.size.h - 600) < 0.01);
+    // Too low a window: the rows keep the distance they have in the fitted drawing.
+    const low = lay(f.data(), { viewH: 240, wide: true }).out;
+    assert.equal(step(low), L.GEO.nodeH + L.GEO.tierGap);
+    assert.ok(low.size.h > 240);
+});
+
+test('Wide keeps the pods of a fabric side by side and frames them', () => {
     const f = fabric();
-    threeTier(f, (role, pod, i) => (role === 'super' ? `ss${i}` : `pod${pod}-${role}${i}`), { pods: 8 });
+    threeTier(f, (role, pod, i) => (role === 'super' ? `ss${i}` : `pod${pod}-${role}${i}`), { pods: 8, hosts: 1 });
     const { out } = lay(f.data(), { wide: true });
     const pods = out.frames.filter(frame => frame.kind === 'pod');
+    const block = out.frames.find(frame => frame.kind === 'block');
     assert.equal(pods.length, 8);
     assert.equal(new Set(pods.map(frame => Math.round(frame.y))).size, 1);
+    pods.forEach((frame, i) => {
+        if (i) assert.ok(frame.x >= pods[i - 1].x + pods[i - 1].w, 'beside the one before');
+        assert.ok(frame.x >= block.x && frame.x + frame.w <= block.x + block.w && frame.y > block.y
+            && frame.y + frame.h < block.y + block.h, 'inside the fabric');
+    });
+    // The devices of a pod are inside its frame; the super-spines are above all of them.
+    const first = pods[0];
+    ['pod1-spine1', 'pod1-leaf6', 'pod1-host11'].forEach(name => {
+        const p = out.pos.get(name);
+        assert.ok(p.x - p.w / 2 >= first.x && p.x + p.w / 2 <= first.x + first.w
+            && p.y - p.h / 2 >= first.y && p.y + p.h / 2 <= first.y + first.h, name);
+    });
+    assert.ok(rowOf(out, 'ss1') < first.y);
+    assertSound(f.data(), out, f.nodes.length);
+});
+
+test('a row too long for one line is wrapped, and the rows below make room', () => {
+    const f = fabric();
+    leafSpine(f, (role, i) => `a-${role}-${i}`, { spines: 2, leaves: 40, hosts: 1, layers: [1, 2, 3] });
+    leafSpine(f, (role, i) => `b-${role}-${i}`, { spines: 2, leaves: 4, hosts: 1, layers: [11, 12, 13] });
+    const { out } = lay(f.data(), { wide: true });
+    assert.ok(rowOf(out, 'a-leaf-40') > rowOf(out, 'a-leaf-1'), 'forty leaves take two lines');
+    assert.equal(rowOf(out, 'a-leaf-1'), rowOf(out, 'b-leaf-1'));
+    assert.equal(rowOf(out, 'a-host-1'), rowOf(out, 'b-host-1'));
+    assert.ok(rowOf(out, 'b-host-1') > rowOf(out, 'a-leaf-40'));
     assertSound(f.data(), out, f.nodes.length);
 });
 
@@ -377,19 +441,35 @@ test('the first view shows all of a fitted drawing and a wide one at a size that
     const fitted = L.viewFor({ w: 2324, h: 1398 }, box, false);
     assert.ok(2324 * fitted.k <= box.w + 0.01 && 1398 * fitted.k <= box.h + 0.01, 'all of it is in the window');
     assert.ok(Math.abs(fitted.x - (box.w - 2324 * fitted.k) / 2) < 0.01, 'centred');
-    // Wide and lower than the window: the size it is drawn in, from its left edge.
-    assert.deepEqual(L.viewFor({ w: 5721, h: 689 }, box, true), { x: 0, y: (900 - 689) / 2, k: 1 });
+    // Wide and as high as the window: the size it is drawn in.
+    assert.deepEqual(L.viewFor({ w: 5721, h: 900 }, box, true), { x: 0, y: 0, k: 1 });
+    // The fabric to look at first is in the middle of the window ...
+    assert.deepEqual(L.viewFor({ w: 5721, h: 900 }, box, true, 2672), { x: 800 - 2672, y: 0, k: 1 });
+    // ... as far as the edges of the drawing allow.
+    assert.equal(L.viewFor({ w: 5721, h: 900 }, box, true, 300).x, 0);
+    assert.equal(L.viewFor({ w: 5721, h: 900 }, box, true, 5600).x, 1600 - 5721);
     // A little taller than the window: smaller, so that its height is in view.
-    const taller = L.viewFor({ w: 5000, h: 1000 }, box, true);
+    const taller = L.viewFor({ w: 5000, h: 1000 }, box, true, 2500);
     assert.equal(taller.k, 0.9);
     assert.equal(taller.y, 0);
+    assert.equal(taller.x, 800 - 2500 * 0.9);
     // Much taller: never smaller than text can be read at; the rest is below.
     assert.equal(L.viewFor({ w: 5000, h: 3000 }, box, true).k, 0.8);
-    // Narrower than the window: in the middle of it.
-    assert.deepEqual(L.viewFor({ w: 800, h: 400 }, box, true), { x: 400, y: 250, k: 1 });
+    // Narrower than the window: in the middle of it, whatever is to be looked at first.
+    assert.deepEqual(L.viewFor({ w: 800, h: 400 }, box, true, 100), { x: 400, y: 250, k: 1 });
     // Nothing drawn, or a window that is not there yet.
     assert.deepEqual(L.viewFor({ w: 0, h: 0 }, box, true), { x: 0, y: 0, k: 1 });
     assert.deepEqual(L.viewFor({ w: 100, h: 100 }, { w: 0, h: 0 }, false), { x: 0, y: 0, k: 1 });
+});
+
+test('Wide looks first at the fabric with the most rows', () => {
+    const f = threeFabrics();
+    threeTier(f, (role, pod, i) => (role === 'super' ? `core-ss-${i}` : `core-p${pod}-${role}-${i}`),
+        { pods: 2, layers: [31, 32, 33, 34], hosts: 1 });
+    const { out } = lay(f.data(), { wide: true });
+    const core = out.frames.find(frame => frame.kind === 'block' && frame.label === 'core');
+    assert.equal(out.focus, core.x + core.w / 2);
+    assert.equal(lay(f.data(), {}).out.focus, undefined);
 });
 
 test('the page has a Wide button beside Fit and remembers the choice', () => {
@@ -397,7 +477,8 @@ test('the page has a Wide button beside Fit and remembers the choice', () => {
     assert.ok(page.includes('<button type="button" id="btn-wide"'));
     assert.ok(page.indexOf('id="btn-fit"') < page.indexOf('id="btn-wide"'));
     assert.ok(page.includes('viewW: box.width, viewH: box.height, wide: S.prefs.wide }'));
-    assert.ok(page.includes('S.view = L.viewFor(S.size, { w: box.width, h: box.height }, S.prefs.wide);'));
+    assert.ok(page.includes('S.view = L.viewFor(S.size, { w: box.width, h: box.height }, S.prefs.wide, S.focus);'));
+    assert.ok(page.includes('S.focus = out.focus;'));
     assert.ok(page.includes("$('btn-fit').addEventListener('click', () => setWide(false));"));
     assert.ok(page.includes("$('btn-wide').addEventListener('click', () => setWide(true));"));
     assert.ok(page.includes("if (typeof saved.wide === 'boolean') S.prefs.wide = saved.wide;"));

@@ -266,7 +266,7 @@
         <input type="search" id="search" placeholder="Find device…" autocomplete="off" spellcheck="false"
                aria-label="Find device">
         <button type="button" id="btn-fit" title="Fit the drawing to the window">Fit</button>
-        <button type="button" id="btn-wide" title="Draw the fabrics side by side at the size they read best at; drag sideways for what is outside the window">Wide</button>
+        <button type="button" id="btn-wide" title="Draw the fabrics side by side on shared rows, at the size they read best at; drag sideways for what is outside the window">Wide</button>
         <button type="button" id="btn-full" title="Toggle fullscreen">Fullscreen</button>
         <button type="button" id="btn-svg" title="Save the whole drawing as an SVG file">Export SVG</button>
         <button type="button" id="btn-png" title="Save the whole drawing as a PNG picture">Export PNG</button>
@@ -429,6 +429,7 @@
             S.pos = out.pos;
             S.frames = out.frames;
             S.size = out.size;
+            S.focus = out.focus;
             S.inferred = out.inferred;
         };
 
@@ -629,7 +630,7 @@
         const fit = () => {
             const box = topo.getBoundingClientRect();
             if (!S.size.w || !box.width) return;
-            S.view = L.viewFor(S.size, { w: box.width, h: box.height }, S.prefs.wide);
+            S.view = L.viewFor(S.size, { w: box.width, h: box.height }, S.prefs.wide, S.focus);
             S.userView = false;
             applyView();
         };

@@ -105,12 +105,20 @@ class WebUiUpdateHintTests(unittest.TestCase):
         self.assertIn('A container created with <code>docker run</code>, as on a Cumulus '
                       'switch, is not replaced by this command', hint)
 
-    def test_offline_archive_instructions_package_a_committed_source_revision(self):
+    def test_offline_archive_instructions_name_the_published_source_and_a_committed_revision(self):
         command = 'git archive --format=tar.gz --prefix=nfa-src/ -o nfa-src.tar.gz HEAD'
         for text in (SETUP, README):
             self.assertIn(command, text)
+        # The build publishes the source it was made from beside the images.
+        self.assertIn('<a href="https://aliaydemir.com/nfa-src.tar.gz" target="_blank" rel="noopener"',
+                      SETUP)
+        self.assertIn('<https://aliaydemir.com/nfa-src.tar.gz>', README)
+        # ... and that is the only archive of the site these two name: an image
+        # archive is not what the upload takes.
         for text in (SETUP, README):
-            self.assertNotIn('aliaydemir.com/nfa-', text)
+            self.assertEqual(text.count('aliaydemir.com/nfa-'), text.count('aliaydemir.com/nfa-src.tar.gz'))
+        # The upload is in view without a click.
+        self.assertIn('<details open style="margin-top:16px;', SETUP)
         # The guide names where the image archives are, never a source archive.
         self.assertNotIn('aliaydemir.com/nfa-src', DOCKER_DOC)
 

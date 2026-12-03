@@ -491,10 +491,10 @@
                     <div class="status info" id="update-status"></div>
                     <pre id="update-output" class="run-output">Click "Update NFA" to git pull + reinstall and stream the output here&hellip;</pre>
 
-                    <details style="margin-top:16px; border-top:1px solid #333; padding-top:12px;">
+                    <details open style="margin-top:16px; border-top:1px solid #333; padding-top:12px;">
                         <summary style="cursor:pointer; color:#76b900; font-size:13px; font-weight:600;">No internet on this host? Offline update &raquo;</summary>
                         <div style="margin-top:12px;">
-                            <div class="note">From a reviewed NFA checkout, package the committed revision with <code>git archive --format=tar.gz --prefix=nfa-src/ -o nfa-src.tar.gz HEAD</code>. Transfer <code>nfa-src.tar.gz</code> to your browser workstation and upload it here. The NFA host must already have its runtime dependencies.</div>
+                            <div class="note">Download the source of the latest NFA build from <a href="https://aliaydemir.com/nfa-src.tar.gz" target="_blank" rel="noopener" style="color:#76b900;">https://aliaydemir.com/nfa-src.tar.gz</a> on a machine that reaches the internet, or package the committed revision of a reviewed NFA checkout with <code>git archive --format=tar.gz --prefix=nfa-src/ -o nfa-src.tar.gz HEAD</code>. Transfer <code>nfa-src.tar.gz</code> to your browser workstation and upload it here. The NFA host must already have its runtime dependencies.</div>
                             <label style="display:flex; align-items:center; gap:8px; margin:6px 0 12px; color:#d4d4d4; font-size:13px; cursor:pointer;">
                                 <input type="checkbox" id="offline-backup" style="width:16px; height:16px; accent-color:#76b900;">
                                 Take a full backup (configs / keys / data) before updating

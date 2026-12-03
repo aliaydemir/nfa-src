@@ -1684,7 +1684,10 @@ reconnects to its log.
 
 For an air-gapped native host:
 
-1. From the root of a reviewed NFA checkout, package the committed revision you want to install.
+1. Get the source archive. The source of the latest NFA build is published as
+   <https://aliaydemir.com/nfa-src.tar.gz>; download it on a machine that
+   reaches the internet. Or, from the root of a reviewed NFA checkout, package
+   the committed revision you want to install:
 
    ```bash
    git archive --format=tar.gz --prefix=nfa-src/ -o nfa-src.tar.gz HEAD

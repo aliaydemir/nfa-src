@@ -37,6 +37,96 @@ file and run it with `bash <file>`. Pasted into a login shell, its `set` and
 `exit` lines act on that shell, and the next failing command closes the
 session.
 
+### Three examples
+
+With the image loaded ([Download the image](#download-the-image), then
+[Verify and load the image](#verify-and-load-the-image)), one command starts
+NFA. The three examples differ in what is on Docker volumes, which decides
+what is left when the container is created again and whether NFA can be
+updated from inside it:
+
+| Example | Left when the container is created again | [Update NFA from inside](#from-inside-the-container) |
+| --- | --- | --- |
+| 1. Minimum | Nothing | No, the step refuses |
+| 2. Settings on volumes | Settings, system settings, SSH keys | Yes |
+| 3. Everything on volumes | Those, and results, backups and job state | Yes |
+
+All three publish the web UI on port 8080 of the host and leave DHCP off.
+Open `http://<docker-host>:8080` afterwards and go on with
+[First-time setup](#first-time-setup); [On a Linux server](#on-a-linux-server)
+has more on the port, IPv6 and a host that runs another web server.
+
+**1. Minimum**, to look at NFA. Everything is inside the container:
+
+```bash
+sudo docker run -d --name nfa \
+  --privileged \
+  --restart unless-stopped \
+  -p 0.0.0.0:8080:80 \
+  -e NFA_DHCP_MODE=disabled \
+  -e DHCP_AUTOSTART=false \
+  nfa:latest
+```
+
+**2. Settings on volumes**, the least that **Setup → Update NFA** asks for:
+
+```bash
+sudo docker run -d --name nfa \
+  --privileged \
+  --restart unless-stopped \
+  -p 0.0.0.0:8080:80 \
+  -e NFA_DHCP_MODE=disabled \
+  -e DHCP_AUTOSTART=false \
+  -v nfa-app-config:/home/nfa/nfa/config \
+  -v nfa-system-config:/home/nfa/nfa/system-config \
+  -v nfa-ssh:/home/nfa/.ssh \
+  nfa:latest
+```
+
+`nfa-app-config` holds the inventory and the settings of Setup, and is the
+volume the update from inside asks for. `nfa-system-config` holds
+`/etc/nfa.conf` and the DHCP files, `nfa-ssh` the SSH keys for the switches.
+Results, configuration backups and job state stay inside the container: a
+restart and an update from inside leave them, `docker rm` does not. Setup
+names the results in the warning at its top.
+
+**3. Everything on volumes**, for a deployment that stays. It is the command
+of [Persistent deployment](#persistent-deployment), which says what each
+volume holds:
+
+```bash
+sudo docker run -d --name nfa \
+  --privileged \
+  --restart unless-stopped \
+  -p 0.0.0.0:8080:80 \
+  -e NFA_DHCP_MODE=disabled \
+  -e DHCP_AUTOSTART=false \
+  -v nfa-data:/home/nfa/nfa/monitor-results \
+  -v nfa-lldp-data:/home/nfa/nfa/lldp-results \
+  -v nfa-alert-state:/home/nfa/nfa/alert-states \
+  -v nfa-lldp-jobs:/var/lib/nfa/lldp-jobs \
+  -v nfa-assets-jobs:/var/lib/nfa/assets-jobs \
+  -v nfa-upgrade-jobs:/var/lib/nfa/upgrade-jobs \
+  -v nfa-ai-state:/var/lib/nfa/ai \
+  -v nfa-provision-jobs:/var/lib/nfa/provision-jobs \
+  -v nfa-provision-state:/var/lib/nfa/provision-state \
+  -v nfa-dhcp-state:/var/lib/dhcp \
+  -v nfa-configs:/var/www/html/configs \
+  -v nfa-hstr:/var/www/html/hstr \
+  -v nfa-generated-configs:/var/www/html/generated_config_folder \
+  -v nfa-provision-files:/var/www/html/provision-uploads \
+  -v nfa-system-config:/home/nfa/nfa/system-config \
+  -v nfa-app-config:/home/nfa/nfa/config \
+  -v nfa-ssh:/home/nfa/.ssh \
+  -v nfa-ansible:/home/nfa/ansible \
+  -v nfa-netagent:/home/nfa/netagent \
+  nfa:latest
+```
+
+A container of the first example that is to keep what it has is moved to
+volumes with
+[Legacy or direct `docker run` migration](#legacy-or-direct-docker-run-migration).
+
 ### Download the image
 
 Every image archive is published with its checksum file:
@@ -91,20 +181,11 @@ The archive holds the image as `nfa:latest` and under its version, which
 
 ### On a Linux server
 
-Bridge networking publishes the web UI on a host port of your choosing, which
-keeps the container's other services unreachable from the network:
+The [three examples](#three-examples) use bridge networking: it publishes the
+web UI on a host port of your choosing, which keeps the container's other
+services unreachable from the network. A shell in the running container:
 
 ```bash
-sudo docker run -d --name nfa \
-  --privileged \
-  --restart unless-stopped \
-  -p 0.0.0.0:8080:80 \
-  -e NFA_DHCP_MODE=disabled \
-  -e DHCP_AUTOSTART=false \
-  nfa:latest
-
-# Shell into container
-
 sudo docker exec -it -u nfa nfa bash
 ```
 
@@ -589,8 +670,8 @@ state, prefer the complete named-volume Compose stack below.
 
 ## Persistent deployment
 
-A container started without volumes, like the one in Quick start, keeps its
-settings, SSH keys and results only inside itself: creating it again, as an
+A container started without volumes, like the first example in Quick start,
+keeps its settings, SSH keys and results only inside itself: creating it again, as an
 update does, discards them. Setup shows a warning at its top while that is
 so, and names what has no volume.
 
@@ -1083,9 +1164,9 @@ A container comes to a newer NFA in one of two ways:
 
 **Setup → Update NFA** works in a container whose image has the update
 program (`sudo docker exec nfa test -f /usr/local/libexec/nfa-inplace-update.py`)
-and whose settings are on a volume (`/home/nfa/nfa/config`, as in
-[Persistent deployment](#persistent-deployment) and the Compose files). The
-step says so when one of the two is missing.
+and whose settings are on a volume (`/home/nfa/nfa/config`, as in the second
+and third of the [three examples](#three-examples) and in the Compose files).
+The step says so when one of the two is missing.
 
 **Update NFA** downloads <https://aliaydemir.com/nfa-src.tar.gz>, the source
 of the latest image build, into the container; where a checksum is published
@@ -1191,7 +1272,8 @@ holds loopback TCP/8765 (see [Quick start](#on-a-cumulus-switch)). A container
 from LLDPq before 4.0.0 could run without that setting. Set it explicitly
 on the new NFA deployment.
 
-The evaluation container from Quick start keeps nothing outside itself.
+The evaluation container, the first example in Quick start, keeps nothing
+outside itself.
 Replacing it discards its configuration, SSH keys and results:
 
 ```bash

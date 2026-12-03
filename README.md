@@ -12,7 +12,10 @@ NFA validates LLDP cabling and monitors Cumulus Linux switch fabrics.
 
 For Docker installation, persistent volumes, DHCP/ONIE provisioning, updates,
 streaming telemetry, rollback boundaries, and removal, see the
-[Docker deployment guide](DOCKER.md).
+[Docker deployment guide](DOCKER.md). It starts with
+[three example commands](DOCKER.md#three-examples): a container without
+volumes, one that keeps its settings and can be updated from inside, and one
+that keeps everything.
 
 Current images normalize the private Provision/config-write journal to
 `nfa:www-data:700` on first start and preserve that ownership across volume

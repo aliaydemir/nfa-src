@@ -338,6 +338,90 @@ class DockerGuideMatchesTheImageTests(unittest.TestCase):
         self.assertIn('`shasum -a 256 -c nfa-amd64.tar.gz.sha256`', quick_start)
 
 
+class QuickStartExamplesTests(unittest.TestCase):
+    """The three commands the guide starts with: no volumes, settings, everything.
+
+    The first was the only command of Quick start, and the one with every
+    volume stood 500 lines further down. A container of the first cannot be
+    updated from inside, and nothing in between was written down.
+    """
+
+    HEAD = ('sudo docker run -d --name nfa \\\n'
+            '  --privileged \\\n'
+            '  --restart unless-stopped \\\n'
+            '  -p 0.0.0.0:8080:80 \\\n'
+            '  -e NFA_DHCP_MODE=disabled \\\n'
+            '  -e DHCP_AUTOSTART=false \\\n')
+
+    @classmethod
+    def setUpClass(cls):
+        cls.examples = section(DOCKER_DOC, '\n### Three examples\n', '\n### Download the image\n')
+        cls.commands = re.findall(r'```bash\n(.*?)```', cls.examples, re.S)
+
+    def volumes(self, command):
+        self.assertTrue(command.startswith(self.HEAD), command)
+        self.assertTrue(command.endswith('  nfa:latest\n'), command)
+        lines = command[len(self.HEAD):-len('  nfa:latest\n')].splitlines()
+        mounts = [re.fullmatch(r'  -v ([a-z-]+):(/\S+) \\', line) for line in lines]
+        self.assertTrue(all(mounts), command)
+        return {mount.group(2): mount.group(1) for mount in mounts}
+
+    def test_they_come_first_in_quick_start(self):
+        quick_start = section(DOCKER_DOC, '\n## Quick start\n', '\n### On a Linux server\n')
+        headings = re.findall(r'(?m)^### (.+)$', quick_start)
+        self.assertEqual(headings[0], 'Three examples')
+        self.assertEqual(len(self.commands), 3)
+        # The image has to be there first, and the text says so before any command.
+        before = self.examples[:self.examples.index('```bash')]
+        self.assertIn('[Download the image](#download-the-image)', before)
+        self.assertIn('[Verify and load the image](#verify-and-load-the-image)', before)
+        self.assertIn('| 1. Minimum | Nothing | No, the step refuses |', before)
+        self.assertIn('| 2. Settings on volumes | Settings, system settings, SSH keys | Yes |', before)
+        self.assertIn('| 3. Everything on volumes | Those, and results, backups and job state | Yes |', before)
+
+    def test_the_first_has_no_volume(self):
+        self.assertEqual(self.volumes(self.commands[0]), {})
+
+    def test_the_second_has_what_the_update_from_inside_and_setup_ask_for(self):
+        volumes = self.volumes(self.commands[1])
+        self.assertEqual(volumes, {'/home/nfa/nfa/config': 'nfa-app-config',
+                                   '/home/nfa/nfa/system-config': 'nfa-system-config',
+                                   '/home/nfa/.ssh': 'nfa-ssh'})
+        api = read('html/setup-api.sh')
+        # The update from inside refuses a container without this mount.
+        self.assertIn("if not inplace_update_is_mounted(os.path.join(nfa_dir, 'config')):", api)
+        # Setup's warning looks at these four; the example leaves the results to it.
+        warning = section(api, '# What a container holds without a volume', "'volatile': volatile}")
+        looked_at = re.findall(r"\('([a-zA-Z ]+)', os\.path\.join\((nfa_dir|home), '([a-z.-]+)'\)\)", warning)
+        self.assertEqual([(label, name) for label, _, name in looked_at],
+                         [('settings', 'config'), ('system settings', 'system-config'),
+                          ('SSH keys', '.ssh'), ('results', 'monitor-results')])
+        self.assertNotIn('/home/nfa/nfa/monitor-results', volumes)
+        self.assertIn('Setup\nnames the results in the warning at its top.', self.examples)
+        # It comes back by itself after the update, which ends the container.
+        self.assertIn('  --restart unless-stopped \\\n', self.commands[1])
+
+    def test_the_third_is_the_command_of_persistent_deployment(self):
+        persistent = section(DOCKER_DOC, '\n### Direct `docker run`\n', '\n### Docker Compose\n')
+        commands = re.findall(r'```bash\n(.*?)```', persistent, re.S)
+        self.assertEqual(len(commands), 1)
+        self.assertEqual(self.commands[2], commands[0])
+        volumes = self.volumes(self.commands[2])
+        self.assertEqual(len(volumes), 19)
+        # Every volume of the second is one of the third, under the same name.
+        for path, name in self.volumes(self.commands[1]).items():
+            self.assertEqual(volumes[path], name)
+
+    def test_the_rest_of_the_guide_points_at_them(self):
+        linux = section(DOCKER_DOC, '\n### On a Linux server\n', '\n#### IPv6 management network\n')
+        self.assertIn('The [three examples](#three-examples) use bridge networking', linux)
+        self.assertNotIn('sudo docker run -d', linux)
+        inside = section(DOCKER_DOC, '\n### From inside the container\n', '\n### On the host\n')
+        self.assertIn('as in the second\nand third of the [three examples](#three-examples)', inside)
+        self.assertIn('like the first example in Quick start', DOCKER_DOC)
+        self.assertIn('[three example commands](DOCKER.md#three-examples)', README_DOCKER)
+
+
 class ReadmeMatchesTheCodeTests(unittest.TestCase):
     def test_login_protected_directories(self):
         auth = section(README, '\n### login-protected paths:\n', '\n### login attempt limit:\n')

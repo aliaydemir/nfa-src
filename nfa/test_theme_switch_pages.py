@@ -87,6 +87,32 @@ class ShellButtonTests(unittest.TestCase):
         self.assertLess(footer.index('id="version-display"'), button.start())
         self.assertLess(button.start(), footer.index('onclick="toggleSidebar()"'))
 
+    def test_button_sits_at_the_top_as_well_left_of_the_sidebar_toggle(self):
+        # The footer is at the end of a long menu; the pair is at the top too.
+        top = SHELL[SHELL.index('<div id="sidebar">'):SHELL.index('<div class="logo-section"')]
+        button = re.search(r'<button class="sidebar-toggle theme-toggle theme-toggle-top" '
+                           r'id="theme-toggle-top" type="button" onclick="NFATheme\.next\(\)"', top)
+        self.assertIsNotNone(button)
+        self.assertLess(button.start(), top.index('onclick="toggleSidebar()"'))
+        # Beside the toggle (30px wide, 10px from the edge), with the gap of the footer.
+        self.assertIn(".theme-toggle-top { right: 46px; margin-right: 0; }", SHELL)
+        # The logo starts below the two buttons; a collapsed sidebar and a
+        # phone, which show no buttons there, keep the padding they had.
+        self.assertRegex(SHELL, r"(?m)^        \.logo-section \{[^}]*padding: 28px 0 10px;")
+        self.assertRegex(SHELL, r"#sidebar\.collapsed \.logo-section \{[^}]*padding: 5px 0;")
+        phone = SHELL[SHELL.index("@media (max-width: 768px) {"):SHELL.index("</style>")]
+        self.assertIn(".sidebar-toggle, .sidebar-toggle-bottom { display: none; }\n"
+                      "            .logo-section { padding-top: 10px; }", phone)
+        # Stacked in a collapsed sidebar, the buttons keep their height.
+        collapsed = re.search(r"#sidebar\.collapsed \.sidebar-toggle \{([^}]*)\}", SHELL).group(1)
+        self.assertIn("flex-shrink: 0;", collapsed)
+
+    def test_both_buttons_follow_the_choice(self):
+        self.assertEqual(len(re.findall(r'<button class="[^"]*\btheme-toggle\b[^"]*"', SHELL)), 2)
+        self.assertIn("document.querySelectorAll('.theme-toggle').forEach(function (button) {", SHELL)
+        self.assertIn("button.querySelector('path').setAttribute('d', icons[choice]);", SHELL)
+        self.assertNotIn("getElementById('theme-toggle", SHELL)
+
     def test_icon_and_tooltip_follow_the_choice(self):
         self.assertIn("NFATheme.onChange(function (choice) {", SHELL)
         for choice in ("dark", "light", "auto"):

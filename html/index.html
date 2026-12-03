@@ -159,6 +159,8 @@
             transform: none;
             margin: 10px auto 15px auto;
             display: flex;
+            /* A column that scrolls would squeeze the buttons flat. */
+            flex-shrink: 0;
         }
         
         #sidebar.collapsed .sidebar-toggle svg {
@@ -210,6 +212,7 @@
 
         /* Theme button: left of the sidebar toggle, above it when collapsed */
         .theme-toggle { margin-right: 6px; }
+        .theme-toggle-top { right: 46px; margin-right: 0; }
         #sidebar.collapsed .theme-toggle { margin: 10px auto 0; }
         #sidebar.collapsed .theme-toggle svg { transform: none; }
         
@@ -339,7 +342,8 @@
         .logo-section {
             text-align: center;
             margin-bottom: 15px;
-            padding: 10px 0;
+            /* The logo starts below the buttons at the top right. */
+            padding: 28px 0 10px;
         }
         
         .logo-section img {
@@ -631,6 +635,7 @@
             #sidebar.collapsed .logo-section .logo-full { display: block; }
             #sidebar.collapsed .logo-section .logo-icon { display: none; }
             .sidebar-toggle, .sidebar-toggle-bottom { display: none; }
+            .logo-section { padding-top: 10px; }
 
             #content-iframe,
             #sidebar.collapsed ~ #content-iframe {
@@ -676,6 +681,10 @@
 </head>
 <body>
     <div id="sidebar">
+        <!-- Theme, as in the footer, left of the toggle -->
+        <button class="sidebar-toggle theme-toggle theme-toggle-top" id="theme-toggle-top" type="button" onclick="NFATheme.next()" title="Theme">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d=""/></svg>
+        </button>
         <!-- Toggle Button -->
         <button class="sidebar-toggle" onclick="toggleSidebar()" title="Toggle Sidebar">
             <svg viewBox="0 0 24 24" fill="currentColor">
@@ -900,7 +909,7 @@
             </div>
             <!-- Theme: Dark -> Light -> Auto -->
             <button class="sidebar-toggle sidebar-toggle-bottom theme-toggle" id="theme-toggle" type="button" onclick="NFATheme.next()" title="Theme">
-                <svg viewBox="0 0 24 24" fill="currentColor"><path id="theme-toggle-icon" d=""/></svg>
+                <svg viewBox="0 0 24 24" fill="currentColor"><path d=""/></svg>
             </button>
             <!-- Bottom Toggle Button -->
             <button class="sidebar-toggle sidebar-toggle-bottom" onclick="toggleSidebar()" title="Toggle Sidebar">
@@ -928,7 +937,7 @@
     
     <script>
         // Sidebar Toggle Function
-        // Theme button: the icon and the tooltip name the current choice.
+        // Theme buttons: the icon and the tooltip name the current choice.
         (function () {
             const icons = {
                 dark: 'M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.39 5.39 0 0 1-4.4 2.26 5.4 5.4 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z',
@@ -938,9 +947,10 @@
             const names = { dark: 'Dark', light: 'Light', auto: 'Auto (follows the system)' };
             const following = { dark: 'Light', light: 'Auto', auto: 'Dark' };
             NFATheme.onChange(function (choice) {
-                document.getElementById('theme-toggle-icon').setAttribute('d', icons[choice]);
-                document.getElementById('theme-toggle').title =
-                    'Theme: ' + names[choice] + '. Click for ' + following[choice] + '.';
+                document.querySelectorAll('.theme-toggle').forEach(function (button) {
+                    button.querySelector('path').setAttribute('d', icons[choice]);
+                    button.title = 'Theme: ' + names[choice] + '. Click for ' + following[choice] + '.';
+                });
             });
         })();
 

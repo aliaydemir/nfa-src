@@ -404,18 +404,15 @@ def _v_unknown_devices(_names):
 # read from host_vars; a check whose input may come from group_vars stands
 # down instead of refusing.
 NFA_VLAN_CHECK_DEF='def _vc_hosts(_ansible_dir, _yaml):
-    # [(hostname, host_vars mapping)]; .yaml wins when both extensions exist,
-    # unparsable files are skipped
+    # [(hostname, host_vars mapping)]; unparsable files are skipped. A device
+    # with both extensions is there once for each file: Ansible loads its
+    # .yml and NFA edits its .yaml, so what either defines is checked.
     import glob as _cglob
     import os as _cos
     _hv_dir = _cos.path.join(_ansible_dir, "inventory", "host_vars")
-    _seen = set()
     _out = []
     for _p in sorted(_cglob.glob(_cos.path.join(_hv_dir, "*.yaml"))) + sorted(_cglob.glob(_cos.path.join(_hv_dir, "*.yml"))):
         _h = _cos.path.basename(_p).rsplit(".", 1)[0]
-        if _h in _seen:
-            continue
-        _seen.add(_h)
         try:
             _cfg = _vc_load_ro(_p, _yaml)
         except Exception:
@@ -666,14 +663,30 @@ NFA_REF_SCAN_DEF='def _ansible_var_files(_path, _top=False):
             _found.append(_full)
     return _found
 
+def _ansible_entity_files(_dir, _name):
+    # The files Ansible loads for one group or host from group_vars or
+    # host_vars (its find_vars_files), in the order it loads them: the first
+    # that is there of <name> (a directory, read as above, or a file),
+    # <name>.yml, <name>.yaml and <name>.json, and nothing of the others. Of
+    # two of these files that set a variable the later one is in effect.
+    import os as _ros
+    for _ext in ("", ".yml", ".yaml", ".json"):
+        _full = _ros.path.join(_dir, str(_name) + _ext)
+        if _ros.path.isdir(_full):
+            return _ansible_var_files(_full)
+        if _ros.path.isfile(_full):
+            return [_full]
+    return []
+
 def _iter_inventory_var_files(_inventory_base, _include_group_vars=True, _exclude=()):
     # host_vars *.yaml/*.yml plus (optionally) everything else Ansible loads:
-    # group_vars, the files of host_vars/<device>/ and a host file without
-    # an extension or with .json. Ansible loads such a directory for the
-    # device (and instead of its file). NFA edits one .yaml/.yml file per
-    # device, so the others are no host file here: they are scanned with the
-    # group files, so that what they define or name is found
-    # (_var_file_owner names them).
+    # group_vars, the files of host_vars/<device>/, a host file without an
+    # extension or with .json, and the .yml of a device that has a .yaml as
+    # well. Ansible loads such a directory or file for the device (and
+    # instead of the file NFA edits: of <device>.yaml and <device>.yml it
+    # takes the .yml). NFA edits one .yaml/.yml file per device, so the
+    # others are no host file here: they are scanned with the group files,
+    # so that what they define or name is found (_var_file_owner names them).
     import glob as _rglob
     import os as _ros
     _hv_dir = _ros.path.join(_inventory_base, "host_vars")
@@ -689,9 +702,7 @@ def _iter_inventory_var_files(_inventory_base, _include_group_vars=True, _exclud
     if _include_group_vars:
         _device_files = set(_ros.path.abspath(_p) for _p in _files)
         _files += [_p for _p in _ansible_var_files(_hv_dir, True)
-                   if _ros.path.abspath(_p) not in _device_files
-                   and not (_ros.path.dirname(_ros.path.abspath(_p)) == _ros.path.abspath(_hv_dir)
-                            and _ros.path.splitext(_p)[1] in (".yaml", ".yml"))]
+                   if _ros.path.abspath(_p) not in _device_files]
         _files += _ansible_var_files(_ros.path.join(_inventory_base, "group_vars"), True)
     _skip = set(_ros.path.abspath(_p) for _p in _exclude)
     return [_p for _p in _files if _ros.path.abspath(_p) not in _skip]
@@ -982,13 +993,16 @@ def _inventory_group_names(_inventory_base):
     return None
 
 def _inventory_host_groups(_inventory_base, _host):
-    # {group: depth} of the groups of the INI inventory _host is in, with the
-    # groups they are children of and all. The depth is the one Ansible
-    # orders group variables by: all is 0, a group is one deeper than its
-    # deepest parent. None when that cannot be told for sure (no such file,
-    # a line that is no INI section header, a host pattern such as
-    # leaf[01:04], groups that are children of each other): the host then
-    # counts as a member of every group.
+    # {group: (depth, priority)} of the groups of the INI inventory _host is
+    # in, with the groups they are children of and all. The two are what
+    # Ansible orders group variables by, in that order: all has depth 0, a
+    # group is one deeper than its deepest parent; the priority is the
+    # ansible_group_priority of the [group:vars] of the inventory, 1 without
+    # one (set in a group_vars file it orders nothing). None when that
+    # cannot be told for sure (no such file, a line that is no INI section
+    # header, a host pattern such as leaf[01:04], groups that are children of
+    # each other, a priority that is no whole number): the host then counts
+    # as a member of every group.
     import os as _ros
     for _name in ("inventory.ini", "hosts"):
         _inv = _ros.path.join(_inventory_base, _name)
@@ -996,6 +1010,7 @@ def _inventory_host_groups(_inventory_base, _host):
             continue
         _hosts = {}
         _parents = {}
+        _priority = {}
         _section, _kind = "ungrouped", ""
         try:
             with open(_inv) as _gf:
@@ -1010,6 +1025,10 @@ def _inventory_host_groups(_inventory_base, _host):
                             return None
                     elif _kind == "children":
                         _parents.setdefault(_ln.split()[0], set()).add(_section)
+                    elif _kind == "vars":
+                        _key, _eq, _value = _ln.partition("=")
+                        if _key.strip() == "ansible_group_priority":
+                            _priority[_section] = int(_value.strip().strip(chr(34) + chr(39)))
                     elif _kind == "":
                         _first = _ln.split()[0]
                         if "[" in _first or "]" in _first:
@@ -1035,7 +1054,7 @@ def _inventory_host_groups(_inventory_base, _host):
             _depths[_group] = 1 + max(_ups or [0])
             return _depths[_group]
         try:
-            return dict((_group, _depth(_group)) for _group in _member)
+            return dict((_group, (_depth(_group), _priority.get(_group, 1))) for _group in _member)
         except ValueError:
             return None
     return None
@@ -1300,28 +1319,38 @@ def _scan_vrf_refs(_inventory_base, _yaml, _vrf, _device=None):
     _declared = _inventory_group_names(_inventory_base)
     _group_dir = _ros.path.join(_inventory_base, "group_vars")
     _host_files = set(_iter_inventory_var_files(_inventory_base, _include_group_vars=False))
-    for _p in sorted(_iter_inventory_var_files(_inventory_base)):
+    _group_names = set()
+    for _p in _iter_inventory_var_files(_inventory_base):
         _rel = _ros.path.relpath(_p, _inventory_base)
         _parts = _rel.split(_ros.sep)
         if _p in _host_files or _parts[0] != "group_vars" or len(_parts) < 2:
             continue
         if _var_file_never_loaded(_rel, _declared):
             continue
-        try:
-            with open(_p, "r") as _rf:
-                _text = _rf.read()
-            # most group files are large profile files that set none of them
-            _gcfg = _load_inventory_yaml(_p) if any(_v in _text for _v in _service_vars) else None
-        except Exception:
-            continue
-        if not hasattr(_gcfg, "get"):
-            continue
-        _group = _parts[1] if len(_parts) > 2 else _ros.path.splitext(_parts[1])[0]
-        for _v in _service_vars:
-            if _v in _gcfg:
-                _defines.setdefault(_v, set()).add(_group)
-        for _var, _where in _services(_gcfg):
-            _inherited.append((_group, _rel, _var, _where))
+        _group_names.add(_parts[1] if len(_parts) > 2 else _ros.path.splitext(_parts[1])[0])
+    for _group in sorted(_group_names):
+        # variable -> (file, where it names the VRF) of the last file Ansible
+        # loads for the group that sets it: that one is in effect, whole
+        _last = {}
+        for _p in _ansible_entity_files(_group_dir, _group):
+            try:
+                with open(_p, "r") as _rf:
+                    _text = _rf.read()
+                # most group files are large profile files that set none of them
+                _gcfg = _load_inventory_yaml(_p) if any(_v in _text for _v in _service_vars) else None
+            except Exception:
+                continue
+            if not hasattr(_gcfg, "get"):
+                continue
+            for _v in _service_vars:
+                if _v in _gcfg:
+                    _last[_v] = (_ros.path.relpath(_p, _inventory_base), [])
+            for _var, _where in _services(_gcfg):
+                _last[_var][1].append(_where)
+        for _var in sorted(_last):
+            _defines.setdefault(_var, set()).add(_group)
+            for _where in _last[_var][1]:
+                _inherited.append((_group, _last[_var][0], _var, _where))
     _refs = []
     for _p in sorted(_iter_inventory_var_files(_inventory_base, _include_group_vars=False)):
         _dev = _ros.path.basename(_p).rsplit(".", 1)[0]
@@ -1383,8 +1412,9 @@ def _scan_vrf_refs(_inventory_base, _yaml, _vrf, _device=None):
                 _setting = [_g for _g in _defines.get(_var, ()) if _member is None or _g in _member]
                 if _member is not None and _setting:
                     # Of the groups of the host that set the variable Ansible
-                    # takes the deepest, the last by name among equals: a
-                    # group that sets it over all is the one in effect
+                    # takes the deepest, among equals the one with the
+                    # highest ansible_group_priority and then the last by
+                    # name: a group that sets it over all is the one in effect
                     _setting = [max(_setting, key=lambda _g: (_member[_g], _g))]
                 for _group, _rel, _v, _where in _inherited:
                     if _v == _var and _group in _setting:

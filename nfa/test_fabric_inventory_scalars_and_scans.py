@@ -300,6 +300,41 @@ class FilesAnsibleLoadsTest(_Inventory):
                             if parent != self.host_vars and parent.is_dir() and not any(parent.iterdir()):
                                 parent.rmdir()
 
+    def test_the_yml_of_a_device_that_has_a_yaml_as_well_counts(self):
+        # Ansible loads leaf1.yml and not leaf1.yaml, which is the one NFA edits.
+        self.host("leaf1", "h_name: leaf1\nvrfs:\n  default: {}\n")
+        self.host("leaf1", self.VRF, ".yml")
+        for bulk in (False, True):
+            with self.subTest(bulk=bulk):
+                before = self.leaf2.read_text()
+                result = self.create(bulk)
+                self.assertFalse(result.get("success"), result)
+                answer = json.dumps(result)
+                for part in ("10001", "red", "leaf1"):
+                    self.assertIn(part, answer)
+                self.assertEqual(self.leaf2.read_text(), before)
+
+    def test_a_port_profile_named_in_such_a_yml_is_not_deleted(self):
+        profiles = self.group_all / "sw_port_profiles.yaml"
+        profiles.write_text("sw_port_profiles:\n  ACCESS_RACK1:\n    sw_port_mode: access\n"
+                            "    access_vlan: 10\n")
+        self.host("leaf1", "h_name: leaf1\n")
+        self.host("leaf1", "interfaces:\n  swp1:\n    sw_port_profile: ACCESS_RACK1\n", ".yml")
+        result = run_action(_body("delete_port_profile() {"),
+                            {"profile_name": "ACCESS_RACK1"}, self.ansible_dir)
+        self.assertFalse(result.get("success"), result)
+        self.assertIn("leaf1", json.dumps(result))
+        self.assertIn("ACCESS_RACK1", profiles.read_text())
+
+    def test_an_l2vni_of_such_a_yml_is_taken(self):
+        (self.group_all / "vlan_profiles.yaml").write_text("vlan_profiles: {}\n")
+        self.host("leaf1", "h_name: leaf1\n")
+        self.host("leaf1", "vlan_unique:\n  g1:\n    vlans:\n      2000:\n        l2vni: 123456\n", ".yml")
+        result = run_action(_body("create_vlan() {"),
+                            {"profile_name": "P1", "vlan_id": 301, "l2vni": 123456}, self.ansible_dir)
+        self.assertFalse(result.get("success"), result)
+        self.assertIn("L2VNI 123456 is already used by VLAN 2000 (leaf1 vlan_unique.g1)", result["error"])
+
     def test_what_ansible_does_not_load_does_not_count(self):
         for name in ("leaf1/.vrfs.yml", "leaf1/vrfs.yml~", "leaf1/old.d/vrfs.yml", "leaf1/vrfs.txt"):
             with self.subTest(file=name):
@@ -461,6 +496,85 @@ class InheritedVrfReferenceTest(_Inventory):
         self.group("spine/dns.yaml", "dns:\n  vrf: RED\n")
         result = self.remove()
         self.assertFalse(result.get("success"), result)
+
+    def two_groups(self, extra=""):
+        (self.inventory / "inventory.ini").write_text(
+            "[alpha]\nleaf1\n\n[zeta]\nleaf1\n" + extra)
+        self.group("alpha.yml", "dns:\n  vrf: RED\n")
+        self.group("zeta.yml", "dns:\n  vrf: default\n")
+
+    def test_among_groups_of_one_depth_the_last_by_name_is_in_effect(self):
+        self.two_groups()
+        self.assertTrue(self.remove().get("success"))
+
+    def test_the_group_priority_of_the_inventory_is_over_the_name(self):
+        # ansible-inventory: leaf1 has dns.vrf RED, from alpha.
+        for line in ("ansible_group_priority=10", "ansible_group_priority = 10",
+                     'ansible_group_priority="10"'):
+            with self.subTest(line=line):
+                self.two_groups("\n[alpha:vars]\n%s\n" % line)
+                before = self.leaf1.read_text()
+                result = self.remove()
+                self.assertFalse(result.get("success"), result)
+                self.assertIn("dns.vrf (group_vars/alpha.yml)", json.dumps(result))
+                self.assertEqual(self.leaf1.read_text(), before)
+
+    def test_the_higher_priority_decides(self):
+        self.two_groups("\n[alpha:vars]\nansible_group_priority=10\n"
+                        "\n[zeta:vars]\nansible_group_priority=20\n")
+        self.assertTrue(self.remove().get("success"))
+
+    def test_a_priority_set_in_a_group_file_orders_nothing(self):
+        self.two_groups()
+        self.group("alpha.yml", "ansible_group_priority: 10\ndns:\n  vrf: RED\n")
+        self.assertTrue(self.remove().get("success"))
+
+    def test_the_depth_is_over_the_priority(self):
+        (self.inventory / "inventory.ini").write_text(
+            "[sub]\nleaf1\n\n[top:children]\nsub\n\n[top:vars]\nansible_group_priority=10\n")
+        self.group("top.yml", "dns:\n  vrf: RED\n")
+        self.group("sub.yml", "dns:\n  vrf: default\n")
+        self.assertTrue(self.remove().get("success"))
+
+    def test_a_priority_that_is_no_number_makes_every_group_count(self):
+        self.two_groups("\n[zeta:vars]\nansible_group_priority=high\n")
+        result = self.remove()
+        self.assertFalse(result.get("success"), result)
+        self.assertIn("group_vars/alpha.yml", json.dumps(result))
+
+    def test_the_last_file_of_a_group_that_sets_a_variable_is_in_effect(self):
+        # ansible-inventory: 99-local.yml is loaded after 10-defaults.yml
+        self.group("all/10-defaults.yml", "dns:\n  vrf: RED\nntp:\n  vrf: mgmt\n")
+        self.group("all/99-local.yml", "dns:\n  vrf: default\n")
+        self.assertTrue(self.remove().get("success"))
+
+    def test_the_last_file_that_names_the_vrf_counts(self):
+        self.group("all/10-defaults.yml", "dns:\n  vrf: default\n")
+        self.group("all/99-local.yml", "dns:\n  vrf: RED\n")
+        result = self.remove()
+        self.assertFalse(result.get("success"), result)
+        self.assertIn("dns.vrf (group_vars/all/99-local.yml)", json.dumps(result))
+
+    def test_a_variable_only_the_first_file_sets_stays_in_effect(self):
+        self.group("all/10-defaults.yml", "dns:\n  vrf: RED\n")
+        self.group("all/99-local.yml", "ntp:\n  vrf: mgmt\n")
+        result = self.remove()
+        self.assertFalse(result.get("success"), result)
+        self.assertIn("dns.vrf (group_vars/all/10-defaults.yml)", json.dumps(result))
+
+    def test_a_directory_is_loaded_where_its_name_sorts(self):
+        # Ansible reads the directory a before the file a.yml: a.yml is the later one.
+        self.group("all/a/z.yml", "dns:\n  vrf: default\n")
+        self.group("all/a.yml", "dns:\n  vrf: RED\n")
+        result = self.remove()
+        self.assertFalse(result.get("success"), result)
+        self.assertIn("group_vars/all/a.yml", json.dumps(result))
+
+    def test_a_group_file_beside_the_directory_of_the_group_is_not_loaded(self):
+        # Ansible stops at group_vars/all/ and never reads group_vars/all.yml.
+        self.group("all.yml", "dns:\n  vrf: RED\n")
+        self.group("all/other.yml", "ntp:\n  vrf: mgmt\n")
+        self.assertTrue(self.remove().get("success"))
 
 
 if __name__ == "__main__":

@@ -1339,12 +1339,46 @@ let showHostnames = true;
 let showEndpoints = true;  // Endpoints (icon: host) visible by default
 let showProblemsOnly = false;
 
+// Ports, HostName and EndPoint are kept for the next visit of this browser.
+const TOPOLOGY_VIEW_KEY = 'nfa_topology_v1';
+
+function saveViewToggles() {
+    try {
+        localStorage.setItem(TOPOLOGY_VIEW_KEY, JSON.stringify({
+            ports: showPorts, hostnames: showHostnames, endpoints: showEndpoints
+        }));
+    } catch (e) { /* optional */ }
+}
+
+/**
+ * Start Ports, HostName and EndPoint the way this browser left them
+ */
+function restoreViewToggles() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(TOPOLOGY_VIEW_KEY) || '{}') || {};
+        if (typeof saved.ports === 'boolean') showPorts = saved.ports;
+        if (typeof saved.hostnames === 'boolean') showHostnames = saved.hostnames;
+        if (typeof saved.endpoints === 'boolean') showEndpoints = saved.endpoints;
+    } catch (e) { /* the defaults stay */ }
+
+    const boxes = { togglePorts: showPorts, toggleHostnames: showHostnames, toggleEndpoints: showEndpoints };
+    Object.keys(boxes).forEach(id => {
+        const box = document.getElementById(id);
+        if (box) box.checked = boxes[id];
+    });
+
+    togglePorts(showPorts);
+    toggleHostnames(showHostnames);
+    toggleEndpoints(showEndpoints);
+}
+
 /**
  * Toggle port labels visibility
  */
 function togglePorts(show) {
     if (!cy) return;
     showPorts = show;
+    saveViewToggles();
     
     // Use batch for better performance
     cy.batch(function() {
@@ -1360,6 +1394,7 @@ function togglePorts(show) {
 function toggleHostnames(show) {
     if (!cy) return;
     showHostnames = show;
+    saveViewToggles();
     
     // Use batch for better performance
     cy.batch(function() {
@@ -1426,6 +1461,7 @@ function applyFilters() {
 function toggleEndpoints(show) {
     if (!cy) return;
     showEndpoints = show;
+    saveViewToggles();
     applyFilters();
     console.log('Endpoint visibility:', show);
 }
@@ -2318,8 +2354,15 @@ function initCytoscape() {
     // Apply Vertical layout as default
     setLayout('dagre-tb');
     
-    // Hide port labels by default
-    togglePorts(false);
+    // Ports, HostName and EndPoint as they were left (ports hidden by default)
+    restoreViewToggles();
+    
+    // The first layout fits every device: with the endpoints hidden, fit what is shown
+    if (!showEndpoints) {
+        cy.one('layoutstop', function() {
+            cy.animate({ fit: { eles: cy.elements(), padding: 25 } }, { duration: 200 });
+        });
+    }
     
     // Create HTML overlays for font icons
     createIconOverlays();

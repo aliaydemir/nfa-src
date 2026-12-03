@@ -361,6 +361,102 @@ test('Wide stands the fabrics side by side; fitted, they are stacked to fill the
     assert.deepEqual(lay(f.data(), { viewW: 600, viewH: 800, wide: true }).out.size, wide.size);
 });
 
+// ---------- Fit: a window that is taller than the drawing ----------
+// The drawing as it is before its rows are opened.
+const CLOSED = { fitGapMax: 0, fitBlockGapMax: 0 };
+const zoom = (out, w, h) => L.viewFor(out.size, { w, h }, false, 0).k;
+
+test('a fitted drawing that is lower than its window opens its rows to the height of it', () => {
+    const f = threeFabrics();
+    for (const [w, h] of [[1500, 1100], [1000, 900], [1640, 990]]) {
+        const closed = lay(f.data(), { viewW: w, viewH: h, geo: CLOSED }).out;
+        const out = lay(f.data(), { viewW: w, viewH: h }).out;
+        // It was as wide as the window and left the rest of the height empty.
+        assert.ok(closed.size.h * zoom(closed, w, h) < 0.9 * h, `${w}x${h}: room to spare before`);
+        // The same size on screen, the same fabrics beside and below each other, the same columns.
+        assert.equal(out.size.w, closed.size.w);
+        assert.equal(zoom(out, w, h), zoom(closed, w, h));
+        closed.pos.forEach((p, name) => assert.equal(out.pos.get(name).x, p.x, name));
+        const order = o => Array.from(o.pos.keys()).sort((a, b) => o.pos.get(a).y - o.pos.get(b).y || L.natural(a, b));
+        assert.deepEqual(new Set(order(out).map(name => Math.round(out.pos.get(name).y))).size,
+            new Set(order(closed).map(name => Math.round(closed.pos.get(name).y))).size, 'as many rows');
+        // All of the height is used, and nothing of the drawing is outside the window.
+        const shown = out.size.h * zoom(out, w, h);
+        assert.ok(shown <= h + 0.01 && shown > h - 2, `${w}x${h}: ${shown} of ${h}`);
+        assertSound(f.data(), out, f.nodes.length);
+    }
+});
+
+test('the rows of a fitted drawing are opened no further than a link is easy to follow', () => {
+    const f = fabric();
+    leafSpine(f, (role, i) => `fe-${role}-${i}`, { spines: 4, leaves: 8, hosts: 1, layers: [1, 2, 3] });
+    const step = out => rowOf(out, 'fe-leaf-1') - rowOf(out, 'fe-spine-1');
+    const closed = lay(f.data(), { viewW: 900, viewH: 3000, geo: CLOSED }).out;
+    const tall = lay(f.data(), { viewW: 900, viewH: 3000 }).out;
+    const k = zoom(tall, 900, 3000);
+    assert.ok(step(closed) <= L.GEO.nodeH + L.GEO.tierGapMax);
+    // The limit is a distance in the window: fitGapMax between two rows as they are shown.
+    assert.ok(Math.abs((step(tall) - L.GEO.nodeH) * k - L.GEO.fitGapMax) < 0.01, String(step(tall)));
+    assert.ok(tall.size.h * k < 3000);
+    // So a drawing that is shown small opens further, in its own measure, than one shown large.
+    const small = lay(f.data(), { viewW: 400, viewH: 3000 }).out;
+    assert.ok(zoom(small, 400, 3000) < k && step(small) > step(tall));
+    assert.ok(Math.abs((step(small) - L.GEO.nodeH) * zoom(small, 400, 3000) - L.GEO.fitGapMax) < 0.01);
+    // Fabrics that stand below each other move apart as well, within their own limit.
+    const three = threeFabrics();
+    const tops = out => out.frames.filter(frame => frame.kind === 'block').map(frame => [frame.y, frame.y + frame.h]);
+    const gaps = out => tops(out).slice(1).map((span, i) => span[0] - tops(out)[i][1]).filter(gap => gap > 0);
+    const stacked = lay(three.data(), { viewW: 700, viewH: 4000 }).out;
+    assert.ok(gaps(stacked).length > 0);
+    gaps(stacked).forEach(gap => assert.ok(
+        Math.abs(gap * zoom(stacked, 700, 4000) - L.GEO.fitBlockGapMax) < 0.01, String(gap)));
+    gaps(lay(three.data(), { viewW: 700, viewH: 4000, geo: CLOSED }).out)
+        .forEach(gap => assert.ok(Math.abs(gap - L.GEO.blockGapY) < 0.01, String(gap)));
+});
+
+test('a fitted drawing that is as tall as its window stays as it is', () => {
+    const f = threeFabrics();
+    // A low, wide window: the height decides the size, there is nothing to open.
+    for (const [w, h] of [[2400, 500], [1500, 300]]) {
+        const closed = lay(f.data(), { viewW: w, viewH: h, geo: CLOSED }).out;
+        const out = lay(f.data(), { viewW: w, viewH: h }).out;
+        assert.ok(closed.size.h * zoom(closed, w, h) > h - 0.01);
+        assert.deepEqual(out.size, closed.size);
+        assert.deepEqual(Array.from(out.pos.entries()), Array.from(closed.pos.entries()));
+    }
+});
+
+test('pods keep the rows they were wrapped into when the drawing is opened', () => {
+    const f = fabric();
+    threeTier(f, (role, pod, i) => (role === 'super' ? `ss-${i}` : `p${pod}-${role}-${i}`), { pods: 8 });
+    for (const [w, h] of [[900, 1500], [1400, 1200]]) {
+        const closed = lay(f.data(), { viewW: w, viewH: h, geo: CLOSED }).out;
+        const out = lay(f.data(), { viewW: w, viewH: h }).out;
+        const podRows = o => new Set(o.frames.filter(frame => frame.kind === 'pod').map(frame => Math.round(frame.y))).size;
+        assert.equal(podRows(out), podRows(closed));
+        assert.equal(out.size.w, closed.size.w);
+        assert.ok(out.size.h >= closed.size.h);
+        assert.ok(out.size.h * zoom(out, w, h) <= h + 0.01);
+        assertSound(f.data(), out, f.nodes.length);
+    }
+});
+
+test('the page fits the drawing above the hint line', () => {
+    const page = read('html/topology/v2.html');
+    assert.ok(page.includes("const box = topo.getBoundingClientRect(), hint = $('hint').getBoundingClientRect();"));
+    assert.ok(page.includes('const strip = hint.height ? Math.max(0, box.bottom - hint.top + 4) : 0;'));
+    assert.ok(page.includes('return { w: box.width, h: Math.max(0, box.height - strip) };'));
+    // Layout and view are given the same box. Writing the legend can wrap the
+    // toolbar and change it: the drawing is then laid out once more.
+    assert.equal(page.split('const box = drawingBox();').length, 4);
+    assert.ok(page.includes('if (!again && S.nodeEls.size && (Math.abs(box.w - S.box.w) > 0.5 || Math.abs(box.h - S.box.h) > 0.5)) {'));
+    assert.ok(page.includes('render(keepView, true);'));
+    // The same limits in the layout and in the view.
+    const source = read('html/topology/v2-layout.js');
+    assert.ok(source.includes('const shown = clamp(best.scale, FIT_ZOOM.min, FIT_ZOOM.max);'));
+    assert.ok(source.includes(': clamp(Math.min(box.w / size.w, box.h / size.h), FIT_ZOOM.min, FIT_ZOOM.max);'));
+});
+
 test('Wide draws every fabric on the same rows, counted from the bottom', () => {
     const f = threeFabrics();
     // A fourth fabric with a layer more than the others.
@@ -476,8 +572,8 @@ test('the page has a Wide button beside Fit and remembers the choice', () => {
     const page = read('html/topology/v2.html');
     assert.ok(page.includes('<button type="button" id="btn-wide"'));
     assert.ok(page.indexOf('id="btn-fit"') < page.indexOf('id="btn-wide"'));
-    assert.ok(page.includes('viewW: box.width, viewH: box.height, wide: S.prefs.wide }'));
-    assert.ok(page.includes('S.view = L.viewFor(S.size, { w: box.width, h: box.height }, S.prefs.wide, S.focus);'));
+    assert.ok(page.includes('viewW: box.w, viewH: box.h, wide: S.prefs.wide }'));
+    assert.ok(page.includes('S.view = L.viewFor(S.size, box, S.prefs.wide, S.focus);'));
     assert.ok(page.includes('S.focus = out.focus;'));
     assert.ok(page.includes("$('btn-fit').addEventListener('click', () => setWide(false));"));
     assert.ok(page.includes("$('btn-wide').addEventListener('click', () => setWide(true));"));

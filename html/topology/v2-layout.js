@@ -21,6 +21,10 @@
         podPad: 10, podGap: 24, blockGapX: 44, blockGapY: 40, margin: 20,
         // Wide: devices on one line of a row, and how far its rows may stand apart.
         wideWrap: 32, wideGapMax: 240,
+        // Fit: how far apart, as shown in the window, the rows and the fabrics
+        // that stand below each other are opened where the drawing is lower
+        // than the window.
+        fitGapMax: 240, fitBlockGapMax: 96,
     };
 
     const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
@@ -348,7 +352,9 @@
     // One fabric. From top to bottom: the shared layers above the pods, the
     // pods (side by side, wrapped into rows when there are many), then the
     // shared layers at or below them. Without pods it is one row per layer.
-    const layoutBlock = (block, model, adj, geo, view) => {
+    // `open` (1 or more) opens its rows for a window that is taller than the
+    // drawing, see layout(); `podRows` is the wrapping an earlier call chose.
+    const layoutBlock = (block, model, adj, geo, view, open, podRows) => {
         const G = geo, tiers = block.tiers, podOf = block.podOf, nodes = model.nodes;
         const longest = block.nodes.reduce((max, name) => Math.max(max, name.length), 0);
         const nodeW = clamp(Math.round(longest * G.charW + G.padW), G.minW, G.maxW);
@@ -381,9 +387,10 @@
             return links;
         };
         const gapFor = (links) => clamp(G.tierGap + Math.max(0, links - 24) * 0.42, G.tierGap, G.tierGapMax);
+        const opened = (gap, by) => (by > 1 ? Math.max(gap, Math.min(gap * by, G.fitGapMax)) : gap);
 
         // A plan for a number of pod rows: its bands and its size.
-        const plan = (podRows) => {
+        const plan = (podRows, by) => {
             const bands = [];
             above.forEach((tier) => bands.push({ shared: shared.get(tier) }));
             const per = Math.ceil(pods.length / Math.max(1, podRows));
@@ -400,8 +407,8 @@
                     band.w = band.pods.reduce((sum, pod) => sum + pod.w, 0) + (band.pods.length - 1) * G.podGap;
                     band.rowH = band.levels.map((tier) => height(
                         Math.max(...band.pods.map((pod) => dims((pod.rows.get(tier) || []).length).lines))));
-                    band.gaps = band.levels.slice(1).map((tier, k) => gapFor(Math.max(...band.pods.map(
-                        (pod) => density(pod.rows.get(band.levels[k]) || [], pod.rows.get(tier) || [])))));
+                    band.gaps = band.levels.slice(1).map((tier, k) => opened(gapFor(Math.max(...band.pods.map(
+                        (pod) => density(pod.rows.get(band.levels[k]) || [], pod.rows.get(tier) || [])))), by));
                     band.h = band.rowH.reduce((sum, v) => sum + v, 0) + band.gaps.reduce((sum, v) => sum + v, 0) + 24 + 10;
                     band.first = band.pods.flatMap((pod) => pod.rows.get(band.levels[0]) || []);
                     band.last = band.pods.flatMap((pod) => pod.rows.get(band.levels[band.levels.length - 1]) || []);
@@ -412,19 +419,21 @@
             });
             bands.forEach((band, i) => {
                 if (i === bands.length - 1) return;
-                band.gapAfter = gapFor(density(band.last, bands[i + 1].first));
+                band.gapAfter = opened(gapFor(density(band.last, bands[i + 1].first)), by);
                 h += band.gapAfter;
             });
             return { bands, w, h };
         };
-        let best = plan(1);
-        if (pods.length >= 4) {
+        // The wrapping is chosen for the rows as they are before they are opened.
+        let best = plan(podRows || 1, 1), chosen = podRows || 1;
+        if (!podRows && pods.length >= 4) {
             const fit = (p) => Math.min(view.w / (p.w + 2 * G.blockPad), view.h / (p.h + G.blockTop + G.blockBottom));
-            for (let podRows = 2; podRows <= Math.min(pods.length, 8); podRows++) {
-                const next = plan(podRows);
-                if (fit(next) > fit(best) + 1e-9) best = next;
+            for (let rows = 2; rows <= Math.min(pods.length, 8); rows++) {
+                const next = plan(rows, 1);
+                if (fit(next) > fit(best) + 1e-9) { best = next; chosen = rows; }
             }
         }
+        if (open > 1) best = plan(chosen, open);
 
         const pos = new Map(), slots = [], frames = [];
         const place = (list, x0, width, top) => {
@@ -465,7 +474,8 @@
             y += band.h + band.gapAfter;
         });
         settle(slots, pos, adj, nodes);
-        return { w: innerW + 2 * G.blockPad, h: y + G.blockBottom, pos, label: block.label, pods: frames };
+        return { w: innerW + 2 * G.blockPad, h: y + G.blockBottom, pos, label: block.label, pods: frames,
+                 podRows: chosen };
     };
 
     // Endpoints sit under (or over) the switches they are cabled to; the
@@ -616,6 +626,9 @@
         return out;
     };
 
+    // How far a fitted drawing is enlarged or reduced for its window.
+    const FIT_ZOOM = { min: 0.05, max: 1.6 };
+
     // Places every shown device. The fabrics keep their order and wrap into
     // rows; the wrapping that lets the drawing be shown largest wins. With
     // opt.wide the width of the window does not count (layoutWide).
@@ -624,26 +637,56 @@
         const viewW = Math.max(320, (opt && opt.viewW) || 1400), viewH = Math.max(240, (opt && opt.viewH) || 800);
         const built = structure(model, opt);
         if (opt && opt.wide) return layoutWide(built, model, G, viewH);
-        const list = built.blocks.map((block) => layoutBlock(block, model, built.adj, G, { w: viewW, h: viewH }));
+        const view = { w: viewW, h: viewH };
+        const list = built.blocks.map((block) => layoutBlock(block, model, built.adj, G, view));
         const out = { pos: new Map(), frames: [], size: { w: 0, h: 0 }, blocks: built.blocks, adj: built.adj,
                       inferred: built.inferred };
         if (!list.length) return out;
-        let best = null;
-        const tries = list.length > 12 ? 1 : 1 << (list.length - 1);
-        for (let mask = 0; mask < tries; mask++) {
+        // The fabrics in rows: bit i of `mask` starts a new row after fabric i.
+        const arrange = (blocks, mask, open, gapYMax) => {
+            const gapY = open > 1 ? Math.max(G.blockGapY, Math.min(G.blockGapY * open, gapYMax)) : G.blockGapY;
             const rows = [[]];
-            list.forEach((block, i) => {
+            blocks.forEach((block, i) => {
                 rows[rows.length - 1].push(block);
-                if (i < list.length - 1 && (mask & (1 << i))) rows.push([]);
+                if (i < blocks.length - 1 && (mask & (1 << i))) rows.push([]);
             });
             const sizes = rows.map((row) => ({
                 w: row.reduce((sum, b) => sum + b.w, 0) + (row.length - 1) * G.blockGapX,
                 h: Math.max(...row.map((b) => b.h)),
             }));
             const w = Math.max(...sizes.map((s) => s.w)) + 2 * G.margin;
-            const h = sizes.reduce((sum, s) => sum + s.h, 0) + (rows.length - 1) * G.blockGapY + 2 * G.margin;
-            const scale = Math.min(viewW / w, viewH / h);
-            if (!best || scale > best.scale + 1e-9) best = { rows, sizes, w, h, scale };
+            const h = sizes.reduce((sum, s) => sum + s.h, 0) + (rows.length - 1) * gapY + 2 * G.margin;
+            return { rows, sizes, w, h, gapY, mask };
+        };
+        let best = null;
+        const tries = list.length > 12 ? 1 : 1 << (list.length - 1);
+        for (let mask = 0; mask < tries; mask++) {
+            const next = arrange(list, mask, 1);
+            next.scale = Math.min(viewW / next.w, viewH / next.h);
+            if (!best || next.scale > best.scale + 1e-9) best = next;
+        }
+        // A drawing that is lower than the window, at the size its width lets
+        // it be shown in, opens its rows until it is as tall: the links get
+        // the room, and no band of the window stays empty above and below it.
+        // Its width, and so its size, stay. fitGapMax is a distance in the
+        // window, so a drawing that is shown small opens its rows further.
+        const shown = clamp(best.scale, FIT_ZOOM.min, FIT_ZOOM.max);
+        const room = viewH / shown;
+        if (best.h < room - 0.5) {
+            const O = Object.assign({}, G, { fitGapMax: G.fitGapMax / shown });
+            const gapYMax = G.fitBlockGapMax / shown;
+            const at = (open) => arrange(built.blocks.map((block, i) =>
+                layoutBlock(block, model, built.adj, O, view, open, list[i].podRows)), best.mask, open, gapYMax);
+            let low = 1, high = Math.max(O.fitGapMax / G.tierGap, gapYMax / G.blockGapY, 1);
+            let kept = at(high);
+            if (kept.h > room) {
+                kept = best;
+                for (let i = 0; i < 12; i++) {
+                    const mid = (low + high) / 2, next = at(mid);
+                    if (next.h <= room) { low = mid; kept = next; } else high = mid;
+                }
+            }
+            best = kept;
         }
         out.size = { w: best.w, h: best.h };
         let y = G.margin;
@@ -656,7 +699,7 @@
                 block.pos.forEach((p, name) => out.pos.set(name, { x: x + p.x, y: y + p.y, w: p.w, h: p.h }));
                 x += block.w + G.blockGapX;
             });
-            y += best.sizes[r].h + G.blockGapY;
+            y += best.sizes[r].h + best.gapY;
         });
         return out;
     };
@@ -703,7 +746,7 @@
     const viewFor = (size, box, wide, focus) => {
         if (!(size.w > 0) || !(size.h > 0) || !(box.w > 0) || !(box.h > 0)) return { x: 0, y: 0, k: 1 };
         const k = wide ? clamp(box.h / size.h, WIDE_ZOOM.min, WIDE_ZOOM.max)
-            : clamp(Math.min(box.w / size.w, box.h / size.h), 0.05, 1.6);
+            : clamp(Math.min(box.w / size.w, box.h / size.h), FIT_ZOOM.min, FIT_ZOOM.max);
         const room = box.w - size.w * k;
         return {
             // Centred where it fits. A wide drawing that does not is shown

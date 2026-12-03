@@ -422,10 +422,18 @@
             (worst, item) => (STATE_RANK[item.edge.state] > STATE_RANK[worst] ? item.edge.state : worst), 'ok');
 
         // ---------- layout ----------
+        // What the drawing is fitted into: the stage, without the strip at its
+        // bottom that the hint line is written on (where that line is shown).
+        const drawingBox = () => {
+            const box = topo.getBoundingClientRect(), hint = $('hint').getBoundingClientRect();
+            const strip = hint.height ? Math.max(0, box.bottom - hint.top + 4) : 0;
+            return { w: box.width, h: Math.max(0, box.height - strip) };
+        };
         const layout = () => {
-            const box = topo.getBoundingClientRect();
+            const box = drawingBox();
+            S.box = box;
             const out = L.layout({ nodes: S.nodes, edges: S.edges, inferLayers: S.inferLayers },
-                { showEndpoints: S.prefs.endpoints, viewW: box.width, viewH: box.height, wide: S.prefs.wide });
+                { showEndpoints: S.prefs.endpoints, viewW: box.w, viewH: box.h, wide: S.prefs.wide });
             S.pos = out.pos;
             S.frames = out.frames;
             S.size = out.size;
@@ -628,9 +636,9 @@
         // The first view of the drawing: all of it (Fit), or at the size it
         // reads best at, with the rest to the right (Wide).
         const fit = () => {
-            const box = topo.getBoundingClientRect();
-            if (!S.size.w || !box.width) return;
-            S.view = L.viewFor(S.size, { w: box.width, h: box.height }, S.prefs.wide, S.focus);
+            const box = drawingBox();
+            if (!S.size.w || !box.w) return;
+            S.view = L.viewFor(S.size, box, S.prefs.wide, S.focus);
             S.userView = false;
             applyView();
         };
@@ -1084,7 +1092,7 @@
         };
 
         // ---------- scene ----------
-        const render = (keepView) => {
+        const render = (keepView, again) => {
             buildGraph();
             layout();
             draw();
@@ -1100,7 +1108,16 @@
             renderPanel();
             $('message').style.display = S.nodeEls.size ? 'none' : 'flex';
             if (!S.nodeEls.size) $('message').textContent = 'The topology has no devices yet. Run an LLDP check first.';
-            if (keepView && S.userView) applyView(); else fit();
+            if (keepView && S.userView) { applyView(); return; }
+            // The legend and the status that were just written can wrap the
+            // toolbar, which changes the room the drawing has. It was laid
+            // out for the room before that, so it is laid out once more.
+            const box = drawingBox();
+            if (!again && S.nodeEls.size && (Math.abs(box.w - S.box.w) > 0.5 || Math.abs(box.h - S.box.h) > 0.5)) {
+                render(keepView, true);
+                return;
+            }
+            fit();
         };
         const load = async () => {
             try {

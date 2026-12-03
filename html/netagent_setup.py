@@ -17,6 +17,7 @@ line on stderr and status 1, and nothing of the archive is used.
 prints the program netagent.service starts and ends with status 0 when that
 is DIRECTORY/netagent, with status 4 when it is another one: a service that
 runs NetAgent from somewhere else was not installed here and is left alone.
+Status 3, and nothing printed, says that no such unit is installed.
 """
 
 import os
@@ -137,6 +138,22 @@ def _exec_start(lines, command):
     return command
 
 
+def installed_unit(unit_path):
+    """The unit file systemd loads under the name of `unit_path`; "" without one.
+
+    A unit of /etc/systemd/system that is not there may still be one a
+    package installed: systemd then takes it from its other directories.
+    """
+    if os.path.isfile(unit_path):
+        return unit_path
+    directory, name = os.path.split(unit_path)
+    if directory == SYSTEM_UNIT_DIRECTORY:
+        for place in _OTHER_UNIT_DIRECTORIES:
+            if os.path.isfile(os.path.join(place, name)):
+                return os.path.join(place, name)
+    return ""
+
+
 def _unit_files(unit_path):
     """The unit file, then its drop-ins in the order systemd applies them."""
     directory, name = os.path.split(unit_path)
@@ -152,7 +169,7 @@ def _unit_files(unit_path):
         for found in names:
             if found.endswith(".conf"):
                 dropins[found] = os.path.join(place, name + ".d", found)
-    return [unit_path] + [dropins[found] for found in sorted(dropins)]
+    return [installed_unit(unit_path) or unit_path] + [dropins[found] for found in sorted(dropins)]
 
 
 def _loaded_command(unit_path):
@@ -176,6 +193,7 @@ def unit_executable(unit_path, loaded=_loaded_command):
     What systemd has loaded decides, where it tells: that is what a restart
     starts. Otherwise the unit file and its drop-ins are read: an
     ExecStart in netagent.service.d/override.conf replaces the unit's own.
+    The unit is the one systemd takes under that name (installed_unit).
     """
     command = loaded(unit_path) if loaded else ""
     if not command:
@@ -247,12 +265,18 @@ SERVICE_LOG="__SERVICE_LOG__"
   fi
   # A service that runs NetAgent from somewhere else was not installed
   # here: its restart would start the version it has, not the one copied.
-  if [ -z "$SUPERVISOR_PID" ] && [ -f "$UNIT" ]; then
+  # The helper looks where systemd does: a unit a package left outside
+  # /etc/systemd/system is that service as well.
+  service=""
+  if [ -z "$SUPERVISOR_PID" ]; then
     RUNS="$(python3 "$HELPER" unit-runs "$UNIT" "$DEST")"
-    if [ $? -ne 0 ]; then
-      echo "ERROR: netagent.service runs ${RUNS:-another program}, not $DEST/netagent. That NetAgent was not installed from this page: update it where it is installed; nothing was changed."
-      exit 1
-    fi
+    case $? in
+      0) service=yes ;;
+      3) ;;
+      *)
+        echo "ERROR: netagent.service runs ${RUNS:-another program}, not $DEST/netagent. That NetAgent was not installed from this page: update it where it is installed; nothing was changed."
+        exit 1 ;;
+    esac
   fi
   STAGE="$(mktemp -d "$HOME/.nfa-netagent-src.XXXXXXXX")" || exit 12
   echo "--- checking and unpacking the archive ---"
@@ -376,18 +400,34 @@ SERVICE_LOG="__SERVICE_LOG__"
     fi
     exit "$rc"
   fi
-  if [ -f "$UNIT" ]; then
+  # Whether netagent.service stays up: active at ${NETAGENT_STEADY_CHECKS:-3}
+  # looks in a row. Its unit is of Type=simple, which is active the moment
+  # it is started, also when NetAgent ends a second later (systemd then
+  # waits before it starts it again): one look is no proof. STATE is the
+  # last answer, the one the result of this job is decided by.
+  STATE=""
+  stays_up() {
+    local attempt steady=0
+    for attempt in $(seq 1 "${NETAGENT_START_ATTEMPTS:-10}"); do
+      STATE="$(systemctl is-active netagent 2>/dev/null)"
+      if [ "$STATE" = "active" ]; then
+        steady=$((steady + 1))
+        [ "$steady" -lt "${NETAGENT_STEADY_CHECKS:-3}" ] || return 0
+      else
+        steady=0
+      fi
+      sleep "${NETAGENT_START_PAUSE:-2}"
+    done
+    return 1
+  }
+  if [ -n "$service" ]; then
     echo "--- the service is installed already: restarting it ---"
     sudo -n systemctl restart netagent 2>&1
     rc=$?
     if [ "$rc" -eq 0 ]; then
       # A restart is accepted at once; the service that does not stay up
       # is the result of this job.
-      rc=1
-      for attempt in $(seq 1 "${NETAGENT_START_ATTEMPTS:-10}"); do
-        if [ "$(systemctl is-active netagent 2>/dev/null)" = "active" ]; then rc=0; break; fi
-        sleep "${NETAGENT_START_PAUSE:-2}"
-      done
+      stays_up || rc=1
     fi
     if [ "$rc" -eq 0 ]; then
       rm -rf -- "$OLD"
@@ -397,12 +437,7 @@ SERVICE_LOG="__SERVICE_LOG__"
         put_back
         echo "--- the version that was installed was put back: restarting it ---"
         sudo -n systemctl restart netagent 2>&1
-        back=no
-        for attempt in $(seq 1 "${NETAGENT_START_ATTEMPTS:-10}"); do
-          if [ "$(systemctl is-active netagent 2>/dev/null)" = "active" ]; then back=yes; break; fi
-          sleep "${NETAGENT_START_PAUSE:-2}"
-        done
-        if [ "$back" = yes ]; then
+        if stays_up; then
           echo "--- netagent.service runs the version that was installed again ---"
         else
           echo "ERROR: netagent.service did not come up with the version that was installed either"
@@ -414,8 +449,15 @@ SERVICE_LOG="__SERVICE_LOG__"
     NO_COLOR=1 ./netagent --install 2>&1 | sed 's/\x1b\[[0-9;]*m//g'
     rc=${PIPESTATUS[0]}
     rm -rf -- "$OLD"
+    # The installer ends once the service is started; one that does not
+    # stay up is no install.
+    if [ "$rc" -eq 0 ] && ! stays_up; then
+      rc=1
+      echo "ERROR: netagent.service was installed and did not come up; see: journalctl -u netagent"
+    fi
   fi
-  echo "--- netagent.service: $(systemctl is-active netagent 2>/dev/null || true) (exit $rc) ---"
+  [ -n "$STATE" ] || STATE="$(systemctl is-active netagent 2>/dev/null || true)"
+  echo "--- netagent.service: $STATE (exit $rc) ---"
   exit "$rc"
 ) >> "$LOG" 2>&1
 rc=$?
@@ -456,6 +498,8 @@ def render_install_script(*, archive, log, helper, destination, active, pid, job
 
 def main(argv):
     if len(argv) == 4 and argv[1] == "unit-runs":
+        if not installed_unit(argv[2]):
+            return 3
         print(unit_executable(argv[2]))
         return 0 if unit_runs(argv[2], argv[3]) else 4
     if len(argv) != 4 or argv[1] != "stage":

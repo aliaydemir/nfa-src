@@ -651,6 +651,30 @@ def _recorded_pending_upload(kind):
     job = lines[1].strip() if len(lines) > 1 else ''
     return lines[0].strip(), job if re.fullmatch(r'[a-f0-9]{32}', job) else ''
 
+def _pending_upload_lock(kind):
+    """An exclusive lock on the marker of this kind of job, held until the
+    descriptor that is returned is closed; None when it cannot be had (the
+    marker is then handled without it).
+
+    Recording an upload and cleaning up after a job each read the marker
+    and then act on what they read. Under one lock a clean-up for the job
+    before cannot take away the marker the next job writes meanwhile, which
+    left that job's buffer to the 24h sweeper."""
+    try:
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0)
+        descriptor = os.open(PENDING_UPLOAD_MARKERS[kind] + '.lock', flags, 0o600)
+    except OSError:
+        return None
+    try:
+        held = os.fstat(descriptor)
+        if not stat.S_ISREG(held.st_mode) or held.st_uid != os.geteuid():
+            raise OSError('not a lock of this user')
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+    except OSError:
+        os.close(descriptor)
+        return None
+    return descriptor
+
 def record_pending_upload(path, kind='update', job_id=''):
     """Remember an upload buffer so it can be deleted once the job it was
     handed to finishes. The runner executes as the service user and cannot
@@ -660,20 +684,25 @@ def record_pending_upload(path, kind='update', job_id=''):
     if not isinstance(path, str) or not re.fullmatch(
             r'/tmp/nfa-upload-src\.[A-Za-z0-9]{6}\.tar\.gz', path):
         return
-    # A job of this kind has just been started, so the one before it has
-    # ended: its buffer, if no poll took it away, goes now.
-    previous, _previous_job = _recorded_pending_upload(kind)
-    if previous and previous != path:
-        cleanup_uploaded_tarball(previous)
+    lock = _pending_upload_lock(kind)
     try:
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0)
-        descriptor = os.open(PENDING_UPLOAD_MARKERS[kind], flags, 0o600)
+        # A job of this kind has just been started, so the one before it has
+        # ended: its buffer, if no poll took it away, goes now.
+        previous, _previous_job = _recorded_pending_upload(kind)
+        if previous and previous != path:
+            cleanup_uploaded_tarball(previous)
         try:
-            os.write(descriptor, (path + '\n' + (job_id or '') + '\n').encode('ascii'))
-        finally:
-            os.close(descriptor)
-    except OSError:
-        pass
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0)
+            descriptor = os.open(PENDING_UPLOAD_MARKERS[kind], flags, 0o600)
+            try:
+                os.write(descriptor, (path + '\n' + (job_id or '') + '\n').encode('ascii'))
+            finally:
+                os.close(descriptor)
+        except OSError:
+            pass
+    finally:
+        if lock is not None:
+            os.close(lock)
 
 def cleanup_pending_upload(kind='update', job_id=''):
     """Delete the upload buffer of the job that completed, and of no other.
@@ -682,14 +711,19 @@ def cleanup_pending_upload(kind='update', job_id=''):
     the end of one job can get here after the next job of that kind was
     handed its upload: the marker then names that one, and stays.
     """
-    recorded, recorded_job = _recorded_pending_upload(kind)
-    if not recorded or (recorded_job and recorded_job != (job_id or '')):
-        return
-    cleanup_uploaded_tarball(recorded)
+    lock = _pending_upload_lock(kind)
     try:
-        os.unlink(PENDING_UPLOAD_MARKERS[kind])
-    except OSError:
-        pass
+        recorded, recorded_job = _recorded_pending_upload(kind)
+        if not recorded or (recorded_job and recorded_job != (job_id or '')):
+            return
+        cleanup_uploaded_tarball(recorded)
+        try:
+            os.unlink(PENDING_UPLOAD_MARKERS[kind])
+        except OSError:
+            pass
+    finally:
+        if lock is not None:
+            os.close(lock)
 
 def _public_key_identity(value):
     parts = (value or '').strip().split()
@@ -2300,12 +2334,17 @@ def netagent_foreign_unit():
     """The program netagent.service starts when that is not the NetAgent of
     this page ('' otherwise): a NetAgent installed somewhere else, which an
     install here would not update and a removal here would take away."""
-    if netagent_in_container() or not os.access(NETAGENT_UNIT, os.R_OK):
+    if netagent_in_container():
         return ''
     try:
         if web_root not in sys.path:
             sys.path.insert(0, web_root)
         import netagent_setup
+        # The unit systemd takes under that name: one a package left outside
+        # /etc/systemd/system is that service as well.
+        unit = netagent_setup.installed_unit(NETAGENT_UNIT)
+        if not unit or not os.access(unit, os.R_OK):
+            return ''
         if netagent_setup.unit_runs(NETAGENT_UNIT, netagent_directory()):
             return ''
         return (netagent_setup.unit_executable(NETAGENT_UNIT) or 'another program')[:300]
@@ -2344,6 +2383,7 @@ def netagent_state():
     foreign = netagent_foreign_unit()
     if foreign:
         state['foreign'] = foreign
+        state['unit'] = True  # also one a package left outside /etc/systemd/system
     try:
         probe = _as_service(['/usr/bin/bash', '-c',
                              'cd "$1" 2>/dev/null && [ -f netagent ] && [ -f netagent_part2.py ] || exit 3; '

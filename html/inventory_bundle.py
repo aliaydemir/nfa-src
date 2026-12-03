@@ -22,6 +22,7 @@ import io
 import json
 import os
 import re
+import stat
 import tarfile
 import tempfile
 import time
@@ -72,6 +73,22 @@ def collect_active(inventory_dir):
             continue
         designs.append((kind, content))
     return designs
+
+
+def _directory(path):
+    """A state directory the group can read, under any umask.
+
+    The Setup API runs with umask 077. A directory made there would be the
+    owner's alone, and the monitor, which reads the designs in use as a
+    member of the group, could not open it: no report would be published.
+    """
+    os.makedirs(path, mode=0o2770, exist_ok=True)
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+    if mode | 0o050 != mode:
+        try:
+            os.chmod(path, mode | 0o050)
+        except OSError:
+            pass  # the directory of another owner stays as it is
 
 
 def _write(path, text):
@@ -197,7 +214,8 @@ def restore(raw, inventory_dir, validate_locations, now=None, resolve_locations=
                 canonical = json.dumps(design["data"], sort_keys=True, ensure_ascii=False)
                 sha = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:8]
                 directory = os.path.join(inventory_dir, kind)
-                os.makedirs(directory, mode=0o2770, exist_ok=True)
+                _directory(inventory_dir)
+                _directory(directory)
                 # The design this host already holds stays the one version it is.
                 version = _held_version(directory, design, stored, {sha, recorded} - {""})
                 if not version:

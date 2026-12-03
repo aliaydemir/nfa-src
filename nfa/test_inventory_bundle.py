@@ -166,6 +166,50 @@ P2P_PLACED = {"connections": [{"source_name": "leaf-01", "source_rack": "R7", "s
                                "dest_name": "spine-01", "dest_rack": "R2", "dest_ru": "40-41"}]}
 
 
+class RestoreUnderTheUmaskOfSetupTests(InventoryCase):
+    """setup-api.sh runs with umask 077; the monitor reads as a member of the group.
+
+    A restore onto an NFA that had no design yet made the directories for the
+    owner alone. stage_inventory_designs.py could not open them, and Run NFA
+    ended with "report publication failed".
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(os.umask, os.umask(0o077))
+
+    def mode(self, path):
+        return stat.S_IMODE(Path(path).stat().st_mode) & 0o777
+
+    def test_setup_restores_with_that_umask(self):
+        self.assertIn("\numask 077\n", SETUP_API)
+        self.assertLess(SETUP_API.index("\numask 077\n"), SETUP_API.index("inventory_bundle.restore("))
+
+    def test_the_directories_a_restore_makes_are_open_to_the_group(self):
+        self.restore({"inventory/p2p.json": wrapper("p2p", P2P),
+                      "inventory/locations.json": wrapper("locations", LOCATIONS, "racks.csv")})
+        for directory in (self.state, self.state / "p2p", self.state / "locations"):
+            self.assertEqual(self.mode(directory), 0o750, directory)
+        # The files stay what the Inventory page writes.
+        (version,) = self.versions("p2p")
+        self.assertEqual(self.mode(self.state / "p2p" / version), 0o660)
+        self.assertEqual(self.mode(self.state / "p2p" / "active.json"), 0o660)
+
+    def test_a_directory_an_earlier_restore_left_closed_is_opened(self):
+        (self.state / "p2p").mkdir(parents=True)
+        os.chmod(self.state / "p2p", 0o700)
+        os.chmod(self.state, 0o700)
+        self.restore({"inventory/p2p.json": wrapper("p2p", P2P)})
+        self.assertEqual(self.mode(self.state), 0o750)
+        self.assertEqual(self.mode(self.state / "p2p"), 0o750)
+
+    def test_a_directory_that_is_wider_stays_as_it_is(self):
+        (self.state / "p2p").mkdir(parents=True)
+        os.chmod(self.state / "p2p", 0o770)
+        self.restore({"inventory/p2p.json": wrapper("p2p", P2P)})
+        self.assertEqual(self.mode(self.state / "p2p"), 0o770)
+
+
 class RestoreAgainstTheCablingTests(InventoryCase):
     def test_a_mapping_that_moves_a_device_of_the_cabling_is_not_put_in_use(self):
         self.put("p2p", "100-aaaaaaaa.json", wrapper("p2p", P2P_PLACED), in_use=True)

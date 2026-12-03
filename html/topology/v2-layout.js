@@ -488,10 +488,14 @@
     };
 
     // Places every shown device. The fabrics keep their order and wrap into
-    // rows; the wrapping that lets the drawing be shown largest wins.
+    // rows; the wrapping that lets the drawing be shown largest wins. With
+    // opt.wide the width does not count: the fabrics stand side by side, and
+    // so do the pods of a fabric, which is the lowest drawing there is.
     const layout = (model, opt) => {
         const G = Object.assign({}, GEO, opt && opt.geo);
-        const viewW = Math.max(320, (opt && opt.viewW) || 1400), viewH = Math.max(240, (opt && opt.viewH) || 800);
+        const wide = !!(opt && opt.wide);
+        const viewW = wide ? Infinity : Math.max(320, (opt && opt.viewW) || 1400);
+        const viewH = Math.max(240, (opt && opt.viewH) || 800);
         const built = structure(model, opt);
         const list = built.blocks.map((block) => layoutBlock(block, model, built.adj, G, { w: viewW, h: viewH }));
         const out = { pos: new Map(), frames: [], size: { w: 0, h: 0 }, blocks: built.blocks, adj: built.adj,
@@ -563,6 +567,24 @@
         if (!(w > 0) || !(h > 0)) return 1;
         return Math.max(0.25, Math.min(2, 12000 / Math.max(w, h), Math.sqrt(60e6 / (w * h))));
     };
+    // How a drawing of this size is first shown in a window: { x, y, k }.
+    // Fitted, all of it is in the window. Wide, it has the size it reads
+    // best at: the size it is drawn in, or a little smaller where that
+    // brings its whole height into the window. What does not fit is reached
+    // by dragging.
+    const WIDE_ZOOM = { min: 0.8, max: 1 };
+    const viewFor = (size, box, wide) => {
+        if (!(size.w > 0) || !(size.h > 0) || !(box.w > 0) || !(box.h > 0)) return { x: 0, y: 0, k: 1 };
+        const k = wide ? clamp(box.h / size.h, WIDE_ZOOM.min, WIDE_ZOOM.max)
+            : clamp(Math.min(box.w / size.w, box.h / size.h), 0.05, 1.6);
+        return {
+            // Fitted, it is centred. Wide, it starts at its left edge and at its top.
+            x: wide ? Math.max(0, (box.w - size.w * k) / 2) : (box.w - size.w * k) / 2,
+            y: Math.max(0, (box.h - size.h * k) / 2),
+            k,
+        };
+    };
+
     // "nfa-topology-2026-11-30_09-50.svg", on the clock of whoever saves it.
     const exportName = (date, extension) => {
         const pad = (number) => String(number).padStart(2, '0');
@@ -571,5 +593,5 @@
     };
 
     return { GEO, STATES, STATE_RANK, ICONS, ENDPOINTS, natural, clamp, round, family, sharedPrefix,
-             buildModel, structure, layout, edgePath, exportScale, exportName };
+             buildModel, structure, layout, edgePath, viewFor, exportScale, exportName };
 });

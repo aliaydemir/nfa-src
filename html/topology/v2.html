@@ -61,6 +61,7 @@
         }
         .toolbar button { cursor: pointer; }
         .toolbar button:hover, .toolbar select:hover { background: #4a4a4a; }
+        .toolbar button[aria-pressed="true"] { border-color: #76b900; color: #b6e35a; }
         .toolbar input[type="search"] { width: 190px; }
         .toolbar input[type="search"]:focus, .toolbar select:focus, .toolbar button:focus-visible {
             outline: none; border-color: var(--accent);
@@ -265,6 +266,7 @@
         <input type="search" id="search" placeholder="Find device…" autocomplete="off" spellcheck="false"
                aria-label="Find device">
         <button type="button" id="btn-fit" title="Fit the drawing to the window">Fit</button>
+        <button type="button" id="btn-wide" title="Draw the fabrics side by side at the size they read best at; drag sideways for what is outside the window">Wide</button>
         <button type="button" id="btn-full" title="Toggle fullscreen">Fullscreen</button>
         <button type="button" id="btn-svg" title="Save the whole drawing as an SVG file">Export SVG</button>
         <button type="button" id="btn-png" title="Save the whole drawing as a PNG picture">Export PNG</button>
@@ -363,7 +365,7 @@
             raw: '', data: null, nodes: new Map(), edges: new Map(), adj: new Map(), pos: new Map(),
             frames: [], size: { w: 0, h: 0 }, view: { x: 0, y: 0, k: 1 }, userView: false,
             sel: null, hover: null, nodeEls: new Map(), edgeEls: new Map(),
-            prefs: { motion: true, style: '', endpoints: true },
+            prefs: { motion: true, style: '', endpoints: true, wide: false },
             // Analysis documents as last read, their index, and per-device scan tables.
             sources: {}, details: null, detailsState: 'loading', tables: new Map(),
         };
@@ -377,6 +379,7 @@
                 else if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) S.prefs.motion = false;
                 if (['flow', 'particles', 'quiet'].includes(saved.style)) S.prefs.style = saved.style;
                 if (typeof saved.endpoints === 'boolean') S.prefs.endpoints = saved.endpoints;
+                if (typeof saved.wide === 'boolean') S.prefs.wide = saved.wide;
             } catch (e) { /* storage is optional */ }
         };
         const savePrefs = () => {
@@ -389,6 +392,8 @@
             $('opt-motion').checked = S.prefs.motion;
             $('opt-style').value = currentStyle();
             $('opt-endpoints').checked = S.prefs.endpoints;
+            $('btn-fit').setAttribute('aria-pressed', String(!S.prefs.wide));
+            $('btn-wide').setAttribute('aria-pressed', String(S.prefs.wide));
         };
 
         // ---------- model ----------
@@ -420,7 +425,7 @@
         const layout = () => {
             const box = topo.getBoundingClientRect();
             const out = L.layout({ nodes: S.nodes, edges: S.edges, inferLayers: S.inferLayers },
-                { showEndpoints: S.prefs.endpoints, viewW: box.width, viewH: box.height });
+                { showEndpoints: S.prefs.endpoints, viewW: box.width, viewH: box.height, wide: S.prefs.wide });
             S.pos = out.pos;
             S.frames = out.frames;
             S.size = out.size;
@@ -619,14 +624,21 @@
             world.setAttribute('transform',
                 'translate(' + round(S.view.x) + ',' + round(S.view.y) + ') scale(' + S.view.k.toFixed(4) + ')');
         };
+        // The first view of the drawing: all of it (Fit), or at the size it
+        // reads best at, with the rest to the right (Wide).
         const fit = () => {
             const box = topo.getBoundingClientRect();
             if (!S.size.w || !box.width) return;
-            S.view.k = clamp(Math.min(box.width / S.size.w, box.height / S.size.h), 0.05, 1.6);
-            S.view.x = (box.width - S.size.w * S.view.k) / 2;
-            S.view.y = Math.max(0, (box.height - S.size.h * S.view.k) / 2);
+            S.view = L.viewFor(S.size, { w: box.width, h: box.height }, S.prefs.wide);
             S.userView = false;
             applyView();
+        };
+        // Fit and Wide lay the fabrics out differently, so the drawing is made again.
+        const setWide = (wide) => {
+            if (S.prefs.wide === wide) { fit(); return; }
+            S.prefs.wide = wide;
+            savePrefs();
+            if (S.data) render(false); else applyPrefs();
         };
         const centerOn = (name) => {
             const p = S.pos.get(name), box = topo.getBoundingClientRect();
@@ -1216,7 +1228,8 @@
             select({ type: 'node', name: names[0] });
             centerOn(names[0]);
         });
-        $('btn-fit').addEventListener('click', fit);
+        $('btn-fit').addEventListener('click', () => setWide(false));
+        $('btn-wide').addEventListener('click', () => setWide(true));
         $('btn-svg').addEventListener('click', saveSvg);
         $('btn-png').addEventListener('click', savePng);
         $('btn-full').addEventListener('click', () => {

@@ -1266,6 +1266,12 @@ decide the grouping yourself, give a `topology_config.yaml` category an
 optional `group`: `"Frontend"` names the block, `"Frontend/Pod 1"` also the
 pod. The first Topology page ignores `group`.
 
+**Fit** shows the whole drawing in the window. **Wide** stands the fabrics
+side by side, and the pods of a fabric as well, at the size the drawing reads
+best at; what is outside the window is reached by dragging. The page
+remembers which of the two was chosen, and an export saves the drawing as it
+is laid out.
+
 Topology v2 also works without `topology_config.yaml`: the devices of
 `devices.yaml` are drawn as switches, everything else LLDP reports as an
 endpoint, and the rows follow the cabling (endpoints at the bottom, each
@@ -1394,7 +1400,7 @@ bootstrap workspace; it is different from the operational device table under
   first), the planes of one fabric (`ew-p1-*`, `ew-p2-*`) share their layers
   and are named as its pods in `group`, and the servers of the P2P design
   sit below the fabric most of their cables go to. Without a P2P design the
-  rows follow the role and host names
+  rows follow the role and host names.
 - choose switch-to-switch, full-fabric, or Ethernet-only topology scope
 
 Generated files are never applied silently: every candidate is previewed

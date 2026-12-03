@@ -334,3 +334,72 @@ test('a configuration file keeps deciding the rows when it exists', () => {
     assert.equal(out.inferred, false);
     assert.ok(rowOf(out, 'host1') < rowOf(out, 'leaf1') && rowOf(out, 'leaf1') < rowOf(out, 'spine1'));
 });
+
+// ---------- Wide ----------
+// Three fabrics whose layers sit far apart, as a topology_config.yaml gives them.
+const threeFabrics = () => {
+    const f = fabric();
+    leafSpine(f, (role, i) => `oob-${role}-${i}`, { spines: 2, leaves: 8, layers: [1, 2, 3] });
+    leafSpine(f, (role, i) => `fe-${role}-${i}`, { spines: 4, leaves: 8, hosts: 1, layers: [11, 12, 13] });
+    leafSpine(f, (role, i) => `be-${role}-${i}`, { spines: 4, leaves: 16, hosts: 1, layers: [21, 22, 23] });
+    return f;
+};
+
+test('Wide stands the fabrics side by side; fitted, they are stacked to fill the window', () => {
+    const f = threeFabrics();
+    const blockRows = out => new Set(out.frames.filter(frame => frame.kind === 'block').map(frame => Math.round(frame.y))).size;
+    const fitted = lay(f.data(), { viewW: 1500, viewH: 800 }).out;
+    const wide = lay(f.data(), { viewW: 1500, viewH: 800, wide: true }).out;
+    assert.equal(blockRows(wide), 1);
+    assert.ok(blockRows(fitted) > 1, 'the fitted drawing wraps its fabrics');
+    assert.ok(wide.size.h < fitted.size.h && wide.size.w > fitted.size.w);
+    // The same devices in the same fabrics, in the same order from left to right.
+    assert.deepEqual(shape(wide), shape(fitted));
+    const left = wide.frames.filter(frame => frame.kind === 'block').map(frame => frame.x);
+    assert.deepEqual(left, left.slice().sort((a, b) => a - b));
+    assertSound(f.data(), wide, f.nodes.length);
+    // The width of the window plays no part in it.
+    assert.deepEqual(lay(f.data(), { viewW: 600, viewH: 800, wide: true }).out.size, wide.size);
+});
+
+test('Wide keeps the pods of a fabric on one row', () => {
+    const f = fabric();
+    threeTier(f, (role, pod, i) => (role === 'super' ? `ss${i}` : `pod${pod}-${role}${i}`), { pods: 8 });
+    const { out } = lay(f.data(), { wide: true });
+    const pods = out.frames.filter(frame => frame.kind === 'pod');
+    assert.equal(pods.length, 8);
+    assert.equal(new Set(pods.map(frame => Math.round(frame.y))).size, 1);
+    assertSound(f.data(), out, f.nodes.length);
+});
+
+test('the first view shows all of a fitted drawing and a wide one at a size that reads', () => {
+    const box = { w: 1600, h: 900 };
+    const fitted = L.viewFor({ w: 2324, h: 1398 }, box, false);
+    assert.ok(2324 * fitted.k <= box.w + 0.01 && 1398 * fitted.k <= box.h + 0.01, 'all of it is in the window');
+    assert.ok(Math.abs(fitted.x - (box.w - 2324 * fitted.k) / 2) < 0.01, 'centred');
+    // Wide and lower than the window: the size it is drawn in, from its left edge.
+    assert.deepEqual(L.viewFor({ w: 5721, h: 689 }, box, true), { x: 0, y: (900 - 689) / 2, k: 1 });
+    // A little taller than the window: smaller, so that its height is in view.
+    const taller = L.viewFor({ w: 5000, h: 1000 }, box, true);
+    assert.equal(taller.k, 0.9);
+    assert.equal(taller.y, 0);
+    // Much taller: never smaller than text can be read at; the rest is below.
+    assert.equal(L.viewFor({ w: 5000, h: 3000 }, box, true).k, 0.8);
+    // Narrower than the window: in the middle of it.
+    assert.deepEqual(L.viewFor({ w: 800, h: 400 }, box, true), { x: 400, y: 250, k: 1 });
+    // Nothing drawn, or a window that is not there yet.
+    assert.deepEqual(L.viewFor({ w: 0, h: 0 }, box, true), { x: 0, y: 0, k: 1 });
+    assert.deepEqual(L.viewFor({ w: 100, h: 100 }, { w: 0, h: 0 }, false), { x: 0, y: 0, k: 1 });
+});
+
+test('the page has a Wide button beside Fit and remembers the choice', () => {
+    const page = read('html/topology/v2.html');
+    assert.ok(page.includes('<button type="button" id="btn-wide"'));
+    assert.ok(page.indexOf('id="btn-fit"') < page.indexOf('id="btn-wide"'));
+    assert.ok(page.includes('viewW: box.width, viewH: box.height, wide: S.prefs.wide }'));
+    assert.ok(page.includes('S.view = L.viewFor(S.size, { w: box.width, h: box.height }, S.prefs.wide);'));
+    assert.ok(page.includes("$('btn-fit').addEventListener('click', () => setWide(false));"));
+    assert.ok(page.includes("$('btn-wide').addEventListener('click', () => setWide(true));"));
+    assert.ok(page.includes("if (typeof saved.wide === 'boolean') S.prefs.wide = saved.wide;"));
+    assert.ok(page.includes("$('btn-wide').setAttribute('aria-pressed', String(S.prefs.wide));"));
+});

@@ -197,6 +197,8 @@ class SourcePreservationTests(unittest.TestCase):
                     "__TARBALL__": archive_path, "__LOG__": root / "log",
                     "__PID__": root / "pid", "__ACTIVE__": root / "update.active",
                     "__BACKUP__": "", "__JOB__": "test",
+                    # A native host: nothing is downloaded, nothing is staged.
+                    "__DOWNLOAD__": "", "__CONTAINER__": "", "__INPLACE_TOOL__": "/nonexistent",
                 }.items():
                     runner = runner.replace(key, str(value))
                 result = subprocess.run(["bash", "-c", runner], text=True, capture_output=True,

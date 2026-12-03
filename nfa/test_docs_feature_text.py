@@ -90,7 +90,10 @@ class WebUiUpdateHintTests(unittest.TestCase):
         self.assertIn('loading the new image alone leaves the old container running', intro)
 
     def test_setup_page_keeps_the_one_liner_for_compose_only(self):
-        hint = section(SETUP, '<div id="update-docker"', '<div id="update-bare">')
+        # The image is replaced on the host; the page says so below the update
+        # that puts a release into the container.
+        self.assertLess(SETUP.index('<div id="update-bare">'), SETUP.index('<div id="update-docker"'))
+        hint = section(SETUP, '<div id="update-docker"', '<!-- Add-on: NetAgent')
         self.assertIn(f'<a href="{GUIDE_URL}"', hint)
         self.assertIn('./docker/docker-build.sh', hint)
         self.assertIn('For a <strong>Compose</strong> deployment', hint)
@@ -119,8 +122,11 @@ class WebUiUpdateHintTests(unittest.TestCase):
             self.assertEqual(text.count('aliaydemir.com/nfa-'), text.count('aliaydemir.com/nfa-src.tar.gz'))
         # The upload is in view without a click.
         self.assertIn('<details open style="margin-top:16px;', SETUP)
-        # The guide names where the image archives are, never a source archive.
-        self.assertNotIn('aliaydemir.com/nfa-src', DOCKER_DOC)
+        # The guide names the source archive where a release is put into a
+        # container, and nowhere else: what is loaded on a host is an image.
+        inside = section(DOCKER_DOC, '\n### From inside the container\n', '\n### On the host\n')
+        self.assertIn('**Update NFA** downloads <https://aliaydemir.com/nfa-src.tar.gz>', inside)
+        self.assertEqual(DOCKER_DOC.count('aliaydemir.com/nfa-src'), inside.count('aliaydemir.com/nfa-src'))
 
     def test_guide_names_the_download_paths_of_the_image_and_its_checksum(self):
         quick_start = section(DOCKER_DOC, '\n## Quick start\n', '\n### On a Linux server\n')

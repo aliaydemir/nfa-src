@@ -4,9 +4,10 @@
 // container created with `docker run`, the documented way on a Cumulus
 // switch, that loads the new image and leaves the old container running.
 // showUpdateInfo() is cut out of index.html and run against a stub page: for
-// a Docker deployment the popup has to point at the update steps of the
-// Docker guide, to be run on the host, and offer no command to copy; for a
-// native installation it has to be what it was.
+// a Docker deployment the popup names Setup → Update NFA, which puts the
+// release into the container, and for a release that needs a new image the
+// update steps of the Docker guide, to be run on the host; it offers no
+// command to copy. For a native installation it has to be what it was.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
@@ -44,10 +45,18 @@ test('Docker deployment: the popup points at the guide, to be followed on the ho
     assert.match(html, /Update on the <b[^>]*>host<\/b> with the steps under <b[^>]*>Updating<\/b> in DOCKER\.md/);
     assert.match(html, /<code>docker run<\/code>/);
     assert.match(html, /loading the new image alone leaves the old container running/);
-    // A container cannot update itself: no button that starts the native update.
-    assert.doesNotMatch(html, /updGoToUpdate/);
+    // The release can be put into the container from the Update step.
+    assert.match(html, /<b[^>]*>Setup &rarr; Update NFA<\/b> puts the release into this container and restarts it/);
+    assert.match(html, /A release that needs a new image is installed on the host instead/);
+    assert.match(html, /updGoToUpdate\(\)/);
     assert.match(html, /v4\.2\.4/);
     assert.match(html, /v4\.3\.0/);
+});
+
+test('Docker deployment: only an administrator gets the button to the Update step', async () => {
+    const { html } = await popup({ docker: true, admin: false });
+    assert.doesNotMatch(html, /updGoToUpdate/);
+    assert.match(html, /Setup &rarr; Update NFA/);
 });
 
 test('native installation: the popup is unchanged', async () => {

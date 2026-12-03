@@ -1893,6 +1893,64 @@ if action == 'set-transceiver-fw':
         print(json.dumps({'success': False, 'error': 'Failed to write config'}))
     sys.exit(0)
 
+# ─── Update from inside a container ───
+# A container cannot replace its image, but the files of NFA in it can be
+# replaced: docker/inplace-update.py lays a release out beside the running NFA
+# and puts it in place when the container starts again. The online update
+# fetches the source archive every image build publishes.
+INPLACE_TOOL = '/usr/local/libexec/nfa-inplace-update.py'
+INPLACE_STATUS = '/var/lib/nfa-inplace/status.json'
+INPLACE_SOURCE_URL = 'https://aliaydemir.com/nfa-src.tar.gz'
+INPLACE_MOUNTINFO = '/proc/self/mountinfo'
+INPLACE_HOST_UPDATE = ('Update on the host that runs the container, with the steps under '
+                       'Updating in DOCKER.md.')
+
+def inplace_update_is_mounted(path):
+    """Mounted, by the device or by the mount table, which the update program reads:
+    a volume on the file system of the container's own root has the same device."""
+    if os.path.ismount(path):
+        return True
+    try:
+        with open(INPLACE_MOUNTINFO, encoding='utf-8', errors='replace') as handle:
+            for line in handle:
+                fields = line.split(' ')
+                if len(fields) > 4 and re.sub(
+                        r'\\([0-7]{3})', lambda match: chr(int(match.group(1), 8)), fields[4]) == path:
+                    return True
+    except OSError:
+        pass
+    return False
+
+def inplace_update_blocked():
+    """Why a release cannot be put into this container, or '' when it can."""
+    if not os.path.isfile(INPLACE_TOOL):
+        return 'The image of this container is from before updates from inside it. ' + INPLACE_HOST_UPDATE
+    if not inplace_update_is_mounted(os.path.join(nfa_dir, 'config')):
+        return ('This container keeps its settings inside itself: nothing is mounted on '
+                + os.path.join(nfa_dir, 'config') + '. Putting a release in would set them back '
+                'to those of the image. Use the steps for a container without volumes under '
+                'Updating in DOCKER.md, which carry the settings over.')
+    return ''
+
+def inplace_update_info():
+    """What the Update step shows in a container; never more than the summary."""
+    info = {'blocked': inplace_update_blocked(), 'source': INPLACE_SOURCE_URL}
+    try:
+        with open(INPLACE_STATUS, encoding='utf-8') as handle:
+            status = json.load(handle)
+    except (OSError, ValueError):
+        status = {}
+    if isinstance(status, dict) and status:
+        for key in ('image_version', 'version', 'data_version'):
+            if isinstance(status.get(key), str):
+                info[key] = status[key][:32]
+        info['behind_data'] = status.get('behind_data') is True
+        last = status.get('last')
+        if isinstance(last, dict):
+            info['last'] = {key: str(last[key])[:400] for key in ('state', 'from', 'to', 'reason')
+                            if key in last}
+    return info
+
 # ─── Action: environment info (is this running inside Docker?) ───
 if action == 'env':
     docker = os.path.exists('/.dockerenv')
@@ -1907,17 +1965,21 @@ if action == 'env':
                             ('results', os.path.join(nfa_dir, 'monitor-results'))):
             if not os.path.ismount(path):
                 volatile.append(label)
-    print(json.dumps({'success': True, 'docker': docker, 'volatile': volatile}))
+    answer = {'success': True, 'docker': docker, 'volatile': volatile}
+    if docker:
+        answer['inplace'] = inplace_update_info()
+    print(json.dumps(answer))
     sys.exit(0)
 
 # ─── Action: Update NFA (git pull + ./install.sh -y [--backup]) into a tailable log ───
+# In a container the online update downloads the published source archive and
+# goes the way of the offline one from there.
+inplace_download = ''
+if action == 'update' and os.path.exists('/.dockerenv'):
+    inplace_download = INPLACE_SOURCE_URL
+    action = 'update-offline'
+
 if action == 'update':
-    # Docker: a container can't replace its own image. Update is a host operation
-    # (docker load + docker compose up); refuse here and let the UI show the host command.
-    if os.path.exists('/.dockerenv'):
-        print(json.dumps({'success': False, 'docker': True,
-                          'error': 'Docker deployment: update on the host that runs the container, with the steps under Updating in DOCKER.md.'}))
-        sys.exit(0)
     backup = post_data.get('backup', False)
     if not isinstance(backup, bool):
         print(json.dumps({'success': False, 'error': 'backup must be true or false'}))
@@ -2055,12 +2117,17 @@ if action == 'update-offline':
         print(json.dumps({'success': False, 'error': 'Offline update path must be a string'}))
         sys.exit(0)
     tarball = raw_tarball.strip()
-    # Docker: a container can't replace its own image — update is a host operation.
+    if inplace_download:
+        # Fetched by the runner, into the state directory of the service user.
+        tarball = os.path.join(os.path.expanduser('~' + nfa_user), '.nfa-state', 'update-download.tar.gz')
+    # Docker: the release is put into this container; what stands in its way
+    # is said before anything is started.
     if os.path.exists('/.dockerenv'):
-        cleanup_uploaded_tarball(tarball)
-        print(json.dumps({'success': False, 'docker': True,
-                          'error': 'Docker deployment: update on the host that runs the container, with the steps under Updating in DOCKER.md.'}))
-        sys.exit(0)
+        blocked = inplace_update_blocked()
+        if blocked:
+            cleanup_uploaded_tarball(tarball)
+            print(json.dumps({'success': False, 'docker': True, 'error': blocked}))
+            sys.exit(0)
     backup = post_data.get('backup', False)
     if not isinstance(backup, bool):
         cleanup_uploaded_tarball(tarball)
@@ -2114,15 +2181,42 @@ if [[ "$START_TIME" =~ ^[1-9][0-9]*$ ]]; then
 else
     printf '%s %s\\n' "$JOB_ID" "$$" > "$PIDFILE"
 fi
-cleanup_update_job() { rc=$?; case "${TARBALL:-}" in /tmp/nfa-upload-src.*.tar.gz) rm -f -- "$TARBALL";; esac; exec 8>"${ACTIVE%.active}.start.lock"; if flock -x 8; then current=$(cat "$ACTIVE/job_id" 2>/dev/null || true); if [ "$current" = "$JOB_ID" ]; then rm -f "$PIDFILE" "$ACTIVE/job_id" "$ACTIVE/created"; rmdir "$ACTIVE" 2>/dev/null || true; fi; fi; trap - EXIT; exit "$rc"; }
+cleanup_update_job() { rc=$?; case "${TARBALL:-}" in /tmp/nfa-upload-src.*.tar.gz|"$HOME"/.nfa-state/update-download.tar.gz) rm -f -- "$TARBALL" "$TARBALL.sha256";; esac; exec 8>"${ACTIVE%.active}.start.lock"; if flock -x 8; then current=$(cat "$ACTIVE/job_id" 2>/dev/null || true); if [ "$current" = "$JOB_ID" ]; then rm -f "$PIDFILE" "$ACTIVE/job_id" "$ACTIVE/created"; rmdir "$ACTIVE" 2>/dev/null || true; fi; fi; trap - EXIT; exit "$rc"; }
 trap cleanup_update_job EXIT
 TARBALL="__TARBALL__"
+DOWNLOAD="__DOWNLOAD__"
+CONTAINER="__CONTAINER__"
+INPLACE_TOOL="__INPLACE_TOOL__"
 LOG="__LOG__"
 : # log already initialized with the job marker by the reservation transaction
 (
   TMP=""
   trap '[ -z "$TMP" ] || rm -rf "$TMP"' EXIT
-  echo "=== NFA Offline Update $(date) ==="
+  if [ -n "$DOWNLOAD" ]; then
+    echo "=== NFA Update $(date) ==="
+    echo "--- downloading $DOWNLOAD ---"
+    rm -f -- "$TARBALL" "$TARBALL.sha256"
+    if ! curl -fsSL --proto '=https' --proto-redir '=https' --max-time 900 --max-filesize 1073741824 -o "$TARBALL" "$DOWNLOAD"; then
+      echo "ERROR: the download failed. Where this container does not reach the site, download the archive on another machine and upload it under Offline update."
+      exit 1
+    fi
+    # The site may publish a checksum beside the archive; it says that the
+    # download is complete, not who built it.
+    if curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize 4096 -o "$TARBALL.sha256" "$DOWNLOAD.sha256" 2>/dev/null; then
+      expected=$(awk 'NR==1 {print $1}' "$TARBALL.sha256")
+      # A site that answers a page for a file it does not have publishes none.
+      if [[ "$expected" =~ ^[0-9A-Fa-f]{64}$ ]]; then
+        actual=$(sha256sum "$TARBALL" | awk '{print $1}')
+        if [ "${expected,,}" != "$actual" ]; then
+          echo "ERROR: the archive does not match the SHA-256 published beside it; nothing was changed."
+          exit 1
+        fi
+        echo "--- SHA-256 matches the one published beside the archive ---"
+      fi
+    fi
+  else
+    echo "=== NFA Offline Update $(date) ==="
+  fi
   echo "--- tarball: $TARBALL ---"
   if [ ! -f "$TARBALL" ]; then echo "ERROR: tarball not found (or not readable by $(whoami)): $TARBALL"; exit 1; fi
   TMP="$(mktemp -d "$HOME/.nfa-offline-src.XXXXXXXX")" || exit 12
@@ -2206,11 +2300,23 @@ PYSAFE
     echo "ERROR: extract failed (invalid, unsafe, or over-sized .tar.gz)"
     exit 1
   fi
+  # The download has been extracted. In a container this job is ended with
+  # the container, before it could remove the file at its own end.
+  [ -z "$DOWNLOAD" ] || rm -f -- "$TARBALL" "$TARBALL.sha256"
   INSTALLER="$(find "$TMP" -maxdepth 2 -name install.sh -type f 2>/dev/null | head -1)"
   if [ -z "$INSTALLER" ]; then echo "ERROR: install.sh not found inside the tarball"; exit 1; fi
   SRCDIR="$(dirname "$INSTALLER")"
   cd "$SRCDIR" || { echo "ERROR: cannot enter extracted source: $SRCDIR"; exit 12; }
   echo "--- source: $(pwd -P) ---"
+  if [ -n "$CONTAINER" ]; then
+    # A container: the release is laid out beside the running NFA. It is put
+    # in place by the next start of the container (docker/inplace-update.py).
+    echo "--- preparing NFA $(head -c 32 VERSION 2>/dev/null | head -1) for this container ---"
+    sudo -n /usr/bin/python3 "$INPLACE_TOOL" stage --source "$(pwd -P)" --log "$LOG" --job "$JOB_ID" 2>&1
+    stage_rc=$?
+    echo "--- preparation finished (exit $stage_rc) ---"
+    exit "$stage_rc"
+  fi
   chmod +x ./install.sh 2>/dev/null
   echo "--- ./install.sh -y __BACKUP__ (offline) ---"
   NFA_OFFLINE_UPDATE=1 ./install.sh -y __BACKUP__ 2>&1
@@ -2222,10 +2328,28 @@ PYSAFE
   exit "$install_rc"
 ) >> "$LOG" 2>&1
 rc=$?
+if [ "$rc" -eq 0 ] && [ -n "$CONTAINER" ]; then
+  # The start of the container that follows puts the release in place and
+  # writes how that went, with the exit status, to this log. Nothing more is
+  # written here unless the container does not go down.
+  {
+    echo "--- starting the container again to put the release in place ---"
+    echo "    It comes back by a restart policy of unless-stopped (as in the guide) or always."
+    echo "    With on-failure or without a policy it stays down: start it on the host with docker start."
+  } >> "$LOG"
+  sleep "${NFA_INPLACE_RESTART_PAUSE:-4}"
+  sudo -n /usr/bin/python3 "$INPLACE_TOOL" restart >> "$LOG" 2>&1
+  sleep "${NFA_INPLACE_RESTART_WAIT:-120}"
+  echo "ERROR: the container did not go down. Start it again on the host (docker restart): the release is put in place when it starts." >> "$LOG"
+  rc=1
+fi
 printf '__NFA_DONE__:%s\\n' "$rc" >> "$LOG"
 exit "$rc"
 '''
     script = (SCRIPT.replace('__TARBALL__', tarball)
+              .replace('__DOWNLOAD__', inplace_download)
+              .replace('__CONTAINER__', 'yes' if os.path.exists('/.dockerenv') else '')
+              .replace('__INPLACE_TOOL__', INPLACE_TOOL)
               .replace('__BACKUP__', '--backup' if backup else '')
               .replace('__LOG__', log_path)
               .replace('__ACTIVE__', active_path)
@@ -2259,7 +2383,8 @@ exit "$rc"
         # The service-user runner cannot delete this www-data-owned tarball from
         # sticky /tmp; record it so update-log removes it once the update ends.
         record_pending_upload(tarball, 'update', job_id)
-        print(json.dumps({'success': True, 'message': 'Offline update started', 'job_id': job_id}))
+        print(json.dumps({'success': True, 'job_id': job_id,
+                          'message': 'Update started' if inplace_download else 'Offline update started'}))
     except Exception as e:
         release_background_job(state_dir, 'update', job_id)
         cleanup_uploaded_tarball(tarball)

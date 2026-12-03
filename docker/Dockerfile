@@ -274,6 +274,17 @@ RUN chmod 0755 /usr/local/bin/nfa-vrf /usr/local/bin/curl
 COPY --chown=root:root docker/nfa-netagent-service /usr/local/libexec/nfa-netagent-service
 RUN chmod 0755 /usr/local/libexec/nfa-netagent-service
 
+# Setup → Update NFA puts the files of a newer release into the container it
+# runs in and starts the container again; docker/inplace-update.py does that,
+# and docker/app-layout.sh of the release lays its files out as the steps
+# above do. The image itself stays what it is: these two files say which one
+# that was. A release that needs more of its image than this one has (a
+# package, another base) carries a higher docker/IMAGE_LEVEL and is refused.
+COPY --chown=root:root docker/inplace-update.py /usr/local/libexec/nfa-inplace-update.py
+RUN chmod 0755 /usr/local/libexec/nfa-inplace-update.py
+COPY --chown=root:root docker/IMAGE_LEVEL /usr/local/share/nfa/image-level
+COPY --chown=root:root VERSION /usr/local/share/nfa/image-version
+
 EXPOSE 80 2033
 
 # Full-chain health probe: nginx -> fcgiwrap -> CGI. auth-api action=check is

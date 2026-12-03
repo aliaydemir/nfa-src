@@ -1,0 +1,648 @@
+#!/usr/bin/env python3
+"""Put a newer NFA release into the container it runs in.
+
+A container cannot replace its image, but the files of NFA in it can be
+replaced. Setup → Update NFA does that in two parts:
+
+  stage    While NFA runs: check the release, lay its files out beside the
+           running ones (docker/app-layout.sh of the release, the steps of the
+           Dockerfile under another root) and note that an update is waiting.
+           Nothing of the running NFA is touched. The container is then
+           started again.
+
+  boot     First thing of the next start, before any service runs: put the
+           files in place and hand over to the start script of the release.
+           The files they replace are kept until the release has started.
+           If its first start does not get as far as the web server, the
+           start after it puts the old files back.
+
+  started  Last thing of every start: an update that got this far is kept.
+           Also writes down which NFA last used the data of this deployment,
+           so that a container created again from an older image is noticed.
+
+The image is not changed. A container that is created again runs the NFA of
+its image; that is also the way back from an update made here.
+
+What is replaced: the web root and the service tree as a whole, except what
+is mounted there and the directories that hold data; the commands and the
+root-owned programs file by file; the nginx site and the start script.
+
+Between releases three things have to stay as they are: the arguments of
+docker/app-layout.sh, the keys of state.json that "stage" of one release
+writes and "boot" of the next reads (state, from, to, log, job), and
+docker/IMAGE_LEVEL being one whole number.
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import time
+
+STATE_DIR = '/var/lib/nfa-inplace'
+IMAGE_LEVEL = 'usr/local/share/nfa/image-level'
+IMAGE_VERSION = 'usr/local/share/nfa/image-version'
+RUNNING_VERSION = 'var/www/html/VERSION'
+CONFIG_DIR = 'home/nfa/nfa/config'
+# The highest NFA that has started with the data of this deployment.
+DATA_VERSION = 'home/nfa/nfa/system-config/.nfa-version'
+
+# Replaced as a whole.
+TREES = ('var/www/html', 'home/nfa/nfa')
+# Never touched inside them, mounted or not: what the guide puts on volumes.
+KEEP = frozenset((
+    'home/nfa/nfa/monitor-results',
+    'home/nfa/nfa/lldp-results',
+    'home/nfa/nfa/alert-states',
+    'home/nfa/nfa/system-config',
+    'home/nfa/nfa/config',
+    'var/www/html/configs',
+    'var/www/html/hstr',
+    'var/www/html/generated_config_folder',
+    'var/www/html/provision-uploads',
+))
+# Replaced file by file: other programs live in these directories too.
+FILE_DIRS = ('usr/local/bin', 'usr/local/libexec')
+START_SCRIPT = 'docker-entrypoint.sh'
+FILES = ('etc/nginx/sites-available/nfa', START_SCRIPT)
+# The start script down to this line is part of the image (see there).
+HOOK_ENDS = '# ─── update hook ends ───\n'
+# Files of earlier releases that this one no longer has, as paths inside
+# FILE_DIRS. They are removed when the release is put in place.
+RETIRED = ()
+
+VERSION_RE = re.compile(r'\A[0-9]+(?:\.[0-9]+){1,3}\Z')
+# States in which the container's files are between two releases.
+BETWEEN = ('applying', 'started')
+REEXEC = 10
+HOST_UPDATE = 'Update on the host that runs the container, with the steps under Updating in DOCKER.md.'
+
+
+class Refused(Exception):
+    """The release is not put in; the message says why."""
+
+
+def say(text):
+    print(text, flush=True)
+
+
+def read_text(path):
+    try:
+        with open(path, encoding='utf-8') as handle:
+            return handle.read()
+    except (OSError, UnicodeError):
+        return ''
+
+
+def read_version(path):
+    text = read_text(path).strip()
+    return text if VERSION_RE.match(text) else ''
+
+
+def version_key(text):
+    return tuple(int(part) for part in text.split('.'))
+
+
+def start_script_head(path):
+    """The start script from its first line to the end of the update hook."""
+    text = read_text(path)
+    end = text.find(HOOK_ENDS)
+    return text[:end + len(HOOK_ENDS)] if end > 0 else ''
+
+
+def read_level(path):
+    text = read_text(path).strip()
+    return int(text) if re.fullmatch(r'[1-9][0-9]{0,5}', text) else None
+
+
+def write_atomic(path, text, mode):
+    temporary = f'{path}.new'
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(descriptor, 'w', encoding='utf-8') as handle:
+        handle.write(text)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.chmod(temporary, mode)
+    os.replace(temporary, path)
+    sync_directory(os.path.dirname(path))
+
+
+def sync_directory(path):
+    """Make a rename or a removal in this directory last through a power loss."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    finally:
+        os.close(descriptor)
+
+
+def mount_points():
+    """Where something is mounted in this container."""
+    points = set()
+    source = os.environ.get('NFA_INPLACE_MOUNTINFO', '/proc/self/mountinfo')
+    for line in read_text(source).splitlines():
+        fields = line.split(' ')
+        if len(fields) > 4:
+            point = re.sub(r'\\([0-7]{3})', lambda match: chr(int(match.group(1), 8)), fields[4])
+            points.add(os.path.normpath(point))
+    return points
+
+
+def is_mounted(path, mounts):
+    if os.path.islink(path):
+        return False
+    parent = os.path.realpath(os.path.dirname(path))
+    return os.path.join(parent, os.path.basename(path)) in mounts
+
+
+class Deployment:
+    """The paths of one container; another root and state directory in the tests."""
+
+    def __init__(self, root='/', state_dir=STATE_DIR, mounts=None):
+        self.root = os.path.realpath(root)
+        self.state_dir = state_dir
+        self.mounts = mount_points() if mounts is None else mounts
+        self.pending = os.path.join(state_dir, 'pending', 'root')
+        self.pending_complete = os.path.join(state_dir, 'pending', 'complete')
+        self.previous = os.path.join(state_dir, 'previous')
+        self.previous_complete = os.path.join(state_dir, 'previous', 'complete')
+        self.tool = os.path.join(state_dir, 'tool.py')
+
+    def live(self, relative):
+        return os.path.join(self.root, relative)
+
+    # ── state ──
+    def state(self):
+        try:
+            value = json.loads(read_text(os.path.join(self.state_dir, 'state.json')) or '{}')
+        except ValueError:
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def write_state(self, state):
+        os.makedirs(self.state_dir, mode=0o755, exist_ok=True)
+        write_atomic(os.path.join(self.state_dir, 'state.json'),
+                     json.dumps(state, indent=1, sort_keys=True) + '\n', 0o600)
+        self.write_status(state)
+
+    def write_status(self, state=None):
+        """What the web UI may know; it cannot read state.json."""
+        state = self.state() if state is None else state
+        running = read_version(self.live(RUNNING_VERSION))
+        data = read_version(self.live(DATA_VERSION))
+        status = {
+            'image_version': read_version(self.live(IMAGE_VERSION)),
+            'image_level': read_level(self.live(IMAGE_LEVEL)),
+            'version': running,
+            'data_version': data,
+            'behind_data': bool(running and data and version_key(running) < version_key(data)),
+            'last': {key: state[key] for key in ('state', 'from', 'to', 'at', 'reason')
+                     if key in state},
+        }
+        os.makedirs(self.state_dir, mode=0o755, exist_ok=True)
+        write_atomic(os.path.join(self.state_dir, 'status.json'),
+                     json.dumps(status, indent=1, sort_keys=True) + '\n', 0o644)
+        return status
+
+    def log(self, state, text, done=None):
+        """Add to the update log the web UI follows; best effort."""
+        say(text)
+        path = state.get('log')
+        if not isinstance(path, str) or not os.path.isabs(path):
+            return
+        try:
+            descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | getattr(os, 'O_NOFOLLOW', 0))
+        except OSError:
+            return
+        with os.fdopen(descriptor, 'a', encoding='utf-8') as handle:
+            handle.write(text.rstrip('\n') + '\n')
+            if done is not None:
+                handle.write(f'__NFA_DONE__:{done}\n')
+
+    # ── what is left alone ──
+    def left_alone(self, relative, *paths):
+        return relative in KEEP or any(is_mounted(path, self.mounts) for path in paths)
+
+
+def copy_owner_and_mode(source_stat, target, link=False):
+    if os.geteuid() == 0:
+        os.lchown(target, source_stat.st_uid, source_stat.st_gid)
+    if not link:
+        os.chmod(target, stat.S_IMODE(source_stat.st_mode))
+
+
+def copy_entry(source, target):
+    """One file or link, put in place with a rename."""
+    source_stat = os.lstat(source)
+    temporary = f'{target}.nfa-new'
+    # A directory is never removed for a file: it may hold something mounted.
+    for path in (temporary, target):
+        if os.path.isdir(path) and not os.path.islink(path):
+            raise OSError(f'a directory is in the way: {path}')
+    if os.path.lexists(temporary):
+        os.unlink(temporary)
+    if stat.S_ISLNK(source_stat.st_mode):
+        os.symlink(os.readlink(source), temporary)
+        copy_owner_and_mode(source_stat, temporary, link=True)
+    elif stat.S_ISREG(source_stat.st_mode):
+        shutil.copyfile(source, temporary, follow_symlinks=False)
+        copy_owner_and_mode(source_stat, temporary)
+    else:
+        raise OSError(f'neither a file nor a link: {source}')
+    os.replace(temporary, target)
+
+
+def clear_tree(deployment, directory, relative):
+    """Empty a tree except what is left alone. True if nothing had to stay."""
+    empty = True
+    for name in os.listdir(directory):
+        path = os.path.join(directory, name)
+        inner = f'{relative}/{name}'
+        if deployment.left_alone(inner, path):
+            empty = False
+        elif os.path.isdir(path) and not os.path.islink(path):
+            if clear_tree(deployment, path, inner):
+                os.rmdir(path)
+            else:
+                empty = False
+        else:
+            os.unlink(path)
+    return empty
+
+
+def copy_tree(deployment, source, target, relative):
+    """Copy a tree over another, past what is left alone on either side."""
+    source_stat = os.lstat(source)
+    if os.path.lexists(target) and (os.path.islink(target) or not os.path.isdir(target)):
+        os.unlink(target)
+    os.makedirs(target, exist_ok=True)
+    copy_owner_and_mode(source_stat, target)
+    for name in sorted(os.listdir(source)):
+        source_path = os.path.join(source, name)
+        target_path = os.path.join(target, name)
+        inner = f'{relative}/{name}'
+        entry = os.lstat(source_path)
+        if deployment.left_alone(inner, source_path, target_path):
+            if stat.S_ISDIR(entry.st_mode) and not os.path.lexists(target_path):
+                os.mkdir(target_path)
+                copy_owner_and_mode(entry, target_path)
+            continue
+        if stat.S_ISDIR(entry.st_mode):
+            copy_tree(deployment, source_path, target_path, inner)
+        elif stat.S_ISREG(entry.st_mode) or stat.S_ISLNK(entry.st_mode):
+            copy_entry(source_path, target_path)
+        # A socket or a pipe belongs to a process that is gone by now.
+
+
+def staged_files(deployment, stage):
+    """The file-by-file part of a stage, as relative paths."""
+    found = []
+    for directory in FILE_DIRS:
+        base = os.path.join(stage, directory)
+        if os.path.isdir(base):
+            found += [f'{directory}/{name}' for name in sorted(os.listdir(base))
+                      if not os.path.isdir(os.path.join(base, name))
+                      or os.path.islink(os.path.join(base, name))]
+    found += [name for name in FILES if os.path.lexists(os.path.join(stage, name))]
+    return found
+
+
+def keep_previous(deployment):
+    """Copy what is about to be replaced; complete or not there at all."""
+    marker = deployment.previous_complete
+    if os.path.exists(marker):
+        return
+    if os.path.lexists(deployment.previous):
+        shutil.rmtree(deployment.previous)
+    root = os.path.join(deployment.previous, 'root')
+    os.makedirs(root, mode=0o700)
+    for tree in TREES:
+        os.makedirs(os.path.dirname(os.path.join(root, tree)), exist_ok=True)
+        copy_tree(deployment, deployment.live(tree), os.path.join(root, tree), tree)
+    added = []
+    for relative in staged_files(deployment, deployment.pending) + list(RETIRED):
+        live = deployment.live(relative)
+        if not os.path.lexists(live):
+            added.append(relative)
+            continue
+        if is_mounted(live, deployment.mounts) or (os.path.isdir(live) and not os.path.islink(live)):
+            continue
+        os.makedirs(os.path.dirname(os.path.join(root, relative)), exist_ok=True)
+        copy_entry(live, os.path.join(root, relative))
+    write_atomic(os.path.join(deployment.previous, 'added.json'), json.dumps(added) + '\n', 0o600)
+    os.sync()
+    write_atomic(marker, 'complete\n', 0o600)
+
+
+def put_in_place(deployment, stage, remove_files=()):
+    """Make the container's files those of a stage (a release or what it replaced)."""
+    for tree in TREES:
+        source = os.path.join(stage, tree)
+        if not os.path.isdir(source):
+            raise OSError(f'{tree} is missing from {stage}')
+        clear_tree(deployment, deployment.live(tree), tree)
+        copy_tree(deployment, source, deployment.live(tree), tree)
+    for relative in staged_files(deployment, stage):
+        live = deployment.live(relative)
+        if is_mounted(live, deployment.mounts):
+            say(f'  left as mounted: /{relative}')
+            continue
+        os.makedirs(os.path.dirname(live), exist_ok=True)
+        copy_entry(os.path.join(stage, relative), live)
+    for relative in remove_files:
+        live = deployment.live(relative)
+        if os.path.lexists(live) and not is_mounted(live, deployment.mounts) \
+                and (os.path.islink(live) or not os.path.isdir(live)):
+            os.unlink(live)
+    os.sync()
+
+
+def tree_bytes(path):
+    total = 0
+    for directory, _names, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(directory, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def live_bytes(deployment):
+    """The size of what is copied aside before a release is put in place."""
+    total = 0
+
+    def measure(directory, relative):
+        nonlocal total
+        try:
+            names = os.listdir(directory)
+        except OSError:
+            return
+        for name in names:
+            path = os.path.join(directory, name)
+            inner = f'{relative}/{name}'
+            if deployment.left_alone(inner, path):
+                continue
+            if os.path.isdir(path) and not os.path.islink(path):
+                measure(path, inner)
+            else:
+                try:
+                    total += os.lstat(path).st_size
+                except OSError:
+                    pass
+
+    for tree in TREES:
+        measure(deployment.live(tree), tree)
+    return total
+
+
+def stages_left(deployment):
+    return any(os.path.lexists(path) for path in (
+        os.path.join(deployment.state_dir, 'pending'), deployment.previous, deployment.tool))
+
+
+def forget_stages(deployment):
+    """Remove what an update laid out and kept.
+
+    Only once state.json no longer refers to it: a start that found a state
+    of 'pending' or 'started' beside half of these files would use them. The
+    marks that call them complete go first.
+    """
+    for marker in (deployment.pending_complete, deployment.previous_complete):
+        try:
+            os.unlink(marker)
+        except FileNotFoundError:
+            pass
+        sync_directory(os.path.dirname(marker))
+    for path in (os.path.join(deployment.state_dir, 'pending'), deployment.previous):
+        if os.path.lexists(path):
+            shutil.rmtree(path, ignore_errors=True)
+    if os.path.lexists(deployment.tool):
+        os.unlink(deployment.tool)
+    sync_directory(deployment.state_dir)
+
+
+# ── stage ──
+def check_release(deployment, source):
+    """Raise Refused unless this release can be put into this container."""
+    image_level = read_level(deployment.live(IMAGE_LEVEL))
+    if image_level is None:
+        raise Refused('The image of this container does not say what it holds, so a release '
+                      'cannot be put into it from inside. ' + HOST_UPDATE)
+    release = read_version(os.path.join(source, 'VERSION'))
+    if not release:
+        raise Refused('The archive is not an NFA release: it has no usable VERSION file.')
+    for name in ('docker/app-layout.sh', 'docker/inplace-update.py', 'docker/IMAGE_LEVEL'):
+        if not os.path.isfile(os.path.join(source, name)):
+            raise Refused(f'NFA {release} is from before updates from inside a container: '
+                          f'the archive has no {name}. ' + HOST_UPDATE)
+    release_level = read_level(os.path.join(source, 'docker/IMAGE_LEVEL'))
+    if release_level is None:
+        raise Refused(f'docker/IMAGE_LEVEL of NFA {release} is not a number.')
+    if release_level > image_level:
+        raise Refused(f'NFA {release} needs a newer image than the one this container was '
+                      f'created from (image level {release_level}, this image has {image_level}). '
+                      + HOST_UPDATE)
+    head = start_script_head(deployment.live(START_SCRIPT))
+    if not head or start_script_head(os.path.join(source, 'docker', START_SCRIPT)) != head:
+        raise Refused(f'NFA {release} begins its start differently from the image of this '
+                      'container: the first lines of the start script, which take a release out '
+                      'again if it does not start, are not those of this image. ' + HOST_UPDATE)
+    running = read_version(deployment.live(RUNNING_VERSION))
+    if running and version_key(release) < version_key(running):
+        raise Refused(f'NFA {release} is older than NFA {running}, which is running. To go '
+                      'back to the NFA of the image, create the container again on the host.')
+    earlier = deployment.state()
+    if earlier.get('state') in BETWEEN:
+        raise Refused(f"NFA {earlier.get('to', '?')} is being put in place. Start the container "
+                      'again on the host and wait for it to come up.')
+    if not is_mounted(deployment.live(CONFIG_DIR), deployment.mounts):
+        raise Refused('This container keeps its settings inside itself: nothing is mounted on '
+                      f'/{CONFIG_DIR}. Putting a release in would set them back to those of the '
+                      'image. Use the steps for a container without volumes under Updating in '
+                      'DOCKER.md, which carry the settings over.')
+    # The release laid out, and beside it the files it replaces.
+    needed = (64 * 1024 * 1024
+              + sum(tree_bytes(os.path.join(source, name)) for name in ('html', 'nfa', 'bin'))
+              + tree_bytes(deployment.live('var/www/html/monaco'))
+              + live_bytes(deployment))
+    os.makedirs(deployment.state_dir, mode=0o755, exist_ok=True)
+    free = shutil.disk_usage(deployment.state_dir).free
+    if free < needed:
+        raise Refused(f'Not enough room in the container for the release and for the files it '
+                      f'replaces: {needed // (1024 * 1024)} MB are needed, '
+                      f'{free // (1024 * 1024)} MB are free.')
+    return running, release
+
+
+def stage(deployment, source, log, job):
+    source = os.path.realpath(source)
+    running, release = check_release(deployment, source)
+    say(f'--- NFA {release} can be put into this container (running: NFA {running or "?"}) ---')
+    state = {'state': 'preparing', 'from': running, 'to': release, 'log': log, 'job': job,
+             'at': int(time.time())}
+    # A release that was waiting is given up here, before its files go.
+    deployment.write_state(state)
+    forget_stages(deployment)
+    os.makedirs(os.path.dirname(deployment.pending), mode=0o700)
+    os.chmod(os.path.dirname(deployment.pending), 0o700)
+    layout = subprocess.run(
+        ['bash', os.path.join(source, 'docker/app-layout.sh'), source, deployment.pending,
+         deployment.root],
+        stdin=subprocess.DEVNULL, check=False)
+    problem = ''
+    if layout.returncode != 0:
+        problem = f'laying out its files failed (exit {layout.returncode})'
+    elif read_version(os.path.join(deployment.pending, RUNNING_VERSION)) != release:
+        problem = 'the files laid out are not those of the release'
+    else:
+        script = os.path.join(deployment.pending, START_SCRIPT)
+        checked = subprocess.run(['bash', '-n', script], stdin=subprocess.DEVNULL,
+                                 capture_output=True, text=True, check=False)
+        if checked.returncode != 0:
+            problem = 'its start script does not parse: ' + checked.stderr.strip()[-300:]
+    if problem:
+        reason = f'NFA {release} was not prepared: {problem}. Nothing was changed.'
+        deployment.write_state(dict(state, state='failed', reason=reason))
+        forget_stages(deployment)
+        raise Refused(reason)
+    shutil.copyfile(os.path.join(source, 'docker/inplace-update.py'), deployment.tool)
+    os.chmod(deployment.tool, 0o700)
+    os.sync()
+    write_atomic(deployment.pending_complete, 'complete\n', 0o600)
+    deployment.write_state(dict(state, state='pending', at=int(time.time())))
+    say(f'--- NFA {release} is prepared; it is put in place when the container starts again ---')
+    return 0
+
+
+# ── boot ──
+def give_up(deployment, state, reason, changed):
+    """End an update without the release. With changed, put the replaced files back."""
+    settled = True
+    if changed:
+        try:
+            if not os.path.exists(deployment.previous_complete):
+                raise OSError('the files it replaced were not kept')
+            added = json.loads(read_text(os.path.join(deployment.previous, 'added.json')) or '[]')
+            put_in_place(deployment, os.path.join(deployment.previous, 'root'),
+                         remove_files=[name for name in added if isinstance(name, str)])
+        except Exception as error:  # noqa: BLE001 - whatever it is, it is reported
+            settled = False
+            reason += (f' Putting NFA {state.get("from", "?")} back failed as well ({error}): '
+                       'create the container again on the host to return to the NFA of its image.')
+    state = dict(state, state='failed', at=int(time.time()), reason=reason)
+    deployment.write_state(state)
+    if settled:
+        forget_stages(deployment)
+    deployment.log(state, f'--- {reason} ---', done=1)
+
+
+def boot(deployment):
+    state = deployment.state()
+    phase = state.get('state')
+    release = state.get('to', '?')
+    earlier = state.get('from', '?')
+    if phase in ('pending', 'applying'):
+        changed = phase == 'applying'
+        try:
+            if not os.path.isfile(deployment.pending_complete) or not os.path.isdir(deployment.pending):
+                raise OSError('its prepared files are gone')
+            # Once files have been replaced, what is in place is no longer
+            # what was there before: only a copy made earlier can stand for it.
+            if not changed or os.path.exists(deployment.previous_complete):
+                keep_previous(deployment)
+            deployment.write_state(dict(state, state='applying'))
+            changed = True
+            put_in_place(deployment, deployment.pending, remove_files=RETIRED)
+        except Exception as error:  # noqa: BLE001 - whatever it is, the old files come back
+            give_up(deployment, state,
+                    f'NFA {release} could not be put in place ({error}); NFA {earlier} stays.',
+                    changed)
+            return REEXEC if changed else 0
+        state = dict(state, state='started', at=int(time.time()))
+        deployment.write_state(state)
+        deployment.log(state, f'--- NFA {release} is in place; starting it ---')
+        return REEXEC
+    if phase == 'started':
+        give_up(deployment, state,
+                f'NFA {release} did not get as far as its web server when it was started; '
+                f'NFA {earlier} was put back.', True)
+        return REEXEC
+    return 0
+
+
+# ── started ──
+def started(deployment):
+    state = deployment.state()
+    if state.get('state') == 'started':
+        state = dict(state, state='active', at=int(time.time()))
+        deployment.write_state(state)
+        forget_stages(deployment)
+        deployment.log(state, f"--- NFA {state.get('to', '?')} is running ---", done=0)
+    elif state.get('state') not in ('pending', 'applying') and stages_left(deployment):
+        # An update ended, or a preparation was cut short, before its files were removed.
+        forget_stages(deployment)
+    running = read_version(deployment.live(RUNNING_VERSION))
+    record = deployment.live(DATA_VERSION)
+    recorded = read_version(record)
+    if running and os.path.isdir(os.path.dirname(record)) \
+            and (not recorded or version_key(running) > version_key(recorded)):
+        try:
+            write_atomic(record, running + '\n', 0o644)
+        except OSError as error:
+            say(f'⚠ Could not note the running NFA version beside the data: {error}')
+    status = deployment.write_status()
+    if status['behind_data']:
+        say(f"⚠ This container runs NFA {status['version']}, but its data was last used by "
+            f"NFA {status['data_version']}: it was created again from an older image, or an "
+            'update did not start. Update it again under Setup → Update NFA, or load the '
+            'newer image on the host.')
+    return 0
+
+
+def restart():
+    """End the container's first process; Docker starts the container again."""
+    os.kill(1, signal.SIGTERM)
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('command', choices=('stage', 'boot', 'started', 'restart'))
+    parser.add_argument('--source', help='stage: the extracted release')
+    parser.add_argument('--log', default='', help='stage: the update log the web UI follows')
+    parser.add_argument('--job', default='', help='stage: the id of that update job')
+    parser.add_argument('--root', default='/', help=argparse.SUPPRESS)
+    parser.add_argument('--state-dir', default=STATE_DIR, help=argparse.SUPPRESS)
+    arguments = parser.parse_args(argv)
+    if arguments.root == '/' and os.geteuid() != 0:
+        print('nfa-inplace-update: has to run as root', file=sys.stderr)
+        return 77
+    if arguments.command == 'restart':
+        return restart()
+    deployment = Deployment(arguments.root, arguments.state_dir)
+    try:
+        if arguments.command == 'stage':
+            if not arguments.source:
+                parser.error('stage needs --source')
+            return stage(deployment, arguments.source, arguments.log, arguments.job)
+        if arguments.command == 'boot':
+            return boot(deployment)
+        return started(deployment)
+    except Refused as refusal:
+        say(f'ERROR: {refusal}')
+        return 3
+
+
+if __name__ == '__main__':
+    sys.exit(main())

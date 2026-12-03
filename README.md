@@ -1703,9 +1703,11 @@ Existing source checkouts and local changes are preserved. It does not use apt, 
 or GitHub; all required runtime dependencies must already be installed. Do not
 manually extract an update archive over the live installation.
 
-Both web update methods are for native installations. Docker images must be
-updated from the Docker host using the [Docker update
-procedure](DOCKER.md#updating).
+In a Docker deployment the same step puts the release into the running
+container and starts the container again, from the published source archive
+or from an uploaded one; it does not run `install.sh`. The image itself is
+updated from the Docker host. Both are described under
+[Updating](DOCKER.md#updating) in the Docker guide.
 
 ### NetAgent add-on (step 12)
 

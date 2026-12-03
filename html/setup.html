@@ -467,20 +467,21 @@
                     <h2>11. Update NFA</h2>
                     <p class="p-desc">Pull the latest NFA and reinstall. Configs, keys and monitoring data are preserved across the update.</p>
 
-                    <!-- Docker deployments: a container can't replace its own image — update on the host. -->
-                    <div id="update-docker" style="display:none;">
-                        <div class="note">This is a <strong>Docker</strong> deployment. A container can't replace its own image, so update on the <strong>host</strong> that runs the container, with the steps under <strong>Updating</strong> in <a href="https://github.com/aliaydemir/nfa-src/blob/main/DOCKER.md#updating" target="_blank" rel="noopener" style="color:#76b900;">DOCKER.md</a>. Build the image on a machine with the target CPU architecture using <code>./docker/docker-build.sh</code> from a reviewed NFA checkout. Transfer the archive and checksum to the host and verify the checksum. For a <strong>Compose</strong> deployment, place the archive in your Compose directory and run</div>
-                        <pre id="docker-cmd" class="run-output" style="height:auto; min-height:0; padding:14px;">docker load -i nfa-amd64.tar.gz &amp;&amp; docker compose up -d</pre>
-                        <div class="p-toolbar">
-                            <button class="btn secondary" onclick="copyDockerCmd(this)"><svg viewBox="0 0 24 24"><path d="M19,21H8V7H19M19,5H8A2,2 0 0,0 6,7V21A2,2 0 0,0 8,23H19A2,2 0 0,0 21,21V7A2,2 0 0,0 19,5M16,1H4A2,2 0 0,0 2,3V17H4V3H16V1Z"/></svg>Copy command</button>
-                        </div>
-                        <p class="p-desc">On ARM64 use <code>nfa-arm64.tar.gz</code>. Compose recreates the service with its existing named volumes. Run it from the directory containing your <code>docker-compose.yml</code>, with the same environment variables (such as <code>NFA_PORT</code>) used to create it. A container created with <code>docker run</code>, as on a Cumulus switch, is not replaced by this command: the image is loaded and the old container keeps running.</p>
-                    </div>
+                    <!-- Docker: what stands in the way of an update from inside, or went wrong with one. -->
+                    <div class="note danger-note" id="update-inplace-warning" style="display:none;"></div>
 
                     <div id="update-bare">
+                    <div id="update-inplace-notes" style="display:none;">
+                        <div class="note">This is a <strong>Docker</strong> deployment. <strong>Update NFA</strong> puts the files of the newer release into this container and starts the container again; settings, keys and data on its volumes stay. The image is left as it is: a container that is created again runs the NFA of its image. A release that needs a new image says so in the output and is installed on the host.</div>
+                        <div class="note">Heads up: the <strong>container restarts</strong>. Collections, provisioning and OS upgrade jobs that are running are interrupted, and this page reconnects when the container is back. It comes back by a restart policy of <code>unless-stopped</code> (<code>--restart unless-stopped</code> in the guide) or <code>always</code>; with <code>on-failure</code> or without a policy it stays down until it is started on the host with <code>docker start</code>. A release that does not start is taken out again at the start after it.</div>
+                        <div class="note"><strong>Update NFA</strong> downloads <code id="update-inplace-source">https://aliaydemir.com/nfa-src.tar.gz</code> into the container. Where the container does not reach that site, use the offline update below.</div>
+                        <div class="note" id="update-inplace-versions" style="display:none;"></div>
+                    </div>
+                    <div id="update-native-notes">
                     <div class="note">This online update needs <strong>internet access to <code>github.com</code></strong> &mdash; it runs <code>git pull</code> / <code>git clone</code> against the public NFA repository. On an air-gapped host (no internet / no GitHub access) this button won&rsquo;t work; use an offline update instead.</div>
                     <div class="note">Heads up: the update reinstalls and <strong>restarts nginx &amp; fcgiwrap</strong>, so this page briefly disconnects and reconnects &mdash; the update keeps running in the background and the log resumes. Requires the NFA service account to have passwordless <code>sudo</code>.</div>
-                    <label style="display:flex; align-items:center; gap:8px; margin:6px 0 10px; color:#d4d4d4; font-size:13px; cursor:pointer;">
+                    </div>
+                    <label id="update-backup-row" style="display:flex; align-items:center; gap:8px; margin:6px 0 10px; color:#d4d4d4; font-size:13px; cursor:pointer;">
                         <input type="checkbox" id="update-backup" style="width:16px; height:16px; accent-color:#76b900;">
                         Take a full backup (configs / keys / data) before updating
                     </label>
@@ -495,7 +496,7 @@
                         <summary style="cursor:pointer; color:#76b900; font-size:13px; font-weight:600;">No internet on this host? Offline update &raquo;</summary>
                         <div style="margin-top:12px;">
                             <div class="note">Download the source of the latest NFA build from <a href="https://aliaydemir.com/nfa-src.tar.gz" target="_blank" rel="noopener" style="color:#76b900;">https://aliaydemir.com/nfa-src.tar.gz</a> on a machine that reaches the internet, or package the committed revision of a reviewed NFA checkout with <code>git archive --format=tar.gz --prefix=nfa-src/ -o nfa-src.tar.gz HEAD</code>. Transfer <code>nfa-src.tar.gz</code> to your browser workstation and upload it here. The NFA host must already have its runtime dependencies.</div>
-                            <label style="display:flex; align-items:center; gap:8px; margin:6px 0 12px; color:#d4d4d4; font-size:13px; cursor:pointer;">
+                            <label id="offline-backup-row" style="display:flex; align-items:center; gap:8px; margin:6px 0 12px; color:#d4d4d4; font-size:13px; cursor:pointer;">
                                 <input type="checkbox" id="offline-backup" style="width:16px; height:16px; accent-color:#76b900;">
                                 Take a full backup (configs / keys / data) before updating
                             </label>
@@ -513,6 +514,16 @@
                             </div>
                         </div>
                     </details>
+                    </div>
+
+                    <!-- Docker deployments: the image itself is replaced on the host. -->
+                    <div id="update-docker" style="display:none; margin-top:16px; border-top:1px solid #333; padding-top:12px;">
+                        <div class="note">This is a <strong>Docker</strong> deployment. A container can't replace its own image: the image is replaced on the <strong>host</strong> that runs the container, with the steps under <strong>Updating</strong> in <a href="https://github.com/aliaydemir/nfa-src/blob/main/DOCKER.md#updating" target="_blank" rel="noopener" style="color:#76b900;">DOCKER.md</a>. That is the way for a release that needs a new image, and for a container that is to be created again. Build the image on a machine with the target CPU architecture using <code>./docker/docker-build.sh</code> from a reviewed NFA checkout. Transfer the archive and checksum to the host and verify the checksum. For a <strong>Compose</strong> deployment, place the archive in your Compose directory and run</div>
+                        <pre id="docker-cmd" class="run-output" style="height:auto; min-height:0; padding:14px;">docker load -i nfa-amd64.tar.gz &amp;&amp; docker compose up -d</pre>
+                        <div class="p-toolbar">
+                            <button class="btn secondary" onclick="copyDockerCmd(this)"><svg viewBox="0 0 24 24"><path d="M19,21H8V7H19M19,5H8A2,2 0 0,0 6,7V21A2,2 0 0,0 8,23H19A2,2 0 0,0 21,21V7A2,2 0 0,0 19,5M16,1H4A2,2 0 0,0 2,3V17H4V3H16V1Z"/></svg>Copy command</button>
+                        </div>
+                        <p class="p-desc">On ARM64 use <code>nfa-arm64.tar.gz</code>. Compose recreates the service with its existing named volumes. Run it from the directory containing your <code>docker-compose.yml</code>, with the same environment variables (such as <code>NFA_PORT</code>) used to create it. A container created with <code>docker run</code>, as on a Cumulus switch, is not replaced by this command: the image is loaded and the old container keeps running.</p>
                     </div>
                 </div>
 
@@ -2201,6 +2212,12 @@ function reloadUpdatedSetup(jobId) {
     }, 700);
 }
 
+function updateProgressText() {
+    return updateInContainer
+        ? 'Updating\u2026 (the container restarts; this page reconnects when it is back)'
+        : 'Updating\u2026 (the UI may blink while services restart)';
+}
+
 async function updateNFA() {
     const backup = document.getElementById('update-backup').checked;
     const epoch = ++updatePollEpoch;
@@ -2217,7 +2234,7 @@ async function updateNFA() {
         if (epoch !== updatePollEpoch) return;
         if (!d.success) { setStatus('update-status', d.error || 'Failed to start', 'err'); setUpdateButtons(false); updateActive = false; return; }
         updateJobId = d.job_id || null;
-        setStatus('update-status', 'Updating\u2026 (the UI may blink while services restart)', 'info');
+        setStatus('update-status', updateProgressText(), 'info');
         pollUpdateLog(epoch);
     } catch (e) {
         if (epoch !== updatePollEpoch) return;
@@ -2295,7 +2312,7 @@ async function uploadAndUpdate() {
         if (epoch !== updatePollEpoch) return;
         if (!d.success) { setStatus('update-status', d.error || 'Failed to start', 'err'); setUpdateButtons(false); updateActive = false; return; }
         updateJobId = d.job_id || null;
-        setStatus('update-status', 'Updating\u2026 (the UI may blink while services restart)', 'info');
+        setStatus('update-status', updateProgressText(), 'info');
         pollUpdateLog(epoch);
     } catch (e) {
         if (epoch !== updatePollEpoch) return;
@@ -2357,7 +2374,9 @@ async function pollUpdateLog(epoch = updatePollEpoch) {
     } catch (e) {
         // install.sh restarts nginx/fcgiwrap — the page's own server blinks here.
         // Keep polling; the detached update continues and the log (in $HOME) survives.
-        if (epoch === updatePollEpoch) setStatus('update-status', 'Reconnecting\u2026 (services restarting; the update is still running in the background)', 'info');
+        if (epoch === updatePollEpoch) setStatus('update-status', updateInContainer
+            ? 'Reconnecting\u2026 (the container is starting again; if it stays away, start it on the host with docker start)'
+            : 'Reconnecting\u2026 (services restarting; the update is still running in the background)', 'info');
     }
     if (updateActive && epoch === updatePollEpoch) updatePollTimer = setTimeout(() => pollUpdateLog(epoch), 2500);
 }
@@ -2680,18 +2699,69 @@ async function checkContainerStorage() {
     note.append(lead, ' No volume is mounted for them, so creating the container again, as an update does, discards them. Export a bundle under Backup & Restore first, and see ', guide, ' in DOCKER.md.');
 }
 
-/* ---- Docker detection for the Update step (a container can't replace its own image) ---- */
+/* ---- Docker detection for the Update step ----
+   A container can't replace its own image, but the files of NFA in it can be
+   replaced: Update NFA puts a release into the container and restarts it
+   (docker/inplace-update.py). The image itself is replaced on the host. */
+let updateInContainer = false;
 async function checkDockerForUpdate() {
-    let docker = false;
+    let docker = false, inplace = null;
     try {
         const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'env' }) });
         const d = await r.json().catch(() => ({}));
         docker = !!(d && d.docker);
+        if (docker && d.inplace && typeof d.inplace === 'object') inplace = d.inplace;
     } catch (e) { /* default to bare-metal view */ }
-    const dk = document.getElementById('update-docker');
-    const bare = document.getElementById('update-bare');
-    if (dk) dk.style.display = docker ? 'block' : 'none';
-    if (bare) bare.style.display = docker ? 'none' : 'block';
+    showUpdateEnvironment(docker, inplace);
+}
+
+/* What has to be said before an update in a container, most pressing first. */
+function inplaceUpdateWarnings(inplace) {
+    const lines = [];
+    if (!inplace) return ['This container did not say whether a release can be put into it. Update on the host that runs it, with the steps under Updating in DOCKER.md.'];
+    if (inplace.blocked) lines.push(String(inplace.blocked));
+    if (inplace.behind_data) {
+        lines.push('This container runs NFA ' + (inplace.version || '?') + ', but its data was last used by NFA ' + (inplace.data_version || '?') +
+            ': it was created again from an older image, or an update did not start. Update it again here, or load the newer image on the host.');
+    }
+    const last = inplace.last;
+    if (last && last.state === 'failed' && last.reason) lines.push('The last update: ' + String(last.reason));
+    return lines;
+}
+
+function showUpdateEnvironment(docker, inplace) {
+    const usable = !!(docker && inplace && !inplace.blocked);
+    updateInContainer = usable;
+    const show = function (id, visible, shown) { const el = document.getElementById(id); if (el) el.style.display = visible ? (shown || 'block') : 'none'; };
+    show('update-docker', docker);
+    show('update-bare', !docker || usable);
+    show('update-native-notes', !docker);
+    show('update-inplace-notes', usable);
+    // The backup of the native installer has no part in a container.
+    show('update-backup-row', !docker, 'flex');
+    show('offline-backup-row', !docker, 'flex');
+    const warning = document.getElementById('update-inplace-warning');
+    if (warning) {
+        const lines = docker ? inplaceUpdateWarnings(inplace) : [];
+        warning.replaceChildren();
+        lines.forEach(function (line) { const p = document.createElement('div'); p.textContent = line; warning.appendChild(p); });
+        warning.style.display = lines.length ? 'block' : 'none';
+    }
+    const versions = document.getElementById('update-inplace-versions');
+    if (versions) {
+        const differs = usable && inplace.version && inplace.image_version && inplace.version !== inplace.image_version;
+        versions.textContent = differs
+            ? 'This container runs NFA ' + inplace.version + '; its image is NFA ' + inplace.image_version + '. Creating the container again returns it to NFA ' + inplace.image_version + '.'
+            : '';
+        versions.style.display = differs ? 'block' : 'none';
+    }
+    const source = document.getElementById('update-inplace-source');
+    if (source && usable && inplace.source) source.textContent = String(inplace.source);
+    // The hint in the empty output is the one of a native host.
+    const output = document.getElementById('update-output');
+    if (output && usable && output.textContent.indexOf('Click "Update NFA" to git pull') === 0) {
+        output.textContent = 'Click "Update NFA" to download the release and put it into this container, or upload it below; the output is shown here\u2026';
+    }
 }
 function copyDockerCmd(btn) {
     const t = (document.getElementById('docker-cmd').textContent || '').trim();

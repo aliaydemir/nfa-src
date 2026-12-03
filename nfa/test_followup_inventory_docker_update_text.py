@@ -1,13 +1,18 @@
-"""In a Docker deployment the update actions answer in the words of the page.
+"""In a Docker deployment the update actions put a release into the container.
 
-A container cannot replace its own image, so html/setup-api.sh refuses "update"
-and "update-offline" there.  Its message still named one command pair
-("docker load + docker compose up") and "the instructions on this page", while
-the page and the update popup now send the operator to the Updating section of
-DOCKER.md: that command pair leaves a container created with `docker run`
-running on the old image.
+A container cannot replace its own image. html/setup-api.sh used to refuse
+"update" and "update-offline" there, in the words of the page: the image is
+replaced on the host, with the steps under Updating in DOCKER.md, and never
+with one command pair ("docker load + docker compose up"), which leaves a
+container created with `docker run` running on the old image.
 
-The two handlers are cut out of setup-api.sh and run as inside a container.
+The files of NFA in a container can be replaced, though. The two actions now
+start that (docker/inplace-update.py): "update" downloads the source archive
+the image build publishes and goes the way of "update-offline" from there.
+What stands in the way is said before anything is started, and the image is
+still sent to the host and the guide.
+
+The pieces are cut out of setup-api.sh and run as inside a container.
 """
 
 import ast
@@ -16,7 +21,10 @@ import io
 import json
 import os
 from pathlib import Path
+import re
+import stat
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -24,13 +32,14 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / 'html/setup-api.sh').read_text().split(
     "python3 << 'PYTHON'\n", 1)[1].rsplit('\nPYTHON', 1)[0]
-MESSAGE = ('Docker deployment: update on the host that runs the container, '
-           'with the steps under Updating in DOCKER.md.')
+TREE = ast.parse(SOURCE)
+HOST = 'Update on the host that runs the container, with the steps under Updating in DOCKER.md.'
 GUIDE = 'https://github.com/aliaydemir/nfa-src/blob/main/DOCKER.md#updating'
+ARCHIVE = 'https://aliaydemir.com/nfa-src.tar.gz'
 
 
 def handler(action):
-    for node in ast.parse(SOURCE).body:
+    for node in TREE.body:
         if (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
                 and isinstance(node.test.left, ast.Name) and node.test.left.id == 'action'
                 and ast.literal_eval(node.test.comparators[0]) == action):
@@ -38,37 +47,233 @@ def handler(action):
     raise AssertionError(f'no handler for {action}')
 
 
-class DockerUpdateTextTests(unittest.TestCase):
-    def answer(self, action, body):
+def inplace_definitions():
+    """The constants and functions of the update from inside a container."""
+    wanted = []
+    for node in TREE.body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id.startswith('INPLACE_')
+                for target in node.targets):
+            wanted.append(node)
+        elif isinstance(node, ast.FunctionDef) and node.name.startswith('inplace_update_'):
+            wanted.append(node)
+    return compile(ast.Module(body=wanted, type_ignores=[]), 'setup-inplace', 'exec')
+
+
+def redirect():
+    """The statement that turns a container's online update into a download."""
+    for index, node in enumerate(TREE.body):
+        if isinstance(node, ast.If) and ast.unparse(node.test) == (
+                "action == 'update' and os.path.exists('/.dockerenv')"):
+            before = TREE.body[index - 1]
+            return compile(ast.Module(body=[before, node], type_ignores=[]), 'setup-redirect', 'exec')
+    raise AssertionError('the online update of a container is not turned into a download')
+
+
+class Inside(unittest.TestCase):
+    """A container: its settings directory, mounted or not, and the program."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        self.nfa_dir = self.base / 'nfa'
+        (self.nfa_dir / 'config').mkdir(parents=True)
+        self.tool = self.base / 'nfa-inplace-update.py'
+        self.tool.write_text('#!/usr/bin/env python3\n')
+        self.status = self.base / 'status.json'
+        self.mounted = {str(self.nfa_dir / 'config')}
+
+    def namespace(self, **extra):
+        namespace = {'os': os, 'json': json, 'sys': sys, 're': re, 'stat': stat,
+                     'nfa_dir': str(self.nfa_dir), 'nfa_user': 'nfa'}
+        exec(inplace_definitions(), namespace)
+        namespace.update(INPLACE_TOOL=str(self.tool), INPLACE_STATUS=str(self.status),
+                         INPLACE_MOUNTINFO=str(self.base / 'mountinfo'))
+        namespace.update(extra)
+        return namespace
+
+    def container(self):
+        exists, ismount = os.path.exists, os.path.ismount
+        return (mock.patch('os.path.exists',
+                           side_effect=lambda path: path == '/.dockerenv' or exists(path)),
+                mock.patch('os.path.ismount',
+                           side_effect=lambda path: str(path) in self.mounted or ismount(path)))
+
+
+class BlockedTests(Inside):
+    def blocked(self):
+        in_container, mounts = self.container()
+        with in_container, mounts:
+            return self.namespace()['inplace_update_blocked']()
+
+    def test_a_container_with_its_settings_on_a_volume_can_take_a_release(self):
+        self.assertEqual(self.blocked(), '')
+
+    def test_a_container_that_keeps_its_settings_inside_cannot(self):
+        self.mounted.clear()
+        self.assertEqual(
+            self.blocked(),
+            'This container keeps its settings inside itself: nothing is mounted on '
+            f"{self.nfa_dir / 'config'}. Putting a release in would set them back to those of "
+            'the image. Use the steps for a container without volumes under Updating in '
+            'DOCKER.md, which carry the settings over.')
+
+    def test_a_volume_on_the_device_of_the_containers_root_counts_as_mounted(self):
+        # There the device comparison of os.path.ismount says no; the mount
+        # table, which the update program reads, says yes.
+        self.mounted.clear()
+        config = str(self.nfa_dir / 'config')
+        (self.base / 'mountinfo').write_text(
+            '36 35 98:0 / / rw - overlay overlay rw\n'
+            f'40 36 98:0 /vol/_data {config} rw,relatime - ext4 /dev/sda1 rw\n')
+        self.assertEqual(self.blocked(), '')
+        # A path that only begins like it is another one.
+        (self.base / 'mountinfo').write_text(
+            f'40 36 98:0 /vol/_data {config}-old rw,relatime - ext4 /dev/sda1 rw\n')
+        self.assertIn('keeps its settings inside itself', self.blocked())
+
+    def test_a_mount_point_with_a_space_is_read_as_the_kernel_writes_it(self):
+        self.mounted.clear()
+        spaced = self.base / 'with space' / 'nfa'
+        (spaced / 'config').mkdir(parents=True)
+        self.nfa_dir = spaced
+        (self.base / 'mountinfo').write_text(
+            '40 36 98:0 /x ' + str(spaced / 'config').replace(' ', '\\040') + ' rw - ext4 /dev/sda1 rw\n')
+        self.assertEqual(self.blocked(), '')
+
+    def test_an_image_from_before_this_update_is_sent_to_the_host(self):
+        self.tool.unlink()
+        self.assertEqual(self.blocked(),
+                         'The image of this container is from before updates from inside it. ' + HOST)
+
+    def test_no_message_names_a_command_pair(self):
+        self.mounted.clear()
+        messages = [self.blocked()]
+        self.tool.unlink()
+        messages.append(self.blocked())
+        for message in messages:
+            for old in ('docker load', 'compose', 'this page'):
+                self.assertNotIn(old, message)
+        # The section they name is the one the page and the popup link to.
+        for page in ('html/setup.html', 'html/index.html'):
+            self.assertIn(GUIDE, (ROOT / page).read_text(), page)
+
+
+class InfoTests(Inside):
+    def info(self):
+        in_container, mounts = self.container()
+        with in_container, mounts:
+            return self.namespace()['inplace_update_info']()
+
+    def test_before_any_start_has_written_the_summary(self):
+        self.assertEqual(self.info(), {'blocked': '', 'source': ARCHIVE})
+
+    def test_the_summary_of_the_program_is_passed_on(self):
+        self.status.write_text(json.dumps({
+            'image_version': '0.1.9', 'image_level': 1, 'version': '0.1.10',
+            'data_version': '0.1.10', 'behind_data': False,
+            'last': {'state': 'active', 'from': '0.1.9', 'to': '0.1.10', 'at': 1796300000}}))
+        self.assertEqual(self.info(), {
+            'blocked': '', 'source': ARCHIVE, 'image_version': '0.1.9', 'version': '0.1.10',
+            'data_version': '0.1.10', 'behind_data': False,
+            'last': {'state': 'active', 'from': '0.1.9', 'to': '0.1.10'}})
+
+    def test_a_container_created_again_from_an_older_image_is_reported(self):
+        self.status.write_text(json.dumps({
+            'image_version': '0.1.9', 'version': '0.1.9', 'data_version': '0.1.10',
+            'behind_data': True, 'last': {}}))
+        info = self.info()
+        self.assertIs(info['behind_data'], True)
+        self.assertEqual((info['version'], info['data_version']), ('0.1.9', '0.1.10'))
+
+    def test_a_summary_that_is_not_what_the_program_writes_says_nothing(self):
+        for text in ('', '{not json', '[1, 2]', json.dumps({'version': 9, 'last': 'x',
+                                                           'behind_data': 'yes'})):
+            self.status.write_text(text)
+            info = self.info()
+            self.assertEqual({key: info[key] for key in ('blocked', 'source')},
+                             {'blocked': '', 'source': ARCHIVE})
+            self.assertNotIn('version', info)
+            self.assertNotIn('last', info)
+            self.assertIsNot(info.get('behind_data'), True)
+
+    def test_the_environment_answer_carries_it_only_in_a_container(self):
+        for docker in (True, False):
+            in_container, mounts = self.container()
+            output = io.StringIO()
+            namespace = self.namespace(action='env', post_data={})
+            exists = os.path.exists
+            with mounts, mock.patch(
+                    'os.path.exists',
+                    side_effect=lambda path: (docker if path == '/.dockerenv' else exists(path))), \
+                    redirect_stdout(output), self.assertRaises(SystemExit):
+                exec(handler('env'), namespace)
+            answer = json.loads(output.getvalue())
+            self.assertEqual(answer['docker'], docker)
+            if docker:
+                self.assertEqual(answer['inplace'], {'blocked': '', 'source': ARCHIVE})
+            else:
+                self.assertNotIn('inplace', answer)
+
+
+class ActionTests(Inside):
+    def test_the_online_update_of_a_container_becomes_a_download(self):
+        in_container, mounts = self.container()
+        namespace = self.namespace(action='update')
+        with in_container, mounts:
+            exec(redirect(), namespace)
+        self.assertEqual(namespace['action'], 'update-offline')
+        self.assertEqual(namespace['inplace_download'], ARCHIVE)
+
+    def test_on_a_native_host_the_online_update_stays_what_it_is(self):
+        namespace = self.namespace(action='update')
+        with mock.patch('os.path.exists', return_value=False):
+            exec(redirect(), namespace)
+        self.assertEqual(namespace['action'], 'update')
+        self.assertEqual(namespace['inplace_download'], '')
+
+    def answer(self, body, **extra):
         cleaned = []
-        namespace = {'action': action, 'post_data': body, 'json': json, 'sys': sys, 'os': os,
-                     'cleanup_uploaded_tarball': cleaned.append}
-        exists = os.path.exists
+        namespace = self.namespace(**{'action': 'update-offline', 'post_data': body,
+                                      'inplace_download': '',
+                                      'cleanup_uploaded_tarball': cleaned.append, **extra})
+        in_container, mounts = self.container()
         output = io.StringIO()
-        with mock.patch('os.path.exists',
-                        side_effect=lambda path: path == '/.dockerenv' or exists(path)), \
-                redirect_stdout(output), self.assertRaises(SystemExit) as stopped:
-            exec(handler(action), namespace)
+        with in_container, mounts, redirect_stdout(output), self.assertRaises(SystemExit) as stopped:
+            exec(handler('update-offline'), namespace)
         self.assertEqual(stopped.exception.code, 0)
         return json.loads(output.getvalue()), cleaned
 
-    def test_update_is_refused_with_a_pointer_to_the_guide(self):
-        answer, _ = self.answer('update', {})
-        self.assertEqual(answer, {'success': False, 'docker': True, 'error': MESSAGE})
-
-    def test_offline_update_is_refused_the_same_way_and_drops_the_upload(self):
-        answer, cleaned = self.answer('update-offline', {'path': '/tmp/nfa-upload-src.x.tar.gz'})
-        self.assertEqual(answer, {'success': False, 'docker': True, 'error': MESSAGE})
+    def test_what_stands_in_the_way_is_said_before_anything_starts(self):
+        self.mounted.clear()
+        answer, cleaned = self.answer({'path': '/tmp/nfa-upload-src.x.tar.gz'})
+        self.assertEqual(answer['success'], False)
+        self.assertIs(answer['docker'], True)
+        self.assertIn('This container keeps its settings inside itself', answer['error'])
+        # The upload is not left behind.
         self.assertEqual(cleaned, ['/tmp/nfa-upload-src.x.tar.gz'])
 
-    def test_message_is_one_sentence_and_names_no_command(self):
-        self.assertEqual(SOURCE.count(MESSAGE), 2)
-        self.assertNotIn('. ', MESSAGE)
-        for old in ('docker load', 'compose', 'this page'):
-            self.assertNotIn(old, MESSAGE)
-        # The section it names is the one the page and the popup link to.
-        for page in ('html/setup.html', 'html/index.html'):
-            self.assertIn(GUIDE, (ROOT / page).read_text(), page)
+    def test_a_download_is_refused_the_same_way(self):
+        self.tool.unlink()
+        answer, _cleaned = self.answer({}, inplace_download=ARCHIVE)
+        self.assertEqual(answer, {'success': False, 'docker': True,
+                                  'error': 'The image of this container is from before updates '
+                                           'from inside it. ' + HOST})
+
+    def test_the_actions_no_longer_refuse_every_container(self):
+        self.assertNotIn('Docker deployment: update on the host', SOURCE)
+        # Past the check, the handler goes on to its other checks.
+        answer, _cleaned = self.answer({'path': '/tmp/nfa-upload-src.x.tar.gz', 'backup': 'yes'})
+        self.assertEqual(answer, {'success': False, 'error': 'backup must be true or false'})
+
+    def test_the_download_goes_to_the_state_directory_of_the_service_user(self):
+        assignment = ("tarball = os.path.join(os.path.expanduser('~' + nfa_user), '.nfa-state', "
+                      "'update-download.tar.gz')")
+        self.assertIn(assignment, SOURCE)
+        # ... which is the one file besides an upload that the runner removes.
+        self.assertIn('/tmp/nfa-upload-src.*.tar.gz|"$HOME"/.nfa-state/update-download.tar.gz) '
+                      'rm -f -- "$TARBALL" "$TARBALL.sha256";;', SOURCE)
 
 
 if __name__ == '__main__':

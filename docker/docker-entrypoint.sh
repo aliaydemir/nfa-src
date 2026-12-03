@@ -9,6 +9,37 @@ BACKUP_IMPORT_HELPER=/usr/local/libexec/nfa-backup-import.py
 INSTALL_LIBRARY=/usr/local/libexec/nfa-install-library.sh
 SETUP_SAFETY_HELPER=/usr/local/libexec/nfa-setup-safety.py
 
+# ─── A release put in from inside the container ───
+# Setup → Update NFA lays the files of a newer release out beside the running
+# ones and has the container started again. They are put in place here, before
+# anything of the release that is still in place runs; this script is then run
+# again, as the one of the new release. A release whose first start does not
+# get as far as the web server is taken out again here, at the start after it.
+# docker/inplace-update.py is the program; the copy in the state directory is
+# the one the release brought.
+#
+# This script, from its first line to the line "update hook ends", belongs to
+# the image: taking a release out again depends on these lines being run by
+# the release as well. One that has them differently is not put into a
+# container of this image, and nfa/test_docker_app_layout.py counts a change
+# here as a change to the image.
+NFA_INPLACE_DIR="${NFA_INPLACE_DIR:-/var/lib/nfa-inplace}"
+if [ -z "${NFA_INPLACE_BOOTED:-}" ] && [ -z "${NFA_VRF_REEXEC:-}" ] \
+        && [ -f "$NFA_INPLACE_DIR/tool.py" ] && [ -f "$NFA_INPLACE_DIR/state.json" ]; then
+    inplace_rc=0
+    python3 "$NFA_INPLACE_DIR/tool.py" boot --state-dir "$NFA_INPLACE_DIR" || inplace_rc=$?
+    export NFA_INPLACE_BOOTED=1
+    if [ "$inplace_rc" -eq 10 ]; then
+        exec /bin/bash "$0" "$@"
+    elif [ "$inplace_rc" -ne 0 ] && grep -qs '"state": "applying"' "$NFA_INPLACE_DIR/state.json"; then
+        # The program was ended while it replaced files. Nothing is started
+        # on half of a release: the next start goes on where this one stopped.
+        echo "ERROR: putting the release in place was cut short; this start ends so that the next one finishes it" >&2
+        exit 1
+    fi
+fi
+# ─── update hook ends ───
+
 # The entrypoint re-runs itself once inside the management VRF (see below);
 # print the banner only on the first pass.
 if [ -z "${NFA_VRF_REEXEC:-}" ]; then
@@ -2911,5 +2942,13 @@ fi
 [ -z "$MGMT_VRF_STATUS" ] || echo "  $MGMT_VRF_STATUS"
 [ -z "$MGMT_RULE_WARNING" ] || echo "  $MGMT_RULE_WARNING"
 echo ""
+
+# This start has come as far as the web server: a release that was put in from
+# inside the container is kept from here on, and the version that runs is
+# noted beside the data. Not with a configuration nginx refuses: the container
+# then ends, and its next start takes the release out again.
+if [ -f /usr/local/libexec/nfa-inplace-update.py ] && nginx -t >/dev/null 2>&1 </dev/null; then
+    python3 /usr/local/libexec/nfa-inplace-update.py started --state-dir "$NFA_INPLACE_DIR" || true
+fi
 
 exec nginx -g 'daemon off;'

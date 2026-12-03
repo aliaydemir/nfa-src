@@ -1329,10 +1329,10 @@
                 ? 'https://github.com/aliaydemir/nfa-src/blob/main/DOCKER.md#updating'
                 : 'cd ~/nfa-src\ngit pull\n./install.sh';
             const upIntro = docker
-                ? "This is a <b style=\"color:#d4d4d4;\">Docker</b> deployment \u2014 a container can't replace its own image, and loading the new image alone leaves the old container running. Update on the <b style=\"color:#d4d4d4;\">host</b> with the steps under <b style=\"color:#d4d4d4;\">Updating</b> in DOCKER.md (Compose, <code>docker run</code> or Cumulus switch):"
+                ? "This is a <b style=\"color:#d4d4d4;\">Docker</b> deployment. <b style=\"color:#d4d4d4;\">Setup &rarr; Update NFA</b> puts the release into this container and restarts it. A release that needs a new image is installed on the host instead \u2014 a container can't replace its own image, and loading the new image alone leaves the old container running. Update on the <b style=\"color:#d4d4d4;\">host</b> with the steps under <b style=\"color:#d4d4d4;\">Updating</b> in DOCKER.md (Compose, <code>docker run</code> or Cumulus switch):"
                 : 'Update in one click from <b style="color:#d4d4d4;">Setup &rarr; Update NFA</b>, or run on the server:';
             const upCmdHtml = upCmd.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-            const upGoBtn = (!docker && isAdmin)
+            const upGoBtn = isAdmin
                 ? '<button onclick="updGoToUpdate()" style="background:#76b900; color:#1a1a1a; border:none; padding:10px 18px; border-radius:4px; cursor:pointer; font-size:14px; font-weight:600; margin-right:auto;">Go to Update</button>'
                 : '';
             const modal = document.createElement('div');

@@ -1069,12 +1069,88 @@ volume.
 
 ## Updating
 
+A container comes to a newer NFA in one of two ways:
+
+- **From inside the container.** **Setup → Update NFA** puts the files of the
+  release into the running container and starts it again. The image stays
+  what it is. See [From inside the container](#from-inside-the-container).
+- **On the host.** The new image is loaded and the container is created
+  again, with the scripts under [On the host](#on-the-host). This is the way
+  for a release that needs a new image, and it is what keeps a container on
+  the new version when it is created again.
+
+### From inside the container
+
+**Setup → Update NFA** works in a container whose image has the update
+program (`sudo docker exec nfa test -f /usr/local/libexec/nfa-inplace-update.py`)
+and whose settings are on a volume (`/home/nfa/nfa/config`, as in
+[Persistent deployment](#persistent-deployment) and the Compose files). The
+step says so when one of the two is missing.
+
+**Update NFA** downloads <https://aliaydemir.com/nfa-src.tar.gz>, the source
+of the latest image build, into the container; where a checksum is published
+beside the archive it is checked. Where the container does not reach that
+site, download the archive on another machine, or package a reviewed checkout
+with `git archive --format=tar.gz --prefix=nfa-src/ -o nfa-src.tar.gz HEAD`,
+and upload it under **Offline update** on the same page.
+
+What happens:
+
+1. The release is checked and its files are laid out beside the running
+   ones, by the steps the Dockerfile uses for them. Nothing of the running
+   NFA changes yet; a release that is refused leaves no trace.
+2. The container is started again. It comes back by a restart policy of
+   `unless-stopped` (`--restart unless-stopped` in this guide, the Compose
+   files) or `always`. With `on-failure` or without a policy it stays down,
+   because it ends without an error: start it with `sudo docker start nfa`.
+3. Before any service runs, the files are put in place: the web root and
+   `/home/nfa/nfa` as a whole, NFA's commands and root-owned programs, the
+   nginx site and the start script. What is mounted and the data directories
+   (`monitor-results`, `lldp-results`, `alert-states`, `config`,
+   `system-config`, `configs`, `hstr`, `generated_config_folder`,
+   `provision-uploads`) are not touched, nor is anything outside those paths:
+   `/etc`, SSH keys, sessions, the Ansible directory, NetAgent.
+4. The start script of the release runs, as it would in a container of the
+   new image. When it gets as far as the web server the update is kept and
+   the page shows the result.
+5. A release that does not get that far is taken out again by the start
+   after it: the files it replaced are put back, and the page says so.
+
+What to know before using it:
+
+- **The image is not changed.** `sudo docker exec nfa cat /var/www/html/VERSION`
+  prints the version that runs,
+  `sudo docker exec nfa cat /usr/local/share/nfa/image-version` the one of the
+  image. A container that is created again (`docker compose up` after a
+  change, `docker rm` and `docker run`, the scripts below) runs the NFA of
+  its image again. NFA notices that: the start log and Setup say that the
+  data was last used by a newer NFA. Update again from Setup, or load the
+  newer image. Creating the container again is also the way back from an
+  update made here.
+- **A release that needs a new image is refused.** A release whose NFA does
+  not run on the packages and the base of an older image carries a higher
+  `docker/IMAGE_LEVEL`; so is one whose start script begins differently. The
+  page then names this section: update on the host.
+- **The container restarts.** Collections, provisioning and OS upgrade jobs
+  that are running are interrupted. Wait for them, as before an update on the
+  host.
+- **Starting a release may change data.** As with a new image, the start
+  script of the release may migrate what is on the volumes. Taking the
+  release out again does not undo that; for a way back that includes the
+  data, use the scripts below, which keep a backup.
+- **A container without volumes** keeps its settings inside itself, and
+  putting a release in would set them back to those of the image. The step
+  refuses; use [Legacy or direct `docker run` migration](#legacy-or-direct-docker-run-migration).
+
+### On the host
+
 > The public export endpoints (`/export_json`, `/<domain>/export_json|csv`,
 > `/lldp_results/export_json|csv`, `/ai/export_json` — see
 > [README machine-readable exports](README.md#02j-machine-readable-exports-public-api))
 > ship inside the image (html CGIs + nginx site + nfa modules are COPY'd at
-> build time), so picking them up requires an image rebuild/update — there is
-> no html bind mount to hot-patch.
+> build time), so picking them up requires an update of the image or of the
+> container's files, as described above — there is no html bind mount to
+> hot-patch.
 
 > **Cumulus switch with host networking:** an image whose start-up log says
 > `outbound via mgmt` adds a routing rule to the switch at every start, and
@@ -1734,6 +1810,22 @@ and removes the container again. It prints one `ok` or `FAIL` line per check
 and ends with `<n> checks, <m> failed`: exit status 0 when every check
 passed, 1 when one failed, 2 when it could not run on this host (no `mgmt`
 VRF, a port in use, the image not loaded).
+
+The update from inside a container is checked on any Docker host, from the
+checkout the image was built from:
+
+```bash
+sudo bash docker/test-inplace-update.sh nfa:latest
+```
+
+The script starts a temporary container with volumes of its own and
+publishes nothing on the host. It puts a release made of the checked-out
+commit into the container and expects it to come back on that version with
+its settings in place, gives it a release that does not start and expects the
+version before to be put back, gives it one that asks for a newer image and
+expects a refusal, and creates the container again to see it return to the
+NFA of its image. It ends with `PASS` or with a `FAIL` line and the logs,
+and removes the container and its volumes.
 
 ## Streaming telemetry
 

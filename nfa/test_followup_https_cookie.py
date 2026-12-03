@@ -11,6 +11,8 @@ nginx now tells the CGI which kind of listener a request came in on
 site file includes no fastcgi_params) and auth-api.sh adds Secure to the login
 cookie when that says "on". ZTP clients, probes and operators keep using port
 80, so a login over plain HTTP gets the header it always got, byte for byte.
+(Since then the cookie is named after the installation, nfa_session_<id>: see
+test_session_cookie_per_installation.py. The attributes are what they were.)
 
 The line that clears the cookie at logout is as it was: a browser replaces a
 cookie by name, domain and path, Secure is not part of that, so over TLS it
@@ -51,7 +53,7 @@ AUTH_API = ROOT / "html" / "auth-api.sh"
 PASSWORD = "cookie-test-password"
 # What a login answered before there was a TLS listener.
 PLAIN_ATTRIBUTES = ["Path=/", "HttpOnly", "SameSite=Strict"]
-LOGOUT_COOKIE = "Set-Cookie: nfa_session=; Path=/; HttpOnly; Max-Age=0"
+LOGOUT_COOKIE = "Set-Cookie: {name}=; Path=/; HttpOnly; Max-Age=0"
 
 
 def scratch_cgi(directory, cgi):
@@ -112,14 +114,20 @@ class LoginCookieTests(unittest.TestCase):
 
     def login(self, https=None, remember=False):
         """The headers of a successful login and the token of the session it opened."""
-        before = set(self.sessions.iterdir())
+        before = set(self.sessions.glob("[!.]*"))
         form = {"username": "admin", "password": PASSWORD}
         if remember:
             form["remember"] = "true"
         headers, response = self.call("login", https, **form)
         self.assertIs(response["success"], True, response)
-        (session,) = set(self.sessions.iterdir()) - before
+        (session,) = set(self.sessions.glob("[!.]*")) - before
         return headers, session.name
+
+    def cookie_name(self):
+        """The cookie of this installation: its id is made by the first login."""
+        identifier = (self.sessions / ".cookie-id").read_text(encoding="utf-8").strip()
+        self.assertRegex(identifier, r"^[a-f0-9]{8}$")
+        return "nfa_session_" + identifier
 
     def test_login_over_plain_http_gets_the_header_it_always_got(self):
         # Unset is what nginx sends for port 80 (if_not_empty); the other
@@ -129,33 +137,35 @@ class LoginCookieTests(unittest.TestCase):
                 headers, token = self.login(https)
                 self.assertEqual(headers, [
                     "Content-Type: application/json",
-                    f"Set-Cookie: nfa_session={token}; Path=/; HttpOnly; SameSite=Strict; ",
+                    f"Set-Cookie: {self.cookie_name()}={token}; Path=/; HttpOnly; "
+                    "SameSite=Strict; ",
                 ])
             with self.subTest(https=https, remember=True):
                 headers, token = self.login(https, remember=True)
                 self.assertEqual(headers, [
                     "Content-Type: application/json",
-                    f"Set-Cookie: nfa_session={token}; Path=/; HttpOnly; SameSite=Strict; "
-                    "Max-Age=604800;",
+                    f"Set-Cookie: {self.cookie_name()}={token}; Path=/; HttpOnly; "
+                    "SameSite=Strict; Max-Age=604800;",
                 ])
 
     def test_login_over_tls_gets_a_secure_cookie(self):
         headers, token = self.login("on")
+        name = self.cookie_name()
         self.assertEqual(headers, [
             "Content-Type: application/json",
-            f"Set-Cookie: nfa_session={token}; Path=/; HttpOnly; SameSite=Strict; Secure; ",
+            f"Set-Cookie: {name}={token}; Path=/; HttpOnly; SameSite=Strict; Secure; ",
         ])
         headers, token = self.login("on", remember=True)
         self.assertEqual(headers, [
             "Content-Type: application/json",
-            f"Set-Cookie: nfa_session={token}; Path=/; HttpOnly; SameSite=Strict; Secure; "
+            f"Set-Cookie: {name}={token}; Path=/; HttpOnly; SameSite=Strict; Secure; "
             "Max-Age=604800;",
         ])
         # Read the way a client reads it: one cookie, everything it had before
         # plus Secure.
         cookie = SimpleCookie(headers[1].split(": ", 1)[1])
-        self.assertEqual(list(cookie), ["nfa_session"])
-        morsel = cookie["nfa_session"]
+        self.assertEqual(list(cookie), [name])
+        morsel = cookie[name]
         self.assertEqual(morsel.value, token)
         self.assertEqual(
             {name: value for name, value in morsel.items() if value},
@@ -172,7 +182,7 @@ class LoginCookieTests(unittest.TestCase):
             self.assertEqual(lines[1:], ["admin", "admin"])
             self.assertTrue(lines[0].isdigit())
         for https in (None, "on"):
-            _, response = self.call("check", https, cookie=f"nfa_session={secure}")
+            _, response = self.call("check", https, cookie=f"{self.cookie_name()}={secure}")
             self.assertIs(response["authenticated"], True)
 
     def test_failed_login_sets_no_cookie_on_either_listener(self):
@@ -187,16 +197,18 @@ class LoginCookieTests(unittest.TestCase):
         for https in (None, "on"):
             with self.subTest(https=https):
                 login_headers, token = self.login(https)
+                name = self.cookie_name()
+                logout_cookie = LOGOUT_COOKIE.format(name=name)
                 headers, response = self.call(
-                    "logout", https, cookie=f"nfa_session={token}")
-                self.assertEqual(headers, ["Content-Type: application/json", LOGOUT_COOKIE])
+                    "logout", https, cookie=f"{name}={token}")
+                self.assertEqual(headers, ["Content-Type: application/json", logout_cookie])
                 self.assertIs(response["success"], True)
                 self.assertFalse((self.sessions / token).exists())
                 # What makes a browser replace the login cookie with this
                 # expired one: same name and path, host-only on both sides.
                 # Secure is not part of that.
-                issued = SimpleCookie(login_headers[1].split(": ", 1)[1])["nfa_session"]
-                cleared = SimpleCookie(LOGOUT_COOKIE.split(": ", 1)[1])["nfa_session"]
+                issued = SimpleCookie(login_headers[1].split(": ", 1)[1])[name]
+                cleared = SimpleCookie(logout_cookie.split(": ", 1)[1])[name]
                 self.assertEqual((cleared.key, cleared["path"], cleared["domain"]),
                                  (issued.key, issued["path"], issued["domain"]))
                 self.assertEqual((cleared.value, cleared["max-age"], cleared["domain"]),
@@ -234,13 +246,15 @@ class SiteFileTests(unittest.TestCase):
             self.assertIsNone(re.search(r"(?i)forwarded", text))
         self.assertEqual(self.auth_api.count('if [ "$HTTPS" = "on" ]; then\n'), 1)
 
-    def test_cgi_writes_the_session_cookie_in_two_places(self):
+    def test_cgi_writes_the_session_cookie_at_login_and_at_logout(self):
         cookie_lines = [line.strip() for line in self.auth_api.splitlines()
                         if "Set-Cookie" in line]
+        # Logout has a second line for a session under the earlier name.
         self.assertEqual(cookie_lines, [
-            'echo "Set-Cookie: nfa_session=$TOKEN; Path=/; HttpOnly; SameSite=Strict; '
+            'echo "Set-Cookie: $COOKIE_NAME=$TOKEN; Path=/; HttpOnly; SameSite=Strict; '
             '${COOKIE_SECURE}$COOKIE_EXPIRY"',
-            f'echo "{LOGOUT_COOKIE}"',
+            'echo "%s"' % LOGOUT_COOKIE.format(name="$COOKIE_NAME"),
+            'echo "%s"' % LOGOUT_COOKIE.format(name="$OLD_COOKIE"),
         ])
 
 
@@ -375,7 +389,7 @@ class LiveNginxTests(unittest.TestCase):
         self.assertEqual(secure_attributes, PLAIN_ATTRIBUTES + ["Secure"])
         self.assertNotEqual(plain, secure)
         for cookie in (plain, secure):
-            self.assertRegex(cookie, r"^nfa_session=[0-9a-f]{64}$")
+            self.assertRegex(cookie, r"^nfa_session_[0-9a-f]{8}=[0-9a-f]{64}$")
             self.assertTrue((self.sessions / cookie.split("=", 1)[1]).is_file())
 
         # The polled check keeps answering on port 80, and sets no cookie.
@@ -389,7 +403,7 @@ class LiveNginxTests(unittest.TestCase):
                 "/auth-api?action=logout", tls, cookie=cookie)
             self.assertEqual((status, response), (200, {"success": True}))
             self.assertEqual([attributes(value) for value in cookies],
-                             [("nfa_session=", ["Path=/", "HttpOnly", "Max-Age=0"])])
+                             [(cookie.split("=", 1)[0] + "=", ["Path=/", "HttpOnly", "Max-Age=0"])])
             self.assertFalse((self.sessions / cookie.split("=", 1)[1]).exists())
 
 

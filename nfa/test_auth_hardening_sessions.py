@@ -222,7 +222,7 @@ class PasswordChangeSessionTests(unittest.TestCase):
                 return None
             cookie = next(
                 line for line in headers.splitlines()
-                if line.startswith("Set-Cookie: nfa_session="))
+                if line.startswith("Set-Cookie: nfa_session_"))
             return cookie.split("=", 1)[1].split(";", 1)[0]
 
         earlier = login(OLD_PASSWORD)

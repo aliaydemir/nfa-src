@@ -9,6 +9,7 @@ AUTH_USERS_HELPER="/usr/local/libexec/nfa-auth-users.py"
 NFA_CONFIG_FILE="/etc/nfa.conf"
 NFA_CONFIG_LOCK="/etc/nfa.conf.lock"
 SESSIONS_DIR="/var/lib/nfa/sessions"
+COOKIE_ID_FILE="$SESSIONS_DIR/.cookie-id"
 SESSION_TIMEOUT=28800  # 8 hours in seconds
 REMEMBER_TIMEOUT=604800  # 7 days in seconds
 
@@ -66,12 +67,59 @@ print(json.dumps(request, separators=(",", ":")))') || {
     return "$status"
 }
 
-# Function to get cookie
-get_cookie() {
+# The session cookie of this installation is nfa_session_<id>. A browser keeps
+# cookies per host name, not per port: with one name for every NFA, a login to
+# one NFA replaced the session of another one on the same host (a container
+# published on another port, say), which then answered "Not authenticated".
+# The id is made by the first login and lives with the sessions; the files of
+# the session store that are walked below are matched with *, which leaves it
+# out. Without an id the name is the one every installation had.
+session_cookie_name() {
+    local id=""
+    if [ -r "$COOKIE_ID_FILE" ]; then
+        IFS= read -r id < "$COOKIE_ID_FILE" || true
+    fi
+    if [[ "$id" =~ ^[a-f0-9]{8}$ ]]; then
+        printf 'nfa_session_%s' "$id"
+    else
+        printf 'nfa_session'
+    fi
+}
+
+make_session_cookie_id() {
+    local tmp
+    tmp=$(mktemp "$SESSIONS_DIR/.cookie-id.XXXXXX" 2>/dev/null) || return 0
+    if openssl rand -hex 4 > "$tmp" 2>/dev/null; then
+        # ln does not replace: of two first logins, both use the id that got
+        # there first. A file that holds no id is replaced.
+        if ! ln "$tmp" "$COOKIE_ID_FILE" 2>/dev/null \
+                && [ "$(session_cookie_name)" = "nfa_session" ]; then
+            mv -f "$tmp" "$COOKIE_ID_FILE" 2>/dev/null
+        fi
+    fi
+    rm -f "$tmp" 2>/dev/null
+}
+
+# The value of one cookie
+cookie_value() {
     # Anchor to the exact cookie name and take the first match only, so a
     # stale scoped cookie (e.g. old_nfa_session or a Path-scoped duplicate)
     # cannot pollute the extracted token.
-    echo "$HTTP_COOKIE" | tr ';' '\n' | grep -E '^[[:space:]]*nfa_session=' | head -n1 | cut -d'=' -f2- | tr -d ' '
+    echo "$HTTP_COOKIE" | tr ';' '\n' | grep -E "^[[:space:]]*$1=" | head -n1 | cut -d'=' -f2- | tr -d ' '
+}
+
+# Function to get cookie
+get_cookie() {
+    # The cookie of this installation comes first. A session that was opened
+    # while the cookie was nfa_session for every NFA is still found there.
+    local name token
+    name=$(session_cookie_name)
+    token=$(cookie_value "$name") || true
+    if [ "$name" != "nfa_session" ] \
+            && { ! valid_token "$token" || [ ! -f "$SESSIONS_DIR/$token" ]; }; then
+        token=$(cookie_value nfa_session) || true
+    fi
+    printf '%s\n' "$token"
 }
 
 valid_token() {
@@ -268,8 +316,13 @@ case "$ACTION" in
             else
                 COOKIE_SECURE=""
             fi
+            COOKIE_NAME=$(session_cookie_name)
+            if [ "$COOKIE_NAME" = "nfa_session" ]; then
+                make_session_cookie_id
+                COOKIE_NAME=$(session_cookie_name)
+            fi
             echo "Content-Type: application/json"
-            echo "Set-Cookie: nfa_session=$TOKEN; Path=/; HttpOnly; SameSite=Strict; ${COOKIE_SECURE}$COOKIE_EXPIRY"
+            echo "Set-Cookie: $COOKIE_NAME=$TOKEN; Path=/; HttpOnly; SameSite=Strict; ${COOKIE_SECURE}$COOKIE_EXPIRY"
             echo ""
             echo "{\"success\": true, \"username\": $USERNAME_JSON, \"role\": $ROLE_JSON, \"nfa_hostname\": $NFA_HOSTNAME_JSON}"
         else
@@ -279,17 +332,30 @@ case "$ACTION" in
         ;;
         
     logout)
-        TOKEN=$(get_cookie)
-        if [ -n "$TOKEN" ]; then
-            if valid_token "$TOKEN"; then
+        COOKIE_NAME=$(session_cookie_name)
+        TOKEN=$(cookie_value "$COOKIE_NAME")
+        if valid_token "$TOKEN"; then
+            rm -f "$SESSIONS_DIR/$TOKEN"
+        fi
+        # A session from before the cookie was named after the installation.
+        # nfa_session is removed only where it holds a session of this NFA:
+        # it may be the session of another NFA on this host.
+        OLD_COOKIE=""
+        if [ "$COOKIE_NAME" != "nfa_session" ]; then
+            TOKEN=$(cookie_value nfa_session)
+            if valid_token "$TOKEN" && [ -f "$SESSIONS_DIR/$TOKEN" ]; then
                 rm -f "$SESSIONS_DIR/$TOKEN"
+                OLD_COOKIE=nfa_session
             fi
         fi
-        
+
         echo "Content-Type: application/json"
         # No Secure here: a browser replaces a cookie by name and path, so over
         # TLS this line removes the Secure session cookie as well.
-        echo "Set-Cookie: nfa_session=; Path=/; HttpOnly; Max-Age=0"
+        echo "Set-Cookie: $COOKIE_NAME=; Path=/; HttpOnly; Max-Age=0"
+        if [ -n "$OLD_COOKIE" ]; then
+            echo "Set-Cookie: $OLD_COOKIE=; Path=/; HttpOnly; Max-Age=0"
+        fi
         echo ""
         echo '{"success": true}'
         ;;

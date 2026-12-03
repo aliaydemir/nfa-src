@@ -66,11 +66,13 @@ test('an accepted login over http:// whose cookie was dropped stays and says why
     const message = p.element('error-message');
     assert.equal(message.shown, true);
     assert.match(message.textContent, /^Signed in, but this browser did not keep the session cookie\. /);
-    assert.match(message.textContent, /use the https:\/\/ address, or delete the nfa_session cookie of this host/);
+    assert.match(message.textContent, /use the https:\/\/ address, or delete the session cookie of this host \(its name starts with nfa_session\)/);
     assert.equal(p.element('login-btn').disabled, false);
     assert.equal(p.element('login-btn').textContent, 'Sign In');
-    // The cookie the message names is the one the login sets
-    assert.match(read('html/auth-api.sh'), /Set-Cookie: nfa_session=/);
+    // The cookie the message names is the one the login sets: nfa_session_<id>,
+    // or nfa_session where the installation has no id.
+    assert.match(read('html/auth-api.sh'), /Set-Cookie: \$COOKIE_NAME=\$TOKEN/);
+    assert.match(read('html/auth-api.sh'), /printf 'nfa_session_%s' "\$id"/);
 });
 
 test('the same over https:// does not point at an HTTPS session', async () => {

@@ -71,7 +71,7 @@ class HttpsGuideTests(unittest.TestCase):
         self.assertIn('REMEMBER_TIMEOUT=604800 ', auth)
         self.assertIn('COOKIE_EXPIRY="Max-Age=$REMEMBER_TIMEOUT;"', auth)
         self.assertIn('Remember me (7 days)', read('html/login.html'))
-        self.assertIn('echo "Set-Cookie: nfa_session=; Path=/; HttpOnly; Max-Age=0"', auth)
+        self.assertIn('echo "Set-Cookie: $COOKIE_NAME=; Path=/; HttpOnly; Max-Age=0"', auth)
         self.assertIn('Logging out over HTTPS removes the cookie; otherwise it stays until the '
                       'browser is closed, or for 7 days with **Remember me**.', HTTPS)
         # README: the same rule where the session cookie is described.
@@ -85,8 +85,12 @@ class HttpsGuideTests(unittest.TestCase):
         self.assertNotIn('forwarded', (location + read('html/auth-api.sh')).lower())
         self.assertIn('Behind a reverse proxy that terminates TLS the container receives plain '
                       'HTTP and does not set the flag; forwarded headers are not read.', HTTPS)
-        self.assertIn('`proxy_cookie_flags nfa_session secure;`', HTTPS)
-        self.assertIn('echo "Set-Cookie: nfa_session=$TOKEN; ', read('html/auth-api.sh'))
+        # The cookie is named after the installation; the pattern takes every such name.
+        self.assertIn('`proxy_cookie_flags ~^nfa_session secure;`', HTTPS)
+        auth = read('html/auth-api.sh')
+        self.assertIn('echo "Set-Cookie: $COOKIE_NAME=$TOKEN; ', auth)
+        self.assertEqual(re.findall(r"printf '(nfa_session[^']*)'", auth),
+                         ['nfa_session_%s', 'nfa_session'])
         # The version ProxyDirectiveTests asks of the installed nginx.
         self.assertIn('Add the flag on the proxy, with nginx %d.%d.%d or later: '
                       '`proxy_cookie_flags ' % PROXY_COOKIE_FLAGS_SINCE, HTTPS)
@@ -101,13 +105,21 @@ class HttpsGuideTests(unittest.TestCase):
                       'HTTP only"\n}\n', ENTRYPOINT)
         self.assertIn('Legacy LLDPq 4.2.x images serve HTTP only.', HTTPS)
         # The cookie of the HTTPS login is what stands in the way, by its name.
-        self.assertIn('echo "Set-Cookie: nfa_session=$TOKEN; ', read('html/auth-api.sh'))
+        self.assertIn('echo "Set-Cookie: $COOKIE_NAME=$TOKEN; ', read('html/auth-api.sh'))
         self.assertIn('or for 7 days with **Remember me**. Where HTTPS is no longer served '
                       '(because `NFA_HTTPS_PORT` was removed or HTTPS could not be enabled at a '
                       'later start), a browser '
                       'that still holds the `Secure` cookie can log in over `http://` only '
-                      'after its `nfa_session` cookie for that host has been deleted or has '
+                      'after its session cookie for that host has been deleted or has '
                       'expired.', HTTPS)
+        self.assertIn('The cookie is named after the installation: `nfa_session_` and eight '
+                      'characters that the first login chooses.', HTTPS)
+        self.assertIn('A session that was opened under the earlier name, `nfa_session`, stays '
+                      'valid until it ends.', HTTPS)
+        self.assertIn('The session cookie is named after the installation: `nfa_session_` and '
+                      'eight characters that its first login chooses.', LOGIN_PATHS)
+        # The README's own example needs no name: it keeps the cookie in a jar.
+        self.assertIn("curl -fsS -b jar 'http://<host>/configs/<device>.txt'", LOGIN_PATHS)
         # Not a remedy for the rollback alone.
         self.assertNotIn('can log in there only after', HTTPS)
 
@@ -161,14 +173,19 @@ class ProxyDirectiveTests(unittest.TestCase):
 
     def configuration(self, directory, proxy_port, upstream_port):
         (documented,) = re.findall(r'`(proxy_cookie_flags [^`]+;)`', HTTPS)
-        login = re.search(r'echo "Set-Cookie: (nfa_session=\$TOKEN; [^"]*)"',
+        login = re.search(r'echo "Set-Cookie: \$COOKIE_NAME(=\$TOKEN; [^"]*)"',
                           read('html/auth-api.sh')).group(1)
-        # What a login over plain HTTP answers, with and without "Remember me".
+
+        def answer(name, expiry):
+            return name + (login.replace('$TOKEN', 'token').replace('${COOKIE_SECURE}', '')
+                           .replace('$COOKIE_EXPIRY', expiry))
+
+        # What a login over plain HTTP answers, with and without "Remember me",
+        # under the name of an installation and under the earlier name.
         cookies = {
-            '/session': login.replace('$TOKEN', 'token').replace('${COOKIE_SECURE}', '')
-                             .replace('$COOKIE_EXPIRY', ''),
-            '/remember': login.replace('$TOKEN', 'token').replace('${COOKIE_SECURE}', '')
-                              .replace('$COOKIE_EXPIRY', 'Max-Age=604800;'),
+            '/session': answer('nfa_session_1a2b3c4d', ''),
+            '/remember': answer('nfa_session_1a2b3c4d', 'Max-Age=604800;'),
+            '/earlier': answer('nfa_session', ''),
         }
         for value in cookies.values():
             assert '$' not in value and 'Secure' not in value, value
@@ -189,7 +206,7 @@ class ProxyDirectiveTests(unittest.TestCase):
             f'    server {{\n        listen 127.0.0.1:{proxy_port};\n'
             f'        location / {{ proxy_pass http://127.0.0.1:{upstream_port}; '
             f'{documented} }}\n    }}\n}}\n', encoding='utf-8')
-        return conf, sorted(cookies)
+        return conf, cookies
 
     def test_nginx_accepts_the_documented_directive(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -205,12 +222,12 @@ class ProxyDirectiveTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary).resolve()
             proxy_port, upstream_port = free_port(), free_port()
-            conf, paths = self.configuration(directory, proxy_port, upstream_port)
+            conf, cookies = self.configuration(directory, proxy_port, upstream_port)
             nginx = subprocess.Popen(['nginx', '-c', str(conf), '-p', str(directory)],
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 for port in (upstream_port, proxy_port):
-                    for path in paths:
+                    for path in sorted(cookies):
                         for _ in range(100):
                             try:
                                 connection = http.client.HTTPConnection(
@@ -224,7 +241,8 @@ class ProxyDirectiveTests(unittest.TestCase):
                         attributes = [part.strip() for part in
                                       response.getheader('Set-Cookie').split(';')]
                         with self.subTest(path=path, proxied=port == proxy_port):
-                            self.assertEqual(attributes[0], 'nfa_session=token')
+                            self.assertEqual(attributes[0], cookies[path].split(';')[0])
+                            self.assertRegex(attributes[0], r'^nfa_session(_[0-9a-f]{8})?=token$')
                             self.assertEqual('Secure' in attributes, port == proxy_port)
                             self.assertIn('HttpOnly', attributes)
                             self.assertIn('SameSite=Strict', attributes)

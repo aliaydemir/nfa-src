@@ -939,12 +939,20 @@ over HTTPS removes the cookie; otherwise it stays until the browser is closed,
 or for 7 days with **Remember me**. Where HTTPS is no longer served
 (because `NFA_HTTPS_PORT` was removed or HTTPS could not be enabled at a later start), a browser that still
 holds the `Secure` cookie can log in over `http://` only after its
-`nfa_session` cookie for that host has been deleted or has expired.
+session cookie for that host has been deleted or has expired.
+
+The cookie is named after the installation: `nfa_session_` and eight
+characters that the first login chooses. A browser keeps cookies per host
+name, not per port. With one name for every NFA, two of them on one host (a
+container published on port 8080 next to a native installation on port 80,
+say) signed each other out with every login, and the other one answered
+`Not authenticated`. A session that was opened under the earlier name,
+`nfa_session`, stays valid until it ends.
 
 Behind a reverse proxy that terminates TLS the container receives plain HTTP
 and does not set the flag; forwarded headers are not read. Add the flag on
 the proxy, with nginx 1.19.3 or later:
-`proxy_cookie_flags nfa_session secure;`.
+`proxy_cookie_flags ~^nfa_session secure;`.
 
 Legacy LLDPq 4.2.x images serve HTTP only. NFA 0.1.0 supports the HTTPS port setting.
 

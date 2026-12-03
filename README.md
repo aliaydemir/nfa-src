@@ -2857,6 +2857,13 @@ HTTP is unchanged. The Docker image has a TLS listener when `NFA_HTTPS_PORT`
 is set (see [HTTPS](DOCKER.md#https)); a native installation has one only
 where the operator added it to nginx.
 
+The session cookie is named after the installation: `nfa_session_` and eight
+characters that its first login chooses. A browser keeps cookies per host
+name, not per port, so two NFAs on one host (a container published on
+another port next to a native installation, say) keep separate sessions
+this way. A script sends back the cookie it was given, with a cookie jar as
+above, instead of building the name.
+
 ### login attempt limit:
 
 Only login attempts are limited (`/auth-api` with `action=login`); session

@@ -143,13 +143,39 @@ def _client_ip(headers, fallback):
     return fallback
 
 
+def _session_cookie_names():
+    """The cookie of this installation, as auth-api.sh names it, then the old name.
+
+    A session opened while the cookie was nfa_session for every NFA is still
+    found under that name.
+    """
+    try:
+        with open(os.path.join(SESSIONS_DIR, ".cookie-id")) as f:
+            identifier = f.readline().rstrip("\n")
+    except OSError:
+        identifier = ""
+    if re.fullmatch(r"[a-f0-9]{8}", identifier):
+        return ["nfa_session_" + identifier, "nfa_session"]
+    return ["nfa_session"]
+
+
 def _extract_session_token(cookie_header):
     """Extract a syntactically valid NFA session token from a Cookie header."""
+    cookies = {}
     for part in (cookie_header or "").split(";"):
-        part = part.strip()
-        if part.startswith("nfa_session="):
-            token = part.split("=", 1)[1].strip()
-            return token if _TOKEN_RE.fullmatch(token) else None
+        name, _, value = part.strip().partition("=")
+        cookies.setdefault(name, value.strip())  # the first of a name only
+    names = _session_cookie_names()
+    for name in names:
+        token = cookies.get(name)
+        if token is None:
+            continue
+        if not _TOKEN_RE.fullmatch(token):
+            token = None
+        # The old name is asked only where this installation's cookie holds no session.
+        if name != names[-1] and not (token and os.path.isfile(os.path.join(SESSIONS_DIR, token))):
+            continue
+        return token
     return None
 
 

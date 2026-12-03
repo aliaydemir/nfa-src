@@ -15,11 +15,39 @@
 
 NFA_GUARD_SESSIONS_DIR="/var/lib/nfa/sessions"
 
-_guard_get_cookie() {
+# The session cookie of this installation is nfa_session_<id>, as auth-api.sh
+# names it at login: two NFAs on one host name keep their sessions apart.
+# Without an id the name is the one every installation had.
+_guard_cookie_name() {
+    local id=""
+    if [ -r "$NFA_GUARD_SESSIONS_DIR/.cookie-id" ]; then
+        IFS= read -r id < "$NFA_GUARD_SESSIONS_DIR/.cookie-id" || true
+    fi
+    if [[ "$id" =~ ^[a-f0-9]{8}$ ]]; then
+        printf 'nfa_session_%s' "$id"
+    else
+        printf 'nfa_session'
+    fi
+}
+
+_guard_cookie_value() {
     # Anchor to the exact cookie name and take the first match only, so a
     # stale scoped cookie (e.g. old_nfa_session or a Path-scoped duplicate)
     # cannot pollute the extracted token.
-    echo "$HTTP_COOKIE" | tr ';' '\n' | grep -E '^[[:space:]]*nfa_session=' | head -n1 | cut -d'=' -f2- | tr -d ' '
+    echo "$HTTP_COOKIE" | tr ';' '\n' | grep -E "^[[:space:]]*$1=" | head -n1 | cut -d'=' -f2- | tr -d ' '
+}
+
+_guard_get_cookie() {
+    # The cookie of this installation comes first. A session that was opened
+    # while the cookie was nfa_session for every NFA is still found there.
+    local name token
+    name=$(_guard_cookie_name)
+    token=$(_guard_cookie_value "$name") || true
+    if [ "$name" != "nfa_session" ] \
+            && { [[ ! "$token" =~ ^[A-Fa-f0-9]{64}$ ]] || [ ! -f "$NFA_GUARD_SESSIONS_DIR/$token" ]; }; then
+        token=$(_guard_cookie_value nfa_session) || true
+    fi
+    printf '%s\n' "$token"
 }
 
 _guard_deny() {

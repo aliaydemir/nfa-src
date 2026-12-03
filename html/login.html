@@ -281,7 +281,7 @@
                     } else {
                         errorDiv.textContent = 'Signed in, but this browser did not keep the session cookie. ' +
                             (window.location.protocol === 'http:'
-                                ? 'It holds an HTTPS session for this host: use the https:// address, or delete the nfa_session cookie of this host and sign in again.'
+                                ? 'It holds an HTTPS session for this host: use the https:// address, or delete the session cookie of this host (its name starts with nfa_session) and sign in again.'
                                 : 'Allow cookies for this host and sign in again.');
                         errorDiv.classList.add('show');
                         btn.disabled = false;

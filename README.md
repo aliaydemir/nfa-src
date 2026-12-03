@@ -1388,7 +1388,13 @@ bootstrap workspace; it is different from the operational device table under
   breakout widths of three-part ports), blank/TBD endpoint, duplicate
   cable/record and allocation checks without AI
 - preview and confirm generation of `topology.dot`, `devices.yaml`, and
-  `topology_config.yaml`
+  `topology_config.yaml`. The `topology_config.yaml` draft follows the design:
+  the P2P cabling says which switch families are one fabric and which row
+  each is in. Every fabric gets a layer range of its own (the OOB plane
+  first), the planes of one fabric (`ew-p1-*`, `ew-p2-*`) share their layers
+  and are named as its pods in `group`, and the servers of the P2P design
+  sit below the fabric most of their cables go to. Without a P2P design the
+  rows follow the role and host names
 - choose switch-to-switch, full-fabric, or Ethernet-only topology scope
 
 Generated files are never applied silently: every candidate is previewed

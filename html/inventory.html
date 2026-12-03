@@ -253,7 +253,7 @@
         <!-- 5. topology_config.yaml -->
         <div class="inv-panel">
             <h2>5. Generate <span class="p-file">topology_config.yaml</span></h2>
-            <p class="p-desc">Draft <code>topology_config.yaml</code> (device_categories / layers / icons) from the roles present in the design. Preview, then confirm to write.</p>
+            <p class="p-desc">Draft <code>topology_config.yaml</code> (device_categories / layers / icons / groups) from the roles of the IPAM design and the cabling of the P2P design: one layer range per fabric, the planes of a fabric on the same rows, servers below the fabric they are cabled to. Preview, then confirm to write.</p>
             <div class="p-toolbar">
                 <button class="btn secondary" id="btn-prev-topology-config" onclick="preview('topology-config')"><svg viewBox="0 0 24 24"><path d="M12,9A3,3 0 0,0 9,12A3,3 0 0,0 12,15A3,3 0 0,0 15,12A3,3 0 0,0 12,9M12,17A5,5 0 0,1 7,12A5,5 0 0,1 12,7A5,5 0 0,1 17,12A5,5 0 0,1 12,17M12,4.5C7,4.5 2.73,7.61 1,12C2.73,16.39 7,19.5 12,19.5C17,19.5 21.27,16.39 23,12C21.27,7.61 17,4.5 12,4.5Z"/></svg>Preview</button>
                 <span class="status info" id="stat-topology-config" style="margin:0"></span>

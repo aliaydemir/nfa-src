@@ -281,10 +281,11 @@ class TopologyConfigTests(unittest.TestCase):
             {"hostname": "tan-border-01", "role": "tan_border",
              "mgmt_ip": "10.0.3.1"},
         ]}
+        # Twenty trays: a family too large for one row gets a stagger rule.
         self.p2p = [
             _conn("gb300-1-%d-dgx-c01" % i, "BMC", "oob-tor-1-1-01", "%d" % i,
                   ctype="oob")
-            for i in (1, 2, 3, 4)
+            for i in range(1, 21)
         ] + [
             # Whitespace design names can never appear in topology.dot.
             _conn("Ctrl Node-0%d" % i, "M1", "oob-tor-1-2-01", "1%d" % i,
@@ -308,7 +309,7 @@ class TopologyConfigTests(unittest.TestCase):
     def test_host_family_becomes_stagger_rule_and_spaced_names_skipped(self):
         cfg = ai_generate.ipam_to_topology_config_yaml(self.ipam, p2p=self.p2p)
         self.assertIn("special_rules:", cfg)
-        self.assertIn('pattern: "gb300"', cfg)
+        self.assertIn('pattern: "^gb300"', cfg)
         self.assertIn("gb300-\\\\d+-(\\\\d+)", cfg.replace("\n", " "))
         self.assertNotIn("Ctrl", cfg)
 

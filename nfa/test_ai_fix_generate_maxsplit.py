@@ -35,15 +35,17 @@ class RePositionalArgumentTests(unittest.TestCase):
             {"hostname": "oob-tor-1-%d-01" % i, "role": "oob_tor",
              "mgmt_ip": "10.0.2.%d" % i} for i in (1, 2)
         ]}
+        # A family too large for one row is what gets a stagger rule.
         p2p = [
             _conn("gb300-1-%d-dgx-c01" % i, "BMC", "oob-tor-1-1-01", "%d" % i)
-            for i in (1, 2, 3, 4)
+            for i in range(1, 21)
         ]
         with warnings.catch_warnings():
             warnings.simplefilter("error", DeprecationWarning)
             cfg = ai_generate.ipam_to_topology_config_yaml(ipam, p2p=p2p)
         # The family name is everything before the first '-' or '_'.
-        self.assertIn('pattern: "gb300"', cfg)
+        self.assertIn('pattern: "^gb300"', cfg)
+        self.assertIn('type: "stagger"', cfg)
 
     def test_re_calls_pass_only_pattern_and_string_positionally(self):
         # re.split(pattern, string, maxsplit, flags) and

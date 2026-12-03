@@ -682,11 +682,81 @@ def _split_host_role(text):
 _ROLE_SORT = {"border": 0, "core": 1, "spine": 2, "leaf": 3, "access": 4, "firewall": 5}
 
 
-def ipam_to_devices_yaml(ipam, existing_yaml=None):
+def _host_range(pattern):
+    """The hostnames of an Ansible host pattern: leaf[01:04] -> leaf01..leaf04.
+
+    Numbers keep the width they are written with, letters work as well
+    ([a:c]), a third number is the step. None for a range that cannot be read.
+    """
+    found = re.search(r"\[([^\[\]:]+):([^\[\]:]+)(?::(\d+))?\]", pattern)
+    if not found:
+        return None if "[" in pattern or "]" in pattern else [pattern]
+    first, last, step = found.group(1), found.group(2), int(found.group(3) or 1)
+    if step < 1:
+        return None
+    if first.isdigit() and last.isdigit():
+        width = len(first) if first.startswith("0") and len(first) > 1 else 0
+        values = ["%0*d" % (width, number) for number in range(int(first), int(last) + 1, step)]
+    elif len(first) == 1 and len(last) == 1 and first.isalpha() and last.isalpha():
+        values = [chr(code) for code in range(ord(first), ord(last) + 1, step)]
+    else:
+        return None
+    if not values or len(values) > 4096:
+        return None
+    names = []
+    for value in values:
+        rest = _host_range(pattern[:found.start()] + value + pattern[found.end():])
+        if rest is None:
+            return None
+        names += rest
+    return names
+
+
+def ansible_inventory_roles(text):
+    """{device key: group} of the hosts of an Ansible INI inventory.
+
+    The role of a device is the group that lists it: ns_leaf for the
+    ns-leaf-01 of [ns_leaf]. A group of groups ([all_leaf:children]) and
+    [group:vars] list no host. A host that two groups list has no one role
+    and is left out, as are the hosts of [all] and [ungrouped], those before
+    the first section, and a group whose name is no role (letters, digits,
+    '_' and '-').
+    """
+    listed = {}
+    group = None
+    for line in str(text or "").splitlines():
+        line = line.strip()
+        if not line or line[0] in "#;":
+            continue
+        if line[0] == "[":
+            header = re.match(r"^\[([^\]:]+)(?::(\w+))?\]", line)
+            group = None
+            if header and not header.group(2) and header.group(1) not in ("all", "ungrouped") \
+                    and re.fullmatch(r"[A-Za-z0-9_-]+", header.group(1)):
+                group = header.group(1)
+            continue
+        if group is None:
+            continue
+        # "host:2222 ansible_user=x": the name is what stands before the port.
+        name = re.sub(r":\d+$", "", line.split()[0])
+        for host in _host_range(name) or ():
+            for key in ai_p2p._device_keys(host):
+                if key:
+                    listed.setdefault(key, set()).add(group)
+    return dict((key, next(iter(groups))) for key, groups in listed.items() if len(groups) == 1)
+
+
+def ipam_to_devices_yaml(ipam, existing_yaml=None, roles=None):
     """Draft a devices.yaml from IPAM fabric records + a structured diff.
 
     Only IPAM switch records are managed. Retain per-switch access settings by
     hostname across IP changes, and top-level settings such as endpoint_hosts.
+
+    The role of a device is, in this order: its group in `roles` (the
+    Ansible inventory, see ansible_inventory_roles), the Role of the IPAM
+    design, and the role its name tells (_switch_role). The result says
+    under "roles" how many roles came from `roles` and which of them the
+    IPAM design names differently.
     """
     from ruamel.yaml import YAML
     from ruamel.yaml.comments import CommentedMap
@@ -699,6 +769,7 @@ def ipam_to_devices_yaml(ipam, existing_yaml=None):
     entries = []      # {ip, hostname, role}
     skipped = []
     seen_hosts = set()
+    from_inventory, renamed = 0, []
     for record in (ipam.get("fabric") if isinstance(ipam, dict) else []) or []:
         hostname = str(record.get("hostname") or record.get("device") or "").strip()
         if not hostname:
@@ -716,6 +787,15 @@ def ipam_to_devices_yaml(ipam, existing_yaml=None):
         if key in seen_hosts:
             continue
         seen_hosts.add(key)
+        # Whether a device is a switch is the design's call; what the role
+        # is called is the inventory's, where it lists the device.
+        keys = sorted(set(ai_p2p._device_keys(hostname)) | set(ai_p2p._device_keys(record.get("device"))))
+        group = next((roles[name] for name in keys if name and name in roles), None) if roles else None
+        if group:
+            from_inventory += 1
+            if group != role:
+                renamed.append({"hostname": hostname, "role": group, "ipam": role})
+            role = group
         entries.append({"ip": mgmt_ip, "hostname": hostname, "role": role})
 
     entries.sort(key=lambda e: (_ROLE_SORT.get(e["role"], 8), _ip_sort_key(e["ip"])))
@@ -750,7 +830,9 @@ def ipam_to_devices_yaml(ipam, existing_yaml=None):
     yaml_text = output.getvalue()
 
     diff = _devices_diff(existing_devices, entries)
-    return {"yaml": yaml_text, "diff": diff, "skipped": skipped}
+    renamed.sort(key=lambda item: item["hostname"].lower())
+    return {"yaml": yaml_text, "diff": diff, "skipped": skipped,
+            "roles": {"devices": len(entries), "from_inventory": from_inventory, "renamed": renamed}}
 
 
 def _ip_sort_key(ip):

@@ -233,8 +233,12 @@
         <!-- 4. devices.yaml -->
         <div class="inv-panel">
             <h2>4. Generate <span class="p-file">devices.yaml</span></h2>
-            <p class="p-desc">Draft <code>devices.yaml</code> from the IPAM design &mdash; switch roles only (DGX/PDU/power/host filtered), SSH defaults preserved. Preview shows a diff against the current file before applying.</p>
+            <p class="p-desc">Draft <code>devices.yaml</code> from the IPAM design &mdash; switch roles only (DGX/PDU/power/host filtered), SSH defaults preserved. The role of a device is its group in the Ansible inventory; where that lists it in no group, the Role of the IPAM design; without one, the role its name tells. Preview shows a diff against the current file before applying.</p>
             <div class="p-toolbar">
+                <select class="kind-sel" id="dev-roles" onchange="onDeviceRolesChange()" title="Where the role of a device comes from">
+                    <option value="ansible" selected>Roles: Ansible inventory, then IPAM</option>
+                    <option value="ipam">Roles: IPAM design</option>
+                </select>
                 <button class="btn secondary" id="btn-prev-devices" onclick="preview('devices')"><svg viewBox="0 0 24 24"><path d="M12,9A3,3 0 0,0 9,12A3,3 0 0,0 12,15A3,3 0 0,0 15,12A3,3 0 0,0 12,9M12,17A5,5 0 0,1 7,12A5,5 0 0,1 12,7A5,5 0 0,1 17,12A5,5 0 0,1 12,17M12,4.5C7,4.5 2.73,7.61 1,12C2.73,16.39 7,19.5 12,19.5C17,19.5 21.27,16.39 23,12C21.27,7.61 17,4.5 12,4.5Z"/></svg>Preview</button>
                 <span class="status info" id="stat-devices" style="margin:0"></span>
                 <button class="btn secondary sm" id="btn-clear-devices" onclick="clearArtifact('devices')" style="display:none">Clear</button>
@@ -618,7 +622,7 @@ function clearValidate() {
 }
 
 // ---- Artifact preview / apply -----------------------------------------
-function renderDevicesDiff(diff, skipped) {
+function renderDevicesDiff(diff, skipped, roles) {
     diff = diff || {}; skipped = skipped || [];
     const col = (title, cls, items, fmt) =>
         '<div class="diff-col"><h4>' + title + ' (' + items.length + ')</h4>' +
@@ -632,6 +636,13 @@ function renderDevicesDiff(diff, skipped) {
         col('Removed', 'diff-rem', diff.removed || [], dev) +
         col('Changed', 'diff-chg', diff.changed || [], chg) +
         '</div>';
+    const renamed = (roles && roles.renamed) || [];
+    if (renamed.length) {
+        // The inventory decides; what the design calls the role is shown beside it.
+        html += '<h4 style="color:#9a9a9a;font-size:12.5px;margin:10px 0 4px">Role from the Ansible inventory, named differently in the IPAM design: ' + renamed.length + '</h4>' +
+            '<div class="diff-item diff-skip">' + renamed.slice(0, 60).map(x => escHtml(x.hostname + ' @' + x.role + ' (IPAM: ' + x.ipam + ')')).join(', ') +
+            (renamed.length > 60 ? ', …' : '') + '</div>';
+    }
     if (skipped.length) {
         html += '<h4 style="color:#9a9a9a;font-size:12.5px;margin:10px 0 4px">Skipped (non-switch / no mgmt IP): ' + skipped.length + '</h4>' +
             '<div class="diff-item diff-skip">' + skipped.slice(0, 60).map(escHtml).join(', ') + '</div>';
@@ -661,6 +672,24 @@ function onTopoScopeChange() {
     document.getElementById('btn-clear-topology').style.display = 'none';
 }
 
+function deviceRoleParams() {
+    const roles = document.getElementById('dev-roles');
+    return { roles: roles ? roles.value : 'ansible' };
+}
+function onDeviceRolesChange() {
+    // Another source of roles is another file: the preview and its token go.
+    clearArtifact('devices');
+}
+// Where the roles of the previewed devices.yaml came from, in one line.
+function deviceRolesNote(roles) {
+    if (!roles) return '';
+    if (roles.wanted === 'ipam') return 'roles: IPAM design';
+    if (!roles.inventory) return 'roles: IPAM design (no Ansible inventory found)';
+    const renamed = (roles.renamed || []).length;
+    return 'roles: ' + roles.from_inventory + ' of ' + roles.devices + ' from ' + roles.inventory
+        + (renamed ? ', ' + renamed + ' named differently in the IPAM design' : '');
+}
+
 async function preview(artifact) {
     const ui = ART[artifact];
     setStatus(ui.st, 'Generating preview…', 'info');
@@ -668,6 +697,7 @@ async function preview(artifact) {
     document.getElementById(ui.pw).classList.remove('show');
     const params = { mode: 'preview' };
     if (artifact === 'topology') Object.assign(params, topologyScopeParams());
+    if (artifact === 'devices') Object.assign(params, deviceRoleParams());
     let data;
     setBusy([ui.prev, ui.apply], true);
     try {
@@ -678,7 +708,7 @@ async function preview(artifact) {
     TOKENS[artifact] = data.token || null;
     document.getElementById(ui.ta).value = data.preview || '';
     if (artifact === 'devices') {
-        document.getElementById('diff-devices').innerHTML = renderDevicesDiff(data.diff, data.skipped);
+        document.getElementById('diff-devices').innerHTML = renderDevicesDiff(data.diff, data.skipped, data.roles);
     }
     let stat = '';
     if (data.stats && typeof data.stats.edges === 'number') stat = data.stats.edges + ' edge(s)';
@@ -688,6 +718,7 @@ async function preview(artifact) {
     if (data.stats && data.stats.switch_source) {
         stat += ' · switches: ' + data.stats.switch_source;
     }
+    if (artifact === 'devices' && deviceRolesNote(data.roles)) stat += (stat ? ' · ' : '') + deviceRolesNote(data.roles);
     if (data.source_version) stat += (stat ? ' · ' : '') + 'from ' + data.source_version;
     document.getElementById(ui.stat).textContent = stat;
     document.getElementById(ui.pw).classList.add('show');
@@ -718,6 +749,7 @@ async function applyArtifact(artifact) {
     setStatus(ui.st, 'Applying…', 'info');
     const params = { mode: 'apply' };
     if (artifact === 'topology') Object.assign(params, topologyScopeParams());
+    if (artifact === 'devices') Object.assign(params, deviceRoleParams());
     let data;
     setBusy([ui.prev, ui.apply], true);
     try {

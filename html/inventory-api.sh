@@ -65,6 +65,7 @@ QS_VERSION=$(echo "$QUERY_STRING" | grep -oP 'version=\K[^&]*' | head -1)
 QS_MODE=$(echo "$QUERY_STRING"    | grep -oP 'mode=\K[^&]*'    | head -1)
 QS_SCOPE=$(echo "$QUERY_STRING"   | grep -oP 'scope=\K[^&]*'   | head -1)
 QS_MGMT=$(echo "$QUERY_STRING"    | grep -oP 'mgmt=\K[^&]*'    | head -1)
+QS_ROLES=$(echo "$QUERY_STRING"   | grep -oP 'roles=\K[^&]*'   | head -1)
 
 # Read the raw request body binary-safe (uploads are xlsx). Large/binary bodies
 # overflow the kernel per-string env limit on exec, so always spool to a file.
@@ -90,7 +91,7 @@ fi
 export NFA_DIR NFA_USER WEB_ROOT AI_STATE_DIR INVENTORY_KEEP
 export DIRECT_WRITE_STATE_DIR SETUP_SAFETY AI_GENERATE PARSE_DEVICES TOPOLOGY_EDGES
 export TOPOLOGY_FILE TOPOLOGY_CONFIG_FILE DEVICES_FILE INVENTORY_LOCK
-export ACTION KIND QS_VERSION QS_MODE QS_SCOPE QS_MGMT POST_DATA_FILE CONTENT_TYPE
+export ACTION KIND QS_VERSION QS_MODE QS_SCOPE QS_MGMT QS_ROLES POST_DATA_FILE CONTENT_TYPE
 # Uploaded designs are checked against the VLAN profiles the fabric is built
 # from, so a host cannot be handed a switch's own gateway/SVI address.
 export ANSIBLE_DIR
@@ -131,6 +132,7 @@ QS_VERSION = os.environ.get('QS_VERSION', '')
 QS_MODE = os.environ.get('QS_MODE', '')
 QS_SCOPE = os.environ.get('QS_SCOPE', '')
 QS_MGMT = os.environ.get('QS_MGMT', '')
+QS_ROLES = os.environ.get('QS_ROLES', '')
 POST_DATA_FILE = os.environ.get('POST_DATA_FILE', '')
 
 try:
@@ -1057,17 +1059,43 @@ def action_generate_topology():
     finish_generation(TOPOLOGY_FILE, content, revision, args, stats=stats, source_version=version)
 
 
+def _ansible_inventory_roles():
+    """({device: group}, file name) of the Ansible inventory NFA is set up
+    with: inventory/inventory.ini, else inventory/hosts. ({}, '') without one
+    that can be read."""
+    ansible_dir = (ANSIBLE_DIR or '').strip()
+    if not ansible_dir or ansible_dir.lower() == 'none':
+        return {}, ''
+    for name in ('inventory.ini', 'hosts'):
+        path = os.path.join(ansible_dir, 'inventory', name)
+        try:
+            with open(path, 'r', encoding='utf-8', errors='replace') as handle:
+                text = handle.read(4 * 1024 * 1024)
+        except OSError:
+            continue
+        return ai_generate.ansible_inventory_roles(text), name
+    return {}, ''
+
+
 def action_generate_devices():
+    # The role of a device is its group in the Ansible inventory; where that
+    # lists it in no group, the Role of the IPAM design; without one, what
+    # its name tells. 'ipam' leaves the inventory out.
+    wanted = QS_ROLES or 'ansible'
+    if wanted not in ('ansible', 'ipam'):
+        fail('roles must be one of: ansible, ipam')
     data, version = _load_active('ipam')
     existing, revision = read_generation_base(DEVICES_FILE)
+    groups, inventory = _ansible_inventory_roles() if wanted == 'ansible' else ({}, '')
     try:
-        result = ai_generate.ipam_to_devices_yaml(data, existing_yaml=existing)
+        result = ai_generate.ipam_to_devices_yaml(data, existing_yaml=existing, roles=groups)
     except ValueError as exc:
         fail(str(exc))
+    roles = dict(result['roles'], wanted=wanted, inventory=inventory)
     args = ['save-devices', '--parser', PARSE_DEVICES, '--managed-root', NFA_DIR,
             '--inventory-lock', INVENTORY_LOCK]
     finish_generation(DEVICES_FILE, result['yaml'], revision, args, diff=result['diff'],
-                      skipped=result['skipped'], source_version=version)
+                      skipped=result['skipped'], roles=roles, source_version=version)
 
 
 def action_generate_topology_config():

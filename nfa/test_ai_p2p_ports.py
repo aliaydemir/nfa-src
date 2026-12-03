@@ -523,5 +523,126 @@ class DevicesYamlRoleTests(unittest.TestCase):
         ])
 
 
+class DeviceRoleSourceTests(unittest.TestCase):
+    """The role of a device in devices.yaml: its group in the Ansible
+    inventory, else the Role of the IPAM design, else what its name tells."""
+
+    INVENTORY = """\
+        stray-01
+        [local]
+        localhost ansible_connection=local
+
+        [ns_leaf]
+        ns-leaf-01
+        ns-leaf-02:2222 ansible_user=admin   # a port and a variable
+        NS-Leaf-03.example.com
+
+        [ns_spine]
+        ns-spine-[01:02]
+
+        ; a host of two groups has no one role
+        [pair_a]
+        shared-01
+        [pair_b]
+        shared-01
+
+        [all_leaf:children]
+        ns_leaf
+
+        [ns_leaf:vars]
+        ansible_group_priority=10
+        ns-leaf-09=not-a-host
+
+        [not a role]
+        odd-01
+
+        [all]
+        ns-leaf-08
+        """
+
+    def roles(self):
+        import textwrap
+        return ai_generate.ansible_inventory_roles(textwrap.dedent(self.INVENTORY))
+
+    def test_the_group_that_lists_a_host_is_its_role(self):
+        roles = self.roles()
+        self.assertEqual([roles.get(name) for name in ("ns-leaf-01", "ns-leaf-02", "ns-leaf-03",
+                                                       "ns-spine-01", "ns-spine-02")],
+                         ["ns_leaf", "ns_leaf", "ns_leaf", "ns_spine", "ns_spine"])
+        # A group of groups, variables, [all] and a host before any group name no role.
+        for name in ("ns_leaf", "ns-leaf-08", "ns-leaf-09", "ns-leaf-09=not-a-host", "stray-01", "odd-01",
+                     "ansible_group_priority=10"):
+            self.assertNotIn(name, roles)
+        self.assertNotIn("shared-01", roles)
+        self.assertEqual(ai_generate.ansible_inventory_roles(""), {})
+        self.assertEqual(ai_generate.ansible_inventory_roles(None), {})
+
+    def test_host_ranges_are_read_as_ansible_reads_them(self):
+        cases = {
+            "leaf[01:03]": ["leaf01", "leaf02", "leaf03"],
+            "leaf[8:10]": ["leaf8", "leaf9", "leaf10"],
+            "leaf[1:9:4]": ["leaf1", "leaf5", "leaf9"],
+            "r[1:2]-sw[a:b]": ["r1-swa", "r1-swb", "r2-swa", "r2-swb"],
+            "plain": ["plain"],
+            "leaf[01:": None, "leaf[a:10]": None, "leaf[1:2:0]": None,
+        }
+        for pattern, hosts in cases.items():
+            with self.subTest(pattern=pattern):
+                self.assertEqual(ai_generate._host_range(pattern), hosts)
+
+    def design(self):
+        return {"format": "ipam", "fabric": [
+            {"hostname": "ns-leaf-01", "role": "tan_leaf", "mgmt_ip": "192.0.2.11"},
+            {"hostname": "ns-spine-01", "role": "tan_spine", "mgmt_ip": "192.0.2.21"},
+            {"hostname": "ext-fw-01", "role": "external_fw", "mgmt_ip": "192.0.2.31"},
+            {"hostname": "oob-leaf-01", "role": "", "mgmt_ip": "192.0.2.41"},
+            {"hostname": "dgx-01", "role": "dgx", "mgmt_ip": "192.0.2.51"},
+        ]}
+
+    def test_the_inventory_first_then_the_design_then_the_name(self):
+        result = ai_generate.ipam_to_devices_yaml(self.design(), roles=self.roles())
+        self.assertIn("192.0.2.11: ns-leaf-01 @ns_leaf\n", result["yaml"])
+        self.assertIn("192.0.2.21: ns-spine-01 @ns_spine\n", result["yaml"])
+        # Not in the inventory: the Role of the design.
+        self.assertIn("192.0.2.31: ext-fw-01 @external_fw\n", result["yaml"])
+        # No Role in the design either: what the name tells.
+        self.assertIn("192.0.2.41: oob-leaf-01 @leaf\n", result["yaml"])
+        self.assertEqual(result["roles"], {"devices": 4, "from_inventory": 2, "renamed": [
+            {"hostname": "ns-leaf-01", "role": "ns_leaf", "ipam": "tan_leaf"},
+            {"hostname": "ns-spine-01", "role": "ns_spine", "ipam": "tan_spine"}]})
+
+    def test_the_inventory_names_a_role_and_adds_no_device(self):
+        # dgx-01 is no switch whatever group lists it; a host of the inventory
+        # that the design does not hold has no address to be added with.
+        roles = dict(self.roles(), **{"dgx-01": "compute", "ghost-01": "ns_leaf"})
+        result = ai_generate.ipam_to_devices_yaml(self.design(), roles=roles)
+        self.assertEqual(result["skipped"], ["dgx-01"])
+        self.assertNotIn("dgx-01", result["yaml"])
+        self.assertNotIn("ghost-01", result["yaml"])
+
+    def test_without_an_inventory_the_design_decides(self):
+        for roles in (None, {}):
+            with self.subTest(roles=roles):
+                result = ai_generate.ipam_to_devices_yaml(self.design(), roles=roles)
+                self.assertIn("192.0.2.11: ns-leaf-01 @tan_leaf\n", result["yaml"])
+                self.assertEqual(result["roles"], {"devices": 4, "from_inventory": 0, "renamed": []})
+
+    def test_a_file_that_has_the_roles_of_the_inventory_is_left_as_it_is(self):
+        existing = ("devices:\n  192.0.2.11: ns-leaf-01 @ns_leaf\n  192.0.2.21: ns-spine-01 @ns_spine\n"
+                    "  192.0.2.31: ext-fw-01 @external_fw\n  192.0.2.41: oob-leaf-01 @leaf\n")
+        with_inventory = ai_generate.ipam_to_devices_yaml(self.design(), existing_yaml=existing, roles=self.roles())
+        self.assertEqual(with_inventory["diff"], {"added": [], "removed": [], "changed": []})
+        from_design = ai_generate.ipam_to_devices_yaml(self.design(), existing_yaml=existing)
+        self.assertEqual([item["hostname"] for item in from_design["diff"]["changed"]], ["ns-leaf-01", "ns-spine-01"])
+
+    def test_the_design_label_and_the_full_name_find_the_device(self):
+        design = {"fabric": [{"hostname": "ns-leaf-03.example.com", "role": "tan_leaf", "mgmt_ip": "192.0.2.13"},
+                             {"hostname": "sw-17", "device": "NS-SPINE-02", "role": "tan_spine",
+                              "mgmt_ip": "192.0.2.22"}]}
+        result = ai_generate.ipam_to_devices_yaml(design, roles=self.roles())
+        self.assertIn("ns-leaf-03.example.com @ns_leaf", result["yaml"])
+        self.assertIn("sw-17 @ns_spine", result["yaml"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -458,6 +458,62 @@ fcntl.flock = observed_flock
                 self.assertTrue(applied["success"], applied)
                 self.assertEqual(target.read_text(), refreshed["preview"])
 
+    def test_device_roles_come_from_the_ansible_inventory_then_from_the_design(self):
+        version = "1700000004-ffffffff.json"
+        self.seed_version("ipam", version, {"fabric": [
+            {"hostname": "ns-leaf-01", "role": "tan_leaf", "mgmt_ip": "192.0.2.1"},
+            {"hostname": "ext-fw-01", "role": "external_fw", "mgmt_ip": "192.0.2.2"}]})
+        self.set_active("ipam", version)
+        ansible = self.root / "ansible"
+        (ansible / "inventory").mkdir(parents=True)
+        (ansible / "inventory" / "inventory.ini").write_text("[ns_leaf]\nns-leaf-01\n\n[all_leaf:children]\nns_leaf\n")
+        target = self.root / "devices.yaml"
+        target.write_text("devices:\n  192.0.2.1: ns-leaf-01 @ns_leaf\n  192.0.2.2: ext-fw-01 @external_fw\n")
+
+        # The inventory is asked first, without being told to.
+        preview = self.run_api("generate-devices", ANSIBLE_DIR=ansible)
+        self.assertTrue(preview["success"], preview)
+        self.assertEqual(preview["diff"], {"added": [], "changed": [], "removed": []})
+        self.assertEqual(preview["roles"], {
+            "wanted": "ansible", "inventory": "inventory.ini", "devices": 2, "from_inventory": 1,
+            "renamed": [{"hostname": "ns-leaf-01", "role": "ns_leaf", "ipam": "tan_leaf"}]})
+        self.assertEqual(self.run_api("generate-devices", ANSIBLE_DIR=ansible, QS_ROLES="ansible")["token"],
+                         preview["token"])
+
+        # The design alone: another file, so another token.
+        design = self.run_api("generate-devices", ANSIBLE_DIR=ansible, QS_ROLES="ipam")
+        self.assertIn("ns-leaf-01 @tan_leaf", design["preview"])
+        self.assertEqual(design["roles"]["wanted"], "ipam")
+        self.assertEqual(design["roles"]["inventory"], "")
+        self.assertEqual([item["hostname"] for item in design["diff"]["changed"]], ["ns-leaf-01"])
+        self.assertNotEqual(design["token"], preview["token"])
+
+        # What was previewed with one source is not written with the other.
+        body = self.root / "confirmation.json"
+        body.write_text(json.dumps({"confirm": design["token"]}))
+        refused = self.run_api("generate-devices", ANSIBLE_DIR=ansible, QS_MODE="apply", POST_DATA_FILE=body)
+        self.assertFalse(refused["success"])
+        applied = self.run_api("generate-devices", ANSIBLE_DIR=ansible, QS_MODE="apply", QS_ROLES="ipam",
+                               POST_DATA_FILE=body)
+        self.assertTrue(applied["success"], applied)
+        self.assertIn("ns-leaf-01 @tan_leaf", target.read_text())
+
+        # inventory/hosts is read where there is no inventory.ini; without
+        # either, or without an Ansible directory, the design decides.
+        (ansible / "inventory" / "inventory.ini").rename(ansible / "inventory" / "hosts")
+        self.assertEqual(self.run_api("generate-devices", ANSIBLE_DIR=ansible)["roles"]["inventory"], "hosts")
+        (ansible / "inventory" / "hosts").unlink()
+        for directory in (ansible, "", "none"):
+            with self.subTest(ansible_dir=str(directory)):
+                without = self.run_api("generate-devices", ANSIBLE_DIR=directory)
+                self.assertTrue(without["success"], without)
+                self.assertEqual((without["roles"]["inventory"], without["roles"]["from_inventory"]), ("", 0))
+                self.assertIn("ns-leaf-01 @tan_leaf", without["preview"])
+
+        unknown = self.run_api("generate-devices", QS_ROLES="lldp")
+        self.assertFalse(unknown["success"])
+        self.assertEqual(unknown["error"], "roles must be one of: ansible, ipam")
+
     def test_regeneration_preserves_device_access_and_endpoints(self):
         import yaml
         version = "1700000004-ffffffff.json"

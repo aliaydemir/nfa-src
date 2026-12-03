@@ -1400,7 +1400,11 @@ bootstrap workspace; it is different from the operational device table under
   first), the planes of one fabric (`ew-p1-*`, `ew-p2-*`) share their layers
   and are named as its pods in `group`, and the servers of the P2P design
   sit below the fabric most of their cables go to. Without a P2P design the
-  rows follow the role and host names.
+  rows follow the role and host names. In the `devices.yaml` draft the role
+  of a device is its group in the Ansible inventory (`inventory/inventory.ini`,
+  else `inventory/hosts`, of the Ansible directory NFA is set up with); a
+  device no group lists has the Role of the IPAM design, and without one the
+  role its name tells. **Roles: IPAM design** leaves the inventory out
 - choose switch-to-switch, full-fabric, or Ethernet-only topology scope
 
 Generated files are never applied silently: every candidate is previewed

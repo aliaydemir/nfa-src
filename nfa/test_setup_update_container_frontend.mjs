@@ -18,7 +18,7 @@ const cut = (from, to) => {
     assert.ok(start > 0, `${from} is missing from setup.html`);
     return html.slice(start, html.indexOf(to, start));
 };
-const source = cut('let updateInContainer = false;', 'function copyDockerCmd(')
+const source = cut('let updateInContainer = false;', 'async function loadAnsible(')
     + cut('function updateProgressText() {', 'async function updateNFA() {');
 const IDS = ['update-docker', 'update-bare', 'update-native-notes', 'update-inplace-notes',
     'update-backup-row', 'offline-backup-row', 'update-inplace-warning', 'update-inplace-versions',

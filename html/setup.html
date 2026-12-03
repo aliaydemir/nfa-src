@@ -518,12 +518,7 @@
 
                     <!-- Docker deployments: the image itself is replaced on the host. -->
                     <div id="update-docker" style="display:none; margin-top:16px; border-top:1px solid #333; padding-top:12px;">
-                        <div class="note">This is a <strong>Docker</strong> deployment. A container can't replace its own image: the image is replaced on the <strong>host</strong> that runs the container, with the steps under <strong>Updating</strong> in <a href="https://github.com/aliaydemir/nfa-src/blob/main/DOCKER.md#updating" target="_blank" rel="noopener" style="color:#76b900;">DOCKER.md</a>. That is the way for a release that needs a new image, and for a container that is to be created again. Build the image on a machine with the target CPU architecture using <code>./docker/docker-build.sh</code> from a reviewed NFA checkout. Transfer the archive and checksum to the host and verify the checksum. For a <strong>Compose</strong> deployment, place the archive in your Compose directory and run</div>
-                        <pre id="docker-cmd" class="run-output" style="height:auto; min-height:0; padding:14px;">docker load -i nfa-amd64.tar.gz &amp;&amp; docker compose up -d</pre>
-                        <div class="p-toolbar">
-                            <button class="btn secondary" onclick="copyDockerCmd(this)"><svg viewBox="0 0 24 24"><path d="M19,21H8V7H19M19,5H8A2,2 0 0,0 6,7V21A2,2 0 0,0 8,23H19A2,2 0 0,0 21,21V7A2,2 0 0,0 19,5M16,1H4A2,2 0 0,0 2,3V17H4V3H16V1Z"/></svg>Copy command</button>
-                        </div>
-                        <p class="p-desc">On ARM64 use <code>nfa-arm64.tar.gz</code>. Compose recreates the service with its existing named volumes. Run it from the directory containing your <code>docker-compose.yml</code>, with the same environment variables (such as <code>NFA_PORT</code>) used to create it. A container created with <code>docker run</code>, as on a Cumulus switch, is not replaced by this command: the image is loaded and the old container keeps running.</p>
+                        <div class="note">This is a <strong>Docker</strong> deployment. A container can't replace its own image: the image is replaced on the <strong>host</strong> that runs the container, with the steps under <strong>Updating</strong> in <a href="https://github.com/aliaydemir/nfa-src/blob/main/DOCKER.md#updating" target="_blank" rel="noopener" style="color:#76b900;">DOCKER.md</a>. That is the way for a release that needs a new image, and for a container that is to be created again. Loading a new image alone leaves the running container as it is; those steps create it again.</div>
                     </div>
                 </div>
 
@@ -2762,19 +2757,6 @@ function showUpdateEnvironment(docker, inplace) {
     if (output && usable && output.textContent.indexOf('Click "Update NFA" to git pull') === 0) {
         output.textContent = 'Click "Update NFA" to download the release and put it into this container, or upload it below; the output is shown here\u2026';
     }
-}
-function copyDockerCmd(btn) {
-    const t = (document.getElementById('docker-cmd').textContent || '').trim();
-    function ok() { if (btn) { const o = btn.innerHTML; btn.innerHTML = 'Copied \u2713'; setTimeout(function () { btn.innerHTML = o; }, 1500); } }
-    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(ok).catch(function () { dkFallbackCopy(t, ok); });
-    else dkFallbackCopy(t, ok);
-}
-function dkFallbackCopy(text, cb) {
-    const ta = document.createElement('textarea');
-    ta.value = text; ta.style.cssText = 'position:fixed;left:-9999px;';
-    document.body.appendChild(ta); ta.select();
-    try { document.execCommand('copy'); if (cb) cb(); } catch (e) {}
-    ta.remove();
 }
 
 /* ---- Step 6: Integrate Ansible ---- */

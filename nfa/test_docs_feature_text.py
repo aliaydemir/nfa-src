@@ -75,8 +75,6 @@ class AffectedVersionsTests(unittest.TestCase):
 
 
 class WebUiUpdateHintTests(unittest.TestCase):
-    ONE_LINER = 'docker load -i nfa-amd64.tar.gz &amp;&amp; docker compose up -d'
-
     def test_popup_points_at_the_guide_instead_of_a_compose_one_liner(self):
         docker_branch = re.search(r"const upCmd = docker\s*\?\s*'([^']*)'", INDEX)
         self.assertIsNotNone(docker_branch)
@@ -89,24 +87,24 @@ class WebUiUpdateHintTests(unittest.TestCase):
         self.assertIn('<code>docker run</code>', intro)
         self.assertIn('loading the new image alone leaves the old container running', intro)
 
-    def test_setup_page_keeps_the_one_liner_for_compose_only(self):
+    def test_setup_page_points_at_the_guide_instead_of_a_compose_one_liner(self):
         # The image is replaced on the host; the page says so below the update
-        # that puts a release into the container.
+        # that puts a release into the container. It offers no command to
+        # copy: one command fits a Compose deployment only, and on a container
+        # created with `docker run` it leaves the old container running.
         self.assertLess(SETUP.index('<div id="update-bare">'), SETUP.index('<div id="update-docker"'))
         hint = section(SETUP, '<div id="update-docker"', '<!-- Add-on: NetAgent')
+        self.assertEqual(hint.count('<div class="note">'), 1)
         self.assertIn(f'<a href="{GUIDE_URL}"', hint)
-        self.assertIn('./docker/docker-build.sh', hint)
-        self.assertIn('For a <strong>Compose</strong> deployment', hint)
-        # Still the text of the copy button's source, once and unchanged.
-        self.assertEqual(hint.count(f'<pre id="docker-cmd" class="run-output" '
-                                    f'style="height:auto; min-height:0; padding:14px;">'
-                                    f'{self.ONE_LINER}</pre>'), 1)
-        self.assertEqual(SETUP.count('docker load'), 1)
-        self.assertIn('Compose recreates the service with its existing named volumes', hint)
-        self.assertIn('Run it from the directory containing your <code>docker-compose.yml</code>',
-                      hint)
-        self.assertIn('A container created with <code>docker run</code>, as on a Cumulus '
-                      'switch, is not replaced by this command', hint)
+        self.assertIn('That is the way for a release that needs a new image, and for a '
+                      'container that is to be created again.', hint)
+        self.assertIn('Loading a new image alone leaves the running container as it is; '
+                      'those steps create it again.', hint)
+        self.assertNotIn('<pre', hint)
+        self.assertNotIn('<button', hint)
+        for gone in ('docker load', 'docker compose up', 'docker-build.sh', 'docker-cmd',
+                     'copyDockerCmd', 'dkFallbackCopy'):
+            self.assertNotIn(gone, SETUP, gone)
 
     def test_offline_archive_instructions_name_the_published_source_and_a_committed_revision(self):
         command = 'git archive --format=tar.gz --prefix=nfa-src/ -o nfa-src.tar.gz HEAD'

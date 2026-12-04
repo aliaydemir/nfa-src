@@ -1,0 +1,3 @@
+# Left out of the source archive that `git archive` makes (nfa-src.tar.gz):
+# the film is published by GitHub Pages and is not part of an installation.
+/presentation export-ignore

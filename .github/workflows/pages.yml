@@ -8,6 +8,13 @@
 # "configure-pages" and publishes nothing. Afterwards start it again: "Re-run
 # all jobs" on the failed run, "Run workflow" under Actions -> pages, or the
 # next push that changes one of the paths below.
+#
+# Upload and deployment are two jobs, and the deployment is tried a second
+# time. Right after an upload the list of artifacts can still come back
+# empty, and deploy-pages then fails with 'No artifacts named "github-pages"
+# were found for this workflow run' (actions/deploy-pages#451). As two jobs,
+# "Re-run failed jobs" also runs the deployment alone: uploading again would
+# leave the run with two artifacts of that name, which deploy-pages refuses.
 name: pages
 
 on:
@@ -30,13 +37,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
-    name: deploy presentation/
+  build:
+    name: collect presentation/
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v6
@@ -47,5 +51,22 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
+
+  deploy:
+    name: deploy presentation/
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url || steps.again.outputs.page_url }}
+    steps:
       - id: deployment
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+      - name: Wait for the artifact to be listed
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 30
+      - id: again
+        if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v5

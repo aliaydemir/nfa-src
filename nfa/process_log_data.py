@@ -1580,6 +1580,22 @@ class LogAnalyzer:
 
         print(f"Log analysis HTML generated: {output_file}")
     
+    def _newest_entries(self, device_name, entries, limit):
+        """The ``limit`` entries of a device that were logged last, oldest
+        first. The sections of a collection overlap, one of them lists its
+        lines newest first, and a line is kept where it is read first: the
+        end of the list was the oldest hour of the widest section, not the
+        newest lines. A line whose time cannot be read stays ahead of the
+        dated ones, in the order it was read."""
+        clock = self.device_clocks.get(device_name)
+
+        def logged_at(entry):
+            text = entry.get('message', '') if isinstance(entry, dict) else str(entry)
+            parsed = self.parse_timestamp_to_datetime(text, clock)
+            return parsed.timestamp() if parsed else float('-inf')
+
+        return sorted(entries, key=logged_at)[-limit:]
+
     def save_summary_data(self):
         """Save summary data for dashboard and AI integration"""
         coverage = self.coverage_summary()
@@ -1587,10 +1603,10 @@ class LogAnalyzer:
         recent_messages = {}
         for device, categories in self.log_analysis.items():
             msgs = []
-            for entry in categories.get("critical", [])[-20:]:
+            for entry in self._newest_entries(device, categories.get("critical", []), 20):
                 text = entry.get('message', str(entry)) if isinstance(entry, dict) else str(entry)
                 msgs.append(f"[CRITICAL] {text[:200]}")
-            for entry in categories.get("error", [])[-10:]:
+            for entry in self._newest_entries(device, categories.get("error", []), 10):
                 text = entry.get('message', str(entry)) if isinstance(entry, dict) else str(entry)
                 msgs.append(f"[ERROR] {text[:200]}")
             if msgs:

@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""The lines the log summary hands on as the recent ones of a device.
+
+Ask-AI reads them, and it reported errors of two to three hours ago as what
+the fabric was doing. The collection reads the journal in sections that
+overlap: one lists the last two hours newest first, the next the last three
+hours oldest first, and a line is kept where it is read first. The entries of
+a device therefore ended with the oldest hour of the widest section, and "the
+last ten" were the ten oldest lines the summary could have chosen.
+"""
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+
+import process_log_data
+
+
+def error_line(hour, minute, host="leaf01", thread=0):
+    return ("Dec 04 %02d:%02d:07 %s agentd[1185]:   ERROR: Thread-%d platform.native "
+            "native.py:1735 Failed to read the board data" % (hour, minute, host, 437000 + thread))
+
+
+def clocks(lines):
+    return [line.split()[3][:5] for line in lines]
+
+
+class RecentMessagesTests(unittest.TestCase):
+    def summary(self, content, device="leaf01"):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        log_file = os.path.join(tmp.name, device + "_logs.txt")
+        with open(log_file, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        analyzer = process_log_data.LogAnalyzer(tmp.name)
+        self.assertTrue(analyzer.process_device_logs(device, log_file))
+        with open(os.devnull, "w") as quiet:
+            stdout, sys.stdout = sys.stdout, quiet
+            try:
+                analyzer.save_summary_data()
+            finally:
+                sys.stdout = stdout
+        with open(os.path.join(tmp.name, "log_summary.json"), encoding="utf-8") as handle:
+            return json.load(handle)
+
+    def collection(self):
+        """One device as the collector writes it at 20:40: a line every five
+        minutes, the last two hours newest first, then the last three hours
+        oldest first."""
+        minutes = [(17 + (40 + step * 5) // 60, (40 + step * 5) % 60) for step in range(37)]
+        lines = [error_line(hour, minute, thread=index) for index, (hour, minute) in enumerate(minutes)]
+        two_hours = [line for line, (hour, minute) in zip(lines, minutes) if (hour, minute) >= (18, 40)]
+        return (
+            "__NFA_LOG_CLOCK__:2026-12-04T20:40:09+0000\n"
+            "SYSTEM_CRITICAL_LOGS:\n" + "\n".join(reversed(two_hours)) + "\n"
+            "JOURNALCTL_PRIORITY_LOGS:\n" + "\n".join(lines) + "\n"
+        )
+
+    def test_the_recent_lines_of_a_device_are_the_ones_logged_last(self):
+        summary = self.summary(self.collection())
+        self.assertEqual(summary["device_counts"]["leaf01"]["error"], 37)
+        recent = summary["recent_messages"]["leaf01"]
+        self.assertEqual(len(recent), 10)
+        self.assertTrue(all(line.startswith("[ERROR] Dec 04 ") for line in recent))
+        self.assertEqual(clocks(recent), [
+            "19:55", "20:00", "20:05", "20:10", "20:15", "20:20", "20:25", "20:30", "20:35", "20:40"])
+
+    def test_critical_lines_are_chosen_the_same_way(self):
+        lines = ["Dec 04 %02d:%02d:07 leaf01 kernel: Out of memory: Killed process %d (switchd)"
+                 % (17 + index // 12, (index % 12) * 5, 900 + index) for index in range(30)]
+        content = ("__NFA_LOG_CLOCK__:2026-12-04T20:40:09+0000\n"
+                   "SYSTEM_CRITICAL_LOGS:\n" + "\n".join(reversed(lines)) + "\n")
+        recent = self.summary(content)["recent_messages"]["leaf01"]
+        self.assertEqual(len(recent), 20)
+        self.assertTrue(all(line.startswith("[CRITICAL] ") for line in recent))
+        self.assertEqual(clocks(recent), clocks(["x " + line for line in lines[10:]]))
+
+    def test_lines_without_a_readable_time_keep_the_order_they_were_read_in(self):
+        # No clock from the device: a syslog stamp has no year and no zone,
+        # and is not guessed at.
+        lines = [error_line(18, minute, thread=minute) for minute in (50, 40, 30, 20, 10)]
+        content = "SYSTEM_CRITICAL_LOGS:\n" + "\n".join(lines) + "\n"
+        recent = self.summary(content)["recent_messages"]["leaf01"]
+        self.assertEqual(clocks(recent), ["18:50", "18:40", "18:30", "18:20", "18:10"])
+
+    def test_an_undated_line_does_not_push_out_a_dated_one_and_is_kept_when_there_is_room(self):
+        dated = [error_line(19, minute, thread=minute) for minute in range(0, 45, 5)]
+        content = ("__NFA_LOG_CLOCK__:2026-12-04T20:40:09+0000\n"
+                   "SYSTEM_CRITICAL_LOGS:\n" + "\n".join(reversed(dated)) + "\n"
+                   "agentd: ERROR: the board data could not be read at all\n")
+        recent = self.summary(content)["recent_messages"]["leaf01"]
+        self.assertEqual(len(recent), 10)
+        self.assertEqual(recent[0], "[ERROR] agentd: ERROR: the board data could not be read at all")
+        self.assertEqual(clocks(recent[1:]), ["19:%02d" % minute for minute in range(0, 45, 5)])
+
+
+if __name__ == "__main__":
+    unittest.main()

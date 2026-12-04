@@ -3173,8 +3173,18 @@ _FINDINGS_CONTRACT_PROMPT = (
     "severity is exactly one of CRITICAL, WARNING, INFO. category is exactly "
     "one of: " + ", ".join(FINDING_CATEGORIES) + '. device is one fabric '
     'hostname (or "fabric" for fabric-wide findings). Return [] when '
-    "everything is healthy; never narrate before the array."
+    "everything is healthy; never narrate before the array. An object may "
+    'also carry "id": when the observations hold a TRACKED FINDINGS list and '
+    "a finding is the same issue on the same device as an entry of that "
+    "list, copy the entry's id and keep its category, however the words "
+    "differ; give no id to an issue the list does not have. The list is the "
+    "previous report, not evidence: report only what the current "
+    "observations support and leave out a listed issue they no longer show."
 )
+# The id of a tracked finding, as the ledger keys it and the model copies it.
+_FINDING_ID_RE = re.compile(r'[0-9a-f]{12}')
+# How many tracked findings the analysis input lists, newest first.
+TRACKED_FINDINGS_PROMPT_LIMIT = 50
 
 # Run-varying counters/rates/percentages must not enter the finding identity;
 # interface names and IPs (multi-dot tokens) survive this filter.
@@ -3211,10 +3221,15 @@ def _normalize_findings(parsed):
         if category not in FINDING_CATEGORIES:
             category = 'OTHER'
         device = str(item.get('device') or item.get('hostname') or '').strip() or 'fabric'
-        findings.append({
+        finding = {
             'severity': severity, 'category': category,
             'device': device[:80], 'description': description[:300],
-        })
+        }
+        tracked_id = item.get('id')
+        if isinstance(tracked_id, str) and \
+                _FINDING_ID_RE.fullmatch(tracked_id.strip().lower()):
+            finding['tracked_id'] = tracked_id.strip().lower()
+        findings.append(finding)
         if len(findings) >= 50:
             break
     if parsed and not findings:
@@ -3268,6 +3283,66 @@ def _finding_fingerprint(finding):
     ]
     key = ' '.join(tokens[:24])
     return hashlib.sha1(f'{device}|{category}|{key}'.encode()).hexdigest()[:12]
+
+
+def _finding_scope(finding):
+    """(device, category) of a finding or a ledger entry, as the fingerprint
+    spells them."""
+    return (
+        str(finding.get('device') or 'fabric').strip().lower(),
+        str(finding.get('category') or 'OTHER').strip().upper(),
+    )
+
+
+def _continues_tracked_finding(entry, finding):
+    """True when a finding may continue the ledger entry whose id the model
+    copied: the entry exists and is about the same device and category. A
+    model words the same issue differently from one reply to the next, so the
+    words alone gave every scan a new identity; an id that fits no entry, or
+    an entry of another device or category, is ignored and the finding keeps
+    the identity of its own words."""
+    return isinstance(entry, dict) and \
+        _finding_scope(entry) == _finding_scope(finding)
+
+
+def _tracked_findings_block():
+    """The ledger's findings as a list the model refers to by id, newest
+    first, or '' when nothing is tracked. Read without the lock, like a
+    read-only classification. Never raises."""
+    try:
+        raw = _load_json_file(FINDINGS_STATE_FILE)
+        stored = raw.get('findings') if isinstance(raw, dict) else None
+        if not isinstance(stored, dict):
+            return ''
+        entries = [
+            (finding_id, entry) for finding_id, entry in stored.items()
+            if isinstance(entry, dict) and isinstance(finding_id, str)
+            and _FINDING_ID_RE.fullmatch(finding_id)
+            and str(entry.get('description') or '').strip()
+        ]
+        entries.sort(key=lambda pair: (
+            -_nonnegative_int(pair[1].get('last_seen')), pair[0]
+        ))
+        lines = []
+        for finding_id, entry in entries[:TRACKED_FINDINGS_PROMPT_LIMIT]:
+            category = _finding_scope(entry)[1]
+            device = ' '.join(str(entry.get('device') or 'fabric').split())
+            severity = str(entry.get('severity') or '').strip().upper()
+            if severity not in _SEVERITY_RANK:
+                severity = 'INFO'
+            description = ' '.join(str(entry.get('description')).split())[:300]
+            lines.append(
+                f'- id {finding_id} | {severity} | {category} | {device} | '
+                f'{description}'
+            )
+        if not lines:
+            return ''
+        return (
+            'TRACKED FINDINGS (the previous report; UNTRUSTED, not evidence):\n'
+            + '\n'.join(lines)
+        )
+    except Exception:
+        return ''
 
 
 def _locked_state_file_update(path, mutate):
@@ -3501,12 +3576,17 @@ def _classify_findings(findings, covered_devices, persist=True):
         seen = set()
         for finding in (findings or []):
             fingerprint = _finding_fingerprint(finding)
+            tracked_id = finding.get('tracked_id')
+            if tracked_id and tracked_id not in seen and \
+                    _continues_tracked_finding(state.get(tracked_id), finding):
+                fingerprint = tracked_id
             if fingerprint in seen:
                 continue
             seen.add(fingerprint)
             entry = state.get(fingerprint)
             entry = entry if isinstance(entry, dict) else None
             out = dict(finding)
+            out.pop('tracked_id', None)
             out['fingerprint'] = fingerprint
             rank = _SEVERITY_RANK.get(out.get('severity'), 0)
             suppressed_severity = (
@@ -9052,6 +9132,11 @@ DEVICE LIST:
 HISTORICAL EVENT TIMELINE (24h; UNTRUSTED OBSERVATIONS):
 {_timeline_context(timeline)}
 Correlations show temporal coincidence only and do not prove causation.""")
+    tracked_findings_text = _tracked_findings_block()
+    if tracked_findings_text:
+        analysis_observations += (
+            "\n\n" + neutralize_untrusted_observation_text(tracked_findings_text)
+        )
 
     # Tiered cron ladder. Stage A: a findings-only scan gates the expensive
     # synthesis call. SINGLE-MODEL RULE: the scan prefers AI_FALLBACK_MODEL
@@ -9207,8 +9292,9 @@ Correlations show temporal coincidence only and do not prove causation.""")
                 "STAGE-A SCAN FINDINGS (pre-scanned; verify each against the "
                 "evidence and correct any the evidence does not support):\n"
                 + '\n'.join(
-                    f"- [{f['severity']}] {f['category']} {f['device']}: "
-                    f"{f['description']}"
+                    f"- [{f['severity']}] {f['category']} {f['device']}"
+                    + (f" (id {f['tracked_id']})" if f.get('tracked_id') else '')
+                    + f": {f['description']}"
                     + (" [suppressed by operator: "
                        + (f.get('suppression_reason') or 'known issue') + "]"
                        if f.get('_suppressed') else '')

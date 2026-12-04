@@ -167,6 +167,7 @@ class GenerationCommitTests(unittest.TestCase):
             '_build_evidence': evidence, 'result_json': capture,
             'build_recent_changes_context': lambda _: '', '_timeline_context': lambda _: '',
             '_FINDINGS_CONTRACT_PROMPT': '',
+            '_tracked_findings_block': lambda: '',
             '_reduce_untrusted_context_if_needed': lambda content, *a, **k: content,
             'call_llm_sync': llm, '_parse_findings_json': lambda _: ([], 'Healthy'),
             '_apply_suppressions': lambda value, _: value,

@@ -322,6 +322,7 @@ class PersistedReportMaskingTests(unittest.TestCase):
             ),
             "_timeline_context": lambda _timeline: "",
             "_FINDINGS_CONTRACT_PROMPT": "",
+            "_tracked_findings_block": lambda: "",
             "_reduce_untrusted_context_if_needed": (
                 lambda content, *_args, **_kwargs: content
             ),

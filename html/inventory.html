@@ -684,6 +684,8 @@ function onDeviceRolesChange() {
 function deviceRolesNote(roles) {
     if (!roles) return '';
     if (roles.wanted === 'ipam') return 'roles: IPAM design';
+    // A file that has no [group]: a YAML inventory is not read.
+    if (roles.not_ini) return 'roles: IPAM design (inventory/' + roles.not_ini + ' is not an INI inventory)';
     if (!roles.inventory) return 'roles: IPAM design (no Ansible inventory found)';
     const renamed = (roles.renamed || []).length;
     return 'roles: ' + roles.from_inventory + ' of ' + roles.devices + ' from ' + roles.inventory

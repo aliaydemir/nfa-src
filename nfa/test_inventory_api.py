@@ -514,6 +514,98 @@ fcntl.flock = observed_flock
         self.assertFalse(unknown["success"])
         self.assertEqual(unknown["error"], "roles must be one of: ansible, ipam")
 
+    def test_a_switch_does_not_take_the_role_of_another_with_its_short_name(self):
+        # The inventory holds leaf-01.east.example; the design holds a leaf-01.west.example as well.
+        version = "1700000004-ffffffff.json"
+        self.seed_version("ipam", version, {"fabric": [
+            {"hostname": "leaf-01.east.example", "role": "leaf", "mgmt_ip": "192.0.2.1"},
+            {"hostname": "leaf-01.west.example", "role": "leaf", "mgmt_ip": "192.0.2.2"}]})
+        self.set_active("ipam", version)
+        ansible = self.root / "ansible"
+        (ansible / "inventory").mkdir(parents=True)
+        (ansible / "inventory" / "inventory.ini").write_text("[east_leaf]\nleaf-01.east.example\n")
+        target = self.root / "devices.yaml"
+        target.write_text("devices: {}\n")
+
+        preview = self.run_api("generate-devices", ANSIBLE_DIR=ansible)
+        self.assertTrue(preview["success"], preview)
+        self.assertEqual(preview["roles"], {
+            "wanted": "ansible", "inventory": "inventory.ini", "devices": 2, "from_inventory": 1,
+            "renamed": [{"hostname": "leaf-01.east.example", "role": "east_leaf", "ipam": "leaf"}]})
+        body = self.root / "confirmation.json"
+        body.write_text(json.dumps({"confirm": preview["token"]}))
+        applied = self.run_api("generate-devices", ANSIBLE_DIR=ansible, QS_MODE="apply", POST_DATA_FILE=body)
+        self.assertTrue(applied["success"], applied)
+        # What a role of devices.yaml selects: parse_devices.py -r.
+        selected = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "nfa" / "parse_devices.py"), "-f", str(target), "-r", "east_leaf",
+             "--format", "json"], capture_output=True, text=True, timeout=60)
+        self.assertEqual(selected.returncode, 0, selected.stderr)
+        self.assertEqual([device["hostname"] for device in json.loads(selected.stdout)], ["leaf-01.east.example"])
+        self.assertIn("192.0.2.2: leaf-01.west.example @leaf\n", target.read_text())
+
+    def test_a_file_that_is_no_ini_inventory_is_not_named_as_the_source_of_the_roles(self):
+        version = "1700000004-ffffffff.json"
+        self.seed_version("ipam", version, {"fabric": [
+            {"hostname": "leaf-01", "role": "leaf", "mgmt_ip": "192.0.2.1"},
+            {"hostname": "spine-01", "role": "spine", "mgmt_ip": "192.0.2.2"}]})
+        self.set_active("ipam", version)
+        ansible = self.root / "ansible"
+        (ansible / "inventory").mkdir(parents=True)
+        (self.root / "devices.yaml").write_text("devices: {}\n")
+        # Ansible reads a YAML inventory from a file without an extension; NFA reads INI.
+        hosts = ansible / "inventory" / "hosts"
+        hosts.write_text("all:\n  children:\n    east_leaf:\n      hosts:\n        leaf-01:\n"
+                         "    east_spine:\n      hosts:\n        spine-01:\n")
+        preview = self.run_api("generate-devices", ANSIBLE_DIR=ansible)
+        self.assertTrue(preview["success"], preview)
+        self.assertEqual(preview["roles"], {"wanted": "ansible", "inventory": "", "not_ini": "hosts",
+                                            "devices": 2, "from_inventory": 0, "renamed": []})
+        self.assertIn("leaf-01 @leaf", preview["preview"])
+        self.assertIn("spine-01 @spine", preview["preview"])
+        # The same inventory as INI is the source of both roles, and is named.
+        hosts.write_text("[east_leaf]\nleaf-01\n\n[east_spine]\nspine-01\n")
+        preview = self.run_api("generate-devices", ANSIBLE_DIR=ansible)
+        self.assertEqual((preview["roles"]["inventory"], preview["roles"]["from_inventory"]), ("hosts", 2))
+        self.assertNotIn("not_ini", preview["roles"])
+        self.assertIn("leaf-01 @east_leaf", preview["preview"])
+        # An INI inventory that lists none of the devices is still the file that was asked.
+        hosts.write_text("[east_leaf]\nleaf-09\n")
+        preview = self.run_api("generate-devices", ANSIBLE_DIR=ansible)
+        self.assertEqual((preview["roles"]["inventory"], preview["roles"]["from_inventory"]), ("hosts", 0))
+        self.assertNotIn("not_ini", preview["roles"])
+
+    def test_the_topology_config_names_the_devices_as_the_topology_does(self):
+        # display-aliases.json: the gpu-01 of the design is compute02 in LLDP.
+        version = "1700000004-ffffffff.json"
+        self.seed_version("ipam", version, {"fabric": [
+            {"hostname": "leaf-01", "role": "leaf", "mgmt_ip": "192.0.2.1"},
+            {"hostname": "spine-01", "role": "spine", "mgmt_ip": "192.0.2.2"}]})
+        self.seed_version("p2p", version, {"connections": [
+            {"source_name": "leaf-01", "source_port": "swp1", "dest_name": "spine-01", "dest_port": "swp1",
+             "connection_type": "fabric", "network_type": "eth"},
+            {"source_name": "gpu-01", "source_port": "eth1", "dest_name": "leaf-01", "dest_port": "swp2",
+             "connection_type": "fabric", "network_type": "eth"}]})
+        for kind in ("ipam", "p2p"):
+            self.set_active(kind, version)
+        (self.web_root / "topology.dot").write_text("graph {}\n")
+        (self.web_root / "topology_config.yaml").write_text("topology: minimal\n")
+
+        plain = self.run_api("generate-topology-config")
+        self.assertTrue(plain["success"], plain)
+        self.assertIn('pattern: "^gpu"', plain["preview"])
+
+        (self.web_root / "display-aliases.json").write_text(
+            json.dumps({"devices": {"compute02": "gpu-01"}, "interfaces": {}}))
+        topology = self.run_api("generate-topology", QS_SCOPE="full")
+        self.assertIn('"compute02":"eth1" -- "leaf-01":"swp2"', topology["preview"])
+        config = self.run_api("generate-topology-config")
+        self.assertTrue(config["success"], config)
+        self.assertIn('pattern: "^compute02"', config["preview"])
+        self.assertNotIn("gpu", config["preview"])
+        # Another file than without the alias: the token of that preview does not apply it.
+        self.assertNotEqual(config["token"], plain["token"])
+
     def test_regeneration_preserves_device_access_and_endpoints(self):
         import yaml
         version = "1700000004-ffffffff.json"

@@ -1060,12 +1060,14 @@ def action_generate_topology():
 
 
 def _ansible_inventory_roles():
-    """({device: group}, file name) of the Ansible inventory NFA is set up
-    with: inventory/inventory.ini, else inventory/hosts. ({}, '') without one
-    that can be read."""
+    """({device: group}, file name, '') of the Ansible inventory NFA is set up
+    with: inventory/inventory.ini, else inventory/hosts. ({}, '', '') without
+    one that can be read. A file without an INI section is no INI inventory
+    (inventory/hosts may hold a YAML one): it gives no role and is not named
+    as the source of the roles, ({}, '', file name)."""
     ansible_dir = (ANSIBLE_DIR or '').strip()
     if not ansible_dir or ansible_dir.lower() == 'none':
-        return {}, ''
+        return {}, '', ''
     for name in ('inventory.ini', 'hosts'):
         path = os.path.join(ansible_dir, 'inventory', name)
         try:
@@ -1073,8 +1075,10 @@ def _ansible_inventory_roles():
                 text = handle.read(4 * 1024 * 1024)
         except OSError:
             continue
-        return ai_generate.ansible_inventory_roles(text), name
-    return {}, ''
+        if not any(line.lstrip().startswith('[') for line in text.splitlines()):
+            return {}, '', name
+        return ai_generate.ansible_inventory_roles(text), name, ''
+    return {}, '', ''
 
 
 def action_generate_devices():
@@ -1086,12 +1090,15 @@ def action_generate_devices():
         fail('roles must be one of: ansible, ipam')
     data, version = _load_active('ipam')
     existing, revision = read_generation_base(DEVICES_FILE)
-    groups, inventory = _ansible_inventory_roles() if wanted == 'ansible' else ({}, '')
+    groups, inventory, not_ini = _ansible_inventory_roles() if wanted == 'ansible' else ({}, '', '')
     try:
         result = ai_generate.ipam_to_devices_yaml(data, existing_yaml=existing, roles=groups)
     except ValueError as exc:
         fail(str(exc))
     roles = dict(result['roles'], wanted=wanted, inventory=inventory)
+    if not_ini:
+        # The page says which file it is that gave no role, and why.
+        roles['not_ini'] = not_ini
     args = ['save-devices', '--parser', PARSE_DEVICES, '--managed-root', NFA_DIR,
             '--inventory-lock', INVENTORY_LOCK]
     finish_generation(DEVICES_FILE, result['yaml'], revision, args, diff=result['diff'],
@@ -1102,7 +1109,9 @@ def action_generate_topology_config():
     data, version = _load_active('ipam')
     p2p_wrapper, _ = load_version('p2p', '')
     p2p_data = p2p_wrapper.get('data') if p2p_wrapper else None
-    content = ai_generate.ipam_to_topology_config_yaml(data, p2p=p2p_data)
+    # The patterns are for the names generate-topology writes: the live ones.
+    content = ai_generate.ipam_to_topology_config_yaml(
+        data, p2p=p2p_data, device_aliases=_reverse_display_aliases()[0])
     _, revision = read_generation_base(TOPOLOGY_CONFIG_FILE)
     args = ['save-topology-config', '--managed-root', WEB_ROOT, '--managed-root', NFA_DIR]
     finish_generation(TOPOLOGY_CONFIG_FILE, content, revision, args, source_version=version)

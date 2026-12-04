@@ -1402,15 +1402,22 @@ bootstrap workspace; it is different from the operational device table under
 - preview and confirm generation of `topology.dot`, `devices.yaml`, and
   `topology_config.yaml`. The `topology_config.yaml` draft follows the design:
   the P2P cabling says which switch families are one fabric and which row
-  each is in. Every fabric gets a layer range of its own (the OOB plane
-  first), the planes of one fabric (`ew-p1-*`, `ew-p2-*`) share their layers
-  and are named as its pods in `group`, and the servers of the P2P design
-  sit below the fabric most of their cables go to. Without a P2P design the
+  each is in (a power cable is no cable of a fabric). Every fabric gets a
+  layer range of its own (the OOB plane first); two fabrics that use the
+  same roles are told apart where they share no cable and their switch
+  names differ (`fe-spine-*`, `be-spine-*`). The planes of one fabric
+  (`ew-p1-*`, `ew-p2-*`) share their layers and are named as its pods in
+  `group`, and every server of the P2P design sits below the fabric most of
+  its cables go to. The patterns are written for the names `topology.dot`
+  has: the display aliases apply to both. Without a P2P design the
   rows follow the role and host names. In the `devices.yaml` draft the role
   of a device is its group in the Ansible inventory (`inventory/inventory.ini`,
   else `inventory/hosts`, of the Ansible directory NFA is set up with); a
   device no group lists has the Role of the IPAM design, and without one the
-  role its name tells. **Roles: IPAM design** leaves the inventory out
+  role its name tells. A short name stands for a full one (`leaf-01` for
+  `leaf-01.example.com`) only where one switch of the design has it. The
+  inventory is read as INI: a file without a `[group]` gives no role, and
+  the preview says so. **Roles: IPAM design** leaves the inventory out
 - choose switch-to-switch, full-fabric, or Ethernet-only topology scope
 
 Generated files are never applied silently: every candidate is previewed

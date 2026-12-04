@@ -81,6 +81,9 @@ test('the page says where the roles came from', async () => {
             'roles: 54 of 56 from inventory.ini, 1 named differently in the IPAM design · from v1.json'],
         [{ wanted: 'ansible', inventory: '', devices: 56, from_inventory: 0, renamed: [] },
             'roles: IPAM design (no Ansible inventory found) · from v1.json'],
+        // inventory/hosts holds a YAML inventory: it is not read, and not named as the source.
+        [{ wanted: 'ansible', inventory: '', not_ini: 'hosts', devices: 56, from_inventory: 0, renamed: [] },
+            'roles: IPAM design (inventory/hosts is not an INI inventory) · from v1.json'],
         [{ wanted: 'ipam', inventory: '', devices: 56, from_inventory: 0, renamed: [] }, 'roles: IPAM design · from v1.json'],
     ];
     for (const [roles, text] of cases) {

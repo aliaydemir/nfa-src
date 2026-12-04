@@ -746,6 +746,26 @@ def ansible_inventory_roles(text):
     return dict((key, next(iter(groups))) for key, groups in listed.items() if len(groups) == 1)
 
 
+def _inventory_group(names, roles, shortened, named):
+    """The group of `roles` for the device of these names, or None.
+
+    The name as the inventory lists it decides first. Then the short name
+    (leaf-01 of leaf-01.example.com), where it can mean no other device:
+    one switch of the design has it (`named`), and it is not short for a
+    full name on both sides, in the inventory (`shortened`) and in the
+    design: those are two names.
+    """
+    for name in names:
+        if name in roles and ("." in name or name not in shortened):
+            return roles[name]
+    for name in names:
+        short = name.split(".", 1)[0]
+        # leaf-01.east of the inventory is not the leaf-01.west of the design.
+        if short in roles and len(named.get(short, ())) == 1 and not ("." in name and short in shortened):
+            return roles[short]
+    return None
+
+
 def ipam_to_devices_yaml(ipam, existing_yaml=None, roles=None):
     """Draft a devices.yaml from IPAM fabric records + a structured diff.
 
@@ -754,9 +774,10 @@ def ipam_to_devices_yaml(ipam, existing_yaml=None, roles=None):
 
     The role of a device is, in this order: its group in `roles` (the
     Ansible inventory, see ansible_inventory_roles), the Role of the IPAM
-    design, and the role its name tells (_switch_role). The result says
-    under "roles" how many roles came from `roles` and which of them the
-    IPAM design names differently.
+    design, and the role its name tells (_switch_role). A device does not
+    take the group of another through a short name both have (see
+    _inventory_group). The result says under "roles" how many roles came
+    from `roles` and which of them the IPAM design names differently.
     """
     from ruamel.yaml import YAML
     from ruamel.yaml.comments import CommentedMap
@@ -770,6 +791,19 @@ def ipam_to_devices_yaml(ipam, existing_yaml=None, roles=None):
     skipped = []
     seen_hosts = set()
     from_inventory, renamed = 0, []
+    # The switches of the design a name can mean: leaf-01 is the short name
+    # of leaf-01.east and of leaf-01.west. The short names the inventory has
+    # from full names of its own.
+    named = {}
+    for record in (ipam.get("fabric") if isinstance(ipam, dict) else []) or []:
+        hostname = str(record.get("hostname") or record.get("device") or "").strip()
+        if not hostname or _switch_role(record.get("role"), hostname) is None:
+            continue
+        for name in (hostname, record.get("device")):
+            for key in ai_p2p._device_keys(name):
+                if key:
+                    named.setdefault(key, set()).add(hostname.casefold())
+    shortened = set(name.split(".", 1)[0] for name in roles or () if "." in name)
     for record in (ipam.get("fabric") if isinstance(ipam, dict) else []) or []:
         hostname = str(record.get("hostname") or record.get("device") or "").strip()
         if not hostname:
@@ -789,8 +823,8 @@ def ipam_to_devices_yaml(ipam, existing_yaml=None, roles=None):
         seen_hosts.add(key)
         # Whether a device is a switch is the design's call; what the role
         # is called is the inventory's, where it lists the device.
-        keys = sorted(set(ai_p2p._device_keys(hostname)) | set(ai_p2p._device_keys(record.get("device"))))
-        group = next((roles[name] for name in keys if name and name in roles), None) if roles else None
+        names = sorted(set(str(name or "").strip().lower() for name in (hostname, record.get("device"))) - {""})
+        group = _inventory_group(names, roles, shortened, named) if roles else None
         if group:
             from_inventory += 1
             if group != role:
@@ -973,6 +1007,17 @@ def _regex_text(text):
     return re.sub(r"([.^$*+?{}\[\]|()\\])", r"\\\1", text)
 
 
+def _listed(hosts):
+    """Patterns that name hosts one by one, each with the hosts it names:
+    [(pattern, hosts)]. Setup takes a pattern of up to 512 characters."""
+    parts = [[]]
+    for host in hosts:
+        if parts[-1] and len("|".join(_regex_text(other) for other in parts[-1] + [host])) > 480:
+            parts.append([])
+        parts[-1].append(host)
+    return [("^(?:%s)$" % "|".join(_regex_text(host) for host in part), part) for part in parts]
+
+
 def _own_pattern(hosts, role, foreign):
     """The pattern of one family: the anchored prefix its hostnames share.
 
@@ -1001,31 +1046,98 @@ def _own_pattern(hosts, role, foreign):
     return pattern
 
 
-def _topology_families(ipam):
+def _network_links(p2p):
+    """The links of the P2P design that are cables of the network: a power
+    cable is none, topology.dot leaves it out as well."""
+    return [link for link in ai_p2p.expected_links(p2p)
+            if str((link.get("meta") or {}).get("connection_type") or "").lower() not in _EXCLUDED_CTYPES]
+
+
+def _cabled_parts(p2p, role_of):
+    """The switches the P2P design cables to each other, in parts that share
+    no cable: {(role, hostname): part}, the part being its first switch.
+
+    As for the fabrics (_topology_fabrics), a cable between the OOB plane and
+    another network joins no two parts, nor does a firewall. A part holds
+    switches of two roles or more: a switch that is cabled to no switch of
+    another role (its uplinks are not in the design yet) is in no part.
+    """
+    pairs = set()
+    for link in _network_links(p2p) if p2p is not None else ():
+        ends = []
+        for dev in (link.get("a_dev"), link.get("b_dev")):
+            found = [role_of[key] for key in sorted(ai_p2p._device_keys(dev)) if key in role_of]
+            ends.append(found[0] if found else None)
+        if None in ends or any(_name_tier(*end) == "firewall" for end in ends):
+            continue
+        if len(set(bool(_OOB_PLANE_RE.search(("%s %s" % end).lower())) for end in ends)) == 1:
+            pairs.add(tuple(ends))
+    part_of = {}
+    for group in _linked_groups(list(dict.fromkeys(role_of.values())), pairs):
+        if len(set(role for role, _ in group)) > 1:
+            part_of.update((switch, group[0]) for switch in group)
+    return part_of
+
+
+def _topology_families(ipam, p2p=None, device_aliases=None):
     """The switch families of the IPAM fabric sheet, one per hostname pattern.
+
+    The switches of one role are one family. Where the P2P design cables
+    them in parts that share no cable (the spines of two fabrics, see
+    _cabled_parts) and their names tell the parts apart, every part is a
+    family of its own. The pattern of a family is for the names topology.dot
+    has ("live"): those of `device_aliases`, where a switch has one.
 
     Returns (families, member): the families in the order of the design, and
     the family of every device key (hostname and design label).
     """
-    by_role, role_of = {}, {}
+    device_aliases = device_aliases or {}
+    by_role, role_of, live = {}, {}, {}
     for record in (ipam.get("fabric") if isinstance(ipam, dict) else []) or []:
         hostname = str(record.get("hostname") or record.get("device") or "").strip()
         role = _switch_role(record.get("role"), hostname)
         if not role or not hostname:
             continue
         by_role.setdefault(role, []).append(hostname)
+        labels = (hostname.lower(), str(record.get("device") or "").strip().lower())
+        live[hostname] = next((device_aliases[name] for name in labels if device_aliases.get(name)), hostname)
         for name in (record.get("hostname"), record.get("device")):
             for key in ai_p2p._device_keys(name):
                 if key:
-                    role_of.setdefault(key, role)
-    families, by_pattern, of_role = [], {}, {}
+                    role_of.setdefault(key, (role, hostname))
+    part_of = _cabled_parts(p2p, role_of)
+    split = []  # (role, part, hostnames): the part is None for a role in one piece
     for role, hosts in by_role.items():
-        pattern = _own_pattern(hosts, role, [host.lower() for other, names in by_role.items()
-                                             if other != role for host in names])
-        family = by_pattern.get(pattern)
+        parts = {}
+        for host in hosts:
+            if (role, host) in part_of:
+                parts.setdefault(part_of[(role, host)], []).append(host)
+        prefix = dict((part, _family_pattern(names, role)) for part, names in parts.items())
+        # The names have to tell the parts apart as well (fe-spine, be-spine):
+        # leaf-07 and leaf-08, whose uplinks the design does not hold yet, stay
+        # leaves of the fabric of leaf-01.
+        if len(parts) < 2 or not all(
+                prefix[part].startswith("^") and not any(
+                    re.search(prefix[part], host.lower()) for other in parts if other != part for host in parts[other])
+                for part in parts):
+            split.append((role, None, hosts))
+            continue
+        pieces = dict((part, []) for part in list(parts) + [None])
+        for host in hosts:
+            # In no part: with the first that has its name, else with those left over.
+            part = part_of.get((role, host)) or next(
+                (part for part in parts if re.search(prefix[part], host.lower())), None)
+            pieces[part].append(host)
+        split += [(role, part, names) for part, names in pieces.items() if names]
+    families, by_pattern, of_switch = [], {}, {}
+    for role, part, hosts in split:
+        pattern = _own_pattern([live[host] for host in hosts], role,
+                               [live[host].lower() for other, at, names in split
+                                if (other, at) != (role, part) for host in names])
+        family = by_pattern.get((pattern, part))
         if family is None:
-            family = by_pattern[pattern] = {
-                "id": len(families), "roles": [], "hosts": [], "pattern": pattern,
+            family = by_pattern[(pattern, part)] = {
+                "id": len(families), "roles": [], "hosts": [], "live": [], "pattern": pattern,
                 "tier": _name_tier(role, hosts[0]), "icon": _family_icon(role, hosts[0]),
                 "oob": bool(_OOB_PLANE_RE.search(("%s %s" % (role, hosts[0])).lower())),
                 # ew-p1-spine and ew-p2-spine: the same family of two planes
@@ -1034,22 +1146,24 @@ def _topology_families(ipam):
             families.append(family)
         family["roles"].append(role)
         family["hosts"] += hosts
-        of_role[role] = family
-    return families, dict((key, of_role[role]) for key, role in role_of.items())
+        family["live"] += [live[host] for host in hosts]
+        of_switch.update(((role, host), family) for host in hosts)
+    return families, dict((key, of_switch[switch]) for key, switch in role_of.items())
 
 
-def _topology_links(p2p, member):
+def _topology_links(p2p, member, device_aliases=None):
     """The cables of the P2P design, counted by family.
 
     between[(a, b)]: cables between two switch families (both directions).
     hosts[a]: cables from switch family a to devices that are no switch.
     endpoints[word]: the devices that are no switch, by the first word of
-    their name, with the cables to each switch family.
+    their name, each with its cables to the switch families. A device has
+    the name topology.dot gives it: that of `device_aliases`, where it has one.
     """
     between, hosts, endpoints = {}, {}, {}
     if p2p is None:
         return between, hosts, endpoints
-    for link in ai_p2p.expected_links(p2p):
+    for link in _network_links(p2p):
         ends = []
         for dev in (link.get("a_dev"), link.get("b_dev")):
             dev = str(dev or "").strip()
@@ -1068,15 +1182,15 @@ def _topology_links(p2p, member):
         if not dev or _map_switch_role("", dev) is not None:
             continue
         hosts[family] = hosts.get(family, 0) + 1
+        dev = (device_aliases or {}).get(dev.lower(), dev)
         # Whitespace names can never appear in topology.dot/LLDP, so a rule
         # for them would be dead weight in the config.
         if _WS_RE.search(dev):
             continue
         word = re.split(r"[-_]", dev, maxsplit=1)[0].lower()
         if len(word) >= 3:
-            entry = endpoints.setdefault(word, {"members": set(), "to": {}})
-            entry["members"].add(dev)
-            entry["to"][family] = entry["to"].get(family, 0) + 1
+            cables = endpoints.setdefault(word, {}).setdefault(dev, {})
+            cables[family] = cables.get(family, 0) + 1
     return between, hosts, endpoints
 
 
@@ -1269,7 +1383,7 @@ topology: minimal  # [full] or [minimal]
 """
 
 
-def ipam_to_topology_config_yaml(ipam, p2p=None):
+def ipam_to_topology_config_yaml(ipam, p2p=None, device_aliases=None):
     """Draft a topology_config.yaml from the design's own device families.
 
     Every switch role in the IPAM fabric sheet becomes a device_categories
@@ -1279,11 +1393,15 @@ def ipam_to_topology_config_yaml(ipam, p2p=None):
     each fabric gets a layer range of its own, the OOB plane first, and the
     planes of a fabric share their layers. The endpoints of the P2P design
     (servers, DGX trays) get a category in the row below the fabric most of
-    their cables go to; a family too large for one row becomes a stagger
-    special_rule when its names carry a usable row number.
+    their cables go to, each device by its own cables; a family too large
+    for one row becomes a stagger special_rule when its names carry a usable
+    row number.
+
+    device_aliases ({lower(designLabel): liveName}, as for p2p_to_topology_dot)
+    gives the names topology.dot has: the patterns are written for those.
     """
-    families, member = _topology_families(ipam)
-    between, hosts, endpoints = _topology_links(p2p, member)
+    families, member = _topology_families(ipam, p2p, device_aliases)
+    between, hosts, endpoints = _topology_links(p2p, member, device_aliases)
     by_id = dict((family["id"], family) for family in families)
     lines = [_TOPO_HEADER, "device_categories:", ""]
     if not families:
@@ -1306,35 +1424,66 @@ def ipam_to_topology_config_yaml(ipam, p2p=None):
     fabrics.sort(key=lambda fabric: (not fabric["oob"], not fabric["edge"], -len(fabric["rows"]),
                                      fabric["label"]))
     fabric_of = dict((item, fabric) for fabric in fabrics for item in fabric["families"])
-    switch_names = [host.lower() for family in families for host in family["hosts"]]
+    switch_names = [host.lower() for family in families for host in family["live"]]
     stagger = []
-    for word, entry in sorted(endpoints.items()):
-        cables = {}
-        for item, count in entry["to"].items():
-            home = fabrics.index(fabric_of[item])
-            cables[home] = cables.get(home, 0) + count
-        home = fabrics[min(cables, key=lambda index: (-cables[index], index))]
-        names = sorted(entry["members"])
-        rule = None
-        if len(names) >= _STAGGER_FROM:
-            two_num = re.compile(r"^%s-\d+-(\d+)" % re.escape(word), re.IGNORECASE)
-            one_num = re.compile(r"^%s-(\d+)" % re.escape(word), re.IGNORECASE)
-            for candidate in (two_num, one_num):
-                if sum(1 for name in names if candidate.match(name)) >= 0.8 * len(names):
-                    rule = candidate.pattern
-                    break
-        # A special rule is read before every category: its pattern must
-        # not take a switch (storage-leaf-01 for the hosts storage-*).
-        pattern = "^" + re.escape(word)
-        if rule and any(re.search(pattern, name) for name in switch_names):
-            pattern = rule.replace("(", "").replace(")", "")
-        if rule and not any(re.search(pattern, name) for name in switch_names):
-            stagger.append((home, pattern, rule))
-        else:
-            shared = _family_pattern(names, word)
-            shared = shared if shared.startswith("^" + word) else "^" + re.escape(word)
-            if not any(family["pattern"] == shared for family in families):
-                home["endpoints"].append((word, shared, len(names)))
+    # Every device by its own cables: server-fe-01 is no server of the back
+    # end because server-be-01 is.
+    homes_of = {}
+    for word, devices in sorted(endpoints.items()):
+        homes = homes_of[word] = {}
+        for dev, to in devices.items():
+            cables = {}
+            for item, count in to.items():
+                home = fabrics.index(fabric_of[item])
+                cables[home] = cables.get(home, 0) + count
+            homes.setdefault(min(cables, key=lambda index: (-cables[index], index)), []).append(dev)
+    # Where a word sits below two fabrics, the categories bring their names
+    # along: further down, they put the more specific pattern first.
+    apart = any(len(homes) > 1 for homes in homes_of.values())
+    for word, homes in homes_of.items():
+        plain = {}
+        for index in sorted(homes):
+            home, names = fabrics[index], sorted(homes[index])
+            elsewhere = [name.lower() for other in homes if other != index for name in homes[other]]
+            rule = None
+            if len(names) >= _STAGGER_FROM:
+                two_num = re.compile(r"^%s-\d+-(\d+)" % re.escape(word), re.IGNORECASE)
+                one_num = re.compile(r"^%s-(\d+)" % re.escape(word), re.IGNORECASE)
+                for candidate in (two_num, one_num):
+                    if sum(1 for name in names if candidate.match(name)) >= 0.8 * len(names):
+                        rule = candidate.pattern
+                        break
+            # A special rule is read before every category: its pattern must
+            # not take a switch (storage-leaf-01 for the hosts storage-*),
+            # nor a device of the word that sits below another fabric.
+            pattern = "^" + re.escape(word)
+            if rule and any(re.search(pattern, name) for name in switch_names + elsewhere):
+                pattern = rule.replace("(", "").replace(")", "")
+            if rule and not any(re.search(pattern, name) for name in switch_names + elsewhere):
+                stagger.append((home, pattern, rule))
+            elif rule and elsewhere:
+                # No pattern tells them from the others of the word: by name.
+                lowered = sorted(set(name.lower() for name in names))
+                stagger += [(home, listed, rule) for listed, _ in _listed(lowered)]
+            else:
+                plain[index] = names
+        # A category for every fabric the devices of the word sit below: the
+        # prefix their names share (^server-fe). Where that takes a device
+        # below another fabric, the fewer are listed by name.
+        shared = {}
+        for index, names in plain.items():
+            found = _family_pattern(names, word)
+            shared[index] = found if found.startswith("^" + word) else "^" + re.escape(word)
+        while plain:
+            free = [index for index in sorted(plain)
+                    if not any(re.search(shared[index], name.lower())
+                               for other in plain if other != index for name in plain[other])]
+            index = free[0] if free else min(plain, key=lambda index: (len(plain[index]), index))
+            names = plain.pop(index)
+            lowered = sorted(set(name.lower() for name in names))
+            for pattern, part in [(shared[index], lowered)] if free else _listed(lowered):
+                if not any(family["pattern"] == pattern for family in families):
+                    fabrics[index]["endpoints"].append((word, pattern, len(names), part if apart else []))
 
     layer = 1
     categories = []  # (comment, pattern, layer, icon, group, hostnames)
@@ -1354,13 +1503,13 @@ def ipam_to_topology_config_yaml(ipam, p2p=None):
                 comment = "%s (%d device%s)" % (", ".join(family["roles"]), len(family["hosts"]),
                                                 "" if len(family["hosts"]) == 1 else "s")
                 categories.append((comment, family["pattern"], layer, family["icon"], group,
-                                   [host.lower() for host in family["hosts"]]))
+                                   [host.lower() for host in family["live"]]))
             layer += 1
         fabric["below"] = layer
         if fabric["endpoints"] or any(home is fabric for home, _, _ in stagger):
-            for word, pattern, count in fabric["endpoints"]:
+            for word, pattern, count, names in fabric["endpoints"]:
                 comment = "%s (%d endpoint%s of the P2P design)" % (word, count, "" if count == 1 else "s")
-                categories.append((comment, pattern, layer, "server", fabric["label"], []))
+                categories.append((comment, pattern, layer, "server", fabric["label"], names))
             layer += 1
         fabric["last"] = layer - 1
         # The next fabric starts a range of its own, five layers away or more.
@@ -1383,14 +1532,8 @@ def ipam_to_topology_config_yaml(ipam, p2p=None):
             named.append(entry)
     for entry in named:
         categories.remove(entry)
-        # Setup takes a pattern of up to 512 characters.
-        parts = [[]]
-        for host in entry[5]:
-            if parts[-1] and len("|".join(parts[-1] + [_regex_text(host)])) > 480:
-                parts.append([])
-            parts[-1].append(_regex_text(host))
-        for part in reversed(parts):
-            categories.insert(0, (entry[0], "^(?:%s)$" % "|".join(part)) + entry[2:])
+        for pattern, _ in reversed(_listed(entry[5])):
+            categories.insert(0, (entry[0], pattern) + entry[2:])
     shown = None
     for comment, pattern, at, icon, group, _ in categories:
         fabric = next(fabric for fabric in fabrics if fabric["first"] <= at <= fabric["last"])

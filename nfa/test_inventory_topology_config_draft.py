@@ -47,6 +47,7 @@ class Design:
     def __init__(self):
         self.families = []
         self.cables = []
+        self.power = []
 
     def switches(self, prefix, role, count):
         self.families.append((prefix, role, count))
@@ -68,16 +69,17 @@ class Design:
     def p2p(self):
         ports = {}
         records = []
-        for a, b in self.cables:
+        for a, b in self.cables + self.power:
             ports[a] = ports.get(a, 0) + 1
             ports[b] = ports.get(b, 0) + 1
             records.append({"source_name": a, "source_port": "swp%d" % ports[a],
                             "dest_name": b, "dest_port": "swp%d" % ports[b],
-                            "connection_type": "x", "network_type": "eth", "unresolved": False})
+                            "connection_type": "x" if len(records) < len(self.cables) else "power",
+                            "network_type": "eth", "unresolved": False})
         return records
 
-    def draft(self, cabling=True):
-        return ai_generate.ipam_to_topology_config_yaml(self.ipam(), p2p=self.p2p() if cabling else None)
+    def draft(self, cabling=True, **more):
+        return ai_generate.ipam_to_topology_config_yaml(self.ipam(), p2p=self.p2p() if cabling else None, **more)
 
     def devices(self):
         listed = [name for prefix, _, count in self.families for name in names(prefix, count)]
@@ -187,6 +189,77 @@ class FabricLayersTest(unittest.TestCase):
         self.assertGreater(found["^svc-fw"]["layer"], found["^fe-leaf"]["layer"])
         self.assertEqual(found["^edge-fw"]["layer"], 11)
 
+    def test_a_power_cable_is_no_cable_of_the_fabric(self):
+        # Two PSU cables on every switch: the border has as many of them as uplinks.
+        design = site()
+        for prefix, _, count in design.families:
+            for switch in names(prefix, count):
+                design.power += [(switch, "pdu-a-01"), (switch, "pdu-b-01")]
+        self.assertEqual(design.draft(), self.text)
+        self.assertNotIn("pdu", design.draft())
+        # One spine, two leaves and one cable from the spine to a PDU.
+        small = Design()
+        small.mesh(small.switches("leaf", "leaf", 2), small.switches("spine", "spine", 1))
+        small.power.append(("spine-01", "pdu-01"))
+        self.assertEqual([(entry["pattern"], entry["layer"]) for entry in
+                          yaml.safe_load(small.draft())["device_categories"]], [("^spine", 1), ("^leaf", 2)])
+
+    def test_servers_of_one_name_sit_below_the_fabric_each_is_cabled_to(self):
+        # server-fe-* have their cables on the front end, server-be-* on the back end.
+        design = site()
+        design.mesh(names("server-fe", 2), names("fe-leaf", 2))
+        design.mesh(names("server-be", 2), names("be-p1-leaf", 2))
+        found = categories(design.draft())
+        self.assertNotIn("^server", found)
+        self.assertEqual(found["^server-fe"], {"pattern": "^server-fe", "layer": 16, "icon": "server", "group": "fe"})
+        self.assertEqual(found["^server-be"], {"pattern": "^server-be", "layer": 23, "icon": "server", "group": "be"})
+        # The others are where they were.
+        for pattern, entry in self.found.items():
+            self.assertEqual(found[pattern], entry)
+
+    def test_servers_that_no_prefix_tells_apart_are_listed_by_name(self):
+        # srv-01 and srv-02 on the front end, srv-03 to srv-08 on the back end.
+        design = site()
+        design.mesh(names("srv", 2), names("fe-leaf", 2))
+        design.mesh(names("srv", 8)[2:], names("be-p1-leaf", 2))
+        text = design.draft()
+        setup_safety.validate_topology_config(text)
+        config = yaml.safe_load(text)
+        found = categories(text)
+        self.assertEqual(found["^(?:srv-01|srv-02)$"]["layer"], 16)
+        self.assertEqual(found["^srv"]["layer"], 23)
+        # The first match wins: the names come before the prefix.
+        self.assertLess(text.index('"^(?:srv-01|srv-02)$"'), text.index('"^srv"'))
+        generator = _generator()
+        self.assertEqual([generator.categorize_device(name, config) for name in ("srv-01", "srv-02", "srv-03", "srv-08")],
+                         [(16, "server"), (16, "server"), (23, "server"), (23, "server")])
+        self.assertEqual([generator.device_group(name, config) for name in ("srv-02", "srv-03")], ["fe", "be"])
+
+    def test_a_stagger_rule_takes_no_server_of_another_fabric(self):
+        generator = _generator()
+        # dgx-01 to dgx-20 on the back end; a rule for dgx-* is read before every category.
+        design = site()
+        design.mesh(names("dgx", 20), names("be-p1-leaf", 2))
+        design.mesh(["dgx-head-01"], names("fe-leaf", 2))
+        config = yaml.safe_load(design.draft())
+        self.assertEqual(config["special_rules"], [
+            {"pattern": "^dgx-\\d+", "type": "stagger", "number_regex": "^dgx-(\\d+)", "layer": 23, "icon": "server"}])
+        self.assertEqual(generator.categorize_device("dgx-head-01", config), (16, "server"))
+        self.assertEqual(generator.categorize_device("dgx-07", config), (23, "server"))
+        # dgx-21 on the front end: no pattern tells it from the twenty, the rule names them.
+        design = site()
+        design.mesh(names("dgx", 20), names("be-p1-leaf", 2))
+        design.mesh(["dgx-21"], names("fe-leaf", 2))
+        text = design.draft()
+        setup_safety.validate_topology_config(text)
+        config = yaml.safe_load(text)
+        self.assertEqual([rule["layer"] for rule in config["special_rules"]], [23])
+        self.assertTrue(config["special_rules"][0]["pattern"].startswith("^(?:dgx-01|dgx-02|"))
+        self.assertEqual(generator.categorize_device("dgx-21", config), (16, "server"))
+        self.assertIsNone(generator.stagger_row_for("dgx-21", config))
+        self.assertEqual(generator.categorize_device("dgx-07", config), (23, "server"))
+        self.assertEqual((generator.stagger_row_for("dgx-07", config), generator.stagger_row_for("dgx-08", config)), (0, 1))
+
     def test_without_cabling_the_names_give_the_rows(self):
         found = categories(self.design.draft(cabling=False))
         self.assertEqual([found[pattern]["layer"] for pattern in ("^oob-spine", "^oob-leaf", "^oob-tor")],
@@ -195,6 +268,64 @@ class FabricLayersTest(unittest.TestCase):
                 ("^edge-fw", "^fe-border", "^fe-sspine", "^fe-spine", "^be-p1-spine", "^fe-leaf", "^be-p2-leaf")]
         self.assertEqual(rows, [11, 12, 13, 14, 14, 15, 15])
         self.assertFalse(any(pattern.startswith("^gpu") for pattern in found))
+
+
+def two_fabrics(spine_role, leaf_role, per_fabric=False, oob=False):
+    """A front end and a back end that share no cable; GPU nodes on both."""
+    design = Design()
+    for fabric in ("fe", "be"):
+        spine = design.switches(fabric + "-spine", "%s_%s" % (fabric, spine_role) if per_fabric else spine_role, 2)
+        leaf = design.switches(fabric + "-leaf", "%s_%s" % (fabric, leaf_role) if per_fabric else leaf_role, 4)
+        design.mesh(leaf, spine)
+        design.mesh(names(fabric + "cpu", 2), leaf[2:])
+        design.mesh(names("gpu", 4), leaf[:1], each=1 if fabric == "fe" else 4)
+    if oob:
+        oob_leaf = design.switches("oob-leaf", "oob_%s" % leaf_role if per_fabric else leaf_role, 2)
+        design.mesh(oob_leaf, design.switches("oob-spine", "oob_%s" % spine_role if per_fabric else spine_role, 2))
+        # The eth0 of every switch of the fabrics is on an OOB leaf.
+        for prefix in ("fe-spine", "fe-leaf", "be-spine", "be-leaf"):
+            design.mesh(names(prefix, 2), oob_leaf[:1])
+    return design
+
+
+class SameRolesTest(unittest.TestCase):
+    """Fabrics whose switches have the same roles: the cabling tells them apart."""
+
+    def test_two_fabrics_with_the_same_roles_have_a_layer_range_each(self):
+        found = categories(two_fabrics("spine", "leaf").draft())
+        self.assertEqual([(pattern, found[pattern]["layer"], found[pattern]["group"]) for pattern in
+                          ("^be-spine", "^be-leaf", "^becpu", "^gpu", "^fe-spine", "^fe-leaf", "^fecpu")],
+                         [("^be-spine", 1, "be"), ("^be-leaf", 2, "be"), ("^becpu", 3, "be"), ("^gpu", 3, "be"),
+                          ("^fe-spine", 11, "fe"), ("^fe-leaf", 12, "fe"), ("^fecpu", 13, "fe")])
+        # The same file as with roles that name the fabric, but for the comments.
+        self.assertEqual(found, categories(two_fabrics("spine", "leaf", per_fabric=True).draft()))
+
+    def test_a_design_without_roles_is_told_apart_as_well(self):
+        # No Role in the IPAM design: the name tells spine and leaf, in the OOB network too.
+        found = categories(two_fabrics("", "", oob=True).draft())
+        self.assertEqual(found, categories(two_fabrics("spine", "leaf", per_fabric=True, oob=True).draft()))
+        self.assertEqual([found[pattern]["layer"] for pattern in
+                          ("^oob-spine", "^oob-leaf", "^be-spine", "^be-leaf", "^fe-spine", "^fe-leaf")],
+                         [1, 2, 11, 12, 21, 22])
+
+    def test_without_cabling_a_role_is_one_family(self):
+        found = categories(two_fabrics("spine", "leaf").draft(cabling=False))
+        self.assertEqual([(entry["pattern"], entry["layer"]) for entry in found.values()], [("spine", 1), ("leaf", 2)])
+
+    def test_switches_whose_uplinks_the_design_does_not_hold_stay_in_their_family(self):
+        # leaf-07 and leaf-08 have their ToRs only: by the cabling a network
+        # of its own, by its names the leaves of the one fabric.
+        design = Design()
+        spine = design.switches("spine", "spine", 2)
+        leaf = design.switches("leaf", "leaf", 8)
+        tor = design.switches("tor", "tor", 4)
+        design.mesh(leaf[:6], spine)
+        design.mesh(tor[:2], leaf[:2])
+        design.mesh(tor[2:], leaf[6:])
+        text = design.draft()
+        self.assertEqual([(entry["pattern"], entry["layer"]) for entry in yaml.safe_load(text)["device_categories"]],
+                         [("^spine", 1), ("^leaf", 2), ("^tor", 3)])
+        self.assertIn("# leaf (8 devices)", text)
 
 
 class PatternTest(unittest.TestCase):
@@ -266,6 +397,25 @@ class PatternTest(unittest.TestCase):
         generator = _generator()
         self.assertEqual(len(set(generator.categorize_device("sw-%03d" % number, config) for number in range(1, 201, 2))), 1)
         self.assertEqual(len(set(generator.categorize_device("sw-%03d" % number, config) for number in range(2, 201, 2))), 1)
+
+    def test_the_patterns_are_for_the_names_of_the_display_aliases(self):
+        # topology.dot has compute02 for the gpu-01 of the design, and sw-17 for fe-spine-01.
+        design = Design()
+        design.mesh(design.switches("fe-leaf", "fe_leaf", 2), design.switches("fe-spine", "fe_spine", 2))
+        design.mesh(["gpu-01"], names("fe-leaf", 2))
+        aliases = {"gpu-01": "compute02", "fe-spine-01": "sw-17", "fe-spine-02": "sw-18"}
+        text = design.draft(device_aliases=aliases)
+        setup_safety.validate_topology_config(text)
+        config = yaml.safe_load(text)
+        generator = _generator()
+        self.assertEqual([generator.categorize_device(name, config) for name in
+                          ("sw-17", "sw-18", "fe-leaf-01", "compute02")],
+                         [(1, "switch"), (1, "switch"), (2, "switch"), (3, "server")])
+        self.assertNotIn("gpu", text)
+        self.assertNotIn("fe-spine", text)
+        # Without an alias the names of the design are the names.
+        for none in (None, {}, {"other-01": "compute09"}):
+            self.assertEqual(design.draft(device_aliases=none), design.draft())
 
     def test_two_parts_of_the_oob_network_that_share_no_cable_both_get_rows(self):
         design = Design()
@@ -372,6 +522,13 @@ console.log(JSON.stringify(built.blocks.map((block) => {
     def test_every_fabric_is_a_block_with_its_rows_and_pods(self):
         design = site()
         self.assertEqual(self.drawn(design.draft(), design), self.EXPECTED)
+
+    def test_two_fabrics_with_the_same_roles_are_two_blocks(self):
+        # The GPU nodes have a cable to the front end: by the links alone the two are one block.
+        design = two_fabrics("spine", "leaf")
+        self.assertEqual(self.drawn(design.draft(), design), [
+            {"label": "be", "pods": [], "rows": [["be-spine"], ["be-leaf"], ["becpu", "gpu"]]},
+            {"label": "fe", "pods": [], "rows": [["fe-spine"], ["fe-leaf"], ["fecpu"]]}])
 
     def test_the_layers_alone_give_the_same_fabrics(self):
         # Without the groups the layer ranges and the links say the same,

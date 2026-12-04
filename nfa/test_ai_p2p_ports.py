@@ -643,6 +643,66 @@ class DeviceRoleSourceTests(unittest.TestCase):
         self.assertIn("ns-leaf-03.example.com @ns_leaf", result["yaml"])
         self.assertIn("sw-17 @ns_spine", result["yaml"])
 
+    TWO_SITES = {"fabric": [{"hostname": "leaf-01.east.example", "role": "leaf", "mgmt_ip": "192.0.2.1"},
+                            {"hostname": "leaf-01.west.example", "role": "leaf", "mgmt_ip": "192.0.2.2"}]}
+
+    def test_a_device_does_not_take_the_role_of_another_with_its_short_name(self):
+        # The inventory holds the east switch only: leaf-01.west.example is not in it.
+        roles = ai_generate.ansible_inventory_roles("[east_leaf]\nleaf-01.east.example\n")
+        result = ai_generate.ipam_to_devices_yaml(self.TWO_SITES, roles=roles)
+        self.assertIn("192.0.2.1: leaf-01.east.example @east_leaf\n", result["yaml"])
+        self.assertIn("192.0.2.2: leaf-01.west.example @leaf\n", result["yaml"])
+        self.assertEqual(result["roles"], {"devices": 2, "from_inventory": 1, "renamed": [
+            {"hostname": "leaf-01.east.example", "role": "east_leaf", "ipam": "leaf"}]})
+        # Two full names that differ are two devices, also where the design holds one of them.
+        alone = ai_generate.ipam_to_devices_yaml({"fabric": self.TWO_SITES["fabric"][1:]}, roles=roles)
+        self.assertIn("192.0.2.2: leaf-01.west.example @leaf\n", alone["yaml"])
+        self.assertEqual(alone["roles"]["from_inventory"], 0)
+        # A third switch of the name that the inventory does not hold.
+        roles = ai_generate.ansible_inventory_roles("[dc_leaf]\nleaf-01.east.example\nleaf-01.west.example\n")
+        design = {"fabric": self.TWO_SITES["fabric"] + [
+            {"hostname": "leaf-01.lab.example", "role": "lab_leaf", "mgmt_ip": "192.0.2.3"}]}
+        result = ai_generate.ipam_to_devices_yaml(design, roles=roles)
+        self.assertIn("leaf-01.east.example @dc_leaf\n", result["yaml"])
+        self.assertIn("leaf-01.west.example @dc_leaf\n", result["yaml"])
+        self.assertIn("leaf-01.lab.example @lab_leaf\n", result["yaml"])
+        self.assertEqual(result["roles"]["from_inventory"], 2)
+
+    def test_a_short_name_that_two_switches_of_the_design_have_names_neither(self):
+        roles = ai_generate.ansible_inventory_roles("[east_leaf]\nleaf-01\n")
+        result = ai_generate.ipam_to_devices_yaml(self.TWO_SITES, roles=roles)
+        self.assertIn("leaf-01.east.example @leaf\n", result["yaml"])
+        self.assertIn("leaf-01.west.example @leaf\n", result["yaml"])
+        self.assertEqual(result["roles"], {"devices": 2, "from_inventory": 0, "renamed": []})
+        # The switch that has the name of the inventory as its own takes the role.
+        design = {"fabric": [dict(self.TWO_SITES["fabric"][0], hostname="leaf-01"), self.TWO_SITES["fabric"][1]]}
+        result = ai_generate.ipam_to_devices_yaml(design, roles=roles)
+        self.assertIn("192.0.2.1: leaf-01 @east_leaf\n", result["yaml"])
+        self.assertIn("192.0.2.2: leaf-01.west.example @leaf\n", result["yaml"])
+        # A device that is no switch is not one the name could mean.
+        roles = ai_generate.ansible_inventory_roles("[east_leaf]\nrk1-a\n")
+        design = {"fabric": [{"hostname": "rk1-a.east.example", "role": "leaf", "mgmt_ip": "192.0.2.1"},
+                             {"hostname": "rk1-a.pwr.example", "role": "pdu", "mgmt_ip": "192.0.2.9"}]}
+        result = ai_generate.ipam_to_devices_yaml(design, roles=roles)
+        self.assertEqual(result["skipped"], ["rk1-a.pwr.example"])
+        self.assertIn("192.0.2.1: rk1-a.east.example @east_leaf\n", result["yaml"])
+
+    def test_the_full_names_decide_where_the_inventory_lists_them(self):
+        roles = ai_generate.ansible_inventory_roles(
+            "[east_leaf]\nleaf-01.east.example\n[west_leaf]\nleaf-01.west.example\n")
+        result = ai_generate.ipam_to_devices_yaml(self.TWO_SITES, roles=roles)
+        self.assertIn("leaf-01.east.example @east_leaf\n", result["yaml"])
+        self.assertIn("leaf-01.west.example @west_leaf\n", result["yaml"])
+        self.assertEqual(result["roles"]["from_inventory"], 2)
+
+    def test_a_full_name_of_the_inventory_finds_the_short_name_of_the_design(self):
+        roles = ai_generate.ansible_inventory_roles("[east_leaf]\nleaf-01.east.example\n")
+        design = {"fabric": [{"hostname": "leaf-01", "role": "leaf", "mgmt_ip": "192.0.2.1"},
+                             {"hostname": "sw-21", "device": "LEAF-02", "role": "leaf", "mgmt_ip": "192.0.2.2"}]}
+        result = ai_generate.ipam_to_devices_yaml(design, roles=dict(roles, **{"leaf-02": "east_leaf"}))
+        self.assertIn("192.0.2.1: leaf-01 @east_leaf\n", result["yaml"])
+        self.assertIn("192.0.2.2: sw-21 @east_leaf\n", result["yaml"])
+
 
 if __name__ == "__main__":
     unittest.main()

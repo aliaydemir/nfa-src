@@ -3286,6 +3286,38 @@ acquire_update_provision_locks() {
     echo "  Provision scheduler/workers quiesced for update"
 }
 
+# pgrep -f, limited to this installer's own PID namespace. An NFA container on
+# the same host runs its programs under the same paths; pgrep and pkill here
+# see them, and reach them when the container's service user has this uid.
+# A match is printed only when its /proc/<pid>/ns/pid link equals the
+# installer's own. One whose link differs or cannot be read is left alone.
+# Where the installer has no such link itself (no procfs, no PID namespaces),
+# every match is printed, as plain pgrep does. The installer is never printed.
+# Returns 0 when at least one process was printed.
+own_namespace_pgrep() {
+    local pattern="$1" proc_root="${NFA_PROC_ROOT:-/proc}"
+    local own_namespace namespace pid found=1
+    own_namespace=$(readlink "$proc_root/$$/ns/pid" 2>/dev/null) || own_namespace=""
+    while IFS= read -r pid; do
+        [[ "$pid" =~ ^[0-9]+$ && "$pid" != "$$" ]] || continue
+        if [[ -n "$own_namespace" ]]; then
+            namespace=$(readlink "$proc_root/$pid/ns/pid" 2>/dev/null) || continue
+            [[ "$namespace" == "$own_namespace" ]] || continue
+        fi
+        printf '%s\n' "$pid"
+        found=0
+    done < <(pgrep -f -- "$pattern" 2>/dev/null || true)
+    return "$found"
+}
+
+# pkill -f (SIGTERM) for the processes own_namespace_pgrep prints.
+own_namespace_pkill() {
+    local pid
+    while IFS= read -r pid; do
+        kill "$pid" 2>/dev/null || true
+    done < <(own_namespace_pgrep "$1")
+}
+
 restore_update_web() {
     [[ "${_UPDATE_WEB_QUIESCED:-false}" == "true" ]] || return 0
     if ! root_run nginx -t >/dev/null 2>&1; then
@@ -5020,8 +5052,8 @@ quiesce_recovery_units_for_fresh_install() {
     # Prevent the old cron/trigger generation from starting collectors while
     # the fresh tree and its locks are being rebuilt.
     sudo rm -f /etc/cron.d/nfa
-    pkill -f "$NFA_INSTALL_DIR/monitor.sh" 2>/dev/null || true
-    pkill -f "/usr/local/bin/nfa-trigger" 2>/dev/null || true
+    own_namespace_pkill "$NFA_INSTALL_DIR/monitor.sh"
+    own_namespace_pkill "/usr/local/bin/nfa-trigger"
     sudo systemctl stop nfa-console.service 2>/dev/null || true
     sudo rm -f \
         /etc/systemd/system/nfa-recovery.path \
@@ -5447,11 +5479,11 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     # recovery trap are ready. An early mktemp/copy failure therefore leaves
     # the currently installed service running unchanged.
     _UPDATE_PROCESSES_STOPPED=false
-    if pgrep -f "$NFA_INSTALL_DIR/monitor.sh" >/dev/null 2>&1 || \
-       pgrep -f "/usr/local/bin/nfa-trigger" >/dev/null 2>&1; then
+    if own_namespace_pgrep "$NFA_INSTALL_DIR/monitor.sh" >/dev/null || \
+       own_namespace_pgrep "/usr/local/bin/nfa-trigger" >/dev/null; then
         echo "  Stopping NFA processes..."
-        pkill -f "$NFA_INSTALL_DIR/monitor.sh" 2>/dev/null || true
-        pkill -f "/usr/local/bin/nfa-trigger" 2>/dev/null || true
+        own_namespace_pkill "$NFA_INSTALL_DIR/monitor.sh"
+        own_namespace_pkill "/usr/local/bin/nfa-trigger"
         sleep 2
         _UPDATE_PROCESSES_STOPPED=true
         echo "  Processes stopped"

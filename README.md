@@ -4,6 +4,9 @@
 
 NFA validates LLDP cabling and monitors Cumulus Linux switch fabrics.
 
+[How NFA Works](https://aliaydemir.github.io/nfa-src/) is a three-minute animated
+introduction, with sound.
+
 > *NFA is an independent project. It does not contain, derive from, or incorporate any code from any NVIDIA product.*
 >
 > *This software is provided "as is" without warranty. Always test in a lab environment before deploying to production networks.*

@@ -5,7 +5,9 @@
 #
 # Pages has to be switched on once, by hand: Settings -> Pages -> Build and
 # deployment -> Source: GitHub Actions. Until then the run fails at
-# "configure-pages" and publishes nothing; start it again afterwards.
+# "configure-pages" and publishes nothing. Afterwards start it again: "Re-run
+# all jobs" on the failed run, "Run workflow" under Actions -> pages, or the
+# next push that changes one of the paths below.
 name: pages
 
 on:

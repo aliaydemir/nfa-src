@@ -24,7 +24,7 @@
 #   - /var/www/html web content (nginx + fcgiwrap site removed)
 #   - $NFA_INSTALL_DIR (default ~/nfa)
 #   - /etc/nfa.conf, /etc/nfa.conf.lock, /etc/nfa-users.conf
-#   - /var/lib/nfa, /var/log/nfa and the service user's ~/.nfa-state
+#   - /var/lib/nfa, /var/log/nfa (+ its rsyslog route and logrotate rule), the service user's ~/.nfa-state
 #   - fixed NFA/Ansible CGI /tmp state, locks and console-audit fallback log
 #   - /etc/nfa-source.json after a complete recognized uninstall
 #     (and, with --remove-source, its bound NFA_SRC)
@@ -2887,7 +2887,7 @@ for f in \
     /etc/dhcp/dhcpd.host.nfa-root-stage \
     /etc/dhcp/.nfa-validate.conf /etc/dhcp/.nfa-validate.hosts \
     /etc/default/isc-dhcp-server.nfa-root-stage \
-    /etc/rsyslog.d/10-nfa-dhcp.conf; do
+    /etc/rsyslog.d/10-nfa-dhcp.conf /etc/logrotate.d/nfa; do
     if [[ -e "$f" || -L "$f" ]]; then
         run_required "Config/auth file could not be removed: $f" \
             "sudo rm -f '$f'" && echo "  removed $f"
@@ -2959,7 +2959,7 @@ verify_absent "NFA auth/lock/staging" \
     /etc/dhcp/dhcpd.host.nfa-root-stage \
     /etc/dhcp/.nfa-validate.conf /etc/dhcp/.nfa-validate.hosts \
     /etc/default/isc-dhcp-server.nfa-root-stage \
-    /etc/rsyslog.d/10-nfa-dhcp.conf || true
+    /etc/rsyslog.d/10-nfa-dhcp.conf /etc/logrotate.d/nfa || true
 verify_absent "Private NFA state" /var/lib/nfa || true
 
 # ─── 7. nginx site ────────────────────────────────────────────────────

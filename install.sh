@@ -4017,6 +4017,12 @@ def restore_snapshot(snapshot, web_root):
     source_missing = snapshot / "system" / "source-manifest.missing"
     if source_present.is_file() or source_missing.is_file():
         restore_one(snapshot, Path("/etc/nfa-source.json"), "source-manifest")
+    # Likewise for snapshots taken before the DHCP log rotation rule existed:
+    # an interrupted update of an older release is recovered by this helper.
+    logrotate_present = snapshot / "system" / "logrotate-nfa.present"
+    logrotate_missing = snapshot / "system" / "logrotate-nfa.missing"
+    if logrotate_present.is_file() or logrotate_missing.is_file():
+        restore_one(snapshot, Path("/etc/logrotate.d/nfa"), "logrotate-nfa")
     restore_tree(snapshot, Path("/etc"), "etc")
     restore_tree(snapshot, Path("/usr/local/bin"), "bin")
     restore_tree(snapshot, web_root, "web")
@@ -4274,6 +4280,7 @@ prepare_update_rollback() {
        ! snapshot_update_file /etc/systemd/system/multi-user.target.wants/nfa-recovery.service recovery-service-wants || \
        ! snapshot_update_file /etc/systemd/system/multi-user.target.wants/nfa-recovery.path recovery-path-wants || \
        ! snapshot_update_file /etc/rsyslog.d/10-nfa-dhcp.conf rsyslog-dhcp || \
+       ! snapshot_update_file /etc/logrotate.d/nfa logrotate-nfa || \
        ! snapshot_managed_tree "$NFA_SRC_DIR/etc" /etc etc false || \
        ! snapshot_managed_tree "$NFA_SRC_DIR/bin" /usr/local/bin bin false || \
        ! snapshot_managed_tree "$NFA_SRC_DIR/html" "$WEB_ROOT" web true; then
@@ -4391,6 +4398,7 @@ rollback_failed_update() {
     restore_update_file /etc/systemd/system/multi-user.target.wants/nfa-recovery.service recovery-service-wants || rollback_restore_failed=true
     restore_update_file /etc/systemd/system/multi-user.target.wants/nfa-recovery.path recovery-path-wants || rollback_restore_failed=true
     restore_update_file /etc/rsyslog.d/10-nfa-dhcp.conf rsyslog-dhcp || rollback_restore_failed=true
+    restore_update_file /etc/logrotate.d/nfa logrotate-nfa || rollback_restore_failed=true
     restore_managed_tree /etc etc || rollback_restore_failed=true
     restore_managed_tree /usr/local/bin bin || rollback_restore_failed=true
     restore_managed_tree "$WEB_ROOT" web || rollback_restore_failed=true
@@ -6880,6 +6888,40 @@ if $programname == 'dhcpd' then {
 RSYSLOG_DHCP
     sudo systemctl restart rsyslog 2>/dev/null || sudo service rsyslog restart 2>/dev/null || true
     echo "  DHCP logs → /var/log/nfa/dhcpd.log (rsyslog)"
+    # rsyslog only ever appends to that file. Rotate it weekly, or sooner once
+    # it passes 50M. The file logrotate creates in its place gets the owner
+    # this one was just given (syslog where that account exists, else root),
+    # and rsyslog is told to reopen its output.
+    if [ -d /etc/logrotate.d ]; then
+        _dhcp_log_owner=$(sudo stat -c '%U' -- /var/log/nfa/dhcpd.log 2>/dev/null || true)
+        case "$_dhcp_log_owner" in
+            ''|UNKNOWN|*[!A-Za-z0-9._-]*)
+                echo "  [!] DHCP log rotation not configured: owner of /var/log/nfa/dhcpd.log could not be read" >&2
+                ;;
+            *)
+                sudo tee /etc/logrotate.d/nfa > /dev/null <<LOGROTATE_DHCP
+# NFA: keep the DHCP log that rsyslog writes for the web UI bounded.
+/var/log/nfa/dhcpd.log {
+    weekly
+    maxsize 50M
+    rotate 4
+    missingok
+    notifempty
+    compress
+    delaycompress
+    create 0640 $_dhcp_log_owner www-data
+    postrotate
+        systemctl kill -s HUP rsyslog.service >/dev/null 2>&1 || true
+    endscript
+}
+LOGROTATE_DHCP
+                sudo chown root:root /etc/logrotate.d/nfa
+                sudo chmod 644 /etc/logrotate.d/nfa
+                echo "  DHCP log rotation → /etc/logrotate.d/nfa (weekly or above 50M, 4 kept)"
+                ;;
+        esac
+        unset _dhcp_log_owner
+    fi
 fi
 
 sudo systemctl daemon-reload

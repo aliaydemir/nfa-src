@@ -20,7 +20,7 @@ test:
 	node --test nfa/test_*.mjs
 	@# bash -n sweep over every bash file, sourced ones without a shebang included.
 	@# bin/ also holds python scripts: only a python shebang takes a file out.
-	@for f in install.sh uninstall.sh nfa/*.sh html/*.sh bin/* docker/*.sh telemetry/*.sh \
+	@for f in install.sh uninstall.sh nfa/*.sh html/*.sh bin/* docker/*.sh telemetry/*.sh presentation/*.sh \
 			nfa/sw-base/*.sh nfa/sw-base/cmd nfa/sw-base/nvc nfa/sw-base/nvt \
 			nfa/sw-base/bash.bashrc docker/dotf/bashrc docker/nfa-vrf docker/curl-vrf \
 			docker/nfa-netagent-service; do \

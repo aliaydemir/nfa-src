@@ -17,6 +17,12 @@ those files as well. A VRF that a group_vars file names for a service
 (dns.vrf and the like) is in use on every host of that group whose own
 file does not set the service.
 
+Of leaf1, leaf1.yml, leaf1.yaml and leaf1.json in host_vars Ansible loads
+the first that is there and none of the others, and host_vars/leaf1.dc1 is
+the file of the host leaf1.dc1. An inventory entry leaf1:2222 is the host
+leaf1 with a port, and a host is in ungrouped exactly when it is in no
+group other than all.
+
 The actions' Python is taken verbatim from html/fabric-api.sh.
 """
 
@@ -37,7 +43,7 @@ from ruamel.yaml.error import MantissaNoDotYAML1_1Warning
 
 from nfa import fabric_transactions as tx
 from nfa.fabric_transactions import yaml11_guard
-from nfa.test_ansible_yamltyping_actions import _body, run_action
+from nfa.test_ansible_yamltyping_actions import QUOTED, _body, run_action
 
 
 def guarded():
@@ -346,6 +352,109 @@ class FilesAnsibleLoadsTest(_Inventory):
                 self.assertTrue(result.get("success"), result)
                 path.unlink()
 
+    def test_a_file_ansible_does_not_load_for_its_host_takes_no_l3vni(self):
+        # ansible-inventory: next to leaf1.yaml, leaf1.yml or leaf1/ the file
+        # leaf1.json is not loaded, so leaf1 has no VRF red and 10001 is free.
+        (self.group_all / "bgp_profiles.yaml").write_text("bgp_profiles:\n  OVERLAY_LEAF: {}\n")
+        unloaded = self.host_vars / "leaf1.json"
+        unloaded.write_text(json.dumps({"vrfs": {"default": {}, "red": {"l3vni": 10001}}}))
+        for name in ("leaf1.yaml", "leaf1.yml", "leaf1/main.yml"):
+            for bulk in (False, True):
+                with self.subTest(loaded=name, bulk=bulk):
+                    path = self.host_vars / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("h_name: leaf1\nvrfs:\n  default: {}\n")
+                    self.leaf2.write_text("h_name: leaf2\nvrfs:\n  default: {}\n")
+                    try:
+                        result = self.create(bulk)
+                        self.assertTrue(result.get("success"), result)
+                        self.assertEqual(
+                            pyyaml.safe_load(self.leaf2.read_text())["vrfs"]["green"]["l3vni"], 10001)
+                    finally:
+                        path.unlink()
+                        if path.parent != self.host_vars:
+                            path.parent.rmdir()
+
+    def test_such_a_file_does_not_fix_the_l3vni_of_its_vrf_either(self):
+        self.host("leaf1", "h_name: leaf1\nvrfs:\n  default: {}\n")
+        (self.host_vars / "leaf1.json").write_text(json.dumps({"vrfs": {"red": {"l3vni": 10001}}}))
+        result = run_action(_body("create_vrf() {"),
+                            {"device": "leaf2", "vrf_name": "red", "l3vni": 20001}, self.ansible_dir)
+        self.assertTrue(result.get("success"), result)
+        self.assertEqual(pyyaml.safe_load(self.leaf2.read_text())["vrfs"]["red"]["l3vni"], 20001)
+
+    def test_such_a_file_that_cannot_be_read_does_not_block(self):
+        self.host("leaf1", "h_name: leaf1\nvrfs:\n  default: {}\n")
+        (self.host_vars / "leaf1.json").write_text("{vrfs: [\n")
+        self.assertTrue(self.create().get("success"))
+
+    def test_the_file_nfa_edits_counts_whichever_file_ansible_loads(self):
+        # Ansible loads leaf1.yml or leaf1/ and not leaf1.yaml. NFA shows and
+        # edits leaf1.yaml, so the L3VNI its pages show for leaf1 stays taken.
+        self.host("leaf1", self.VRF)
+        for name in ("leaf1.yml", "leaf1/main.yml"):
+            for bulk in (False, True):
+                with self.subTest(loaded=name, bulk=bulk):
+                    path = self.host_vars / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("h_name: leaf1\nvrfs:\n  default: {}\n")
+                    before = self.leaf2.read_text()
+                    try:
+                        result = self.create(bulk)
+                        self.assertFalse(result.get("success"), result)
+                        answer = json.dumps(result)
+                        for part in ("10001", "red", "leaf1"):
+                            self.assertIn(part, answer)
+                        self.assertEqual(self.leaf2.read_text(), before)
+                    finally:
+                        path.unlink()
+                        if path.parent != self.host_vars:
+                            path.parent.rmdir()
+
+    def test_the_file_of_a_host_with_a_dot_in_its_name_counts(self):
+        # ansible-inventory: host_vars/leaf1.dc1 is the file without an
+        # extension of the host leaf1.dc1, which has its VRF red.
+        (self.host_vars / "leaf1.dc1").write_text(self.VRF)
+        for entry in ("leaf1.dc1 ansible_host=192.0.2.13", "leaf1.dc1:2222 ansible_host=192.0.2.13",
+                      "leaf1.dc1\nleaf[3:4]"):
+            for bulk in (False, True):
+                with self.subTest(entry=entry, bulk=bulk):
+                    (self.inventory / "inventory.ini").write_text(
+                        "[leaf]\nleaf2 ansible_host=192.0.2.12\n" + entry + "\n")
+                    before = self.leaf2.read_text()
+                    result = self.create(bulk)
+                    self.assertFalse(result.get("success"), result)
+                    answer = json.dumps(result)
+                    for part in ("10001", "red", "leaf1.dc1"):
+                        self.assertIn(part, answer)
+                    self.assertEqual(self.leaf2.read_text(), before)
+
+    def test_a_file_with_another_extension_that_names_no_host_does_not_count(self):
+        # Ansible loads host_vars/<name> for a host of that name alone: a
+        # copy or a note with an extension it does not read reaches no device.
+        for name in ("leaf1.bak", "leaf1.yaml.orig", "README.md", "leaf9.dc1"):
+            with self.subTest(file=name):
+                path = self.host_vars / name
+                path.write_text(self.VRF)
+                self.leaf2.write_text("h_name: leaf2\nvrfs:\n  default: {}\n")
+                result = self.create()
+                self.assertTrue(result.get("success"), result)
+                path.unlink()
+
+    def test_a_port_profile_named_in_the_file_of_a_host_with_a_dot_is_not_deleted(self):
+        profiles = self.group_all / "sw_port_profiles.yaml"
+        profiles.write_text("sw_port_profiles:\n  ACCESS_RACK1:\n    sw_port_mode: access\n"
+                            "    access_vlan: 10\n")
+        ini = self.inventory / "inventory.ini"
+        ini.write_text(ini.read_text() + "leaf1.dc1 ansible_host=192.0.2.13\n")
+        (self.host_vars / "leaf1.dc1").write_text(
+            "interfaces:\n  swp1:\n    sw_port_profile: ACCESS_RACK1\n")
+        result = run_action(_body("delete_port_profile() {"),
+                            {"profile_name": "ACCESS_RACK1"}, self.ansible_dir)
+        self.assertFalse(result.get("success"), result)
+        self.assertIn("leaf1.dc1", json.dumps(result))
+        self.assertIn("ACCESS_RACK1", profiles.read_text())
+
     def test_a_port_profile_named_in_a_file_without_an_extension_is_not_deleted(self):
         profiles = self.group_all / "sw_port_profiles.yaml"
         profiles.write_text("sw_port_profiles:\n  ACCESS_RACK1:\n    sw_port_mode: access\n"
@@ -497,6 +606,107 @@ class InheritedVrfReferenceTest(_Inventory):
         result = self.remove()
         self.assertFalse(result.get("success"), result)
 
+    def test_a_host_entry_with_a_port_is_the_host_without_the_port(self):
+        # ansible-inventory: leaf1:2222 is the host leaf1 with ansible_port
+        # 2222. It is in leaf, as the plain entry is, and has its dns.vrf RED.
+        self.group("leaf/dns.yaml", "dns:\n  vrf: RED\n")
+        ini = self.inventory / "inventory.ini"
+        plain = ini.read_text()
+        before = self.leaf1.read_text()
+        for entry in ("leaf1 ansible_host", "leaf1:2222 ansible_host"):
+            ini.write_text(plain.replace("leaf1 ansible_host", entry))
+            for action, post in (("unassign_vrf() {", {"device": "leaf1", "vrf": "RED"}),
+                                 ("delete_vrf_global() {", {"vrf_name": "RED"})):
+                with self.subTest(entry=entry, action=action):
+                    result = run_action(_body(action), post, self.ansible_dir)
+                    self.assertFalse(result.get("success"), result)
+                    self.assertIn("dns.vrf (group_vars/leaf/dns.yaml)", json.dumps(result))
+                    self.assertEqual(self.leaf1.read_text(), before)
+
+    def test_only_digits_behind_one_colon_are_a_port(self):
+        # ansible-inventory: leaf1:abc and leaf1:22:33 are hosts of that name.
+        ini = self.inventory / "inventory.ini"
+        ini.write_text(ini.read_text().replace("spine1 ansible_host=192.0.2.21",
+                                               "leaf1:abc\nleaf1:22:33"))
+        self.group("spine/dns.yaml", "dns:\n  vrf: RED\n")
+        self.assertTrue(self.remove().get("success"))
+
+    def test_a_host_name_ansible_reads_as_a_shell_does_makes_every_group_count(self):
+        # ansible-inventory: each of these entries is the host leaf1, in leaf.
+        self.group("leaf/dns.yaml", "dns:\n  vrf: RED\n")
+        before = self.leaf1.read_text()
+        for entry in ('"leaf1"', "'leaf1'", "leaf1#spare", "lea\\f1"):
+            with self.subTest(entry=entry):
+                (self.inventory / "inventory.ini").write_text(
+                    "[leaf]\n" + entry + " ansible_host=192.0.2.11\n\n[spine]\nspine1\n")
+                result = self.remove()
+                self.assertFalse(result.get("success"), result)
+                self.assertIn("group_vars/leaf/dns.yaml", json.dumps(result))
+                self.assertEqual(self.leaf1.read_text(), before)
+
+    def test_an_inventory_that_is_no_ini_file_makes_every_group_count(self):
+        # ansible-inventory reads a YAML inventory in a file named hosts:
+        # leaf1 is in leaf and has its dns.vrf RED. A line of it (leaf1:) is
+        # no host entry of an INI inventory.
+        (self.inventory / "inventory.ini").unlink()
+        (self.inventory / "hosts").write_text(textwrap.dedent("""\
+            all:
+              children:
+                leaf:
+                  hosts:
+                    leaf1:
+                      ansible_host: 192.0.2.11
+            """))
+        self.group("leaf/dns.yaml", "dns:\n  vrf: RED\n")
+        before = self.leaf1.read_text()
+        result = self.remove()
+        self.assertFalse(result.get("success"), result)
+        self.assertIn("group_vars/leaf/dns.yaml", json.dumps(result))
+        self.assertEqual(self.leaf1.read_text(), before)
+
+    def test_a_host_before_the_first_section_is_in_ungrouped(self):
+        (self.inventory / "inventory.ini").write_text(
+            "leaf1 ansible_host=192.0.2.11\n\n[spine]\nspine1 ansible_host=192.0.2.21\n")
+        self.group("ungrouped.yml", "dns:\n  vrf: RED\n")
+        result = self.remove()
+        self.assertFalse(result.get("success"), result)
+        self.assertIn("dns.vrf (group_vars/ungrouped.yml)", json.dumps(result))
+
+    def test_a_host_listed_under_all_alone_is_in_ungrouped(self):
+        # ansible-inventory: leaf1 is in ungrouped and has its dns.vrf RED.
+        (self.inventory / "inventory.ini").write_text(
+            "[all]\nleaf1 ansible_host=192.0.2.11\n\n[spine]\nspine1 ansible_host=192.0.2.21\n")
+        self.group("ungrouped.yml", "dns:\n  vrf: RED\n")
+        before = self.leaf1.read_text()
+        for action, post in (("unassign_vrf() {", {"device": "leaf1", "vrf": "RED"}),
+                             ("delete_vrf_global() {", {"vrf_name": "RED"})):
+            with self.subTest(action=action):
+                result = run_action(_body(action), post, self.ansible_dir)
+                self.assertFalse(result.get("success"), result)
+                self.assertIn("dns.vrf (group_vars/ungrouped.yml)", json.dumps(result))
+                self.assertEqual(self.leaf1.read_text(), before)
+
+    def listed_before_the_first_section_and_under_leaf(self):
+        (self.inventory / "inventory.ini").write_text(
+            "leaf1 ansible_host=192.0.2.11\n\n[leaf]\nleaf1\n")
+
+    def test_a_host_of_a_group_is_not_in_ungrouped(self):
+        # ansible-inventory: leaf1 is in leaf alone and has its dns.vrf RED.
+        # As a member of ungrouped too, that group would be the last by name.
+        self.listed_before_the_first_section_and_under_leaf()
+        self.group("leaf.yml", "dns:\n  vrf: RED\n")
+        self.group("ungrouped.yml", "dns:\n  vrf: default\n")
+        before = self.leaf1.read_text()
+        result = self.remove()
+        self.assertFalse(result.get("success"), result)
+        self.assertIn("dns.vrf (group_vars/leaf.yml)", json.dumps(result))
+        self.assertEqual(self.leaf1.read_text(), before)
+
+    def test_what_ungrouped_sets_does_not_reach_a_host_of_a_group(self):
+        self.listed_before_the_first_section_and_under_leaf()
+        self.group("ungrouped.yml", "ntp:\n  vrf: RED\n")
+        self.assertTrue(self.remove().get("success"))
+
     def two_groups(self, extra=""):
         (self.inventory / "inventory.ini").write_text(
             "[alpha]\nleaf1\n\n[zeta]\nleaf1\n" + extra)
@@ -575,6 +785,23 @@ class InheritedVrfReferenceTest(_Inventory):
         self.group("all.yml", "dns:\n  vrf: RED\n")
         self.group("all/other.yml", "ntp:\n  vrf: mgmt\n")
         self.assertTrue(self.remove().get("success"))
+
+
+class ListDevicesTest(_Inventory):
+    def test_a_host_entry_with_a_port_is_listed_under_the_host_name(self):
+        # ansible-inventory: leaf1:2222 is the host leaf1 with ansible_port
+        # 2222. Listed with the port, the device could not be opened: its
+        # name is refused as a hostname.
+        ini = self.inventory / "inventory.ini"
+        ini.write_text("[leaf]\nleaf1:2222 ansible_host=192.0.2.11\nleaf2 ansible_host=192.0.2.12\n"
+                       "\n[spine]\n2001:db8::1\n")
+        result = run_action(_body("list_devices() {", QUOTED), None, self.ansible_dir,
+                            INVENTORY_FILE=str(ini), DEVICES_YAML="")
+        self.assertTrue(result.get("success"), result)
+        self.assertEqual(result["devices"], {
+            "leaf": [{"hostname": "leaf1", "ip": "192.0.2.11"},
+                     {"hostname": "leaf2", "ip": "192.0.2.12"}],
+            "spine": [{"hostname": "2001:db8::1", "ip": None}]})
 
 
 if __name__ == "__main__":

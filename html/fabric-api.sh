@@ -678,6 +678,28 @@ def _ansible_entity_files(_dir, _name):
             return [_full]
     return []
 
+def _dotted_host_files(_inventory_base):
+    # The files of host_vars that carry the name of a host with a dot in it,
+    # such as host_vars/leaf1.dc1. For Ansible that is the file without an
+    # extension of the host leaf1.dc1, and it loads it. _ansible_var_files
+    # leaves it out, as .dc1 is no extension it reads. Only the name of a
+    # host the inventory lists is such a file: a README.md or a
+    # leaf1.yaml.bak is not.
+    import os as _ros
+    _hv_dir = _ros.path.join(_inventory_base, "host_vars")
+    try:
+        _names = sorted(_ros.listdir(_hv_dir))
+    except OSError:
+        return []
+    _names = [_name for _name in _names
+              if not _name.startswith(".") and not _name.endswith("~")
+              and _ros.path.splitext(_name)[1] not in ("", ".yml", ".yaml", ".json")
+              and _ros.path.isfile(_ros.path.join(_hv_dir, _name))]
+    if not _names:
+        return []
+    _hosts = _inventory_host_names(_inventory_base)
+    return [_ros.path.join(_hv_dir, _name) for _name in _names if _name in _hosts]
+
 def _iter_inventory_var_files(_inventory_base, _include_group_vars=True, _exclude=()):
     # host_vars *.yaml/*.yml plus (optionally) everything else Ansible loads:
     # group_vars, the files of host_vars/<device>/, a host file without an
@@ -687,6 +709,8 @@ def _iter_inventory_var_files(_inventory_base, _include_group_vars=True, _exclud
     # takes the .yml). NFA edits one .yaml/.yml file per device, so the
     # others are no host file here: they are scanned with the group files,
     # so that what they define or name is found (_var_file_owner names them).
+    # The file without an extension of a host with a dot in its name
+    # (_dotted_host_files) is one of them.
     import glob as _rglob
     import os as _ros
     _hv_dir = _ros.path.join(_inventory_base, "host_vars")
@@ -703,18 +727,22 @@ def _iter_inventory_var_files(_inventory_base, _include_group_vars=True, _exclud
         _device_files = set(_ros.path.abspath(_p) for _p in _files)
         _files += [_p for _p in _ansible_var_files(_hv_dir, True)
                    if _ros.path.abspath(_p) not in _device_files]
+        _files += _dotted_host_files(_inventory_base)
         _files += _ansible_var_files(_ros.path.join(_inventory_base, "group_vars"), True)
     _skip = set(_ros.path.abspath(_p) for _p in _exclude)
     return [_p for _p in _files if _ros.path.abspath(_p) not in _skip]
 
 def _var_file_owner(_p, _inventory_base):
     # The device a reference found in _p is reported for: the directory of
-    # host_vars/<device>/<file>, else the stem of the file, as before.
+    # host_vars/<device>/<file>, else the stem of the file, as before. Only
+    # an extension Ansible reads is taken off: host_vars/leaf1.dc1 is the
+    # file of the host leaf1.dc1 (_dotted_host_files).
     import os as _ros
     _parts = _ros.path.relpath(_p, _inventory_base).split(_ros.sep)
     if len(_parts) > 2 and _parts[0] == "host_vars":
         return _parts[1]
-    return _ros.path.basename(_p).rsplit(".", 1)[0]
+    _stem, _ext = _ros.path.splitext(_ros.path.basename(_p))
+    return _stem if _ext in (".yml", ".yaml", ".json") else _ros.path.basename(_p)
 
 def _scan_bgp_profile_refs(_inventory_base, _yaml, _profile, _with_file=False):
     # Devices/VRFs whose vrfs.*.bgp.bgp_profile still points at _profile
@@ -992,17 +1020,59 @@ def _inventory_group_names(_inventory_base):
         return _groups | set(["all", "ungrouped"])
     return None
 
+def _inventory_host_name(_word):
+    # The host the first word of a host line of the INI inventory names, as
+    # Ansible reads it: leaf1:2222 is the host leaf1 with the SSH port 2222.
+    # None for a word that is not one host name as it stands: a host pattern
+    # such as leaf[01:04], a word with a quote, a backslash or a # in it,
+    # which Ansible reads as a shell does, and a word that ends in a colon,
+    # which Ansible refuses (a line of a YAML inventory, leaf1:, is one).
+    import re as _rre
+    if _word.endswith(":") or any(_c in _word for _c in "[]#" + chr(34) + chr(39) + chr(92)):
+        return None
+    _port = _rre.fullmatch("([^:]+):[0-9]+", _word)
+    return _port.group(1) if _port else _word
+
+def _inventory_host_names(_inventory_base):
+    # The hosts the INI inventory (inventory.ini, else hosts) lists by name,
+    # as _inventory_host_name reads them. A line that names no single host
+    # adds none, and neither does a file that cannot be read.
+    import os as _ros
+    _names = set()
+    for _name in ("inventory.ini", "hosts"):
+        _inv = _ros.path.join(_inventory_base, _name)
+        if not _ros.path.isfile(_inv):
+            continue
+        _kind = ""
+        try:
+            with open(_inv) as _gf:
+                for _ln in _gf:
+                    _ln = _ln.strip()
+                    if not _ln or _ln[0] in "#;":
+                        continue
+                    if _ln[0] == "[":
+                        _kind = _ln[1:-1].partition(":")[2]
+                    elif _kind == "":
+                        _names.add(_inventory_host_name(_ln.split()[0]))
+        except (OSError, ValueError):
+            pass
+        break
+    _names.discard(None)
+    return _names
+
 def _inventory_host_groups(_inventory_base, _host):
     # {group: (depth, priority)} of the groups of the INI inventory _host is
     # in, with the groups they are children of and all. The two are what
     # Ansible orders group variables by, in that order: all has depth 0, a
     # group is one deeper than its deepest parent; the priority is the
     # ansible_group_priority of the [group:vars] of the inventory, 1 without
-    # one (set in a group_vars file it orders nothing). None when that
+    # one (set in a group_vars file it orders nothing). A host is in
+    # ungrouped exactly when it is in no group other than all. None when that
     # cannot be told for sure (no such file, a line that is no INI section
-    # header, a host pattern such as leaf[01:04], groups that are children of
-    # each other, a priority that is no whole number): the host then counts
-    # as a member of every group.
+    # header, a host pattern such as leaf[01:04] or another word
+    # _inventory_host_name cannot read, groups that are children of each
+    # other, a priority that is no whole number): the host then counts as a
+    # member of every group.
     import os as _ros
     for _name in ("inventory.ini", "hosts"):
         _inv = _ros.path.join(_inventory_base, _name)
@@ -1030,13 +1100,20 @@ def _inventory_host_groups(_inventory_base, _host):
                         if _key.strip() == "ansible_group_priority":
                             _priority[_section] = int(_value.strip().strip(chr(34) + chr(39)))
                     elif _kind == "":
-                        _first = _ln.split()[0]
-                        if "[" in _first or "]" in _first:
+                        _first = _inventory_host_name(_ln.split()[0])
+                        if _first is None:
                             return None
                         _hosts.setdefault(_first, set()).add(_section)
         except (OSError, ValueError):
             return None
         _member = set(_hosts.get(str(_host), ()))
+        # Ansible has a host in ungrouped exactly when it is in no group
+        # other than all: one listed under [all] alone is in it, and one
+        # listed before the first section is not once a group lists it too
+        if _member - set(["all", "ungrouped"]):
+            _member.discard("ungrouped")
+        elif _member:
+            _member.add("ungrouped")
         _todo = list(_member)
         while _todo:
             for _up in _parents.get(_todo.pop(), ()):
@@ -1084,11 +1161,20 @@ def _scan_l3vni_conflicts(_inventory_base, _vrf_name, _l3vni):
     _mismatch = {}
     _unread = []
     _groups = _inventory_group_names(_inventory_base)
+    _hv_dir = _ros.path.join(_inventory_base, "host_vars")
+    _device_files = set(_iter_inventory_var_files(_inventory_base, _include_group_vars=False))
     for _p in _iter_inventory_var_files(_inventory_base):
         # A host_vars file stands for its device. Any other file is named by
         # its path: its stem would read like a device that does not exist.
         _rel = _ros.path.relpath(_p, _inventory_base)
-        _dev = _ros.path.basename(_p).rsplit(".", 1)[0] if _ros.path.dirname(_rel) == "host_vars" else _rel
+        _own = _ros.path.dirname(_rel) == "host_vars"
+        _dev = _var_file_owner(_p, _inventory_base) if _own else _rel
+        # Of the files of one host Ansible loads only the first that is there
+        # (_ansible_entity_files): leaf1.json next to leaf1.yaml reaches no
+        # device, so what it holds takes no L3VNI. The file NFA edits for the
+        # device counts either way: it is what the pages show for it.
+        if _own and _p not in _device_files and _p not in _ansible_entity_files(_hv_dir, _dev):
+            continue
         try:
             _cfg = _load_inventory_yaml(_p)
         except Exception:
@@ -1969,7 +2055,9 @@ if hosts_file and os.path.isfile(hosts_file):
                     # Any non-section, non-comment line under a host group is a
                     # host; bare hostnames (vars in host_vars/group_vars) count.
                     parts = line.split()
-                    hostname = parts[0]
+                    # leaf1:2222 is the host leaf1 with the SSH port 2222, as
+                    # Ansible reads it
+                    hostname = re.sub(r'^([^:\[\]]+):[0-9]+$', r'\1', parts[0])
                     ip = None
                     for part in parts[1:]:
                         if part.startswith('ansible_host='):

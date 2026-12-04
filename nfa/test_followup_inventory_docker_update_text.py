@@ -86,10 +86,13 @@ class Inside(unittest.TestCase):
 
     def namespace(self, **extra):
         namespace = {'os': os, 'json': json, 'sys': sys, 're': re, 'stat': stat,
-                     'nfa_dir': str(self.nfa_dir), 'nfa_user': 'nfa'}
+                     'nfa_dir': str(self.nfa_dir), 'web_root': str(self.base / 'www'),
+                     'nfa_user': 'nfa'}
         exec(inplace_definitions(), namespace)
+        # The container ends at the directory that stands for it: what is
+        # mounted above that on the machine of the test is not the container's.
         namespace.update(INPLACE_TOOL=str(self.tool), INPLACE_STATUS=str(self.status),
-                         INPLACE_MOUNTINFO=str(self.base / 'mountinfo'))
+                         INPLACE_MOUNTINFO=str(self.base / 'mountinfo'), INPLACE_ROOT=str(self.base))
         namespace.update(extra)
         return namespace
 
@@ -140,6 +143,20 @@ class BlockedTests(Inside):
         self.nfa_dir = spaced
         (self.base / 'mountinfo').write_text(
             '40 36 98:0 /x ' + str(spaced / 'config').replace(' ', '\\040') + ' rw - ext4 /dev/sda1 rw\n')
+        self.assertEqual(self.blocked(), '')
+
+    def test_a_tree_that_is_a_volume_as_a_whole_cannot(self):
+        # The update replaces the web root and the service tree; one that is a
+        # volume itself would lose what else it holds. Named before the settings.
+        (self.base / 'www').mkdir()
+        for point, tree in ((self.nfa_dir, self.nfa_dir), (self.base / 'www', self.base / 'www')):
+            self.mounted = {str(point)}
+            self.assertEqual(
+                self.blocked(),
+                f'{tree} of this container is on a volume of its own (mounted on {point}). '
+                'A release put in from inside would replace what that volume holds. ' + HOST)
+        # What is mounted above the container is not looked at.
+        self.mounted = {str(self.nfa_dir / 'config'), str(self.base), str(self.base.parent)}
         self.assertEqual(self.blocked(), '')
 
     def test_an_image_from_before_this_update_is_sent_to_the_host(self):

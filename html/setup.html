@@ -2720,7 +2720,8 @@ function inplaceUpdateWarnings(inplace) {
             ': it was created again from an older image, or an update did not start. Update it again here, or load the newer image on the host.');
     }
     const last = inplace.last;
-    if (last && last.state === 'failed' && last.reason) lines.push('The last update: ' + String(last.reason));
+    // 'restoring': the old files could not be put back yet; the reason says what is tried next.
+    if (last && (last.state === 'failed' || last.state === 'restoring') && last.reason) lines.push('The last update: ' + String(last.reason));
     return lines;
 }
 

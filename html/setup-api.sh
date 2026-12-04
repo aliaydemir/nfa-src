@@ -1902,6 +1902,7 @@ INPLACE_TOOL = '/usr/local/libexec/nfa-inplace-update.py'
 INPLACE_STATUS = '/var/lib/nfa-inplace/status.json'
 INPLACE_SOURCE_URL = 'https://aliaydemir.com/nfa-src.tar.gz'
 INPLACE_MOUNTINFO = '/proc/self/mountinfo'
+INPLACE_ROOT = '/'
 INPLACE_HOST_UPDATE = ('Update on the host that runs the container, with the steps under '
                        'Updating in DOCKER.md.')
 
@@ -1925,6 +1926,16 @@ def inplace_update_blocked():
     """Why a release cannot be put into this container, or '' when it can."""
     if not os.path.isfile(INPLACE_TOOL):
         return 'The image of this container is from before updates from inside it. ' + INPLACE_HOST_UPDATE
+    # A tree that is a volume as a whole is the volume's, not the image's; the
+    # update program refuses it for the same reason (volume_under there).
+    for tree in (web_root, nfa_dir):
+        path = tree
+        while path != INPLACE_ROOT and path != os.path.dirname(path):
+            if inplace_update_is_mounted(path):
+                return (tree + ' of this container is on a volume of its own (mounted on ' + path
+                        + '). A release put in from inside would replace what that volume holds. '
+                        + INPLACE_HOST_UPDATE)
+            path = os.path.dirname(path)
     if not inplace_update_is_mounted(os.path.join(nfa_dir, 'config')):
         return ('This container keeps its settings inside itself: nothing is mounted on '
                 + os.path.join(nfa_dir, 'config') + '. Putting a release in would set them back '

@@ -146,6 +146,14 @@ test('an update that was taken out again says why', async () => {
     assert.deepEqual(fine.warnings(), []);
 });
 
+test('old files that could not be put back yet are named as well', async () => {
+    const reason = 'NFA 0.1.10 could not be put in place (no room); NFA 0.1.9 stays. Putting NFA 0.1.9 back failed as well (no room). It is tried again when the container is started again; creating the container again on the host returns it to the NFA of its image.';
+    const view = page({ success: true, docker: true, inplace: { ...usable, last: { state: 'restoring', from: '0.1.9', to: '0.1.10', reason } } });
+    await view.context.checkDockerForUpdate();
+    assert.deepEqual(view.warnings(), ['The last update: ' + reason]);
+    assert.equal(view.shown('update-inplace-warning'), 'block');
+});
+
 test('a container that does not say what it can do is sent to the host', async () => {
     const view = page({ success: true, docker: true, volatile: [] });
     await view.context.checkDockerForUpdate();

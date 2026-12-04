@@ -2943,12 +2943,23 @@ fi
 [ -z "$MGMT_RULE_WARNING" ] || echo "  $MGMT_RULE_WARNING"
 echo ""
 
-# This start has come as far as the web server: a release that was put in from
-# inside the container is kept from here on, and the version that runs is
-# noted beside the data. Not with a configuration nginx refuses: the container
-# then ends, and its next start takes the release out again.
-if [ -f /usr/local/libexec/nfa-inplace-update.py ] && nginx -t >/dev/null 2>&1 </dev/null; then
-    python3 /usr/local/libexec/nfa-inplace-update.py started --state-dir "$NFA_INPLACE_DIR" || true
+# A release that was put in from inside the container is kept once the web
+# server of this start answers, and the version that runs is then noted beside
+# the data. Not before: "nginx -t" passes a port that is taken, and nginx ends
+# at once when it is started on one. The question is asked from the
+# background, with the request of the image's health check, because nginx
+# takes the place of this script. A start that never answers keeps nothing,
+# and the start after it takes the release out again.
+if [ -f /usr/local/libexec/nfa-inplace-update.py ]; then
+    (
+        while sleep 2; do
+            if nfa-vrf curl -fsS --max-time 10 "http://127.0.0.1:${NFA_HTTP_LISTEN_PORT:-80}/auth-api?action=check" 2>/dev/null \
+                    | grep -q '"authenticated"'; then
+                python3 /usr/local/libexec/nfa-inplace-update.py started --state-dir "$NFA_INPLACE_DIR" || true
+                break
+            fi
+        done
+    ) </dev/null &
 fi
 
 exec nginx -g 'daemon off;'

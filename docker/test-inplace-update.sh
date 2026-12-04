@@ -13,8 +13,10 @@
 #   1. a newer release is put in: the container comes back by itself, runs
 #      that version, and what is on its volumes is as it was;
 #   2. a release that does not start is taken out again by the start after it;
-#   3. a release that needs a newer image is refused and changes nothing;
-#   4. the container, created again, runs the NFA of its image and says that
+#   3. so is a release whose nginx cannot take its port: "nginx -t" passes
+#      there, and the release is kept only once its web server answers;
+#   4. a release that needs a newer image is refused and changes nothing;
+#   5. the container, created again, runs the NFA of its image and says that
 #      its data has seen a newer one.
 # The container, its volumes and the files of this test are removed at the end.
 
@@ -77,6 +79,20 @@ wait_ready() {
 started_at() { docker inspect -f '{{.State.StartedAt}}' "$NAME"; }
 running_version() { docker exec "$NAME" cat /var/www/html/VERSION; }
 state() { docker exec "$NAME" python3 -c 'import json; print(json.load(open("/var/lib/nfa-inplace/status.json"))["last"].get("state", ""))'; }
+state_is() { [ "$(state 2>/dev/null)" = "$1" ]; }
+
+# A start keeps a release, and notes the version that runs, a moment after
+# its web server answers: wait up to half a minute for what it then writes.
+wait_for() {
+    local attempt
+    for ((attempt = 1; attempt <= 30; attempt++)); do
+        if "$@" >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
 
 # A release made of this checkout: <directory name> <version> [command that changes it]
 make_release() {
@@ -87,6 +103,23 @@ make_release() {
     if [ -n "${3:-}" ]; then
         ( cd "$directory/nfa-src" && eval "$3" )
     fi
+}
+
+# The start script of a release, changed so that something else holds the HTTP
+# port when nginx is started: "nginx -t" passes, and nginx ends at once.
+hold_the_port() {
+    local script=docker/docker-entrypoint.sh
+    [ "$(tail -n 1 "$script")" = "exec nginx -g 'daemon off;'" ] || return 1
+    sed -i '$d' "$script"
+    cat >> "$script" <<'HOLD'
+python3 -c 'import socket, time
+s = socket.socket()
+s.bind(("0.0.0.0", 80))
+s.listen(1)
+time.sleep(3600)' &
+sleep 2
+exec nginx -g 'daemon off;'
+HOLD
 }
 
 # Lay a release out in the container, as Setup does. Prints nothing; its exit
@@ -129,7 +162,7 @@ stage newer || fail "the release was refused"
 [ "$(running_version)" = "$IMAGE_VERSION" ] || fail "preparing the release changed the running NFA"
 restart_and_wait
 [ "$(running_version)" = 90.0.1 ] || fail "NFA $(running_version) runs, not 90.0.1"
-[ "$(state)" = active ] || fail "the update is '$(state)', not active"
+wait_for state_is active || fail "the update is '$(state)', not active"
 docker exec "$NAME" grep -qx '__NFA_DONE__:0' /tmp/inplace-test.log || fail "the update log has no result"
 docker exec "$NAME" grep -qx kept /home/nfa/nfa/config/inplace-test-marker || fail "the settings volume lost a file"
 [ "$(docker exec "$NAME" readlink /home/nfa/nfa/devices.yaml)" = /home/nfa/nfa/config/devices.yaml ] \
@@ -158,7 +191,21 @@ docker exec "$NAME" grep -qx 'from the release' /var/www/html/inplace-test.txt |
 docker exec "$NAME" grep -qx kept /home/nfa/nfa/config/inplace-test-marker || fail "the settings volume lost a file"
 echo "   NFA 90.0.1 was put back"
 
-echo "== 3. a release that needs a newer image is refused"
+echo "== 3. a release whose nginx cannot take its port is taken out again"
+make_release port-taken 90.0.4 hold_the_port
+grep -q 's.bind(("0.0.0.0", 80))' "$WORK/port-taken/nfa-src/docker/docker-entrypoint.sh" \
+    || fail "the test could not make a release whose port is taken"
+stage port-taken || fail "the release was refused"
+restart_and_wait
+[ "$(running_version)" = 90.0.1 ] || fail "NFA $(running_version) runs, not the 90.0.1 from before"
+[ "$(state)" = failed ] || fail "the update is '$(state)', not failed"
+docker exec "$NAME" grep -q 'NFA 90.0.4 did not get as far as its web server when it was started; NFA 90.0.1 was put back' /tmp/inplace-test.log \
+    || fail "the update log does not say that NFA 90.0.1 was put back"
+docker exec "$NAME" grep -qx '__NFA_DONE__:0' /tmp/inplace-test.log && fail "the update log calls the release running"
+docker exec "$NAME" grep -qx kept /home/nfa/nfa/config/inplace-test-marker || fail "the settings volume lost a file"
+echo "   NFA 90.0.1 was put back"
+
+echo "== 4. a release that needs a newer image is refused"
 make_release needs-image 90.0.3 'echo 999999 > docker/IMAGE_LEVEL'
 before=$(started_at)
 if stage needs-image; then fail "the release was accepted"; fi
@@ -168,19 +215,21 @@ docker exec "$NAME" test ! -e /var/lib/nfa-inplace/pending || fail "a refused re
 [ "$(running_version)" = 90.0.1 ] && [ "$(started_at)" = "$before" ] || fail "the refusal changed the container"
 echo "   refused; nothing changed"
 
-echo "== 4. the container, created again, runs the NFA of its image"
+echo "== 5. the container, created again, runs the NFA of its image"
 docker rm -f "$NAME" >/dev/null
 start_container
 wait_ready
 [ "$(running_version)" = "$IMAGE_VERSION" ] || fail "NFA $(running_version) runs, not the $IMAGE_VERSION of the image"
-docker exec "$NAME" python3 -c '
+data_is_ahead() {
+    docker exec "$NAME" python3 -c '
 import json
 status = json.load(open("/var/lib/nfa-inplace/status.json"))
 assert status["behind_data"] is True and status["data_version"] == "90.0.1", status
-' || fail "the container does not say that its data has seen NFA 90.0.1"
-docker logs "$NAME" > "$WORK/start.log" 2>&1 || true
-grep -q 'but its data was last used by NFA 90.0.1' "$WORK/start.log" \
-    || fail "the start log does not say that the data has seen NFA 90.0.1"
+'
+}
+wait_for data_is_ahead || fail "the container does not say that its data has seen NFA 90.0.1"
+start_log_names_it() { docker logs "$NAME" 2>&1 | grep -q 'but its data was last used by NFA 90.0.1'; }
+wait_for start_log_names_it || fail "the start log does not say that the data has seen NFA 90.0.1"
 docker exec "$NAME" grep -qx kept /home/nfa/nfa/config/inplace-test-marker || fail "the settings volume lost a file"
 echo "   NFA $IMAGE_VERSION runs and names NFA 90.0.1"
 

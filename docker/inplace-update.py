@@ -13,19 +13,22 @@ replaced. Setup → Update NFA does that in two parts:
   boot     First thing of the next start, before any service runs: put the
            files in place and hand over to the start script of the release.
            The files they replace are kept until the release has started.
-           If its first start does not get as far as the web server, the
-           start after it puts the old files back.
+           If its first start does not get as far as a web server that
+           answers, the start after it puts the old files back. Where that
+           fails, their copy is kept and every later start tries again.
 
-  started  Last thing of every start: an update that got this far is kept.
-           Also writes down which NFA last used the data of this deployment,
-           so that a container created again from an older image is noticed.
+  started  Once the web server of a start answers: an update that got this
+           far is kept. Also writes down which NFA last used the data of
+           this deployment, so that a container created again from an older
+           image is noticed.
 
 The image is not changed. A container that is created again runs the NFA of
 its image; that is also the way back from an update made here.
 
 What is replaced: the web root and the service tree as a whole, except what
 is mounted there and the directories that hold data; the commands and the
-root-owned programs file by file; the nginx site and the start script.
+root-owned programs file by file; the nginx site and the start script. A
+tree that is itself on a volume is not replaced: the release is refused.
 
 Between releases three things have to stay as they are: the arguments of
 docker/app-layout.sh, the keys of state.json that "stage" of one release
@@ -232,6 +235,22 @@ class Deployment:
     # ── what is left alone ──
     def left_alone(self, relative, *paths):
         return relative in KEEP or any(is_mounted(path, self.mounts) for path in paths)
+
+
+def volume_under(deployment, relative):
+    """The mount a tree stands on as a whole, as a path of the container; '' on its own file system.
+
+    Such a tree is the volume's, not the image's: replacing it would remove
+    what else the volume holds (on a bind mount, files of the host), and a
+    container created again would run the image with a web root or a service
+    tree of another release.
+    """
+    path = deployment.live(relative)
+    while len(path) > len(deployment.root):
+        if is_mounted(path, deployment.mounts):
+            return '/' + os.path.relpath(path, deployment.root)
+        path = os.path.dirname(path)
+    return ''
 
 
 def copy_owner_and_mode(source_stat, target, link=False):
@@ -466,6 +485,16 @@ def check_release(deployment, source):
     if earlier.get('state') in BETWEEN:
         raise Refused(f"NFA {earlier.get('to', '?')} is being put in place. Start the container "
                       'again on the host and wait for it to come up.')
+    if earlier.get('state') == 'restoring':
+        raise Refused(f"NFA {earlier.get('from', '?')} could not be put back after an update that "
+                      'failed; its files are kept for the next start. Start the container again '
+                      'on the host, or create it again to return to the NFA of its image.')
+    for tree in TREES:
+        volume = volume_under(deployment, tree)
+        if volume:
+            raise Refused(f'/{tree} of this container is on a volume of its own (mounted on '
+                          f'{volume}). A release put in from inside would replace what that '
+                          'volume holds. ' + HOST_UPDATE)
     if not is_mounted(deployment.live(CONFIG_DIR), deployment.mounts):
         raise Refused('This container keeps its settings inside itself: nothing is mounted on '
                       f'/{CONFIG_DIR}. Putting a release in would set them back to those of the '
@@ -526,21 +555,36 @@ def stage(deployment, source, log, job):
 
 
 # ── boot ──
+def put_back(deployment):
+    """Make the container's files those an update replaced, from the copy that was kept."""
+    if not os.path.exists(deployment.previous_complete):
+        raise OSError('the files it replaced were not kept')
+    added = json.loads(read_text(os.path.join(deployment.previous, 'added.json')) or '[]')
+    put_in_place(deployment, os.path.join(deployment.previous, 'root'),
+                 remove_files=[name for name in added if isinstance(name, str)])
+
+
 def give_up(deployment, state, reason, changed):
     """End an update without the release. With changed, put the replaced files back."""
-    settled = True
+    settled, phase = True, 'failed'
     if changed:
         try:
-            if not os.path.exists(deployment.previous_complete):
-                raise OSError('the files it replaced were not kept')
-            added = json.loads(read_text(os.path.join(deployment.previous, 'added.json')) or '[]')
-            put_in_place(deployment, os.path.join(deployment.previous, 'root'),
-                         remove_files=[name for name in added if isinstance(name, str)])
+            put_back(deployment)
         except Exception as error:  # noqa: BLE001 - whatever it is, it is reported
             settled = False
-            reason += (f' Putting NFA {state.get("from", "?")} back failed as well ({error}): '
-                       'create the container again on the host to return to the NFA of its image.')
-    state = dict(state, state='failed', at=int(time.time()), reason=reason)
+            why = reason
+            reason += f' Putting NFA {state.get("from", "?")} back failed as well ({error})'
+            if os.path.exists(deployment.previous_complete):
+                # The copy is all that is left of the old files. It stays, and
+                # the starts after this one try again (boot): what stopped
+                # this one, a full disk for one, may be over by then.
+                phase = 'restoring'
+                state = dict(state, why=why)
+                reason += ('. It is tried again when the container is started again; creating '
+                           'the container again on the host returns it to the NFA of its image.')
+            else:
+                reason += ': create the container again on the host to return to the NFA of its image.'
+    state = dict(state, state=phase, at=int(time.time()), reason=reason)
     deployment.write_state(state)
     if settled:
         forget_stages(deployment)
@@ -557,6 +601,12 @@ def boot(deployment):
         try:
             if not os.path.isfile(deployment.pending_complete) or not os.path.isdir(deployment.pending):
                 raise OSError('its prepared files are gone')
+            # Asked again here: the release may have been prepared by the
+            # program of an image that did not ask.
+            for tree in TREES:
+                volume = volume_under(deployment, tree)
+                if volume and not changed:
+                    raise OSError(f'/{tree} is on a volume of its own, mounted on {volume}')
             # Once files have been replaced, what is in place is no longer
             # what was there before: only a copy made earlier can stand for it.
             if not changed or os.path.exists(deployment.previous_complete):
@@ -578,6 +628,20 @@ def boot(deployment):
                 f'NFA {release} did not get as far as its web server when it was started; '
                 f'NFA {earlier} was put back.', True)
         return REEXEC
+    if phase == 'restoring':
+        # An earlier start could not put the old files back and kept their copy.
+        try:
+            put_back(deployment)
+        except Exception as error:  # noqa: BLE001 - the copy stays for the start after this one
+            say(f'⚠ NFA {earlier} could not be put back ({error}); the next start tries again.')
+            return 0
+        state = dict(state, state='failed', at=int(time.time()),
+                     reason=state.get('why') or f'NFA {earlier} was put back.')
+        state.pop('why', None)
+        deployment.write_state(state)
+        forget_stages(deployment)
+        deployment.log(state, f'--- NFA {earlier} was put back when the container was started again ---')
+        return REEXEC
     return 0
 
 
@@ -589,8 +653,9 @@ def started(deployment):
         deployment.write_state(state)
         forget_stages(deployment)
         deployment.log(state, f"--- NFA {state.get('to', '?')} is running ---", done=0)
-    elif state.get('state') not in ('pending', 'applying') and stages_left(deployment):
+    elif state.get('state') not in ('pending', 'applying', 'restoring') and stages_left(deployment):
         # An update ended, or a preparation was cut short, before its files were removed.
+        # Not while old files wait to be put back: their copy is the only one.
         forget_stages(deployment)
     running = read_version(deployment.live(RUNNING_VERSION))
     record = deployment.live(DATA_VERSION)

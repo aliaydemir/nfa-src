@@ -16,6 +16,7 @@ of others beside NFA's commands.
 import importlib.util
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -270,6 +271,32 @@ class StageTest(Container):
                      'steps for a container without volumes under Updating in DOCKER.md')
         self.assertEqual(listing(self.root), before)
 
+    def test_a_tree_that_is_on_a_volume_of_its_own_is_refused(self):
+        # The guide mounts directories inside the two trees. A tree that is a
+        # volume as a whole belongs to that volume: replacing it would remove
+        # what else the volume holds, on a bind mount files of the host.
+        for mounted, tree in (('var/www/html', 'var/www/html'), ('home/nfa/nfa', 'home/nfa/nfa'),
+                              ('home/nfa', 'home/nfa/nfa'), ('var', 'var/www/html')):
+            with self.subTest(mounted=mounted):
+                kept = list(self.mounted)
+                self.mount(mounted)
+                self.put('var/www/html/site-local.txt', 'not part of any release\n')
+                before = listing(self.root)
+                self.refused(self.stage(),
+                             f'/{tree} of this container is on a volume of its own (mounted on '
+                             f'/{mounted}). A release put in from inside would replace what that '
+                             'volume holds.',
+                             'Update on the host that runs the container')
+                self.assertEqual(listing(self.root), before)
+                self.assertFalse((self.state / 'pending').exists())
+                self.mounted = kept
+
+    def test_a_tree_on_a_volume_is_named_before_the_settings_are(self):
+        # Its settings are on that volume; "keeps its settings inside itself" would be wrong.
+        self.mounted = [self.root / 'home/nfa/nfa']
+        self.refused(self.stage(), '/home/nfa/nfa of this container is on a volume of its own')
+        self.assertNotIn('keeps its settings inside itself', self.stage().stdout)
+
     def test_an_image_that_does_not_say_its_level_is_refused(self):
         (self.root / 'usr/local/share/nfa/image-level').unlink()
         self.refused(self.stage(), 'The image of this container does not say what it holds')
@@ -471,6 +498,22 @@ class BootTest(Container):
         self.assertTrue(state['reason'].endswith('NFA 0.1.9 stays.'))
         self.assertIn('__NFA_DONE__:1', self.log.read_text())
 
+    def test_a_release_prepared_by_a_program_that_did_not_ask_is_not_put_onto_a_volume(self):
+        # Prepared by the program of an earlier image, which accepted a web
+        # root that is a volume. The start asks again before it changes a file.
+        self.put('var/www/html/site-local.txt', 'not part of any release\n')
+        self.mount('var/www/html')
+        before = listing(self.root)
+        result = self.boot()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(listing(self.root), before)
+        state = self.read_state()
+        self.assertEqual(state['state'], 'failed')
+        self.assertEqual(state['reason'],
+                         'NFA 9.9.9 could not be put in place (/var/www/html is on a volume of its '
+                         'own, mounted on /var/www/html); NFA 0.1.9 stays.')
+        self.assertFalse((self.state / 'pending').exists())
+
     def test_a_release_whose_prepared_files_are_gone_changes_nothing(self):
         import shutil
         shutil.rmtree(self.state / 'pending')
@@ -630,6 +673,88 @@ class CutShortTest(Container):
         self.assertIn('create the container again on the host', reason)
         self.assertEqual(self.version(), '9.9.9')
 
+    def failing_writes(self, relative):
+        """Writing one file of the container fails, as on a full or failing disk."""
+        target, original = self.deployment.live(relative), self.program.copy_entry
+
+        def copy_entry(source, destination):
+            if destination == target:
+                raise OSError(28, 'No space left on device')
+            return original(source, destination)
+        self.program.copy_entry = copy_entry
+        self.addCleanup(setattr, self.program, 'copy_entry', original)
+        return lambda: setattr(self.program, 'copy_entry', original)
+
+    def test_old_files_that_could_not_be_put_back_are_kept_for_the_starts_after(self):
+        # The release cannot be put in place, and putting the old files back
+        # fails as well. Their copy was the only one left; a later "started"
+        # removed it, and no start tried again.
+        self.assertEqual(self.stage().returncode, 0)
+        repaired = self.failing_writes('var/www/html/index.html')
+        self.assertEqual(self.program.boot(self.deployment), self.program.REEXEC)
+        state = self.read_state()
+        self.assertEqual(state['state'], 'restoring')
+        self.assertIn('NFA 9.9.9 could not be put in place (', state['reason'])
+        self.assertIn('Putting NFA 0.1.9 back failed as well ([Errno 28] No space left on device). '
+                      'It is tried again when the container is started again; creating the '
+                      'container again on the host returns it to the NFA of its image.', state['reason'])
+        self.assertEqual(self.status()['last']['state'], 'restoring')
+        self.assertFalse((self.root / 'var/www/html/index.html').exists())
+        kept = self.state / 'previous/root/var/www/html/index.html'
+        self.assertEqual(kept.read_text(), 'old page\n')
+        self.assertEqual(self.log.read_text().count('__NFA_DONE__:1'), 1)
+
+        # The start goes on, and what it does at its end leaves the copy alone.
+        self.assertEqual(self.program.started(self.deployment), 0)
+        self.assertEqual(self.read_state()['state'], 'restoring')
+        self.assertEqual(kept.read_text(), 'old page\n')
+        self.assertTrue((self.state / 'tool.py').exists(), 'the next start runs the program')
+        # No other release is prepared meanwhile: that would remove the copy.
+        refused = self.stage()
+        self.assertEqual(refused.returncode, 3)
+        self.assertIn('NFA 0.1.9 could not be put back after an update that failed', refused.stdout)
+        self.assertEqual(kept.read_text(), 'old page\n')
+
+        # A start while the disk is still full changes nothing and does not loop.
+        self.assertEqual(self.program.boot(self.deployment), 0)
+        self.assertEqual(self.read_state()['state'], 'restoring')
+        self.assertEqual(kept.read_text(), 'old page\n')
+
+        # The start after the disk has room again puts the old release back.
+        repaired()
+        self.assertEqual(self.program.boot(self.deployment), self.program.REEXEC)
+        state = self.read_state()
+        self.assertEqual(state['state'], 'failed')
+        self.assertRegex(state['reason'], r'^NFA 9\.9\.9 could not be put in place \(.*\); NFA 0\.1\.9 stays\.$')
+        self.assertNotIn('why', state)
+        # (The note beside the data is from the start that went on above.)
+        self.assertEqual(listing(self.root), {
+            **self.before,
+            'home/nfa/nfa/system-config/.nfa-version': ('file', b'0.1.9\n', 0o644)})
+        for name in ('pending', 'previous', 'tool.py'):
+            self.assertFalse((self.state / name).exists(), name)
+        self.assertEqual(self.log.read_text().count('__NFA_DONE__'), 1)
+        self.assertIn('--- NFA 0.1.9 was put back when the container was started again ---',
+                      self.log.read_text())
+        # From here on a release can be prepared again.
+        self.assertEqual(self.stage().returncode, 0)
+
+    def test_a_release_that_did_not_start_and_cannot_be_taken_out_is_tried_again(self):
+        self.assertEqual(self.stage().returncode, 0)
+        self.assertEqual(self.program.boot(self.deployment), self.program.REEXEC)
+        self.assertEqual(self.version(), '9.9.9')
+        # The container went down before its web server answered; its next start.
+        repaired = self.failing_writes('home/nfa/nfa/monitor.sh')
+        self.assertEqual(self.program.boot(self.deployment), self.program.REEXEC)
+        self.assertEqual(self.read_state()['state'], 'restoring')
+        repaired()
+        self.assertEqual(self.program.boot(self.deployment), self.program.REEXEC)
+        state = self.read_state()
+        self.assertEqual((state['state'], state['reason']),
+                         ('failed', 'NFA 9.9.9 did not get as far as its web server when it was '
+                                    'started; NFA 0.1.9 was put back.'))
+        self.assertEqual(listing(self.root), self.before)
+
     def test_a_waiting_release_survives_a_start_that_could_not_run_its_program(self):
         # A start whose program ended in an error leaves the release waiting.
         self.assertEqual(self.stage().returncode, 0)
@@ -753,7 +878,7 @@ class MountsTest(unittest.TestCase):
 ENTRYPOINT = (ROOT / 'docker' / 'docker-entrypoint.sh').read_text(encoding='utf-8')
 HOOK_BEGIN = '# ─── A release put in from inside the container ───\n'
 HOOK_END = '# ─── update hook ends ───\n'
-KEEP_BEGIN = '# This start has come as far as the web server'
+KEEP_BEGIN = '# A release that was put in from inside the container is kept once the web'
 KEEP_END = "exec nginx -g 'daemon off;'\n"
 
 
@@ -871,47 +996,95 @@ class StartScriptTest(unittest.TestCase):
         self.assertFalse(self.calls.exists())
 
     def keep(self, **env):
+        """The end of the start script, with stand-ins for what it asks and starts."""
         body = ENTRYPOINT[ENTRYPOINT.index(KEEP_BEGIN):ENTRYPOINT.index(KEEP_END)]
         body = body.replace('/usr/local/libexec/nfa-inplace-update.py', str(self.base / 'installed.py'))
+        self.stub('nfa-vrf', '#!/bin/sh\nexec "$@"\n')
+        # Answers from the ANSWER_AT-th request on; before that, as with nothing listening.
+        self.stub('curl', '#!/bin/sh\necho "$*" >> "$CALLS.curl"\n'
+                          '[ $(($(wc -l < "$CALLS.curl"))) -ge "${ANSWER_AT:-1}" ] || exit 7\n'
+                          'printf "%s" "$ANSWER"\n')
+        # No waiting in a test; after SLEEPS rounds the stand-in ends the loop.
+        self.stub('sleep', '#!/bin/sh\necho x >> "$CALLS.sleep"\n'
+                           '[ $(($(wc -l < "$CALLS.sleep"))) -le "${SLEEPS:-40}" ]\n')
+        env.setdefault('ANSWER', '{"authenticated": false}')
+        # The run ends when the question asked from the background has ended as well.
         return self.run_script('NFA_INPLACE_DIR="$NFA_INPLACE_DIR"\n' + body + 'echo "NGINX STARTS"\n',
                                **env)
 
-    def test_the_release_is_kept_right_before_the_web_server_starts(self):
+    def asked(self):
+        path = Path(str(self.calls) + '.curl')
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_the_release_is_kept_once_the_web_server_answers(self):
         self.assertTrue(ENTRYPOINT.endswith(KEEP_END))
         last = ENTRYPOINT[ENTRYPOINT.index(KEEP_BEGIN):]
         self.assertEqual(last.count('\nif '), 1)
         self.assertLess(ENTRYPOINT.index('\n_setup_https\n'), ENTRYPOINT.index(KEEP_BEGIN))
         self.assertLess(ENTRYPOINT.index('NFA is ready!'), ENTRYPOINT.index(KEEP_BEGIN))
-
-    def test_a_start_that_reaches_the_web_server_says_so(self):
+        # "nginx -t" passes a port that is taken; it no longer decides.
+        self.assertNotIn('nginx -t', last.replace('"nginx -t" passes', ''))
         (self.base / 'installed.py').write_text('# installed\n')
-        self.stub('nginx', '#!/bin/sh\nexit 0\n')
         self.stub('python3', '#!/bin/sh\necho "$*" >> "$CALLS"\nexit 0\n')
-        result = self.keep()
+        result = self.keep(ANSWER_AT='3')
         self.assertEqual(result.stdout, 'NGINX STARTS\n', result.stderr)
         self.assertEqual(self.calls.read_text(),
                          f"{self.base / 'installed.py'} started --state-dir {self.state}\n")
+        # Asked until it answered, and not again after that.
+        self.assertEqual(len(self.asked()), 3)
 
-    def test_a_configuration_nginx_refuses_keeps_nothing(self):
+    def test_the_question_is_the_one_of_the_health_check_of_the_image(self):
+        dockerfile = (ROOT / 'docker/Dockerfile').read_text()
+        self.assertIn('CMD nfa-vrf curl -fsS "http://127.0.0.1:${NFA_HTTP_PORT:-80}/auth-api?action=check" '
+                      "| grep -q '\"authenticated\"' || exit 1", dockerfile)
+        last = ENTRYPOINT[ENTRYPOINT.index(KEEP_BEGIN):]
+        # The start script knows the port by the name it gave it.
+        self.assertIn('nfa-vrf curl -fsS --max-time 10 '
+                      '"http://127.0.0.1:${NFA_HTTP_LISTEN_PORT:-80}/auth-api?action=check" 2>/dev/null', last)
+        self.assertIn("| grep -q '\"authenticated\"'; then", last)
+        self.assertIn('\nNFA_HTTP_LISTEN_PORT=80\n', ENTRYPOINT)
+        self.assertIn('    NFA_HTTP_LISTEN_PORT=$port\n', ENTRYPOINT)
         (self.base / 'installed.py').write_text('# installed\n')
-        self.stub('nginx', '#!/bin/sh\necho "nginx: [emerg] bad" >&2\nexit 1\n')
+        self.stub('python3', '#!/bin/sh\nexit 0\n')
+        self.keep(NFA_HTTP_LISTEN_PORT='8081')
+        self.assertEqual(self.asked(), ['-fsS --max-time 10 http://127.0.0.1:8081/auth-api?action=check'])
+
+    def test_a_web_server_that_does_not_answer_keeps_nothing(self):
+        # nginx could not take its port and ended, or what answers is broken:
+        # the release stays as it is, for the next start to take out.
+        (self.base / 'installed.py').write_text('# installed\n')
         self.stub('python3', '#!/bin/sh\necho "$*" >> "$CALLS"\nexit 0\n')
-        result = self.keep()
-        self.assertEqual(result.stdout, 'NGINX STARTS\n')
+        result = self.keep(ANSWER_AT='1000', SLEEPS='6')
+        self.assertEqual(result.stdout, 'NGINX STARTS\n', result.stderr)
         self.assertFalse(self.calls.exists())
+        # It keeps asking for as long as the container runs (here: as the stand-in lets it).
+        self.assertEqual(len(self.asked()), 6)
+
+    def test_an_answer_that_is_not_nfas_keeps_nothing(self):
+        # Another web server holds the port and answers in nginx's place.
+        (self.base / 'installed.py').write_text('# installed\n')
+        self.stub('python3', '#!/bin/sh\necho "$*" >> "$CALLS"\nexit 0\n')
+        result = self.keep(ANSWER='<html>welcome</html>', SLEEPS='4')
+        self.assertEqual(result.stdout, 'NGINX STARTS\n', result.stderr)
+        self.assertFalse(self.calls.exists())
+        self.assertEqual(len(self.asked()), 4)
+
+    def test_the_web_server_is_started_without_waiting_for_the_answer(self):
+        last = ENTRYPOINT[ENTRYPOINT.index(KEEP_BEGIN):]
+        self.assertIn('    ) </dev/null &\nfi\n\n' + KEEP_END, last)
+        self.assertIn('    (\n        while sleep 2; do\n', last)
 
     def test_a_program_that_fails_there_does_not_stop_the_web_server(self):
         (self.base / 'installed.py').write_text('# installed\n')
-        self.stub('nginx', '#!/bin/sh\nexit 0\n')
         self.stub('python3', '#!/bin/sh\nexit 1\n')
         result = self.keep()
         self.assertEqual((result.returncode, result.stdout), (0, 'NGINX STARTS\n'), result.stderr)
+        self.assertEqual(len(self.asked()), 1)
 
     def test_an_image_without_the_program_starts_as_before(self):
-        self.stub('nginx', '#!/bin/sh\necho called >> "$CALLS"\nexit 0\n')
         result = self.keep()
         self.assertEqual(result.stdout, 'NGINX STARTS\n', result.stderr)
-        self.assertFalse(self.calls.exists())
+        self.assertEqual(self.asked(), [])
 
 
 class RunnerTest(unittest.TestCase):
@@ -1298,6 +1471,67 @@ class AgreementTest(unittest.TestCase):
         self.assertIn('[Legacy or direct `docker run` migration](#legacy-or-direct-docker-run-migration)',
                       self.guide)
 
+    def setup_refusal(self, *mounted):
+        """What Setup itself says about a container with these mount points."""
+        import types
+        source = self.setup_api[self.setup_api.index('def inplace_update_is_mounted(path):'):
+                                self.setup_api.index('def inplace_update_info():')]
+        with tempfile.TemporaryDirectory() as tmp:
+            table = Path(tmp) / 'mountinfo'
+            table.write_text(''.join(f'36 35 98:0 / {point} rw,noatime - ext4 /dev/x rw\n'
+                                     for point in ('/',) + mounted))
+            program = Path(tmp) / 'nfa-inplace-update.py'
+            program.write_text('')
+            # The mount table decides here, not the machine the test runs on.
+            path = types.SimpleNamespace(ismount=lambda _path: False, join=os.path.join,
+                                         dirname=os.path.dirname, isfile=os.path.isfile)
+            scope = {'os': types.SimpleNamespace(path=path), 're': re,
+                     'web_root': '/var/www/html', 'nfa_dir': '/home/nfa/nfa',
+                     'INPLACE_TOOL': str(program), 'INPLACE_MOUNTINFO': str(table),
+                     'INPLACE_ROOT': '/', 'INPLACE_HOST_UPDATE': self.tool.HOST_UPDATE}
+            exec(source, scope)  # noqa: S102 - the two functions of setup-api.sh
+            return scope['inplace_update_blocked']()
+
+    def test_setup_and_the_program_refuse_a_tree_on_a_volume_in_the_same_words(self):
+        self.assertEqual(self.tool.TREES, ('var/www/html', 'home/nfa/nfa'))
+        self.assertIn("\nINPLACE_ROOT = '/'\n", self.setup_api)
+        self.assertIn("INPLACE_HOST_UPDATE = ('Update on the host that runs the container, with the steps under '\n"
+                      "                       'Updating in DOCKER.md.')\n", self.setup_api)
+        # As the guide has it: volumes inside the trees.
+        self.assertEqual(self.setup_refusal('/home/nfa/nfa/config', '/home/nfa/nfa/monitor-results',
+                                            '/var/www/html/configs', '/home/nfa/.ssh'), '')
+        for mounted, tree in (('/var/www/html', '/var/www/html'), ('/home/nfa/nfa', '/home/nfa/nfa'),
+                              ('/home/nfa', '/home/nfa/nfa'), ('/var', '/var/www/html')):
+            with self.subTest(mounted=mounted):
+                words = (f'{tree} of this container is on a volume of its own (mounted on {mounted}). '
+                         'A release put in from inside would replace what that volume holds. '
+                         + self.tool.HOST_UPDATE)
+                self.assertEqual(self.setup_refusal('/home/nfa/nfa/config', mounted), words)
+                # The program, asked about the same container.
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = os.path.realpath(tmp)
+                    deployment = self.tool.Deployment(root, os.path.join(root, 'state'),
+                                                      mounts={root + mounted})
+                    self.assertEqual(self.tool.volume_under(deployment, tree.lstrip('/')), mounted)
+                self.assertIn("raise Refused(f'/{tree} of this container is on a volume of its own (mounted on '\n"
+                              "                          f'{volume}). A release put in from inside would replace what that '\n"
+                              "                          'volume holds. ' + HOST_UPDATE)", TOOL.read_text())
+        # Without settings on a volume, Setup still says that.
+        self.assertIn('keeps its settings inside itself', self.setup_refusal())
+
+    def test_the_guide_says_when_a_release_is_kept_and_what_is_refused(self):
+        inside = ' '.join(self.guide[self.guide.index('\n### From inside the container\n'):
+                                     self.guide.index('\n### On the host\n')].split())
+        self.assertIn('It also refuses a container in which the web root (`/var/www/html`) or '
+                      '`/home/nfa/nfa` is a volume or a bind mount as a whole', inside)
+        self.assertIn("Once its web server answers (the request of the image's health check, asked "
+                      'every two seconds) the update is kept', inside)
+        self.assertIn('        while sleep 2; do\n', ENTRYPOINT)
+        self.assertIn('That includes a release whose nginx cannot take its port.', inside)
+        self.assertIn('Should putting the files back fail as well (a full disk, for one), their copy '
+                      'is kept and every later start tries again; the page says that too.', inside)
+        self.assertIn("last.state === 'restoring'", (ROOT / 'html/setup.html').read_text(encoding='utf-8'))
+
     def test_the_download_is_the_archive_the_guide_names(self):
         self.assertIn("INPLACE_SOURCE_URL = 'https://aliaydemir.com/nfa-src.tar.gz'\n", self.setup_api)
         self.assertIn('**Update NFA** downloads <https://aliaydemir.com/nfa-src.tar.gz>', self.guide)
@@ -1313,6 +1547,12 @@ class AgreementTest(unittest.TestCase):
         self.assertIn('/var/lib/nfa-inplace/status.json', text)
         # It breaks a release after the hook, where a release may differ.
         self.assertIn(self.tool.HOOK_ENDS.strip(), text)
+        # A port that is taken: the last line of the start script is what it moves.
+        self.assertIn('make_release port-taken 90.0.4 hold_the_port\n', text)
+        self.assertIn("""    [ "$(tail -n 1 "$script")" = "exec nginx -g 'daemon off;'" ] || return 1\n""", text)
+        self.assertTrue(ENTRYPOINT.endswith("\nexec nginx -g 'daemon off;'\n"))
+        self.assertIn('gives it a release that does not start and one whose nginx cannot take its port',
+                      ' '.join(building.split()))
 
 
 class RootOnlyTest(unittest.TestCase):

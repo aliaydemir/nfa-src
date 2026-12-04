@@ -1174,7 +1174,10 @@ A container comes to a newer NFA in one of two ways:
 program (`sudo docker exec nfa test -f /usr/local/libexec/nfa-inplace-update.py`)
 and whose settings are on a volume (`/home/nfa/nfa/config`, as in the second
 and third of the [three examples](#three-examples) and in the Compose files).
-The step says so when one of the two is missing.
+The step says so when one of the two is missing. It also refuses a container
+in which the web root (`/var/www/html`) or `/home/nfa/nfa` is a volume or a
+bind mount as a whole: a release put in there would replace what that volume
+holds. Volumes on directories inside them, as this guide has them, are fine.
 
 **Update NFA** downloads <https://aliaydemir.com/nfa-src.tar.gz>, the source
 of the latest image build, into the container; where a checksum is published
@@ -1200,10 +1203,14 @@ What happens:
    `provision-uploads`) are not touched, nor is anything outside those paths:
    `/etc`, SSH keys, sessions, the Ansible directory, NetAgent.
 4. The start script of the release runs, as it would in a container of the
-   new image. When it gets as far as the web server the update is kept and
-   the page shows the result.
+   new image. Once its web server answers (the request of the image's health
+   check, asked every two seconds) the update is kept and the page shows the
+   result.
 5. A release that does not get that far is taken out again by the start
-   after it: the files it replaced are put back, and the page says so.
+   after it: the files it replaced are put back, and the page says so. That
+   includes a release whose nginx cannot take its port. Should putting the
+   files back fail as well (a full disk, for one), their copy is kept and
+   every later start tries again; the page says that too.
 
 What to know before using it:
 
@@ -1911,10 +1918,10 @@ sudo bash docker/test-inplace-update.sh nfa:latest
 The script starts a temporary container with volumes of its own and
 publishes nothing on the host. It puts a release made of the checked-out
 commit into the container and expects it to come back on that version with
-its settings in place, gives it a release that does not start and expects the
-version before to be put back, gives it one that asks for a newer image and
-expects a refusal, and creates the container again to see it return to the
-NFA of its image. It ends with `PASS` or with a `FAIL` line and the logs,
+its settings in place, gives it a release that does not start and one whose
+nginx cannot take its port and expects the version before to be put back
+each time, gives it one that asks for a newer image and expects a refusal,
+and creates the container again to see it return to the NFA of its image. It ends with `PASS` or with a `FAIL` line and the logs,
 and removes the container and its volumes.
 
 ## Streaming telemetry

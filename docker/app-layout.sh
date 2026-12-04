@@ -54,6 +54,8 @@ copy() {
             cp -R -p "$from." "$to"
             find "$to" -name '__pycache__' -type d -prune -exec rm -rf {} +
             find "$to" -name '*.pyc' -type f -exec rm -f {} +
+            # What a file manager leaves in a checkout is no part of a release.
+            find "$to" -name '.DS_Store' -type f -exec rm -f {} +
             chown -R root:root "$to"
             ;;
         *)

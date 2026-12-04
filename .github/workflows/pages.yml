@@ -1,0 +1,49 @@
+# Publishes the film in presentation/ ("How NFA Works") as the GitHub Pages
+# site of this repository. Only presentation/index.html is uploaded: nothing
+# else of the repository is served. It runs when that folder or this file
+# changes on main, and when started by hand.
+#
+# Pages has to be switched on once, by hand: Settings -> Pages -> Build and
+# deployment -> Source: GitHub Actions. Until then the run fails at
+# "configure-pages" and publishes nothing; start it again afterwards.
+name: pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'presentation/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time; a newer push waits instead of cancelling a
+# deployment that is half way.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: deploy presentation/
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v6
+      - name: Collect the page
+        run: |
+          mkdir -p _site
+          cp presentation/index.html _site/index.html
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v5

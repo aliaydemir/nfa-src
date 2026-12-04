@@ -176,7 +176,10 @@ class FabricSummaryTests(unittest.TestCase):
         ns = load_symbols(
             "build_fabric_summary", "_mr_path", "_load_json_cached", "_load_json_file",
             "_current_bgp_stats", "_bgp_neighbor_rows", "_bgp_state_established",
-            "_nonnegative_int", "_JSON_MEMO")
+            "_nonnegative_int", "_JSON_MEMO", "_log_sample_lines", "_log_message_key",
+            "LOG_SAMPLE_MAX_LINES", "LOG_SAMPLE_NAMED_DEVICES", "LOG_SAMPLE_LINES_PER_DEVICE",
+            "LOG_SAMPLE_LISTED_NAMES", "LOG_SAMPLE_KEY_CHARS", "_LOG_SAMPLE_LEVEL_RE",
+            "_LOG_SAMPLE_CLOCK_RE", "_LOG_SAMPLE_VOLATILE_RE")
         ns.update({
             "os": __import__("os"), "NFA_DIR": str(self.root / "nfa"), "WEB_ROOT": str(self.root / "www"),
             "build_collection_metadata": lambda devices, health: {},
@@ -212,19 +215,122 @@ class FabricSummaryTests(unittest.TestCase):
         self.assertIn("1 sessions flapped in the last hour, 30 session flaps in 24h", text)
         self.assertEqual(text.count("zulu → swp7: 2 in 1h, 30 in 24h"), 1)
 
-    def test_log_samples_come_from_the_worst_devices_and_lines(self):
+    def samples(self, counts, recent, total=None):
+        """The lines under LOG SAMPLES for one log summary."""
+        rows = [row for row in counts.values() if isinstance(row, dict)]
+        self.write("log_summary.json", {
+            "totals": {"critical": sum(row.get("critical", 0) for row in rows),
+                       "error": sum(row.get("error", 0) for row in rows), "warning": 0},
+            "total_devices": len(counts) if total is None else total,
+            "device_counts": counts, "recent_messages": recent})
+        text = self.summary()
+        if "LOG SAMPLES" not in text:
+            return []
+        return [line.strip() for line in text[text.index("LOG SAMPLES"):].split("\n\n")[0].splitlines()[1:]]
+
+    @staticmethod
+    def board_line(name, index, minute):
+        return ("[ERROR] Dec 04 18:%02d:%02d %s agentd[%d]:   ERROR: Thread-%d platform.native "
+                "native.py:1735 Failed to read the board data"
+                % (minute, index, name, 900 + index, 437000 + 7 * index + minute))
+
+    def test_critical_lines_come_first_then_the_message_of_the_most_devices(self):
         devices = {"dev%02d" % index: {"critical": 0, "error": index} for index in range(8)}
         devices["zulu"] = {"critical": 9, "error": 1}
         recent = {name: ["[ERROR] routine line on " + name] for name in devices}
         recent["zulu"] = ["[ERROR] zulu routine", "[CRITICAL] zulu bond_fw01 link down", "[ERROR] zulu other"]
-        self.write("log_summary.json", {
-            "totals": {"critical": 9, "error": 29, "warning": 0},
-            "device_counts": devices, "recent_messages": recent})
-        text = self.summary()
-        samples = text[text.index("LOG SAMPLES"):].split("\n\n")[0].splitlines()[1:]
-        self.assertEqual(samples[0].strip(), "zulu: [CRITICAL] zulu bond_fw01 link down")
-        self.assertEqual({line.split(":")[0].strip() for line in samples},
-                         {"zulu", "dev07", "dev06", "dev05", "dev04"})
+        self.assertEqual(self.samples(devices, recent), [
+            "zulu: [CRITICAL] zulu bond_fw01 link down",
+            "8 of 9 devices (dev00, dev01, dev02, dev03, dev04, dev05, dev06, dev07), "
+            "e.g. dev00 (1 of its newest lines): [ERROR] routine line on dev00",
+            "zulu: [ERROR] zulu other",
+            "zulu: [ERROR] zulu routine",
+        ])
+
+    def test_a_message_of_every_device_is_one_line_whichever_device_has_the_most_errors(self):
+        names = ["leaf%02d" % index for index in range(1, 13)]
+        recent = {name: [self.board_line(name, index, minute) for minute in (0, 5, 10)]
+                  for index, name in enumerate(names)}
+        expected = ["all 12 devices, e.g. leaf01 (3 of its newest lines): " + recent["leaf01"][-1]]
+        # The error counts of a fabric that logs one message everywhere differ
+        # by a line or two from run to run; the five devices that led used to
+        # be the five the model was shown.
+        for leading in (names[:5], names[5:10], names[7:]):
+            counts = {name: {"critical": 0, "error": 56 if name in leading else 55} for name in names}
+            with self.subTest(leading=leading[0]):
+                self.assertEqual(self.samples(counts, recent), expected)
+
+    def test_a_line_cut_at_another_place_is_still_the_same_message(self):
+        tail = "omfwd: remote server at 192.0.2.1:514 seems to have closed connection. " + "This often happens " * 9
+        names = ["a%d" % index for index in range(3)] + ["a-much-longer-device-name-%d" % index for index in range(3)]
+        recent = {name: ["[ERROR] " + ("Dec 04 18:19:27 %s rsyslogd[776]: %s" % (name, tail))[:200]] for name in names}
+        counts = {name: {"critical": 0, "error": 1} for name in names}
+        lines = self.samples(counts, recent)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("all 6 devices, e.g. a-much-longer-device-name-0 (1 of its newest lines): "))
+
+    def test_the_name_a_device_gives_itself_in_syslog_does_not_split_a_message(self):
+        hosts = {"rack-a": "cumulus-aa", "rack-b": "cumulus-bb", "rack-c": "cumulus-cc",
+                 "rack-d": "cumulus-dd", "rack-e": "cumulus-ee"}
+        recent = {name: ["[ERROR] 2026-12-04T18:00:12.431+00:00 %s agentd[1185]: Failed to read the board data" % host]
+                  for name, host in hosts.items()}
+        counts = {name: {"critical": 0, "error": 1} for name in hosts}
+        self.assertEqual(self.samples(counts, recent), [
+            "all 5 devices, e.g. rack-a (1 of its newest lines): " + recent["rack-a"][0]])
+
+    def test_a_message_of_few_devices_keeps_the_lines_of_each(self):
+        counts = {"alpha": {"critical": 0, "error": 4}, "zulu": {"critical": 0, "error": 9},
+                  "quiet": {"critical": 0, "error": 0}}
+        recent = {
+            "alpha": ["[ERROR] Dec 04 18:00:01 alpha switchd[77]: port swp3 link down"],
+            "zulu": ["[ERROR] Dec 04 18:0%d:01 zulu switchd[91]: port swp%d link down" % (index, index)
+                     for index in range(1, 6)],
+        }
+        self.assertEqual(self.samples(counts, recent), [
+            "zulu: [ERROR] Dec 04 18:03:01 zulu switchd[91]: port swp3 link down",
+            "zulu: [ERROR] Dec 04 18:04:01 zulu switchd[91]: port swp4 link down",
+            "zulu: [ERROR] Dec 04 18:05:01 zulu switchd[91]: port swp5 link down",
+            "alpha: [ERROR] Dec 04 18:00:01 alpha switchd[77]: port swp3 link down",
+        ])
+
+    def test_a_message_of_some_devices_names_them(self):
+        names = ["spine%02d" % index for index in range(1, 11)]
+        counts = {name: {"critical": 0, "error": 1} for name in names + ["leaf01", "leaf02"]}
+        recent = {name: ["[ERROR] Dec 04 18:00:0%d %s fand[4%d]: fan tray 2 speed below limit" % (index % 10, name, index)]
+                  for index, name in enumerate(names)}
+        self.assertEqual(self.samples(counts, {name: recent[name] for name in names[:5]}), [
+            "5 of 12 devices (spine01, spine02, spine03, spine04, spine05), e.g. spine01 "
+            "(1 of its newest lines): " + recent["spine01"][0]])
+        self.assertEqual(self.samples(counts, recent), [
+            "10 of 12 devices (spine01, spine02, spine03, spine04, spine05, spine06, spine07, spine08, …), "
+            "e.g. spine01 (1 of its newest lines): " + recent["spine01"][0]])
+
+    def test_other_words_are_another_message(self):
+        names = ["leaf%02d" % index for index in range(1, 6)]
+        counts = {name: {"critical": 0, "error": 2} for name in names}
+        recent = {name: [self.board_line(name, index, 0),
+                         "[ERROR] Dec 04 18:01:00 %s agentd[%d]: Failed to read the fan data" % (name, 900 + index)]
+                  for index, name in enumerate(names)}
+        lines = self.samples(counts, recent)
+        self.assertEqual(len(lines), 2, lines)
+        self.assertEqual(sorted(line.rsplit(" ", 3)[-2] for line in lines), ["board", "fan"])
+
+    def test_what_does_not_fit_is_counted_and_the_worst_devices_stay(self):
+        names = ["dev%02d" % index for index in range(20)]
+        counts = {name: {"critical": 0, "error": index} for index, name in enumerate(names)}
+        words = ("alder birch cedar elder hazel holly larch maple olive poplar rowan "
+                 "spruce willow aspen beech cherry elm fir lime oak").split()
+        recent = {name: ["[ERROR] the %s unit failed" % words[index]] for index, name in enumerate(names)}
+        lines = self.samples(counts, recent)
+        self.assertEqual(len(lines), 16)
+        self.assertEqual([line.split(":")[0] for line in lines[:15]], names[:4:-1])
+        self.assertEqual(lines[15], "(5 more messages of 5 devices are not shown)")
+
+    def test_entries_that_are_not_log_lines_are_passed_over(self):
+        counts = {"alpha": {"critical": 0, "error": 1}, "zulu": "three"}
+        recent = {"alpha": ["[ERROR] the unit failed", 7, None], "zulu": "not a list", "empty": []}
+        self.assertEqual(self.samples(counts, recent), ["alpha: [ERROR] the unit failed"])
+        self.assertEqual(self.samples(counts, {"zulu": "not a list"}), [])
 
     def test_every_analyzer_reaches_the_model_with_its_headline_counts(self):
         self.write("summary/flap-summary.json", {

@@ -1642,6 +1642,123 @@ def _bgp_state_established(value):
 
 # ======================== CONTEXT BUILDER ========================
 
+# The log samples of the summary: at most this many lines, a message that
+# more devices than this logged on one line, and of a message that few
+# devices logged this many lines for each of them.
+LOG_SAMPLE_MAX_LINES = 15
+LOG_SAMPLE_NAMED_DEVICES = 3
+LOG_SAMPLE_LINES_PER_DEVICE = 3
+# How many devices a line that stands for several of them names.
+LOG_SAMPLE_LISTED_NAMES = 8
+# The analyzer cuts a line at 200 characters, its clock and the name of its
+# device included, so the end of one message differs from device to device:
+# its start decides.
+LOG_SAMPLE_KEY_CHARS = 100
+
+_LOG_SAMPLE_LEVEL_RE = re.compile(r'\[(CRITICAL|ERROR)\]\s*')
+# The clock a line starts with, and the device name syslog puts after it.
+_LOG_SAMPLE_CLOCK_RE = re.compile(
+    r'(?:[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?'
+    r'|\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}\S*)\s+'
+    r'(?:[A-Za-z0-9][A-Za-z0-9_.-]*\s+)?'
+)
+# What differs between two lines of one message: a process id, a MAC address,
+# an identifier in hex, and any number (a thread, a counter, an address).
+_LOG_SAMPLE_VOLATILE_RE = re.compile(
+    r'\[\d+\]'
+    r'|\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b'
+    r'|\b0x[0-9a-f]+\b'
+    r'|\b(?=[0-9a-f]*\d)[0-9a-f]{8,}\b'
+    r'|\d+',
+    re.IGNORECASE,
+)
+
+
+def _log_message_key(message):
+    """(level, words) of a log line: the same for one message whichever device
+    logged it and whenever."""
+    level = ''
+    match = _LOG_SAMPLE_LEVEL_RE.match(message)
+    if match:
+        level = match.group(1)
+        message = message[match.end():]
+    clock = _LOG_SAMPLE_CLOCK_RE.match(message)
+    if clock:
+        message = message[clock.end():]
+    words = ' '.join(_LOG_SAMPLE_VOLATILE_RE.sub('#', message).split())
+    return level, words[:LOG_SAMPLE_KEY_CHARS]
+
+
+def _log_sample_lines(recent, counts_by_device, total_devices=0):
+    """The lines of the LOG SAMPLES block. A message that many devices logged
+    is one line that says how many, with one of its lines as the example: five
+    devices picked by their error count showed a fabric-wide message as the
+    trouble of five devices, and of another five at the next run. A message of few
+    devices keeps a line for each. Critical messages come first, then the
+    messages of the most devices, then those of the worst devices."""
+    counts_by_device = counts_by_device if isinstance(counts_by_device, dict) else {}
+
+    def weight(dev):
+        counts = counts_by_device.get(dev)
+        counts = counts if isinstance(counts, dict) else {}
+        return (-_nonnegative_int(counts.get('critical')),
+                -_nonnegative_int(counts.get('error')), dev)
+
+    messages = {}
+    for dev, lines in recent.items():
+        if not isinstance(dev, str) or not isinstance(lines, list):
+            continue
+        for line in lines:
+            if not isinstance(line, str):
+                continue
+            of_device = messages.setdefault(_log_message_key(line), {}).setdefault(dev, [])
+            if line in of_device:
+                of_device.remove(line)
+            of_device.append(line)
+
+    def order(item):
+        (level, words), by_device = item
+        return (0 if level == 'CRITICAL' else 1, -len(by_device),
+                min(weight(dev) for dev in by_device), words)
+
+    total = max(_nonnegative_int(total_devices), len(counts_by_device),
+                len({dev for by_device in messages.values() for dev in by_device}))
+    out = []
+    left_out = []
+    for _key, by_device in sorted(messages.items(), key=order):
+        if len(out) >= LOG_SAMPLE_MAX_LINES:
+            left_out.append(by_device)
+            continue
+        if len(by_device) > LOG_SAMPLE_NAMED_DEVICES:
+            names = sorted(by_device)
+            if len(names) >= total:
+                where = f"all {len(names)} devices"
+            else:
+                listed = ', '.join(names[:LOG_SAMPLE_LISTED_NAMES])
+                if len(names) > LOG_SAMPLE_LISTED_NAMES:
+                    listed += ', …'
+                where = f"{len(names)} of {total} devices ({listed})"
+            of_first = by_device[names[0]]
+            block = [
+                f"  {where}, e.g. {names[0]} ({len(of_first)} of its newest lines): "
+                f"{of_first[-1]}"
+            ]
+        else:
+            block = [
+                f"  {dev}: {line}"
+                for dev in sorted(by_device, key=weight)
+                for line in by_device[dev][-LOG_SAMPLE_LINES_PER_DEVICE:]
+            ]
+        out.extend(block[:LOG_SAMPLE_MAX_LINES - len(out)])
+    if left_out:
+        devices_left_out = {dev for by_device in left_out for dev in by_device}
+        out.append(
+            f"  ({len(left_out)} more messages of {len(devices_left_out)} devices "
+            "are not shown)"
+        )
+    return out
+
+
 def build_fabric_summary():
     """Build a structured fabric summary from all NFA data sources."""
     summary = []
@@ -1812,23 +1929,14 @@ def build_fabric_summary():
                     summary.append("CRITICAL LOG DEVICES:\n" + "\n".join(crit_devices[:20]))
             
             recent = logs.get('recent_messages', {})
-            if recent:
-                # Worst devices first, and their critical lines before the rest:
-                # an alphabetical cut always showed the same five names.
-                counts_by_device = logs.get('device_counts', {})
-                def log_weight(dev):
-                    counts = counts_by_device.get(dev) if isinstance(counts_by_device, dict) else None
-                    counts = counts if isinstance(counts, dict) else {}
-                    return (-_nonnegative_int(counts.get('critical')),
-                            -_nonnegative_int(counts.get('error')), dev)
-                log_lines = []
-                for dev in sorted(recent.keys(), key=log_weight)[:5]:
-                    messages = [msg for msg in recent[dev] if isinstance(msg, str)]
-                    messages.sort(key=lambda msg: 0 if msg.startswith('[CRITICAL]') else 1)
-                    for msg in messages[:3]:
-                        log_lines.append(f"  {dev}: {msg}")
+            if isinstance(recent, dict) and recent:
+                log_lines = _log_sample_lines(
+                    recent, logs.get('device_counts', {}), logs.get('total_devices'))
                 if log_lines:
-                    summary.append("LOG SAMPLES (5 devices with the most critical logs, use Attach Logs button for full detail):\n" + "\n".join(log_lines))
+                    summary.append(
+                        "LOG SAMPLES (the newest critical and error lines of every device; "
+                        "a message that several devices logged is one line, "
+                        "use Attach Logs button for full detail):\n" + "\n".join(log_lines))
     except Exception:
         pass
     

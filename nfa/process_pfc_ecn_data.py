@@ -1326,7 +1326,7 @@ tr.detail-row td{{padding:0;white-space:normal;text-align:left;background:#20202
 <div class="toolbar"><input id="search" type="search" placeholder="Search device, port, or status..." aria-label="Search ports"><select id="statusFilter" aria-label="Filter status"><option value="">All statuses</option><option value="quiet">No ECN/PFC activity</option><option value="ecn">ECN marking</option><option value="pfc">PFC activity</option><option value="combined">ECN + PFC</option><option value="loss">Discards</option><option value="missing">Data missing</option><option value="first_sample">Baseline set</option><option value="counter_reset">Counter reset</option><option value="collection_error">Collection failed</option></select></div>
 <div id="summary-filter-info" class="filter-info" hidden><span id="summary-filter-text"></span><button id="clear-summary-filter" type="button">Clear card filter</button></div>
 <div id="hydration-progress" class="filter-info" hidden><span id="hydration-progress-text"></span></div>
-<div class="table-wrap"><table id="ports"><thead><tr>
+<div class="table-wrap"><table id="ports" data-row-window="port-row"><thead><tr>
 <th class="sortable" data-type="string" aria-sort="none" title="Switch hostname">Device <span class="sort-arrow">▲▼</span></th>
 <th class="sortable" data-type="string" aria-sort="none" title="Physical switch interface">Port <span class="sort-arrow">▲▼</span></th>
 <th class="sortable" data-type="string" aria-sort="none" title="Highest-priority signal in this sample window">Status <span class="sort-arrow">▲▼</span></th>
@@ -1549,23 +1549,29 @@ tr.detail-row td{{padding:0;white-space:normal;text-align:left;background:#20202
     }});
   }});
   let rowsAppendedSinceSort = false;
+  // One collator for every comparison: localeCompare with options builds a
+  // new one on each call.
+  const sortCollator = new Intl.Collator(undefined, {{numeric: true, sensitivity: 'base'}});
   function sortRows(index, dir) {{
     const numeric = headers[index].dataset.type === 'number';
     rowsAppendedSinceSort = false;
     removeDetailRows();
-    const sorted = dataRows().sort((a, b) => {{
-      let first = a.cells[index].dataset.sort ?? '';
-      let second = b.cells[index].dataset.sort ?? '';
-      if (first === '' && second === '') return 0;
-      if (first === '') return 1;
-      if (second === '') return -1;
-      if (numeric) return (Number(first) - Number(second)) * dir;
-      return first.localeCompare(second, undefined, {{numeric: true, sensitivity: 'base'}}) * dir;
+    // The key of a row is read once, not in every comparison.
+    const keyed = dataRows().map(row => {{
+      const key = row.cells[index].dataset.sort ?? '';
+      return {{row, key, number: numeric && key !== '' ? Number(key) : 0}};
+    }});
+    keyed.sort((a, b) => {{
+      if (a.key === '' && b.key === '') return 0;
+      if (a.key === '') return 1;
+      if (b.key === '') return -1;
+      if (numeric) return (a.number - b.number) * dir;
+      return sortCollator.compare(a.key, b.key) * dir;
     }});
     // One fragment = one mutation and one reflow instead of a re-append (and
     // style invalidation) per row — the difference is seconds at 60k rows.
     const fragment = document.createDocumentFragment();
-    sorted.forEach(row => fragment.appendChild(row));
+    keyed.forEach(entry => fragment.appendChild(entry.row));
     body.appendChild(fragment);
   }}
 
@@ -1880,6 +1886,7 @@ async function runAnalysis() {{
 </script>
 <script src="/p2p-alias.js"></script>
 <script src="/css/table-filter.js?v=20260821-tf-6"></script>
+<script src="/css/row-window.js?v=20261205-rw-1"></script>
 <script src="/css/analysis-guard.js?v=20260731-analysis-3"></script>
 </body></html>'''
 

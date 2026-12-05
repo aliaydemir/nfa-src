@@ -2014,7 +2014,7 @@ class BERAnalyzer:
                 <button onclick="clearFilter()">Show All</button>
             </div>
             <div id="hydration-progress" class="filter-info" style="display:none"><span id="hydration-progress-text"></span></div>
-            <table class="ber-table" id="ber-table">
+            <table class="ber-table" id="ber-table" data-row-window="ber-row">
                 <thead>
                     <tr>
                         <th class="sortable" data-column="0" data-type="string">Device <span class="sort-arrow"></span></th>
@@ -2727,6 +2727,10 @@ class BERAnalyzer:
             });
         }
         
+        // One collator for every comparison: localeCompare with options
+        // builds a new one on each call.
+        const sortCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
         function sortBERTable(columnIndex, direction, type) {
             const table = document.getElementById('ber-table');
             const tbody = table.querySelector('tbody');
@@ -2743,15 +2747,26 @@ class BERAnalyzer:
                 return cell.dataset.sort !== undefined ? cell.dataset.sort : cell.textContent.trim();
             };
 
-            rows.sort((a, b) => {
-                let aVal = (a.cells[columnIndex]?.textContent || '').trim();
-                let bVal = (b.cells[columnIndex]?.textContent || '').trim();
-
+            // What a comparison needs of a row is read once, not in every
+            // comparison.
+            const keyed = rows.map(row => {
+                const cell = row.cells[columnIndex];
+                let text = (cell?.textContent || '').trim();
                 // Extract actual text for status columns (remove HTML)
                 if (type === 'ber-status') {
-                    aVal = a.cells[columnIndex]?.querySelector('span')?.textContent || aVal;
-                    bVal = b.cells[columnIndex]?.querySelector('span')?.textContent || bVal;
+                    text = cell?.querySelector('span')?.textContent || text;
                 }
+                return {
+                    row, text,
+                    raw: cell?.dataset.sort,
+                    number: type === 'number'
+                        ? parseFloat(String(sortRaw(row)).replace(/,/g, '')) : NaN
+                };
+            });
+
+            keyed.sort((a, b) => {
+                const aVal = a.text;
+                const bVal = b.text;
 
                 let result = 0;
 
@@ -2766,8 +2781,8 @@ class BERAnalyzer:
                         result = compareBERValue(aVal, bVal);
                         break;
                     case 'number': {
-                        const numA = parseFloat(String(sortRaw(a)).replace(/,/g, ''));
-                        const numB = parseFloat(String(sortRaw(b)).replace(/,/g, ''));
+                        const numA = a.number;
+                        const numB = b.number;
                         if (isNaN(numA) && isNaN(numB)) result = 0;
                         else if (isNaN(numA)) result = 1;
                         else if (isNaN(numB)) result = -1;
@@ -2775,8 +2790,8 @@ class BERAnalyzer:
                         break;
                     }
                     case 'time': {
-                        const rawA = a.cells[columnIndex]?.dataset.sort;
-                        const rawB = b.cells[columnIndex]?.dataset.sort;
+                        const rawA = a.raw;
+                        const rawB = b.raw;
                         if (rawA !== undefined && rawB !== undefined) {
                             result = parseFloat(rawA) - parseFloat(rawB);
                         } else {
@@ -2786,15 +2801,18 @@ class BERAnalyzer:
                     }
                     case 'string':
                     default:
-                        result = aVal.localeCompare(bVal, undefined, { numeric: true, sensitivity: 'base' });
+                        result = sortCollator.compare(aVal, bVal);
                         break;
                 }
 
                 return direction === 'desc' ? -result : result;
             });
 
-            // Re-append in sorted order (appendChild moves the existing nodes).
-            rows.forEach(row => tbody.appendChild(row));
+            // Re-append in sorted order, as one fragment: one mutation
+            // instead of one per row.
+            const fragment = document.createDocumentFragment();
+            keyed.forEach(entry => fragment.appendChild(entry.row));
+            tbody.appendChild(fragment);
             rowsAppendedSinceSort = false;
         }
         
@@ -3132,6 +3150,7 @@ class BERAnalyzer:
     </script>
     <script src="/p2p-alias.js"></script>
     <script src="/css/table-filter.js?v=20260821-tf-6"></script>
+    <script src="/css/row-window.js?v=20261205-rw-1"></script>
     <script src="/css/analysis-guard.js?v=20260731-analysis-3"></script>
 </body>
 </html>"""

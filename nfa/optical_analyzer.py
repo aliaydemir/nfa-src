@@ -3273,7 +3273,7 @@ class OpticalAnalyzer:
                 <button onclick="clearFilter()">Show All</button>
             </div>
             <div id="hydration-progress" class="filter-info" style="display:none"><span id="hydration-progress-text"></span></div>
-            <table class="optical-table" id="optical-table">
+            <table class="optical-table" id="optical-table" data-row-window="detail-parent">
                 <thead>
                 <tr>
                     <th class="sortable" data-column="0" data-type="string">Device <span class="sort-arrow"></span></th>
@@ -3988,6 +3988,10 @@ class OpticalAnalyzer:
             });
         }
 
+        // One collator for every comparison: localeCompare with options
+        // builds a new one on each call.
+        const sortCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
         function sortOpticalTable(columnIndex, direction, type) {
             const table = document.getElementById('optical-table');
             const tbody = table.querySelector('tbody');
@@ -3996,15 +4000,20 @@ class OpticalAnalyzer:
                 row => !row.classList.contains('empty-row')
             );
 
-            rows.sort((a, b) => {
-                let aVal = a.cells[columnIndex].textContent.trim();
-                let bVal = b.cells[columnIndex].textContent.trim();
-
+            // The text of a row is read once, not in every comparison.
+            const keyed = rows.map(row => {
+                const cell = row.cells[columnIndex];
+                let text = cell.textContent.trim();
                 // Extract actual text for health columns (remove HTML)
                 if (type === 'optical-health') {
-                    aVal = a.cells[columnIndex].querySelector('span')?.textContent || aVal;
-                    bVal = b.cells[columnIndex].querySelector('span')?.textContent || bVal;
+                    text = cell.querySelector('span')?.textContent || text;
                 }
+                return { row, text };
+            });
+
+            keyed.sort((a, b) => {
+                const aVal = a.text;
+                const bVal = b.text;
 
                 let result = 0;
 
@@ -4023,16 +4032,19 @@ class OpticalAnalyzer:
                         break;
                     case 'string':
                     default:
-                        result = aVal.localeCompare(bVal, undefined, { numeric: true, sensitivity: 'base' });
+                        result = sortCollator.compare(aVal, bVal);
                         break;
                 }
 
                 return direction === 'desc' ? -result : result;
             });
 
-            // Clear tbody and add sorted rows back
+            // Clear tbody and add sorted rows back, as one fragment: one
+            // mutation instead of one per row.
             tbody.innerHTML = '';
-            rows.forEach(row => tbody.appendChild(row));
+            const fragment = document.createDocumentFragment();
+            keyed.forEach(entry => fragment.appendChild(entry.row));
+            tbody.appendChild(fragment);
             rowsAppendedSinceSort = false;
         }
 
@@ -4299,6 +4311,7 @@ class OpticalAnalyzer:
     </script>
     <script src="/p2p-alias.js"></script>
     <script src="/css/table-filter.js?v=20260821-tf-6"></script>
+    <script src="/css/row-window.js?v=20261205-rw-1"></script>
     <script src="/css/analysis-guard.js?v=20260731-analysis-3"></script>
 </body>
 </html>"""

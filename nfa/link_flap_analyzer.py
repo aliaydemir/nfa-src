@@ -1083,7 +1083,7 @@ class LinkFlapAnalyzer:
                 <button onclick="clearFilter()">Show All</button>
             </div>
             <div id="hydration-progress" class="filter-info" style="display:none"><span id="hydration-progress-text"></span></div>
-            <table class="flap-table" id="flap-table">
+            <table class="flap-table" id="flap-table" data-row-window="flap-row">
                 <thead>
                 <tr>
                     <th class="sortable" data-column="0" data-type="string">Device <span class="sort-arrow"></span></th>
@@ -1690,6 +1690,10 @@ class LinkFlapAnalyzer:
             });
         }
         
+        // One collator for every comparison: localeCompare with options
+        // builds a new one on each call.
+        const sortCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
         function sortFlapTable(columnIndex, direction, type) {
             const table = document.getElementById('flap-table');
             const tbody = table.querySelector('tbody');
@@ -1698,15 +1702,24 @@ class LinkFlapAnalyzer:
             removeFlapDetailRows();
             const rows = Array.from(tbody.querySelectorAll('tr.flap-row'));
 
-            rows.sort((a, b) => {
-                let aVal = a.cells[columnIndex].textContent.trim();
-                let bVal = b.cells[columnIndex].textContent.trim();
-
+            // What a comparison needs of a row is read once, not in every
+            // comparison.
+            const keyed = rows.map(row => {
+                const cell = row.cells[columnIndex];
+                let text = cell.textContent.trim();
                 // Extract actual text for status columns (remove HTML)
                 if (type === 'flap-status') {
-                    aVal = a.cells[columnIndex].querySelector('span')?.textContent || aVal;
-                    bVal = b.cells[columnIndex].querySelector('span')?.textContent || bVal;
+                    text = cell.querySelector('span')?.textContent || text;
                 }
+                return {
+                    row, text,
+                    number: type === 'number' ? flapCellNumber(row, columnIndex) : 0
+                };
+            });
+
+            keyed.sort((a, b) => {
+                const aVal = a.text;
+                const bVal = b.text;
 
                 let result = 0;
 
@@ -1714,7 +1727,7 @@ class LinkFlapAnalyzer:
                     case 'number':
                         // Sort on the numeric data-value (em-dash cells expose 0)
                         // instead of scraping the rendered "—" glyph.
-                        result = flapCellNumber(a, columnIndex) - flapCellNumber(b, columnIndex);
+                        result = a.number - b.number;
                         break;
                     case 'port':
                         result = comparePort(aVal, bVal);
@@ -1724,15 +1737,18 @@ class LinkFlapAnalyzer:
                         break;
                     case 'string':
                     default:
-                        result = aVal.localeCompare(bVal, undefined, { numeric: true, sensitivity: 'base' });
+                        result = sortCollator.compare(aVal, bVal);
                         break;
                 }
 
                 return direction === 'desc' ? -result : result;
             });
 
-            // Re-append only the sorted data rows (detail rows already removed).
-            rows.forEach(row => tbody.appendChild(row));
+            // Re-append only the sorted data rows (detail rows already
+            // removed), as one fragment: one mutation instead of one per row.
+            const fragment = document.createDocumentFragment();
+            keyed.forEach(entry => fragment.appendChild(entry.row));
+            tbody.appendChild(fragment);
             rowsAppendedSinceSort = false;
         }
 
@@ -1995,6 +2011,7 @@ class LinkFlapAnalyzer:
     </script>
     <script src="/p2p-alias.js"></script>
     <script src="/css/table-filter.js?v=20260821-tf-6"></script>
+    <script src="/css/row-window.js?v=20261205-rw-1"></script>
     <script src="/css/analysis-guard.js?v=20260731-analysis-3"></script>
 </body>
 </html>"""

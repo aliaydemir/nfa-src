@@ -6880,13 +6880,22 @@ if [ -d /etc/rsyslog.d ]; then
     sudo touch /var/log/nfa/dhcpd.log 2>/dev/null || true
     sudo chown syslog:www-data /var/log/nfa/dhcpd.log 2>/dev/null || sudo chown root:www-data /var/log/nfa/dhcpd.log 2>/dev/null || true
     sudo chmod 640 /var/log/nfa/dhcpd.log 2>/dev/null || true
+    _dhcp_route_before=$(sudo cat /etc/rsyslog.d/10-nfa-dhcp.conf 2>/dev/null || true)
     sudo tee /etc/rsyslog.d/10-nfa-dhcp.conf > /dev/null <<'RSYSLOG_DHCP'
 # NFA: send ISC dhcpd messages to a file the web UI (www-data) can tail.
 if $programname == 'dhcpd' then {
     action(type="omfile" file="/var/log/nfa/dhcpd.log" fileGroup="www-data" fileCreateMode="0640")
 }
 RSYSLOG_DHCP
-    sudo systemctl restart rsyslog 2>/dev/null || sudo service rsyslog restart 2>/dev/null || true
+    _dhcp_route_after=$(sudo cat /etc/rsyslog.d/10-nfa-dhcp.conf 2>/dev/null || true)
+    # A restart closes the connection of every device that forwards its syslog
+    # to this host, and each of them logs that as an error. rsyslog is
+    # restarted only when the route is new or changed, or it is not running.
+    if [ "$_dhcp_route_before" != "$_dhcp_route_after" ] \
+        || ! sudo systemctl is-active --quiet rsyslog 2>/dev/null; then
+        sudo systemctl restart rsyslog 2>/dev/null || sudo service rsyslog restart 2>/dev/null || true
+    fi
+    unset _dhcp_route_before _dhcp_route_after
     echo "  DHCP logs → /var/log/nfa/dhcpd.log (rsyslog)"
     # rsyslog only ever appends to that file. Rotate it weekly, or sooner once
     # it passes 50M. The file logrotate creates in its place gets the owner

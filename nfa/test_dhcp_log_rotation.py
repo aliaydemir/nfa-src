@@ -7,10 +7,13 @@ is redirected into the same file, and the image has neither rsyslog nor
 logrotate.
 
 Native: the installer block that writes the rsyslog route now also writes
-/etc/logrotate.d/nfa, and uninstall.sh removes it. The block and the removal
-loop are cut out of the two scripts and run with a stand-in sudo that keeps
-every path inside a temporary directory; chown and stat are stand-ins as well,
-so the owners "syslog" and "root" need not exist here.
+/etc/logrotate.d/nfa, and uninstall.sh removes it. The block restarts rsyslog
+only when the route is new or changed, or rsyslog is not running: every update
+used to restart it, which closed the syslog connection of every device that
+forwards to the host, and each of them logged that as an error. The block and
+the removal loop are cut out of the two scripts and run with a stand-in sudo
+that keeps every path inside a temporary directory; chown and stat are
+stand-ins as well, so the owners "syslog" and "root" need not exist here.
 
 Container: docker-entrypoint.sh renders /usr/local/libexec/nfa-dhcp-log-trim
 and adds a daily root line for it to /etc/cron.d/nfa. The helper is rendered
@@ -69,7 +72,8 @@ def installer_block() -> str:
             here_document = line.rsplit("<<", 1)[1].strip("'")
         stripped = line.strip()
         if ("/etc/" in stripped or "/var/" in stripped) and not stripped.startswith(
-            ("sudo ", "echo ", "#", "_dhcp_log_owner=$(sudo ")
+            ("sudo ", "echo ", "#", "_dhcp_log_owner=$(sudo ",
+             "_dhcp_route_before=$(sudo ", "_dhcp_route_after=$(sudo ")
         ) and "$FAKE_ROOT" not in stripped:
             raise AssertionError(f"the block touches a system path directly: {line}")
     return block
@@ -78,6 +82,7 @@ def installer_block() -> str:
 # Paths under /etc and /var are moved below $FAKE_ROOT. Nobody is root here,
 # so chown only notes the owner it was asked for beside the file, and fails
 # for an account named in $MISSING_ACCOUNTS; stat -c %U reads that note.
+# systemctl is-active answers from $RSYSLOG_STATE.
 SUDO_STAND_IN = r"""
 sudo() {
     printf '%s\n' "$*" >> "$SUDO_LOG"
@@ -91,7 +96,7 @@ sudo() {
         esac
     done
     case "$command" in
-        touch|tee|chmod) "$command" "${arguments[@]}" ;;
+        touch|tee|chmod|cat) "$command" "${arguments[@]}" ;;
         chown)
             owner="${arguments[0]%%:*}"
             case " $MISSING_ACCOUNTS " in
@@ -104,7 +109,8 @@ sudo() {
             [ "${arguments[0]} ${arguments[1]} ${arguments[2]}" = "-c %U --" ] || return 2
             cat "${arguments[3]}.owner"
             ;;
-        systemctl|service) return 0 ;;
+        systemctl) [ "${arguments[0]}" != is-active ] || [ "$RSYSLOG_STATE" = active ] ;;
+        service) return 0 ;;
         *) echo "unexpected sudo: $command" >&2; return 97 ;;
     esac
 }
@@ -128,9 +134,10 @@ class NativeHost:
     def path(self, system_path: str) -> Path:
         return self.root / system_path.lstrip("/")
 
-    def install(self, missing_accounts: str = "") -> subprocess.CompletedProcess:
+    def install(self, missing_accounts: str = "",
+                rsyslog_state: str = "active") -> subprocess.CompletedProcess:
         env = dict(os.environ, FAKE_ROOT=str(self.root), SUDO_LOG=str(self.sudo_log),
-                   MISSING_ACCOUNTS=missing_accounts)
+                   MISSING_ACCOUNTS=missing_accounts, RSYSLOG_STATE=rsyslog_state)
         # install.sh runs under `set -e`.
         return subprocess.run(
             [BASH, "-c", SUDO_STAND_IN + "set -e\n" + installer_block()],
@@ -230,6 +237,54 @@ class InstallerLogrotateRuleTests(unittest.TestCase):
         section = INSTALL[start:end]
         self.assertIn("sudo tee /etc/logrotate.d/nfa", section)
         self.assertNotIn("INSTALL_MODE", section)
+
+
+class InstallerRsyslogRestartTests(unittest.TestCase):
+    RESTARTS = ("systemctl restart rsyslog", "service rsyslog restart")
+
+    def setUp(self):
+        self.host = NativeHost(self)
+
+    def restarts_of_an_install(self, **arguments) -> list[str]:
+        if self.host.sudo_log.exists():
+            self.host.sudo_log.unlink()
+        result = self.host.install(**arguments)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return [call for call in self.host.sudo_calls() if call in self.RESTARTS]
+
+    def route(self) -> str:
+        return self.host.path(ROUTE).read_text(encoding="utf-8")
+
+    def test_a_first_install_restarts_rsyslog_once(self):
+        self.assertEqual(self.restarts_of_an_install(), ["systemctl restart rsyslog"])
+        self.assertIn('if $programname == \'dhcpd\' then {', self.route())
+
+    def test_an_update_that_leaves_the_route_as_it_is_does_not_restart_rsyslog(self):
+        self.restarts_of_an_install()
+        route = self.route()
+        self.assertEqual(self.restarts_of_an_install(), [])
+        self.assertEqual(self.route(), route)
+        self.assertIn("systemctl is-active --quiet rsyslog", self.host.sudo_calls())
+
+    def test_a_route_that_differs_is_written_again_and_rsyslog_restarted(self):
+        self.restarts_of_an_install()
+        route = self.route()
+        self.host.path(ROUTE).write_text(
+            route.replace("dhcpd.log", "another.log"), encoding="utf-8")
+        self.assertEqual(self.restarts_of_an_install(), ["systemctl restart rsyslog"])
+        self.assertEqual(self.route(), route)
+
+    def test_a_route_that_was_removed_is_written_again_and_rsyslog_restarted(self):
+        self.restarts_of_an_install()
+        route = self.route()
+        self.host.path(ROUTE).unlink()
+        self.assertEqual(self.restarts_of_an_install(), ["systemctl restart rsyslog"])
+        self.assertEqual(self.route(), route)
+
+    def test_rsyslog_that_is_not_running_is_started_though_the_route_is_the_same(self):
+        self.restarts_of_an_install()
+        self.assertEqual(self.restarts_of_an_install(rsyslog_state="inactive"),
+                         ["systemctl restart rsyslog"])
 
 
 class PostrotateTests(unittest.TestCase):

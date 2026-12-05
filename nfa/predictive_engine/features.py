@@ -332,6 +332,26 @@ DAILY_SLOPE_MIN_SPAN_SECONDS = 2 * 3600.0
 BIAS_SLOPE_MIN_STANDARD_ERRORS = 3.0
 BIAS_READING_SCATTER_FRACTION = 0.005
 
+# An RX power slope counts when it is this many standard errors of its own
+# fit from zero, with the readings taken to scatter by at least this many dB.
+# On a fabric with real transceivers RX readings scattered about their line
+# by a median 0.007 dB (0.044 dB at the 99.9th percentile), and six of the
+# ten findings that cited a falling RX power had moved less than 0.2 dB all
+# day: a step or two of the reading, read as a decay per day.
+RX_SLOPE_MIN_STANDARD_ERRORS = 3.0
+RX_READING_MIN_SCATTER_DB = 0.05
+
+
+def link_was_down(sample: PhysicalPortSample) -> bool:
+    """Whether a sample was taken while the port's link was down.
+
+    Its receiver then reads the dark floor (-40 dBm) and its counters no
+    errors: not a reading of a working link, so not a point of a trend. A
+    port that came up during the day otherwise climbed tens of dB of RX
+    power and decades of BER a day.
+    """
+    return sample.health_status == "down" or str(sample.link_state or "").strip().lower() == "down"
+
 
 def windowed_slopes(
     timestamps: Sequence[float],
@@ -340,6 +360,7 @@ def windowed_slopes(
     unit_seconds: float = 86400.0,
     min_standard_errors: float = 0.0,
     scatter_fraction: float = 0.0,
+    min_scatter: float = 0.0,
 ) -> tuple[float, float, float, float]:
     """Return ``(short_slope, medium_slope, long_slope, acceleration)``.
 
@@ -353,8 +374,8 @@ def windowed_slopes(
 
     With ``min_standard_errors`` a slope of a window is ``0.0`` unless it is
     that many standard errors of its fit from zero; the samples of the window
-    are taken to scatter by at least ``scatter_fraction`` of their median.
-    The acceleration is not held to this.
+    are taken to scatter by at least ``min_scatter``, or ``scatter_fraction``
+    of their median when that is more. The acceleration is not held to this.
     """
     pairs = [
         (float(t), float(v))
@@ -393,7 +414,7 @@ def windowed_slopes(
                 times,
                 readings,
                 unit_seconds=unit_seconds,
-                min_scatter=scatter_fraction * abs(statistics.median(readings)),
+                min_scatter=max(min_scatter, scatter_fraction * abs(statistics.median(readings))),
             )
             if abs(slope) < min_standard_errors * error:
                 return 0.0
@@ -1942,17 +1963,24 @@ class FeatureExtractor:
                 or empty_phys
             )
 
-            rx_pts = [(s.timestamp, s.rx_power_dbm) for s in series if s.rx_power_dbm is not None]
-            bias_pts = [(s.timestamp, s.bias_current_ma) for s in series if s.bias_current_ma is not None]
+            # The RX, bias and BER trends are read from the samples of a
+            # working link only; the module temperature is real either way.
+            lit = [s for s in series if not link_was_down(s)]
+            rx_pts = [(s.timestamp, s.rx_power_dbm) for s in lit if s.rx_power_dbm is not None]
+            bias_pts = [(s.timestamp, s.bias_current_ma) for s in lit if s.bias_current_ma is not None]
             temp_pts = [(s.timestamp, s.temperature_c) for s in series if s.temperature_c is not None]
             ber_pts = [
                 (s.timestamp, safe_log10_ber(s.raw_ber if s.raw_ber is not None else s.effective_ber))
-                for s in series
+                for s in lit
                 if s.raw_ber is not None or s.effective_ber is not None
             ]
 
             rx_short, rx_med, rx_long, rx_accel = windowed_slopes(
-                [p[0] for p in rx_pts], [p[1] for p in rx_pts], unit_seconds=86400.0
+                [p[0] for p in rx_pts],
+                [p[1] for p in rx_pts],
+                unit_seconds=86400.0,
+                min_standard_errors=RX_SLOPE_MIN_STANDARD_ERRORS,
+                min_scatter=RX_READING_MIN_SCATTER_DB,
             )
             rx_slope_24h = rx_med if abs(rx_med) >= abs(rx_short) * 0.5 else rx_short
 

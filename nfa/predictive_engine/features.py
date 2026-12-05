@@ -282,6 +282,10 @@ def linear_slope(timestamps: Sequence[float], values: Sequence[float], *, unit_s
     return num / den
 
 
+# The least time the samples behind a per-day slope have to span.
+DAILY_SLOPE_MIN_SPAN_SECONDS = 2 * 3600.0
+
+
 def windowed_slopes(
     timestamps: Sequence[float],
     values: Sequence[float],
@@ -294,6 +298,9 @@ def windowed_slopes(
     - ``medium``: last 24 hours (or full series)
     - ``long``: last 72 hours (or full series)
     - ``acceleration``: ``recent_half_slope - earlier_half_slope``
+
+    A per-day slope whose samples span less than
+    ``DAILY_SLOPE_MIN_SPAN_SECONDS`` is ``0.0``.
     """
     pairs = [
         (float(t), float(v))
@@ -305,18 +312,28 @@ def windowed_slopes(
     pairs.sort(key=lambda p: p[0])
     t_end = pairs[-1][0]
 
-    def _slice_slope(window_sec: float, min_pts: int = 2, min_span_sec: float = 0.0) -> float:
+    # A slope per day (86400s) needs samples at least two hours apart. Two
+    # collections ten minutes apart multiply one 0.01 dB step of a
+    # transceiver's reading by 135: every port whose reading moved one step
+    # down then showed a decay of 1.35 dB a day. Samples that span less are
+    # no slope, in every window, whether a deployment is new or a gap in the
+    # history left only its newest samples.
+    min_span = DAILY_SLOPE_MIN_SPAN_SECONDS if unit_seconds >= 86400.0 else 0.0
+
+    def _spans_enough(sub: Sequence[tuple[float, float]]) -> bool:
+        return min_span <= 0.0 or (len(sub) >= 2 and (sub[-1][0] - sub[0][0]) >= min_span)
+
+    def _slice_slope(window_sec: float, min_pts: int = 2) -> float:
         sub = [p for p in pairs if t_end - p[0] <= window_sec]
-        if len(sub) < min_pts or (min_span_sec > 0.0 and sub and (sub[-1][0] - sub[0][0]) < min_span_sec):
+        if len(sub) < min_pts or not _spans_enough(sub):
             sub = [p for p in pairs if t_end - p[0] <= max(window_sec, 24 * 3600.0)]
             if len(sub) < min_pts:
                 sub = pairs[-min(len(pairs), max(min_pts, 3)) :]
+        if not _spans_enough(sub):
+            return 0.0
         return linear_slope([p[0] for p in sub], [p[1] for p in sub], unit_seconds=unit_seconds)
 
-    # Require >=2h span when extrapolating daily (86400s) short slopes so post-gap 0.02 dB ADC ticks
-    # over a 45-minute window aren't amplified 30x into phantom daily decay slopes.
-    short_min_span = 2 * 3600.0 if unit_seconds >= 86400.0 else 0.0
-    short_s = _slice_slope(6 * 3600.0, min_pts=2, min_span_sec=short_min_span)
+    short_s = _slice_slope(6 * 3600.0, min_pts=2)
     med_s = _slice_slope(24 * 3600.0, min_pts=2)
     long_s = _slice_slope(72 * 3600.0, min_pts=2)
 
@@ -325,9 +342,10 @@ def windowed_slopes(
         mid = len(pairs) // 2
         early = pairs[: mid + 1]
         late = pairs[mid:]
-        s_early = linear_slope([p[0] for p in early], [p[1] for p in early], unit_seconds=unit_seconds)
-        s_late = linear_slope([p[0] for p in late], [p[1] for p in late], unit_seconds=unit_seconds)
-        accel = s_late - s_early
+        if _spans_enough(early) and _spans_enough(late):
+            s_early = linear_slope([p[0] for p in early], [p[1] for p in early], unit_seconds=unit_seconds)
+            s_late = linear_slope([p[0] for p in late], [p[1] for p in late], unit_seconds=unit_seconds)
+            accel = s_late - s_early
     return short_s, med_s, long_s, accel
 
 

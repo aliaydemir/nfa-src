@@ -143,7 +143,7 @@ class PredictedSeverityTests(unittest.TestCase):
             self.assert_no_slope_finding(signal)
 
     def test_a_decay_measured_over_three_hours_is_still_predicted(self):
-        signals = self.signals(3 * 3600.0, 0.50, 6.0, moved_ports={1})
+        signals = self.signals(3 * 3600.0, 0.50, 12.0, moved_ports={1})
         decaying = signals["swp1s0"]
         self.assertEqual(decaying.severity, "CRITICAL", decaying.top_reasons)
         self.assertIn("optical RX power sloping down (-4.00 dB/24h)", decaying.top_reasons)

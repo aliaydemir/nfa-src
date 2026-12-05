@@ -282,8 +282,55 @@ def linear_slope(timestamps: Sequence[float], values: Sequence[float], *, unit_s
     return num / den
 
 
+def slope_standard_error(
+    timestamps: Sequence[float],
+    values: Sequence[float],
+    *,
+    unit_seconds: float = 86400.0,
+    min_scatter: float = 0.0,
+) -> float:
+    """Standard error of the least-squares slope, in value-change per ``unit_seconds``.
+
+    The scatter of the values about the fitted line is taken to be at least
+    ``min_scatter``. Two samples leave no scatter to measure: for them it is
+    ``min_scatter`` alone.
+    """
+    pairs = [
+        (float(t), float(v))
+        for t, v in zip(timestamps, values)
+        if t is not None and v is not None and math.isfinite(t) and math.isfinite(v)
+    ]
+    if len(pairs) < 2:
+        return 0.0
+    pairs.sort(key=lambda p: p[0])
+    t0 = pairs[0][0]
+    xs = [(t - t0) / unit_seconds for t, _ in pairs]
+    ys = [v for _, v in pairs]
+    n = len(xs)
+    mx = sum(xs) / n
+    my = sum(ys) / n
+    den = sum((x - mx) ** 2 for x in xs)
+    if den <= 1e-12:
+        return 0.0
+    slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / den
+    scatter = 0.0
+    if n > 2:
+        residual = sum((y - my - slope * (x - mx)) ** 2 for x, y in zip(xs, ys))
+        scatter = math.sqrt(residual / (n - 2))
+    return max(scatter, min_scatter) / math.sqrt(den)
+
+
 # The least time the samples behind a per-day slope have to span.
 DAILY_SLOPE_MIN_SPAN_SECONDS = 2 * 3600.0
+
+# A laser bias slope counts when it is this many standard errors of its own
+# fit from zero, and the readings are taken to scatter by at least this share
+# of their level. On a fabric with real transceivers the readings of healthy
+# lasers scattered by up to about 0.6% of their level (2 mA at 320 mA) within
+# forty minutes; a slope of more than 1 mA a day was read out of that on
+# 4,479 of 32,726 ports, as often falling as rising.
+BIAS_SLOPE_MIN_STANDARD_ERRORS = 3.0
+BIAS_READING_SCATTER_FRACTION = 0.005
 
 
 def windowed_slopes(
@@ -291,6 +338,8 @@ def windowed_slopes(
     values: Sequence[float],
     *,
     unit_seconds: float = 86400.0,
+    min_standard_errors: float = 0.0,
+    scatter_fraction: float = 0.0,
 ) -> tuple[float, float, float, float]:
     """Return ``(short_slope, medium_slope, long_slope, acceleration)``.
 
@@ -301,6 +350,11 @@ def windowed_slopes(
 
     A per-day slope whose samples span less than
     ``DAILY_SLOPE_MIN_SPAN_SECONDS`` is ``0.0``.
+
+    With ``min_standard_errors`` a slope of a window is ``0.0`` unless it is
+    that many standard errors of its fit from zero; the samples of the window
+    are taken to scatter by at least ``scatter_fraction`` of their median.
+    The acceleration is not held to this.
     """
     pairs = [
         (float(t), float(v))
@@ -331,7 +385,19 @@ def windowed_slopes(
                 sub = pairs[-min(len(pairs), max(min_pts, 3)) :]
         if not _spans_enough(sub):
             return 0.0
-        return linear_slope([p[0] for p in sub], [p[1] for p in sub], unit_seconds=unit_seconds)
+        times = [p[0] for p in sub]
+        readings = [p[1] for p in sub]
+        slope = linear_slope(times, readings, unit_seconds=unit_seconds)
+        if min_standard_errors > 0.0 and slope != 0.0:
+            error = slope_standard_error(
+                times,
+                readings,
+                unit_seconds=unit_seconds,
+                min_scatter=scatter_fraction * abs(statistics.median(readings)),
+            )
+            if abs(slope) < min_standard_errors * error:
+                return 0.0
+        return slope
 
     short_s = _slice_slope(6 * 3600.0, min_pts=2)
     med_s = _slice_slope(24 * 3600.0, min_pts=2)
@@ -1891,7 +1957,11 @@ class FeatureExtractor:
             rx_slope_24h = rx_med if abs(rx_med) >= abs(rx_short) * 0.5 else rx_short
 
             bias_short, bias_med, _, _ = windowed_slopes(
-                [p[0] for p in bias_pts], [p[1] for p in bias_pts], unit_seconds=86400.0
+                [p[0] for p in bias_pts],
+                [p[1] for p in bias_pts],
+                unit_seconds=86400.0,
+                min_standard_errors=BIAS_SLOPE_MIN_STANDARD_ERRORS,
+                scatter_fraction=BIAS_READING_SCATTER_FRACTION,
             )
             bias_slope_24h = max(bias_med, bias_short) if (bias_med > 0 or bias_short > 0) else bias_med
 

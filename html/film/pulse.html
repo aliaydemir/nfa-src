@@ -34,7 +34,8 @@ html,body{margin:0;height:100%;background:#000;color:var(--fg);font-family:var(-
 .s{margin:14px 0 0;font-size:clamp(14px,1.4vw,22px);line-height:1.38;color:#c4cde4;font-weight:420;opacity:0;text-shadow:0 2px 18px rgba(0,0,0,.7)}
 .cue.title .h{font-weight:300;font-size:clamp(14px,1.45vw,24px);letter-spacing:.62em;text-transform:uppercase;padding-left:.62em;color:#e8eeff}
 .cue.title .s{font-size:clamp(13px,1.15vw,18px);color:#a9b8de;margin-top:18px}
-.foot{margin-top:30px;font:500 10px/1 var(--mono);letter-spacing:.24em;text-transform:uppercase;color:#56638a;opacity:0}
+.ver{margin-top:22px;font:600 12px/1 var(--mono);letter-spacing:.3em;color:var(--cyan);opacity:0}
+.foot{margin-top:16px;font:500 10px/1 var(--mono);letter-spacing:.24em;text-transform:uppercase;color:#56638a;opacity:0}
 
 /* labels anchored in 3D */
 .lbl{position:absolute;left:0;top:0;opacity:0;visibility:hidden;will-change:transform,opacity}
@@ -87,6 +88,11 @@ html,body{margin:0;height:100%;background:#000;color:var(--fg);font-family:var(-
 #play[disabled]{opacity:.55;cursor:progress}
 #play[disabled] .ring{animation:none}
 @keyframes beat{0%,46%,100%{transform:scale(1)}10%{transform:scale(1.13)}22%{transform:scale(1)}32%{transform:scale(1.07)}}
+.ii .md{margin-top:14px;min-height:1.5em;font:500 10.5px/1.5 var(--mono);letter-spacing:.2em;text-transform:uppercase;color:#7f8db3}
+.ii .md b{color:var(--cyan);font-weight:600}
+#back{margin:46px 0 0 12px;display:inline-flex;align-items:center;padding:0 24px;height:62px;vertical-align:top;border-radius:999px;border:1px solid rgba(255,255,255,.16);color:#d6def5;text-decoration:none;font:600 14px/1 var(--sans);transition:background .2s,border-color .2s}
+#back:hover{background:rgba(255,255,255,.08);border-color:rgba(69,238,255,.5)}
+#back[hidden]{display:none}
 .ii .keys{margin-top:28px;font:500 10.5px/1.9 var(--mono);letter-spacing:.14em;text-transform:uppercase;color:#6d7aa0}
 .ii .keys b{color:#aab6d8;font-weight:600}
 </style>
@@ -110,7 +116,8 @@ html,body{margin:0;height:100%;background:#000;color:var(--fg);font-family:var(-
   <div class="k">A 3D film &middot; 1:38</div>
   <div class="t">NFA</div>
   <div class="n">Network Fabric Assistant</div>
-  <button id="play" disabled><span class="ring"><svg viewBox="0 0 24 24"><path d="M7 4.5v15l12.5-7.5z"/></svg></span><span id="playTxt">Preparing&hellip;</span></button>
+  <div class="md" id="mode"></div>
+  <button id="play" disabled><span class="ring"><svg viewBox="0 0 24 24"><path d="M7 4.5v15l12.5-7.5z"/></svg></span><span id="playTxt">Preparing&hellip;</span></button><a id="back" href="/" hidden>Back to NFA</a>
   <div class="keys"><b>Space</b> play &middot; <b>&larr; &rarr;</b> seek &middot; <b>M</b> sound &middot; <b>F</b> full screen &middot; <b>Drag</b> look around</div>
 </div></div>
 <noscript><p style="position:fixed;inset:0;display:grid;place-items:center">This film needs JavaScript and WebGL2.</p></noscript>
@@ -189,26 +196,289 @@ function dust(F, R, rMin, rMax, ySq = .55, aMul = 1, c = [0, 0, 0]) {
   }
 }
 
-/* ---------- the fabric of the film: 8 spines, 32 leaves, 12 servers each ---------- */
+/* ---------- the fabric to draw: this NFA's own, or an example ----------
+   What lies between the model markers is plain data work, without the page
+   or WebGL, so that a test can run it alone. It needs TAU, clamp and lerp. */
+// <model>
+// The analyzer layer of the film that each predictive domain belongs to.
+const DOMAIN_LAYER = { optical: 0, ber: 1, prometheus_otel: 1, flap: 2, 'pfc-ecn': 3, bgp: 4, 'evpn-mh': 5, hardware: 6, bmc: 6, system: 6, logs: 7, log: 7, duplicate: 8, 'config-drift': 9, routes: 10, 'fabric-check': 11 };
+const natCmp = (a, b) => String(a).localeCompare(String(b), 'en', { numeric: true, sensitivity: 'base' });
+function hashStr(s) { let h = 2166136261; s = String(s); for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
 const fr = a => ({ t: [-Math.sin(a), 0, Math.cos(a)], r: [Math.cos(a), 0, Math.sin(a)] });
-const T = { sp: [], lf: [], sv: [], core: [0, 1.6, 0] };
-for (let i = 0; i < 8; i++) { const a = (i + .5) / 8 * TAU; T.sp.push({ a, c: [3.4 * Math.cos(a), 4.6, 3.4 * Math.sin(a)], ...fr(a), len: 1.7, hgt: .3, dep: .7 }); }
-for (let j = 0; j < 32; j++) {
-  const a = j / 32 * TAU; T.lf.push({ a, c: [9.6 * Math.cos(a), 0, 9.6 * Math.sin(a)], ...fr(a), len: 1.05, hgt: .22, dep: .5 });
-  const row = []; for (let k = 0; k < 12; k++) row.push({ a, c: [10.55 * Math.cos(a), -1.3 - k * .42, 10.55 * Math.sin(a)], ...fr(a), len: .9, hgt: .12, dep: .55 });
-  T.sv.push(row);
-}
 const loc = (s, u, v, w) => [s.c[0] + s.t[0] * u + s.r[0] * w, s.c[1] + v, s.c[2] + s.t[2] * u + s.r[2] * w];
-const spPort = (i, j) => { const s = T.sp[i]; return loc(s, (-.5 + ((j & 15) + .5) / 16) * s.len * .9, (j >> 4) ? -.06 : .06, s.dep / 2); };
-const lfUp = (j, i) => { const s = T.lf[j]; return loc(s, (-.5 + (i + .5) / 8) * s.len * .85, .05, -s.dep / 2); };
-const lfDn = (j, k) => { const s = T.lf[j]; return loc(s, (-.5 + (k + .5) / 12) * s.len * .9, -.05, s.dep / 2); };
-const svIn = (j, k) => { const s = T.sv[j][k]; return loc(s, 0, 0, -s.dep / 2); };
 function bez(p0, p1, bu, u, o) {
   const mx = (p0[0] + p1[0]) / 2, my = (p0[1] + p1[1]) / 2, mz = (p0[2] + p1[2]) / 2, rl = Math.hypot(mx, mz);
   const ox = rl > 1e-3 ? mx / rl : 0, oz = rl > 1e-3 ? mz / rl : 0, cx = mx + ox * bu, cy = my + Math.abs(bu) * .35, cz = mz + oz * bu;
   const a = (1 - u) * (1 - u), b = 2 * (1 - u) * u, c = u * u;
   o[0] = a * p0[0] + b * cx + c * p1[0]; o[1] = a * p0[1] + b * cy + c * p1[1]; o[2] = a * p0[2] + b * cz + c * p1[2]; return o;
 }
+
+// The film's own fabric: 8 spines, 32 leaves with 12 servers each, one port
+// about to fail and one cable on the wrong spine. It is drawn when nobody is
+// signed in or this NFA has no topology yet.
+function exampleModel() {
+  const S = [], E = [], links = [], sp = i => 'spine-' + String(i + 1).padStart(2, '0'), lf = j => 'leaf-' + String(j + 1).padStart(2, '0');
+  for (let i = 0; i < 8; i++) S.push({ name: sp(i), layer: 14 });
+  for (let j = 0; j < 32; j++) S.push({ name: lf(j), layer: 15 });
+  for (let i = 0; i < 8; i++) for (let j = 0; j < 32; j++) links.push({ a: sp(i), ai: 'swp' + (j + 1), b: lf(j), bi: 'swp' + (49 + i) });
+  for (let j = 0; j < 32; j++) for (let k = 0; k < 12; k++) {
+    const n = 'server-' + String(j + 1).padStart(2, '0') + '-' + String(k + 1).padStart(2, '0');
+    E.push({ name: n, layer: 30 }); links.push({ a: lf(j), ai: 'swp' + (k + 1), b: n, bi: 'eth1' });
+  }
+  const f = (device, port, domains) => ({ device, port, severity: 'WARNING', domains });
+  return {
+    live: false, switches: S, endpoints: E, links,
+    hero: { device: 'leaf-06', port: 'swp52', severity: 'CRITICAL', horizon: 36, reason: 'optical RX power sloping down', domains: ['optical', 'ber', 'flap', 'logs', 'fabric-check'] },
+    findings: [f('leaf-23', 'swp55', ['flap']), f('leaf-28', 'swp5', ['pfc-ecn']), f('leaf-10', 'swp8', ['ber']), f('spine-07', null, ['bgp']),
+      f('leaf-12', null, ['hardware']), f('leaf-20', null, ['config-drift']), f('leaf-31', null, ['duplicate']), f('leaf-03', null, ['evpn-mh'])],
+    problem: { device: 'leaf-14', port: 'swp51', expected: { device: 'spine-03', port: 'swp14' }, actual: { device: 'spine-06', port: 'swp14' }, health: 'Wrong Device: Expected spine-03, Got spine-06' },
+    counts: { switches: S.length, endpoints: E.length, links: links.length, lldpTotal: 256, lldpProblems: 1, critical: 1, warning: 8, when: '' },
+  };
+}
+
+// This NFA's fabric: the switches and cables of its topology
+// (/topology/topology.js), the worst row of its LLDP check
+// (/lldp_results/export_json) and its predictive findings
+// (/predictive/export_json), most severe first as published. Whatever is
+// missing or malformed is left out.
+function liveModel(topo, lldp, pred) {
+  const kind = new Map(), S = [], E = [];
+  for (const n of (topo && Array.isArray(topo.nodes) ? topo.nodes : [])) {
+    if (!n || typeof n.name !== 'string' || !n.name || kind.has(n.name)) continue;
+    const managed = n.managed === true || (n.managed === undefined && (n.icon === 'switch' || n.icon === 'router'));
+    const layer = Number(n.layerSortPreference);
+    kind.set(n.name, managed ? 'sw' : 'ep');
+    (managed ? S : E).push({ name: n.name, layer: Number.isFinite(layer) ? layer : 50 });
+  }
+  const links = [];
+  for (const l of (topo && Array.isArray(topo.links) ? topo.links : [])) {
+    if (!l || l.srcDevice === l.tgtDevice || !kind.has(l.srcDevice) || !kind.has(l.tgtDevice)) continue;
+    if (kind.get(l.srcDevice) === 'ep' && kind.get(l.tgtDevice) === 'ep') continue;
+    links.push({ a: l.srcDevice, ai: String(l.srcIfName || ''), b: l.tgtDevice, bi: String(l.tgtIfName || '') });
+  }
+  const isSw = d => kind.get(d) === 'sw', port = v => (typeof v === 'string' && v ? v : null);
+  const domains = r => (Array.isArray(r.domains) ? r.domains : []).map(String).filter(d => Object.prototype.hasOwnProperty.call(DOMAIN_LAYER, d));
+  const rows = pred && Array.isArray(pred.rows) ? pred.rows : [];
+  const act = rows.filter(r => r && (r.severity === 'CRITICAL' || r.severity === 'WARNING') && isSw(r.device));
+  const top = act[0];
+  const hero = top ? {
+    device: top.device, port: port(top.port), severity: top.severity,
+    horizon: Number(top.horizon_hours) > 0 ? Number(top.horizon_hours) : 48,
+    reason: Array.isArray(top.top_reasons) && top.top_reasons.length ? String(top.top_reasons[0]) : '', domains: domains(top),
+  } : null;
+  const findings = act.slice(1, 81).map(r => ({ device: r.device, port: port(r.port), severity: r.severity, domains: domains(r) }));
+  let row = null, best = 0;
+  for (const r of (lldp && Array.isArray(lldp.rows) ? lldp.rows : [])) { const k = lldpRank(r, isSw, kind); if (k > best) { best = k; row = r; } }
+  const problem = row ? {
+    device: row.local_device, port: port(row.local_port) || '',
+    expected: row.expected_device ? { device: String(row.expected_device), port: port(row.expected_port) || '' } : null,
+    actual: row.actual_device ? { device: String(row.actual_device), port: port(row.actual_port) || '' } : null,
+    health: String(row.connection_health || row.status || ''),
+  } : null;
+  const lc = (lldp && lldp.counts) || {}, pc = (pred && pred.counts) || {}, num = v => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  return {
+    live: true, switches: S, endpoints: E, links, hero, findings, problem,
+    counts: {
+      switches: S.length, endpoints: E.length, links: links.length, lldpTotal: num(lc.total),
+      lldpProblems: num(lc.failed) + num(lc.warnings) + num(lc.no_info), critical: num(pc.critical), warning: num(pc.warning),
+      when: topo && typeof topo.timestamp === 'string' ? topo.timestamp.slice(0, 32) : '',
+    },
+  };
+}
+// The LLDP row the film shows: a cable on the wrong switch, then one on the
+// wrong port, then a port that is down, then one that heard nothing.
+function lldpRank(r, isSw, kind) {
+  if (!r || typeof r !== 'object' || r.status === 'SUCCESS' || !isSw(r.local_device)) return 0;
+  const exp = r.expected_device, act = r.actual_device, drawn = d => kind.has(d);
+  if (act && exp && act !== exp) return 6 + (drawn(act) ? 2 : 0) + (drawn(exp) ? 1 : 0);
+  if (act && exp && r.actual_port !== r.expected_port) return 5;
+  if (r.status === 'FAILED') return 3 + (drawn(exp) ? 1 : 0);
+  if (r.status === 'NO INFO') return 2 + (drawn(exp) ? .5 : 0);
+  return 1;
+}
+
+// Where everything is drawn. The fabric with the failing port (or the
+// largest) is a dome of rings in the middle: one ring per topology layer,
+// the lowest layer number on top. Fabrics that share no cable with it stand
+// around it, smaller. Endpoints hang under the switch they are cabled to.
+function layoutModel(M) {
+  const sw = M.switches.map(s => ({ name: s.name, layer: s.layer, ports: [], portAt: new Map() }));
+  const swBy = new Map(sw.map(s => [s.name, s]));
+  const epAll = M.endpoints.map(e => ({ name: e.name })), epBy = new Map(epAll.map(e => [e.name, e]));
+  const ssl = [], sel = [];
+  for (const l of M.links) {
+    const a = swBy.get(l.a), b = swBy.get(l.b);
+    if (a && b) { if (a !== b) ssl.push({ a, b, ai: l.ai || '#' + l.b, bi: l.bi || '#' + l.a }); }
+    else if (a && epBy.has(l.b)) sel.push({ s: a, e: epBy.get(l.b), si: l.ai || '#' + l.b });
+    else if (b && epBy.has(l.a)) sel.push({ s: b, e: epBy.get(l.a), si: l.bi || '#' + l.a });
+  }
+  const adj = new Map(sw.map(s => [s, []]));
+  for (const l of ssl) { adj.get(l.a).push(l.b); adj.get(l.b).push(l.a); }
+  const comps = [], compOf = new Map();
+  for (const s of [...sw].sort((x, y) => natCmp(x.name, y.name))) {
+    if (compOf.has(s)) continue;
+    const list = [s]; compOf.set(s, comps.length);
+    for (let q = 0; q < list.length; q++) for (const nb of adj.get(list[q])) if (!compOf.has(nb)) { compOf.set(nb, comps.length); list.push(nb); }
+    comps.push(list);
+  }
+  const heroSw = M.hero ? swBy.get(M.hero.device) || null : null;
+  let main = 0;
+  comps.forEach((c, i) => { if (c.length > comps[main].length) main = i; });
+  if (heroSw) main = compOf.get(heroSw);
+  const mainList = comps[main] || [];
+  const rest = comps.filter((c, i) => i !== main);
+  const groups = rest.filter(c => c.length > 2).sort((x, y) => y.length - x.length);
+  const small = [].concat(...rest.filter(c => c.length <= 2));
+  if (small.length) groups.push(small);
+  const place = (list, sc, comp) => {
+    const layers = [...new Set(list.map(x => x.layer))].sort((x, y) => x - y), K = layers.length;
+    let outer = 0;
+    layers.forEach((ly, k) => {
+      const mem = list.filter(x => x.layer === ly).sort((x, y) => natCmp(x.name, y.name)), n = mem.length;
+      const f = K > 1 ? k / (K - 1) : 1, top = k === 0 && K > 1;
+      const R = Math.max(K > 1 ? lerp(3.4, 9.6, f) : clamp(n * .7 / TAU * 2.2, 2.2, 9.6), n * .2 / TAU);
+      const len = Math.min(top ? 1.7 : 1.05, TAU * R / n * .72), off = ((k + 1) % 2) * .5;
+      mem.forEach((m, q) => {
+        const a = (q + off) / n * TAU, b = fr(a);
+        Object.assign(m, {
+          a, tier: k, tiers: K, comp, t: b.t, r: b.r, sc, c: [R * sc * Math.cos(a), (K > 1 ? 4.6 * (1 - f) : 0) * sc, R * sc * Math.sin(a)],
+          len: len * sc, hgt: Math.max(.05, len * (top ? .176 : .21)) * sc, dep: Math.max(.12, len * (top ? .41 : .48)) * sc,
+        });
+      });
+      outer = Math.max(outer, R * sc);
+    });
+    return outer;
+  };
+  const mainR = place(mainList, 1, 0);
+  groups.forEach((g, k) => {
+    const sc = clamp(.38 + g.length / 140, .42, .8), r = place(g, sc, k + 1), th = (k + .5) / groups.length * TAU + .35, d = mainR + 4.5 + r;
+    for (const m of g) { m.c[0] += d * Math.cos(th); m.c[2] += d * Math.sin(th); }
+  });
+  // Endpoints: under the first switch each is cabled to, at most twelve a switch.
+  for (const l of sel) if (!l.e.parent) { l.e.parent = l.s; l.e.port = l.si; }
+  const kids = new Map();
+  for (const e of epAll) if (e.parent) { if (!kids.has(e.parent)) kids.set(e.parent, []); kids.get(e.parent).push(e); }
+  const each = Math.max(1, Math.min(12, Math.floor(720 / Math.max(1, kids.size)))), ep = [];
+  for (const [p, list] of kids) {
+    list.sort((x, y) => natCmp(x.name, y.name)).slice(0, each).forEach((e, k) => {
+      const s = clamp(p.len / 1.05, .15, 1);
+      Object.assign(e, {
+        c: [p.c[0] + p.r[0] * p.dep * 1.9, p.c[1] - (1.3 + k * .42) * s, p.c[2] + p.r[2] * p.dep * 1.9],
+        t: p.t, r: p.r, len: .9 * s, hgt: .12 * s, dep: .55 * s, sc: s, drawn: true,
+      });
+      ep.push(e);
+    });
+  }
+  // Cables to draw: all of them up to 3,600, else a fixed sample that keeps
+  // the ones the film talks about.
+  const P = M.problem, pSw = P ? swBy.get(P.device) || null : null, heroPort = M.hero && M.hero.port;
+  const at = (s, port) => l => (l.a === s && l.ai === port) || (l.b === s && l.bi === port);
+  const keep = new Set();
+  const mark = (s, port) => { if (s && port) ssl.forEach((l, i) => { if (at(s, port)(l)) keep.add(i); }); };
+  mark(heroSw, heroPort); if (pSw) mark(pSw, P.port);
+  for (const f of (M.findings || []).slice(0, 80)) if (f.port) mark(swBy.get(f.device), f.port);
+  const MAXL = 3600;
+  let pick = ssl.map((l, i) => i);
+  if (ssl.length > MAXL) {
+    const rank = i => hashStr(ssl[i].a.name + '|' + ssl[i].ai);
+    pick = [...keep, ...pick.filter(i => !keep.has(i)).sort((x, y) => rank(x) - rank(y))].slice(0, MAXL).sort((x, y) => x - y);
+  }
+  const links = pick.map(i => ssl[i]);
+  const seenEp = new Set(), elinks = sel.filter(l => l.e.drawn && l.e.parent === l.s && l.e.port === l.si && !seenEp.has(l.e) && seenEp.add(l.e));
+  // Ports: one LED each. A cable to a lower layer leaves from the outer face,
+  // one to a higher layer from the inner face; between switches of one layer
+  // or of two fabrics, the face toward the far end.
+  const face = (s, o) => {
+    if (o.tier === undefined) return 1;
+    if (o.comp === s.comp && o.tier !== s.tier) return o.tier > s.tier ? 1 : -1;
+    return ((o.c[0] - s.c[0]) * s.r[0] + (o.c[2] - s.c[2]) * s.r[2]) >= 0 ? 1 : -1;
+  };
+  const reg = (s, port, f) => {
+    if (!s.portAt.has(port)) { const p = { port, face: f, p: null, link: -1 }; s.portAt.set(port, p); s.ports.push(p); }
+    return s.portAt.get(port);
+  };
+  links.forEach((l, i) => { reg(l.a, l.ai, face(l.a, l.b)).link = i; reg(l.b, l.bi, face(l.b, l.a)).link = i; });
+  elinks.forEach((l, i) => { const p = reg(l.s, l.si, 1); if (p.link < 0) p.link = 1e6 + i; });
+  // The port that skips a beat: the top predictive finding, or else an
+  // example port of the main fabric that the film calls an example.
+  let hero;
+  if (heroSw) hero = { sw: heroSw, port: heroPort || '#hero', example: false };
+  else {
+    const bottom = Math.max(0, ...mainList.map(s => s.tier || 0));
+    const row = mainList.filter(s => (s.tier || 0) === bottom).sort((x, y) => natCmp(x.name, y.name));
+    const s = row[Math.floor(row.length * .17)] || mainList[0] || sw[0];
+    const up = s.ports.filter(p => p.face < 0 && p.link >= 0 && p.link < 1e6).sort((x, y) => natCmp(x.port, y.port));
+    hero = { sw: s, port: up.length ? up[0].port : '#hero', example: true };
+  }
+  const hp = reg(hero.sw, hero.port, hero.sw.tier === 0 && hero.sw.tiers > 1 ? 1 : -1);
+  // The LLDP problem: its local port, where the plan says it goes, and where
+  // the cable really goes.
+  const nodeOf = name => swBy.get(name) || (epBy.get(name) && epBy.get(name).drawn ? epBy.get(name) : null);
+  let prob = null;
+  if (pSw) {
+    const exp = P.expected ? nodeOf(P.expected.device) : null, act = P.actual ? nodeOf(P.actual.device) : null;
+    const target = act || exp;
+    const lp = reg(pSw, P.port || '#lldp', target ? face(pSw, target) : -1);
+    const far = (n, port) => (n && swBy.get(n.name) === n ? reg(n, port || '#' + pSw.name, face(n, pSw)) : null);
+    const same = act && exp && act === exp && P.actual.port === P.expected.port;
+    prob = { sw: pSw, port: P.port, health: P.health, local: lp, exp, expPort: far(exp, P.expected && P.expected.port), act: same ? null : act, actPort: same ? null : far(act, P.actual && P.actual.port) };
+  }
+  // Positions of the ports, in rows along each face.
+  for (const s of sw) for (const f of [1, -1]) {
+    const list = s.ports.filter(p => p.face === f).sort((x, y) => natCmp(x.port, y.port)), n = list.length;
+    const rows = n > 16 ? 2 : 1, per = Math.ceil(n / rows), wide = f > 0 && s.tier === 0 && s.tiers > 1 ? .9 : .85;
+    list.forEach((p, q) => {
+      const row = rows === 2 && q >= per ? 1 : 0, idx = rows === 2 ? q % per : q;
+      const v = rows === 2 ? (row ? -.2 : .2) * s.hgt : (f > 0 ? -.227 : .227) * s.hgt;
+      p.p = loc(s, (-.5 + (idx + .5) / per) * s.len * wide, v, f * s.dep / 2);
+    });
+  }
+  const angOf = s => Math.atan2(s.c[2], s.c[0]);
+  const bulgeOf = (a, b) => (a.tier !== b.tier ? 1.3 : .45) * Math.min(a.sc || 1, b.sc || 1);
+  const linkRec = links.map(l => ({
+    p0: l.a.portAt.get(l.ai).p, p1: l.b.portAt.get(l.bi).p, bulge: bulgeOf(l.a, l.b),
+    an: angOf(l.a.tier >= l.b.tier ? l.a : l.b), sc: clamp(Math.min(l.a.len, l.b.len) / 1.05, .35, 1),
+  }));
+  const elinkRec = elinks.map(l => ({ p0: l.s.portAt.get(l.si).p, p1: loc(l.e, 0, 0, -l.e.dep / 2), an: angOf(l.s), t: l.s.t, sc: l.e.sc }));
+  hero.pos = hp.p; hero.link = hp.link; hero.normal = [hp.face * hero.sw.r[0], hp.face * hero.sw.r[2]];
+  if (prob) {
+    const end = (n, p) => (p ? p.p : loc(n, 0, 0, -n.dep / 2));
+    prob.ghost = prob.exp ? { p0: prob.local.p, p1: end(prob.exp, prob.expPort), bulge: bulgeOf(pSw, prob.exp) } : null;
+    prob.wrong = prob.act ? { p0: prob.local.p, p1: end(prob.act, prob.actPort), bulge: bulgeOf(pSw, prob.act) } : null;
+    prob.hide = new Set(); prob.hideE = new Set();
+    if (prob.local.link >= 1e6) prob.hideE.add(prob.local.link - 1e6); else if (prob.local.link >= 0) prob.hide.add(prob.local.link);
+    const seg = prob.wrong || prob.ghost;
+    prob.mid = seg ? bez(seg.p0, seg.p1, seg.bulge, .5, [0, 0, 0]) : prob.local.p.slice();
+    prob.sc = clamp(pSw.len / 1.05, .35, 1);
+  }
+  // Other findings: amber cables in the opening, hot spots in the layers.
+  const decoyL = new Set(), decoyE = new Set(), hot = [];
+  for (const f of (M.findings || []).slice(0, 40)) {
+    const s = swBy.get(f.device); if (!s) continue;
+    const p = f.port ? s.portAt.get(f.port) : null;
+    if (p && p.link >= 0 && decoyL.size + decoyE.size < 3) (p.link >= 1e6 ? decoyE.add(p.link - 1e6) : decoyL.add(p.link));
+    const pos = p && p.p ? p.p : s.c;
+    for (const l of new Set(f.domains.map(d => DOMAIN_LAYER[d]))) hot.push({ l, x: pos[0], z: pos[2], s: f.severity === 'CRITICAL' ? .85 : .65, mag: l === 9 });
+  }
+  const doms = hero.example ? ['optical', 'ber', 'flap', 'logs', 'fabric-check'] : (M.hero.domains.length ? M.hero.domains : [M.hero.port ? 'optical' : 'hardware']);
+  const heroLayers = [...new Set(doms.map(d => DOMAIN_LAYER[d]))];
+  const byAng = [...sw].sort((x, y) => angOf(x) - angOf(y)), nb = Math.min(80, byAng.length), beams = [];
+  for (let i = 0; i < nb; i++) beams.push(byAng[Math.floor(i * byAng.length / nb)]);
+  // Sizes: the whole picture for the layers, mostly the main fabric for the camera.
+  let ext = 1, mainExt = 1, minY = 0;
+  for (const s of [...sw, ...ep]) {
+    const r = Math.hypot(s.c[0], s.c[2]); ext = Math.max(ext, r); minY = Math.min(minY, s.c[1] - s.hgt);
+    if ((s.parent || s).comp === 0) mainExt = Math.max(mainExt, r);
+  }
+  const LS = 8.6 / ext;
+  return {
+    live: !!M.live, sw, ep, links: linkRec, elinks: elinkRec, hero, problem: prob, decoyL, decoyE, hot, heroLayers, beams,
+    ext, KS: clamp((ext * .45 + mainExt * .55) / 10.55, .8, 3.5), CS: clamp(hero.sw.len / 1.05, .15, 1.6), LS, HXZ: [hero.pos[0] * LS, hero.pos[2] * LS],
+    floorY: minY - .45, counts: M.counts,
+  };
+}
+// </model>
+
 function boxPoint(R, s, edge) {
   const L = s.len, H = s.hgt, D = s.dep, x = R(), s1 = R() < .5 ? -1 : 1, s2 = R() < .5 ? -1 : 1, f = R() - .5, g = R() - .5;
   let u, v, w;
@@ -216,53 +486,57 @@ function boxPoint(R, s, edge) {
   else { const a1 = L * H, a2 = L * D, a3 = H * D, y = x * (a1 + a2 + a3); if (y < a1) { u = f * L; v = g * H; w = s1 * D / 2; } else if (y < a1 + a2) { u = f * L; v = s1 * H / 2; w = g * D; } else { u = s1 * L / 2; v = f * H; w = g * D; } }
   return loc(s, u, v, w);
 }
-const HERO = lfUp(5, 3), HERO_LINK = 3 * 32 + 5, MIS = 2 * 32 + 13, MIS_FROM = spPort(5, 13);
-const LS = .82, HXZ = [HERO[0] * LS, HERO[2] * LS];
+const CORE = [0, 1.6, 0];
 const sweep = a => (((a - 4) / TAU) % 1 + 1) % 1;
-const MIS_MID = bez(MIS_FROM, lfUp(13, 2), 1.3, .5, [0, 0, 0]), MIS_LBL = (p => [p[0], p[1] + .75, p[2]])(lfUp(13, 2));
-const WARN_T = [HERO[0] * .6, .3, HERO[2] * .6];
-const PORTS = 8 * 32 + 32 * 20 + 384, LINKS = 256 + 384;
+const angOf = s => Math.atan2(s.c[2], s.c[0]);
 
-function buildFabric() {
+// The base fabric, with what each particle is (kind, role, cable, angle) so
+// that the variants below can recolour it.
+function buildFabric(L) {
   const R = mulberry32(1001), F = new Form('fabric');
-  const M = { K: new Uint8Array(N), RO: new Uint8Array(N), LK: new Int16Array(N).fill(-1), AN: new Float32Array(N), D0: 0 };
+  const M = { K: new Uint8Array(N), RO: new Uint8Array(N), LK: new Int32Array(N).fill(-1), AN: new Float32Array(N), D0: 0 };
   const mk = (i, k, ro, lk, an) => { if (i < 0) return; M.K[i] = k; M.RO[i] = ro; M.LK[i] = lk; M.AN[i] = an; };
-  for (let i = 0; i < 8; i++) {
-    const s = T.sp[i];
-    for (let j = 0; j < 32; j++) { const p = spPort(i, j); mk(F.add(p[0], p[1], p[2], .07, PAL.cyan, .3, 1), 1, 5, i * 32 + j, s.a); }
-    for (let n = 0; n < 300; n++) { const p = boxPoint(R, s, 1); mk(F.add(p[0], p[1], p[2], .045, PAL.ice, .1, 1), 1, 1, -1, s.a); }
-    for (let n = 0; n < 268; n++) { const p = boxPoint(R, s, 0); mk(F.add(p[0], p[1], p[2], .04, PAL.steel, .022, 1), 1, 2, -1, s.a); }
-  }
-  for (let j = 0; j < 32; j++) {
-    const s = T.lf[j];
-    for (let i = 0; i < 8; i++) { const p = lfUp(j, i), h = j === 5 && i === 3; mk(F.add(p[0], p[1], p[2], h ? .09 : .06, h ? PAL.white : PAL.cyan, h ? .6 : .28, h ? 10 : 2), h ? 10 : 2, 3, i * 32 + j, s.a); }
-    for (let k = 0; k < 12; k++) { const p = lfDn(j, k); mk(F.add(p[0], p[1], p[2], .05, PAL.teal, .2, 2), 2, 4, 1000 + j * 12 + k, s.a); }
-    for (let n = 0; n < 140; n++) { const p = boxPoint(R, s, 1); mk(F.add(p[0], p[1], p[2], .045, PAL.ice, .095, 2), 2, 1, -1, s.a); }
-    for (let n = 0; n < 120; n++) { const p = boxPoint(R, s, 0); mk(F.add(p[0], p[1], p[2], .04, PAL.steel, .02, 2), 2, 2, -1, s.a); }
-  }
-  for (let j = 0; j < 32; j++) for (let k = 0; k < 12; k++) {
-    const s = T.sv[j][k], lk = 1000 + j * 12 + k, p = loc(s, -.3, 0, -s.dep / 2 - .005);
-    mk(F.add(p[0], p[1], p[2], .05, PAL.teal, .22, 3), 3, 6, lk, s.a);
-    for (let n = 0; n < 26; n++) { const q = boxPoint(R, s, 1); mk(F.add(q[0], q[1], q[2], .04, PAL.steel, .07, 3), 3, 1, lk, s.a); }
-    for (let n = 0; n < 13; n++) { const q = boxPoint(R, s, 0); mk(F.add(q[0], q[1], q[2], .04, PAL.steel, .018, 3), 3, 2, lk, s.a); }
-  }
-  for (let i = 0; i < 8; i++) for (let j = 0; j < 32; j++) {
-    const a = spPort(i, j), b = lfUp(j, i), lk = i * 32 + j, an = T.lf[j].a;
-    for (let n = 0; n < 80; n++) {
-      const ln = n & 1, dy = ln ? .035 : -.035;
-      const id = F.add(a[0], a[1] + dy, a[2], .045, PAL.sky, .085, 5, undefined, b[0], b[1] + dy, b[2], ln ? .22 : -.22, 1.3);
-      SEED[id * 4] = ((n >> 1) + R() * .7) / 40; mk(id, 5, 0, lk, an);
+  // Switches: particles in proportion to the size of their box.
+  const wsum = L.sw.reduce((a, s) => a + s.len * (s.hgt + s.dep), 0) || 1;
+  const budget = Math.min(22000, Math.max(14000, L.sw.length * 10));
+  for (const s of L.sw) {
+    const top = s.tier === 0 && s.tiers > 1, k = top ? 1 : 2, an = angOf(s), z = clamp(s.len / 1.05, .45, 1.2);
+    for (const p of s.ports) {
+      const hero = L.hero.sw === s && L.hero.port === p.port, ro = p.face > 0 ? (top ? 5 : 4) : 3;
+      mk(F.add(p.p[0], p.p[1], p.p[2], (hero ? .09 : top ? .07 : .06) * z, hero ? PAL.white : ro === 4 ? PAL.teal : PAL.cyan,
+        hero ? .6 : ro === 4 ? .2 : top ? .3 : .28, hero ? 10 : k), hero ? 10 : k, ro, p.link, an);
+    }
+    const rest = Math.max(8, Math.round(budget * s.len * (s.hgt + s.dep) / wsum) - s.ports.length), ne = Math.round(rest * .53);
+    for (let n = 0; n < rest; n++) {
+      const e = n < ne, p = boxPoint(R, s, e);
+      mk(F.add(p[0], p[1], p[2], (e ? .045 : .04) * z, e ? PAL.ice : PAL.steel, e ? (top ? .1 : .095) : (top ? .022 : .02), k), k, e ? 1 : 2, -1, an);
     }
   }
-  for (let j = 0; j < 32; j++) for (let k = 0; k < 12; k++) {
-    const a = lfDn(j, k), b = svIn(j, k), lk = 1000 + j * 12 + k, an = T.lf[j].a, tt = T.lf[j].t;
-    for (let n = 0; n < 12; n++) {
-      const ln = n & 1, d = ln ? .02 : -.02;
-      const id = F.add(a[0] + tt[0] * d, a[1], a[2] + tt[2] * d, .035, PAL.sky, .06, 6, undefined, b[0] + tt[0] * d, b[1], b[2] + tt[2] * d, ln ? .5 : -.5, .12);
-      SEED[id * 4] = ((n >> 1) + R() * .7) / 6; mk(id, 6, 0, lk, an);
-    }
+  const perEp = clamp(Math.floor(15360 / Math.max(1, L.ep.length)), 8, 40);
+  for (const e of L.ep) {
+    const an = angOf(e), z = clamp(e.sc, .45, 1), p = loc(e, -.3 * e.sc, 0, -e.dep / 2 - .005), ne = Math.round((perEp - 1) * .67);
+    mk(F.add(p[0], p[1], p[2], .05 * z, PAL.teal, .22, 3), 3, 6, -1, an);
+    for (let n = 1; n < perEp; n++) { const edge = n <= ne, q = boxPoint(R, e, edge); mk(F.add(q[0], q[1], q[2], .04 * z, PAL.steel, edge ? .07 : .018, 3), 3, edge ? 1 : 2, -1, an); }
   }
-  const cc = T.core;
+  const perL = clamp(Math.floor(20480 / Math.max(1, L.links.length) / 2) * 2, 6, 80), aL = .085 * Math.sqrt(clamp(80 / perL, 1, 4));
+  L.links.forEach((l, li) => {
+    for (let n = 0; n < perL; n++) {
+      const ln = n & 1, dy = (ln ? .035 : -.035) * l.sc;
+      const id = F.add(l.p0[0], l.p0[1] + dy, l.p0[2], .045 * Math.max(.6, l.sc), PAL.sky, aL, 5, undefined, l.p1[0], l.p1[1] + dy, l.p1[2], ln ? .22 : -.22, l.bulge);
+      if (id >= 0) SEED[id * 4] = ((n >> 1) + R() * .7) / (perL / 2);
+      mk(id, 5, 0, li, l.an);
+    }
+  });
+  const perE = clamp(Math.floor(4608 / Math.max(1, L.elinks.length) / 2) * 2, 4, 12);
+  L.elinks.forEach((l, ei) => {
+    for (let n = 0; n < perE; n++) {
+      const ln = n & 1, d = (ln ? .02 : -.02) * l.sc, tt = l.t;
+      const id = F.add(l.p0[0] + tt[0] * d, l.p0[1], l.p0[2] + tt[2] * d, .035 * Math.max(.6, l.sc), PAL.sky, .06, 6, undefined, l.p1[0] + tt[0] * d, l.p1[1], l.p1[2] + tt[2] * d, ln ? .5 : -.5, .12 * l.sc);
+      if (id >= 0) SEED[id * 4] = ((n >> 1) + R() * .7) / (perE / 2);
+      mk(id, 6, 0, 1e6 + ei, l.an);
+    }
+  });
+  const cc = CORE;
   for (let n = 0; n < 1600; n++) {
     const r = .46 * Math.cbrt(R()), th = R() * TAU, ph = Math.acos(2 * R() - 1);
     mk(F.add(cc[0] + r * Math.sin(ph) * Math.cos(th), cc[1] + r * Math.cos(ph), cc[2] + r * Math.sin(ph) * Math.sin(th), .05, PAL.violet, .012, 8, undefined, cc[0], cc[1], cc[2], 0, .5), 8, 1, -1, 0);
@@ -274,35 +548,37 @@ function buildFabric() {
       mk(F.add(cc[0] + x, cc[1] - z * Math.sin(tl), cc[2] + z * Math.cos(tl), .04, PAL.lilac, .012, 8, undefined, cc[0], cc[1], cc[2], 0, spin), 8, 2, -1, 0);
     }
   }
+  const K = L.KS, fy = L.floorY;
   for (let r = 2; r <= 40; r += 2) {
     const n = Math.round(TAU * r * 2.3), a = .1 * Math.pow(1 - r / 44, 1.6);
-    for (let m = 0; m < n; m++) { const th = m / n * TAU; mk(F.add(r * Math.cos(th), -6.4, r * Math.sin(th), .06, PAL.navy, a, 7), 7, 0, -1, th); }
+    for (let m = 0; m < n; m++) { const th = m / n * TAU; mk(F.add(r * K * Math.cos(th), fy, r * K * Math.sin(th), .06 * K, PAL.navy, a, 7), 7, 0, -1, th); }
   }
-  for (let l = 0; l < 48; l++) { const th = l / 48 * TAU; for (let r = 2.9; r < 40; r += .9) mk(F.add(r * Math.cos(th), -6.4, r * Math.sin(th), .06, PAL.navy, .08 * Math.pow(1 - r / 44, 1.6), 7), 7, 0, -1, th); }
+  for (let l = 0; l < 48; l++) { const th = l / 48 * TAU; for (let r = 2.9; r < 40; r += .9) mk(F.add(r * K * Math.cos(th), fy, r * K * Math.sin(th), .06 * K, PAL.navy, .08 * Math.pow(1 - r / 44, 1.6), 7), 7, 0, -1, th); }
   M.D0 = F.i;
-  dust(F, R, 7, 58, .55);
+  dust(F, R, 7 * K, 58 * K, .55);
   return { F, M };
 }
 
-function fabricVariants(F, M) {
-  const V = {};
+function fabricVariants(F, M, L) {
+  const V = {}, H = L.hero, hl = H.link, cs = Math.max(.35, L.CS);
+  // The opening: the failing port and its cable in red, a few others amber.
   const W = F.clone('warn');
   for (let i = 0; i < N; i++) {
     W.C[i * 4 + 3] = W.C[i * 4 + 3] * .82 | 0;
     const k = M.K[i], lk = M.LK[i];
-    if (k === 10) { W.col(i, mixc(PAL.amber, PAL.red, .45), .85); W.P[i * 10 + 6] = .16; }
-    else if (k === 5 && lk === HERO_LINK) { W.col(i, PAL.red, .32); W.P[i * 10 + 6] = .065; W.setTag(i, 11); }
-    else if (k === 5 && lk === 6 * 32 + 22) { W.col(i, PAL.amber, .15); W.setTag(i, 11); }
-    else if (k === 6 && (lk === 1000 + 27 * 12 + 4 || lk === 1000 + 9 * 12 + 7)) { W.col(i, PAL.amber, .16); W.setTag(i, 11); }
+    if (k === 10) { W.col(i, mixc(PAL.amber, PAL.red, .45), .85); W.P[i * 10 + 6] = .16 * Math.max(.5, L.CS); }
+    else if ((k === 5 || k === 6) && hl >= 0 && lk === hl) { W.col(i, PAL.red, .32); W.P[i * 10 + 6] *= 1.45; W.setTag(i, 11); }
+    else if ((k === 5 && L.decoyL.has(lk)) || (k === 6 && L.decoyE.has(lk - 1e6))) { W.col(i, PAL.amber, k === 5 ? .15 : .16); W.setTag(i, 11); }
   }
-  { const lf = T.lf[5]; let ri = M.D0;
-    for (const [rad, cnt] of [[.5, 260], [.85, 360]]) for (let n = 0; n < cnt; n++, ri++) {
-      const th = n / cnt * TAU, c = Math.cos(th) * rad, sn = Math.sin(th) * rad, o = ri * 10, P = W.P;
-      P[o] = HERO[0] + lf.t[0] * c; P[o + 1] = HERO[1] + sn; P[o + 2] = HERO[2] + lf.t[2] * c;
-      P[o + 3] = HERO[0]; P[o + 4] = HERO[1]; P[o + 5] = HERO[2]; P[o + 6] = .05; P[o + 7] = 0; P[o + 8] = 0;
+  { const s = H.sw, hp = H.pos; let ri = M.D0;
+    for (const [rad, cnt] of [[.5, 260], [.85, 360]]) for (let n = 0; n < cnt && ri < N; n++, ri++) {
+      const th = n / cnt * TAU, c = Math.cos(th) * rad * cs, sn = Math.sin(th) * rad * cs, o = ri * 10, P = W.P;
+      P[o] = hp[0] + s.t[0] * c; P[o + 1] = hp[1] + sn; P[o + 2] = hp[2] + s.t[2] * c;
+      P[o + 3] = hp[0]; P[o + 4] = hp[1]; P[o + 5] = hp[2]; P[o + 6] = .05 * Math.max(.6, cs); P[o + 7] = 0; P[o + 8] = 0;
       W.setTag(ri, 16); W.col(ri, mixc(PAL.red, PAL.amber, rad > .6 ? .5 : .15), rad > .6 ? .16 : .3);
     } }
   V.warn = W;
+  // NFA arrives: the fabric goes quiet and the core lights up.
   const C = F.clone('core');
   for (let i = 0; i < N; i++) {
     const k = M.K[i], ro = M.RO[i];
@@ -311,46 +587,51 @@ function fabricVariants(F, M) {
     else if (k === 8) C.col(i, ro === 1 ? mixc(PAL.violet, PAL.white, .3) : PAL.lilac, ro === 1 ? .2 : .16);
   }
   V.core = C;
-  const L = F.clone('collect');
+  // Collection: switches light up in a sweep, an SSH beam to each.
+  const Lc = F.clone('collect');
   for (let i = 0; i < N; i++) {
     const k = M.K[i], ro = M.RO[i];
     if ((k >= 1 && k <= 3) || k === 10) {
       const led = ro === 3 || ro === 5;
-      L.col(i, ro === 1 ? PAL.ice : ro === 2 ? PAL.steel : led ? PAL.cyan : PAL.teal, ro === 1 ? .13 : ro === 2 ? .026 : led ? .36 : .27);
-      L.setTag(i, k === 10 ? 2 : k, sweep(M.AN[i]));
+      Lc.col(i, ro === 1 ? PAL.ice : ro === 2 ? PAL.steel : led ? PAL.cyan : PAL.teal, ro === 1 ? .13 : ro === 2 ? .026 : led ? .36 : .27);
+      Lc.setTag(i, k === 10 ? 2 : k, sweep(M.AN[i]));
     }
-    else if (k === 5 || k === 6) L.setTag(i, k, sweep(M.AN[i]));
-    else if (k === 8) L.col(i, ro === 1 ? mixc(PAL.violet, PAL.white, .35) : PAL.lilac, ro === 1 ? .24 : .18);
+    else if (k === 5 || k === 6) Lc.setTag(i, k, sweep(M.AN[i]));
+    else if (k === 8) Lc.col(i, ro === 1 ? mixc(PAL.violet, PAL.white, .35) : PAL.lilac, ro === 1 ? .24 : .18);
   }
-  let b = M.D0; const cc = T.core;
-  for (const s of [...T.sp, ...T.lf]) {
-    const g = sweep(s.a), e = [s.c[0] - s.r[0] * .3, s.c[1], s.c[2] - s.r[2] * .3];
-    for (let n = 0; n < 70; n++, b++) {
-      const o = b * 10, P = L.P;
-      P[o] = cc[0]; P[o + 1] = cc[1]; P[o + 2] = cc[2]; P[o + 3] = e[0]; P[o + 4] = e[1]; P[o + 5] = e[2]; P[o + 6] = .05; P[o + 7] = .9; P[o + 8] = 0;
-      L.setTag(b, 9, g); L.col(b, PAL.lilac, .22);
+  let b = M.D0;
+  const per = clamp(Math.floor(2800 / Math.max(1, L.beams.length)), 6, 70);
+  for (const s of L.beams) {
+    const g = sweep(angOf(s)), e = [s.c[0] - s.r[0] * .3 * s.sc, s.c[1], s.c[2] - s.r[2] * .3 * s.sc];
+    for (let n = 0; n < per && b < N; n++, b++) {
+      const o = b * 10, P = Lc.P;
+      P[o] = CORE[0]; P[o + 1] = CORE[1]; P[o + 2] = CORE[2]; P[o + 3] = e[0]; P[o + 4] = e[1]; P[o + 5] = e[2]; P[o + 6] = .05; P[o + 7] = .9; P[o + 8] = 0;
+      Lc.setTag(b, 9, g); Lc.col(b, PAL.lilac, .22);
     }
   }
-  V.collect = L;
-  const D = L.clone('lldp');
+  V.collect = Lc;
+  // LLDP: every cable checked; the problem in magenta, its plan dashed.
+  const D = Lc.clone('lldp'), Pb = L.problem;
   D.P.set(F.P.subarray(M.D0 * 10), M.D0 * 10); D.C.set(F.C.subarray(M.D0 * 4), M.D0 * 4);
   for (let i = 0; i < N; i++) {
     const k = M.K[i], lk = M.LK[i];
-    if (k === 5) {
-      const bad = lk === MIS;
-      D.col(i, bad ? PAL.magenta : PAL.teal, bad ? .5 : .055);
-      if (bad) { const o = i * 10, dy = D.P[o + 1] - spPort(2, 13)[1]; D.P[o] = MIS_FROM[0]; D.P[o + 1] = MIS_FROM[1] + dy; D.P[o + 2] = MIS_FROM[2]; D.P[o + 6] = .075; }
-    }
-    else if (k === 6) D.col(i, PAL.teal, .05);
+    if (k === 5) D.col(i, PAL.teal, Pb && Pb.hide.has(lk) ? 0 : .055);
+    else if (k === 6) D.col(i, PAL.teal, Pb && Pb.hideE.has(lk - 1e6) ? 0 : .05);
     else if (k === 8) D.C[i * 4 + 3] = D.C[i * 4 + 3] * .7 | 0;
   }
-  let gi = M.D0; const tmp = [0, 0, 0];
-  { const s = MIS >> 5, j = MIS & 31, a = spPort(s, j), bb = lfUp(j, s);
-    for (let n = 0; n < 220; n++, gi++) {
-      const u = (2 * (n % 11) + (((n / 11) | 0) + .5) / 20) / 22; bez(a, bb, 1.3, u, tmp);
+  if (Pb) {
+    let gi = M.D0; const tmp = [0, 0, 0], g = sweep(angOf(Pb.sw));
+    if (Pb.ghost) for (let n = 0; n < 220 && gi < N; n++, gi++) {
+      const u = (2 * (n % 11) + (((n / 11) | 0) + .5) / 20) / 22; bez(Pb.ghost.p0, Pb.ghost.p1, Pb.ghost.bulge, u, tmp);
       const o = gi * 10, P = D.P;
       P[o] = P[o + 3] = tmp[0]; P[o + 1] = P[o + 4] = tmp[1]; P[o + 2] = P[o + 5] = tmp[2]; P[o + 6] = .04; P[o + 7] = 0; P[o + 8] = 0;
-      D.setTag(gi, 12, sweep(T.lf[j].a)); D.col(gi, PAL.white, .16);
+      D.setTag(gi, 12, g); D.col(gi, PAL.white, .16);
+    }
+    if (Pb.wrong) for (let n = 0; n < 120 && gi < N; n++, gi++) {
+      const o = gi * 10, P = D.P, w = Pb.wrong, ln = n & 1, dy = (ln ? .035 : -.035) * Pb.sc;
+      P[o] = w.p0[0]; P[o + 1] = w.p0[1] + dy; P[o + 2] = w.p0[2]; P[o + 3] = w.p1[0]; P[o + 4] = w.p1[1] + dy; P[o + 5] = w.p1[2];
+      P[o + 6] = .075 * Math.max(.6, Pb.sc); P[o + 7] = ln ? .22 : -.22; P[o + 8] = w.bulge;
+      D.setTag(gi, 5, g); D.col(gi, PAL.magenta, .5);
     }
   }
   V.lldp = D;
@@ -361,36 +642,39 @@ function fabricVariants(F, M) {
 const LN = ['Optical', 'BER', 'Link flaps', 'PFC / ECN', 'BGP', 'EVPN-MH', 'Hardware', 'Logs', 'Duplicates', 'Config drift', 'Routes', 'Fabric check'];
 const LY = l => 7.4 - l * 1.22;
 const tint = l => mixc(PAL.cyan, PAL.violet, l / 11);
-const HOT_HERO = { 0: 1, 1: .9, 2: .8, 7: .55, 11: .65 };
-const HOT = [[3, T.lf[27], 1.8, .75, 0], [4, T.sp[6], 1.1, .7, 0], [6, T.lf[11], 1.3, .75, 0], [9, T.lf[19], 1.2, .7, 1], [8, T.lf[30], 1, .5, 0], [5, T.lf[2], 1, .45, 0]];
-function buildLayers(F, M, corr) {
-  const L = new Form(corr ? 'corr' : 'layers'), R = mulberry32(77), tmp = [0, 0, 0];
+function buildLayers(F, M, corr, L) {
+  const Lf = new Form(corr ? 'corr' : 'layers'), R = mulberry32(77), tmp = [0, 0, 0], LS = L.LS, HX = L.HXZ;
+  const strength = new Map(L.heroLayers.map((l, i) => [l, [1, .9, .8, .65, .6, .55][Math.min(i, 5)]]));
   for (let i = 0; i < N; i++) {
-    const o = i * 10, k = M.K[i]; L.i = i;
+    const o = i * 10, k = M.K[i]; Lf.i = i;
     let x = F.P[o], y = F.P[o + 1], z = F.P[o + 2];
     if (F.P[o + 7] !== 0) { bez([x, y, z], [F.P[o + 3], F.P[o + 4], F.P[o + 5]], F.P[o + 8], SEED[i * 4], tmp); x = tmp[0]; y = tmp[1]; z = tmp[2]; }
     const l = i % 12, ly = LY(l);
-    if (k === 0) { L.add(x, y, z, F.P[o + 6], [F.C[i * 4], F.C[i * 4 + 1], F.C[i * 4 + 2]], F.C[i * 4 + 3] / 255, 0); continue; }
-    if (k === 7) { const th = SEED[i * 4 + 2] * TAU, rr = 10.25 + gauss(R) * .04; L.add(rr * Math.cos(th), ly, rr * Math.sin(th), .05, tint(l), corr ? .02 : .05, 13, l / 11); continue; }
+    if (k === 0) { Lf.add(x, y, z, F.P[o + 6], [F.C[i * 4], F.C[i * 4 + 1], F.C[i * 4 + 2]], F.C[i * 4 + 3] / 255, 0); continue; }
+    if (k === 7) { const th = SEED[i * 4 + 2] * TAU, rr = 10.25 + gauss(R) * .04; Lf.add(rr * Math.cos(th), ly, rr * Math.sin(th), .05, tint(l), corr ? .02 : .05, 13, l / 11); continue; }
     const px = x * LS, pz = z * LS;
     let c = tint(l), a = Math.min(1, F.C[i * 4 + 3] / 255 * 1.7 + .012), wh = 0, wo = 0, co = null;
-    const hs = HOT_HERO[l];
-    if (hs) { const d = Math.hypot(px - HXZ[0], pz - HXZ[1]); if (d < 2.1) wh = Math.pow(1 - d / 2.1, 1.4) * hs; }
-    for (const h of HOT) { if (h[0] !== l) continue; const d = Math.hypot(px - h[1].c[0] * LS, pz - h[1].c[2] * LS); if (d < h[2]) { const ww = Math.pow(1 - d / h[2], 1.4) * h[3]; if (ww > wo) { wo = ww; co = h[4] ? PAL.magenta : PAL.amber; } } }
+    const hs = strength.get(l);
+    if (hs) { const d = Math.hypot(px - HX[0], pz - HX[1]); if (d < 2.1) wh = Math.pow(1 - d / 2.1, 1.4) * hs; }
+    for (const h of L.hot) {
+      if (h.l !== l) continue;
+      const d = Math.hypot(px - h.x * LS, pz - h.z * LS);
+      if (d < 1.3) { const ww = Math.pow(1 - d / 1.3, 1.4) * h.s; if (ww > wo) { wo = ww; co = h.mag ? PAL.magenta : PAL.amber; } }
+    }
     if (wh > 0) { c = mixc(c, mixc(PAL.amber, PAL.red, clamp(wh * 1.4)), clamp(wh * 1.8)); a += wh * .4; }
     else if (wo > 0) { c = mixc(c, co, clamp(wo * 1.8)); a += wo * .3; }
     if (corr) { if (wh > 0) a = a * 1.5 + .05; else if (wo > 0) a *= .4; else a *= .3; }
-    L.add(px, ly + gauss(R) * .02, pz, F.P[o + 6] * .95, c, a, 13, l / 11);
+    Lf.add(px, ly + gauss(R) * .02, pz, F.P[o + 6] * .95, c, a, 13, l / 11);
   }
   if (corr) {
     let i = M.D0;
-    for (let n = 0; n < 2600; n++, i++) { L.i = i; L.add(HXZ[0] + gauss(R) * .03, -7.6, HXZ[1] + gauss(R) * .03, .055, mixc(PAL.amber, PAL.warm, R()), .17, 9, undefined, HXZ[0], 9.4, HXZ[1], .32, 0); }
-    for (const l of [0, 1, 2, 7, 11]) {
+    for (let n = 0; n < 2600 && i < N; n++, i++) { Lf.i = i; Lf.add(HX[0] + gauss(R) * .03, -7.6, HX[1] + gauss(R) * .03, .055, mixc(PAL.amber, PAL.warm, R()), .17, 9, undefined, HX[0], 9.4, HX[1], .32, 0); }
+    for (const l of L.heroLayers) {
       const ly = LY(l);
-      for (let n = 0; n < 240; n++, i++) { const th = n / 240 * TAU; L.i = i; L.add(HXZ[0] + .95 * Math.cos(th), ly, HXZ[1] + .95 * Math.sin(th), .045, PAL.amber, .28, 16, undefined, HXZ[0], ly, HXZ[1]); }
+      for (let n = 0; n < 240 && i < N; n++, i++) { const th = n / 240 * TAU; Lf.i = i; Lf.add(HX[0] + .95 * Math.cos(th), ly, HX[1] + .95 * Math.sin(th), .045, PAL.amber, .28, 16, undefined, HX[0], ly, HX[1]); }
     }
   }
-  L.i = N; return L;
+  Lf.i = N; return Lf;
 }
 
 /* ---------- one port's history and its future ---------- */
@@ -562,7 +846,8 @@ function buildText(final) {
 
 /* ================================================================
    The score of the film: what the particles, camera, captions and
-   sound do over time.
+   sound do over time. The parts that depend on the fabric are set by
+   compose() once the fabric is known.
    ================================================================ */
 const STATES = [
   { at: 0, to: 'fabric' },
@@ -572,7 +857,7 @@ const STATES = [
   { at: 23.4, to: 'collect', dur: 4.8, w: [.15, 0, 0, .85], span: .85 },
   { at: 28.8, to: 'lldp', dur: 2.8, w: [.3, 0, 0, .7], span: .7 },
   { at: 33.0, to: 'layers', dur: 3.4, w: [.35, 0, 0, .65], span: .6, swirl: .8 },
-  { at: 44.2, to: 'corr', dur: 2.0, w: [.3, .7, 0, 0], o: [HXZ[0], .9, HXZ[1]], sc: 16, span: .5 },
+  { at: 44.2, to: 'corr', dur: 2.0, w: [.3, .7, 0, 0], o: [0, .9, 0], sc: 16, span: .5 },
   { at: 49.8, to: 'noise', dur: 3.0, w: [.55, 0, .45, 0], span: .6, swirl: 1.5 },
   { at: 57.4, to: 'trend', dur: 2.6, w: [.2, 0, 0, .8], span: .7 },
   { at: 66.0, to: 'galaxy', dur: 3.6, w: [.6, .4, 0, 0], o: [0, 0, 0], sc: 20, span: .6, swirl: 2.8 },
@@ -586,36 +871,6 @@ function stateAt(t) {
   return { A: s.to, B: s.to, mix: 1, s: null };
 }
 const tHalf = (s, g) => s.at + ((s.w[0] * .5 + s.w[3] * g) * s.span + (1 - s.span) * .5) * s.dur;
-const SW_TIMES = [...T.sp, ...T.lf].map(s => tHalf(STATES[4], sweep(s.a))).sort((a, b) => a - b);
-const LINK_TIMES = []; for (let i = 0; i < 8; i++) for (let j = 0; j < 32; j++) LINK_TIMES.push(tHalf(STATES[5], sweep(T.lf[j].a)));
-const LLDP_ERR_T = tHalf(STATES[5], sweep(T.lf[13].a));
-
-const KEYS = [
-  { t: 0, tgt: HERO, r: 4.4, az: 236, el: 4, fov: 26, ap: 10, e: 'sine' },
-  { t: 4.3, tgt: HERO, r: 3.7, az: 241, el: 5, fov: 26, ap: 10, e: 'inOut' },
-  { t: 10.6, tgt: [0, .6, 0], r: 30, az: 262, el: 27, fov: 42, ap: 3, e: 'inOut' },
-  { t: 15.4, tgt: WARN_T, r: 15.5, az: 292, el: 20, fov: 40, ap: 5, e: 'out' },
-  { t: 18.2, tgt: [0, 2.2, 0], r: 29.5, az: 450, el: 3, fov: 40, ap: 3, e: 'sine' },
-  { t: 21.0, tgt: [0, 2.2, 0], r: 27, az: 452, el: 4, fov: 40, ap: 3, e: 'inOut' },
-  { t: 23.4, tgt: [0, .8, 0], r: 29, az: 470, el: 44, fov: 42, ap: 4, e: 'linear' },
-  { t: 28.8, tgt: [0, .8, 0], r: 26, az: 510, el: 36, fov: 42, ap: 4, e: 'inOut' },
-  { t: 31.6, tgt: MIS_MID, r: 14, az: 576, el: 30, fov: 40, ap: 5, e: 'sine' },
-  { t: 33.4, tgt: MIS_MID, r: 13.2, az: 580, el: 31, fov: 40, ap: 5, e: 'inOut' },
-  { t: 36.6, tgt: [0, .9, 0], r: 37, az: 600, el: 15, fov: 42, ap: 4, sx: -.13, e: 'linear' },
-  { t: 44.2, tgt: [0, .9, 0], r: 34, az: 640, el: 10, fov: 42, ap: 4, sx: -.13, e: 'inOut' },
-  { t: 46.6, tgt: [HXZ[0], .6, HXZ[1]], r: 26, az: 741, el: 12, fov: 40, ap: 5, e: 'sine' },
-  { t: 49.8, tgt: [HXZ[0], .7, HXZ[1]], r: 25, az: 746, el: 13, fov: 40, ap: 5, e: 'inOut' },
-  { t: 52.8, tgt: [-1, .4, 0], r: 21, az: 810, el: 7, fov: 40, ap: 10, e: 'linear' },
-  { t: 57.4, tgt: [-1, .4, 0], r: 19.5, az: 806, el: 6, fov: 40, ap: 10, e: 'inOut' },
-  { t: 60.2, tgt: [.4, .2, 0], r: 18.5, az: 801, el: 6, fov: 40, ap: 10, e: 'sine' },
-  { t: 66.0, tgt: [2.2, -.2, 0], r: 16.5, az: 794, el: 5, fov: 40, ap: 10, e: 'inOut' },
-  { t: 69.8, tgt: [0, 0, 0], r: 62, az: 830, el: 36, fov: 44, ap: 2, e: 'linear' },
-  { t: 74.2, tgt: [0, 0, 0], r: 56, az: 860, el: 32, fov: 44, ap: 2, e: 'inOut' },
-  { t: 77.2, tgt: [0, .2, 0], r: 25, az: 810, el: 3, fov: 40, ap: 4, e: 'linear' },
-  { t: 84.0, tgt: [0, .25, 0], r: 24, az: 807, el: 5, fov: 40, ap: 4, e: 'inOut' },
-  { t: 86.8, tgt: [0, 2.4, 0], r: 30, az: 810, el: 11, fov: 40, ap: 4, e: 'linear' },
-  { t: 98, tgt: [0, 2.4, 0], r: 26, az: 813, el: 8, fov: 40, ap: 4, e: 'linear' },
-];
 
 const TR = {
   reveal: track([[0, .42], [4.3, .5, 'in'], [10.6, 150]]),
@@ -644,50 +899,129 @@ function wobble(t) { const a = clamp((t - 52.4) / .8), b = 1 - clamp((t - 55.4) 
 
 const CHAPTERS = [[0, 'Pulse'], [15.6, 'NFA'], [23.4, 'Reach'], [28.8, 'Verify'], [33, 'Analyze'], [49.8, 'Foresee'], [66, 'Scale'], [74.2, 'See'], [84, 'Fin']];
 const chapterAt = t => { let n = CHAPTERS[0][1]; for (const c of CHAPTERS) if (c[0] <= t) n = c[1]; return n; };
-const CUES = [
-  { t0: 1.6, t1: 4.6, h: 'Every link has a pulse.', pos: 'center' },
-  { t0: 6.2, t1: 9.9, h: 'A fabric is thousands of them.', s: 'All beating at once.' },
-  { t0: 10.8, t1: 15.4, h: 'One is about to skip a beat.', s: 'Would you notice?' },
-  { t0: 18.3, t1: 21.0, pos: 'title', h: 'Network Fabric Assistant', s: 'It takes the pulse of every port, every ten minutes.' },
-  { t0: 23.8, t1: 28.6, eb: '01 · Reach', h: 'It reaches every switch in parallel.', s: 'Plain SSH from one host. No agents.' },
-  { t0: 29.4, t1: 33.0, eb: '02 · Verify', h: 'Every cable, against the plan.', s: 'LLDP neighbors versus the topology you designed.' },
-  { t0: 34.4, t1: 39.6, eb: '03 · Analyze', h: 'Twelve analyzers. One pass.', pos: 'tr' },
-  { t0: 39.9, t1: 44.0, h: 'Optics. Errors. Flaps. Congestion.', s: 'BGP, EVPN, hardware, logs, drift and routes.', pos: 'tr' },
-  { t0: 45.0, t1: 49.6, h: 'Five of them point at one port.', s: 'NFA lines them up.', pos: 'right' },
-  { t0: 51.2, t1: 55.2, eb: '04 · Foresee', h: 'Readings jitter.', s: 'Draw a line through noise and it will lie to you.', pos: 'tr' },
-  { t0: 55.4, t1: 57.9, h: 'A trend has to clear the noise first.', s: 'Three standard errors, or it is not a trend.', pos: 'tr' },
-  { t0: 59.6, t1: 65.6, h: 'This one clears it.', s: 'RX power will cross the floor in about 36 hours. You know now.', pos: 'tr' },
-  { t0: 67.2, t1: 71.0, eb: '05 · Scale', h: 'From a lab rack to tens of thousands of ports.' },
-  { t0: 71.3, t1: 73.9, h: 'One pass. Minutes, not hours.' },
-  { t0: 77.0, t1: 80.6, eb: '06 · See', h: 'All of it in a browser.', s: 'Search, filter and sort across every port.' },
-  { t0: 80.9, t1: 83.8, h: 'One container, or a native install.', s: 'Free and open source, under the MIT license.' },
-  { t0: 87.2, t1: 95.8, pos: 'title', h: 'Network Fabric Assistant', s: 'Know your fabric’s pulse — before it skips a beat.', foot: 'Independent open-source project · visuals are illustrative' },
-];
+const WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve'];
 let VIEW = new Float32Array(16), VPM = new Float32Array(16);
 function layerAnchor(l) { const rx = VIEW[0], rz = VIEW[8], n = Math.hypot(rx, rz) || 1; return [-rx / n * 10.6, LY(l), -rz / n * 10.6]; }
-const LABELS = [
-  { t0: LLDP_ERR_T, t1: 33.0, text: 'Miswired · leaf-14 swp51 → spine-06 · plan: spine-03', color: '#ff86e6', at: MIS_LBL, al: 'r' },
-  ...LN.map((n, l) => ({ t0: 36.4 + l * .32, t1: 44.0, text: n, color: (l in HOT_HERO) ? '#ffd08a' : '#bfe9ff', at: () => layerAnchor(l), al: 'r' })),
-  { t0: 45.4, t1: 49.8, text: 'leaf-06 · swp52 · 5 signals', color: '#ffc36b', at: [HXZ[0], 8.4, HXZ[1]], al: 'c' },
-  { t0: 51.4, t1: 57.4, text: 'Laser bias', at: [SX0 - .2, SYH + 1.6, 0], al: 'l' },
-  { t0: 58.2, t1: 65.9, text: 'RX power', at: [SX0 - .2, SYH + 1.6, 0], al: 'l' },
-  { t0: 51.4, t1: 65.9, text: '−72 h', at: [SX0, -3.1, 0], al: 'c' },
-  { t0: 51.4, t1: 65.9, text: 'Now', at: [0, 3.65, 0], al: 'c' },
-  { t0: 51.4, t1: 65.9, text: '+60 h', at: [SX1, -3.1, 0], al: 'c' },
-  { t0: 54.8, t1: 57.4, text: '3σ BAND', at: [SX1 + .3, SYH + .9, 0], al: 'l', color: '#c9b3ff', nc: 1 },
-  { t0: 58.4, t1: 65.9, text: 'Floor', at: [SX1 + .3, STH, 0], al: 'l', color: '#ff8a9e' },
-  { t0: 60.6, t1: 65.9, text: 'Crossing in ~36 h', at: [XC, STH - .75, 0], al: 'c', color: '#ff8a9e' },
-  ...CARD_NAMES.map((n, k) => ({ t0: 76.4 + k * .18, t1: 84.0, text: n, at: cardPt(cardBasis(k), -2.28, 1.43, .03), al: 'l', nd: 1 })),
-];
-function readout(t) {
-  if (t < 15.6) return `PORTS ${PORTS.toLocaleString('en-US')} · LINKS ${LINKS}`;
-  if (t < 23.4) return '';
-  if (t < 28.8) { const n = SW_TIMES.filter(x => x <= t).length; return `SSH · PARALLEL · SWITCHES ${String(n).padStart(2, '0')}/40`; }
-  if (t < 33) { const n = LINK_TIMES.filter(x => x <= t).length; return `LLDP · ${n}/256 CHECKED${t >= LLDP_ERR_T ? ' · 1 MISWIRED' : ''}`; }
-  if (t < 49.8) return 'ANALYZERS 12 · ONE PASS';
-  if (t < 57.4) return t < 55.4 ? 'LASER BIAS · JITTER' : 'LASER BIAS · INSIDE 3σ · NO ALARM';
-  if (t < 66) return t < 59.6 ? 'RX POWER · TREND' : 'RX POWER · OUTSIDE 3σ · ~36 H';
-  return '';
+
+let LAY = null, MODEL = null, VERSION = '', KEYS = [], CUES = [], LABELS = [], SW_TIMES = [], LINK_TIMES = [], LLDP_ERR_T = 31, readout = () => '';
+// Everything of the score that follows from the fabric: the camera path,
+// the captions and labels, the readouts and when the sweeps pass.
+function compose(model, lay, version) {
+  MODEL = model; LAY = lay; VERSION = version || '';
+  const H = lay.hero, KS = lay.KS, CS = lay.CS, hp = H.pos, c = lay.counts, P = lay.problem;
+  const real = model.live && !H.example, nf = n => Number(n).toLocaleString('en-US');
+  const near = (a, ref) => a + 360 * Math.round((ref - a) / 360);
+  // The camera starts in front of the failing port's face and keeps the same
+  // turns as the example, wherever the port is.
+  const nAz = Math.atan2(H.normal[1], H.normal[0]) / DEG, T0 = near(90, nAz + 214);
+  const seg = P && (P.wrong || P.ghost);
+  let LT = [0, 2.2, 0], LR = 20 * KS, LZ = T0 + 126;
+  if (seg) {
+    LT = P.mid; LR = 14 * clamp(P.sw.sc || 1, .4, 1) * clamp(KS, .8, 1.25);
+    const phi = Math.atan2(seg.p1[2] - seg.p0[2], seg.p1[0] - seg.p0[0]) / DEG, out = Math.atan2(LT[2], LT[0]) / DEG;
+    const side = Math.cos((phi + 90 - out) * DEG) >= Math.cos((phi - 90 - out) * DEG) ? phi + 90 : phi - 90;
+    LZ = near(side, T0 + 126);
+  }
+  const CZ = near(Math.atan2(lay.HXZ[1], lay.HXZ[0]) / DEG - 35, LZ + 165), S0 = near(90, CZ + 69);
+  const warnT = [hp[0] * .6, .3, hp[2] * .6], beam = [lay.HXZ[0], .6, lay.HXZ[1]];
+  KEYS = [
+    { t: 0, tgt: hp, r: 4.4 * CS, az: nAz, el: 4, fov: 26, ap: 10, e: 'sine' },
+    { t: 4.3, tgt: hp, r: 3.7 * CS, az: nAz + 5, el: 5, fov: 26, ap: 10, e: 'inOut' },
+    { t: 10.6, tgt: [0, .6, 0], r: 30 * KS, az: nAz + 26, el: 27, fov: 42, ap: 3, e: 'inOut' },
+    { t: 15.4, tgt: warnT, r: 15.5 * KS, az: nAz + 56, el: 20, fov: 40, ap: 5, e: 'out' },
+    { t: 18.2, tgt: [0, 2.2, 0], r: 29.5, az: T0, el: 3, fov: 40, ap: 3, e: 'sine' },
+    { t: 21.0, tgt: [0, 2.2, 0], r: 27, az: T0 + 2, el: 4, fov: 40, ap: 3, e: 'inOut' },
+    { t: 23.4, tgt: [0, .8, 0], r: 29 * KS, az: T0 + 20, el: 44, fov: 42, ap: 4, e: 'linear' },
+    { t: 28.8, tgt: [0, .8, 0], r: 26 * KS, az: T0 + 60, el: 36, fov: 42, ap: 4, e: 'inOut' },
+    { t: 31.6, tgt: LT, r: LR, az: LZ, el: 30, fov: 40, ap: 5, e: 'sine' },
+    { t: 33.4, tgt: LT, r: LR * .94, az: LZ + 4, el: 31, fov: 40, ap: 5, e: 'inOut' },
+    { t: 36.6, tgt: [0, .9, 0], r: 37, az: LZ + 24, el: 15, fov: 42, ap: 4, sx: -.13, e: 'linear' },
+    { t: 44.2, tgt: [0, .9, 0], r: 34, az: LZ + 64, el: 10, fov: 42, ap: 4, sx: -.13, e: 'inOut' },
+    { t: 46.6, tgt: beam, r: 26, az: CZ, el: 12, fov: 40, ap: 5, e: 'sine' },
+    { t: 49.8, tgt: [beam[0], .7, beam[2]], r: 25, az: CZ + 5, el: 13, fov: 40, ap: 5, e: 'inOut' },
+    { t: 52.8, tgt: [-1, .4, 0], r: 21, az: S0, el: 7, fov: 40, ap: 10, e: 'linear' },
+    { t: 57.4, tgt: [-1, .4, 0], r: 19.5, az: S0 - 4, el: 6, fov: 40, ap: 10, e: 'inOut' },
+    { t: 60.2, tgt: [.4, .2, 0], r: 18.5, az: S0 - 9, el: 6, fov: 40, ap: 10, e: 'sine' },
+    { t: 66.0, tgt: [2.2, -.2, 0], r: 16.5, az: S0 - 16, el: 5, fov: 40, ap: 10, e: 'inOut' },
+    { t: 69.8, tgt: [0, 0, 0], r: 62, az: S0 + 20, el: 36, fov: 44, ap: 2, e: 'linear' },
+    { t: 74.2, tgt: [0, 0, 0], r: 56, az: S0 + 50, el: 32, fov: 44, ap: 2, e: 'inOut' },
+    { t: 77.2, tgt: [0, .2, 0], r: 25, az: S0, el: 3, fov: 40, ap: 4, e: 'linear' },
+    { t: 84.0, tgt: [0, .25, 0], r: 24, az: S0 - 3, el: 5, fov: 40, ap: 4, e: 'inOut' },
+    { t: 86.8, tgt: [0, 2.4, 0], r: 30, az: S0, el: 11, fov: 40, ap: 4, e: 'linear' },
+    { t: 98, tgt: [0, 2.4, 0], r: 26, az: S0 + 3, el: 8, fov: 40, ap: 4, e: 'linear' },
+  ];
+  TR.reveal = track([[0, .42 * CS], [4.3, .5 * CS, 'in'], [10.6, 150 * KS]]);
+  STATES[7].o = [lay.HXZ[0], .9, lay.HXZ[1]];
+  SW_TIMES = lay.sw.map(s => tHalf(STATES[4], sweep(angOf(s)))).sort((a, b) => a - b);
+  LINK_TIMES = lay.links.map(l => tHalf(STATES[5], sweep(l.an))).sort((a, b) => a - b);
+  LLDP_ERR_T = P ? tHalf(STATES[5], sweep(angOf(P.sw))) : 31.2;
+
+  // Words. The port that skips a beat is named only when NFA flagged it.
+  const where = H.sw.name + (H.port && H.port[0] !== '#' ? ' · ' + H.port : '');
+  const hz = real ? Math.round(model.hero.horizon) : 36;
+  const series = {
+    title: real ? where.replace(' · ', ' ') : 'RX power', past: `−${2 * hz} h`, future: `+${Math.round(hz * 10 / 6)} h`,
+    cross: real ? `Within ~${hz} h` : 'Crossing in ~36 h',
+  };
+  const nh = lay.heroLayers.length, word = n => (n >= 0 && n < WORDS.length ? WORDS[n] : String(n));
+  const total = model.live ? (c.lldpTotal || lay.links.length) : 256, probs = model.live ? c.lldpProblems : 1;
+  CUES = [
+    { t0: 1.6, t1: 4.6, h: 'Every link has a pulse.', pos: 'center' },
+    model.live ? { t0: 6.2, t1: 9.9, h: `This fabric has ${nf(c.links)} of them.`, s: `${nf(c.switches)} switches, all beating at once.` }
+      : { t0: 6.2, t1: 9.9, h: 'A fabric is thousands of them.', s: 'All beating at once.' },
+    !model.live || real ? { t0: 10.8, t1: 15.4, h: 'One is about to skip a beat.', s: 'Would you notice?' }
+      : { t0: 10.8, t1: 15.4, h: 'None is skipping a beat right now.', s: 'Here is what it looks like when one does.' },
+    { t0: 18.3, t1: 21.0, pos: 'title', h: 'Network Fabric Assistant', s: 'It takes the pulse of every port, every ten minutes.' },
+    { t0: 23.8, t1: 28.6, eb: '01 · Reach', h: 'It reaches every switch in parallel.', s: 'Plain SSH from one host. No agents.' },
+    { t0: 29.4, t1: 33.0, eb: '02 · Verify', h: 'Every cable, against the plan.', s: 'LLDP neighbors versus the topology you designed.' },
+    { t0: 34.4, t1: 39.6, eb: '03 · Analyze', h: 'Twelve analyzers. One pass.', pos: 'tr' },
+    { t0: 39.9, t1: 44.0, h: 'Optics. Errors. Flaps. Congestion.', s: 'BGP, EVPN, hardware, logs, drift and routes.', pos: 'tr' },
+    !model.live || real ? { t0: 45.0, t1: 49.6, h: nh > 1 ? `${word(nh)} of them point at one port.` : 'One of them points at this port.', s: 'NFA lines them up.', pos: 'right' }
+      : { t0: 45.0, t1: 49.6, h: 'When signals line up on one port,', s: 'NFA lines them up. This port is an example.', pos: 'right' },
+    { t0: 51.2, t1: 55.2, eb: '04 · Foresee', h: 'Readings jitter.', s: 'Draw a line through noise and it will lie to you.', pos: 'tr' },
+    { t0: 55.4, t1: 57.9, h: 'A trend has to clear the noise first.', s: 'Three standard errors, or it is not a trend.', pos: 'tr' },
+    real ? { t0: 59.6, t1: 65.6, h: 'This one clears it.', s: `Predictive gives ${where.replace(' · ', ' ')} ${model.hero.severity.toLowerCase()} risk within ${hz} hours${model.hero.reason ? ': ' + model.hero.reason : ''}.`, pos: 'tr' }
+      : model.live ? { t0: 59.6, t1: 65.6, h: 'This one clears it.', s: 'An example: RX power crossing the floor in about 36 hours.', pos: 'tr' }
+        : { t0: 59.6, t1: 65.6, h: 'This one clears it.', s: 'RX power will cross the floor in about 36 hours. You know now.', pos: 'tr' },
+    { t0: 67.2, t1: 71.0, eb: '05 · Scale', h: 'From a lab rack to tens of thousands of ports.' },
+    { t0: 71.3, t1: 73.9, h: 'One pass. Minutes, not hours.' },
+    { t0: 77.0, t1: 80.6, eb: '06 · See', h: 'All of it in a browser.', s: 'Search, filter and sort across every port.' },
+    { t0: 80.9, t1: 83.8, h: 'One container, or a native install.', s: 'Free and open source, under the MIT license.' },
+    { t0: 87.2, t1: 95.8, pos: 'title', h: 'Network Fabric Assistant', s: 'Know your fabric’s pulse — before it skips a beat.', ver: VERSION ? 'NFA ' + VERSION : '',
+      foot: model.live ? `Drawn from this NFA${c.when ? ' · ' + c.when : ''} · curves are illustrative` : 'Independent open-source project · example fabric' },
+  ];
+  const heroSet = new Set(lay.heroLayers);
+  const lldpLabel = P ? { text: `${P.sw.name}${P.port ? ' ' + P.port : ''} · ${P.health || 'LLDP problem'}`, at: [P.local.p[0], P.local.p[1] + .75 * P.sc, P.local.p[2]], al: 'r', color: '#ff86e6' }
+    : { text: `All ${nf(total)} links match the plan`, at: [CORE[0], CORE[1] + 1.8, CORE[2]], al: 'c', color: '#7ff5c8' };
+  LABELS = [
+    { t0: LLDP_ERR_T, t1: 33.0, ...lldpLabel },
+    ...LN.map((n, l) => ({ t0: 36.4 + l * .32, t1: 44.0, text: n, color: heroSet.has(l) ? '#ffd08a' : '#bfe9ff', at: () => layerAnchor(l), al: 'r' })),
+    { t0: 45.4, t1: 49.8, text: `${where} · ${nh} ${nh === 1 ? 'signal' : 'signals'}${model.live && !real ? ' · example' : ''}`, color: '#ffc36b', at: [lay.HXZ[0], 8.4, lay.HXZ[1]], al: 'c' },
+    { t0: 51.4, t1: 57.4, text: 'Laser bias', at: [SX0 - .2, SYH + 1.6, 0], al: 'l' },
+    { t0: 58.2, t1: 65.9, text: series.title, at: [SX0 - .2, SYH + 1.6, 0], al: 'l' },
+    { t0: 51.4, t1: 65.9, text: series.past, at: [SX0, -3.1, 0], al: 'c' },
+    { t0: 51.4, t1: 65.9, text: 'Now', at: [0, 3.65, 0], al: 'c' },
+    { t0: 51.4, t1: 65.9, text: series.future, at: [SX1, -3.1, 0], al: 'c' },
+    { t0: 54.8, t1: 57.4, text: '3σ BAND', at: [SX1 + .3, SYH + .9, 0], al: 'l', color: '#c9b3ff', nc: 1 },
+    { t0: 58.4, t1: 65.9, text: 'Floor', at: [SX1 + .3, STH, 0], al: 'l', color: '#ff8a9e' },
+    { t0: 60.6, t1: 65.9, text: series.cross, at: [XC, STH - .75, 0], al: 'c', color: '#ff8a9e' },
+    ...CARD_NAMES.map((n, k) => ({ t0: 76.4 + k * .18, t1: 84.0, text: n, at: cardPt(cardBasis(k), -2.28, 1.43, .03), al: 'l', nd: 1 })),
+  ];
+  const T = series.title.toUpperCase();
+  readout = t => {
+    if (t < 15.6) return `SWITCHES ${nf(c.switches)} · LINKS ${nf(c.links)}`;
+    if (t < 23.4) return '';
+    if (t < 28.8) { const n = Math.round(SW_TIMES.filter(x => x <= t).length / Math.max(1, SW_TIMES.length) * c.switches); return `SSH · PARALLEL · SWITCHES ${nf(n)}/${nf(c.switches)}`; }
+    if (t < 33) {
+      const n = Math.round(LINK_TIMES.filter(x => x <= t).length / Math.max(1, LINK_TIMES.length) * total);
+      const tail = t < LLDP_ERR_T ? '' : !model.live ? ' · 1 MISWIRED' : probs ? ` · ${nf(probs)} ${probs === 1 ? 'PROBLEM' : 'PROBLEMS'}` : ' · ALL MATCH';
+      return `LLDP · ${nf(n)}/${nf(total)} CHECKED${tail}`;
+    }
+    if (t < 49.8) return model.live ? `ANALYZERS 12 · ${nf(c.critical)} CRITICAL · ${nf(c.warning)} WARNING` : 'ANALYZERS 12 · ONE PASS';
+    if (t < 57.4) return t < 55.4 ? 'LASER BIAS · JITTER' : 'LASER BIAS · INSIDE 3σ · NO ALARM';
+    if (t < 66) return t < 59.6 ? `${T} · TREND` : `${T} · OUTSIDE 3σ · ~${hz} H`;
+    return '';
+  };
 }
 
 /* ================================================================
@@ -933,7 +1267,8 @@ function drawFrame(t, film) {
   f1('uDelayS', s.sc || 30); f1('uFlow', TR.flow(t));
   f1('uProjScale', rh / (2 * Math.tan(cam.fov * DEG / 2))); f1('uFocus', rr); f1('uAperture', cam.ap * rh / 1000);
   f1('uMaxPx', Math.min(PMAX, 8 + 44 * rh / 1000));
-  if (U.uReveal) gl.uniform4f(U.uReveal, HERO[0], HERO[1], HERO[2], film && t < 10.6 ? TR.reveal(t) : 1e4);
+  const hp = LAY.hero.pos;
+  if (U.uReveal) gl.uniform4f(U.uReveal, hp[0], hp[1], hp[2], film && t < 10.6 ? TR.reveal(t) : 1e4);
   f1('uPulse', pulse(t)); f1('uWobble', wobble(t)); f1('uFlicker', TR.flicker(t));
   gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
   gl.drawArrays(gl.POINTS, 0, N);
@@ -972,7 +1307,12 @@ function drawFrame(t, film) {
    Captions, labels, HUD
    ================================================================ */
 const cueRoot = $('cues'), lblRoot = $('labels'), hud = $('hud'), chapEl = $('chap'), roEl = $('readout'), tcEl = $('tc');
-const CUE_EL = CUES.map(c => {
+let CUE_EL = [], LBL_EL = [];
+function initOverlays() {
+  cueRoot.textContent = ''; lblRoot.textContent = '';
+  CUE_EL = CUES.map(makeCue); LBL_EL = LABELS.map(makeLabel);
+}
+function makeCue(c) {
   const el = document.createElement('div'); el.className = 'cue ' + (c.pos || '');
   const inn = document.createElement('div'); inn.className = 'in'; el.appendChild(inn);
   let eb = null, s = null, foot = null; const chars = [];
@@ -985,17 +1325,19 @@ const CUE_EL = CUES.map(c => {
   });
   inn.appendChild(h);
   if (c.s) { s = document.createElement('p'); s.className = 's'; s.textContent = c.s; inn.appendChild(s); }
+  let ver = null;
+  if (c.ver) { ver = document.createElement('div'); ver.className = 'ver'; ver.textContent = c.ver; inn.appendChild(ver); }
   if (c.foot) { foot = document.createElement('div'); foot.className = 'foot'; foot.textContent = c.foot; inn.appendChild(foot); }
   cueRoot.appendChild(el);
-  return { c, el, inn, eb, s, foot, chars, vis: false, done: false, last: -1 };
-});
-const LBL_EL = LABELS.map(L => {
+  return { c, el, inn, eb, s, ver, foot, chars, vis: false, done: false, last: -1 };
+}
+function makeLabel(L) {
   const el = document.createElement('div'); el.className = 'lbl ' + (L.al || 'l') + (L.nd ? ' nd' : '') + (L.nc ? ' nc' : '');
   const inn = document.createElement('div'); inn.className = 'in'; if (L.color) inn.style.color = L.color;
   inn.innerHTML = '<span class="d"></span><span class="ln"></span><span class="tx"></span>'; inn.querySelector('.tx').textContent = L.text;
   el.appendChild(inn); lblRoot.appendChild(el);
   return { L, el, vis: false };
-});
+}
 function hide(q) { if (q.vis) { q.el.style.visibility = 'hidden'; q.vis = false; } }
 function updCues(t) {
   for (const q of CUE_EL) {
@@ -1018,7 +1360,8 @@ function updCues(t) {
     });
     if (q.eb) { const e = EASE.out(clamp(tau / .6)); q.eb.style.opacity = e.toFixed(3); q.eb.style.transform = `translate3d(${((1 - e) * -16).toFixed(1)}px,0,0)`; }
     if (q.s) { const e = EASE.out(clamp((tau - .35 - n * .012) / .8)); q.s.style.opacity = e.toFixed(3); q.s.style.transform = `translate3d(0,${((1 - e) * 10).toFixed(1)}px,0)`; }
-    if (q.foot) { const e = EASE.out(clamp((tau - 1.6) / 1.2)); q.foot.style.opacity = e.toFixed(3); }
+    if (q.ver) { const e = EASE.out(clamp((tau - 1.1) / 1.0)); q.ver.style.opacity = e.toFixed(3); q.ver.style.transform = `translate3d(0,${((1 - e) * 8).toFixed(1)}px,0)`; }
+    if (q.foot) { const e = EASE.out(clamp((tau - 1.8) / 1.2)); q.foot.style.opacity = e.toFixed(3); }
     if (tau > .15 + n * .022 + 3.2) q.done = true;
   }
 }
@@ -1063,7 +1406,7 @@ function buildEvents() {
   SW_TIMES.forEach((x, i) => E.push([x, 'blip', PT[Math.min(PT.length - 1, Math.floor(i / SW_TIMES.length * PT.length))]]));
   E.push([28.8, 'whoosh', 1.6]);
   for (let i = 0; i < 14; i++) E.push([29 + i * .17, 'tick']);
-  E.push([LLDP_ERR_T, 'error'], [33, 'whoosh', 3]);
+  E.push([LLDP_ERR_T, LAY && LAY.problem ? 'error' : 'confirm'], [33, 'whoosh', 3]);
   const LB = [62, 65, 67, 69, 72, 74, 77, 79, 81, 84, 86, 89];
   LN.forEach((_, i) => E.push([36.4 + i * .32, 'bell', LB[i], .022]));
   E.push([44.6, 'lock'], [49.8, 'whooshDown', 2.6]);
@@ -1138,6 +1481,7 @@ const Sound = (() => {
     lock(t0) { [57, 64, 69, 73].forEach((m, i) => { const x = osc('sine', mtof(m), t0 + i * .03, 2.2, .03, .01); send(x.g, .7); }); FX.lub(t0, .5); },
     alert(t0) { for (const [m, dt] of [[84, 0], [79, .16], [84, .32], [79, .48]]) { const x = osc('sine', mtof(m), t0 + dt, .18, .05, .004); send(x.g, .5); } },
     settle(t0) { const x = osc('sine', mtof(50), t0, 2.4, .06, .3); send(x.g, .5); },
+    confirm(t0) { FX.bell(t0, 81, .03); FX.bell(t0 + .14, 88, .026); },
     boom(t0) { FX.impact(t0, .7); FX.whoosh(t0, 3.2); },
   };
   function init() {
@@ -1216,13 +1560,19 @@ function play() {
 function pause() { playing = false; Sound.update(filmT, false); Sound.suspend(); updPP(); pokeUI(); }
 function toggle() { playing ? pause() : play(); }
 function seek(t) { filmT = clamp(t, 0, DURATION); Sound.seek(filmT); }
-function finish() { playing = false; Sound.update(DURATION, false); Sound.suspend(); started = false; posterSpin = 0; playTxt.textContent = 'Watch again'; intro.classList.remove('hide'); ui.classList.remove('on'); updPP(); }
+function finish() { playing = false; Sound.update(DURATION, false); Sound.suspend(); started = false; posterSpin = 0; playTxt.textContent = 'Watch again'; if (VERSION) $('back').hidden = false; intro.classList.remove('hide'); ui.classList.remove('on'); updPP(); }
 function fullscreen() {
   const d = document, el = d.documentElement;
   if (d.fullscreenElement || d.webkitFullscreenElement) (d.exitFullscreen || d.webkitExitFullscreen).call(d);
   else (el.requestFullscreen || el.webkitRequestFullscreen).call(el);
 }
 playBtn.addEventListener('click', () => { playBtn.blur(); play(); });
+// Opened from NFA in a window of its own: close it and NFA is where it was.
+$('back').addEventListener('click', e => {
+  e.preventDefault();
+  try { if (window.opener && !window.opener.closed) { window.opener.focus(); window.close(); } } catch (_) { /* fall through to the link */ }
+  setTimeout(() => { location.href = '/'; }, 250);
+});
 pp.addEventListener('click', () => { pp.blur(); toggle(); });
 snd.addEventListener('click', () => { snd.blur(); Sound.init(); Sound.toggle(); snd.innerHTML = Sound.on ? ICON.snd : ICON.mute; });
 fsb.addEventListener('click', () => { fsb.blur(); fullscreen(); });
@@ -1279,13 +1629,53 @@ function loop(now) {
 
 function fail(msg) { playTxt.textContent = msg; playBtn.disabled = true; console.error(msg); }
 const tick = () => new Promise(r => setTimeout(r, 0));
+async function fetchWithin(url, ms, as) {
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null, tm = setTimeout(() => ctl && ctl.abort(), ms);
+  try {
+    const res = await fetch(url, { credentials: 'same-origin', cache: 'no-store', signal: ctl ? ctl.signal : undefined });
+    if (!res.ok) return null;
+    return as === 'json' ? await res.json() : await res.text();
+  } catch (_) { return null; } finally { clearTimeout(tm); }
+}
+// Signed in to the NFA that serves this page: its own fabric. Anything else
+// (signed out, no topology yet, opened as a file): the example fabric.
+async function loadModel() {
+  if (location.protocol !== 'http:' && location.protocol !== 'https:') return { model: exampleModel(), version: '', why: 'file' };
+  const raw = ((await fetchWithin('/VERSION', 2500, 'text')) || '').trim();
+  const version = /^[0-9][0-9A-Za-z.+-]{0,30}$/.test(raw) ? raw : '';
+  const auth = await fetchWithin('/auth-api?action=check', 2500, 'json');
+  if (!auth || auth.authenticated !== true) return { model: exampleModel(), version, why: auth ? 'signed-out' : 'offline' };
+  const [text, lldp, pred] = await Promise.all([
+    fetchWithin('/topology/topology.js?_=' + Date.now(), 8000, 'text'),
+    fetchWithin('/lldp_results/export_json', 8000, 'json'),
+    fetchWithin('/predictive/export_json', 8000, 'json'),
+  ]);
+  let topo = null;
+  try { if (text) topo = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)); } catch (_) { topo = null; }
+  const live = topo ? liveModel(topo, lldp, pred) : null;
+  if (!live || live.switches.length < 2) return { model: exampleModel(), version, why: 'no-topology' };
+  return { model: live, version, why: '' };
+}
 async function boot() {
   try { initGL(); } catch (e) { fail(e.message); return; }
   requestAnimationFrame(loop);
+  let lay;
   try {
-    const { F, M } = buildFabric(); await tick();
-    const V = fabricVariants(F, M); await tick();
-    const layers = buildLayers(F, M, false), corr = buildLayers(F, M, true); await tick();
+    const { model, version, why } = await loadModel();
+    lay = layoutModel(model);
+    compose(model, lay, version);
+    initOverlays();
+    const md = $('mode'), nf = n => Number(n).toLocaleString('en-US');
+    if (model.live) {
+      md.textContent = '';
+      const b = document.createElement('b'); b.textContent = 'Your fabric';
+      md.append(b, ` · ${nf(model.counts.switches)} switches · ${nf(model.counts.links)} links`);
+    } else md.textContent = why === 'signed-out' ? 'Example fabric · sign in to NFA to see yours' : 'Example fabric';
+  } catch (e) { fail('Could not read the fabric: ' + e.message); return; }
+  try {
+    const { F, M } = buildFabric(lay); await tick();
+    const V = fabricVariants(F, M, lay); await tick();
+    const layers = buildLayers(F, M, false, lay), corr = buildLayers(F, M, true, lay); await tick();
     [F, V.warn, V.core, V.collect, V.lldp, layers, corr].forEach(upload); await tick();
     upload(buildSeries(true)); upload(buildSeries(false)); await tick();
     upload(buildGalaxy()); upload(buildCards()); await tick();
@@ -1302,6 +1692,8 @@ window.NFAFilm = {
   get ready() { return READY; },
   play, pause,
   get sound() { return Sound.report; },
+  // What the film drew, for a quick look from the console.
+  get fabric() { return LAY ? { live: LAY.live, switches: LAY.sw.length, links: LAY.links.length, endpoints: LAY.ep.length, port: LAY.hero.sw.name + ' ' + LAY.hero.port, example: !!LAY.hero.example, problem: LAY.problem ? LAY.problem.sw.name + ' ' + LAY.problem.port : null } : null; },
   seek: t => { if (!started) begin(); seek(t); },
   // Draws the frame at time t at once, without waiting for the next animation frame.
   render: t => { if (!READY) return false; if (!started) begin(); if (t !== undefined) filmT = clamp(t, 0, DURATION); render(); return true; },

@@ -246,7 +246,8 @@ class PredictedBiasTests(unittest.TestCase):
                     bias_current_ma=LEVEL + (
                         bias[index] if moved else JITTER[(index + number) % 4] - 0.6),
                     temperature_c=48.0, link_margin_db=11.7,
-                    raw_ber=1e-9 * (ber_factor if moved and age == 0 else 1.0),
+                    # From 5e-10: twice that is five steps of the reading, not one.
+                    raw_ber=5e-10 * (ber_factor if moved and age == 0 else 1.0),
                     effective_ber=1e-15,
                     health_status="excellent", ber_grade="excellent",
                 )

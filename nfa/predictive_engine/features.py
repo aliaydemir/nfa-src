@@ -25,7 +25,7 @@ from pathlib import Path
 import re
 import statistics
 import time
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from .port_history import PortHistory
 from .schemas import (
@@ -353,6 +353,32 @@ def link_was_down(sample: PhysicalPortSample) -> bool:
     return sample.health_status == "down" or str(sample.link_state or "").strip().lower() == "down"
 
 
+def ber_reading_step(log10_ber: float) -> float:
+    """The step, in decades, from a BER reading up to the next one a switch reports.
+
+    A switch reports its raw BER as a whole coefficient and a power of ten:
+    2e-7, then 3e-7, with nothing between them. Readings one such step apart
+    may differ by next to nothing, so they are no trend. On a fabric with
+    real transceivers 21 of the 59 ports whose BER climbed more than 0.45
+    decades a day had moved one step, and a single step in the newest reading
+    (2e-7 to 3e-7) was read as +1.15 decades a day and made a finding
+    critical.
+
+    A reading that carries more digits (a ratio of two counters) has no step:
+    ``0.0``.
+    """
+    if not math.isfinite(log10_ber):
+        return 0.0
+    mantissa = 10.0 ** (log10_ber - math.floor(log10_ber))
+    digit = round(mantissa)
+    if abs(mantissa - digit) > 1e-6:
+        return 0.0
+    if digit >= 10:
+        # 1eN, a hair under the next power of ten in floating point.
+        digit = 1
+    return math.log10((digit + 1) / digit)
+
+
 def windowed_slopes(
     timestamps: Sequence[float],
     values: Sequence[float],
@@ -361,6 +387,7 @@ def windowed_slopes(
     min_standard_errors: float = 0.0,
     scatter_fraction: float = 0.0,
     min_scatter: float = 0.0,
+    reading_step: Callable[[float], float] | None = None,
 ) -> tuple[float, float, float, float]:
     """Return ``(short_slope, medium_slope, long_slope, acceleration)``.
 
@@ -375,7 +402,13 @@ def windowed_slopes(
     With ``min_standard_errors`` a slope of a window is ``0.0`` unless it is
     that many standard errors of its fit from zero; the samples of the window
     are taken to scatter by at least ``min_scatter``, or ``scatter_fraction``
-    of their median when that is more. The acceleration is not held to this.
+    of their median when that is more.
+
+    With ``reading_step`` a slope of a window is ``0.0`` unless its readings
+    differ by more than one step of the reading: what the function gives for
+    the lowest reading of the window.
+
+    The acceleration is held to neither.
     """
     pairs = [
         (float(t), float(v))
@@ -409,6 +442,10 @@ def windowed_slopes(
         times = [p[0] for p in sub]
         readings = [p[1] for p in sub]
         slope = linear_slope(times, readings, unit_seconds=unit_seconds)
+        if reading_step is not None and slope != 0.0:
+            lowest = min(readings)
+            if max(readings) - lowest <= reading_step(lowest) + 1e-9:
+                return 0.0
         if min_standard_errors > 0.0 and slope != 0.0:
             error = slope_standard_error(
                 times,
@@ -1997,7 +2034,10 @@ class FeatureExtractor:
                 [p[0] for p in temp_pts], [p[1] for p in temp_pts], unit_seconds=86400.0
             )
             ber_short, ber_med, _, _ = windowed_slopes(
-                [p[0] for p in ber_pts], [p[1] for p in ber_pts], unit_seconds=86400.0
+                [p[0] for p in ber_pts],
+                [p[1] for p in ber_pts],
+                unit_seconds=86400.0,
+                reading_step=ber_reading_step,
             )
             ber_slope_24h = max(ber_med, ber_short) if (ber_med > 0 or ber_short > 0) else ber_med
 

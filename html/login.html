@@ -185,9 +185,69 @@
         .film-link:hover {
             color: #ffffff;
         }
+
+        /* The 3D backdrop: on a wide window whose browser can draw it
+           (html.film, set in the head), the form docks to the right and the
+           film's wordless loop fills the page behind it. Like the rest of the
+           page it is drawn dark, and the light theme turns it over. */
+        .film-stage {
+            display: none;
+        }
+
+        @media (min-width: 900px) {
+            html.film body {
+                justify-content: flex-end;
+            }
+
+            html.film .login-container {
+                position: relative;
+                z-index: 1;
+                margin-right: 64px;
+            }
+
+            html.film .film-stage {
+                display: block;
+                position: fixed;
+                top: 0;
+                left: 0;
+                width: 100%;
+                height: 100%;
+                /* What the film shows before its first particle: no flash when it fades in.
+                   232px is half of what the form takes on the right (400 + 64). */
+                background: radial-gradient(ellipse at calc(50% - 232px) 50%, #030718 0%, #01030e 55%, #000003 100%);
+            }
+
+            .film-stage iframe {
+                display: block;
+                width: 100%;
+                height: 100%;
+                border: 0;
+                pointer-events: none;
+                opacity: 0;
+                transition: opacity 1.6s ease;
+            }
+
+            html.film-on .film-stage iframe {
+                opacity: 1;
+            }
+        }
     </style>
     <link rel="stylesheet" type="text/css" href="/css/mobile.css">
     <script src="/css/theme.js"></script>
+    <script>
+        // The backdrop is tried where the browser has WebGL2 and has not
+        // found it too slow in the last week. Decided here, before the first
+        // paint, so that the form is where it stays.
+        (function () {
+            var gaveUp = 0, backdrop = false;
+            try { gaveUp = parseInt(localStorage.getItem('nfa.film.off'), 10) || 0; } catch (error) { /* no storage: try */ }
+            // Should the film's address ever answer with this page, it must not frame itself again.
+            try { backdrop = !!window.frameElement && window.frameElement.id === 'film'; } catch (error) { /* framed by another site */ }
+            if (window.WebGL2RenderingContext && !backdrop && Date.now() - gaveUp > 7 * 864e5) {
+                document.documentElement.classList.add('film');
+            }
+        })();
+    </script>
 </head>
 <body>
     <div class="login-container">
@@ -225,7 +285,55 @@
 
         </div>
     </div>
-    
+
+    <div class="film-stage"><iframe id="film" title="Background animation" aria-hidden="true" tabindex="-1"></iframe></div>
+
+    <script>
+        // The 3D backdrop. The film is asked for once the page has loaded and
+        // the browser is idle; the form never waits for it. It answers
+        // 'ready' when it draws smoothly, and 'off' when it cannot (no
+        // WebGL2, a software renderer, slow frames): then the page is the
+        // plain one again and does not try for a week.
+        (function () {
+            var root = document.documentElement, frame = document.getElementById('film');
+            var card = document.querySelector('.login-container');
+            var wide = window.matchMedia('(min-width: 900px)');
+            if (!root.classList.contains('film')) return;
+
+            function start() {
+                if (frame.getAttribute('src') || !wide.matches || !root.classList.contains('film')) return;
+                // The film keeps clear of the form: everything right of its left edge.
+                frame.src = '/film/pulse.html?ambient&right=' + Math.round(window.innerWidth - card.getBoundingClientRect().left);
+            }
+            function soon() {
+                if (window.requestIdleCallback) window.requestIdleCallback(start, {timeout: 1500});
+                else setTimeout(start, 200);
+            }
+
+            window.addEventListener('message', function (event) {
+                if (event.source !== frame.contentWindow || event.origin !== window.location.origin || !event.data) return;
+                if (event.data.nfaFilm === 'ready') {
+                    root.classList.add('film-on');
+                } else if (event.data.nfaFilm === 'off') {
+                    var from = card.getBoundingClientRect().left;
+                    root.classList.remove('film', 'film-on');
+                    frame.parentNode.removeChild(frame);
+                    try { localStorage.setItem('nfa.film.off', String(Date.now())); } catch (error) { /* tries again next time */ }
+                    // The form glides back to the middle instead of jumping,
+                    // unless motion is to be kept low.
+                    var moved = from - card.getBoundingClientRect().left;
+                    if (moved && card.animate && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+                        card.animate([{transform: 'translateX(' + moved + 'px)'}, {transform: 'none'}], {duration: 450, easing: 'ease'});
+                    }
+                }
+            });
+
+            if (document.readyState === 'complete') soon();
+            else window.addEventListener('load', soon);
+            if (wide.addEventListener) wide.addEventListener('change', start);
+        })();
+    </script>
+
     <script>
         // Always navigate the top window (escape iframe to avoid nested app shell)
         function getTopWindow() {

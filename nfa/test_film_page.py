@@ -6,6 +6,11 @@ the fabric of the NFA that serves it from three documents NFA already
 publishes; signed out it draws an example. Its end card shows the installed
 version and leads back to NFA. These tests keep the page self-contained and
 keep the URLs it reads together with the nginx locations that serve them.
+
+The login page also shows the film itself: with ?ambient the same page is a
+wordless loop of the example fabric, in a frame behind the form. That mode
+reads nothing, costs less than the film, and tells the login page when it
+cannot run, which then looks as it did without it.
 """
 
 from __future__ import annotations
@@ -28,6 +33,10 @@ READS = {
     "/lldp_results/export_json",
     "/predictive/export_json",
 }
+# Everything the backdrop of the login page (?ambient) asks of it: nothing.
+# Anyone can open the login page, so it never draws the fabric of this NFA.
+AMBIENT_READS = set()
+FETCHED = r"""fetchWithin\(\s*['"]([^'"]+)['"]"""
 
 
 class SelfContainedTests(unittest.TestCase):
@@ -52,7 +61,7 @@ class SelfContainedTests(unittest.TestCase):
 
     def test_it_reads_five_things_of_this_nfa_and_nothing_else(self):
         page = self.page
-        self.assertEqual(set(re.findall(r"""fetchWithin\(\s*['"]([^'"]+)['"]""", page)), READS)
+        self.assertEqual(set(re.findall(FETCHED, page)), READS)
         # One fetch, inside fetchWithin, and no other way to the network.
         self.assertEqual(len(re.findall(r"\bfetch\(", page)), 1)
         self.assertIn("credentials: 'same-origin'", page)
@@ -90,6 +99,173 @@ class SelfContainedTests(unittest.TestCase):
         # The way back is offered only when an NFA served the page.
         self.assertIn("if (VERSION) $('back').hidden = false;", page)
         self.assertIn("window.opener", page)
+
+
+class BackdropTests(unittest.TestCase):
+    """?ambient: the film as the backdrop of the login page."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.page = FILM.read_text(encoding="utf-8")
+        cls.block = cls.page[cls.page.index("// <ambient>"):cls.page.index("// </ambient>")]
+        # Where the script ends in this mode: nothing below it runs.
+        cls.leaves = cls.page.index("if (AMBIENT) { ambient(); return; }")
+
+    def test_it_reads_nothing_of_this_nfa(self):
+        page, block = self.page, self.block
+        self.assertLess(self.page.index("// <ambient>"), self.leaves)
+        self.assertEqual(set(re.findall(FETCHED, block)), AMBIENT_READS)
+        for word in ("fetch", "loadModel", "liveModel", "boot(", "XMLHttpRequest", "VERSION"):
+            with self.subTest(word=word):
+                self.assertNotIn(word, block)
+        # The script is left before the code that reads the fabric, and no
+        # request is made above that point either.
+        self.assertLess(self.leaves, page.index("async function fetchWithin("))
+        self.assertLess(self.leaves, page.index("async function loadModel()"))
+        self.assertIsNone(re.search(r"\bfetch(?:Within)?\(", page[:self.leaves]))
+        # What it draws is the film's own example.
+        self.assertIn("MODEL = exampleModel(); LAY = layoutModel(MODEL);", block)
+
+    def test_it_has_no_words_no_sound_and_nothing_to_press(self):
+        page, block = self.page, self.block
+        for section in ("   Captions, labels, HUD\n", "   Sound: a small synthesizer, scored to the film\n", "   Player\n"):
+            with self.subTest(section=section.strip()):
+                self.assertLess(self.leaves, page.index(section))
+        # Keys, pointers and the wheel are heard by the player alone.
+        heard = list(re.finditer(r"addEventListener\('(?:key|pointer|mouse|wheel|click|dblclick|touch)", page))
+        self.assertGreaterEqual(len(heard), 10)
+        for listener in heard:
+            self.assertGreater(listener.start(), self.leaves)
+        # The captions, the HUD, the player and the title screen leave the page.
+        self.assertIn("for (const id of ['cues', 'labels', 'hud', 'ui', 'intro']) $(id).remove();", block)
+        for word in ("Sound", "AudioContext", "fullscreen"):
+            with self.subTest(word=word):
+                self.assertNotIn(word, block)
+
+    def test_it_is_a_loop_of_formations_the_film_has(self):
+        block = self.block
+        states = re.search(r"const AMBIENT_STATES = \[(.*?)\n\];", block, re.S).group(1)
+        self.assertEqual(re.findall(r"to: '(\w+)'", states), ["fabric", "nfa", "fabric", "collect", "fabric"])
+        self.assertIn("upload(F); upload(V.collect); upload(buildText(false)); uploadSeeds();", block)
+        # One turn of the camera a loop: where it ends is where it began.
+        self.assertIn("az: 90 + 360 * (t - NAME_T) / LOOP - 38 * Math.sin(TAU * (t - NAME_T) / LOOP)", block)
+        self.assertIn("const draw = t => drawFrame(t % LOOP, false, t % (LOOP * 36));", block)
+
+    def test_it_costs_less_than_the_film(self):
+        page = self.page
+        self.assertIn("const ND = AMBIENT ? N / 2 : N;", page)
+        self.assertIn("gl.drawArrays(gl.POINTS, 0, ND);", page)
+        self.assertIn("const DPR_CAP = AMBIENT ? 1.5e6 : 3.4e6;", page)
+        self.assertIn("Math.min(devicePixelRatio || 1, AMBIENT ? 1.5 : 2)", page)
+        self.assertIn("while (mips.length < (AMBIENT ? 4 : 6)", page)
+        self.assertIn("powerPreference: AMBIENT ? 'low-power' : 'high-performance'", page)
+        self.assertIn("if (last && now - last < 30) return;", self.block)
+
+    def test_it_rests_unseen_and_stands_still_on_request(self):
+        block = self.block
+        unseen = re.search(r"const unseen = \(\) => ([^\n]+)", block).group(1)
+        self.assertIn("document.hidden", unseen)
+        self.assertIn("frameElement && !frameElement.getClientRects().length", unseen)
+        self.assertIn("if (unseen()) { last = 0; return; }", block)
+        still = block[block.index("matchMedia('(prefers-reduced-motion: reduce)').matches"):]
+        self.assertIn("state = 'still'; draw(at); tell('ready');\n    return;", still[:still.index("const frame = now")])
+
+    def test_it_gives_up_where_it_cannot_be_drawn_smoothly(self):
+        page, block = self.page, self.block
+        # No WebGL2, or a software renderer: before a single shader is compiled.
+        self.assertIn("failIfMajorPerformanceCaveat: AMBIENT", page)
+        refused = page.index("/swiftshader|llvmpipe|softpipe|software|basic render/i.test(name)")
+        self.assertLess(page.index("if (!gl) throw new Error("), refused)
+        self.assertLess(refused, page.index("PP = program(VS_P, FS_P);"))
+        self.assertRegex(block, r"catch \(e\) \{[^}]*state = 'off'; tell\('off'\); return; \}")
+        # Slow frames: the first second is timed, waiting for the GPU.
+        self.assertIn("LIMIT_MS = 25;", block)
+        self.assertIn("gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);", block)
+        self.assertIn("if (ms > LIMIT_MS) { state = 'off'; tell('off'); } else { state = 'on'; tell('ready'); }", block)
+
+    def test_it_speaks_only_to_the_page_that_frames_it(self):
+        self.assertIn("parent.postMessage({ nfaFilm: what }, location.origin)", self.block)
+        self.assertEqual(self.page.count("postMessage("), 1)
+
+    def test_the_film_itself_is_as_it_was(self):
+        # What the backdrop changes in a frame is asked for by name.
+        page = self.page
+        self.assertIn("const cam = AMBIENT ? camAmbient(t, clock) : camAt(t)", page)
+        self.assertIn("f1('uPulse', AMBIENT ? 0 : pulse(t)); f1('uBeat', AMBIENT ? coreBeat(clock, st) : 0);", page)
+        self.assertIn("gl.uniform2f(C.uCtr, AMBIENT ? .5 + cam.sx / 2 : .5, .5);", page)
+        self.assertIn("gl.uniform1f(C.uLB, film ? TR.lb(t) : AMBIENT ? -1 : .085);", page)
+        self.assertIn("function drawFrame(t, film, clock = t) {", page)
+        self.assertIn("const DURATION = 98, N = 80000,", page)
+
+
+class LoginBackdropTests(unittest.TestCase):
+    """The login page: the form on the right, the film's loop behind it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.page = LOGIN.read_text(encoding="utf-8")
+        cls.head = cls.page[:cls.page.index("</head>")]
+
+    def test_the_film_is_a_frame_of_this_nfa_that_nobody_can_reach(self):
+        page = self.page
+        self.assertEqual(re.findall(r"<iframe\b[^>]*>", page),
+                         ['<iframe id="film" title="Background animation" aria-hidden="true" tabindex="-1">'])
+        # Its address is set by the page, once, and is the film's own.
+        self.assertEqual(re.findall(r"\.src\s*=\s*([^;]+);", page),
+                         ["'/film/pulse.html?ambient&right=' + Math.round(window.innerWidth - card.getBoundingClientRect().left)"])
+        self.assertRegex(page, r"\.film-stage iframe \{[^}]*pointer-events: none;")
+        # Anyone may load that address: nginx has no rule of its own for it.
+        self.assertNotIn("film", SITE)
+
+    def test_the_form_never_waits_for_the_film(self):
+        page = self.page
+        # The frame comes after the form and is asked for once the page has
+        # loaded and the browser is idle.
+        self.assertLess(page.index("</form>"), page.index('<div class="film-stage">'))
+        self.assertIn("if (document.readyState === 'complete') soon();\n"
+                      "            else window.addEventListener('load', soon);", page)
+        self.assertIn("window.requestIdleCallback(start, {timeout: 1500})", page)
+        # The form keeps the focus it asks for, and its own script, the last
+        # of the page, knows nothing of the film.
+        self.assertIn('id="username" name="username" placeholder="Enter username" required autofocus>', page)
+        last = page[page.rindex("<script>"):]
+        self.assertIn("async function handleLogin(event)", last)
+        self.assertNotIn("film", last)
+
+    def test_the_form_is_where_it_stays_before_the_first_paint(self):
+        page, head = self.page, self.head
+        self.assertLess(head.index('<script src="/css/theme.js"></script>'), head.index("classList.add('film')"))
+        self.assertIn("if (window.WebGL2RenderingContext && !backdrop && Date.now() - gaveUp > 7 * 864e5) {\n"
+                      "                document.documentElement.classList.add('film');", head)
+        # Should the film's address ever answer with the login page, that
+        # copy does not frame itself again.
+        self.assertIn("backdrop = !!window.frameElement && window.frameElement.id === 'film';", head)
+        # A wide window docks the form to the right; a narrow one is as before.
+        self.assertRegex(head, r"(?m)^        \.film-stage \{\n            display: none;\n        \}")
+        wide = head[head.index("@media (min-width: 900px) {"):head.index("</style>")]
+        self.assertIn("html.film body {\n                justify-content: flex-end;", wide)
+        self.assertRegex(wide, r"html\.film \.film-stage \{\n                display: block;")
+        self.assertRegex(wide, r"\.film-stage iframe \{[^}]*opacity: 0;")
+        self.assertRegex(wide, r"html\.film-on \.film-stage iframe \{\n                opacity: 1;")
+        self.assertIn("var wide = window.matchMedia('(min-width: 900px)');", page)
+        self.assertIn("if (frame.getAttribute('src') || !wide.matches || !root.classList.contains('film')) return;", page)
+
+    def test_a_film_that_cannot_run_leaves_the_plain_page(self):
+        page = self.page
+        self.assertIn("if (event.source !== frame.contentWindow || event.origin !== window.location.origin || !event.data) return;", page)
+        self.assertIn("if (event.data.nfaFilm === 'ready') {\n                    root.classList.add('film-on');", page)
+        off = page[page.index("event.data.nfaFilm === 'off'"):page.index("if (document.readyState === 'complete') soon();")]
+        self.assertIn("root.classList.remove('film', 'film-on');", off)
+        self.assertIn("frame.parentNode.removeChild(frame);", off)
+        # It is not tried again for a week.
+        self.assertIn("localStorage.setItem('nfa.film.off', String(Date.now()))", off)
+        self.assertIn("gaveUp = parseInt(localStorage.getItem('nfa.film.off'), 10) || 0;", self.head)
+
+    def test_the_login_page_loads_nothing_from_another_place(self):
+        page = self.page
+        self.assertIsNone(re.search(r"""(?:src|href|action)\s*=\s*["'](?:https?:)?//""", page))
+        self.assertNotIn("@import", page)
+        self.assertIsNone(re.search(r"url\(", page))
 
 
 class EntryPointTests(unittest.TestCase):

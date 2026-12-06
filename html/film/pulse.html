@@ -15,6 +15,7 @@
 html,body{margin:0;height:100%;background:#000;color:var(--fg);font-family:var(--sans);overflow:hidden;-webkit-font-smoothing:antialiased;user-select:none;-webkit-user-select:none}
 #gl{position:fixed;inset:0;width:100vw;height:100vh;display:block;cursor:grab;touch-action:none}
 #gl.drag{cursor:grabbing}
+html.ambient #gl{cursor:default}
 .layer{position:fixed;inset:0;pointer-events:none}
 
 /* captions */
@@ -134,6 +135,9 @@ html,body{margin:0;height:100%;background:#000;color:var(--fg);font-family:var(-
 const Q = new URLSearchParams(location.search);
 const DEBUG = Q.has('debug');
 const START_T = Q.has('t') ? Math.max(0, parseFloat(Q.get('t')) || 0) : null;
+// ?ambient: no film, only the example fabric turning as a quiet backdrop,
+// as behind the login form. &right=<px> keeps that much of the right clear.
+const AMBIENT = Q.has('ambient'), RIGHT = Math.max(0, parseFloat(Q.get('right')) || 0);
 const DURATION = 98, N = 80000, DEG = Math.PI / 180, TAU = Math.PI * 2, POSTER_T = 9.7;
 const SANS = '-apple-system,BlinkMacSystemFont,"SF Pro Display","Inter","Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif';
 const $ = id => document.getElementById(id);
@@ -1033,7 +1037,7 @@ layout(location=0) in vec3 aP0; layout(location=1) in vec3 aP1; layout(location=
 layout(location=4) in vec3 bP0; layout(location=5) in vec3 bP1; layout(location=6) in vec4 bPr; layout(location=7) in vec4 bCl;
 layout(location=8) in vec4 aSd;
 uniform mat4 uView, uProj;
-uniform float uTime, uMix, uSpan, uSwirl, uFlow, uFocus, uAperture, uProjScale, uMaxPx, uPulse, uWobble, uFlicker, uDelayS;
+uniform float uTime, uMix, uSpan, uSwirl, uFlow, uFocus, uAperture, uProjScale, uMaxPx, uPulse, uBeat, uWobble, uFlicker, uDelayS;
 uniform vec4 uDelayW, uReveal;
 uniform vec3 uDelayO;
 out vec3 vCol; out float vSoft;
@@ -1056,6 +1060,7 @@ vec3 anim(vec3 p0,vec3 p1,vec4 pr,float k){
 }
 float gain(float k){
   if(k==10.) return 1.+uPulse*4.;
+  if(k==8.) return 1.+uBeat;
   if(k==11.){ float f=h11(floor(uTime*11.+aSd.y*7.)*1.37+aSd.y*91.); return mix(1.,.2+1.4*f,uFlicker); }
   if(k==16.) return .75+.5*(.5+.5*sin(uTime*7.));
   return 1.;
@@ -1130,13 +1135,13 @@ const FS_COMP = `#version 300 es
 precision highp float;
 in vec2 vUv; out vec4 o;
 uniform sampler2D uScene, uBloom;
-uniform vec2 uRes;
+uniform vec2 uRes, uCtr;
 uniform float uTime, uBloomK, uCA, uGrain, uVig, uLB, uFlash, uFade, uExp;
 uniform vec3 uBg0, uBg1;
 vec3 aces(vec3 x){ return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.); }
 float hash(vec2 p){ vec3 p3=fract(vec3(p.xyx)*.1031); p3+=dot(p3,p3.yzx+33.33); return fract((p3.x+p3.y)*p3.z); }
 void main(){
-  vec2 uv=vUv, c=uv-.5;
+  vec2 uv=vUv, c=uv-uCtr;
   float r=length(c*vec2(uRes.x/uRes.y,1.));
   vec2 off=c*uCA*(.5+r*1.5);
   vec3 sc=vec3(texture(uScene,uv+off).r,texture(uScene,uv).g,texture(uScene,uv-off).b);
@@ -1169,21 +1174,42 @@ function program(vs, fs) {
   return { p, u };
 }
 function initGL() {
-  gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, stencil: false, preserveDrawingBuffer: DEBUG, powerPreference: 'high-performance' });
+  // A backdrop is not worth a software renderer or the second GPU of a laptop.
+  gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, stencil: false, preserveDrawingBuffer: DEBUG, powerPreference: AMBIENT ? 'low-power' : 'high-performance', failIfMajorPerformanceCaveat: AMBIENT });
   if (!gl) throw new Error('This film needs WebGL2. Try a current Chrome, Edge, Firefox or Safari.');
+  if (AMBIENT) {
+    // A software renderer that was handed out all the same takes seconds to
+    // compile the shaders: know it by its name and leave before that. Where
+    // the plain name is masked ("WebKit WebGL"), the extension has the real one.
+    let name = String(gl.getParameter(gl.RENDERER));
+    const info = /^WebKit/.test(name) ? gl.getExtension('WEBGL_debug_renderer_info') : null;
+    if (info) name = String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL));
+    if (/swiftshader|llvmpipe|softpipe|software|basic render/i.test(name)) throw new Error('software renderer (' + name + ')');
+  }
   HDR = !!gl.getExtension('EXT_color_buffer_float');
   PMAX = (gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE) || [1, 64])[1] || 64;
   PP = program(VS_P, FS_P); DN = program(VS_Q, FS_DOWN); UPP = program(VS_Q, FS_UP); CP = program(VS_Q, FS_COMP);
   pvao = gl.createVertexArray(); evao = gl.createVertexArray();
 }
+// The backdrop draws half of the particles, twice as bright: two of every
+// four, so that each cable keeps both of its lanes.
+const ND = AMBIENT ? N / 2 : N;
+function half(a, per) {
+  if (!AMBIENT) return a;
+  const o = new a.constructor(ND * per);
+  for (let i = 0; i < ND; i++) { const src = (i >> 1) * 4 + (i & 1); for (let k = 0; k < per; k++) o[i * per + k] = a[src * per + k]; }
+  return o;
+}
 function upload(f) {
-  f.pb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, f.pb); gl.bufferData(gl.ARRAY_BUFFER, f.P, gl.STATIC_DRAW);
-  f.cb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, f.cb); gl.bufferData(gl.ARRAY_BUFFER, f.C, gl.STATIC_DRAW);
+  const P = half(f.P, 10), C = half(f.C, 4);
+  if (AMBIENT) for (let i = 3; i < C.length; i += 4) C[i] = Math.min(255, C[i] * 2);
+  f.pb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, f.pb); gl.bufferData(gl.ARRAY_BUFFER, P, gl.STATIC_DRAW);
+  f.cb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, f.cb); gl.bufferData(gl.ARRAY_BUFFER, C, gl.STATIC_DRAW);
   f.P = null; f.C = null; FORMS[f.name] = f;
 }
 function uploadSeeds() {
   gl.bindVertexArray(pvao); for (let i = 0; i < 9; i++) gl.enableVertexAttribArray(i);
-  const sb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, sb); gl.bufferData(gl.ARRAY_BUFFER, SEED, gl.STATIC_DRAW);
+  const sb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, sb); gl.bufferData(gl.ARRAY_BUFFER, half(SEED, 4), gl.STATIC_DRAW);
   gl.vertexAttribPointer(8, 4, gl.FLOAT, false, 0, 0); gl.bindVertexArray(null);
 }
 function bindForm(f, b) {
@@ -1204,7 +1230,7 @@ function makeRT(w, h) {
 function setupTargets(w, h) {
   if (RT) { for (const r of [RT.scene, ...RT.mips]) { gl.deleteTexture(r.tex); gl.deleteFramebuffer(r.fb); } }
   const scene = makeRT(w, h), mips = []; let mw = w >> 1, mh = h >> 1;
-  while (mips.length < 6 && mw >= 8 && mh >= 8) { mips.push(makeRT(mw, mh)); mw >>= 1; mh >>= 1; }
+  while (mips.length < (AMBIENT ? 4 : 6) && mw >= 8 && mh >= 8) { mips.push(makeRT(mw, mh)); mw >>= 1; mh >>= 1; }
   RT = { scene, mips, w, h };
 }
 function perspective(fovy, aspect, near, far) { const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far); return new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0]); }
@@ -1234,18 +1260,21 @@ function camAt(t) {
 }
 
 /* ---------- one frame ---------- */
-const DPR_CAP = 3.4e6;
+const DPR_CAP = AMBIENT ? 1.5e6 : 3.4e6;
 function resize() {
-  const w = innerWidth, h = innerHeight; let dpr = Math.min(devicePixelRatio || 1, 2);
+  const w = innerWidth, h = innerHeight; let dpr = Math.min(devicePixelRatio || 1, AMBIENT ? 1.5 : 2);
   if (w * h * dpr * dpr > DPR_CAP) dpr = Math.sqrt(DPR_CAP / (w * h));
   const cw = Math.max(2, Math.round(w * dpr)), ch = Math.max(2, Math.round(h * dpr));
   if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
 }
-function drawFrame(t, film) {
+// t is the moment of the score; clock, where it differs, is the time that the
+// particles and the hand-held drift follow.
+function drawFrame(t, film, clock = t) {
   resize();
   const cw = canvas.width, ch = canvas.height, rw = Math.max(16, Math.round(cw * renderScale)), rh = Math.max(16, Math.round(ch * renderScale));
   if (!RT || RT.w !== rw || RT.h !== rh) setupTargets(rw, rh);
-  const cam = camAt(t), aspect = cw / ch, rr = cam.r * Math.pow(Math.max(1, 1.85 / aspect), .85), ce = Math.cos(cam.el * DEG);
+  const cam = AMBIENT ? camAmbient(t, clock) : camAt(t), aspect = cw / ch, fit = AMBIENT ? aspect * (1 + cam.sx) : aspect;
+  const rr = cam.r * Math.pow(Math.max(1, 1.85 / fit), .85), ce = Math.cos(cam.el * DEG);
   const eye = [cam.tgt[0] + rr * ce * Math.cos(cam.az * DEG), cam.tgt[1] + rr * Math.sin(cam.el * DEG), cam.tgt[2] + rr * ce * Math.sin(cam.az * DEG)];
   let fx = cam.tgt[0] - eye[0], fy = cam.tgt[1] - eye[1], fz = cam.tgt[2] - eye[2]; const fl = Math.hypot(fx, fy, fz); fx /= fl; fy /= fl; fz /= fl;
   let rx = -fz, rz = fx; const rl = Math.hypot(rx, rz) || 1; rx /= rl; rz /= rl;
@@ -1261,7 +1290,7 @@ function drawFrame(t, film) {
   gl.useProgram(PP.p); gl.bindVertexArray(pvao);
   bindForm(FORMS[st.A], 0); bindForm(FORMS[st.B], 4);
   gl.uniformMatrix4fv(U.uView, false, V); gl.uniformMatrix4fv(U.uProj, false, P);
-  f1('uTime', t); f1('uMix', st.mix); f1('uSpan', st.s ? (s.span ?? .5) : 0); f1('uSwirl', st.s ? (s.swirl || 0) : 0);
+  f1('uTime', clock); f1('uMix', st.mix); f1('uSpan', st.s ? (s.span ?? .5) : 0); f1('uSwirl', st.s ? (s.swirl || 0) : 0);
   if (U.uDelayW) gl.uniform4f(U.uDelayW, w[0], w[1], w[2], w[3]);
   if (U.uDelayO) gl.uniform3f(U.uDelayO, o[0], o[1], o[2]);
   f1('uDelayS', s.sc || 30); f1('uFlow', TR.flow(t));
@@ -1269,9 +1298,9 @@ function drawFrame(t, film) {
   f1('uMaxPx', Math.min(PMAX, 8 + 44 * rh / 1000));
   const hp = LAY.hero.pos;
   if (U.uReveal) gl.uniform4f(U.uReveal, hp[0], hp[1], hp[2], film && t < 10.6 ? TR.reveal(t) : 1e4);
-  f1('uPulse', pulse(t)); f1('uWobble', wobble(t)); f1('uFlicker', TR.flicker(t));
+  f1('uPulse', AMBIENT ? 0 : pulse(t)); f1('uBeat', AMBIENT ? coreBeat(clock, st) : 0); f1('uWobble', wobble(t)); f1('uFlicker', TR.flicker(t));
   gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
-  gl.drawArrays(gl.POINTS, 0, N);
+  gl.drawArrays(gl.POINTS, 0, ND);
 
   // bloom: 13-tap downsample chain, tent upsample back up
   gl.bindVertexArray(evao); gl.disable(gl.BLEND);
@@ -1290,18 +1319,133 @@ function drawFrame(t, film) {
   gl.disable(gl.BLEND);
 
   // composite
-  const C = CP.u, bg = bgAt(t);
+  const C = CP.u, bg = bgAt(AMBIENT ? 0 : t);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, cw, ch); gl.useProgram(CP.p);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, RT.scene.tex); gl.uniform1i(C.uScene, 0);
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, RT.mips[0].tex); gl.uniform1i(C.uBloom, 1); gl.activeTexture(gl.TEXTURE0);
-  gl.uniform2f(C.uRes, cw, ch); gl.uniform1f(C.uTime, t);
+  gl.uniform2f(C.uRes, cw, ch); gl.uniform2f(C.uCtr, AMBIENT ? .5 + cam.sx / 2 : .5, .5); gl.uniform1f(C.uTime, clock);
   gl.uniform1f(C.uBloomK, TR.bloom(t) * .9 / RT.mips.length); gl.uniform1f(C.uCA, TR.ca(t));
   gl.uniform1f(C.uGrain, .04); gl.uniform1f(C.uVig, .6); gl.uniform1f(C.uExp, 1.25);
-  gl.uniform1f(C.uLB, film ? TR.lb(t) : .085); gl.uniform1f(C.uFlash, film ? TR.flash(t) : 0); gl.uniform1f(C.uFade, film ? TR.fade(t) : 1);
+  gl.uniform1f(C.uLB, film ? TR.lb(t) : AMBIENT ? -1 : .085); gl.uniform1f(C.uFlash, film ? TR.flash(t) : 0); gl.uniform1f(C.uFade, film ? TR.fade(t) : 1);
   gl.uniform3f(C.uBg0, bg[0][0], bg[0][1], bg[0][2]); gl.uniform3f(C.uBg1, bg[1][0], bg[1][1], bg[1][2]);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   gl.bindVertexArray(null);
 }
+
+/* ================================================================
+   Ambient (?ambient): the backdrop of the login page. The example
+   fabric turns once in a hundred seconds with a slow heartbeat at its
+   core; on the way it gathers into the name, and later NFA reaches
+   every switch. No words, no sound, no player, nothing to press, and
+   nothing is asked of the NFA that serves the page: the login page is
+   public, so only the example is ever drawn here.
+   ================================================================ */
+// <ambient>
+const LOOP = 100, NAME_T = 37, REACH_T = 70, BEAT = 1.25, STILL_T = 12, LIMIT_MS = 25;
+const AMBIENT_STATES = [
+  { at: 0, to: 'fabric' },
+  { at: 30.4, to: 'nfa', dur: 2.6, w: [.75, .25, 0, 0], o: [0, 1, 0], sc: 26, span: .5, swirl: 2.4 },
+  { at: 41, to: 'fabric', dur: 2.6, w: [.8, .2, 0, 0], o: [0, 2, 0], sc: 22, span: .5, swirl: -1.7 },
+  { at: 62.6, to: 'collect', dur: 4.8, w: [.15, 0, 0, .85], span: .85 },
+  { at: 76, to: 'fabric', dur: 3.6, w: [.3, .7, 0, 0], o: CORE, sc: 14, span: .7 },
+];
+// How close the loop is to one of its moments: 1 within `flat` seconds of it, 0 from `flat + ramp` on.
+const around = (t, at, flat, ramp) => 1 - EASE.sine(clamp((Math.abs(((t - at) % LOOP + LOOP * 1.5) % LOOP - LOOP / 2) - flat) / ramp));
+// One turn around the fabric a loop, slowest in front of the name and
+// highest while NFA reaches the switches.
+function camAmbient(t, clock) {
+  const K = LAY.KS, name = around(t, NAME_T, 4.2, 4.6), reach = around(t, REACH_T, 5, 7);
+  const r = lerp(lerp(Math.log(28 * K), Math.log(26.5 * K), reach), Math.log(24), name);
+  const c = {
+    tgt: [0, lerp(lerp(-.7, -.9, reach), 2.2, name), 0], r: Math.exp(r), el: lerp(lerp(25, 37, reach), 4, name), fov: lerp(42, 40, name), ap: lerp(3, 4, reach),
+    az: 90 + 360 * (t - NAME_T) / LOOP - 38 * Math.sin(TAU * (t - NAME_T) / LOOP), roll: .5 * Math.sin(clock * .19),
+    sx: -Math.min(.6, RIGHT / Math.max(1, innerWidth)),
+  };
+  c.az += .5 * Math.sin(clock * .31) + .25 * Math.sin(clock * .73 + 1.3);
+  c.el += .35 * Math.sin(clock * .27 + .7);
+  const j = .01 * c.r; c.tgt[0] += j * Math.sin(clock * .41); c.tgt[1] += j * Math.sin(clock * .37 + 1); c.tgt[2] += j * Math.sin(clock * .29 + 2);
+  return c;
+}
+// The heartbeat of the core, lub and dub; quieter once the core is lit.
+function coreBeat(clock, st) {
+  const x = clock % BEAT, e = v => (v < 0 ? 0 : 1.65 * Math.exp(-v * 7) * Math.min(1, v * 14));
+  return (e(x) + .6 * e(x - .22)) * lerp(5, .5, st.B === 'collect' ? st.mix : st.A === 'collect' ? 1 - st.mix : 0);
+}
+async function ambient() {
+  // The page that frames this one shows the backdrop on 'ready' and goes
+  // back to its plain look on 'off'.
+  const tell = what => { try { if (parent !== window) parent.postMessage({ nfaFilm: what }, location.origin); } catch (_) { /* nobody to tell */ } };
+  const pause = () => new Promise(r => setTimeout(r, 0));
+  document.documentElement.classList.add('ambient');
+  for (const id of ['cues', 'labels', 'hud', 'ui', 'intro']) $(id).remove();
+  STATES.splice(0, STATES.length, ...AMBIENT_STATES);
+  Object.assign(TR, { flow: () => 1, bloom: () => 1, ca: () => .0012, flicker: () => 0 });
+  let state = 'loading', at = START_T === null ? 0 : START_T, ms = null;
+  const draw = t => drawFrame(t % LOOP, false, t % (LOOP * 36));
+  window.NFAFilm = {
+    ambient: true, duration: LOOP,
+    get t() { return at; },
+    // 'loading', 'probe' while the first frames are timed, then 'on', 'still' or 'off'.
+    get state() { return state; },
+    get ready() { return state !== 'loading' && state !== 'off'; },
+    // What one frame cost in the first second, in milliseconds (the median).
+    get frameMs() { return ms; },
+    get fabric() { return LAY ? { live: false, switches: LAY.sw.length, links: LAY.links.length, endpoints: LAY.ep.length, particles: ND } : null; },
+    render: t => { if (state === 'loading' || state === 'off') return false; if (t !== undefined) at = Math.max(0, +t || 0); draw(at); return true; },
+  };
+  try {
+    initGL();
+    MODEL = exampleModel(); LAY = layoutModel(MODEL);
+    const { F, M } = buildFabric(LAY); await pause();
+    const V = fabricVariants(F, M, LAY); await pause();
+    upload(F); upload(V.collect); upload(buildText(false)); uploadSeeds();
+  } catch (e) { console.warn('NFA backdrop is off: ' + e.message); state = 'off'; tell('off'); return; }
+  // A lost context (a driver reset, a remote session coming back) stops the
+  // loop; when the browser hands a new one out, the page starts afresh.
+  canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); state = 'off'; });
+  canvas.addEventListener('webglcontextrestored', () => location.reload());
+  // A still picture is drawn again only when the window changes.
+  addEventListener('resize', () => { if (state === 'still') draw(at); });
+  // Reduced motion: one still picture and no loop.
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (START_T === null) at = STILL_T;
+    state = 'still'; draw(at); tell('ready');
+    return;
+  }
+  // The first second is timed frame by frame, waiting for the GPU each time.
+  // Too slow for a backdrop (a jump host, a remote desktop): stop and say so.
+  const px = new Uint8Array(4), cost = [];
+  let last = 0, warm = 3, began = 0, slow = 0;
+  // Nothing is drawn while nobody can see it: a hidden tab, or a frame that
+  // its page has taken out of the layout (a narrow window).
+  const unseen = () => document.hidden || innerWidth < 2 || innerHeight < 2 || (frameElement && !frameElement.getClientRects().length);
+  const frame = now => {
+    if (state === 'off' || state === 'still') return;
+    requestAnimationFrame(frame);
+    if (unseen()) { last = 0; return; }
+    if (last && now - last < 30) return; // thirty frames a second are plenty behind a form
+    const gap = last ? now - last : 0; last = now;
+    at += Math.min(.1, gap / 1000);
+    const t0 = performance.now(); draw(at);
+    if (state === 'on') {
+      // Later on, four seconds under eleven frames a second: keep the picture, stop moving.
+      slow = gap > 90 ? slow + Math.min(gap, 500) : 0;
+      if (slow > 4000) state = 'still';
+      return;
+    }
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    if (warm > 0) { warm--; began = performance.now(); return; }
+    cost.push(performance.now() - t0);
+    // Enough after two frames that both took over twice the limit; else 24 frames, or 1.2 seconds' worth.
+    const hopeless = cost.length === 2 && Math.min(cost[0], cost[1]) > 2 * LIMIT_MS;
+    if (!hopeless && cost.length < 24 && (cost.length < 5 || performance.now() - began < 1200)) return;
+    ms = cost.slice().sort((a, b) => a - b)[cost.length >> 1];
+    if (ms > LIMIT_MS) { state = 'off'; tell('off'); } else { state = 'on'; tell('ready'); }
+  };
+  state = 'probe'; requestAnimationFrame(frame);
+}
+if (AMBIENT) { ambient(); return; }
+// </ambient>
 
 /* ================================================================
    Captions, labels, HUD

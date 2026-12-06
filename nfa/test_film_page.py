@@ -145,7 +145,12 @@ class BackdropTests(unittest.TestCase):
     def test_it_is_a_loop_of_formations_the_film_has(self):
         block = self.block
         states = re.search(r"const AMBIENT_STATES = \[(.*?)\n\];", block, re.S).group(1)
-        self.assertEqual(re.findall(r"to: '(\w+)'", states), ["fabric", "nfa", "fabric", "collect", "fabric"])
+        shown = re.findall(r"to: '(\w+)'", states)
+        self.assertEqual(shown, ["nfa", "fabric", "collect", "fabric", "nfa"])
+        # Few stay on a login page for long: it opens on the name, and the
+        # loop ends on the name so that its seam does not show.
+        self.assertIn("  { at: 0, to: 'nfa' },\n", states)
+        self.assertIn("if (START_T === null) at = 0;\n    state = 'on'; tell('ready');", block)
         self.assertIn("upload(F); upload(V.collect); upload(buildText(false)); uploadSeeds();", block)
         # One turn of the camera a loop: where it ends is where it began.
         self.assertIn("az: 90 + 360 * (t - NAME_T) / LOOP - 38 * Math.sin(TAU * (t - NAME_T) / LOOP)", block)
@@ -181,7 +186,7 @@ class BackdropTests(unittest.TestCase):
         # Slow frames: the first second is timed, waiting for the GPU.
         self.assertIn("LIMIT_MS = 25;", block)
         self.assertIn("gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);", block)
-        self.assertIn("if (ms > LIMIT_MS) { state = 'off'; tell('off'); } else { state = 'on'; tell('ready'); }", block)
+        self.assertIn("if (ms > LIMIT_MS) { state = 'off'; tell('off'); return; }", block)
 
     def test_it_speaks_only_to_the_page_that_frames_it(self):
         self.assertIn("parent.postMessage({ nfaFilm: what }, location.origin)", self.block)

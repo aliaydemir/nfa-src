@@ -1333,28 +1333,32 @@ function drawFrame(t, film, clock = t) {
 }
 
 /* ================================================================
-   Ambient (?ambient): the backdrop of the login page. The example
-   fabric turns once in a hundred seconds with a slow heartbeat at its
-   core; on the way it gathers into the name, and later NFA reaches
-   every switch. No words, no sound, no player, nothing to press, and
-   nothing is asked of the NFA that serves the page: the login page is
-   public, so only the example is ever drawn here.
+   Ambient (?ambient): the backdrop of the login page. It opens on the
+   name, since few stay on a login page for long; the name comes apart
+   into the example fabric, which turns once in a hundred seconds with
+   a slow heartbeat at its core. Half way round NFA reaches every
+   switch, and at the end of the turn the fabric gathers into the name
+   again. No words, no sound, no player, nothing to press, and nothing
+   is asked of the NFA that serves the page: the login page is public,
+   so only the example is ever drawn here.
    ================================================================ */
 // <ambient>
-const LOOP = 100, NAME_T = 37, REACH_T = 70, BEAT = 1.25, STILL_T = 12, LIMIT_MS = 25;
+const LOOP = 100, NAME_T = 1, REACH_T = 52, BEAT = 1.25, STILL_T = 30, LIMIT_MS = 25;
+// The name is whole from 96 s of one turn to 6 s of the next: the loop
+// begins and ends inside that.
 const AMBIENT_STATES = [
-  { at: 0, to: 'fabric' },
-  { at: 30.4, to: 'nfa', dur: 2.6, w: [.75, .25, 0, 0], o: [0, 1, 0], sc: 26, span: .5, swirl: 2.4 },
-  { at: 41, to: 'fabric', dur: 2.6, w: [.8, .2, 0, 0], o: [0, 2, 0], sc: 22, span: .5, swirl: -1.7 },
-  { at: 62.6, to: 'collect', dur: 4.8, w: [.15, 0, 0, .85], span: .85 },
-  { at: 76, to: 'fabric', dur: 3.6, w: [.3, .7, 0, 0], o: CORE, sc: 14, span: .7 },
+  { at: 0, to: 'nfa' },
+  { at: 6, to: 'fabric', dur: 2.6, w: [.8, .2, 0, 0], o: [0, 2, 0], sc: 22, span: .5, swirl: -1.7 },
+  { at: 44.6, to: 'collect', dur: 4.8, w: [.15, 0, 0, .85], span: .85 },
+  { at: 58, to: 'fabric', dur: 3.6, w: [.3, .7, 0, 0], o: CORE, sc: 14, span: .7 },
+  { at: 93.4, to: 'nfa', dur: 2.6, w: [.75, .25, 0, 0], o: [0, 1, 0], sc: 26, span: .5, swirl: 2.4 },
 ];
 // How close the loop is to one of its moments: 1 within `flat` seconds of it, 0 from `flat + ramp` on.
 const around = (t, at, flat, ramp) => 1 - EASE.sine(clamp((Math.abs(((t - at) % LOOP + LOOP * 1.5) % LOOP - LOOP / 2) - flat) / ramp));
 // One turn around the fabric a loop, slowest in front of the name and
 // highest while NFA reaches the switches.
 function camAmbient(t, clock) {
-  const K = LAY.KS, name = around(t, NAME_T, 4.2, 4.6), reach = around(t, REACH_T, 5, 7);
+  const K = LAY.KS, name = around(t, NAME_T, 5.2, 4.6), reach = around(t, REACH_T, 5, 7);
   const r = lerp(lerp(Math.log(28 * K), Math.log(26.5 * K), reach), Math.log(24), name);
   const c = {
     tgt: [0, lerp(lerp(-.7, -.9, reach), 2.2, name), 0], r: Math.exp(r), el: lerp(lerp(25, 37, reach), 4, name), fov: lerp(42, 40, name), ap: lerp(3, 4, reach),
@@ -1440,7 +1444,10 @@ async function ambient() {
     const hopeless = cost.length === 2 && Math.min(cost[0], cost[1]) > 2 * LIMIT_MS;
     if (!hopeless && cost.length < 24 && (cost.length < 5 || performance.now() - began < 1200)) return;
     ms = cost.slice().sort((a, b) => a - b)[cost.length >> 1];
-    if (ms > LIMIT_MS) { state = 'off'; tell('off'); } else { state = 'on'; tell('ready'); }
+    if (ms > LIMIT_MS) { state = 'off'; tell('off'); return; }
+    // Shown from here on: the loop, and with it the name, starts now.
+    if (START_T === null) at = 0;
+    state = 'on'; tell('ready');
   };
   state = 'probe'; requestAnimationFrame(frame);
 }

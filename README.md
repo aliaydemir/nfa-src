@@ -1405,7 +1405,12 @@ bootstrap workspace; it is different from the operational device table under
 **Provision → Inventory**.
 
 - upload P2P cabling and IP allocation workbooks (`.xlsx` / `.xlsm`) or parsed
-  P2P JSON
+  P2P JSON. A cabling sheet names a device and a port for each end of a cable:
+  as Source/Dest columns, under a Source/Dest row, or as the same column names
+  twice, also mirrored and with the numbers a spreadsheet table gives repeated
+  names (`Port2`, `Name3`). A master or summary sheet whose cables are all on
+  other sheets is not counted twice, and a workbook or sheet that is not
+  recognised is named in the upload's warnings
 - upload a simple Rack / Unit Mapping (`.csv` / `.xlsx` / `.xlsm`) when a
   complete P2P cabling workbook is unavailable
 - retain recoverable versions and explicitly choose which version is the

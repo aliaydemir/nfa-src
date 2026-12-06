@@ -255,7 +255,7 @@ _FLAT_PATTERNS = (
 
 _NAME_TOKENS = {"name", "hostname", "nae", "device name", "host name"}
 _RACK_TOKENS = {"rack", "rack name", "rack id"}
-_RU_TOKENS = {"u", "ru", "u#", "ru#", "rack u", "unit"}
+_RU_TOKENS = {"u", "ru", "u#", "ru#", "rack u", "unit", "u pos", "u position"}
 # Superset of _NAME_TOKENS used only for re-header row detection inside
 # _parse_sheet. Kept separate so column-mapping code stays unaffected.
 _REHEADER_TOKENS = _NAME_TOKENS | {
@@ -377,8 +377,98 @@ def _map_split_header(values, prev_values):
     return col_map
 
 
+_REPEAT_NUMBER_RE = re.compile(r"^(.*\D)\s?\d{1,3}$")
+
+
+def _without_repeat_numbers(values):
+    """A header row without the numbers a spreadsheet table gives to repeated column names.
+
+    A table cannot hold two columns of one name. On a sheet that lists both
+    ends of a cable the second 'Port' therefore becomes 'Port2', the second
+    'Name' 'Name3', the second 'Rack' 'Rack5'. The number is taken off only
+    when the text before it is a column earlier in the same row, so 'Port1'
+    beside 'Port2', or 'BF3', stay as they are.
+    """
+    seen = set()
+    cleaned = []
+    for raw in values:
+        text = str(raw).strip() if raw is not None else ""
+        match = _REPEAT_NUMBER_RE.match(text)
+        if match and _norm_header(match.group(1)) in seen:
+            raw = match.group(1).rstrip()
+            text = raw
+        norm = _norm_header(text)
+        if norm:
+            seen.add(norm)
+        cleaned.append(raw)
+    return cleaned
+
+
+def _map_paired_header(values):
+    """Map a one-row header that names the columns of both ends alike.
+
+    The first column of a kind is the source's and the second the
+    destination's, wherever it stands: the second block is often mirrored
+    (Port, Name, U, Rack), so that the two ports sit side by side.
+    """
+    col_map = {}
+
+    def put(kind, idx):
+        for prefix in ("source_", "dest_"):
+            if prefix + kind not in col_map:
+                col_map[prefix + kind] = idx
+                return
+
+    for idx, raw in enumerate(values):
+        norm = _norm_header(raw)
+        if not norm or "tray" in norm:
+            continue
+        if norm in _RACK_TOKENS:
+            put("rack", idx)
+        elif norm in _RU_TOKENS:
+            put("ru", idx)
+        elif norm in _NAME_TOKENS:
+            put("name", idx)
+        elif _is_transceiver_header(norm):
+            put("transceiver", idx)
+        elif _is_port_header(norm):
+            put("port", idx)
+        elif ("length" in norm and "cable" in norm) or norm == "length":
+            col_map.setdefault("cable_length", idx)
+        elif "cable" in norm and "type" in norm:
+            col_map.setdefault("cable_type", idx)
+        elif "cable" in norm and ("part" in norm or "p n" in norm):
+            col_map.setdefault("cable_part", idx)
+        elif norm in ("seq", "seq#", "sequence"):
+            col_map.setdefault("seq", idx)
+        elif norm in ("bundle id", "bundleid", "bundle"):
+            col_map.setdefault("bundle_id", idx)
+    return col_map
+
+
 def _is_complete(col_map):
     return all(k in col_map for k in ("source_name", "source_port", "dest_name", "dest_port"))
+
+
+def _map_header_row(values, prev_values):
+    """The column map of a header row in any layout this parser knows, {} when it is none."""
+    values = _without_repeat_numbers(values)
+    for col_map in (
+        _map_flat_header(values),
+        _map_split_header(values, prev_values),
+        _map_paired_header(values),
+    ):
+        if _is_complete(col_map):
+            return col_map
+    return {}
+
+
+def _half_a_cabling_header(values):
+    """True for a row that names a device column and a port column, but not both ends."""
+    norms = [_norm_header(raw) for raw in values]
+    names = sum(1 for norm in norms if norm in _NAME_TOKENS or norm.endswith(" name"))
+    ports = sum(1 for norm in norms if norm and _is_port_header(norm))
+    return names >= 1 and ports >= 1
 
 
 def sniff_header(rows):
@@ -392,14 +482,19 @@ def sniff_header(rows):
         values = rows[idx]
         if not values:
             continue
-        col_map = _map_flat_header(values)
-        if _is_complete(col_map):
-            return idx, col_map
-        prev = rows[idx - 1] if idx > 0 else []
-        col_map = _map_split_header(values, prev)
-        if _is_complete(col_map):
+        col_map = _map_header_row(values, rows[idx - 1] if idx > 0 else [])
+        if col_map:
             return idx, col_map
     return -1, {}
+
+
+def _unread_cabling_header(rows):
+    """The header texts of a sheet that looks like a cabling table and is not read, else None."""
+    for idx in range(min(len(rows), MAX_HEADER_SCAN_ROWS)):
+        values = rows[idx]
+        if values and _half_a_cabling_header(values):
+            return [str(raw).strip() for raw in values if str(raw or "").strip()]
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -518,11 +613,8 @@ def _parse_sheet(sheet_name, rows, section):
         # stays narrow for column-mapping purposes. When the new sub-table has a
         # different column layout, adopt it so subsequent rows parse correctly.
         if _norm_header(src_name) in _REHEADER_TOKENS or _norm_header(dst_name) in _REHEADER_TOKENS:
-            new_map = _map_flat_header(values)
-            if not _is_complete(new_map):
-                prev = rows[row_idx - 1] if row_idx > 0 else []
-                new_map = _map_split_header(values, prev)
-            if _is_complete(new_map) and new_map != col_map:
+            new_map = _map_header_row(values, rows[row_idx - 1] if row_idx > 0 else [])
+            if new_map and new_map != col_map:
                 col_map = new_map
             continue
         # Section banner: a row merged horizontally echoes the same text into
@@ -565,12 +657,43 @@ def _parse_sheet(sheet_name, rows, section):
     return records, warnings
 
 
+def _cable_key(record):
+    """One cable, whichever end a sheet lists first."""
+    a = (record["source_name"].strip().lower(), record["source_port"].strip().lower())
+    b = (record["dest_name"].strip().lower(), record["dest_port"].strip().lower())
+    return (a, b) if a <= b else (b, a)
+
+
+def _repeating_sheets(sheets):
+    """Names of the sheets whose every cable is listed on other sheets.
+
+    A workbook often carries a master or summary tab beside the tabs it was
+    made from. Counted with them, every cable is there twice. The largest
+    sheet is judged first, so the master goes and its parts stay; of two
+    sheets that are copies of each other the later one goes.
+    """
+    keys = {name: {_cable_key(record) for record in records} for name, records, _ in sheets}
+    listed = {}
+    for name, cables in keys.items():
+        for cable in cables:
+            listed[cable] = listed.get(cable, 0) + 1
+    order = {name: index for index, (name, _, _) in enumerate(sheets)}
+    repeating = set()
+    for name in sorted(keys, key=lambda sheet: (-len(keys[sheet]), -order[sheet])):
+        cables = keys[name]
+        if cables and all(listed[cable] > 1 for cable in cables):
+            repeating.add(name)
+            for cable in cables:
+                listed[cable] -= 1
+    return repeating
+
+
 def parse_workbook(path):
     """Parse a P2P workbook into the canonical dict."""
     path = Path(path)
-    connections = []
+    sheets = []
     skipped = []
-    warnings = []
+    unread = []
     section = None
     for sheet_name, rows in iter_workbook_sheets(path):
         records, sheet_warnings = _parse_sheet(sheet_name, rows, section)
@@ -579,11 +702,40 @@ def parse_workbook(path):
             divider = _section_for_sheet(sheet_name)
             if divider:
                 section = divider
+            header = _unread_cabling_header(rows)
+            if header:
+                unread.append((sheet_name, header))
+            continue
+        sheets.append((sheet_name, records, sheet_warnings))
+
+    connections = []
+    warnings = []
+    if not sheets:
+        # Said first: a caller that shows a few warnings must show this one.
+        warnings.append(
+            "no cabling sheet was recognised in this workbook (%d sheet(s) skipped): a cabling sheet "
+            "names a device and a port for each end of a cable, as Source/Dest Name and Port or as "
+            "Name and Port twice" % len(skipped)
+        )
+    repeating = _repeating_sheets(sheets)
+    for sheet_name, records, sheet_warnings in sheets:
+        if sheet_name in repeating:
+            skipped.append(sheet_name)
+            warnings.append(
+                "sheet '%s': all %d cable(s) are also on other sheets (a master or summary tab); "
+                "not counted twice" % (sheet_name, len(records))
+            )
             continue
         if not records:
             warnings.append("sheet '%s': data header found but no connection rows" % sheet_name)
         connections.extend(records)
         warnings.extend(sheet_warnings)
+    for sheet_name, header in unread:
+        shown = ", ".join(header[:12]) + (", ..." if len(header) > 12 else "")
+        warnings.append(
+            "sheet '%s': has device and port columns (%s) but the two ends of a cable were not "
+            "recognised; skipped" % (sheet_name, shown)
+        )
     return {
         "format": CANONICAL_FORMAT,
         "source_file": path.name,

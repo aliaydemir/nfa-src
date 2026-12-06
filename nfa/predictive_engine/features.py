@@ -423,6 +423,7 @@ def windowed_slopes(
     scatter_fraction: float = 0.0,
     min_scatter: float = 0.0,
     reading_step: Callable[[float], float] | None = None,
+    hold_one_out: bool = False,
 ) -> tuple[float, float, float, float]:
     """Return ``(short_slope, medium_slope, long_slope, acceleration)``.
 
@@ -443,7 +444,11 @@ def windowed_slopes(
     differ by more than one step of the reading: what the function gives for
     the lowest reading of the window.
 
-    The acceleration is held to neither.
+    With ``hold_one_out`` a slope of a window is ``0.0`` unless it stands, by
+    all of the above and with the same sign, on every set of the window's
+    samples that leaves one of them out: one reading does not make a trend.
+
+    The acceleration is held to none of these.
     """
     pairs = [
         (float(t), float(v))
@@ -466,12 +471,8 @@ def windowed_slopes(
     def _spans_enough(sub: Sequence[tuple[float, float]]) -> bool:
         return min_span <= 0.0 or (len(sub) >= 2 and (sub[-1][0] - sub[0][0]) >= min_span)
 
-    def _slice_slope(window_sec: float, min_pts: int = 2) -> float:
-        sub = [p for p in pairs if t_end - p[0] <= window_sec]
-        if len(sub) < min_pts or not _spans_enough(sub):
-            sub = [p for p in pairs if t_end - p[0] <= max(window_sec, 24 * 3600.0)]
-            if len(sub) < min_pts:
-                sub = pairs[-min(len(pairs), max(min_pts, 3)) :]
+    def _judged_slope(sub: Sequence[tuple[float, float]]) -> float:
+        """The slope of these samples, ``0.0`` when it does not stand."""
         if not _spans_enough(sub):
             return 0.0
         times = [p[0] for p in sub]
@@ -490,6 +491,24 @@ def windowed_slopes(
             )
             if abs(slope) < min_standard_errors * error:
                 return 0.0
+        return slope
+
+    def _slice_slope(window_sec: float, min_pts: int = 2) -> float:
+        sub = [p for p in pairs if t_end - p[0] <= window_sec]
+        if len(sub) < min_pts or not _spans_enough(sub):
+            sub = [p for p in pairs if t_end - p[0] <= max(window_sec, 24 * 3600.0)]
+            if len(sub) < min_pts:
+                sub = pairs[-min(len(pairs), max(min_pts, 3)) :]
+        slope = _judged_slope(sub)
+        if hold_one_out and slope != 0.0:
+            # A receiver that read 1.3 dB high once and then its usual level
+            # again had "fallen" 14 dB a day: three readings in the window,
+            # the slope all in the first. Without any one reading the rest
+            # must still say the same.
+            for skip in range(len(sub)):
+                rest = _judged_slope(sub[:skip] + sub[skip + 1 :])
+                if rest == 0.0 or (rest > 0.0) != (slope > 0.0):
+                    return 0.0
         return slope
 
     short_s = _slice_slope(6 * 3600.0, min_pts=2)
@@ -2066,6 +2085,7 @@ class FeatureExtractor:
                 unit_seconds=86400.0,
                 min_standard_errors=RX_SLOPE_MIN_STANDARD_ERRORS,
                 min_scatter=RX_READING_MIN_SCATTER_DB,
+                hold_one_out=True,
             )
             rx_slope_24h = rx_med if abs(rx_med) >= abs(rx_short) * 0.5 else rx_short
 

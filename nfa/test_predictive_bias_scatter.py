@@ -232,7 +232,7 @@ class PredictedBiasTests(unittest.TestCase):
         cls.model = PredictiveRiskModel.load(SCRIPT_DIR / "predictive_model.json")
         cls.extractor = FeatureExtractor()
 
-    def signals(self, bias, ber_factor, rx=(0.0, 0.0, 0.0, 0.0)):
+    def signals(self, bias, ber_factor, rx=(0.0, 0.0, 0.0, 0.0), ages=AGES):
         """Port 1 reads ``bias`` about the level, its BER ends ``ber_factor`` higher."""
         snapshot = NFASnapshot(timestamp=NOW)
         for number in range(1, 9):
@@ -251,7 +251,7 @@ class PredictedBiasTests(unittest.TestCase):
                     effective_ber=1e-15,
                     health_status="excellent", ber_grade="excellent",
                 )
-                for index, age in enumerate(AGES)
+                for index, age in enumerate(ages)
             ]
         features = self.extractor.extract_all(snapshot)
         return {signal.port: signal for signal in self.model.predict_features(features)}
@@ -286,10 +286,19 @@ class PredictedBiasTests(unittest.TestCase):
         self.assertEqual(signal.risk_score, 0.0)
 
     def test_scatter_does_not_make_a_falling_rx_a_correlated_decay(self):
-        # 0.2 dB down by the evening is 0.6 dB a day.
+        # 0.2 dB down in each of four collections three hours apart: 1.6 dB a day.
+        signal = self.signals(
+            JITTER, 1.0, rx=(0.0, -0.2, -0.4, -0.6), ages=(32400.0, 21600.0, 10800.0, 0.0))["swp1s0"]
+        self.assert_no_bias_finding(signal)
+        self.assertIn("optical RX power sloping down (-1.60 dB/24h)", signal.top_reasons)
+
+    def test_one_lower_rx_reading_in_the_evening_is_no_fall_and_no_correlated_decay(self):
+        # 0.2 dB down by the evening, after three readings in the morning,
+        # rests on the evening's reading alone.
         signal = self.signals(JITTER, 1.0, rx=(0.0, 0.0, 0.0, -0.2))["swp1s0"]
         self.assert_no_bias_finding(signal)
-        self.assertIn("optical RX power sloping down (-0.61 dB/24h)", signal.top_reasons)
+        self.assertFalse(any("sloping down" in reason for reason in signal.top_reasons), signal.top_reasons)
+        self.assertEqual(signal.slope_metrics["rx_power_slope_db_per_24h"], 0.0)
 
     def test_a_bias_that_rises_is_still_predicted(self):
         signals = self.signals(RISE, 3.0)

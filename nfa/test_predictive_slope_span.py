@@ -97,28 +97,30 @@ class WindowedSlopesTests(unittest.TestCase):
 
 
 class PredictedSeverityTests(unittest.TestCase):
-    """The same through the model: eight healthy ports of one switch, two samples each."""
+    """The same through the model: eight healthy ports of one switch, two samples each unless told."""
 
     @classmethod
     def setUpClass(cls):
         cls.model = PredictiveRiskModel.load(SCRIPT_DIR / "predictive_model.json")
         cls.extractor = FeatureExtractor()
 
-    def signals(self, gap_seconds, rx_step, bias_step, moved_ports):
+    def signals(self, gap_seconds, rx_step, bias_step, moved_ports, collections=2):
+        """``collections`` samples ``gap_seconds`` apart; a moved port moves one step in each."""
         snapshot = NFASnapshot(timestamp=NOW)
         for number in range(1, 9):
             moved = number in moved_ports
             snapshot.physical[f"leaf01:swp{number}s0"] = [
                 PhysicalPortSample(
-                    device="leaf01", port=f"swp{number}s0", timestamp=NOW - age,
-                    rx_power_dbm=1.80 - (rx_step if moved and age == 0 else 0.0),
+                    device="leaf01", port=f"swp{number}s0",
+                    timestamp=NOW - gap_seconds * (collections - 1 - index),
+                    rx_power_dbm=1.80 - (rx_step * index if moved else 0.0),
                     tx_power_dbm=2.10,
-                    bias_current_ma=320.0 + (bias_step if moved and age == 0 else 0.0),
+                    bias_current_ma=320.0 + (bias_step * index if moved else 0.0),
                     temperature_c=48.0, link_margin_db=11.7,
                     raw_ber=1e-10, effective_ber=1e-15,
                     health_status="excellent", ber_grade="excellent",
                 )
-                for age in (gap_seconds, 0)
+                for index in range(collections)
             ]
         features = self.extractor.extract_all(snapshot)
         return {signal.port: signal for signal in self.model.predict_features(features)}
@@ -142,11 +144,22 @@ class PredictedSeverityTests(unittest.TestCase):
         for signal in signals.values():
             self.assert_no_slope_finding(signal)
 
-    def test_a_decay_measured_over_three_hours_is_still_predicted(self):
-        signals = self.signals(3 * 3600.0, 0.50, 12.0, moved_ports={1})
+    def test_a_decay_seen_in_three_collections_three_hours_apart_is_still_predicted(self):
+        signals = self.signals(3 * 3600.0, 0.50, 12.0, moved_ports={1}, collections=3)
         decaying = signals["swp1s0"]
         self.assertEqual(decaying.severity, "CRITICAL", decaying.top_reasons)
         self.assertIn("optical RX power sloping down (-4.00 dB/24h)", decaying.top_reasons)
+        self.assertEqual(signals["swp2s0"].severity, "INFO")
+
+    def test_a_fall_between_two_collections_waits_for_the_third(self):
+        # One lower reading is one reading: the receiver's fall is not named
+        # yet. The laser bias is judged as before.
+        signals = self.signals(3 * 3600.0, 0.50, 12.0, moved_ports={1})
+        waiting = signals["swp1s0"]
+        self.assertFalse(any("sloping down" in reason for reason in waiting.top_reasons), waiting.top_reasons)
+        self.assertEqual(waiting.slope_metrics["rx_power_slope_db_per_24h"], 0.0)
+        self.assertTrue(any(reason.startswith("laser bias current rising (+96.00 mA/24h")
+                            for reason in waiting.top_reasons), waiting.top_reasons)
         self.assertEqual(signals["swp2s0"].severity, "INFO")
 
 

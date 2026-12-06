@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""A link that is down is not a receiver with too little light.
+
+Seen on a fabric of 572 switches: every port the optical analysis graded
+Down came out of the predictive model as a finding, 41 of 98.
+
+- 31 were lanes of a breakout module that nothing is connected to (their
+  sibling lanes were up). Each read the dark floor of -40 dBm and was a
+  warning in every run for "low optical link margin" and "RX power outlier
+  vs switch peers", with the advice to clean the fibre.
+- 10 were the links of one server that was switched off. Its 8 backend
+  links had also gone up and down that day and were critical.
+
+No light on a link that is down is the state of the link, not a margin
+running out. The optical, LLDP and flap analyses report that state.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+import unittest
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+
+from predictive_engine import (  # noqa: E402
+    FeatureExtractor,
+    NFASnapshot,
+    PhysicalPortSample,
+    PredictiveRiskModel,
+)
+
+NOW = 1_796_571_000.0
+TIMES = [NOW - age for age in (43440.0, 42840.0, 40920.0, 14280.0, 10920.0, 0.0)]
+LAST = len(TIMES) - 1
+
+DARK = {"rx_power_dbm": -40.0, "link_margin_db": -34.0, "bias_current_ma": 0.0,
+        "raw_ber": None, "effective_ber": None, "ber_grade": "unknown"}
+OPTICS_WORDS = ("low optical link margin", "RX power outlier vs switch peers", "degraded optical RX power")
+
+
+class DownLinkTests(unittest.TestCase):
+    """Eight ports of one switch, six samples each; swp1s0 is the one looked at."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.model = PredictiveRiskModel.load(SCRIPT_DIR / "predictive_model.json")
+        cls.extractor = FeatureExtractor()
+
+    def run_model(self, port1):
+        snapshot = NFASnapshot(timestamp=NOW)
+        for number in range(1, 9):
+            name = f"swp{number}s0"
+            snapshot.physical[f"leaf01:{name}"] = [
+                PhysicalPortSample(**{
+                    "device": "leaf01", "port": name, "timestamp": TIMES[i],
+                    "rx_power_dbm": 1.80, "tx_power_dbm": 2.10, "bias_current_ma": 105.0,
+                    "temperature_c": 48.0, "link_margin_db": 11.7, "raw_ber": 1e-10, "effective_ber": 1e-15,
+                    "health_status": "excellent", "ber_grade": "excellent",
+                    **(port1(i) if number == 1 else {}),
+                })
+                for i in range(len(TIMES))
+            ]
+        features = self.extractor.extract_all(snapshot)
+        context = {feature.port: feature.context for feature in features}
+        signals = {signal.port: signal for signal in self.model.predict_features(features)}
+        return signals, context
+
+    def optics_reasons(self, signal):
+        return [reason for reason in signal.top_reasons if reason.startswith(OPTICS_WORDS)]
+
+    def test_a_lane_nothing_is_connected_to_is_no_finding(self):
+        signals, context = self.run_model(lambda i: {**DARK, "health_status": "down"})
+        signal = signals["swp1s0"]
+        self.assertEqual(self.optics_reasons(signal), [])
+        self.assertEqual(signal.severity, "INFO", signal.top_reasons)
+        self.assertTrue(context["swp1s0"]["link_down"])
+        self.assertFalse(context["swp2s0"]["link_down"])
+        # Its dark reading does not make the lit lanes beside it look strong or weak either.
+        self.assertEqual(signals["swp2s0"].severity, "INFO", signals["swp2s0"].top_reasons)
+
+    def test_the_links_of_a_host_that_was_switched_off_are_no_optics_finding(self):
+        def switched_off(i):
+            if i < LAST:
+                return {}
+            return {**DARK, "health_status": "down", "flaps_1h": 1, "flaps_24h": 6}
+        signal = self.run_model(switched_off)[0]["swp1s0"]
+        self.assertEqual(self.optics_reasons(signal), [])
+        self.assertIn("link carrier instability (1 flaps/1h, 6/24h)", signal.top_reasons)
+        self.assertEqual(signal.severity, "INFO", signal.top_reasons)
+
+    def test_a_link_that_keeps_going_down_is_still_a_finding(self):
+        def bouncing(i):
+            if i < LAST:
+                return {}
+            return {**DARK, "health_status": "down", "flaps_1h": 6, "flaps_24h": 25}
+        signal = self.run_model(bouncing)[0]["swp1s0"]
+        self.assertEqual(self.optics_reasons(signal), [])
+        self.assertIn("link carrier instability (6 flaps/1h, 25/24h)", signal.top_reasons)
+        self.assertNotEqual(signal.severity, "INFO", signal.top_reasons)
+
+    def test_the_link_state_alone_says_a_link_is_down(self):
+        signals, context = self.run_model(lambda i: {**DARK, "health_status": "unknown", "link_state": "down"})
+        self.assertTrue(context["swp1s0"]["link_down"])
+        self.assertEqual(self.optics_reasons(signals["swp1s0"]), [])
+        self.assertEqual(signals["swp1s0"].severity, "INFO", signals["swp1s0"].top_reasons)
+
+    def test_no_light_on_a_link_that_is_up_is_still_a_finding(self):
+        # The same readings as the unused lane, on a link that is up: a receiver that failed.
+        signals, context = self.run_model(lambda i: {**DARK, "health_status": "critical", "link_state": "up"})
+        signal = signals["swp1s0"]
+        self.assertFalse(context["swp1s0"]["link_down"])
+        self.assertIn("low optical link margin (-34.00 dB, RX -40.00 dBm)", signal.top_reasons)
+        self.assertTrue(any(reason.startswith("RX power outlier vs switch peers") for reason in signal.top_reasons),
+                        signal.top_reasons)
+        self.assertNotEqual(signal.severity, "INFO", signal.top_reasons)
+
+    def test_a_weak_receiver_on_a_working_link_is_still_a_finding(self):
+        signal = self.run_model(lambda i: {
+            "rx_power_dbm": -9.87, "link_margin_db": 0.03, "health_status": "warning"})[0]["swp1s0"]
+        self.assertIn("low optical link margin (0.03 dB, RX -9.87 dBm)", signal.top_reasons)
+        self.assertTrue(any(reason.startswith("RX power outlier vs switch peers") for reason in signal.top_reasons),
+                        signal.top_reasons)
+        self.assertNotEqual(signal.severity, "INFO", signal.top_reasons)
+
+    def test_a_link_that_came_back_is_judged_by_its_light_again(self):
+        def came_back_weak(i):
+            if i < LAST:
+                return {**DARK, "health_status": "down"}
+            return {"rx_power_dbm": -9.87, "link_margin_db": 0.03, "health_status": "warning"}
+        signals, context = self.run_model(came_back_weak)
+        self.assertFalse(context["swp1s0"]["link_down"])
+        self.assertIn("low optical link margin (0.03 dB, RX -9.87 dBm)", signals["swp1s0"].top_reasons)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -117,7 +117,15 @@ class DayOneAnomalyScorer:
 
         # 1) Optical power margin & level
         if ctx.get("has_optical"):
-            if margin < 3.5:
+            # A link that is down reads no light because it is down. That is
+            # the state of the link, which the optical analysis reports as
+            # Down, not a margin running out or a receiver weaker than its
+            # peers: an unused breakout lane and a host that is switched off
+            # are not optics to clean.
+            link_down = bool(ctx.get("link_down"))
+            if link_down:
+                pass
+            elif margin < 3.5:
                 pts = _clamp((3.5 - margin) * 14.0, 0.0, 38.0)
                 score += pts
                 reasons.append(f"low optical link margin ({margin:.2f} dB, RX {rx_dbm:.2f} dBm)")
@@ -168,7 +176,7 @@ class DayOneAnomalyScorer:
                 reasons.append(f"transceiver supply voltage drift (Δ{volt_dev:.2f} V)")
 
             # Peer-group optical RX outlier (weaker than sibling ports on same switch)
-            if peer_rx_z < -3.0 and (ctx.get("peer_rx_delta_db") or 0.0) < -2.0:
+            if not link_down and peer_rx_z < -3.0 and (ctx.get("peer_rx_delta_db") or 0.0) < -2.0:
                 pts = _clamp((-peer_rx_z - 3.0) * 4.5, 0.0, 20.0)
                 score += pts
                 reasons.append(

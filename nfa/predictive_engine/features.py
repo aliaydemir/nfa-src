@@ -2203,6 +2203,7 @@ class FeatureExtractor:
                     },
                     context={
                         "health_status": opt_lat.health_status,
+                        "link_down": link_was_down(opt_lat),
                         "ber_grade": ber_lat.ber_grade,
                         "peer_rx_delta_db": round(peer_rx_delta, 3),
                         "peer_bias_median_ma": round(peer_bias_median.get(latest.device, 0.0), 3),

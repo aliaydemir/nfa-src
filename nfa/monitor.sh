@@ -126,6 +126,20 @@ scope_selected() {
     [[ "$MONITOR_SCOPE" == "all" || "$MONITOR_SCOPE" == "$1" ]]
 }
 
+# What these three analyses read is not collected by this script: the
+# configuration files come from get-configs.sh, the route tables from the
+# fabric scan, the wiring from the LLDP stage. A scoped run of one of them
+# therefore connects to no device. It used to open a session to every device,
+# collect nothing and then fail on each one, since no device bundle is defined
+# for these scopes: on a fabric of 572 switches "Run analysis" on the Config
+# Drift page was 572 SSH sessions and "collection jobs failed" every time.
+scope_collects_from_devices() {
+    case "$MONITOR_SCOPE" in
+        config-drift|routes|fabric-check) return 1 ;;
+    esac
+    return 0
+}
+
 scoped_run=false
 [[ "$MONITOR_SCOPE" != "all" ]] && scoped_run=true
 
@@ -5050,7 +5064,7 @@ if ! mark_reports_in_progress; then
     exit 1
 fi
 
-if [[ "$scoped_run" == "true" ]]; then
+if [[ "$scoped_run" == "true" ]] && scope_collects_from_devices; then
     scope_expected_hosts_file=$(mktemp) || exit 1
     if ! python3 - "${NFA_ASSETS_FILE:-$SCRIPT_DIR/assets.ini}" \
             > "$scope_expected_hosts_file" <<'PY'
@@ -5075,6 +5089,9 @@ for hostname, status in sorted(statuses.items()):
         print(hostname)
 PY
     then
+        # Say why, where the page and the failure log read it: left to the
+        # exit trap this was "monitor exited unexpectedly with status 1".
+        mark_reports_stale "a scoped analysis needs a current asset inventory; run the full analysis first" || true
         exit 1
     fi
 fi
@@ -5118,6 +5135,8 @@ run_collection_job() {
 }
 
 for device in "${!devices[@]}"; do
+    # Nothing of this scope is collected from a device.
+    scope_collects_from_devices || break
     IFS=' ' read -r user hostname <<< "${devices[$device]}"
     if [[ "$scoped_run" == "true" ]] && \
        ! grep -Fqx -- "$hostname" "$scope_expected_hosts_file"; then

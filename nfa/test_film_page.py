@@ -200,7 +200,7 @@ class BackdropTests(unittest.TestCase):
         self.assertIn("gl.uniform2f(C.uCtr, AMBIENT ? .5 + cam.sx / 2 : .5, .5);", page)
         self.assertIn("gl.uniform1f(C.uLB, film ? TR.lb(t) : AMBIENT ? -1 : .085);", page)
         self.assertIn("function drawFrame(t, film, clock = t) {", page)
-        self.assertIn("const DURATION = 98, N = 80000,", page)
+        self.assertIn("const DURATION = 126, N = 80000,", page)
 
 
 class LoginBackdropTests(unittest.TestCase):
@@ -271,6 +271,59 @@ class LoginBackdropTests(unittest.TestCase):
         self.assertIsNone(re.search(r"""(?:src|href|action)\s*=\s*["'](?:https?:)?//""", page))
         self.assertNotIn("@import", page)
         self.assertIsNone(re.search(r"url\(", page))
+
+
+class ScoreTests(unittest.TestCase):
+    """What the film tells, in which order, and how long it says it is."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.page = FILM.read_text(encoding="utf-8")
+
+    def test_the_chapters_follow_one_another(self):
+        page = self.page
+        starts = dict(re.findall(r"(\w+): (\d+)", re.search(r"const AT = \{([^}]*)\};", page).group(1)))
+        self.assertEqual(list(starts), ["nfa", "reach", "verify", "analyze", "foresee", "tell", "find", "prov", "change", "scale", "see", "fin"])
+        times = [int(v) for v in starts.values()]
+        self.assertEqual(times, sorted(set(times)))
+        self.assertLess(times[-1], 126)
+        names = re.findall(r"\[(?:0|AT\.\w+), '(\w+)'\]", page[page.index("const CHAPTERS = ["):page.index("const chapterAt")])
+        self.assertEqual(names, ["Pulse", "NFA", "Reach", "Verify", "Analyze", "Foresee", "Tell", "Find", "Provision", "Change", "Scale", "See", "Fin"])
+        # Every formation the score names is built, and one follows another
+        # only after it has arrived.
+        states = re.search(r"const STATES = \[(.*?)\n\];", page, re.S).group(1)
+        shown = re.findall(r"to: '(\w+)'", states)
+        self.assertEqual(shown, ["fabric", "warn", "nfa", "core", "collect", "lldp", "layers", "corr", "noise", "trend", "tell0", "tell",
+                                 "find0", "find", "prov0", "prov1", "prov2", "chg0", "chg1", "chg2", "chg3", "galaxy", "cards", "final"])
+        at = lambda v: float(starts[v[3:]]) if v.startswith("AT.") else float(v)
+        spans = [(at(a), float(d)) for a, d in re.findall(r"\{ at: ([\w.]+), to: '\w+', dur: ([\d.]+)", states)]
+        for (start, dur), (after, _) in zip(spans, spans[1:]):
+            self.assertLessEqual(start + dur, after + 1e-9)
+
+    def test_the_length_is_the_same_wherever_it_is_given(self):
+        seconds = int(re.search(r"const DURATION = (\d+),", self.page).group(1))
+        length = f"{seconds // 60}:{seconds % 60:02d}"
+        self.assertEqual(length, "2:06")
+        self.assertIn(f'<span id="time">0:00 / {length}</span>', self.page)
+        self.assertIn(f"A 3D film &middot; {length}</div>", self.page)
+        index = INDEX.read_text(encoding="utf-8")
+        self.assertIn(f"A {length} 3D film about NFA", index)
+        self.assertIn(f"Watch the film · {length}</button>", index)
+        self.assertIn(f"Watch the {length} film</a>", LOGIN.read_text(encoding="utf-8"))
+        self.assertIn(f"**Pulse**, a {length} 3D film", (ROOT / "README.md").read_text(encoding="utf-8"))
+
+    def test_what_the_film_invents_is_called_an_example(self):
+        page = self.page
+        # Provisioning and the deploy are never read from this NFA: the
+        # readout says so all through them, on any fabric.
+        self.assertIn("return `PROVISION · ${t < 75.6 ? 'POWER ON' : t < 78.3 ? 'DHCP' : t < 82.6 ? 'ZTP' : 'DISCOVER · BASE CONFIG'} · EXAMPLE`;", page)
+        self.assertIn("`DIFF · ${nd} WOULD CHANGE · EXAMPLE`", page)
+        self.assertIn("`DEPLOY · ${nd} CHANGED · EXAMPLE`", page)
+        # On this NFA's own fabric the alert and the answer are marked too,
+        # and so is a drifted switch that no finding named.
+        self.assertIn("ex = model.live ? ' · ILLUSTRATIVE' : ''", page)
+        self.assertIn("dn = lay.drift.sw.name + (lay.drift.example && model.live ? ' · example' : '')", page)
+        self.assertIn("curves, alerts, provisioning and changes are illustrative", page)
 
 
 class EntryPointTests(unittest.TestCase):

@@ -184,9 +184,83 @@ test('a fabric of hundreds of switches keeps the cables the film talks about', (
     assert.equal(lay.links.length, 3600);
     assert.ok(lay.hero.link >= 0, 'the failing port keeps its cable');
     assert.equal(lay.problem.hide.size, 1, 'the miswired cable keeps its cable');
+    assert.equal(lay.find.paths, 16);
+    assert.equal(lay.find.links.size, 32, 'the ways between the two hosts keep their cables');
     // Boxes shrink so that a ring of 560 still has room between them.
     const ring = lay.sw.filter(s => s.name.startsWith('lf')), gap = Math.PI * 2 * Math.hypot(ring[0].c[0], ring[0].c[2]) / ring.length;
     assert.ok(ring[0].len < gap, `${ring[0].len} >= ${gap}`);
+});
+
+test('two hosts across the fabric are found, with every shortest way between their switches', () => {
+    const lay = layoutModel(exampleModel()), find = lay.find;
+    assert.equal(find.a.name, 'leaf-01');
+    assert.equal(find.b.name, 'leaf-17', 'the leaf on the far side of the ring');
+    assert.equal(find.ea.name, 'server-01-01');
+    assert.equal(find.eb.name, 'server-17-01');
+    assert.equal(find.ea.port, 'swp1');
+    assert.equal(find.hops, 2);
+    assert.equal(find.paths, 8, 'one way over each spine');
+    assert.equal(find.links.size, 16);
+    // Up from the first leaf (against the cable, which is drawn spine to
+    // leaf), then down to the second.
+    const steps = [...find.links.values()];
+    assert.deepEqual(plain(steps.filter(e => e.hop === 0).map(e => e.dir)), Array(8).fill(-1));
+    assert.deepEqual(plain(steps.filter(e => e.hop === 1).map(e => e.dir)), Array(8).fill(1));
+    assert.deepEqual(plain([...find.sw].map(([s, hop]) => `${s.name}:${hop}`).filter(x => !x.startsWith('spine'))), ['leaf-01:0', 'leaf-17:2']);
+    assert.equal([...find.sw.keys()].filter(s => s.name.startsWith('spine')).length, 8);
+    assert.ok(find.la >= 0 && find.lb >= 0, 'both hosts keep their cable');
+
+    // This NFA's fabric: hosts hang under six leaves of the back end.
+    const live = layoutModel(liveModel(topology(), LLDP, PREDICTIVE)).find;
+    assert.equal(live.a.name, 'be-leaf-1');
+    assert.equal(live.b.name, 'be-leaf-5');
+    assert.equal(live.ea.name, 'host-1');
+    assert.equal(live.hops, 2);
+    assert.equal(live.paths, 4);
+    assert.equal(live.links.size, 8);
+    // Without endpoints the two switches stand for themselves.
+    const bare = topology(); bare.nodes = bare.nodes.filter(n => !n.name.startsWith('host-'));
+    const alone = layoutModel(liveModel(bare, LLDP, PREDICTIVE)).find;
+    assert.equal(alone.ea, null);
+    assert.equal(alone.la, -1);
+    assert.equal(alone.a.name, 'be-leaf-1');
+    assert.equal(alone.b.name, 'be-leaf-5');
+});
+
+test('a new switch, the switches of a diff and the drifted one are switches the film has no other use for', () => {
+    const lay = layoutModel(exampleModel());
+    // The example names its drifted switch; no finding of that kind, and the film picks one and says so.
+    assert.equal(lay.drift.sw.name, 'leaf-20');
+    assert.equal(lay.drift.example, false);
+    const used = [lay.hero.sw.name, lay.problem.sw.name, lay.find.a.name, lay.find.b.name];
+    assert.ok(lay.prov.sw.name.startsWith('leaf-'));
+    assert.ok(!used.includes(lay.prov.sw.name) && lay.prov.sw !== lay.drift.sw);
+    assert.equal(lay.prov.links.size, 8, 'its uplinks');
+    assert.equal(lay.prov.elinks.size, 12, 'its hosts');
+    assert.equal(lay.changed.length, 6);
+    assert.equal(new Set(lay.changed).size, 6);
+    for (const s of lay.changed) assert.ok(!used.includes(s.name) && s !== lay.prov.sw && s !== lay.drift.sw, s.name);
+    // The same choice every time.
+    assert.deepEqual(plain(layoutModel(exampleModel()).changed.map(s => s.name)), plain(lay.changed.map(s => s.name)));
+
+    const quiet = layoutModel(liveModel(topology(), LLDP, PREDICTIVE));
+    assert.equal(quiet.drift.example, true);
+    assert.ok(quiet.drift.sw.name.startsWith('be-leaf'), 'a switch of the main fabric');
+    const rows = [...PREDICTIVE.rows, { device: 'fe-leaf-2', port: null, severity: 'WARNING', domains: ['config-drift'], top_reasons: ['running config changed'] }];
+    const drifted = layoutModel(liveModel(topology(), LLDP, { rows })).drift;
+    assert.equal(drifted.sw.name, 'fe-leaf-2');
+    assert.equal(drifted.example, false);
+});
+
+test('a fabric too small for any of that is still drawn', () => {
+    const pair = { nodes: [{ name: 'a', managed: true }, { name: 'b', managed: true }], links: [] };
+    const lay = layoutModel(liveModel(pair, null, null));
+    assert.equal(lay.find, null, 'no way between two switches without a cable');
+    assert.ok(lay.prov.sw && lay.drift.sw && lay.changed.length >= 1);
+    const one = layoutModel(liveModel({ nodes: [{ name: 'a', managed: true }], links: [] }, null, null));
+    assert.equal(one.find, null);
+    assert.equal(one.prov.sw.name, 'a');
+    assert.equal(one.changed.length, 1);
 });
 
 test('documents that are missing or malformed give an empty fabric, never an error', () => {

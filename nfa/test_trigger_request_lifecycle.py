@@ -56,8 +56,12 @@ exit "$status"
 
 @unittest.skipUnless(shutil.which("flock"), "the trigger daemon needs flock")
 class TriggerRequestLifecycleTests(unittest.TestCase):
-    # Tries are a second apart here; this many rounds take about three.
-    ROUNDS_FOR_THREE_TRIES = 26
+    # Tries are a second apart here, so three of them need two seconds. The
+    # pause between rounds alone makes these rounds last three and a half,
+    # however fast a round is: counted in rounds of a slow machine, the third
+    # try was not reached on a fast one.
+    ROUNDS_FOR_THREE_TRIES = 14
+    PAUSE_FOR_THREE_TRIES = "0.25"
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -227,7 +231,8 @@ class TriggerRequestLifecycleTests(unittest.TestCase):
     def test_an_analysis_that_keeps_failing_is_given_up_after_three_tries(self):
         self.request(".monitor_web_trigger", BGP_REQUEST)
         self.fails("monitor.sh")
-        errors = self.daemon(iterations=self.ROUNDS_FOR_THREE_TRIES)
+        errors = self.daemon(iterations=self.ROUNDS_FOR_THREE_TRIES,
+                             NFA_TRIGGER_LOOP_SLEEP_SECONDS=self.PAUSE_FOR_THREE_TRIES)
         self.assertEqual(self.ran("monitor.sh"), 3, errors)
         self.assertEqual(errors.count("monitor refresh failed; retrying in"), 2, errors)
         self.assertIn("monitor refresh failed 3 times; the request is given up", errors)
@@ -240,7 +245,8 @@ class TriggerRequestLifecycleTests(unittest.TestCase):
     def test_a_config_collection_that_keeps_failing_is_given_up_after_three_tries(self):
         self.request(".configs_web_trigger", CONFIG_REQUEST)
         self.fails("get-configs.sh")
-        errors = self.daemon(iterations=self.ROUNDS_FOR_THREE_TRIES)
+        errors = self.daemon(iterations=self.ROUNDS_FOR_THREE_TRIES,
+                             NFA_TRIGGER_LOOP_SLEEP_SECONDS=self.PAUSE_FOR_THREE_TRIES)
         self.assertEqual(self.ran("get-configs.sh"), 3, errors)
         self.assertIn("config refresh failed 3 times; the request is given up", errors)
         self.assertEqual(self.mark(".last_configs_trigger_check"), CONFIG_REQUEST)
@@ -274,7 +280,8 @@ class TriggerRequestLifecycleTests(unittest.TestCase):
             'if [[ $(grep -c "^monitor.sh" "$NFA_TEST_CALLS") == 1 ]]; then\n'
             f'    printf "%s\\n" "{BGP_REQUEST}" > "$NFA_TRIGGER_TOKEN_DIR/.monitor_web_trigger"\n'
             'fi\nexit "$status"'), encoding="utf-8")
-        errors = self.daemon(iterations=self.ROUNDS_FOR_THREE_TRIES)
+        errors = self.daemon(iterations=self.ROUNDS_FOR_THREE_TRIES,
+                             NFA_TRIGGER_LOOP_SLEEP_SECONDS=self.PAUSE_FOR_THREE_TRIES)
         self.assertEqual(self.ran("monitor.sh"), 4, errors)
         self.assertEqual(errors.count("the request is given up"), 1, errors)
         self.assertEqual(self.mark(".last_monitor_trigger_check"), BGP_REQUEST)

@@ -57,6 +57,10 @@ EVENTS_MAX = 2000
 # run publishes as stale instead of current, and history sampling pauses
 # (frozen identical samples would blind the drop detection).
 ROUTES_SCAN_MAX_AGE_MINUTES = 30
+# The scan runs at most once per FABRIC_SCAN_MIN_INTERVAL_SECONDS, so tables
+# that old are on schedule, not dead. They turn stale when a scan that was due
+# has been missed: this many intervals after the last one.
+SCAN_INTERVALS_BEFORE_STALE = 2
 
 # Sudden-drop policy: only meaningful tables (>= floor) alarm, and only on a
 # loss of at least the given fraction between two consecutive samples. A table
@@ -124,7 +128,19 @@ def _scan_max_age_seconds():
         minutes = int(raw)
     except ValueError:
         minutes = 0
-    return (minutes if minutes > 0 else ROUTES_SCAN_MAX_AGE_MINUTES) * 60
+    if minutes > 0:
+        return minutes * 60
+    return max(ROUTES_SCAN_MAX_AGE_MINUTES * 60,
+               SCAN_INTERVALS_BEFORE_STALE * _scan_interval_seconds())
+
+
+def _scan_interval_seconds():
+    raw = os.environ.get("FABRIC_SCAN_MIN_INTERVAL_SECONDS", "")
+    try:
+        seconds = int(raw)
+    except ValueError:
+        return 0
+    return seconds if seconds > 0 else 0
 
 
 def _vrf_metrics(route_entries, arp_by_vrf, vrf):

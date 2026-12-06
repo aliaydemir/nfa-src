@@ -231,6 +231,12 @@ run_command() {
     fi
 }
 
+# When the fabric scan last published its tables; it writes this only then.
+fabric_scan_published_at() {
+    cat "${FABRIC_SCAN_LAST_SUCCESS_FILE:-monitor-results/.fabric-scan-last-success}" \
+        2>/dev/null || true
+}
+
 # An inventory that parses and lists no devices is how a new deployment starts,
 # not a collection failure: there is nothing to gather, so the run ends here
 # without marking, logging or publishing anything. A marker an earlier run left
@@ -355,10 +361,22 @@ if [[ "$SKIP_FABRIC_SCAN" == "true" ]]; then
     fabric_status=0
     log_notice "Fabric scan skipped by configuration (SKIP_FABRIC_SCAN=true)."
 else
+    scan_published_before=$(fabric_scan_published_at)
     run_command ./fabric-scan.sh
     fabric_status=$?
     if [[ $fabric_status -ne 0 ]]; then
         echo "Fabric scan failed." >&2
+    fi
+    # The analysis above ran before this scan, so its Routes report was built
+    # from the tables of the scan before. Where the scan only runs inside this
+    # pipeline that is the previous run, and the report came out stale every
+    # time. Build it again from the tables just published. A failure leaves the
+    # report as it was and does not fail the pipeline.
+    if [[ "$PIPELINE_REPORT_STATE" == "current" &&
+          "$(normalize_bool "${SKIP_ROUTES:-false}")" != "true" &&
+          "$(fabric_scan_published_at)" != "$scan_published_before" ]]; then
+        run_command ./monitor.sh --only routes || \
+            echo "⚠️  Routes report was not refreshed after the fabric scan (non-critical)" >&2
     fi
 fi
 

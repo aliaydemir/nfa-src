@@ -289,6 +289,11 @@ apply_monitor_tuning() {
         *) PFC_ECN_PRIORITY=3 ;;
     esac
     export PFC_ECN_PRIORITY
+    # The routes analysis judges the age of the fabric tables by the schedule
+    # of the scan that writes them.
+    if [[ -n "${FABRIC_SCAN_MIN_INTERVAL_SECONDS:-}" ]]; then
+        export FABRIC_SCAN_MIN_INTERVAL_SECONDS
+    fi
     case "$OPTICAL_COLLECTION_BUDGET_SECONDS" in
         ''|*[!0-9]*|0) OPTICAL_COLLECTION_BUDGET_SECONDS=120 ;;
     esac

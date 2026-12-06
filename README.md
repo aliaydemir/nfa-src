@@ -1590,6 +1590,9 @@ A third select sets how often the fabric scan runs between collections: every
 5, 10, 15, 30 or 60 minutes (`FABRIC_SCAN_MIN_INTERVAL_SECONDS`). The scan
 connects to every switch, so a longer interval halves or quarters the SSH
 sessions NFA opens on a large fabric; Search then works on tables that old.
+The Routes report reads the same tables and calls them stale once two
+intervals have passed without a scan, never sooner than 30 minutes. A
+collection whose scan ran builds the Routes report again from the new tables.
 
 Managed editors use revision-checked writes: loading establishes the expected
 revision, concurrent external changes cause a review/reload prompt, and Save

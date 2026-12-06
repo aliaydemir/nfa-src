@@ -167,12 +167,47 @@ def _num(value: Any) -> float | None:
 # an older one counts only when it was at least 30 above those keepalives.
 _LEGACY_STORM_MIN_RATE = 50.0
 
+# The quiet rate the BGP analyzer once assumed for a session until it fell
+# under it. A session that never did was a storm in every collection: on a
+# fabric of 572 switches the same 792 sessions were, at a steady 82 msgs/min,
+# and 235 devices carried the full score for "update storm velocity". The
+# analyzer now holds a session against its own lowest rate and records that
+# rate with the storm; a storm recorded without it and exactly this far above
+# quiet was judged against the assumption and does not count.
+_ASSUMED_STORM_QUIET_RATE = 20.0
 
-def _storm_above_keepalives(above_quiet: Any, rate: Any) -> bool:
-    if above_quiet is not None:
+
+def _storm_above_keepalives(above_quiet: Any, rate: Any, quiet: Any = None) -> bool:
+    if above_quiet is None:
+        value = _num(rate)
+        return value is not None and value >= _LEGACY_STORM_MIN_RATE
+    if quiet is not None:
         return True
-    value = _num(rate)
-    return value is not None and value >= _LEGACY_STORM_MIN_RATE
+    total, above = _num(rate), _num(above_quiet)
+    if total is None or above is None:
+        return True
+    return abs(total - above - _ASSUMED_STORM_QUIET_RATE) >= 0.15
+
+
+def _gap_before(collections: Sequence[float], ts: float) -> float | None:
+    """Seconds from the collection before the one at ``ts`` to ``ts``."""
+    earlier = [t for t in collections if t < ts - 60.0]
+    return ts - max(earlier) if earlier else None
+
+
+def _share_of_last_hour(gap_seconds: float | None) -> float:
+    """The share of what a collection found that belongs to its last hour.
+
+    A collection counts the sessions that dropped since the one before it.
+    Ten minutes apart, those are drops of the last hour. On a fabric whose
+    collections were started by hand, one came 10.3 hours after the last:
+    five drops of a session in that time were "5 flaps in the last hour" and
+    made a finding critical. Drops found over more than an hour are taken to
+    be spread evenly over it.
+    """
+    if gap_seconds is None or gap_seconds <= 3600.0:
+        return 1.0
+    return 3600.0 / gap_seconds
 
 
 def _int(value: Any) -> int | None:
@@ -1513,6 +1548,9 @@ class NFASnapshotLoader:
     ) -> None:
         loaded = False
         populated_from_history: set[str] = set()
+        # When each device was collected, to tell how long a collection's
+        # flap count had been gathering.
+        collected: dict[str, list[float]] = {}
         doc = _load_json(root / "bgp_history.json")
         if isinstance(doc, dict):
             loaded = True
@@ -1521,17 +1559,22 @@ class NFASnapshotLoader:
                 if not isinstance(entries, list):
                     continue
                 devices.add(str(dev))
-                for entry in entries:
-                    if not isinstance(entry, dict):
-                        continue
-                    ts = _epoch(entry.get("timestamp"), ref_now)
-                    if ts is None:
-                        continue
+                stamped = [
+                    (ts, entry)
+                    for entry in entries
+                    if isinstance(entry, dict)
+                    for ts in (_epoch(entry.get("timestamp"), ref_now),)
+                    if ts is not None
+                ]
+                times = collected.setdefault(str(dev), [])
+                times.extend(ts for ts, _ in stamped)
+                for ts, entry in stamped:
                     s = self._upsert_hw(snapshot, str(dev), ts)
                     s.bgp_total_neighbors = _int(entry.get("total_neighbors")) or s.bgp_total_neighbors
                     s.bgp_established_neighbors = _int(entry.get("established_count")) or s.bgp_established_neighbors
                     s.bgp_down_neighbors = _int(entry.get("down_count")) or s.bgp_down_neighbors
-                    s.bgp_flaps_1h = max(s.bgp_flaps_1h, _int(entry.get("flap_count")) or 0)
+                    found = (_int(entry.get("flap_count")) or 0) * _share_of_last_hour(_gap_before(times, ts))
+                    s.bgp_flaps_1h = max(s.bgp_flaps_1h, int(round(found)))
 
             current = doc.get("current_bgp_stats") if isinstance(doc.get("current_bgp_stats"), dict) else {}
             flap_events = doc.get("flap_events") if isinstance(doc.get("flap_events"), dict) else {}
@@ -1561,7 +1604,8 @@ class NFASnapshotLoader:
                 if msg_rates:
                     s.bgp_msg_rcvd_per_min = max(s.bgp_msg_rcvd_per_min, max(msg_rates))
 
-                f1h = f24h = 0
+                f1h = 0.0
+                f24h = 0
                 for ev in flap_events.get(dev) or []:
                     if not isinstance(ev, dict):
                         continue
@@ -1571,10 +1615,10 @@ class NFASnapshotLoader:
                         continue
                     age = ref_now - ev_ts
                     if age <= 3600:
-                        f1h += cnt
+                        f1h += cnt * _share_of_last_hour(_gap_before(collected.get(dev_s, ()), ev_ts))
                     if age <= 86400:
                         f24h += cnt
-                s.bgp_flaps_1h = max(s.bgp_flaps_1h, f1h)
+                s.bgp_flaps_1h = max(s.bgp_flaps_1h, int(round(f1h)))
                 s.bgp_flaps_24h = max(s.bgp_flaps_24h, f24h)
                 s.bgp_update_storms = max(
                     s.bgp_update_storms,
@@ -1582,7 +1626,7 @@ class NFASnapshotLoader:
                         1
                         for ev in (storms.get(dev) or [])
                         if isinstance(ev, dict) and ref_now - (_num(ev.get("ts")) or 0.0) <= 86400
-                        and _storm_above_keepalives(ev.get("above_quiet"), ev.get("rate"))
+                        and _storm_above_keepalives(ev.get("above_quiet"), ev.get("rate"), ev.get("quiet"))
                     ),
                 )
 
@@ -1621,7 +1665,7 @@ class NFASnapshotLoader:
             loaded = True
             ev_ref = _epoch(ev_doc.get("updated_at"), ref_now) or ref_now
             storms_by_dev: dict[str, int] = {}
-            flaps_1h_by_dev: dict[str, int] = {}
+            flaps_1h_by_dev: dict[str, float] = {}
             flaps_24h_by_dev: dict[str, int] = {}
             for ev in ev_doc["events"]:
                 if not isinstance(ev, dict):
@@ -1638,19 +1682,23 @@ class NFASnapshotLoader:
                 if "storm" in kind:
                     detail = str(ev.get("detail") or "")
                     rate = re.search(r"\(([0-9.]+) msgs/min received", detail)
+                    above = re.search(r"([0-9.]+) above its quiet rate(?: of ([0-9.]+))?", detail)
                     if _storm_above_keepalives(
-                        True if "above its quiet rate" in detail else None,
+                        above.group(1) if above else None,
                         rate.group(1) if rate else None,
+                        above.group(2) if above else None,
                     ):
                         storms_by_dev[dev] = storms_by_dev.get(dev, 0) + 1
                 elif "flap" in kind:
                     flaps_24h_by_dev[dev] = flaps_24h_by_dev.get(dev, 0) + 1
                     if age <= 3600:
-                        flaps_1h_by_dev[dev] = flaps_1h_by_dev.get(dev, 0) + 1
+                        flaps_1h_by_dev[dev] = flaps_1h_by_dev.get(dev, 0.0) + _share_of_last_hour(
+                            _gap_before(collected.get(dev, ()), ts)
+                        )
             for dev in set(storms_by_dev) | set(flaps_24h_by_dev):
                 s = self._upsert_hw(snapshot, dev, ev_ref)
                 s.bgp_update_storms = max(s.bgp_update_storms, storms_by_dev.get(dev, 0))
-                s.bgp_flaps_1h = max(s.bgp_flaps_1h, flaps_1h_by_dev.get(dev, 0))
+                s.bgp_flaps_1h = max(s.bgp_flaps_1h, int(round(flaps_1h_by_dev.get(dev, 0.0))))
                 s.bgp_flaps_24h = max(s.bgp_flaps_24h, flaps_24h_by_dev.get(dev, 0))
 
         if loaded:

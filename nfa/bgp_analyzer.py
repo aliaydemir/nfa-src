@@ -212,9 +212,13 @@ class BGPAnalyzer:
     # Update-storm rates over a window shorter than this are dominated by
     # sampling noise (a single burst reads as a huge per-minute rate).
     STORM_MIN_ELAPSED_SECONDS = 120
-    # Quiet rate assumed for a session that has not been seen quiet yet: the
-    # keepalives of a 3 s timer. Its own lowest rate replaces this as soon as
-    # one is measured.
+    # The quiet rate older versions assumed for a session until it fell under
+    # it: the keepalives of a 3 s timer. A session that never did, one with
+    # faster timers or steady traffic, was then a storm in every collection;
+    # on one fabric the same 792 sessions were, at a steady 82 msgs/min. A
+    # session is now held against the lowest rate it was itself measured at.
+    # The value still judges the events written before a quiet rate was
+    # recorded, and names the ones older versions judged against it.
     STORM_ASSUMED_QUIET_RATE = 20.0
 
     def __init__(self, data_dir="monitor-results"):
@@ -411,8 +415,13 @@ class BGPAnalyzer:
                 events.sort(key=lambda event: float(event["ts"]))
                 if event_map is self.flap_events:
                     events = self._bounded_flap_events(events)
-                elif len(events) > self.FLAP_EVENTS_MAX_PER_HOST:
-                    events = events[-self.FLAP_EVENTS_MAX_PER_HOST:]
+                else:
+                    events = [
+                        event for event in events
+                        if not self.storm_judged_against_assumed_rate(event)
+                    ]
+                    if len(events) > self.FLAP_EVENTS_MAX_PER_HOST:
+                        events = events[-self.FLAP_EVENTS_MAX_PER_HOST:]
                 if events:
                     event_map[hostname] = events
                 else:
@@ -729,6 +738,26 @@ class BGPAnalyzer:
         bounded = sorted(folded.values(), key=lambda event: float(event["ts"]))
         bounded.extend(events[-keep:])
         return bounded[-self.FLAP_EVENTS_HARD_MAX_PER_HOST:]
+
+    @classmethod
+    def storm_judged_against_assumed_rate(cls, event):
+        """Whether an older version recorded this storm against the rate it assumed.
+
+        Such an event has the rate above quiet but not the quiet rate itself,
+        and the two are STORM_ASSUMED_QUIET_RATE apart. It says that a session
+        received more than a 3 s timer's keepalives, not that it received
+        more than it usually does, so it is forgotten when the history loads.
+        A session whose own lowest rate was exactly that value is taken for
+        one of them: its storms of the last day are lost once.
+        """
+        if not isinstance(event, dict) or "quiet" in event:
+            return False
+        try:
+            rate = float(event["rate"])
+            above_quiet = float(event["above_quiet"])
+        except (KeyError, TypeError, ValueError):
+            return False
+        return abs(rate - above_quiet - cls.STORM_ASSUMED_QUIET_RATE) < 0.15
 
     def flap_severity(self, count):
         """Map a flap count to critical/warning per thresholds, else None."""
@@ -1069,8 +1098,10 @@ class BGPAnalyzer:
                         msg_elapsed = now - float(baseline.get("ts") or now)
                     except (TypeError, ValueError):
                         msg_elapsed = 0.0
-                # The lowest rate this session has shown since it came up is
-                # its keepalive floor; a flap or a counter reset starts over.
+                # The lowest rate this session has been measured at since it
+                # came up is its quiet rate; a flap or a counter reset starts
+                # over. (The msg_quiet of older versions is not read: it could
+                # be the rate they assumed, not one the session had shown.)
                 quiet = None
                 # Only an established session has a quiet rate: one that is
                 # down receives nothing, and folding that 0 in made every
@@ -1080,7 +1111,7 @@ class BGPAnalyzer:
                                 and record["msg_rcvd"] >= previous_msg)
                 if same_session:
                     try:
-                        quiet = float(baseline["msg_quiet"])
+                        quiet = float(baseline["msg_floor"])
                     except (KeyError, TypeError, ValueError):
                         quiet = None
                 if (same_session
@@ -1089,10 +1120,9 @@ class BGPAnalyzer:
                         / (msg_elapsed / 60.0)
                     self.cycle_msg_rates.setdefault(hostname, {})[key] = \
                         round(rate, 1)
-                    quiet = min(
-                        self.STORM_ASSUMED_QUIET_RATE if quiet is None else quiet,
-                        rate,
-                    )
+                    # The first rate measured only sets the quiet rate: there
+                    # is nothing of the session's own to hold it against yet.
+                    quiet = rate if quiet is None else min(quiet, rate)
                     excess = rate - quiet
                     storm_severity = self.storm_severity(excess)
                     if storm_severity is not None:
@@ -1102,6 +1132,7 @@ class BGPAnalyzer:
                             "neighbor": neighbor,
                             "rate": round(rate, 1),
                             "above_quiet": round(excess, 1),
+                            "quiet": round(quiet, 1),
                             "severity": storm_severity,
                         })
                         self.cycle_events.append({
@@ -1112,12 +1143,12 @@ class BGPAnalyzer:
                             "kind": "bgp-update-storm",
                             "detail": "BGP update storm: %s vrf %s %s "
                                       "(%.1f msgs/min received, %.1f above "
-                                      "its quiet rate)" % (
+                                      "its quiet rate of %.1f)" % (
                                           hostname, vrf, neighbor, rate,
-                                          excess),
+                                          excess, quiet),
                         })
                 if quiet is not None:
-                    new_baseline["msg_quiet"] = round(quiet, 1)
+                    new_baseline["msg_floor"] = round(quiet, 1)
             baselines[key] = new_baseline
 
         # Sessions that disappeared from this current collection are pruned

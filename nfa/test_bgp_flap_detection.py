@@ -9,10 +9,12 @@ baseline, sparse events only, and counters-only history snapshots.
 """
 
 import json
+import re
 import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -535,14 +537,14 @@ class BgpUpdateStormTests(unittest.TestCase):
         self.assertAlmostEqual(36.0, neighbor["msg_rcvd_per_min"], delta=0.5)
 
     def test_rate_over_critical(self):
-        self._baseline(msg_rcvd=0, age=600)
-        # 1500 messages over 10 minutes = 150/min. The session has not been
-        # seen quiet, so the 3 s keepalive rate (20/min) is assumed: 130
-        # above it, over the 120/min default.
+        self._baseline(msg_rcvd=0, age=1200)
+        self._quiet_sample(200)                        # 20 msgs/min
+        # 1500 messages over 10 minutes = 150/min: 130 above the session's
+        # quiet rate, over the 120/min default.
         self.analyzer.update_bgp_stats(
             "tor-a", ESTABLISHED_SUMMARY,
             bgp_json_data=summary_json(dropped=0, established=1,
-                                       msg_rcvd=1500))
+                                       msg_rcvd=1700))
         (storm,) = self.analyzer.update_storms["tor-a"]
         self.assertEqual("critical", storm["severity"])
         (anomaly,) = [a for a in self.analyzer.detect_bgp_anomalies()
@@ -572,7 +574,7 @@ class BgpUpdateStormTests(unittest.TestCase):
             delta=0.5)
         self.assertAlmostEqual(
             20.0,
-            self.analyzer.flap_baselines["tor-a"]["default|swp1"]["msg_quiet"],
+            self.analyzer.flap_baselines["tor-a"]["default|swp1"]["msg_floor"],
             delta=0.5)
 
     def test_a_storm_on_a_3_second_timer_session_is_still_seen(self):
@@ -587,11 +589,11 @@ class BgpUpdateStormTests(unittest.TestCase):
         self._baseline(msg_rcvd=1000, age=1200)
         self._quiet_sample(1010)
         self.assertIn(
-            "msg_quiet", self.analyzer.flap_baselines["tor-a"]["default|swp1"])
+            "msg_floor", self.analyzer.flap_baselines["tor-a"]["default|swp1"])
         self.analyzer.update_bgp_flap_stats(
             "tor-a", summary_json(dropped=1, established=2, msg_rcvd=1100))
         self.assertNotIn(
-            "msg_quiet", self.analyzer.flap_baselines["tor-a"]["default|swp1"])
+            "msg_floor", self.analyzer.flap_baselines["tor-a"]["default|swp1"])
 
     def test_a_session_that_is_down_does_not_teach_a_quiet_rate_of_zero(self):
         # A neighbor rebooting for longer than one cycle measured 0 msgs/min;
@@ -605,14 +607,139 @@ class BgpUpdateStormTests(unittest.TestCase):
                 summary_json(state="Active", dropped=1, established=1, msg_rcvd=1000),
                 now=now - age)
         self.assertNotIn(
-            "msg_quiet", self.analyzer.flap_baselines["tor-a"]["default|swp1"])
+            "msg_floor", self.analyzer.flap_baselines["tor-a"]["default|swp1"])
+        # Back up: the first rate it is measured at (30 msgs/min) is its
+        # quiet rate, not the 0 of its outage.
         self.analyzer.update_bgp_flap_stats(
             "tor-a", summary_json(dropped=1, established=2, msg_rcvd=1300))
         self.assertNotIn("tor-a", self.analyzer.update_storms)
         self.assertAlmostEqual(
-            20.0,
-            self.analyzer.flap_baselines["tor-a"]["default|swp1"]["msg_quiet"],
+            30.0,
+            self.analyzer.flap_baselines["tor-a"]["default|swp1"]["msg_floor"],
             delta=0.5)
+
+    def test_a_session_that_always_runs_fast_is_not_in_a_storm(self):
+        # What a fabric had: 792 sessions at a steady 82 msgs/min, each one
+        # an "update storm" in every collection, 62 above the 20 msgs/min
+        # that were assumed for a session until it fell under them.
+        now = time.time()
+        self._baseline(msg_rcvd=0, age=2400)
+        received = 0
+        for age, rate in ((1800, 82.1), (1200, 80.6), (600, 80.9), (0, 81.4)):
+            received += int(rate * 10)
+            self.analyzer.update_bgp_flap_stats(
+                "tor-a",
+                summary_json(dropped=0, established=1, msg_rcvd=received),
+                now=now - age)
+            self.assertNotIn("tor-a", self.analyzer.update_storms, age)
+        self.assertEqual(
+            [], [e for e in self.analyzer.cycle_events
+                 if e["kind"] == "bgp-update-storm"])
+        self.assertAlmostEqual(
+            80.6,
+            self.analyzer.flap_baselines["tor-a"]["default|swp1"]["msg_floor"],
+            delta=0.2)
+
+    def test_the_first_rate_measured_only_sets_the_quiet_rate(self):
+        # 150 msgs/min in the first interval: there is nothing of the
+        # session's own to hold that against, so it is no storm.
+        self._baseline(msg_rcvd=0, age=600)
+        self.analyzer.update_bgp_flap_stats(
+            "tor-a", summary_json(dropped=0, established=1, msg_rcvd=1500))
+        self.assertNotIn("tor-a", self.analyzer.update_storms)
+        self.assertAlmostEqual(
+            150.0,
+            self.analyzer.flap_baselines["tor-a"]["default|swp1"]["msg_floor"],
+            delta=0.5)
+        self.assertAlmostEqual(
+            150.0, self.analyzer.cycle_msg_rates["tor-a"]["default|swp1"],
+            delta=0.5)
+
+    def test_a_fast_session_that_storms_is_seen_against_its_own_rate(self):
+        now = time.time()
+        self._baseline(msg_rcvd=0, age=1800)
+        self._quiet_sample(820, age=1200)              # 82 msgs/min
+        self._quiet_sample(1640, age=600)              # 82 msgs/min
+        self.analyzer.update_bgp_flap_stats(
+            "tor-a", summary_json(dropped=0, established=1, msg_rcvd=2810),
+            now=now)                                   # 117 msgs/min
+        (storm,) = self.analyzer.update_storms["tor-a"]
+        self.assertEqual("warning", storm["severity"])
+        self.assertAlmostEqual(117.0, storm["rate"], delta=0.5)
+        self.assertAlmostEqual(35.0, storm["above_quiet"], delta=0.5)
+        self.assertAlmostEqual(82.0, storm["quiet"], delta=0.5)
+        (timeline_event,) = [e for e in self.analyzer.cycle_events
+                             if e["kind"] == "bgp-update-storm"]
+        # The timeline says which quiet rate the storm was held against.
+        told = re.search(
+            r"\((\d+\.\d) msgs/min received, (\d+\.\d) above its quiet rate "
+            r"of (\d+\.\d)\)$", timeline_event["detail"])
+        self.assertIsNotNone(told, timeline_event["detail"])
+        rate, above, quiet = (float(number) for number in told.groups())
+        self.assertAlmostEqual(82.0, quiet, delta=0.5)
+        self.assertAlmostEqual(rate - above, quiet, delta=0.11)
+
+    def test_a_quiet_rate_an_older_version_wrote_is_measured_again(self):
+        # msg_quiet could be the 20 msgs/min older versions assumed, so it
+        # is not read: the session's next rate is its quiet rate.
+        self.analyzer.flap_baselines["tor-a"] = {
+            "default|swp1": {"dropped": 0, "established": 1, "msg_rcvd": 1000,
+                             "msg_quiet": 20.0, "ts": int(time.time() - 600)},
+        }
+        self.analyzer.update_bgp_flap_stats(
+            "tor-a", summary_json(dropped=0, established=1, msg_rcvd=1820))
+        self.assertNotIn("tor-a", self.analyzer.update_storms)
+        baseline = self.analyzer.flap_baselines["tor-a"]["default|swp1"]
+        self.assertNotIn("msg_quiet", baseline)
+        self.assertAlmostEqual(82.0, baseline["msg_floor"], delta=0.5)
+
+    def test_storms_judged_against_the_assumed_rate_are_forgotten_on_load(self):
+        now = int(time.time())
+        assumed = {"ts": now - 600, "vrf": "default", "neighbor": "swp1",
+                   "rate": 81.1, "above_quiet": 61.1, "severity": "warning"}
+        measured_then = {"ts": now - 600, "vrf": "default", "neighbor": "swp2",
+                         "rate": 75.0, "above_quiet": 55.8,
+                         "severity": "warning"}
+        measured_now = {"ts": now - 600, "vrf": "default", "neighbor": "swp3",
+                        "rate": 60.0, "above_quiet": 40.0, "quiet": 20.0,
+                        "severity": "warning"}
+        before_quiet = {"ts": now - 600, "vrf": "default", "neighbor": "swp4",
+                        "rate": 75.0, "severity": "warning"}
+        (Path(self.tmp.name) / "bgp_history.json").write_text(json.dumps({
+            "bgp_history": {"tor-a": [{
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "total_neighbors": 4, "established_count": 4, "down_count": 0,
+            }]},
+            "current_bgp_stats": {"tor-a": {"neighbors": []}},
+            "update_storms": {
+                "tor-a": [assumed, measured_then, measured_now, before_quiet],
+                "tor-b": [dict(assumed, neighbor="swp9")],
+            },
+        }), encoding="utf-8")
+        analyzer = BGPAnalyzer(self.tmp.name)
+        analyzer.load_bgp_history()
+        self.assertEqual(
+            ["swp2", "swp3", "swp4"],
+            [event["neighbor"] for event in analyzer.update_storms["tor-a"]])
+        # A device left with none loses its entry.
+        self.assertNotIn("tor-b", analyzer.update_storms)
+
+    def test_which_storms_an_older_version_judged_against_its_assumption(self):
+        judged = BGPAnalyzer.storm_judged_against_assumed_rate
+        self.assertTrue(judged({"rate": 81.1, "above_quiet": 61.1}))
+        self.assertTrue(judged({"rate": 50.0, "above_quiet": 30.0}))
+        # Rounded apart by a tenth.
+        self.assertTrue(judged({"rate": 81.2, "above_quiet": 61.1}))
+        # Against a rate the session had shown.
+        self.assertFalse(judged({"rate": 75.0, "above_quiet": 55.8}))
+        self.assertFalse(judged({"rate": 36.0, "above_quiet": 35.0}))
+        # Written since: the quiet rate is recorded, whatever it is.
+        self.assertFalse(
+            judged({"rate": 60.0, "above_quiet": 40.0, "quiet": 20.0}))
+        # Before a quiet rate was tracked at all, and what is not an event.
+        self.assertFalse(judged({"rate": 75.0}))
+        self.assertFalse(judged({"rate": "?", "above_quiet": 61.1}))
+        self.assertFalse(judged(None))
 
     def test_storms_recorded_before_the_quiet_rate_are_judged_against_20(self):
         now = time.time()
@@ -704,11 +831,12 @@ class BgpUpdateStormTests(unittest.TestCase):
         self.assertEqual(50, analyzer.thresholds["bgp_update_storm_critical"])
 
     def test_storms_survive_save_and_stay_out_of_export_rows(self):
-        self._baseline(msg_rcvd=0, age=600)
+        self._baseline(msg_rcvd=0, age=1200)
+        self._quiet_sample(200)
         self.analyzer.update_bgp_stats(
             "tor-a", ESTABLISHED_SUMMARY,
             bgp_json_data=summary_json(dropped=0, established=1,
-                                       msg_rcvd=1500))
+                                       msg_rcvd=1700))
         self.analyzer.save_bgp_history()
         saved = json.loads(
             (Path(self.tmp.name) / "bgp_history.json").read_text())

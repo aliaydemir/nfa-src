@@ -581,7 +581,7 @@ class PredictiveAnalyzerTests(unittest.TestCase):
                 "events": [storm("dev-1", legacy % ("dev-1", 32.0), age=600 * i)
                            for i in range(1, 9)]
                           + [storm("dev-2", legacy % ("dev-2", 75.0))]
-                          + [storm("dev-3", current % ("dev-3", 55.0, 35.0))],
+                          + [storm("dev-3", current % ("dev-3", 55.0, 35.8))],
             })
             _write_json(mr / "bgp_history.json", {
                 "current_bgp_stats": {
@@ -593,7 +593,7 @@ class PredictiveAnalyzerTests(unittest.TestCase):
                     "dev-4": [{"ts": now - 300, "vrf": "default", "neighbor": "swp1",
                                "rate": 36.0, "severity": "warning"}],
                     "dev-5": [{"ts": now - 300, "vrf": "default", "neighbor": "swp1",
-                               "rate": 55.0, "above_quiet": 35.0, "severity": "warning"}],
+                               "rate": 55.0, "above_quiet": 35.8, "severity": "warning"}],
                 },
             })
             snap = NFASnapshotLoader().load(mr)

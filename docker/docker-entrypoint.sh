@@ -855,6 +855,44 @@ for dir in "$MONITOR_SOURCE_DIR" \
     chmod 775 "$dir"
 done
 
+# The LLDP check publishes its report and the topology map into the web root,
+# which an update and a new container both replace. Until the next check the
+# LLDP page and the topology would be empty, and a deployment whose collection
+# schedule is off stays that way. Put back what the last check kept; a file
+# that is being served is never touched.
+_restore_lldp_publication() {
+    local kept="$1" served="$2" staged
+    if [ -L "$kept" ] || [ ! -f "$kept" ] || [ ! -s "$kept" ]; then
+        return 1
+    fi
+    if [ -e "$served" ] || [ -L "$served" ]; then
+        return 1
+    fi
+    staged=$(mktemp "$(dirname "$served")/.nfa-restore.XXXXXXXXXX") || return 1
+    if cp -- "$kept" "$staged" && chown nfa:www-data "$staged" &&
+       chmod 664 "$staged" && mv -fT -- "$staged" "$served"; then
+        return 0
+    fi
+    rm -f -- "$staged"
+    return 1
+}
+
+LLDP_KEPT_DIR=/home/nfa/nfa/lldp-results
+LLDP_RESTORED=""
+for _lldp_pair in \
+        "lldp_results.ini:/var/www/html/lldp_results.ini" \
+        "problems-lldp_results.ini:/var/www/html/problems-lldp_results.ini" \
+        "topology.js:/var/www/html/topology/topology.js"; do
+    if _restore_lldp_publication \
+            "$LLDP_KEPT_DIR/${_lldp_pair%%:*}" "${_lldp_pair#*:}"; then
+        LLDP_RESTORED="$LLDP_RESTORED ${_lldp_pair%%:*}"
+    fi
+done
+if [ -n "$LLDP_RESTORED" ]; then
+    echo "✓ Restored the last LLDP publication into the web root:$LLDP_RESTORED"
+fi
+unset _lldp_pair
+
 # Device-command and Fabric API locks are shared by the nfa CLI/AI process
 # and the www-data CGI worker. setgid preserves www-data on newly created lock
 # inodes; normalize legacy 0600/0640 files on every container start.

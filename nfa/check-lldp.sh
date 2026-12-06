@@ -1209,6 +1209,17 @@ if [[ -f "$collection_dir/lldp_neighbors.json" ]]; then
     fi
 fi
 
+# The map is served from the web root only, and a container update replaces the
+# web root. Keep a copy beside the reports so the container can put it back at
+# its next start instead of showing an empty topology until the next check.
+# Outside the transaction above for the same reason as the sidecar.
+if [[ -f "$WEB_ROOT/topology/topology.js" ]]; then
+    if ! publish_web_file "$WEB_ROOT/topology/topology.js" \
+            "$SCRIPT_DIR/lldp-results/topology.js"; then
+        echo "Warning: the kept copy of the topology map was not updated; a container update restores the previous one." >&2
+    fi
+fi
+
 # Remove obsolete top-level raw inputs from versions predating private staging,
 # but only after the new local+web+topology generation is fully active.
 find "$SCRIPT_DIR/lldp-results" -maxdepth 1 -type f \

@@ -15,9 +15,16 @@ newest 50 and 75 error lines of a switch, so 42,580 of the 46,145 lines it
 brought back were these, and the 157 lines of BGP sessions that had dropped
 an hour before were mostly gone from the sample.
 
-The collector now counts these lines and leaves them out before it takes
-the newest ones; the analysis tells how many were left out, on how many
+The collector counts these lines and leaves them out before it takes the
+newest ones; the analysis tells how many were left out, on how many
 devices, in the summary and on the report. They are no events of a device.
+
+A first rule read the newest 2000 lines of the journal and took the newest
+50 and 75 of what was left. On that fabric 364 switches had written more
+than 2000 such lines in three hours: their read was nothing else, and the
+lines of a switch that mattered were as far out of reach as before. The
+journal is now read newest first and the lines are passed over one by one,
+so no number of them stands between the collector and the others.
 """
 
 from __future__ import annotations
@@ -58,22 +65,26 @@ case " $* " in
     *" systemctl is-active "*) exit 0 ;;
     *) exec "$NFA_HARNESS_TIMEOUT" "$@" ;;
 esac
-priority="" pattern="" lines=""
+priority="" pattern="" lines="" reverse=""
 for value do
     case "$value" in
         --priority=*) priority=${value#--priority=} ;;
         --grep=*) pattern=${value#--grep=} ;;
         --lines=*) lines=${value#--lines=} ;;
+        --reverse) reverse=reverse ;;
         -u|-k|-t) priority=none ;;
     esac
 done
 [ "$priority" = 0..3 ] || exit 0
-printf '%s\n' "$lines" >> "$NFA_JOURNAL_CALLS"
-if [ -n "$pattern" ]; then
-    grep -E "$pattern" "$NFA_JOURNAL" | tail -n "${lines:-100000}"
-else
-    tail -n "${lines:-100000}" "$NFA_JOURNAL"
-fi
+printf '%s %s\n' "${lines:-all}" "${reverse:-forward}" >> "$NFA_JOURNAL_CALLS"
+[ -z "$NFA_JOURNAL_FAIL" ] || exit 1
+if [ -n "$pattern" ]; then grep -E "$pattern" "$NFA_JOURNAL"; else cat "$NFA_JOURNAL"; fi |
+    tail -n "${lines:-1000000}" |
+    if [ -n "$reverse" ]; then
+        awk '{ line[NR] = $0 } END { for (i = NR; i >= 1; i--) print line[i] }'
+    else
+        cat
+    fi
 exit 0
 """
 
@@ -88,8 +99,9 @@ def stand_in_bin():
     return root
 
 
-def collect(test, journal_lines):
-    """The log section of the collector over this journal: (lines, --lines asked)."""
+def collect(test, journal_lines, fail=False):
+    """The log section of the collector over this journal: (lines, how the
+    journal was asked: "<--lines> <reverse|forward>" per read)."""
     temporary = tempfile.TemporaryDirectory()
     test.addCleanup(temporary.cleanup)
     root = Path(temporary.name)
@@ -107,12 +119,12 @@ def collect(test, journal_lines):
              "NFA_JOURNAL": str(root / "journal"), "NFA_JOURNAL_CALLS": str(root / "calls"),
              "NFA_CLOCK": str(root / "clock"), "NFA_IP_LINK": str(root / "ip-link.txt"),
              "NFA_DOM": str(root / "dom"), "NFA_ETHTOOL_CALLS": str(root / "ethtool.calls"),
-             "NFA_SNAPSHOT_BLOCKED": ""},
+             "NFA_SNAPSHOT_BLOCKED": "", "NFA_JOURNAL_FAIL": "1" if fail else ""},
         check=False, capture_output=True, text=True, timeout=120)
     test.assertEqual(ran.returncode, 0, ran.stderr[-600:])
     out = ran.stdout
     block = out[out.index("===LOG_DATA_START==="):out.index("===LOG_DATA_END===")]
-    return block.splitlines(), (root / "calls").read_text(encoding="utf-8").split()
+    return block.splitlines(), (root / "calls").read_text(encoding="utf-8").splitlines()
 
 
 def section(lines, name):
@@ -127,7 +139,7 @@ def night_of_counter_sessions(pairs=400):
     """Three sessions drop at 06:35, then the SDK writes `pairs` line pairs."""
     journal = [BGP_DOWN % (second, second) for second in (1, 2, 3)]
     for index in range(pairs):
-        stamp = "07:%02d:%02d" % (10 + index // 60, index % 60)
+        stamp = "%02d:%02d:%02d" % (7 + index // 3600, index // 60 % 60, index % 60)
         journal += [OVERLAP % (stamp, 4000 + index), IN_USE % (stamp, 4000 + index)]
     return journal
 
@@ -141,8 +153,27 @@ class CollectorTests(unittest.TestCase):
                 self.assertEqual([line for line in got if "ADJCHANGE" in line],
                                  [BGP_DOWN % (second, second) for second in (1, 2, 3)])
                 self.assertFalse([line for line in got if "BULK_COUNTER" in line])
-        # The newest lines are taken after the counting, from a wider read.
-        self.assertEqual(asked, ["2000", "2000"])
+        # Both reads go backwards from the newest line.
+        self.assertEqual(asked, ["200000 reverse", "200000 reverse"])
+
+    def test_no_number_of_such_lines_stands_before_the_others(self):
+        # 12,000 lines after the sessions dropped: six times the first rule's read.
+        lines, _asked = collect(self, night_of_counter_sessions(pairs=6000))
+        for name in ("SYSTEM_CRITICAL_LOGS", "JOURNALCTL_PRIORITY_LOGS"):
+            with self.subTest(section=name):
+                self.assertEqual([line for line in section(lines, name) if "ADJCHANGE" in line],
+                                 [BGP_DOWN % (second, second) for second in (1, 2, 3)])
+        self.assertIn(LEFT_OUT + "12000", lines)
+        self.assertFalse([line for line in lines if "BULK_COUNTER" in line])
+
+    def test_a_read_that_fails_is_a_failed_source(self):
+        lines, _asked = collect(self, night_of_counter_sessions(pairs=3), fail=True)
+        self.assertIn("__NFA_LOG_SOURCE_STATUS__:JOURNAL_PRIORITY:ERROR", lines)
+        self.assertIn("__NFA_LOG_SOURCE_STATUS__:SYSTEM_CRITICAL:ERROR", lines)
+        self.assertFalse([line for line in lines if "ADJCHANGE" in line or "LEFT_OUT" in line])
+        lines, _asked = collect(self, night_of_counter_sessions(pairs=3))
+        self.assertIn("__NFA_LOG_SOURCE_STATUS__:JOURNAL_PRIORITY:OK", lines)
+        self.assertIn("__NFA_LOG_SOURCE_STATUS__:SYSTEM_CRITICAL:OK", lines)
 
     def test_what_was_left_out_is_counted_once(self):
         lines, _asked = collect(self, night_of_counter_sessions(pairs=400))

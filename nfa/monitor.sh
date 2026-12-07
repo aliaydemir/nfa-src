@@ -4423,11 +4423,35 @@ EOF
         }
         # Two readers of the port counters at once make the switch SDK write
         # two lines at error priority. l1-show above draws about 24 a switch,
-        # a telemetry agent on the switch more: on 572 switches they were
+        # a telemetry agent on the switch far more: on 572 switches they were
         # 42,580 of the 46,145 lines collected, and BGP sessions that had
-        # dropped an hour before were no longer among the newest lines. They
-        # are counted and left out before the newest lines are taken.
+        # dropped an hour before were no longer among the newest lines. A
+        # wider read did not reach past them either: 364 switches had written
+        # more than 2000 in three hours. So the journal is read newest first,
+        # these lines are counted and passed over, and the first lines that
+        # are not such lines are the ones kept, however many came between.
         _nfa_log_noise="BULK_COUNTER: .*(Parallel port counter sessions cannot have any port overlap|failed to select port session [(]Resource is in use[)])"
+        _nfa_log_read=200000
+        # stdin: journal lines, newest first. Prints the newest $1 lines that
+        # are not such lines, oldest first, and with a second argument the
+        # count of the lines it passed over.
+        _nfa_log_newest() {
+            awk -v keep="$1" -v count="$2" -v noise="$_nfa_log_noise" '\''
+                $0 ~ noise { left++; next }
+                kept < keep { line[++kept] = $0 }
+                END {
+                    for (i = kept; i >= 1; i--) print line[i]
+                    if (count != "" && left) print "__NFA_LOG_LEFT_OUT__:PORT_COUNTER_SESSIONS:" left
+                }'\''
+        }
+        # Runs the journal read given as arguments into _nfa_log_newest and
+        # leaves the status of the read, not of the pipe, in _source_status.
+        _nfa_log_read_newest() {
+            _nfa_log_keep=$1 _nfa_log_count=$2
+            shift 2
+            _nfa_log_kept=$( { _nfa_run_bounded "$@" 2>/dev/null; echo $? > "$_nfa_snapshot_dir/log.status"; } | _nfa_log_newest "$_nfa_log_keep" "$_nfa_log_count")
+            _source_status=$(cat "$_nfa_snapshot_dir/log.status" 2>/dev/null || echo 1)
+        }
 
         # FRR Routing Logs
         echo "FRR_ROUTING_LOGS:"
@@ -4593,9 +4617,8 @@ EOF
         echo "SYSTEM_CRITICAL_LOGS:"
         CRITICAL_LOGS=""
         if _nfa_run_bounded systemctl is-active --quiet systemd-journald 2>/dev/null; then
-            CRITICAL_LOGS=$(_nfa_run_bounded sudo journalctl --since="2 hours ago" --priority=0..3 --grep="ERROR|CRIT|ALERT|EMERG|FAIL|kernel|oom|segfault" --no-pager --lines=2000 2>/dev/null)
-            _source_status=$?
-            CRITICAL_LOGS=$(printf "%s\n" "$CRITICAL_LOGS" | grep -v -E "$_nfa_log_noise" | tail -n 50)
+            _nfa_log_read_newest 50 "" sudo journalctl --since="2 hours ago" --priority=0..3 --grep="ERROR|CRIT|ALERT|EMERG|FAIL|kernel|oom|segfault" --no-pager --reverse --lines="$_nfa_log_read"
+            CRITICAL_LOGS=$_nfa_log_kept
         elif [ -f "/var/log/syslog" ]; then
             _source_output=$(_nfa_run_bounded sudo cat /var/log/syslog 2>/dev/null)
             _source_status=$?
@@ -4620,16 +4643,11 @@ EOF
 
         # High priority journalctl logs
         echo "JOURNALCTL_PRIORITY_LOGS:"
-        _source_output=$(_nfa_run_bounded sudo journalctl --since="3 hours ago" --priority=0..3 --no-pager --lines=2000 2>/dev/null)
-        _source_status=$?
+        _nfa_log_read_newest 75 count sudo journalctl --since="3 hours ago" --priority=0..3 --no-pager --reverse --lines="$_nfa_log_read"
         if [ "$_source_status" -eq 0 ]; then
             _nfa_log_status JOURNAL_PRIORITY OK
-            _nfa_log_left_out=$(printf "%s\n" "$_source_output" | grep -c -E "$_nfa_log_noise")
-            case "$_nfa_log_left_out" in
-                ""|0) ;;
-                *) echo "__NFA_LOG_LEFT_OUT__:PORT_COUNTER_SESSIONS:$_nfa_log_left_out" ;;
-            esac
-            printf "%s\n" "$_source_output" | grep -v -E "$_nfa_log_noise" | tail -n 75 | grep -Ei "(CRIT|ALERT|EMERG|ERROR|fail|crash|panic)" || echo "No high priority journal logs"
+            printf "%s\n" "$_nfa_log_kept" | grep "^__NFA_LOG_LEFT_OUT__:"
+            printf "%s\n" "$_nfa_log_kept" | grep -v "^__NFA_LOG_LEFT_OUT__:" | grep -Ei "(CRIT|ALERT|EMERG|ERROR|fail|crash|panic)" || echo "No high priority journal logs"
         else
             _nfa_log_status JOURNAL_PRIORITY ERROR
         fi

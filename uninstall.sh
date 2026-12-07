@@ -3032,6 +3032,10 @@ WEB_TARGETS=(
     "$WEB_ROOT/tracepath.html" "$WEB_ROOT/transceiver.html"
     "$WEB_ROOT/vlan-report.html" "$WEB_ROOT/vrf-report.html"
     "$WEB_ROOT/nfa-ztp-new-device-flow.html"
+    "$WEB_ROOT/bmc.html" "$WEB_ROOT/bmc-api.sh"
+    "$WEB_ROOT/predictive.html" "$WEB_ROOT/disk-status.sh"
+    "$WEB_ROOT/device_locations.py" "$WEB_ROOT/inventory_bundle.py"
+    "$WEB_ROOT/netagent_setup.py"
     "$WEB_ROOT/trigger-assets.sh" "$WEB_ROOT/trigger-configs.sh"
     "$WEB_ROOT/trigger-lldp.sh" "$WEB_ROOT/trigger-monitor.sh"
     "$WEB_ROOT/trigger-transceiver.sh" "$WEB_ROOT/p2p-alias.js"
@@ -3055,7 +3059,7 @@ WEB_DIRS=(
     "$WEB_ROOT/css" "$WEB_ROOT/png" "$WEB_ROOT/topology"
     "$WEB_ROOT/configs" "$WEB_ROOT/hstr" "$WEB_ROOT/monitor-results"
     "$WEB_ROOT/generated_config_folder" "$WEB_ROOT/provision-uploads" "$WEB_ROOT/monaco"
-    "$WEB_ROOT/__pycache__" "$WEB_ROOT/.locks"
+    "$WEB_ROOT/__pycache__" "$WEB_ROOT/.locks" "$WEB_ROOT/film"
 )
 
 if $WEB_ROOT_CLEANABLE; then

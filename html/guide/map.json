@@ -90,6 +90,7 @@
     "/predictive.html": "search/predictive",
     "/topology/main.html": { "to": "readme/03-configuration-files", "find": "expected cable connections" },
     "/topology/v2.html": { "to": "readme/03-configuration-files", "find": "Topology v2" },
+    "/topology/v3.html": { "to": "readme/03-configuration-files", "find": "Topology v3" },
     "/vlan-report.html": "readme/15-ansible-integration",
     "/vrf-report.html": "readme/15-ansible-integration",
     "/fabric-exit.html": "readme/15-ansible-integration",

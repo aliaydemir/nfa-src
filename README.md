@@ -1342,6 +1342,19 @@ picture: links are solid and nothing moves. The SVG carries its own styles, so
 it opens the same in a browser, an office document or a drawing program; the
 PNG is drawn at twice the size for sharp text, less for a very large fabric.
 
+**Topology v3** (the third page under Topology, a preview) draws what
+Topology v2 draws, in space: a fabric is a dome of rings, one ring per layer,
+every pod in its own sector, and endpoints stand in a rack under their
+switch. The devices, the link states and the grouping are those of Topology
+v2; only where a device stands is different. Drag turns the view, right-drag
+or Shift+drag moves it, the wheel zooms to the pointer, and **Fit** (`F`) and
+**Top** bring the whole fabric back. **Find device** (`/`) flies to a device
+by name; a click on a device lists its neighbours with every cable and its
+state, a click on a link its cables. **EndPoint** and **Problems Only** work
+as in Topology v2. It has no analysis panel, no path between two devices and
+no export yet; those are in Topology v2. The page needs WebGL2 and offers
+Topology v2 to a browser without it.
+
 ### devices.yaml format
 
 ```yaml

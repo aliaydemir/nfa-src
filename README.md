@@ -2545,6 +2545,13 @@ releases this space when the analyzer exits. A Predictive-only refresh honors
 the domains skipped by the last completed full collection, even if their
 private histories are still on disk.
 
+Predictive scores PFC/ECN congestion from the newest sample of a port, whose
+rates are its counts divided by the time the counters span. A sample that
+spans more than two hours (collections further apart, or a port that was not
+read the time before) is an average over that time and is not scored; the
+PFC/ECN report still shows what the counters added up to. With collections
+more than two hours apart Predictive therefore reports no congestion.
+
 **Pipeline stage skip toggles:** `SKIP_ASSETS`, `SKIP_LLDP`, `SKIP_MONITOR`,
 `SKIP_FABRIC_SCAN` and `SKIP_ALERTS` (all `false` by default) skip whole
 stages of the scheduled `nfa` pipeline. `SKIP_FABRIC_SCAN` also stops the

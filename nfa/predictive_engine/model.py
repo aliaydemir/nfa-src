@@ -32,6 +32,7 @@ from typing import Any, Mapping, Sequence
 
 from .features import (
     CONGESTION_FEATURE_NAMES,
+    CONGESTION_SAMPLE_MAX_SPAN_SECONDS,
     ExtractedEntityFeatures,
     FEATURE_NAMES_BY_FAMILY,
     FeatureExtractor,
@@ -274,6 +275,21 @@ class DayOneAnomalyScorer:
                 ],
                 horizon_hours=72,
                 recommended_action="Verify switch telemetry collection health; no RoCEv2 congestion signal observed.",
+                role_classification=None,
+            )
+        span = float(ctx.get("sample_span_seconds") or 0.0)
+        if span > CONGESTION_SAMPLE_MAX_SPAN_SECONDS:
+            return Tier1Assessment(
+                score=0.0,
+                reasons=[
+                    f"PFC/ECN counters span {span / 3600.0:.1f} h: an average over that time, "
+                    "not what the port does now; excluded from congestion scoring"
+                ],
+                horizon_hours=72,
+                recommended_action=(
+                    "Collect again within two hours for a current reading; "
+                    "the PFC/ECN report shows what the counters added up to."
+                ),
                 role_classification=None,
             )
         score = 0.0

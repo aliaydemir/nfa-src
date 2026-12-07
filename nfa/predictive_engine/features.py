@@ -358,6 +358,44 @@ def slope_standard_error(
 # The least time the samples behind a per-day slope have to span.
 DAILY_SLOPE_MIN_SPAN_SECONDS = 2 * 3600.0
 
+# The longest time the counters of a PFC/ECN sample may span for the sample to
+# say what a port does now. Its rates are counts divided by that time. On a
+# fabric whose collections were hours apart a night of load, over before the
+# next collection, read as 14 pause frames a second "now" on 16,006 ports;
+# the 21 ports of one switch that the collection after it was the first to
+# read (their counters then spanned 8.6 hours, their neighbours' nine
+# minutes) stood out against a quiet fabric and were graded critical.
+CONGESTION_SAMPLE_MAX_SPAN_SECONDS = 2 * 3600.0
+
+
+def spans_too_long(sample: CongestionPortSample) -> bool:
+    """Whether a PFC/ECN sample covers too long a time to be a reading of now.
+
+    Such a sample is an average over hours: the port is not scored on it, it
+    is no peer of ports that were read over minutes, and it is no point of a
+    trend.
+    """
+    return sample.sample_duration_seconds > CONGESTION_SAMPLE_MAX_SPAN_SECONDS
+
+
+def _rate_span_seconds(row: Mapping[str, Any]) -> float:
+    """The time the rates of a PFC/ECN export row were measured over.
+
+    The row carries counts and rates but not the length of its sample; a
+    count divided by its rate is that length. ``0.0`` when the row has no
+    count with a rate.
+    """
+    spans = []
+    for count_key, rate_key in (
+        ("rx_pause_delta", "rx_pause_rate"),
+        ("tx_pause_delta", "tx_pause_rate"),
+        ("ecn_marked_delta", "ecn_marked_rate"),
+    ):
+        count, rate = _num(row.get(count_key)), _num(row.get(rate_key))
+        if count and rate and count > 0 and rate > 0:
+            spans.append(count / rate)
+    return max(spans, default=0.0)
+
 # A laser bias slope counts when it is this many standard errors of its own
 # fit from zero, and the readings are taken to scatter by at least this share
 # of their level. On a fabric with real transceivers the readings of healthy
@@ -1181,6 +1219,10 @@ class NFASnapshotLoader:
                     continue
                 devices.add(dev)
                 s = self._upsert_congestion(snapshot, dev, port, ts)
+                # A row that did not meet its history sample (the switch was
+                # read more than two minutes before the export was written)
+                # is a sample of its own, of unknown length.
+                s.sample_duration_seconds = max(s.sample_duration_seconds, _rate_span_seconds(row))
                 if s.rx_pause_delta == 0 and row.get("rx_pause_delta") is not None:
                     s.rx_pause_delta = _int(row.get("rx_pause_delta")) or 0
                 if s.rx_pause_rate == 0.0 and row.get("rx_pause_rate") is not None:
@@ -2262,6 +2304,8 @@ class FeatureExtractor:
             latest = series[-1]
             if latest.sample_status in non_analyzed or latest.signal in non_analyzed:
                 continue
+            if spans_too_long(latest):
+                continue
             intensity = (
                 math.log1p(max(0.0, latest.tx_pause_rate))
                 + math.log1p(max(0.0, latest.rx_pause_rate))
@@ -2287,7 +2331,11 @@ class FeatureExtractor:
             if not series:
                 continue
             latest = series[-1]
-            is_unusable = latest.sample_status in non_analyzed or latest.signal in non_analyzed
+            is_unusable = (
+                latest.sample_status in non_analyzed
+                or latest.signal in non_analyzed
+                or spans_too_long(latest)
+            )
             if is_unusable:
                 values = [0.0] * len(CONGESTION_FEATURE_NAMES)
                 extracted.append(
@@ -2311,6 +2359,7 @@ class FeatureExtractor:
                         context={
                             "sample_status": latest.sample_status,
                             "signal": latest.signal,
+                            "sample_span_seconds": latest.sample_duration_seconds,
                             "rx_pause_rate": 0.0,
                             "tx_pause_rate": 0.0,
                             "ecn_share_percent": 0.0,
@@ -2328,7 +2377,9 @@ class FeatureExtractor:
                 continue
 
             valid_series = [
-                s for s in series if s.sample_status not in non_analyzed and s.signal not in non_analyzed
+                s for s in series
+                if s.sample_status not in non_analyzed and s.signal not in non_analyzed
+                and not spans_too_long(s)
             ] or [latest]
             ts_all = [s.timestamp for s in valid_series]
             rx_p_series = [math.log1p(max(0.0, s.rx_pause_rate)) for s in valid_series]
@@ -2421,6 +2472,7 @@ class FeatureExtractor:
                     context={
                         "sample_status": latest.sample_status,
                         "signal": latest.signal,
+                        "sample_span_seconds": latest.sample_duration_seconds,
                         "rx_pause_rate": latest.rx_pause_rate,
                         "tx_pause_rate": latest.tx_pause_rate,
                         "ecn_share_percent": ecn_share,

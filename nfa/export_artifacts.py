@@ -104,7 +104,7 @@ EXPORT_SCHEMAS: dict[str, tuple[str, ...]] = {
     ),
     "log": (
         "device", "severity", "age", "timestamp", "section",
-        "message",
+        "message", "repeats",
     ),
     "config-drift": (
         "detected_at", "device", "change_type", "lines_added",

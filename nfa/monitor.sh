@@ -4440,18 +4440,59 @@ EOF
         # leaves out is passed over before its lines are counted, so the
         # trail this collection leaves (sudo, nv show) cannot fill it.
         _nfa_log_trail="(journalctl|monitor[.]sh|-- No entries --| sudo([[][0-9]+[]])?: )"
+        # A line that comes again and again fills a section as well. On 60
+        # switches a proxy that had run out of connections wrote two lines
+        # every four seconds: the 60 lines of their warning section were the
+        # last two minutes of it. A BGP session that failed to come up once a
+        # second left 200 lines of one attempt after another, and every NVUE
+        # apply about 35 lines. A section keeps the newest three of the lines
+        # that are alike and counts the others.
+        _nfa_log_alike=3
         # stdin: journal lines, newest first. Prints, oldest first, the newest
         # $1 lines that are not such lines, match $3 when it is given and do
         # not match $4 when it is given; with a second argument also the count
-        # of the port-counter lines it passed over.
+        # of the port-counter lines it passed over. Lines are alike when they
+        # differ only in their numbers; an interface name and an address are
+        # no numbers, the time of day is. After the newest line of those that
+        # are alike comes how many more of them the window held.
         _nfa_log_newest() {
-            awk -v keep="$1" -v count="$2" -v noise="$_nfa_log_noise" -v want="$3" -v skip="$4" '\''
+            awk -v keep="$1" -v count="$2" -v noise="$_nfa_log_noise" -v want="$3" -v skip="$4" -v alike="$_nfa_log_alike" '\''
+                function kind(s,   out, part, token) {
+                    out = ""
+                    while (match(s, /(swp|eth|bond|vlan|vni|vxlan)[0-9]+(s[0-9]+)?([.][0-9]+)?|[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+|[0-9A-Fa-f.]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*/)) {
+                        part = substr(s, 1, RSTART - 1)
+                        token = substr(s, RSTART, RLENGTH)
+                        s = substr(s, RSTART + RLENGTH)
+                        gsub(/[0-9]+/, "#", part)
+                        if (token ~ /^[0-9]+:[0-9]+:[0-9.]+$/) token = "#"
+                        out = out part token
+                    }
+                    gsub(/[0-9]+/, "#", s)
+                    return out s
+                }
                 $0 ~ noise { left++; next }
                 want != "" && $0 !~ want { next }
                 skip != "" && $0 ~ skip { next }
-                kept < keep { line[++kept] = $0 }
+                {
+                    k = kind($0)
+                    if (k in seen) {
+                        seen[k]++
+                        if (held[k] >= alike + 0 || kept >= keep + 0) next
+                    } else {
+                        if (kept >= keep + 0) next
+                        seen[k] = 1
+                        newest[k] = kept + 1
+                    }
+                    held[k]++
+                    line[++kept] = $0
+                    kindof[kept] = k
+                }
                 END {
-                    for (i = kept; i >= 1; i--) print line[i]
+                    for (i = kept; i >= 1; i--) {
+                        print line[i]
+                        k = kindof[i]
+                        if (newest[k] == i && seen[k] > held[k]) print "__NFA_LOG_MORE__:" seen[k] - held[k]
+                    }
                     if (count != "" && left) print "__NFA_LOG_LEFT_OUT__:PORT_COUNTER_SESSIONS:" left
                 }'\''
         }
@@ -4658,7 +4699,11 @@ EOF
         if [ "$_source_status" -eq 0 ]; then
             _nfa_log_status JOURNAL_PRIORITY OK
             printf "%s\n" "$_nfa_log_kept" | grep "^__NFA_LOG_LEFT_OUT__:"
-            printf "%s\n" "$_nfa_log_kept" | grep -v "^__NFA_LOG_LEFT_OUT__:" | grep -Ei "(CRIT|ALERT|EMERG|ERROR|fail|crash|panic)" || echo "No high priority journal logs"
+            # A count of the lines alike goes with the line it follows.
+            printf "%s\n" "$_nfa_log_kept" | grep -v "^__NFA_LOG_LEFT_OUT__:" | awk '\''
+                /^__NFA_LOG_MORE__:/ { if (shown) print; next }
+                { shown = (tolower($0) ~ /(crit|alert|emerg|error|fail|crash|panic)/) }
+                shown'\'' | grep . || echo "No high priority journal logs"
         else
             _nfa_log_status JOURNAL_PRIORITY ERROR
         fi

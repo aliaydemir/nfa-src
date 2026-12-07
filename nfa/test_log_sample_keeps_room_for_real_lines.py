@@ -196,17 +196,17 @@ class CollectorTests(unittest.TestCase):
     def test_the_newest_lines_are_still_the_ones_kept(self):
         journal = []
         for index in range(100):
-            journal.append("Dec 07 05:%02d:%02d leaf01 agentd[900]: ERROR reading sensor %d"
+            journal.append("Dec 07 05:%02d:%02d leaf01 agentd[900]: ERROR reading the sensor of swp%d"
                            % (index // 60, index % 60, index))
             journal.append(OVERLAP % ("05:%02d:%02d" % (index // 60, index % 60), 5000 + index))
         lines, _asked = collect(self, journal)
         kept = [line for line in section(lines, "JOURNALCTL_PRIORITY_LOGS") if "agentd" in line]
         self.assertEqual(len(kept), 75)
-        self.assertEqual(kept[0].rsplit(" ", 1)[-1], "25")
-        self.assertEqual(kept[-1].rsplit(" ", 1)[-1], "99")
+        self.assertEqual(kept[0].rsplit(" ", 1)[-1], "swp25")
+        self.assertEqual(kept[-1].rsplit(" ", 1)[-1], "swp99")
         critical = [line for line in section(lines, "SYSTEM_CRITICAL_LOGS") if "agentd" in line]
         self.assertEqual(len(critical), 50)
-        self.assertEqual(critical[-1].rsplit(" ", 1)[-1], "99")
+        self.assertEqual(critical[-1].rsplit(" ", 1)[-1], "swp99")
 
     def test_a_switch_that_reads_syslog_leaves_them_out_too(self):
         start = MONITOR.index('echo "SYSTEM_CRITICAL_LOGS:"')

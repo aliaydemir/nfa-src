@@ -1957,14 +1957,21 @@ class NFASnapshotLoader:
         doc = _load_json(root / "log_summary.json")
         if isinstance(doc, dict) and isinstance(doc.get("device_counts"), dict):
             ts = _epoch(doc.get("generated_at") or doc.get("timestamp"), ref_now) or ref_now
+            # A line of the sample can stand for more like it, which the
+            # sample leaves out and "device_repeats" counts. They are lines
+            # the device wrote: a switch whose BGP session fails to come up
+            # once a second is in the sample with a dozen lines, and is not
+            # quieter for it than one that wrote thirty different ones.
+            repeats = doc.get("device_repeats") if isinstance(doc.get("device_repeats"), dict) else {}
             for dev, counts in doc["device_counts"].items():
                 if not isinstance(counts, dict):
                     continue
                 devices.add(str(dev))
                 s = self._upsert_hw(snapshot, str(dev), ts)
-                s.log_critical_count = _int(counts.get("critical")) or 0
-                s.log_error_count = _int(counts.get("error")) or 0
-                s.log_warning_count = _int(counts.get("warning")) or 0
+                more = repeats.get(dev) if isinstance(repeats.get(dev), dict) else {}
+                s.log_critical_count = (_int(counts.get("critical")) or 0) + (_int(more.get("critical")) or 0)
+                s.log_error_count = (_int(counts.get("error")) or 0) + (_int(more.get("error")) or 0)
+                s.log_warning_count = (_int(counts.get("warning")) or 0) + (_int(more.get("warning")) or 0)
                 s.log_error_velocity = float(s.log_error_count + 2 * s.log_critical_count)
             snapshot.domain_coverage["logs"] = "loaded"
             return

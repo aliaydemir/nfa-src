@@ -140,8 +140,11 @@ def stamp(index):
 
 
 def bgp(index):
+    # A neighbour of its own each: lines that differ only in their numbers
+    # are alike, and a section keeps three of those
+    # (test_log_repeating_lines_are_counted).
     return ("frr.service", 3, "%s leaf01 bgpd[3100]: [NQGZV] bgp_connect_success: "
-            "bgp_getsockname(): failed for peer fd00::1, fd %d" % (stamp(index), index))
+            "bgp_getsockname(): failed for peer fd00::%x, fd %d" % (stamp(index), index + 1, index))
 
 
 def sudo_trail(index, priority=5):
@@ -171,7 +174,7 @@ class NewestLinesTests(unittest.TestCase):
         for index in range(120):
             for unit, _name, text in cases:
                 journal.append((unit + ".service", 6,
-                                "%s leaf01 %s" % (stamp(index), text % (index % 8, index))))
+                                "%s leaf01 %s" % (stamp(index), text % (index, index))))
         lines, _asked = collect(self, journal)
         for _unit, name, text in cases:
             with self.subTest(section=name):
@@ -204,7 +207,7 @@ class NewestLinesTests(unittest.TestCase):
         self.assertFalse([line for line in got if "COMMAND=" in line])
 
     def test_the_interface_section_holds_the_newest_changes(self):
-        journal = [("kernel", 6, "%s leaf01 kernel: swp3: Link is Down %d" % (stamp(index), index))
+        journal = [("kernel", 6, "%s leaf01 kernel: swp%d: Link is Down %d" % (stamp(index), index + 1, index))
                    for index in range(100)]
         lines, _asked = collect(self, journal)
         got = numbers(section(lines, "NETWORK_INTERFACE_LOGS"), "Link is Down")
@@ -214,7 +217,8 @@ class NewestLinesTests(unittest.TestCase):
         journal = []
         for index in range(200):
             journal.append(("frr.service", 4,
-                            "%s leaf01 zebra[3000]: stale route warning %d" % (stamp(index), index)))
+                            "%s leaf01 zebra[3000]: 10.0.0.%d stale route warning %d"
+                            % (stamp(index), index, index)))
             journal.append(sudo_trail(index, priority=4))
         lines, _asked = collect(self, journal)
         got = section(lines, "JOURNALCTL_WARNING_LOGS")

@@ -86,7 +86,7 @@ class LogAnalyzer:
         self.log_data_dir = os.path.join(data_dir, "log-data")
         self.log_analysis = defaultdict(lambda: {"critical": [], "warning": [], "error": [], "info": []})
         self.log_counts = defaultdict(lambda: {"critical": 0, "warning": 0, "error": 0, "info": 0})
-        self.seen_events = defaultdict(set)
+        self.seen_events = defaultdict(dict)
         self.source_status = defaultdict(dict)
         # Lines the collector counted and left out of a device's sample.
         self.left_out = defaultdict(dict)
@@ -310,6 +310,12 @@ class LogAnalyzer:
             'lines the switch SDK wrote when two readers asked for the port '
             'counters at once (sx_sdk BULK_COUNTER)'
         ),
+        # Not a marker of its own: the sum of what the collector wrote after
+        # the lines it kept (__NFA_LOG_MORE__).
+        'REPEATED_LINES': (
+            'lines that differ only in their numbers from a line of the '
+            'sample (it says how many more like it there were)'
+        ),
     }
 
     def _record_left_out(self, device_name, line):
@@ -322,10 +328,35 @@ class LogAnalyzer:
         if not match:
             return False
         kind, count = match.group(1), int(match.group(2))
-        if kind in self.LEFT_OUT_KINDS and count > 0:
+        if kind in self.LEFT_OUT_KINDS and kind != 'REPEATED_LINES' and count > 0:
             self.left_out[device_name][kind] = max(
                 count, self.left_out[device_name].get(kind, 0))
         return True
+
+    @staticmethod
+    def _more_alike(line):
+        """How many more lines like the one before it a section's window held.
+
+        Of the lines that differ only in their numbers a section keeps the
+        newest few; the collector writes this after the newest of them. Not a
+        marker: ``None``.
+        """
+        match = re.fullmatch(r'__NFA_LOG_MORE__:(\d+)', line.strip())
+        return int(match.group(1)) if match else None
+
+    def device_repeats(self):
+        """{device: {severity: lines}}: what the entries of a device stand for
+        beyond themselves, for the devices that have such lines."""
+        repeats = {}
+        for device, severities in self.log_analysis.items():
+            counts = {
+                severity: sum(entry.get('repeats', 0) for entry in entries
+                              if isinstance(entry, dict))
+                for severity, entries in severities.items()
+            }
+            if any(counts.values()):
+                repeats[device] = counts
+        return repeats
 
     def left_out_summary(self):
         """{kind: {lines, devices}} over the devices of this collection."""
@@ -335,6 +366,12 @@ class LogAnalyzer:
                 entry = summary.setdefault(kind.lower(), {'lines': 0, 'devices': 0})
                 entry['lines'] += count
                 entry['devices'] += 1
+        repeats = self.device_repeats()
+        if repeats:
+            summary['repeated_lines'] = {
+                'lines': sum(sum(counts.values()) for counts in repeats.values()),
+                'devices': len(repeats),
+            }
         return dict(sorted(summary.items()))
 
     def _record_device_clock(self, device_name, line):
@@ -489,13 +526,24 @@ class LogAnalyzer:
                 
             # Split into sections based on log type markers
             sections = {section: [] for section in self.section_names}
-            
+            # (section, index of the line in it) -> lines like it left out
+            more_alike = {}
+            last_kept = None
+
             current_section = None
             for line in content.split('\n'):
                 line = line.strip()
                 if not line:
                     continue
-                
+
+                more = self._more_alike(line)
+                if more is not None:
+                    if last_kept is not None and more > 0:
+                        more_alike[last_kept] = more
+                    last_kept = None
+                    continue
+                last_kept = None
+
                 # Source-status markers are coverage metadata, not events.
                 if self._record_source_status(device_name, line):
                     continue
@@ -517,10 +565,11 @@ class LogAnalyzer:
                 
                 if current_section:
                     sections[current_section].append(line)
+                    last_kept = (current_section, len(sections[current_section]) - 1)
             
             # Process each section
             for section_name, lines in sections.items():
-                for line in lines:
+                for index, line in enumerate(lines):
                     if len(line.strip()) < 5:  # Skip very short lines
                         continue
                     
@@ -530,10 +579,14 @@ class LogAnalyzer:
                     if severity is None:
                         continue
 
+                    repeats = more_alike.get((section_name, index), 0)
                     normalized_line = self._normalized_event_line(line)
                     if normalized_line in self.seen_events[device_name]:
+                        # The same line in a section with a longer window:
+                        # the windows overlap, so the larger count is the one.
+                        seen = self.seen_events[device_name][normalized_line]
+                        seen['repeats'] = max(seen['repeats'], repeats)
                         continue
-                    self.seen_events[device_name].add(normalized_line)
                     
                     timestamp = self.parse_timestamp(line)
                     log_datetime = self.parse_timestamp_to_datetime(
@@ -545,7 +598,9 @@ class LogAnalyzer:
                         'message': line.strip(),
                         'severity': severity,
                         'age': self.age_bucket(log_datetime),
+                        'repeats': repeats,
                     }
+                    self.seen_events[device_name][normalized_line] = log_entry
                     
                     self.log_analysis[device_name][severity].append(log_entry)
                     self.log_counts[device_name][severity] += 1
@@ -707,6 +762,7 @@ class LogAnalyzer:
         .log-entry:last-child {{ border-bottom: none; }}
         .log-timestamp {{ color: #888; margin-right: 10px; }}
         .log-section {{ background: #3c3c3c; color: #d4d4d4; padding: 2px 6px; border-radius: 4px; font-size: 11px; margin-right: 10px; }}
+        .log-repeats {{ background: #3a3320; color: #e5c07b; padding: 2px 6px; border-radius: 4px; font-size: 11px; margin-left: 10px; white-space: nowrap; }}
         .btn {{ padding: 8px 14px; border: none; border-radius: 4px; font-size: 13px; font-weight: 500; cursor: pointer; transition: all 0.2s; display: flex; align-items: center; gap: 6px; }}
         .btn-primary {{ background: linear-gradient(0deg, #76b900 0%, #5a8c00 100%); color: white; }}
         .btn-primary:hover {{ background: linear-gradient(0deg, #8bd400 0%, #6ba000 100%); }}
@@ -1322,6 +1378,17 @@ class LogAnalyzer:
                     message.className = 'log-message';
                     message.textContent = String(log.message ?? '');
                     entry.appendChild(message);
+
+                    // A line that came again and again is in the sample a
+                    // few times; its newest one says how many more there were.
+                    const repeats = Number(log.repeats) || 0;
+                    if (repeats > 0) {
+                        const more = document.createElement('span');
+                        more.className = 'log-repeats';
+                        more.textContent = `+${repeats.toLocaleString('en-US')} more like this`;
+                        more.title = 'Lines of this window that differ from this one only in their numbers. They are counted and left out of the sample.';
+                        entry.appendChild(more);
+                    }
                     fragment.appendChild(entry);
                 });
                 contentDiv.replaceChildren(fragment);
@@ -1673,6 +1740,10 @@ class LogAnalyzer:
             },
             "unsupported_sources": unsupported_sources,
             "left_out": self.left_out_summary(),
+            # Lines a device wrote that are not in its sample because a line
+            # of the sample stands for them; "device_counts" counts the lines
+            # of the sample.
+            "device_repeats": self.device_repeats(),
             "total_devices": len(self.log_counts),
             "totals": {
                 "critical": sum(device["critical"] for device in self.log_counts.values()),
@@ -1707,6 +1778,7 @@ class LogAnalyzer:
                         "timestamp": entry.get("timestamp"),
                         "section": entry.get("section"),
                         "message": entry.get("message"),
+                        "repeats": entry.get("repeats", 0),
                     })
         export_artifacts.write_export(
             self.data_dir,

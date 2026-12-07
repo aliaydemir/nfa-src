@@ -178,7 +178,10 @@ cd nfa-src
   journal is not counted among them. The two lines its SDK writes each time
   two readers ask for the port counters at once (`sx_sdk ... BULK_COUNTER`)
   are counted and left out of it, so that they cannot fill it; the report
-  says how many there were
+  says how many there were. Of the lines that differ only in their numbers
+  (an interface name and an address are no numbers) a section holds the
+  newest three, and the newest of them says how many more like it the switch
+  wrote: `+7,197 more like this` in the report, `repeats` in the export
 - **topology validation**: lldp neighbor verification against expected topology
 - **event timeline**: one chronological, cross-domain feed (`/timeline.html`)
   of route drops / disappeared VRFs, config drift, link flaps, BGP down-count
@@ -807,7 +810,7 @@ publish; use the index when that state is expected.
 | `/ber/export_json`, `/ber/export_csv` | JSON / CSV | Atomic monitor artifact | BER, frame-error density and counter deltas |
 | `/pfc-ecn/export_json`, `/pfc-ecn/export_csv` | JSON / CSV | Atomic monitor artifact | Per-port traffic signal/delta/rate data |
 | `/hardware/export_json`, `/hardware/export_csv` | JSON / CSV | Atomic monitor artifact | Per-device platform health |
-| `/log/export_json`, `/log/export_csv` | JSON / CSV | Atomic monitor artifact | Current normalized log findings |
+| `/log/export_json`, `/log/export_csv` | JSON / CSV | Atomic monitor artifact | Current normalized log findings; `repeats` is how many more lines like a row, differing only in their numbers, its section's window held |
 | `/config-drift/export_json`, `/config-drift/export_csv` | JSON / CSV | Atomic monitor artifact | Recent config drift events (detected time, +/- line counts) |
 | `/routes/export_json`, `/routes/export_csv` | JSON / CSV | Atomic monitor artifact | Per device/VRF route-table metrics and anomaly notes |
 | `/fabric-check/export_json`, `/fabric-check/export_csv` | JSON / CSV | Atomic monitor artifact | MTU/speed/config consistency findings per link/port |

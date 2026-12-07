@@ -1444,6 +1444,15 @@ Generated files are never applied silently: every candidate is previewed
 design is published as `active-p2p.json` / `active-ipam.json` for Ask-AI and
 Fabric Migration enrichment.
 
+**Port spellings.** A workbook port may be the name the switch gives it
+(`swp64s1`), `port/sub` counted from 1 (`64/2` is `swp64s1`, `64/1` also
+answers for an unsplit `swp64`) or the port number alone (`64` is `swp64`).
+A hyphen between the numbers reads as the slash: `64-2` is `64/2` and
+`31-2-1` is `31/2/1`. The design keeps the port as the workbook wrote it. A
+port that is not made of numbers alone (`BF3-1`, `eth1-2`) is left as it is,
+and every device is read alike: a server port written `1-1` is named
+`swp1s0` in a generated `topology.dot`, as one written `1/1` is.
+
 **Three-part ports and breakout width.** A workbook port written
 `port/group/sub` (for example `1/2/1`) is converted to a breakout sub-port
 name with one width per port, so a switch may mix 2x, 4x and 8x splits. The

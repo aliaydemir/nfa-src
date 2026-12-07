@@ -841,16 +841,38 @@ def _device_keys(name):
     return keys
 
 
+# Some cabling workbooks write the breakout separator as a hyphen: '64-2' is
+# '64/2' and '31-2-1' is '31/2/1'. Only a port made of numbers alone is read
+# this way; 'BF3-1' or '(TAN)1-1' stay as written.
+_HYPHEN_PORT_RE = re.compile(r"^\d+(?:-\d+){1,2}$")
+
+
+def _written_port(port):
+    """A design port as written: cleaned, lowercase, without spaces."""
+    return _clean_value(port).lower().replace(" ", "")
+
+
+def _port_text(port):
+    """The spelling the readers of a design port compare: _written_port() with
+    the hyphen form of a breakout turned into the slash one."""
+    p = _written_port(port)
+    if _HYPHEN_PORT_RE.match(p):
+        return p.replace("-", "/")
+    return p
+
+
 def _port_aliases(port):
     """Tolerant port aliases: '41/1' <-> 'swp41s0', '41' <-> 'swp41', float artifacts.
 
     Includes the three-part port/cage/split notation some P2P workbooks use:
-    '3/1/2' = port 3, cage 1, split 2 (1-based) <-> 'swp3s1'.
+    '3/1/2' = port 3, cage 1, split 2 (1-based) <-> 'swp3s1'. The hyphen
+    spelling of both ('41-1', '3-1-2') reads as the slash one and stays an
+    alias itself.
     """
-    p = _clean_value(port).lower().replace(" ", "")
+    p = _port_text(port)
     if not p:
         return set()
-    aliases = {p}
+    aliases = {p, _written_port(port)}
     m = re.match(r"^swp(\d+)s(\d+)$", p)
     if m:
         aliases.add("%s/%d" % (m.group(1), int(m.group(2)) + 1))
@@ -889,7 +911,7 @@ def _port_key(port):
     _port_aliases). Two-part 'X/Y' is kept as-is; three-part 'X/Y/Z' is kept
     unchanged because the breakout mode is ambiguous without group context.
     """
-    p = _clean_value(port).lower().replace(" ", "")
+    p = _port_text(port)
     if not p:
         return ""
     m = re.match(r"^swp(\d+)s(\d+)$", p)
@@ -1093,7 +1115,7 @@ def _fit_breakout_ports(conns, live_ports=None):
     for record in records:
         for side in ("source", "dest"):
             name = record.get(side + "_name", "")
-            port = _clean_value(record.get(side + "_port", "")).lower().replace(" ", "")
+            port = _port_text(record.get(side + "_port", ""))
             m = re.match(r"^(\d+)/(\d+)/(\d+)$", port)
             if not name or not m:
                 continue
@@ -1183,7 +1205,7 @@ def resolve_port_map(conns, live_ports=None):
 
 def _resolved_key(resolved, name, port):
     """The resolve_port_map() key of a device name + design port, or None."""
-    p = _clean_value(port).lower().replace(" ", "")
+    p = _port_text(port)
     if not p:
         return None
     # The map is keyed by the full name only for FQDNs that share their first
@@ -1248,7 +1270,7 @@ def _ordered_device_keys(name):
 
 def _ordered_port_aliases(port):
     """_port_aliases() with the caller's exact normalized spelling first."""
-    exact = _clean_value(port).lower().replace(" ", "")
+    exact = _port_text(port)
     if not exact:
         return []
     return [exact, *sorted(_port_aliases(port) - {exact})]
@@ -1311,7 +1333,7 @@ def build_port_index(conns, live_ports=None):
         if resolved_port and guess:
             add(name, port, entry)
         elif resolved_port:
-            exact = _clean_value(port).lower().replace(" ", "")
+            exact = _port_text(port)
             for device_key in _ordered_device_keys(name):
                 index.setdefault((device_key, exact), entry)
     return index

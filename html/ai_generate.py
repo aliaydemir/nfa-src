@@ -51,14 +51,15 @@ def _os_port(port):
     """Normalize a design port to the OS/LLDP interface spelling topology.dot uses.
 
     NFA's topology.dot and check-lldp compare against the interface names LLDP
-    advertises ('swp49', 'swp64s0'), so breakout '64/1' notation and bare port
-    numbers are converted; anything already in swp*/host-interface form (or a
-    non-switch port such as a HCA name) is preserved verbatim.
+    advertises ('swp49', 'swp64s0'), so breakout '64/1' notation (also written
+    '64-1') and bare port numbers are converted; anything already in
+    swp*/host-interface form (or a non-switch port such as a HCA name) is
+    preserved verbatim.
     """
     raw = _clean(port)
     if not raw:
         return ""
-    low = raw.lower().replace(" ", "")
+    low = ai_p2p._port_text(raw)
     match = re.match(r"^(\d+)/(\d+)$", low)  # breakout N/M -> swpNs(M-1) (0-based sub-port)
     if match:
         return "swp%ss%d" % (match.group(1), int(match.group(2)) - 1)

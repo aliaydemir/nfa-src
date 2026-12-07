@@ -1192,11 +1192,22 @@
             if (/^\d+\.0+$/.test(text)) return text.split('.')[0];
             return text;
         }
+        // Some cabling workbooks write the breakout separator as a hyphen:
+        // '64-2' is '64/2' and '31-2-1' is '31/2/1'. Only a port made of
+        // numbers alone is read this way (mirror of ai_p2p._port_text).
+        function writtenPortJs(port) {
+            return cleanPortValue(port).toLowerCase().replace(/\s+/g, '');
+        }
+        function portTextJs(port) {
+            const p = writtenPortJs(port);
+            return /^\d+(?:-\d+){1,2}$/.test(p) ? p.replace(/-/g, '/') : p;
+        }
         function portAliasesJs(port) {
-            const p = cleanPortValue(port).toLowerCase().replace(/\s+/g, '');
+            const p = portTextJs(port);
             const aliases = new Set();
             if (!p) return aliases;
             aliases.add(p);
+            aliases.add(writtenPortJs(port));
             let m = p.match(/^swp(\d+)s(\d+)$/);
             if (m) {
                 aliases.add(m[1] + '/' + (parseInt(m[2], 10) + 1));
@@ -1368,7 +1379,7 @@
             rows.forEach(rec => {
                 ['source', 'dest'].forEach(loc => {
                     const dev = deviceKey(rec[loc + '_name']);
-                    const p = cleanPortValue(rec[loc + '_port']).toLowerCase().replace(/\s+/g, '');
+                    const p = portTextJs(rec[loc + '_port']);
                     const m = p.match(/^(\d+)\/(\d+)\/(\d+)$/);
                     if (!dev || !m) return;
                     const x = parseInt(m[1], 10), y = parseInt(m[2], 10), z = parseInt(m[3], 10);
@@ -1402,7 +1413,7 @@
         // first label with another device, else by the short name: the exact
         // spelling answers first, then the first label.
         function resolvedKeyJs(map, dev, port) {
-            const p = cleanPortValue(port).toLowerCase().replace(/\s+/g, '');
+            const p = portTextJs(port);
             if (!p) return '';
             const low = String(dev == null ? '' : dev).trim().toLowerCase();
             const names = low.indexOf('.') > -1 ? [low, low.split('.')[0]] : [low];
@@ -1526,7 +1537,7 @@
                     indexByDevicePort(p2pIndex, e.local_device, e.local_port, e);
                     return;
                 }
-                const exact = cleanPortValue(e.local_port).toLowerCase().replace(/\s+/g, '');
+                const exact = portTextJs(e.local_port);
                 deviceKeysJs(e.local_device).forEach(dk => {
                     if (!p2pIndex.has(dk + '|' + exact)) p2pIndex.set(dk + '|' + exact, e);
                 });

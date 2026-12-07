@@ -49,7 +49,7 @@ const leafSpine = (f, name, { spines = 2, leaves = 4, hosts = 0, layers = [1, 2,
 };
 
 test('every device and every link is drawn, however large the fabric', () => {
-    for (const kind of ['small', 'big']) {
+    for (const kind of ['small', 'big', 'networks']) {
         const { model, lay } = place(V.example(kind));
         assert.equal(lay.nodes.length, model.nodes.size, kind);
         assert.equal(lay.edges.length, model.edges.size, kind);
@@ -63,7 +63,7 @@ test('every device and every link is drawn, however large the fabric', () => {
 });
 
 test('no device stands inside another', () => {
-    for (const kind of ['small', 'big']) {
+    for (const kind of ['small', 'big', 'networks']) {
         const { lay } = place(V.example(kind)), gap = nearest(lay.nodes);
         // Two switches are at least a switch and a quarter apart; a rack's rows are a row apart.
         assert.ok(gap.switches >= 1.25, kind + ' switches ' + gap.switches);
@@ -226,12 +226,197 @@ test('the links of a device are listed from the layer above down', () => {
 });
 
 test('the example fabrics say that they are examples and show every link state', () => {
-    for (const kind of ['small', 'big']) {
+    for (const kind of ['small', 'big', 'networks']) {
         const data = V.example(kind), { model } = place(data);
         assert.equal(data.example, true);
         const states = new Set();
         model.edges.forEach((edge) => states.add(edge.state));
         assert.deepEqual(Array.from(states).sort(), ['missing', 'nolldp', 'ok', 'unexpected']);
-        assert.ok(data.nodes.every((n) => /^(?:ss|spine|leaf|server|p\d\d-(?:spine|leaf|srv))-[\d-]+$/.test(n.name)), 'only made-up names');
+        assert.ok(data.nodes.every((n) => /^(?:(?:ss|spine|leaf|server|p\d\d-(?:spine|leaf|srv))-[\d-]+|dc1-a-(?:sw|nd)-[a-z]+\d+|wan\d\.example\.net)$/.test(n.name)), 'only made-up names');
     }
+});
+
+// ---------- networks that share their servers ----------
+const roles = (lay, dome) => Array.from(new Set(lay.nodes.filter((n) => n.block === dome && !n.endpoint).map((n) => n.short.replace(/\d+$/, '')))).sort();
+const domeOf = (lay, label) => lay.blocks.findIndex((b) => b.label === label);
+
+test('networks that share no layer are a dome each, with or without the servers that tie them together', () => {
+    for (const showEndpoints of [true, false]) {
+        const { lay } = place(V.example('networks'), { showEndpoints });
+        assert.deepEqual(lay.blocks.map((b) => b.label).sort(), ['bk 1', 'bk 2', 'ft', 'mg']);
+        assert.deepEqual(roles(lay, domeOf(lay, 'mg')), ['mgb', 'mgc', 'mgl', 'mgs']);
+        assert.deepEqual(roles(lay, domeOf(lay, 'ft')), ['ftb', 'ftl', 'fts']);
+        for (const plane of ['bk 1', 'bk 2']) {
+            const mine = lay.nodes.filter((n) => n.block === domeOf(lay, plane) && !n.endpoint);
+            assert.deepEqual(roles(lay, domeOf(lay, plane)), ['bkl', 'bks']);
+            assert.equal(mine.length, 152);
+            // A plane is the switches that are cabled to each other: leaves 1-120 with spines 1-32.
+            const low = plane === 'bk 1';
+            assert.ok(mine.every((n) => (Number(n.short.match(/\d+$/)[0]) <= (n.short.startsWith('bkl') ? 120 : 32)) === low), plane);
+        }
+        // The border switches above both networks go with the layers next to their own.
+        assert.equal(lay.nodes[lay.at.get('dc1-a-sw-mgb1')].block, domeOf(lay, 'mg'));
+        lay.blocks.forEach((a, i) => lay.blocks.forEach((b, j) => {
+            if (i < j) assert.ok(Math.hypot(a.cx - b.cx, a.cz - b.cz) >= a.r + b.r, a.label + ' and ' + b.label + ' overlap');
+        }));
+        lay.nodes.forEach((n) => { const b = lay.blocks[n.block]; assert.ok(Math.hypot(n.x - b.cx, n.z - b.cz) <= b.r + 1e-9, n.name + ' is outside its dome'); });
+    }
+});
+
+test('pods that share their layers stay sectors of one dome', () => {
+    const { lay } = place(V.example('big'));
+    assert.equal(lay.blocks.length, 1);
+    assert.equal(lay.blocks[0].pods.length, 16);
+    // Two pods numbered apart under one pair of super spines are two domes, the super spines with the nearer one.
+    const f = fabric(), top = [f.add('core-1', 1), f.add('core-2', 1)];
+    const a = leafSpine(f, 'east', { spines: 2, leaves: 4, layers: [2, 3, 9] }), b = leafSpine(f, 'west', { spines: 2, leaves: 4, layers: [5, 6, 9] });
+    a.up.concat(b.up).forEach((spine) => top.forEach((core) => f.link(core, spine)));
+    const split = place(f.data()).lay;
+    assert.deepEqual(split.blocks.map((block) => block.label).sort(), ['east', 'west']);
+    assert.equal(split.nodes[split.at.get('core-1')].block, domeOf(split, 'east'));
+    assert.ok(split.edges.filter((e) => e.far).length === 4, 'the links from the cores to the other dome run between domes');
+});
+
+test('a wide, thinly cabled network is a tent, not a plate: its few upper switches stand high above the rim', () => {
+    const { lay } = place(V.example('networks'), { showEndpoints: false }), dome = domeOf(lay, 'mg'), block = lay.blocks[dome];
+    const of = (role) => lay.nodes.filter((n) => n.block === dome && n.short.startsWith(role));
+    const far = (n) => Math.hypot(n.x - block.cx, n.z - block.cz);
+    const rim = Math.min(...of('mgl').map(far));
+    of('mgs').forEach((n) => {
+        assert.ok(far(n) < 0.5 * rim, n.name + ' is near the middle (' + far(n).toFixed(1) + ' of ' + rim.toFixed(1) + ')');
+        assert.ok(n.y > 0.6 * block.top, n.name + ' is high (' + n.y.toFixed(1) + ' of ' + block.top.toFixed(1) + ')');
+    });
+    // Every ring is still under and outside the one above it.
+    const order = ['mgb', 'mgc', 'mgs', 'mgl'].map((role) => of(role));
+    for (let k = 1; k < order.length; k++) {
+        assert.ok(Math.max(...order[k].map((n) => n.y)) < Math.min(...order[k - 1].map((n) => n.y)));
+        assert.ok(Math.min(...order[k].map(far)) > Math.max(...order[k - 1].map(far)));
+    }
+    // A layer that fills its ring stands where it stood: the spines of a plane at 0.36 of its rim.
+    const plane = domeOf(lay, 'bk 1'), spines = lay.nodes.filter((n) => n.block === plane && n.short.startsWith('bks') && n.line === 0);
+    const leaves = lay.nodes.filter((n) => n.block === plane && n.short.startsWith('bkl') && n.line === 0);
+    const ratio = Math.hypot(spines[0].x - lay.blocks[plane].cx, spines[0].z - lay.blocks[plane].cz) / Math.hypot(leaves[0].x - lay.blocks[plane].cx, leaves[0].z - lay.blocks[plane].cz);
+    assert.ok(Math.abs(ratio - V.GEO.top) < 1e-9, 'ratio ' + ratio);
+});
+
+test('domes that would carry the same name are told apart by what their own switches start with', () => {
+    const build = (names) => {
+        const f = fabric();
+        names.forEach(([spine, leaf], k) => {
+            const up = [1, 2].map((i) => f.add(spine + i, 10 * k + 1)), down = [1, 2, 3].map((i) => f.add(leaf + i, 10 * k + 2));
+            up.forEach((s) => down.forEach((l) => f.link(s, l)));
+        });
+        return place(f.data()).lay.blocks.map((b) => b.label).sort();
+    };
+    assert.deepEqual(build([['site-x-sw-aas', 'site-x-sw-aal'], ['site-x-sw-bbs', 'site-x-sw-bbl']]), ['aa', 'bb']);
+    // Nothing of their own to go by: numbered.
+    assert.deepEqual(build([['site-x-sw-s', 'site-x-sw-l'], ['site-x-sw-s1', 'site-x-sw-l1']]), ['site-x-sw 1', 'site-x-sw 2']);
+    // Names v2 already tells apart are kept as they are.
+    assert.deepEqual(build([['dc-spine-', 'dc-leaf-'], ['oob-spine-', 'oob-leaf-']]), ['dc', 'oob']);
+});
+
+test('a label leaves out the start nearly every device has, never the word that says what it is', () => {
+    const { lay } = place(V.example('networks'));
+    assert.equal(lay.nodes[lay.at.get('dc1-a-sw-bkl17')].short, 'bkl17');
+    assert.equal(lay.nodes[lay.at.get('dc1-a-nd-gpu400')].short, 'gpu400');
+    assert.equal(lay.nodes[lay.at.get('dc1-a-sw-fw1')].short, 'fw1');            // an endpoint named like a switch
+    assert.equal(lay.nodes[lay.at.get('wan1.example.net')].short, 'wan1.example.net');
+    const small = place(V.example('small')).lay;
+    assert.ok(small.nodes.every((n) => n.short === n.name), 'leaf-01 is not cut down to 01');
+    const big = place(V.example('big')).lay;
+    assert.ok(big.nodes.every((n) => n.short === n.name), 'a pod prefix only some devices have is kept');
+});
+
+test('a server hangs in the dome most of its cables go to and its other links run between the domes', () => {
+    const { lay } = place(V.example('networks')), gpu = lay.nodes[lay.at.get('dc1-a-nd-gpu1')];
+    assert.equal(gpu.block, domeOf(lay, 'bk 1'));
+    assert.equal(gpu.parent, 'dc1-a-sw-bkl1');
+    const mine = lay.edges.filter((e) => e.a === lay.at.get(gpu.name) || e.b === lay.at.get(gpu.name));
+    assert.equal(mine.length, 12);
+    assert.equal(mine.filter((e) => e.far).length, 8);
+    assert.ok(mine.every((e) => e.access));
+    // Links between two switches of one dome are never `far`.
+    assert.ok(lay.edges.every((e) => e.far === (lay.nodes[e.a].block !== lay.nodes[e.b].block)));
+});
+
+test('the tour stops at problems, worst first, once per device, and not at endpoints that are merely silent', () => {
+    const data = V.example('networks');
+    data.nodes.find((n) => n.name === 'dc1-a-sw-mgl23').unreachable = true;
+    const { model, lay } = place(data), stops = V.stops(model, lay);
+    const name = (stop) => lay.nodes[stop.at].name;
+    assert.deepEqual(stops.map((stop) => [stop.type, name(stop), stop.state, stop.edges.length]), [
+        ['node', 'dc1-a-sw-mgl23', 'missing', 0],          // could not be reached
+        ['node', 'dc1-a-nd-gpu518', 'missing', 12],        // one dark server, not twelve stops
+        ['edge', 'dc1-a-sw-bkl41', 'missing', 1],          // the light stands on the lower end
+        ['edge', 'dc1-a-sw-ftl10', 'unexpected', 1],
+        ['edge', 'dc1-a-sw-mgl72', 'nolldp', 1],           // silence between two switches
+    ]);
+    assert.equal(stops[0].unreachable, true);
+    // 32 servers whose management port never speaks LLDP: drawn in their colour, no problem.
+    const silent = lay.edges.filter((e) => e.state === 'nolldp' && e.access);
+    assert.equal(silent.length, 32);
+    assert.ok(silent.every((e) => !e.problem));
+    assert.equal(lay.edges.filter((e) => e.problem).length, 15);
+    // Without the servers their links are not there to stop at.
+    const bare = place(data, { showEndpoints: false });
+    assert.deepEqual(V.stops(bare.model, bare.lay).map(name), ['dc1-a-sw-mgl23', 'dc1-a-sw-bkl41', 'dc1-a-sw-ftl10', 'dc1-a-sw-mgl72']);
+    assert.deepEqual(V.stops(place({ nodes: [], links: [] }).model, place({ nodes: [], links: [] }).lay), []);
+});
+
+test('paths are all shortest ways over links that are not missing, and never run through a server', () => {
+    const { model, lay } = place(V.example('networks')), at = (name) => lay.at.get('dc1-a-' + name);
+    const names = (list) => list.map((i) => lay.nodes[i].short);
+    // Two leaves of one plane: over each of its 32 spines.
+    const pair = V.paths(model, lay, at('sw-bkl1'), at('sw-bkl2'));
+    assert.deepEqual([pair.hops, pair.count, pair.nodes.size, pair.edges.length], [2, 32, 34, 64]);
+    assert.deepEqual(pair.byHop.map((list) => list.length), [1, 32, 1]);
+    assert.deepEqual(names(pair.byHop[1]).slice(0, 3), ['bks1', 'bks2', 'bks3']);
+    pair.edges.forEach((e) => assert.ok(pair.nodes.has(lay.edges[e].a) && pair.nodes.has(lay.edges[e].b)));
+    // A missing link is not used: the leaf that lost its link to spine 18 reaches it over two other switches.
+    assert.equal(V.paths(model, lay, at('sw-bkl41'), at('sw-bkl44')).count, 31);
+    const around = V.paths(model, lay, at('sw-bkl41'), at('sw-bks18'));
+    assert.equal(around.hops, 3);
+    assert.ok(around.edges.every((e) => lay.edges[e].state !== 'missing'));
+    // The two planes share only servers, and a server is never in between.
+    assert.equal(V.paths(model, lay, at('sw-bkl1'), at('sw-bkl121')), null);
+    // A server starts and ends a path: over a leaf it shares, or leaf, spine, leaf.
+    assert.equal(V.paths(model, lay, at('nd-gpu1'), at('nd-gpu2')).hops, 2);
+    const across = V.paths(model, lay, at('nd-gpu1'), at('nd-gpu900'));
+    assert.equal(across.hops, 4);
+    assert.ok(Array.from(across.nodes).every((i) => i === at('nd-gpu1') || i === at('nd-gpu900') || !lay.nodes[i].endpoint));
+    // A firewall does forward, and so may a device of unknown kind: the two borders reach each other
+    // over 8 spines, 4 management borders, 2 firewalls and the 2 routers nothing is known about.
+    assert.equal(V.paths(model, lay, at('sw-ftb1'), at('sw-ftb2')).count, 16);
+    const bare = place(V.example('networks'), { showEndpoints: false });
+    assert.equal(V.paths(bare.model, bare.lay, bare.lay.at.get('dc1-a-sw-ftb1'), bare.lay.at.get('dc1-a-sw-ftb2')).count, 12);
+    // From the frontend to the management network: over the borders.
+    const long = V.paths(model, lay, at('sw-ftl3'), at('sw-mgl100'));
+    assert.deepEqual([long.hops, long.count], [6, 256]);
+    assert.equal(V.paths(model, lay, at('sw-bkl1'), at('sw-bkl1')), null);
+    assert.equal(V.paths(model, lay, -1, 5), null);
+});
+
+test('layers keep clear of each other however a fabric is numbered and however wide a layer is', () => {
+    // Thirty layers of two switches: more layers than a dome of that width is high.
+    const f = fabric();
+    let above = [];
+    for (let k = 0; k < 30; k++) {
+        const level = [f.add('t' + k + '-a', k), f.add('t' + k + '-b', k)];
+        level.forEach((name) => above.forEach((up) => f.link(up, name)));
+        above = level;
+    }
+    assert.ok(nearest(place(f.data()).lay.nodes).switches >= 1.25);
+    // A wide layer, wrapped into rows, over a layer of two: the two stand under its outer rows, not among them.
+    const g = fabric(), few = [g.add('low-1', 2), g.add('low-2', 2)];
+    for (let i = 0; i < 150; i++) g.link(g.add('wide-' + i, 1), few[i % 2]);
+    const { lay } = place(g.data()), wide = lay.nodes.filter((n) => n.name.startsWith('wide-'));
+    assert.ok(new Set(wide.map((n) => n.line)).size > 1, 'the wide layer is wrapped');
+    assert.ok(nearest(lay.nodes).switches >= 1.25);
+    few.forEach((name) => assert.ok(lay.nodes[lay.at.get(name)].y < Math.min(...wide.map((n) => n.y)) - 1));
+    // A server with no cable stands under the rack of the only switch, not in it.
+    const h = fabric();
+    h.add('sw-1', 1); h.link('sw-1', h.add('srv-a', 2, 'server')); h.add('srv-b', 2, 'server');
+    const lone = place(h.data()).lay;
+    assert.equal(lone.nodes.length, 3);
+    assert.ok(nearest(lone.nodes).any >= V.GEO.host.dy - 1e-9, 'least distance ' + nearest(lone.nodes).any);
 });

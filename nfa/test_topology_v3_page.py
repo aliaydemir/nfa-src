@@ -4,11 +4,14 @@
 The page draws what Topology v2 draws, with the same model and the same
 structure (v2-layout.js); only where each device stands is its own
 (v3-layout.js, tested by test_topology_v3_layout.mjs). It turns, zooms and
-answers a click with a device's neighbours.
+answers a click with a device's neighbours and with what the analyses say
+about it (v2-details.js, as in Topology v2), flies from problem to problem
+and traces the paths between two devices.
 
 These tests keep the page inside the NFA that serves it: it loads its own
-three scripts and nothing else, reads one document, and only after sign-in;
-with ?demo, or with no NFA behind it, it draws a made-up fabric and says so.
+four scripts and nothing else, reads the topology and the analysis documents
+Topology v2 reads, and only after sign-in; with ?demo, or with no NFA behind
+it, it draws a made-up fabric and says so.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = ROOT / "html" / "topology" / "v3.html"
 LAYOUT = ROOT / "html" / "topology" / "v3-layout.js"
+DETAILS = ROOT / "html" / "topology" / "v2-details.js"
 SITE = (ROOT / "etc" / "nginx" / "sites-available" / "nfa").read_text(encoding="utf-8")
 
 
@@ -28,6 +32,7 @@ class PageTests(unittest.TestCase):
     def setUpClass(cls):
         cls.page = PAGE.read_text(encoding="utf-8")
         cls.layout = LAYOUT.read_text(encoding="utf-8")
+        cls.details = DETAILS.read_text(encoding="utf-8")
 
     def test_nothing_is_loaded_from_another_place(self):
         for text in (self.page, self.layout):
@@ -39,17 +44,32 @@ class PageTests(unittest.TestCase):
         self.assertIsNone(re.search(r"""(?:src|href|action)\s*=\s*["']//""", page))
         self.assertEqual(
             re.findall(r"""<script[^>]*\ssrc\s*=\s*["']([^"']+)["']""", page),
-            ["/css/auth.js", "v2-layout.js", "v3-layout.js"],
+            ["/css/auth.js", "v2-layout.js", "v2-details.js", "v3-layout.js"],
         )
         self.assertEqual(re.findall(r"""<link\b[^>]*\shref\s*=\s*["']([^"']+)["']""", page), ["/png/nfa-mark.svg"])
         self.assertIsNone(re.search(r"<(?:img|iframe|audio|video|source|object|embed)\b", page, re.I))
 
-    def test_it_reads_the_topology_and_nothing_else(self):
-        self.assertEqual(re.findall(r"\bfetch\(\s*('[^']*')", self.page), ["'topology.js?_='"])
-        self.assertEqual(self.page.count("fetch("), 1)
+    def test_it_reads_the_topology_and_the_analyses_and_nothing_else(self):
+        # Two reads: the topology, and the documents v2-details.js names, the
+        # ones Topology v2 reads. Every one of them is a path on this server.
+        self.assertEqual(
+            re.findall(r"\bfetch\(\s*([^,)]+)", self.page),
+            ["'topology.js?_=' + Date.now(", "D.SOURCES[key]"],
+        )
+        self.assertEqual(self.page.count("fetch("), 2)
         self.assertNotIn("XMLHttpRequest", self.page)
         self.assertNotIn("WebSocket", self.page)
         self.assertNotIn("fetch(", self.layout)
+        self.assertNotIn("fetch(", self.details)
+        sources = re.search(r"const SOURCES = \{(.*?)\};", self.details, re.S)
+        self.assertIsNotNone(sources)
+        paths = re.findall(r":\s*'([^']+)'", sources.group(1))
+        self.assertGreaterEqual(len(paths), 9)
+        for path in paths:
+            self.assertRegex(path, r"^/(?!/)[A-Za-z0-9_./?=&-]+$")
+        # Each is asked for with the session of this page and never changes anything.
+        self.assertIn("fetch(D.SOURCES[key], { credentials: 'same-origin', cache: 'no-cache' })", self.page)
+        self.assertNotIn("method:", self.page)
 
     def test_the_topology_is_read_only_after_sign_in(self):
         start = self.page[self.page.index("// ---------- start ----------"):]
@@ -63,6 +83,39 @@ class PageTests(unittest.TestCase):
         # ?demo draws the made-up fabric without asking who is there.
         self.assertIn("demo === null && typeof NFAAuth !== 'undefined'", start)
         self.assertEqual(len(re.findall(r"(?<![A-Za-z])load\(\)", self.page)), 1)
+
+    def test_the_analyses_are_read_only_after_sign_in(self):
+        start = self.page[self.page.index("// ---------- start ----------"):]
+        gate = start.index("if (signedIn) {")
+        leave = start.index("return;", gate)
+        first = start.index("loadDetails();")
+        self.assertLess(gate, first)
+        self.assertLess(first, leave)
+        self.assertEqual(self.page.count("loadDetails()"), 1)
+        self.assertEqual(self.page.count("setInterval(loadDetails, DETAILS_MS)"), 1)
+        self.assertLess(start.index("setInterval(loadDetails, DETAILS_MS)"), leave)
+        # A made-up fabric has no analyses: its panel gives no verdict.
+        self.assertIn("const detail = S.example ? null : D.device(S.details, n.name, wiringOf(sel.i));", self.page)
+
+    def test_a_finding_links_to_its_page_on_this_server(self):
+        pages = re.search(r"const PAGES = \{(.*?)\};", self.details, re.S)
+        self.assertIsNotNone(pages)
+        for path in re.findall(r":\s*'([^']+)'", pages.group(1)):
+            self.assertRegex(path, r"^/(?!/)[A-Za-z0-9_./-]+$")
+        self.assertIn("el('a', { href: finding.href, target: '_self' }, finding.text)", self.page)
+        # The device page is a path the model has already checked to be local.
+        self.assertIn("el('a', { class: 'page', href: info.href, target: '_self' }, 'Open device page')", self.page)
+
+    def test_problems_paths_and_silent_endpoints_come_from_the_layout(self):
+        # What is a problem, where the tour stops and how a path runs are
+        # decided in v3-layout.js, where the tests can reach them.
+        self.assertIn("S.stops = V.stops(S.model, lay);", self.page)
+        self.assertIn("V.paths(S.model, S.lay, i, j)", self.page)
+        self.assertIn("return { GEO, bezier, layout, adjacency, stops, paths, example };", self.layout)
+        self.assertIn("const col = RGB[e.state], kind = e.problem ? 2 : !e.access ? 0 : e.far ? 5 : 1;", self.page)
+        self.assertIn("S.prefs.problems && !edges[i].problem ? 3", self.page)
+        for text in (self.page,):
+            self.assertIsNone(re.search(r"\b(?:stops|paths|domesOf)\s*=\s*\(", text))
 
     def test_what_is_made_up_is_called_an_example(self):
         start = self.page[self.page.index("// ---------- start ----------"):]

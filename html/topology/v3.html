@@ -68,6 +68,12 @@
         .legend .nolldp i { border-top-color: var(--nolldp); }
         .legend .unexpected i { border-top-color: var(--unexpected); }
         .legend b { font-weight: 600; color: #ddd; }
+        .tour { display: flex; align-items: center; gap: 4px; color: #888; }
+        .tour button { padding: 4px 9px; font-size: 15px; line-height: 1; }
+        .tour button:disabled { opacity: .35; cursor: default; }
+        .tour button:disabled:hover { background: #3a3a3a; }
+        #tour-text { min-width: 96px; text-align: center; font-variant-numeric: tabular-nums; }
+        .tour.has #tour-text { color: var(--missing); font-weight: 600; }
         .toolbar .spacer { flex: 1; }
         .toolbar .status { color: #888; font-size: 12px; text-align: right; }
         .find { position: relative; }
@@ -150,6 +156,23 @@
         }
         #panel td button:hover { text-decoration: underline; }
         #panel .note { color: var(--muted); margin-top: 10px; line-height: 1.5; }
+        #panel .pill {
+            display: inline-flex; align-items: center; gap: 7px; padding: 3px 11px 3px 9px; margin-bottom: 12px;
+            border-radius: 999px; border: 1px solid var(--line); background: var(--surface-2); font-size: 12px;
+        }
+        #panel .pill i, #panel .findings i {
+            display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none;
+        }
+        #panel .ok > i { background: var(--ok); }
+        #panel .warn > i { background: var(--unexpected); }
+        #panel .crit > i { background: var(--missing); }
+        #panel .findings { list-style: none; }
+        #panel .findings li { display: flex; gap: 9px; padding: 5px 0; border-top: 1px solid #333941; line-height: 1.45; }
+        #panel .findings li:first-child { border-top: none; }
+        #panel .findings i { margin-top: 5px; }
+        #panel .findings a { color: var(--text); }
+        #panel .findings a:hover, #panel .page:hover { color: var(--accent); }
+        #panel .page { color: var(--muted); display: inline-block; margin-bottom: 4px; }
         .st-ok { color: var(--ok); }
         .st-missing { color: var(--missing); }
         .st-nolldp { color: var(--nolldp); }
@@ -174,7 +197,13 @@
         <button type="button" id="btn-full" title="Toggle fullscreen">Fullscreen</button>
         <span class="sep"></span>
         <label class="toggle" title="Show servers, hosts and firewalls"><input type="checkbox" id="opt-endpoints" autocomplete="off"><span>EndPoint</span></label>
-        <label class="toggle" title="Hide healthy links"><input type="checkbox" id="opt-problems" autocomplete="off"><span>Problems Only</span></label>
+        <label class="toggle" title="Hide the links that have no problem"><input type="checkbox" id="opt-problems" autocomplete="off"><span>Problems Only</span></label>
+        <span class="sep"></span>
+        <span class="tour" id="tour" title="Links that are missing or unexpected, links between switches that say nothing over LLDP, and devices that could not be reached">
+            <button type="button" id="btn-prev" title="Fly to the previous problem (P)" aria-label="Previous problem" disabled>‹</button>
+            <span id="tour-text">No problems</span>
+            <button type="button" id="btn-next" title="Fly to the next problem (N)" aria-label="Next problem" disabled>›</button>
+        </span>
         <span class="sep"></span>
         <div class="legend" id="legend"></div>
         <span class="spacer"></span>
@@ -186,7 +215,7 @@
         <div id="shade"></div>
         <div id="labels"></div>
         <div id="message">Loading topology…</div>
-        <div id="hint">Drag to turn · right-drag or Shift+drag to move · scroll to zoom · click a device or a link · double-click to fly to it</div>
+        <div id="hint">Drag to turn · right-drag or Shift+drag to move · scroll to zoom · click a device or a link · double-click to fly to it · Shift+click a second device to trace paths · N flies to the next problem</div>
         <div id="tip"></div>
         <aside id="panel" aria-live="polite">
             <header><h2 id="panel-title"></h2><button type="button" id="panel-close" title="Close" aria-label="Close">×</button></header>
@@ -195,6 +224,7 @@
     </div>
 
     <script src="v2-layout.js"></script>
+    <script src="v2-details.js"></script>
     <script src="v3-layout.js"></script>
     <script>
     (() => {
@@ -205,9 +235,10 @@
         // The model and the structure are Topology v2's (v2-layout.js); where
         // each device stands in space is v3-layout.js. Both are pure, so the
         // tests run the same code as this page.
-        const L = window.TopologyV2Layout, V = window.TopologyV3Layout;
+        // What the analyses say about a device is Topology v2's too (v2-details.js).
+        const L = window.TopologyV2Layout, V = window.TopologyV3Layout, D = window.TopologyV2Details;
         const PREFS_KEY = 'nfa_topology_v3';
-        const REFRESH_MS = 60000;
+        const REFRESH_MS = 60000, DETAILS_MS = 5 * 60000;
         const STATES = L.STATES, STATE_RANK = L.STATE_RANK;
         const STATE_LABEL = { ok: 'Normal', missing: 'Missing', nolldp: 'No LLDP', unexpected: 'Unexpected' };
         const BY_RANK = STATES.slice().sort((x, y) => STATE_RANK[x] - STATE_RANK[y]);
@@ -229,6 +260,7 @@
         const S = {
             raw: null, data: null, model: null, lay: null, adj: null, links: [],
             sel: null, hover: null, filter: null, example: '',
+            stops: [], stopAt: -1, sources: {}, details: null, detailsState: 'loading',
             prefs: { endpoints: true, problems: false },
         };
         const stage = $('stage'), canvas = $('gl');
@@ -304,22 +336,24 @@ layout(location=6) in float iState;
 layout(location=7) in float iKind;
 uniform mat4 uVP;
 uniform vec2 uView;
-uniform vec2 uAlpha;
+uniform vec3 uAlpha;
 uniform int uPass;
 out vec4 vCol; out float vSide; out float vU; out float vDepth;
-flat out float vId; flat out float vState; flat out float vWide;
+flat out float vId; flat out float vState; flat out float vWide; flat out float vKind;
 vec3 curve(float u) { float v = 1. - u; return v * v * iP0 + 2. * v * u * iC + u * u * iP1; }
 void main() {
   int st = int(iState + .5), kind = int(iKind + .5);
-  // kind: 0 a healthy link, 1 a healthy link to an endpoint, 2 a link with a problem, 3 a ring on the floor.
+  // kind: 0 a link between switches, 1 a link to an endpoint, 2 a link with a problem, 3 a ring on the floor,
+  // 4 the light that stands over a problem, 5 a link to an endpoint that hangs in another dome.
   // state: 0 as it is, 1 dimmed, 2 of the selection, 3 hidden, 4 lit.
   // Pass 0 adds the healthy links up into a glow; pass 1 draws what has to be read; pass 2 is for picking.
-  bool crisp = kind == 2 || st == 2 || st == 4;
-  bool shown = st != 3 && (uPass == 2 ? kind != 3 : (uPass == 1) == crisp);
+  bool crisp = kind == 2 || kind == 4 || st == 2 || st == 4;
+  // The haze between the domes is not picked: a click there is a click on nothing. A link of it that is lit is.
+  bool shown = st != 3 && (uPass == 2 ? kind < 3 || (kind == 5 && crisp) : (uPass == 1) == crisp);
   if (!shown) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float u = aUV.x;
   vec4 a = uVP * vec4(curve(u), 1.), b = uVP * vec4(curve(u + .03), 1.);
-  float wide = uPass == 2 ? 9. : (st == 2 ? 2.8 : st == 4 ? 2.3 : kind == 2 ? 2.2 : kind == 1 ? 1. : 1.3) + 1.;
+  float wide = uPass == 2 ? 9. : (kind == 4 ? 4.4 : st == 2 ? 2.8 : st == 4 ? 2.3 : kind == 2 ? 2.2 : kind == 1 || kind == 5 ? 1. : 1.3) + 1.;
   if (a.w > 0. && b.w > 0.) {
     vec2 d = (b.xy / b.w - a.xy / a.w) * uView;
     float run = length(d);
@@ -327,18 +361,18 @@ void main() {
     a.xy += n * aUV.y * wide / uView * a.w;
   }
   gl_Position = a;
-  float alpha = kind == 3 ? .13 : kind == 2 ? .95 : kind == 1 ? uAlpha.y : uAlpha.x;
+  float alpha = kind == 4 ? 1. : kind == 3 ? .13 : kind == 2 ? .95 : kind == 5 ? uAlpha.z : kind == 1 ? uAlpha.y : uAlpha.x;
   vec3 col = iCol;
   if (st == 1) alpha *= kind == 2 ? .5 : .2;
   if (st == 2) { alpha = 1.; col = mix(col, vec3(1.), .22); }
   if (st == 4) alpha = .92;
-  vCol = vec4(col, alpha); vSide = aUV.y; vU = u; vDepth = a.w; vId = iId; vState = iState; vWide = wide;
+  vCol = vec4(col, alpha); vSide = aUV.y; vU = u; vDepth = a.w; vId = iId; vState = iState; vWide = wide; vKind = iKind;
 }`;
         const FS_LINK = `#version 300 es
 precision highp float;
 precision highp int;
 in vec4 vCol; in float vSide; in float vU; in float vDepth;
-flat in float vId; flat in float vState; flat in float vWide;
+flat in float vId; flat in float vState; flat in float vWide; flat in float vKind;
 uniform int uPass;
 uniform float uTime;
 uniform vec2 uFog;
@@ -348,7 +382,9 @@ void main() {
   float alpha = vCol.a * (1. - smoothstep(1. - 2. / vWide, 1., abs(vSide)));
   // The links of the selection carry a pulse, so they are found at a glance.
   if (vState > 1.5 && vState < 2.5) alpha *= .62 + .38 * smoothstep(.0, .3, abs(fract(vU * 2. - uTime * .45) - .5));
-  alpha *= 1. - .55 * smoothstep(uFog.x, uFog.y, vDepth);
+  // The light over a problem fades toward its top and is not lost in the distance.
+  if (vKind > 3.5) alpha *= (1. - vU) * (.86 + .14 * sin(uTime * 3.));
+  else alpha *= 1. - .55 * smoothstep(uFog.x, uFog.y, vDepth);
   o = vec4(vCol.rgb, alpha);
 }`;
         const compile = (type, source) => {
@@ -377,7 +413,7 @@ void main() {
             return;
         }
 
-        const G = { nodes: 0, links: 0, nodeState: null, linkState: null, alpha: [.4, .2] };
+        const G = { nodes: 0, links: 0, nodeState: null, linkState: null, alpha: [.4, .2, .05] };
         const buf = () => gl.createBuffer();
         const cubeBuf = buf(), stripBuf = buf(), nodeBuf = buf(), nodeStateBuf = buf(), linkBuf = buf(), linkStateBuf = buf();
         const vaoN = gl.createVertexArray(), vaoL = gl.createVertexArray();
@@ -420,22 +456,23 @@ void main() {
         }
 
         // What is drawn: one box per device, one curve per pair of devices that
-        // share a cable, and a ring on the floor under every layer.
+        // share a cable, a ring on the floor under every layer, and a light
+        // over everything the tour stops at.
         const upload = () => {
             const lay = S.lay, nodes = lay.nodes, edges = lay.edges;
-            const worst = new Uint8Array(nodes.length);
+            // The worst link of each device, and the worst that counts as a problem.
+            const worst = new Uint8Array(nodes.length), bad = new Uint8Array(nodes.length);
             edges.forEach((e) => {
                 const rank = STATE_RANK[e.state];
-                if (rank > worst[e.a]) worst[e.a] = rank;
-                if (rank > worst[e.b]) worst[e.b] = rank;
+                [e.a, e.b].forEach((i) => { if (rank > worst[i]) worst[i] = rank; if (e.problem && rank > bad[i]) bad[i] = rank; });
             });
-            S.worst = worst;
+            S.worst = worst; S.bad = bad;
             const nd = new Float32Array(nodes.length * NODE_F);
             nodes.forEach((n, i) => {
                 const led = RGB[BY_RANK[worst[i]]];
                 let base = n.endpoint ? [.2, .225, .27] : n.tier === 0 && n.tiers > 1 ? [.44, .52, .66] : [.31, .37, .48];
                 if (S.model.nodes.get(n.name).unreachable) base = mix(base, RGB.missing, .7);
-                else if (worst[i]) base = mix(base, led, .55);
+                else if (bad[i]) base = mix(base, RGB[BY_RANK[bad[i]]], .55);
                 nd.set([n.x, n.y, n.z, n.a, n.len, n.hgt, n.dep, base[0], base[1], base[2], led[0], led[1], led[2], i + 1], i * NODE_F);
             });
             const rings = [];
@@ -449,18 +486,27 @@ void main() {
                         block.cx + ring.r * Math.cos(a1), lay.floor, block.cz + ring.r * Math.sin(a1), .5, .62, .85, 0, 3]);
                 }
             }));
+            S.stops = V.stops(S.model, lay);
+            const tall = clamp(Math.hypot(lay.box.max[0] - lay.box.min[0], lay.box.max[2] - lay.box.min[2]) * .11, 3, 14);
+            S.stops.forEach((stop) => {
+                const n = nodes[stop.at], col = RGB[stop.state], y = n.y + n.hgt / 2;
+                rings.push([n.x, y, n.z, n.x, y + tall / 2, n.z, n.x, y + tall, n.z, col[0], col[1], col[2], 0, 4]);
+            });
             const ld = new Float32Array((edges.length + rings.length) * EDGE_F);
-            let fabric = 0, access = 0;
+            let fabric = 0, access = 0, far = 0;
             edges.forEach((e, i) => {
-                const col = RGB[e.state], kind = e.state !== 'ok' ? 2 : e.access ? 1 : 0;
-                if (e.access) access++; else fabric++;
+                // A silent endpoint keeps its colour but is drawn as quietly as a healthy one.
+                const col = RGB[e.state], kind = e.problem ? 2 : !e.access ? 0 : e.far ? 5 : 1;
+                if (!e.access) fabric++; else if (e.far) far++; else access++;
                 ld.set([e.p0[0], e.p0[1], e.p0[2], e.c[0], e.c[1], e.c[2], e.p1[0], e.p1[1], e.p1[2], col[0], col[1], col[2], nodes.length + 1 + i, kind], i * EDGE_F);
             });
             rings.forEach((ring, k) => ld.set(ring, (edges.length + k) * EDGE_F));
             G.nodes = nodes.length; G.links = edges.length + rings.length;
             G.nodeState = new Float32Array(G.nodes); G.linkState = new Float32Array(G.links);
             // The more links, the fainter each healthy one, so a large fabric stays a drawing.
-            G.alpha = [clamp(.9 / Math.sqrt(Math.max(1, fabric) / 60), .1, .5), clamp(.6 / Math.sqrt(Math.max(1, access) / 60), .06, .3)];
+            // The links of servers that several networks share are a haze between the domes.
+            G.alpha = [clamp(.9 / Math.sqrt(Math.max(1, fabric) / 60), .1, .5), clamp(.6 / Math.sqrt(Math.max(1, access) / 60), .06, .3),
+                clamp(40 / Math.max(1, far), .006, .12)];
             gl.bindBuffer(gl.ARRAY_BUFFER, nodeBuf); gl.bufferData(gl.ARRAY_BUFFER, nd, gl.STATIC_DRAW);
             gl.bindBuffer(gl.ARRAY_BUFFER, linkBuf); gl.bufferData(gl.ARRAY_BUFFER, ld, gl.STATIC_DRAW);
             gl.bindBuffer(gl.ARRAY_BUFFER, nodeStateBuf); gl.bufferData(gl.ARRAY_BUFFER, G.nodeState, gl.DYNAMIC_DRAW);
@@ -476,7 +522,7 @@ void main() {
             const edges = S.lay.edges, ns = G.nodeState, ls = G.linkState, sel = S.sel, hover = S.hover;
             const focus = !!sel || !!S.filter;
             ns.fill(focus ? 1 : 0);
-            for (let i = 0; i < edges.length; i++) ls[i] = S.prefs.problems && edges[i].state === 'ok' ? 3 : focus ? 1 : 0;
+            for (let i = 0; i < edges.length; i++) ls[i] = S.prefs.problems && !edges[i].problem ? 3 : focus ? 1 : 0;
             for (let i = edges.length; i < ls.length; i++) ls[i] = 0;
             const lightNode = (i, how) => {
                 ns[i] = 3;
@@ -484,7 +530,10 @@ void main() {
             };
             if (sel && sel.type === 'node') lightNode(sel.i, 2);
             else if (sel && sel.type === 'edge') { ls[sel.i] = 2; ns[edges[sel.i].a] = 4; ns[edges[sel.i].b] = 4; }
-            else if (S.filter) edges.forEach((e, i) => { if (e.state === S.filter) { ls[i] = 4; ns[e.a] = 4; ns[e.b] = 4; } });
+            else if (sel && sel.type === 'path') {
+                if (sel.trace) { sel.trace.nodes.forEach((i) => { ns[i] = 4; }); sel.trace.edges.forEach((e) => { ls[e] = 2; }); }
+                ns[sel.i] = 3; ns[sel.j] = 3;
+            } else if (S.filter) edges.forEach((e, i) => { if (e.state === S.filter) { ls[i] = 4; ns[e.a] = 4; ns[e.b] = 4; } });
             if (hover && hover.type === 'node' && ns[hover.i] !== 3) {
                 ns[hover.i] = 2;
                 if (!focus) S.links[hover.i].forEach((e) => { ls[e] = 4; });
@@ -548,18 +597,26 @@ void main() {
             goal.t = c; goal.dist = fitDist;
             dirty = true;
         };
-        const flyTo = (i) => {
-            // To a device: it and the switches it is cabled to, in the window.
-            const n = S.lay.nodes[i], lo = [n.x, n.y, n.z], hi = [n.x, n.y, n.z];
-            S.links[i].forEach((e) => {
-                const edge = S.lay.edges[e], o = S.lay.nodes[edge.a === i ? edge.b : edge.a];
-                if (o.endpoint) return;
-                [o.x, o.y, o.z].forEach((v, a) => { lo[a] = Math.min(lo[a], v); hi[a] = Math.max(hi[a], v); });
-            });
-            const reach = Math.max(n.endpoint ? 1.5 : 2.5, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2);
+        // To where the devices of `list` are all in the window.
+        const flyOver = (list, least) => {
+            const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+            list.forEach((i) => { const n = S.lay.nodes[i]; [n.x, n.y, n.z].forEach((v, a) => { lo[a] = Math.min(lo[a], v); hi[a] = Math.max(hi[a], v); }); });
+            const reach = Math.max(least, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2);
             goal.t = [0, 1, 2].map((a) => (lo[a] + hi[a]) / 2);
             goal.dist = clamp(reach / Math.sin(FOV / 2) * .95, 4, Math.max(4, fitDist));
             dirty = true;
+        };
+        // To a device: it and the switches it is cabled to. To a link: its two
+        // ends. To a traced path: every device on it.
+        const flyTo = (sel) => {
+            if (sel.type === 'edge') { flyOver([S.lay.edges[sel.i].a, S.lay.edges[sel.i].b], 2.5); return; }
+            if (sel.type === 'path') { flyOver(sel.trace ? Array.from(sel.trace.nodes) : [sel.i, sel.j], 2.5); return; }
+            const list = [sel.i];
+            S.links[sel.i].forEach((e) => {
+                const edge = S.lay.edges[e], o = edge.a === sel.i ? edge.b : edge.a;
+                if (!S.lay.nodes[o].endpoint) list.push(o);
+            });
+            flyOver(list, S.lay.nodes[sel.i].endpoint ? 1.5 : 2.5);
         };
 
         // ---------- picking ----------
@@ -593,7 +650,7 @@ void main() {
             gl.useProgram(PL.p);
             gl.uniformMatrix4fv(PL.u.uVP, false, VIEW.vp);
             gl.uniform2f(PL.u.uView, w, h);
-            gl.uniform2f(PL.u.uAlpha, G.alpha[0], G.alpha[1]);
+            gl.uniform3f(PL.u.uAlpha, G.alpha[0], G.alpha[1], G.alpha[2]);
             gl.uniform1i(PL.u.uPass, pass);
             gl.uniform1f(PL.u.uTime, time);
             gl.uniform2f(PL.u.uFog, Math.max(cam.dist * .6, cam.dist - radius), cam.dist + radius * 1.2);
@@ -643,6 +700,9 @@ void main() {
                     const near = S.links[S.sel.i].map((e) => (lay.edges[e].a === S.sel.i ? lay.edges[e].b : lay.edges[e].a));
                     const few = near.length <= 48 ? near : near.filter((i) => !nodes[i].endpoint);
                     few.slice(0, 64).forEach((i) => forced.add(i));
+                } else if (S.sel && S.sel.type === 'path') {
+                    forced.add(S.sel.i); forced.add(S.sel.j);
+                    if (S.sel.trace) Array.from(S.sel.trace.nodes).slice(0, 64).forEach((i) => forced.add(i));
                 } else if (S.sel) { forced.add(lay.edges[S.sel.i].a); forced.add(lay.edges[S.sel.i].b); }
                 if (S.hover && S.hover.type === 'node') forced.add(S.hover.i);
                 forced.forEach((i) => {
@@ -667,7 +727,7 @@ void main() {
                 const taken = [];
                 for (const w of want) {
                     if (out.length >= LABELS) break;
-                    const text = w.pod !== undefined ? w.pod : nodes[w.i].name;
+                    const text = w.pod !== undefined ? w.pod : nodes[w.i].short;
                     const host = w.pod === undefined && nodes[w.i].endpoint;
                     const wide = text.length * (w.pod !== undefined ? 8 : host ? 6.1 : 6.7) + 6, high = 13;
                     const x = w.p[0] - wide / 2, y = host ? w.p[1] - 2 : w.p[1] - high - 4;
@@ -679,7 +739,7 @@ void main() {
                         if (host) cls += ' host';
                         if (ns[w.i] === 3 || ns[w.i] === 2) cls += ' hot';
                         else if (ns[w.i] === 1) cls += ' dim';
-                        else if (S.worst[w.i]) cls += ' st-' + BY_RANK[S.worst[w.i]];
+                        else if (S.bad[w.i]) cls += ' st-' + BY_RANK[S.bad[w.i]];
                     }
                     out.push({ text, cls, x: Math.round(x + 3), y: Math.round(y) });
                 }
@@ -742,10 +802,21 @@ void main() {
         const tick = (now) => { requestAnimationFrame(tick); frame(now); };
 
         // ---------- panel, tooltip, legend ----------
-        const stateOf = (name) => BY_RANK[S.worst[S.lay.at.get(name)] || 0];
         const cableText = (cable, from, to) => {
             const a = cable.ends[from] || {}, b = cable.ends[to] || {};
             return (a.port || '?') + ' – ' + (b.port || '?');
+        };
+        // What the drawing itself knows about a device, for the findings.
+        const wiringOf = (i) => {
+            let problems = 0;
+            S.links[i].forEach((e) => {
+                if (S.lay.edges[e].problem) S.model.edges.get(S.lay.edges[e].key).cables.forEach((cable) => { if (cable.state !== 'ok') problems++; });
+            });
+            return { problems, missing: BY_RANK[S.bad[i]] === 'missing', unreachable: S.model.nodes.get(S.lay.nodes[i].name).unreachable };
+        };
+        const clock = (epoch) => {
+            const when = new Date(epoch * 1000), pad = (n) => String(n).padStart(2, '0');
+            return pad(when.getHours()) + ':' + pad(when.getMinutes());
         };
         const showTip = () => {
             const tip = $('tip'), hover = S.hover;
@@ -756,6 +827,8 @@ void main() {
                 tip.appendChild(el('b', null, n.name));
                 tip.appendChild(el('span', null, [info.icon + (info.unreachable ? ' · unreachable' : ''), shown(info.ip), shown(info.model)].filter(Boolean).join(' · ')));
                 tip.appendChild(el('span', null, num(S.links[hover.i].length) + ' neighbours' + (S.worst[hover.i] ? ' · worst link: ' + STATE_LABEL[BY_RANK[S.worst[hover.i]]] : '')));
+                const health = S.details ? D.device(S.details, n.name, null) : null;
+                if (health && health.level !== 'unknown') tip.appendChild(el('span', null, 'analyses: ' + health.label));
             } else {
                 const e = S.lay.edges[hover.i], edge = S.model.edges.get(e.key);
                 tip.appendChild(el('b', null, edge.a + ' ↔ ' + edge.b));
@@ -769,12 +842,28 @@ void main() {
         const select = (sel, fly) => {
             S.sel = sel;
             if (sel) S.filter = null;
-            if (sel && sel.type === 'node' && fly) flyTo(sel.i);
+            if (sel && fly) flyTo(sel);
             paint();
             legend();
             panel();
+            tourText();
         };
         const selectName = (name, fly) => { if (S.lay && S.lay.at.has(name)) select({ type: 'node', i: S.lay.at.get(name) }, fly); };
+        const trace = (i, j) => ({ type: 'path', i, j, trace: V.paths(S.model, S.lay, i, j) });
+        // The tour: from one problem to the next, worst first.
+        const tourText = () => {
+            const n = S.stops.length, stop = S.stops[S.stopAt];
+            const there = !!stop && !!S.sel && S.sel.type === stop.type && S.sel.i === stop.i;
+            $('tour').classList.toggle('has', n > 0);
+            $('tour-text').textContent = !n ? 'No problems' : there ? 'Problem ' + num(S.stopAt + 1) + ' of ' + num(n) : num(n) + (n === 1 ? ' problem' : ' problems');
+            $('btn-prev').disabled = !n; $('btn-next').disabled = !n;
+        };
+        const tour = (step) => {
+            const n = S.stops.length;
+            if (!n) return;
+            S.stopAt = S.stopAt < 0 ? (step > 0 ? 0 : n - 1) : (S.stopAt + step + n) % n;
+            select({ type: S.stops[S.stopAt].type, i: S.stops[S.stopAt].i }, true);
+        };
         const panel = () => {
             const box = $('panel'), body = $('panel-body'), sel = S.sel;
             body.textContent = '';
@@ -797,20 +886,104 @@ void main() {
                 });
             };
             const head = (table, cols) => { const tr = el('tr'); cols.forEach((c) => tr.appendChild(el('th', null, c))); table.appendChild(tr); };
-            if (sel.type === 'node') {
+            const deviceButton = (name) => {
+                const go = el('button', { type: 'button', title: 'Fly to ' + name }, name);
+                go.addEventListener('click', () => selectName(name, true));
+                return go;
+            };
+            if (sel.type === 'path') {
+                const from = S.lay.nodes[sel.i].name, to = S.lay.nodes[sel.j].name, found = sel.trace;
+                $('panel-title').textContent = from + ' → ' + to;
+                if (!found) {
+                    body.appendChild(el('p', { class: 'note' }, 'No path between these devices over links that are not missing.'
+                        + (S.prefs.endpoints ? '' : ' Endpoints are switched off, so nothing runs through a firewall.')));
+                } else {
+                    const dl = el('dl');
+                    row(dl, 'Hops', num(found.hops));
+                    row(dl, 'Equal paths', num(found.count));
+                    row(dl, 'Devices on them', num(found.nodes.size));
+                    row(dl, 'Links on them', num(found.edges.length));
+                    body.appendChild(dl);
+                    body.appendChild(el('h3', null, 'Hop by hop'));
+                    const table = el('table');
+                    head(table, ['Hop', 'Devices']);
+                    found.byHop.forEach((list, hop) => {
+                        const tr = el('tr'), cell = el('td');
+                        tr.appendChild(el('td', null, hop));
+                        list.slice(0, 6).forEach((i, k) => {
+                            if (k) cell.appendChild(document.createTextNode(', '));
+                            cell.appendChild(deviceButton(S.lay.nodes[i].name));
+                        });
+                        if (list.length > 6) cell.appendChild(document.createTextNode(' and ' + num(list.length - 6) + ' more'));
+                        tr.appendChild(cell);
+                        table.appendChild(tr);
+                    });
+                    body.appendChild(table);
+                }
+                body.appendChild(el('p', { class: 'note' }, 'Reachability by hop count over links that are not missing. A server or a host starts or ends a path and is never in between. This is the cabling, not the routing table.'));
+            } else if (sel.type === 'node') {
                 const n = S.lay.nodes[sel.i], info = S.model.nodes.get(n.name), block = S.lay.blocks[n.block];
                 const pod = n.pod >= 0 ? (block.pods.find((p) => p.pod === n.pod) || {}).label : '';
                 $('panel-title').textContent = n.name;
+                // What the analyses say. A made-up fabric has none, and a server
+                // or host the analyses do not cover gets no verdict.
+                const detail = S.example ? null : D.device(S.details, n.name, wiringOf(sel.i));
+                const noData = !detail || detail.level === 'unknown', judged = !!detail && !(noData && n.endpoint);
+                if (judged) {
+                    const pill = el('div', { class: 'pill ' + detail.level });
+                    pill.appendChild(el('i'));
+                    pill.appendChild(el('span', null, !noData ? detail.label
+                        : S.detailsState === 'loading' ? 'reading the analyses…'
+                        : S.detailsState === 'none' ? 'analyses not available' : detail.label));
+                    body.appendChild(pill);
+                }
+                const unit = detail && detail.unit ? (/^u/i.test(detail.unit) ? detail.unit : 'U' + detail.unit) : '';
                 const dl = el('dl');
                 row(dl, 'Type', info.icon + (info.unreachable ? ' · unreachable' : ''));
+                row(dl, 'Role', detail ? detail.role : '');
                 row(dl, 'Fabric', S.lay.blocks.length > 1 ? block.label : '');
                 row(dl, 'Pod', pod);
                 row(dl, 'Layer', n.endpoint ? '' : (n.tier + 1) + ' of ' + n.tiers + (n.tier === 0 && n.tiers > 1 ? ' (top)' : ''));
+                row(dl, 'Rack / unit', detail ? [detail.rack, unit].filter(Boolean).join(' ') : '');
                 row(dl, 'Address', shown(info.ip));
                 row(dl, 'Model', shown(info.model));
                 row(dl, 'Version', shown(info.version));
                 row(dl, 'Serial', shown(info.serial));
+                row(dl, 'Uptime', detail ? detail.uptime : '');
                 body.appendChild(dl);
+                if (info.href) body.appendChild(el('a', { class: 'page', href: info.href, target: '_self' }, 'Open device page'));
+                if (judged) {
+                    body.appendChild(el('h3', null, 'Findings'));
+                    if (detail.findings.length) {
+                        const items = el('ul', { class: 'findings' });
+                        detail.findings.forEach((finding) => {
+                            const item = el('li', { class: finding.level });
+                            item.appendChild(el('i'));
+                            if (finding.href) item.appendChild(el('a', { href: finding.href, target: '_self' }, finding.text));
+                            else item.appendChild(el('span', null, finding.text));
+                            items.appendChild(item);
+                        });
+                        body.appendChild(items);
+                    } else {
+                        body.appendChild(el('p', { class: 'note' }, !noData ? 'Nothing found in the last analysis.'
+                            : S.detailsState === 'loading' ? 'Reading the analyses…'
+                            : S.detailsState === 'none' ? 'The analysis documents could not be read. They are tried again every few minutes.'
+                            : 'The analyses do not cover this device.'));
+                    }
+                    if (detail.analysed && !noData) {
+                        body.appendChild(el('p', { class: 'note' }, 'Analysed ' + clock(detail.analysed) + ' (' + D.ago(Date.now() / 1000 - detail.analysed) + ').'));
+                    }
+                    if (detail.routing) {
+                        const r = detail.routing, routing = el('dl');
+                        body.appendChild(el('h3', null, 'Routing'));
+                        row(routing, 'AS', r.asn);
+                        row(routing, 'BGP', r.sessions ? r.sessions.established + ' established · ' + r.sessions.down + ' not established' : '');
+                        row(routing, 'Families', r.families.join(', '));
+                        row(routing, 'Routes', r.routes ? num(r.routes.total) + ' in ' + r.routes.vrfs + (r.routes.vrfs === 1 ? ' VRF' : ' VRFs')
+                            + ' · ' + num(r.routes.bgp) + ' from BGP' + (r.routes.ecmp > 1 ? ' · ECMP up to ' + r.routes.ecmp : '') : '');
+                        body.appendChild(routing);
+                    }
+                }
                 const list = S.adj.get(n.name) || [], count = list.reduce((sum, item) => sum + item.edge.cables.length, 0);
                 body.appendChild(el('h3', null, num(list.length) + ' neighbours · ' + num(count) + ' cables'));
                 if (list.length) {
@@ -862,20 +1035,25 @@ void main() {
                 });
                 box.appendChild(button);
             });
+            // A link is a cable here, as in the counts beside it; two devices may share several.
             const switches = S.lay.nodes.filter((n) => !n.endpoint).length, ends = S.lay.nodes.length - switches;
-            $('status').textContent = [num(switches) + ' switches', ends ? num(ends) + ' endpoints' : '', num(S.lay.edges.length) + ' links', S.example].filter(Boolean).join(' · ');
+            const cables = S.lay.edges.reduce((sum, e) => sum + e.cables, 0);
+            $('status').textContent = [num(switches) + ' switches', ends ? num(ends) + ' endpoints' : '', num(cables) + ' links', S.example].filter(Boolean).join(' · ');
         };
 
         // ---------- data ----------
         const rebuild = (keepView) => {
-            const was = S.sel && S.lay ? (S.sel.type === 'node' ? S.lay.nodes[S.sel.i].name : S.lay.edges[S.sel.i].key) : null, type = S.sel && S.sel.type;
+            const was = S.sel && S.lay ? (S.sel.type === 'edge' ? S.lay.edges[S.sel.i].key : S.lay.nodes[S.sel.i].name) : null, type = S.sel && S.sel.type;
+            const to = was && type === 'path' ? S.lay.nodes[S.sel.j].name : null;
             S.model = L.buildModel(S.data);
             S.lay = V.layout(S.model, { showEndpoints: S.prefs.endpoints });
             S.adj = V.adjacency(S.model, new Map(S.lay.nodes.map((n) => [n.name, -n.y])));
-            S.hover = null; S.sel = null;
+            S.hover = null; S.sel = null; S.stopAt = -1;
             upload();
+            tourText();
             if (was && type === 'node' && S.lay.at.has(was)) S.sel = { type: 'node', i: S.lay.at.get(was) };
             if (was && type === 'edge') { const i = S.lay.edges.findIndex((e) => e.key === was); if (i >= 0) S.sel = { type: 'edge', i }; }
+            if (to && S.lay.at.has(was) && S.lay.at.has(to)) S.sel = trace(S.lay.at.get(was), S.lay.at.get(to));
             say(S.lay.nodes.length ? '' : 'The topology has no devices yet. Run an LLDP check first.');
             paint(); legend(); panel();
             if (!keepView) { fit(); Object.assign(cam, { t: goal.t.slice(), dist: goal.dist * 1.25, az: goal.az - .5, el: goal.el }); }
@@ -896,6 +1074,23 @@ void main() {
                 if (S.data) return;                 // keep the drawing that is on screen
                 say('Topology data could not be loaded (' + String(error.message || error).slice(0, 80) + '). Trying again every minute.');
             }
+        };
+
+        // What the analyses say about the devices: the documents Topology v2
+        // reads, each of which may be missing. One that could not be read
+        // this time keeps its last reading.
+        const loadDetails = async () => {
+            const keys = Object.keys(D.SOURCES);
+            const docs = await Promise.all(keys.map(async (key) => {
+                try {
+                    const res = await fetch(D.SOURCES[key], { credentials: 'same-origin', cache: 'no-cache' });
+                    return res.ok ? await res.json() : null;
+                } catch (error) { return null; }
+            }));
+            keys.forEach((key, i) => { if (docs[i] && typeof docs[i] === 'object') S.sources[key] = docs[i]; });
+            if (Object.keys(S.sources).length) { S.details = D.index(S.sources); S.detailsState = 'ready'; }
+            else S.detailsState = 'none';
+            if (S.sel && S.sel.type === 'node') panel();
         };
 
         // ---------- events ----------
@@ -957,7 +1152,13 @@ void main() {
             drag = null;
             canvas.classList.remove('dragging');
             if (event.type === 'pointercancel') return;
-            if (!moved) { setView(); select(pickAt(p[0], p[1]), false); }
+            if (!moved) {
+                setView();
+                const hit = pickAt(p[0], p[1]), first = S.sel && S.sel.type !== 'edge' ? S.sel.i : -1;
+                // Shift+click on a second device: the paths from the one selected to it.
+                if (event.shiftKey && hit && hit.type === 'node' && first >= 0 && first !== hit.i) select(trace(first, hit.i), true);
+                else select(hit, false);
+            }
             wantPick = true;
         };
         canvas.addEventListener('pointerup', release);
@@ -967,8 +1168,7 @@ void main() {
             const p = at(event);
             setView();
             const hit = pickAt(p[0], p[1]);
-            if (hit && hit.type === 'node') select(hit, true);
-            else if (hit) { const e = S.lay.edges[hit.i], a = S.lay.nodes[e.a], b = S.lay.nodes[e.b]; goal.t = [(a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2]; goal.dist = clamp(Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) * 1.6, 4, Math.max(4, fitDist)); select(hit, false); }
+            if (hit) select(hit, true);
         });
         canvas.addEventListener('wheel', (event) => {
             event.preventDefault();
@@ -1012,10 +1212,14 @@ void main() {
             if (event.target === search || event.metaKey || event.ctrlKey || event.altKey) return;
             if (event.key === 'Escape') { S.filter = null; select(null, false); }
             else if (event.key === 'f' || event.key === 'F') fit(true);
+            else if (event.key === 'n' || event.key === 'N') tour(event.shiftKey ? -1 : 1);
+            else if (event.key === 'p' || event.key === 'P') tour(-1);
             else if (event.key === '/') { event.preventDefault(); search.focus(); }
         });
         $('panel-close').addEventListener('click', () => select(null, false));
         $('btn-fit').addEventListener('click', () => fit(false));
+        $('btn-prev').addEventListener('click', () => tour(-1));
+        $('btn-next').addEventListener('click', () => tour(1));
         $('btn-top').addEventListener('click', () => { goal.el = 1.56; fit(true); });
         $('btn-full').addEventListener('click', () => {
             if (document.fullscreenElement) document.exitFullscreen();
@@ -1041,6 +1245,13 @@ void main() {
             get ready() { return !!S.lay; },
             get fabric() { return S.lay ? { switches: S.lay.nodes.filter((n) => !n.endpoint).length, devices: S.lay.nodes.length, links: S.lay.edges.length, example: !!S.example } : null; },
             select: (name, fly) => selectName(name, fly !== false),
+            get stops() { return S.stops.map((stop) => ({ type: stop.type, at: S.lay.nodes[stop.at].name, state: stop.state, links: stop.edges.length, unreachable: stop.unreachable })); },
+            tour: (step) => { tour(step || 1); return S.stopAt; },
+            path: (from, to) => {
+                if (!S.lay || !S.lay.at.has(from) || !S.lay.at.has(to) || from === to) return null;
+                select(trace(S.lay.at.get(from), S.lay.at.get(to)), true);
+                return S.sel.trace ? { hops: S.sel.trace.hops, paths: S.sel.trace.count, devices: S.sel.trace.nodes.size } : null;
+            },
             look: (az, elevation, dist) => { goal.az = az; goal.el = elevation; if (dist) goal.dist = dist; settle(); dirty = true; },
             where: (name) => { setView(); const n = S.lay.nodes[S.lay.at.get(name)]; return n ? project(n.x, n.y, n.z) : null; },
             // Draws a frame at once, with the camera where it was sent.
@@ -1061,10 +1272,12 @@ void main() {
             if (signedIn) {
                 await load();
                 setInterval(load, REFRESH_MS);
+                loadDetails();
+                setInterval(loadDetails, DETAILS_MS);
                 return;
             }
             S.example = 'Example fabric';
-            S.data = V.example(demo === 'big' ? 'big' : 'small');
+            S.data = V.example(demo === 'big' || demo === 'networks' ? demo : 'small');
             rebuild(false);
         })();
     })();

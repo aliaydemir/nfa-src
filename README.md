@@ -1458,17 +1458,42 @@ it opens the same in a browser, an office document or a drawing program; the
 PNG is drawn at twice the size for sharp text, less for a very large fabric.
 
 **Topology v3** (the third page under Topology, a preview) draws what
-Topology v2 draws, in space: a fabric is a dome of rings, one ring per layer,
+Topology v2 draws, in space: a network is a dome of rings, one ring per layer,
 every pod in its own sector, and endpoints stand in a rack under their
-switch. The devices, the link states and the grouping are those of Topology
-v2; only where a device stands is different. Drag turns the view, right-drag
-or Shift+drag moves it, the wheel zooms to the pointer, and **Fit** (`F`) and
-**Top** bring the whole fabric back. **Find device** (`/`) flies to a device
-by name; a click on a device lists its neighbours with every cable and its
-state, a click on a link its cables. **EndPoint** and **Problems Only** work
-as in Topology v2. It has no analysis panel, no path between two devices and
-no export yet; those are in Topology v2. The page needs WebGL2 and offers
-Topology v2 to a browser without it.
+switch. The devices and the link states are those of Topology v2; where a
+device stands is different, and so is one rule of grouping: networks whose
+layers are numbered apart (a management network above a frontend, two backend
+planes) are a dome each, even where the servers they share or a border ties
+them into one fabric. A layer of few switches stands high on its dome, so a
+wide, thinly cabled network is a tent rather than a plate. Domes that would
+carry the same name are named by what their own switches start with (`be 1`,
+`be 2`, `fe`), and the names written on the drawing leave out the start
+nearly every device shares; the tooltip and the panel give the full name.
+
+Drag turns the view, right-drag or Shift+drag moves it, the wheel zooms to
+the pointer, and **Fit** (`F`) and **Top** bring the whole fabric back.
+**Find device** (`/`) flies to a device by name. A click on a device lists
+its neighbours with every cable and its state and, as in Topology v2, what
+the analyses say about it: the verdict, the findings with a link to each
+analysis page, role, rack / unit, uptime and routing. A click on a link lists
+its cables. **Shift+click** on a second device traces every shortest path
+from the selected one to it over links that are not missing, hop by hop; a
+server or a host starts or ends a path and is never in between.
+
+The arrows beside the problem count (`N` and `P`) fly from one problem to the
+next, worst first: a device that could not be reached, a link that is missing
+or unexpected, a link between two switches that says nothing over LLDP. A
+device with several such links is one stop, and every stop carries a light
+that is seen from the far side of the fabric. An endpoint that never speaks
+LLDP keeps the No LLDP colour and count but is not a problem. **EndPoint**
+works as in Topology v2; **Problems Only** hides every link that is not a
+problem. The links of servers that several networks share are drawn as a
+haze between the domes until the server or its switch is selected.
+
+Bonds, the red dot for a critical finding, the `EVPN-MH` / `MLAG` brackets
+and export are in Topology v2 only. The page needs WebGL2 and offers Topology
+v2 to a browser without it. `?demo`, `?demo=big` and `?demo=networks` draw
+made-up fabrics without reading anything.
 
 ### devices.yaml format
 

@@ -291,6 +291,21 @@ def safe_log10_ber(ber: float | None, floor: float = 1e-15) -> float:
     return math.log10(max(ber, floor))
 
 
+def ber_was_measured(ber: float | None, floor: float = 1e-15) -> bool:
+    """Whether a BER reading is an error ratio a switch measured.
+
+    A reading of zero, or of the 15E-255 a switch prints for it, says that no
+    errors were counted since the link came up or its counters were cleared.
+    How far under the next reading the BER was, it does not say: read as
+    10^-15 it turns the reading after it into a climb of eight decades. On a
+    fabric with real transceivers a port read zero once and then 2e-7 five
+    times and 9e-8 three times; its BER had fallen all day, "climbed 6.95
+    decades a day" and made the port a critical finding. Such a reading is
+    no point of a trend.
+    """
+    return ber is not None and math.isfinite(ber) and ber > floor
+
+
 def linear_slope(timestamps: Sequence[float], values: Sequence[float], *, unit_seconds: float = 86400.0) -> float:
     """Ordinary least-squares slope expressed in value-change per ``unit_seconds``."""
     pairs = [
@@ -462,6 +477,7 @@ def windowed_slopes(
     min_scatter: float = 0.0,
     reading_step: Callable[[float], float] | None = None,
     hold_one_out: bool = False,
+    one_move_is_no_slope: bool = False,
 ) -> tuple[float, float, float, float]:
     """Return ``(short_slope, medium_slope, long_slope, acceleration)``.
 
@@ -485,6 +501,14 @@ def windowed_slopes(
     With ``hold_one_out`` a slope of a window is ``0.0`` unless it stands, by
     all of the above and with the same sign, on every set of the window's
     samples that leaves one of them out: one reading does not make a trend.
+
+    With ``one_move_is_no_slope`` a slope of a window is ``0.0`` when its
+    readings sit on two levels: those before one of them and those from it
+    on each spread by no more than twice the scatter of a reading
+    (``min_scatter``, or ``scatter_fraction`` of their median when that is
+    more), and the two levels tell the readings at least as well as the line
+    does. The level moved once and has held since: nothing is on its way
+    anywhere.
 
     The acceleration is held to none of these.
     """
@@ -531,6 +555,29 @@ def windowed_slopes(
                 return 0.0
         return slope
 
+    def _moved_once(sub: Sequence[tuple[float, float]]) -> bool:
+        """Whether these samples are two levels rather than a line."""
+        count = len(sub)
+        if count < 3:
+            return False
+        readings = [p[1] for p in sub]
+        spread = 2.0 * max(min_scatter, scatter_fraction * abs(statistics.median(readings)))
+        xs = [(p[0] - sub[0][0]) / unit_seconds for p in sub]
+        slope = linear_slope([p[0] for p in sub], readings, unit_seconds=unit_seconds)
+        mx = sum(xs) / count
+        my = sum(readings) / count
+        off_the_line = sum((y - my - slope * (x - mx)) ** 2 for x, y in zip(xs, readings))
+        for cut in range(1, count):
+            before, after = readings[:cut], readings[cut:]
+            if max(before) - min(before) > spread or max(after) - min(after) > spread:
+                continue
+            level_before = sum(before) / len(before)
+            level_after = sum(after) / len(after)
+            off_the_levels = sum((y - level_before) ** 2 for y in before) + sum((y - level_after) ** 2 for y in after)
+            if off_the_levels <= off_the_line + 1e-12:
+                return True
+        return False
+
     def _slice_slope(window_sec: float, min_pts: int = 2) -> float:
         sub = [p for p in pairs if t_end - p[0] <= window_sec]
         if len(sub) < min_pts or not _spans_enough(sub):
@@ -538,6 +585,11 @@ def windowed_slopes(
             if len(sub) < min_pts:
                 sub = pairs[-min(len(pairs), max(min_pts, 3)) :]
         slope = _judged_slope(sub)
+        if one_move_is_no_slope and slope != 0.0 and _moved_once(sub):
+            # A receiver that read 3.93 dBm five times and 2.52 dBm in the
+            # three collections after, the last of them eight hours on, was
+            # "sloping down 3.07 dB a day": one move, told as a line.
+            return 0.0
         if hold_one_out and slope != 0.0:
             # A receiver that read 1.3 dB high once and then its usual level
             # again had "fallen" 14 dB a day: three readings in the window,
@@ -2116,9 +2168,10 @@ class FeatureExtractor:
             bias_pts = [(s.timestamp, s.bias_current_ma) for s in lit if s.bias_current_ma is not None]
             temp_pts = [(s.timestamp, s.temperature_c) for s in series if s.temperature_c is not None]
             ber_pts = [
-                (s.timestamp, safe_log10_ber(s.raw_ber if s.raw_ber is not None else s.effective_ber))
+                (s.timestamp, safe_log10_ber(reading))
                 for s in lit
-                if s.raw_ber is not None or s.effective_ber is not None
+                for reading in (s.raw_ber if s.raw_ber is not None else s.effective_ber,)
+                if ber_was_measured(reading)
             ]
 
             rx_short, rx_med, rx_long, rx_accel = windowed_slopes(
@@ -2128,6 +2181,7 @@ class FeatureExtractor:
                 min_standard_errors=RX_SLOPE_MIN_STANDARD_ERRORS,
                 min_scatter=RX_READING_MIN_SCATTER_DB,
                 hold_one_out=True,
+                one_move_is_no_slope=True,
             )
             rx_slope_24h = rx_med if abs(rx_med) >= abs(rx_short) * 0.5 else rx_short
 

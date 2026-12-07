@@ -47,11 +47,11 @@ def at(hours_ago):
     return NOW - hours_ago * HOUR
 
 
-def rx_slopes(samples, *, hold_one_out=True):
+def rx_slopes(samples, *, hold_one_out=True, one_move_is_no_slope=False):
     return windowed_slopes(
         [at(age) for age, _ in samples], [value for _, value in samples],
         min_standard_errors=RX_SLOPE_MIN_STANDARD_ERRORS, min_scatter=RX_READING_MIN_SCATTER_DB,
-        hold_one_out=hold_one_out)[:3]
+        hold_one_out=hold_one_out, one_move_is_no_slope=one_move_is_no_slope)[:3]
 
 
 def every(hours, values):
@@ -77,7 +77,11 @@ class OneReadingTests(unittest.TestCase):
             self.assertAlmostEqual(held, -4.0, places=6)
             self.assertEqual(held, plain)
 
-    def test_a_drop_that_stays_is_a_fall_over_the_day(self):
+    def test_a_drop_that_stays_stands_without_any_one_reading(self):
+        # Leaving a reading out does not tell a level that moved once from a
+        # fall: a line through the two levels stands on any seven of the
+        # eight. That it is no fall is the one-move rule, which the RX slope
+        # asks for as well (test_predictive_zero_ber_and_one_move_are_no_trend).
         step = every(3.0, (1.80, 1.81, 1.79, 1.80, 0.42, 0.40, 0.41, 0.40))
         short, medium, long_ = rx_slopes(step)
         self.assertAlmostEqual(medium, -2.13, delta=0.05)
@@ -85,8 +89,9 @@ class OneReadingTests(unittest.TestCase):
         # The readings of the last six hours are level: nothing fell in them.
         self.assertEqual(short, 0.0)
         self.assertEqual(rx_slopes(step, hold_one_out=False), (short, medium, long_))
+        self.assertEqual(rx_slopes(step, one_move_is_no_slope=True), (0.0, 0.0, 0.0))
 
-    def test_a_drop_seen_three_times_on_each_side_waits_for_one_more_reading(self):
+    def test_a_drop_seen_three_times_on_each_side_does_not_stand_without_one_of_them(self):
         # Without one of the readings beside the drop the line no longer
         # clears its own scatter by three standard errors.
         step = every(4.0, (1.80, 1.81, 1.79, 0.42, 0.40, 0.41))

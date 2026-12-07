@@ -286,9 +286,17 @@ class InterfaceLogCollectionTests(unittest.TestCase):
              "COMMAND=/sbin/ethtool --json -S swp1")
 
     def collect(self, kernel, daemons, status=0):
+        # The helpers of the log section that read the journal newest first;
+        # in monitor.sh they stand inside a single-quoted remote script.
+        monitor = (SCRIPT_DIR / "monitor.sh").read_text(encoding="utf-8")
+        start = monitor.index('        _nfa_log_noise=')
+        helpers = monitor[start:monitor.index('        # FRR Routing Logs', start)]
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
         script = "\n".join((
             '_nfa_run_bounded() { "$@"; }', 'sudo() { "$@"; }',
             '_nfa_log_status() { echo "STATUS:$1:$2"; }',
+            '_nfa_snapshot_dir=%s' % scratch.name, helpers.replace("'\\''", "'"),
             'journalctl() { case " $* " in *" -k "*) printf "%s\\n" "$KERNEL"; return "$KERNEL_RC";; '
             '*) printf "%s\\n" "$DAEMONS"; return "$DAEMON_RC";; esac; }',
             interface_log_block()))

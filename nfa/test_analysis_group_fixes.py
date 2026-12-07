@@ -170,7 +170,8 @@ class CollectorTests(unittest.TestCase):
         start = MONITOR.index('echo "JOURNALCTL_WARNING_LOGS:"')
         block = MONITOR[start:MONITOR.index("_nfa_log_status JOURNAL_WARNING ERROR", start)]
         self.assertIn("--priority=4..4 --no-pager --quiet", block)
-        self.assertIn('if [ "$_source_output" = "-- No entries --" ]; then _source_status=0; fi', block)
+        # An empty window is not a collection error.
+        self.assertIn("_nfa_log_none_is_ok", block)
         self.assertIn('echo "No warning journal logs"', block)
 
 

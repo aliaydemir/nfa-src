@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""Every section of the log sample holds the newest lines of its window.
+
+Seen on a fabric of 572 switches. The sections asked the journal for a
+window and a number of lines:
+
+    journalctl -u frr --since="2 hours ago" --lines=200
+
+The systemd of those switches answers that with the first 200 lines of the
+window, not the last. A backend leaf and its spine had a BGP session that
+failed to come up once a second: all 200 lines of their routing section were
+from two hours before the collection, and the warning section of 27 switches
+ended two and a half hours before it. Only the two sections of error
+priorities, which were already read newest first, showed what a switch had
+just written.
+
+Every journal read of the log section goes newest first now. A read that
+only turned round would have filled a section with the trail this
+collection leaves on the switch (a sudo line for every port it reads, the
+lines nvued writes for every nv show), so what a section does not show is
+passed over before its lines are counted.
+"""
+
+from __future__ import annotations
+
+import atexit
+import functools
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+
+import test_audit_col_inventory as collector  # noqa: E402  (remote script harness)
+from test_log_sample_keeps_room_for_real_lines import section  # noqa: E402
+
+MONITOR = (SCRIPT_DIR / "monitor.sh").read_text(encoding="utf-8")
+
+# journalctl as the systemd of those switches answers: the journal is a file
+# of "<unit>\t<priority>\t<line>", oldest first. With --lines and no
+# --reverse it gives the FIRST lines of the window; with --reverse the
+# newest ones, newest first. --grep exits 1 when nothing matched.
+JOURNAL_STAND_IN = r"""#!/bin/sh
+case " $* " in
+    *" journalctl "*) ;;
+    *" systemctl is-active "*) exit 0 ;;
+    *) exec "$NFA_HARNESS_TIMEOUT" "$@" ;;
+esac
+unit="" kernel="" low="" high="" pattern="" lines="" reverse="" tags="" quiet="" previous=""
+seen=""
+for value do
+    # timeout has a -k of its own: only what follows journalctl is its own.
+    if [ "$value" = journalctl ]; then seen=yes; previous=""; continue; fi
+    [ -n "$seen" ] || continue
+    case "$previous" in
+        -u) unit=$value ;;
+        -t) tags=yes ;;
+    esac
+    case "$value" in
+        --priority=*) low=${value#--priority=}; high=${low##*..}; low=${low%%..*} ;;
+        --grep=*) pattern=${value#--grep=} ;;
+        --lines=*) lines=${value#--lines=} ;;
+        --reverse) reverse=reverse ;;
+        --quiet) quiet=quiet ;;
+        -k) kernel=kernel ;;
+    esac
+    previous=$value
+done
+printf '%s %s %s\n' "${unit:-${kernel:-${tags:+auth}}}${low:+priority $low..$high}" \
+    "${lines:-all}" "${reverse:-forward}" >> "$NFA_JOURNAL_CALLS"
+[ -z "$NFA_JOURNAL_FAIL" ] || exit "$NFA_JOURNAL_FAIL"
+[ -z "$tags" ] || exit 1
+case "$pattern" in *[A-Z]*) fold="" ;; *) fold=-i ;; esac
+found=$(awk -F '\t' -v unit="$unit" -v kernel="$kernel" -v low="$low" -v high="$high" '
+        unit != "" && $1 != unit ".service" { next }
+        kernel != "" && $1 != "kernel" { next }
+        low != "" && ($2 + 0 < low + 0 || $2 + 0 > high + 0) { next }
+        { print $3 }' "$NFA_JOURNAL" |
+    if [ -n "$pattern" ]; then grep $fold -E "$pattern"; else cat; fi |
+    if [ -n "$reverse" ]; then
+        awk '{ line[NR] = $0 } END { for (i = NR; i >= 1; i--) print line[i] }'
+    else
+        cat
+    fi | head -n "${lines:-1000000}")
+if [ -n "$found" ]; then
+    printf '%s\n' "$found"
+    exit 0
+fi
+[ -n "$quiet" ] || echo "-- No entries --"
+[ -z "$pattern" ] || exit 1
+exit 0
+"""
+
+
+@functools.lru_cache(maxsize=None)
+def stand_in_bin():
+    temporary = tempfile.TemporaryDirectory()
+    atexit.register(temporary.cleanup)
+    root = Path(temporary.name)
+    (root / "timeout").write_text(JOURNAL_STAND_IN, encoding="utf-8")
+    (root / "timeout").chmod(0o755)
+    return root
+
+
+def collect(test, journal, fail=""):
+    """The log section of the collector over this journal: (lines, how the
+    journal was asked: "<what> <--lines> <reverse|forward>" per read)."""
+    temporary = tempfile.TemporaryDirectory()
+    test.addCleanup(temporary.cleanup)
+    root = Path(temporary.name)
+    (root / "journal").write_text("".join("%s\t%d\t%s\n" % row for row in journal),
+                                  encoding="utf-8")
+    (root / "calls").write_text("", encoding="utf-8")
+    (root / "clock").write_text("1000\n", encoding="utf-8")
+    (root / "ip-link.txt").write_text(collector.ip_link_sample(["swp1"]), encoding="utf-8")
+    (root / "dom").mkdir()
+    (root / "ethtool.calls").write_text("", encoding="utf-8")
+    harness = collector.stand_in_bin()
+    ran = subprocess.run(
+        ["/bin/sh"], input=collector.remote_script("logs"),
+        env={"PATH": os.pathsep.join((str(stand_in_bin()), str(harness), "/usr/bin:/bin")),
+             "NFA_HARNESS_TIMEOUT": str(harness / "timeout"),
+             "NFA_JOURNAL": str(root / "journal"), "NFA_JOURNAL_CALLS": str(root / "calls"),
+             "NFA_CLOCK": str(root / "clock"), "NFA_IP_LINK": str(root / "ip-link.txt"),
+             "NFA_DOM": str(root / "dom"), "NFA_ETHTOOL_CALLS": str(root / "ethtool.calls"),
+             "NFA_SNAPSHOT_BLOCKED": "", "NFA_JOURNAL_FAIL": fail},
+        check=False, capture_output=True, text=True, timeout=120)
+    test.assertEqual(ran.returncode, 0, ran.stderr[-600:])
+    out = ran.stdout
+    block = out[out.index("===LOG_DATA_START==="):out.index("===LOG_DATA_END===")]
+    return block.splitlines(), (root / "calls").read_text(encoding="utf-8").splitlines()
+
+
+def stamp(index):
+    return "Dec 07 %02d:%02d:%02d" % (11 + index // 3600, index // 60 % 60, index % 60)
+
+
+def bgp(index):
+    return ("frr.service", 3, "%s leaf01 bgpd[3100]: [NQGZV] bgp_connect_success: "
+            "bgp_getsockname(): failed for peer fd00::1, fd %d" % (stamp(index), index))
+
+
+def sudo_trail(index, priority=5):
+    return ("session-12.scope", priority,
+            "%s leaf01 sudo[%d]:  cumulus : TTY=unknown ; PWD=/home/cumulus ; USER=root ; "
+            "COMMAND=/usr/sbin/ethtool -m swp%d" % (stamp(index), 7000 + index, index % 64 + 1))
+
+
+def numbers(lines, marker):
+    return [int(line.rsplit(" ", 1)[-1]) for line in lines if marker in line]
+
+
+class NewestLinesTests(unittest.TestCase):
+    def test_the_routing_section_holds_what_the_switch_wrote_last(self):
+        lines, _asked = collect(self, [bgp(index) for index in range(7200)])
+        got = numbers(section(lines, "FRR_ROUTING_LOGS"), "bgp_connect_success")
+        # The last 200 of two hours, oldest first; the first 200 were shown before.
+        self.assertEqual(got, list(range(7000, 7200)))
+        self.assertIn("__NFA_LOG_SOURCE_STATUS__:FRR:OK", lines)
+
+    def test_each_daemon_section_holds_its_newest_lines(self):
+        cases = (("switchd", "SWITCHD_LOGS", "switchd[900]: port swp%d link down event %d"),
+                 ("mstpd", "MSTPD_STP_LOGS", "mstpd[700]: port swp%d state change %d"),
+                 ("clagd", "CLAGD_MLAG_LOGS", "clagd[800]: PEER bond%d backup check %d"),
+                 ("nvued", "NVUE_CONFIG_LOGS", "nvued[600]: config apply of swp%d revision %d"))
+        journal = []
+        for index in range(120):
+            for unit, _name, text in cases:
+                journal.append((unit + ".service", 6,
+                                "%s leaf01 %s" % (stamp(index), text % (index % 8, index))))
+        lines, _asked = collect(self, journal)
+        for _unit, name, text in cases:
+            with self.subTest(section=name):
+                got = numbers(section(lines, name), text.split("[")[0] + "[")
+                self.assertEqual(got, list(range(70, 120)))
+
+    def test_what_a_section_does_not_show_does_not_use_up_its_room(self):
+        # A commit an hour ago, then what nvued writes for the nv show calls
+        # of this collection: 400 lines the section never showed.
+        journal = [("nvued.service", 6,
+                    "%s leaf01 nvued[600]: config commit of revision 41" % stamp(0))]
+        journal += [("nvued.service", 6,
+                     "%s leaf01 nvued[600]: GET /nvue_v1/interface/swp%d/qos/counters %d"
+                     % (stamp(3600 + index), index % 64 + 1, index)) for index in range(400)]
+        lines, _asked = collect(self, journal)
+        self.assertEqual(section(lines, "NVUE_CONFIG_LOGS"), [
+            "__NFA_LOG_SOURCE_STATUS__:NVUE:OK",
+            "%s leaf01 nvued[600]: config commit of revision 41" % stamp(0)])
+
+    def test_the_trail_of_the_collection_does_not_fill_the_interface_section(self):
+        kernel = ("kernel", 6, "%s leaf01 kernel: swp7: Link is Down" % stamp(10))
+        daemon = ("switchd.service", 5,
+                  "%s leaf01 switchd[900]: swp7 carrier down, port disabled" % stamp(11))
+        journal = [kernel, daemon] + [sudo_trail(3600 + index) for index in range(400)]
+        lines, _asked = collect(self, journal)
+        got = section(lines, "NETWORK_INTERFACE_LOGS")
+        self.assertIn("__NFA_LOG_SOURCE_STATUS__:NETWORK_INTERFACE:OK", got)
+        self.assertIn(kernel[2], got)
+        self.assertIn(daemon[2], got)
+        self.assertFalse([line for line in got if "COMMAND=" in line])
+
+    def test_the_interface_section_holds_the_newest_changes(self):
+        journal = [("kernel", 6, "%s leaf01 kernel: swp3: Link is Down %d" % (stamp(index), index))
+                   for index in range(100)]
+        lines, _asked = collect(self, journal)
+        got = numbers(section(lines, "NETWORK_INTERFACE_LOGS"), "Link is Down")
+        self.assertEqual(got, list(range(60, 100)))
+
+    def test_the_warning_section_holds_the_newest_warnings(self):
+        journal = []
+        for index in range(200):
+            journal.append(("frr.service", 4,
+                            "%s leaf01 zebra[3000]: stale route warning %d" % (stamp(index), index)))
+            journal.append(sudo_trail(index, priority=4))
+        lines, _asked = collect(self, journal)
+        got = section(lines, "JOURNALCTL_WARNING_LOGS")
+        self.assertEqual(numbers(got, "stale route warning"), list(range(140, 200)))
+        self.assertFalse([line for line in got if "COMMAND=" in line])
+
+    def test_every_read_goes_backwards_from_the_newest_line(self):
+        _lines, asked = collect(self, [bgp(1)])
+        self.assertEqual(len(asked), 11)
+        self.assertEqual([call for call in asked if not call.endswith(" reverse")], [])
+        self.assertEqual([call for call in asked if " 200000 " not in call], ["auth 300 reverse"])
+
+    def test_no_journal_read_counts_from_the_start_of_its_window(self):
+        start = MONITOR.index('echo "=== COMPREHENSIVE SYSTEM LOGS ==="')
+        block = MONITOR[start:MONITOR.index('echo "===LOG_DATA_END==="', start)]
+        reads = [line for line in block.splitlines()
+                 if "sudo journalctl" in line and not line.lstrip().startswith("#")]
+        self.assertEqual(len(reads), 11)
+        self.assertEqual([line.strip()[:60] for line in reads if "--reverse" not in line], [])
+
+
+class StatusTests(unittest.TestCase):
+    SECTIONS = {"FRR": "No recent FRR routing issues", "SWITCHD": "No recent switchd issues",
+                "NVUE": "No recent NVUE config issues", "MSTPD": "No recent STP issues",
+                "CLAGD": "No recent MLAG issues", "JOURNAL_WARNING": "No warning journal logs",
+                "NETWORK_INTERFACE": "No interface state changes"}
+
+    def test_a_quiet_switch_is_a_clean_read(self):
+        lines, _asked = collect(self, [("cron.service", 6, "%s leaf01 cron[1]: tick" % stamp(1))])
+        for name, nothing in self.SECTIONS.items():
+            with self.subTest(source=name):
+                self.assertIn("__NFA_LOG_SOURCE_STATUS__:%s:OK" % name, lines)
+                self.assertIn(nothing, lines)
+        for name in ("FRR_ROUTING_LOGS", "SWITCHD_LOGS", "NVUE_CONFIG_LOGS", "MSTPD_STP_LOGS",
+                     "CLAGD_MLAG_LOGS", "JOURNALCTL_WARNING_LOGS", "NETWORK_INTERFACE_LOGS"):
+            with self.subTest(section=name):
+                self.assertFalse([line for line in section(lines, name) if "No entries" in line])
+
+    def test_a_read_that_ran_out_of_time_is_a_failed_source(self):
+        # timeout exits 124. Nothing came back, and nothing is no clean read:
+        # the interface section used to say OK here.
+        lines, _asked = collect(self, [bgp(1)], fail="124")
+        for name, nothing in self.SECTIONS.items():
+            with self.subTest(source=name):
+                self.assertIn("__NFA_LOG_SOURCE_STATUS__:%s:ERROR" % name, lines)
+                self.assertNotIn(nothing, lines)
+
+
+if __name__ == "__main__":
+    unittest.main()

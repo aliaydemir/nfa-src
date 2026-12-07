@@ -4432,12 +4432,23 @@ EOF
         # are not such lines are the ones kept, however many came between.
         _nfa_log_noise="BULK_COUNTER: .*(Parallel port counter sessions cannot have any port overlap|failed to select port session [(]Resource is in use[)])"
         _nfa_log_read=200000
-        # stdin: journal lines, newest first. Prints the newest $1 lines that
-        # are not such lines, oldest first, and with a second argument the
-        # count of the lines it passed over.
+        # The other sections asked the journal for a window and a number of
+        # lines. The systemd of these switches answers that with the first
+        # lines of the window, not the last: on a switch that wrote a BGP
+        # line a second, all 200 lines of the routing section were two hours
+        # old. Every section is read newest first now, and what a section
+        # leaves out is passed over before its lines are counted, so the
+        # trail this collection leaves (sudo, nv show) cannot fill it.
+        _nfa_log_trail="(journalctl|monitor[.]sh|-- No entries --| sudo([[][0-9]+[]])?: )"
+        # stdin: journal lines, newest first. Prints, oldest first, the newest
+        # $1 lines that are not such lines, match $3 when it is given and do
+        # not match $4 when it is given; with a second argument also the count
+        # of the port-counter lines it passed over.
         _nfa_log_newest() {
-            awk -v keep="$1" -v count="$2" -v noise="$_nfa_log_noise" '\''
+            awk -v keep="$1" -v count="$2" -v noise="$_nfa_log_noise" -v want="$3" -v skip="$4" '\''
                 $0 ~ noise { left++; next }
+                want != "" && $0 !~ want { next }
+                skip != "" && $0 ~ skip { next }
                 kept < keep { line[++kept] = $0 }
                 END {
                     for (i = kept; i >= 1; i--) print line[i]
@@ -4447,20 +4458,24 @@ EOF
         # Runs the journal read given as arguments into _nfa_log_newest and
         # leaves the status of the read, not of the pipe, in _source_status.
         _nfa_log_read_newest() {
-            _nfa_log_keep=$1 _nfa_log_count=$2
-            shift 2
-            _nfa_log_kept=$( { _nfa_run_bounded "$@" 2>/dev/null; echo $? > "$_nfa_snapshot_dir/log.status"; } | _nfa_log_newest "$_nfa_log_keep" "$_nfa_log_count")
+            _nfa_log_keep=$1 _nfa_log_count=$2 _nfa_log_want=$3 _nfa_log_skip=$4
+            shift 4
+            _nfa_log_kept=$( { _nfa_run_bounded "$@" 2>/dev/null; echo $? > "$_nfa_snapshot_dir/log.status"; } | _nfa_log_newest "$_nfa_log_keep" "$_nfa_log_count" "$_nfa_log_want" "$_nfa_log_skip")
             _source_status=$(cat "$_nfa_snapshot_dir/log.status" 2>/dev/null || echo 1)
+        }
+        # journalctl exits 1 when --grep matched nothing or the window is
+        # empty. A read that ran out of time exits otherwise and stays failed.
+        _nfa_log_none_is_ok() {
+            if [ "$_source_status" -eq 1 ] && [ -z "$_nfa_log_kept" ]; then _source_status=0; fi
         }
 
         # FRR Routing Logs
         echo "FRR_ROUTING_LOGS:"
         if _nfa_run_bounded systemctl is-active --quiet frr 2>/dev/null; then
-            _source_output=$(_nfa_run_bounded sudo journalctl -u frr --since="2 hours ago" --no-pager --lines=200 2>/dev/null)
-            _source_status=$?
+            _nfa_log_read_newest 200 "" "(ERROR|WARN|CRIT|FAIL|DOWN|BGP|neighbor|peer)" "" sudo journalctl -u frr --since="2 hours ago" --no-pager --reverse --lines="$_nfa_log_read"
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status FRR OK
-                printf "%s\n" "$_source_output" | grep -E "(ERROR|WARN|CRIT|FAIL|DOWN|BGP|neighbor|peer)" || echo "No recent FRR routing issues"
+                printf "%s\n" "$_nfa_log_kept" | grep . || echo "No recent FRR routing issues"
             else
                 _nfa_log_status FRR ERROR
             fi
@@ -4481,11 +4496,10 @@ EOF
         # Switch daemon logs
         echo "SWITCHD_LOGS:"
         if _nfa_run_bounded systemctl is-active --quiet switchd 2>/dev/null; then
-            _source_output=$(_nfa_run_bounded sudo journalctl -u switchd --since="2 hours ago" --no-pager --lines=50 2>/dev/null)
-            _source_status=$?
+            _nfa_log_read_newest 50 "" "(ERROR|WARN|CRIT|FAIL|EXCEPT|port|link|vlan)" "" sudo journalctl -u switchd --since="2 hours ago" --no-pager --reverse --lines="$_nfa_log_read"
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status SWITCHD OK
-                printf "%s\n" "$_source_output" | grep -E "(ERROR|WARN|CRIT|FAIL|EXCEPT|port|link|vlan)" || echo "No recent switchd issues"
+                printf "%s\n" "$_nfa_log_kept" | grep . || echo "No recent switchd issues"
             else
                 _nfa_log_status SWITCHD ERROR
             fi
@@ -4506,11 +4520,10 @@ EOF
         # NVUE configuration logs
         echo "NVUE_CONFIG_LOGS:"
         if _nfa_run_bounded systemctl is-active --quiet nvued 2>/dev/null; then
-            _source_output=$(_nfa_run_bounded sudo journalctl -u nvued --since="2 hours ago" --no-pager --lines=50 2>/dev/null)
-            _source_status=$?
+            _nfa_log_read_newest 50 "" "(ERROR|WARN|FAIL|EXCEPT|config|commit|rollback)" "" sudo journalctl -u nvued --since="2 hours ago" --no-pager --reverse --lines="$_nfa_log_read"
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status NVUE OK
-                printf "%s\n" "$_source_output" | grep -E "(ERROR|WARN|FAIL|EXCEPT|config|commit|rollback)" || echo "No recent NVUE config issues"
+                printf "%s\n" "$_nfa_log_kept" | grep . || echo "No recent NVUE config issues"
             else
                 _nfa_log_status NVUE ERROR
             fi
@@ -4531,11 +4544,10 @@ EOF
         # Spanning Tree Protocol logs
         echo "MSTPD_STP_LOGS:"
         if _nfa_run_bounded systemctl is-active --quiet mstpd 2>/dev/null; then
-            _source_output=$(_nfa_run_bounded sudo journalctl -u mstpd --since="2 hours ago" --no-pager --lines=50 2>/dev/null)
-            _source_status=$?
+            _nfa_log_read_newest 50 "" "(ERROR|WARN|TOPOLOGY|CHANGE|port|state|bridge)" "" sudo journalctl -u mstpd --since="2 hours ago" --no-pager --reverse --lines="$_nfa_log_read"
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status MSTPD OK
-                printf "%s\n" "$_source_output" | grep -E "(ERROR|WARN|TOPOLOGY|CHANGE|port|state|bridge)" || echo "No recent STP issues"
+                printf "%s\n" "$_nfa_log_kept" | grep . || echo "No recent STP issues"
             else
                 _nfa_log_status MSTPD ERROR
             fi
@@ -4556,11 +4568,10 @@ EOF
         # MLAG coordination logs
         echo "CLAGD_MLAG_LOGS:"
         if _nfa_run_bounded systemctl is-active --quiet clagd 2>/dev/null; then
-            _source_output=$(_nfa_run_bounded sudo journalctl -u clagd --since="2 hours ago" --no-pager --lines=50 2>/dev/null)
-            _source_status=$?
+            _nfa_log_read_newest 50 "" "(ERROR|WARN|FAIL|CONFLICT|PEER|bond|backup|primary)" "" sudo journalctl -u clagd --since="2 hours ago" --no-pager --reverse --lines="$_nfa_log_read"
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status CLAGD OK
-                printf "%s\n" "$_source_output" | grep -E "(ERROR|WARN|FAIL|CONFLICT|PEER|bond|backup|primary)" || echo "No recent MLAG issues"
+                printf "%s\n" "$_nfa_log_kept" | grep . || echo "No recent MLAG issues"
             else
                 _nfa_log_status CLAGD ERROR
             fi
@@ -4617,7 +4628,7 @@ EOF
         echo "SYSTEM_CRITICAL_LOGS:"
         CRITICAL_LOGS=""
         if _nfa_run_bounded systemctl is-active --quiet systemd-journald 2>/dev/null; then
-            _nfa_log_read_newest 50 "" sudo journalctl --since="2 hours ago" --priority=0..3 --grep="ERROR|CRIT|ALERT|EMERG|FAIL|kernel|oom|segfault" --no-pager --reverse --lines="$_nfa_log_read"
+            _nfa_log_read_newest 50 "" "" "" sudo journalctl --since="2 hours ago" --priority=0..3 --grep="ERROR|CRIT|ALERT|EMERG|FAIL|kernel|oom|segfault" --no-pager --reverse --lines="$_nfa_log_read"
             CRITICAL_LOGS=$_nfa_log_kept
         elif [ -f "/var/log/syslog" ]; then
             _source_output=$(_nfa_run_bounded sudo cat /var/log/syslog 2>/dev/null)
@@ -4643,7 +4654,7 @@ EOF
 
         # High priority journalctl logs
         echo "JOURNALCTL_PRIORITY_LOGS:"
-        _nfa_log_read_newest 75 count sudo journalctl --since="3 hours ago" --priority=0..3 --no-pager --reverse --lines="$_nfa_log_read"
+        _nfa_log_read_newest 75 count "" "" sudo journalctl --since="3 hours ago" --priority=0..3 --no-pager --reverse --lines="$_nfa_log_read"
         if [ "$_source_status" -eq 0 ]; then
             _nfa_log_status JOURNAL_PRIORITY OK
             printf "%s\n" "$_nfa_log_kept" | grep "^__NFA_LOG_LEFT_OUT__:"
@@ -4656,12 +4667,11 @@ EOF
         # push an error out of the lines above. The trail of this collection
         # (sudo) is left out.
         echo "JOURNALCTL_WARNING_LOGS:"
-        _source_output=$(_nfa_run_bounded sudo journalctl --since="3 hours ago" --priority=4..4 --no-pager --quiet --lines=60 2>/dev/null)
-        _source_status=$?
-        if [ "$_source_output" = "-- No entries --" ]; then _source_status=0; fi
+        _nfa_log_read_newest 60 "" "" "$_nfa_log_trail" sudo journalctl --since="3 hours ago" --priority=4..4 --no-pager --quiet --reverse --lines="$_nfa_log_read"
+        _nfa_log_none_is_ok
         if [ "$_source_status" -eq 0 ]; then
             _nfa_log_status JOURNAL_WARNING OK
-            printf "%s\n" "$_source_output" | grep -v -E "(journalctl|monitor\.sh|-- No entries --| sudo(\[[0-9]+\])?: )" | grep . || echo "No warning journal logs"
+            printf "%s\n" "$_nfa_log_kept" | grep . || echo "No warning journal logs"
         else
             _nfa_log_status JOURNAL_WARNING ERROR
         fi
@@ -4683,17 +4693,14 @@ EOF
         # the newest lines and push real link events out.
         echo "NETWORK_INTERFACE_LOGS:"
         _nfa_interface_pattern="swp|bond|vlan|carrier|link.*up|link.*down|port.*up|port.*down"
-        _source_output=$(_nfa_run_bounded sudo journalctl -k --since="3 hours ago" --grep="$_nfa_interface_pattern" --no-pager --quiet --lines=40 2>/dev/null)
-        _source_status=$?
-        _source_daemons=$(_nfa_run_bounded sudo journalctl --since="3 hours ago" --priority=0..5 --grep="$_nfa_interface_pattern" --no-pager --quiet --lines=40 2>/dev/null)
-        _source_daemon_status=$?
-        # journalctl --grep exits 1 when nothing matched; with --quiet the
-        # output is then empty, without it the line below.
-        if [ -z "$_source_output" ] || [ "$_source_output" = "-- No entries --" ]; then _source_status=0; fi
-        if [ -z "$_source_daemons" ] || [ "$_source_daemons" = "-- No entries --" ]; then _source_daemon_status=0; fi
-        if [ "$_source_status" -eq 0 ] && [ "$_source_daemon_status" -eq 0 ]; then
+        _nfa_log_read_newest 40 "" "" "$_nfa_log_trail" sudo journalctl -k --since="3 hours ago" --grep="$_nfa_interface_pattern" --no-pager --quiet --reverse --lines="$_nfa_log_read"
+        _nfa_log_none_is_ok
+        _source_output=$_nfa_log_kept _source_kernel_status=$_source_status
+        _nfa_log_read_newest 40 "" "" "$_nfa_log_trail" sudo journalctl --since="3 hours ago" --priority=0..5 --grep="$_nfa_interface_pattern" --no-pager --quiet --reverse --lines="$_nfa_log_read"
+        _nfa_log_none_is_ok
+        if [ "$_source_kernel_status" -eq 0 ] && [ "$_source_status" -eq 0 ]; then
             _nfa_log_status NETWORK_INTERFACE OK
-            printf "%s\n%s\n" "$_source_output" "$_source_daemons" | grep -v -E "(journalctl|monitor\.sh|-- No entries --| sudo(\[[0-9]+\])?: )" | grep . || echo "No interface state changes"
+            printf "%s\n%s\n" "$_source_output" "$_nfa_log_kept" | grep . || echo "No interface state changes"
         else
             _nfa_log_status NETWORK_INTERFACE ERROR
         fi

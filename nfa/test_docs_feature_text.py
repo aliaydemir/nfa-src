@@ -465,6 +465,69 @@ class ReadmeMatchesTheCodeTests(unittest.TestCase):
             word = labels[int(number) - 1].split()[0].lower()
             self.assertIn(word, title.lower(), (title, number))
 
+    def test_the_fabric_dashboard_chapter_has_every_row_and_card_of_the_page(self):
+        page = read('html/start.html')
+        chapter = section(README, '\n## [02p] Fabric dashboard\n', '\n## [03] configuration files\n')
+
+        def text_of(markup):
+            markup = re.sub(r'(?s)<svg.*?</svg>', '', markup)
+            return ' '.join(re.sub(r'<[^>]+>', ' ', markup).replace('&ne;', '≠').split())
+
+        def labels_of(block):
+            return [text_of(label) for label in
+                    re.findall(r'<div class="card-label"[^>]*>(.*?)</div>', block)]
+
+        blocks = page.split('<div class="analysis-section"')[1:]
+        blocks[-1] = blocks[-1].split('<script>')[0]
+        tools, rows = blocks[0], blocks[1:]
+        self.assertIn('<span class="section-title">Quick Tools</span>', tools)
+
+        on_page = []
+        for block in rows:
+            title = re.search(r'(?s)<h2 class="section-title"[^>]*>(.*?)</h2>', block)
+            on_page.append((text_of(title.group(1)), ', '.join(labels_of(block))))
+        self.assertGreaterEqual(len(on_page), 15)
+        table = section(chapter, '\n### Analysis rows\n', '\nWhat each analysis collects')
+        self.assertEqual(re.findall(r'(?m)^\| \*\*(.+?)\*\* \| (.+?) \|', table), on_page)
+
+        figures = re.findall(r'<div class="stat-label">(.*?)</div>', page)
+        self.assertEqual(len(figures), 4)
+        overview = section(chapter, '\n### Network Health Overview\n', '\n**Overall Health** is')
+        self.assertEqual(re.findall(r'(?m)^\| \*\*(.+?)\*\* \|', overview), figures)
+
+        # Setup and Provision are the two shortcuts an operator does not see.
+        for_admins = [label for card, label in
+                      zip(tools.split('<div class="summary-card')[1:], labels_of(tools))
+                      if card.startswith(' admin-only-tool"')]
+        self.assertEqual(for_admins, ['Setup', 'Provision'])
+        said = flat(section(chapter, '\n### Quick Tools\n', '\n### Analysis rows\n'))
+        self.assertEqual(re.findall(r'\*\*(.+?)\*\*', said),
+                         [label for label in labels_of(tools) if label not in for_admins] + for_admins)
+
+        # The limits and the notes the chapter quotes are those of the page.
+        said = flat(chapter)
+        self.assertIn('it stays at 99% or below while one hard failure is open', said)
+        self.assertIn('overallHealth = Math.min(overallHealth, 99);', page)
+        self.assertIn('green from 95%, light green from 85%, orange from 70% and red below', said)
+        for limit in ('overallHealth >= 95', 'overallHealth >= 85', 'overallHealth >= 70'):
+            self.assertIn(limit, page)
+        self.assertIn('Every five seconds', said)
+        self.assertIn('const DASHBOARD_STATUS_POLL_MILLISECONDS = 5000;', page)
+        self.assertIn('it also reads them every two minutes', said)
+        self.assertIn('}, 120000);', page)
+        shown = "const shown = outdated ? '' : '; showing previous report';"
+        self.assertIn(shown, page)
+        for note, code in (
+                ('`collection in progress; showing previous report`', "' — collection in progress' + shown"),
+                ('`latest collection failed; showing previous report`', "' — latest collection failed' + shown"),
+                ('`publish blocked: server disk full (...)`', "' — publish blocked: server disk full ('"),
+                ('`last completed collection, 47 min old; not current, so the cards show N/A`',
+                 "+ '; not current, so the cards show N/A';")):
+            self.assertIn(note, chapter)
+            self.assertIn(code, page)
+        self.assertIn("+ ' — last completed collection' + (age ? ', ' + age : '')", page)
+        self.assertIn("ageMinutes + ' min old'", page)
+
     def test_login_protected_directories(self):
         auth = section(README, '\n### login-protected paths:\n', '\n### login attempt limit:\n')
         self.assertIn('Every path under `/configs/`, `/hstr/` and `/monitor-results/`', auth)

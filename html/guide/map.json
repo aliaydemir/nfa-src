@@ -16,6 +16,7 @@
       "group": "Find problems in the fabric",
       "cards": [
         { "title": "What NFA checks", "text": "Every analysis: what it collects and what it reports.", "to": "readme/02-analysis-coverage" },
+        { "title": "Read the Fabric dashboard", "text": "The first page: what Overall Health and Open Issues count, and when the cards show N/A.", "to": "readme/02p-fabric-dashboard" },
         { "title": "Search the fabric", "text": "MAC, ARP, routes, VTEPs and LLDP neighbors, asked live.", "to": "readme/02b-fabric-search-live-queries" },
         { "title": "Trace a path", "text": "The way between two addresses, drawn hop by hop.", "to": "readme/02d-tracepath" },
         { "title": "Look into one switch", "text": "Device details, the command runner, packet capture and cl-support.", "to": "readme/02c-device-details--command-runner" },
@@ -57,7 +58,7 @@
     }
   ],
   "pages": {
-    "/start.html": "readme/01-what-it-does",
+    "/start.html": "readme/02p-fabric-dashboard",
     "/timeline.html": { "to": "readme/02-analysis-coverage", "find": "event timeline" },
     "/search.html": "readme/02b-fabric-search-live-queries",
     "/tracepath.html": "readme/02d-tracepath",

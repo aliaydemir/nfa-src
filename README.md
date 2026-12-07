@@ -88,6 +88,7 @@ package details are covered under
   - [02m · Predictive health](#02m-predictive-health)
   - [02n · Assets, configs, transceivers](#02n-assets-device-configurations-and-transceivers)
   - [02o · LLDP pages](#02o-lldp-results-problems-and-archive)
+  - [02p · Fabric dashboard](#02p-fabric-dashboard)
 - [03 · Configuration files](#03-configuration-files)
   - [03a · Inventory & Bootstrap](#03a-inventory-bootstrap-admin-only)
   - [03b · Guided Setup](#03b-guided-web-setup-setup-page)
@@ -120,7 +121,8 @@ cd nfa-src
 - collects BGP/EVPN, EVPN multi-homing, optical, BER, PFC/ECN, link-flap,
   hardware-health and system-log data
 - shows the full LLDP topology by default. **No LLDP** marks an expected link with a blue dashed line when an up port was successfully scanned and reported no neighbor. The legend counts each physical link once.
-- auto-refreshing, generation-consistent web dashboard snapshots
+- auto-refreshing, generation-consistent web dashboard snapshots (see
+  [Fabric dashboard](#02p-fabric-dashboard))
 - live network tables (MAC, ARP, VTEP, Routes, LLDP neighbors)
 - imports versioned P2P/IPAM design workbooks and generates NFA bootstrap files
 - tracepath: visual path tracing between any two IPs (intra-VRF, inter-VRF, external)
@@ -1389,6 +1391,113 @@ The **Wiring** pages compare the cabling LLDP reports with `topology.dot`:
 - **Fabric-Check** and **BMC** are described under **fabric check** in
   [analysis coverage](#02-analysis-coverage) and under
   [BMC connections](#02k-bmc-connections).
+
+## [02p] Fabric dashboard
+
+**Fabric** is the page NFA opens with (`/start.html`): the last completed
+collection in numbers. It has four figures for the whole fabric, a row of
+shortcuts, and one row of cards per analysis. A click on a card or on the
+title of its row opens the report behind it. The page is always fabric-wide:
+the [Analysis Scope](#02g-switch-lifecycle-and-analysis-scope) does not
+filter it. The name above the logo is `NFA_HOSTNAME`
+(see [guided web setup](#03b-guided-web-setup-setup-page)).
+
+### Network Health Overview
+
+| Figure | What it counts | A click opens |
+|--------|----------------|---------------|
+| **Total Devices** | the devices of the Assets report | Assets |
+| **Total Interfaces** | the largest port count among the Optical, BER and PFC/ECN reports | Optical |
+| **Overall Health** | one percentage for the fabric, see below | Hardware Health |
+| **Open Issues (all domains)** | everything the analyses flag, warnings included, see below | scrolls to the analysis rows |
+
+**Overall Health** is the average of eight shares, each the part of a
+population that has no critical finding: devices that answered (Assets),
+LLDP connections that did not fail, BGP neighbors, Ethernet segments
+(EVPN-MH), optical ports (unplugged ports and ports without diagnostics are
+left out), BER ports, link-flap ports and devices (Hardware). Warnings do not
+lower it, except in Assets, where every device that is not successful does.
+Log messages are not part of it. The result is rounded down, and it stays at
+99% or below while one hard failure is open. A report that covers only a part
+of its devices is left out of the average, and so is an analysis that is
+switched off. The figure reads `N/A` when a report cannot be read or when the
+reports are not current: while a collection is running, after one failed, or
+past the freshness window. It is green from 95%, light green from 85%, orange
+from 70% and red below.
+
+**Open Issues** is a sum, not a count of critical findings. Holding the
+pointer over it lists what it adds up:
+
+- Assets and LLDP: failed, warning and no-information rows
+- BGP, BER, Link Flap and Hardware: critical and warning
+- EVPN-MH: critical, warning, bypass active, inactive or down
+- Optical: critical, warning, down, unplugged and unknown ports
+- PFC/ECN: ports without a usable sample yet, and discarding ports
+- Logs: critical, error and warning
+- Duplicates: active and quiesced IP duplicates, confirmed MAC conflicts
+- Config drift and route anomalies of the last 24 hours
+- Fabric check: MTU and speed mismatches, configured against running MTU
+- one for every analysis that is partial or unavailable (the list names
+  them), and one while the reports are not current
+
+Hard failures are red in the list and the rest is orange. The number itself
+is red when at least one hard failure is open, orange when there are only
+warnings, and green at zero.
+
+### Quick Tools
+
+Shortcuts to **Search**, **Tracepath**, **Inventory** and **Topology**; an
+admin also has **Setup** and **Provision**.
+
+### Analysis rows
+
+| Row | Cards | Report |
+|-----|-------|--------|
+| **Hardware Health Analysis** | Total Devices, Excellent, Good, Warnings, Critical | Hardware Health |
+| **Log Analysis** | Total Devices, Critical, Warnings, Errors, Info Messages | Logs |
+| **Asset Analysis** | Total Devices, Successful, Failed, Warnings, No Information | [Assets](#assets) |
+| **LLDP Topology Analysis** | Total Connections, Successful Ports, Failed Ports, Warning Links, No Info Links | [LLDP Results](#02o-lldp-results-problems-and-archive) |
+| **Config Drift Analysis** | Configs Tracked, Changed (24h), Changed (7d), Missing Configs | Config Drift |
+| **Routes Analysis** | Routes (Fabric), VRFs, Route Anomalies (24h), Stale Devices | Routes |
+| **BGP Neighbor Analysis** | BGP Devices, Total Neighbors, Established, Down/Problem, Health Ratio | BGP |
+| **EVPN Summary** | Total VNIs, L2 VNIs, L3 VNIs, Type-2 Routes (MAC/IP), Type-5 Routes (IP Prefix) | the EVPN part of the BGP report |
+| **EVPN Multi-Homing Analysis** | Total Ethernet Segments, Healthy, Inactive / Down, LACP Bypass Active, BGP Inconsistent, Orphan ESI | [EVPN-MH](#02a-evpn-multi-homing-analysis) |
+| **Duplicate Address Analysis** | Active IP Duplicates, Quiesced IP Duplicates, Confirmed MAC Conflicts | [Duplicates](#02e-duplicate-address-detection) |
+| **Link Flap Detection** | Total Devices, Total Ports, Stable, Problematic, Stability Ratio | Link Flap |
+| **Optical Diagnostics Analysis** | Total Ports, Excellent, Good, Warning, Down, Critical, Unplugged, Unknown | Optical |
+| **BER Analysis** | Total Ports, Excellent, Good, Warning, Critical, Unknown | BER |
+| **PFC/ECN Analysis** | Monitored Ports, Data Ready, ECN Active, PFC RX Active, PFC TX Active, Discarding Ports | [PFC/ECN](#pfcecn-report), each card with its filter |
+| **Fabric Check Analysis** | Links Checked, MTU Mismatches, Speed Mismatches, Config ≠ Running MTU | Fabric Check |
+
+What each analysis collects is under
+[analysis coverage](#02-analysis-coverage). A card reads `N/A` when its
+analysis is switched off under **Setup → Run NFA → Collection options**,
+when its report cannot be read, or when the reports are not current. A card
+that counts critical and warning findings together (**Down/Problem**,
+**Problematic**) is red when one of them is critical and orange when all are
+warnings.
+
+### Last Updated and refresh
+
+**Last Updated** is the time the last collection finished, not the time the
+page was opened. What follows it says what is happening:
+
+| After the time | Meaning |
+|----------------|---------|
+| nothing | the cards show that collection |
+| `collection in progress; showing previous report` | a collection is running; the cards change when it is published |
+| `latest collection failed; showing previous report` | the last run did not publish; see [troubleshooting](#13-troubleshooting) |
+| `publish blocked: server disk full (...)` | the web filesystem had no room for a new report |
+| `last completed collection, 47 min old; not current, so the cards show N/A` | no collection finished within the freshness window (see [cron jobs](#04-cron-jobs-auto-setup)) |
+
+Before the first collection of a new install the time is `N/A`.
+
+The page does not have to be reloaded. Every five seconds, and when its
+browser tab comes back to the front, it asks NFA whether a new collection
+was published, and it reads the cards again as soon as one was; it also
+reads them every two minutes. All cards of one view come from the same
+collection: when a new one is published while the page is reading, it reads
+again instead of showing numbers of two collections side by side.
 
 ## [03] configuration files
 
@@ -2693,7 +2802,8 @@ analyzer the same way `SKIP_OPTICAL` does. `SKIP_CONFIG_DRIFT=true`,
 `SKIP_ROUTES=true` and `SKIP_FABRIC_CHECK=true` disable the local-only
 analyzers (they collect nothing over SSH, so the toggles only skip the
 analysis itself). The run manifest records them under
-`skipped`, the dashboard card shows the analysis as skipped, the report page
+`skipped`, the cards of the analysis on the
+[Fabric dashboard](#02p-fabric-dashboard) read `N/A`, the report page
 is replaced by a "skipped" placeholder, and alert summaries state "Skipped by
 configuration". Scoped re-runs (`monitor.sh --only <name>`) refuse a disabled
 analyzer with exit code 2. All of these are editable from **Setup → Run

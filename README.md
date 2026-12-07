@@ -84,6 +84,10 @@ package details are covered under
   - [02i · Fleet Commands](#02i-fleet-commands-admin-only)
   - [02j · Machine-readable exports](#02j-machine-readable-exports-public-api)
   - [02k · BMC connections](#02k-bmc-connections)
+  - [02l · NetAgent](#02l-netagent-ai-agent-add-on)
+  - [02m · Predictive health](#02m-predictive-health)
+  - [02n · Assets, configs, transceivers](#02n-assets-device-configurations-and-transceivers)
+  - [02o · LLDP pages](#02o-lldp-results-problems-and-archive)
 - [03 · Configuration files](#03-configuration-files)
   - [03a · Inventory & Bootstrap](#03a-inventory-bootstrap-admin-only)
   - [03b · Guided Setup](#03b-guided-web-setup-setup-page)
@@ -121,6 +125,9 @@ cd nfa-src
 - imports versioned P2P/IPAM design workbooks and generates NFA bootstrap files
 - tracepath: visual path tracing between any two IPs (intra-VRF, inter-VRF, external)
 - device details page with command runner
+- predictive health: ports, congestion points and hardware that are likely to
+  fail in the next 24 to 72 hours, before an analyzer reports them
+- optional **NetAgent** add-on, the AI agent for the fabric, installed from Setup
 - responsive web UI with an off-canvas mobile navigation sidebar
 - the **Guide**: this README and the Docker guide inside the web UI, searchable,
   with a link from every page to the part that describes it
@@ -798,6 +805,7 @@ publish; use the index when that state is expected.
 | `/routes/export_json`, `/routes/export_csv` | JSON / CSV | Atomic monitor artifact | Per device/VRF route-table metrics and anomaly notes |
 | `/fabric-check/export_json`, `/fabric-check/export_csv` | JSON / CSV | Atomic monitor artifact | MTU/speed/config consistency findings per link/port |
 | `/transceiver/export_json`, `/transceiver/export_csv` | JSON / CSV | Atomic transceiver-scan artifact | Firmware/vendor/part/serial inventory, one row per port (module totals in `counts`) |
+| `/predictive/export_json` | JSON only | Atomic predictive-analysis artifact | Actionable predictive-health rows (severity, risk score, horizon, device, port or sensor, family, top risk signals, recommended action) with totals in `counts` |
 | `/ai/export_json` | JSON only | Verbatim current `analysis.json` | Latest autonomous/manual persisted report; `analysis` is Markdown and must be checked for a non-empty value |
 
 There is no separate public EVPN-summary endpoint: it is carried in the BGP
@@ -1272,6 +1280,113 @@ are preserved when editing existing mappings. Legacy CSV files are accepted;
 mapping exports include the additional columns only when needed to preserve
 nondefault values.
 
+## [02l] NetAgent (AI agent add-on)
+
+NetAgent is the AI agent for the fabric: a program of its own, with its own
+service and its own web UI (port 8787), that reads this NFA's inventory and
+results. NFA does not contain it and runs without it. It is not Ask-AI:
+[Ask-AI](#02f-ask-ai-admin-only) is part of NFA, NetAgent is installed beside
+it.
+
+- **Install, upgrade, remove:** **Setup → NetAgent** (step 12), from
+  NetAgent's install archive `netagent.tar.gz`. The steps, and what an upgrade
+  keeps, are under [NetAgent add-on](#netagent-add-on-step-12).
+- **Open it:** the same step shows the installed version, the state of the
+  service and, while it runs, the link to its web UI.
+- **In Docker:** the container starts NetAgent itself. It needs a volume on
+  `/home/nfa/netagent` and port 8787 published. The
+  [three examples](DOCKER.md#three-examples) of the Docker guide end with a
+  command that has both; [NetAgent](DOCKER.md#netagent) there says the rest.
+
+## [02m] predictive health
+
+**Analysis → Predictive** (`/predictive.html`) scores every physical port,
+every RoCEv2 congestion port, every switch chassis and every thermal or fan
+sensor from what the other analyzers have collected, and lists what is likely
+to fail before those analyzers report it. It is computed on the NFA host with
+the Python standard library alone; nothing leaves the host.
+
+- **Two tiers:** physics and peer-group heuristics (optical decay slopes,
+  laser bias rise, pre-FEC and post-FEC BER, RoCEv2 PFC/ECN/HOQ asymmetry,
+  thermal, fan, PSU and control-plane anomalies), combined with a
+  gradient-boosted tree model that is part of NFA (`predictive_model.json`).
+- **Severity and horizon:** `CRITICAL` is a risk score of 70 or more with a
+  24-hour horizon. `WARNING` is a score of 40 to 69 with a 48 to 72-hour
+  horizon. What scores below 40 is not listed.
+- **Early precursors:** the `EARLY` badge marks a row that is `WARNING` or
+  `CRITICAL` while the analyzers of that port or device (optical, BER, flap,
+  fabric check, hardware, BGP, EVPN-MH, routes, duplicate, logs) still report
+  it healthy.
+- **Families:** Physical & Optical, RoCEv2 Congestion, and Hardware & Control.
+  The cards at the top count them, and a click on a card filters the table.
+- **Table:** Severity, Risk Score, Horizon, Device, Port / Sensor, Family, Raw
+  Status (what the analyzer of that domain says now), Peer Z, Top Risk Signals
+  and Recommended Action, with a search box and a CSV download. **About**
+  opens the scoring reference with the version of the model.
+- **Export:** `/predictive/export_json`, see
+  [machine-readable exports](#02j-machine-readable-exports-public-api).
+- **Skip it:** `SKIP_PREDICTIVE=true` in `/etc/nfa.conf`, or **Setup → Run
+  NFA → Collection options**; see [CLI tools](#09-cli-tools).
+
+## [02n] assets, device configurations and transceivers
+
+Three pages list what the switches are, what they are configured with and
+which modules they carry.
+
+### Assets
+
+**Devices → Assets** (`/assets.html`) is the device inventory: one row per
+switch with Device Name, MAC Address, IP Address, Serial Number, Role, Model,
+Release, Uptime, Status and Last Seen. **Download CSV** saves the table. An
+admin also has **Edit Devices**, an editor for `devices.yaml`, and **SSH
+Setup**, which sends the collector key to the selected switches and prepares
+sudo there (see [SSH setup](#08-ssh-setup)). The page follows the selected
+[Analysis Scope](#02g-switch-lifecycle-and-analysis-scope).
+
+### Device configurations
+
+**Devices → Configs** (`/dev-conf.html`) shows the configuration that
+`get-conf` collected from each switch, every 12 hours by default (see
+[cron jobs](#04-cron-jobs-auto-setup)). **NV-SET** is the applied
+configuration (`nv config show -o commands`), **YAML** the startup
+configuration (`/etc/nvue.d/startup.yaml`); the two differ while an applied
+change is not saved. **Download All NV-SET** and **Download All YAML** take
+the configurations of the whole fabric. **Drift History** opens
+**Config-Drift**, the change history of the collected configurations (see
+**config drift** under [analysis coverage](#02-analysis-coverage)).
+
+### Transceiver inventory
+
+**Analysis → Transceiver** (`/transceiver.html`) lists the modules of every
+port: Device, Port, Identifier, Vendor, Part Number, Serial Number, Rev, FW
+Version and Cable-Byte130, with filters for device, model, type and firmware
+version, and a CSV download. **Run Analysis** starts the scan on demand; it is
+separate from the periodic monitoring. The same rows are at
+`/transceiver/export_json` and `/transceiver/export_csv`. The page follows the
+selected [Analysis Scope](#02g-switch-lifecycle-and-analysis-scope).
+
+## [02o] LLDP results, problems and archive
+
+The **Wiring** pages compare the cabling LLDP reports with `topology.dot`:
+
+- **Results** (`/lldp.html`): one row per port with Local Device, Local Port,
+  Port Status, Expected Neighbor and Expected Port, Active Neighbor and Active
+  Port, Status (`FAILED`, `NO INFO`, `WARNING`, `SUCCESS`) and Connection
+  Health, and the rack and U position of both ends where a
+  [rack mapping](#rack--unit-mapping) is loaded. The cards count Total,
+  Successful, Failed and Warning ports and those with No Information, and a
+  click on a card filters the table. **Download CSV** saves it, problems
+  first. An admin has **Edit Topology** there, which changes `topology.dot`
+  and can run NFA again with **Save & Run NFA**. The page follows the selected
+  [Analysis Scope](#02g-switch-lifecycle-and-analysis-scope).
+- **Problems** (`/lldp-problem.html`): the rows of the last run that are not
+  successful, by themselves.
+- **Archive** (`/archive.html`): the problem lists of earlier runs, by date
+  and time. Choose one to read it, and a second one to compare the two.
+- **Fabric-Check** and **BMC** are described under **fabric check** in
+  [analysis coverage](#02-analysis-coverage) and under
+  [BMC connections](#02k-bmc-connections).
+
 ## [03] configuration files
 
 edit these files:
@@ -1589,7 +1704,7 @@ generation workflow.
 
 ## [03b] guided web setup (Setup page)
 
-Admin-only **Setup** page (`http://<server>/setup.html`) — a guided, 11-step wizard that walks you through the whole lifecycle, from a fresh install to day-2 maintenance. A numbered rail shows the current step. Every step is also reachable directly with `setup.html?step=<name>`, while Next/Back follows the recommended order.
+Admin-only **Setup** page (`http://<server>/setup.html`) — a guided, 12-step wizard that walks you through the whole lifecycle, from a fresh install to day-2 maintenance. A numbered rail shows the current step. Every step is also reachable directly with `setup.html?step=<name>`, while Next/Back follows the recommended order.
 
 | # | Step | What it does |
 |---|------|--------------|
@@ -1604,6 +1719,7 @@ Admin-only **Setup** page (`http://<server>/setup.html`) — a guided, 11-step w
 | 9 | Backup & Restore | Export / import a portable Setup configuration bundle |
 | 10 | Maintenance | Disk-usage report & safe cleanup of old update backups |
 | 11 | Update NFA | Online Git update or validated offline tarball update, with live output |
+| 12 | NetAgent | Optional add-on — install the NetAgent AI agent from its archive, see its version and the state of its service |
 
 Step 8 also exposes the update-safe dashboard instance name. `NFA_HOSTNAME`
 defaults to `nfa` and changes only the title above the main dashboard logo;

@@ -63,9 +63,12 @@ test('a chapter is called what the list of contents of its document calls it', (
     assert.equal(docker.chapters.find(item => item.id === 'https').name, 'HTTPS');
 });
 
-test('02a to 02k are below 02, and 03a to 03c below 03', () => {
+test('02a, 02b and so on are below 02, and 03a to 03c below 03', () => {
     const below = number => Array.from(chapter(readme, number).children, item => item.number);
-    assert.deepEqual(below('02'), ['02a', '02b', '02c', '02d', '02e', '02f', '02g', '02h', '02i', '02j', '02k']);
+    const lettered = numbers(readme).filter(number => /^02[a-z]$/.test(number));
+    assert.ok(lettered.length >= 15, lettered.length);
+    assert.deepEqual(lettered.slice(0, 3), ['02a', '02b', '02c']);
+    assert.deepEqual(below('02'), lettered);
     assert.deepEqual(below('03'), ['03a', '03b', '03c']);
     assert.equal(chapter(readme, '02d').parent, chapter(readme, '02'));
     assert.equal(chapter(readme, '05').parent, null);

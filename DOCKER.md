@@ -123,6 +123,33 @@ sudo docker run -d --name nfa \
   nfa:latest
 ```
 
+**With NetAgent.** [NetAgent](#netagent), the AI agent, is not part of the
+image: **Setup → NetAgent** installs it into the container, which then starts
+it. A container that is to run it publishes NetAgent's web UI (port 8787) and
+keeps NetAgent on a volume. Added to the second example, that is one `-p` and
+one `-v` line:
+
+```bash
+sudo docker run -d --name nfa \
+  --privileged \
+  --restart unless-stopped \
+  -p 0.0.0.0:8080:80 \
+  -p 0.0.0.0:8787:8787 \
+  -e NFA_DHCP_MODE=disabled \
+  -e DHCP_AUTOSTART=false \
+  -v nfa-app-config:/home/nfa/nfa/config \
+  -v nfa-system-config:/home/nfa/nfa/system-config \
+  -v nfa-ssh:/home/nfa/.ssh \
+  -v nfa-netagent:/home/nfa/netagent \
+  nfa:latest
+```
+
+The third example has the volume already and takes the `-p 0.0.0.0:8787:8787`
+line alone. Then upload `netagent.tar.gz` under **Setup → NetAgent**; once it
+runs, its web UI is at `http://<docker-host>:8787`. Without the volume
+NetAgent is lost when the container is created again, and without the port
+its web UI cannot be reached from outside.
+
 A container of the first example that is to keep what it has is moved to
 volumes with
 [Legacy or direct `docker run` migration](#legacy-or-direct-docker-run-migration).
@@ -1025,6 +1052,12 @@ synthesises those options into a pool that has provisioning switched off, and a
 configuration in which every pool has provisioning off is valid and does not
 block DHCP from starting.
 
+A `dhcpd.conf` that NFA did not write is left as it is, and the container log
+says `Existing non-NFA DHCP config preserved`. `-e NFA_REPLACE_DHCP_CONFIG=true`
+replaces it with NFA's own, after a validation and with a backup of the old
+file. The option is for DHCP host mode (`NFA_DHCP_MODE=host`) only: with it
+set in another mode the container does not start.
+
 `/etc/default/isc-dhcp-server` is written with the `INTERFACESv4` key that
 Ubuntu/Debian's `isc-dhcp-server` honours, plus an empty `INTERFACESv6`; a
 legacy `INTERFACES` value is still read as a fallback.
@@ -1138,9 +1171,11 @@ adds:
   Cumulus switch NetAgent runs inside the management VRF, like the other
   services.
 
-A container that exists already is created again with the volume and the
-port: follow [Updating](#updating) and add the two options to its
-`docker run` line, or uncomment the port in the Compose file.
+A new container gets both from the start: the
+[three examples](#three-examples) end with the command. A container that
+exists already is created again with the volume and the port: follow
+[Updating](#updating) and add the two options to its `docker run` line, or
+uncomment the port in the Compose file.
 
 What NetAgent prints goes to a file in the container:
 

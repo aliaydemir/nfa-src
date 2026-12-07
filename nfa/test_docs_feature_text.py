@@ -368,7 +368,8 @@ class QuickStartExamplesTests(unittest.TestCase):
         quick_start = section(DOCKER_DOC, '\n## Quick start\n', '\n### On a Linux server\n')
         headings = re.findall(r'(?m)^### (.+)$', quick_start)
         self.assertEqual(headings[0], 'Three examples')
-        self.assertEqual(len(self.commands), 3)
+        # The three, and the second again with what NetAgent needs.
+        self.assertEqual(len(self.commands), 4)
         # The image has to be there first, and the text says so before any command.
         before = self.examples[:self.examples.index('```bash')]
         self.assertIn('[Download the image](#download-the-image)', before)
@@ -410,6 +411,32 @@ class QuickStartExamplesTests(unittest.TestCase):
         for path, name in self.volumes(self.commands[1]).items():
             self.assertEqual(volumes[path], name)
 
+    def test_the_one_with_netagent_is_the_second_with_its_port_and_its_volume(self):
+        second = self.commands[1]
+        port = '  -p 0.0.0.0:8080:80 \\\n'
+        image = '  nfa:latest\n'
+        self.assertEqual(second.count(port), 1)
+        expected = second.replace(port, port + '  -p 0.0.0.0:8787:8787 \\\n')
+        expected = expected[:-len(image)] + '  -v nfa-netagent:/home/nfa/netagent \\\n' + image
+        self.assertEqual(self.commands[3], expected)
+        # It follows the three, under the name the reader looks for.
+        self.assertLess(self.examples.index('**3. Everything on volumes**'),
+                        self.examples.index('**With NetAgent.** [NetAgent](#netagent)'))
+        # The volume is the one of the third example and of the NetAgent
+        # chapter, the port the one that chapter and the service give.
+        self.assertIn('  -v nfa-netagent:/home/nfa/netagent \\\n', self.commands[2])
+        chapter = section(DOCKER_DOC, '\n## NetAgent\n', '\n## Updating\n')
+        self.assertIn('`/home/nfa/netagent`', chapter)
+        self.assertIn('**Its web UI answers on port 8787.** Publish it with `-p 8787:8787`', chapter)
+        self.assertIn('the\n[three examples](#three-examples) end with the command', chapter)
+        # 8787 is what Setup links to while NetAgent's own settings name no port.
+        self.assertIn('netagent.conf it loads, 8787 when that sets none.', read('html/setup-api.sh'))
+        self.assertIn('const naPort = d.port || 8787;', SETUP)
+        # The README chapter on NetAgent sends the reader to it.
+        readme_chapter = section(README, '\n## [02l] NetAgent (AI agent add-on)\n', '\n## [02m] ')
+        self.assertIn('[three examples](DOCKER.md#three-examples)', readme_chapter)
+        self.assertIn('[NetAgent add-on](#netagent-add-on-step-12)', readme_chapter)
+
     def test_the_rest_of_the_guide_points_at_them(self):
         linux = section(DOCKER_DOC, '\n### On a Linux server\n', '\n#### IPv6 management network\n')
         self.assertIn('The [three examples](#three-examples) use bridge networking', linux)
@@ -421,6 +448,23 @@ class QuickStartExamplesTests(unittest.TestCase):
 
 
 class ReadmeMatchesTheCodeTests(unittest.TestCase):
+    def test_the_table_of_setup_steps_has_every_step_of_the_page(self):
+        # The page numbers its steps in the order of this list.
+        steps = section(SETUP, 'const STEPS = [', '];')
+        labels = [' '.join(label.split()) for label in re.findall(r"label:'([^']+)'", steps)]
+        self.assertGreaterEqual(len(labels), 12)
+        guided = section(README, '\n## [03b] guided web setup (Setup page)\n', '\nStep 8 also exposes')
+        rows = re.findall(r'(?m)^\| (\d+) \| ([^|]+?) \|', guided)
+        self.assertEqual([(int(number), label) for number, label in rows],
+                         list(enumerate(labels, start=1)))
+        self.assertIn(f'a guided, {len(labels)}-step wizard', guided)
+        # A heading that names a step by its number means that step of the page.
+        headed = re.findall(r'(?m)^### (.+?) \(step (\d+)\)$', README)
+        self.assertGreaterEqual(len(headed), 6)
+        for title, number in headed:
+            word = labels[int(number) - 1].split()[0].lower()
+            self.assertIn(word, title.lower(), (title, number))
+
     def test_login_protected_directories(self):
         auth = section(README, '\n### login-protected paths:\n', '\n### login attempt limit:\n')
         self.assertIn('Every path under `/configs/`, `/hstr/` and `/monitor-results/`', auth)

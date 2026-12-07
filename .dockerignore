@@ -2,6 +2,8 @@
 .gitignore
 .cursor
 *.md
+!README.md
+!DOCKER.md
 LICENSE
 assets/
 presentation/

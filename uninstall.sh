@@ -3028,7 +3028,7 @@ WEB_TARGETS=(
     "$WEB_ROOT/export-api.sh" "$WEB_ROOT/lldp-export-api.sh"
     "$WEB_ROOT/ai-export-api.sh"
     "$WEB_ROOT/setup-api.sh" "$WEB_ROOT/telemetry.html"
-    "$WEB_ROOT/timeline.html"
+    "$WEB_ROOT/timeline.html" "$WEB_ROOT/guide.html"
     "$WEB_ROOT/tracepath.html" "$WEB_ROOT/transceiver.html"
     "$WEB_ROOT/vlan-report.html" "$WEB_ROOT/vrf-report.html"
     "$WEB_ROOT/nfa-ztp-new-device-flow.html"
@@ -3056,7 +3056,7 @@ WEB_TARGETS=(
     "$WEB_ROOT/.dhcp-validate.lock"
 )
 WEB_DIRS=(
-    "$WEB_ROOT/css" "$WEB_ROOT/png" "$WEB_ROOT/topology"
+    "$WEB_ROOT/css" "$WEB_ROOT/png" "$WEB_ROOT/topology" "$WEB_ROOT/guide"
     "$WEB_ROOT/configs" "$WEB_ROOT/hstr" "$WEB_ROOT/monitor-results"
     "$WEB_ROOT/generated_config_folder" "$WEB_ROOT/provision-uploads" "$WEB_ROOT/monaco"
     "$WEB_ROOT/__pycache__" "$WEB_ROOT/.locks" "$WEB_ROOT/film"

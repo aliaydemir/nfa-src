@@ -137,6 +137,8 @@ class Container(unittest.TestCase):
         for name in ('html/css', 'nfa/sw-base', 'bin', 'docker', 'etc/nginx/sites-available'):
             (source / name).mkdir(parents=True)
         (source / 'VERSION').write_text(f'{version}\n')
+        (source / 'README.md').write_text('# new readme\n')
+        (source / 'DOCKER.md').write_text('# new docker guide\n')
         (source / 'install.sh').write_text('#!/bin/bash\n# new installer\n')
         (source / 'html/index.html').write_text('new page\n')
         (source / 'html/new-in-the-release.html').write_text('new only\n')
@@ -1316,7 +1318,7 @@ class SameAsTheImageTest(unittest.TestCase):
         """This checkout as a release with another version, without copying it."""
         source = base / name
         source.mkdir()
-        for entry in ('html', 'nfa', 'bin', 'etc', 'docker', 'install.sh'):
+        for entry in ('html', 'nfa', 'bin', 'etc', 'docker', 'install.sh', 'README.md', 'DOCKER.md'):
             (source / entry).symlink_to(ROOT / entry)
         (source / 'VERSION').write_text(f'{version}\n')
         return source

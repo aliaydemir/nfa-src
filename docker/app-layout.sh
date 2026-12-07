@@ -200,6 +200,8 @@ recipe() {
     step directories
     copy html/ /var/www/html/
     copy VERSION /var/www/html/
+    copy README.md /var/www/html/guide/
+    copy DOCKER.md /var/www/html/guide/
     carry /var/www/html/monaco
     carry /var/www/html/css/js-yaml.min.js
     copy nfa/ /home/nfa/nfa/

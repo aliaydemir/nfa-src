@@ -1,0 +1,1817 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NFA · Guide</title>
+    <link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
+    <script src="/css/theme.js"></script>
+    <link rel="stylesheet" type="text/css" href="/css/prism-vsc-dark.css">
+    <script>window.Prism = { manual: true };</script>
+    <script src="/css/marked.min.js"></script>
+    <script src="/css/prism.min.js"></script>
+    <script src="/css/prism-bash.min.js"></script>
+    <script src="/css/prism-yaml.min.js"></script>
+    <script src="/css/prism-json.min.js"></script>
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            background: #1e1e1e;
+            color: #d4d4d4;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            font-size: 15px;
+            line-height: 1.6;
+        }
+
+        a {
+            color: #4fc3f7;
+        }
+
+        button {
+            font-family: inherit;
+        }
+
+        .guide {
+            display: grid;
+            grid-template-columns: 300px minmax(0, 1fr);
+            min-height: 100vh;
+        }
+
+        /* Contents */
+        #side {
+            position: sticky;
+            top: 0;
+            align-self: start;
+            height: 100vh;
+            overflow-y: auto;
+            background: #252526;
+            border-right: 1px solid #3c3c3c;
+            padding: 16px 10px 40px;
+        }
+
+        #side::-webkit-scrollbar {
+            width: 8px;
+        }
+
+        #side::-webkit-scrollbar-thumb {
+            background: #444;
+            border-radius: 4px;
+        }
+
+        .brand {
+            display: flex;
+            align-items: baseline;
+            gap: 8px;
+            padding: 2px 10px 14px;
+            color: #76b900;
+            text-decoration: none;
+            font-size: 20px;
+            font-weight: 600;
+        }
+
+        .brand small {
+            color: #888;
+            font-size: 12px;
+            font-weight: 400;
+        }
+
+        #nav ul {
+            list-style: none;
+            margin: 0;
+            padding: 0;
+        }
+
+        #nav ul ul {
+            margin: 2px 0 4px 14px;
+            padding-left: 8px;
+            border-left: 1px solid #3c3c3c;
+        }
+
+        #nav .row {
+            display: flex;
+            align-items: center;
+        }
+
+        #nav a {
+            flex: 1;
+            min-width: 0;
+            display: flex;
+            align-items: baseline;
+            gap: 8px;
+            padding: 5px 10px;
+            border-radius: 6px;
+            color: #c8c8c8;
+            text-decoration: none;
+            font-size: 13.5px;
+            line-height: 1.35;
+        }
+
+        #nav a:hover {
+            background: rgba(255, 255, 255, 0.06);
+            color: #fff;
+        }
+
+        #nav a.active {
+            background: rgba(118, 185, 0, 0.16);
+            color: #fff;
+            box-shadow: inset 2px 0 0 #76b900;
+        }
+
+        #nav a.section {
+            font-size: 12.5px;
+            color: #a0a0a0;
+            padding: 3px 10px;
+        }
+
+        #nav a.section.deep {
+            padding-left: 22px;
+        }
+
+        #nav a.section.current {
+            color: #76b900;
+        }
+
+        #nav .num {
+            flex-shrink: 0;
+            min-width: 24px;
+            color: #76b900;
+            font: 600 11px Consolas, Menlo, Monaco, monospace;
+        }
+
+        #nav .start {
+            margin-bottom: 6px;
+            font-weight: 600;
+            color: #fff;
+        }
+
+        #nav .caret {
+            flex-shrink: 0;
+            width: 24px;
+            height: 24px;
+            border: none;
+            border-radius: 4px;
+            background: none;
+            color: #888;
+            cursor: pointer;
+            font-size: 10px;
+        }
+
+        #nav .caret:hover {
+            background: rgba(255, 255, 255, 0.08);
+            color: #fff;
+        }
+
+        #nav .caret.open {
+            transform: rotate(90deg);
+        }
+
+        .book-title {
+            margin: 18px 10px 6px;
+            color: #888;
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+        }
+
+        /* Search bar */
+        #main {
+            min-width: 0;
+        }
+
+        #bar {
+            position: sticky;
+            top: 0;
+            z-index: 5;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 10px 32px;
+            background: #1e1e1e;
+            border-bottom: 1px solid #3c3c3c;
+        }
+
+        .search {
+            position: relative;
+            flex: 1;
+            max-width: 560px;
+        }
+
+        .search svg {
+            position: absolute;
+            left: 11px;
+            top: 50%;
+            width: 16px;
+            height: 16px;
+            margin-top: -8px;
+            fill: #888;
+            pointer-events: none;
+        }
+
+        #q {
+            width: 100%;
+            height: 36px;
+            padding: 0 64px 0 34px;
+            background: #2d2d2d;
+            border: 1px solid #404040;
+            border-radius: 6px;
+            color: #fff;
+            font: inherit;
+            font-size: 14px;
+            outline: none;
+        }
+
+        #q:focus {
+            border-color: #76b900;
+        }
+
+        #q::placeholder {
+            color: #888;
+        }
+
+        .search kbd,
+        #q-clear {
+            position: absolute;
+            top: 50%;
+            right: 8px;
+            height: 22px;
+            margin-top: -11px;
+            min-width: 22px;
+            border-radius: 4px;
+            font-size: 12px;
+            line-height: 20px;
+            text-align: center;
+        }
+
+        .search kbd {
+            border: 1px solid #4a4a4a;
+            color: #888;
+            font-family: Consolas, Menlo, Monaco, monospace;
+            pointer-events: none;
+        }
+
+        #q-clear {
+            display: none;
+            border: none;
+            background: #404040;
+            color: #d4d4d4;
+            cursor: pointer;
+        }
+
+        .search.filled kbd {
+            display: none;
+        }
+
+        .search.filled #q-clear {
+            display: block;
+        }
+
+        #nav-toggle {
+            display: none;
+            flex-shrink: 0;
+            width: 36px;
+            height: 36px;
+            border: 1px solid #404040;
+            border-radius: 6px;
+            background: #2d2d2d;
+            color: #d4d4d4;
+            cursor: pointer;
+        }
+
+        #nav-toggle svg {
+            width: 18px;
+            height: 18px;
+            fill: currentColor;
+            vertical-align: middle;
+        }
+
+        #open-nfa {
+            margin-left: auto;
+            flex-shrink: 0;
+            padding: 7px 12px;
+            border: 1px solid #404040;
+            border-radius: 6px;
+            color: #d4d4d4;
+            text-decoration: none;
+            font-size: 13px;
+        }
+
+        #open-nfa:hover {
+            border-color: #76b900;
+            color: #fff;
+        }
+
+        /* Page */
+        #view {
+            max-width: 940px;
+            padding: 26px 32px 90px;
+            outline: none;
+        }
+
+        .crumbs {
+            color: #888;
+            font-size: 12.5px;
+        }
+
+        .crumbs a {
+            color: #a0a0a0;
+            text-decoration: none;
+        }
+
+        .crumbs a:hover {
+            color: #76b900;
+        }
+
+        .crumbs span {
+            margin: 0 6px;
+            color: #555;
+        }
+
+        h1 {
+            margin: 6px 0 20px;
+            color: #fff;
+            font-size: 28px;
+            font-weight: 600;
+            line-height: 1.25;
+        }
+
+        h1 .num {
+            margin-right: 10px;
+            padding: 2px 8px;
+            border-radius: 5px;
+            background: rgba(118, 185, 0, 0.16);
+            color: #76b900;
+            font: 600 15px Consolas, Menlo, Monaco, monospace;
+            vertical-align: middle;
+        }
+
+        .notice {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin: 0 0 20px;
+            padding: 10px 14px;
+            background: rgba(118, 185, 0, 0.1);
+            border: 1px solid rgba(118, 185, 0, 0.35);
+            border-radius: 8px;
+            font-size: 13.5px;
+        }
+
+        .notice button,
+        .notice a.go {
+            padding: 5px 12px;
+            border: none;
+            border-radius: 5px;
+            background: #76b900;
+            color: #1a1a1a;
+            cursor: pointer;
+            font-size: 13px;
+            font-weight: 600;
+            text-decoration: none;
+        }
+
+        /* The two documents, as written */
+        .md h2,
+        .md h3 {
+            margin: 36px 0 10px;
+            padding-top: 16px;
+            border-top: 1px solid #333;
+            color: #fff;
+            font-size: 20px;
+            font-weight: 600;
+            line-height: 1.3;
+        }
+
+        .md h4 {
+            margin: 28px 0 8px;
+            color: #ececec;
+            font-size: 16.5px;
+            font-weight: 600;
+        }
+
+        .md h5,
+        .md h6 {
+            margin: 22px 0 8px;
+            color: #ececec;
+            font-size: 15px;
+            font-weight: 600;
+        }
+
+        .md > :first-child {
+            margin-top: 0;
+            padding-top: 0;
+            border-top: none;
+        }
+
+        .md [id] {
+            scroll-margin-top: 72px;
+        }
+
+        .md p {
+            margin: 0 0 14px;
+        }
+
+        .md ul,
+        .md ol {
+            margin: 0 0 14px;
+            padding-left: 24px;
+        }
+
+        .md li {
+            margin: 4px 0;
+        }
+
+        .md li > ul,
+        .md li > ol {
+            margin-bottom: 4px;
+        }
+
+        .md strong {
+            color: #f0f0f0;
+        }
+
+        .md code {
+            padding: 1px 5px;
+            background: #2d2d2d;
+            border: 1px solid #3a3a3a;
+            border-radius: 4px;
+            color: #e6e6e6;
+            font-family: Consolas, Menlo, Monaco, 'Courier New', monospace;
+            font-size: 13px;
+            overflow-wrap: anywhere;
+        }
+
+        .md .code {
+            position: relative;
+            margin: 0 0 16px;
+        }
+
+        .md .code pre {
+            margin: 0;
+            padding: 14px 16px;
+            background: #161616;
+            border: 1px solid #333;
+            border-radius: 6px;
+            overflow-x: auto;
+            font-size: 13px;
+            line-height: 1.5;
+        }
+
+        .md .code pre code {
+            padding: 0;
+            background: none;
+            border: none;
+            font-size: inherit;
+            white-space: pre;
+            overflow-wrap: normal;
+        }
+
+        .copy {
+            position: absolute;
+            top: 8px;
+            right: 8px;
+            padding: 3px 10px;
+            border: 1px solid #4a4a4a;
+            border-radius: 4px;
+            background: #2d2d2d;
+            color: #d4d4d4;
+            cursor: pointer;
+            font-size: 12px;
+            opacity: 0;
+            transition: opacity 0.15s ease;
+        }
+
+        .code:hover .copy,
+        .copy:focus {
+            opacity: 1;
+        }
+
+        .copy:hover {
+            border-color: #76b900;
+            color: #76b900;
+        }
+
+        @media (hover: none) {
+            .copy {
+                opacity: 1;
+            }
+        }
+
+        .table-wrap {
+            margin: 0 0 16px;
+            border: 1px solid #333;
+            border-radius: 6px;
+            overflow-x: auto;
+        }
+
+        .md table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 13.5px;
+        }
+
+        .md th {
+            padding: 8px 12px;
+            background: #2a2a2a;
+            border-bottom: 1px solid #3c3c3c;
+            color: #fff;
+            text-align: left;
+            white-space: nowrap;
+        }
+
+        .md td {
+            padding: 7px 12px;
+            border-top: 1px solid #2e2e2e;
+            vertical-align: top;
+        }
+
+        .md tbody tr:nth-child(even) td {
+            background: rgba(255, 255, 255, 0.025);
+        }
+
+        .md blockquote {
+            margin: 0 0 16px;
+            padding: 10px 14px;
+            background: #232323;
+            border-left: 3px solid #76b900;
+            border-radius: 0 6px 6px 0;
+            color: #b8b8b8;
+        }
+
+        .md blockquote > :last-child {
+            margin-bottom: 0;
+        }
+
+        .md img {
+            max-width: 100%;
+            border-radius: 8px;
+        }
+
+        .md hr {
+            margin: 24px 0;
+            border: none;
+            border-top: 1px solid #333;
+        }
+
+        .md a.ext::after {
+            content: '\2197';
+            margin-left: 2px;
+            font-size: 11px;
+            opacity: 0.7;
+        }
+
+        .md .anchor {
+            margin-left: 8px;
+            color: #666;
+            font-weight: 400;
+            text-decoration: none;
+            opacity: 0;
+        }
+
+        .md :hover > .anchor,
+        .md .anchor:focus {
+            opacity: 1;
+        }
+
+        .md .anchor:hover {
+            color: #76b900;
+        }
+
+        mark {
+            padding: 0 1px;
+            background: rgba(255, 196, 0, 0.34);
+            border-radius: 2px;
+            color: inherit;
+        }
+
+        /* Previous / next chapter */
+        .pager {
+            display: flex;
+            gap: 14px;
+            margin-top: 44px;
+            padding-top: 20px;
+            border-top: 1px solid #333;
+        }
+
+        .pager a {
+            flex: 1;
+            min-width: 0;
+            padding: 12px 14px;
+            background: #252526;
+            border: 1px solid #3c3c3c;
+            border-radius: 8px;
+            color: #d4d4d4;
+            text-decoration: none;
+        }
+
+        .pager a:hover {
+            border-color: #76b900;
+        }
+
+        .pager a.next {
+            text-align: right;
+        }
+
+        .pager small {
+            display: block;
+            color: #888;
+            font-size: 12px;
+        }
+
+        .pager b {
+            color: #fff;
+            font-weight: 600;
+        }
+
+        /* Start here */
+        .lead {
+            max-width: 720px;
+            margin: -8px 0 26px;
+            color: #b0b0b0;
+            font-size: 16px;
+        }
+
+        .group-title {
+            margin: 28px 0 10px;
+            color: #76b900;
+            font-size: 12px;
+            font-weight: 600;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+        }
+
+        .cards {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+            gap: 12px;
+        }
+
+        .card {
+            display: block;
+            padding: 14px 16px;
+            background: #252526;
+            border: 1px solid #3c3c3c;
+            border-radius: 8px;
+            color: inherit;
+            text-decoration: none;
+            transition: border-color 0.15s ease, transform 0.15s ease;
+        }
+
+        .card:hover {
+            border-color: #76b900;
+            transform: translateY(-1px);
+        }
+
+        .card b {
+            display: block;
+            color: #fff;
+            font-size: 15px;
+            font-weight: 600;
+        }
+
+        .card span {
+            display: block;
+            margin-top: 4px;
+            color: #a0a0a0;
+            font-size: 13px;
+            line-height: 1.45;
+        }
+
+        .card em {
+            display: block;
+            margin-top: 8px;
+            color: #76b900;
+            font-size: 11.5px;
+            font-style: normal;
+        }
+
+        .all {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+            gap: 8px 32px;
+        }
+
+        .all h2 {
+            margin: 0 0 6px;
+            color: #fff;
+            font-size: 16px;
+        }
+
+        .all ul {
+            margin: 0;
+            padding: 0;
+            list-style: none;
+        }
+
+        .all li {
+            margin: 3px 0;
+            font-size: 13.5px;
+        }
+
+        .all li.sub {
+            margin-left: 34px;
+            font-size: 13px;
+        }
+
+        .all a {
+            color: #c8c8c8;
+            text-decoration: none;
+        }
+
+        .all a:hover {
+            color: #76b900;
+        }
+
+        .all .num {
+            display: inline-block;
+            min-width: 34px;
+            color: #76b900;
+            font: 600 11px Consolas, Menlo, Monaco, monospace;
+        }
+
+        /* Search results */
+        .results {
+            margin: 0;
+            padding: 0;
+            list-style: none;
+        }
+
+        .results a {
+            display: block;
+            padding: 12px 14px;
+            border: 1px solid transparent;
+            border-bottom-color: #2e2e2e;
+            border-radius: 6px;
+            color: inherit;
+            text-decoration: none;
+        }
+
+        .results a:hover,
+        .results a:focus {
+            background: #252526;
+            border-color: #76b900;
+            outline: none;
+        }
+
+        .results small {
+            display: block;
+            color: #888;
+            font-size: 12px;
+        }
+
+        .results b {
+            display: block;
+            color: #fff;
+            font-size: 15px;
+            font-weight: 600;
+        }
+
+        .results span {
+            display: block;
+            margin-top: 2px;
+            color: #a8a8a8;
+            font-size: 13px;
+            overflow-wrap: anywhere;
+        }
+
+        .hint {
+            color: #888;
+            font-size: 13px;
+        }
+
+        #toast {
+            position: fixed;
+            left: 50%;
+            bottom: 26px;
+            z-index: 30;
+            padding: 8px 16px;
+            background: #2d2d2d;
+            border: 1px solid #76b900;
+            border-radius: 6px;
+            color: #fff;
+            font-size: 13px;
+            opacity: 0;
+            pointer-events: none;
+            transform: translateX(-50%);
+            transition: opacity 0.2s ease;
+        }
+
+        #toast.on {
+            opacity: 1;
+        }
+
+        #shade {
+            display: none;
+        }
+
+        /* Narrow window: the contents slide in over the page */
+        @media (max-width: 900px) {
+            .guide {
+                display: block;
+            }
+
+            #side {
+                position: fixed;
+                left: 0;
+                z-index: 20;
+                width: 300px;
+                max-width: 86vw;
+                transform: translateX(-100%);
+                transition: transform 0.25s ease;
+            }
+
+            body.nav-open #side {
+                transform: none;
+            }
+
+            body.nav-open #shade {
+                display: block;
+                position: fixed;
+                inset: 0;
+                z-index: 15;
+                background: rgba(0, 0, 0, 0.5);
+            }
+
+            #nav-toggle {
+                display: block;
+            }
+
+            #bar {
+                padding: 10px 16px;
+            }
+
+            #view {
+                padding: 20px 16px 90px;
+            }
+
+            .search kbd {
+                display: none;
+            }
+
+            h1 {
+                font-size: 23px;
+            }
+
+            .pager {
+                flex-direction: column;
+            }
+
+            .pager a.next {
+                text-align: left;
+            }
+        }
+
+        @media print {
+            #side,
+            #bar,
+            .pager,
+            .copy,
+            .notice {
+                display: none !important;
+            }
+
+            .guide {
+                display: block;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="guide">
+        <aside id="side">
+            <a class="brand" href="#start">Guide <small id="version"></small></a>
+            <nav id="nav" aria-label="Contents"></nav>
+        </aside>
+        <div id="main">
+            <header id="bar">
+                <button id="nav-toggle" type="button" title="Contents" aria-label="Contents">
+                    <svg viewBox="0 0 24 24"><path d="M3 6h18v2H3V6m0 5h18v2H3v-2m0 5h18v2H3v-2z"/></svg>
+                </button>
+                <div class="search" id="search">
+                    <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+                    <input id="q" type="text" placeholder="Search the guide" autocomplete="off" spellcheck="false" aria-label="Search the guide">
+                    <kbd>/</kbd>
+                    <button id="q-clear" type="button" title="Clear the search" aria-label="Clear the search">&times;</button>
+                </div>
+                <a id="open-nfa" href="/" hidden>Open NFA</a>
+            </header>
+            <main id="view" tabindex="-1"><p class="hint">Loading the guide&hellip;</p></main>
+        </div>
+    </div>
+    <div id="shade"></div>
+    <div id="toast" role="status" aria-live="polite"></div>
+
+    <script>
+        /* ── guide engine: begin ──────────────────────────────────────────
+           The guide is README.md and DOCKER.md as they are: install.sh and
+           the image copy the two files beside this page, and this page turns
+           them into chapters, a table of contents and a search. Nothing is
+           written twice. Everything in this block works on text alone, so
+           nfa/test_guide_page.mjs runs it on the two documents as they are. */
+        var GuideEngine = (function () {
+            'use strict';
+
+            // The documents of the guide, in the order they are shown.
+            const BOOKS = [
+                { key: 'readme', file: 'README.md', title: 'NFA' },
+                { key: 'docker', file: 'DOCKER.md', title: 'Docker' }
+            ];
+            const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" };
+
+            function escapeHtml(text) {
+                return String(text).replace(/[&<>"']/g, function (c) {
+                    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+                });
+            }
+
+            function unescapeHtml(text) {
+                return String(text).replace(/&(amp|lt|gt|quot|#39);/g, function (all, name) { return ENTITIES[name]; });
+            }
+
+            // What a reader sees of a run of inline tokens.
+            function inlineText(tokens) {
+                let out = '';
+                for (const token of tokens || []) {
+                    if (token.tokens && token.tokens.length) out += inlineText(token.tokens);
+                    else if (token.type === 'br') out += ' ';
+                    else if (token.type === 'html') continue;
+                    else out += unescapeHtml(token.text != null ? token.text : token.raw || '');
+                }
+                return out;
+            }
+
+            // The anchor GitHub gives a heading, so that a link written for
+            // GitHub leads to the same place here.
+            function slugOf(text) {
+                return String(text).trim().toLowerCase()
+                    .replace(/[^\p{L}\p{M}\p{N}\p{Pc}\- ]/gu, '')
+                    .replace(/ /g, '-');
+            }
+
+            // "a--b" and "a-b" are the same place to a reader: a link that
+            // was typed by hand finds its heading either way.
+            function looseKey(anchor) {
+                return String(anchor).toLowerCase().replace(/-+/g, '-');
+            }
+
+            // "[02d] tracepath" is chapter 02d, "tracepath".
+            function titleParts(text) {
+                const numbered = /^\[([0-9]+[a-z]?)\]\s*(.+)$/i.exec(text);
+                return {
+                    number: numbered ? numbered[1] : '',
+                    name: (numbered ? numbered[2] : text).replace(/:\s*$/, '')
+                };
+            }
+
+            function eachToken(tokens, visit) {
+                for (const token of tokens || []) {
+                    visit(token);
+                    if (token.tokens) eachToken(token.tokens, visit);
+                    if (token.items) eachToken(token.items, visit);
+                }
+            }
+
+            function plainMarkdown(raw) {
+                return String(raw)
+                    .replace(/^ {0,3}(```|~~~).*$/gm, ' ')
+                    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+                    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+                    .replace(/^[ |:-]*-{3,}[ |:-]*$/gm, ' ')
+                    .replace(/\*\*|`|\|/g, ' ')
+                    .replace(/\s+/g, ' ')
+                    .trim();
+            }
+
+            // One document as chapters. A chapter is a "## " heading and what
+            // follows it; what stands before the first one is the overview.
+            // The document's own "Contents" list is not shown (the page has
+            // one), but it names the chapters as the author wants them read.
+            function buildBook(book, markdown) {
+                const tokens = marked.lexer(String(markdown || ''));
+                const out = {
+                    key: book.key, file: book.file, title: book.title, docTitle: book.title,
+                    chapters: [], anchors: new Map(), loose: new Map(), blocks: [], links: tokens.links
+                };
+                const used = new Map();
+                const labels = new Map();
+
+                function newChapter(id, name, number) {
+                    const chapter = { book: book.key, id: id, name: name, number: number, tokens: [], sections: [], parent: null, children: [] };
+                    out.chapters.push(chapter);
+                    return chapter;
+                }
+                function register(id, chapter, section) {
+                    out.anchors.set(id, { chapter: chapter, section: section });
+                    if (!out.loose.has(looseKey(id))) out.loose.set(looseKey(id), id);
+                }
+
+                let chapter = newChapter('', 'Overview', '');
+                const overview = chapter;
+                let contents = false;
+                for (const token of tokens) {
+                    if (token.type !== 'heading') {
+                        if (contents) {
+                            eachToken([token], function (inner) {
+                                if (inner.type === 'link' && /^#/.test(inner.href || '')) {
+                                    labels.set(looseKey(inner.href.slice(1)), inlineText(inner.tokens));
+                                }
+                            });
+                        } else {
+                            chapter.tokens.push(token);
+                        }
+                        continue;
+                    }
+                    const text = inlineText(token.tokens).trim();
+                    const base = slugOf(text);
+                    const seen = used.get(base) || 0;
+                    used.set(base, seen + 1);
+                    const id = seen ? base + '-' + seen : base;
+                    if (token.depth === 1 && chapter === overview && !overview.tokens.length) {
+                        out.docTitle = text;
+                        register(id, overview, '');
+                    } else if (token.depth <= 2) {
+                        contents = /^contents$/i.test(text);
+                        if (contents) {
+                            register(id, overview, '');
+                        } else {
+                            const parts = titleParts(text);
+                            chapter = newChapter(id, parts.name, parts.number);
+                            register(id, chapter, '');
+                        }
+                    } else if (!contents) {
+                        token.guideId = id;
+                        token.guideTitle = titleParts(text).name;
+                        chapter.sections.push({ id: id, title: token.guideTitle, depth: token.depth });
+                        chapter.tokens.push(token);
+                        register(id, chapter, id);
+                    }
+                }
+
+                // An overview that says nothing is no chapter.
+                if (!overview.tokens.some(function (token) { return token.type !== 'space'; })) out.chapters.shift();
+
+                for (const item of out.chapters) {
+                    const label = labels.get(looseKey(item.id));
+                    if (label) item.name = label.replace(/^\s*[0-9]+[a-z]?\s*[·.:-]\s*/i, '');
+                    const sub = /^([0-9]+)[a-z]$/i.exec(item.number);
+                    if (!sub) continue;
+                    const parent = out.chapters.find(function (other) { return other.number === sub[1]; });
+                    if (parent) {
+                        item.parent = parent;
+                        parent.children.push(item);
+                    }
+                }
+
+                // What the search looks through: every heading with its text.
+                for (const item of out.chapters) {
+                    let block = { book: book.key, chapter: item, anchor: item.id, title: item.name, top: true, raw: '' };
+                    for (const token of item.tokens) {
+                        if (token.type === 'heading' && token.guideId) {
+                            out.blocks.push(block);
+                            block = { book: book.key, chapter: item, anchor: token.guideId, title: token.guideTitle, top: false, raw: '' };
+                        } else {
+                            block.raw += token.raw || '';
+                        }
+                    }
+                    out.blocks.push(block);
+                }
+                for (const block of out.blocks) {
+                    block.text = plainMarkdown(block.raw);
+                    block.lower = block.text.toLowerCase();
+                    block.titleLower = block.title.toLowerCase();
+                    block.chapterLower = (block.chapter.number + ' ' + block.chapter.name).toLowerCase();
+                    delete block.raw;
+                }
+                return out;
+            }
+
+            // The chapter (and the heading in it) an anchor of a book names.
+            function resolve(book, anchor) {
+                const id = String(anchor || '');
+                if (!id) return { chapter: book.chapters[0], section: '' };
+                let hit = book.anchors.get(id);
+                if (!hit && book.loose.has(looseKey(id))) hit = book.anchors.get(book.loose.get(looseKey(id)));
+                return hit || null;
+            }
+
+            // "#readme/02d-tracepath", "#docker", "#search/bgp", "#for//lldp.html".
+            function parseRoute(hash) {
+                let text = String(hash || '').replace(/^#/, '');
+                try { text = decodeURIComponent(text); } catch (error) { /* shown as typed */ }
+                if (!text || text === 'start') return { view: 'start' };
+                for (const view of ['search', 'for', 'from']) {
+                    if (text.indexOf(view + '/') === 0) return { view: view, value: text.slice(view.length + 1) };
+                }
+                const slash = text.indexOf('/');
+                return {
+                    view: 'chapter',
+                    book: slash < 0 ? text : text.slice(0, slash),
+                    anchor: slash < 0 ? '' : text.slice(slash + 1)
+                };
+            }
+
+            // Where a route of the kind "chapter" leads: a book that is named,
+            // or an anchor alone, as GitHub writes it, looked up in every book.
+            function locate(books, route) {
+                const named = books.find(function (book) { return book.key === route.book; });
+                if (named) {
+                    const hit = resolve(named, route.anchor);
+                    return hit ? { book: named, chapter: hit.chapter, section: hit.section, found: true }
+                               : { book: named, chapter: named.chapters[0], section: '', found: false };
+                }
+                const anchor = route.anchor ? route.book + '/' + route.anchor : route.book;
+                for (const book of books) {
+                    const hit = book.anchors.has(anchor) || book.loose.has(looseKey(anchor)) ? resolve(book, anchor) : null;
+                    if (hit) return { book: book, chapter: hit.chapter, section: hit.section, found: true };
+                }
+                return null;
+            }
+
+            // A link of the documents, as the guide follows it.
+            function linkTarget(href, bookKey) {
+                const link = String(href || '').trim();
+                if (link.charAt(0) === '#') return { kind: 'guide', hash: '#' + bookKey + (link.length > 1 ? '/' + link.slice(1) : '') };
+                const doc = /^(?:\.\/)?(README|DOCKER)\.md(?:#(.*))?$/i.exec(link);
+                if (doc) {
+                    const key = doc[1].toLowerCase() === 'readme' ? 'readme' : 'docker';
+                    return { kind: 'guide', hash: '#' + key + (doc[2] ? '/' + doc[2] : '') };
+                }
+                if (/^(?:https?:\/\/|mailto:)/i.test(link)) return { kind: 'external', href: link };
+                return { kind: 'none' };
+            }
+
+            // The only pictures shown are those NFA carries itself.
+            function imageSource(src) {
+                const picture = /^(?:\.\/)?html\/(png\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:png|svg|jpe?g|gif|webp))$/i.exec(String(src || '').trim());
+                return picture && picture[1].indexOf('..') < 0 ? '/' + picture[1] : null;
+            }
+
+            function makeOptions(bookKey) {
+                const renderer = new marked.Renderer();
+                // Raw HTML in a document is shown as the text it is.
+                renderer.html = function (html) { return escapeHtml(html); };
+                renderer.heading = function (text, level) {
+                    const tag = 'h' + Math.min(Math.max(level, 2), 6);
+                    return '<' + tag + '>' + text + '</' + tag + '>\n';
+                };
+                renderer.link = function (href, title, text) {
+                    const target = linkTarget(href, bookKey);
+                    const hint = title ? ' title="' + escapeHtml(title) + '"' : '';
+                    if (target.kind === 'guide') return '<a href="' + escapeHtml(target.hash) + '"' + hint + '>' + text + '</a>';
+                    if (target.kind === 'external') {
+                        return '<a class="ext" href="' + escapeHtml(target.href) + '" target="_blank" rel="noopener noreferrer"' + hint + '>' + text + '</a>';
+                    }
+                    return text;
+                };
+                renderer.image = function (href, title, text) {
+                    const source = imageSource(href);
+                    return source ? '<img src="' + escapeHtml(source) + '" alt="' + escapeHtml(text || '') + '">' : escapeHtml(text || '');
+                };
+                renderer.code = function (code, infostring, escaped) {
+                    const language = /^[a-z0-9+-]+$/i.test(infostring || '') ? String(infostring).toLowerCase() : '';
+                    return '<div class="code"><button class="copy" type="button">Copy</button><pre><code' +
+                        (language ? ' class="language-' + language + '"' : '') + '>' +
+                        (escaped ? code : escapeHtml(code)) + '\n</code></pre></div>\n';
+                };
+                renderer.table = function (header, body) {
+                    return '<div class="table-wrap"><table>\n<thead>\n' + header + '</thead>\n' +
+                        (body ? '<tbody>' + body + '</tbody>' : '') + '</table></div>\n';
+                };
+                return Object.assign({}, marked.getDefaults(), { gfm: true, headerIds: false, mangle: false, renderer: renderer });
+            }
+
+            // One chapter as HTML. Its headings carry the anchors of the book.
+            function renderChapter(book, chapter) {
+                const options = makeOptions(book.key);
+                let html = '';
+                for (const token of chapter.tokens) {
+                    if (token.type === 'heading' && token.guideId) {
+                        const tag = 'h' + Math.min(Math.max(token.depth, 3), 6);
+                        const id = escapeHtml(book.key + '/' + token.guideId);
+                        html += '<' + tag + ' id="' + id + '">' + marked.parseInline(token.text, options) +
+                            '<a class="anchor" href="#' + id + '" title="Copy a link to this section" aria-label="Link to this section">#</a></' + tag + '>\n';
+                    } else {
+                        const one = [token];
+                        one.links = book.links;
+                        html += marked.parser(one, options);
+                    }
+                }
+                return html;
+            }
+
+            function words(query) {
+                return String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
+            }
+
+            function occurrences(text, word, most) {
+                let count = 0;
+                for (let at = text.indexOf(word); at >= 0 && count < most; at = text.indexOf(word, at + word.length)) count++;
+                return count;
+            }
+
+            // Every word has to be there; a heading that says it comes first.
+            function search(books, query, limit) {
+                const wanted = words(query);
+                if (wanted.join('').length < 2) return { total: 0, blocks: [] };
+                const phrase = wanted.join(' ');
+                const found = [];
+                let order = 0;
+                for (const book of books) {
+                    for (const block of book.blocks) {
+                        order++;
+                        let score = 0;
+                        let every = true;
+                        for (const word of wanted) {
+                            const inTitle = block.titleLower.indexOf(word) >= 0;
+                            const inChapter = block.chapterLower.indexOf(word) >= 0;
+                            const hits = occurrences(block.lower, word, 12);
+                            if (!inTitle && !inChapter && !hits) { every = false; break; }
+                            score += (inTitle ? 40 : 0) + (inChapter ? 12 : 0) + hits;
+                        }
+                        if (!every) continue;
+                        if (block.titleLower === phrase) score += 80;
+                        else if (wanted.length > 1 && block.titleLower.indexOf(phrase) >= 0) score += 40;
+                        else if (wanted.length > 1 && block.lower.indexOf(phrase) >= 0) score += 15;
+                        if (block.top) score += 4;
+                        found.push({ block: block, score: score, order: order });
+                    }
+                }
+                found.sort(function (a, b) { return b.score - a.score || a.order - b.order; });
+                return { total: found.length, blocks: found.slice(0, limit || 40).map(function (item) { return item.block; }) };
+            }
+
+            function wordPattern(wanted) {
+                const parts = wanted.filter(Boolean).map(function (word) { return word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); });
+                return parts.length ? new RegExp('(' + parts.join('|') + ')', 'gi') : null;
+            }
+
+            // The lines of a text around the first word that was found.
+            function snippet(text, wanted, width) {
+                const lower = text.toLowerCase();
+                let at = -1;
+                for (const word of wanted) {
+                    const index = lower.indexOf(word);
+                    if (index >= 0 && (at < 0 || index < at)) at = index;
+                }
+                let begin = Math.max(0, (at < 0 ? 0 : at) - 70);
+                if (begin > 0) {
+                    const space = text.indexOf(' ', begin);
+                    if (space >= 0 && space < at) begin = space + 1;
+                }
+                let end = Math.min(text.length, begin + (width || 220));
+                if (end < text.length) {
+                    const space = text.lastIndexOf(' ', end);
+                    if (space > at + 1) end = space;
+                }
+                return (begin > 0 ? '… ' : '') + text.slice(begin, end) + (end < text.length ? ' …' : '');
+            }
+
+            return {
+                BOOKS: BOOKS, escapeHtml: escapeHtml, slugOf: slugOf, looseKey: looseKey, buildBook: buildBook,
+                resolve: resolve, parseRoute: parseRoute, locate: locate, linkTarget: linkTarget,
+                imageSource: imageSource, renderChapter: renderChapter, words: words, search: search,
+                wordPattern: wordPattern, snippet: snippet
+            };
+        })();
+        /* ── guide engine: end ──────────────────────────────────────────── */
+
+        (function () {
+            'use strict';
+            const E = GuideEngine;
+            const view = document.getElementById('view');
+            const nav = document.getElementById('nav');
+            const input = document.getElementById('q');
+            const state = {
+                books: [],          // the documents that are there, as chapters
+                map: { start: [], pages: {} },
+                open: new Set(),    // chapters whose sub-chapters the reader opened
+                at: null,           // { book, chapter } that is shown
+                marks: null,        // words to mark in the chapter that is opened next
+                arrived: false,     // opened from another page, with the "?" of the menu
+                offer: null,        // the section of the page the reader came from
+                beforeSearch: '#start'
+            };
+            let framed = true;
+            try { framed = window.top !== window; } catch (error) { /* a frame of another origin */ }
+
+            function el(tag, props, children) {
+                const node = document.createElement(tag);
+                for (const key in props || {}) {
+                    if (key === 'class') node.className = props[key];
+                    else if (key === 'text') node.textContent = props[key];
+                    else node.setAttribute(key, props[key]);
+                }
+                for (const child of [].concat(children || [])) node.append(child);
+                return node;
+            }
+
+            function hashOf(book, chapter, section) {
+                return '#' + book.key + (section ? '/' + section : chapter.id ? '/' + chapter.id : '');
+            }
+
+            function chapterLabel(book, chapter) {
+                return chapter.id ? chapter.name : book.docTitle;
+            }
+
+            function flatChapters() {
+                const list = [];
+                for (const book of state.books) for (const chapter of book.chapters) list.push({ book: book, chapter: chapter });
+                return list;
+            }
+
+            function numberTag(chapter) {
+                return chapter.number ? el('span', { class: 'num', text: chapter.number }) : '';
+            }
+
+            /* ---- contents ---- */
+            function navLink(book, chapter) {
+                const active = state.at && state.at.chapter === chapter;
+                const link = el('a', { href: hashOf(book, chapter), class: active ? 'active' : '' },
+                    [numberTag(chapter), el('span', { text: chapter.id ? chapter.name : 'Overview' })]);
+                if (active) link.setAttribute('aria-current', 'page');
+                return link;
+            }
+
+            function navItem(book, chapter) {
+                const item = el('li');
+                const row = el('div', { class: 'row' }, navLink(book, chapter));
+                const within = state.at && (state.at.chapter === chapter || state.at.chapter.parent === chapter);
+                const open = chapter.children.length && (within || state.open.has(chapter));
+                if (chapter.children.length) {
+                    const caret = el('button', { type: 'button', class: 'caret' + (open ? ' open' : ''), text: '▶',
+                        title: open ? 'Hide the sub-chapters' : 'Show the sub-chapters', 'aria-expanded': open ? 'true' : 'false' });
+                    caret.addEventListener('click', function () {
+                        if (state.open.has(chapter)) state.open.delete(chapter); else state.open.add(chapter);
+                        renderNav();
+                    });
+                    row.append(caret);
+                }
+                item.append(row);
+                if (state.at && state.at.chapter === chapter && chapter.sections.length) {
+                    const sections = el('ul');
+                    for (const section of chapter.sections) {
+                        if (section.depth > 4) continue;
+                        sections.append(el('li', {}, el('a', {
+                            href: hashOf(book, chapter, section.id), 'data-section': book.key + '/' + section.id,
+                            class: 'section' + (section.depth > 3 ? ' deep' : ''), text: section.title
+                        })));
+                    }
+                    item.append(sections);
+                }
+                if (open) {
+                    const children = el('ul');
+                    for (const child of chapter.children) children.append(navItem(book, child));
+                    item.append(children);
+                }
+                return item;
+            }
+
+            function renderNav() {
+                const keep = document.getElementById('side').scrollTop;
+                nav.textContent = '';
+                nav.append(el('div', { class: 'row' }, el('a', { href: '#start', class: 'start' + (state.at ? '' : ' active'), text: 'Start here' })));
+                for (const book of state.books) {
+                    nav.append(el('div', { class: 'book-title', text: book.title }));
+                    const list = el('ul');
+                    for (const chapter of book.chapters) if (!chapter.parent) list.append(navItem(book, chapter));
+                    nav.append(list);
+                }
+                document.getElementById('side').scrollTop = keep;
+                const active = nav.querySelector('a.active');
+                if (active && active.scrollIntoView) active.scrollIntoView({ block: 'nearest' });
+            }
+
+            /* ---- start here ---- */
+            function targetOf(to) {
+                const route = E.parseRoute('#' + to);
+                if (route.view !== 'chapter') return null;
+                const hit = E.locate(state.books, route);
+                return hit && hit.found ? hit : null;
+            }
+
+            function showStart() {
+                state.at = null;
+                document.title = 'NFA · Guide';
+                const version = document.getElementById('version').textContent;
+                view.textContent = '';
+                view.append(el('h1', { text: 'NFA Guide' }));
+                view.append(el('p', { class: 'lead', text: 'How to install NFA, set it up and work with it. This is the README and the Docker guide of the NFA you are looking at' +
+                    (version ? ' (' + version + ')' : '') + ', so it describes what is installed here.' }));
+                if (state.offer) {
+                    const offer = state.offer;
+                    state.offer = null;
+                    const hit = offer.search ? null : targetOf(offer.to);
+                    if (hit || offer.search) {
+                        const label = offer.search ? 'what the guide says about “' + offer.search + '”'
+                            : (hit.chapter.number ? hit.chapter.number + ' · ' : '') + chapterLabel(hit.book, hit.chapter);
+                        const go = el('a', { class: 'go', href: '#' + offer.to, text: 'Open it' });
+                        go.addEventListener('click', function () { state.marks = offer.find ? [offer.find.toLowerCase()] : null; });
+                        view.append(el('div', { class: 'notice' }, [el('span', { text: 'Help for the page you were on: ' + label + '.' }), go]));
+                    }
+                }
+                if (state.arrived) {
+                    state.arrived = false;
+                    view.append(el('div', { class: 'notice' }, el('span', { text: 'That page has no part of its own in the guide yet. The search above looks through all of it.' })));
+                }
+                for (const group of state.map.start || []) {
+                    const cards = el('div', { class: 'cards' });
+                    for (const card of group.cards || []) {
+                        const hit = targetOf(card.to);
+                        if (!hit) continue;
+                        cards.append(el('a', { class: 'card', href: '#' + card.to }, [
+                            el('b', { text: card.title }), el('span', { text: card.text || '' }),
+                            el('em', { text: hit.book.title + ' › ' + (hit.chapter.number ? hit.chapter.number + ' ' : '') + chapterLabel(hit.book, hit.chapter) })
+                        ]));
+                    }
+                    if (!cards.children.length) continue;
+                    view.append(el('div', { class: 'group-title', text: group.group || '' }), cards);
+                }
+                view.append(el('div', { class: 'group-title', text: 'All chapters' }));
+                const all = el('div', { class: 'all' });
+                for (const book of state.books) {
+                    const list = el('ul');
+                    for (const chapter of book.chapters) {
+                        list.append(el('li', { class: chapter.parent ? 'sub' : '' }, el('a', { href: hashOf(book, chapter) },
+                            [numberTag(chapter), el('span', { text: chapter.id ? chapter.name : 'Overview' })])));
+                    }
+                    all.append(el('div', {}, [el('h2', { text: book.title }), list]));
+                }
+                view.append(all);
+                renderNav();
+                window.scrollTo(0, 0);
+            }
+
+            // Opened with the "?" of the menu: the way back to that page.
+            function arrival(text) {
+                state.arrived = false;
+                const back = el('button', { type: 'button', text: '← Back to the page' });
+                back.addEventListener('click', function () { history.back(); });
+                return el('div', { class: 'notice' }, [back, el('span', { text: text })]);
+            }
+
+            /* ---- search ---- */
+            function withMarks(text, wanted) {
+                const pattern = E.wordPattern(wanted);
+                const holder = document.createDocumentFragment();
+                if (!pattern) { holder.append(text); return holder; }
+                let last = 0;
+                text.replace(pattern, function (hit, word, at) {
+                    if (at > last) holder.append(text.slice(last, at));
+                    holder.append(el('mark', { text: hit }));
+                    last = at + hit.length;
+                    return hit;
+                });
+                if (last < text.length) holder.append(text.slice(last));
+                return holder;
+            }
+
+            function showSearch(query) {
+                state.at = null;
+                document.title = 'Search · NFA Guide';
+                const wanted = E.words(query);
+                const found = E.search(state.books, query, 40);
+                view.textContent = '';
+                view.append(el('h1', { text: found.total
+                    ? found.total + (found.total === 1 ? ' place' : ' places') + ' for “' + query + '”'
+                    : 'Nothing found for “' + query + '”' }));
+                if (state.arrived) view.append(arrival('The page you were on has no part of its own in the guide. This is where the guide speaks of it.'));
+                if (!found.total) {
+                    view.append(el('p', { class: 'hint', text: 'Every word has to be in the same section. Try fewer words, or another word for the same thing.' }));
+                    view.append(el('p', {}, el('a', { href: '#start', text: 'Back to Start here' })));
+                } else {
+                    if (found.total > found.blocks.length) {
+                        view.append(el('p', { class: 'hint', text: 'The first ' + found.blocks.length + ' are shown. Add a word to narrow it down.' }));
+                    }
+                    const list = el('ul', { class: 'results' });
+                    for (const block of found.blocks) {
+                        const book = state.books.find(function (item) { return item.key === block.book; });
+                        const where = book.title + ' › ' + (block.chapter.number ? block.chapter.number + ' ' : '') + chapterLabel(book, block.chapter);
+                        const link = el('a', { href: hashOf(book, block.chapter, block.top ? '' : block.anchor) }, [
+                            el('small', { text: where }),
+                            el('b', {}, withMarks(block.top ? chapterLabel(book, block.chapter) : block.title, wanted)),
+                            el('span', {}, withMarks(E.snippet(block.text, wanted), wanted))
+                        ]);
+                        link.addEventListener('click', function () { state.marks = wanted; });
+                        list.append(el('li', {}, link));
+                    }
+                    view.append(list);
+                }
+                renderNav();
+                window.scrollTo(0, 0);
+            }
+
+            /* ---- a chapter ---- */
+            function markIn(root, wanted) {
+                const pattern = E.wordPattern(wanted);
+                if (!pattern) return null;
+                const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+                    acceptNode: function (node) {
+                        const parent = node.parentNode;
+                        return parent && parent.closest && parent.closest('.copy, .anchor') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+                    }
+                });
+                const nodes = [];
+                while (walker.nextNode()) nodes.push(walker.currentNode);
+                let first = null;
+                for (const node of nodes) {
+                    pattern.lastIndex = 0;
+                    if (!pattern.test(node.nodeValue)) continue;
+                    const pieces = withMarks(node.nodeValue, wanted);
+                    if (!first) first = pieces.querySelector('mark');
+                    node.parentNode.replaceChild(pieces, node);
+                }
+                return first;
+            }
+
+            function showChapter(route) {
+                const hit = E.locate(state.books, route);
+                if (!hit) {
+                    history.replaceState(null, '', '#start');
+                    return showStart();
+                }
+                const book = hit.book;
+                const chapter = hit.chapter;
+                const same = state.at && state.at.chapter === chapter && !state.marks && !state.arrived;
+                state.at = { book: book, chapter: chapter };
+                document.title = chapterLabel(book, chapter) + ' · NFA Guide';
+                if (!same) {
+                    view.textContent = '';
+                    const crumbs = el('div', { class: 'crumbs' }, [el('a', { href: '#start', text: 'Guide' }), el('span', { text: '›' }),
+                        el('a', { href: '#' + book.key, text: book.title })]);
+                    if (chapter.parent) {
+                        crumbs.append(el('span', { text: '›' }), el('a', { href: hashOf(book, chapter.parent), text: chapter.parent.number + ' ' + chapter.parent.name }));
+                    }
+                    view.append(crumbs, el('h1', {}, [numberTag(chapter), chapterLabel(book, chapter)]));
+                    if (state.arrived) view.append(arrival('This is the part of the guide for the page you were on.'));
+                    if (!hit.found) {
+                        view.append(el('div', { class: 'notice' }, el('span', { text: 'The guide of this NFA has no section “' + route.anchor + '”. This is where ' + book.title + ' begins.' })));
+                    }
+                    const body = el('div', { class: 'md' });
+                    body.innerHTML = E.renderChapter(book, chapter);
+                    if (window.Prism && Prism.highlightElement) {
+                        body.querySelectorAll('pre code[class*="language-"]').forEach(function (code) {
+                            try { Prism.highlightElement(code); } catch (error) { /* shown plain */ }
+                        });
+                    }
+                    view.append(body);
+                    const all = flatChapters();
+                    const index = all.findIndex(function (item) { return item.chapter === chapter; });
+                    const pager = el('div', { class: 'pager' });
+                    for (const step of [-1, 1]) {
+                        const other = all[index + step];
+                        if (!other) { pager.append(el('span', { style: 'flex:1' })); continue; }
+                        pager.append(el('a', { href: hashOf(other.book, other.chapter), class: step < 0 ? 'prev' : 'next' }, [
+                            el('small', { text: (step < 0 ? '← Previous' : 'Next →') + (other.book !== book ? ' · ' + other.book.title : '') }),
+                            el('b', { text: (other.chapter.number ? other.chapter.number + ' ' : '') + chapterLabel(other.book, other.chapter) })
+                        ]));
+                    }
+                    view.append(pager);
+                }
+                renderNav();
+                const wanted = state.marks;
+                state.marks = null;
+                const section = hit.section ? document.getElementById(book.key + '/' + hit.section) : null;
+                let first = wanted ? markIn(view.querySelector('.md'), wanted) : null;
+                if (first && section) {
+                    // The words are looked for in the section that was asked for.
+                    first = Array.prototype.find.call(view.querySelectorAll('.md mark'), function (mark) {
+                        return section.compareDocumentPosition(mark) & Node.DOCUMENT_POSITION_FOLLOWING;
+                    }) || null;
+                }
+                if (first) first.scrollIntoView({ block: 'center' });
+                else if (section) section.scrollIntoView();
+                else if (!same) window.scrollTo(0, 0);
+                spy();
+            }
+
+            // The heading the reader is at, shown in the contents.
+            let spying = false;
+            function spy() {
+                if (spying) return;
+                spying = true;
+                requestAnimationFrame(function () {
+                    spying = false;
+                    let current = '';
+                    for (const heading of view.querySelectorAll('.md h3[id], .md h4[id]')) {
+                        if (heading.getBoundingClientRect().top > 100) break;
+                        current = heading.id;
+                    }
+                    nav.querySelectorAll('a.section').forEach(function (link) {
+                        link.classList.toggle('current', link.getAttribute('data-section') === current);
+                    });
+                });
+            }
+
+            /* ---- from another page of NFA ---- */
+            function pageTarget(page) {
+                const pages = state.map.pages || {};
+                const path = String(page || '');
+                let hit = Object.prototype.hasOwnProperty.call(pages, path) ? pages[path] : undefined;
+                const bare = path.replace(/[?#].*$/, '');
+                if (hit === undefined && Object.prototype.hasOwnProperty.call(pages, bare)) hit = pages[bare];
+                if (!hit) return null;
+                const target = typeof hit === 'string' ? { to: hit } : { to: String(hit.to || ''), find: String(hit.find || '') };
+                const route = E.parseRoute('#' + target.to);
+                if (route.view === 'search') target.search = route.value;
+                return target;
+            }
+
+            function arrive(route) {
+                const target = pageTarget(route.value);
+                if (route.view === 'from') {
+                    state.offer = target;
+                    history.replaceState(null, '', '#start');
+                } else {
+                    state.arrived = true;
+                    state.marks = target && target.find ? [target.find.toLowerCase()] : null;
+                    history.replaceState(null, '', target ? '#' + target.to : '#start');
+                }
+                show();
+            }
+
+            /* ---- which view ---- */
+            // Back and Forward lead to where the reader was on that page, not
+            // to its top: every step of the history gets a number, and the
+            // place the reader left it at is kept under that number.
+            const places = new Map();
+            const born = Date.now();
+            let step = 0;
+            let steps = 0;
+            if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+
+            function cameBack() {
+                const known = history.state;
+                if (known && known.born === born && typeof known.step === 'number') {
+                    step = known.step;
+                    return true;
+                }
+                step = ++steps;
+                history.replaceState({ born: born, step: step }, '');
+                return false;
+            }
+
+            function show() {
+                const route = E.parseRoute(location.hash);
+                document.body.classList.remove('nav-open');
+                if (route.view === 'for' || route.view === 'from') return arrive(route);
+                const back = cameBack();
+                if (route.view === 'search') {
+                    if (input.value.trim() !== route.value) input.value = route.value;
+                    showSearch(route.value);
+                } else {
+                    if (document.activeElement !== input) input.value = '';
+                    if (route.view === 'start') showStart(); else showChapter(route);
+                }
+                if (back && places.has(step)) window.scrollTo(0, places.get(step));
+                document.getElementById('search').classList.toggle('filled', input.value !== '');
+            }
+
+            let typing = 0;
+            function searchNow() {
+                const query = input.value.trim();
+                const here = E.parseRoute(location.hash);
+                document.getElementById('search').classList.toggle('filled', input.value !== '');
+                if (query.length < 2) {
+                    if (here.view === 'search') {
+                        history.replaceState(null, '', state.beforeSearch);
+                        show();
+                    }
+                    return;
+                }
+                const hash = '#search/' + encodeURIComponent(query);
+                if (here.view === 'search') {
+                    history.replaceState(null, '', hash);
+                    show();
+                } else {
+                    state.beforeSearch = location.hash || '#start';
+                    location.hash = hash;
+                }
+            }
+
+            function toast(text) {
+                const box = document.getElementById('toast');
+                box.textContent = text;
+                box.classList.add('on');
+                clearTimeout(toast.timer);
+                toast.timer = setTimeout(function () { box.classList.remove('on'); }, 1600);
+            }
+
+            function copyText(text, done) {
+                function fallback() {
+                    const area = document.createElement('textarea');
+                    area.value = text;
+                    area.style.cssText = 'position:fixed;left:-9999px;';
+                    document.body.appendChild(area);
+                    area.select();
+                    try { if (document.execCommand('copy')) done(); } catch (error) { /* nothing to copy with */ }
+                    area.remove();
+                }
+                if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done).catch(fallback);
+                else fallback();
+            }
+
+            input.addEventListener('input', function () {
+                clearTimeout(typing);
+                typing = setTimeout(searchNow, 140);
+            });
+            input.addEventListener('keydown', function (event) {
+                if (event.key === 'Enter') {
+                    clearTimeout(typing);
+                    searchNow();
+                    const first = view.querySelector('.results a');
+                    if (first) first.focus();
+                } else if (event.key === 'ArrowDown') {
+                    const first = view.querySelector('.results a');
+                    if (first) { event.preventDefault(); first.focus(); }
+                } else if (event.key === 'Escape') {
+                    input.value = '';
+                    clearTimeout(typing);
+                    searchNow();
+                    input.blur();
+                }
+            });
+            document.getElementById('q-clear').addEventListener('click', function () {
+                input.value = '';
+                searchNow();
+                input.focus();
+            });
+            document.addEventListener('keydown', function (event) {
+                const field = /^(?:INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName || '');
+                if (event.key === '/' && !field && !event.ctrlKey && !event.metaKey && !event.altKey) {
+                    event.preventDefault();
+                    input.focus();
+                    input.select();
+                } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && event.target.closest && event.target.closest('.results')) {
+                    const links = Array.prototype.slice.call(view.querySelectorAll('.results a'));
+                    const next = links[links.indexOf(event.target) + (event.key === 'ArrowDown' ? 1 : -1)];
+                    event.preventDefault();
+                    if (next) next.focus(); else if (event.key === 'ArrowUp') input.focus();
+                }
+            });
+            view.addEventListener('click', function (event) {
+                const copy = event.target.closest('.copy');
+                if (copy) {
+                    const code = copy.parentNode.querySelector('pre');
+                    copyText(code.textContent.replace(/\n$/, ''), function () {
+                        copy.textContent = 'Copied';
+                        setTimeout(function () { copy.textContent = 'Copy'; }, 1500);
+                    });
+                    return;
+                }
+                const anchor = event.target.closest('a.anchor');
+                if (anchor) copyText(location.origin + location.pathname + anchor.getAttribute('href'), function () { toast('Link copied'); });
+            });
+            document.getElementById('nav-toggle').addEventListener('click', function () { document.body.classList.toggle('nav-open'); });
+            document.getElementById('shade').addEventListener('click', function () { document.body.classList.remove('nav-open'); });
+            window.addEventListener('hashchange', show);
+            window.addEventListener('scroll', function () {
+                places.set(step, window.scrollY);
+                spy();
+            }, { passive: true });
+
+            /* ---- the documents ---- */
+            function read(url) {
+                return fetch(url).then(function (response) {
+                    if (!response.ok) throw new Error(url + ': ' + response.status);
+                    return response.text();
+                });
+            }
+
+            function missing(text) {
+                view.textContent = '';
+                view.append(el('h1', { text: 'The guide is not here yet' }), el('p', { class: 'lead', text: text }));
+            }
+
+            async function start() {
+                if (!framed) document.getElementById('open-nfa').hidden = false;
+                if (typeof marked === 'undefined') {
+                    return missing('This page could not load the part of NFA that reads the guide (/css/marked.min.js).');
+                }
+                const loaded = await Promise.all([
+                    Promise.all(E.BOOKS.map(function (book) { return read('/guide/' + book.file).catch(function () { return null; }); })),
+                    read('/guide/map.json').then(JSON.parse).catch(function () { return null; }),
+                    read('/VERSION').catch(function () { return ''; })
+                ]);
+                E.BOOKS.forEach(function (book, index) {
+                    if (loaded[0][index] != null) state.books.push(E.buildBook(book, loaded[0][index]));
+                });
+                if (loaded[1] && typeof loaded[1] === 'object') state.map = loaded[1];
+                const version = String(loaded[2]).trim();
+                if (/^[0-9][0-9A-Za-z.-]{0,20}$/.test(version)) document.getElementById('version').textContent = 'NFA ' + version;
+                if (!state.books.length) {
+                    return missing('The guide is the README.md and DOCKER.md of NFA. An install, an update and a new image copy them to guide/ in the web root; ' +
+                        'on this NFA they are not there. Run install.sh of the NFA source again, or read the two files in the source tree.');
+                }
+                show();
+            }
+
+            start();
+        })();
+    </script>
+</body>
+</html>

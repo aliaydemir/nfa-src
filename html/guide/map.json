@@ -1,0 +1,101 @@
+{
+  "start": [
+    {
+      "group": "Get NFA running",
+      "cards": [
+        { "title": "Install on a Linux server", "text": "Clone the source on Ubuntu and run install.sh.", "to": "readme/00-quick-start" },
+        { "title": "Run it in Docker", "text": "Three example commands, from a first look to a container that keeps everything.", "to": "docker/three-examples" },
+        { "title": "First steps in the web UI", "text": "Setup leads through the inventory, the SSH keys, the topology and the first run.", "to": "readme/03b-guided-web-setup-setup-page" },
+        { "title": "First steps in a container", "text": "What to set up once the container has started.", "to": "docker/first-time-setup" },
+        { "title": "Sign in, users and roles", "text": "The first sign-in, admin and operator, changing passwords.", "to": "readme/10-authentication" },
+        { "title": "Let NFA reach the switches", "text": "Give the switches the SSH key of NFA, from the web UI or the command line.", "to": "readme/08-ssh-setup" },
+        { "title": "Describe the fabric", "text": "devices.yaml, topology.dot and the other files NFA reads.", "to": "readme/03-configuration-files" }
+      ]
+    },
+    {
+      "group": "Find problems in the fabric",
+      "cards": [
+        { "title": "What NFA checks", "text": "Every analysis: what it collects and what it reports.", "to": "readme/02-analysis-coverage" },
+        { "title": "Search the fabric", "text": "MAC, ARP, routes, VTEPs and LLDP neighbors, asked live.", "to": "readme/02b-fabric-search-live-queries" },
+        { "title": "Trace a path", "text": "The way between two addresses, drawn hop by hop.", "to": "readme/02d-tracepath" },
+        { "title": "Look into one switch", "text": "Device details, the command runner, packet capture and cl-support.", "to": "readme/02c-device-details--command-runner" },
+        { "title": "Alerts in Slack", "text": "State changes and scheduled health summaries.", "to": "readme/11-alerts--notifications" },
+        { "title": "Ask-AI", "text": "Questions about the fabric, answered from what NFA collected.", "to": "readme/02f-ask-ai-admin-only" },
+        { "title": "Streaming telemetry", "text": "The optional real-time dashboard and how to switch it on.", "to": "readme/12-streaming-telemetry" }
+      ]
+    },
+    {
+      "group": "Bring up and change switches",
+      "cards": [
+        { "title": "Provision new switches", "text": "Discovery, DHCP, ZTP, upgrades and base configuration.", "to": "readme/14-provision-ztp--device-management" },
+        { "title": "Start from a design workbook", "text": "Inventory & Bootstrap reads the P2P/IPAM workbook and writes the files NFA needs.", "to": "readme/03a-inventory--bootstrap-admin-only" },
+        { "title": "Work with Ansible", "text": "Reports, Fabric Config, Editor, Migration and Deploy on an NVUE project.", "to": "readme/15-ansible-integration" },
+        { "title": "Console and Commands", "text": "An SSH terminal in the browser, and one command on many switches.", "to": "readme/02h-interactive-console-admin-only" }
+      ]
+    },
+    {
+      "group": "Keep NFA running",
+      "cards": [
+        { "title": "Update NFA", "text": "Online, or from an archive on a host without internet.", "to": "readme/05-update" },
+        { "title": "Update a container", "text": "From inside the container, or with a new image on the host.", "to": "docker/updating" },
+        { "title": "Backup & Restore", "text": "Take the settings of this NFA to another one.", "to": "readme/backup--restore-step-9" },
+        { "title": "When something is wrong", "text": "Where to look first: cron, the pipeline, the logs.", "to": "readme/13-troubleshooting" },
+        { "title": "HTTPS for a container", "text": "Serve the web UI with a certificate.", "to": "docker/https" },
+        { "title": "Remove NFA", "text": "What an uninstall takes away and what it leaves.", "to": "readme/uninstall-nfa-danger-zone" }
+      ]
+    },
+    {
+      "group": "Automate",
+      "cards": [
+        { "title": "Exports for scripts", "text": "Every report as JSON and CSV, for curl, jq and monitoring systems.", "to": "readme/02j-machine-readable-exports-public-api" },
+        { "title": "Command-line tools", "text": "pping, send-cmd, get-conf and running the pipeline by hand.", "to": "readme/09-cli-tools" },
+        { "title": "Scheduled runs", "text": "What cron runs, and when.", "to": "readme/04-cron-jobs-auto-setup" }
+      ]
+    }
+  ],
+  "pages": {
+    "/start.html": "readme/01-what-it-does",
+    "/timeline.html": { "to": "readme/02-analysis-coverage", "find": "event timeline" },
+    "/search.html": "readme/02b-fabric-search-live-queries",
+    "/tracepath.html": "readme/02d-tracepath",
+    "/telemetry.html": "readme/12-streaming-telemetry",
+    "/ai.html": "readme/02f-ask-ai-admin-only",
+    "/inventory.html": "readme/03a-inventory--bootstrap-admin-only",
+    "/setup.html": "readme/03b-guided-web-setup-setup-page",
+    "/provision.html": "readme/14-provision-ztp--device-management",
+    "/nfa-ztp-new-device-flow.html": "readme/full-ztp-workflow",
+    "/assets.html": "search/assets",
+    "/device.html": "readme/02c-device-details--command-runner",
+    "/dev-conf.html": "search/get-conf",
+    "/monitor-results/config-drift-analysis.html": { "to": "readme/02-analysis-coverage", "find": "config drift" },
+    "/console.html": "readme/02h-interactive-console-admin-only",
+    "/commands.html": "readme/02i-fleet-commands-admin-only",
+    "/lldp.html": { "to": "readme/02-analysis-coverage", "find": "topology validation" },
+    "/bmc.html": "readme/02k-bmc-connections",
+    "/lldp-problem.html": "search/lldp problems",
+    "/monitor-results/fabric-check-analysis.html": { "to": "readme/02-analysis-coverage", "find": "fabric check" },
+    "/archive.html": "search/lldp problems",
+    "/monitor-results/routes-analysis.html": { "to": "readme/02-analysis-coverage", "find": "route-table metrics" },
+    "/monitor-results/bgp-analysis.html": { "to": "readme/02-analysis-coverage", "find": "bgp neighbors" },
+    "/monitor-results/evpn-mh-analysis.html": "readme/02a-evpn-multi-homing-analysis",
+    "/monitor-results/evpn-mh-analysis.html?view=mlag": "readme/mlag",
+    "/monitor-results/duplicate-analysis.html": "readme/02e-duplicate-address-detection",
+    "/monitor-results/link-flap-analysis.html": { "to": "readme/02-analysis-coverage", "find": "link flap detection" },
+    "/monitor-results/optical-analysis.html": { "to": "readme/02-analysis-coverage", "find": "optical diagnostics" },
+    "/monitor-results/ber-analysis.html": { "to": "readme/02-analysis-coverage", "find": "Link error / BER" },
+    "/monitor-results/pfc-ecn-analysis.html": "readme/pfcecn-report",
+    "/monitor-results/hardware-analysis.html": { "to": "readme/02-analysis-coverage", "find": "hardware health" },
+    "/transceiver.html": "search/transceiver",
+    "/monitor-results/log-analysis.html": { "to": "readme/02-analysis-coverage", "find": "system logs" },
+    "/predictive.html": "search/predictive",
+    "/topology/main.html": { "to": "readme/03-configuration-files", "find": "expected cable connections" },
+    "/topology/v2.html": { "to": "readme/03-configuration-files", "find": "Topology v2" },
+    "/vlan-report.html": "readme/15-ansible-integration",
+    "/vrf-report.html": "readme/15-ansible-integration",
+    "/fabric-exit.html": "readme/15-ansible-integration",
+    "/fabric-config.html": "readme/15-ansible-integration",
+    "/fabric-editor.html": "readme/15-ansible-integration",
+    "/fabric-migration.html": "readme/fabric-migration",
+    "/fabric-deploy.html": "readme/15-ansible-integration"
+  }
+}

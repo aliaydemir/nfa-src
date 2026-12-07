@@ -18,6 +18,15 @@ Ansible deploy are illustrations, and the film says so. Signed out, or before
 the first topology, it shows an example fabric. The page needs no network
 beyond the NFA that serves it.
 
+This README and the [Docker deployment guide](DOCKER.md) are also inside NFA,
+as its **Guide** (menu **Guide**, the link under the login form, or
+`/guide.html`): the two files as chapters, with a table of contents, a search
+and, on its start page, the usual tasks as cards. The **?** at the head of
+the sidebar opens the part of the Guide that belongs to the page on screen.
+An install, an update and the image copy the two files from the source they
+are made from, so the Guide describes the NFA that serves it. It needs no
+login and no network beyond that NFA.
+
 > *NFA is an independent project. It does not contain, derive from, or incorporate any code from any NVIDIA product.*
 >
 > *This software is provided "as is" without warranty. Always test in a lab environment before deploying to production networks.*
@@ -113,6 +122,8 @@ cd nfa-src
 - tracepath: visual path tracing between any two IPs (intra-VRF, inter-VRF, external)
 - device details page with command runner
 - responsive web UI with an off-canvas mobile navigation sidebar
+- the **Guide**: this README and the Docker guide inside the web UI, searchable,
+  with a link from every page to the part that describes it
 - dark, light or system-following theme, chosen with the button at the foot of the
   sidebar and kept per browser; the light theme is the dark design with its
   colours turned over, so every page and generated report follows it
@@ -2885,8 +2896,10 @@ curl -fsS -b jar 'http://<host>/configs/<device>.txt'
 ```
 
 The [machine-readable exports](#02j-machine-readable-exports-public-api) stay
-public. A link to one of the three directories that is followed from another
-site (chat, wiki, web mail) arrives without the session cookie
+public. So does the Guide (`/guide.html` and the three files it reads under
+`/guide/`): it is this README and the Docker guide, which say nothing about
+the installation. A link to one of the three directories that is followed
+from another site (chat, wiki, web mail) arrives without the session cookie
 (`SameSite=Strict`): the login page appears and then leads to `/`. A bookmark
 or a typed address works. The session check for these paths runs through
 fcgiwrap; while that service is down they answer 500. While every fcgiwrap

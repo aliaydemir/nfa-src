@@ -87,6 +87,9 @@ RUN install -d -o nfa -g nfa -m 0755 /home/nfa/netagent
 # Copy web content
 COPY html/ /var/www/html/
 COPY VERSION /var/www/html/
+# The Guide (guide.html) shows the two documents of this release.
+COPY README.md /var/www/html/guide/
+COPY DOCKER.md /var/www/html/guide/
 
 # Download Monaco Editor + js-yaml (not in repo, installed at runtime on native)
 RUN MONACO_VERSION="0.45.0" && TMP_DIR=$(mktemp -d) && \

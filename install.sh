@@ -5665,6 +5665,17 @@ fi
 echo "  - Copying html/* to $WEB_ROOT/"
 sudo cp -r html/* "$WEB_ROOT/"
 
+# The Guide (guide.html) shows README.md and DOCKER.md of this source tree, so
+# that it says what this release says and nothing is written twice. README.md
+# is part of every tree install.sh accepts; DOCKER.md is copied where the tree
+# has it, and the Guide shows what is there.
+echo "  - Copying README.md and DOCKER.md to $WEB_ROOT/guide/"
+sudo mkdir -p "$WEB_ROOT/guide"
+sudo cp README.md "$WEB_ROOT/guide/README.md"
+if [[ -f DOCKER.md ]]; then
+    sudo cp DOCKER.md "$WEB_ROOT/guide/DOCKER.md"
+fi
+
 # A development tree can carry compiled bytecode in html/__pycache__; never
 # leave it published under the web root.
 sudo rm -rf -- "$WEB_ROOT/__pycache__"

@@ -361,6 +361,17 @@ class LayoutTest(unittest.TestCase):
         for name in ('monitor-results/fabric-tables', 'lldp-results', 'alert-states'):
             self.assertTrue((self.stage / 'home/nfa/nfa' / name).is_dir(), name)
 
+    def test_the_guide_has_the_two_documents_of_the_release(self):
+        # html/guide.html shows them; they are the files of the release, not
+        # copies kept under html/, and the web server reads them like a page.
+        for name in ('README.md', 'DOCKER.md'):
+            self.assertEqual((self.stage / 'var/www/html/guide' / name).read_bytes(),
+                             (ROOT / name).read_bytes(), name)
+            self.assertEqual(self.mode(f'var/www/html/guide/{name}'), 0o664, name)
+        self.assertEqual((self.stage / 'var/www/html/guide/map.json').read_bytes(),
+                         (ROOT / 'html/guide/map.json').read_bytes())
+        self.assertEqual(self.mode('var/www/html/guide'), 0o775)
+
     def test_what_dockerignore_keeps_out_of_the_image_is_not_laid_out(self):
         for path in self.stage.rglob('*'):
             self.assertNotEqual(path.name, '__pycache__', path)
@@ -399,6 +410,8 @@ class RefusalTest(unittest.TestCase):
         for name in ('html', 'nfa', 'bin', 'docker', 'etc/nginx/sites-available'):
             (source / name).mkdir(parents=True)
         (source / 'VERSION').write_text('9.9.9\n')
+        (source / 'README.md').write_text('# NFA\n')
+        (source / 'DOCKER.md').write_text('# Docker deployment guide\n')
         (source / 'install.sh').write_text('#!/bin/bash\n')
         (source / 'html/index.html').write_text('<html></html>\n')
         (source / 'html/setup_safety.py').write_text('# safety\n')
@@ -472,6 +485,14 @@ class RefusalTest(unittest.TestCase):
         result = self.run_layout(source, self.base / 'stage', self.live_root())
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('missing in the release: docker/nfa-vrf', result.stderr)
+
+    def test_a_release_without_a_document_of_the_guide_stops_the_layout(self):
+        # As a COPY of a missing file stops the build of the image.
+        source = self.small_release()
+        (source / 'DOCKER.md').unlink()
+        result = self.run_layout(source, self.base / 'stage', self.live_root())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('missing in the release: DOCKER.md', result.stderr)
 
 
 if __name__ == '__main__':

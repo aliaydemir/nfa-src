@@ -69,6 +69,18 @@ server {
             if_modified_since exact;
             add_header Cache-Control "public, no-cache";
         }
+        # The Guide (guide.html) reads README.md and DOCKER.md, which an
+        # install and the image copy to guide/. .md has no mime.types mapping
+        # and would be sent as octet-stream, which is not compressed. As text
+        # the two documents are, and they are revalidated like the scripts.
+        location ~ ^/guide/[A-Za-z0-9_-]+\.(?:md|json)$ {
+            default_type text/plain;
+            charset utf-8;
+            try_files $uri =404;
+            etag on;
+            if_modified_since exact;
+            add_header Cache-Control "public, no-cache";
+        }
 
         # Every page omitted from the operator menu is also admin-gated when
         # its URL is entered directly. The gateway validates the same session

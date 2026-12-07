@@ -17,3 +17,4 @@ reports/
 docs/
 outputs/
 .venv-ruamel-distro/
+html/guide/*.md

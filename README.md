@@ -171,7 +171,10 @@ cd nfa-src
 - **hardware health**: cpu/asic temperatures, memory usage, fan speeds, psu
   efficiency, plus explicit Unknown coverage for unreachable/uncollected devices
 - **system logs**: critical/error/warning/info counts with current-device
-  coverage and per-device findings
+  coverage and per-device findings. The sample holds the newest error lines
+  of a switch. The two lines its SDK writes each time two readers ask for the
+  port counters at once (`sx_sdk ... BULK_COUNTER`) are counted and left out
+  of it, so that they cannot fill it; the report says how many there were
 - **topology validation**: lldp neighbor verification against expected topology
 - **event timeline**: one chronological, cross-domain feed (`/timeline.html`)
   of route drops / disappeared VRFs, config drift, link flaps, BGP down-count

@@ -4421,6 +4421,13 @@ EOF
         _nfa_log_status() {
             printf "__NFA_LOG_SOURCE_STATUS__:%s:%s\n" "$1" "$2"
         }
+        # Two readers of the port counters at once make the switch SDK write
+        # two lines at error priority. l1-show above draws about 24 a switch,
+        # a telemetry agent on the switch more: on 572 switches they were
+        # 42,580 of the 46,145 lines collected, and BGP sessions that had
+        # dropped an hour before were no longer among the newest lines. They
+        # are counted and left out before the newest lines are taken.
+        _nfa_log_noise="BULK_COUNTER: .*(Parallel port counter sessions cannot have any port overlap|failed to select port session [(]Resource is in use[)])"
 
         # FRR Routing Logs
         echo "FRR_ROUTING_LOGS:"
@@ -4586,13 +4593,14 @@ EOF
         echo "SYSTEM_CRITICAL_LOGS:"
         CRITICAL_LOGS=""
         if _nfa_run_bounded systemctl is-active --quiet systemd-journald 2>/dev/null; then
-            CRITICAL_LOGS=$(_nfa_run_bounded sudo journalctl --since="2 hours ago" --priority=0..3 --grep="ERROR|CRIT|ALERT|EMERG|FAIL|kernel|oom|segfault" --no-pager --lines=50 2>/dev/null)
+            CRITICAL_LOGS=$(_nfa_run_bounded sudo journalctl --since="2 hours ago" --priority=0..3 --grep="ERROR|CRIT|ALERT|EMERG|FAIL|kernel|oom|segfault" --no-pager --lines=2000 2>/dev/null)
             _source_status=$?
+            CRITICAL_LOGS=$(printf "%s\n" "$CRITICAL_LOGS" | grep -v -E "$_nfa_log_noise" | tail -n 50)
         elif [ -f "/var/log/syslog" ]; then
             _source_output=$(_nfa_run_bounded sudo cat /var/log/syslog 2>/dev/null)
             _source_status=$?
             if [ "$_source_status" -eq 0 ]; then
-                CRITICAL_LOGS=$(printf "%s\n" "$_source_output" | grep -E "$(date '\''+%b %d'\'')|$(date '\''+%b %e'\'')" | tail -50 | grep -E "(ERROR|CRIT|ALERT|EMERG|FAIL|kernel|oom|segfault)" || true)
+                CRITICAL_LOGS=$(printf "%s\n" "$_source_output" | grep -E "$(date '\''+%b %d'\'')|$(date '\''+%b %e'\'')" | grep -v -E "$_nfa_log_noise" | tail -50 | grep -E "(ERROR|CRIT|ALERT|EMERG|FAIL|kernel|oom|segfault)" || true)
             fi
         else
             _source_status=2
@@ -4612,11 +4620,16 @@ EOF
 
         # High priority journalctl logs
         echo "JOURNALCTL_PRIORITY_LOGS:"
-        _source_output=$(_nfa_run_bounded sudo journalctl --since="3 hours ago" --priority=0..3 --no-pager --lines=75 2>/dev/null)
+        _source_output=$(_nfa_run_bounded sudo journalctl --since="3 hours ago" --priority=0..3 --no-pager --lines=2000 2>/dev/null)
         _source_status=$?
         if [ "$_source_status" -eq 0 ]; then
             _nfa_log_status JOURNAL_PRIORITY OK
-            printf "%s\n" "$_source_output" | grep -Ei "(CRIT|ALERT|EMERG|ERROR|fail|crash|panic)" || echo "No high priority journal logs"
+            _nfa_log_left_out=$(printf "%s\n" "$_source_output" | grep -c -E "$_nfa_log_noise")
+            case "$_nfa_log_left_out" in
+                ""|0) ;;
+                *) echo "__NFA_LOG_LEFT_OUT__:PORT_COUNTER_SESSIONS:$_nfa_log_left_out" ;;
+            esac
+            printf "%s\n" "$_source_output" | grep -v -E "$_nfa_log_noise" | tail -n 75 | grep -Ei "(CRIT|ALERT|EMERG|ERROR|fail|crash|panic)" || echo "No high priority journal logs"
         else
             _nfa_log_status JOURNAL_PRIORITY ERROR
         fi

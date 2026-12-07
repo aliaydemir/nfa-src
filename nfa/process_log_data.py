@@ -88,6 +88,8 @@ class LogAnalyzer:
         self.log_counts = defaultdict(lambda: {"critical": 0, "warning": 0, "error": 0, "info": 0})
         self.seen_events = defaultdict(set)
         self.source_status = defaultdict(dict)
+        # Lines the collector counted and left out of a device's sample.
+        self.left_out = defaultdict(dict)
         self.device_clocks = {}
         self.expected_devices = set()
         self.current_devices = set()
@@ -301,6 +303,40 @@ class LogAnalyzer:
         ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct',
          'Nov', 'Dec'), 1)}
 
+    # What the collector leaves out of the sample of a device, and how the
+    # report names it.
+    LEFT_OUT_KINDS = {
+        'PORT_COUNTER_SESSIONS': (
+            'lines the switch SDK wrote when two readers asked for the port '
+            'counters at once (sx_sdk BULK_COUNTER)'
+        ),
+    }
+
+    def _record_left_out(self, device_name, line):
+        """Keep how many lines the collector left out of a device's sample.
+
+        They are no events of the device: the count is told beside the
+        coverage of the collection.
+        """
+        match = re.fullmatch(r'__NFA_LOG_LEFT_OUT__:([A-Z0-9_]+):(\d+)', line.strip())
+        if not match:
+            return False
+        kind, count = match.group(1), int(match.group(2))
+        if kind in self.LEFT_OUT_KINDS and count > 0:
+            self.left_out[device_name][kind] = max(
+                count, self.left_out[device_name].get(kind, 0))
+        return True
+
+    def left_out_summary(self):
+        """{kind: {lines, devices}} over the devices of this collection."""
+        summary = {}
+        for kinds in self.left_out.values():
+            for kind, count in kinds.items():
+                entry = summary.setdefault(kind.lower(), {'lines': 0, 'devices': 0})
+                entry['lines'] += count
+                entry['devices'] += 1
+        return dict(sorted(summary.items()))
+
     def _record_device_clock(self, device_name, line):
         """Keep the clock the device reported when its logs were collected."""
         match = re.fullmatch(
@@ -465,6 +501,8 @@ class LogAnalyzer:
                     continue
                 if self._record_device_clock(device_name, line):
                     continue
+                if self._record_left_out(device_name, line):
+                    continue
 
                 # Match exact section labels only. A real message such as
                 # "fatal error:" must remain available to the classifier.
@@ -553,6 +591,16 @@ class LogAnalyzer:
         print("Generating log analysis HTML report...")
 
         coverage = self.coverage_summary()
+        sample_note = ""
+        left_out = self.left_out_summary()
+        if left_out:
+            sample_note = '<div class="sample-note">Not in the sample: ' + '; '.join(
+                html.escape(
+                    f"{entry['lines']:,} {self.LEFT_OUT_KINDS[kind.upper()]} "
+                    f"on {entry['devices']} device(s)")
+                for kind, entry in left_out.items()
+            ) + ('. They are counted and left out so that they do not push '
+                 'other lines out of the newest ones.</div>')
         coverage_partial_attr = 'true' if coverage['partial'] else 'false'
         partial_devices_attr = html.escape(
             json.dumps(coverage['partial_devices'], separators=(',', ':')),
@@ -684,6 +732,7 @@ class LogAnalyzer:
         ::-webkit-scrollbar-thumb:hover {{ background: #555; }}
         @keyframes spin {{ from {{ transform: rotate(0deg); }} to {{ transform: rotate(360deg); }} }}
         .coverage-banner {{ margin: 0 0 20px 0; padding: 9px 12px; background: #35270f; color: #ffb74d; border: 1px solid #6d511d; border-radius: 6px; font-size: 13px; }}
+        .sample-note {{ margin: 0 0 20px 0; padding: 9px 12px; background: #252526; color: #9da5b4; border: 1px solid #3c3c3c; border-radius: 6px; font-size: 13px; }}
         .empty-row td {{ text-align: center; color: #888; padding: 30px; font-style: italic; }}
         .message-search {{ height: 34px; padding: 0 10px; background: #3c3c3c; border: 1px solid #555; border-radius: 4px; color: #d4d4d4; font-size: 13px; min-width: 200px; }}
         .message-search::placeholder {{ color: #888; }}
@@ -717,6 +766,7 @@ class LogAnalyzer:
         </div>
     </div>
     {coverage_banner}
+    {sample_note}
     <div class="dashboard-section">
         <div class="section-header">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg>
@@ -1622,6 +1672,7 @@ class LogAnalyzer:
                 for device, statuses in sorted(self.source_status.items())
             },
             "unsupported_sources": unsupported_sources,
+            "left_out": self.left_out_summary(),
             "total_devices": len(self.log_counts),
             "totals": {
                 "critical": sum(device["critical"] for device in self.log_counts.values()),

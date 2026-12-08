@@ -292,6 +292,16 @@ def safe_log10_ber(ber: float | None, floor: float = 1e-15) -> float:
     return math.log10(max(ber, floor))
 
 
+# The BER from which a reading is a point of a trend. One error in 10^12 bits
+# is what a link is asked to stay under; a reading below it says the link is
+# cleaner than that, by how much depends on how long the switch has counted.
+# On a fabric whose links had come up again in the night three ports read
+# 1e-14 in the first collections after it and 1e-13 to 8e-13 in the evening:
+# "climbing BER velocity (+2.02 decades/24h)", 11 to 16 points each, and with
+# the flaps of that night a finding.
+BER_TREND_FLOOR = 1e-12
+
+
 def ber_was_measured(ber: float | None, floor: float = 1e-15) -> bool:
     """Whether a BER reading is an error ratio a switch measured.
 
@@ -2207,7 +2217,7 @@ class FeatureExtractor:
                 (s.timestamp, safe_log10_ber(reading))
                 for s in lit
                 for reading in (s.raw_ber if s.raw_ber is not None else s.effective_ber,)
-                if ber_was_measured(reading)
+                if ber_was_measured(reading, floor=BER_TREND_FLOOR)
             ]
 
             rx_short, rx_med, rx_long, rx_accel = windowed_slopes(

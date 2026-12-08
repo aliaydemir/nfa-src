@@ -257,6 +257,47 @@
                 margin-right: 64px;
             }
 
+            /* Over the film the form is of the film's night, not of the grey
+               page: a pane of its dark blue that lets the dust through, with
+               the fields a shade deeper. The plain page keeps the grey form. */
+            html.film .login-box {
+                background: linear-gradient(160deg, rgba(16, 26, 58, 0.72) 0%, rgba(5, 9, 26, 0.78) 100%);
+                border-color: rgba(125, 170, 255, 0.18);
+                box-shadow: 0 16px 48px rgba(0, 0, 8, 0.6), inset 0 1px 0 rgba(170, 200, 255, 0.07);
+            }
+
+            html.film .logo-section p {
+                color: #8791ad;
+            }
+
+            html.film .form-group label {
+                color: #c5cce0;
+            }
+
+            html.film .form-group input[type="text"],
+            html.film .form-group input[type="password"] {
+                background: rgba(1, 4, 16, 0.55);
+                border-color: rgba(140, 175, 255, 0.2);
+            }
+
+            html.film .form-group input:focus {
+                border-color: #76b900;
+            }
+
+            html.film .form-group input::placeholder {
+                color: #5c6686;
+            }
+
+            html.film .remember-me span {
+                color: #a3abc2;
+            }
+
+            html.film input:-webkit-autofill,
+            html.film input:-webkit-autofill:hover,
+            html.film input:-webkit-autofill:focus {
+                -webkit-box-shadow: 0 0 0 1000px #060b1e inset !important;
+            }
+
             html.film .film-stage {
                 display: block;
                 position: fixed;

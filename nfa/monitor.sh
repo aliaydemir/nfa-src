@@ -4448,15 +4448,23 @@ EOF
         # apply about 35 lines. A section keeps the newest three of the lines
         # that are alike and counts the others.
         _nfa_log_alike=3
+        # One line can be a page of its own. A daemon wrote the whole reply
+        # of a failed request into the journal, up to 38,235 characters of
+        # it: 423 such lines were three quarters of all that 572 switches
+        # sent, and the report of that collection was 16 MB. A line is kept
+        # up to this many characters and says how many more it had; lines
+        # that are alike that far are alike.
+        _nfa_log_long=1000
         # stdin: journal lines, newest first. Prints, oldest first, the newest
         # $1 lines that are not such lines, match $3 when it is given and do
         # not match $4 when it is given; with a second argument also the count
         # of the port-counter lines it passed over. Lines are alike when they
         # differ only in their numbers; an interface name and an address are
         # no numbers, the time of day is. After the newest line of those that
-        # are alike comes how many more of them the window held.
+        # are alike comes how many more of them the window held. What a line
+        # has beyond $_nfa_log_long characters is cut off after it was chosen.
         _nfa_log_newest() {
-            awk -v keep="$1" -v count="$2" -v noise="$_nfa_log_noise" -v want="$3" -v skip="$4" -v alike="$_nfa_log_alike" '\''
+            awk -v keep="$1" -v count="$2" -v noise="$_nfa_log_noise" -v want="$3" -v skip="$4" -v long="$_nfa_log_long" -v alike="$_nfa_log_alike" '\''
                 function kind(s,   out, part, token) {
                     out = ""
                     while (match(s, /(swp|eth|bond|vlan|vni|vxlan)[0-9]+(s[0-9]+)?([.][0-9]+)?|[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+|[0-9A-Fa-f.]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*/)) {
@@ -4474,7 +4482,9 @@ EOF
                 want != "" && $0 !~ want { next }
                 skip != "" && $0 ~ skip { next }
                 {
-                    k = kind($0)
+                    text = $0
+                    if (long + 0 > 0 && length(text) > long + 0) text = substr(text, 1, long + 0)
+                    k = kind(text)
                     if (k in seen) {
                         seen[k]++
                         if (held[k] >= alike + 0 || kept >= keep + 0) next
@@ -4484,7 +4494,8 @@ EOF
                         newest[k] = kept + 1
                     }
                     held[k]++
-                    line[++kept] = $0
+                    if (text != $0) text = text " ... [+" (length($0) - long) " more characters]"
+                    line[++kept] = text
                     kindof[kept] = k
                 }
                 END {

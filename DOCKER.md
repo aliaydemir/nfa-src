@@ -1934,7 +1934,7 @@ sudo bash docker/test-mgmt-vrf-switch.sh
 ```
 
 `IMAGE=<tag>` chooses another image than `nfa:latest`, for example
-`sudo IMAGE=nfa:0.1.39 bash docker/test-mgmt-vrf-switch.sh`. The script
+`sudo IMAGE=nfa:0.1.40 bash docker/test-mgmt-vrf-switch.sh`. The script
 starts a temporary container with host networking, checks that the services
 run inside the management VRF, compares the host's routing rules, routes and
 sysctls before the start, while the container runs and after it is removed,

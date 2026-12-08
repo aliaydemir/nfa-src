@@ -57,8 +57,9 @@ class HttpsGuideTests(unittest.TestCase):
     def test_secure_flag_follows_the_listener_the_login_arrived_on(self):
         # Behaviour: test_followup_https_cookie.py runs the CGI both ways.
         auth = read('html/auth-api.sh')
-        self.assertIn('if [ "$HTTPS" = "on" ]; then\n'
-                      '                COOKIE_SECURE="Secure; "\n', auth)
+        # One function writes the cookie of a login and of Cable Check.
+        self.assertIn('    if [ "$HTTPS" = "on" ]; then\n'
+                      '        COOKIE_SECURE="Secure; "\n', auth)
         self.assertIn('SameSite=Strict; ${COOKIE_SECURE}$COOKIE_EXPIRY"', auth)
         self.assertIn('fastcgi_param HTTPS $https if_not_empty;',
                       section(SITE, 'location = /auth-api {', '\n        }\n'))

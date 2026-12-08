@@ -155,6 +155,54 @@
             transform: none;
         }
         
+        /* Cable Check: the second way in, without a user name. Same shape as
+           Sign In, in the light blue the UI gives the operator role, and
+           outlined: Sign In stays the main button. */
+        .cable-btn {
+            width: 100%;
+            margin-top: 12px;
+            padding: 13px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            background: rgba(79, 195, 247, 0.08);
+            border: 1px solid rgba(79, 195, 247, 0.45);
+            border-radius: 8px;
+            color: #4fc3f7;
+            font-size: 16px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s ease;
+        }
+
+        .cable-btn[hidden] {
+            display: none;
+        }
+
+        .cable-btn:hover {
+            background: rgba(79, 195, 247, 0.16);
+            border-color: #4fc3f7;
+            transform: translateY(-2px);
+            box-shadow: 0 4px 15px rgba(79, 195, 247, 0.2);
+        }
+
+        .cable-btn:active {
+            transform: translateY(0);
+        }
+
+        .cable-btn:disabled {
+            border-color: #555;
+            color: #888;
+            cursor: not-allowed;
+            transform: none;
+            box-shadow: none;
+        }
+
+        .cable-btn svg {
+            flex: none;
+        }
+
         .error-message {
             background: rgba(220, 53, 69, 0.2);
             border: 1px solid rgba(220, 53, 69, 0.5);
@@ -285,6 +333,20 @@
                 <button type="submit" class="login-btn" id="login-btn">Sign In</button>
             </form>
 
+            <button type="button" class="cable-btn" id="cable-btn" onclick="openCableCheck()" title="LLDP, Link Flap, BER and Hardware views for cabling work. No sign-in needed.">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M7,15H9V18H11V15H13V18H15V15H17V18H19V9H15V6H9V9H5V18H7V15M4.38,3H19.63C20.94,3 22,4.06 22,5.38V19.63A2.37,2.37 0 0,1 19.63,22H4.38C3.06,22 2,20.94 2,19.63V5.38C2,4.06 3.06,3 4.38,3Z"/>
+                </svg>
+                <span id="cable-btn-text">Cable Check</span>
+            </button>
+            <script>
+                // Where Cable Check was found switched off, the button is not
+                // drawn until the server says otherwise.
+                try {
+                    if (localStorage.getItem('nfa.cableCheck') === 'off') document.getElementById('cable-btn').hidden = true;
+                } catch (error) { /* no storage: the server's answer decides */ }
+            </script>
+
             <div class="footer-text"><a class="film-link" href="/film/pulse.html" target="_blank" rel="noopener">What is NFA? Watch the 2:06 film</a></div>
             <div class="footer-text guide-text"><a class="film-link" href="/guide.html" target="_blank" rel="noopener">First time here? Read the Guide</a></div>
 
@@ -352,19 +414,74 @@
             return window;
         }
         
+        // Cable Check is on unless the server says it is switched off. What
+        // it said is kept, so that the next visit draws the page right at once.
+        function showCableCheck(on) {
+            const button = document.getElementById('cable-btn');
+            if (button) button.hidden = !on;
+            try { localStorage.setItem('nfa.cableCheck', on ? 'on' : 'off'); } catch (e) {}
+        }
+
         // Check if already logged in
         async function checkSession() {
             try {
                 const response = await fetch('/auth-api?action=check');
                 const data = await response.json();
-                if (data.authenticated) {
+                showCableCheck(data.cable_check !== false);
+                // A Cable Check session is no login: its holder may be here
+                // to sign in.
+                if (data.authenticated && data.role !== 'cable') {
                     getTopWindow().location.href = '/';
                 }
             } catch (e) {
                 // Not logged in, stay on login page
             }
         }
-        
+
+        // Cable Check: a session without a user name, for the four views of
+        // cabling work. The same check as after a login tells whether the
+        // browser kept the cookie.
+        async function openCableCheck() {
+            const btn = document.getElementById('cable-btn');
+            const label = document.getElementById('cable-btn-text');
+            const errorDiv = document.getElementById('error-message');
+            const failed = text => {
+                errorDiv.textContent = text;
+                errorDiv.classList.add('show');
+                btn.disabled = false;
+                label.textContent = 'Cable Check';
+            };
+
+            btn.disabled = true;
+            label.textContent = 'Opening...';
+            errorDiv.classList.remove('show');
+
+            try {
+                const response = await fetch('/auth-api?action=cable', { method: 'POST' });
+                const data = await response.json();
+                if (!data.success) {
+                    failed(data.error || 'Cable Check is not available');
+                    return;
+                }
+                let kept = true;
+                try {
+                    const check = await fetch('/auth-api?action=check', {cache: 'no-store'});
+                    kept = (await check.json()).authenticated === true;
+                } catch (e) {
+                }
+                if (kept) {
+                    getTopWindow().location.href = '/cable.html';
+                } else {
+                    failed('Cable Check opened, but this browser did not keep the session cookie. ' +
+                        (window.location.protocol === 'http:'
+                            ? 'It holds an HTTPS session for this host: use the https:// address, or delete the session cookie of this host (its name starts with nfa_session) and try again.'
+                            : 'Allow cookies for this host and try again.'));
+                }
+            } catch (e) {
+                failed('Connection error. Please try again.');
+            }
+        }
+
         async function handleLogin(event) {
             event.preventDefault();
             

@@ -356,6 +356,16 @@
                     </div>
 
                     <div class="sched-card">
+                        <div class="key-row"><span class="k">Cable Check (login page)</span></div>
+                        <label class="key-lbl">The <strong>Cable Check</strong> button under Sign In opens the LLDP, Link Flap, BER and Hardware views without a user name or password, for people who do cabling work. Anyone who can reach the login page of this NFA can use it and can start an LLDP check; nothing else of NFA is open to it.</label>
+                        <label style="display:flex;align-items:center;gap:6px;color:#d4d4d4;font-size:13px;cursor:pointer;"><input type="checkbox" id="cable-check-enabled" style="width:15px;height:15px;accent-color:#76b900;"> Offer Cable Check on the login page</label>
+                        <div class="p-toolbar" style="margin-top:10px;">
+                            <button class="btn secondary" id="save-cable-check-btn" onclick="saveCableCheck()"><svg viewBox="0 0 24 24"><use href="#i-save"/></svg>Save Cable Check</button>
+                            <span class="status info" id="cable-check-status" style="margin-top:0;"></span>
+                        </div>
+                    </div>
+
+                    <div class="sched-card">
                         <div class="key-row">
                             <span class="k">Auto-run NFA (collection)</span>
                             <select id="sched-nfa" class="sched-sel">
@@ -801,6 +811,7 @@ let runPollEpoch = 0;
 let schedLoaded = false;     // cron schedules fetched once on entering the run step
 let parallelLoaded = false;  // parallelism fetched once on entering the run step
 let hostnameLoaded = false;  // dashboard instance name fetched once on entering run
+let cableCheckLoaded = false;    // Cable Check switch fetched once on entering run
 let collectOptsLoaded = false;   // skip toggles fetched once on entering run
 let transceiverFwLoaded = false; // transceiver-FW settings fetched once on entering run
 let runSettingsDirty = false; // unsaved edits in the Run-step cards (name/schedules/parallelism/skips/transceiver)
@@ -982,6 +993,7 @@ function goStep(i) {
     // job or a transient failure never strands the log behind a page reload.
     if (key === 'run' && (!runLogShown || (!runActive && !runPollTimer))) { runLogShown = true; showRunLog(); }
     if (key === 'run' && !hostnameLoaded) { hostnameLoaded = true; loadHostname(); }
+    if (key === 'run' && !cableCheckLoaded) { cableCheckLoaded = true; loadCableCheck(); }
     if (key === 'run' && !schedLoaded) { schedLoaded = true; loadSchedules(); }
     if (key === 'run' && !parallelLoaded) { parallelLoaded = true; loadParallel(); }
     if (key === 'run' && !collectOptsLoaded) { collectOptsLoaded = true; loadCollectionOptions(); }
@@ -1073,7 +1085,7 @@ function initDirtyGuards() {
     if (ansInput) ansInput.addEventListener('input', function () { ansibleDirty = true; ansibleEditVersion++; });
     // Run-step cards save via explicit buttons, so their edits are unsaved DOM
     // state the navigation guard would otherwise ignore and silently discard.
-    ['nfa-hostname', 'sched-nfa', 'sched-getconf',
+    ['nfa-hostname', 'cable-check-enabled', 'sched-nfa', 'sched-getconf',
      'par-monitor', 'par-lldp', 'par-assets', 'par-getconfigs',
      'co-skip-optical', 'co-skip-l1', 'co-skip-duplicate', 'co-skip-evpn-mh',
      'co-skip-pfc-ecn', 'co-skip-config-drift', 'co-skip-routes',
@@ -2929,6 +2941,44 @@ async function saveParallel() {
     } catch (e) { setStatus('par-status', 'Save failed: ' + e.message, 'err'); }
 }
 
+/* ---- Cable Check: the login page's entry without a password (Run step) ---- */
+async function loadCableCheck() {
+    const save = document.getElementById('save-cable-check-btn');
+    try {
+        const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'get-cable-check' }) });
+        const d = await r.json().catch(() => ({}));
+        if (!d.success) throw new Error(d.error || 'could not read the current value');
+        document.getElementById('cable-check-enabled').checked = d.enabled === true;
+        runSettingsDirty = false;
+        if (save) save.disabled = false;
+        setStatus('cable-check-status', '', 'info');
+    } catch (e) {
+        // Never save over the stored switch from an unknown state; retry on re-entry.
+        cableCheckLoaded = false;
+        if (save) save.disabled = true;
+        setStatus('cable-check-status', 'Could not read the current value (' + e.message + '). Reopen this step to retry.', 'err');
+    }
+}
+async function saveCableCheck() {
+    const save = document.getElementById('save-cable-check-btn');
+    if (save && save.disabled) {
+        setStatus('cable-check-status', 'Reopen this step to load the current value before saving.', 'err');
+        return;
+    }
+    const enabled = document.getElementById('cable-check-enabled').checked;
+    setStatus('cable-check-status', 'Saving…', 'info');
+    try {
+        const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'set-cable-check', enabled: enabled }) });
+        const d = await r.json().catch(() => ({}));
+        if (d.success) {
+            runSettingsDirty = false;
+            setStatus('cable-check-status', enabled
+                ? 'Saved ✓ — the login page offers Cable Check.'
+                : 'Saved ✓ — Cable Check is off; its open sessions ended.', 'ok');
+        } else setStatus('cable-check-status', d.error || 'Save failed', 'err');
+    } catch (e) { setStatus('cable-check-status', 'Save failed: ' + e.message, 'err'); }
+}
+
 /* ---- Collection options: skip toggles (Run step) ---- */
 const COLLECTION_SKIP_IDS = {
     skip_optical: 'co-skip-optical',
@@ -3194,7 +3244,7 @@ function invalidateSetupCachesAfterRestore(){
     aliasesLoadSeq++; aliasesOpSeq++; aliasesLoaded=false; aliasesDirty=false; aliasesRevision=null;
     notifLoadSeq++; notifOpSeq++; notifLoaded=false; notifDirty=false; notificationsReady=false; notifRevision=null;
     ansibleLoadSeq++; ansibleOpSeq++; ansibleLoaded=false; ansibleDirty=false; ansibleBusy=false;
-    keyInfoLoaded=false; hostnameLoaded=false; schedLoaded=false; parallelLoaded=false; collectOptsLoaded=false; transceiverFwLoaded=false; maintLoaded=false;
+    keyInfoLoaded=false; hostnameLoaded=false; cableCheckLoaded=false; schedLoaded=false; parallelLoaded=false; collectOptsLoaded=false; transceiverFwLoaded=false; maintLoaded=false;
     publishAliasUpdate(null);
 }
 

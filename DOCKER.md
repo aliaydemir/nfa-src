@@ -505,7 +505,11 @@ below for that workflow. See Docker's
 > the container with `-e NFA_SSHD=no` as shown above, permit only the web
 > port in the control-plane ACL and never add a rule for 2033.
 > Prefer `docker exec` for shell access. The web defaults are `admin/admin` and `operator/operator`; change
-> both immediately from **User Management**. Do not submit login or switch
+> both immediately from **User Management**. The login page also offers
+> **Cable Check**: the LLDP, Link Flap, BER and Hardware views and the LLDP
+> check, without a login, to anyone who reaches the page; where that is not
+> wanted, switch it off under **Setup → Run NFA → Cable Check** (see
+> [cable check](README.md#cable-check)). Do not submit login or switch
 > credentials over plaintext HTTP on an untrusted or routed network. Publishing
 > on every interface as shown above reaches as far as the host's own firewall or
 > ACL allows, so restrict the port to trusted management sources, or bind the

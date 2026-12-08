@@ -3,7 +3,9 @@
 # Called by nginx via fcgiwrap
 
 source "$(dirname "$0")/auth-guard.sh"
-require_auth   # operators and admins may request/read this read-only refresh
+# Operators and admins may request/read this read-only refresh. So may a
+# Cable Check session: checking a cable again is what that entry is for.
+require_auth_or_cable
 
 echo "Content-Type: application/json"
 echo "Access-Control-Allow-Methods: GET, POST, OPTIONS"

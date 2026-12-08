@@ -1870,6 +1870,10 @@ it does not modify the operating-system hostname. The value is stored in
 `/etc/nfa.conf`, survives native and Docker updates, and is included in the
 portable Setup preferences.
 
+The **Cable Check** card of the same step switches the login page's entry
+without a password on and off (`CABLE_CHECK`, on by default); see
+[cable check](#cable-check).
+
 The same step edits collection/get-config schedules and the Monitor, LLDP,
 Assets and Get Configs SSH parallelism. Presets cover 5–30 minute collection,
 6–24 hour config backup, and parallel widths up to 2000. If an existing custom
@@ -3136,23 +3140,71 @@ operator / operator   # limited access
 - **role-based access**: admin vs operator privileges
 - **password management**: admin can change all passwords via UI
 - **user management**: admin can create/delete operator users
+- **cable check**: four views for cabling work without a login (see
+  [cable check](#cable-check))
 
 ### roles:
 
-| Capability | Admin | Operator |
-|---|:---:|:---:|
-| View Fabric, LLDP, analysis, Assets, Configs, Logs, Search, Tracepath, Telemetry, and Topology | ✓ | ✓ |
-| Select Analysis Scope | ✓ | ✓ |
-| Refresh Assets or run the shared LLDP check | ✓ | ✓ |
-| Run per-report analysis/collection actions | ✓ | — |
-| Open Ask-AI, Device Details, Commands, or Console | ✓ | — |
-| Use Setup, SSH Setup, Provision, or Handover changes | ✓ | — |
-| Edit topology | ✓ | — |
-| Access Ansible-backed reports or tools, when configured | ✓ | — |
-| Manage users | ✓ | — |
+| Capability | Admin | Operator | Cable Check |
+|---|:---:|:---:|:---:|
+| View LLDP, Link Flap, BER and Hardware | ✓ | ✓ | ✓ |
+| Run the shared LLDP check | ✓ | ✓ | ✓ |
+| View Fabric, the other analyses, Assets, Configs, Logs, Search, Tracepath, Telemetry, and Topology | ✓ | ✓ | — |
+| Select Analysis Scope | ✓ | ✓ | — |
+| Refresh Assets | ✓ | ✓ | — |
+| Run per-report analysis/collection actions | ✓ | — | — |
+| Open Ask-AI, Device Details, Commands, or Console | ✓ | — | — |
+| Use Setup, SSH Setup, Provision, or Handover changes | ✓ | — | — |
+| Edit topology | ✓ | — | — |
+| Access Ansible-backed reports or tools, when configured | ✓ | — | — |
+| Manage users | ✓ | — | — |
 
 Authorization is enforced server-side; hiding controls in the UI is not the
 security boundary.
+
+### cable check:
+
+Under **Sign In** the login page has a second button, **Cable Check**. It
+opens one page, `/cable.html`, without a user name or password: four tabs,
+**Cable** (the LLDP page), **Flap**, **BER** and **Hardware**, each showing
+that page of NFA as an operator sees it, and no menu. It is there for the
+people who do the cabling: they see whether a cable is where the topology
+expects it and whether its link is clean, and with **Run LLDP Check** they
+check again after a change.
+
+Anyone who can reach the login page of an NFA can use it. What that opens:
+
+- the four views with their filters, the P2P names and **Download CSV**;
+- **Run LLDP Check**, which makes NFA ask every switch for its LLDP
+  neighbors. One check runs at a time and a later request replaces one that
+  still waits;
+- behind them, and nothing more: `/trigger-lldp`, the `device-locations` and
+  the cabling `active-design` of `/inventory-api.sh`, and these files of the
+  [login-protected paths](#login-protected-paths):
+  `/monitor-results/link-flap-analysis.html`,
+  `/monitor-results/ber-analysis.html`,
+  `/monitor-results/hardware-analysis.html`,
+  `/monitor-results/active-p2p.json`,
+  `/monitor-results/transceiver_inventory.json`,
+  `/monitor-results/ber-history/<device>.json`,
+  `/monitor-results/.nfa-stale` and `/monitor-results/.nfa-current.json`.
+
+The button opens a session of a kind of its own: it belongs to no account,
+and the server refuses it everywhere else. Every other API, every other
+report and file under the three login-protected directories, the admin
+pages and the Console answer HTTP 403 to it, also when their address is
+typed or asked for with `curl`. A page of NFA that is opened with it leads
+back to `/cable.html`. **Run Analysis** on the three reports stays an admin
+action. The session is the same for everybody who asks, lasts between 8
+and 12 hours, and ends in the browser when the browser is closed; **Sign
+in** on the Cable Check page leads to the login page.
+
+Cable Check is on after an installation and after an update. To switch it
+off, clear **Offer Cable Check on the login page** under **Setup → Run
+NFA → Cable Check** and save (or set `CABLE_CHECK=false` in
+`/etc/nfa.conf`): the button is gone from the
+login page, and the sessions that are open end with the next request. The
+switch is kept by an update and travels in a backup.
 
 ### login-protected paths:
 

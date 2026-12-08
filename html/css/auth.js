@@ -55,6 +55,14 @@ const NFAAuth = {
                 /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(data.nfa_hostname)
             ) ? data.nfa_hostname : 'nfa';
             try { localStorage.setItem('nfa_role', data.role || ''); } catch (e) {}
+            // A Cable Check session (the login page opens it without a
+            // password) has the four views of /cable.html and nothing else.
+            // Any other page leads there. The server refuses the data of the
+            // other pages to that session; this only spares it an empty page.
+            if (this.isCable() && !this.inCableCheck()) {
+                this.getTopWindow().location.href = '/cable.html';
+                return false;
+            }
             return true;
         } else {
             // Server explicitly returned authenticated:false — redirect to login.
@@ -187,6 +195,20 @@ const NFAAuth = {
     // Check if user is operator
     isOperator() {
         return this.role === 'operator';
+    },
+
+    // A Cable Check session: no account, opened from the login page
+    isCable() {
+        return this.role === 'cable';
+    },
+
+    // Is this page shown by the Cable Check page (/cable.html)?
+    inCableCheck() {
+        try {
+            return this.getTopWindow().location.pathname === '/cable.html';
+        } catch (e) {
+            return false;
+        }
     },
     
     // Hide elements for operators

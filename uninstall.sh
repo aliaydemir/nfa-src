@@ -3007,6 +3007,7 @@ WEB_TARGETS=(
     "$WEB_ROOT/setup.html" "$WEB_ROOT/commands.html" "$WEB_ROOT/console.html"
     "$WEB_ROOT/assets.html" "$WEB_ROOT/device.html" "$WEB_ROOT/configs.html"
     "$WEB_ROOT/lldp.html" "$WEB_ROOT/lldp-problem.html" "$WEB_ROOT/archive.html"
+    "$WEB_ROOT/cable.html"
     "$WEB_ROOT/dev-conf.html" "$WEB_ROOT/edit-config.sh" "$WEB_ROOT/edit-devices.sh"
     "$WEB_ROOT/edit-topology.sh" "$WEB_ROOT/editor-test.html"
     "$WEB_ROOT/fabric-api.sh" "$WEB_ROOT/fabric-config.html" "$WEB_ROOT/fabric-deploy.html"

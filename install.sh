@@ -376,7 +376,7 @@ load_nfa_config() {
             AUTO_ZTP_DISABLE|AUTO_SET_HOSTNAME|SKIP_OPTICAL|SKIP_L1|SKIP_DUPLICATE|\
             SKIP_EVPN_MH|SKIP_PFC_ECN|SKIP_CONFIG_DRIFT|SKIP_ROUTES|\
             SKIP_FABRIC_CHECK|SKIP_PREDICTIVE|SKIP_ASSETS|SKIP_LLDP|SKIP_MONITOR|\
-            SKIP_FABRIC_SCAN|SKIP_ALERTS|MONITOR_TIMING|\
+            SKIP_FABRIC_SCAN|SKIP_ALERTS|MONITOR_TIMING|CABLE_CHECK|\
             MONITOR_MAX_PARALLEL|MONITOR_COMMAND_TIMEOUT_SECONDS|PFC_ECN_MAX_PARALLEL|\
             PFC_ECN_COLLECTION_BUDGET_SECONDS|PFC_ECN_PORT_TIMEOUT_SECONDS|\
             PFC_ECN_PRIORITY|\
@@ -5606,6 +5606,7 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     _SAVE_PROMETHEUS_URL="${PROMETHEUS_URL:-}"
     _SAVE_TELEMETRY_COLLECTOR_IP="${TELEMETRY_COLLECTOR_IP:-}"
     _SAVE_DISCOVERY_RANGE="${DISCOVERY_RANGE:-}"
+    _SAVE_CABLE_CHECK="${CABLE_CHECK:-}"
     _SAVE_SCAN_INTERVAL="${SCAN_INTERVAL:-300}"
     _SAVE_GET_CONFIGS_SSH_TIMEOUT="${GET_CONFIGS_SSH_TIMEOUT:-60}"
     _SAVE_PROJECT_DIR="${PROJECT_DIR:-}"
@@ -6502,6 +6503,15 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     # Preserve discovery settings
     [[ -n "$_SAVE_DISCOVERY_RANGE" ]] && \
         echo "DISCOVERY_RANGE=$_SAVE_DISCOVERY_RANGE" | tee -a "$_nfa_conf_render" > /dev/null
+    # Preserve the Cable Check switch (the login page's entry without a
+    # password, on by default): an update must not open it again where it
+    # was switched off. Written as one of two words, never as it was read.
+    case "${_SAVE_CABLE_CHECK,,}" in
+        false|0|no|n|off)
+            echo "CABLE_CHECK=false" | tee -a "$_nfa_conf_render" > /dev/null ;;
+        true|1|yes|y|on)
+            echo "CABLE_CHECK=true" | tee -a "$_nfa_conf_render" > /dev/null ;;
+    esac
     # Replace preserved values as data. Never interpolate group-writable config
     # into a sed program: GNU sed's `e` flag could otherwise turn a crafted
     # value into command execution during a privileged update.

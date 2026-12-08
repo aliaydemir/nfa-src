@@ -8,6 +8,7 @@
         { "title": "First steps in the web UI", "text": "Setup leads through the inventory, the SSH keys, the topology and the first run.", "to": "readme/03b-guided-web-setup-setup-page" },
         { "title": "First steps in a container", "text": "What to set up once the container has started.", "to": "docker/first-time-setup" },
         { "title": "Sign in, users and roles", "text": "The first sign-in, admin and operator, changing passwords.", "to": "readme/10-authentication" },
+        { "title": "Cable Check without a login", "text": "The four views for cabling work behind the second button of the login page, and how to switch it off.", "to": "readme/cable-check" },
         { "title": "Let NFA reach the switches", "text": "Give the switches the SSH key of NFA, from the web UI or the command line.", "to": "readme/08-ssh-setup" },
         { "title": "Describe the fabric", "text": "devices.yaml, topology.dot and the other files NFA reads.", "to": "readme/03-configuration-files" }
       ]

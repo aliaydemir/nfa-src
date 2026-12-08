@@ -972,7 +972,7 @@ NFA_PREF_KEYS = (
     'GET_CONFIGS_MAX_PARALLEL', 'GET_CONFIGS_SSH_TIMEOUT',
     'SEND_CMD_MAX_PARALLEL', 'TELEMETRY_MAX_PARALLEL',
     'FABRIC_SCAN_MAX_PARALLEL', 'FABRIC_SCAN_MIN_INTERVAL_SECONDS',
-    'AUTO_BASE_CONFIG', 'AUTO_ZTP_DISABLE', 'AUTO_SET_HOSTNAME',
+    'AUTO_BASE_CONFIG', 'AUTO_ZTP_DISABLE', 'AUTO_SET_HOSTNAME', 'CABLE_CHECK',
     'TRANSCEIVER_FW_SKIP_MODELS', 'TRANSCEIVER_FW_UNKNOWN_MODEL_POLICY',
     'TRANSCEIVER_FW_MAX_PARALLEL', 'TRANSCEIVER_FW_MIN_INTERVAL', 'TRANSCEIVER_FW_SSH_TIMEOUT',
     'TELEMETRY_ENABLED', 'PROMETHEUS_URL', 'AI_PROVIDER', 'AI_MODEL', 'AI_API_URL', 'OLLAMA_URL',
@@ -1725,6 +1725,31 @@ if action == 'set-hostname':
     conf_status = write_conf({'NFA_HOSTNAME': value})
     if conf_status:
         print(json.dumps({'success': True, 'hostname': value}))
+    elif conf_status is None:
+        print(json.dumps({'success': False, 'error': WRITE_CONF_DIVERGED_ERROR}))
+    else:
+        print(json.dumps({'success': False, 'error': 'Failed to write config'}))
+    sys.exit(0)
+
+# ─── Actions: Cable Check (Run step) ───
+# The login page's entry without a password: the LLDP, Link Flap, BER and
+# Hardware views for cabling work. On unless the configuration switches it
+# off; html/auth-guard.sh and html/auth-api.sh read the key the same way.
+CABLE_CHECK_OFF_VALUES = ('false', '0', 'no', 'n', 'off')
+
+if action == 'get-cable-check':
+    value = read_conf().get('CABLE_CHECK', 'true').strip().casefold()
+    print(json.dumps({'success': True, 'enabled': value not in CABLE_CHECK_OFF_VALUES}))
+    sys.exit(0)
+
+if action == 'set-cable-check':
+    value = post_data.get('enabled')
+    if not isinstance(value, bool):
+        print(json.dumps({'success': False, 'error': 'Invalid value for enabled'}))
+        sys.exit(0)
+    conf_status = write_conf({'CABLE_CHECK': 'true' if value else 'false'})
+    if conf_status:
+        print(json.dumps({'success': True, 'enabled': value}))
     elif conf_status is None:
         print(json.dumps({'success': False, 'error': WRITE_CONF_DIVERGED_ERROR}))
     else:

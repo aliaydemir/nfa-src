@@ -49,8 +49,16 @@ INVENTORY_LOCK="$WEB_ROOT/.inventory.lock"
 # when the published static copy is missing); every other action stays admin.
 source "$(dirname "$0")/auth-guard.sh"
 ACTION=$(echo "$QUERY_STRING" | grep -oP 'action=\K[^&]*' | head -1)
+KIND=$(echo "$QUERY_STRING"   | grep -oP 'kind=\K[^&]*'   | head -1)
 if [[ "$ACTION" == "active-design" || "$ACTION" == "device-locations" ]]; then
-    require_auth
+    # The LLDP page reads both, also for a Cable Check session (the login
+    # page opens it without a password). Of the designs that session gets the
+    # cabling one, which is what the page asks for, and not the addressing.
+    require_auth_or_cable
+    if [[ "$NFA_AUTH_ROLE" == "cable" && "$ACTION" == "active-design" \
+            && -n "$KIND" && "$KIND" != "p2p" ]]; then
+        _guard_deny 403 "Not available to a Cable Check session"
+    fi
 else
     require_admin
 fi
@@ -60,7 +68,6 @@ echo "Cache-Control: no-store"
 echo "X-Content-Type-Options: nosniff"
 echo ""
 
-KIND=$(echo "$QUERY_STRING"   | grep -oP 'kind=\K[^&]*'   | head -1)
 QS_VERSION=$(echo "$QUERY_STRING" | grep -oP 'version=\K[^&]*' | head -1)
 QS_MODE=$(echo "$QUERY_STRING"    | grep -oP 'mode=\K[^&]*'    | head -1)
 QS_SCOPE=$(echo "$QUERY_STRING"   | grep -oP 'scope=\K[^&]*'   | head -1)

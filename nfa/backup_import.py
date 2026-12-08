@@ -2275,6 +2275,7 @@ _PORTABLE_BOOLEAN_KEYS = {
     "SKIP_ASSETS", "SKIP_LLDP", "SKIP_MONITOR", "SKIP_FABRIC_SCAN", "SKIP_ALERTS",
     "AUTO_BASE_CONFIG", "AUTO_ZTP_DISABLE",
     "AUTO_SET_HOSTNAME", "TELEMETRY_ENABLED", "MONITOR_TIMING",
+    "CABLE_CHECK",
 }
 _PORTABLE_INTEGER_RANGES = {
     "AI_CONTEXT_WINDOW_TOKENS": (8_000, 2_000_000),
@@ -2339,7 +2340,9 @@ def _validate_portable_preference(key, candidate, validate_cron):
         return shlex.quote(value)
     if key in _PORTABLE_BOOLEAN_KEYS:
         normalized = value.casefold()
-        if key.startswith("SKIP_"):
+        # CABLE_CHECK is read by the web guards, which take these spellings
+        # as the skip switches are taken by the pipeline.
+        if key.startswith("SKIP_") or key == "CABLE_CHECK":
             if normalized in ("1", "yes", "y", "on"):
                 return "true"
             if normalized in ("0", "no", "n", "off"):

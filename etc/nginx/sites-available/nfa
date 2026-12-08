@@ -215,12 +215,17 @@ server {
 
         # Session check behind the three locations above (auth_request
         # subrequest, not reachable from outside). auth-guard.sh run directly
-        # answers 204 for a valid session cookie and 401 otherwise.
+        # answers 204 for a valid session cookie and 401 otherwise. A Cable
+        # Check session (the login page opens it without a password) gets 204
+        # only for the few files its views read and 403 for every other one:
+        # the guard decides by the request line of the client, which
+        # $request_uri still is inside the subrequest.
         location = /nfa-session-gate {
             internal;
             fastcgi_pass unix:/var/run/fcgiwrap.socket;
             fastcgi_param SCRIPT_FILENAME /var/www/html/auth-guard.sh;
             fastcgi_param HTTP_COOKIE $http_cookie;
+            fastcgi_param NFA_GATE_URI $request_uri;
             fastcgi_pass_request_body off;
         }
 

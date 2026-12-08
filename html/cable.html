@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NFA · Cable Check</title>
+    <link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
+    <script src="/css/theme.js"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        html, body {
+            height: 100%;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: #1e1e1e;
+            color: #d4d4d4;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+
+        /* Cable Check: the four views of cabling work and nothing else. No
+           menu: the bar is the whole way around. */
+        .cable-bar {
+            flex: none;
+            display: flex;
+            align-items: stretch;
+            gap: 24px;
+            height: 48px;
+            padding: 0 20px;
+            background: #2d2d2d;
+            border-bottom: 1px solid #404040;
+        }
+
+        .cable-brand {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            color: #ffffff;
+            font-size: 15px;
+            font-weight: 600;
+            white-space: nowrap;
+        }
+
+        .cable-brand img {
+            width: 24px;
+            height: 24px;
+            border-radius: 5px;
+        }
+
+        .cable-tabs {
+            display: flex;
+            align-items: stretch;
+            gap: 4px;
+            min-width: 0;
+            overflow-x: auto;
+        }
+
+        .cable-tab {
+            display: flex;
+            align-items: center;
+            padding: 0 16px;
+            color: #aaa;
+            font-size: 14px;
+            font-weight: 500;
+            text-decoration: none;
+            white-space: nowrap;
+            border-bottom: 3px solid transparent;
+            border-top: 3px solid transparent;
+            transition: color 0.2s ease, border-color 0.2s ease;
+        }
+
+        .cable-tab:hover {
+            color: #ffffff;
+        }
+
+        .cable-tab[aria-current="page"] {
+            color: #76b900;
+            border-bottom-color: #76b900;
+        }
+
+        .cable-tab:focus-visible,
+        .cable-leave:focus-visible {
+            outline: 2px solid #76b900;
+            outline-offset: -2px;
+        }
+
+        .cable-leave {
+            margin-left: auto;
+            display: flex;
+            align-items: center;
+            color: #8a96b8;
+            font-size: 13px;
+            text-decoration: none;
+            white-space: nowrap;
+        }
+
+        .cable-leave:hover {
+            color: #ffffff;
+        }
+
+        #cable-view {
+            flex: 1;
+            width: 100%;
+            min-height: 0;
+            border: 0;
+            background: #1e1e1e;
+        }
+
+        .cable-message {
+            display: none;
+            margin: 40px auto;
+            padding: 0 20px;
+            color: #888;
+            font-size: 14px;
+            text-align: center;
+        }
+
+        .cable-message.show {
+            display: block;
+        }
+
+        @media (max-width: 640px) {
+            .cable-bar {
+                gap: 8px;
+                padding: 0 8px;
+            }
+
+            .cable-brand span {
+                display: none;
+            }
+
+            .cable-tab {
+                padding: 0 10px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <header class="cable-bar">
+        <div class="cable-brand">
+            <img src="/png/nfa-mark.svg" alt="NFA" width="24" height="24">
+            <span>Cable Check</span>
+        </div>
+        <nav class="cable-tabs" aria-label="Cable Check views">
+            <a class="cable-tab" href="#cable" data-view="cable" title="LLDP: every cable against the topology">Cable</a>
+            <a class="cable-tab" href="#flap" data-view="flap" title="Link Flap Analysis">Flap</a>
+            <a class="cable-tab" href="#ber" data-view="ber" title="BER Analysis">BER</a>
+            <a class="cable-tab" href="#hardware" data-view="hardware" title="Hardware Analysis">Hardware</a>
+        </nav>
+        <a class="cable-leave" id="cable-leave" href="/login.html">Sign in</a>
+    </header>
+
+    <div id="cable-message" class="cable-message" role="status"></div>
+    <iframe id="cable-view" name="cable-view" title="Cable Check view"></iframe>
+
+    <script>
+        // Cable Check. The four pages are the ones of the application, shown
+        // as they are: the LLDP page first, then the Link Flap, BER and
+        // Hardware reports. The address keeps the view (#flap), so a reload
+        // and a link come back to it.
+        (function () {
+            var VIEWS = {
+                cable: '/lldp.html',
+                flap: '/monitor-results/link-flap-analysis.html',
+                ber: '/monitor-results/ber-analysis.html',
+                hardware: '/monitor-results/hardware-analysis.html'
+            };
+            var frame = document.getElementById('cable-view');
+            var message = document.getElementById('cable-message');
+            var leave = document.getElementById('cable-leave');
+            var shown = '';
+
+            function wanted() {
+                var name = String(window.location.hash || '').replace(/^#/, '');
+                return Object.prototype.hasOwnProperty.call(VIEWS, name) ? name : 'cable';
+            }
+
+            function show() {
+                var name = wanted();
+                document.querySelectorAll('.cable-tab').forEach(function (tab) {
+                    if (tab.getAttribute('data-view') === name) tab.setAttribute('aria-current', 'page');
+                    else tab.removeAttribute('aria-current');
+                });
+                if (name === shown) return;
+                shown = name;
+                // replace(): the views do not pile up behind the Back button,
+                // the tabs (the address) do.
+                frame.contentWindow.location.replace(VIEWS[name]);
+            }
+
+            function toLogin() {
+                window.location.replace('/login.html');
+            }
+
+            // A session that ended, or Cable Check switched off: the gated
+            // reports answer with the login page. It belongs to the window,
+            // not into the frame.
+            frame.addEventListener('load', function () {
+                try {
+                    if (frame.contentDocument && frame.contentDocument.getElementById('login-form')) toLogin();
+                } catch (error) { /* not a page of this NFA */ }
+            });
+
+            fetch('/auth-api?action=check', { cache: 'no-store' })
+                .then(function (response) { return response.json(); })
+                .then(function (data) {
+                    if (!data || data.authenticated !== true) {
+                        toLogin();
+                        return;
+                    }
+                    // The reports hide their admin-only button by the role
+                    // they find here, before they have asked the server.
+                    try { localStorage.setItem('nfa_role', data.role || ''); } catch (error) { /* they ask */ }
+                    if (data.role !== 'cable') {
+                        // Signed in with an account: this is one page of many.
+                        leave.textContent = 'Back to NFA';
+                        leave.setAttribute('href', '/');
+                    }
+                    show();
+                    window.addEventListener('hashchange', show);
+                })
+                .catch(function () {
+                    frame.style.display = 'none';
+                    message.textContent = 'Cannot reach the NFA web server. Reload the page to retry.';
+                    message.classList.add('show');
+                });
+        })();
+    </script>
+</body>
+</html>

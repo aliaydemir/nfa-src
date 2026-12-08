@@ -13,6 +13,20 @@ COOKIE_ID_FILE="$SESSIONS_DIR/.cookie-id"
 SESSION_TIMEOUT=28800  # 8 hours in seconds
 REMEMBER_TIMEOUT=604800  # 7 days in seconds
 
+# Cable Check: the button under Sign In opens a session without a password
+# for people who do cabling work. It belongs to no account: its role is one
+# no account has, and auth-guard.sh accepts that role only for the four Cable
+# Check views and what they load. Everybody who asks gets the same session,
+# so that asking again and again leaves no more than a few files behind: it
+# lasts 12 hours, and a new one is opened once less than 8 hours are left, so
+# a click gives a working day. CABLE_CHECK=false in /etc/nfa.conf switches
+# Cable Check off, for the sessions that are open as well.
+CABLE_ROLE="cable"
+CABLE_USER="cable-check@guest"  # not a name an account can have
+CABLE_TOKEN_FILE="$SESSIONS_DIR/.cable-token"
+CABLE_TIMEOUT=43200
+CABLE_RENEW_BEFORE=28800
+
 # Ensure sessions directory exists
 mkdir -p "$SESSIONS_DIR" 2>/dev/null
 chmod 700 "$SESSIONS_DIR" 2>/dev/null
@@ -100,6 +114,25 @@ make_session_cookie_id() {
     rm -f "$tmp" 2>/dev/null
 }
 
+# The header that hands the session $TOKEN to the browser, for a login and
+# for Cable Check alike. COOKIE_EXPIRY is "Max-Age=<seconds>;" or empty.
+write_session_cookie() {
+    # A session opened over TLS (nginx passes HTTPS=on) is never sent
+    # over http:// again. A login over plain HTTP gets the header it
+    # always got: port 80 has to keep working.
+    if [ "$HTTPS" = "on" ]; then
+        COOKIE_SECURE="Secure; "
+    else
+        COOKIE_SECURE=""
+    fi
+    COOKIE_NAME=$(session_cookie_name)
+    if [ "$COOKIE_NAME" = "nfa_session" ]; then
+        make_session_cookie_id
+        COOKIE_NAME=$(session_cookie_name)
+    fi
+    echo "Set-Cookie: $COOKIE_NAME=$TOKEN; Path=/; HttpOnly; SameSite=Strict; ${COOKIE_SECURE}$COOKIE_EXPIRY"
+}
+
 # The value of one cookie
 cookie_value() {
     # Anchor to the exact cookie name and take the first match only, so a
@@ -151,6 +184,63 @@ get_nfa_hostname() {
     printf '%s\n' "$value"
 }
 
+# CABLE_CHECK in /etc/nfa.conf, read as auth-guard.sh reads it: on unless a
+# line switches it off. A file that is there and cannot be read counts as
+# off; so does one line that says off among several.
+cable_check_enabled() {
+    local program='$1 == "CABLE_CHECK" {
+            value = tolower(substr($0, index($0, "=") + 1))
+            gsub(/^[ \t"\047]+|[ \t\r"\047]+$/, "", value)
+            if (value ~ /^(false|0|no|n|off)$/) off = 1
+        }
+        END { exit off ? 1 : 0 }'
+    [ -e "$NFA_CONFIG_FILE" ] || return 0
+    [ -r "$NFA_CONFIG_FILE" ] || return 1
+    if [ -e "$NFA_CONFIG_LOCK" ] && command -v flock >/dev/null 2>&1; then
+        flock -s "$NFA_CONFIG_LOCK" awk -F= "$program" "$NFA_CONFIG_FILE" 2>/dev/null
+    else
+        awk -F= "$program" "$NFA_CONFIG_FILE" 2>/dev/null
+    fi
+}
+
+cable_check_json() {
+    if cable_check_enabled; then
+        printf 'true'
+    else
+        printf 'false'
+    fi
+}
+
+# The Cable Check session that is handed out now, while it has long enough
+# left; nothing otherwise.
+current_cable_token() {
+    local token="" expiry role now
+    [ -r "$CABLE_TOKEN_FILE" ] || return 1
+    IFS= read -r token < "$CABLE_TOKEN_FILE" || true
+    valid_token "$token" && [ -f "$SESSIONS_DIR/$token" ] || return 1
+    expiry=$(head -1 "$SESSIONS_DIR/$token" 2>/dev/null)
+    role=$(sed -n '3p' "$SESSIONS_DIR/$token" 2>/dev/null)
+    now=$(date +%s)
+    [[ "$expiry" =~ ^[0-9]+$ ]] && [ "$role" = "$CABLE_ROLE" ] \
+        && [ $((expiry - now)) -gt "$CABLE_RENEW_BEFORE" ] || return 1
+    printf '%s\n' "$token"
+}
+
+open_cable_session() {
+    local token tmp
+    token=$(generate_token)
+    valid_token "$token" || return 1
+    printf '%s\n%s\n%s\n' "$(($(date +%s) + CABLE_TIMEOUT))" "$CABLE_USER" "$CABLE_ROLE" \
+        > "$SESSIONS_DIR/$token" || return 1
+    # The session is there before its name is: a reader of the name finds it.
+    tmp=$(mktemp "$SESSIONS_DIR/.cable-token.XXXXXX" 2>/dev/null) || return 1
+    if ! printf '%s\n' "$token" > "$tmp" || ! mv -f "$tmp" "$CABLE_TOKEN_FILE"; then
+        rm -f "$tmp" "$SESSIONS_DIR/$token" 2>/dev/null
+        return 1
+    fi
+    printf '%s\n' "$token"
+}
+
 get_user_record() {
     local username="$1"
     awk -F: -v u="$username" '$1 == u { print; exit }' "$USERS_FILE" 2>/dev/null
@@ -199,6 +289,12 @@ validate_session() {
     local session_user session_role current_record current_role
     session_user=$(sed -n '2p' "$session_file" 2>/dev/null)
     session_role=$(sed -n '3p' "$session_file" 2>/dev/null)
+    # A Cable Check session belongs to no account. It counts while Cable
+    # Check is on; switched off, it is left to expire.
+    if [ "$session_role" = "$CABLE_ROLE" ]; then
+        cable_check_enabled
+        return
+    fi
     current_record=$(get_user_record "$session_user")
     current_role=$(printf '%s' "$current_record" | cut -d':' -f3)
     if [ -z "$current_record" ] || [ "$session_role" != "$current_role" ]; then
@@ -308,21 +404,8 @@ case "$ACTION" in
             USERNAME_JSON=$(printf '%s' "$USERNAME" | json_escape)
             ROLE_JSON=$(printf '%s' "$ROLE" | json_escape)
             NFA_HOSTNAME_JSON=$(get_nfa_hostname | json_escape)
-            # A session opened over TLS (nginx passes HTTPS=on) is never sent
-            # over http:// again. A login over plain HTTP gets the header it
-            # always got: port 80 has to keep working.
-            if [ "$HTTPS" = "on" ]; then
-                COOKIE_SECURE="Secure; "
-            else
-                COOKIE_SECURE=""
-            fi
-            COOKIE_NAME=$(session_cookie_name)
-            if [ "$COOKIE_NAME" = "nfa_session" ]; then
-                make_session_cookie_id
-                COOKIE_NAME=$(session_cookie_name)
-            fi
             echo "Content-Type: application/json"
-            echo "Set-Cookie: $COOKIE_NAME=$TOKEN; Path=/; HttpOnly; SameSite=Strict; ${COOKIE_SECURE}$COOKIE_EXPIRY"
+            write_session_cookie
             echo ""
             echo "{\"success\": true, \"username\": $USERNAME_JSON, \"role\": $ROLE_JSON, \"nfa_hostname\": $NFA_HOSTNAME_JSON}"
         else
@@ -331,10 +414,36 @@ case "$ACTION" in
         fi
         ;;
         
+    cable)
+        # Cable Check: no user name and no password. See the note at the top.
+        if [ "$REQUEST_METHOD" != "POST" ]; then
+            json_response '{"success": false, "error": "POST method required"}'
+            exit 0
+        fi
+        if ! cable_check_enabled; then
+            json_response '{"success": false, "error": "Cable Check is switched off on this NFA"}'
+            exit 0
+        fi
+        TOKEN=$(current_cable_token) || TOKEN=$(open_cable_session) || TOKEN=""
+        if ! valid_token "$TOKEN"; then
+            json_response '{"success": false, "error": "Could not open a Cable Check session"}'
+            exit 0
+        fi
+        # Kept until the browser closes, like a login without "Remember me".
+        COOKIE_EXPIRY=""
+        echo "Content-Type: application/json"
+        write_session_cookie
+        echo ""
+        echo "{\"success\": true, \"role\": \"$CABLE_ROLE\"}"
+        ;;
+
     logout)
         COOKIE_NAME=$(session_cookie_name)
         TOKEN=$(cookie_value "$COOKIE_NAME")
-        if valid_token "$TOKEN"; then
+        # The Cable Check session is everybody's: leaving it takes the cookie
+        # of this browser, not the session of the others.
+        if valid_token "$TOKEN" \
+                && [ "$(sed -n '3p' "$SESSIONS_DIR/$TOKEN" 2>/dev/null)" != "$CABLE_ROLE" ]; then
             rm -f "$SESSIONS_DIR/$TOKEN"
         fi
         # A session from before the cookie was named after the installation.
@@ -370,9 +479,10 @@ case "$ACTION" in
             USERNAME_JSON=$(printf '%s' "$USERNAME" | json_escape)
             ROLE_JSON=$(printf '%s' "$ROLE" | json_escape)
             NFA_HOSTNAME_JSON=$(get_nfa_hostname | json_escape)
-            json_response "{\"authenticated\": true, \"username\": $USERNAME_JSON, \"role\": $ROLE_JSON, \"nfa_hostname\": $NFA_HOSTNAME_JSON}"
+            json_response "{\"authenticated\": true, \"username\": $USERNAME_JSON, \"role\": $ROLE_JSON, \"nfa_hostname\": $NFA_HOSTNAME_JSON, \"cable_check\": $(cable_check_json)}"
         else
-            json_response '{"authenticated": false}'
+            # cable_check tells the login page whether to show its button.
+            json_response "{\"authenticated\": false, \"cable_check\": $(cable_check_json)}"
         fi
         ;;
         

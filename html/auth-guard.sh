@@ -5,6 +5,7 @@
 #   source "$(dirname "$0")/auth-guard.sh"
 #   require_auth                 # any logged-in user (admin or operator)
 #   require_admin                # admin only
+#   require_auth_or_cable        # a logged-in user, or a Cable Check session
 #
 # After require_auth/require_admin, these vars are set:
 #   NFA_AUTH_USER, NFA_AUTH_ROLE
@@ -12,8 +13,20 @@
 # Behavior:
 #   - 401 if no/expired session
 #   - 403 if admin required but role is not admin
+#   - 403 for a Cable Check session, except under require_auth_or_cable
 
 NFA_GUARD_SESSIONS_DIR="/var/lib/nfa/sessions"
+NFA_GUARD_CONFIG_FILE="/etc/nfa.conf"
+NFA_GUARD_CONFIG_LOCK="/etc/nfa.conf.lock"
+
+# Cable Check: the login page opens a session without a password for people
+# who do cabling work (auth-api.sh, action=cable). Its role is "cable", which
+# no account has. require_auth and require_admin refuse that role, so every
+# API and every gated file is closed to it unless it is named in this file:
+# require_auth_or_cable for the APIs the four Cable Check views call, and the
+# list in _guard_cable_may_read for the session gate. The session counts only
+# while CABLE_CHECK in /etc/nfa.conf is not switched off.
+NFA_GUARD_CABLE_ROLE="cable"
 
 # The session cookie of this installation is nfa_session_<id>, as auth-api.sh
 # names it at login: two NFAs on one host name keep their sessions apart.
@@ -81,8 +94,55 @@ _guard_load_session() {
     export NFA_AUTH_USER NFA_AUTH_ROLE
 }
 
+_guard_is_cable() {
+    [[ "$NFA_AUTH_ROLE" == "$NFA_GUARD_CABLE_ROLE" ]]
+}
+
+# CABLE_CHECK in /etc/nfa.conf: on unless a line switches it off. A file that
+# is there and cannot be read counts as off; so does one line that says off
+# among several.
+_guard_cable_check_enabled() {
+    local program='$1 == "CABLE_CHECK" {
+            value = tolower(substr($0, index($0, "=") + 1))
+            gsub(/^[ \t"\047]+|[ \t\r"\047]+$/, "", value)
+            if (value ~ /^(false|0|no|n|off)$/) off = 1
+        }
+        END { exit off ? 1 : 0 }'
+    [ -e "$NFA_GUARD_CONFIG_FILE" ] || return 0
+    [ -r "$NFA_GUARD_CONFIG_FILE" ] || return 1
+    if [ -e "$NFA_GUARD_CONFIG_LOCK" ] && command -v flock >/dev/null 2>&1; then
+        flock -s "$NFA_GUARD_CONFIG_LOCK" awk -F= "$program" "$NFA_GUARD_CONFIG_FILE" 2>/dev/null
+    else
+        awk -F= "$program" "$NFA_GUARD_CONFIG_FILE" 2>/dev/null
+    fi
+}
+
+# What a Cable Check session may read behind the session gate: the three
+# reports that stand next to the LLDP page, and the files the four pages
+# load. The request is matched as the client sent it, before nginx decodes
+# and normalises it: an encoded or dotted path that nginx would resolve to
+# one of these names is not in the list.
+_guard_cable_may_read() {
+    local uri="${1%%\?*}"
+    case "$uri" in
+        /monitor-results/link-flap-analysis.html|\
+        /monitor-results/ber-analysis.html|\
+        /monitor-results/hardware-analysis.html|\
+        /monitor-results/active-p2p.json|\
+        /monitor-results/transceiver_inventory.json|\
+        /monitor-results/.nfa-stale|\
+        /monitor-results/.nfa-current.json)
+            return 0 ;;
+    esac
+    # The BER page reads the history of one device when a row is opened.
+    [[ "$uri" =~ ^/monitor-results/ber-history/[A-Za-z0-9][A-Za-z0-9_.()-]*\.json$ ]]
+}
+
 require_auth() {
     _guard_load_session
+    if _guard_is_cable; then
+        _guard_deny 403 "Not available to a Cable Check session"
+    fi
 }
 
 require_admin() {
@@ -92,12 +152,28 @@ require_admin() {
     fi
 }
 
+# For the APIs the Cable Check views call: the session of an account, or a
+# Cable Check session while Cable Check is on.
+require_auth_or_cable() {
+    _guard_load_session
+    if _guard_is_cable && ! _guard_cable_check_enabled; then
+        _guard_deny 401 "Cable Check is switched off"
+    fi
+}
+
 # Run directly instead of sourced: the nginx auth_request subrequest for the
 # session-gated static directories (/configs/, /hstr/, /monitor-results/).
-# require_auth answers 401 itself; a valid session gets an empty 204 and nginx
-# then serves the requested file.
+# The guard answers 401 itself; a valid session gets an empty 204 and nginx
+# then serves the requested file. A Cable Check session gets it only for the
+# files named above (nginx passes the request line as NFA_GATE_URI) and 403
+# for every other one.
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
-    require_auth
+    _guard_load_session
+    if _guard_is_cable; then
+        _guard_cable_check_enabled || _guard_deny 401 "Cable Check is switched off"
+        _guard_cable_may_read "${NFA_GATE_URI:-}" \
+            || _guard_deny 403 "Not available to a Cable Check session"
+    fi
     echo "Status: 204 No Content"
     echo ""
 fi

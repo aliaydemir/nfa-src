@@ -16,6 +16,7 @@ Standard library only.
 
 from __future__ import annotations
 
+import bisect
 from dataclasses import dataclass, field
 from datetime import datetime
 import json
@@ -615,6 +616,34 @@ def windowed_slopes(
             s_late = linear_slope([p[0] for p in late], [p[1] for p in late], unit_seconds=unit_seconds)
             accel = s_late - s_early
     return short_s, med_s, long_s, accel
+
+
+# A switch is a thermal outlier among its peers when it is one of a few: no
+# more than this many others may be as hot, which is within this many degrees
+# of it or hotter. Peers are the switches of one hardware model, and a model
+# can do two jobs. On a fabric whose leaves and spines were the same model
+# (370 switches) the 72 spines ran at 74 to 79 °C and the leaves at 63 to
+# 70 °C: every spine was "7 to 12 °C above its peers" and a localized cooling
+# fault, 32 to 38 points that stayed under the list until a second reason
+# came, and then made 35 of them critical findings at once.
+THERMAL_AS_HOT_WITHIN_C = 3.0
+THERMAL_OUTLIER_MAX_AS_HOT = 2
+
+# The fewest routes a table had to have for the loss of some of them to be a
+# drop: what the routes analysis asks before it records one
+# (process_routes_data.DROP_MIN_ROUTES). The spines above had three routes
+# and then one: "66.7% of the routing table", the most points a drop gives.
+ROUTE_DROP_MIN_ROUTES = 50
+
+
+def peers_as_hot(temps_by_entity: Mapping[str, float]) -> dict[str, int]:
+    """For every entity, how many others are within
+    ``THERMAL_AS_HOT_WITHIN_C`` of its temperature or hotter."""
+    ordered = sorted(float(t) for t in temps_by_entity.values())
+    return {
+        entity: len(ordered) - bisect.bisect_left(ordered, float(temp) - THERMAL_AS_HOT_WITHIN_C) - 1
+        for entity, temp in temps_by_entity.items()
+    }
 
 
 def peer_group_z_and_mad(
@@ -1883,7 +1912,7 @@ class NFASnapshotLoader:
                     s.routes_total = total
                     if prev_total is not None:
                         s.routes_delta = total - prev_total
-                        if prev_total > 0 and total < prev_total:
+                        if prev_total >= ROUTE_DROP_MIN_ROUTES and total < prev_total:
                             s.routes_drop_fraction = max(
                                 s.routes_drop_fraction, (prev_total - total) / float(prev_total)
                             )
@@ -1909,7 +1938,7 @@ class NFASnapshotLoader:
                     kind = str(ev.get("kind") or "")
                     prev = _num(ev.get("prev")) or 0.0
                     curr = _num(ev.get("current")) or 0.0
-                    if kind == "route-drop" and prev > 0:
+                    if kind == "route-drop" and prev >= ROUTE_DROP_MIN_ROUTES:
                         s.routes_drop_fraction = max(s.routes_drop_fraction, max(0.0, (prev - curr) / prev))
                     elif kind == "vrf-disappeared":
                         s.vrf_disappeared_count += 1
@@ -2603,8 +2632,14 @@ class FeatureExtractor:
         for grp_key, grp in temps_by_group.items():
             eff = grp if len(grp) >= 3 else all_dev_temps
             stats = peer_group_z_and_mad(eff, mad_floor=2.0)
+            company = peers_as_hot(eff)
             for dev in grp:
-                dev_temp_peer[dev] = stats.get(dev, (0.0, 0.0, 0.0))
+                dev_stats = stats.get(dev, (0.0, 0.0, 0.0))
+                if dev_stats[2] > 0.0 and company.get(dev, 0) > THERMAL_OUTLIER_MAX_AS_HOT:
+                    # As hot as a class of its peers: the level of those is
+                    # its own, and it is no outlier above them.
+                    dev_stats = (0.0, 0.0, 0.0)
+                dev_temp_peer[dev] = dev_stats
                 dev_peer_sizes[dev] = len(eff)
 
         active_win = 3600.0

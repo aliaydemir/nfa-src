@@ -78,14 +78,16 @@ class NewestIntervalTests(unittest.TestCase):
         self.assertEqual((counters["flap_1_hr"], counters["flap_12_hrs"]), (0, 56))
         self.assertEqual(graded(self.analyzer), (FlapStatus.CRITICAL, 20.0, True))
 
-    def test_the_reading_before_was_a_quiet_link(self):
-        # 25 flaps in 7.7 hours: 3.2 an hour.
+    def test_the_reading_before_was_a_slower_link(self):
+        # 25 flaps in 7.7 hours: 3.2 an hour, no warning of the hour. (The
+        # 30 flaps of the last 24 hours are one of the day.)
         read(self.analyzer, ((24.48, 0), (9.73, 20), (7.73, 5), (0.0, 25)))
-        self.assertEqual(graded(self.analyzer), (FlapStatus.OK, 3.23, True))
+        self.assertEqual(graded(self.analyzer), (FlapStatus.WARNING, 3.23, True))
+        self.assertTrue(self.analyzer._graded_by_the_day({"flap_24_hrs": 30}, 3.23))
 
     def test_an_interval_before_the_newest_says_nothing_of_this_hour(self):
-        # 300 flaps in one hour, and none in the hour before the reading.
-        read(self.analyzer, ((2.0, 0), (1.0, 300), (0.0, 0)))
+        # 15 flaps in one hour, and none in the hour before the reading.
+        read(self.analyzer, ((2.0, 0), (1.0, 15), (0.0, 0)))
         self.assertEqual(graded(self.analyzer), (FlapStatus.OK, 0.0, False))
 
     def test_a_port_read_every_hour(self):
@@ -107,6 +109,12 @@ class NewestIntervalTests(unittest.TestCase):
         read(self.analyzer, ((4.0, 0), (2.0, 0), (0.0, 100)))
         self.assertEqual(graded(self.analyzer, after=HOUR), (FlapStatus.CRITICAL, 50.0, True))
         self.assertEqual(graded(self.analyzer, after=2 * HOUR), (FlapStatus.CRITICAL, 50.0, True))
+        # No rate of the hour is left; the 100 flaps stay a warning of the day.
+        self.assertEqual(graded(self.analyzer, after=2 * HOUR + 60), (FlapStatus.WARNING, 0.0, False))
+
+    def test_a_reading_nothing_has_followed_with_few_flaps(self):
+        read(self.analyzer, ((4.0, 0), (2.0, 0), (0.0, 19)))
+        self.assertEqual(graded(self.analyzer, after=HOUR), (FlapStatus.OK, 9.5, True))
         self.assertEqual(graded(self.analyzer, after=2 * HOUR + 60), (FlapStatus.OK, 0.0, False))
 
     def test_a_short_interval_once_does_not_hide_a_long_one(self):

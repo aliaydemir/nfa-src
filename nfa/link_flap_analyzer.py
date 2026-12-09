@@ -53,6 +53,14 @@ def _short_window_cell(value: int) -> str:
     return str(value) if value else "&mdash;"
 
 
+# A port that flapped this often within 24 hours is a WARNING whatever its
+# last hour was, the mark Predictive calls heavy. The grade read the last hour
+# alone: a leaf-spine link with 86 flaps in the day and 10 in the 66 minutes
+# before the reading, its routing session down with each, was OK under a
+# warning of 10 an hour, and the page said every port was stable.
+FLAPS_PER_DAY_WARNING = 20
+
+
 class FlapStatus(Enum):
     """flap status"""
     OK = "ok"
@@ -541,11 +549,16 @@ class LinkFlapAnalyzer:
                 'hourly_rate': hourly_rate,
                 'hourly_measured': self._hourly_window_measurable(port_name),
                 'hourly_from_interval': from_interval,
+                'graded_by_the_day': (
+                    status == FlapStatus.WARNING
+                    and self._graded_by_the_day(counters, hourly_rate)
+                ),
             }
 
     def _status_for_counters(self, counters: Dict[str, int],
                              hourly: Optional[float] = None) -> FlapStatus:
-        """Grade a port from configured one-hour flap thresholds."""
+        """Grade a port from configured one-hour flap thresholds, and from
+        its flaps of the last 24 hours."""
         if hourly is None:
             hourly = counters.get("flap_1_hr", 0)
         critical = self.thresholds["critical_flaps_per_hour"]
@@ -554,7 +567,18 @@ class LinkFlapAnalyzer:
             return FlapStatus.CRITICAL
         if warning > 0 and hourly >= warning:
             return FlapStatus.WARNING
+        if counters.get("flap_24_hrs", 0) >= FLAPS_PER_DAY_WARNING:
+            return FlapStatus.WARNING
         return FlapStatus.OK
+
+    def _graded_by_the_day(self, counters: Dict[str, int], hourly: float) -> bool:
+        """Whether a WARNING is one for the flaps of the last 24 hours, the
+        last hour being under its own threshold."""
+        warning = self.thresholds["warning_flaps_per_hour"]
+        return (
+            not (warning > 0 and hourly >= warning)
+            and counters.get("flap_24_hrs", 0) >= FLAPS_PER_DAY_WARNING
+        )
 
     def get_port_flap_status(self, port_name: str) -> FlapStatus:
         """Get current flap status for a port"""
@@ -643,17 +667,26 @@ class LinkFlapAnalyzer:
                 })
 
             elif status == FlapStatus.WARNING:
+                details = {
+                    "flap_count_1hr": hourly_value,
+                    "warning_threshold": self.thresholds["warning_flaps_per_hour"],
+                    "current_transitions": self.carrier_transitions_stats.get(port_name, 0)
+                }
+                if cached.get('graded_by_the_day'):
+                    crossed = (
+                        f"the daily threshold ({counters['flap_24_hrs']} flaps in last 24 hours)"
+                    )
+                    details["flap_count_24hr"] = counters['flap_24_hrs']
+                    details["daily_threshold"] = FLAPS_PER_DAY_WARNING
+                else:
+                    crossed = f"the warning threshold ({rate_text})"
                 anomalies.append({
                     "device": port_name.split(':', 1)[0] if ':' in port_name else "unknown",
                     "interface": port_name.split(':', 1)[1] if ':' in port_name else port_name,
                     "type": "WARNING_FLAPPING",
                     "severity": "warning",
-                    "message": f"Port {port_name} crossed the warning threshold ({rate_text})",
-                    "details": {
-                        "flap_count_1hr": hourly_value,
-                        "warning_threshold": self.thresholds["warning_flaps_per_hour"],
-                        "current_transitions": self.carrier_transitions_stats.get(port_name, 0)
-                    },
+                    "message": f"Port {port_name} crossed {crossed}",
+                    "details": details,
                     "action": f"Monitor {port_name} closely and investigate if pattern continues"
                 })
         
@@ -1239,6 +1272,7 @@ class LinkFlapAnalyzer:
                 <tbody>
                     <tr><td>Warning Rate</td><td>__FLAP_WARNING_THRESHOLD__</td><td>Flaps observed during complete sampling intervals within the last hour; the newest interval at its own hourly rate when it is an hour or longer</td></tr>
                     <tr><td>Critical Rate</td><td>__FLAP_CRITICAL_THRESHOLD__</td><td>Critical one-hour flap boundary</td></tr>
+                    <tr><td>Daily Warning</td><td>__FLAP_DAILY_THRESHOLD__</td><td>Flaps observed during complete sampling intervals within the last 24 hours; a warning whatever the last hour was</td></tr>
                     <tr><td>Min Transition Delta</td><td>2+ transitions</td><td>Minimum transitions to trigger flap detection</td></tr>
                     <tr><td>Short Windows</td><td>Complete interval only</td><td>A poll interval is never attributed to a shorter 30s, 1m, or 5m bucket</td></tr>
                     <tr><td>Data Retention</td><td>24 hours</td><td>Historical carrier transition data retention</td></tr>
@@ -2046,6 +2080,9 @@ class LinkFlapAnalyzer:
         ).replace(
             "__FLAP_CRITICAL_THRESHOLD__",
             f'{self.thresholds["critical_flaps_per_hour"]}+ flaps/hour',
+        ).replace(
+            "__FLAP_DAILY_THRESHOLD__",
+            f'{FLAPS_PER_DAY_WARNING}+ flaps/24 hours',
         ).replace(
             "__FLAP_DETAILS_JSON__",
             details_json,

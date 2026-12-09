@@ -123,13 +123,13 @@ class AnalyzerRecoveryCoverageTests(unittest.TestCase):
         for send_recovery in (True, False):
             with self.subTest(send_recovery=send_recovery):
                 status, notify, record = self._flap_case(
-                    "swp1:unavailable\n", 7200, 20, send_recovery=send_recovery)
+                    "swp1:unavailable\n", 7200, 12, send_recovery=send_recovery)
                 self.assertEqual(status, "unknown")
                 notify.assert_not_called()
                 record.assert_not_called()
 
     def test_partial_host_does_not_recover_when_other_port_is_readable(self):
-        status, notify, record = self._flap_case("swp1:unavailable\nswp2:12\n", 7200, 20)
+        status, notify, record = self._flap_case("swp1:unavailable\nswp2:12\n", 7200, 12)
         self.assertEqual(status, "unknown")
         notify.assert_not_called()
         record.assert_not_called()
@@ -141,12 +141,12 @@ class AnalyzerRecoveryCoverageTests(unittest.TestCase):
         record.assert_not_called()
 
     def test_complete_current_counter_read_can_recover(self):
-        status, notify, _ = self._flap_case("swp1:140\n", 7200, 20)
+        status, notify, _ = self._flap_case("swp1:140\n", 7200, 12)
         self.assertEqual(status, "stable")
         self.assertEqual(notify.call_args.args[2], "RECOVERED")
 
     def test_one_missing_host_does_not_block_other_hosts_recovery(self):
-        status, notify, _ = self._flap_case("swp1:140\n", 7200, 20, coverage={
+        status, notify, _ = self._flap_case("swp1:140\n", 7200, 12, coverage={
             "expected_devices": 2, "current_devices": 1,
             "unavailable_devices": ["leaf2"],
         })
@@ -154,7 +154,7 @@ class AnalyzerRecoveryCoverageTests(unittest.TestCase):
         self.assertEqual(notify.call_args.args[2], "RECOVERED")
 
     def test_history_without_coverage_cannot_prove_recovery(self):
-        status, notify, record = self._flap_case("swp1:140\n", 7200, 20, coverage={})
+        status, notify, record = self._flap_case("swp1:140\n", 7200, 12, coverage={})
         self.assertEqual(status, "unknown")
         notify.assert_not_called()
         record.assert_not_called()

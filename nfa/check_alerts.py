@@ -43,6 +43,8 @@ except ImportError:  # Direct script execution has no package context.
 DEFAULT_LOAD_PER_CORE_WARNING = 1.0
 DEFAULT_LOAD_PER_CORE_CRITICAL = 1.5
 PIPELINE_FILE_MTIME_TOLERANCE_SECONDS = 2.0
+# The daily warning of the Flap page (link_flap_analyzer.FLAPS_PER_DAY_WARNING).
+LINK_FLAPS_PER_DAY_WARNING = 20
 
 
 def resolve_load_per_core_thresholds(hardware_thresholds):
@@ -1146,11 +1148,17 @@ class NFAAlerts:
             
             # A threshold of 0 switches that grade off, as on the Flap page;
             # read as "at least 0 flaps" it alerted on every port.
+            # A port that kept flapping through the day is a warning
+            # whatever its last hour was, as on the Flap page.
+            day_warnings = self.get_device_flap_day_warnings(device) or {}
             for interface, flap_count in sorted(flap_counts.items()):
                 if flap_critical > 0 and flap_count >= flap_critical:
                     critical_flap_interfaces.append(f"{interface}: {flap_count}")
                 elif flap_warning > 0 and flap_count >= flap_warning:
                     high_flap_interfaces.append(f"{interface}: {flap_count}")
+                elif interface in day_warnings:
+                    high_flap_interfaces.append(
+                        f"{interface}: {day_warnings[interface]} in 24 hours")
             
             if critical_flap_interfaces:
                 current_state = "CRITICAL"
@@ -1440,8 +1448,12 @@ class NFAAlerts:
         self.had_error = True
         return False
 
-    def get_device_flap_counts(self, device, window_seconds=3600):
-        """Return per-interface flap deltas recorded inside the time window."""
+    def get_device_flap_counts(self, device, window_seconds=3600,
+                               newest_at_rate=True):
+        """Return per-interface flap deltas recorded inside the time window.
+
+        ``newest_at_rate=False`` leaves out the newest interval that does
+        not fit the window: the count of a column of the Flap page."""
         asset_stats = self.get_asset_stats([device])
         if not asset_stats:
             return None
@@ -1503,7 +1515,7 @@ class NFAAlerts:
                             raise ValueError(f"invalid flap interval for {port}")
                         sample_age = max(now - timestamp, 0.0)
                         fits_window = now - timestamp + interval_seconds <= window
-                        if (not fits_window and flap_count > 0
+                        if (newest_at_rate and not fits_window and flap_count > 0
                                 and last_reading is not None
                                 and abs(timestamp - last_reading) <= 1.0
                                 and sample_age <= interval_seconds):
@@ -1528,6 +1540,21 @@ class NFAAlerts:
             print(f"    ❌ Could not evaluate link flaps for {device}: {exc}")
             self.had_error = True
             return None
+
+    def get_device_flap_day_warnings(self, device):
+        """Per-interface flaps of the last 24 hours that reach the daily
+        warning of the Flap page (link_flap_analyzer.FLAPS_PER_DAY_WARNING).
+
+        ``None`` when the history cannot be read, as the hourly counts are."""
+        counts = self.get_device_flap_counts(
+            device, window_seconds=86400, newest_at_rate=False
+        )
+        if counts is None:
+            return None
+        return {
+            interface: count for interface, count in counts.items()
+            if count >= LINK_FLAPS_PER_DAY_WARNING
+        }
 
     def check_log_alerts(self, device):
         """Check for critical system logs"""
@@ -3489,6 +3516,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         if critical > 0 and any(count >= critical for count in counts.values()):
             return "critical"
         if warning > 0 and any(count >= warning for count in counts.values()):
+            return "warnings"
+        if self.get_device_flap_day_warnings(device):
             return "warnings"
         if not self._flap_device_coverage_current(device):
             return "unknown"

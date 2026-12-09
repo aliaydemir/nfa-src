@@ -58,6 +58,8 @@ def _flap_rate_text(flap_analyzer, port_info):
     grading runs on the rate of the newest collection interval; the port
     cache (filled by get_flap_summary) carries both grading inputs."""
     cached = flap_analyzer._port_cache.get(port_info['port'], {})
+    if cached.get('graded_by_the_day'):
+        return f"{port_info['counters']['flap_24_hrs']} flaps in last 24 hours"
     if not cached.get('hourly_from_interval'):
         return f"{port_info['counters']['flap_1_hr']} flaps in last hour"
     rate = cached.get('hourly_rate', 0.0)

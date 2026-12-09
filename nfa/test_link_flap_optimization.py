@@ -287,21 +287,25 @@ class SlowCadenceSeverityTests(unittest.TestCase):
             cells = self._report_cells(analyzer, root, graded_at)
             self.assertEqual(("125", "125"), cells[3])
 
-    def test_quiet_hour_at_fast_cadence_stays_ok(self):
+    def test_quiet_hour_at_fast_cadence_has_no_hourly_rate(self):
         # Old flaps at a measurable cadence must never trigger the fallback:
-        # a genuine quiet last hour keeps grading OK.
+        # a genuine quiet last hour has no rate. What it was graded for is
+        # the day: 125 flaps in it are a warning, 15 are none.
         now = 2_000_000.0
-        with tempfile.TemporaryDirectory() as root:
-            analyzer = self._analyzer(root)
-            self._run_cycles(analyzer, now - 18000, interval=600.0, delta=50)
-            with mock.patch(
-                "link_flap_analyzer.time.time", return_value=now
-            ):
-                counters = analyzer.calculate_flapping_rate(self.PORT)
-                status = analyzer.get_port_flap_status(self.PORT)
-            self.assertEqual(0, counters["flap_1_hr"])
-            self.assertEqual(125, counters["flap_12_hrs"])
-            self.assertEqual(FlapStatus.OK, status)
+        for delta, in_the_day, graded in ((50, 125, FlapStatus.WARNING), (6, 15, FlapStatus.OK)):
+            with self.subTest(delta=delta), tempfile.TemporaryDirectory() as root:
+                analyzer = self._analyzer(root)
+                self._run_cycles(analyzer, now - 18000, interval=600.0, delta=delta)
+                with mock.patch(
+                    "link_flap_analyzer.time.time", return_value=now
+                ):
+                    counters = analyzer.calculate_flapping_rate(self.PORT)
+                    status = analyzer.get_port_flap_status(self.PORT)
+                    rate = analyzer._hourly_rate_for_grading(self.PORT)
+                self.assertEqual(0, counters["flap_1_hr"])
+                self.assertEqual(in_the_day, counters["flap_12_hrs"])
+                self.assertEqual((0.0, False), rate)
+                self.assertEqual(graded, status)
 
 
 class CheckAlertsSlowCadenceMirrorTests(unittest.TestCase):

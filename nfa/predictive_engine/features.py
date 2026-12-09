@@ -452,6 +452,35 @@ def link_was_down(sample: PhysicalPortSample) -> bool:
     return sample.health_status == "down" or str(sample.link_state or "").strip().lower() == "down"
 
 
+# The analyzers of one collection stamp their readings of a port seconds
+# apart, and the loader takes readings this close for one sample.
+SAME_COLLECTION_SECONDS = 120.0
+
+
+def since_the_last_flap(
+    samples: Sequence[PhysicalPortSample], last_flap: float | None
+) -> list[PhysicalPortSample]:
+    """The samples of a port's link as it now is: those from its last flap on.
+
+    A link that came up again has trained anew, and what its BER then reads
+    is another level, not the next point of a trend. On a fabric with real
+    transceivers 108 BER readings differed from the one before with a flap
+    of the port between the two, 54 up and 54 down, 66 of them by more than
+    one step of the reading; of the 210 that differed with no flap between,
+    none moved more than one step. A port to a server that was being
+    installed read 5e-12 three times, 1e-10 three times and 1e-11 twice, each
+    level after more flaps, and the line through them was "climbing BER
+    velocity (+0.59 decades/24h)".
+
+    ``last_flap`` is the time of the collection that counted the port's
+    newest flap: its own readings were taken with the link up again, the
+    ones before it were not.
+    """
+    if last_flap is None:
+        return list(samples)
+    return [s for s in samples if s.timestamp >= last_flap - SAME_COLLECTION_SECONDS]
+
+
 def ber_reading_step(log10_ber: float) -> float:
     """The step, in decades, from a BER reading up to the next one a switch reports.
 
@@ -1213,6 +1242,7 @@ class NFASnapshotLoader:
                         continue
                     devices.add(dev)
                     f5m = f1h = f24h = 0
+                    last_flap = None
                     for item in series:
                         stamp = count = interval_s = None
                         if isinstance(item, (list, tuple)) and len(item) >= 3:
@@ -1244,6 +1274,10 @@ class NFASnapshotLoader:
                             interval_s is None or max(0.0, age) + max(0.0, interval_s) <= 86400.0
                         ):
                             f24h += count
+                        if last_flap is None or stamp > last_flap:
+                            last_flap = stamp
+                    if last_flap is not None:
+                        snapshot.last_flap[f"{dev}:{port}"] = last_flap
                     s = self._upsert_physical(snapshot, dev, port, ref)
                     s.flaps_5m = max(s.flaps_5m, f5m)
                     s.flaps_1h = max(s.flaps_1h, f1h)
@@ -2290,9 +2324,11 @@ class FeatureExtractor:
             rx_pts = [(s.timestamp, s.rx_power_dbm) for s in lit if s.rx_power_dbm is not None]
             bias_pts = [(s.timestamp, s.bias_current_ma) for s in lit if s.bias_current_ma is not None]
             temp_pts = [(s.timestamp, s.temperature_c) for s in series if s.temperature_c is not None]
+            # The BER trend is that of the link as it now is: a link that
+            # came up again starts another.
             ber_pts = [
                 (s.timestamp, safe_log10_ber(reading))
-                for s in lit
+                for s in since_the_last_flap(lit, snapshot.last_flap.get(key))
                 for reading in (s.raw_ber if s.raw_ber is not None else s.effective_ber,)
                 if ber_was_measured(reading, floor=BER_TREND_FLOOR)
             ]

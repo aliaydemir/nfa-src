@@ -332,6 +332,9 @@ class NFASnapshot:
     links: list[dict[str, str]] = field(default_factory=list)
     # The ports of the links between two switches, as "device:port".
     switch_link_ports: set[str] = field(default_factory=set)
+    # When each port last flapped, as "device:port": the time of the newest
+    # collection that counted a flap on it.
+    last_flap: dict[str, float] = field(default_factory=dict)
     physical: dict[str, list[PhysicalPortSample]] = field(default_factory=dict)
     congestion: dict[str, list[CongestionPortSample]] = field(default_factory=dict)
     hardware_control: dict[str, list[HardwareControlSample]] = field(default_factory=dict)

@@ -141,15 +141,21 @@ class OneMoveTests(unittest.TestCase):
         self.assertEqual(rx_slopes(two, hold_one_out=False), rx_slopes(two, hold_one_out=False, one_move_is_no_slope=False))
         self.assertLess(rx_slopes(two, hold_one_out=False)[0], -1.0)
 
-    def test_the_rx_slope_alone_asks_for_it(self):
+    def test_the_rx_and_the_ber_slope_ask_for_it(self):
         times = [at(age) for age, _ in RX_MOVED_ONCE]
         values = [value for _, value in RX_MOVED_ONCE]
         self.assertEqual(windowed_slopes(times, values), windowed_slopes(times, values, one_move_is_no_slope=False))
         source = (SCRIPT_DIR / "predictive_engine" / "features.py").read_text(encoding="utf-8")
-        self.assertEqual(source.count("one_move_is_no_slope=True"), 1)
+        # The BER slope since test_predictive_ber_one_move_is_no_climb; the bias and the temperature do not.
+        self.assertEqual(source.count("one_move_is_no_slope=True"), 2)
         rx_call = source.index("rx_short, rx_med, rx_long, rx_accel = windowed_slopes(")
-        self.assertLess(rx_call, source.index("one_move_is_no_slope=True"))
-        self.assertLess(source.index("one_move_is_no_slope=True"), source.index("bias_short, bias_med, _, _ = windowed_slopes("))
+        bias_call = source.index("bias_short, bias_med, _, _ = windowed_slopes(")
+        ber_call = source.index("ber_short, ber_med, _, _ = windowed_slopes(")
+        first = source.index("one_move_is_no_slope=True")
+        second = source.index("one_move_is_no_slope=True", first + 1)
+        self.assertLess(rx_call, first)
+        self.assertLess(first, bias_call)
+        self.assertLess(ber_call, second)
 
 
 class PredictedSeverityTests(unittest.TestCase):
@@ -196,7 +202,8 @@ class PredictedSeverityTests(unittest.TestCase):
     def test_the_zero_alone_made_the_ber_climb(self):
         signal = self.signal(ber=BER_AFTER_A_ZERO)
         self.assertEqual(self.words(signal, "rising pre-FEC", "climbing BER", "correlated"), [], signal.top_reasons)
-        self.assertLess(signal.slope_metrics["log10_ber_slope_per_24h"], 0.0)
+        # 2e-7 five times and 9e-8 three times: one move, down.
+        self.assertLessEqual(signal.slope_metrics["log10_ber_slope_per_24h"], 0.0)
 
     def test_a_zero_between_two_equal_readings_is_no_dip(self):
         ber = every(3.0, (2e-7, 2e-7, 2e-7, 0.0, 2e-7, 2e-7, 2e-7, 2e-7))

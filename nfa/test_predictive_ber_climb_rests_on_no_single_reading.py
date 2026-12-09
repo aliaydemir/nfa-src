@@ -59,7 +59,7 @@ def ber_slopes(readings, *, hold_one_out=True):
     """The BER slopes of a port as the extractor asks for them: (short, medium)."""
     return windowed_slopes(
         [at(age) for age, _ in readings], [safe_log10_ber(ber) for _, ber in readings],
-        reading_step=ber_reading_step, hold_one_out=hold_one_out)[:2]
+        reading_step=ber_reading_step, hold_one_out=hold_one_out, one_move_is_no_slope=hold_one_out)[:2]
 
 
 def of_the_day(bers):
@@ -159,9 +159,13 @@ class PredictedSeverityTests(unittest.TestCase):
         self.assertTrue([reason for reason in signal.top_reasons if "RX power outlier" in reason])
         self.assertIn("link carrier instability (1 flaps/1h, 30/24h)", signal.top_reasons)
 
-    def test_the_port_with_the_thin_margin_climbs_as_before(self):
+    def test_the_port_with_the_thin_margin_is_listed_for_its_margin(self):
+        # 5e-11 twice and 2e-10 twice: one move, and no climb since
+        # test_predictive_ber_one_move_is_no_climb.
         signal = self.signal(THIN_MARGIN, rx_power_dbm=-4.50, link_margin_db=1.5, health_status="warning")
-        self.assertEqual(self.ber_words(signal), ["climbing BER velocity (+0.87 decades/24h)"])
+        self.assertEqual(signal.slope_metrics["log10_ber_slope_per_24h"], 0.0)
+        self.assertEqual(self.ber_words(signal), [], signal.top_reasons)
+        self.assertTrue([reason for reason in signal.top_reasons if "low optical link margin" in reason])
         self.assertNotEqual(signal.severity, "INFO")
 
     def test_a_ber_that_is_high_is_found_by_its_level_at_once(self):

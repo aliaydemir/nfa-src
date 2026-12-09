@@ -120,15 +120,23 @@ class PredictedSeverityTests(unittest.TestCase):
                 self.assertEqual(self.ber_words(signal), [], signal.top_reasons)
                 self.assertEqual(signal.severity, "INFO", signal.top_reasons)
 
-    def test_the_port_with_the_thin_margin_does(self):
-        # With the reading of the collection after: a climb has to stand
-        # without any one of its readings
-        # (test_predictive_ber_climb_rests_on_no_single_reading).
-        readings = ((18.08, 5e-11), (16.77, 5e-11), (2.02, 2e-10), (0.0, 2e-10))
+    def test_a_port_that_climbs_above_the_floor_does(self):
+        # A climb has to stand without any one of its readings
+        # (test_predictive_ber_climb_rests_on_no_single_reading) and be more
+        # than one move (test_predictive_ber_one_move_is_no_climb): the port
+        # of that fabric read 5e-11 twice and 2e-10 twice, and is none.
+        readings = ((18.08, 5e-11), (16.77, 8e-11), (2.02, 2e-10), (0.0, 3e-10))
         signal = self.signal(readings, rx_power_dbm=-4.50, link_margin_db=1.5, health_status="warning")
-        self.assertAlmostEqual(signal.slope_metrics["log10_ber_slope_per_24h"], 0.87, delta=0.03)
+        self.assertGreater(signal.slope_metrics["log10_ber_slope_per_24h"], 0.45)
         self.assertEqual(len(self.ber_words(signal)), 1, signal.top_reasons)
         self.assertIn("climbing BER velocity", self.ber_words(signal)[0])
+        self.assertNotEqual(signal.severity, "INFO", signal.top_reasons)
+
+    def test_the_port_with_the_thin_margin_moved_once(self):
+        readings = ((18.08, 5e-11), (16.77, 5e-11), (2.02, 2e-10), (0.0, 2e-10))
+        signal = self.signal(readings, rx_power_dbm=-4.50, link_margin_db=1.5, health_status="warning")
+        self.assertEqual(signal.slope_metrics["log10_ber_slope_per_24h"], 0.0)
+        self.assertEqual(self.ber_words(signal), [], signal.top_reasons)
         self.assertNotEqual(signal.severity, "INFO", signal.top_reasons)
 
     def test_a_ber_that_climbs_out_of_the_floor_is_predicted_from_there(self):

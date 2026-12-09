@@ -517,9 +517,9 @@ def windowed_slopes(
     readings sit on two levels: those before one of them and those from it
     on each spread by no more than twice the scatter of a reading
     (``min_scatter``, or ``scatter_fraction`` of their median when that is
-    more), and the two levels tell the readings at least as well as the line
-    does. The level moved once and has held since: nothing is on its way
-    anywhere.
+    more) or, with ``reading_step``, by no more than one step of the reading,
+    and the two levels tell the readings at least as well as the line does.
+    The level moved once and has held since: nothing is on its way anywhere.
 
     The acceleration is held to none of these.
     """
@@ -578,9 +578,16 @@ def windowed_slopes(
         mx = sum(xs) / count
         my = sum(readings) / count
         off_the_line = sum((y - my - slope * (x - mx)) ** 2 for x, y in zip(xs, readings))
+
+        def _is_level(side: Sequence[float]) -> bool:
+            allowed = spread
+            if reading_step is not None:
+                allowed = max(allowed, reading_step(min(side)) + 1e-9)
+            return max(side) - min(side) <= allowed
+
         for cut in range(1, count):
             before, after = readings[:cut], readings[cut:]
-            if max(before) - min(before) > spread or max(after) - min(after) > spread:
+            if not _is_level(before) or not _is_level(after):
                 continue
             level_before = sum(before) / len(before)
             level_after = sum(after) / len(after)
@@ -2279,12 +2286,18 @@ class FeatureExtractor:
             # usual 1e-11 two hours later: the two readings of the last six
             # hours were "+4.73 decades a day" and the most points a climb
             # gives.
+            #
+            # And one move is no climb, as it is no fall of the RX power. A
+            # port to a server read 5e-12 three times and, the link having
+            # come up again once, 1e-10 the three times after: "+2.45 decades
+            # a day" for a level that had moved and held.
             ber_short, ber_med, _, _ = windowed_slopes(
                 [p[0] for p in ber_pts],
                 [p[1] for p in ber_pts],
                 unit_seconds=86400.0,
                 reading_step=ber_reading_step,
                 hold_one_out=True,
+                one_move_is_no_slope=True,
             )
             ber_slope_24h = max(ber_med, ber_short) if (ber_med > 0 or ber_short > 0) else ber_med
 

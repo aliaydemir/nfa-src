@@ -117,10 +117,19 @@ class OneReadingTests(unittest.TestCase):
         self.assertEqual(windowed_slopes(times, values), windowed_slopes(times, values, hold_one_out=False))
         self.assertLess(windowed_slopes(times, values)[0], -10.0)
         source = (SCRIPT_DIR / "predictive_engine" / "features.py").read_text(encoding="utf-8")
-        self.assertEqual(source.count("hold_one_out=True"), 1, "the RX slope alone asks for it")
+        # The RX slope asks for it, and the BER slope
+        # (test_predictive_ber_climb_rests_on_no_single_reading); the laser
+        # bias and the temperature do not.
+        self.assertEqual(source.count("hold_one_out=True"), 2)
         rx_call = source.index("rx_short, rx_med, rx_long, rx_accel = windowed_slopes(")
-        self.assertLess(rx_call, source.index("hold_one_out=True"))
-        self.assertLess(source.index("hold_one_out=True"), source.index("bias_short, bias_med, _, _ = windowed_slopes("))
+        bias_call = source.index("bias_short, bias_med, _, _ = windowed_slopes(")
+        ber_call = source.index("ber_short, ber_med, _, _ = windowed_slopes(")
+        first = source.index("hold_one_out=True")
+        second = source.index("hold_one_out=True", first + 1)
+        self.assertLess(rx_call, first)
+        self.assertLess(first, bias_call)
+        self.assertLess(ber_call, second)
+        self.assertLess(second, source.index("ber_slope_24h = max(ber_med, ber_short)"))
 
 
 class PredictedSeverityTests(unittest.TestCase):

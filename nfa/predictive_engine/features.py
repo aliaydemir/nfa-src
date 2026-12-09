@@ -2243,11 +2243,17 @@ class FeatureExtractor:
             _, temp_slope_24h, _, _ = windowed_slopes(
                 [p[0] for p in temp_pts], [p[1] for p in temp_pts], unit_seconds=86400.0
             )
+            # A BER climb has to stand without any one of its readings, as a
+            # fall of the RX power has to. A port read 4e-12 once and its
+            # usual 1e-11 two hours later: the two readings of the last six
+            # hours were "+4.73 decades a day" and the most points a climb
+            # gives.
             ber_short, ber_med, _, _ = windowed_slopes(
                 [p[0] for p in ber_pts],
                 [p[1] for p in ber_pts],
                 unit_seconds=86400.0,
                 reading_step=ber_reading_step,
+                hold_one_out=True,
             )
             ber_slope_24h = max(ber_med, ber_short) if (ber_med > 0 or ber_short > 0) else ber_med
 

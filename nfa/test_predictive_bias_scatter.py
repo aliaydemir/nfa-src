@@ -233,7 +233,11 @@ class PredictedBiasTests(unittest.TestCase):
         cls.extractor = FeatureExtractor()
 
     def signals(self, bias, ber_factor, rx=(0.0, 0.0, 0.0, 0.0), ages=AGES):
-        """Port 1 reads ``bias`` about the level, its BER ends ``ber_factor`` higher."""
+        """Port 1 reads ``bias`` about the level, its BER ends ``ber_factor``
+        higher (a tuple gives the factor of every reading)."""
+        factors = ber_factor if isinstance(ber_factor, tuple) else tuple(
+            ber_factor if age == 0 else 1.0 for age in ages)
+        rx = rx if len(rx) == len(ages) else (0.0,) * len(ages)
         snapshot = NFASnapshot(timestamp=NOW)
         for number in range(1, 9):
             moved = number == 1
@@ -247,7 +251,7 @@ class PredictedBiasTests(unittest.TestCase):
                         bias[index] if moved else JITTER[(index + number) % 4] - 0.6),
                     temperature_c=48.0, link_margin_db=11.7,
                     # From 5e-10: twice that is five steps of the reading, not one.
-                    raw_ber=5e-10 * (ber_factor if moved and age == 0 else 1.0),
+                    raw_ber=5e-10 * (factors[index] if moved else 1.0),
                     effective_ber=1e-15,
                     health_status="excellent", ber_grade="excellent",
                 )
@@ -269,13 +273,24 @@ class PredictedBiasTests(unittest.TestCase):
         self.assertEqual(len(signals), 8)
         for signal in signals.values():
             self.assert_no_bias_finding(signal)
-        # The BER is still read as it was.
-        self.assertIn("climbing BER velocity (+0.92 decades/24h)", signals["swp1s0"].top_reasons)
+        # One reading in the evening is no climb of the BER either
+        # (test_predictive_ber_climb_rests_on_no_single_reading).
+        self.assertEqual(signals["swp1s0"].slope_metrics["log10_ber_slope_per_24h"], 0.0)
+        self.assertFalse([reason for reason in signals["swp1s0"].top_reasons if "climbing BER" in reason])
 
     def test_scatter_beside_a_ber_ten_times_higher_is_no_predicted_failure(self):
         signal = self.signals(JITTER, 10.0)["swp1s0"]
         self.assert_no_bias_finding(signal)
-        self.assertIn("climbing BER velocity (+3.05 decades/24h)", signal.top_reasons)
+        self.assertEqual(signal.slope_metrics["log10_ber_slope_per_24h"], 0.0)
+
+    def test_scatter_beside_a_ber_that_climbs_in_two_readings_is_no_predicted_failure(self):
+        # A fifth collection two hours before the last, the BER twice and
+        # then three times what it was: a climb, and still no bias finding.
+        ages = AGES[:3] + (7200.0, 0.0)
+        signal = self.signals(JITTER + (0.4,), (1.0, 1.0, 1.0, 2.0, 3.0), ages=ages)["swp1s0"]
+        self.assert_no_bias_finding(signal)
+        self.assertGreater(signal.slope_metrics["log10_ber_slope_per_24h"], 0.45)
+        self.assertTrue([reason for reason in signal.top_reasons if "climbing BER velocity" in reason])
 
     def test_a_quiet_morning_is_no_predicted_failure(self):
         self.assert_no_bias_finding(self.signals(QUIET_MORNING, 3.0)["swp1s0"])
@@ -301,15 +316,30 @@ class PredictedBiasTests(unittest.TestCase):
         self.assertEqual(signal.slope_metrics["rx_power_slope_db_per_24h"], 0.0)
 
     def test_a_bias_that_rises_is_still_predicted(self):
-        signals = self.signals(RISE, 3.0)
+        # Beside a BER that climbs in the two readings of the evening: one
+        # reading would be no climb, and a bias that rises alone is no
+        # finding.
+        ages = AGES[:3] + (7200.0, 0.0)
+        rise = RISE[:3] + (6.1, 8.1)
+        signals = self.signals(rise, (1.0, 1.0, 1.0, 2.0, 3.0), ages=ages)
         rising = signals["swp1s0"]
+        expected = held([NOW - age for age in ages], readings(rise))[1]
+        self.assertGreater(expected, 20.0)
         self.assertEqual(rising.severity, "WARNING", rising.top_reasons)
-        self.assertIn("laser bias current rising (+24.34 mA/24h, now 328.1 mA)", rising.top_reasons)
+        self.assertIn("laser bias current rising (+%.2f mA/24h, now 328.1 mA)" % expected, rising.top_reasons)
         self.assertIn("correlated optical decay + BER/bias escalation", rising.top_reasons)
-        self.assertAlmostEqual(rising.slope_metrics["bias_current_slope_ma_per_24h"], 24.335, places=3)
+        self.assertAlmostEqual(rising.slope_metrics["bias_current_slope_ma_per_24h"], expected, places=3)
         for port, signal in signals.items():
             if port != "swp1s0":
                 self.assert_no_bias_finding(signal)
+
+    def test_a_bias_that_rises_beside_one_higher_ber_reading_waits(self):
+        rising = self.signals(RISE, 3.0)["swp1s0"]
+        self.assertIn("laser bias current rising (+24.34 mA/24h, now 328.1 mA)", rising.top_reasons)
+        self.assertAlmostEqual(rising.slope_metrics["bias_current_slope_ma_per_24h"], 24.335, places=3)
+        self.assertEqual(rising.slope_metrics["log10_ber_slope_per_24h"], 0.0)
+        self.assertNotIn("correlated optical decay + BER/bias escalation", rising.top_reasons)
+        self.assertEqual(rising.severity, "INFO", rising.top_reasons)
 
 
 if __name__ == "__main__":

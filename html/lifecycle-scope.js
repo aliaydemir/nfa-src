@@ -302,7 +302,11 @@
         metric('#total-ports', rows.length);
         metric('#stable-ports', stable);
         metric('#problematic-ports', rows.length - stable);
-        metric('#stability-ratio', rows.length ? (100 * stable / rows.length).toFixed(1) + '%' : 'N/A');
+        // Never 100.0% while a port in scope is not stable, as the page
+        // itself and the dashboard cap it.
+        var share = rows.length ? Number((100 * stable / rows.length).toFixed(1)) : null;
+        if (share !== null && stable < rows.length) share = Math.min(share, 99.9);
+        metric('#stability-ratio', share === null ? 'N/A' : share.toFixed(1) + '%');
     }
 
     function updateGradeReport(tableSelector, unit, statuses) {

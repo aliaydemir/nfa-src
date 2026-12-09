@@ -61,6 +61,18 @@ def _short_window_cell(value: int) -> str:
 FLAPS_PER_DAY_WARNING = 20
 
 
+def stability_percent(total_ports: int, problematic_ports: int) -> float:
+    """Share of the ports that are stable, to one decimal.
+
+    It never reads 100.0 while a port is not stable, as the dashboard caps
+    it: three warnings among 50,992 ports are 99.994%, which rounded to
+    "100.0%" over a table that listed them."""
+    if total_ports <= 0:
+        return 0.0
+    share = round((total_ports - problematic_ports) / total_ports * 100, 1)
+    return min(share, 99.9) if problematic_ports > 0 else share
+
+
 class FlapStatus(Enum):
     """flap status"""
     OK = "ok"
@@ -744,7 +756,7 @@ class LinkFlapAnalyzer:
         
         # Determine overall health status
         total_problematic = len(summary['critical_ports']) + len(summary['warning_ports'])
-        stability_ratio = ((summary['total_ports'] - total_problematic) / summary['total_ports'] * 100) if summary['total_ports'] > 0 else 0
+        stability_ratio = stability_percent(summary['total_ports'], total_problematic)
         if summary['critical_ports']:
             problem_card_class = "card-critical"
             problem_metric_class = "flap-critical"

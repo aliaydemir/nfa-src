@@ -14,7 +14,7 @@ import time
 from datetime import datetime
 import analysis_events
 import export_artifacts
-from link_flap_analyzer import LinkFlapAnalyzer
+from link_flap_analyzer import LinkFlapAnalyzer, stability_percent
 from collection_freshness import (
     asset_snapshot_is_authoritative,
     asset_snapshot_is_valid,
@@ -359,7 +359,7 @@ def process_carrier_transition_files(data_dir="monitor-results/flap-data"):
     
     # Algorithm status
     total_problematic = len(summary['critical_ports']) + len(summary['warning_ports'])
-    stability_ratio = ((summary['total_ports'] - total_problematic) / summary['total_ports'] * 100) if summary['total_ports'] > 0 else 0
+    stability_ratio = stability_percent(summary['total_ports'], total_problematic)
 
     # Machine-readable dashboard summary. Additive to the HTML report and
     # carrying the same headline numbers/collection status the report embeds.
@@ -388,7 +388,7 @@ def process_carrier_transition_files(data_dir="monitor-results/flap-data"):
         "critical_ports": len(summary["critical_ports"]),
         "warning_ports": len(summary["warning_ports"]),
         "stability_percent": (
-            round(stability_ratio, 1) if summary["total_ports"] > 0 else None
+            stability_ratio if summary["total_ports"] > 0 else None
         ),
     }
     flap_analyzer._atomic_json_write(

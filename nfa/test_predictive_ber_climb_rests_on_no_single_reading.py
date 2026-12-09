@@ -14,8 +14,8 @@ eighteen hours and was "+1.74" by its last two.
 The BER slope of a window now has to stand without any one of its readings,
 as the RX slope has to. Two readings wait for a third. What the readings of
 the day say together stays: the port that went to 7e-9 climbs 0.92 decades a
-day and is a warning, the one that went to 7e-10 climbs 0.36 and is on the
-list for its flaps and its receiver.
+day and is a warning, the one that went to 7e-10 is on the list for its
+flaps and its receiver.
 """
 
 from __future__ import annotations
@@ -101,11 +101,13 @@ class OneReadingTests(unittest.TestCase):
         self.assertEqual(short, 0.0)
         self.assertGreater(medium, 0.9)
 
-    def test_a_slow_climb_is_its_slope_over_the_day(self):
+    def test_a_step_at_a_time_is_no_climb_on_one_reading(self):
+        # 3e-10, 4e-10, 5e-10 and then 7e-10: without the newest reading the
+        # rest is one step of the reading and another, a level that moved
+        # once (test_predictive_ber_second_move_rests_on_no_single_reading).
+        # The port read 4e-10 again in the collections after.
         self.assertAlmostEqual(ber_slopes(of_the_day(SLOW), hold_one_out=False)[0], 1.74, delta=0.01)
-        short, medium = ber_slopes(of_the_day(SLOW))
-        self.assertEqual(short, 0.0)
-        self.assertAlmostEqual(medium, 0.36, delta=0.01)
+        self.assertEqual(ber_slopes(of_the_day(SLOW)), (0.0, 0.0))
 
 
 class PredictedSeverityTests(unittest.TestCase):
@@ -153,7 +155,7 @@ class PredictedSeverityTests(unittest.TestCase):
 
     def test_the_port_that_climbed_slowly_is_on_the_list_for_its_flaps_and_its_receiver(self):
         signal = self.signal(SLOW, rx_power_dbm=-0.60, flaps_1h=1, flaps_24h=30)
-        self.assertAlmostEqual(signal.slope_metrics["log10_ber_slope_per_24h"], 0.36, delta=0.01)
+        self.assertEqual(signal.slope_metrics["log10_ber_slope_per_24h"], 0.0)
         self.assertEqual(self.ber_words(signal), [], signal.top_reasons)
         self.assertEqual(signal.severity, "WARNING", signal.risk_score)
         self.assertTrue([reason for reason in signal.top_reasons if "RX power outlier" in reason])

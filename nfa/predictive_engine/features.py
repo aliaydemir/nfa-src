@@ -512,6 +512,8 @@ def windowed_slopes(
     With ``hold_one_out`` a slope of a window is ``0.0`` unless it stands, by
     all of the above and with the same sign, on every set of the window's
     samples that leaves one of them out: one reading does not make a trend.
+    With ``one_move_is_no_slope`` too, each of those sets has to be more than
+    one move: a second move rests on no single reading either.
 
     With ``one_move_is_no_slope`` a slope of a window is ``0.0`` when its
     readings sit on two levels: those before one of them and those from it
@@ -579,19 +581,38 @@ def windowed_slopes(
         my = sum(readings) / count
         off_the_line = sum((y - my - slope * (x - mx)) ** 2 for x, y in zip(xs, readings))
 
-        def _is_level(side: Sequence[float]) -> bool:
+        # Every cut is judged from running lows, highs and sums: the window
+        # is read once, however many samples it holds.
+        low_to, high_to, sum_to, squares_to = [0.0] * count, [0.0] * count, [0.0] * count, [0.0] * count
+        low = high = readings[0]
+        total = squares = 0.0
+        for index, reading in enumerate(readings):
+            low, high = min(low, reading), max(high, reading)
+            centered = reading - my
+            total += centered
+            squares += centered * centered
+            low_to[index], high_to[index], sum_to[index], squares_to[index] = low, high, total, squares
+        low_from, high_from = [0.0] * count, [0.0] * count
+        low = high = readings[-1]
+        for index in range(count - 1, -1, -1):
+            low, high = min(low, readings[index]), max(high, readings[index])
+            low_from[index], high_from[index] = low, high
+
+        def _is_level(lowest: float, highest: float) -> bool:
             allowed = spread
             if reading_step is not None:
-                allowed = max(allowed, reading_step(min(side)) + 1e-9)
-            return max(side) - min(side) <= allowed
+                allowed = max(allowed, reading_step(lowest) + 1e-9)
+            return highest - lowest <= allowed
 
         for cut in range(1, count):
-            before, after = readings[:cut], readings[cut:]
-            if not _is_level(before) or not _is_level(after):
+            if not _is_level(low_to[cut - 1], high_to[cut - 1]) or not _is_level(low_from[cut], high_from[cut]):
                 continue
-            level_before = sum(before) / len(before)
-            level_after = sum(after) / len(after)
-            off_the_levels = sum((y - level_before) ** 2 for y in before) + sum((y - level_after) ** 2 for y in after)
+            before, after = cut, count - cut
+            sum_before, sum_after = sum_to[cut - 1], total - sum_to[cut - 1]
+            off_the_levels = (
+                squares_to[cut - 1] - sum_before * sum_before / before
+                + (squares - squares_to[cut - 1]) - sum_after * sum_after / after
+            )
             if off_the_levels <= off_the_line + 1e-12:
                 return True
         return False
@@ -613,9 +634,18 @@ def windowed_slopes(
             # again had "fallen" 14 dB a day: three readings in the window,
             # the slope all in the first. Without any one reading the rest
             # must still say the same.
+            #
+            # And the rest must be more than one move. A port's BER read
+            # 5e-12 three times, 1e-10 three times and then, the link having come
+            # up again, 1e-11: no longer two levels, and "+1.52 decades a
+            # day" by a line through a rise and a fall. Without the newest
+            # reading it was one move, as it had been the collection before.
             for skip in range(len(sub)):
-                rest = _judged_slope(sub[:skip] + sub[skip + 1 :])
+                held = sub[:skip] + sub[skip + 1 :]
+                rest = _judged_slope(held)
                 if rest == 0.0 or (rest > 0.0) != (slope > 0.0):
+                    return 0.0
+                if one_move_is_no_slope and _moved_once(held):
                     return 0.0
         return slope
 

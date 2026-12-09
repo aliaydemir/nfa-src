@@ -283,11 +283,16 @@ class PredictedBiasTests(unittest.TestCase):
         self.assert_no_bias_finding(signal)
         self.assertEqual(signal.slope_metrics["log10_ber_slope_per_24h"], 0.0)
 
-    def test_scatter_beside_a_ber_that_climbs_in_two_readings_is_no_predicted_failure(self):
-        # A fifth collection two hours before the last, the BER twice and
-        # then three times what it was: a climb, and still no bias finding.
+    def test_scatter_beside_a_ber_that_climbs_is_no_predicted_failure(self):
+        # A fifth collection two hours before the last, the BER twice what
+        # it was in every reading: a climb, and still no bias finding. (Twice
+        # and then three times in the two readings of the evening is none:
+        # a second move rests on no single reading,
+        # test_predictive_ber_second_move_rests_on_no_single_reading.)
         ages = AGES[:3] + (7200.0, 0.0)
-        signal = self.signals(JITTER + (0.4,), (1.0, 1.0, 1.0, 2.0, 3.0), ages=ages)["swp1s0"]
+        waits = self.signals(JITTER + (0.4,), (1.0, 1.0, 1.0, 2.0, 3.0), ages=ages)["swp1s0"]
+        self.assertEqual(waits.slope_metrics["log10_ber_slope_per_24h"], 0.0)
+        signal = self.signals(JITTER + (0.4,), (1.0, 2.0, 4.0, 8.0, 16.0), ages=ages)["swp1s0"]
         self.assert_no_bias_finding(signal)
         self.assertGreater(signal.slope_metrics["log10_ber_slope_per_24h"], 0.45)
         self.assertTrue([reason for reason in signal.top_reasons if "climbing BER velocity" in reason])
@@ -316,16 +321,15 @@ class PredictedBiasTests(unittest.TestCase):
         self.assertEqual(signal.slope_metrics["rx_power_slope_db_per_24h"], 0.0)
 
     def test_a_bias_that_rises_is_still_predicted(self):
-        # Beside a BER that climbs in the two readings of the evening: one
-        # reading would be no climb, and a bias that rises alone is no
-        # finding.
+        # Beside a BER that climbs in every reading: one reading would be no
+        # climb, and a bias that rises alone is no finding.
         ages = AGES[:3] + (7200.0, 0.0)
         rise = RISE[:3] + (6.1, 8.1)
-        signals = self.signals(rise, (1.0, 1.0, 1.0, 2.0, 3.0), ages=ages)
+        signals = self.signals(rise, (1.0, 2.0, 4.0, 8.0, 16.0), ages=ages)
         rising = signals["swp1s0"]
         expected = held([NOW - age for age in ages], readings(rise))[1]
         self.assertGreater(expected, 20.0)
-        self.assertEqual(rising.severity, "WARNING", rising.top_reasons)
+        self.assertIn(rising.severity, ("WARNING", "CRITICAL"), rising.top_reasons)
         self.assertIn("laser bias current rising (+%.2f mA/24h, now 328.1 mA)" % expected, rising.top_reasons)
         self.assertIn("correlated optical decay + BER/bias escalation", rising.top_reasons)
         self.assertAlmostEqual(rising.slope_metrics["bias_current_slope_ma_per_24h"], expected, places=3)

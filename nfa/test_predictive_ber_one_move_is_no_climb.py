@@ -104,8 +104,12 @@ class OneMoveTests(unittest.TestCase):
         # A ratio of two counters: the levels have to be the same reading.
         same = of_the_day((5.3e-12, 5.3e-12, 5.3e-12, 1.07e-10, 1.07e-10, 1.07e-10))
         self.assertEqual(ber_slopes(same), (0.0, 0.0))
+        # One reading off a level is left out like any one reading; two are no level.
         near = of_the_day((5.3e-12, 5.9e-12, 5.3e-12, 1.07e-10, 1.07e-10, 1.07e-10))
-        self.assertEqual(ber_slopes(near), ber_slopes(near, one_move_is_no_slope=False))
+        self.assertEqual(ber_slopes(near), (0.0, 0.0))
+        apart = of_the_day((5.3e-12, 5.9e-12, 6.6e-12, 1.07e-10, 1.07e-10, 1.07e-10))
+        self.assertEqual(ber_slopes(apart), ber_slopes(apart, one_move_is_no_slope=False))
+        self.assertGreater(ber_slopes(apart)[1], 2.0)
 
     def test_the_ber_call_of_the_extractor_asks_for_it(self):
         source = (SCRIPT_DIR / "predictive_engine" / "features.py").read_text(encoding="utf-8")

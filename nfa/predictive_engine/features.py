@@ -1233,7 +1233,16 @@ class NFASnapshotLoader:
                             f5m += count
                         if age <= 3600 and (interval_s is None or interval_s <= 4200.0):
                             f1h += count
-                        if age <= 86400:
+                        # The flaps of a collection interval are of the last
+                        # 24 hours when the whole interval is, as the Flap
+                        # report counts them. An interval of 14.75 hours that
+                        # had ended 23 hours 46 minutes before gave its flaps
+                        # to "the last 24 hours" of 9,398 ports, and 32 of
+                        # them were a WARNING at 20 to 26 a day that the Flap
+                        # report showed at 0 to 17.
+                        if age <= 86400 and (
+                            interval_s is None or max(0.0, age) + max(0.0, interval_s) <= 86400.0
+                        ):
                             f24h += count
                     s = self._upsert_physical(snapshot, dev, port, ref)
                     s.flaps_5m = max(s.flaps_5m, f5m)

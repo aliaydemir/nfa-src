@@ -1329,7 +1329,9 @@ the Python standard library alone; nothing leaves the host.
   all day. A link between two switches, one whose port NFA reads at both ends
   (by the design or by what LLDP heard), goes on to `CRITICAL` from about
   thirty flaps in a day or six in the last hour, and its signal says
-  `between two switches`.
+  `between two switches`. The flaps of the last 24 hours are those of the
+  collection intervals that lie whole within them, as the Flap report counts
+  them.
 - **Early precursors:** the `EARLY` badge marks a row that is `WARNING` or
   `CRITICAL` while the analyzers of that port or device (optical, BER, flap,
   fabric check, hardware, BGP, EVPN-MH, routes, duplicate, logs) still report

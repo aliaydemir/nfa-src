@@ -241,7 +241,7 @@ class SlowCadenceSeverityTests(unittest.TestCase):
         row = row.split("</tr>", 1)[0]
         return re.findall(r'<td data-value="(\d+)">([^<]*)</td>', row)
 
-    def test_hourly_cadence_grades_from_rate_equivalent(self):
+    def test_hourly_cadence_grades_from_the_newest_interval(self):
         now = 2_000_000.0
         with tempfile.TemporaryDirectory() as root:
             analyzer = self._analyzer(root)
@@ -258,12 +258,13 @@ class SlowCadenceSeverityTests(unittest.TestCase):
             # The displayed bucket keeps its refuse-to-overclaim contract...
             self.assertEqual(0, counters["flap_1_hr"])
             self.assertEqual(500, counters["flap_12_hrs"])
-            # ...but severity grades from the 12h rate-equivalent (500/12/h).
+            # ...but severity grades from the newest interval at its own
+            # rate: the 100 flaps of the hour before the reading.
             self.assertEqual(FlapStatus.CRITICAL, status)
             self.assertTrue(threshold_hit)
             (anomaly,) = anomalies
             self.assertEqual("critical", anomaly["severity"])
-            self.assertEqual(41.7, anomaly["details"]["flap_count_1hr"])
+            self.assertEqual(100, anomaly["details"]["flap_count_1hr"])
             # The unmeasurable 1h cell renders the em-dash, not a literal 0.
             cells = self._report_cells(analyzer, root, graded_at)
             self.assertEqual(("0", "&mdash;"), cells[3])
@@ -315,6 +316,7 @@ class CheckAlertsSlowCadenceMirrorTests(unittest.TestCase):
         checker._flap_history_error = None
         (Path(tmp) / "flap_history.json").write_text(json.dumps({
             "flapping_hist": {"leaf1:swp1": entries},
+            "prev_sample_time": {"leaf1:swp1": max(e[0] for e in entries)},
             "last_update": time.time(),
         }), encoding="utf-8")
         return checker
@@ -329,7 +331,7 @@ class CheckAlertsSlowCadenceMirrorTests(unittest.TestCase):
         ):
             return checker.get_device_flap_counts("leaf1", window_seconds=3600)
 
-    def test_hourly_cadence_uses_the_rate_equivalent(self):
+    def test_hourly_cadence_uses_the_newest_interval(self):
         base = time.time() - 30
         entries = [
             [base - offset * 3600.0, 200, 100, base - (offset + 1) * 3600.0,
@@ -338,7 +340,7 @@ class CheckAlertsSlowCadenceMirrorTests(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as tmp:
             checker = self._checker(tmp, entries)
-            self.assertEqual({"swp1": 41.7}, self._counts(checker))
+            self.assertEqual({"swp1": 100}, self._counts(checker))
             self.assertFalse(checker.had_error)
 
     def test_fast_cadence_counts_are_unchanged(self):

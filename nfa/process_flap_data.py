@@ -55,14 +55,14 @@ def _flap_rate_text(flap_analyzer, port_info):
     """Describe the value the severity was actually graded from.
 
     At a slow poll cadence the displayed flap_1_hr bucket stays 0 while
-    grading runs on the rate-equivalent from the wider window; the port
+    grading runs on the rate of the newest collection interval; the port
     cache (filled by get_flap_summary) carries both grading inputs."""
     cached = flap_analyzer._port_cache.get(port_info['port'], {})
-    if cached.get('hourly_measured', True):
+    if not cached.get('hourly_from_interval'):
         return f"{port_info['counters']['flap_1_hr']} flaps in last hour"
     rate = cached.get('hourly_rate', 0.0)
     value = int(rate) if float(rate).is_integer() else round(rate, 1)
-    return f"~{value} flaps/hour averaged over the wider window"
+    return f"~{value} flaps/hour in the newest collection interval"
 
 def process_carrier_transition_files(data_dir="monitor-results/flap-data"):
     """Process carrier transition files and update flap detector"""

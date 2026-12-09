@@ -423,9 +423,7 @@ class LinkFlapAnalyzer:
         """Return True when any port crosses the configured hourly warning rate."""
         warning = self.thresholds["warning_flaps_per_hour"]
         for port_name in self.carrier_transitions_stats:
-            counters = self.calculate_flapping_rate(port_name)
-            count = self._hourly_rate_for_grading(
-                counters, self._hourly_window_measurable(port_name))
+            count, _ = self._hourly_rate_for_grading(port_name)
             if warning > 0 and count >= warning:
                 print(f"Flap threshold exceeded on {port_name}: {count:g} flaps in last hour")
                 return True
@@ -485,23 +483,49 @@ class LinkFlapAnalyzer:
                 return True
         return not saw_interval_aware
 
-    def _hourly_rate_for_grading(self, counters: Dict[str, int],
-                                 hourly_measurable: bool) -> float:
-        """Effective per-hour flap value used by every severity decision.
+    def _hourly_rate_for_grading(self, port_name: str):
+        """Per-hour flap value used by every severity decision, and whether
+        an interval is in it at its rate: ``(rate, from_interval)``.
 
-        The displayed 1h bucket deliberately refuses to overclaim a poll
-        interval that does not fit it; severity must not inherit that display
-        contract. When the cadence cannot fit the 1h window, grade from the
-        smallest window it does fit (12h, then 24h) scaled to a per-hour
-        rate. A cadence that can fit the 1h window keeps the exact flap_1_hr
-        grading."""
-        if hourly_measurable:
-            return float(counters.get("flap_1_hr", 0))
-        for period in (FlapPeriod.FLAP_12_HRS, FlapPeriod.FLAP_24_HRS):
-            count = counters.get(period.name.lower(), 0)
-            if count:
-                return count * FlapPeriod.FLAP_1_HR.value / period.value
-        return 0.0
+        The flaps of the collection intervals that lie within the last hour,
+        as the 1h bucket has them. A newest interval that does not fit that
+        hour is in no bucket that grades, so it counts at its own rate
+        (its flaps as they are when it is shorter than an hour), and for no
+        longer than it lasted: a reading that nothing has followed for that
+        long says nothing of the present.
+
+        Collected every hour or less often, a port was graded by its twelve
+        hours spread evenly. A leaf-spine link that flapped 26 times in the
+        78 minutes before the reading was "4.7 an hour" and OK, at the
+        critical rate of 20."""
+        hour = float(FlapPeriod.FLAP_1_HR.value)
+        curr_time = time.time()
+        try:
+            last_reading = float(self.prev_sample_time[port_name])
+        except (KeyError, TypeError, ValueError):
+            last_reading = None
+        rate = 0.0
+        from_interval = False
+        for event in self.flapping_hist.get(port_name, []):
+            if len(event) < 3:
+                continue
+            try:
+                flap_time, flap_count = float(event[0]), int(event[2])
+                interval_seconds = max(0.0, float(event[4])) if len(event) >= 5 else None
+            except (TypeError, ValueError):
+                continue
+            sample_age = max(0.0, curr_time - flap_time)
+            if interval_seconds is None:
+                if sample_age <= hour:
+                    rate += flap_count
+            elif sample_age + interval_seconds <= hour:
+                rate += flap_count
+            elif (flap_count > 0 and last_reading is not None
+                    and abs(flap_time - last_reading) <= 1.0
+                    and sample_age <= interval_seconds < float("inf")):
+                rate += flap_count * hour / max(interval_seconds, hour)
+                from_interval = True
+        return rate, from_interval
 
     def _build_port_cache(self):
         """Build cache of all port statuses and counters - call once before bulk operations"""
@@ -509,14 +533,14 @@ class LinkFlapAnalyzer:
         self._export_rows = None
         for port_name in self.carrier_transitions_stats.keys():
             counters = self.calculate_flapping_rate(port_name)
-            hourly_measured = self._hourly_window_measurable(port_name)
-            hourly_rate = self._hourly_rate_for_grading(counters, hourly_measured)
+            hourly_rate, from_interval = self._hourly_rate_for_grading(port_name)
             status = self._status_for_counters(counters, hourly_rate)
             self._port_cache[port_name] = {
                 'status': status,
                 'counters': counters,
                 'hourly_rate': hourly_rate,
-                'hourly_measured': hourly_measured,
+                'hourly_measured': self._hourly_window_measurable(port_name),
+                'hourly_from_interval': from_interval,
             }
 
     def _status_for_counters(self, counters: Dict[str, int],
@@ -535,8 +559,7 @@ class LinkFlapAnalyzer:
     def get_port_flap_status(self, port_name: str) -> FlapStatus:
         """Get current flap status for a port"""
         counters = self.calculate_flapping_rate(port_name)
-        hourly = self._hourly_rate_for_grading(
-            counters, self._hourly_window_measurable(port_name))
+        hourly, _ = self._hourly_rate_for_grading(port_name)
         return self._status_for_counters(counters, hourly)
     
     def get_flap_summary(self) -> Dict[str, Any]:
@@ -591,17 +614,18 @@ class LinkFlapAnalyzer:
             counters = cached['counters']
             hourly_rate = cached.get('hourly_rate', counters.get('flap_1_hr', 0))
             # The grading value, not the raw 1h bucket: at a slow cadence the
-            # bucket is 0 while the rate-equivalent crossed the threshold.
+            # bucket is 0 while the rate of the newest interval crossed the
+            # threshold.
             hourly_value = (
                 int(hourly_rate) if float(hourly_rate).is_integer()
                 else round(hourly_rate, 1)
             )
-            if cached.get('hourly_measured', True):
-                rate_text = f"{hourly_value} flaps in last hour"
-            else:
+            if cached.get('hourly_from_interval'):
                 rate_text = (
-                    f"~{hourly_value} flaps/hour averaged over the wider window"
+                    f"~{hourly_value} flaps/hour in the newest collection interval"
                 )
+            else:
+                rate_text = f"{hourly_value} flaps in last hour"
 
             if status == FlapStatus.CRITICAL:
                 anomalies.append({
@@ -1213,7 +1237,7 @@ class LinkFlapAnalyzer:
                     <tr><th>Parameter</th><th>Threshold</th><th>Description</th></tr>
                 </thead>
                 <tbody>
-                    <tr><td>Warning Rate</td><td>__FLAP_WARNING_THRESHOLD__</td><td>Flaps observed during complete sampling intervals within the last hour</td></tr>
+                    <tr><td>Warning Rate</td><td>__FLAP_WARNING_THRESHOLD__</td><td>Flaps observed during complete sampling intervals within the last hour; the newest interval at its own hourly rate when it is an hour or longer</td></tr>
                     <tr><td>Critical Rate</td><td>__FLAP_CRITICAL_THRESHOLD__</td><td>Critical one-hour flap boundary</td></tr>
                     <tr><td>Min Transition Delta</td><td>2+ transitions</td><td>Minimum transitions to trigger flap detection</td></tr>
                     <tr><td>Short Windows</td><td>Complete interval only</td><td>A poll interval is never attributed to a shorter 30s, 1m, or 5m bucket</td></tr>

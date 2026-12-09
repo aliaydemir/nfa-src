@@ -646,6 +646,33 @@ THERMAL_OUTLIER_MAX_AS_HOT = 2
 ROUTE_DROP_MIN_ROUTES = 50
 
 
+def switch_link_ports(
+    links: Sequence[Mapping[str, str]],
+    heard: Sequence[tuple[str, str, str, str]],
+    ports: set[str],
+) -> set[str]:
+    """The ports of the links between two switches, as ``device:port``.
+
+    A link is one between two switches when the port at each of its ends is
+    among ``ports``, the ports NFA reads: a server, a BMC and the management
+    port of a switch have none there. The link is known from the design
+    (``links``, the edges of ``topology.dot``) or from what LLDP heard on a
+    port (``heard``: device, port, neighbor device, neighbor port).
+    """
+    found: set[str] = set()
+
+    def both_read(a_dev: str, a_port: str, b_dev: str, b_port: str) -> None:
+        a, b = f"{a_dev}:{a_port}", f"{b_dev}:{b_port}"
+        if a_dev != b_dev and a in ports and b in ports:
+            found.update((a, b))
+
+    for link in links:
+        both_read(link["a_dev"], link["a_port"], link["b_dev"], link["b_port"])
+    for edge in heard:
+        both_read(*edge)
+    return found
+
+
 def peers_as_hot(temps_by_entity: Mapping[str, float]) -> dict[str, int]:
     """For every entity, how many others are within
     ``THERMAL_AS_HOT_WITHIN_C`` of its temperature or hotter."""
@@ -830,6 +857,10 @@ class NFASnapshotLoader:
                 peer = neighbor_map.get((sample.device, sample.port))
                 if peer and not sample.neighbor_device:
                     sample.neighbor_device, sample.neighbor_port = peer
+
+        snapshot.switch_link_ports = switch_link_ports(
+            snapshot.links, ber_neighbor_edges, set(snapshot.physical)
+        )
 
         if port_spool is not None:
             snapshot.physical.flush()
@@ -2379,6 +2410,7 @@ class FeatureExtractor:
                         "has_optical": has_optical,
                         "has_ber": has_ber,
                         "flaps_5m": flap_lat.flaps_5m,
+                        "switch_link": key in snapshot.switch_link_ports,
                         "mismatch_details": [
                             name
                             for name, flag in (

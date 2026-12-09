@@ -330,6 +330,8 @@ class NFASnapshot:
     timestamp: float
     devices: list[str] = field(default_factory=list)
     links: list[dict[str, str]] = field(default_factory=list)
+    # The ports of the links between two switches, as "device:port".
+    switch_link_ports: set[str] = field(default_factory=set)
     physical: dict[str, list[PhysicalPortSample]] = field(default_factory=dict)
     congestion: dict[str, list[CongestionPortSample]] = field(default_factory=dict)
     hardware_control: dict[str, list[HardwareControlSample]] = field(default_factory=dict)

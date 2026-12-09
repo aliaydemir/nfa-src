@@ -65,6 +65,18 @@ def _clamp(v: float, lo: float, hi: float) -> float:
     return lo if v < lo else (hi if v > hi else v)
 
 
+# The most points the flaps of a port give. 55 are a WARNING and no more: a
+# server that is being installed takes its port down and up all day, and so a
+# port with 24 flaps in a day and one with 99 read alike. A link between two
+# switches is the fabric itself and each of its flaps takes a routing session
+# down, so its points go on to 80 and reach CRITICAL with no other reason:
+# from about thirty flaps in a day, or six in the last hour. A backend
+# leaf-spine link flapped 20, 5 and then 25 times between four collections
+# and stayed a WARNING at both of its ends.
+FLAP_POINTS_MAX = 55.0
+FLAP_POINTS_MAX_SWITCH_LINK = 80.0
+
+
 # ---------------------------------------------------------------------------
 # Tier 1 — Day-One Zero-Label Physics & Peer-Group Scorer
 # ---------------------------------------------------------------------------
@@ -217,10 +229,17 @@ class DayOneAnomalyScorer:
             score += pts
             reasons.append("CRC/FCS physical frame errors detected")
         if flaps_1h >= 1.0 or flaps_24h >= 3.0:
-            flap_cap = 55.0 if (flaps_1h >= 5.0 or flaps_24h >= 20.0) else 32.0
+            switch_link = bool(ctx.get("switch_link"))
+            if flaps_1h >= 5.0 or flaps_24h >= 20.0:
+                flap_cap = FLAP_POINTS_MAX_SWITCH_LINK if switch_link else FLAP_POINTS_MAX
+            else:
+                flap_cap = 32.0
             pts = _clamp(flaps_1h * 11.0 + max(0.0, flaps_24h - 2.0) * 2.5, 0.0, flap_cap)
             score += pts
-            reasons.append(f"link carrier instability ({int(flaps_1h)} flaps/1h, {int(flaps_24h)}/24h)")
+            reasons.append(
+                f"link carrier instability ({int(flaps_1h)} flaps/1h, {int(flaps_24h)}/24h"
+                f"{', between two switches' if switch_link else ''})"
+            )
         if mismatches >= 1.0:
             pts = _clamp(mismatches * 22.0, 0.0, 36.0)
             score += pts

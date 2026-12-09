@@ -1324,6 +1324,12 @@ the Python standard library alone; nothing leaves the host.
 - **Severity and horizon:** `CRITICAL` is a risk score of 70 or more with a
   24-hour horizon. `WARNING` is a score of 40 to 69 with a 48 to 72-hour
   horizon. What scores below 40 is not listed.
+- **Flapping links:** a port that keeps flapping is a `WARNING` on its own,
+  however often: a server that is being installed takes its port down and up
+  all day. A link between two switches, one whose port NFA reads at both ends
+  (by the design or by what LLDP heard), goes on to `CRITICAL` from about
+  thirty flaps in a day or six in the last hour, and its signal says
+  `between two switches`.
 - **Early precursors:** the `EARLY` badge marks a row that is `WARNING` or
   `CRITICAL` while the analyzers of that port or device (optical, BER, flap,
   fabric check, hardware, BGP, EVPN-MH, routes, duplicate, logs) still report

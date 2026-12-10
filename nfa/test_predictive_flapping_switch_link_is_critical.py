@@ -179,7 +179,7 @@ class FlapPointsTests(unittest.TestCase):
         self.assertEqual(self.points((1, 50), switch_link=True).score, FLAP_POINTS_MAX_SWITCH_LINK)
 
     def test_a_few_flaps_read_alike_on_both(self):
-        for flaps, points in (((0, 3), 2.5), ((1, 4), 16.0), ((0, 12), 25.0), ((2, 19), 32.0)):
+        for flaps, points in (((0, 3), 2.5), ((1, 4), 16.0), ((0, 4), 5.0), ((3, 4), 32.0)):
             with self.subTest(flaps=flaps):
                 self.assertEqual(self.points(flaps, switch_link=False).score, points)
                 self.assertEqual(self.points(flaps, switch_link=True).score, points)
@@ -239,7 +239,7 @@ class PredictedSeverityTests(unittest.TestCase):
                 self.assertEqual(signal.severity, "CRITICAL", signal.risk_score)
 
     def test_a_switch_link_that_flapped_a_few_times_is_no_finding(self):
-        for flaps in ((0, 3), (1, 4), (0, 8)):
+        for flaps in ((0, 3), (1, 4), (0, 4)):
             with self.subTest(flaps=flaps):
                 signal = self.signal(flaps, switch_link=True)
                 self.assertEqual(signal.severity, "INFO", signal.risk_score)

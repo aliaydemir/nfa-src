@@ -76,6 +76,15 @@ def _clamp(v: float, lo: float, hi: float) -> float:
 FLAP_POINTS_MAX = 55.0
 FLAP_POINTS_MAX_SWITCH_LINK = 80.0
 
+# No server is behind a link between two switches to take it down and up, so
+# five flaps in a day are a WARNING there with no other reason: they give the
+# 40 points of one. The points of fewer than 20 flaps in a day stop at 32, and
+# a backend leaf-spine link that had flapped 74 times in a day left the list
+# at 14 and 12 at its two ends, while its routing session went down five
+# times in seven hours.
+SWITCH_LINK_FLAPS_PER_DAY_WARNING = 5.0
+SWITCH_LINK_FLAP_POINTS_MIN = 40.0
+
 
 # ---------------------------------------------------------------------------
 # Tier 1 — Day-One Zero-Label Physics & Peer-Group Scorer
@@ -235,6 +244,8 @@ class DayOneAnomalyScorer:
             else:
                 flap_cap = 32.0
             pts = _clamp(flaps_1h * 11.0 + max(0.0, flaps_24h - 2.0) * 2.5, 0.0, flap_cap)
+            if switch_link and flaps_24h >= SWITCH_LINK_FLAPS_PER_DAY_WARNING:
+                pts = max(pts, SWITCH_LINK_FLAP_POINTS_MIN)
             score += pts
             reasons.append(
                 f"link carrier instability ({int(flaps_1h)} flaps/1h, {int(flaps_24h)}/24h"

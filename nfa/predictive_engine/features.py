@@ -1229,11 +1229,15 @@ class NFASnapshotLoader:
         self, root: Path, snapshot: NFASnapshot, devices: set[str], ref_now: float
     ) -> None:
         doc = _load_json(root / "flap_history.json")
+        # Whether the numbers of the Flap report itself were read: its
+        # history of collection intervals, or the columns it published.
+        counted = False
         if isinstance(doc, dict):
             ref = _epoch(doc.get("last_update"), ref_now) or ref_now
             hist = doc.get("flapping_hist")
             stats = doc.get("carrier_transitions_stats") or {}
             if isinstance(hist, dict):
+                counted = True
                 for key, series in hist.items():
                     if not isinstance(series, list):
                         continue
@@ -1288,6 +1292,7 @@ class NFASnapshotLoader:
 
         exp = _load_json(root / "export" / "flap.json")
         if isinstance(exp, dict) and isinstance(exp.get("rows"), list):
+            counted = True
             ts = _epoch(exp.get("generated_at"), ref_now) or ref_now
             for row in exp["rows"]:
                 if not isinstance(row, dict):
@@ -1306,7 +1311,13 @@ class NFASnapshotLoader:
                 )
             snapshot.domain_coverage["flap"] = "loaded"
 
-        ev_doc = _load_json(root / "events" / "flap.json")
+        # The timeline holds one event for each collection that counted
+        # flaps on a port, stamped when the collection ended: it says neither
+        # how many they were nor when in the interval before they fell. A
+        # link that had flapped three times in 7.5 hours and not at all in the
+        # 57 minutes since read "1 flaps/1h" beside the 0 of the Flap report.
+        # So the events count only where the report's own numbers are not.
+        ev_doc = None if counted else _load_json(root / "events" / "flap.json")
         if isinstance(ev_doc, dict) and isinstance(ev_doc.get("events"), list):
             ev_ref = _epoch(ev_doc.get("updated_at"), ref_now) or ref_now
             per_port: dict[tuple[str, str], list[int]] = {}

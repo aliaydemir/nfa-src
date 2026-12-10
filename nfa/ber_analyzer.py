@@ -55,6 +55,33 @@ try:
 except Exception:
     _HAVE_LLDP_REPORT = False
 
+# PHY symbol errors are counted between two readings of a port, and a count
+# says little without the time it took. Whether it is CRITICAL is judged by
+# its number in ten minutes, the pace NFA collects at unless told otherwise.
+SYMBOL_ERROR_RATE_SECONDS = 600.0
+
+
+def symbol_errors_per_ten_minutes(delta, seconds):
+    """The symbol errors counted between two readings, as a number per ten minutes.
+
+    Seen on a fabric that is collected by hand: a port had 3,164 new symbol
+    errors in 78 minutes and then 1,001 in the 451 minutes after, a rate 18
+    times lower, and was CRITICAL both times because 1,001 is over the 1,000
+    of one sample. Collected every ten minutes the second count is 22 a
+    sample, a WARNING.
+
+    Readings ten minutes apart or less count as they are, as do readings
+    whose times are not known: the rate is never more than was counted.
+    """
+    try:
+        seconds = float(seconds)
+    except (TypeError, ValueError):
+        return float(delta)
+    if not math.isfinite(seconds) or seconds <= SYMBOL_ERROR_RATE_SECONDS:
+        return float(delta)
+    return delta * SYMBOL_ERROR_RATE_SECONDS / seconds
+
+
 class BERGrade(Enum):
     """BER quality grades"""
     EXCELLENT = "excellent"
@@ -1234,8 +1261,9 @@ class BERAnalyzer:
             return f'{seconds // 60}m{seconds % 60:02d}s'
         return f'{seconds // 3600}h{(seconds % 3600) // 60:02d}m'
 
-    def _previous_symbol_errors(self, port_name: str,
-                                current_stats: Dict[str, Any]) -> Optional[int]:
+    def _previous_symbol_reading(self, port_name: str,
+                                 current_stats: Dict[str, Any]):
+        """The symbol counter of the port's reading before, and when it was read."""
         current_timestamp = current_stats.get('timestamp', 0)
         for entry in reversed(self.ber_history.get(port_name, [])):
             if entry is current_stats:
@@ -1247,8 +1275,12 @@ class BERAnalyzer:
                 continue
             value = entry.get('symbol_errors')
             if isinstance(value, int):
-                return value
-        return None
+                return value, entry.get('timestamp')
+        return None, None
+
+    def _previous_symbol_errors(self, port_name: str,
+                                current_stats: Dict[str, Any]) -> Optional[int]:
+        return self._previous_symbol_reading(port_name, current_stats)[0]
 
     def _analyze_port(self, port_name: str,
                       stats: Dict[str, Any]) -> Dict[str, Any]:
@@ -1320,7 +1352,9 @@ class BERAnalyzer:
                 and effective_ber >= self.config['phy_ber_invalid_floor']):
             effective_ber = None
 
-        previous_symbols = self._previous_symbol_errors(port_name, stats)
+        previous_symbols, previous_symbols_at = self._previous_symbol_reading(
+            port_name, stats
+        )
         symbol_delta = None
         # A frame-counter reset means the interface (or its counters) was
         # re-created, so the earlier symbol count belongs to the previous
@@ -1380,7 +1414,19 @@ class BERAnalyzer:
 
         symbol_grade = BERGrade.UNKNOWN.value
         if link_active and isinstance(symbol_delta, int):
-            if symbol_delta >= self.config['symbol_error_critical_delta']:
+            # Any new symbol error is a WARNING however long the sample was.
+            # CRITICAL is a matter of how fast they came: the count of a long
+            # gap between two collections is judged at its rate.
+            critical_delta = self.config['symbol_error_critical_delta']
+            try:
+                symbol_seconds = (float(stats.get('timestamp'))
+                                  - float(previous_symbols_at))
+            except (TypeError, ValueError):
+                symbol_seconds = None
+            symbol_rate = symbol_errors_per_ten_minutes(
+                symbol_delta, symbol_seconds
+            )
+            if symbol_rate >= critical_delta:
                 symbol_grade = BERGrade.CRITICAL.value
             elif symbol_delta >= self.config['symbol_error_warning_delta']:
                 symbol_grade = BERGrade.WARNING.value
@@ -1388,7 +1434,12 @@ class BERAnalyzer:
                 symbol_grade = BERGrade.EXCELLENT.value
             grades.append(symbol_grade)
             if self._grade_priority(symbol_grade) >= self._grade_priority(BERGrade.WARNING.value):
-                reasons.append(f"PHY symbol errors +{symbol_delta}")
+                reason = f"PHY symbol errors +{symbol_delta}"
+                # A count that would be CRITICAL in one sample of ten minutes
+                # says what it comes to at that pace.
+                if symbol_delta >= critical_delta and round(symbol_rate) < symbol_delta:
+                    reason += f" ({round(symbol_rate):,} per ten minutes)"
+                reasons.append(reason)
 
         status = (max(grades, key=self._grade_priority)
                   if grades else BERGrade.UNKNOWN.value)
@@ -2270,7 +2321,7 @@ class BERAnalyzer:
                     <tr><td>Frame Density</td><td>Warning &ge; {self.config['frame_density_warning_threshold']:.0e}; Critical &ge; {self.config['frame_density_critical_threshold']:.0e}</td><td>Interface error events per observed bit volume</td></tr>
                     <tr><td>Raw PHY BER (pre-FEC)</td><td>Warning &ge; {self.config['raw_phy_ber_warning_threshold']:.0e}; Critical &ge; {self.config['raw_phy_ber_critical_threshold']:.0e}</td><td>Physical-link quality before FEC correction</td></tr>
                     <tr><td>Effective PHY BER (post-FEC)</td><td>Warning &ge; {self.config['effective_phy_ber_warning_threshold']:.0e}; Critical &ge; {self.config['effective_phy_ber_critical_threshold']:.0e}</td><td>Configured by notifications.yaml network.ber_error_rate (critical is 10×)</td></tr>
-                    <tr><td>PHY Symbol Δ</td><td>Warning &ge; {self.config['symbol_error_warning_delta']:,}; Critical &ge; {self.config['symbol_error_critical_delta']:,}</td><td>New symbol errors since the previous L1 sample</td></tr>
+                    <tr><td>PHY Symbol Δ</td><td>Warning &ge; {self.config['symbol_error_warning_delta']:,}; Critical &ge; {self.config['symbol_error_critical_delta']:,} per ten minutes</td><td>New symbol errors since the previous L1 sample; a sample longer than ten minutes is Critical by its rate</td></tr>
                     <tr><td>Analysis Method</td><td>Worst RX/TX direction</td><td>Interface error events per observed bit volume; this is not a physical BER</td></tr>
                 </tbody>
             </table>
@@ -2287,7 +2338,7 @@ class BERAnalyzer:
                 <li><strong style="color: #d4d4d4;">Frame Error Density</strong>: The worse RX/TX <code>/proc/net/dev</code> error-event count divided by that direction's observed bit volume. It is an operational density indicator, not a physical bit-error rate.</li>
                 <li><strong style="color: #d4d4d4;">Physical BER</strong>: Physical layer bit error rate from l1-show/PCS layer. Shows actual fiber and optics health including FEC-corrected errors.</li>
                 <li><strong style="color: #d4d4d4;">Effective BER</strong>: Post-FEC bit error rate from l1-show (<code>effective_ber_coef × 10^effective_ber_magnitude</code>). This is the error rate the traffic actually sees after FEC correction — the primary day-to-day health metric.</li>
-                <li><strong style="color: #d4d4d4;">PHY Symbol Errors</strong>: The table shows new symbol errors and the lifetime total from <code>l1-show</code>. Severity uses only the new delta; a reset establishes a fresh baseline.</li>
+                <li><strong style="color: #d4d4d4;">PHY Symbol Errors</strong>: The table shows new symbol errors and the lifetime total from <code>l1-show</code>. Severity uses only the new delta; a reset establishes a fresh baseline. Any new symbol error is a Warning. Critical is judged by the delta's rate per ten minutes when the previous sample is older than that, so a long gap between two collections does not make a slow count Critical.</li>
                 <li><strong style="color: #d4d4d4;">Sample window</strong>: The Δ packet/error columns and the window beside Updated describe the exact interval used for Frame Error Density. A value followed by progress such as <code>0 (509/1,000)</code> is the observed low-traffic value; the baseline keeps accumulating and a zero-error sample is not graded until the target is reached. Errors observed before the target are evaluated immediately. Raw and Effective BER are current L1 snapshots.</li>
                 <li><strong style="color: #d4d4d4;">Idle</strong>: A port without new packets, errors or drops since the previous collection, and whose L1 data shows no sign of a live link, is unused or down. It is listed as <code>IDLE</code> under Not Graded and is not waiting for a traffic sample.</li>
             </ul>

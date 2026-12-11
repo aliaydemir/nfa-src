@@ -1412,6 +1412,7 @@ class NFAAlerts:
                     (port, interface, entries)
                 )
             self._flap_history_index = index
+            self._flap_history_saved_at = float(last_update)
             last_readings = payload.get("prev_sample_time")
             self._flap_last_readings = (
                 last_readings if isinstance(last_readings, dict) else {}
@@ -1449,11 +1450,14 @@ class NFAAlerts:
         return False
 
     def get_device_flap_counts(self, device, window_seconds=3600,
-                               newest_at_rate=True):
+                               newest_at_rate=True, by_share=False):
         """Return per-interface flap deltas recorded inside the time window.
 
         ``newest_at_rate=False`` leaves out the newest interval that does
-        not fit the window: the count of a column of the Flap page."""
+        not fit the window: the count of a column of the Flap page.
+        ``by_share=True`` counts an interval that began before the window by
+        the part of it within the window, from the instant the history was
+        saved with: the count of the 12h and 24h columns of that page."""
         asset_stats = self.get_asset_stats([device])
         if not asset_stats:
             return None
@@ -1487,8 +1491,11 @@ class NFAAlerts:
             cutoff = now - window
             counts = {}
             last_readings = getattr(self, "_flap_last_readings", None) or {}
+            saved_at = getattr(self, "_flap_history_saved_at", None)
+            window_end = saved_at if by_share and saved_at is not None else now
             for port, interface, entries in index.get(device, []):
                 total = 0
+                share = 0.0
                 # Mirror of link_flap_analyzer's grading: a poll interval
                 # that does not fit the window is in no count of it, so
                 # alerting would stay OK forever at a slow cadence. The
@@ -1515,6 +1522,16 @@ class NFAAlerts:
                             raise ValueError(f"invalid flap interval for {port}")
                         sample_age = max(now - timestamp, 0.0)
                         fits_window = now - timestamp + interval_seconds <= window
+                        if by_share:
+                            # Mirror of link_flap_analyzer.flaps_within.
+                            past = max(0.0, window_end - timestamp)
+                            if past + interval_seconds <= window:
+                                share += float(flap_count)
+                            elif past < window:
+                                share += (
+                                    flap_count * (window - past) / interval_seconds
+                                )
+                            continue
                         if (newest_at_rate and not fits_window and flap_count > 0
                                 and last_reading is not None
                                 and abs(timestamp - last_reading) <= 1.0
@@ -1526,8 +1543,14 @@ class NFAAlerts:
                         # Legacy samples do not say which poll interval produced
                         # the delta. Never assign those deltas to a short window.
                         fits_window = window >= 3600 and timestamp >= cutoff
+                        if by_share:
+                            if max(0.0, window_end - timestamp) <= window:
+                                share += flap_count
+                            continue
                     if fits_window and flap_count > 0:
                         total += flap_count
+                if by_share:
+                    total = int(share + 0.5)
                 if at_rate:
                     scaled = total + at_rate
                     total = (
@@ -1547,7 +1570,7 @@ class NFAAlerts:
 
         ``None`` when the history cannot be read, as the hourly counts are."""
         counts = self.get_device_flap_counts(
-            device, window_seconds=86400, newest_at_rate=False
+            device, window_seconds=86400, newest_at_rate=False, by_share=True
         )
         if counts is None:
             return None

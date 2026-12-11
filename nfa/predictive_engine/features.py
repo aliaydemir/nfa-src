@@ -1245,7 +1245,8 @@ class NFASnapshotLoader:
                     if not dev or not port:
                         continue
                     devices.add(dev)
-                    f5m = f1h = f24h = 0
+                    f5m = f1h = 0
+                    day = 0.0
                     last_flap = None
                     for item in series:
                         stamp = count = interval_s = None
@@ -1268,16 +1269,27 @@ class NFASnapshotLoader:
                         if age <= 3600 and (interval_s is None or interval_s <= 4200.0):
                             f1h += count
                         # The flaps of a collection interval are of the last
-                        # 24 hours when the whole interval is, as the Flap
-                        # report counts them. An interval of 14.75 hours that
-                        # had ended 23 hours 46 minutes before gave its flaps
-                        # to "the last 24 hours" of 9,398 ports, and 32 of
-                        # them were a WARNING at 20 to 26 a day that the Flap
-                        # report showed at 0 to 17.
-                        if age <= 86400 and (
-                            interval_s is None or max(0.0, age) + max(0.0, interval_s) <= 86400.0
-                        ):
-                            f24h += count
+                        # 24 hours by the part of the interval that lies
+                        # within them, as the Flap report counts them, from
+                        # the instant it saved this history with. Counted
+                        # whole, an interval of 14.75 hours that had ended 23
+                        # hours 46 minutes before gave its flaps to "the last
+                        # 24 hours" of 9,398 ports, and 32 of them were a
+                        # WARNING at 20 to 26 a day that the report showed at
+                        # 0 to 17. Left out because it had begun three
+                        # minutes before those 24 hours, an interval of 409
+                        # minutes took 147 flaps from a port that had read
+                        # 151 twenty minutes earlier, and its row with them.
+                        past = max(0.0, age)
+                        if interval_s is None:
+                            if age <= 86400:
+                                day += count
+                        else:
+                            length = max(0.0, interval_s)
+                            if past + length <= 86400.0:
+                                day += float(count)
+                            elif past < 86400.0:
+                                day += count * (86400 - past) / length
                         if last_flap is None or stamp > last_flap:
                             last_flap = stamp
                     if last_flap is not None:
@@ -1285,7 +1297,7 @@ class NFASnapshotLoader:
                     s = self._upsert_physical(snapshot, dev, port, ref)
                     s.flaps_5m = max(s.flaps_5m, f5m)
                     s.flaps_1h = max(s.flaps_1h, f1h)
-                    s.flaps_24h = max(s.flaps_24h, f24h)
+                    s.flaps_24h = max(s.flaps_24h, int(day + 0.5))
                     if isinstance(stats, dict) and key in stats:
                         s.carrier_transitions = _int(stats[key]) or s.carrier_transitions
             snapshot.domain_coverage["flap"] = "loaded"

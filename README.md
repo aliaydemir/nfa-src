@@ -1332,8 +1332,10 @@ the Python standard library alone; nothing leaves the host.
   twenty, and goes on to `CRITICAL` from about thirty flaps in a day or six
   in the last hour. Its signal says `between two switches`. The Flap report
   grades every port alike, so such a link can be listed here while it is OK
-  there. The flaps of the last 24 hours are those of the collection
-  intervals that lie whole within them, as the Flap report counts them.
+  there. The flaps of the last 24 hours are counted as the Flap report
+  counts them: a collection interval that began before those 24 hours gives
+  the part of its flaps that lies within them, the flaps taken as spread
+  evenly over the interval.
 - **Early precursors:** the `EARLY` badge marks a row that is `WARNING` or
   `CRITICAL` while the analyzers of that port or device (optical, BER, flap,
   fabric check, hardware, BGP, EVPN-MH, routes, duplicate, logs) still report

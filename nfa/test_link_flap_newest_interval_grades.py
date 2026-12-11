@@ -74,8 +74,9 @@ class NewestIntervalTests(unittest.TestCase):
         read(self.analyzer, AS_THE_FABRIC_HAD_IT)
         with mock.patch("link_flap_analyzer.time.time", return_value=NOW + 30):
             counters = self.analyzer.calculate_flapping_rate(PORT)
-        # No interval fits the hour, and twelve hours hold 56 flaps: 4.7 an hour.
-        self.assertEqual((counters["flap_1_hr"], counters["flap_12_hrs"]), (0, 56))
+        # No interval fits the hour, and twelve hours hold 57 flaps: the 56
+        # of the intervals within them and one of the 14.75 hours before.
+        self.assertEqual((counters["flap_1_hr"], counters["flap_12_hrs"]), (0, 57))
         self.assertEqual(graded(self.analyzer), (FlapStatus.CRITICAL, 20.0, True))
 
     def test_the_reading_before_was_a_slower_link(self):
@@ -190,7 +191,7 @@ class ReportTests(unittest.TestCase):
         rows = {row["interface"]: row for row in self.analyzer.get_export_rows()}
         link = rows["swp17s1"]
         self.assertEqual(
-            (link["status"], link["flaps_1h"], link["flaps_12h"], link["flaps_24h"]), ("critical", 0, 56, 56))
+            (link["status"], link["flaps_1h"], link["flaps_12h"], link["flaps_24h"]), ("critical", 0, 57, 74))
         self.assertEqual(rows["swp18s1"]["status"], "ok")
 
     def test_the_page(self):

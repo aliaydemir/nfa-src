@@ -81,8 +81,9 @@ class DayWarningTests(unittest.TestCase):
         self.assertEqual(check_alerts.LINK_FLAPS_PER_DAY_WARNING, FLAPS_PER_DAY_WARNING)
 
     def test_the_link_as_the_fabric_had_it(self):
-        # The 14.75 hours that began 26.9 hours ago are not within the day: 66 of the 86.
-        self.assertEqual(self.graded(AS_THE_FABRIC_HAD_IT), ("warning", 66, 9.1, True))
+        # Of the 14.75 hours that began 26.9 hours ago 11.9 are within the
+        # day, and 16 of their 20 flaps with them: 82 of the 86.
+        self.assertEqual(self.graded(AS_THE_FABRIC_HAD_IT), ("warning", 82, 9.1, True))
 
     def test_nineteen_in_the_day_are_none_and_twenty_are(self):
         self.assertEqual(self.graded(((8.0, 0), (4.0, 10), (0.0, 9))), ("ok", 19, 2.2, False))
@@ -100,12 +101,16 @@ class DayWarningTests(unittest.TestCase):
         self.assertEqual(self.graded(((2.0, 0), (1.0, 30), (0.0, 12))), ("warning", 42, 12.0, False))
         self.assertEqual(self.graded(((2.0, 0), (1.0, 30), (0.0, 25))), ("critical", 55, 25.0, False))
 
-    def test_the_flaps_leave_the_day_after_24_hours(self):
+    def test_the_flaps_leave_the_day_as_their_interval_does(self):
         # Its interval of four hours ended four hours before the reading:
-        # all of it is within the day for sixteen hours more.
+        # all of it is within the day for sixteen hours more, half of it
+        # after eighteen and none of it after twenty.
         readings = ((8.0, 0), (4.0, 40), (0.0, 0))
         self.assertEqual(self.graded(readings, seconds_after=15 * HOUR), ("warning", 40, 0.0, True))
-        self.assertEqual(self.graded(readings, seconds_after=16 * HOUR + 60), ("ok", 0, 0.0, False))
+        self.assertEqual(self.graded(readings, seconds_after=17 * HOUR), ("warning", 30, 0.0, True))
+        self.assertEqual(self.graded(readings, seconds_after=18 * HOUR), ("warning", 20, 0.0, True))
+        self.assertEqual(self.graded(readings, seconds_after=18.5 * HOUR), ("ok", 15, 0.0, False))
+        self.assertEqual(self.graded(readings, seconds_after=20 * HOUR), ("ok", 0, 0.0, False))
 
     def test_a_port_a_server_took_down_all_day_is_a_warning_too(self):
         readings = tuple((float(hours), 9) for hours in range(11, -1, -1))
@@ -136,8 +141,8 @@ class ReportTests(unittest.TestCase):
         (anomaly,) = self.analyzer.detect_flap_anomalies()
         self.assertEqual((anomaly["type"], anomaly["severity"]), ("WARNING_FLAPPING", "warning"))
         self.assertEqual(
-            anomaly["message"], f"Port {PORT} crossed the daily threshold (66 flaps in last 24 hours)")
-        self.assertEqual(anomaly["details"]["flap_count_24hr"], 66)
+            anomaly["message"], f"Port {PORT} crossed the daily threshold (82 flaps in last 24 hours)")
+        self.assertEqual(anomaly["details"]["flap_count_24hr"], 82)
         self.assertEqual(anomaly["details"]["daily_threshold"], 20)
         self.assertEqual(anomaly["details"]["flap_count_1hr"], 9.1)
 
@@ -155,11 +160,11 @@ class ReportTests(unittest.TestCase):
         summary = self.analyzer.get_flap_summary()
         self.assertEqual(
             process_flap_data._flap_rate_text(self.analyzer, summary["warning_ports"][0]),
-            "66 flaps in last 24 hours")
+            "82 flaps in last 24 hours")
 
     def test_the_export_row(self):
         (row,) = self.analyzer.get_export_rows()
-        self.assertEqual((row["status"], row["flaps_1h"], row["flaps_24h"]), ("warning", 0, 66))
+        self.assertEqual((row["status"], row["flaps_1h"], row["flaps_24h"]), ("warning", 0, 82))
 
     def test_the_page(self):
         output = str(Path(self.tmp.name) / "link-flap-analysis.html")
@@ -179,9 +184,10 @@ class AlertTests(unittest.TestCase):
             analyzer = analyzer_in(root)
             read(analyzer, readings)
             analyzer.set_collection_coverage({"spine01"}, {"spine01"})
-            with mock.patch("link_flap_analyzer.time.time", return_value=NOW):
-                self.assertTrue(analyzer.save_flap_history())
+            # The collection that is graded saved the history: the report
+            # and the alerts count the day from that instant.
             with at(seconds_after):
+                self.assertTrue(analyzer.save_flap_history())
                 report = analyzer.get_port_flap_status(PORT)
             checker = object.__new__(check_alerts.NFAAlerts)
             checker.monitor_results = Path(root)
@@ -213,9 +219,16 @@ class AlertTests(unittest.TestCase):
         report, status, warnings, sent = self.checked(AS_THE_FABRIC_HAD_IT)
         self.assertEqual(report, FlapStatus.WARNING)
         self.assertEqual(status, "warnings")
-        self.assertEqual(warnings, {"swp17s1": 66})
+        self.assertEqual(warnings, {"swp17s1": 82})
         self.assertEqual(sent, [(
-            "⚠️ High Link Flapping", "Interfaces with high flaps: swp17s1: 66 in 24 hours", "WARNING")])
+            "⚠️ High Link Flapping", "Interfaces with high flaps: swp17s1: 82 in 24 hours", "WARNING")])
+
+    def test_an_interval_that_began_before_the_day_counts_by_its_share(self):
+        # 147 flaps in 409 minutes that began three minutes before the day.
+        readings = ((25.0, 0), (24.05, 21), (17.23, 147), (14.83, 0), (12.32, 4), (0.0, 0))
+        report, status, warnings, _ = self.checked(readings, seconds_after=0.0)
+        self.assertEqual(report, FlapStatus.WARNING)
+        self.assertEqual((status, warnings), ("warnings", {"swp17s1": 150}))
 
     def test_nineteen_in_the_day_are_no_alert(self):
         report, status, warnings, sent = self.checked(((8.0, 0), (4.0, 10), (0.0, 9)))
@@ -240,11 +253,16 @@ class AlertTests(unittest.TestCase):
             ("the fabric", AS_THE_FABRIC_HAD_IT, 30.0),
             ("twenty", ((8.0, 0), (4.0, 10), (0.0, 10)), 30.0),
             ("nineteen", ((8.0, 0), (4.0, 10), (0.0, 9)), 30.0),
-            ("left the day", ((8.0, 0), (4.0, 40), (0.0, 0)), 16 * HOUR + 60),
+            ("left the day", ((8.0, 0), (4.0, 40), (0.0, 0)), 20 * HOUR + 60),
+            ("leaving the day", ((8.0, 0), (4.0, 40), (0.0, 0)), 18.5 * HOUR),
+            ("half in the day", ((8.0, 0), (4.0, 40), (0.0, 0)), 18 * HOUR),
             ("still in the day", ((8.0, 0), (4.0, 40), (0.0, 0)), 15 * HOUR),
         ):
             with self.subTest(name=name):
                 report, status, _, _ = self.checked(readings, seconds_after=seconds_after)
+                self.assertEqual(
+                    report, FlapStatus.OK if name in ("nineteen", "left the day", "leaving the day")
+                    else FlapStatus.WARNING)
                 self.assertEqual(
                     status, {FlapStatus.WARNING: "warnings", FlapStatus.OK: "stable"}[report])
 

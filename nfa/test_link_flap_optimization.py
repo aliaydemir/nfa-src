@@ -182,7 +182,8 @@ class SplitPollTransitionTests(unittest.TestCase):
                 self.sample(analyzer, offset, counter)
             counts = self.counters(analyzer, 90601)
             self.assertEqual(counts["flap_1_hr"], 2)
-            self.assertEqual(counts["flap_24_hrs"], 2)
+            # The carried pair is one flap of 25 hours: 0.95 of it in the day.
+            self.assertEqual(counts["flap_24_hrs"], 3)
             self.assertEqual(len(analyzer.cycle_events), 1)
             self.assertIn("3 flap(s)", analyzer.cycle_events[0]["detail"])
 

@@ -914,15 +914,27 @@ class NFASnapshotLoader:
         for link in snapshot.links:
             neighbor_map[(link["a_dev"], link["a_port"])] = (link["b_dev"], link["b_port"])
             neighbor_map[(link["b_dev"], link["b_port"])] = (link["a_dev"], link["a_port"])
-        for key in snapshot.physical:
-            snapshot.physical.setdefault(key, []).sort(key=lambda sample: sample.timestamp)
-        for key in snapshot.congestion:
-            series = snapshot.congestion.setdefault(key, [])
+
+        def in_time_order(series):
+            series.sort(key=lambda sample: sample.timestamp)
+
+        def in_time_order_with_neighbors(series):
             series.sort(key=lambda sample: sample.timestamp)
             for sample in series:
                 peer = neighbor_map.get((sample.device, sample.port))
                 if peer and not sample.neighbor_device:
                     sample.neighbor_device, sample.neighbor_port = peer
+
+        if port_spool is not None:
+            # On disk a series is put in order as it is read: ordering every
+            # port here read and wrote each of them once more.
+            snapshot.physical.finalize = in_time_order
+            snapshot.congestion.finalize = in_time_order_with_neighbors
+        else:
+            for series in snapshot.physical.values():
+                in_time_order(series)
+            for series in snapshot.congestion.values():
+                in_time_order_with_neighbors(series)
 
         snapshot.switch_link_ports = switch_link_ports(
             snapshot.links, ber_neighbor_edges, set(snapshot.physical)
@@ -971,7 +983,16 @@ class NFASnapshotLoader:
         snapshot: NFASnapshot, device: str, port: str, ts: float
     ) -> PhysicalPortSample:
         key = f"{device}:{port}"
-        series = snapshot.physical.setdefault(key, [])
+        history = snapshot.physical
+        if isinstance(history, PortHistory):
+            sample = history.near(key, ts, 120.0)
+            if sample is None:
+                sample = PhysicalPortSample(
+                    device=device, port=port, timestamp=ts, device_role=_infer_role(device)
+                )
+                history.add(key, sample)
+            return sample
+        series = history.setdefault(key, [])
         for existing in reversed(series):
             if abs(existing.timestamp - ts) <= 120.0:
                 return existing
@@ -986,7 +1007,16 @@ class NFASnapshotLoader:
         snapshot: NFASnapshot, device: str, port: str, ts: float
     ) -> CongestionPortSample:
         key = f"{device}:{port}"
-        series = snapshot.congestion.setdefault(key, [])
+        history = snapshot.congestion
+        if isinstance(history, PortHistory):
+            sample = history.near(key, ts, 120.0)
+            if sample is None:
+                sample = CongestionPortSample(
+                    device=device, port=port, timestamp=ts, device_role=_infer_role(device)
+                )
+                history.add(key, sample)
+            return sample
+        series = history.setdefault(key, [])
         for existing in reversed(series):
             if abs(existing.timestamp - ts) <= 120.0:
                 return existing

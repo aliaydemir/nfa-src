@@ -1245,7 +1245,8 @@ class NFASnapshotLoader:
                     if not dev or not port:
                         continue
                     devices.add(dev)
-                    f5m = f1h = 0
+                    f5m = 0
+                    hour = 0.0
                     day = 0.0
                     last_flap = None
                     for item in series:
@@ -1266,8 +1267,30 @@ class NFASnapshotLoader:
                             continue
                         if age <= 300 and (interval_s is None or interval_s <= 600.0):
                             f5m += count
-                        if age <= 3600 and (interval_s is None or interval_s <= 4200.0):
-                            f1h += count
+                        past = max(0.0, age)
+                        # The last hour as the Flap report counts it. Every
+                        # interval read within the hour once counted whole:
+                        # at a collection every ten minutes that reached up
+                        # to seventy minutes back, while the report, which
+                        # counted an interval only when the whole of it lay
+                        # within the hour, often had fifty. A leaf-spine
+                        # link read "2 flaps/1h" here beside a 0 there. An
+                        # interval shorter than an hour that began before
+                        # the hour now gives the part of its flaps that lies
+                        # within it, in both.
+                        if interval_s is None:
+                            if age <= 3600:
+                                hour += count
+                        else:
+                            length = max(0.0, interval_s)
+                            if past + length <= 3600.0:
+                                hour += float(count)
+                            elif length < 3600.0:
+                                if past < 3600.0:
+                                    hour += count * (3600.0 - past) / length
+                            elif length <= 4200.0 and age <= 3600:
+                                # A collection every hour, some minutes late.
+                                hour += count
                         # The flaps of a collection interval are of the last
                         # 24 hours by the part of the interval that lies
                         # within them, as the Flap report counts them, from
@@ -1280,7 +1303,6 @@ class NFASnapshotLoader:
                         # minutes before those 24 hours, an interval of 409
                         # minutes took 147 flaps from a port that had read
                         # 151 twenty minutes earlier, and its row with them.
-                        past = max(0.0, age)
                         if interval_s is None:
                             if age <= 86400:
                                 day += count
@@ -1296,7 +1318,7 @@ class NFASnapshotLoader:
                         snapshot.last_flap[f"{dev}:{port}"] = last_flap
                     s = self._upsert_physical(snapshot, dev, port, ref)
                     s.flaps_5m = max(s.flaps_5m, f5m)
-                    s.flaps_1h = max(s.flaps_1h, f1h)
+                    s.flaps_1h = max(s.flaps_1h, int(hour + 0.5))
                     s.flaps_24h = max(s.flaps_24h, int(day + 0.5))
                     if isinstance(stats, dict) and key in stats:
                         s.carrier_transitions = _int(stats[key]) or s.carrier_transitions

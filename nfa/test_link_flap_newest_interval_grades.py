@@ -130,13 +130,16 @@ class NewestIntervalTests(unittest.TestCase):
         self.assertEqual(graded(self.analyzer, after=5), (FlapStatus.WARNING, 15.0, False))
         self.assertEqual(graded(self.analyzer, after=30), (FlapStatus.WARNING, 15.0, True))
 
-    def test_a_port_read_every_ten_minutes_is_graded_as_before(self):
+    def test_a_port_read_every_ten_minutes_is_graded_by_its_hour(self):
         read(self.analyzer, tuple((minutes / 60.0, 3) for minutes in range(70, -1, -10)))
         with mock.patch("link_flap_analyzer.time.time", return_value=NOW + 30):
             counters = self.analyzer.calculate_flapping_rate(PORT)
-        # Seven intervals were read; the one that began 70 minutes ago is not within the hour.
-        self.assertEqual(counters["flap_1_hr"], 15)
-        self.assertEqual(graded(self.analyzer), (FlapStatus.WARNING, 15.0, False))
+        # Seven intervals were read. The one that began 70 minutes ago is not
+        # within the hour; the one after it began thirty seconds before the
+        # hour and gives 2.85 of its three flaps. It gave none, and the hour
+        # read 15.
+        self.assertEqual(counters["flap_1_hr"], 18)
+        self.assertEqual(graded(self.analyzer), (FlapStatus.WARNING, 18.0, False))
 
     def test_a_flap_carried_from_the_reading_before(self):
         # One transition before the reading and its mate after it: one flap over both intervals.

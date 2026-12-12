@@ -162,9 +162,10 @@ class FlapsOfTheDayTests(unittest.TestCase):
         self.assertEqual(flaps_of([entry(25.0, 24.0, 4)]), (0, 0))
 
     def test_every_interval_of_a_day_at_ten_minutes(self):
-        # The last hour takes the seven intervals that ended in it, as before.
+        # The last hour takes its six intervals. It took a seventh, which had
+        # ended as the hour began, while every interval read within it counted.
         day = [entry((index + 1) / 6.0, index / 6.0, 1) for index in range(150)]
-        self.assertEqual(flaps_of(day), (7, 144))
+        self.assertEqual(flaps_of(day), (6, 144))
 
     def test_an_entry_without_its_interval_counts_by_its_age(self):
         # What the report wrote before it kept the intervals.
@@ -219,7 +220,7 @@ class ReportTests(unittest.TestCase):
         # Half of the eight hours lie within the twelve, all of them within the day.
         self.assertEqual((counters["flap_1_hr"], counters["flap_12_hrs"], counters["flap_24_hrs"]), (0, 20, 40))
 
-    def test_the_shorter_windows_keep_the_whole_interval(self):
+    def test_an_interval_of_an_hour_is_of_no_shorter_window(self):
         with tempfile.TemporaryDirectory() as tmp:
             analyzer = self.collected(tmp, ((1.5, 0), (0.5, 40), (0.0, 0)))
             with mock.patch("link_flap_analyzer.time.time", return_value=NOW):

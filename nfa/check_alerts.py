@@ -1453,6 +1453,10 @@ class NFAAlerts:
                                newest_at_rate=True, by_share=False):
         """Return per-interface flap deltas recorded inside the time window.
 
+        An interval shorter than the window that began before it counts by
+        the part of it within the window, as the Flap page grades, and from
+        the instant its history was saved with while that is within the
+        window.
         ``newest_at_rate=False`` leaves out the newest interval that does
         not fit the window: the count of a column of the Flap page.
         ``by_share=True`` counts an interval that began before the window by
@@ -1493,9 +1497,18 @@ class NFAAlerts:
             last_readings = getattr(self, "_flap_last_readings", None) or {}
             saved_at = getattr(self, "_flap_history_saved_at", None)
             window_end = saved_at if by_share and saved_at is not None else now
+            # The window the Flap page grades by ends where its history was
+            # saved: the alerts run minutes after it, and from their own time
+            # an interval of the page's last hour began before theirs.
+            graded_end = (
+                saved_at
+                if saved_at is not None and 0.0 <= now - saved_at <= window
+                else now
+            )
             for port, interface, entries in index.get(device, []):
                 total = 0
                 share = 0.0
+                part = 0.0
                 # Mirror of link_flap_analyzer's grading: a poll interval
                 # that does not fit the window is in no count of it, so
                 # alerting would stay OK forever at a slow cadence. The
@@ -1521,7 +1534,8 @@ class NFAAlerts:
                         if not math.isfinite(interval_seconds):
                             raise ValueError(f"invalid flap interval for {port}")
                         sample_age = max(now - timestamp, 0.0)
-                        fits_window = now - timestamp + interval_seconds <= window
+                        graded_age = max(graded_end - timestamp, 0.0)
+                        fits_window = graded_age + interval_seconds <= window
                         if by_share:
                             # Mirror of link_flap_analyzer.flaps_within.
                             past = max(0.0, window_end - timestamp)
@@ -1539,6 +1553,14 @@ class NFAAlerts:
                             at_rate += (
                                 flap_count * window / max(interval_seconds, window)
                             )
+                        elif (not fits_window and interval_seconds < window
+                                and graded_age < window):
+                            # Mirror of link_flap_analyzer.flaps_of_the_hour:
+                            # an interval shorter than the window that began
+                            # before it, by the part of it within the window.
+                            part += (
+                                flap_count * (window - graded_age) / interval_seconds
+                            )
                     else:
                         # Legacy samples do not say which poll interval produced
                         # the delta. Never assign those deltas to a short window.
@@ -1551,6 +1573,8 @@ class NFAAlerts:
                         total += flap_count
                 if by_share:
                     total = int(share + 0.5)
+                else:
+                    total += int(part + 0.5)
                 if at_rate:
                     scaled = total + at_rate
                     total = (

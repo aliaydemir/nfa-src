@@ -95,8 +95,9 @@ class FlapPeriod(Enum):
 # hand read 151 flaps in 24 hours and, twenty minutes later, 4: an interval
 # of 409 minutes with 147 of them had begun three minutes before those 24
 # hours. The port was OK under a daily warning of 20, and 705 of the 1,818
-# flaps of that day were in no count. The shorter windows keep the whole
-# interval: a share of an interval is no flap seen in a minute.
+# flaps of that day were in no count. The windows of a minute keep the whole
+# interval: a share of an interval is no flap seen in a minute. The hour
+# takes the share of an interval shorter than itself, flaps_of_the_hour.
 PERIODS_COUNTED_BY_SHARE = (FlapPeriod.FLAP_12_HRS, FlapPeriod.FLAP_24_HRS)
 
 
@@ -116,6 +117,28 @@ def flaps_within(flap_count: int, sample_age: float, interval_seconds: float,
     if sample_age >= window:
         return 0.0
     return flap_count * (window - sample_age) / interval_seconds
+
+
+def flaps_of_the_hour(flap_count: int, sample_age: float,
+                      interval_seconds: float) -> float:
+    """The flaps of one collection interval that are of the last hour.
+
+    Of an interval shorter than an hour as flaps_within counts them. A
+    fabric collected every ten minutes has its collections some seconds
+    apart from ten minutes, so the sixth interval before a reading began a
+    few seconds before the hour as often as not: counted only when the whole
+    of it lay within the hour, "the last hour" was the last fifty minutes. A
+    leaf-spine link that had flapped twice between 50 and 60 minutes before
+    read 0, and Predictive, which counted every interval read within the
+    hour and so up to seventy minutes of them, read 2 beside it.
+
+    An interval of an hour or longer is of the hour only when the whole of
+    it lies within it. Where a fabric is collected that seldom the newest
+    interval grades at its own rate, _hourly_rate_for_grading."""
+    hour = float(FlapPeriod.FLAP_1_HR.value)
+    if sample_age + interval_seconds <= hour or interval_seconds < hour:
+        return flaps_within(flap_count, sample_age, interval_seconds, hour)
+    return 0.0
 
 
 @dataclass
@@ -486,7 +509,7 @@ class LinkFlapAnalyzer:
         return False
     
     def _end_of_the_long_windows(self, curr_time: float) -> float:
-        """The instant the 12h and 24h windows end at.
+        """The instant the 1h, 12h and 24h windows end at.
 
         The one this run saved the history with, which Predictive and the
         alerts read from it as ``last_update``: the three count the share of
@@ -501,6 +524,7 @@ class LinkFlapAnalyzer:
         """Calculate flapping rates for different time periods"""
         flap_counters = {period.name.lower(): 0 for period in FlapPeriod}
         shares = {period: 0.0 for period in PERIODS_COUNTED_BY_SHARE}
+        hour = 0.0
 
         curr_time = time.time()
         long_windows_end = self._end_of_the_long_windows(curr_time)
@@ -528,10 +552,17 @@ class LinkFlapAnalyzer:
                         elif long_window_age <= period.value:
                             shares[period] += int(flap_count)
                         continue
+                    if period is FlapPeriod.FLAP_1_HR and is_interval_aware:
+                        # From the same instant as the long windows: the
+                        # share of an interval moves with the seconds.
+                        hour += flaps_of_the_hour(
+                            int(flap_count), long_window_age, interval_seconds,
+                        )
+                        continue
                     if is_interval_aware:
                         # Count only when the entire observation interval fits
-                        # inside the requested lookback. A ten-minute poll can
-                        # therefore populate 1h, never 30s/1m/5m.
+                        # inside the requested lookback. A ten-minute poll is
+                        # therefore never in 30s/1m/5m.
                         fits = sample_age + interval_seconds <= period.value
                     else:
                         # Legacy entries lack observation-window metadata. Keep
@@ -542,6 +573,7 @@ class LinkFlapAnalyzer:
 
         for period, share in shares.items():
             flap_counters[period.name.lower()] = int(share + 0.5)
+        flap_counters[FlapPeriod.FLAP_1_HR.name.lower()] += int(hour + 0.5)
         return flap_counters
 
     def _hourly_window_measurable(self, port_name: str) -> bool:
@@ -571,12 +603,13 @@ class LinkFlapAnalyzer:
         """Per-hour flap value used by every severity decision, and whether
         an interval is in it at its rate: ``(rate, from_interval)``.
 
-        The flaps of the collection intervals that lie within the last hour,
-        as the 1h bucket has them. A newest interval that does not fit that
-        hour is in no bucket that grades, so it counts at its own rate
-        (its flaps as they are when it is shorter than an hour), and for no
-        longer than it lasted: a reading that nothing has followed for that
-        long says nothing of the present.
+        The flaps of the collection intervals of the last hour, as the 1h
+        bucket has them: an interval shorter than an hour that began before
+        it by the part of it within the hour. A newest interval that does
+        not fit that hour counts at its own rate (its flaps as they are when
+        it is shorter than an hour), and for no longer than it lasted: a
+        reading that nothing has followed for that long says nothing of the
+        present.
 
         Collected every hour or less often, a port was graded by its twelve
         hours spread evenly. A leaf-spine link that flapped 26 times in the
@@ -584,11 +617,14 @@ class LinkFlapAnalyzer:
         critical rate of 20."""
         hour = float(FlapPeriod.FLAP_1_HR.value)
         curr_time = time.time()
+        window_end = self._end_of_the_long_windows(curr_time)
         try:
             last_reading = float(self.prev_sample_time[port_name])
         except (KeyError, TypeError, ValueError):
             last_reading = None
-        rate = 0.0
+        legacy = 0
+        counted = 0.0
+        at_rate = 0.0
         from_interval = False
         for event in self.flapping_hist.get(port_name, []):
             if len(event) < 3:
@@ -601,15 +637,20 @@ class LinkFlapAnalyzer:
             sample_age = max(0.0, curr_time - flap_time)
             if interval_seconds is None:
                 if sample_age <= hour:
-                    rate += flap_count
-            elif sample_age + interval_seconds <= hour:
-                rate += flap_count
+                    legacy += flap_count
+                continue
+            window_age = max(0.0, window_end - flap_time)
+            if window_age + interval_seconds <= hour:
+                counted += flap_count
             elif (flap_count > 0 and last_reading is not None
                     and abs(flap_time - last_reading) <= 1.0
                     and sample_age <= interval_seconds < float("inf")):
-                rate += flap_count * hour / max(interval_seconds, hour)
+                at_rate += flap_count * hour / max(interval_seconds, hour)
                 from_interval = True
-        return rate, from_interval
+            else:
+                counted += flaps_of_the_hour(flap_count, window_age, interval_seconds)
+        # Rounded as the 1h column is: the port that shows ten is graded ten.
+        return float(legacy + int(counted + 0.5)) + at_rate, from_interval
 
     def _build_port_cache(self):
         """Build cache of all port statuses and counters - call once before bulk operations"""
@@ -1225,7 +1266,7 @@ class LinkFlapAnalyzer:
                     <th class="sortable" data-column="3" data-type="number">30s <span class="info-tooltip" data-tooltip="Only counts when a full poll interval fits this window; — means not measurable at the current cadence">ⓘ</span> <span class="sort-arrow"></span></th>
                     <th class="sortable" data-column="4" data-type="number">1m <span class="info-tooltip" data-tooltip="Only counts when a full poll interval fits this window; — means not measurable at the current cadence">ⓘ</span> <span class="sort-arrow"></span></th>
                     <th class="sortable" data-column="5" data-type="number">5m <span class="info-tooltip" data-tooltip="Only counts when a full poll interval fits this window; — means not measurable at the current cadence">ⓘ</span> <span class="sort-arrow"></span></th>
-                    <th class="sortable" data-column="6" data-type="number">1h <span class="info-tooltip" data-tooltip="Only counts when a full poll interval fits this window; — means not measurable at the current cadence">ⓘ</span> <span class="sort-arrow"></span></th>
+                    <th class="sortable" data-column="6" data-type="number">1h <span class="info-tooltip" data-tooltip="A poll interval shorter than an hour that began before this window counts by the part of it within the window; — means not measurable at the current cadence">ⓘ</span> <span class="sort-arrow"></span></th>
                     <th class="sortable" data-column="7" data-type="number">12h <span class="info-tooltip" data-tooltip="A poll interval that began before this window counts by the part of it within the window">ⓘ</span> <span class="sort-arrow"></span></th>
                     <th class="sortable" data-column="8" data-type="number">24h <span class="info-tooltip" data-tooltip="A poll interval that began before this window counts by the part of it within the window">ⓘ</span> <span class="sort-arrow"></span></th>
                     <th class="sortable" data-column="9" data-type="number">Total <span class="info-tooltip" data-tooltip="Cumulative count since last device reboot">ⓘ</span> <span class="sort-arrow"></span></th>
@@ -1346,12 +1387,12 @@ class LinkFlapAnalyzer:
                     <tr><th>Parameter</th><th>Threshold</th><th>Description</th></tr>
                 </thead>
                 <tbody>
-                    <tr><td>Warning Rate</td><td>__FLAP_WARNING_THRESHOLD__</td><td>Flaps observed during complete sampling intervals within the last hour; the newest interval at its own hourly rate when it is an hour or longer</td></tr>
+                    <tr><td>Warning Rate</td><td>__FLAP_WARNING_THRESHOLD__</td><td>Flaps of the last hour, a sampling interval shorter than an hour that began before it counted by the part of it within the hour; the newest interval at its own hourly rate when it is an hour or longer</td></tr>
                     <tr><td>Critical Rate</td><td>__FLAP_CRITICAL_THRESHOLD__</td><td>Critical one-hour flap boundary</td></tr>
                     <tr><td>Daily Warning</td><td>__FLAP_DAILY_THRESHOLD__</td><td>Flaps of the last 24 hours, a sampling interval that began before them counted by the part of it within them; a warning whatever the last hour was</td></tr>
                     <tr><td>Min Transition Delta</td><td>2+ transitions</td><td>Minimum transitions to trigger flap detection</td></tr>
                     <tr><td>Short Windows</td><td>Complete interval only</td><td>A poll interval is never attributed to a shorter 30s, 1m, or 5m bucket</td></tr>
-                    <tr><td>Long Windows</td><td>Share of an interval</td><td>The 12h and 24h counts take of a poll interval that began before the window the part of its flaps that lies within the window, the flaps taken as spread evenly over the interval</td></tr>
+                    <tr><td>Long Windows</td><td>Share of an interval</td><td>The 12h and 24h counts take of a poll interval that began before the window the part of its flaps that lies within the window, the flaps taken as spread evenly over the interval. The 1h count takes that part of an interval shorter than an hour</td></tr>
                     <tr><td>Data Retention</td><td>24 hours</td><td>Historical carrier transition data retention</td></tr>
                 </tbody>
             </table>

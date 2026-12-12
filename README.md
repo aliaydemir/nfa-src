@@ -1335,7 +1335,9 @@ the Python standard library alone; nothing leaves the host.
   there. The flaps of the last 24 hours are counted as the Flap report
   counts them: a collection interval that began before those 24 hours gives
   the part of its flaps that lies within them, the flaps taken as spread
-  evenly over the interval.
+  evenly over the interval. The last hour is counted the same way from
+  intervals shorter than an hour, so a fabric collected every ten minutes
+  reads the same last hour in both.
 - **Early precursors:** the `EARLY` badge marks a row that is `WARNING` or
   `CRITICAL` while the analyzers of that port or device (optical, BER, flap,
   fabric check, hardware, BGP, EVPN-MH, routes, duplicate, logs) still report

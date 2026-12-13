@@ -544,6 +544,40 @@ fcntl.flock = observed_flock
         self.assertEqual([device["hostname"] for device in json.loads(selected.stdout)], ["leaf-01.east.example"])
         self.assertIn("192.0.2.2: leaf-01.west.example @leaf\n", target.read_text())
 
+    def test_apply_keeps_two_sites_apart_even_with_shared_device_labels_and_ports(self):
+        version = "1700000004-ffffffff.json"
+        switches = []
+        cables = []
+        for i, site in enumerate(("east", "west"), start=1):
+            leaf = f"leaf-01.{site}.example"
+            switches.append({"hostname": leaf, "device": "leaf-01", "role": site + "_leaf",
+                             "mgmt_ip": f"192.0.2.{i}"})
+            cables.append({"source_name": leaf, "source_port": "1-1", "dest_name": f"spine-01.{site}.example",
+                           "dest_port": "64-2", "network_type": "eth", "connection_type": "fabric"})
+        cables.append({"source_name": "leaf-01", "source_port": "2-1", "dest_name": "spine-01",
+                       "dest_port": "63-2", "network_type": "eth", "connection_type": "fabric"})
+        self.seed_version("ipam", version, {"fabric": switches})
+        self.seed_version("p2p", version, {"connections": cables})
+        for kind in ("ipam", "p2p"):
+            self.set_active(kind, version)
+        ansible = self.root / "ansible"
+        (ansible / "inventory").mkdir(parents=True)
+        (ansible / "inventory" / "inventory.ini").write_text("[east_leaf]\nleaf-01 ansible_host=192.0.2.1\n")
+        devices = self.root / "devices.yaml"
+        devices.write_text("devices: {}\n")
+        topology = self.web_root / "topology.dot"
+        topology.write_text("graph {}\n")
+        body = self.root / "confirmation.json"
+        for action in ("generate-devices", "generate-topology"):
+            preview = self.run_api(action, ANSIBLE_DIR=ansible, QS_SCOPE="full")
+            body.write_text(json.dumps({"confirm": preview["token"]}))
+            result = self.run_api(action, ANSIBLE_DIR=ansible, QS_SCOPE="full", QS_MODE="apply", POST_DATA_FILE=body)
+            self.assertTrue(result["success"], result)
+        self.assertIn('"leaf-01":"swp2s0" -- "spine-01":"swp63s1"', topology.read_text())
+        for switch in switches:
+            self.assertIn(f'{switch["hostname"]} @{switch["role"]}', devices.read_text())
+            self.assertIn(f'"{switch["hostname"]}":"swp1s0" -- ', topology.read_text())
+
     def test_a_file_that_is_no_ini_inventory_is_not_named_as_the_source_of_the_roles(self):
         version = "1700000004-ffffffff.json"
         self.seed_version("ipam", version, {"fabric": [

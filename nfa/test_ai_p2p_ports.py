@@ -123,6 +123,18 @@ class ResolvePortMapTests(unittest.TestCase):
 
 
 class TopologyGenerationTests(unittest.TestCase):
+    def test_links_between_namesakes_at_two_sites_are_both_in_the_drawing(self):
+        connections = [_conn("leaf01." + site, "1-1", "spine01." + site, "64-2")
+                       for site in ("east.example", "west.example")]
+        with_bare = connections + [_conn("leaf01", "2-1", "spine01", "63-2")]
+        for rows in (connections, connections[::-1], with_bare, with_bare[::-1]):
+            self.assertEqual(ai_generate.validate_p2p(rows)["counts"]["resolved_links"], len(rows))
+            for scope in ("sw-to-sw", "full"):
+                dot = ai_generate.p2p_to_topology_dot(rows, scope=scope)
+                self.assertEqual(dot.count(" -- "), len(rows))
+                for site in ("east.example", "west.example"):
+                    self.assertIn(f'"leaf01.{site}":"swp1s0" -- "spine01.{site}":"swp64s1"', dot)
+
     def test_three_part_ports_resolve_in_dot(self):
         conns = [
             _conn("leaf-01", "49", "SPINE-01", "1/1/2"),
@@ -674,6 +686,9 @@ class DeviceRoleSourceTests(unittest.TestCase):
         self.assertIn("leaf-01.east.example @leaf\n", result["yaml"])
         self.assertIn("leaf-01.west.example @leaf\n", result["yaml"])
         self.assertEqual(result["roles"], {"devices": 2, "from_inventory": 0, "renamed": []})
+        # A shared Device column in the workbook gives no more information.
+        labelled = {"fabric": [dict(row, device="leaf-01") for row in self.TWO_SITES["fabric"]]}
+        self.assertEqual(ai_generate.ipam_to_devices_yaml(labelled, roles=roles), result)
         # The switch that has the name of the inventory as its own takes the role.
         design = {"fabric": [dict(self.TWO_SITES["fabric"][0], hostname="leaf-01"), self.TWO_SITES["fabric"][1]]}
         result = ai_generate.ipam_to_devices_yaml(design, roles=roles)

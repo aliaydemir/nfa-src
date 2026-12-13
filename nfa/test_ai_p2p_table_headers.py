@@ -24,6 +24,7 @@ sys.path.insert(0, str(SCRIPT_DIR.parent / "html"))
 sys.path.insert(0, str(SCRIPT_DIR))
 
 import ai_p2p  # noqa: E402
+import ai_generate  # noqa: E402
 from test_ai_p2p import build_xlsx  # noqa: E402
 
 TABLE_HEADER = [
@@ -158,6 +159,30 @@ class WorkbookTests(unittest.TestCase):
 
 
 class RepeatedSheetTests(unittest.TestCase):
+    def test_an_ib_tab_decides_the_network_over_a_generic_master_in_either_order(self):
+        for ib in (POD1[0], cable("leaf01", "swp1s0", "spine01", "swp64s1"),
+                   cable("leaf01.dc1", "1/1", "spine01.dc1", "64/2")):
+            tabs = [("Master", sheet(POD1[0])), ("IB CLeaf to CSpine", sheet(ib))]
+            for ordered in (tabs, tabs[::-1]):
+                result = parse(ordered)
+                self.assertEqual(result["total_connections"], 1)
+                self.assertEqual(result["skipped_sheets"], ["Master"])
+                self.assertNotIn(" -- ", ai_generate.p2p_to_topology_dot(result, scope="sw-to-sw"))
+                self.assertIn(" -- ", ai_generate.p2p_to_topology_dot(result, scope="ib-only"))
+                warnings = ai_generate.validate_p2p(result)["warnings"]
+                self.assertTrue(any("'Master' row 2 (eth)" in w and "'IB CLeaf to CSpine' row 2 (ib)" in w
+                                    for w in warnings), warnings)
+
+    def test_conflicting_explicit_networks_keep_the_cable_in_full_scope_only(self):
+        tabs = [("Converged", sheet(POD1[0])), ("IB", sheet(cable("leaf01", "1/1", "spine01", "64/2")))]
+        for ordered in (tabs, tabs[::-1]):
+            result = parse(ordered)
+            self.assertEqual(result["total_connections"], 1)
+            self.assertEqual(ai_generate.p2p_to_topology_dot(result, scope="full").count(" -- "), 1)
+            for scope in ("sw-to-sw", "eth-only", "ib-only"):
+                self.assertNotIn(" -- ", ai_generate.p2p_to_topology_dot(result, scope=scope))
+            self.assertIn("full scope only", result["warnings"][0])
+
     def test_of_two_copies_the_first_is_kept(self):
         result = parse([("Pod1", sheet(*POD1)), ("Pod1 copy", sheet(*reversed(POD1)))])
         self.assertEqual(result["total_connections"], 3)
@@ -184,6 +209,17 @@ class RepeatedSheetTests(unittest.TestCase):
 
 
 class UnreadWorkbookTests(unittest.TestCase):
+    def test_a_new_header_can_move_both_name_columns(self):
+        first = [["Name", "Port", "Port2", "Name3"], ["leaf01", 1, 1, "spine01"]]
+        for name in ("Name", "Nae"):
+            second = [["Rack", "U", name, "Port", "Port2", name + "3", "U4", "Rack5"],
+                      ["A01", 1, "leaf03", 2, 2, "spine03", 2, "A02"]]
+            combined = parse([("Cables", first + second)])
+            separate = parse([("Cables", first), ("Part2", second)])
+            self.assertEqual(combined["total_connections"], 2)
+            self.assertEqual([r["row_number"] for r in combined["connections"]], [2, 4])
+            self.assertEqual(ai_generate.p2p_to_topology_dot(combined), ai_generate.p2p_to_topology_dot(separate))
+
     def test_a_workbook_with_no_cabling_sheet_says_so_first(self):
         result = parse([
             ("Cut Sheet", sheet(*CUT_SHEET, header=CUT_SHEET_HEADER)),

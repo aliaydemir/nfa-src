@@ -126,6 +126,17 @@ class ExpectedNeighborSpellingTests(unittest.TestCase):
         self.assertEqual(resolver.canonical("ew-p1-leaf-02.dc1.example.com"), "ew-p1-leaf-02")
         self.assertEqual(resolver.canonical("gpu-srv-01"), "gpu-srv-01")
 
+        # LLDP combines managed hosts with both ends of every topology edge.
+        # A short label on a third edge cannot merge two collected switches.
+        names = ["leaf01.east.example", "leaf01.west.example", "leaf01"]
+        for ordered in (names, names[::-1]):
+            resolver = module.DeviceNameResolver(ordered)
+            self.assertEqual([resolver.canonical(n.upper()) for n in names], names)
+            for suffix in (".local", ".localdomain", ".cm.cluster"):
+                self.assertEqual(resolver.canonical("LEAF01" + suffix), "leaf01")
+        resolver = module.DeviceNameResolver(["leaf01", "leaf01.east.example", "leaf01.local"])
+        self.assertEqual(resolver.canonical("leaf01.east.example"), "leaf01")
+
 
 if __name__ == "__main__":
     unittest.main()

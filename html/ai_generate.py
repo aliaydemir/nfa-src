@@ -434,10 +434,7 @@ def validate_p2p(connections, live_ports=None, device_aliases=None):
 
     live = _design_live_ports(live_ports, device_aliases)
     resolved, fits = ai_p2p._fit_breakout_ports(connections, live)
-    # One key per switch, as the fit tells them apart: FQDN and short
-    # spellings of a switch are one device, two FQDNs that only share their
-    # first label are two.
-    device_key = ai_p2p.design_device_key(connections, live)
+    device_key = ai_p2p.cable_device_key(records)
     port_owner = {}       # (device_key, os_port) -> (sheet_name, row_number)
     base_usage = {}       # (device_key, base_port) -> {"whole": [...], "split": [...]}
     edge_seen = {}        # frozenset endpoint keys -> first row_number
@@ -527,13 +524,14 @@ def validate_p2p(connections, live_ports=None, device_aliases=None):
             "row": usage["whole"][0][3],
         })
 
-    row_of = {}           # (device_key, design port text) -> first row_number
+    fit_key = ai_p2p.design_device_key(connections, live)
+    row_of = {}           # (fit_key, design port text) -> first row_number
     for record in records:
         for side in ("source", "dest"):
             dev = _clean(record.get(side + "_name"))
             port = _clean(record.get(side + "_port")).lower().replace(" ", "")
             if dev and port and record.get("row_number") is not None:
-                row_of.setdefault((device_key(dev), port), record["row_number"])
+                row_of.setdefault((fit_key(dev), port), record["row_number"])
     issues.extend(_breakout_width_issues(fits, row_of))
 
     if unresolved:
@@ -824,7 +822,12 @@ def ipam_to_devices_yaml(ipam, existing_yaml=None, roles=None):
         seen_hosts.add(key)
         # Whether a device is a switch is the design's call; what the role
         # is called is the inventory's, where it lists the device.
-        names = sorted(set(str(name or "").strip().lower() for name in (hostname, record.get("device"))) - {""})
+        # A Device label is an alias only when it names this switch alone.
+        # The actual hostname always takes precedence over that label.
+        names = [hostname.lower()]
+        label = str(record.get("device") or "").strip().lower()
+        if label and label != names[0] and len(named.get(label, ())) == 1:
+            names.append(label)
         group = _inventory_group(names, roles, shortened, named) if roles else None
         if group:
             from_inventory += 1
@@ -1067,7 +1070,7 @@ def _cabled_parts(p2p, role_of):
     for link in _network_links(p2p) if p2p is not None else ():
         ends = []
         for dev in (link.get("a_dev"), link.get("b_dev")):
-            found = [role_of[key] for key in sorted(ai_p2p._device_keys(dev)) if key in role_of]
+            found = [role_of[key] for key in ai_p2p._ordered_device_keys(dev) if key in role_of]
             ends.append(found[0] if found else None)
         if None in ends or any(_name_tier(*end) == "firewall" for end in ends):
             continue
@@ -1168,7 +1171,7 @@ def _topology_links(p2p, member, device_aliases=None):
         ends = []
         for dev in (link.get("a_dev"), link.get("b_dev")):
             dev = str(dev or "").strip()
-            found = [member[key] for key in sorted(ai_p2p._device_keys(dev)) if key in member]
+            found = [member[key] for key in ai_p2p._ordered_device_keys(dev) if key in member]
             ends.append((dev, found[0]["id"] if found else None))
         (a_dev, a), (b_dev, b) = ends
         if a is not None and b is not None:

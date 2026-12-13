@@ -109,13 +109,21 @@ class DeviceNameResolver:
             seen.add(folded)
             names.append(value)
 
-        # An explicitly known short hostname is the preferred identity and
-        # display spelling for all of its case/FQDN forms.  FQDN-only names that
-        # merely share a first label remain distinct, which avoids merging hosts
-        # from different DNS domains accidentally.
+        # A known short label can alias one FQDN. A third, short spelling
+        # in topology.dot must not merge two hosts from different sites.
+        # Harmless LLDP suffixes do not count as additional sites.
         short_identities = {
             name.casefold() for name in names if "." not in name
         }
+        fqdn_claims: dict[str, set[str]] = {}
+        for name in names:
+            if "." in name:
+                fqdn = normalize_hostname(name).casefold()
+                if "." in fqdn:
+                    fqdn_claims.setdefault(fqdn.split(".", 1)[0], set()).add(fqdn)
+        short_identities.difference_update(
+            short for short, claims in fqdn_claims.items() if len(claims) > 1
+        )
         self._canonical_by_key: dict[str, str] = {}
         self._exact_to_key: dict[str, str] = {}
         canonical_rank: dict[str, tuple[int, int]] = {}

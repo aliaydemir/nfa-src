@@ -612,11 +612,16 @@ def _parse_sheet(sheet_name, rows, section):
         # terms like "source", "dest", "switch" are caught, while _NAME_TOKENS
         # stays narrow for column-mapping purposes. When the new sub-table has a
         # different column layout, adopt it so subsequent rows parse correctly.
-        if _norm_header(src_name) in _REHEADER_TOKENS or _norm_header(dst_name) in _REHEADER_TOKENS:
+        old_columns = _norm_header(src_name) in _REHEADER_TOKENS or _norm_header(dst_name) in _REHEADER_TOKENS
+        # A second table can shift both name columns. Only a complete
+        # header elsewhere in the row can replace the current column map.
+        if old_columns or any(_norm_header(value) in _NAME_TOKENS
+                              or _squash_header(value).endswith(("name", "nme")) for value in values):
             new_map = _map_header_row(values, rows[row_idx - 1] if row_idx > 0 else [])
-            if new_map and new_map != col_map:
+            if new_map:
                 col_map = new_map
-            continue
+            if new_map or old_columns:
+                continue
         # Section banner: a row merged horizontally echoes the same text into
         # every cell. Skip it when both name columns are identical and ports are
         # empty (or contain the same echoed text).
@@ -657,29 +662,70 @@ def _parse_sheet(sheet_name, rows, section):
     return records, warnings
 
 
-def _cable_key(record):
+def cable_device_key(records):
+    """Only fold FQDNs with a unique first label for cable identity.
+
+    Unlike a breakout width hint, a bare label on a third cable cannot
+    establish that leaf01.east and leaf01.west are the same device.
+    """
+    names = (record.get(side + "_name", "") for record in records for side in ("source", "dest"))
+    return _breakout_device_key(name for name in names if "." in str(name))
+
+
+def _cable_key(record, device_key):
     """One cable, whichever end a sheet lists first."""
-    a = (record["source_name"].strip().lower(), record["source_port"].strip().lower())
-    b = (record["dest_name"].strip().lower(), record["dest_port"].strip().lower())
+    a = (device_key(record.get("source_name")), _port_key(record.get("source_port")))
+    b = (device_key(record.get("dest_name")), _port_key(record.get("dest_port")))
     return (a, b) if a <= b else (b, a)
 
 
-def _repeating_sheets(sheets):
+def _reconcile_network(rows, warnings):
+    """Keep the same network for a cable regardless of which copy survives."""
+    if len(rows) < 2 or len({row["network_type"] for row in rows}) == 1:
+        return
+    sources = sorted("'%s' row %s (%s)" % (r["sheet_name"], r["row_number"], r["network_type"])
+                     for r in rows)
+    # A generic tab defaults to Ethernet. A named network provides better
+    # evidence. Two named networks that disagree leave only the full scope.
+    explicit = [row for row in rows if row["connection_type"] != "general"]
+    if len({row["network_type"] for row in explicit}) == 1:
+        network = explicit[0]["network_type"]
+        connection = explicit[0]["connection_type"]
+        choice = "using " + network
+    else:
+        network, connection = "unknown", "general"
+        choice = "included in full scope only"
+    warnings.append("network type conflict for the same cable on %s, %s" % (" and ".join(sources), choice))
+    for row in rows:
+        row["network_type"] = network
+        row["connection_type"] = connection
+
+
+def _repeating_sheets(sheets, warnings):
     """Names of the sheets whose every cable is listed on other sheets.
 
     A workbook often carries a master or summary tab beside the tabs it was
     made from. Counted with them, every cable is there twice. The largest
-    sheet is judged first, so the master goes and its parts stay; of two
-    sheets that are copies of each other the later one goes.
+    sheet is judged first, so the master goes and its parts stay. For equal
+    sets drop a named master or summary before the individual tab. Keep the
+    earlier copy otherwise.
     """
-    keys = {name: {_cable_key(record) for record in records} for name, records, _ in sheets}
+    keys, copies, order = {}, {}, {}
+    device_key = cable_device_key(record for _, rows, _ in sheets for record in rows)
+    for index, (name, records, _) in enumerate(sheets):
+        cables = keys[name] = set()
+        for record in records:
+            cable = _cable_key(record, device_key)
+            cables.add(cable)
+            copies.setdefault(cable, []).append(record)
+        summary = re.search(r"\b(master|summary)\b", name, re.IGNORECASE)
+        order[name] = (-len(cables), summary is None, -index)
     listed = {}
-    for name, cables in keys.items():
-        for cable in cables:
-            listed[cable] = listed.get(cable, 0) + 1
-    order = {name: index for index, (name, _, _) in enumerate(sheets)}
+    for cable, rows in copies.items():
+        listed[cable] = len({row["sheet_name"] for row in rows})
+        _reconcile_network(rows, warnings)
     repeating = set()
-    for name in sorted(keys, key=lambda sheet: (-len(keys[sheet]), -order[sheet])):
+    for name in sorted(keys, key=order.get):
         cables = keys[name]
         if cables and all(listed[cable] > 1 for cable in cables):
             repeating.add(name)
@@ -717,7 +763,7 @@ def parse_workbook(path):
             "names a device and a port for each end of a cable, as Source/Dest Name and Port or as "
             "Name and Port twice" % len(skipped)
         )
-    repeating = _repeating_sheets(sheets)
+    repeating = _repeating_sheets(sheets, warnings)
     for sheet_name, records, sheet_warnings in sheets:
         if sheet_name in repeating:
             skipped.append(sheet_name)
@@ -1376,8 +1422,12 @@ def expected_links(conns, network_type=None):
     Unresolved rows (tbd/customer-provided/blank peers) are excluded so this
     can be used as link truth when diffing design vs live LLDP.
     """
+    records = _records_of(conns)
+    if not isinstance(records, (list, tuple)):
+        records = list(records)
+    device_key = cable_device_key(records)
     seen = {}
-    for record in _records_of(conns):
+    for record in records:
         if record.get("unresolved"):
             continue
         if network_type and record.get("network_type") != network_type:
@@ -1386,10 +1436,7 @@ def expected_links(conns, network_type=None):
         b = (record.get("dest_name", ""), record.get("dest_port", ""))
         if not a[0] or not b[0]:
             continue
-        key = tuple(sorted((
-            (min(_device_keys(a[0])), _port_key(a[1])),
-            (min(_device_keys(b[0])), _port_key(b[1])),
-        )))
+        key = _cable_key(record, device_key)
         if key in seen:
             continue
         # Keep source->dest orientation from the design sheet

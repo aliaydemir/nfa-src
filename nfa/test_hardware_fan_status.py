@@ -189,6 +189,16 @@ class FanPipelineTests(unittest.TestCase):
             self.assertEqual(send.call_args.args[2], 'RECOVERED')
             self.assertEqual(checker.get_alert_state('inetsw2', 'fan_speed'), 'OK')
 
+    def test_rechecked_warning_rearms_the_same_fan(self):
+        checker = check_alerts.NFAAlerts(self.root)
+        checker.config['alert_strategy'] = {'always_immediate': ['fan_critical_failure']}
+        with mock.patch.object(checker, 'send_notification', return_value=True) as send:
+            for rpm in (0, 6000, 0, 10320):
+                self.raw.write_text(fan_section(HEALTHY_FANS.replace('10320', str(rpm))))
+                checker.check_always_immediate_alerts(['inetsw2'])
+            self.assertEqual([c.args[2] for c in send.call_args_list],
+                             ['CRITICAL', 'CRITICAL', 'RECOVERED'])
+
     def test_alert_delivery_retries_and_stale_data_cannot_notify(self):
         checker = check_alerts.NFAAlerts(self.root)
         self.raw.write_text(fan_section(REPORTED_FANS))

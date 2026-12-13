@@ -96,7 +96,9 @@ class DeviceNameResolver:
     without conflating ``leaf-01.site-a`` and ``leaf-01.site-b``.
     """
 
-    def __init__(self, known_names: Iterable[str] = ()):
+    def __init__(self, known_names: Iterable[str] = (), *,
+                 managed: Iterable[str] = (), allow_unlisted_fqdn: bool = True):
+        self._allow_unlisted_fqdn = allow_unlisted_fqdn
         names: list[str] = []
         seen: set[str] = set()
         for raw in known_names:
@@ -124,6 +126,15 @@ class DeviceNameResolver:
         short_identities.difference_update(
             short for short, claims in fqdn_claims.items() if len(claims) > 1
         )
+        # Two separately managed IPs can legitimately use a short host and
+        # its qualified spelling. Keep each exact collection key addressable.
+        managed_by_label: dict[str, set[str]] = {}
+        for host in managed:
+            exact = host.strip().rstrip(".").casefold()
+            managed_by_label.setdefault(exact.split(".", 1)[0], set()).add(exact)
+        distinct = {host for group in managed_by_label.values() if len(group) > 1
+                    for host in group}
+        short_identities.difference_update(host.split(".", 1)[0] for host in distinct)
         self._qualified_labels = set(fqdn_claims)
         self._canonical_by_key: dict[str, str] = {}
         self._exact_to_key: dict[str, str] = {}
@@ -137,6 +148,8 @@ class DeviceNameResolver:
                 if "." in name and short_key in short_identities
                 else normalized_key
             )
+            if exact_key in distinct:
+                canonical_key = exact_key
             self._exact_to_key[exact_key] = canonical_key
 
             # Prefer a literal short hostname over a suffix-decorated spelling,
@@ -177,7 +190,7 @@ class DeviceNameResolver:
         short, dot, _ = normalized.partition(".")
         # A first label may complete a short name, never replace one
         # explicit DNS domain with another, even with only one known site.
-        if dot and short in self._qualified_labels:
+        if dot and (not self._allow_unlisted_fqdn or short in self._qualified_labels):
             return normalized
         return self._unique_aliases.get(short, normalized)
 
@@ -204,9 +217,82 @@ def canonicalize_device_names(
     return canonical
 
 
-def endpoint_inventory(managed, explicit, discovered, planned):
+def parse_endpoint_hosts(devices_yaml_path):
+    """
+    Parse endpoint_hosts from devices.yaml file.
+    Returns exact hostnames and patterns.
+    Patterns are entries containing '*' (e.g., *dgx*, spine-*)
+
+    devices.yaml format:
+        endpoint_hosts:
+          - exact-hostname
+          - "*dgx*"        # pattern
+          - "prod-cfw*"    # pattern
+    """
+    import fnmatch
+    import yaml
+
+    host_names = set()
+    patterns = []
+    try:
+        with open(devices_yaml_path, 'r') as file:
+            config = yaml.safe_load(file)
+
+        endpoint_hosts = config.get('endpoint_hosts', [])
+        if not endpoint_hosts:
+            return host_names, patterns
+
+        for entry in endpoint_hosts:
+            if not entry or not isinstance(entry, str):
+                continue
+            entry = entry.strip()
+            if '*' in entry:
+                # Convert glob pattern to regex (fnmatch escapes other
+                # regex metacharacters so one bad entry cannot abort the run)
+                try:
+                    patterns.append(re.compile(fnmatch.translate(entry), re.IGNORECASE))
+                except re.error as exc:
+                    print(f"Warning: skipping invalid endpoint_hosts pattern '{entry}': {exc}")
+            else:
+                host_names.add(entry)
+    except (FileNotFoundError, yaml.YAMLError):
+        pass
+    return host_names, patterns
+
+def advertised_names(directory):
+    """Read unaliased identities before resolving any device in this run."""
+    names = set()
+    raw = DeviceNameResolver()
+    for filename in os.listdir(directory):
+        if not filename.endswith("_lldp_result.ini"):
+            continue
+        try:
+            with open(os.path.join(directory, filename), encoding="utf-8", errors="replace") as stream:
+                for peer in iter_lldp_neighbors(stream.read(), resolver=raw):
+                    if peer.device and not is_eth0(peer.local_port) and not is_eth0(peer.remote_port):
+                        names.add(peer.device)
+        except FileNotFoundError:
+            continue
+    return names
+
+
+def observation_resolver(configured, observed, *, managed=()):
+    """A configured site pins a short label. Otherwise consider all raw sites.
+
+    Do not feed a foreign advertisement back into a pinned name's aliases.
+    Where the configuration is silent, two observed domains must stay distinct.
+    """
+    names = list(configured)
+    pinned = {value.split(".", 1)[0] for name in names
+              if "." in (value := normalize_hostname(name).casefold())}
+    names.extend(name for name in sorted(set(observed))
+                 if normalize_hostname(name).casefold().split(".", 1)[0] not in pinned)
+    return DeviceNameResolver(names, managed=managed)
+
+
+def endpoint_inventory(managed, explicit, discovered, planned, resolver=None):
     """Resolve all endpoint aliases together, keeping inventory spelling first."""
-    resolver = DeviceNameResolver([*managed, *sorted(explicit), *sorted(discovered), *sorted(planned)])
+    resolver = resolver or DeviceNameResolver([*managed, *sorted(explicit), *sorted(discovered), *sorted(planned)])
     names = {resolver.key(name): name for name in managed}
     for name in [*sorted(explicit), *sorted(discovered)]:
         names.setdefault(resolver.key(name), name)
@@ -232,7 +318,7 @@ def inventory_details(assets, addresses):
     """Assets enrich current devices, never define membership when inventory exists."""
     if addresses is None:
         return assets
-    resolver = DeviceNameResolver([*addresses, *assets])
+    resolver = DeviceNameResolver([*addresses, *assets], managed=addresses)
     by_name = {resolver.key(name): info for name, info in assets.items()}
     return {name: {**by_name.get(resolver.key(name), {}), "primaryIP": address}
             for name, address in addresses.items()}
@@ -371,9 +457,12 @@ def iter_lldp_neighbors(
             if raw_device and "\ufffd" not in raw_device and not any(char.isspace() for char in raw_device)
             else None
         )
-        prefix_names = tuple(
-            name for name in (raw_device, device) if name
-        )
+        prefix_names = tuple(name for name in (raw_device, device) if name)
+        # A fully qualified SysName may still advertise <short>-eth0.
+        # Only strip the short prefix for this management-port convention.
+        short = raw_device.partition(".")[0]
+        if short and port_id_match and port_id_match.group(1).casefold() == short.casefold() + "-eth0":
+            prefix_names += (short,)
         remote_port = normalize_advertised_port(
             port_id_match.group(1) if port_id_match else None,
             port_description_match.group(1) if port_description_match else None,
@@ -607,10 +696,11 @@ def _validate_braces(tokens: Sequence[_Token], source: str) -> None:
 
 
 def validate_topology_semantics(
-    edges: Sequence[TopologyEdge], *, source: str = "topology.dot"
+    edges: Sequence[TopologyEdge], *, source: str = "topology.dot", managed=()
 ) -> None:
     resolver = DeviceNameResolver(
-        device for edge in edges for device in (edge.left_device, edge.right_device)
+        [*managed, *(device for edge in edges for device in (edge.left_device, edge.right_device))],
+        managed=managed,
     )
     seen_edges: dict[tuple[tuple[str, str], tuple[str, str]], TopologyEdge] = {}
     seen_endpoints: dict[tuple[str, str], TopologyEdge] = {}
@@ -659,6 +749,7 @@ def parse_topology_text(
     *,
     source: str = "topology.dot",
     validate_semantics: bool = True,
+    managed: Iterable[str] = (),
 ) -> list[TopologyEdge]:
     if not str(content or "").strip():
         raise TopologySyntaxError(f"{source}: topology.dot cannot be empty")
@@ -712,16 +803,17 @@ def parse_topology_text(
                 f"{source}:{token.line}:{token.column}: device:port endpoint is not part of an edge"
             )
     if validate_semantics:
-        validate_topology_semantics(edges, source=source)
+        validate_topology_semantics(edges, source=source, managed=tuple(managed))
     return edges
 
 
 def parse_topology_file(
-    path: str, *, validate_semantics: bool = True
+    path: str, *, validate_semantics: bool = True, managed: Iterable[str] = ()
 ) -> list[TopologyEdge]:
     with open(path, "r", encoding="utf-8") as handle:
         return parse_topology_text(
-            handle.read(), source=os.path.abspath(path), validate_semantics=validate_semantics
+            handle.read(), source=os.path.abspath(path), validate_semantics=validate_semantics,
+            managed=managed,
         )
 
 
@@ -734,10 +826,13 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
         parser.error("provide a topology path or --validate-stdin")
     try:
         if args.validate_stdin:
-            edges = parse_topology_text(sys.stdin.read(), source="topology.dot")
+            # The editor invokes the installed parser next to its inventory.
+            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "devices.yaml")
+            managed = (managed_addresses(path) or {}) if os.path.isfile(path) else {}
+            edges = parse_topology_text(sys.stdin.read(), managed=managed)
         else:
             edges = parse_topology_file(args.path)
-    except (OSError, TopologyError) as exc:
+    except (OSError, TopologyError, RuntimeError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
     print(f"validated {len(edges)} topology edge(s)")

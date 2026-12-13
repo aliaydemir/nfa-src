@@ -217,7 +217,7 @@ def get_all_devices(config):
         # collection coverage ambiguous and allow the later row/cache entry to
         # silently replace the first.  Treat DNS-style case variants as the
         # same hostname as well.
-        hostname_key = fields['hostname'].casefold()
+        hostname_key = fields['hostname'].rstrip('.').casefold()
         if hostname_key in {'created', 'device-name'}:
             print(
                 f"ERROR: Reserved hostname {fields['hostname']!r} cannot be used "

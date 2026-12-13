@@ -118,6 +118,63 @@ test('rail membership includes missing uplinks and works with inferred flat layo
     assert.equal(V.stops(model, one).length, 1);
 });
 
+test('a plane retains every rail and its missing uplinks when leaf layers differ', () => {
+    const g = graph();
+    g.add('gpu-01', 4, 'server');
+    g.add('spine', 1, 'switch', { group: 'EW-P1' });
+    for (const [rail, name] of [[1, 'leaf-a'], [2, 'leaf-b']]) {
+        g.add(name, rail + 1, 'switch', { group: 'EW-P1/Rail ' + rail });
+        g.link('spine', name, rail === 2 ? 'yes' : 'no');
+        g.link(name, 'gpu-01');
+    }
+    const { model, lay, facets } = g.draw();
+    assert.ok(!lay.nodes[lay.at.get('gpu-01')].shared);
+    assert.equal(lay.marks.length, 0);
+    for (const scope of ['planes', 'block:EW-P1']) {
+        assert.deepEqual(T.rails(lay, facets, scope), ['1', '2']);
+        for (const rail of ['', '2']) {
+            const view = T.view(lay, facets, scope, rail, true);
+            assert.deepEqual(names(view), ['gpu-01', ...(!rail ? ['leaf-a'] : []), 'leaf-b', 'spine']);
+            assert.deepEqual(V.stops(model, view).map((stop) => stop.state), ['missing']);
+        }
+    }
+    g.link('gpu-01', g.add('leaf-c', 3, 'switch', { group: 'EW-P2/Rail 1' }));
+    const both = g.draw().lay;
+    assert.deepEqual(both.nodes[both.at.get('gpu-01')].planes, ['EW-P1', 'EW-P2']);
+});
+
+test('explicit rail groups work on ToR devices regardless of their name or depth', () => {
+    for (const [top, a, b] of [[1, 2, 2], [2, 2, 2], [1, 2, 3]]) {
+        const g = graph();
+        g.add('spine', top, 'switch', { group: 'EW-P1' });
+        g.link('spine', g.add('tor-A', a, 'switch', { group: 'EW-P1/Rail 7' }));
+        g.link('spine', g.add('tor-B', b, 'switch', { group: 'EW-P1/Rail 8' }));
+        const { lay, facets } = g.draw();
+        assert.deepEqual(T.rails(lay, facets, 'planes'), ['7', '8']);
+        assert.deepEqual(names(T.view(lay, facets, 'block:EW-P1', '7', true)), ['spine', 'tor-A']);
+    }
+});
+
+test('a fabric of explicit endpoints remains selectable even when they hang below a different fabric', () => {
+    for (const attached of [false, true]) {
+        const g = graph();
+        g.add('leaf-1', 1, 'switch', { group: 'EW-P1' });
+        for (const name of ['fw-1', 'fw-2']) {
+            g.add(name, 2, 'firewall', { group: 'DMZ', managed: true, matched: true });
+            if (attached) g.link('leaf-1', name);
+        }
+        g.link('fw-1', 'fw-2', 'yes');
+        const { lay, facets, model } = g.draw();
+        const view = T.view(lay, facets, 'block:DMZ', '', true);
+        assert.deepEqual(names(view), ['fw-1', 'fw-2']);
+        assert.deepEqual(V.stops(model, view).map((stop) => stop.state), ['missing']);
+        assert.equal(T.view(lay, facets, 'block:EW-P1', '', true).nodes.length, attached ? 3 : 1);
+        assert.equal(T.view(lay, facets, 'block:DMZ', '1', true).nodes.length, 0);
+        const hidden = g.draw({ showEndpoints: false });
+        assert.equal(T.view(hidden.lay, hidden.facets, 'block:DMZ', '', true).nodes.length, 0);
+    }
+});
+
 test('shared labels count the visible hosts, with no stale mark on a hostless rail', () => {
     const { lay, facets } = planes();
     assert.deepEqual(lay.marks.map((m) => m.count), [3]);
@@ -295,6 +352,17 @@ test('transit policy may exclude a firewall but still lets it start or end a pat
     assert.equal(trace(model, lay, 'leaf-a', 'leaf-b', { transit: false }).result, null);
     assert.equal(trace(model, lay, 'firewall', 'leaf-a', { transit: false }).result.hops, 1);
     assert.equal(trace(model, lay, 'leaf-b', 'firewall', { transit: false }).result.hops, 1);
+});
+
+test('disabling firewall transit leaves both unknown WAN devices available in Networks', () => {
+    const model = L.buildModel(V.example('networks')), lay = V.layout(model);
+    const routes = (transit) => trace(model, lay, 'dc1-a-sw-ftb1', 'dc1-a-sw-ftb2', { transit }).result;
+    assert.equal(routes(true).count, 16);
+    const filtered = routes(false);
+    assert.equal(filtered.count, 14);
+    const icons = filtered.byHop[1].map((i) => model.nodes.get(lay.nodes[i].name).icon);
+    assert.equal(icons.filter((icon) => icon === 'unknown').length, 2);
+    assert.ok(!icons.includes('firewall'));
 });
 
 test('routing handoff carries strict IPv4 and optional VRFs in the fragment only', () => {

@@ -309,10 +309,87 @@ class CollectionBundleNestingTests(unittest.TestCase):
             self.assertIn("__NFA_SYS_WATCHDOG_ERROR__:UPTIME", hardware)
 
 
+class WatchdogDeliveryTests(unittest.TestCase):
+    """Run the real producer and stateful alert checker across independent polls."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.t0 = int(time.time())
+        (self.root / "monitor-results").mkdir()
+        (self.root / "notifications.yaml").write_text(
+            "notifications:\n  enabled: true\n  slack:\n    enabled: true\n"
+            "    webhook: https://example.invalid/alerts\n"
+            "frequency:\n  min_interval_minutes: 30\n  retry_interval_minutes: 5\n")
+        self.sent = []
+
+    def poll(self, minute, frr=0, switchd=0, delivery=True, uptime=True, services=True):
+        now = self.t0 + minute * 60
+        with mock.patch("time.time", return_value=now):
+            raw = watchdog_section(
+                uptime=str(80000 + minute * 60), uptime_error=not uptime,
+                services=(("frr.service", frr), ("switchd.service", switchd)),
+                services_error=not services)
+            ghh.update_system_watchdog(
+                {"leaf1": (ghh.parse_sys_watchdog(raw), now)}, ["leaf1"],
+                state_path=self.root / "monitor-results/system-watchdog-state.json")
+            checker = check_alerts.NFAAlerts(self.root)
+            checker.send_slack_message = lambda title, msg, *_: (
+                self.sent.append((minute, title, msg)) or delivery)
+            checker.check_system_watchdog_alerts("leaf1")
+            return checker
+
+    def test_retry_after_sample_advances_then_recover_once(self):
+        self.poll(0)
+        failed = self.poll(10, 1, delivery=False)
+        self.assertTrue(failed.had_error)
+        self.assertEqual("OK", failed.get_alert_state("leaf1", "service_restart"))
+        for minute in (11, 20, 30, 60, 70):
+            self.poll(minute, 1)
+        self.assertEqual([10, 20, 60], [r[0] for r in self.sent])
+        self.assertIn("frr.service x1", self.sent[1][2])
+        self.assertEqual("Services Stable", self.sent[-1][1])
+
+    def test_unavailable_counters_never_mean_stable(self):
+        self.poll(0)
+        self.poll(10, 1)
+        for minute in (20, 30, 40, 50, 60):
+            self.poll(minute, services=False)
+        self.assertEqual([10], [r[0] for r in self.sent])
+        self.poll(70, 1)
+        self.assertEqual((70, "Services Stable"), self.sent[-1][:2])
+
+    def test_valid_restart_does_not_require_uptime(self):
+        self.poll(0, uptime=False)
+        self.poll(10, 1, uptime=False)
+        self.poll(20, 1)
+        self.assertEqual([10], [r[0] for r in self.sent])
+        self.assertIn("frr.service x1", self.sent[0][2])
+
+    def test_distinct_critical_service_not_hidden_by_same_severity(self):
+        self.poll(0)
+        for minute in (10, 20, 30, 40):
+            self.poll(minute, minute // 10)
+        self.poll(50, 4, 1)
+        self.poll(50, 4, 1)
+        self.assertEqual([10, 50], [r[0] for r in self.sent])
+        self.assertIn("switchd.service x1", self.sent[-1][2])
+
+    def test_new_unit_inside_throttle_is_deferred(self):
+        self.poll(0)
+        self.poll(10, 1)
+        self.poll(20, 1, 1)
+        self.poll(40, 1, 1)
+        self.assertEqual([10, 40], [r[0] for r in self.sent])
+        self.assertIn("switchd.service x1", self.sent[-1][2])
+
+
 class WatchdogAlertTests(unittest.TestCase):
     def _checker(self, tmp, host_state, config_overrides=None):
         checker = object.__new__(check_alerts.NFAAlerts)
         checker.monitor_results = Path(tmp)
+        checker.state_dir = Path(tmp)
         checker.had_error = False
         checker.config = {
             "alert_types": {"system_alerts": True},

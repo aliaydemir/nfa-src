@@ -7,6 +7,7 @@ cycle, "BGP Neighbors Down" never cleared, the first enabled run sent hundreds
 of "recovered" messages, and one unreachable switch sent nothing at all.
 """
 
+from collections import defaultdict
 import json
 import sys
 import tempfile
@@ -145,6 +146,30 @@ class HardwareDeliveryTests(AlertSite):
         self.slack_sample("CPU ACPI temp: +60°C", True)
         self.assertFalse(self.sent)
 
+    def test_recovery_requires_a_good_reading_from_the_hot_core(self):
+        for bypass in (False, True):
+            self.sent.clear()
+            self.sample("Core 0: +95°C\nCore 1: +62°C", bypass)
+            self.age_delivery(HOST, "cpu_temp", 3600)
+            self.sample("Core 0: +0°C\nCore 1: +62°C", bypass)
+            self.sample("Core 1: +62°C", bypass)
+            self.assertEqual([s for s, *_ in self.sent], ["CRITICAL"])
+            self.sample("Core 0: +60°C\nCore 1: +62°C", bypass)
+            self.assertEqual([s for s, *_ in self.sent], ["CRITICAL", "RECOVERED"])
+
+    def test_unconfirmed_legacy_active_state_is_announced_once(self):
+        a = self.alerts()
+        a.set_alert_state(HOST, "cpu_temp", "CRITICAL")
+        a.set_alert_state(HOST, "asic_temp", "CRITICAL")
+        for key in ("cpu_temp", "asic_temp"):
+            self.age_delivery(HOST, key, 3600)
+        for _ in range(2):
+            self.sample("Core 1: +95°C\nAmbient ASIC Temp: +60°C")
+        self.assertEqual([s for s, *_ in self.sent], ["CRITICAL"])
+        self.age_delivery(HOST, "cpu_temp", 3600)
+        self.sample("Core 1: +60°C")
+        self.assertEqual([s for s, *_ in self.sent], ["CRITICAL", "RECOVERED"])
+
     def test_memory_alert_needs_a_valid_recovery_sample(self):
         normal = "MEM_KB: 1000000 500000\n"
         high = "MEM_KB: 1000000 50000\n"
@@ -188,6 +213,20 @@ class HardwareDeliveryTests(AlertSite):
 
 
 class BaselineTests(AlertSite):
+    def test_valid_empty_lldp_export_cannot_clear_an_open_incident(self):
+        alerts = self.alerts()
+        report = self.root / "monitor-results" / "lldp_results.ini"
+        report.write_text(time.strftime("Created on %Y-%m-%d %H-%M-%S\n")
+                          + "===== leaf-a =====\n"
+                          + "Port Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status\n"
+                          + "# NFA LLDP complete: 0 rows\n")
+        alerts.set_alert_state("_fabric", "lldp_topology", "CRITICAL:1:0:0")
+        self.assertFalse(alerts.check_lldp_alerts())
+        self.assertFalse(alerts.had_error)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(alerts.get_alert_state("_fabric", "lldp_topology"), "CRITICAL:1:0:0")
+
+
     def test_a_healthy_first_reading_is_a_baseline_not_a_recovery(self):
         alerts = self.alerts()
         self.assertFalse(alerts.should_send_alert(HOST, "bgp_session_flaps", "OK"))
@@ -204,6 +243,46 @@ class BaselineTests(AlertSite):
         self.assertTrue(alerts.should_send_alert(HOST, "ber_health", "OK"))
         self.assertFalse(check_alerts.NFAAlerts._within(None, 60))
         self.assertTrue(check_alerts.NFAAlerts._within(time.time() - 10, 60))
+
+
+class SummaryCoverageTests(AlertSite):
+    def report(self, names=(), metrics=None):
+        alerts = self.alerts()
+        alerts.run_manifest = {"pipeline_complete": True, "skipped": ["optical", "duplicate"]}
+        clean = lambda *args: defaultdict(int, total=3)
+        alerts.get_stats_from_html = clean
+        alerts.get_log_stats_from_json = clean
+        alerts.get_lldp_stats_from_ini = clean
+        alerts.get_asset_stats = lambda *_: defaultdict(
+            int, successful=3-len(names), failed=len(names), unreachable=len(names),
+            statuses={name: "unreachable" for name in names})
+        if metrics is not None:
+            alerts._collect_change_metrics = lambda *_: metrics
+        alerts.send_summary_alert(["a", "b", "c"], include_schedule=False,
+                                  evaluate_change_thresholds=metrics is not None)
+        self.assertFalse(alerts.had_error)
+        return alerts
+
+    def test_new_metric_gets_its_own_silent_baseline(self):
+        def poll(**readings):
+            return self.report(metrics={"online_devices": 3, "devices": {"a": readings}})
+        poll(asic_temp=50)
+        self.age_delivery("network_summary", "last_summary", 3600)
+        b = poll(asic_temp=54, cpu_temp=40)
+        self.assertEqual(b._read_change_metrics_baseline()["devices"]["a"],
+                         {"asic_temp": 50, "cpu_temp": 40})
+        self.assertEqual(len(self.sent), 1)
+        poll(asic_temp=54, cpu_temp=65)
+        self.age_delivery("network_summary", "last_summary", 3600)
+        poll(asic_temp=54, cpu_temp=50)
+        self.assertEqual(len(self.sent), 3)
+
+    def test_unreachable_identity_changes_but_order_does_not(self):
+        self.report(["a", "b"])
+        self.age_delivery("network_summary", "last_summary", 3600)
+        self.report(["b", "a"])
+        self.report(["b", "c"])
+        self.assertEqual(len(self.sent), 2)
 
 
 class SummaryThrottleTests(AlertSite):
@@ -362,6 +441,32 @@ class FlapBypassTests(AlertSite):
         self.bypass()
         self.assertEqual(self.sent[-1][:2], ("RECOVERED", "BGP Sessions Stabilized"))
 
+    def test_muted_summary_warning_does_not_consume_immediate_delivery(self):
+        self.flaps(1)
+        muted = self.alerts()
+        muted.config["notifications"]["slack"]["enabled"] = False
+        muted._check_bgp_session_flaps_alert(HOST, critical_only=True)
+        self.alerts()._check_bgp_session_flaps_alert(HOST)
+        self.assertEqual([row[0] for row in self.sent], ["WARNING"])
+
+    def test_warning_rearms_next_flap_escalation(self):
+        for count in (3, 4, 1, 3):
+            self.flaps(count)
+            self.bypass()
+        self.assertEqual([row[0] for row in self.sent], ["CRITICAL", "CRITICAL"])
+
+    def test_aged_out_flaps_below_custom_threshold_still_need_a_valid_sample(self):
+        self.flaps(3)
+        self.bypass()
+        self.age_delivery(HOST, "bgp_session_flaps", 3600)
+        self.flaps(1)
+        a = self.alerts()
+        a.config["thresholds"]["network"]["bgp_flaps_warning"] = 2
+        stats, _ = a._load_bgp_current_stats()
+        stats[HOST]["flaps_compared"] = False
+        a._check_bgp_session_flaps_alert(HOST, critical_only=True)
+        self.assertEqual([row[0] for row in self.sent], ["CRITICAL"])
+
     def test_a_zero_threshold_switches_the_grade_off(self):
         source = (SCRIPT_DIR / "check_alerts.py").read_text(encoding="utf-8")
         self.assertIn("if flap_critical > 0 and flap_count >= flap_critical:", source)
@@ -408,6 +513,24 @@ class ReachabilityTests(AlertSite):
     def test_a_total_outage_is_left_to_the_fabric_alert(self):
         self.run_check({"leaf-01": "unreachable", "leaf-02": "unreachable"})
         self.assertEqual(self.sent, [])
+
+    def test_first_failed_contact_is_distinct_from_no_evidence(self):
+        names = ["leaf-a", "leaf-b"]
+        (self.root / "devices.yaml").write_text(
+            "devices: {192.0.2.1: leaf-a, 192.0.2.2: leaf-b}\n")
+        def poll(status):
+            (self.root / "assets.ini").write_text(
+                time.strftime("Created on %Y-%m-%d %H-%M-%S\n")
+                + "DEVICE-NAME IP ETH0-MAC SERIAL MODEL RELEASE UPTIME STATUS LAST-SEEN\n"
+                + "leaf-a 192.0.2.1 aa ss switch v1 3d OK 2026-01-01_12:00:00\n"
+                + "leaf-b No-Info No-Info No-Info No-Info No-Info No-Info " + status + "\n")
+            self.alerts().check_device_reachability_alerts(names)
+        poll("NO-INFO Never")
+        poll("NO-INFO Never")
+        self.assertEqual(self.sent, [("WARNING", "Initial Device Connection Failed", "leaf-b")])
+        self.age_delivery("leaf-b", "reachability", 3600)
+        poll("OK 2026-01-01_12:00:00")
+        self.assertEqual(self.sent[-1], ("RECOVERED", "Device Connected", "leaf-b"))
 
     def test_unknown_evidence_changes_nothing(self):
         self.run_check({"leaf-01": "successful", "leaf-02": "unknown"})

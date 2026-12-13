@@ -37,6 +37,57 @@ class WiringTests(unittest.TestCase):
                 doc = json.loads(output.read_text().split(" = ", 1)[1].rstrip(";"))
                 yield generator, {n["name"]: n for n in doc["nodes"]}, doc["links"]
 
+    def test_distinct_domains_are_not_collapsed_on_a_short_named_port(self):
+        east, west = "leaf-b.east.example", "leaf-b.west.example"
+        for first, second in [(east, east), (east, west), (west, east)]:
+            peers = neighbor(first) + "-" * 45 + "\n" + neighbor(second)
+            data = {"a": capture("UP", peers), "leaf-b": capture("UP", neighbor("a"))}
+            for generator, _, links in self.graphs(data, [("a", "leaf-b", "swp1")]):
+                with self.subTest(generator=generator, first=first, second=second):
+                    planned = [l for l in links if "leaf-b" in (l["srcDevice"], l["tgtDevice"])]
+                    self.assertEqual([l["is_missing"] for l in planned],
+                                     ["no" if first == second else "yes"])
+
+    def test_endpoint_site_pins_short_plan_name(self):
+        east, west = "gpu-01.east.example", "gpu-01.west.example"
+        data = {"a": capture("UP", neighbor(west, "eth1"))}
+        for generator, nodes, links in self.graphs(data, [("a", "gpu-01", "eth1")], [east]):
+            with self.subTest(generator=generator):
+                self.assertIn(east, nodes)
+                self.assertNotIn("gpu-01", nodes)
+                self.assertNotIn("no", [l["is_missing"] for l in links])
+                self.assertIn("yes", [l["is_missing"] for l in links])
+
+    def test_management_advertisement_does_not_dispute_the_data_peer(self):
+        peers = neighbor("b") + "-" * 45 + "\n" + neighbor("aux", "eth0")
+        data = {"a": capture("UP", peers), "b": capture("UP", neighbor("a"))}
+        for generator, _, links in self.graphs(data, [("a", "b", "swp1")]):
+            with self.subTest(generator=generator):
+                self.assertEqual([l["is_missing"] for l in links], ["no"])
+
+    def test_full_preserves_planned_endpoint_on_carrier_loss_in_both_orientations(self):
+        for a, b in [("leaf", "gpu-01"), ("gpu-01", "leaf")]:
+            for generator, nodes, links in self.graphs({"leaf": capture("DOWN")}, [(a, b, "swp1")]):
+                if generator == "generate_topology_full.py":
+                    self.assertFalse(nodes["gpu-01"]["managed"])
+                    self.assertEqual([l["is_missing"] for l in links], ["yes"])
+
+    def test_pattern_matches_raw_unplanned_endpoints_without_an_aggregate(self):
+        data = {"leaf-a": capture("UP", neighbor("gpu-01", "eth1"))}
+        for generator, nodes, links in self.graphs(data, hosts=["gpu-*"]):
+            with self.subTest(generator=generator):
+                self.assertEqual(set(nodes), {"leaf-a", "gpu-01"})
+                self.assertEqual([l["is_missing"] for l in links], ["fail"])
+
+    def test_distinct_managed_hosts_with_same_first_label_can_share_a_port_number(self):
+        names = ["leaf", "leaf.east.example"]
+        data = {a: capture("UP", neighbor(b)) for a, b in zip(names, reversed(names))}
+        for generator, nodes, links in self.graphs(data, [(*names, "swp1")],
+                                                   inventory={"192.0.2.1": names[0], "192.0.2.2": names[1]}):
+            with self.subTest(generator=generator):
+                self.assertEqual(set(nodes), set(names))
+                self.assertEqual([l["is_missing"] for l in links], ["no"])
+
     def test_current_inventory_replaces_stale_asset_membership(self):
         devices = {"leaf-a": capture("UP", neighbor("leaf-b")),
                    "leaf-b": capture("UNKNOWN", marker="__NFA_LLDP_UNAVAILABLE__")}

@@ -83,6 +83,7 @@
         .legend b { font-weight: 600; color: #ddd; }
         .toolbar .spacer { flex: 1; }
         .toolbar .status { color: #888; font-size: 12px; text-align: right; }
+        #refresh-warning { color: var(--unexpected); font-size: 12px; }
 
         #stage { position: relative; flex: 1; min-height: 0; }
         #topo { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; user-select: none; }
@@ -282,6 +283,7 @@
         <span class="sep"></span>
         <div class="legend" id="legend"></div>
         <span class="spacer"></span>
+        <span id="refresh-warning" role="status" hidden>Refresh failed · Showing last valid topology</span>
         <span class="status" id="status"></span>
     </div>
 
@@ -420,7 +422,7 @@
             (sum, item) => sum + item.edge.cables.filter((c) => c.state !== 'ok').length, S.nodes.get(name).selfLinks.length);
         const worstState = (name) => (S.adj.get(name) || []).reduce(
             (worst, item) => (STATE_RANK[item.edge.state] > STATE_RANK[worst] ? item.edge.state : worst),
-            S.nodes.get(name).selfLinks.length ? 'unexpected' : 'ok');
+            S.nodes.get(name).selfState);
 
         // ---------- layout ----------
         // What the drawing is fitted into: the stage, without the strip at its
@@ -610,7 +612,7 @@
         const visibleLinkCounts = () => {
             const counts = { ok: 0, missing: 0, nolldp: 0, unexpected: 0 };
             S.edgeEls.forEach((g) => g.__edge.cables.forEach((c) => { counts[c.state]++; }));
-            S.nodeEls.forEach((_, name) => { counts.unexpected += S.nodes.get(name).selfLinks.length; });
+            S.nodeEls.forEach((_, name) => S.nodes.get(name).selfLinks.forEach((c) => counts[c.state]++));
             return counts;
         };
         const renderLegend = () => {
@@ -732,8 +734,8 @@
             } else if (sel && sel.type === 'state') {
                 nodes = new Set();
                 edges = new Set();
-                if (sel.state === 'unexpected') S.nodeEls.forEach((_, name) => {
-                    if (S.nodes.get(name).selfLinks.length) nodes.add(name);
+                S.nodeEls.forEach((_, name) => {
+                    if (S.nodes.get(name).selfLinks.some((c) => c.state === sel.state)) nodes.add(name);
                 });
                 S.edgeEls.forEach((g, key) => {
                     const edge = g.__edge;
@@ -899,7 +901,7 @@
                     }
                 }
 
-                const rows = node.selfLinks.map(([a, b]) => [a, 'This device', b, '—', stateCell('unexpected')]);
+                const rows = node.selfLinks.map(({ ports: [a, b], state }) => [a, 'This device', b, '—', stateCell(state)]);
                 (S.adj.get(sel.name) || []).slice().sort((x, y) => natural(x.other, y.other)).forEach((item) => {
                     item.edge.cables.forEach((cable) => {
                         const here = cable.ends[sel.name] || {}, there = cable.ends[item.other] || {};
@@ -1129,21 +1131,38 @@
             fit();
         };
         const load = async () => {
+            const request = (S.request || 0) + 1;
+            S.request = request;
             try {
                 const res = await fetch('topology.js?_=' + Date.now(), { credentials: 'same-origin', cache: 'no-store' });
                 if (!res.ok) throw new Error('HTTP ' + res.status);
                 const text = await res.text();
-                if (text === S.raw) return;
-                const from = text.indexOf('{'), to = text.lastIndexOf('}');
-                if (from < 0 || to <= from) throw new Error('not a topology document');
-                const data = JSON.parse(text.slice(from, to + 1));
-                const first = !S.data;
-                S.raw = text;
-                S.data = data;
-                buildModel(data);
-                render(!first);
+                if (request !== S.request) return;
+                if (!S.data || text !== S.raw) {
+                    const from = text.indexOf('{'), to = text.lastIndexOf('}');
+                    if (from < 0 || to <= from) throw new Error('not a topology document');
+                    const data = JSON.parse(text.slice(from, to + 1));
+                    if (!Array.isArray(data?.nodes) || !Array.isArray(data.links)) throw new Error('missing devices or links');
+                    const names = new Set(data.nodes.map((n) => n?.name));
+                    if (names.size !== data.nodes.length || data.nodes.some((n) => typeof n?.name !== 'string' || !n.name.trim())
+                            || data.links.some((l) => !names.has(l?.srcDevice) || !names.has(l?.tgtDevice))) {
+                        throw new Error('invalid devices or links');
+                    }
+                    const first = !S.data;
+                    buildModel(data);
+                    S.data = data;
+                    render(!first);
+                    S.raw = text;
+                }
+                S.stale = false;
+                $('refresh-warning').hidden = true;
             } catch (error) {
-                if (S.data) return;                 // keep the drawing that is on screen
+                if (request !== S.request) return;
+                S.stale = true;
+                if (S.data) {
+                    $('refresh-warning').hidden = false;
+                    return;
+                }
                 $('message').style.display = 'flex';
                 $('message').textContent = 'Topology data could not be loaded (' + String(error.message || error).slice(0, 80)
                     + '). Trying again every minute.';

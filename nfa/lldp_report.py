@@ -55,6 +55,7 @@ class LLDPRow:
     actual_device: str
     actual_port: str
     port_status: str
+    ambiguity: str = ""
 
 
 @dataclass(frozen=True)
@@ -206,18 +207,24 @@ def parse_lldp_report(
         created_header, legacy_timezone=legacy_timezone
     )
 
+    complete_empty = lines[-1][1] == "# NFA LLDP complete: 0 rows"
+    if complete_empty:
+        lines.pop()
+    has_columns = False
     current_device: Optional[str] = None
     rows: list[LLDPRow] = []
     for line_number, line in lines[1:]:
         device_match = _DEVICE_HEADER_RE.fullmatch(line)
         if device_match:
             current_device = device_match.group(1)
+            has_columns = False
             continue
         if _SEPARATOR_RE.fullmatch(line):
             continue
 
         parts = tuple(line.split())
         if parts == _COLUMN_HEADER:
+            has_columns = True
             if current_device is None:
                 raise LLDPReportError(
                     f"line {line_number}: column header appears before a device"
@@ -251,6 +258,14 @@ def parse_lldp_report(
                 f"line {line_number}: unsupported port status {raw_port_status!r}"
             )
 
+        ambiguity = ""
+        if status == "Fail" and actual_device == "Ambiguous":
+            side, _, candidates = actual_port.partition("=")
+            if side in ("local", "remote") or actual_port == "None":
+                ambiguity = "Ambiguous LLDP neighbors on " + ("remote" if side == "remote" else "local") + " port"
+                if candidates:
+                    ambiguity += ": " + candidates.replace(",", ", ")
+                actual_device = actual_port = "None"
         rows.append(
             LLDPRow(
                 local_device=current_device,
@@ -261,10 +276,13 @@ def parse_lldp_report(
                 actual_device=actual_device,
                 actual_port=actual_port,
                 port_status=port_status,
+                ambiguity=ambiguity,
             )
         )
 
-    if require_rows and not rows:
+    if complete_empty and (rows or not has_columns):
+        raise LLDPReportError("invalid LLDP empty report marker")
+    if require_rows and not rows and not complete_empty:
         raise LLDPReportError("LLDP report contains no port rows")
 
     return LLDPReport(

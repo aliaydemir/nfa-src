@@ -64,7 +64,7 @@ test('a same-device LLDP failure is counted once on the device and never becomes
     const api = vm.runInNewContext(section('const shown =', '// ---------- layout') +
         section('const visibleLinkCounts =', 'const renderLegend =') +
         '\nbuildGraph(); ({problemCount, worstState, visibleLinkCounts})', { S, STATE_RANK: L.STATE_RANK });
-    assert.deepEqual(model.nodes.get(name).selfLinks, [['swp1', 'swp2']]);
+    assert.deepEqual(model.nodes.get(name).selfLinks, [{ ports: ['swp1', 'swp2'], state: 'unexpected' }]);
     assert.equal(api.problemCount(name), 1);
     assert.equal(api.worstState(name), 'unexpected');
     assert.equal(api.visibleLinkCounts().unexpected, 1);
@@ -74,4 +74,61 @@ test('a same-device LLDP failure is counted once on the device and never becomes
     const [stop] = V.stops(model, lay);
     assert.deepEqual([stop.type, stop.state, lay.nodes[stop.i].name, stop.edges], ['node', 'unexpected', name, []]);
     assert.equal(V.paths(model, lay, 0, 0), null);
+});
+
+test('a planned same-device cable missing in both directions is one local problem and never a route', () => {
+    const name = 'leaf-a', pair = (srcIfName, tgtIfName) => link(name, name, { srcIfName, tgtIfName, is_missing: 'yes' });
+    const model = L.buildModel({ nodes: [device(name)], links: [pair('swp2', 'swp1'), pair('swp1', 'swp2')] });
+    const S = { ...model, prefs: { endpoints: true }, nodeEls: new Map([[name, {}]]), edgeEls: new Map() };
+    const api = vm.runInNewContext(section('const shown =', '// ---------- layout') +
+        section('const visibleLinkCounts =', 'const renderLegend =') +
+        '\nbuildGraph(); ({problemCount, worstState, visibleLinkCounts})', { S, STATE_RANK: L.STATE_RANK });
+    assert.equal(api.problemCount(name), 1);
+    assert.equal(api.worstState(name), 'missing');
+    assert.equal(api.visibleLinkCounts().missing, 1);
+    assert.equal(api.visibleLinkCounts().unexpected, 0);
+    assert.equal(S.adj.get(name).length, 0);
+    const lay = V.layout(model);
+    assert.equal(lay.edges.length, 0);
+    assert.deepEqual(V.stops(model, lay).map((stop) => [stop.state, stop.selfCount]), [['missing', 1]]);
+    assert.equal(V.paths(model, lay, 0, 0), null);
+});
+
+test('v2 ignores a late older response and warns on failed refreshes until the next valid snapshot', async () => {
+    const pending = [], S = { prefs: { endpoints: true } };
+    const warning = { hidden: true };
+    const load = vm.runInNewContext(section('const buildModel =', '// ---------- layout') +
+        section('const load = async', '// ---------- events') + '\nload', {
+        S, L, render() {}, fetch: () => new Promise((resolve) => pending.push(resolve)),
+        $: () => warning,
+    });
+    const response = (data) => ({ ok: true, text: async () => JSON.stringify(data) });
+    const snapshot = (is_missing) => response({
+        nodes: [device('leaf'), device('spine')], links: [link('leaf', 'spine', { is_missing })],
+    });
+    const slow = load(), fast = load();
+    pending.pop()(snapshot('yes'));
+    await fast;
+    pending.pop()(snapshot('no'));
+    await slow;
+    assert.equal([...S.edges.values()][0].state, 'missing');
+    const original = S.data;
+    for (const bad of [{ ok: false, status: 502 }, response({ status: 'unavailable' }), response({ nodes: [{}], links: [] })]) {
+        const attempt = load();
+        pending.pop()(bad);
+        await attempt;
+        assert.equal(S.data, original);
+        assert.equal(warning.hidden, false);
+        const recovery = load();
+        pending.pop()(snapshot('yes'));
+        await recovery;
+        assert.equal(warning.hidden, true);
+    }
+    const lateFailure = load(), newer = load();
+    pending.pop()(snapshot('no'));
+    await newer;
+    pending.pop()({ ok: false, status: 502 });
+    await lateFailure;
+    assert.equal(warning.hidden, true);
+    assert.equal([...S.edges.values()][0].state, 'ok');
 });

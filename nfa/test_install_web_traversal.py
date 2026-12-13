@@ -345,6 +345,47 @@ class WebApiProbeTests(unittest.TestCase):
         self.assertIn("|| true", block)
         self.assertIn("_api_port=${_api_port:-80}", block)
 
+    def test_auth_probe_result_reaches_the_detached_setup_runner(self):
+        api = {'re': re}
+        start = SETUP_API.index('def parse_completion_log(')
+        end = SETUP_API.index('def load_backup_import_helper(', start)
+        exec(SETUP_API[start:end], api)
+        self.assertFalse(api['update_web_unhealthy']('git failed', 69))
+        tail = INSTALL[INSTALL.index('_api_warning=""'):]
+        harness = r'''
+set -euo pipefail
+BACKUP_DIR=''
+hostname(){ echo 192.0.2.5; }
+grep(){ return 1; }
+sleep(){ :; }
+curl(){
+    echo probe >> checks
+    case "$CASE:$_api_attempt" in
+        network:*) printf '000'; return 7 ;;
+        healthy:*|recover:3) printf '200' ;;
+        *) printf '502' ;;
+    esac
+}
+'''
+        cases = [('healthy', 1, 0), ('recover', 3, 0), ('persistent', 3, 69), ('network', 3, 69)]
+        for mode in ('fresh', 'update'):
+            for case, attempts, code in cases:
+                with self.subTest(mode=mode, outcome=case), tempfile.TemporaryDirectory() as tmp:
+                    script = f'INSTALL_MODE={mode}\nCASE={case}\n' + harness + tail
+                    proc = subprocess.run(
+                        ['bash', '-s'], input=script, cwd=tmp, text=True,
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
+                    self.assertEqual(proc.returncode, code, proc.stdout)
+                    self.assertEqual(len((Path(tmp) / 'checks').read_text().splitlines()), attempts)
+                    lines = proc.stdout + f'__NFA_DONE__:{proc.returncode}\n'
+                    display, done, exit_code, ok, _ = api['parse_completion_log'](lines)
+                    self.assertEqual((done, exit_code, ok), (True, code, code == 0))
+                    self.assertEqual(api['update_web_unhealthy'](display, exit_code), code == 69)
+                    self.assertEqual('completed successfully!' in display, code == 0)
+                    if code:
+                        self.assertNotIn(' Complete!', display)
+                        self.assertIn('HTTP 000' if case == 'network' else 'HTTP 502', display)
+
 
 if __name__ == "__main__":
     unittest.main()

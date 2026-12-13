@@ -106,6 +106,8 @@ def classify(row: LLDPRow) -> tuple[str, str]:
     if lldp_status == "fail":
         if port_status == "DOWN":
             return "FAILED", "Local Port is DOWN"
+        if row.ambiguity:
+            return "WARNING", row.ambiguity
         if _missing(row.actual_device) or _missing(row.expected_device):
             return "WARNING", "Unexpected Connection"
         if (

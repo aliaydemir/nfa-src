@@ -1079,6 +1079,12 @@
                         health: 'Local Port is DOWN'
                     };
                 }
+                if (connection.ambiguity) {
+                    return {
+                        status: 'WARNING', healthClass: 'lldp-warning',
+                        statusClass: 'status-warning', health: connection.ambiguity
+                    };
+                }
                 // "None"/"N/A" are absence sentinels, not literal hostnames.
                 if (isMissingValue(actualDevice) || isMissingValue(expectedDevice)) {
                     return {
@@ -1891,6 +1897,9 @@
                 throw new Error('LLDP report has an invalid Created timestamp');
             }
 
+            const completeEmpty = lines[lines.length - 1].text === '# NFA LLDP complete: 0 rows';
+            if (completeEmpty) lines.pop();
+            let hasColumns = false;
             const connections = [];
             let currentDevice = '';
 
@@ -1898,6 +1907,7 @@
                 const deviceMatch = line.match(/^=+\s+(\S+)\s+=+$/);
                 if (deviceMatch) {
                     currentDevice = deviceMatch[1];
+                    hasColumns = false;
                     return;
                 }
                 if (/^-{3,}$/.test(line)) return;
@@ -1906,6 +1916,7 @@
                 const isColumnHeader = parts.length === 7 &&
                     parts.join('|') === 'Port|Status|Exp-Nbr|Exp-Nbr-Port|Act-Nbr|Act-Nbr-Port|Port-Status';
                 if (isColumnHeader) {
+                    hasColumns = true;
                     if (!currentDevice) throw new Error(`Line ${lineNumber}: column header before device`);
                     return;
                 }
@@ -1923,20 +1934,30 @@
                 if (!['UP', 'DOWN', 'UNKNOWN', 'N/A'].includes(portStatus)) {
                     throw new Error(`Line ${lineNumber}: unsupported port status ${rawPortStatus}`);
                 }
+                let ambiguity = '';
+                if (status === 'Fail' && rawActualDevice === 'Ambiguous') {
+                    const match = rawActualPort.match(/^(local|remote)=(.*)$/);
+                    if (match || rawActualPort === 'None') {
+                        ambiguity = 'Ambiguous LLDP neighbors on ' + (match ? match[1] : 'local') + ' port';
+                        if (match && match[2]) ambiguity += ': ' + match[2].split(',').join(', ');
+                    }
+                }
                 connections.push({
+                    ambiguity,
                     localDevice: currentDevice,
                     localPort,
                     expectedDevice,
                     expectedPort,
-                    actualDevice: isMissingValue(rawActualDevice) ? null : rawActualDevice,
-                    actualPort: isMissingValue(rawActualPort) ? null : rawActualPort,
+                    actualDevice: ambiguity || isMissingValue(rawActualDevice) ? null : rawActualDevice,
+                    actualPort: ambiguity || isMissingValue(rawActualPort) ? null : rawActualPort,
                     lldpStatus: status,
                     portStatus,
                     originalLine: line
                 });
             });
 
-            if (connections.length === 0) throw new Error('LLDP report contains no port rows');
+            if (completeEmpty && (connections.length || !hasColumns)) throw new Error('Invalid LLDP empty report marker');
+            if (!connections.length && !completeEmpty) throw new Error('LLDP report contains no port rows');
             return connections;
         }
 
@@ -1983,6 +2004,11 @@
             // 🚀 Progressive loading: Show first 50 connections immediately
             const initialBatch = connections.slice(0, 50);
             renderConnectionsTable(initialBatch);
+            if (!connections.length) {
+                const cell = tbody.insertRow().insertCell();
+                cell.colSpan = 15;
+                cell.textContent = 'Collection complete. No ports matched the cabling plan or connected managed devices.';
+            }
             
             // Show loading indicator for remaining data
             if (connections.length > 50) {

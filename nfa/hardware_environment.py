@@ -80,28 +80,33 @@ def parse_memory_usage(content):
     return 100 * (total - available) / total
 
 
-def parse_temperatures(content):
+def parse_temperatures(content, *, cpu_cores=None):
     """Return the hottest positive CPU and ASIC readings in one capture.
 
     Sensor failures can report zero. Generic temp1 labels can describe disks
     or power supplies. Neither is evidence that a CPU or ASIC cooled down.
     """
-    def hottest(patterns):
-        readings = (
-            float(value) for pattern in patterns
-            for value in re.findall(pattern, content, re.MULTILINE | re.IGNORECASE)
-        )
-        return max((n for n in readings if math.isfinite(n) and n > 0), default=None)
+    def hottest(patterns, cores=None):
+        peak = None
+        for pattern in patterns:
+            for match in re.finditer(pattern, content, re.MULTILINE | re.IGNORECASE):
+                value = float(match["value"])
+                if not math.isfinite(value) or value <= 0:
+                    continue
+                peak = value if peak is None else max(peak, value)
+                if cores is not None and (core := match.groupdict().get("core")):
+                    cores[core] = max(value, cores.get(core, 0.0))
+        return peak
 
     cpu = hottest((
-        r'(?:CPU ACPI temp|Core \d+|Package id \d+):[ \t]*\+?(\d+\.?\d*)[°C]',
-        r'^\s*HW_MGMT_CPU:[ \t]*\+?(\d+\.?\d*)(?=\s|$)',
-        r'^\s*CPU-(?:Core-Sensor-\d+|Package-Sensor)[ \t]+(\d+\.?\d*)(?=\s|$)',
-    ))
+        r'(?:CPU ACPI temp|Core (?P<core>\d+)|Package id \d+):[ \t]*\+?(?P<value>\d+\.?\d*)[°C]',
+        r'^\s*HW_MGMT_CPU:[ \t]*\+?(?P<value>\d+\.?\d*)(?=\s|$)',
+        r'^\s*CPU-(?:Core-Sensor-(?P<core>\d+)|Package-Sensor)[ \t]+(?P<value>\d+\.?\d*)(?=\s|$)',
+    ), cpu_cores)
     asic = hottest((
-        r'ASIC[^:\n]*temp[^:\n]*:[ \t]*\+?(\d+\.?\d*)[°C]',
-        r'^\s*(?:HW_MGMT_ASIC|THERMAL_ZONE_ASIC|HWMON_ASIC):[ \t]*\+?(\d+\.?\d*)(?=\s|$)',
-        r'^\s*Asic-Temp-Sensor[ \t]+(\d+\.?\d*)(?=\s|$)',
+        r'ASIC[^:\n]*temp[^:\n]*:[ \t]*\+?(?P<value>\d+\.?\d*)[°C]',
+        r'^\s*(?:HW_MGMT_ASIC|THERMAL_ZONE_ASIC|HWMON_ASIC):[ \t]*\+?(?P<value>\d+\.?\d*)(?=\s|$)',
+        r'^\s*Asic-Temp-Sensor[ \t]+(?P<value>\d+\.?\d*)(?=\s|$)',
     ))
     return cpu, asic
 

@@ -617,7 +617,7 @@ void main() {
             // The worst link of each device, and the worst that counts as a problem.
             const worst = new Uint8Array(nodes.length), bad = new Uint8Array(nodes.length);
             if (lldp()) nodes.forEach((n, i) => {
-                if (S.model.nodes.get(n.name).selfLinks.length) worst[i] = bad[i] = STATE_RANK.unexpected;
+                worst[i] = bad[i] = STATE_RANK[S.model.nodes.get(n.name).selfState];
             });
             edges.forEach((e) => {
                 const rank = lldp() ? STATE_RANK[e.state] : 0;
@@ -709,8 +709,8 @@ void main() {
                 }
             } else if (S.filter === 'unreachable') S.lay.nodes.forEach((n, i) => { if (offline(n)) ns[i] = 4; });
             else if (S.filter) {
-                if (S.filter === 'unexpected') S.lay.nodes.forEach((n, i) => {
-                    if (S.model.nodes.get(n.name).selfLinks.length) ns[i] = 4;
+                S.lay.nodes.forEach((n, i) => {
+                    if (S.model.nodes.get(n.name).selfLinks.some((c) => c.state === S.filter)) ns[i] = 4;
                 });
                 edges.forEach((e, i) => {
                     if (S.model.edges.get(e.key).cables.some((c) => c.state === S.filter)) { ls[i] = 4; ns[e.a] = 4; ns[e.b] = 4; }
@@ -1570,7 +1570,7 @@ void main() {
                 if (offline(n)) body.appendChild(el('p', { class: 'notice' }, 'Device unreachable'));
                 row(dl, 'Type', info.icon);
                 row(dl, 'Role', detail?.assets?.role);
-                row(dl, 'Fabric', n.shared ? n.planes.join(' + ') : block?.label);
+                row(dl, 'Fabric', n.shared ? n.planes.join(' + ') : n.fabric || block?.label);
                 row(dl, 'Rail', S.facets.railOf.get(n.name));
                 S.pairs.forEach(({ a, b, kind }) => {
                     if (a === n.name || b === n.name) row(dl, kind, a === n.name ? b : a);
@@ -1592,12 +1592,12 @@ void main() {
                 if (count) {
                     const table = el('table');
                     head(table, ['Neighbour', 'Ports', 'Port', ...(lldp() ? ['LLDP'] : [])]);
-                    info.selfLinks.forEach(([a, b]) => {
+                    info.selfLinks.forEach(({ ports: [a, b], state }) => {
                         const tr = el('tr');
                         tr.appendChild(el('td', null, 'This device'));
                         tr.appendChild(el('td', null, a + ' ↔ ' + b));
                         tr.appendChild(el('td', null, '—'));
-                        if (lldp()) tr.appendChild(el('td', { class: 'st-unexpected' }, STATE_LABEL.unexpected));
+                        if (lldp()) tr.appendChild(el('td', { class: 'st-' + state }, STATE_LABEL[state]));
                         table.appendChild(tr);
                     });
                     list.forEach((item) => cables(table, item.edge, n.name, item.other, true));
@@ -1636,8 +1636,7 @@ void main() {
             if (!S.model) return;
             const counts = { ok: 0, missing: 0, nolldp: 0, unexpected: 0, unreachable: 0 };
             S.lay.edges.forEach((e) => S.model.edges.get(e.key).cables.forEach((c) => counts[c.state]++));
-            const local = S.lay.nodes.reduce((sum, n) => sum + S.model.nodes.get(n.name).selfLinks.length, 0);
-            counts.unexpected += local;
+            S.lay.nodes.forEach((n) => S.model.nodes.get(n.name).selfLinks.forEach((c) => counts[c.state]++));
             if (reach()) counts.unreachable = S.lay.nodes.filter(offline).length;
             const states = lldp() ? STATES.slice() : [];
             if (reach()) states.push('unreachable');
@@ -1658,7 +1657,7 @@ void main() {
             });
             // A link is a cable here, as in the counts beside it; two devices may share several.
             const switches = S.lay.nodes.filter((n) => !n.endpoint).length, ends = S.lay.nodes.length - switches;
-            const cables = S.lay.edges.reduce((sum, e) => sum + e.cables, local);
+            const cables = STATES.reduce((sum, state) => sum + counts[state], 0);
             $('status').textContent = [num(switches) + ' switches', ends ? num(ends) + ' endpoints' : '', num(cables) + ' links', S.example].filter(Boolean).join(' · ');
         };
 

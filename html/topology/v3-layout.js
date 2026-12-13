@@ -88,10 +88,12 @@
             const members = byPlane.get(plane);
             const depth = members.reduce((max, n) => Math.max(max, n.layer), -Infinity);
             const layered = !model.inferLayers && members.some((n) => n.layer < depth);
-            const leaves = members.filter((n) => !/(?:^|[-_.])(?:s?spine|core)\d*(?:[-_.]|$)/i.test(n.name)
-                && (/(?:^|[-_.])leaf\d*(?:[-_.]|$)/i.test(n.name) || (layered && n.layer === depth)));
+            const railGroup = /^(?:rail|r)[-_. ]*(\d+)$/i;
+            const leaves = members.filter((n) => railGroup.test(n.pod) ||
+                (!/(?:^|[-_.])(?:s?spine|core)\d*(?:[-_.]|$)/i.test(n.name)
+                    && (/(?:^|[-_.])leaf\d*(?:[-_.]|$)/i.test(n.name) || (layered && n.layer === depth))));
             leaves.sort((a, b) => L.natural(a.name, b.name)).forEach((n, i) => {
-                const rail = n.pod.match(/^(?:rail|r)[-_. ]*(\d+)$/i) || n.name.match(/(?:^|[-_.])(?:rail|r)[-_.]?(\d+)(?:[-_.]|$)/i)
+                const rail = n.pod.match(railGroup) || n.name.match(/(?:^|[-_.])(?:rail|r)[-_.]?(\d+)(?:[-_.]|$)/i)
                     || n.name.match(/(?:^|[-_.])leaf[-_.]?(\d+)(?:\.|$)/i);
                 railOf.set(n.name, String(rail ? Number(rail[1]) : i + 1));
             });
@@ -116,10 +118,12 @@
     // each group gets its own dome and is looked at again by itself, so what
     // was one pod among others can turn out to be made of pods. A switch that
     // is in no pod goes with the group whose layers are nearest its own.
-    const domesOf = (model, block, isEnd, depth) => {
+    const domesOf = (model, block, isEnd, depth, onePlane = false) => {
         const switches = block.nodes.filter((name) => !isEnd(name));
         const whole = [{ nodes: switches, tiers: block.tiers, pods: block.pods, podOf: block.podOf, label: block.label }];
-        if (block.pods.length < 2 || depth > 8) return whole;
+        // separatePlanes already puts each compute plane in its own block.
+        // Keep its rails together even when their configured tiers differ.
+        if (onePlane || block.pods.length < 2 || depth > 8) return whole;
         const spans = [];
         block.pods.forEach((pod, i) => {
             const at = pod.nodes.filter((name) => !isEnd(name)).map((name) => block.tiers.get(name));
@@ -328,7 +332,8 @@
         const domes = [], firstDome = [];
         st.blocks.forEach((block) => {
             firstDome.push(domes.length);
-            domesOf(grouped, block, isEnd, 0).forEach((dome) => domes.push(dome));
+            const onePlane = block.nodes.some((name) => planeOf.has(name));
+            domesOf(grouped, block, isEnd, 0, onePlane).forEach((dome) => domes.push(dome));
         });
         nameDomes(domes);
         const blocks = domes.map((dome) => Object.assign(placeBlock(dome, isEnd), {
@@ -493,6 +498,9 @@
         // nearly every switch, or nearly every endpoint, has.
         const starts = [sharedStart(nodes.filter((n) => !n.endpoint).map((n) => n.name)), sharedStart(nodes.filter((n) => n.endpoint).map((n) => n.name))];
         nodes.forEach((n) => {
+            // An endpoint can be drawn below a switch from another fabric.
+            // Keep its explicit membership independent of that placement.
+            if (n.endpoint && model.nodes.get(n.name).block) n.fabric = blocks[blockOf.get(n.name)].label;
             n.short = brief(n.name, starts[n.endpoint ? 1 : 0]);
             if (n.short === n.name) n.short = brief(n.name, starts[n.endpoint ? 0 : 1]);
         });
@@ -528,7 +536,7 @@
         const nodeStop = (i, mine) => {
             const selfCount = local(i);
             const state = mine.reduce((s, e) => rank[edges[e].state] > rank[s] ? edges[e].state : s,
-                selfCount ? 'unexpected' : mine.length ? 'ok' : 'missing');
+                selfCount ? model.nodes.get(nodes[i].name).selfState : mine.length ? 'ok' : 'missing');
             return { type: 'node', i, at: i, edges: mine, state, selfCount, unreachable: unreachable(i) };
         };
         const taken = new Set(), held = new Set(), out = [];

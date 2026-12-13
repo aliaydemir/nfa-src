@@ -2358,7 +2358,10 @@ async function pollUpdateLog(epoch = updatePollEpoch) {
                 // Reveal terminal lines even if the operator scrolled upward
                 // while the job was running.
                 out.scrollTop = out.scrollHeight;
-                if (d.ok) {
+                if (d.web_unhealthy) {
+                    setStatus('update-status', 'NFA files were installed. The authentication API did not respond correctly. Check nginx and fcgiwrap on the host.', 'err');
+                    markDone('update', false);
+                } else if (d.ok) {
                     markDone('update', true);
                     reloadUpdatedSetup(updateJobId);
                 } else if (!Number.isInteger(d.exit_code)) {
@@ -2409,6 +2412,9 @@ async function showUpdateLog(retryEpoch) {
             if (!d.done && d.running) {
                 setStatus('update-status', 'An update is in progress\u2026', 'info');
                 pollUpdateLog(epoch);
+            } else if (d.done && d.web_unhealthy) {
+                setStatus('update-status', 'The last update installed the files but the authentication API health check failed. Check nginx and fcgiwrap on the host.', 'err');
+                markDone('update', false);
             } else if (d.done && d.ok) {
                 setStatus('update-status', 'Last update finished successfully \u2713', 'info');
                 markDone('update', true);

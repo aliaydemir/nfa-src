@@ -62,6 +62,15 @@ fi
 
 echo -e "${YELLOW}[1/3]${NC} Building Docker image..."
 cd "$REPO_ROOT"
+stage_dir=$(mktemp -d "${OUTPUT_FILE}.stage.XXXXXXXX")
+trap 'rm -rf -- "$stage_dir"' EXIT
+staged_archive="$stage_dir/$archive_name"
+CHECKSUM_FILE="${OUTPUT_FILE}.sha256"
+
+# The archive belongs to this user, but the image tags belong to the daemon.
+export ARCH_LABEL VERSION GIT_COMMIT IMAGE_NAME IMAGE_TAG OUTPUT_FILE staged_archive GREEN NC YELLOW
+python3 -I "$SCRIPT_DIR/build-guard.py" "$staged_archive" "$ARCH_LABEL" "$VERSION" "$GIT_COMMIT" <<'DOCKER_STEPS'
+set -euo pipefail
 sudo docker build \
     -f docker/Dockerfile \
     --build-arg TARGETARCH="${ARCH_LABEL}" \
@@ -78,11 +87,8 @@ sudo docker images ${IMAGE_NAME} --format '  {{.Repository}}:{{.Tag}}\t{{.Size}}
 echo ""
 
 echo -e "${YELLOW}[3/3]${NC} Exporting to ${OUTPUT_FILE}..."
-stage_dir=$(mktemp -d "${OUTPUT_FILE}.stage.XXXXXXXX")
-trap 'rm -rf -- "$stage_dir"' EXIT
-staged_archive="$stage_dir/$archive_name"
-CHECKSUM_FILE="${OUTPUT_FILE}.sha256"
 sudo docker save "${IMAGE_NAME}:${IMAGE_TAG}" "${IMAGE_NAME}:${VERSION}" | gzip > "$staged_archive"
+DOCKER_STEPS
 chmod 644 "$staged_archive"
 SIZE=$(du -h "$staged_archive" | awk 'NR == 1 {print $1}')
 

@@ -16,7 +16,7 @@
     function view(lay, facets, scope, rail, lldp) {
         const active = new Set(), keep = new Set(), planes = new Set();
         lay.nodes.forEach((n, i) => {
-            if (!scope && !rail) keep.add(i);
+            if (!rail && (!scope || (n.fabric && scope === 'block:' + n.fabric))) keep.add(i);
             if (!inScope(n, lay, facets, scope) || (rail && facets.railOf.get(n.name) !== rail)) return;
             keep.add(i);
             active.add(n.block);
@@ -36,7 +36,7 @@
             // Set iteration also visits newly added upstream switches once.
             for (const i of keep) for (const j of upstream[i]) keep.add(j);
         }
-        // Only direct access links can introduce an endpoint. A shared server
+        // Add directly attached endpoints alongside explicit members. A shared server
         // must never bring back another fabric or another rail.
         if (scope || rail) lay.edges.forEach(({ a, b }) => {
             const x = lay.nodes[a], y = lay.nodes[b];
@@ -81,8 +81,9 @@
     // polling and still forward traffic, so reachability never prunes a path.
     function trace(model, lay, i, j, { verified, transit, omit } = {}) {
         const node = omit && omit.node, key = omit && omit.edge;
+        // V.paths handles host/server relay rules. This toggle affects firewalls only.
+        const allowed = (v) => transit !== false || v === i || v === j || model.nodes.get(lay.nodes[v].name).icon !== 'firewall';
         const edges = lay.edges.map((e) => {
-            const allowed = (v) => (transit !== false || v === i || v === j || !lay.nodes[v].endpoint);
             const connected = e.connected && allowed(e.a) && allowed(e.b) &&
                 (!verified || model.edges.get(e.key).cables.some((c) => usableCable(c, verified)));
             return { ...e, connected };

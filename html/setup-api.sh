@@ -269,6 +269,11 @@ def parse_completion_log(content):
     display = re.sub(r'(?m)^__NFA_JOB__:[a-f0-9]{32}\s*\n?', '', display).rstrip()
     return display, True, exit_code, exit_code == 0, log_job_id
 
+def update_web_unhealthy(display, exit_code):
+    # Exit 69 may also come from another command in the detached job.
+    return (exit_code == 69 and
+            'NFA files installed. The authentication API is unavailable.' in display.splitlines())
+
 def load_backup_import_helper(module_name):
     """Load only the installer-owned helper, never a service-tree module."""
     try:
@@ -2452,6 +2457,7 @@ if action == 'update-log':
                       'running': status['running'], 'job_id': status['job_id'],
                       'pid_recorded': status['pid_recorded'],
                       'stale_reservation': status['stale_reservation'],
+                      'web_unhealthy': status['done'] and update_web_unhealthy(display, exit_code),
                       'exit_code': exit_code if status['done'] else None,
                       'log': display}))
     sys.exit(0)

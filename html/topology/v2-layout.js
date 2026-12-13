@@ -83,23 +83,31 @@
             nodes.set(n.name, {
                 name: n.name, icon, layer: Number.isFinite(layer) ? layer : 99,
                 endpoint, unreachable: n.unreachable === true,
-                relay: icon !== 'server' && icon !== 'host', selfLinks: [],
+                relay: icon !== 'server' && icon !== 'host', selfLinks: [], selfState: 'ok',
                 block: group[0] || '', pod: group[0] && group[1] ? group[1] : '',
                 ip: n.primaryIP, model: n.model, serial: n.serial_number, version: n.version,
                 href: typeof n.dcimDeviceLink === 'string' && n.dcimDeviceLink.startsWith('/') ? n.dcimDeviceLink : '',
             });
         });
-        const seenSelf = new Set();
+        const seenSelf = new Map();
         (Array.isArray(data && data.links) ? data.links : []).forEach((l) => {
             if (!l || !nodes.has(l.srcDevice) || !nodes.has(l.tgtDevice)) return;
+            const down = [l.srcPortStatus, l.tgtPortStatus].some((s) => String(s).trim().toUpperCase() === 'DOWN');
+            const state = down && l.is_missing !== 'fail' ? 'missing' : linkState(l.is_missing);
             // A same-device LLDP failure belongs to this device only. Keep
             // both ports, but never put a self-loop in the routing graph.
             if (l.srcDevice === l.tgtDevice) {
-                if (l.is_missing !== 'fail') return;
+                if (state !== 'missing' && state !== 'unexpected') return;
+                const node = nodes.get(l.srcDevice);
                 const ports = [String(l.srcIfName || '?'), String(l.tgtIfName || '?')].sort(natural);
                 const key = JSON.stringify([l.srcDevice, ...ports]);
-                if (!seenSelf.has(key)) nodes.get(l.srcDevice).selfLinks.push(ports);
-                seenSelf.add(key);
+                const prior = seenSelf.get(key);
+                if (!prior) {
+                    const cable = { ports, state };
+                    node.selfLinks.push(cable);
+                    seenSelf.set(key, cable);
+                } else if (STATE_RANK[state] > STATE_RANK[prior.state]) prior.state = state;
+                if (STATE_RANK[state] > STATE_RANK[node.selfState]) node.selfState = state;
                 return;
             }
             const a = natural(l.srcDevice, l.tgtDevice) <= 0 ? l.srcDevice : l.tgtDevice;
@@ -107,8 +115,6 @@
             const key = a + '\u0000' + b;
             let edge = edges.get(key);
             if (!edge) { edge = { key, a, b, cables: [], state: 'ok' }; edges.set(key, edge); }
-            const down = [l.srcPortStatus, l.tgtPortStatus].some((s) => String(s).trim().toUpperCase() === 'DOWN');
-            const state = down && l.is_missing !== 'fail' ? 'missing' : linkState(l.is_missing);
             edge.cables.push({
                 state, unusable: down || l.conflict === true,
                 ends: {

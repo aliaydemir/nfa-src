@@ -25,6 +25,9 @@ from datetime import datetime
 try:
     from topology_edges import (
         DeviceNameResolver,
+        advertised_names,
+        observation_resolver,
+        parse_endpoint_hosts,
         LLDPNeighbor,
         TopologyEdge,
         disputed_ports,
@@ -37,6 +40,9 @@ try:
 except ImportError:  # Source-tree imports used by unit tests.
     from nfa.topology_edges import (
         DeviceNameResolver,
+        advertised_names,
+        observation_resolver,
+        parse_endpoint_hosts,
         LLDPNeighbor,
         TopologyEdge,
         disputed_ports,
@@ -193,18 +199,18 @@ def _parse_port_link_section(content):
     return values
 
 
-def parse_lldp_output(filename, known_device_names=()):
+def parse_lldp_output(filename, known_device_names=(), *, resolver=None):
     neighbors = []
     port_status = {}
 
-    resolver = DeviceNameResolver(known_device_names)
+    resolver = resolver or DeviceNameResolver(known_device_names)
     with open(filename, 'r', encoding='utf-8', errors='replace') as file:
         content = file.read()
 
         # The topology view and wiring validator share this exact TLV parser and
         # hostname/interface normalization contract.
         for neighbor in iter_lldp_neighbors(
-                content, resolver=resolver, known_device_names=known_device_names):
+                content, resolver=resolver):
             neighbors.append({
                 'interface': neighbor.local_port,
                 'sys_name': neighbor.device or 'Unknown',
@@ -243,7 +249,7 @@ def parse_lldp_output(filename, known_device_names=()):
 
     return neighbors, port_status, port_attrs
 
-def get_device_neighbors(lldp_dir, known_device_names=()):
+def get_device_neighbors(lldp_dir, known_device_names=(), *, resolver=None):
     device_neighbors = {}
     device_port_status = {}
     device_port_attrs = {}
@@ -253,7 +259,7 @@ def get_device_neighbors(lldp_dir, known_device_names=()):
             device_name = filename.replace("_lldp_result.ini", "")
             filepath = os.path.join(lldp_dir, filename)
             neighbors, port_status, port_attrs = parse_lldp_output(
-                filepath, known_device_names)
+                filepath, known_device_names, resolver=resolver)
             device_neighbors[device_name] = neighbors
             device_port_status[device_name] = port_status
             device_port_attrs[device_name] = port_attrs
@@ -279,7 +285,7 @@ def _group_neighbors(neighbors, resolver):
             ),
             remote_port=str(raw.get('port_id') or 'Unknown').strip(),
         )
-        if not neighbor.local_port:
+        if not neighbor.local_port or is_eth0(neighbor.local_port) or is_eth0(neighbor.remote_port):
             continue
         identity = (
             neighbor.local_port,
@@ -312,6 +318,9 @@ def write_neighbors_sidecar(destination_path, device_neighbors, resolver, create
     """
     neighbors = {}
     ambiguous = {}
+    # The port map uses collection filenames. Keep neighbor references in
+    # that same namespace even if a plan abbreviates the managed hostname.
+    collected = {resolver.key(name): name for name in device_neighbors}
     for device in sorted(device_neighbors, key=str.casefold):
         grouped = _group_neighbors(device_neighbors[device], resolver)
         ports = {}
@@ -332,7 +341,7 @@ def write_neighbors_sidecar(destination_path, device_neighbors, resolver, create
             )
             if chosen is not None:
                 ports[local_port] = {
-                    'device': chosen.device,
+                    'device': collected.get(resolver.key(chosen.device), chosen.device),
                     'port': chosen.remote_port,
                 }
         if ports:
@@ -382,6 +391,11 @@ def write_neighbors_sidecar(destination_path, device_neighbors, resolver, create
         raise
 
 
+def _candidate_ports(peers, side):
+    """Keep the seven-column report shape without picking a winning peer."""
+    return side + "=" + ",".join(f"{p.device}:{p.remote_port}" for p in peers)
+
+
 def check_connections(
         topology_file_or_edges, device_neighbors, device_port_status,
         managed_devices=None, resolver=None):
@@ -392,7 +406,8 @@ def check_connections(
     unmanaged endpoint hosts never get synthetic local rows.
     """
     if isinstance(topology_file_or_edges, (str, os.PathLike)):
-        edges = parse_topology_file(os.fspath(topology_file_or_edges))
+        edges = parse_topology_file(os.fspath(topology_file_or_edges),
+                                    managed=managed_devices or device_neighbors)
     else:
         edges = list(topology_file_or_edges)
         if any(not isinstance(edge, TopologyEdge) for edge in edges):
@@ -406,7 +421,9 @@ def check_connections(
     known_names.extend(
         name for edge in edges for name in (edge.left_device, edge.right_device)
     )
-    resolver = resolver or DeviceNameResolver(known_names)
+    resolver = resolver or observation_resolver(
+        known_names, (peer.get('sys_name') for peers in device_neighbors.values()
+                      for peer in peers if peer.get('sys_name')), managed=managed_devices)
     managed_device_keys = {
         resolver.key(name) for name in managed_devices
     } - {''}
@@ -445,6 +462,12 @@ def check_connections(
         for key, ports in grouped.items()
     }
     disputed = disputed_ports(advertisements, resolver)
+    # Index both ports, including a planned cable between ports on one switch.
+    expected_by_device = {}
+    for edge in edges:
+        a, p, b, q = edge.as_tuple()
+        expected_by_device.setdefault(resolver.key(a), []).append((p, b, q))
+        expected_by_device.setdefault(resolver.key(b), []).append((q, a, p))
     results = {}
     for device, device_key in ordered_devices:
         collected_name = collected_by_key.get(device_key)
@@ -454,27 +477,14 @@ def check_connections(
         device_results = []
         expected_local_ports = set()
 
-        for edge in edges:
-            if resolver.key(edge.left_device) == device_key:
-                expected_interface = edge.left_port
-                expected_neighbor_sys_name = edge.right_device
-                expected_neighbor_port = edge.right_port
-            elif resolver.key(edge.right_device) == device_key:
-                expected_interface = edge.right_port
-                expected_neighbor_sys_name = edge.left_device
-                expected_neighbor_port = edge.left_port
-            else:
-                continue
-
+        for expected_interface, expected_neighbor_sys_name, expected_neighbor_port in (
+                expected_by_device.get(device_key, ())):
             # Management links are deliberately excluded as a whole, whether
             # present or absent, so row counts cannot change when LLDP appears.
             if is_eth0(expected_interface) or is_eth0(expected_neighbor_port):
                 continue
             expected_local_ports.add(expected_interface)
-            candidates = [
-                candidate for candidate in neighbors_by_port.get(expected_interface, [])
-                if not is_eth0(candidate.remote_port)
-            ]
+            candidates = neighbors_by_port.get(expected_interface, [])
             interface_port_status = str(
                 port_status.get(
                     expected_interface,
@@ -482,6 +492,7 @@ def check_connections(
                 )
             ).upper()
             active_neighbor = None
+            ambiguity = None
             reason = ''
 
             if interface_port_status == 'DOWN':
@@ -496,14 +507,17 @@ def check_connections(
             elif len(candidates) > 1:
                 status = 'Fail'
                 reason = 'Ambiguous LLDP neighbors on local port'
+                ambiguity = _candidate_ports(candidates, "local")
             else:
                 active_neighbor = candidates[0]
                 if (resolver.key(active_neighbor.device) == resolver.key(expected_neighbor_sys_name)
                         and port_key(active_neighbor.remote_port) == port_key(expected_neighbor_port)):
                     remote = (resolver.key(active_neighbor.device), port_key(active_neighbor.remote_port))
-                    if remote in disputed or len(grouped.get(remote[0], {}).get(remote[1], ())) > 1:
+                    remote_peers = grouped.get(remote[0], {}).get(remote[1], ())
+                    if remote in disputed or len(remote_peers) > 1:
                         status = 'Fail'
                         reason = 'Ambiguous LLDP neighbors on remote port'
+                        ambiguity = _candidate_ports(remote_peers, "remote")
                     else:
                         status = 'Pass'
                         reason = 'Expected LLDP neighbor selected'
@@ -517,9 +531,10 @@ def check_connections(
                 'Status': status,
                 'Exp-Nbr': resolver.canonical(expected_neighbor_sys_name),
                 'Exp-Nbr-Port': expected_neighbor_port,
-                'Act-Nbr': active_neighbor.device if active_neighbor else (
-                    'Ambiguous' if len(candidates) > 1 else 'None'),
-                'Act-Nbr-Port': active_neighbor.remote_port if active_neighbor else 'None',
+                'Act-Nbr': 'Ambiguous' if ambiguity else (
+                    active_neighbor.device if active_neighbor else 'None'),
+                'Act-Nbr-Port': ambiguity or (
+                    active_neighbor.remote_port if active_neighbor else 'None'),
                 'Port-Status': interface_port_status,
                 'Reason': reason,
             })
@@ -548,7 +563,8 @@ def check_connections(
                 'Exp-Nbr': 'None',
                 'Exp-Nbr-Port': 'None',
                 'Act-Nbr': active_neighbor.device if active_neighbor else 'Ambiguous',
-                'Act-Nbr-Port': active_neighbor.remote_port if active_neighbor else 'None',
+                'Act-Nbr-Port': active_neighbor.remote_port if active_neighbor else (
+                    _candidate_ports(candidates, "local")),
                 'Port-Status': str(port_status.get(local_port, 'N/A')).upper(),
                 'Reason': (
                     'Ambiguous unexpected LLDP neighbors'
@@ -579,6 +595,9 @@ def write_results_report(output_file, results, created_at):
         for res in results[device]:
             output_file.write(f"{res['Port']:<10} {res['Status']:<10} {res['Exp-Nbr']:<28} {res['Exp-Nbr-Port']:<16} {res['Act-Nbr']:<28} {res['Act-Nbr-Port']:<12} {res['Port-Status']}\n")
         output_file.write("\n\n")
+    if results and not any(results.values()):
+        # Distinguish a complete zero-row run from a truncated publication.
+        output_file.write("# NFA LLDP complete: 0 rows\n")
 
 def main():
     script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -604,16 +623,19 @@ def main():
         managed_devices = list(inventory)
         inventory_data = json.dumps(inventory).encode('utf-8')
         topology_snapshot_path = snapshot_topology(topology_file, input_folder)
-        topology_edges = parse_topology_file(topology_snapshot_path)
+        topology_edges = parse_topology_file(topology_snapshot_path, managed=managed_devices)
         known_device_names = list(managed_devices)
         known_device_names.extend(
             name for edge in topology_edges
             for name in (edge.left_device, edge.right_device)
         )
-        resolver = DeviceNameResolver(known_device_names)
+        endpoints, _ = parse_endpoint_hosts(os.path.join(script_dir, 'devices.yaml'))
+        resolver = observation_resolver(
+            [*known_device_names, *sorted(endpoints)], advertised_names(input_folder),
+            managed=managed_devices)
         (device_neighbors, device_port_status, device_port_attrs,
          _files_in_order) = get_device_neighbors(
-            input_folder, known_device_names
+            input_folder, resolver=resolver
         )
         results = check_connections(
             topology_edges,

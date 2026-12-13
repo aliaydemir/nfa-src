@@ -11,7 +11,6 @@ Copyright (c) 2024 LLDPq Project
 Licensed under MIT License - see LICENSE file for details
 """
 import argparse
-import fnmatch
 import os
 import re
 import json
@@ -23,7 +22,9 @@ from datetime import datetime
 
 try:
     from topology_edges import (
-        DeviceNameResolver,
+        advertised_names,
+        observation_resolver,
+        parse_endpoint_hosts,
         is_eth0,
         disputed_ports,
         endpoint_inventory,
@@ -37,7 +38,9 @@ try:
     )
 except ImportError:  # Source-tree imports used by unit tests.
     from nfa.topology_edges import (
-        DeviceNameResolver,
+        advertised_names,
+        observation_resolver,
+        parse_endpoint_hosts,
         is_eth0,
         disputed_ports,
         endpoint_inventory,
@@ -230,45 +233,6 @@ def parse_assets_file(assets_file_path):
         pass
     return device_info
 
-def parse_endpoint_hosts(devices_yaml_path):
-    """
-    Parse endpoint_hosts from devices.yaml file.
-    Returns exact hostnames and patterns.
-    Patterns are entries containing '*' (e.g., *dgx*, spine-*)
-    
-    devices.yaml format:
-        endpoint_hosts:
-          - exact-hostname
-          - "*dgx*"        # pattern
-          - "prod-cfw*"    # pattern
-    """
-    host_names = set()
-    patterns = []
-    try:
-        with open(devices_yaml_path, 'r') as file:
-            config = yaml.safe_load(file)
-            
-        endpoint_hosts = config.get('endpoint_hosts', [])
-        if not endpoint_hosts:
-            return host_names, patterns
-            
-        for entry in endpoint_hosts:
-            if not entry or not isinstance(entry, str):
-                continue
-            entry = entry.strip()
-            if '*' in entry:
-                # Convert glob pattern to regex (fnmatch escapes other
-                # regex metacharacters so one bad entry cannot abort the run)
-                try:
-                    patterns.append(re.compile(fnmatch.translate(entry), re.IGNORECASE))
-                except re.error as exc:
-                    print(f"Warning: skipping invalid endpoint_hosts pattern '{entry}': {exc}")
-            else:
-                host_names.add(entry)
-    except (FileNotFoundError, yaml.YAMLError):
-        pass
-    return host_names, patterns
-
 def apply_host_patterns(patterns, all_hostnames):
     """
     Apply patterns to a list of hostnames and return matches.
@@ -280,45 +244,6 @@ def apply_host_patterns(patterns, all_hostnames):
                 matched.add(hostname)
                 break
     return matched
-
-def scan_lldp_neighbors(directory):
-    """
-    Discover neighbor hostnames from the aggregate lldp_results.ini only
-    (Exp-Nbr/Act-Nbr columns). This is used to apply patterns before the
-    full LLDP parse. Note: the aggregate omits unmanaged neighbors seen on
-    ports not modeled in topology.dot, so endpoint_hosts patterns cannot
-    match such hosts (exact endpoint_hosts entries are matched elsewhere).
-    
-    Format: Port  Status  Exp-Nbr  Exp-Nbr-Port  Act-Nbr  Act-Nbr-Port  Port-Status
-    We need Act-Nbr (index 4) which is the actual neighbor hostname.
-    """
-    all_neighbors = set()
-    try:
-        main_file = os.path.join(directory, "lldp_results.ini")
-        if os.path.exists(main_file):
-            with open(main_file, 'r') as f:
-                for line in f:
-                    line = line.strip()
-                    # Skip headers, separators, and empty lines
-                    if not line or line.startswith('-') or line.startswith('Port') or line.startswith('=') or line.startswith('Created'):
-                        continue
-                    parts = line.split()
-                    # Format: Port Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status
-                    # Index:  0    1      2       3            4       5            6
-                    if len(parts) >= 5:
-                        # Get Act-Nbr (actual neighbor) at index 4
-                        act_nbr = parts[4]
-                        # Skip if it's not a valid hostname
-                        if act_nbr and act_nbr not in ('None', 'N/A', '-'):
-                            all_neighbors.add(act_nbr)
-                        
-                        # Also get Exp-Nbr (expected neighbor) at index 2
-                        exp_nbr = parts[2]
-                        if exp_nbr and exp_nbr not in ('None', 'N/A', '-'):
-                            all_neighbors.add(exp_nbr)
-    except:
-        pass
-    return all_neighbors
 
 def get_lldp_field(section, field_name, regex_pattern=None):
     if regex_pattern:
@@ -401,7 +326,7 @@ def format_speed(speed_mbps):
     return f"{speed_mbps}Mbps"
 
 def parse_lldp_results(
-        directory, device_info, hosts_only_devices, known_device_names=()):
+        directory, device_info, hosts_only_devices, resolver, defined_links):
     topology_data = {
         "links": [],
         "nodes": []
@@ -415,10 +340,6 @@ def parse_lldp_results(
     # Store port status and speed per device
     all_port_status = {}
     all_port_speed = {}
-
-    known_device_names_for_normalization = set(device_info.keys())
-    known_device_names_for_normalization.update(hosts_only_devices)
-    known_device_names_for_normalization.update(known_device_names)
 
     # Load topology configuration
     topology_config = load_topology_config()
@@ -456,25 +377,15 @@ def parse_lldp_results(
         filename for filename in os.listdir(directory)
         if filename.endswith("_lldp_result.ini")
     ]
-    collected_device_names = [
-        filename[:-len("_lldp_result.ini")] for filename in lldp_filenames
-    ]
-    known_device_names_for_normalization.update(collected_device_names)
-    resolver_names = list(device_info)
-    resolver_names.extend(sorted(hosts_only_devices, key=str.casefold))
-    resolver_names.extend(sorted(known_device_names, key=str.casefold))
-    resolver_names.extend(collected_device_names)
-    resolver = DeviceNameResolver(resolver_names)
     device_node_names = {resolver.key(name): name for name in device_nodes}
 
-    def ensure_discovered_node(raw_name):
+    def ensure_discovered_node(raw_name, *, configured=False):
         nonlocal device_id
         key = resolver.key(raw_name)
         existing = device_node_names.get(key)
         if existing:
             return existing
-        device_name = resolver.canonical(raw_name)
-        known_device_names_for_normalization.add(device_name)
+        device_name = raw_name if configured else resolver.canonical(raw_name)
         layer_sort_preference, dev_icon = categorize_device(device_name, topology_config)
         node_id = device_id
         device_nodes[device_name] = node_id
@@ -503,7 +414,7 @@ def parse_lldp_results(
         return device_name
 
     for host in sorted(hosts_only_devices, key=str.casefold):
-        ensure_discovered_node(host)
+        ensure_discovered_node(host, configured=True)
 
     link_id = 0
     reachable_devices = set()
@@ -519,29 +430,15 @@ def parse_lldp_results(
         if lldp_collection_is_available(filepath):
             reachable_devices.add(device_name)
 
-    # Resolve all advertised identities together before creating LLDP-only
-    # nodes.  A unique short/FQDN pair (X + x.example.test) then shares one
-    # canonical node, while ambiguous FQDN-only first labels stay distinct.
-    advertised_device_names = []
-    for filename in lldp_filenames:
-        filepath = os.path.join(directory, filename)
-        try:
-            with open(filepath, "r", encoding="utf-8", errors="replace") as file:
-                data = file.read()
-        except FileNotFoundError:
+    # Loss of carrier removes the LLDP evidence for a planned endpoint.
+    # Keep that endpoint in full mode while the managed end reports DOWN.
+    for a, port_a, b, port_b in sorted(defined_links):
+        if is_eth0(port_a) or is_eth0(port_b):
             continue
-        for neighbor in iter_lldp_neighbors(
-                data,
-                resolver=resolver,
-                known_device_names=known_device_names_for_normalization):
-            if neighbor.device:
-                advertised_device_names.append(neighbor.device)
-
-    known_device_names_for_normalization.update(advertised_device_names)
-    resolver = DeviceNameResolver(
-        resolver_names + list(device_nodes) + advertised_device_names
-    )
-    device_node_names = {resolver.key(name): name for name in device_nodes}
+        for local, port, peer in ((a, port_a, b), (b, port_b, a)):
+            owner = device_node_names.get(resolver.key(local))
+            if owner in device_info and all_port_status.get(owner, {}).get(port) == "DOWN":
+                ensure_discovered_node(peer)
 
     # Second pass: process LLDP data and create links
     for filename in lldp_filenames:
@@ -561,17 +458,16 @@ def parse_lldp_results(
             local_advertisements = advertised_ports.setdefault(device_name_from_lldp, {})
         for neighbor in iter_lldp_neighbors(
                 data,
-                resolver=resolver,
-                known_device_names=known_device_names_for_normalization):
+                resolver=resolver):
             interface_name = neighbor.local_port
+            if is_eth0(interface_name) or is_eth0(neighbor.remote_port):
+                continue
             # A partial record or a discovery outside the graph is still an advertisement.
             local_advertisements.setdefault(port_key(interface_name), set()).add(
                 (neighbor.device, port_key(neighbor.remote_port)))
             neighbor_device = neighbor.device
             tgt_ifname = neighbor.remote_port
             if not interface_name or not neighbor_device or not tgt_ifname:
-                continue
-            if is_eth0(interface_name) or is_eth0(tgt_ifname):
                 continue
             neighbor_device = ensure_discovered_node(neighbor_device)
 
@@ -617,8 +513,8 @@ def parse_lldp_results(
     return (topology_data, device_nodes, link_id, all_lldp_links_found,
             all_port_status, all_port_speed, advertised_ports)
 
-def parse_topology_dot_file(dot_file_path):
-    return {edge.as_tuple() for edge in parse_topology_file(dot_file_path)}
+def parse_topology_dot_file(dot_file_path, managed=()):
+    return {edge.as_tuple() for edge in parse_topology_file(dot_file_path, managed=managed)}
 
 def generate_topology_file(output_filename, directory, assets_file_path, devices_yaml_path, dot_file_path,
                            inventory=None):
@@ -626,26 +522,29 @@ def generate_topology_file(output_filename, directory, assets_file_path, devices
         inventory = managed_addresses(devices_yaml_path)
     device_info = inventory_details(parse_assets_file(assets_file_path), inventory)
     host_names, host_patterns = parse_endpoint_hosts(devices_yaml_path)
-    defined_links = parse_topology_dot_file(dot_file_path)
+    defined_links = parse_topology_dot_file(dot_file_path, managed=device_info)
     topology_device_names = {
         name for link in defined_links for name in (link[0], link[2])
     }
 
+    raw_names = advertised_names(directory)
+    resolver = observation_resolver(
+        [*device_info, *sorted(host_names), *sorted(topology_device_names)], raw_names,
+        managed=device_info)
     # Explicit endpoints survive even when no cable is currently visible.
-    discovered = apply_host_patterns(host_patterns, scan_lldp_neighbors(directory)) if host_patterns else set()
+    # The aggregate intentionally omits unplanned external neighbors.
+    # Include raw names and the plan so a planned endpoint survives LLDP loss.
+    discovered = apply_host_patterns(host_patterns, raw_names | topology_device_names)
     explicit_hosts, hosts_only_devices = endpoint_inventory(
-        device_info, host_names, discovered, topology_device_names)
+        device_info, host_names, discovered, topology_device_names, resolver)
 
     # Parse LLDP to discover all devices (now includes pattern-matched hosts)
     (topology_data, device_nodes, current_link_id, all_lldp_links_found,
      all_port_status, all_port_speed, advertised_ports) = parse_lldp_results(
-        directory, device_info, hosts_only_devices, topology_device_names
+        directory, device_info, hosts_only_devices, resolver, defined_links
     )
 
     # Hostname matching is case-insensitive (DNS-style); interface names stay exact
-    resolver = DeviceNameResolver(
-        list(device_nodes) + list(topology_device_names)
-    )
     def _link_key(s_dev, s_if, t_dev, t_if):
         return (resolver.key(s_dev), port_key(s_if), resolver.key(t_dev), port_key(t_if))
     defined_links_lc = {_link_key(*dl) for dl in defined_links}

@@ -197,3 +197,26 @@ test('the page has what the functions switch, in the order it is read', () => {
     // Both statuses of a running update are chosen by where it runs.
     assert.equal(html.split("setStatus('update-status', updateProgressText(), 'info');").length, 3);
 });
+
+test('a committed native update with a failed web health check stays visible after reopening', async () => {
+    const source = cut('async function pollUpdateLog(', '/* ---- Schedules');
+    for (const action of ['pollUpdateLog()', 'showUpdateLog()']) {
+        const statuses = [], marks = [];
+        const context = vm.createContext({
+            updatePollEpoch: 1, updatePollTimer: null, updateJobId: 'job1', updateActive: true,
+            document: { getElementById: () => ({ scrollHeight: 1, scrollTop: 0, clientHeight: 1 }) },
+            setUpdateButtons() {}, clearUpdatePolling() {},
+            setStatus: (id, message, state) => statuses.push([id, message, state]),
+            markDone: (name, done) => marks.push([name, done]),
+            fetchUpdateLog: async () => ({
+                success: true, done: true, ok: false, job_id: 'job1', web_unhealthy: true,
+                exit_code: 69, log: 'NFA files installed. The authentication API is unavailable.',
+            }),
+        });
+        await vm.runInContext(source + '\n' + action, context);
+        assert.equal(statuses.length, 1);
+        assert.match(statuses[0][1], /authentication API/);
+        assert.equal(statuses[0][2], 'err');
+        assert.deepEqual(marks, [['update', false]]);
+    }
+});

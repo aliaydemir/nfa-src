@@ -135,6 +135,33 @@ class BgpFlapDetectionTests(unittest.TestCase):
             alerts = check_alerts.NFAAlerts(site)
             self.assertEqual(alerts.get_device_bgp_status("tor-a"), "critical")
 
+    def test_text_only_and_baseline_only_do_not_confirm_counter_recovery(self):
+        site = Path(self.tmp.name)
+        (site / "notifications.yaml").write_text(
+            "notifications: {enabled: true, slack: {enabled: true}}\n")
+        a = BGPAnalyzer(str(site / "monitor-results"))
+        start = int(time.time())
+        def poll(minute, drops=None, messages=None):
+            with mock.patch("time.time", return_value=start + minute * 60):
+                doc = None if drops is None else summary_json(
+                    dropped=drops, established=drops+1, msg_rcvd=messages)
+                a.update_bgp_stats("leaf", ESTABLISHED_SUMMARY, bgp_json_data=doc)
+                a.save_bgp_history()
+                checker = check_alerts.NFAAlerts(site)
+                return (checker.get_device_bgp_flap_counts("leaf"),
+                        checker.get_device_bgp_update_storms("leaf"))
+
+        self.assertEqual(poll(0, 0, 100), (None, None))
+        self.assertTrue(poll(10, 3, 5000)[0])
+        poll(20, 3, 5010)
+        self.assertTrue(poll(30, 3, 25000)[1])
+        self.assertEqual(poll(80), (None, {"default/swp1": 1998.0}))
+        self.assertEqual(poll(100), (None, None))
+        self.assertEqual(poll(110, 3), ({}, None))
+        self.assertEqual(poll(120, 3, 25100), ({}, None))
+        self.assertEqual(poll(130, 3, 25110), ({}, None))
+        self.assertEqual(poll(140, 3, 25120), ({}, {}))
+
     def test_counter_delta_records_flap_event_and_anomaly(self):
         self.analyzer.update_bgp_stats(
             "tor-a", ESTABLISHED_SUMMARY,

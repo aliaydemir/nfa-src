@@ -966,7 +966,8 @@ class BGPAnalyzer:
                         item.get("vrf"), str(item.get("neighbor_name") or ""), item.get("interface"))))
         return len(pending)
 
-    def update_bgp_flap_stats(self, hostname, bgp_json_data, now=None, reset_reasons=None):
+    def update_bgp_flap_stats(self, hostname, bgp_json_data, now=None, reset_reasons=None,
+                              comparisons=None):
         """Detect session flaps for one CURRENT host from the JSON summary.
 
         Counter path: delta of monotonic connectionsDropped against the
@@ -1031,7 +1032,9 @@ class BGPAnalyzer:
                             record["established"] is not None
                             and record["established"] < previous_established
                         )
-                        if not counter_reset and delta > 0:
+                        if not counter_reset:
+                            if comparisons is not None:
+                                comparisons["flaps"].add(key)
                             flaps = delta
                 # else: counters appeared for the first time; baseline only.
             elif not skip_events and "dropped" not in baseline:
@@ -1045,11 +1048,12 @@ class BGPAnalyzer:
                     and was_established
                     and record["uptime_seconds"] is not None
                     and elapsed > self.FLAP_UPTIME_SKEW_SECONDS
-                    and record["uptime_seconds"]
-                    < elapsed - self.FLAP_UPTIME_SKEW_SECONDS
                 ):
-                    flaps = 1
-                    estimated = True
+                    if comparisons is not None:
+                        comparisons["flaps"].add(key)
+                    if record["uptime_seconds"] < elapsed - self.FLAP_UPTIME_SKEW_SECONDS:
+                        flaps = 1
+                        estimated = True
             # else: counters vanished against a counter baseline; re-baseline.
 
             if flaps > 0:
@@ -1122,6 +1126,8 @@ class BGPAnalyzer:
                         round(rate, 1)
                     # The first rate measured only sets the quiet rate: there
                     # is nothing of the session's own to hold it against yet.
+                    if quiet is not None and comparisons is not None:
+                        comparisons["storms"].add(key)
                     quiet = rate if quiet is None else min(quiet, rate)
                     excess = rate - quiet
                     storm_severity = self.storm_severity(excess)
@@ -1235,8 +1241,9 @@ class BGPAnalyzer:
 
         # Session-flap detection from the same-generation JSON summary.
         # None (old raw file / JSON-only failure) leaves baselines untouched.
+        comparisons = {"flaps": set(), "storms": set()}
         cycle_flap_count = self.update_bgp_flap_stats(
-            hostname, bgp_json_data, now=current_time,
+            hostname, bgp_json_data, now=current_time, comparisons=comparisons,
             reset_reasons={
                 key: detail["last_reset"] for key, detail in neighbor_details.items()
                 if detail.get("last_reset")
@@ -1358,7 +1365,14 @@ class BGPAnalyzer:
             and self.established_neighbor_issues(neighbor) == ["session_flaps"]
             for neighbor, health in zip(neighbors, neighbor_health)
         )
+        # Text status can be current while the independent JSON request
+        # failed or only established new baselines. Recovery needs a real
+        # comparison for each session, separately for drops and message rate.
+        sessions = {self.flap_peer_key(n.vrf, n.neighbor_name, n.interface)
+                    for n in neighbors}
         self.current_bgp_stats[hostname] = {
+            "flaps_compared": bool(sessions) and sessions <= comparisons["flaps"],
+            "storms_compared": bool(sessions) and sessions <= comparisons["storms"],
             "flap_only_warnings": flap_only_warnings,
             "neighbors": neighbor_dicts,
             "total_neighbors": len(neighbors),

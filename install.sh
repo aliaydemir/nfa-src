@@ -7364,8 +7364,12 @@ echo "  - Verifying the web API responds..."
 _api_port=$(grep -ohm1 '^[[:space:]]*listen[[:space:]]\+[0-9]\+' \
     /etc/nginx/sites-enabled/nfa 2>/dev/null | grep -o '[0-9]\+' || true)
 _api_port=${_api_port:-80}
-_api_status=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 \
-    "http://127.0.0.1:${_api_port}/auth-api?action=check" 2>/dev/null || echo "000")
+for _api_attempt in 1 2 3; do
+    _api_status=$(curl -sS --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 5 \
+        "http://127.0.0.1:${_api_port}/auth-api?action=check" 2>/dev/null) || _api_status=000
+    if [[ "$_api_status" == 200 || "$_api_attempt" == 3 ]]; then break; fi
+    sleep 1
+done
 if [[ "$_api_status" == "200" ]]; then
     echo "    Authentication API responded on port $_api_port"
 else
@@ -7378,7 +7382,9 @@ fi
 # ============================================================================
 echo ""
 echo "=================================="
-if [[ "$INSTALL_MODE" == "update" ]]; then
+if [[ -n "$_api_warning" ]]; then
+    echo "NFA files installed. The authentication API is unavailable."
+elif [[ "$INSTALL_MODE" == "update" ]]; then
     echo "NFA Update Complete!"
 else
     echo "NFA Installation Complete!"
@@ -7418,5 +7424,11 @@ if [[ -n "$BACKUP_DIR" ]] && [[ -d "$BACKUP_DIR" ]]; then
 fi
 
 echo ""
+# The files already committed. Distinguish this health failure from an
+# installation rollback and return EX_UNAVAILABLE to detached runners.
+if [[ -n "$_api_warning" ]]; then
+    echo "Web service check failed (HTTP $_api_status). See the checks above."
+    exit 69
+fi
 echo "NFA $(if [[ "$INSTALL_MODE" == "update" ]]; then echo "update"; else echo "installation"; fi) completed successfully!"
 echo ""

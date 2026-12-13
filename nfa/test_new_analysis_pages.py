@@ -305,7 +305,7 @@ class FabricCheckAnalyzerTests(unittest.TestCase):
 
     NOW = 3_000_000_000
 
-    def _run(self, tmp, sidecar_payload, config_lines="", sidecar_age=60):
+    def _run(self, tmp, sidecar_payload, config_lines="", sidecar_age=60, managed=None):
         sidecar_path = Path(tmp) / "lldp_neighbors.json"
         sidecar_path.write_text(json.dumps(sidecar_payload))
         os.utime(sidecar_path, (self.NOW - sidecar_age,) * 2)
@@ -318,12 +318,58 @@ class FabricCheckAnalyzerTests(unittest.TestCase):
             os.path.join(tmp, "monitor-results"),
             sidecar_path=str(sidecar_path), configs_dir=str(configs),
             now=self.NOW)
-        analyzer.managed_devices = ["Leaf1", "Spine1", "Spine2"]
+        analyzer.managed_devices = managed if managed is not None else ["Leaf1", "Spine1", "Spine2"]
         analyzer.analyze()
         analyzer.export_html(
             os.path.join(tmp, "monitor-results",
                          "fabric-check-analysis.html"))
         return analyzer
+
+    def test_legacy_short_references_match_only_unique_managed_port_owners(self):
+        data = json.loads(json.dumps(self.SIDECAR))
+        for key in ("ports", "neighbors"):
+            data[key] = {name + ".east": ports for name, ports in data[key].items()}
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self._run(tmp, data, managed=list(data["ports"]))
+            self.assertEqual((result.links_checked, result.links_mtu_compared), (2, 2))
+            self.assertEqual(result.summary_counts()["mtu_mismatches"], 1)
+
+    def test_reciprocal_pair_wins_and_disputed_or_ambiguous_ports_are_skipped(self):
+        ports = {n: {"p": {"mtu": 1500 if n == "a" else 9216}} for n in "abc"}
+        for peers, blocked, count, conflicts in [
+            ({"a": "b", "b": "c", "c": "b"}, {}, 1, 1),
+            ({"a": "b", "c": "b"}, {}, 0, 2),
+            ({"a": "b"}, {"b": {"p": []}}, 0, 1),
+            ({"a": "b"}, {}, 1, 0),
+        ]:
+            with tempfile.TemporaryDirectory() as tmp, self.subTest(peers=peers, blocked=blocked):
+                data = {"ports": ports, "ambiguous_neighbors": blocked, "neighbors": {
+                    n: {"p": {"device": r, "port": "p"}} for n, r in peers.items()}}
+                result = self._run(tmp, data, managed=list(ports))
+                self.assertEqual((result.links_checked, result.links_conflicting), (count, conflicts))
+                self.assertEqual(result.summary_counts()["mtu_mismatches"], int(not conflicts))
+                self.assertEqual(result.collection_status(), "partial" if conflicts else "current")
+
+    def test_foreign_qualified_advertisement_does_not_alias_a_short_collector(self):
+        data = {"ports": {"a": {"p": {"mtu": 1500}}, "b": {"p": {"mtu": 9216}}},
+                "neighbors": {"a": {"p": {"device": "b.west.example", "port": "p"}},
+                              "b": {"p": {"device": "a", "port": "p"}}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self._run(tmp, data, managed=["a", "b"])
+            self.assertEqual(result.links_checked, 0)
+            self.assertEqual(result.collection_status(), "partial")
+            data["ambiguous_neighbors"] = {"a": {"p": []}, "b": {"p": []}}
+            data["neighbors"] = {}
+            result = self._run(tmp, data, managed=["a", "b"])
+            self.assertEqual(result.ports_ambiguous, 2)
+            self.assertEqual(result.collection_status(), "partial")
+
+    def test_removed_device_does_not_contribute_a_comparison_in_either_direction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self._run(tmp, self.SIDECAR, managed=["Leaf1"])
+            self.assertEqual(result.devices_covered, {"Leaf1"})
+            self.assertEqual(result.links_checked, 0)
+            self.assertFalse(result.findings)
 
     def test_detects_all_three_check_types(self):
         with tempfile.TemporaryDirectory() as tmp:

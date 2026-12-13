@@ -831,6 +831,9 @@ def evaluate_sys_watchdog_sample(previous, sample, sample_ts):
     events = []
     rebooted = False
 
+    # wall_ts remains the uptime baseline for reboot detection. An absent
+    # measurement must not masquerade as an event-free poll of both fields.
+    state["sample_ts"] = int(sample_ts)
     uptime_now = sample.get("uptime_seconds")
     if isinstance(uptime_now, (int, float)) and not isinstance(uptime_now, bool):
         prev_wall_ts = None
@@ -852,7 +855,8 @@ def evaluate_sys_watchdog_sample(previous, sample, sample_ts):
         state["wall_ts"] = int(sample_ts)
 
     services_now = sample.get("services")
-    if isinstance(services_now, dict):
+    if isinstance(services_now, dict) and services_now:
+        state["services_ts"] = int(sample_ts)
         baseline = previous.get("services") if previous is not None else None
         if isinstance(baseline, dict) and not rebooted:
             for unit, count in sorted(services_now.items()):

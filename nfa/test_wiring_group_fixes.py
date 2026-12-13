@@ -113,6 +113,56 @@ class NeighborSelectionTests(unittest.TestCase):
         self.validator = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.validator)
 
+    def test_empty_report_requires_the_completion_marker_and_a_table(self):
+        from io import StringIO
+        from lldp_report import LLDPReportError, parse_lldp_report
+        out = StringIO()
+        self.validator.write_results_report(out, {"a": []}, "2026-12-14 00-10-00")
+        report = out.getvalue()
+        self.assertEqual(parse_lldp_report(report).rows, ())
+        for broken in (report.split("#")[0], report.split("=")[0] + "# NFA LLDP complete: 0 rows",
+                       report + "swp1 Pass b p b p UP"):
+            with self.assertRaises(LLDPReportError):
+                parse_lldp_report(broken)
+
+    def test_ambiguous_both_directions_have_details_but_no_invented_peer(self):
+        from io import StringIO
+        from lldp_report import parse_lldp_report
+        v = self.validator
+        data = {"a": [{"interface": "swp1", "sys_name": name, "port_id": "p"}
+                      for name in ["b", "c"]],
+                "b": [{"interface": "p", "sys_name": "a", "port_id": "swp1"}]}
+        rows = v.check_connections([v.TopologyEdge("a", "swp1", "b", "p")], data, {})
+        out = StringIO()
+        v.write_results_report(out, rows, "2026-12-14 00-10-00")
+        report = parse_lldp_report(out.getvalue())
+        self.assertEqual(report.counts.warnings, 2)
+        for row, side in zip(report.rows, ["local", "remote"]):
+            self.assertEqual((row.actual_device, row.actual_port), ("None", "None"))
+            self.assertEqual(row.ambiguity, f"Ambiguous LLDP neighbors on {side} port: b:p, c:p")
+
+    def test_planned_self_cable_checks_both_ends(self):
+        v = self.validator
+        edge = v.TopologyEdge("a", "swp1", "a", "swp2")
+        for status in ("UP", "DOWN"):
+            raw = [{"interface": port, "sys_name": "a", "port_id": other}
+                   for port, other in (("swp1", "swp2"), ("swp2", "swp1"))]
+            rows = v.check_connections([edge], {"a": raw if status == "UP" else []},
+                                       {"a": {"swp1": status, "swp2": status}})
+            self.assertEqual([r["Port"] for r in rows["a"]], ["swp1", "swp2"])
+            self.assertEqual([r["Status"] for r in rows["a"]], ["Pass" if status == "UP" else "Fail"] * 2)
+
+    def test_short_and_qualified_inventory_entries_keep_their_own_ports(self):
+        v = self.validator
+        for qualified in ("a.east.example", "a.local"):
+            data = {"a": [{"interface": "swp1", "sys_name": "b", "port_id": "swp1"}],
+                    qualified: [], "b": [{"interface": "swp1", "sys_name": "a", "port_id": "swp1"}]}
+            edge = v.TopologyEdge("a", "swp1", "b", "swp1")
+            rows = v.check_connections([edge], data, {}, managed_devices=list(data))
+            self.assertEqual(rows["a"][0]["Status"], "Pass")
+            self.assertFalse(rows.get(qualified))
+            self.assertEqual(rows["b"][0]["Status"], "Pass")
+
     def test_multiple_peers_on_one_port_cannot_pass_or_choose_an_arbitrary_peer(self):
         v = self.validator
         resolver = v.DeviceNameResolver(["a", "b"])

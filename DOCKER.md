@@ -1901,8 +1901,8 @@ sudo docker image rm "nfa:pre-migration-$stamp"
 
 ## Building and checking an image
 
-Build the archive from the root of a reviewed source checkout, on a machine
-with Docker:
+Build the archive from the root of a reviewed source checkout on a machine
+with Docker and Python 3 installed.
 
 ```bash
 ./docker/docker-build.sh
@@ -1926,6 +1926,14 @@ file in place between builds. The operating system releases the lock when
 its holders exit. When switching from a checkout that keeps the lock beside
 the archive, let its builds finish and update any automation that locks the
 archive to use the new path before starting another build.
+
+A second lock coordinates builders using the same Docker daemon from different
+accounts on one machine. It uses a read-only file in `/tmp` named from a hash
+of the daemon ID. Leave it in place during builds. Independent clients on
+other machines may also move the tags. The script checks both saved tags,
+the architecture, the version and the Git revision inside the exported
+archive before replacing the previous pair. If that check fails, wait for
+other builds to finish and rerun the build.
 
 Before an image is released, check it once on a Cumulus switch. The check
 needs the switch's TCP/80 and the console port, so no NFA container may be

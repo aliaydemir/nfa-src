@@ -162,6 +162,25 @@ echo "$n" > {shlex.quote(str(count))}
             while not up.exists() and time.monotonic() < deadline:
                 time.sleep(.05)
             self.assertTrue(up.exists(), 'async restoration stopped with its controller')
+
+            # The remote command creates 'up' just before it exits. Its Ansible
+            # wrapper still needs to atomically rename the final job result
+            # into the async directory, which cleanup must not race.
+            job_dir = Path(environment['ANSIBLE_ASYNC_DIR'])
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                for job in job_dir.glob('j*'):
+                    if job.name.endswith('.tmp'):
+                        continue
+                    try:
+                        result = json.loads(job.read_text())
+                    except (FileNotFoundError, json.JSONDecodeError):
+                        continue
+                    if 'rc' in result:
+                        self.assertEqual(result['rc'], 0, result)
+                        return
+                time.sleep(.02)
+            self.fail('Ansible did not publish the final async result')
         finally:
             if process.poll() is None:
                 process.kill()

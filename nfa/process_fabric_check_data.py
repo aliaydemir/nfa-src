@@ -38,8 +38,10 @@ import time
 import export_artifacts
 
 try:
+    from topology_edges import DeviceNameResolver, disputed_ports, is_eth0
     from parse_devices import get_all_devices, load_devices_yaml
 except ImportError:  # Source-tree imports used by unit tests.
+    from nfa.topology_edges import DeviceNameResolver, disputed_ports, is_eth0
     from nfa.parse_devices import get_all_devices, load_devices_yaml
 
 RESULT_DIR = "monitor-results"
@@ -205,6 +207,30 @@ def _comparable_fec(value):
     return "off" if token == "none" else token
 
 
+def _neighbor_claims(neighbors, ambiguous, resolver):
+    """Index port claims before checking either direction of a physical cable."""
+    advertised = {}
+    reverse = {}
+    blocked = set()
+    for device, ports in neighbors.items():
+        if not isinstance(ports, dict):
+            continue
+        for port, peer in ports.items():
+            if not isinstance(peer, dict):
+                continue
+            remote = str(peer.get("device") or "")
+            other = str(peer.get("port") or "")
+            if not remote or not other or is_eth0(port) or is_eth0(other):
+                continue
+            advertised.setdefault(device, {})[port] = [(remote, other)]
+            reverse[(resolver.key(device), port)] = (resolver.key(remote), other)
+    if isinstance(ambiguous, dict):
+        for device, ports in ambiguous.items():
+            if isinstance(ports, dict):
+                blocked.update((resolver.key(device), port) for port in ports)
+    return reverse, blocked | disputed_ports(advertised, resolver)
+
+
 class FabricCheckAnalyzer:
     def __init__(self, result_dir=RESULT_DIR, sidecar_path=None,
                  configs_dir=None, now=None):
@@ -218,6 +244,8 @@ class FabricCheckAnalyzer:
         self.managed_devices = load_managed_devices(script_dir)
         self.findings = []
         self.links_checked = 0
+        self.links_conflicting = 0
+        self.ports_ambiguous = 0
         self.links_mtu_compared = 0
         self.links_speed_compared = 0
         self.links_fec_compared = 0
@@ -261,9 +289,12 @@ class FabricCheckAnalyzer:
         self.sidecar_state = "ok"
 
         managed_fold = {name.casefold(): name for name in self.managed_devices}
-        device_key = {}
-        for device in ports_map:
-            device_key[str(device).casefold()] = device
+        # Legacy sidecars can refer to a fully qualified port owner by its
+        # short name. Resolve only unique aliases, never a different site.
+        resolver = DeviceNameResolver(self.managed_devices, managed=self.managed_devices,
+                                      allow_unlisted_fqdn=False)
+        device_key = {resolver.key(name): name for name in ports_map
+                      if name.casefold() in managed_fold}
 
         for device, ports in ports_map.items():
             if not isinstance(ports, dict):
@@ -285,8 +316,16 @@ class FabricCheckAnalyzer:
         # ------------------------------------------------------------------
         # Link-level checks (both ends managed, attributes from ports map)
         # ------------------------------------------------------------------
+        current_neighbors = {name: ports for name, ports in neighbors.items()
+                             if name in self.devices_covered}
+        ambiguous = sidecar.get("ambiguous_neighbors")
+        ambiguous = {dev: ports for dev, ports in ambiguous.items()
+                     if dev in self.devices_covered and isinstance(ports, dict)
+                     } if isinstance(ambiguous, dict) else {}
+        self.ports_ambiguous = sum(len(ports) for ports in ambiguous.values())
+        claims, blocked = _neighbor_claims(current_neighbors, ambiguous, resolver)
         seen_links = set()
-        for device, port_neighbors in sorted(neighbors.items(),
+        for device, port_neighbors in sorted(current_neighbors.items(),
                                              key=lambda kv: str(kv[0]).casefold()):
             if not isinstance(port_neighbors, dict):
                 continue
@@ -297,18 +336,27 @@ class FabricCheckAnalyzer:
                     continue
                 remote_name = str(neighbor.get("device") or "")
                 remote_port = str(neighbor.get("port") or "")
-                if not remote_name or not remote_port:
+                if (not remote_name or not remote_port or is_eth0(port)
+                        or is_eth0(remote_port)):
                     continue
-                remote_device = device_key.get(remote_name.casefold())
+                remote_device = device_key.get(resolver.key(remote_name))
                 if remote_device is None:
                     continue    # unmanaged / uncollected neighbor: no attrs
                 link_key = tuple(sorted((
                     (str(device).casefold(), port),
-                    (remote_name.casefold(), remote_port),
+                    (remote_device.casefold(), remote_port),
                 )))
                 if link_key in seen_links:
                     continue
                 seen_links.add(link_key)
+                source = (resolver.key(device), port)
+                target = (resolver.key(remote_device), remote_port)
+                # An absent return observation can still be a one-way link.
+                # A conflicting one must never manufacture a mismatch.
+                if (source in blocked or target in blocked
+                        or claims.get(target, source) != source):
+                    self.links_conflicting += 1
+                    continue
                 local_attrs = local_ports.get(port)
                 remote_ports = ports_map.get(remote_device)
                 remote_attrs = remote_ports.get(remote_port) \
@@ -433,7 +481,7 @@ class FabricCheckAnalyzer:
             return "unavailable"
         if not self.devices_covered:
             return "unavailable"
-        if self.wiring_data_stale():
+        if self.links_conflicting or self.ports_ambiguous or self.wiring_data_stale():
             # Old inputs are not a current view of every device.
             return "partial"
         missing = {name.casefold() for name in self.managed_devices} - \
@@ -450,6 +498,8 @@ class FabricCheckAnalyzer:
             "devices_expected": len(self.managed_devices),
             "devices_covered": len(self.devices_covered),
             "links_checked": self.links_checked,
+            "links_conflicting": self.links_conflicting,
+            "ports_ambiguous": self.ports_ambiguous,
             "links_mtu_compared": self.links_mtu_compared,
             "links_speed_compared": self.links_speed_compared,
             "links_fec_compared": self.links_fec_compared,
@@ -564,6 +614,12 @@ class FabricCheckAnalyzer:
                     "<span class='banner-detail'>[%s]</span></div>"
                 ) % (counts["devices_covered"], counts["devices_expected"],
                      html.escape(shown))
+        if self.links_conflicting or self.ports_ambiguous:
+            coverage_banner += (
+                "<div class='coverage-banner'>Excluded from link checks: %d "
+                "conflicting links and %d ports with ambiguous LLDP neighbors. "
+                "Review Wiring.</div>"
+            ) % (self.links_conflicting, self.ports_ambiguous)
         coverage_banner = stale_banner + coverage_banner
 
         def check_card(bad_class, mismatches, compared, label, action):

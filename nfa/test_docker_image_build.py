@@ -15,12 +15,16 @@ from pathlib import Path
 import fcntl
 import gzip
 import hashlib
+import io
+import json
 import os
 import re
 import select
 import shutil
 import subprocess
+import tarfile
 import tempfile
+import time
 import unittest
 
 
@@ -31,7 +35,26 @@ DOCKER_DOC = (ROOT / 'DOCKER.md').read_text()
 
 UPLOAD_HINT = re.search(r'(?ms)^if \[ -n "\$\{CHECKSUM_FILE\}" \]; then\n'
                         r'[^\n]*"Upload: .*?^fi\n', BUILD_SCRIPT)
-ARCHIVE = b'not really a docker image\n' * 64
+COMMIT = 'a' * 40
+
+
+def image(revision=COMMIT, arch='amd64', version='0.1.0'):
+    output = io.BytesIO()
+    config = {'architecture': arch, 'os': 'linux', 'config': {'Labels': {
+        'version': version, 'org.opencontainers.image.revision': revision,
+    }}}
+    manifest = [{'RepoTags': ['nfa:latest', 'nfa:' + version], 'Config': 'config.json',
+                 'Layers': ['layer.tar']}]
+    with tarfile.open(fileobj=output, mode='w') as archive:
+        for path, data in [('manifest.json', manifest), ('config.json', config), ('layer.tar', 'test')]:
+            buf = json.dumps(data).encode()
+            item = tarfile.TarInfo(path)
+            item.size = len(buf)
+            archive.addfile(item, io.BytesIO(buf))
+    return output.getvalue()
+
+
+ARCHIVE = image()
 LOCK_STEP = BUILD_SCRIPT[BUILD_SCRIPT.index('archive_name='):BUILD_SCRIPT.index('echo -e "${YELLOW}[1/3]')]
 EXPORT_STEP = LOCK_STEP + BUILD_SCRIPT[BUILD_SCRIPT.index('stage_dir=$(mktemp'):BUILD_SCRIPT.index('exec 9>&-') + len('exec 9>&-')]
 
@@ -46,11 +69,29 @@ class ArchivePublicationTests(unittest.TestCase):
         self.state = self.root / '.local/state/nfa-build-docker'
         self.bin = self.root / 'bin'
         self.bin.mkdir()
-        for name in ('mktemp', 'rm', 'chmod', 'du', 'awk', 'gzip', 'ln', 'mv', 'mkdir'):
+        self.script_dir = self.root / 'src/docker'
+        self.script_dir.mkdir(parents=True)
+        self.script = self.script_dir / 'docker-build.sh'
+        self.script.write_text(BUILD_SCRIPT)
+        (self.script_dir.parent / 'VERSION').write_text('0.1.0')
+        guard = (ROOT / 'docker/build-guard.py').read_text()
+        (self.script_dir / 'build-guard.py').write_text(
+            guard.replace('Path("/tmp")', 'Path(' + repr(str(self.root)) + ')'))
+        self.tool('uname', '#!/bin/sh\necho x86_64\n')
+        self.tool('git', '#!/bin/sh\necho "${COMMIT:-' + COMMIT + '}"\n')
+        for name in ('mktemp', 'rm', 'chmod', 'du', 'awk', 'gzip', 'ln', 'mv', 'mkdir',
+                     'python3', 'bash', 'tail'):
             (self.bin / name).symlink_to(shutil.which(name))
         lock_tool = 'flock' if shutil.which('flock') else 'perl'
         (self.bin / lock_tool).symlink_to(shutil.which(lock_tool))
-        self.tool('sudo', '#!/bin/sh\nprintf "%s\\n" "$*" > "$SAVE_ARGS"\ncat "$IMAGE_BYTES"\nexit "$SAVE_RC"\n')
+        self.tool('sudo', '''#!/bin/sh
+case "$2" in
+    info) echo TEST ;;
+    build|images) exit 0 ;;
+    save) echo "$*" > "$SAVE_ARGS"; cat "$IMAGE_BYTES"; exit "$SAVE_RC" ;;
+    *) exit 98 ;;
+esac
+''')
         (self.bin / 'cat').symlink_to(shutil.which('cat'))
         self.input = self.root / 'input'
         self.input.write_bytes(ARCHIVE)
@@ -69,6 +110,7 @@ class ArchivePublicationTests(unittest.TestCase):
             'set -euo pipefail\nGREEN= YELLOW= NC= IMAGE_NAME=nfa IMAGE_TAG=latest VERSION=0.1.0\n' + EXPORT_STEP],
             env=dict(os.environ, PATH=str(self.bin), HOME=str(self.root),
                      XDG_STATE_HOME=str(self.root / 'custom-state'), OUTPUT_FILE=str(archive or self.archive),
+                     ARCH_LABEL='amd64', GIT_COMMIT=COMMIT, SCRIPT_DIR=str(self.script_dir),
                      IMAGE_BYTES=str(self.input), SAVE_ARGS=str(self.root / 'args'), SAVE_RC=str(save_rc)),
             capture_output=True, text=True, timeout=20)
 
@@ -91,18 +133,19 @@ class ArchivePublicationTests(unittest.TestCase):
         self.tool('docker', '''#!/bin/sh
 echo "$1" >> "$HOME/docker-commands"
 case "$1" in
+    info) echo TEST ;;
     build|images) exit 0 ;;
     save) cat "$IMAGE_BYTES" ;;
     *) exit 99 ;;
 esac
 ''')
-        result = subprocess.run([shutil.which('bash'), str(ROOT / 'docker/docker-build.sh')],
+        result = subprocess.run([shutil.which('bash'), str(self.script)],
             env=dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ['PATH'],
                      HOME=str(self.root), IMAGE_BYTES=str(self.input)),
             capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.root / 'docker-commands').read_text().splitlines(),
-                         ['build', 'images', 'save'])
+                         ['info', 'build', 'images', 'save'])
 
     def test_tag_mutation_and_save_are_both_locked(self):
         self.tool('sudo', '#!/bin/sh\nexec "$@"\n')
@@ -117,13 +160,101 @@ with lock.open("a") as probe:
         pass
     else:
         sys.exit("Unlocked docker " + sys.argv[1])
+if sys.argv[1] == "info":
+    print("TEST")
 if sys.argv[1] == "save":
-    print("image")
+    sys.stdout.buffer.write((pathlib.Path.home() / "input").read_bytes())
 ''')
-        result = subprocess.run([shutil.which('bash'), str(ROOT / 'docker/docker-build.sh')],
+        result = subprocess.run([shutil.which('bash'), str(self.script)],
             env=dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ['PATH'],
                      HOME=str(self.root)), capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_shared_daemon_tags_stay_with_the_build_across_home_directories(self):
+        self.tool('sudo', '#!/bin/sh\nexec "$@"\n')
+        self.tool('docker', '''#!/bin/sh
+set -eu
+case "$1" in
+    info) touch "$DAEMON/$USER_KEY-info"; echo TEST ;;
+    build) cp "$IMAGE_BYTES" "$DAEMON/shared-tags"; touch "$DAEMON/$USER_KEY-built" ;;
+    images)
+        if [ "$USER_KEY" = a ]; then
+            touch "$DAEMON/ready"
+            for i in $(seq 1 120); do
+                if [ -e "$DAEMON/release" ]; then exit 0; fi
+                sleep 0.05
+            done
+            exit 90
+        fi ;;
+    save) cat "$DAEMON/shared-tags" ;;
+    *) exit 99 ;;
+esac
+''')
+
+        def launch(key):
+            home = self.root / key
+            home.mkdir()
+            raw = home / 'image'
+            raw.write_bytes(image(key * 40))
+            return subprocess.Popen(
+                [shutil.which('bash'), str(self.script)],
+                env=dict(os.environ, HOME=str(home), USER_KEY=key, DAEMON=str(self.root),
+                         IMAGE_BYTES=str(raw), COMMIT=key * 40,
+                         PATH=str(self.bin) + os.pathsep + os.environ['PATH']),
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+
+        def wait_for(name):
+            for _ in range(150):
+                if (self.root / name).exists():
+                    return
+                time.sleep(0.02)
+            self.fail('Missing ' + name)
+
+        with launch('a') as first:
+            wait_for('ready')
+            with launch('b') as second:
+                try:
+                    wait_for('b-info')
+                    time.sleep(0.12)
+                    self.assertFalse((self.root / 'b-built').exists())
+                finally:
+                    (self.root / 'release').touch()
+                for key, proc in [('a', first), ('b', second)]:
+                    output, error = proc.communicate(timeout=15)
+                    self.assertEqual(proc.returncode, 0, error)
+                    self.assertIn(key * 40, output)
+                    path = self.root / key / self.archive.name
+                    self.assertEqual(gzip.decompress(path.read_bytes()), image(key * 40))
+                    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                    self.assertEqual(path.with_name(path.name + '.sha256').read_text(),
+                                     f'{digest}  {path.name}\n')
+        lock, = self.root.glob('.nfa-docker-tags-*.lock')
+        self.assertEqual(lock.stat().st_mode & 0o777, 0o444)
+
+    def test_foreign_docker_export_cannot_replace_either_file(self):
+        self.checksum_tool()
+        self.archive.write_bytes(b'old')
+        self.checksum.write_bytes(b'old digest')
+        for raw, reason in [(image('b' * 40), 'does not match'),
+                            (image(arch='arm64'), 'does not match'),
+                            (image(version='0.0.9'), 'Unexpected NFA tags')]:
+            self.input.write_bytes(raw)
+            result = self.run_export()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(reason, result.stderr)
+            self.assertEqual(self.archive.read_bytes(), b'old')
+            self.assertEqual(self.checksum.read_bytes(), b'old digest')
+
+    def test_daemon_lock_does_not_follow_a_symlink(self):
+        self.checksum_tool()
+        file = self.root / 'untouched'
+        file.write_bytes(b'original')
+        key = hashlib.sha256(b'TEST').hexdigest()
+        (self.root / f'.nfa-docker-tags-{key}.lock').symlink_to(file)
+        self.assertNotEqual(self.run_export().returncode, 0)
+        self.assertEqual(file.read_bytes(), b'original')
+        self.assertFalse(self.archive.exists())
 
     def test_unavailable_lock_directory_keeps_previous_pair(self):
         self.checksum_tool()

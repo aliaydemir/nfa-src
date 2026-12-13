@@ -382,6 +382,20 @@ test('self-link alerts disappear with their endpoint or filtered rail', () => {
     assert.equal(V.stops(model, filtered).length, 0);
 });
 
+test('a missing planned self-link contributes to Missing and never to Unexpected', () => {
+    const local = { srcDevice: 'leaf', tgtDevice: 'leaf', srcIfName: 'swp3', tgtIfName: 'swp4', is_missing: 'yes' };
+    const { buttons, G, S, ui } = drawing('both', [local]);
+    assert.equal(buttons().get('Missing').children[2].text, '2');
+    assert.equal(buttons().get('Unexpected').children[2].text, '0');
+    assert.match(ui.status.text, /3 links/);
+    buttons().get('Unexpected').click();
+    assert.notEqual(G.nodeState[S.lay.at.get('leaf')], 4);
+    const stops = V.stops(S.model, S.lay);
+    assert.deepEqual(stops.map((s) => [s.state, s.selfCount, s.edges.length]), [['missing', 1, 1]]);
+    const { S: hidden } = drawing('reach', [local]);
+    assert.equal(V.stops(hidden.model, hidden.lay, false).length, 0);
+});
+
 test('initial packet cable uses natural port order in either direction and skips conflicted ports', () => {
     const { S, api } = packetDrawing();
     const nodes = ['a', 'b'].map((name) => ({ name, icon: 'switch' }));

@@ -201,6 +201,22 @@
         #panel summary { cursor: pointer; padding: 7px 0; color: #c1d3eb; }
         #panel details { border-top: 1px solid var(--line); }
         #panel .metric { font-size: 17px; font-weight: 600; color: #c8ef88; margin: 12px 0 6px; }
+        #panel .flow { background: #10161e; border: 1px solid #333f4d; border-radius: 6px; padding: 9px 10px; margin: 10px 0; }
+        #panel .flow header { padding: 0; border: 0; margin-bottom: 7px; color: #e6edf6; }
+        #panel .flow header span { margin-left: auto; font-size: 11px; color: #adbed1; }
+        #panel .flow-controls { display: grid; grid-template-columns: auto minmax(0, 1fr) 68px; gap: 6px; }
+        #panel .flow-controls select { margin: 0; padding: 5px 6px; }
+        #panel .flow-controls button { display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 77px; }
+        #panel .flow-controls button::before { content: ''; width: 3px; height: 10px; border-inline: 3px solid #bdeb79; }
+        #panel .flow-controls button.play::before { width: 0; height: 0; border: 6px solid transparent; border-right: 0; border-left: 9px solid #bdeb79; }
+        .flow-route { margin-top: 7px; font: 11px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; color: #b6c1ce; }
+        .flow-route div { display: flex; align-items: center; gap: 6px; }
+        .flow-route b { font-size: 15px; line-height: 1; }
+        .flow-route span { display: flex; min-width: 0; align-items: baseline; white-space: nowrap; }
+        .flow-route span:last-child { margin-left: auto; }
+        .flow-route em, .flow-route code { overflow: hidden; text-overflow: ellipsis; font: inherit; }
+        .flow-route code { flex-shrink: 0; color: #e5ecf4; max-width: 65%; }
+        .flow-route.send span:first-child code, .flow-route.receive span:last-child code { color: white; text-shadow: 0 0 7px var(--plane); background: #354354; }
         #panel .trace-row { line-height: 1.5; padding: 4px 0; overflow-wrap: anywhere; }
         #panel .trace-row small { display: block; color: #acb6c4; font-size: 12px; }
         .lb.pod { color: #b5cbe6; font-size: 12px; }
@@ -336,7 +352,7 @@
             const plane = a && b && a !== b ? null : a || b;
             return plane || (showLLDP ? RGB.ok : [.38, .52, .68]);
         };
-        const FOV = 38 * Math.PI / 180, TAN = Math.tan(FOV / 2), SEG = 14, NODE_F = 14, EDGE_F = 14;
+        const FOV = 38 * Math.PI / 180, TAN = Math.tan(FOV / 2), SEG = 14, NODE_F = 15, EDGE_F = 14;
         const LABELS = 110;
         const $ = (id) => document.getElementById(id);
         const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -363,6 +379,8 @@
         const reach = () => S.health !== 'lldp';
         const offline = (n) => reach() && S.model.nodes.get(n.name).unreachable;
         const stage = $('stage'), canvas = $('gl');
+        const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+        const playback = { mode: 'plane', speed: 1, running: !motion.matches };
         const say = (text, link) => {
             const box = $('message');
             box.textContent = text || '';
@@ -383,11 +401,12 @@ layout(location=4) in vec3 iCol;
 layout(location=5) in vec3 iLed;
 layout(location=6) in float iId;
 layout(location=7) in float iState;
+layout(location=8) in float iPorts;
 uniform mat4 uVP;
 uniform vec3 uEye;
 uniform float uPad;
 out vec3 vCol; out vec3 vLed; out vec3 vNor; out vec3 vAt; out float vDepth;
-flat out float vId; flat out float vState; flat out float vLen;
+flat out float vId; flat out float vState; flat out float vLen; flat out float vPorts;
 void main() {
   float c = cos(iCen.w), s = sin(iCen.w);
   vec3 t = vec3(-s, 0., c), r = vec3(c, 0., s);
@@ -396,14 +415,15 @@ void main() {
   vec3 l = aPos * (iSize * scale + uPad * distance(uEye, iCen.xyz));
   gl_Position = uVP * vec4(iCen.xyz + t * l.x + vec3(0., l.y, 0.) + r * l.z, 1.);
   vCol = iCol; vLed = iLed; vNor = aNor; vAt = aPos; vDepth = gl_Position.w;
-  vId = iId; vState = iState; vLen = iSize.x;
+  vId = iId; vState = iState; vLen = iSize.x; vPorts = iPorts;
 }`;
         const FS_BOX = `#version 300 es
 precision highp float;
 precision highp int;
 in vec3 vCol; in vec3 vLed; in vec3 vNor; in vec3 vAt; in float vDepth;
-flat in float vId; flat in float vState; flat in float vLen;
+flat in float vId; flat in float vState; flat in float vLen; flat in float vPorts;
 uniform int uPick;
+uniform bool uTrace;
 uniform vec2 uFog;
 out vec4 o;
 void main() {
@@ -414,7 +434,7 @@ void main() {
   vec3 col = vCol * lit;
   // The two long faces carry a row of port lights in the colour of the device's worst link.
   if (abs(vNor.z) > .5) {
-    float ports = vLen > .6 ? 12. : 3.;
+    float ports = uTrace && vPorts > 0. && st >= 2 ? vPorts : (vLen > .6 ? 12. : 3.);
     float cell = fract((vAt.x + .5) * ports);
     float on = step(.22, cell) * step(cell, .78) * step(abs(vAt.y), .26);
     col = mix(col, vLed * (st == 1 ? .5 : 1.), on * (vLen > .6 ? .85 : .5));
@@ -477,17 +497,42 @@ in vec4 vCol; in float vSide; in float vU; in float vDepth;
 flat in float vId; flat in float vState; flat in float vWide; flat in float vKind;
 uniform int uPass;
 uniform float uTime;
+uniform bool uTrace;
 uniform vec2 uFog;
 out vec4 o;
 void main() {
   if (uPass == 2) { int id = int(vId + .5); o = vec4(float(id & 255), float((id >> 8) & 255), float((id >> 16) & 255), 255.) / 255.; return; }
   float alpha = vCol.a * (1. - smoothstep(1. - 2. / vWide, 1., abs(vSide)));
-  // The links of the selection carry a pulse, so they are found at a glance.
-  if (vState > 1.5 && vState < 2.5) alpha *= .62 + .38 * smoothstep(.0, .3, abs(fract(vU * 2. - uTime * .45) - .5));
+  // Only a directed trace knows which way a packet should move.
+  if (vState == 2. && vKind != 2.) alpha *= uTrace ? .52 : .62 + .38 * smoothstep(.0, .3, abs(fract(vU * 2. - uTime * .45) - .5));
   // The light over a problem fades toward its top and is not lost in the distance.
-  if (vKind > 3.5) alpha *= (1. - vU) * (.86 + .14 * sin(uTime * 3.));
+  if (vKind == 4.) alpha *= (1. - vU) * (.86 + .14 * sin(uTime * 3.));
   else alpha *= 1. - .55 * smoothstep(uFog.x, uFog.y, vDepth);
   o = vec4(vCol.rgb, alpha);
+}`;
+        // A single batch of soft point sprites, in the same 3D space as the cables.
+        const VS_FLOW = `#version 300 es
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aColor;
+layout(location=2) in vec3 aStyle;
+uniform mat4 uVP;
+uniform float uDpr;
+out vec3 vColor; out vec2 vStyle;
+void main() {
+  gl_Position = uVP * vec4(aPos, 1.);
+  gl_PointSize = aStyle.x * uDpr;
+  vColor = aColor;
+  vStyle = aStyle.yz;
+}`;
+        const FS_FLOW = `#version 300 es
+precision highp float;
+in vec3 vColor; in vec2 vStyle;
+out vec4 o;
+void main() {
+  float radius = length(gl_PointCoord * 2. - 1.);
+  float core = 1. - smoothstep(.09, .27, radius);
+  float halo = pow(max(0., 1. - radius), 2.);
+  o = vec4(mix(vColor, vec3(1.), core * vStyle.y), vStyle.x * min(1., halo + core * .55));
 }`;
         const compile = (type, source) => {
             const shader = gl.createShader(type);
@@ -506,10 +551,11 @@ void main() {
             names.forEach((name) => { u[name] = gl.getUniformLocation(p, name); });
             return { p, u };
         };
-        let PB, PL;
+        let PB, PL, PF;
         try {
-            PB = program(VS_BOX, FS_BOX, ['uVP', 'uEye', 'uPad', 'uPick', 'uFog']);
-            PL = program(VS_LINK, FS_LINK, ['uVP', 'uView', 'uAlpha', 'uPass', 'uTime', 'uFog']);
+            PB = program(VS_BOX, FS_BOX, ['uVP', 'uEye', 'uPad', 'uPick', 'uFog', 'uTrace']);
+            PL = program(VS_LINK, FS_LINK, ['uVP', 'uView', 'uAlpha', 'uPass', 'uTime', 'uFog', 'uTrace']);
+            PF = program(VS_FLOW, FS_FLOW, ['uVP', 'uDpr']);
         } catch (error) {
             say('The 3D view could not start (' + String(error.message || error).slice(0, 120) + ').', ['v2.html', 'Open Topology v2']);
             return;
@@ -518,7 +564,7 @@ void main() {
         const G = { nodes: 0, links: 0, nodeState: null, linkState: null, alpha: [.4, .2, .05] };
         const buf = () => gl.createBuffer();
         const cubeBuf = buf(), stripBuf = buf(), nodeBuf = buf(), nodeStateBuf = buf(), linkBuf = buf(), linkStateBuf = buf();
-        const vaoN = gl.createVertexArray(), vaoL = gl.createVertexArray();
+        const vaoN = gl.createVertexArray(), vaoL = gl.createVertexArray(), vaoF = gl.createVertexArray(), flowBuf = buf();
         {
             const cube = [];
             for (let axis = 0; axis < 3; axis++) for (const sign of [1, -1]) {
@@ -543,6 +589,7 @@ void main() {
             gl.bindBuffer(gl.ARRAY_BUFFER, nodeBuf);
             attr(2, 4, NODE_F, 0, true); attr(3, 3, NODE_F, 4, true); attr(4, 3, NODE_F, 7, true);
             attr(5, 3, NODE_F, 10, true); attr(6, 1, NODE_F, 13, true);
+            attr(8, 1, NODE_F, 14, true);
             gl.bindBuffer(gl.ARRAY_BUFFER, nodeStateBuf);
             attr(7, 1, 1, 0, true);
             gl.bindVertexArray(vaoL);
@@ -554,6 +601,9 @@ void main() {
             attr(4, 3, EDGE_F, 9, true); attr(5, 1, EDGE_F, 12, true); attr(7, 1, EDGE_F, 13, true);
             gl.bindBuffer(gl.ARRAY_BUFFER, linkStateBuf);
             attr(6, 1, 1, 0, true);
+            gl.bindVertexArray(vaoF);
+            gl.bindBuffer(gl.ARRAY_BUFFER, flowBuf);
+            attr(0, 3, 9, 0); attr(1, 3, 9, 3); attr(2, 3, 9, 6);
             gl.bindVertexArray(null);
         }
 
@@ -579,7 +629,8 @@ void main() {
                 if (n.shared) base = [.15, .66, .72];
                 if (offline(n)) base = mix(base, RGB.missing, .7);
                 else if (bad[i]) base = mix(base, RGB[BY_RANK[bad[i]]], .55);
-                nd.set([n.x, n.y, n.z, n.a, n.len, n.hgt, n.dep, base[0], base[1], base[2], led[0], led[1], led[2], i + 1], i * NODE_F);
+                const ports = n.endpoint ? 0 : S.ports.get(n.name)?.size || 0;
+                nd.set([n.x, n.y, n.z, n.a, n.len, n.hgt, n.dep, base[0], base[1], base[2], led[0], led[1], led[2], i + 1, ports], i * NODE_F);
             });
             const rings = [];
             lay.blocks.forEach((block, index) => lay.active.has(index) && block.rings.forEach((ring) => {
@@ -774,6 +825,7 @@ void main() {
             gl.uniform3fv(PB.u.uEye, VIEW.eye);
             gl.uniform1f(PB.u.uPad, pad * 2 * TAN / VIEW.h);
             gl.uniform1i(PB.u.uPick, pick ? 1 : 0);
+            gl.uniform1i(PB.u.uTrace, S.sel?.flow ? 1 : 0);
             gl.uniform2f(PB.u.uFog, Math.max(cam.dist * .6, cam.dist - radius), cam.dist + radius * 1.2);
             gl.bindVertexArray(vaoN);
             gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, G.nodes);
@@ -785,6 +837,7 @@ void main() {
             gl.uniform3f(PL.u.uAlpha, G.alpha[0], G.alpha[1], G.alpha[2]);
             gl.uniform1i(PL.u.uPass, pass);
             gl.uniform1f(PL.u.uTime, time);
+            gl.uniform1i(PL.u.uTrace, S.sel?.flow ? 1 : 0);
             gl.uniform2f(PL.u.uFog, Math.max(cam.dist * .6, cam.dist - radius), cam.dist + radius * 1.2);
             gl.bindVertexArray(vaoL);
             gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (SEG + 1) * 2, G.links);
@@ -808,6 +861,153 @@ void main() {
             const id = PICK.px[0] | PICK.px[1] << 8 | PICK.px[2] << 16;
             if (!id) return null;
             return id <= S.lay.nodes.length ? { type: 'node', i: id - 1 } : { type: 'edge', i: id - 1 - S.lay.nodes.length };
+        };
+
+        // ---------- simulated packet flow ----------
+        // Each switch face is a schematic row of the known LLDP interfaces.
+        // Index the complete model so filtering a rail never shifts an LED.
+        const portIndex = (model) => {
+            const index = new Map();
+            for (const edge of model.edges.values()) for (const cable of edge.cables) {
+                for (const name of [edge.a, edge.b]) {
+                    const port = shown(cable.ends[name]?.port);
+                    if (!port) continue;
+                    if (!index.has(name)) index.set(name, new Set());
+                    index.get(name).add(port);
+                }
+            }
+            index.forEach((ports, name) => index.set(name, new Map([...ports].sort(L.natural).map((port, i) => [port, i]))));
+            return index;
+        };
+        // One illustrated cable per pair. Prefer a normal cable even when a
+        // less restrictive trace also permits unexpected or silent neighbours.
+        const flowCable = (cables, verified) => cables.find((c) => c.state === 'ok') ||
+            cables.find((c) => !verified && c.state !== 'missing');
+        const makeFlow = (result) => {
+            const plan = T.flowPlan(S.lay, S.facets, result);
+            if (!plan) return null;
+            for (const row of plan.rows) for (const step of row) {
+                const edge = S.lay.edges[step.id];
+                const cable = flowCable(S.model.edges.get(edge.key).cables, S.verified);
+                step.ports = [step.from, step.to].map((i) => shown(cable?.ends[S.lay.nodes[i].name]?.port));
+                step.color = S.colors.get(step.plane) || [.44, .84, 1];
+            }
+            return { plan, elapsed: 0, cycle: -1 };
+        };
+        // A hop includes time for the ingress and egress indicators. Count
+        // simulation time only while playing, independent of the camera.
+        const flowTime = (elapsed, hops) => {
+            const period = 1.32, travel = 1.04;
+            const tick = Math.floor(elapsed / period), t = elapsed - tick * period;
+            return { cycle: Math.floor(tick / hops), hop: tick % hops, progress: t / travel,
+                send: Math.max(0, 1 - t / .22), receive: Math.max(0, 1 - Math.abs(t - travel - .045) / .23) };
+        };
+        const describeHop = (flow, hop) => {
+            if (!flow.readout) return;
+            const row = flow.steps[hop], list = flow.readout;
+            list.replaceChildren();
+            flow.counter.textContent = 'Hop ' + (hop + 1) + ' / ' + flow.steps.length;
+            if (row.length > 3) {
+                list.textContent = num(row.length) + ' simultaneous links';
+                return;
+            }
+            for (const step of row) {
+                const line = el('div');
+                line.style.setProperty('--plane', cssColor(step.color));
+                const ends = [step.from, step.to].map((id, k) => {
+                    const n = S.lay.nodes[id], port = step.ports[k];
+                    const end = el('span', { title: n.name + (port ? ' · ' + port : '') });
+                    const device = el('em', null, n.short || n.name);
+                    if (!n.endpoint) device.style.color = 'var(--plane)';
+                    end.appendChild(device);
+                    if (port) end.append('\u00a0·\u00a0', el('code', null, port));
+                    return end;
+                });
+                const arrow = el('b', null, '→');
+                arrow.style.color = 'var(--plane)';
+                line.append(ends[0], arrow, ends[1]);
+                list.appendChild(line);
+            }
+        };
+        let sprites = new Float32Array(9 * 128), usedFloats = 0;
+        const sprite = (p, color, size, alpha, white) => {
+            if (usedFloats + 9 > sprites.length) {
+                const bigger = new Float32Array(sprites.length * 2);
+                bigger.set(sprites); sprites = bigger;
+            }
+            sprites.set(p, usedFloats); sprites.set(color, usedFloats + 3);
+            sprites[usedFloats + 6] = size; sprites[usedFloats + 7] = alpha;
+            sprites[usedFloats + 8] = white; usedFloats += 9;
+        };
+        const flashPort = (i, port, color, power) => {
+            if (!power || !port) return;
+            const n = S.lay.nodes[i], slots = S.ports.get(n.name);
+            if (n.endpoint || !slots?.has(port)) return;
+            // Same local axes, camera padding and LED centres as VS_BOX / FS_BOX.
+            const c = Math.cos(n.a), s = Math.sin(n.a);
+            const dx = VIEW.eye[0] - n.x, dy = VIEW.eye[1] - n.y, dz = VIEW.eye[2] - n.z;
+            const pad = 1.2 * 2 * TAN * Math.hypot(dx, dy, dz) / VIEW.h;
+            const x = ((slots.get(port) + .5) / slots.size - .5) * (n.len + pad);
+            const side = c * dx + s * dz;
+            const z = (side >= 0 ? 1 : -1) * (n.dep + pad) * .5;
+            // At a grazing angle the face is obscured. Show its top edge instead.
+            const y = Math.abs(side) < n.dep ? Math.sign(dy) * (n.hgt + pad) * .5 : 0;
+            sprite([n.x - s * x + c * z, n.y + y, n.z + c * x + s * z], color, 24 + 14 * power, power, 1);
+        };
+        const drawFlow = (flow, dt) => {
+            if (playback.running && !document.hidden) flow.elapsed += dt * playback.speed;
+            const { cycle, hop, progress, send, receive } = flowTime(flow.elapsed, flow.plan.hops);
+            if (flow.cycle !== cycle) {
+                flow.steps = T.flowSteps(flow.plan, playback.mode, cycle);
+                flow.cycle = cycle; flow.hop = -1;
+            }
+            if (flow.hop !== hop) { describeHop(flow, hop); flow.hop = hop; }
+            flow.readout?.classList.toggle('send', flow.elapsed > 0 && send > .1);
+            flow.readout?.classList.toggle('receive', receive > .1);
+            if (!playback.running && !flow.elapsed) return;
+            usedFloats = 0;
+            const row = flow.steps[hop], samples = row.length > 128 ? 4 : 18;
+            const scale = row.length > 3 ? .78 : 1;
+            for (const step of row) {
+                const edge = S.lay.edges[step.id], color = step.color;
+                const point = (t) => V.bezier(edge.p0, edge.c, edge.p1, edge.a === step.from ? t : 1 - t);
+                // The bright head moves in the selected direction. Fade the
+                // tail at the end of the cable before leaving the next port.
+                for (let k = samples; k >= 1; k--) {
+                    const f = k / samples, t = progress - f * .14;
+                    if (t >= 0 && t <= 1) sprite(point(t), color, (18 - f * 11) * scale, .68 * (1 - f), 0);
+                }
+                // Traffic is optional. Only measured utilisation adds trailing
+                // dots. It says nothing about the path a real packet took.
+                const usage = S.traffic.get(edge.key);
+                if (usage) for (let k = 1; k <= Math.min(3, Math.floor(usage.pct / 25)); k++) {
+                    const t = progress - .13 - k * .045;
+                    if (t >= 0 && t <= 1) sprite(point(t), color, 17 * scale, .85, .55);
+                }
+                if (progress <= 1) sprite(point(progress), color, 42 * scale, 1, .95);
+            }
+            const packetCount = usedFloats / 9;
+            for (const step of row) {
+                flashPort(step.from, step.ports[0], step.color, send);
+                flashPort(step.to, step.ports[1], step.color, receive);
+            }
+            if (receive && hop + 1 === flow.steps.length) {
+                const n = S.lay.nodes[S.sel.j];
+                sprite([n.x, n.y, n.z], [.75, 1, .42], 74, .83 * receive, .8);
+            }
+            if (!usedFloats) return;
+            gl.useProgram(PF.p);
+            gl.uniformMatrix4fv(PF.u.uVP, false, VIEW.vp);
+            gl.uniform1f(PF.u.uDpr, VIEW.dpr);
+            gl.bindVertexArray(vaoF);
+            gl.bindBuffer(gl.ARRAY_BUFFER, flowBuf);
+            gl.bufferData(gl.ARRAY_BUFFER, sprites.subarray(0, usedFloats), gl.STREAM_DRAW);
+            gl.drawArrays(gl.POINTS, 0, packetCount);
+            // Indicators sit on the chassis surface, outside the picking pass.
+            gl.disable(gl.DEPTH_TEST);
+            gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+            gl.drawArrays(gl.POINTS, packetCount, usedFloats / 9 - packetCount);
+            gl.enable(gl.DEPTH_TEST);
         };
 
         // ---------- labels ----------
@@ -968,7 +1168,7 @@ void main() {
         };
         let last = 0, pointer = null, wantPick = false;
         const frame = (now) => {
-            const dt = Math.min(.1, (now - last) / 1000 || 0); last = now;
+            const dt = clamp((now - last) / 1000, 0, .1); last = now;
             // The camera glides to where it was sent.
             const k = 1 - Math.exp(-dt * 11);
             let moving = false;
@@ -976,8 +1176,10 @@ void main() {
             for (let a = 0; a < 3; a++) cam.t[a] = glide(cam.t[a], goal.t[a]);
             cam.dist = glide(cam.dist, goal.dist); cam.az = glide(cam.az, goal.az); cam.el = glide(cam.el, goal.el);
             if (moving) dirty = true;
-            const pulse = !!S.sel && !document.hidden;
+            const flow = S.sel?.flow;
+            const pulse = !document.hidden && (S.sel?.type === 'path' ? flow && playback.running : S.sel && !motion.matches);
             if (!dirty && !pulse && !wantPick) return;
+            const updateLabels = dirty || wantPick;
             setView();
             if (wantPick && !drag && pointer) {
                 wantPick = false;
@@ -994,12 +1196,14 @@ void main() {
                 drawBoxes(false, 1.2);
                 gl.depthMask(false); gl.enable(gl.BLEND);
                 gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
-                drawLinks(0, VIEW.w, VIEW.h, now / 1000);
+                const time = motion.matches || S.sel?.type === 'path' ? 0 : now / 1000;
+                drawLinks(0, VIEW.w, VIEW.h, time);
                 gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-                drawLinks(1, VIEW.w, VIEW.h, now / 1000);
+                drawLinks(1, VIEW.w, VIEW.h, time);
+                if (flow) drawFlow(flow, dt);
                 gl.depthMask(true);
             }
-            labels();
+            if (updateLabels) labels();
             dirty = false;
         };
         const tick = (now) => { requestAnimationFrame(tick); frame(now); };
@@ -1028,7 +1232,7 @@ void main() {
         };
         const showTool = (name) => {
             if (!S.lay) return;
-            S.tool = name;
+            S.tool = name === 'trace' && S.sel?.type === 'path' ? '' : name;
             $('panel-body').scrollTop = 0;
             panel();
         };
@@ -1060,6 +1264,34 @@ void main() {
             }
             update();
             body.append(grid, link);
+        };
+        const flowPanel = (flow) => {
+            const box = el('section', { class: 'flow', 'aria-label': 'Packet flow' });
+            const header = el('header'), controls = el('div', { class: 'flow-controls' });
+            const mode = el('select', { 'aria-label': 'Packet flow mode' });
+            const speed = el('select', { 'aria-label': 'Packet flow speed' });
+            options(mode, [['plane', 'Per Plane'], ['sequential', 'Sequential'], ['all', 'All Paths']], playback.mode);
+            options(speed, [['0.5', '0.5×'], ['1', '1×'], ['2', '2×']], String(playback.speed));
+            const play = action('', () => { playback.running = !playback.running; update(); });
+            const update = () => {
+                play.textContent = playback.running ? 'Pause' : 'Play';
+                play.classList.toggle('play', !playback.running);
+                play.setAttribute('aria-label', play.textContent + ' packet flow');
+                dirty = true;
+            };
+            update();
+            mode.addEventListener('change', () => {
+                playback.mode = mode.value;
+                flow.cycle = -1; flow.elapsed = 0; dirty = true;
+            });
+            speed.addEventListener('change', () => { playback.speed = Number(speed.value); });
+            flow.counter = el('span');
+            flow.readout = el('div', { class: 'flow-route', title: 'Port lights follow the listed interfaces. With Traffic enabled, extra dots reflect measured link utilization.' });
+            flow.hop = -1;
+            header.append(el('strong', null, 'Packet flow'), '· Simulated', flow.counter);
+            controls.append(play, mode, speed);
+            box.append(header, controls, flow.readout);
+            return box;
         };
         const pathPanel = (body, sel) => {
             $('panel-title').textContent = 'Path trace';
@@ -1121,6 +1353,7 @@ void main() {
                         first.append(' · ', group);
                     });
                     results.appendChild(first);
+                    results.appendChild(flowPanel(sel.flow));
                     const table = el('table');
                     result.byHop.forEach((ids, step) => {
                         const tr = el('tr'), cell = el('td');
@@ -1220,7 +1453,7 @@ void main() {
         const selectName = (name, fly) => { if (S.lay && S.lay.at.has(name)) select({ type: 'node', i: S.lay.at.get(name) }, fly); };
         const trace = (i, j) => {
             const { result, before } = T.trace(S.model, S.lay, i, j, S);
-            return { type: 'path', i, j, trace: result, before };
+            return { type: 'path', i, j, trace: result, before, flow: makeFlow(result) };
         };
         // The tour: from one problem to the next, worst first.
         const tourText = () => {
@@ -1425,6 +1658,7 @@ void main() {
                 S.model = L.buildModel(S.data);
                 S.managed = new Set(S.data.nodes.filter((n) => n?.managed === true).map((n) => n.name));
                 S.facets = V.facets(S.model);
+                S.ports = portIndex(S.model);
                 S.colors = planeColors(S.facets.planes);
                 S.modelData = S.data;
                 S.base = null;
@@ -1512,6 +1746,12 @@ void main() {
         };
 
         // ---------- events ----------
+        motion.addEventListener('change', () => {
+            playback.running = !motion.matches;
+            if (S.sel?.flow && !S.tool) panel();
+            dirty = true;
+        });
+        document.addEventListener('visibilitychange', () => { last = performance.now(); dirty = true; });
         let drag = null;
         const touches = new Map();
         const at = (event) => { const box = canvas.getBoundingClientRect(); return [event.clientX - box.left, event.clientY - box.top]; };

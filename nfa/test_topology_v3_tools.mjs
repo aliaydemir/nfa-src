@@ -156,6 +156,82 @@ test('trace and hops retain both equal paths and orient each branch in either di
     assert.equal(T.trace(model, lay, -1, 0).result, null);
 });
 
+test('packet flow rotates each plane independently, with natural leaf order in either direction', () => {
+    const g = graph(), a = g.add('gpu-a', 8, 'server'), b = g.add('gpu-b', 8, 'server');
+    for (const name of ['ew-p2-leaf-2', 'ew-p1-leaf-10', 'ew-p1-leaf-2']) {
+        g.link(g.add(name, 2), a);
+        g.link(b, name);
+    }
+    const { model, lay, facets } = g.draw();
+    const leaves = (rows) => rows[0].map((s) => lay.nodes[s.to].name);
+    for (const [src, dst] of [[a, b], [b, a]]) {
+        const plan = T.flowPlan(lay, facets, trace(model, lay, src, dst).result);
+        assert.deepEqual(leaves(T.flowSteps(plan, 'plane', 0)), ['ew-p1-leaf-2', 'ew-p2-leaf-2']);
+        assert.deepEqual(leaves(T.flowSteps(plan, 'plane', 1)), ['ew-p1-leaf-10', 'ew-p2-leaf-2']);
+        const all = T.flowSteps(plan, 'all');
+        assert.deepEqual(leaves(all), ['ew-p1-leaf-2', 'ew-p1-leaf-10', 'ew-p2-leaf-2']);
+        assert.deepEqual(all[0].map((s) => s.plane), ['EW-P1', 'EW-P1', 'EW-P2']);
+        assert.deepEqual(all[1].map((s) => s.plane), ['EW-P1', 'EW-P1', 'EW-P2']);
+        for (let cycle = 0; cycle < 6; cycle++) {
+            const [[first], [last]] = T.flowSteps(plan, 'sequential', cycle);
+            assert.deepEqual(first, all[0][cycle % 3]);
+            assert.equal(first.from, lay.at.get(src));
+            assert.equal(first.to, last.from);
+            assert.equal(last.to, lay.at.get(dst));
+        }
+    }
+});
+
+test('packet flow respects filtered indices, omitted links, neutral fabrics and disconnected endpoints', () => {
+    const { model, lay, facets } = planes();
+    const plan = (view, omit) => T.flowPlan(view, facets, trace(model, view, 'gpu-a', 'gpu-b', { omit }).result);
+    assert.deepEqual(T.flowSteps(plan(lay), 'plane')[0].map((s) => s.plane), ['EW-P1', 'EW-P2', null]);
+    const view = T.view(lay, facets, 'planes', '1', true);
+    const p2 = T.flowSteps(plan(view, { node: 'ew-p1-leaf-1' }), 'all');
+    assert.deepEqual(p2.map((row) => row.length), [1, 1]);
+    for (const { id, from, to, plane } of p2.flat()) {
+        assert.equal(plane, 'EW-P2');
+        assert.deepEqual(new Set([from, to]), new Set([view.edges[id].a, view.edges[id].b]));
+    }
+    const omitted = plan(view, { edge: view.edges[p2[1][0].id].key });
+    assert.deepEqual(T.flowSteps(omitted, 'plane')[0].map((s) => s.plane), ['EW-P1']);
+    const single = T.view(lay, facets, 'block:EW-P2', '1', true);
+    const none = plan(single, { node: 'ew-p2-leaf-1' });
+    assert.equal(none, null);
+    assert.deepEqual(T.flowSteps(none, 'plane'), []);
+});
+
+test('a shared first hop can lead to many complete routes without enumerating them', () => {
+    const g = graph();
+    let node = g.add('a', 1);
+    g.link(node, g.add('entry', 1));
+    node = 'entry';
+    for (let i = 0; i < 30; i++) {
+        const end = g.add('merge-' + i, 1);
+        for (const prefix of ['left-', 'right-']) {
+            const mid = g.add(prefix + i, 1);
+            g.link(node, mid);
+            g.link(mid, end);
+        }
+        node = end;
+    }
+    const { model, lay, facets } = g.draw();
+    const result = trace(model, lay, 'a', node).result;
+    assert.equal(result.count, 2 ** 30);
+    const plan = T.flowPlan(lay, facets, result);
+    assert.equal(T.flowSteps(plan, 'all').flat().length, 121);
+    for (const cycle of [0, 1, 2 ** 29, 2 ** 30 - 1, 2 ** 30]) {
+        const path = T.flowSteps(plan, 'plane', cycle);
+        assert.equal(path.length, 61);
+        for (let i = 0; i < 30; i++) {
+            const step = path[2 * i + 1][0];
+            assert.equal(step.from, path[2 * i][0].to);
+            assert.equal(step.to, path[2 * i + 2][0].from);
+            assert.equal(lay.nodes[step.to].name, (cycle & (1 << (29 - i)) ? 'right-' : 'left-') + i);
+        }
+    }
+});
+
 test('verified paths require one confirmed cable per hop and omitting a pair removes every parallel cable', () => {
     const g = graph();
     for (const name of ['a', 'b', 'c', 'd']) g.add(name, 1);

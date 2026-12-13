@@ -22,6 +22,79 @@ const stub = () => ({
     classList: { toggle() {} },
 });
 const noop = () => {};
+// Inspect the actual batch uploaded to WebGL without a browser or wall-clock timers.
+function packetDrawing() {
+    const nodes = [{ name: 'leaf', icon: 'switch' }, ...['gpu-a', 'gpu-b'].map((name) => ({ name, icon: 'server' }))];
+    const links = ['swp11', 'swp2', 'swp3'].map((port, k) => ({
+        srcDevice: 'leaf', srcIfName: port, tgtDevice: k === 2 ? 'gpu-b' : 'gpu-a',
+        tgtIfName: 'eth' + k, is_missing: k === 0 ? 'yes' : 'no',
+    }));
+    const model = L.buildModel({ nodes, links }), lay = V.layout(model);
+    const i = lay.at.get('gpu-a'), j = lay.at.get('gpu-b');
+    const S = { model, lay, facets: V.facets(model), colors: new Map(), traffic: new Map(), verified: true, sel: { i, j } };
+    const playback = { mode: 'plane', running: true, speed: 1 }, document = { hidden: false };
+    const batches = [];
+    const gl = { useProgram: noop, uniformMatrix4fv: noop, uniform1f: noop, bindVertexArray: noop, bindBuffer: noop,
+        disable: noop, enable: noop, blendFunc: noop, bufferData(_, data) { this.data = data; },
+        drawArrays(_, first, count) { batches.push(this.data.slice(first * 9, (first + count) * 9)); } };
+    const api = vm.runInNewContext([
+        part('const shown =', 'const S ='),
+        part('const portIndex =', '// ---------- labels'),
+        '({ portIndex, flowCable, makeFlow, drawFlow })',
+    ].join('\n'), { L, V, T, S, playback, document, gl, VIEW: { eye: [0, 4, -10], h: 800, dpr: 1 },
+        TAN: .35, PF: { u: {} }, vaoF: {}, flowBuf: {} });
+    S.ports = api.portIndex(model);
+    const flow = api.makeFlow(T.trace(model, lay, i, j, S).result);
+    function tick(seconds) {
+        batches.length = 0;
+        api.drawFlow(flow, seconds);
+        return batches;
+    }
+    return { S, flow, tick, playback, document, api };
+}
+
+test('packet enters and leaves through distinct switch LEDs and reaches the target once', () => {
+    const { S, flow, tick, api } = packetDrawing();
+    assert.equal(api.makeFlow(null), null);
+    assert.equal(api.flowCable([{ state: 'missing' }, { state: 'nolldp' }], true), undefined);
+    assert.deepEqual([...S.ports.get('leaf').keys()], ['swp2', 'swp3', 'swp11']);
+    const [packets] = tick(.26), first = flow.steps[0][0], edge = S.lay.edges[first.id];
+    assert.deepEqual([...first.ports], ['eth1', 'swp2']);
+    assert.deepEqual([...flow.steps[1][0].ports], ['swp3', 'eth2']);
+    const head = packets.slice(-9, -6);
+    const expected = V.bezier(edge.p0, edge.c, edge.p1, edge.a === first.from ? .25 : .75);
+    assert.ok(expected.every((v, k) => Math.abs(v - head[k]) < 1e-5));
+    const [, ingress] = tick(.83), [, egress] = tick(.24);
+    assert.equal(ingress.length, 9);
+    assert.equal(egress.length, 9);
+    assert.notDeepEqual(ingress.slice(0, 3), egress.slice(0, 3));
+    const [, arrival] = tick(1.08), dst = S.lay.nodes[S.sel.j];
+    assert.deepEqual([...arrival.slice(0, 3)], [dst.x, dst.y, dst.z].map(Math.fround));
+    tick(.24);
+    assert.deepEqual([flow.cycle, flow.hop], [1, 0]);
+});
+
+test('pause and tab visibility freeze flow, speed is continuous, utilization only adds trailing dots', () => {
+    const { S, flow, tick, playback, document } = packetDrawing();
+    playback.speed = .5;
+    tick(.8);
+    playback.speed = 2;
+    const [base] = tick(.06);
+    assert.equal(flow.elapsed, .52);
+    playback.running = false;
+    assert.deepEqual(tick(2)[0], base);
+    playback.running = true;
+    document.hidden = true;
+    assert.deepEqual(tick(5)[0], base);
+    document.hidden = false;
+    S.traffic.set(S.lay.edges[flow.steps[0][0].id].key, { pct: 98 });
+    const [busy] = tick(0);
+    assert.equal(busy.length, base.length + 3 * 9);
+    assert.deepEqual(busy.slice(-9), base.slice(-9));
+    tick(.5);
+    assert.equal(flow.hop, 1);
+});
+
 const style = vm.runInNewContext([
     part('const RGB =', 'const num ='),
     part('const traceLabels =', 'const labelBox ='),

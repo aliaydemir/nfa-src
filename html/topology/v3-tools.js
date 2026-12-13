@@ -83,16 +83,79 @@
     }
 
     // Orient every hop from source to destination, also for links stored in reverse.
-    function hops(lay, result) {
+    function directedHops(lay, result) {
         const depth = new Map();
         result.byHop.forEach((group, step) => group.forEach((id) => depth.set(id, step)));
         const rows = Array.from({ length: result.hops }, () => []);
         result.edges.forEach((id) => {
             const e = lay.edges[id];
             const [a, b] = depth.get(e.a) < depth.get(e.b) ? [e.a, e.b] : [e.b, e.a];
-            rows[depth.get(a)].push({ id, from: lay.nodes[a].name, to: lay.nodes[b].name });
+            rows[depth.get(a)].push({ id, from: a, to: b });
         });
         return rows;
+    }
+
+    function hops(lay, result) {
+        return directedHops(lay, result).map((row) => row.map(({ id, from, to }) =>
+            ({ id, from: lay.nodes[from].name, to: lay.nodes[to].name })));
+    }
+
+    // Keep only the directed shortest-path graph. A shared segment is drawn
+    // once in All Paths, even if it carries thousands of possible routes.
+    function flowPlan(lay, facets, result) {
+        if (!result) return null;
+        const rows = directedHops(lay, result), order = new Map(), outgoing = new Map(), planes = new Map();
+        result.byHop.forEach((group) => group.forEach((id, rank) => order.set(id, rank)));
+        const plane = (i) => facets.planeOf.get(lay.nodes[i].name);
+        for (const row of rows) {
+            // byHop is naturally sorted, independent of cable input order.
+            row.sort((a, b) => order.get(a.from) - order.get(b.from) || order.get(a.to) - order.get(b.to));
+            for (const step of row) {
+                const a = plane(step.from), b = plane(step.to);
+                step.plane = a && b && a !== b ? null : a || b || null;
+                if (!outgoing.has(step.from)) outgoing.set(step.from, []);
+                outgoing.get(step.from).push(step);
+            }
+        }
+        for (const step of rows[0]) {
+            if (!planes.has(step.plane)) planes.set(step.plane, []);
+            planes.get(step.plane).push(step);
+        }
+        // Count routes from each device to the destination, working backwards.
+        // Only ranks reachable by an integer animation cycle are needed.
+        const counts = new Map([[result.byHop[result.hops][0], 1]]);
+        for (let k = rows.length - 1; k >= 0; k--) {
+            for (const { from, to } of rows[k]) {
+                counts.set(from, Math.min(Number.MAX_SAFE_INTEGER, (counts.get(from) || 0) + counts.get(to)));
+            }
+        }
+        return { rows, outgoing, counts, planes, hops: result.hops };
+    }
+
+    // Select a whole route by rank so a packet leaving a branch always
+    // continues from the device it actually reached on the previous hop.
+    function flowSteps(plan, mode, cycle = 0) {
+        if (!plan) return [];
+        if (mode === 'all') return plan.rows;
+        const { rows, outgoing, counts, planes } = plan;
+        const groups = mode === 'sequential' ? [rows[0]] : planes.values();
+        const active = rows.map(() => []), seen = new Set();
+        for (let choices of groups) {
+            let rank = cycle % choices.reduce((n, step) => n + counts.get(step.to), 0);
+            for (const row of active) {
+                for (const step of choices) {
+                    const count = counts.get(step.to);
+                    if (rank < count) {
+                        if (!seen.has(step.id)) row.push(step);
+                        seen.add(step.id);
+                        choices = outgoing.get(step.to);
+                        break;
+                    }
+                    rank -= count;
+                }
+            }
+        }
+        return active;
     }
 
     function routingURL({ src, dst, srcVrf, dstVrf }) {
@@ -104,5 +167,5 @@
         return '/tracepath.html#' + query.toString();
     }
 
-    return { rails, view, trace, hops, routingURL };
+    return { rails, view, trace, hops, flowPlan, flowSteps, routingURL };
 });

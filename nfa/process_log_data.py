@@ -439,6 +439,21 @@ class LogAnalyzer:
         """Normalize insignificant whitespace for cross-section deduplication."""
         return re.sub(r'\s+', ' ', line).strip()
 
+    # Match the kinds that _nfa_log_newest in monitor.sh counts together.
+    # A time, PID or file descriptor can change. Addresses and port names
+    # identify a different stream of messages.
+    _LOG_TOKEN = re.compile(
+        r'(?:swp|eth|bond|vlan|vni|vxlan)[0-9]+(?:s[0-9]+)?(?:\.[0-9]+)?'
+        r'|[0-9]+(?:\.[0-9]+){3}|[0-9A-Fa-f.]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*|[0-9]+')
+
+    @classmethod
+    def _repeat_key(cls, line):
+        def substitute(match):
+            token = match.group()
+            return '#' if token.isdecimal() or re.fullmatch(r'[0-9]+:[0-9]+:[0-9.]+', token) else token
+
+        return cls._LOG_TOKEN.sub(substitute, line)
+
     @staticmethod
     def _section_marker(line):
         """Recognize only an exact collector section heading.
@@ -567,8 +582,16 @@ class LogAnalyzer:
                     sections[current_section].append(line)
                     last_kept = (current_section, len(sections[current_section]) - 1)
             
-            # Process each section
+            # A journal can contain several identical messages within one
+            # second. Match their occurrences across overlapping sections,
+            # keeping as many actual rows as the fullest sample retained.
+            events = self.seen_events[device_name]
+            windows = []
+            marked = set()
             for section_name, lines in sections.items():
+                occurrences = defaultdict(int)
+                extras = {}
+                windows.append((occurrences, extras))
                 for index, line in enumerate(lines):
                     if len(line.strip()) < 5:  # Skip very short lines
                         continue
@@ -579,13 +602,13 @@ class LogAnalyzer:
                     if severity is None:
                         continue
 
-                    repeats = more_alike.get((section_name, index), 0)
                     normalized_line = self._normalized_event_line(line)
-                    if normalized_line in self.seen_events[device_name]:
-                        # The same line in a section with a longer window:
-                        # the windows overlap, so the larger count is the one.
-                        seen = self.seen_events[device_name][normalized_line]
-                        seen['repeats'] = max(seen['repeats'], repeats)
+                    rows = events.setdefault(normalized_line, [])
+                    occurrences[normalized_line] += 1
+                    if (section_name, index) in more_alike:
+                        marked.add(normalized_line)
+                        extras[normalized_line] = more_alike[section_name, index]
+                    if occurrences[normalized_line] <= len(rows):
                         continue
                     
                     timestamp = self.parse_timestamp(line)
@@ -598,12 +621,30 @@ class LogAnalyzer:
                         'message': line.strip(),
                         'severity': severity,
                         'age': self.age_bucket(log_datetime),
-                        'repeats': repeats,
+                        'repeats': 0,
                     }
-                    self.seen_events[device_name][normalized_line] = log_entry
+                    rows.append(log_entry)
                     
                     self.log_analysis[device_name][severity].append(log_entry)
                     self.log_counts[device_name][severity] += 1
+
+            # Compare only windows sharing the same newest message. One may
+            # hold one row plus nine repeats, another three plus seven. Both
+            # describe ten events, even when the earlier timestamps differ.
+            if marked:
+                kinds = {message: self._repeat_key(message) for message in events}
+                samples = defaultdict(list)
+                for counts, extras in windows:
+                    kept = defaultdict(int)
+                    for message, count in counts.items():
+                        kept[kinds[message]] += count
+                    for message in marked.intersection(counts):
+                        n = kept[kinds[message]]
+                        samples[message].append((n, n + extras.get(message, 0)))
+                for message, sizes in samples.items():
+                    repeats = max(total for _, total in sizes) - max(n for n, _ in sizes)
+                    newest = events[message][-1]
+                    newest['repeats'] = max(newest['repeats'], repeats)
 
             return True
         

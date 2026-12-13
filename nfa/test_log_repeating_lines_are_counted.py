@@ -281,6 +281,40 @@ class AnalyzerTests(unittest.TestCase):
     def rows(self, export):
         return {row["message"]: row for row in export["rows"]}
 
+    def test_identical_messages_in_one_second_survive_overlapping_sections(self):
+        for count in (1, 3, 10, 100):
+            with self.subTest(count=count):
+                event = retry(7)
+                lines, _ = collect(self, [event] * count)
+                # The same occurrences were read in the routing and priority sections.
+                for name in ("FRR_ROUTING_LOGS", "JOURNALCTL_PRIORITY_LOGS"):
+                    self.assertEqual(section(lines, name).count(text(event)), min(count, 3))
+                summary, _, export, _ = self.analyze({"leaf01": "\n".join(lines)})
+                rows = [r for r in export["rows"] if r["message"] == text(event)]
+                self.assertEqual(len(rows), min(count, 3))
+                self.assertEqual(sum(1 + r["repeats"] for r in rows), count)
+                self.assertEqual(summary["device_counts"]["leaf01"]["error"], min(count, 3))
+
+    def test_a_shorter_sample_in_another_section_does_not_inflate_the_total(self):
+        partial = self.DOWN + "\n" + MORE + "9\n"
+        full = (self.DOWN + "\n") * 3 + MORE + "7\n"
+        for first, second in ((partial, full), (full, partial)):
+            content = "FRR_ROUTING_LOGS:\n" + first + "JOURNALCTL_PRIORITY_LOGS:\n" + second
+            _, _, export, _ = self.analyze({"leaf01": content})
+            self.assertEqual([r["repeats"] for r in export["rows"]], [0, 0, 7])
+
+    def test_partial_priority_window_keeps_the_routing_total_with_varying_timestamps(self):
+        for other_lines in (72, 73, 74, 75):
+            with self.subTest(other_lines=other_lines):
+                journal = [retry(i) for i in range(10)]
+                journal.extend(("daemon.service", 3, "%s leaf01 daemon: ERROR swp%d failed"
+                                % (stamp(30 + i), i + 1)) for i in range(other_lines))
+                lines, _ = collect(self, journal)
+                _, _, export, _ = self.analyze({"leaf01": "\n".join(lines)})
+                rows = [r for r in export["rows"] if "peer fd00::1" in r["message"]]
+                self.assertEqual(len(rows), 3)
+                self.assertEqual(sum(r["repeats"] + 1 for r in rows), 10)
+
     def test_the_newest_line_carries_how_many_more_there_were(self):
         _summary, _report, export, _root = self.analyze({"leaf01": self.sample(routing_more=7197)})
         rows = self.rows(export)

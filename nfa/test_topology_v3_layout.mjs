@@ -329,7 +329,12 @@ test('a label leaves out the start nearly every device has, never the word that 
 
 test('shared compute racks scale to hundreds of servers, while service hosts stay under their switches', () => {
     const { lay } = place(V.example('networks')), gpu = lay.nodes[lay.at.get('dc1-a-nd-gpu1')];
-    assert.equal(lay.nodes.filter((n) => n.shared).length, 960);
+    const bank = lay.nodes.filter((n) => n.shared);
+    assert.equal(bank.length, 960);
+    const span = (axis) => Math.max(...bank.map((n) => n[axis])) - Math.min(...bank.map((n) => n[axis]));
+    const planes = lay.blocks.filter((b) => b.plane);
+    assert.ok(span('x') < planes.reduce((total, b) => total + 2 * b.r, 0), 'bank stays within the compute footprint');
+    assert.ok(span('y') < Math.max(...planes.map((b) => b.top)), 'many rows stay compact');
     assert.equal(lay.marks.length, 1);
     assert.equal(lay.marks[0].count, 960);
     assert.equal(gpu.parent, '');
@@ -388,10 +393,10 @@ test('two compute planes keep independent domes and a centered GPU bank even at 
     assert.equal(bare.edges.reduce((sum, e) => sum + e.cables, 0), 144);
     const reversed = place({ nodes: data.nodes.slice().reverse(), links: data.links.slice().reverse() }).lay;
     assert.equal(bare.marks.length, 0);
+    for (const n of bare.nodes) assert.ok(far(n, lay.nodes[lay.at.get(n.name)]) < 1e-9, n.name);
     for (const [name, plane] of facets.planeOf) {
         const n = lay.nodes[lay.at.get(name)];
         assert.equal(lay.blocks[n.block].label, plane);
-        assert.ok(far(n, bare.nodes[bare.at.get(name)]) < 1e-9);
         assert.equal(model.nodes.get(name).block, '', 'the shared v2 model was not edited');
     }
     lay.nodes.forEach((n) => assert.ok(far(n, reversed.nodes[reversed.at.get(n.name)]) < 1e-9, n.name));
@@ -408,10 +413,14 @@ test('two compute planes keep independent domes and a centered GPU bank even at 
     assert.ok(shared.every((n) => Math.sin(n.a) < -0.99));
     assert.ok(shared[0].z - shared[8].z > shared[0].dep);
     assert.equal((shared[0].z + shared[8].z) / 2, lay.marks[0].z);
+    const bottom = Math.min(...lay.nodes.filter((n) => !n.shared).map((n) => n.y - n.hgt / 2));
+    assert.ok(bottom - shared[0].y >= 2 * V.GEO.tierH, 'room below the racks for both planes to fan out');
+    assert.ok(shared[0].y < lay.marks[0].y && lay.marks[0].y < bottom);
     for (const line of [0, 1]) {
         const row = shared.filter((n) => n.line === line);
         assert.equal(row.length, 8);
         assert.equal(new Set(row.map((n) => n.y)).size, 1);
+        assert.ok(row[0].x - row[7].x >= Math.abs(a.cx - b.cx), 'outer GPUs reach both plane centres');
         assert.ok(Math.abs(row[0].x + row[7].x - a.cx - b.cx) < 1e-9);
     }
     const gpu = lay.at.get('gpu-srv-01'), cables = lay.edges.filter((e) => e.a === gpu || e.b === gpu);
@@ -419,6 +428,23 @@ test('two compute planes keep independent domes and a centered GPU bank even at 
     assert.equal(cables.filter((e) => e.far).length, 1);
     assert.equal(V.paths(model, lay, lay.at.get('ew-p1-leaf-01'), lay.at.get('ew-p2-leaf-01')), null);
     assert.ok(nearest(lay.nodes).any >= V.GEO.host.dy - 1e-9);
+});
+
+test('GPU silhouettes stay separate from the front, from above and at the initial 3D angle', () => {
+    const bank = place(dualPlaneLab()).lay.nodes.filter((n) => n.shared);
+    // Project the axis-aligned GPUs onto the camera's right and up axes.
+    // Checking each pair also covers diagonally adjacent columns in different rows.
+    for (const [az, el] of [[-Math.PI / 2, 0], [-1.9, Math.PI / 2], [-1.9, 0.5]]) {
+        const right = [Math.sin(az), 0, -Math.cos(az)];
+        const up = [-Math.cos(az) * Math.sin(el), Math.cos(el), -Math.sin(az) * Math.sin(el)];
+        const separated = (a, b, [x, y, z]) => {
+            const distance = Math.abs((a.x - b.x) * x + (a.y - b.y) * y + (a.z - b.z) * z);
+            return distance > Math.abs(x) * a.len + Math.abs(y) * a.hgt + Math.abs(z) * a.dep;
+        };
+        bank.forEach((a, i) => bank.slice(0, i).forEach((b) => {
+            assert.ok(separated(a, b, right) || separated(a, b, up), a.name + ' overlaps ' + b.name);
+        }));
+    }
 });
 
 test('configured planes and rail IDs take precedence over names and never relabel ordinary pods', () => {

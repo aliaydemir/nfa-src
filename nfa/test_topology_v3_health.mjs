@@ -22,6 +22,54 @@ const stub = () => ({
     classList: { toggle() {} },
 });
 const noop = () => {};
+const style = vm.runInNewContext([
+    part('const RGB =', 'const num ='),
+    part('const traceLabels =', 'const labelBox ='),
+    '({ RGB, planeColors, linkColor, traceLabels })',
+].join('\n'));
+
+test('plane colour follows the switch at either end without overriding alarms or traffic', () => {
+    const { RGB, planeColors, linkColor } = style;
+    const colors = planeColors(['EW-P1', 'EW-P2']);
+    const p1 = colors.get('EW-P1'), p2 = colors.get('EW-P2');
+    const ok = { state: 'ok', problem: false };
+    assert.notDeepEqual(p1, p2);
+    for (const plane of [p1, p2]) {
+        assert.equal(linkColor(plane, undefined, ok, null, false, true), plane);
+        assert.equal(linkColor(undefined, plane, ok, null, false, true), plane);
+        assert.equal(linkColor(plane, plane, ok, null, false, false), plane);
+        for (const state of ['missing', 'nolldp', 'unexpected']) {
+            const edge = { state, problem: true };
+            assert.equal(linkColor(plane, plane, edge, { pct: 60 }, true, true), RGB[state]);
+            assert.equal(linkColor(plane, null, edge, null, false, false), plane);
+        }
+        assert.equal(linkColor(plane, null, { state: 'nolldp', problem: false }, null, false, true), RGB.nolldp);
+        assert.deepEqual([...linkColor(plane, null, ok, null, true, true)], [.35, .39, .45]);
+    }
+    assert.deepEqual(linkColor(p1, null, ok, { pct: 60 }, true, true), linkColor(p2, null, ok, { pct: 60 }, true, true));
+    assert.equal(linkColor(p1, p2, ok, null, false, true), RGB.ok);
+    assert.equal(linkColor(undefined, undefined, ok, null, false, true), RGB.ok);
+});
+
+test('trace callouts stay on screen and apart when two servers project together or swap order', () => {
+    for (const width of [320, 1024, 1600]) {
+        for (const x of [1, width / 2, width - 2]) {
+            for (const y of [10, 300, 590]) {
+                const ends = [
+                    { name: 'gpu-srv-01', source: true, p: [x + 1, y] },
+                    { name: 'gpu-srv-02', source: false, p: [x, y] },
+                ];
+                const [a, b] = style.traceLabels(ends, width, 600, y + 50);
+                assert.match(a.text, /^DST\s+gpu-srv-02$/);
+                assert.match(b.text, /^SRC\s+gpu-srv-01$/);
+                assert.ok(a.x >= 0 && b.x + b.w <= width && a.x + a.w < b.x);
+                assert.ok(a.y >= 0 && a.y + a.h <= 600);
+                if (y === 300) assert.ok(a.y > 350);
+            }
+        }
+    }
+});
+
 function drawing(health = 'both') {
     const nodes = [{ name: 'leaf', icon: 'switch', unreachable: true }, { name: 'spine', icon: 'switch' }];
     const links = ['yes', 'no'].map((is_missing, i) => ({
@@ -58,6 +106,20 @@ test('T4: each counted cable lights its pair, including a healthy member of a de
         button.click();
         assert.equal(G.linkState[0], 4);
     }
+});
+
+test('traced GPUs stay enlarged on hover and return to normal when the selection is cleared', () => {
+    const { S, G, context } = drawing();
+    Object.assign(S.lay.nodes[0], { endpoint: true, shared: true });
+    Object.assign(S.lay.nodes[1], { endpoint: true, name: 'gpu-srv-02' });
+    S.sel = { type: 'path', i: 0, j: 1, trace: { nodes: [0, 1], edges: [0] } };
+    S.hover = { type: 'node', i: 0 };
+    vm.runInContext('paint()', context);
+    assert.deepEqual([...G.nodeState], [5, 5]);
+    assert.equal(G.linkState[0], 2);
+    S.sel = S.hover = null;
+    vm.runInContext('paint()', context);
+    assert.deepEqual([...G.nodeState], [0, 0]);
 });
 
 test('LLDP and reachability each have their own legend, selection and tour', () => {

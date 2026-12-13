@@ -431,11 +431,19 @@
             const x = ids.reduce((sum, i) => sum + blocks[i].cx, 0) / ids.length;
             const z = ids.reduce((sum, i) => sum + blocks[i].cz, 0) / ids.length;
             const cols = Math.min(list.length, Math.ceil(2 * Math.sqrt(list.length)));
-            const len = 0.52, stride = len + 0.12, dy = H.dy + 0.1;
-            const rows = Math.ceil(list.length / cols), dz = H.dep + 0.16;
-            y -= GEO.tierH;
+            // Use the room under the two domes for a wide, stepped bank.
+            // At a switch width per column or less retain the compact rack
+            // dimensions so hundreds of GPUs do not dominate the camera fit.
+            const span = Math.max(...ids.map((i) => blocks[i].cx + blocks[i].r))
+                - Math.min(...ids.map((i) => blocks[i].cx - blocks[i].r));
+            const room = Math.max(0, Math.min(1, span / (cols * GEO.len) - 1));
+            const size = (compact, wide) => compact + room * (wide - compact);
+            const len = size(0.52, GEO.len), hgt = size(H.hgt, 0.2), dep = size(H.dep, 0.42);
+            const stride = size(0.64, GEO.rowPitch), dy = size(0.3, 0.75), dz = size(0.46, 0.94);
+            const rows = Math.ceil(list.length / cols);
+            y -= size(GEO.tierH, 4);
             const label = list.every((name) => /gpu/i.test(name)) ? 'Shared GPUs' : 'Shared servers';
-            marks.push({ label, x, y: y + 0.65, z, planes: labels, count: list.length });
+            marks.push({ label, x, y: y + size(0.65, 1.35), z, planes: labels, count: list.length });
             list.sort(L.natural).forEach((name, i) => {
                 const line = Math.floor(i / cols), width = Math.min(cols, list.length - line * cols);
                 at.set(name, nodes.length);
@@ -445,10 +453,10 @@
                     name, endpoint: true, shared: true, planes: labels, parent: '',
                     x: x + ((width - 1) / 2 - i % cols) * stride, y: y - line * dy,
                     z: z + ((rows - 1) / 2 - line) * dz, a: -Math.PI / 2,
-                    len, hgt: H.hgt, dep: H.dep, block: ids[0], pod: -1, tier: blocks[ids[0]].levels, tiers: blocks[ids[0]].levels, line,
+                    len, hgt, dep, block: ids[0], pod: -1, tier: blocks[ids[0]].levels, tiers: blocks[ids[0]].levels, line,
                 });
             });
-            y -= (rows - 1) * dy + H.hgt;
+            y -= (rows - 1) * dy + hgt;
         });
 
         // Links. Between two layers of a fabric a link bows outward, like a rib

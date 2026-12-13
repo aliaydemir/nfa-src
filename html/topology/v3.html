@@ -187,6 +187,7 @@
         .legend { gap: 5px; }
         .legend button { background: none; border-color: transparent; }
         .legend i { width: 14px; }
+        .legend .ok i { height: 3px; border: 0; background: var(--normal-lines, var(--ok)); }
         .legend .unreachable i { width: 8px; height: 8px; border: 0; border-radius: 50%; background: var(--missing); }
         .legend .unreachable b { color: var(--missing); }
         #sim-clear, #fresh.old { color: #f0c684; }
@@ -203,7 +204,18 @@
         #panel .trace-row { line-height: 1.5; padding: 4px 0; overflow-wrap: anywhere; }
         #panel .trace-row small { display: block; color: #acb6c4; font-size: 12px; }
         .lb.pod { color: #b5cbe6; font-size: 12px; }
-        .lb.shared { color: #63dbea; }
+        .lb.shared { color: #83eef9; background: #07101bea; padding: 3px 6px; border-radius: 4px; }
+        .lb.plane { font-size: 14px; letter-spacing: .12em; }
+        .lb.trace-end {
+            box-sizing: border-box; height: 28px; border: 1px solid #bdeb79; border-radius: 6px;
+            background: #101914f5; color: #eeffd7; text-align: center;
+            font-size: 13px; font-weight: 600; line-height: 26px; text-shadow: none;
+        }
+        .lb.trace-end::before {
+            content: ''; position: absolute; background: #bdeb79; width: var(--stem);
+            height: 1px; left: 50%; top: var(--base); transform-origin: left center;
+            transform: rotate(var(--angle));
+        }
         .lb.pair { font-size: 10px; color: #95bbdf; }
         #fresh { white-space: nowrap; }
         #hint { color: #96a4b8; }
@@ -313,6 +325,17 @@
         const STATE_LABEL = { ok: 'Normal', missing: 'Missing', nolldp: 'No LLDP', unexpected: 'Unexpected' };
         const BY_RANK = STATES.slice().sort((x, y) => STATE_RANK[x] - STATE_RANK[y]);
         const RGB = { ok: [.463, .725, 0], missing: [1, .329, .408], nolldp: [.31, .765, .969], unexpected: [1, .831, .231] };
+        // Assign colours before filtering so a lone P2 keeps the colour it had beside P1.
+        const PLANE_RGB = [[.14, .88, .63], [.68, .51, 1], [.95, .60, .34], [.93, .53, .81]];
+        const cssColor = (rgb) => 'rgb(' + rgb.map((v) => Math.round(v * 255)).join(',') + ')';
+        const planeColors = (planes) => new Map(planes.map((name, i) => [name, PLANE_RGB[i % PLANE_RGB.length]]));
+        const linkColor = (a, b, edge, usage, traffic, showLLDP) => {
+            if (showLLDP && edge.state !== 'ok' && (!traffic || edge.problem)) return RGB[edge.state];
+            if (traffic) return usage ? mix([.26, .58, 1], [.28, .9, .88], clamp(usage.pct / 100, 0, 1)) : [.35, .39, .45];
+            // Endpoints can belong to several planes. Only switches identify a link's plane.
+            const plane = a && b && a !== b ? null : a || b;
+            return plane || (showLLDP ? RGB.ok : [.38, .52, .68]);
+        };
         const FOV = 38 * Math.PI / 180, TAN = Math.tan(FOV / 2), SEG = 14, NODE_F = 14, EDGE_F = 14;
         const LABELS = 110;
         const $ = (id) => document.getElementById(id);
@@ -368,7 +391,9 @@ flat out float vId; flat out float vState; flat out float vLen;
 void main() {
   float c = cos(iCen.w), s = sin(iCen.w);
   vec3 t = vec3(-s, 0., c), r = vec3(c, 0., s);
-  vec3 l = aPos * (iSize + uPad * distance(uEye, iCen.xyz));
+  // Give traced servers a taller face. Picking uses the same dimensions.
+  vec3 scale = iState == 5. ? vec3(1.17, 1.8, 1.32) : vec3(1.);
+  vec3 l = aPos * (iSize * scale + uPad * distance(uEye, iCen.xyz));
   gl_Position = uVP * vec4(iCen.xyz + t * l.x + vec3(0., l.y, 0.) + r * l.z, 1.);
   vCol = iCol; vLed = iLed; vNor = aNor; vAt = aPos; vDepth = gl_Position.w;
   vId = iId; vState = iState; vLen = iSize.x;
@@ -398,6 +423,7 @@ void main() {
   else if (st == 2) col = mix(col, vec3(1.), .4);
   else if (st == 3) col = mix(col, vec3(.72, .9, .36), .8) * (lit * .5 + .7);
   else if (st == 4) col *= 1.55;
+  else if (st == 5) col = mix(col, vec3(.73, 1., .34) * lit, .88);
   col *= 1. - .5 * smoothstep(uFog.x, uFog.y, vDepth);
   o = vec4(col, 1.);
 }`;
@@ -536,6 +562,8 @@ void main() {
         // over everything the tour stops at.
         const upload = () => {
             const lay = S.lay, nodes = lay.nodes, edges = lay.edges;
+            const colors = nodes.map((n) => S.colors.get(S.facets.planeOf.get(n.name)));
+            const traffic = $('traffic').checked, normalColors = new Set();
             // The worst link of each device, and the worst that counts as a problem.
             const worst = new Uint8Array(nodes.length), bad = new Uint8Array(nodes.length);
             edges.forEach((e) => {
@@ -547,6 +575,7 @@ void main() {
             nodes.forEach((n, i) => {
                 const led = lldp() ? RGB[BY_RANK[worst[i]]] : [.45, .6, .75];
                 let base = n.endpoint ? [.2, .225, .27] : n.tier === 0 && n.tiers > 1 ? [.44, .52, .66] : [.31, .37, .48];
+                if (colors[i]) base = mix(base, colors[i], .33);
                 if (n.shared) base = [.15, .66, .72];
                 if (offline(n)) base = mix(base, RGB.missing, .7);
                 else if (bad[i]) base = mix(base, RGB[BY_RANK[bad[i]]], .55);
@@ -573,14 +602,16 @@ void main() {
             let fabric = 0, access = 0, far = 0;
             edges.forEach((e, i) => {
                 // A silent endpoint keeps its colour but is drawn as quietly as a healthy one.
-                const usage = S.traffic.get(e.key);
-                const normal = lldp() ? RGB[e.state] : [.38, .52, .68];
-                const col = e.problem || !$('traffic').checked ? normal : usage ?
-                    mix([.26, .58, 1], [.28, .9, .88], clamp(usage.pct / 100, 0, 1)) : [.35, .39, .45];
+                const col = linkColor(colors[e.a], colors[e.b], e, S.traffic.get(e.key), traffic, lldp());
+                if (!traffic && lldp() && e.state === 'ok') normalColors.add(col);
                 const kind = e.problem ? 2 : !e.access ? 0 : e.far ? 5 : 1;
                 if (!e.access) fabric++; else if (e.far) far++; else access++;
                 ld.set([e.p0[0], e.p0[1], e.p0[2], e.c[0], e.c[1], e.c[2], e.p1[0], e.p1[1], e.p1[2], col[0], col[1], col[2], nodes.length + 1 + i, kind], i * EDGE_F);
             });
+            const swatch = [RGB.ok, ...PLANE_RGB].filter((c) => normalColors.has(c)).map(cssColor);
+            $('legend').style.setProperty('--normal-lines', swatch.length > 1 ?
+                'linear-gradient(90deg, ' + swatch.map((c, i) => c + ' ' + (i * 100 / swatch.length) + '% ' + ((i + 1) * 100 / swatch.length) + '%').join(', ') + ')' :
+                swatch[0] || 'var(--ok)');
             rings.forEach((ring, k) => ld.set(ring, (edges.length + k) * EDGE_F));
             G.nodes = nodes.length; G.links = edges.length + rings.length;
             G.nodeState = new Float32Array(G.nodes); G.linkState = new Float32Array(G.links);
@@ -618,10 +649,13 @@ void main() {
             else if (sel && sel.type === 'edge') { ls[sel.i] = 2; ns[edges[sel.i].a] = 4; ns[edges[sel.i].b] = 4; }
             else if (sel && sel.type === 'path') {
                 if (sel.trace) { sel.trace.nodes.forEach((i) => { ns[i] = 4; }); sel.trace.edges.forEach((e) => { ls[e] = 2; }); }
-                ns[sel.i] = 3; ns[sel.j] = 3;
+                for (const i of [sel.i, sel.j]) {
+                    const n = S.lay.nodes[i];
+                    ns[i] = n.shared || (n.endpoint && /gpu/i.test(n.name)) ? 5 : 3;
+                }
             } else if (S.filter === 'unreachable') S.lay.nodes.forEach((n, i) => { if (offline(n)) ns[i] = 4; });
             else if (S.filter) edges.forEach((e, i) => { if (S.model.edges.get(e.key).cables.some((c) => c.state === S.filter)) { ls[i] = 4; ns[e.a] = 4; ns[e.b] = 4; } });
-            if (hover && hover.type === 'node' && ns[hover.i] !== 3) {
+            if (hover && hover.type === 'node' && ns[hover.i] !== 3 && ns[hover.i] !== 5) {
                 ns[hover.i] = 2;
                 if (!focus) S.links[hover.i].forEach((e) => { ls[e] = 4; });
             }
@@ -677,7 +711,11 @@ void main() {
             if (!S.lay) return;
             const box = S.lay.box, c = [0, 1, 2].map((k) => (box.min[k] + box.max[k]) / 2);
             radius = Math.hypot(box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]) / 2;
-            if (!keepAngles) { goal.az = -1.9; goal.el = .5; }
+            if (!keepAngles) {
+                const paired = S.scope === 'planes' && S.lay.active.size === 2;
+                goal.az = paired ? -Math.PI / 2 : -1.9;
+                goal.el = paired ? .52 : .5;
+            }
             // The nearest place from which every device is in the window.
             const ce = Math.cos(goal.el), f = [-ce * Math.cos(goal.az), -Math.sin(goal.el), -ce * Math.sin(goal.az)];
             const rl = Math.hypot(f[2], f[0]) || 1, r = [-f[2] / rl, 0, f[0] / rl];
@@ -773,6 +811,38 @@ void main() {
         };
 
         // ---------- labels ----------
+        // The two selected servers can project onto neighbouring pixels, even in
+        // different rows. Give their names first choice of space and point back
+        // to the actual devices rather than moving devices or cables.
+        const traceLabels = (ends, width, height, bottom) => {
+            const result = [], gap = 8, h = 28;
+            const limit = Math.max(1, Math.floor((width - 3 * gap) / 2));
+            const maxChars = Math.max(1, Math.floor((limit - 16) / 8));
+            ends.sort((a, b) => a.p[0] - b.p[0]);
+            for (const { p, name, source } of ends) {
+                if (p[0] < 0 || p[0] > width || p[1] < 0 || p[1] > height) continue;
+                let text = (source ? 'SRC  ' : 'DST  ') + name;
+                if (text.length > maxChars) {
+                    const head = Math.ceil(maxChars / 2);
+                    text = text.slice(0, head) + '…' + text.slice(text.length - (maxChars - head - 1));
+                }
+                const w = Math.min(limit, text.length * 8 + 16);
+                const x = clamp(p[0] - w / 2, gap, width - gap - w);
+                const lower = clamp(bottom + 32, p[1] + 44, p[1] + 132);
+                const below = lower + h < height - 24;
+                const y = below ? lower : Math.max(gap, p[1] - h - 36);
+                result.push({ x, y, w, h, p, below, text, cls: 'lb trace-end' });
+            }
+            if (result.length === 2) {
+                const [a, b] = result;
+                if (Math.abs(a.y - b.y) < h + gap && a.x + a.w + gap > b.x) {
+                    const mid = clamp((a.p[0] + b.p[0]) / 2, a.w + gap * 1.5, width - b.w - gap * 1.5);
+                    a.x = mid - gap / 2 - a.w;
+                    b.x = mid + gap / 2;
+                }
+            }
+            return result;
+        };
         const labelBox = $('labels'), pool = [];
         for (let i = 0; i < LABELS; i++) {
             const node = el('div', { class: 'lb' });
@@ -787,7 +857,7 @@ void main() {
             const lay = S.lay, out = [];
             if (lay) {
                 const focal = VIEW.h / (2 * TAN), nodes = lay.nodes, ns = G.nodeState;
-                const want = [];
+                const want = [], ends = [];
                 const forced = new Set();
                 if (S.sel && S.sel.type === 'node') {
                     forced.add(S.sel.i);
@@ -801,6 +871,10 @@ void main() {
                 if (S.hover && S.hover.type === 'node') forced.add(S.hover.i);
                 forced.forEach((i) => {
                     const n = nodes[i], p = project(n.x, n.y + n.hgt / 2, n.z);
+                    if (p && ns[i] === 5) {
+                        ends.push({ p, name: n.name, source: i === S.sel.i });
+                        return;
+                    }
                     if (p) want.push({ i, p, rank: ns[i] === 3 || ns[i] === 2 ? 0 : 1 });
                 });
                 lay.marks.forEach((m) => {
@@ -810,9 +884,11 @@ void main() {
                 lay.blocks.forEach((block, index) => {
                     if (!lay.active.has(index)) return;
                     block.pods.forEach((pod) => { const p = project(pod.x, pod.y, pod.z); if (p) want.push({ pod: pod.label, p, rank: 2 }); });
-                    if (block.label && lay.active.size > 1) {
-                        const p = project(block.cx, block.top + 1.7, block.cz);
-                        if (p) want.push({ pod: block.label, p, rank: 2 });
+                    if (block.label && (lay.active.size > 1 || block.plane)) {
+                        const rgb = S.colors.get(block.plane);
+                        const p = project(block.cx, block.top + (rgb ? .85 : 1.7), block.cz);
+                        if (rgb && p && p[1] > -12) p[1] = Math.max(34, p[1]);
+                        if (p) want.push({ pod: block.label, p, rank: 2, tag: rgb ? 'plane' : '', rgb });
                     }
                 });
                 S.pairs.forEach(({ a, b, kind }) => {
@@ -823,20 +899,23 @@ void main() {
                     const p = project((x.x+y.x)/2, (x.y+y.y)/2 - .3, (x.z+y.z)/2);
                     if (p && (forced.has(lay.at.get(a)) || forced.has(lay.at.get(b)))) want.push({ pod: kind, p, rank: 2, tag: 'pair' });
                 });
+                let bottom = ends.reduce((v, item) => Math.max(v, item.p[1]), 0);
                 for (let i = 0; i < nodes.length; i++) {
                     if (forced.has(i)) continue;
                     const n = nodes[i], p = project(n.x, n.y + n.hgt / 2, n.z);
                     if (!p || p[0] < -40 || p[1] < -10 || p[0] > VIEW.w + 40 || p[1] > VIEW.h + 20) continue;
+                    if (n.shared) bottom = Math.max(bottom, p[1]);
                     if (n.len * focal / p[2] < (n.endpoint ? 46 : 40)) continue;
                     want.push({ i, p, rank: 3 + (ns[i] === 1 ? 1 : 0) });
                 }
                 want.sort((x, y) => x.rank - y.rank || x.p[2] - y.p[2]);
-                const taken = [];
+                if (ends.length) out.push(...traceLabels(ends, VIEW.w, VIEW.h, bottom));
+                const taken = out.map(({ x, y, w, h }) => [x, y, w, h]);
                 for (const w of want) {
                     if (out.length >= LABELS) break;
                     const text = w.pod !== undefined ? w.pod : nodes[w.i].short;
                     const host = w.pod === undefined && nodes[w.i].endpoint;
-                    const wide = text.length * (w.pod !== undefined ? 8 : host ? 6.1 : 6.7) + 6, high = 13;
+                    const wide = text.length * (w.rgb ? 10 : w.pod !== undefined ? 8 : host ? 6.1 : 6.7) + 6, high = w.rgb ? 16 : 13;
                     const x = w.p[0] - wide / 2, y = host ? w.p[1] - 2 : w.p[1] - high - 4;
                     if (w.rank > 0 && taken.some((t) => x < t[0] + t[2] && x + wide > t[0] && y < t[1] + t[3] && y + high > t[1])) continue;
                     taken.push([x, y, wide, high]);
@@ -849,14 +928,28 @@ void main() {
                         else if (offline(nodes[w.i])) cls += ' st-missing';
                         else if (S.bad[w.i]) cls += ' st-' + BY_RANK[S.bad[w.i]];
                     }
-                    out.push({ text, cls, x: Math.round(x + 3), y: Math.round(y) });
+                    out.push({ text, cls, x: Math.round(x + 3), y: Math.round(y), rgb: w.rgb });
                 }
             }
             pool.forEach((slot, k) => {
                 const item = out[k];
                 if (!item) { if (slot.on) { slot.node.style.display = 'none'; slot.on = false; } return; }
                 if (slot.text !== item.text) { slot.node.textContent = item.text; slot.text = item.text; }
-                if (slot.cls !== item.cls) { slot.node.className = item.cls; slot.cls = item.cls; }
+                const style = slot.node.style;
+                if (slot.cls !== item.cls || slot.rgb !== item.rgb) {
+                    slot.node.className = item.cls; slot.cls = item.cls;
+                    slot.rgb = item.rgb;
+                    style.color = item.rgb ? cssColor(item.rgb) : '';
+                    style.width = '';
+                }
+                slot.end = item.p ? item : null;
+                if (item.p) {
+                    const dx = item.p[0] - item.x - item.w / 2, dy = item.p[1] - item.y - (item.below ? 0 : item.h);
+                    style.width = item.w + 'px';
+                    style.setProperty('--stem', Math.hypot(dx, dy) + 'px');
+                    style.setProperty('--angle', Math.atan2(dy, dx) + 'rad');
+                    style.setProperty('--base', item.below ? '0' : '100%');
+                }
                 slot.node.style.transform = 'translate(' + item.x + 'px,' + item.y + 'px)';
                 if (!slot.on) { slot.node.style.display = ''; slot.on = true; }
             });
@@ -1018,15 +1111,24 @@ void main() {
                     const steps = T.hops(S.lay, result), groups = new Map();
                     for (const { to } of steps[0]) {
                         const n = S.lay.nodes[S.lay.at.get(to)], label = n.shared ? 'Shared servers' : S.lay.blocks[n.block]?.label || 'Fabric';
-                        groups.set(label, 1 + (groups.get(label) || 0));
+                        if (!groups.has(label)) groups.set(label, { count: 0, rgb: S.colors.get(S.facets.planeOf.get(to)) });
+                        groups.get(label).count++;
                     }
-                    results.appendChild(note('First hops · ' + [...groups].map(([label, count]) => label + ' × ' + num(count)).join('  ·  ')));
+                    const first = note('First hops');
+                    groups.forEach(({ count, rgb }, label) => {
+                        const group = el('span', null, label + ' × ' + num(count));
+                        if (rgb) group.style.color = cssColor(rgb);
+                        first.append(' · ', group);
+                    });
+                    results.appendChild(first);
                     const table = el('table');
                     result.byHop.forEach((ids, step) => {
                         const tr = el('tr'), cell = el('td');
                         ids.forEach((id, k) => {
                             const name = S.lay.nodes[id].name;
                             const b = el('button', { type: 'button', title: 'Fly to ' + name }, name);
+                            const rgb = S.colors.get(S.facets.planeOf.get(name));
+                            if (rgb) b.style.color = cssColor(rgb);
                             b.addEventListener('click', () => selectName(name, true));
                             if (k) cell.append(', ');
                             cell.appendChild(b);
@@ -1323,6 +1425,7 @@ void main() {
                 S.model = L.buildModel(S.data);
                 S.managed = new Set(S.data.nodes.filter((n) => n?.managed === true).map((n) => n.name));
                 S.facets = V.facets(S.model);
+                S.colors = planeColors(S.facets.planes);
                 S.modelData = S.data;
                 S.base = null;
             }
@@ -1627,12 +1730,22 @@ void main() {
             ctx.scale(copy.width / VIEW.w, copy.height / VIEW.h);
             ctx.textBaseline = 'top';
             const stageRect = canvas.getBoundingClientRect();
-            pool.forEach(({ node, on }) => {
+            pool.forEach(({ node, on, end }) => {
                 if (!on) return;
                 const rect = node.getBoundingClientRect(), style = getComputedStyle(node);
                 ctx.font = style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily;
-                ctx.fillStyle = style.color;
-                ctx.fillText(node.textContent, rect.left - stageRect.left, rect.top - stageRect.top);
+                if (end) {
+                    const { x, y, w, h, p, below } = end;
+                    ctx.strokeStyle = style.borderColor;
+                    ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(x + w / 2, below ? y : y + h); ctx.stroke();
+                    ctx.fillStyle = style.backgroundColor;
+                    ctx.beginPath(); ctx.roundRect(x, y, w, h, 6); ctx.fill(); ctx.stroke();
+                    ctx.fillStyle = style.color;
+                    ctx.fillText(node.textContent, x + (w - ctx.measureText(node.textContent).width) / 2, y + 7);
+                } else {
+                    ctx.fillStyle = style.color;
+                    ctx.fillText(node.textContent, rect.left - stageRect.left, rect.top - stageRect.top);
+                }
             });
             const caption = [$('scope').selectedOptions[0].text, $('rail').selectedOptions[0].text,
                 $('health').selectedOptions[0].text, S.omit ? 'Simulation · ' + S.omit.label : '', S.example || $('fresh').textContent].filter(Boolean).join('   ·   ');

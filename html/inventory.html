@@ -688,7 +688,9 @@ function deviceRolesNote(roles) {
     if (roles.not_ini) return 'roles: IPAM design (inventory/' + roles.not_ini + ' is not an INI inventory)';
     if (!roles.inventory) return 'roles: IPAM design (no Ansible inventory found)';
     const renamed = (roles.renamed || []).length;
+    const fallback = roles.devices - roles.from_inventory;
     return 'roles: ' + roles.from_inventory + ' of ' + roles.devices + ' from ' + roles.inventory
+        + (fallback > 0 ? ', IPAM or hostname used for ' + fallback + ' without a unique group' : '')
         + (renamed ? ', ' + renamed + ' named differently in the IPAM design' : '');
 }
 

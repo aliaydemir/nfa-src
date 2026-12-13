@@ -663,13 +663,9 @@ def _parse_sheet(sheet_name, rows, section):
 
 
 def cable_device_key(records):
-    """Only fold FQDNs with a unique first label for cable identity.
-
-    Unlike a breakout width hint, a bare label on a third cable cannot
-    establish that leaf01.east and leaf01.west are the same device.
-    """
+    """Only fold FQDNs with a unique first label for cable identity."""
     names = (record.get(side + "_name", "") for record in records for side in ("source", "dest"))
-    return _breakout_device_key(name for name in names if "." in str(name))
+    return _breakout_device_key(names)
 
 
 def _cable_key(record, device_key):
@@ -683,7 +679,7 @@ def _reconcile_network(rows, warnings):
     """Keep the same network for a cable regardless of which copy survives."""
     if len(rows) < 2 or len({row["network_type"] for row in rows}) == 1:
         return
-    sources = sorted("'%s' row %s (%s)" % (r["sheet_name"], r["row_number"], r["network_type"])
+    sources = sorted("'%s' row %s (%s)" % (r.get("sheet_name") or "JSON", r.get("row_number", "?"), r["network_type"])
                      for r in rows)
     # A generic tab defaults to Ethernet. A named network provides better
     # evidence. Two named networks that disagree leave only the full scope.
@@ -699,6 +695,33 @@ def _reconcile_network(rows, warnings):
     for row in rows:
         row["network_type"] = network
         row["connection_type"] = connection
+
+
+def _reconciled_records(records, warnings):
+    """Resolve duplicate networks in JSON, including previously stored designs.
+
+    Keep the rows for duplicate diagnostics. Only conflicting copies need
+    changing, and reading a design must never rewrite the caller's records.
+    """
+    records = list(records)
+    if len({r.get("network_type") or "eth" for r in records}) < 2:
+        return records
+    device_key = cable_device_key(records)
+    groups = {}
+    for i, record in enumerate(records):
+        if not record.get("unresolved"):
+            groups.setdefault(_cable_key(record, device_key), []).append(i)
+    for indices in groups.values():
+        if len(indices) < 2:
+            continue
+        rows = []
+        for i in indices:
+            row = records[i] = dict(records[i])
+            row["network_type"] = row.get("network_type") or "eth"
+            row["connection_type"] = row.get("connection_type") or "general"
+            rows.append(row)
+        _reconcile_network(rows, warnings)
+    return records
 
 
 def _repeating_sheets(sheets, warnings):
@@ -840,6 +863,8 @@ def _normalize_parsed_json(data, source_name=""):
             raise ValueError("unrecognized connections JSON layout (no 'connections' or 'connections_by_type')")
     else:
         raise ValueError("unsupported connections payload type: %s" % type(data).__name__)
+    warnings = list(base.get("warnings") or [])
+    records = _reconciled_records(records, warnings)
     return {
         "format": str(base.get("format") or CANONICAL_FORMAT),
         "source_file": str(base.get("source_file") or source_name),
@@ -847,7 +872,7 @@ def _normalize_parsed_json(data, source_name=""):
         "total_connections": len(records),
         "connections": records,
         "skipped_sheets": list(base.get("skipped_sheets") or []),
-        "warnings": list(base.get("warnings") or []),
+        "warnings": warnings,
     }
 
 
@@ -1001,16 +1026,13 @@ def design_live_ports(live_ports, device_aliases=None):
     """
     if not isinstance(live_ports, dict) or not live_ports:
         return None
-    by_key = {}
-    for name, ports in live_ports.items():
-        for key in _device_keys(name):
-            by_key.setdefault(key, ports)
+    device_key = _breakout_device_key(live_ports)
+    by_key = {device_key(name): ports for name, ports in live_ports.items()}
     merged = dict(live_ports)
     for label, real in (device_aliases or {}).items():
-        for key in _ordered_device_keys(real):
-            if key in by_key:
-                merged.setdefault(label, by_key[key])
-                break
+        key = device_key(real)
+        if key in by_key:
+            merged.setdefault(label, by_key[key])
     return merged
 
 
@@ -1049,29 +1071,38 @@ def load_live_ports(path, device_aliases=None, now=None):
 def _breakout_device_key(names):
     """key(name) for the breakout fit, built over the known device names.
 
-    A name is its lowercase spelling. A dotted name folds to its first label
-    when that bare label is itself a known device or when no other known
-    name shares the label, so 'leaf-01.example.com' and 'LEAF-01' are one
-    switch while 'leaf-01.site-a' and 'leaf-01.site-b' stay two (the
-    DeviceNameResolver rule of nfa/topology_edges.py). '' = unusable name.
+    A short name can stand for one FQDN. When two sites use the same
+    label, even a third device bearing that label cannot merge the sites.
+    An unknown FQDN must not match another site's unique short alias.
     """
-    bare, claims = set(), {}
+    claims = {}
     for name in names:
         low = str(name or "").strip().lower()
         if "." in low:
             claims.setdefault(low.split(".", 1)[0], set()).add(low)
-        elif low:
-            bare.add(low)
 
     def key(name):
         low = str(name or "").strip().lower()
         if "." not in low:
             return low
         short = low.split(".", 1)[0]
-        if not short or short in bare or len(claims.get(short, ())) <= 1:
-            return short
-        return low
+        owners = claims.get(short)
+        return short if not owners or (len(owners) == 1 and low in owners) else low
     return key
+
+
+class _DevicePortMap(dict):
+    """Preserve the device identity rule used when indexing a design."""
+
+    def __init__(self, device_key):
+        super().__init__()
+        self.device_key = device_key
+
+
+def _index_keys(index, name):
+    if isinstance(index, _DevicePortMap):
+        return (index.device_key(name),)
+    return _ordered_device_keys(name)
 
 
 def design_device_key(conns, live_ports=None):
@@ -1173,7 +1204,7 @@ def _fit_breakout_ports(conns, live_ports=None):
             group.add((int(m.group(2)), int(m.group(3)), port))
             device_max_z[dev] = max(device_max_z.get(dev, 1), int(m.group(3)))
     live = _live_port_index(live_ports, device_key)
-    resolved = {}
+    resolved = _DevicePortMap(device_key)
     fits = []
     for (dev, x), entries in groups.items():
         own_y = max(entry[0] for entry in entries)
@@ -1254,10 +1285,7 @@ def _resolved_key(resolved, name, port):
     p = _port_text(port)
     if not p:
         return None
-    # The map is keyed by the full name only for FQDNs that share their first
-    # label with another device (see _breakout_device_key), else by the short
-    # name: the exact spelling answers first, then the first label.
-    for key in _ordered_device_keys(name):
+    for key in _index_keys(resolved, name):
         if (key, p) in resolved:
             return (key, p)
     return None
@@ -1359,12 +1387,12 @@ def build_port_index(conns, live_ports=None):
                 _entry_of(record, side, peer),
             ))
 
-    index = {}
+    index = _DevicePortMap(resolved.device_key)
 
     def add(name, port, entry):
-        for device_key in _ordered_device_keys(name):
-            for port_key in _port_aliases(port):
-                index.setdefault((device_key, port_key), entry)
+        device_key = index.device_key(name)
+        for port_key in _port_aliases(port):
+            index.setdefault((device_key, port_key), entry)
 
     for name, _port, resolved_port, guess, entry in entries:
         if resolved_port and not guess:
@@ -1380,14 +1408,13 @@ def build_port_index(conns, live_ports=None):
             add(name, port, entry)
         elif resolved_port:
             exact = _port_text(port)
-            for device_key in _ordered_device_keys(name):
-                index.setdefault((device_key, exact), entry)
+            index.setdefault((index.device_key(name), exact), entry)
     return index
 
 
 def lookup_by_device_port(index, device, port):
     """Return one precise-first entry from build_port_index(), or None."""
-    for device_key in _ordered_device_keys(device):
+    for device_key in _index_keys(index, device):
         for port_key in _ordered_port_aliases(port):
             found = index.get((device_key, port_key))
             if found is not None:
@@ -1401,13 +1428,14 @@ def lookup(conns, device, port=None):
     Matching is case/format tolerant: FQDN short names, '41/1' breakout
     notation and swp-style names ('swp41s0') are treated as equivalent.
     """
-    want_keys = _device_keys(device)
+    device_key = design_device_key(conns)
+    wanted = device_key(device)
     want_ports = _port_aliases(port) if port else None
     results = []
     for record in _records_of(conns):
         for side, peer in (("source", "dest"), ("dest", "source")):
             name = record.get(side + "_name", "")
-            if not (_device_keys(name) & want_keys):
+            if not wanted or device_key(name) != wanted:
                 continue
             if want_ports is not None and not (_port_aliases(record.get(side + "_port", "")) & want_ports):
                 continue
@@ -1422,9 +1450,7 @@ def expected_links(conns, network_type=None):
     Unresolved rows (tbd/customer-provided/blank peers) are excluded so this
     can be used as link truth when diffing design vs live LLDP.
     """
-    records = _records_of(conns)
-    if not isinstance(records, (list, tuple)):
-        records = list(records)
+    records = _reconciled_records(_records_of(conns), [])
     device_key = cable_device_key(records)
     seen = {}
     for record in records:

@@ -27,6 +27,8 @@ import io
 import ipaddress
 import json
 import re
+import shlex
+import string
 import sys
 from pathlib import Path
 
@@ -137,22 +139,23 @@ TOPOLOGY_SCOPES = ("full", "sw-to-sw", "eth-only", "ib-only")
 def switch_names_from_ipam(ipam):
     """Authoritative switch-name set from the IPAM fabric sheet.
 
-    Returns the lowercase device keys (both the design 'Device' label and the
-    live 'Hostname', FQDN-shortened) of every fabric record that maps to a
-    managed-switch role — p2p-parser's role-driven switch classification, with
-    the roles coming from the design itself instead of an interactive config.
+    Hostnames are authoritative. Use a Device label or a short name only
+    when it belongs to a single host, counting non-switch records too.
     Empty set when the design has no usable fabric records.
     """
-    names = set()
+    names, owners = set(), {}
     for record in (ipam.get("fabric") if isinstance(ipam, dict) else []) or []:
         role = record.get("role")
-        hostname = record.get("hostname") or ""
-        device = record.get("device") or ""
-        if _map_switch_role(role, hostname or device) is None:
+        hostname = _clean(record.get("hostname") or record.get("device")).lower()
+        if not hostname:
             continue
-        for name in (hostname, device):
+        if _map_switch_role(role, hostname) is not None:
+            names.add(hostname)
+        for name in (hostname, record.get("device")):
             for key in ai_p2p._device_keys(name):
-                names.add(key)
+                if key:
+                    owners.setdefault(key, set()).add(hostname)
+    names.update(key for key, hosts in owners.items() if len(hosts) == 1 and hosts <= names)
     return names
 
 
@@ -171,7 +174,7 @@ def switch_count_from_ipam(ipam):
 
 def _is_switch_endpoint(dev, os_port, switch_names):
     if switch_names:
-        return bool(ai_p2p._device_keys(dev) & switch_names)
+        return dev.lower() in switch_names
     return (bool(_SWITCH_PORT_RE.match(os_port))
             and not _NONSWITCH_RE.search(dev)
             and not _STORAGE_APPLIANCE_RE.search(dev))
@@ -252,6 +255,13 @@ def p2p_to_topology_dot(connections, graph_name="FABRIC", device_aliases=None,
     # whole design for context); _os_port stays as the per-port fallback.
     resolved = ai_p2p.resolve_port_map(
         connections, _design_live_ports(live_ports, device_aliases))
+    if scope == "sw-to-sw" and switch_names:
+        # A short-only inventory can describe a unique FQDN in the design.
+        # Include names from both sources before granting that alias.
+        devices = {_clean(row.get(side + "_name")).lower()
+                   for row in ai_p2p._records_of(connections) for side in ("source", "dest")}
+        key = ai_p2p._breakout_device_key(devices | switch_names)
+        switch_names = switch_names | {dev for dev in devices if key(dev) in switch_names}
     for link in ai_p2p.expected_links(connections):
         meta = link.get("meta") or {}
         ctype = str(meta.get("connection_type") or "general").lower()
@@ -430,11 +440,24 @@ def validate_p2p(connections, live_ports=None, device_aliases=None):
     """
     records = ai_p2p._records_of(connections)
     warnings = list(connections.get("warnings", [])) if isinstance(connections, dict) else []
+    records = ai_p2p._reconciled_records(records, warnings)
     issues = []
 
     live = _design_live_ports(live_ports, device_aliases)
     resolved, fits = ai_p2p._fit_breakout_ports(connections, live)
     device_key = ai_p2p.cable_device_key(records)
+    fit_key = resolved.device_key
+    # LLDP may report only part of a switch. Check fitted lanes where we
+    # actually have evidence for that cage, and keep discrepancies advisory.
+    reported = {}
+    for name, ports in (live or {}).items():
+        if not isinstance(ports, (dict, list, tuple, set, frozenset)):
+            continue
+        for port in ports:
+            port = str(port).strip().lower()
+            match = re.fullmatch(r"(swp\d+)(?:s\d+)?", port)
+            if match:
+                reported.setdefault((fit_key(name), match.group(1)), set()).add(port)
     port_owner = {}       # (device_key, os_port) -> (sheet_name, row_number)
     base_usage = {}       # (device_key, base_port) -> {"whole": [...], "split": [...]}
     edge_seen = {}        # frozenset endpoint keys -> first row_number
@@ -505,6 +528,15 @@ def validate_p2p(connections, live_ports=None, device_aliases=None):
             # swpNsM child cabled on the same device is a design inconsistency.
             m = re.match(r"^swp(\d+)(s\d+)?$", os_port)
             if m:
+                if m.group(2) and ai_p2p.resolved_os_port(resolved, dev, raw_port):
+                    seen = reported.get((fit_key(dev), "swp" + m.group(1)))
+                    if seen and os_port not in seen:
+                        issues.append({
+                            "severity": "warning", "kind": "breakout-lane-unconfirmed",
+                            "message": "%s port %s maps to %s, which is absent from the reported ports on this cage (%s)"
+                            % (dev, raw_port, os_port, ", ".join(sorted(seen))),
+                            "device": dev, "port": os_port, "row": row,
+                        })
                 usage = base_usage.setdefault(
                     (dev_key, int(m.group(1))), {"whole": [], "split": []})
                 usage["split" if m.group(2) else "whole"].append(
@@ -524,7 +556,6 @@ def validate_p2p(connections, live_ports=None, device_aliases=None):
             "row": usage["whole"][0][3],
         })
 
-    fit_key = ai_p2p.design_device_key(connections, live)
     row_of = {}           # (fit_key, design port text) -> first row_number
     for record in records:
         for side in ("source", "dest"):
@@ -687,17 +718,22 @@ def _host_range(pattern):
     Numbers keep the width they are written with, letters work as well
     ([a:c]), a third number is the step. None for a range that cannot be read.
     """
-    found = re.search(r"\[([^\[\]:]+):([^\[\]:]+)(?::(\d+))?\]", pattern)
+    found = re.search(r"\[([^\[\]:]*):([^\[\]:]+)(?::([+-]?\d+))?\]", pattern)
     if not found:
         return None if "[" in pattern or "]" in pattern else [pattern]
-    first, last, step = found.group(1), found.group(2), int(found.group(3) or 1)
-    if step < 1:
+    first, last, step = found.group(1) or "0", found.group(2), int(found.group(3) or 1)
+    if not step:
         return None
     if first.isdigit() and last.isdigit():
         width = len(first) if first.startswith("0") and len(first) > 1 else 0
-        values = ["%0*d" % (width, number) for number in range(int(first), int(last) + 1, step)]
-    elif len(first) == 1 and len(last) == 1 and first.isalpha() and last.isalpha():
-        values = [chr(code) for code in range(ord(first), ord(last) + 1, step)]
+        # Match Ansible's end + 1 stop even for a descending range.
+        numbers = range(int(first), int(last) + 1, step)
+        if numbers[4096:]:
+            return None
+        values = [str(number).zfill(width) for number in numbers]
+    elif len(first) == len(last) == 1 and first in string.ascii_letters and last in string.ascii_letters:
+        letters = string.ascii_letters
+        values = letters[letters.index(first):letters.index(last) + 1:step]
     else:
         return None
     if not values or len(values) > 4096:
@@ -705,7 +741,7 @@ def _host_range(pattern):
     names = []
     for value in values:
         rest = _host_range(pattern[:found.start()] + value + pattern[found.end():])
-        if rest is None:
+        if rest is None or len(names) + len(rest) > 4096:
             return None
         names += rest
     return names
@@ -736,8 +772,15 @@ def ansible_inventory_roles(text):
             continue
         if group is None:
             continue
-        # "host:2222 ansible_user=x": the name is what stands before the port.
-        name = re.sub(r":\d+$", "", line.split()[0])
+        # As in the INI inventory plugin, decode the first token before
+        # stripping a port. A quote may close immediately before :2222.
+        try:
+            words = shlex.split(line, comments=True)
+        except ValueError:
+            continue
+        if not words:
+            continue
+        name = re.sub(r":\d+$", "", words[0])
         for host in _host_range(name) or ():
             for key in ai_p2p._device_keys(host):
                 if key:

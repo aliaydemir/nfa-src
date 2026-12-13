@@ -1166,10 +1166,14 @@
         // Tolerant device/port matching mirroring ai_p2p._device_keys/_port_aliases:
         // FQDN short names and '41/1' <-> 'swp41s0' breakout notations are equivalent.
         function deviceKeysJs(name) {
+            return indexDeviceKeysJs(p2pIndex, name);
+        }
+        function indexDeviceKeysJs(map, name) {
             const low = String(name == null ? '' : name).trim().toLowerCase();
             if (!low) return new Set();
+            const key = map && map.deviceKey ? map.deviceKey : s => s.split('.')[0];
             const keys = new Set([low]);
-            if (low.indexOf('.') > -1) keys.add(low.split('.')[0]);
+            keys.add(key(low));
             // The P2P workbook often labels devices differently from the live
             // hostnames (e.g. oob-leaf-01 vs OOB-01). Display aliases record that
             // mapping, so accept either spelling in both directions.
@@ -1179,7 +1183,7 @@
                 mappedList.forEach(mapped => {
                     if (mapped && !keys.has(mapped)) {
                         keys.add(mapped);
-                        if (mapped.indexOf('.') > -1) keys.add(mapped.split('.')[0]);
+                        keys.add(key(mapped));
                     }
                 });
             });
@@ -1263,14 +1267,14 @@
 
         function indexByDevicePort(map, device, port, value) {
             const pks = portAliasesJs(port);
-            deviceKeysJs(device).forEach(dk => pks.forEach(pk => {
+            indexDeviceKeysJs(map, device).forEach(dk => pks.forEach(pk => {
                 const key = dk + '|' + pk;
                 if (!map.has(key)) map.set(key, value);
             }));
         }
         function lookupByDevicePort(map, device, port) {
             const pks = portAliasesJs(port);
-            for (const dk of deviceKeysJs(device)) {
+            for (const dk of indexDeviceKeysJs(map, device)) {
                 for (const pk of pks) {
                     const found = map.get(dk + '|' + pk);
                     if (found) return found;
@@ -1293,28 +1297,23 @@
         }
         // Device key of the breakout fit, built over the known device names
         // (mirror of ai_p2p._breakout_device_key). A name is its lowercase
-        // spelling; a dotted name folds to its first label when that bare
-        // label is itself a known device or when no other known name shares
-        // it, so 'leaf-01.example.com' and 'LEAF-01' are one switch while
-        // 'leaf-01.site-a' and 'leaf-01.site-b' stay two.
+        // spelling. Its first label is usable only for a unique FQDN.
         function p2pDeviceKeyFnJs(names) {
-            const bare = new Set(), claims = new Map();
+            const claims = new Map();
             (names || []).forEach(name => {
                 const low = String(name == null ? '' : name).trim().toLowerCase();
                 if (low.indexOf('.') > -1) {
                     const short = low.split('.')[0];
                     if (!claims.has(short)) claims.set(short, new Set());
                     claims.get(short).add(low);
-                } else if (low) {
-                    bare.add(low);
                 }
             });
             return name => {
                 const low = String(name == null ? '' : name).trim().toLowerCase();
                 if (low.indexOf('.') === -1) return low;
                 const short = low.split('.')[0];
-                const sharing = claims.has(short) ? claims.get(short).size : 0;
-                return (!short || bare.has(short) || sharing <= 1) ? short : low;
+                const owners = claims.get(short);
+                return !owners || (owners.size === 1 && owners.has(low)) ? short : low;
             };
         }
         // livePorts: { device: [interface names] } (or a map keyed by them).
@@ -1391,6 +1390,7 @@
             });
             const live = livePortIndexJs(livePorts, deviceKey);
             const resolved = new Map();
+            resolved.deviceKey = deviceKey;
             resolved.guessed = new Set();
             groups.forEach(group => {
                 const ownY = Math.max.apply(null, group.entries.map(e => e.y));
@@ -1409,14 +1409,12 @@
             });
             return resolved;
         }
-        // The map is keyed by the full name only for FQDNs that share their
-        // first label with another device, else by the short name: the exact
-        // spelling answers first, then the first label.
+        // A missing port on one site cannot fall back to another site's row.
         function resolvedKeyJs(map, dev, port) {
             const p = portTextJs(port);
             if (!p) return '';
             const low = String(dev == null ? '' : dev).trim().toLowerCase();
-            const names = low.indexOf('.') > -1 ? [low, low.split('.')[0]] : [low];
+            const names = map.deviceKey ? [map.deviceKey(low)] : [low, low.split('.')[0]];
             for (const name of names) {
                 if (name && map.has(name + '|' + p)) return name + '|' + p;
             }
@@ -1431,17 +1429,16 @@
         // neighbor on it (an expected-only row can name a port the switch does
         // not have), plus the far-end port every discovered neighbor names.
         // Keyed by the live name and by what display aliases call the device,
-        // never by the bare first label of a dotted name: the resolver would
-        // take that label as proof that two FQDN hosts sharing it are one
-        // switch (see p2pDeviceKeyFnJs).
+        // never by a synthetic short label shared across sites.
         function livePortInventoryJs(connections) {
             const sets = new Map();
             const keyCache = new Map();
+            const deviceKey = p2pDeviceKeyFnJs((connections || []).flatMap(c => [c.localDevice, c.actualDevice]));
             const namesOf = device => {
                 const low = String(device).trim().toLowerCase();
                 const names = new Set([low]);
                 // An alias may be recorded under the short name of an FQDN host.
-                [low, low.split('.')[0]].forEach(key => {
+                [low, deviceKey(low)].forEach(key => {
                     const fwd = deviceAliasLc[key];
                     [fwd ? String(fwd).trim().toLowerCase() : '', deviceAliasRevLc[key] || '']
                         .forEach(mapped => { if (mapped) names.add(mapped); });
@@ -1499,6 +1496,7 @@
             const records = design && Array.isArray(design.connections) ? design.connections
                 : (Array.isArray(design) ? design : []);
             const resolvedMap = resolvePortMapJs(records, livePortInventoryJs(allConnections));
+            p2pIndex.deviceKey = resolvedMap.deviceKey;
             const entries = [];
             records.forEach(rec => {
                 if (rec && typeof rec === 'object') {

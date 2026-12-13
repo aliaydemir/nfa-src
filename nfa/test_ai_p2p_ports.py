@@ -254,6 +254,29 @@ class SwitchAuthorityTests(unittest.TestCase):
         self.assertIn("oob-01", names)      # design label spelling
         self.assertIn("oob sp-01", names)
 
+    def test_server_and_switch_with_same_short_name_stay_in_separate_scopes(self):
+        switch, server, spine = "rack1.east.example", "rack1.west.example", "spine01.west.example"
+        records = [{"hostname": switch, "role": "leaf", "device": "rack1"},
+                   {"hostname": spine, "role": "spine"}]
+        links = [_conn(switch, "1", spine, "3"), _conn(server, "enp5s0", spine, "2")]
+        for fabric in (records, records + [{"hostname": server, "role": "server", "device": "rack1"}]):
+            names = ai_generate.switch_names_from_ipam({"fabric": fabric})
+            if len(fabric) == 3:
+                self.assertNotIn("rack1", names)
+            for rows in (links, links[::-1]):
+                limited = ai_generate.p2p_to_topology_dot(rows, switch_names=names, scope="sw-to-sw")
+                self.assertIn(switch, limited)
+                self.assertNotIn(server, limited)
+                full = ai_generate.p2p_to_topology_dot(rows, switch_names=names, scope="full")
+                self.assertEqual(full.count(" -- "), 2)
+
+    def test_short_inventory_name_can_still_identify_one_fqdn(self):
+        names = {"leaf", "spine"}
+        link = _conn("leaf.east", "1", "spine.east", "2")
+        dot = ai_generate.p2p_to_topology_dot([link], scope="sw-to-sw", switch_names=names)
+        self.assertIn('"leaf.east":"swp1" -- "spine.east":"swp2"', dot)
+        self.assertEqual(names, {"leaf", "spine"})
+
     def test_ipam_switch_count_is_one_per_switch(self):
         # The name set holds one or two spellings per switch, so half its
         # size is not the number of switches.
@@ -588,6 +611,24 @@ class DeviceRoleSourceTests(unittest.TestCase):
         self.assertNotIn("shared-01", roles)
         self.assertEqual(ai_generate.ansible_inventory_roles(""), {})
         self.assertEqual(ai_generate.ansible_inventory_roles(None), {})
+
+    def test_inventory_decodes_quoted_names_before_reading_the_port(self):
+        for token in ("leaf-01.east.example", '"leaf-01.east.example"', "'leaf-01.east.example':2222"):
+            roles = ai_generate.ansible_inventory_roles(
+                "[east_leaf]\n%s ansible_host=192.0.2.1 # east\n[west_leaf]\nleaf-01.west.example\n" % token)
+            result = ai_generate.ipam_to_devices_yaml(self.TWO_SITES, roles=roles)
+            self.assertIn("leaf-01.east.example @east_leaf", result["yaml"])
+            self.assertIn("leaf-01.west.example @west_leaf", result["yaml"])
+            self.assertEqual(result["roles"]["from_inventory"], 2)
+
+    def test_inventory_respects_descending_ranges_and_ignores_broken_quotes(self):
+        roles = ai_generate.ansible_inventory_roles(
+            '[worker]\n"leaf03.dc1\n"leaf[20:1:-3].dc1":2222\n"leaf#01.dc1" # primary\n')
+        self.assertIn("leaf17.dc1", roles)
+        self.assertIn("leaf#01.dc1", roles)
+        self.assertNotIn("leaf19.dc1", roles)
+        self.assertNotIn("leaf03.dc1", roles)
+        self.assertEqual(ai_generate.ansible_inventory_roles("[worker]\nleaf[1:1000000000]\n"), {})
 
     def test_host_ranges_are_read_as_ansible_reads_them(self):
         cases = {

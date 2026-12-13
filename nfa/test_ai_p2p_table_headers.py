@@ -159,6 +159,30 @@ class WorkbookTests(unittest.TestCase):
 
 
 class RepeatedSheetTests(unittest.TestCase):
+    def test_json_network_conflicts_match_the_workbook_in_either_order(self):
+        master, ib, eth = [
+            parse([(name, sheet(POD1[0]))])["connections"][0]
+            for name in ("Master", "IB CLeaf to CSpine", "Converged")]
+        for left, right, expected in ((master, ib, "ib"), (eth, ib, "unknown")):
+            for rows in ([left, right], [right, left]):
+                stored = {"connections": rows}
+                original = [row.copy() for row in rows]
+                result = ai_p2p.load_connections(stored)
+                self.assertEqual({row["network_type"] for row in result["connections"]}, {expected})
+                self.assertEqual(result["warnings"], ai_p2p.load_connections(result)["warnings"])
+                for data in (result, stored):
+                    self.assertIn("network type conflict", ai_generate.validate_p2p(data)["warnings"][0])
+                    for scope, count in (("full", 1), ("ib-only", int(expected == "ib")),
+                                         ("sw-to-sw", 0), ("eth-only", 0)):
+                        self.assertEqual(ai_generate.p2p_to_topology_dot(data, scope=scope).count(" -- "), count)
+                self.assertEqual(rows, original)
+
+    def test_json_conflict_without_sheet_or_row_metadata(self):
+        row = dict(source_name="leaf", source_port="1", dest_name="spine", dest_port="2")
+        result = ai_p2p.load_connections([row, dict(row, network_type="ib", connection_type="compute")])
+        self.assertIn("using ib", result["warnings"][0])
+        self.assertEqual(len(ai_p2p.expected_links(result, "ib")), 1)
+
     def test_an_ib_tab_decides_the_network_over_a_generic_master_in_either_order(self):
         for ib in (POD1[0], cable("leaf01", "swp1s0", "spine01", "swp64s1"),
                    cable("leaf01.dc1", "1/1", "spine01.dc1", "64/2")):

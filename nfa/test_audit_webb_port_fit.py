@@ -174,16 +174,17 @@ CASES = [
      {"leaf-01.site-a|1/1/1": "swp1s0", "leaf-01.site-a|1/2/1": "swp1s1",
       "leaf-01.site-a|9/1/4": "swp9s3",
       "leaf-01.site-b|1/1/1": "swp1s0", "leaf-01.site-b|1/2/1": "swp1s4"}),
-    ("a bare name in the design makes the FQDNs sharing it one switch",
+    ("a bare name in the design cannot merge two sites",
      _rows("leaf-01.site-a", ["1/1/4"]) + _rows("leaf-01.site-b", ["3/1/1", "3/2/1"], "other")
      + _rows("LEAF-01", ["5/1/1"], "third"),
      None,
-     {"leaf-01|1/1/4": "swp1s3", "leaf-01|3/1/1": "swp3s0", "leaf-01|3/2/1": "swp3s4",
+     {"leaf-01.site-a|1/1/4": "swp1s3", "leaf-01.site-b|3/1/1": "swp3s0", "leaf-01.site-b|3/2/1": "swp3s1",
       "leaf-01|5/1/1": "swp5s0"}),
-    ("a bare name in the inventory makes the FQDNs sharing it one switch",
+    ("a bare name in the inventory cannot merge two sites",
      _rows("leaf-01.site-a", TWIN) + _rows("leaf-01.site-b", ["9/1/4"], "other"),
      {"leaf-01": _subs(1, 2)},
-     {"leaf-01|1/1/1": "swp1s0", "leaf-01|1/2/1": "swp1s1", "leaf-01|9/1/4": "swp9s3"}),
+     {"leaf-01.site-a|1/1/1": "swp1s0", "leaf-01.site-a|1/2/1": "swp1s1",
+      "leaf-01.site-b|9/1/4": "swp9s3"}),
     # Rows that stop at group 2 of a port with 4 or 8 live sub-ports: read as
     # two groups, and marked as a guess (see GUESSED).
     ("two groups on a live 4x port are two groups of two",
@@ -216,8 +217,6 @@ GUESSED = {
     "inventory listed high to low still shows the wide split": ["sp-01|3/2/1"],
     "FQDNs sharing a first label each take their own live ports":
         ["leaf-01.site-b|1/2/1"],
-    "a bare name in the design makes the FQDNs sharing it one switch":
-        ["leaf-01|3/2/1"],
     "two groups on a live 4x port are two groups of two": ["leaf-01|7/2/1"],
     "two groups of two on a live 8x port are two groups of four":
         ["leaf-01|33/2/1", "leaf-01|33/2/2"],
@@ -292,10 +291,11 @@ class ResolverTableTests(unittest.TestCase):
         lookup = ai_p2p.resolved_os_port
         # One switch, written as FQDN: any spelling of it finds the port.
         resolved = ai_p2p.resolve_port_map(_records(_rows("leaf-01.example.com", TWIN)))
-        for name in ("leaf-01.example.com", "LEAF-01", "leaf-01", "Leaf-01.Example.Com",
-                     "leaf-01.other.example"):
+        for name in ("leaf-01.example.com", "LEAF-01", "leaf-01", "Leaf-01.Example.Com"):
             with self.subTest(name=name):
                 self.assertEqual(lookup(resolved, name, "1/2/1"), "swp1s1")
+        # A query with a different site is not a short spelling.
+        self.assertEqual(lookup(resolved, "leaf-01.other.example", "1/2/1"), "")
         # Short in the inventory, FQDN in the design.
         resolved = ai_p2p.resolve_port_map(
             _records(_rows("leaf-01.example.com", TWIN + FOUR)),
@@ -353,6 +353,9 @@ INDEX_CASES = [
     ("FQDNs sharing a first label",
      _rows("leaf-01.site-a", TWIN) + _rows("leaf-01.site-b", FOUR + ["1/1/2"], "other"),
      {"leaf-01.site-a": _subs(1, 2), "leaf-01.site-b": _subs(33, 4) + _subs(1, 2)}),
+    ("ports on only one site",
+     _rows("leaf01.east.example", ["1"]) + _rows("leaf01.west.example", ["3"], "other")
+     + _rows("leaf01", ["5"], "third"), None),
 ]
 PROBES = (["swp%d" % port for port in (1, 3, 5, 33, 49, 50, 51)]
           + ["swp%ds%d" % (port, sub) for port in (1, 3, 5, 33, 49) for sub in range(8)]
@@ -415,6 +418,19 @@ class DesignJoinTests(unittest.TestCase):
     def join(self, name):
         rows, live = next((rows, live) for case, rows, live in INDEX_CASES if case == name)
         return _python_join(rows, live)
+
+    def test_a_missing_port_cannot_borrow_a_row_from_another_site(self):
+        join = self.join("ports on only one site")
+        for device, expected in (("leaf01.east.example", 1), ("leaf01.west.example", 3), ("leaf01", 5)):
+            self.assertEqual([port for port in (1, 3, 5) if "%s|swp%d" % (device, port) in join], [expected])
+        records = _records(_rows("leaf01.east.example", ["1"]) + _rows("leaf01.west.example", ["3"], "other"))
+        for rows in (records, records[::-1]):
+            self.assertEqual([hit["peer_device"] for hit in ai_p2p.lookup(rows, "leaf01.west.example")], ["other-0"])
+            self.assertEqual(ai_p2p.lookup(rows, "leaf01"), [])
+            self.assertEqual(ai_p2p.lookup(rows, "leaf01.west.example", "swp1"), [])
+        single = ai_p2p.build_port_index(records[:1])
+        self.assertIsNotNone(ai_p2p.lookup_by_device_port(single, "LEAF01", "swp1"))
+        self.assertIsNone(ai_p2p.lookup_by_device_port(single, "leaf01.west.example", "swp1"))
 
     def test_live_port_finds_the_row_fitted_to_it(self):
         # Rows: 5/1/1 = 2, 1/1/1 = 3, 1/2/1 = 4, 33/1/1 .. 33/2/2 = 5 .. 8.
@@ -556,6 +572,23 @@ class ValidateWidthTests(unittest.TestCase):
 
     def _kinds(self, report):
         return [issue["kind"] for issue in report["issues"]]
+
+    def test_bare_host_cannot_change_the_width_of_either_site(self):
+        east, west = "leaf01.east.example", "leaf01.west.example"
+        rows = _rows(east, TWIN) + _rows(west, ["1/1/1", "1/1/2", "1/2/1", "1/2/2"], "other")
+        live = {east: _subs(1, 2), west: _subs(1, 4)}
+        for records, inventory in ((rows, dict(live, leaf01=["swp7"])),
+                                   (rows + _rows("leaf01", ["7"], "third"), live)):
+            dot = ai_generate.p2p_to_topology_dot(_records(records), live_ports=inventory)
+            self.assertIn('"leaf01.east.example":"swp1s1"', dot)
+            self.assertNotIn('"leaf01.east.example":"swp1s2"', dot)
+            self.assertIn('"leaf01.west.example":"swp1s2"', dot)
+            self.assertEqual(self._report(records, live_ports=inventory)["issues"], [])
+
+    def test_a_fitted_lane_missing_from_a_known_cage_is_visible_in_validation(self):
+        report = self._report(_rows("leaf", ["1/1/1", "1/1/3"]), live_ports={"leaf": _subs(1, 2)})
+        self.assertEqual(self._kinds(report), ["breakout-lane-unconfirmed"])
+        self.assertEqual(report["issues"][0]["port"], "swp1s2")
 
     def test_port_resolved_against_its_own_rows_is_flagged(self):
         # swp1 is cabled 1/1/1 + 1/2/1 but mapped with the width of port 33.

@@ -75,10 +75,10 @@ test('another source takes the preview and its token away', async () => {
 test('the page says where the roles came from', async () => {
     const cases = [
         [{ wanted: 'ansible', inventory: 'inventory.ini', devices: 56, from_inventory: 54, renamed: [] },
-            'roles: 54 of 56 from inventory.ini · from v1.json'],
+            'roles: 54 of 56 from inventory.ini, IPAM or hostname used for 2 without a unique group · from v1.json'],
         [{ wanted: 'ansible', inventory: 'inventory.ini', devices: 56, from_inventory: 54,
             renamed: [{ hostname: 'ns-leaf-01', role: 'ns_leaf', ipam: 'tan_leaf' }] },
-            'roles: 54 of 56 from inventory.ini, 1 named differently in the IPAM design · from v1.json'],
+            'roles: 54 of 56 from inventory.ini, IPAM or hostname used for 2 without a unique group, 1 named differently in the IPAM design · from v1.json'],
         [{ wanted: 'ansible', inventory: '', devices: 56, from_inventory: 0, renamed: [] },
             'roles: IPAM design (no Ansible inventory found) · from v1.json'],
         // inventory/hosts holds a YAML inventory: it is not read, and not named as the source.

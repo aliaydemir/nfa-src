@@ -13,6 +13,7 @@ the directories the guide puts on volumes, something mounted, and programs
 of others beside NFA's commands.
 """
 
+import fcntl
 import importlib.util
 import json
 import os
@@ -24,6 +25,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOL = ROOT / 'docker' / 'inplace-update.py'
@@ -193,6 +195,35 @@ class Container(unittest.TestCase):
 
 
 class StageTest(Container):
+    def test_a_late_start_check_cannot_remove_a_release_being_prepared(self):
+        # nginx is already answering. Its first successful background check
+        # arrives just as stage has copied tool.py but has not marked it ready.
+        program = load_tool()
+        common = ['--root', str(self.root), '--state-dir', str(self.state)]
+        args = [str(TOOL), 'stage', *common, '--source', str(self.release)]
+        started = [str(TOOL), 'started', *common]
+        flock = fcntl.flock
+
+        def finish_start():
+            self.assertEqual(self.read_state()['state'], 'preparing')
+            self.assertTrue((self.state / 'tool.py').exists())
+            # Try once instead of waiting for the very call we interrupted.
+            with mock.patch.object(sys, 'argv', started), mock.patch.object(
+                    fcntl, 'flock', lambda fd, op: flock(fd, op | fcntl.LOCK_NB)):
+                with self.assertRaises(BlockingIOError):
+                    program.main()
+
+        with mock.patch.object(sys, 'argv', args), mock.patch.object(
+                program, 'mount_points', return_value=set(map(str, self.mounted))), \
+                mock.patch.dict(os.environ, PATH=f'{self.stubs}{os.pathsep}{os.environ["PATH"]}'), \
+                mock.patch.object(os, 'sync', side_effect=finish_start) as sync:
+            self.assertEqual(program.main(), 0)
+            sync.assert_called_once()
+        self.assertEqual(self.tool('started').returncode, 0)
+        self.assertEqual(self.status()['last']['state'], 'pending')
+        self.assertEqual(self.boot().returncode, 10)
+        self.assertEqual(self.version(), self.RELEASE)
+
     def test_a_release_is_prepared_beside_the_running_nfa(self):
         before = listing(self.root)
         result = self.stage()

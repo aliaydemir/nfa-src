@@ -37,6 +37,7 @@ docker/IMAGE_LEVEL being one whole number.
 """
 
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -711,10 +712,17 @@ def main(argv=None):
     if arguments.root == '/' and os.geteuid() != 0:
         print('nfa-inplace-update: has to run as root', file=sys.stderr)
         return 77
-    if arguments.command == 'restart':
-        return restart()
-    deployment = Deployment(arguments.root, arguments.state_dir)
+    # nginx can answer before the background 'started' check runs. An update
+    # begun in that window looks like an interrupted preparation to its cleanup.
+    # Keep the whole state transition under one lock, including the first read.
+    # The state directory itself survives both cleanup and release replacement.
+    os.makedirs(arguments.state_dir, mode=0o755, exist_ok=True)
+    directory = os.open(arguments.state_dir, os.O_RDONLY | os.O_DIRECTORY)
     try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        if arguments.command == 'restart':
+            return restart()
+        deployment = Deployment(arguments.root, arguments.state_dir)
         if arguments.command == 'stage':
             if not arguments.source:
                 parser.error('stage needs --source')
@@ -725,6 +733,8 @@ def main(argv=None):
     except Refused as refusal:
         say(f'ERROR: {refusal}')
         return 3
+    finally:
+        os.close(directory)
 
 
 if __name__ == '__main__':

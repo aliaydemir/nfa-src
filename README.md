@@ -1058,12 +1058,17 @@ The complete version-1 registry is:
   `summary/ber-summary.json` carries the same two keys
 - **PFC/ECN:** `device`, `interface`, `status`, `signal`,
   `ecn_marked_delta`, `ecn_marked_rate`, `rx_pause_delta`, `rx_pause_rate`,
-  `tx_pause_delta`, `tx_pause_rate`, `loss_delta`, `sample_status`
+  `tx_pause_delta`, `tx_pause_rate`, `loss_delta`, `sample_status`,
+  `timestamp`, `sample_duration_seconds`, `ecn_share_percent`.
+  The timestamp records when the port was read. The report's `generated_at`
+  can be later, especially on a large fabric.
 - **Hardware:** `device`, `model`, `health`, `cpu_temp_c`, `asic_temp_c`,
   `memory_pct`, `load_raw`, `load_per_core`, `cores`, `psu_efficiency`,
   `psu_in_w`, `psu_out_w`, `fans`
-- **Log:** `device`, `severity`, `original_severity`, `timestamp`, `section`,
-  `message`
+- **Log:** `device`, `severity`, `age`, `timestamp`, `section`,
+  `message`, `repeats`. Each retained row represents one occurrence plus
+  `repeats` additional occurrences omitted from the sample. Overlapping
+  journal sections count a shared occurrence once.
 - **Transceiver:** `device`, `port`, `identifier`, `vendor`, `part_number`,
   `serial`, `vendor_rev`, `connector`, `fw_version`, `cable_byte130`,
   `fw_status`, `fw_status_detail`, `module` (the physical module the port
@@ -1609,8 +1614,10 @@ its neighbours with every cable and its state and, as in Topology v2, what
 the analyses say about it: the verdict, the findings with a link to each
 analysis page, role, rack / unit, uptime and routing. A click on a link lists
 its cables. **Shift+click** on a second device traces every shortest path
-from the selected one to it over links that are not missing, hop by hop; a
-server or a host starts or ends a path and is never in between.
+from the selected one to it over links that are not missing, hop by hop.
+Parallel cables count as one hop while any cable remains available. A
+missing cable still appears as a problem. A server or a host starts or
+ends a path and is never in between.
 
 The arrows beside the problem count (`N` and `P`) fly from one problem to the
 next, worst first: a device that could not be reached, a link that is missing

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -149,14 +150,19 @@ echo "$n" > {shlex.quote(str(count))}
         down, up = self.root / 'down', self.root / 'up'
         script = f'touch {shlex.quote(str(down))}\nsleep 2\ntouch {shlex.quote(str(up))}\n'
         args, environment = self.local_ansible(script)
-        process = subprocess.Popen(args, env=environment, cwd=self.root,
+        process = subprocess.Popen(args, env=environment, cwd=self.root, start_new_session=True,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             deadline = time.monotonic() + 15
             while not down.exists() and process.poll() is None and time.monotonic() < deadline:
                 time.sleep(.05)
             self.assertTrue(down.exists(), 'async task did not start')
-            process.terminate()
+            # A surviving controller worker can poll and delete the result
+            # before communicate() returns. Stop this test's controller group
+            # together. Ansible's detached async wrapper has its own session.
+            self.assertIsNone(process.poll())
+            self.assertFalse(up.exists(), 'restoration already completed before termination')
+            os.killpg(process.pid, signal.SIGTERM)
             process.communicate(timeout=5)
             deadline = time.monotonic() + 8
             while not up.exists() and time.monotonic() < deadline:
@@ -169,7 +175,7 @@ echo "$n" > {shlex.quote(str(count))}
             job_dir = Path(environment['ANSIBLE_ASYNC_DIR'])
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
-                for job in job_dir.glob('j*'):
+                for job in job_dir.glob('*'):
                     if job.name.endswith('.tmp'):
                         continue
                     try:

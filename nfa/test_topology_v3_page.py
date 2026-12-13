@@ -10,8 +10,8 @@ and traces the paths between two devices.
 
 These tests keep the page inside the NFA that serves it: it loads its own
 four scripts and nothing else, reads the topology and the analysis documents
-Topology v2 reads, and only after sign-in; with ?demo, or with no NFA behind
-it, it draws a made-up fabric and says so.
+Topology v2 reads, and only after sign-in. An explicit demo or a local file
+draws a made-up fabric and says so. A failed session check never does.
 """
 
 from __future__ import annotations
@@ -73,7 +73,7 @@ class PageTests(unittest.TestCase):
 
     def test_the_topology_is_read_only_after_sign_in(self):
         start = self.page[self.page.index("// ---------- start ----------"):]
-        check = start.index("signedIn = await NFAAuth.check()")
+        check = start.index("signedIn = await NFAAuth.checkWithRetry()")
         gate = start.index("if (signedIn) {")
         load = start.index("await load();")
         self.assertLess(check, gate)
@@ -81,7 +81,7 @@ class PageTests(unittest.TestCase):
         self.assertEqual(len(re.findall(r"(?<![A-Za-z])load\(\)", start)), 1)
         self.assertEqual(start.count("setInterval(load, REFRESH_MS)"), 1)
         # ?demo draws the made-up fabric without asking who is there.
-        self.assertIn("demo === null && typeof NFAAuth !== 'undefined'", start)
+        self.assertIn("demo === null && location.protocol !== 'file:'", start)
         self.assertEqual(len(re.findall(r"(?<![A-Za-z])load\(\)", self.page)), 1)
 
     def test_the_analyses_are_read_only_after_sign_in(self):

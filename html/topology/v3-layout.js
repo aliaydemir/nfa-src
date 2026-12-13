@@ -371,7 +371,10 @@
             }
             // Silence toward an endpoint is not a problem: many endpoints never speak LLDP.
             const problem = edge.state === 'missing' || edge.state === 'unexpected' || (edge.state === 'nolldp' && !access);
-            edges.push({ key: edge.key, a: ia, b: ib, state: edge.state, cables: edge.cables.length, access, far: A.block !== B.block, problem, p0, c, p1 });
+            // The worst cable sets the colour. A hop is still possible over
+            // any other cable of the same pair that is not missing.
+            const connected = edge.cables.some((cable) => cable.state !== 'missing');
+            edges.push({ key: edge.key, a: ia, b: ib, state: edge.state, cables: edge.cables.length, connected, access, far: A.block !== B.block, problem, p0, c, p1 });
         });
 
         // What is written next to a device: its name without the start that
@@ -439,7 +442,7 @@
         if (!(src >= 0 && dst >= 0 && src < nodes.length && dst < nodes.length) || src === dst) return null;
         const relay = nodes.map((n) => { const icon = model.nodes.get(n.name).icon; return !n.endpoint || (icon !== 'server' && icon !== 'host'); });
         const adj = nodes.map(() => []);
-        edges.forEach((e, i) => { if (e.state !== 'missing') { adj[e.a].push([e.b, i]); adj[e.b].push([e.a, i]); } });
+        edges.forEach((e, i) => { if (e.connected) { adj[e.a].push([e.b, i]); adj[e.b].push([e.a, i]); } });
         const reach = (from) => {
             const dist = new Int32Array(nodes.length).fill(-1), queue = [from];
             dist[from] = 0;
@@ -454,7 +457,7 @@
         if (fromSrc[dst] < 0) return null;
         const hops = fromSrc[dst], on = [], leaves = new Map(), through = new Set([src, dst]);
         edges.forEach((e, i) => {
-            if (e.state === 'missing') return;
+            if (!e.connected) return;
             [[e.a, e.b], [e.b, e.a]].forEach(([u, v]) => {
                 if ((u !== src && !relay[u]) || (v !== dst && !relay[v])) return;
                 if (fromSrc[u] >= 0 && toDst[v] >= 0 && fromSrc[u] + 1 + toDst[v] === hops) { on.push(i); leaves.set(i, u); through.add(u); through.add(v); }

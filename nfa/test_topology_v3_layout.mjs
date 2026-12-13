@@ -363,6 +363,23 @@ test('the tour stops at problems, worst first, once per device, and not at endpo
     assert.deepEqual(V.stops(place({ nodes: [], links: [] }).model, place({ nodes: [], links: [] }).lay), []);
 });
 
+test('one surviving parallel cable keeps a hop without hiding the missing cable', () => {
+    for (const states of [['no', 'yes'], ['yes', 'no'], ['yes', 'yes'], ['no', 'no']]) {
+        const f = fabric(), leaf = f.add('leaf01', 2), spine = f.add('spine01', 1);
+        f.link(leaf, spine, states[0]);
+        f.link(spine, leaf, states[1]);
+        const { model, lay } = place(f.data());
+        assert.equal(lay.edges.length, 1);
+        assert.equal(lay.edges[0].problem, states.includes('yes'));
+        const path = V.paths(model, lay, lay.at.get(leaf), lay.at.get(spine));
+        if (states.includes('no')) {
+            assert.equal(path?.hops, 1);
+            assert.equal(path.count, 1);
+            assert.deepEqual(path.edges, [0]);
+        } else assert.equal(path, null);
+    }
+});
+
 test('paths are all shortest ways over links that are not missing, and never run through a server', () => {
     const { model, lay } = place(V.example('networks')), at = (name) => lay.at.get('dc1-a-' + name);
     const names = (list) => list.map((i) => lay.nodes[i].short);

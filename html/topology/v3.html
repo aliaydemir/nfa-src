@@ -1259,21 +1259,29 @@ void main() {
         };
 
         // ---------- start ----------
-        // Signed in to the NFA that serves this page: its own topology, read
-        // again every minute. Anything else (?demo, no NFA behind the page):
-        // a made-up fabric, and nothing is asked of the server.
-        (async () => {
-            loadPrefs();
-            resize();
-            requestAnimationFrame(tick);
-            const demo = new URLSearchParams(location.search).get('demo');
-            let signedIn = false;
-            if (demo === null && typeof NFAAuth !== 'undefined' && NFAAuth.check) signedIn = await NFAAuth.check();
+        // A busy auth backend must never substitute an example for live data.
+        const openFabric = async () => {
+            const signedIn = await NFAAuth.checkWithRetry();
             if (signedIn) {
                 await load();
                 setInterval(load, REFRESH_MS);
                 loadDetails();
                 setInterval(loadDetails, DETAILS_MS);
+                return;
+            }
+            if (NFAAuth.lastCheckTransient) {
+                say('Unable to verify your session. Trying again in 15 seconds.');
+                setTimeout(openFabric, 15000);
+            }
+        };
+        (async () => {
+            loadPrefs();
+            resize();
+            requestAnimationFrame(tick);
+            const demo = new URLSearchParams(location.search).get('demo');
+            if (demo === null && location.protocol !== 'file:') {
+                if (typeof NFAAuth !== 'undefined' && NFAAuth.checkWithRetry) return openFabric();
+                say('The session check could not load.', ['v3.html', 'Reload']);
                 return;
             }
             S.example = 'Example fabric';

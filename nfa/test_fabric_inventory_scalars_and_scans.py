@@ -467,6 +467,41 @@ class FilesAnsibleLoadsTest(_Inventory):
             (self.host_vars / name).write_text(self.VRF)
         self.assertTrue(self.create()["success"])
 
+    def test_descending_hosts_literal_hash_and_dotted_groups_keep_referenced_objects(self):
+        ini = self.inventory / "inventory.ini"
+        profiles = self.group_all / "sw_port_profiles.yaml"
+        profiles.write_text("sw_port_profiles:\n  ACCESS_RACK1:\n    sw_port_mode: access\n    access_vlan: 10\n")
+        for entry, folder, name in (
+            ("leaf[04:00:-1].dc1", "host_vars", "leaf03.dc1"),
+            ("leaf[20:1:-3].dc1:2222", "host_vars", "leaf17.dc1"),
+            ('"leaf#01.dc1" # primary', "host_vars", "leaf#01.dc1"),
+            ("[leaf.dc1] # rack group\nleaf01", "group_vars", "leaf.dc1"),
+            ("[leaf.dc1]\nleaf01", "group_vars", "leaf.dc1.yaml"),
+        ):
+            with self.subTest(entry=entry, name=name):
+                ini.write_text("[leaf]\nleaf2\n" + entry + "\n")
+                path = self.inventory / folder / name
+                path.write_text(self.VRF + "interfaces:\n  swp1:\n    sw_port_profile: ACCESS_RACK1\n")
+                original = self.leaf2.read_bytes(), profiles.read_bytes()
+                try:
+                    for bulk in (False, True):
+                        result = self.create(bulk)
+                        self.assertFalse(result.get("success"), result)
+                        self.assertIn(name, result["error"])
+                    result = run_action(_body("delete_port_profile() {"),
+                                        {"profile_name": "ACCESS_RACK1"}, self.ansible_dir)
+                    self.assertFalse(result.get("success"), result)
+                    self.assertIn("swp1", json.dumps(result))
+                    self.assertEqual((self.leaf2.read_bytes(), profiles.read_bytes()), original)
+                finally:
+                    path.unlink()
+
+    def test_dotted_group_and_descending_range_skip_unrelated_files(self):
+        (self.inventory / "inventory.ini").write_text("[leaf.dc1]\nleaf2\nleaf[20:1:-3].dc1\n")
+        (self.host_vars / "leaf19.dc1").write_text(self.VRF)
+        (self.inventory / "group_vars" / "leaf.dc1.bak").write_text(self.VRF)
+        self.assertTrue(self.create()["success"])
+
     def test_a_port_profile_named_in_the_file_of_a_host_with_a_dot_is_not_deleted(self):
         profiles = self.group_all / "sw_port_profiles.yaml"
         profiles.write_text("sw_port_profiles:\n  ACCESS_RACK1:\n    sw_port_mode: access\n"

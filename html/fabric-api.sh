@@ -678,27 +678,25 @@ def _ansible_entity_files(_dir, _name):
             return [_full]
     return []
 
-def _dotted_host_files(_inventory_base):
-    # The files of host_vars that carry the name of a host with a dot in it,
-    # such as host_vars/leaf1.dc1. For Ansible that is the file without an
-    # extension of the host leaf1.dc1, and it loads it. _ansible_var_files
-    # leaves it out, as .dc1 is no extension it reads. Only the name of a
-    # host the inventory lists is such a file: a README.md or a
-    # leaf1.yaml.bak is not.
+def _dotted_var_files(_inventory_base, _kind):
+    # Ansible looks for the exact inventory name before trying any suffix.
+    # A dotted host or group may itself be the filename. Only use names in
+    # the inventory, so notes and backup copies do not reserve VNIs.
     import os as _ros
-    _hv_dir = _ros.path.join(_inventory_base, "host_vars")
+    _dir = _ros.path.join(_inventory_base, _kind)
     try:
-        _names = sorted(_ros.listdir(_hv_dir))
+        _names = sorted(_ros.listdir(_dir))
     except OSError:
         return []
     _names = [_name for _name in _names
               if not _name.startswith(".") and not _name.endswith("~")
               and _ros.path.splitext(_name)[1] not in ("", ".yml", ".yaml", ".json")
-              and _ros.path.isfile(_ros.path.join(_hv_dir, _name))]
+              and _ros.path.isfile(_ros.path.join(_dir, _name))]
     if not _names:
         return []
-    _hosts = _inventory_host_names(_inventory_base, _names)
-    return [_ros.path.join(_hv_dir, _name) for _name in _names if _name in _hosts]
+    _declared = (_inventory_host_names(_inventory_base, _names) if _kind == "host_vars"
+                 else _inventory_group_names(_inventory_base, _include_commented=True))
+    return [_ros.path.join(_dir, _name) for _name in _names if _declared and _name in _declared]
 
 def _iter_inventory_var_files(_inventory_base, _include_group_vars=True, _exclude=()):
     # host_vars *.yaml/*.yml plus (optionally) everything else Ansible loads:
@@ -710,7 +708,7 @@ def _iter_inventory_var_files(_inventory_base, _include_group_vars=True, _exclud
     # others are no host file here: they are scanned with the group files,
     # so that what they define or name is found (_var_file_owner names them).
     # The file without an extension of a host with a dot in its name
-    # (_dotted_host_files) is one of them.
+    # (_dotted_var_files) is one of them.
     import glob as _rglob
     import os as _ros
     _hv_dir = _ros.path.join(_inventory_base, "host_vars")
@@ -727,8 +725,9 @@ def _iter_inventory_var_files(_inventory_base, _include_group_vars=True, _exclud
         _device_files = set(_ros.path.abspath(_p) for _p in _files)
         _files += [_p for _p in _ansible_var_files(_hv_dir, True)
                    if _ros.path.abspath(_p) not in _device_files]
-        _files += _dotted_host_files(_inventory_base)
+        _files += _dotted_var_files(_inventory_base, "host_vars")
         _files += _ansible_var_files(_ros.path.join(_inventory_base, "group_vars"), True)
+        _files += _dotted_var_files(_inventory_base, "group_vars")
     _skip = set(_ros.path.abspath(_p) for _p in _exclude)
     return [_p for _p in _files if _ros.path.abspath(_p) not in _skip]
 
@@ -736,7 +735,7 @@ def _var_file_owner(_p, _inventory_base):
     # The device a reference found in _p is reported for: the directory of
     # host_vars/<device>/<file>, else the stem of the file, as before. Only
     # an extension Ansible reads is taken off: host_vars/leaf1.dc1 is the
-    # file of the host leaf1.dc1 (_dotted_host_files).
+    # file of the host leaf1.dc1 (_dotted_var_files).
     import os as _ros
     _parts = _ros.path.relpath(_p, _inventory_base).split(_ros.sep)
     if len(_parts) > 2 and _parts[0] == "host_vars":
@@ -986,7 +985,7 @@ def _load_inventory_yaml(_p):
 # warning
 _NFA_UNLOADED_VAR_FILES = []
 
-def _inventory_group_names(_inventory_base):
+def _inventory_group_names(_inventory_base, _include_commented=False):
     # Groups the INI inventory declares (inventory.ini, else hosts), plus the
     # implicit all and ungrouped. None when that cannot be told for sure (no
     # such file, or a line that is not an INI section header): every
@@ -1005,6 +1004,11 @@ def _inventory_group_names(_inventory_base):
                     if not _ln or _ln[0] in "#;":
                         continue
                     if _ln[0] == "[":
+                        # A commented header can add a dotted file to the scan.
+                        # Keep the stricter parser when excluding an unreadable
+                        # file on the grounds that its group is absent.
+                        if _include_commented:
+                            _ln = _ln.partition("#")[0].rstrip()
                         _sec = _ln[1:-1]
                         _grp, _sep, _kind = _sec.partition(":")
                         if not _ln.endswith("]") or not _grp or len(_grp.split()) != 1 or _grp != _grp.strip() or "[" in _sec or "]" in _sec or _kind not in ("", "children", "vars"):
@@ -1020,7 +1024,7 @@ def _inventory_group_names(_inventory_base):
         return _groups | set(["all", "ungrouped"])
     return None
 
-def _inventory_host_name(_word):
+def _inventory_host_name(_word, _decoded=False):
     # The host the first word of a host line of the INI inventory names, as
     # Ansible reads it: leaf1:2222 is the host leaf1 with the SSH port 2222.
     # None for a word that is not one host name as it stands: a host pattern
@@ -1028,7 +1032,10 @@ def _inventory_host_name(_word):
     # which Ansible reads as a shell does, and a word that ends in a colon,
     # which Ansible refuses (a line of a YAML inventory, leaf1:, is one).
     import re as _rre
-    if _word.endswith(":") or any(_c in _word for _c in "[]#" + chr(34) + chr(39) + chr(92)):
+    if _word.endswith(":") or "[" in _word or "]" in _word:
+        return None
+    # shlex has already removed comments and quotes, leaving literal escapes.
+    if not _decoded and any(_c in _word for _c in "#" + chr(34) + chr(39) + chr(92)):
         return None
     _port = _rre.fullmatch("([^:]+):[0-9]+", _word)
     return _port.group(1) if _port else _word
@@ -1047,14 +1054,14 @@ def _inventory_range_matches(_pattern, _name):
         return False
     _first, _last = _parts[0] or "0", _parts[1]
     _step = _parts[2] if len(_parts) == 3 else "1"
-    if not _step.isdecimal() or not int(_step):
+    if not (_step[1:] if _step.startswith(("-", "+")) else _step).isdecimal() or not int(_step):
         return False
     _step = int(_step)
     _left = _name[len(_prefix):]
     if _first.isdecimal() and _last.isdecimal():
         _width = len(_first) if _first.startswith("0") else 1
         _numbers = range(int(_first), int(_last) + 1, _step)
-        for _end in range(_width, min(len(_left), len(_last)) + 1):
+        for _end in range(_width, min(len(_left), max(len(_first), len(_last))) + 1):
             _digits = _left[:_end]
             if not _digits.isdecimal():
                 break
@@ -1099,7 +1106,7 @@ def _inventory_host_names(_inventory_base, _candidates):
                             continue
                         _word = _words[0]
                         if "[" not in _word:
-                            _names.add(_inventory_host_name(_word))
+                            _names.add(_inventory_host_name(_word, _decoded=True))
                             continue
                         _host, _sep, _port = _word.rpartition(":")
                         if _sep and _port.isdecimal():
@@ -1187,6 +1194,11 @@ def _inventory_host_groups(_inventory_base, _host):
             return None
     return None
 
+def _group_var_name(_parts):
+    import os as _ros
+    _stem, _suffix = _ros.path.splitext(_parts[1])
+    return _stem if len(_parts) == 2 and _suffix in (".yml", ".yaml", ".json") else _parts[1]
+
 def _var_file_never_loaded(_rel, _groups):
     # True for a group_vars file of a group the inventory does not declare:
     # Ansible never loads it, so what it holds reaches no device. _rel is the
@@ -1198,8 +1210,7 @@ def _var_file_never_loaded(_rel, _groups):
     _parts = _rel.split(_ros.sep)
     if len(_parts) < 2 or _parts[0] != "group_vars":
         return False
-    _group = _parts[1] if len(_parts) > 2 else _ros.path.splitext(_parts[1])[0]
-    return _group not in _groups
+    return _group_var_name(_parts) not in _groups
 
 def _scan_l3vni_conflicts(_inventory_base, _vrf_name, _l3vni):
     # A VRF has one L3VNI in the whole inventory (host_vars and group_vars)
@@ -1464,7 +1475,7 @@ def _scan_vrf_refs(_inventory_base, _yaml, _vrf, _device=None):
             continue
         if _var_file_never_loaded(_rel, _declared):
             continue
-        _group_names.add(_parts[1] if len(_parts) > 2 else _ros.path.splitext(_parts[1])[0])
+        _group_names.add(_group_var_name(_parts))
     for _group in sorted(_group_names):
         # variable -> (file, where it names the VRF) of the last file Ansible
         # loads for the group that sets it: that one is in effect, whole

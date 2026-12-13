@@ -278,15 +278,14 @@ write_handled_request() {
     [[ -n "$legacy_marker" ]] && write_trigger_timestamp "$legacy_marker" "$value"
 }
 
-# Whether a request file was written more than TRIGGER_STALE_REQUEST_SECONDS
-# ago. A file whose age cannot be read is not old.
+# Only a request already old when the daemon started can be a leftover.
+# A first click may wait behind a long collection before we see it.
 request_is_old() {
-    local request_file="$1" written now
+    local request_file="$1" written
     written=$(stat -c %Y -- "$request_file" 2>/dev/null) || \
         written=$(stat -f %m -- "$request_file" 2>/dev/null) || return 1
     [[ "$written" =~ ^[0-9]+$ ]] || return 1
-    now=$(date +%s) || return 1
-    (( now - written > TRIGGER_STALE_REQUEST_SECONDS ))
+    (( TRIGGER_STARTED_AT - written > TRIGGER_STALE_REQUEST_SECONDS ))
 }
 
 # A request this daemon sees for the first time is not run when nothing says
@@ -1153,7 +1152,8 @@ refresh_transceiver() {
         ./collect-transceiver-fw.sh
 }
 
-# Main daemon loop - check every 5 seconds
+# Main daemon loop
+TRIGGER_STARTED_AT=$(date +%s) || trigger_fatal "cannot read the daemon start time"
 TRIGGER_LOOP_SLEEP_SECONDS="${NFA_TRIGGER_LOOP_SLEEP_SECONDS:-3}"
 [[ "$TRIGGER_LOOP_SLEEP_SECONDS" =~ ^[0-9]+([.][0-9]+)?$ ]] || TRIGGER_LOOP_SLEEP_SECONDS=3
 MONITOR_LAST_CHECK_FILE="${NFA_MONITOR_LAST_CHECK_FILE:-$TRIGGER_TOKEN_DIR/.last_monitor_trigger_check}"

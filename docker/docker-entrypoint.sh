@@ -3027,8 +3027,14 @@ echo ""
 # takes the place of this script. A start that never answers keeps nothing,
 # and the start after it takes the release out again.
 if [ -f /usr/local/libexec/nfa-inplace-update.py ]; then
+    # With host networking another NFA can answer while this nginx retries
+    # a failed bind. The master writes its PID after binding its listeners.
+    # Remove a stale PID first: exec keeps this shell's PID across restarts
+    # of the container too (normally PID 1).
+    rm -f /run/nginx.pid
     (
         while sleep 2; do
+            [ "$(cat /run/nginx.pid 2>/dev/null)" = "$$" ] || continue
             if nfa-vrf curl -fsS --max-time 10 "http://127.0.0.1:${NFA_HTTP_LISTEN_PORT:-80}/auth-api?action=check" 2>/dev/null \
                     | grep -q '"authenticated"'; then
                 python3 /usr/local/libexec/nfa-inplace-update.py started --state-dir "$NFA_INPLACE_DIR" || true

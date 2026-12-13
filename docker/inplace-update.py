@@ -69,6 +69,14 @@ KEEP = frozenset((
     'var/www/html/generated_config_folder',
     'var/www/html/provision-uploads',
 ))
+# Older daemons recorded completed requests in the service tree. The requests
+# themselves survive its replacement. Keep these records for the new daemon's
+# legacy lookup, including a request completed just before the restart.
+LEGACY_TRIGGER_MARKS = frozenset((
+    'home/nfa/nfa/.last_monitor_trigger_check',
+    'home/nfa/nfa/.last_configs_trigger_check',
+    'home/nfa/nfa/.last_transceiver_trigger_check',
+))
 # Replaced file by file: other programs live in these directories too.
 FILE_DIRS = ('usr/local/bin', 'usr/local/libexec')
 START_SCRIPT = 'docker-entrypoint.sh'
@@ -190,12 +198,21 @@ class Deployment:
             value = json.loads(read_text(os.path.join(self.state_dir, 'state.json')) or '{}')
         except ValueError:
             return {}
-        return value if isinstance(value, dict) else {}
+        if not isinstance(value, dict):
+            return {}
+        if value.get('state') == 'applying' and value.pop('restoring', False):
+            value['state'] = 'restoring'
+        return value
 
     def write_state(self, state):
         os.makedirs(self.state_dir, mode=0o755, exist_ok=True)
+        # A failed restore can leave the old entrypoint and helper in place.
+        # Through 0.1.12 'started' removes the backup and tool.py for any
+        # unfamiliar state. Use its protected 'applying' state on disk, with
+        # the direction for the next boot. The UI still sees 'restoring'.
+        saved = dict(state, state='applying', restoring=True) if state['state'] == 'restoring' else state
         write_atomic(os.path.join(self.state_dir, 'state.json'),
-                     json.dumps(state, indent=1, sort_keys=True) + '\n', 0o600)
+                     json.dumps(saved, indent=1, sort_keys=True) + '\n', 0o600)
         self.write_status(state)
 
     def write_status(self, state=None):
@@ -234,7 +251,8 @@ class Deployment:
 
     # ── what is left alone ──
     def left_alone(self, relative, *paths):
-        return relative in KEEP or any(is_mounted(path, self.mounts) for path in paths)
+        return (relative in KEEP or relative in LEGACY_TRIGGER_MARKS
+                or any(is_mounted(path, self.mounts) for path in paths))
 
 
 def volume_under(deployment, relative):

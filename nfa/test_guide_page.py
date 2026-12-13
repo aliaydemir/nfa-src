@@ -19,6 +19,7 @@ from pathlib import Path
 import json
 import re
 import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,6 +90,31 @@ class OneSourceTests(unittest.TestCase):
         self.assertIn('"$WEB_ROOT/guide.html"', targets)
         # The directory with the two documents and the map, as a whole.
         self.assertIn('"$WEB_ROOT/guide"', dirs)
+
+    def test_native_rollback_restores_the_documents_and_map_together(self):
+        functions = [re.search(rf'^{name}\(\) \{{\n.*?^\}}', INSTALL, re.S | re.M).group()
+                     for name in ('snapshot_managed_tree', 'restore_managed_tree')]
+        copy = INSTALL[INSTALL.index('echo "  - Copying html/*'):INSTALL.index('# A development tree can carry')]
+        script = '\n'.join(['set -e', 'root_run() { "$@"; }', 'sudo() { "$@"; }',
+                            'WEB_ROOT="$PWD/www"', 'UPDATE_ROLLBACK_DIR="$PWD/backup"', *functions,
+                            'snapshot_managed_tree "$PWD/html" "$WEB_ROOT" web true', copy,
+                            'restore_managed_tree "$WEB_ROOT" web'])
+        for previous in ((), DOCUMENTS):
+            with self.subTest(previous=previous), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                web = root / 'www/guide'
+                web.mkdir(parents=True)
+                (root / 'html/guide').mkdir(parents=True)
+                (root / 'html/guide/map.json').write_text('new')
+                for name in DOCUMENTS:
+                    (root / name).write_text('new')
+                for name in ('map.json', *previous):
+                    (web / name).write_text('old')
+                result = subprocess.run(['bash', '-c', script], cwd=root,
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual({p.name: p.read_text() for p in web.iterdir()},
+                                 {name: 'old' for name in ('map.json', *previous)})
 
     def test_the_image_copies_them(self):
         self.assertIn("COPY html/ /var/www/html/\n"

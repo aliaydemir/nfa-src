@@ -3418,7 +3418,7 @@ restore_update_file() {
 
 snapshot_managed_tree() {
     local source_root="$1" target_root="$2" label="$3" exclude_runtime="${4:-false}"
-    local manifest_tmp source_path relative target_path backup_path status
+    local manifest_tmp source_path relative target_path backup_path status guide
     manifest_tmp=$(mktemp "${TMPDIR:-/tmp}/nfa-rollback-manifest.XXXXXX") || return 1
     root_run mkdir -p "$UPDATE_ROLLBACK_DIR/trees/$label/files" || {
         rm -f "$manifest_tmp"; return 1;
@@ -3447,6 +3447,17 @@ snapshot_managed_tree() {
                 \( -type f -o -type l \) -print0
         else
             find "$source_root" \( -type f -o -type l \) -print0
+        fi
+        # The installer also copies these two files from the release root.
+        # Include their web paths in the same manifest both recovery paths
+        # read, unless a local copy under html/ already put them there.
+        if [[ "$label" == web ]]; then
+            for guide in README.md DOCKER.md; do
+                if [[ -f "$source_root/../$guide" && ! -e "$source_root/guide/$guide" &&
+                      ! -L "$source_root/guide/$guide" ]]; then
+                    printf '%s\0' "$source_root/guide/$guide"
+                fi
+            done
         fi
     )
     # The manifest is the authority used by restore_managed_tree.  Never report

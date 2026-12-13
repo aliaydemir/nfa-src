@@ -174,11 +174,6 @@ class TriggerRequestLifecycleTests(unittest.TestCase):
                 lower = name.lower()
                 self.assertIn(f'$TRIGGER_TOKEN_DIR/.last_{lower}_trigger_check', SOURCE)
                 self.assertIn(f'{name}_LEGACY_LAST_CHECK_FILE="$NFA_DIR/.last_{lower}_trigger_check"', SOURCE)
-        # The container's update replaces the install directory but for these.
-        update = (ROOT / "docker" / "inplace-update.py").read_text(encoding="utf-8")
-        self.assertIn("TREES = ('var/www/html', 'home/nfa/nfa')", update)
-        keep = update[update.index("KEEP = frozenset(("):update.index("))", update.index("KEEP = frozenset(("))]
-        self.assertNotIn("trigger", keep)
 
     def test_an_old_request_with_no_mark_is_not_run_again(self):
         # What an update leaves behind: yesterday's requests, and no marks.
@@ -203,6 +198,16 @@ class TriggerRequestLifecycleTests(unittest.TestCase):
         self.daemon(iterations=2)
         self.assertEqual(self.ran("monitor.sh"), 1)
         self.assertEqual(self.ran("get-configs.sh"), 1)
+
+    def test_the_first_config_request_waiting_behind_a_long_monitor_is_run_once(self):
+        self.request(".monitor_web_trigger", BGP_REQUEST)
+        (self.install / "monitor.sh").write_text(COLLECTOR.replace(
+            'exit "$status"',
+            f'echo "{CONFIG_REQUEST}" > "$NFA_TRIGGER_TOKEN_DIR/.configs_web_trigger"\n'
+            'sleep 2.2\nexit "$status"'), encoding="utf-8")
+        errors = self.daemon(iterations=2, NFA_TRIGGER_STALE_REQUEST_SECONDS="1")
+        self.assertEqual(self.ran("get-configs.sh"), 1, errors)
+        self.assertEqual(self.mark(".last_configs_trigger_check"), CONFIG_REQUEST)
 
     def test_the_age_that_makes_a_request_old_can_be_set(self):
         self.request(".monitor_web_trigger", BGP_REQUEST, age=240)

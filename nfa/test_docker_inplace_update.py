@@ -419,6 +419,15 @@ class BootTest(Container):
         self.assertEqual((self.root / 'srv/shared/keep.txt').read_text(), 'outside the trees\n')
         self.assertFalse((self.root / 'var/www/html/shared').exists())
 
+    def test_completed_requests_of_an_older_daemon_survive_update_and_rollback(self):
+        marks = [self.put(f'home/nfa/nfa/.last_{name}_trigger_check', '1796540000.555\n')
+                 for name in ('monitor', 'configs', 'transceiver')]
+        for operation in ('update', 'rollback'):
+            with self.subTest(operation=operation):
+                self.assertEqual(self.boot().returncode, 10)
+                for mark in marks:
+                    self.assertEqual(mark.read_text(), '1796540000.555\n')
+
     def test_a_pipe_left_by_a_process_does_not_stop_the_update(self):
         os.mkfifo(self.root / 'home/nfa/nfa/console.pipe')
         result = self.boot()
@@ -694,7 +703,12 @@ class CutShortTest(Container):
         self.assertEqual(self.stage().returncode, 0)
         repaired = self.failing_writes('var/www/html/index.html')
         self.assertEqual(self.program.boot(self.deployment), self.program.REEXEC)
-        state = self.read_state()
+        # A partial restore may leave the pre-0.1.13 entrypoint and its
+        # installed helper in service. Its cleanup only spares these states.
+        saved = self.read_state()
+        self.assertEqual(saved['state'], 'applying')
+        self.assertIs(saved['restoring'], True)
+        state = self.deployment.state()
         self.assertEqual(state['state'], 'restoring')
         self.assertIn('NFA 9.9.9 could not be put in place (', state['reason'])
         self.assertIn('Putting NFA 0.1.9 back failed as well ([Errno 28] No space left on device). '
@@ -708,7 +722,7 @@ class CutShortTest(Container):
 
         # The start goes on, and what it does at its end leaves the copy alone.
         self.assertEqual(self.program.started(self.deployment), 0)
-        self.assertEqual(self.read_state()['state'], 'restoring')
+        self.assertEqual(self.deployment.state()['state'], 'restoring')
         self.assertEqual(kept.read_text(), 'old page\n')
         self.assertTrue((self.state / 'tool.py').exists(), 'the next start runs the program')
         # No other release is prepared meanwhile: that would remove the copy.
@@ -719,7 +733,7 @@ class CutShortTest(Container):
 
         # A start while the disk is still full changes nothing and does not loop.
         self.assertEqual(self.program.boot(self.deployment), 0)
-        self.assertEqual(self.read_state()['state'], 'restoring')
+        self.assertEqual(self.deployment.state()['state'], 'restoring')
         self.assertEqual(kept.read_text(), 'old page\n')
 
         # The start after the disk has room again puts the old release back.
@@ -748,7 +762,9 @@ class CutShortTest(Container):
         # The container went down before its web server answered; its next start.
         repaired = self.failing_writes('home/nfa/nfa/monitor.sh')
         self.assertEqual(self.program.boot(self.deployment), self.program.REEXEC)
-        self.assertEqual(self.read_state()['state'], 'restoring')
+        self.assertEqual(self.deployment.state()['state'], 'restoring')
+        # The original 'restoring' spelling also survives an upgrade.
+        (self.state / 'state.json').write_text(json.dumps(self.deployment.state()))
         repaired()
         self.assertEqual(self.program.boot(self.deployment), self.program.REEXEC)
         state = self.read_state()
@@ -1001,6 +1017,8 @@ class StartScriptTest(unittest.TestCase):
         """The end of the start script, with stand-ins for what it asks and starts."""
         body = ENTRYPOINT[ENTRYPOINT.index(KEEP_BEGIN):ENTRYPOINT.index(KEEP_END)]
         body = body.replace('/usr/local/libexec/nfa-inplace-update.py', str(self.base / 'installed.py'))
+        pidfile = self.base / 'nginx.pid'
+        body = body.replace('/run/nginx.pid', str(pidfile))
         self.stub('nfa-vrf', '#!/bin/sh\nexec "$@"\n')
         # Answers from the ANSWER_AT-th request on; before that, as with nothing listening.
         self.stub('curl', '#!/bin/sh\necho "$*" >> "$CALLS.curl"\n'
@@ -1008,11 +1026,14 @@ class StartScriptTest(unittest.TestCase):
                           'printf "%s" "$ANSWER"\n')
         # No waiting in a test; after SLEEPS rounds the stand-in ends the loop.
         self.stub('sleep', '#!/bin/sh\necho x >> "$CALLS.sleep"\n'
+                           'if [ "$MASTER" = this ]; then echo "$SERVER_PID" > "$PIDFILE"; fi\n'
+                           'if [ "$MASTER" = other ]; then echo 99999999 > "$PIDFILE"; fi\n'
                            '[ $(($(wc -l < "$CALLS.sleep"))) -le "${SLEEPS:-40}" ]\n')
         env.setdefault('ANSWER', '{"authenticated": false}')
+        env.setdefault('MASTER', 'this')
         # The run ends when the question asked from the background has ended as well.
-        return self.run_script('NFA_INPLACE_DIR="$NFA_INPLACE_DIR"\n' + body + 'echo "NGINX STARTS"\n',
-                               **env)
+        return self.run_script('export SERVER_PID=$$\necho "$$" > "$PIDFILE"\n' + body
+                               + 'echo "NGINX STARTS"\n', PIDFILE=str(pidfile), **env)
 
     def asked(self):
         path = Path(str(self.calls) + '.curl')
@@ -1070,6 +1091,16 @@ class StartScriptTest(unittest.TestCase):
         self.assertEqual(result.stdout, 'NGINX STARTS\n', result.stderr)
         self.assertFalse(self.calls.exists())
         self.assertEqual(len(self.asked()), 4)
+
+    def test_another_nfa_answering_while_this_nginx_cannot_bind_keeps_nothing(self):
+        (self.base / 'installed.py').write_text('# installed\n')
+        self.stub('python3', '#!/bin/sh\necho "$*" >> "$CALLS"\nexit 0\n')
+        for master in ('stale', 'other'):
+            with self.subTest(master=master):
+                result = self.keep(MASTER=master, SLEEPS='4', ANSWER='{"authenticated":false}')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.asked(), [])
+                self.assertFalse(self.calls.exists())
 
     def test_the_web_server_is_started_without_waiting_for_the_answer(self):
         last = ENTRYPOINT[ENTRYPOINT.index(KEEP_BEGIN):]

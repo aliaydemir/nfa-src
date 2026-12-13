@@ -697,7 +697,7 @@ def _dotted_host_files(_inventory_base):
               and _ros.path.isfile(_ros.path.join(_hv_dir, _name))]
     if not _names:
         return []
-    _hosts = _inventory_host_names(_inventory_base)
+    _hosts = _inventory_host_names(_inventory_base, _names)
     return [_ros.path.join(_hv_dir, _name) for _name in _names if _name in _hosts]
 
 def _iter_inventory_var_files(_inventory_base, _include_group_vars=True, _exclude=()):
@@ -1033,11 +1033,48 @@ def _inventory_host_name(_word):
     _port = _rre.fullmatch("([^:]+):[0-9]+", _word)
     return _port.group(1) if _port else _word
 
-def _inventory_host_names(_inventory_base):
-    # The hosts the INI inventory (inventory.ini, else hosts) lists by name,
-    # as _inventory_host_name reads them. A line that names no single host
-    # adds none, and neither does a file that cannot be read.
+def _inventory_range_matches(_pattern, _name):
+    # Test the names on disk instead of expanding a whole range of hosts.
+    # For adjacent ranges try each possible width of the first number.
+    _prefix, _open, _rest = _pattern.partition("[")
+    if not _open:
+        return _name == _pattern
+    if not _name.startswith(_prefix):
+        return False
+    _bounds, _close, _tail = _rest.partition("]")
+    _parts = _bounds.split(":")
+    if not _close or len(_parts) not in (2, 3):
+        return False
+    _first, _last = _parts[0] or "0", _parts[1]
+    _step = _parts[2] if len(_parts) == 3 else "1"
+    if not _step.isdecimal() or not int(_step):
+        return False
+    _step = int(_step)
+    _left = _name[len(_prefix):]
+    if _first.isdecimal() and _last.isdecimal():
+        _width = len(_first) if _first.startswith("0") else 1
+        _numbers = range(int(_first), int(_last) + 1, _step)
+        for _end in range(_width, min(len(_left), len(_last)) + 1):
+            _digits = _left[:_end]
+            if not _digits.isdecimal():
+                break
+            _number = int(_digits)
+            if (_number in _numbers and str(_number).zfill(_width) == _digits
+                    and _inventory_range_matches(_tail, _left[_end:])):
+                return True
+        return False
+    # Ansible ranges go from lowercase a-z to uppercase A-Z.
+    from string import ascii_letters as _letters
+    return (len(_first) == len(_last) == 1 and bool(_left)
+            and _first in _letters and _last in _letters
+            and _left[0] in _letters[_letters.index(_first):_letters.index(_last) + 1:_step]
+            and _inventory_range_matches(_tail, _left[1:]))
+
+def _inventory_host_names(_inventory_base, _candidates):
+    # Which dotted host files are named by the INI inventory. Ansible reads
+    # the first word with shell quoting, then takes off an optional SSH port.
     import os as _ros
+    import shlex as _shlex
     _names = set()
     for _name in ("inventory.ini", "hosts"):
         _inv = _ros.path.join(_inventory_base, _name)
@@ -1050,10 +1087,24 @@ def _inventory_host_names(_inventory_base):
                     _ln = _ln.strip()
                     if not _ln or _ln[0] in "#;":
                         continue
-                    if _ln[0] == "[":
-                        _kind = _ln[1:-1].partition(":")[2]
+                    _section = _ln.partition("#")[0].strip()
+                    if _section.startswith("[") and _section.endswith("]") and _section.count("[") == 1:
+                        _kind = _section[1:-1].partition(":")[2]
                     elif _kind == "":
-                        _names.add(_inventory_host_name(_ln.split()[0]))
+                        try:
+                            _words = _shlex.split(_ln, comments=True)
+                        except ValueError:
+                            continue
+                        if not _words:
+                            continue
+                        _word = _words[0]
+                        if "[" not in _word:
+                            _names.add(_inventory_host_name(_word))
+                            continue
+                        _host, _sep, _port = _word.rpartition(":")
+                        if _sep and _port.isdecimal():
+                            _word = _host
+                        _names.update(_n for _n in _candidates if _inventory_range_matches(_word, _n))
         except (OSError, ValueError):
             pass
         break

@@ -441,6 +441,32 @@ class FilesAnsibleLoadsTest(_Inventory):
                 self.assertTrue(result.get("success"), result)
                 path.unlink()
 
+    def test_a_dotted_host_in_a_range_or_quotes_keeps_its_vni_and_port_profile(self):
+        ini = self.inventory / "inventory.ini"
+        profiles = self.group_all / "sw_port_profiles.yaml"
+        profiles.write_text("sw_port_profiles:\n  ACCESS_RACK1:\n    sw_port_mode: access\n    access_vlan: 10\n")
+        (self.host_vars / "leaf01.dc1").write_text(
+            self.VRF + "interfaces:\n  swp1:\n    sw_port_profile: ACCESS_RACK1\n")
+        before = (self.leaf2.read_bytes(), profiles.read_bytes())
+        for entry in ("leaf[01:02].dc1", '"leaf01.dc1"', "'leaf01.dc1':2222",
+                      "leaf[01:05:2].dc[1:2]:2222", "leaf01.d[a:d][:2]"):
+            ini.write_text("[leaf]\nleaf2\n" + entry + " ansible_user=ops\n")
+            with self.subTest(entry=entry):
+                for bulk in (False, True):
+                    result = self.create(bulk)
+                    self.assertFalse(result.get("success"), result)
+                    self.assertIn("leaf01.dc1", result["error"])
+                result = run_action(_body("delete_port_profile() {"),
+                                    {"profile_name": "ACCESS_RACK1"}, self.ansible_dir)
+                self.assertEqual(result["in_use"], [{"device": "leaf01.dc1", "port": "swp1"}])
+                self.assertEqual((self.leaf2.read_bytes(), profiles.read_bytes()), before)
+
+    def test_a_host_outside_the_range_and_a_backup_do_not_count(self):
+        (self.inventory / "inventory.ini").write_text("[leaf]\nleaf2\nleaf[01:05:2].dc1\n")
+        for name in ("leaf02.dc1", "leaf01.dc1.bak", "leaf1.dc1", "leaf07.dc1"):
+            (self.host_vars / name).write_text(self.VRF)
+        self.assertTrue(self.create()["success"])
+
     def test_a_port_profile_named_in_the_file_of_a_host_with_a_dot_is_not_deleted(self):
         profiles = self.group_all / "sw_port_profiles.yaml"
         profiles.write_text("sw_port_profiles:\n  ACCESS_RACK1:\n    sw_port_mode: access\n"

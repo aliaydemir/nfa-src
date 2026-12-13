@@ -183,7 +183,8 @@ def _build_raw_status_map(snapshot: Any) -> dict[tuple[str, str], str]:
             continue
         opt_lat = _latest_matching(
             series,
-            lambda s: str(getattr(s, "health_status", "") or "").strip().lower() not in ("", "unknown"),
+            lambda s: getattr(s, "optical_unavailable", False)
+            or str(getattr(s, "health_status", "") or "").strip().lower() not in ("", "unknown"),
         )
         ber_lat = _latest_matching(
             series,

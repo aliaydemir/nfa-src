@@ -429,6 +429,27 @@ _OPTICAL_HISTORY_READINGS = (
     "link_margin_ref_dbm",
 )
 
+# Only an actual congestion measurement can advance that family's latest
+# reading. The same telemetry feed can carry CRC, octets and unrelated data.
+_CONGESTION_RATES = {
+    "rx_buffer_full": "rx_buffer_full_rate",
+    "rx_buffer_almost_full": "rx_buffer_almost_full_rate",
+    "discards_egress_hoq": "egress_hoq_rate",
+    "discards_egress_hoq_stall": "egress_hoq_stall_rate",
+    "if_in_discards": "if_in_discards_rate",
+    "if_out_discards": "if_out_discards_rate",
+    "ether_stats_drop_events": "drop_events_rate",
+    "tx_wait": "tx_wait_rate",
+    "dot3_in_pause_frames": "rx_pause_rate",
+    "dot3_out_pause_frames": "tx_pause_rate",
+    "performance_marked_packets": "ecn_marked_rate",
+}
+_STRUCTURED_RATES = {
+    **{field: "cumulus_nvswitch_interface_" + suffix for suffix, field in _CONGESTION_RATES.items()},
+    "ar_congestion_changes_rate": "cumulus_nvswitch_ar_congestion_changes_total",
+}
+
+
 # The counters of a PFC/ECN history record that a quiet port has at zero.
 _PLAIN_QUIET_COUNTERS = (
     "rx_pause_frames",
@@ -482,6 +503,9 @@ def _plain_quiet_samples(stored: tuple[str, str, Sequence[float], Sequence[float
     return samples
 
 
+_PFC_RATE_FIELDS = ("rx_pause", "tx_pause", "ecn_marked")
+
+
 def _rate_span_seconds(row: Mapping[str, Any]) -> float:
     """The time the rates of a PFC/ECN export row were measured over.
 
@@ -490,12 +514,8 @@ def _rate_span_seconds(row: Mapping[str, Any]) -> float:
     not carry the port's measurement interval.
     """
     spans = []
-    for count_key, rate_key in (
-        ("rx_pause_delta", "rx_pause_rate"),
-        ("tx_pause_delta", "tx_pause_rate"),
-        ("ecn_marked_delta", "ecn_marked_rate"),
-    ):
-        count, rate = _num(row.get(count_key)), _num(row.get(rate_key))
+    for field in _PFC_RATE_FIELDS:
+        count, rate = _num(row.get(field + "_delta")), _num(row.get(field + "_rate"))
         if count and rate and count > 0 and rate > 0:
             spans.append(count / rate)
     return max(spans, default=0.0)
@@ -1092,26 +1112,30 @@ class NFASnapshotLoader:
 
     @staticmethod
     def _upsert_physical(
-        snapshot: NFASnapshot, device: str, port: str, ts: float
+        snapshot: NFASnapshot, device: str, port: str, ts: float, *,
+        optical_unavailable: bool | None = None,
     ) -> PhysicalPortSample:
         key = f"{device}:{port}"
         history = snapshot.physical
         if isinstance(history, PortHistory):
-            sample = history.near(key, ts, 120.0)
-            if sample is None:
-                sample = PhysicalPortSample(
-                    device=device, port=port, timestamp=ts, device_role=_infer_role(device)
-                )
-                history.add(key, sample)
-            return sample
-        series = history.setdefault(key, [])
-        for existing in reversed(series):
-            if abs(existing.timestamp - ts) <= 120.0:
-                return existing
+            existing = history.near(key, ts, SAME_COLLECTION_SECONDS)
+        else:
+            series = history.setdefault(key, [])
+            existing = next((s for s in reversed(series)
+                             if abs(s.timestamp - ts) <= SAME_COLLECTION_SECONDS), None)
+        # A module can disappear between two polls within the merge window.
+        # Preserve its last actual reading separately from the empty one.
+        if existing is not None and (optical_unavailable is None or
+                                     existing.optical_unavailable == optical_unavailable):
+            return existing
         sample = PhysicalPortSample(
-            device=device, port=port, timestamp=ts, device_role=_infer_role(device)
+            device=device, port=port, timestamp=ts, device_role=_infer_role(device),
+            optical_unavailable=bool(optical_unavailable),
         )
-        series.append(sample)
+        if isinstance(history, PortHistory):
+            history.add(key, sample)
+        else:
+            series.append(sample)
         return sample
 
     @staticmethod
@@ -1158,6 +1182,19 @@ class NFASnapshotLoader:
     def _load_optical(
         self, root: Path, snapshot: NFASnapshot, devices: set[str], ref_now: float
     ) -> None:
+        def observation(dev, port, ts, rec):
+            grade = _norm_grade(rec.get("health_status") or rec.get("health"))
+            absent = grade == "unplugged" or (
+                grade == "unknown" and not any(
+                    _num(rec.get(name)) is not None for name in _OPTICAL_HISTORY_READINGS
+                )
+            )
+            s = self._upsert_physical(snapshot, dev, port, ts, optical_unavailable=absent)
+            if absent:
+                s.health_status = grade
+                return None
+            return s
+
         def current_of(key: str, rec: Any) -> None:
             if not isinstance(rec, dict):
                 return
@@ -1166,7 +1203,9 @@ class NFASnapshotLoader:
                 return
             devices.add(dev)
             ts = _epoch(rec.get("last_updated") or rec.get("timestamp"), ref_now) or ref_now
-            s = self._upsert_physical(snapshot, dev, port, ts)
+            s = observation(dev, port, ts, rec)
+            if s is None:
+                return
             if rec.get("rx_power_dbm") is not None:
                 s.rx_power_dbm = _num(rec.get("rx_power_dbm"))
             if rec.get("tx_power_dbm") is not None:
@@ -1211,7 +1250,9 @@ class NFASnapshotLoader:
                         ts = _epoch(entry.get("timestamp"), ref_now)
                         if ts is None:
                             continue
-                        s = self._upsert_physical(snapshot, dev, port, ts)
+                        s = observation(dev, port, ts, entry)
+                        if s is None:
+                            continue
                         for name in _OPTICAL_HISTORY_READINGS:
                             value = entry.get(name)
                             if value is not None:
@@ -1237,7 +1278,9 @@ class NFASnapshotLoader:
                 if not dev or not port:
                     continue
                 devices.add(dev)
-                s = self._upsert_physical(snapshot, dev, port, ts)
+                s = observation(dev, port, ts, row)
+                if s is None:
+                    continue
                 if s.rx_power_dbm is None:
                     s.rx_power_dbm = _num(row.get("rx_power_dbm"))
                 if s.tx_power_dbm is None:
@@ -1654,13 +1697,25 @@ class NFASnapshotLoader:
                     s.rx_pause_delta = _int(deltas.get("rx_pause_frames")) or 0
                     s.tx_pause_delta = _int(deltas.get("tx_pause_frames")) or 0
                     s.ecn_marked_delta = _int(deltas.get("ecn_marked_frames")) or 0
-                    s.rx_pause_rate = _num(rates.get("rx_pause_frames")) if rates.get("rx_pause_frames") is not None else (s.rx_pause_delta / dur)
-                    s.tx_pause_rate = _num(rates.get("tx_pause_frames")) if rates.get("tx_pause_frames") is not None else (s.tx_pause_delta / dur)
-                    s.ecn_marked_rate = _num(rates.get("ecn_marked_frames")) if rates.get("ecn_marked_frames") is not None else (s.ecn_marked_delta / dur)
+                    s.rx_pause_rate = s.rx_pause_delta / dur
+                    s.tx_pause_rate = s.tx_pause_delta / dur
+                    s.ecn_marked_rate = s.ecn_marked_delta / dur
+                    if rates:
+                        for field in _PFC_RATE_FIELDS:
+                            rate = _num(rates.get(field + "_frames"))
+                            if rate is not None and rate >= 0:
+                                setattr(s, field + "_rate", rate)
+                                if rate > 0:
+                                    span = getattr(s, field + "_delta") / rate
+                                    s.sample_duration_seconds = max(s.sample_duration_seconds, span)
                     s.ecn_share_percent = _num(rec.get("ecn_share_percent")) or 0.0
-                    s.loss_delta = _int(rec.get("loss_delta")) or 0
                     s.tx_uc_buffer_discards = _int(deltas.get("tx_uc_buffer_discards")) or 0
                     s.wred_discards = _int(deltas.get("wred_discards")) or 0
+                    # The PFC total already includes both discard counters.
+                    # Fall back to the observed components only without a total.
+                    total = _int(rec.get("loss_delta"))
+                    s.loss_delta = (total if total is not None and total >= 0 else
+                                    max(0, s.tx_uc_buffer_discards) + max(0, s.wred_discards))
 
         exp = _load_json(root / "export" / "pfc-ecn.json")
         if isinstance(exp, dict) and isinstance(exp.get("rows"), list):
@@ -1679,18 +1734,17 @@ class NFASnapshotLoader:
                 if duration and duration > 0:
                     s.sample_duration_seconds = duration
                 s.sample_duration_seconds = max(s.sample_duration_seconds, _rate_span_seconds(row))
-                if s.rx_pause_delta == 0 and row.get("rx_pause_delta") is not None:
-                    s.rx_pause_delta = _int(row.get("rx_pause_delta")) or 0
-                if s.rx_pause_rate == 0.0 and row.get("rx_pause_rate") is not None:
-                    s.rx_pause_rate = _num(row.get("rx_pause_rate")) or 0.0
-                if s.tx_pause_delta == 0 and row.get("tx_pause_delta") is not None:
-                    s.tx_pause_delta = _int(row.get("tx_pause_delta")) or 0
-                if s.tx_pause_rate == 0.0 and row.get("tx_pause_rate") is not None:
-                    s.tx_pause_rate = _num(row.get("tx_pause_rate")) or 0.0
-                if s.ecn_marked_delta == 0 and row.get("ecn_marked_delta") is not None:
-                    s.ecn_marked_delta = _int(row.get("ecn_marked_delta")) or 0
-                if s.ecn_marked_rate == 0.0 and row.get("ecn_marked_rate") is not None:
-                    s.ecn_marked_rate = _num(row.get("ecn_marked_rate")) or 0.0
+                # The export used each counter's own baseline. A legacy slim
+                # history may have reconstructed all rates from the port span.
+                for field in _PFC_RATE_FIELDS:
+                    count_key, rate_key = field + "_delta", field + "_rate"
+                    count, rate = _int(row.get(count_key)), _num(row.get(rate_key))
+                    if getattr(s, count_key) == 0 and count is not None:
+                        setattr(s, count_key, count)
+                    if (rate is not None and rate >= 0
+                            and (getattr(s, rate_key) == 0 or
+                                 (s.timestamp == ts and count == getattr(s, count_key)))):
+                        setattr(s, rate_key, rate)
                 if s.loss_delta == 0 and row.get("loss_delta") is not None:
                     s.loss_delta = _int(row.get("loss_delta")) or 0
                 if s.ecn_share_percent == 0.0 and row.get("ecn_share_percent") is not None:
@@ -1723,16 +1777,16 @@ class NFASnapshotLoader:
                         if not isinstance(rec, dict):
                             continue
                         ts = _epoch(rec.get("timestamp"), ref_now) or ref_now
-                        c = self._upsert_congestion(snapshot, dev, port, ts, telemetry=True)
-                        c.rx_buffer_full_rate = max(c.rx_buffer_full_rate, _num(rec.get("rx_buffer_full_rate") or rec.get("cumulus_nvswitch_interface_rx_buffer_full")) or 0.0)
-                        c.rx_buffer_almost_full_rate = max(c.rx_buffer_almost_full_rate, _num(rec.get("rx_buffer_almost_full_rate") or rec.get("cumulus_nvswitch_interface_rx_buffer_almost_full")) or 0.0)
-                        c.egress_hoq_rate = max(c.egress_hoq_rate, _num(rec.get("egress_hoq_rate") or rec.get("cumulus_nvswitch_interface_discards_egress_hoq")) or 0.0)
-                        c.egress_hoq_stall_rate = max(c.egress_hoq_stall_rate, _num(rec.get("egress_hoq_stall_rate") or rec.get("cumulus_nvswitch_interface_discards_egress_hoq_stall")) or 0.0)
-                        c.if_in_discards_rate = max(c.if_in_discards_rate, _num(rec.get("if_in_discards_rate") or rec.get("cumulus_nvswitch_interface_if_in_discards")) or 0.0)
-                        c.if_out_discards_rate = max(c.if_out_discards_rate, _num(rec.get("if_out_discards_rate") or rec.get("cumulus_nvswitch_interface_if_out_discards")) or 0.0)
-                        c.drop_events_rate = max(c.drop_events_rate, _num(rec.get("drop_events_rate") or rec.get("cumulus_nvswitch_interface_ether_stats_drop_events")) or 0.0)
-                        c.tx_wait_rate = max(c.tx_wait_rate, _num(rec.get("tx_wait_rate") or rec.get("cumulus_nvswitch_interface_tx_wait")) or 0.0)
-                        c.ar_congestion_changes_rate = max(c.ar_congestion_changes_rate, _num(rec.get("ar_congestion_changes_rate") or rec.get("cumulus_nvswitch_ar_congestion_changes_total")) or 0.0)
+                        c = None
+                        for field, alias in _STRUCTURED_RATES.items():
+                            value = _num(rec.get(field))
+                            if value is None:
+                                value = _num(rec.get(alias))
+                            if value is None or value < 0:
+                                continue
+                            if c is None:
+                                c = self._upsert_congestion(snapshot, dev, port, ts, telemetry=True)
+                            setattr(c, field, max(getattr(c, field), value))
                         # Also propagate CRC/FCS rates onto Physical family
                         crc = _num(rec.get("crc_errors_rate") or rec.get("cumulus_nvswitch_interface_ether_stats_crc_align_errors")) or 0.0
                         fcs = _num(rec.get("fcs_errors_rate") or rec.get("cumulus_nvswitch_interface_dot3_stats_fcs_errors")) or 0.0
@@ -1754,44 +1808,28 @@ class NFASnapshotLoader:
                 if not dev or not port:
                     continue
                 devices.add(dev)
+                physical = "crc_align_errors" in mname or "fcs_errors" in mname
+                field = next((name for suffix, name in _CONGESTION_RATES.items()
+                              if mname.endswith(suffix)), None)
+                if not physical and field is None:
+                    continue
                 points = series.get("values") or ([series["value"]] if "value" in series else [])
                 for pt in points:
                     if not isinstance(pt, (list, tuple)) or len(pt) < 2:
                         continue
                     ts = _epoch(pt[0], ref_now)
                     val = _num(pt[1])
-                    if ts is None or val is None:
+                    if ts is None or val is None or val < 0:
                         continue
-                    if "crc_align_errors" in mname or "fcs_errors" in mname:
+                    if physical:
                         p = self._upsert_physical(snapshot, dev, port, ts)
                         if "crc" in mname:
                             p.crc_errors_rate = max(p.crc_errors_rate, val)
                         else:
                             p.fcs_errors_rate = max(p.fcs_errors_rate, val)
-                        continue
-                    c = self._upsert_congestion(snapshot, dev, port, ts, telemetry=True)
-                    if mname.endswith("rx_buffer_full"):
-                        c.rx_buffer_full_rate = max(c.rx_buffer_full_rate, val)
-                    elif mname.endswith("rx_buffer_almost_full"):
-                        c.rx_buffer_almost_full_rate = max(c.rx_buffer_almost_full_rate, val)
-                    elif mname.endswith("discards_egress_hoq_stall"):
-                        c.egress_hoq_stall_rate = max(c.egress_hoq_stall_rate, val)
-                    elif mname.endswith("discards_egress_hoq"):
-                        c.egress_hoq_rate = max(c.egress_hoq_rate, val)
-                    elif mname.endswith("if_in_discards"):
-                        c.if_in_discards_rate = max(c.if_in_discards_rate, val)
-                    elif mname.endswith("if_out_discards"):
-                        c.if_out_discards_rate = max(c.if_out_discards_rate, val)
-                    elif mname.endswith("ether_stats_drop_events"):
-                        c.drop_events_rate = max(c.drop_events_rate, val)
-                    elif mname.endswith("tx_wait"):
-                        c.tx_wait_rate = max(c.tx_wait_rate, val)
-                    elif mname.endswith("dot3_in_pause_frames"):
-                        c.rx_pause_rate = max(c.rx_pause_rate, val)
-                    elif mname.endswith("dot3_out_pause_frames"):
-                        c.tx_pause_rate = max(c.tx_pause_rate, val)
-                    elif mname.endswith("performance_marked_packets"):
-                        c.ecn_marked_rate = max(c.ecn_marked_rate, val)
+                    else:
+                        c = self._upsert_congestion(snapshot, dev, port, ts, telemetry=True)
+                        setattr(c, field, max(getattr(c, field), val))
 
             snapshot.domain_coverage["prometheus_otel"] = "loaded"
 
@@ -2501,7 +2539,8 @@ class FeatureExtractor:
             opt_lat = self._latest_with(
                 series,
                 lambda s: (s.rx_power_dbm is not None or s.bias_current_ma is not None
-                           or s.temperature_c is not None or link_was_down(s)),
+                           or s.temperature_c is not None or s.optical_unavailable
+                           or s.health_status == "unplugged" or link_was_down(s)),
             )
             opt_latest_map[key] = opt_lat
             # Keep scoring the port's own flaps and temperature, but its
@@ -2580,9 +2619,16 @@ class FeatureExtractor:
             # The RX, bias and BER trends are read from the samples of a
             # working link only; the module temperature is real either way.
             lit = [s for s in series if not link_was_down(s)]
-            rx_pts = [(s.timestamp, s.rx_power_dbm) for s in lit if s.rx_power_dbm is not None]
-            bias_pts = [(s.timestamp, s.bias_current_ma) for s in lit if s.bias_current_ma is not None]
-            temp_pts = [(s.timestamp, s.temperature_c) for s in series if s.temperature_c is not None]
+            # Missing DOM invalidates optical trends only. BER, CRC and flap
+            # measurements remain useful even if the module cannot be read.
+            absent = opt_lat.optical_unavailable or opt_lat.health_status == "unplugged"
+            rx_pts = [] if absent else [(s.timestamp, s.rx_power_dbm) for s in lit if s.rx_power_dbm is not None]
+            bias_pts = [] if absent else [(s.timestamp, s.bias_current_ma) for s in lit if s.bias_current_ma is not None]
+            temp_pts = [] if absent else [(s.timestamp, s.temperature_c) for s in series if s.temperature_c is not None]
+            last_rx_age = None
+            if absent:
+                last_rx_age = next((max(0, round(snapshot.timestamp - s.timestamp))
+                                    for s in reversed(series) if s.rx_power_dbm is not None), None)
             # The BER trend is that of the link as it now is: a link that
             # came up again starts another.
             ber_pts = [
@@ -2749,6 +2795,8 @@ class FeatureExtractor:
                     },
                     context={
                         "health_status": opt_lat.health_status,
+                        "optical_unavailable": absent,
+                        "last_rx_age_seconds": last_rx_age,
                         "link_down": link_was_down(opt_lat),
                         "ber_grade": ber_lat.ber_grade,
                         "peer_rx_delta_db": round(peer_rx_delta, 3),
@@ -2889,7 +2937,7 @@ class FeatureExtractor:
             tx_p_log = math.log1p(max(0.0, latest.tx_pause_rate))
             ecn_rate_log = math.log1p(max(0.0, latest.ecn_marked_rate))
             ecn_share = max(0.0, latest.ecn_share_percent)
-            loss_log = math.log1p(max(0, latest.loss_delta) + max(0, latest.tx_uc_buffer_discards) + max(0, latest.wred_discards))
+            loss_log = math.log1p(max(0, latest.loss_delta))
             rx_buf_full_log = math.log1p(max(0.0, latest.rx_buffer_full_rate))
             rx_buf_almost_log = math.log1p(max(0.0, latest.rx_buffer_almost_full_rate))
             hoq_log = math.log1p(max(0.0, latest.egress_hoq_rate + latest.egress_hoq_stall_rate))

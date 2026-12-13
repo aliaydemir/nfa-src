@@ -280,7 +280,17 @@ class DayOneAnomalyScorer:
             horizon = 72
             action = "No action required; physical link parameters within normal baseline."
             if not reasons:
-                reasons.append("optical, BER, and link stability metrics nominal")
+                if ctx.get("optical_unavailable"):
+                    if ctx.get("health_status") == "unplugged":
+                        reasons.append("optical module unplugged")
+                        action = "Check the port's intended use before investigating an absent module."
+                    else:
+                        age = ctx.get("last_rx_age_seconds")
+                        last = f", last RX reading {age} s ago" if age is not None else ""
+                        reasons.append(f"optical diagnostics unavailable{last}")
+                        action = "Collect fresh optical diagnostics to verify the current RX level."
+                else:
+                    reasons.append("optical, BER, and link stability metrics nominal")
 
         return Tier1Assessment(
             score=score,

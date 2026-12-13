@@ -141,6 +141,9 @@ class PhysicalPortSample:
     config_mtu_mismatch: bool = False
     # Optional role / peer-group hint
     device_role: str = "switch"
+    # Explicitly missing diagnostics differ from a BER or flap sample with
+    # the default "unknown" optical grade and no optical observation.
+    optical_unavailable: bool = False
 
     @property
     def entity_key(self) -> str:

@@ -17,8 +17,10 @@ running out. The optical, LLDP and flap analyses report that state.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -27,9 +29,11 @@ sys.path.insert(0, str(SCRIPT_DIR))
 from predictive_engine import (  # noqa: E402
     FeatureExtractor,
     NFASnapshot,
+    NFASnapshotLoader,
     PhysicalPortSample,
     PredictiveRiskModel,
 )
+from predictive_analyzer import _build_raw_status_map
 
 NOW = 1_796_571_000.0
 TIMES = [NOW - age for age in (43440.0, 42840.0, 40920.0, 14280.0, 10920.0, 0.0)]
@@ -157,6 +161,59 @@ class DownLinkTests(unittest.TestCase):
         signals, context = self.run_model(came_back_weak)
         self.assertFalse(context["swp1s0"]["link_down"])
         self.assertIn("low optical link margin (0.03 dB, RX -9.87 dBm)", signals["swp1s0"].top_reasons)
+
+    def test_explicit_empty_diagnostics_supersede_the_last_weak_reading(self):
+        key = "leaf01:swp1"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "optical-history").mkdir()
+            (root / "export").mkdir()
+            shard = root / "optical-history" / "leaf01.json"
+            export = root / "export" / "optical.json"
+            for age in (60, 600, 86400, 604800):
+                history = {key: [
+                    {"timestamp": NOW - age - i * 600, "health": "critical",
+                     "rx_power_dbm": -30 + i, "link_margin_db": -16 + i}
+                    for i in reversed(range(6))
+                ]}
+                for status in ("unplugged", "unknown"):
+                    for source in ("current", "export"):
+                        with self.subTest(age=age, status=status, source=source), tempfile.TemporaryFile() as spool:
+                            current = {key: {"last_updated": NOW, "health_status": status, "rx_power_dbm": None}}
+                            row = {"device": "leaf01", "interface": "swp1", "health": status, "rx_power_dbm": None}
+                            shard.write_text(json.dumps({"history": history, "current": current if source == "current" else {}}))
+                            export.write_text(json.dumps({"generated_at": NOW, "rows": [row] if source == "export" else []}))
+                            snap = NFASnapshotLoader().load(root, now=NOW, port_spool=spool)
+                            feat, = self.extractor.extract_physical(snap)
+                            signal, = self.model.predict_features([feat])
+                            self.assertEqual(feat.context["health_status"], status)
+                            self.assertFalse(feat.context["has_optical"])
+                            self.assertEqual(_build_raw_status_map(snap)["physical", key], status)
+                            self.assertEqual(feat.slope_metrics["rx_power_slope_db_per_24h"], 0)
+                            self.assertEqual(signal.severity, "INFO", signal.top_reasons)
+                            if status == "unknown":
+                                self.assertEqual(feat.context["last_rx_age_seconds"], age)
+                                self.assertIn("unavailable", signal.top_reasons[0])
+
+    def test_an_unrelated_reading_does_not_invalidate_optics_or_hide_flaps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "export").mkdir()
+            (root / "export" / "optical.json").write_text(json.dumps({
+                "generated_at": NOW - 600, "rows": [{"device": "leaf", "interface": "swp1",
+                    "health": "critical", "rx_power_dbm": -30, "link_margin_db": -16}]}))
+            (root / "export" / "flap.json").write_text(json.dumps({
+                "generated_at": NOW, "rows": [{"device": "leaf", "interface": "swp1",
+                    "flaps_1h": 6, "flaps_24h": 25}]}))
+            feat, = self.extractor.extract_physical(NFASnapshotLoader().load(root, now=NOW))
+            self.assertTrue(feat.context["has_optical"])
+            (root / "export" / "optical.json").write_text(json.dumps({
+                "generated_at": NOW, "rows": [{"device": "leaf", "interface": "swp1", "health": "unknown"}]}))
+            feat, = self.extractor.extract_physical(NFASnapshotLoader().load(root, now=NOW))
+            signal, = self.model.predict_features([feat])
+            self.assertFalse(feat.context["has_optical"])
+            self.assertNotEqual(signal.severity, "INFO")
+            self.assertIn("link carrier instability", signal.top_reasons[0])
 
 
 if __name__ == "__main__":

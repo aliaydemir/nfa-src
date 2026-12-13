@@ -630,8 +630,9 @@ def _history_record(record: Mapping[str, Any]) -> Dict[str, Any]:
     fabrics. Only the fields the downstream consumers actually read are kept
     — the report's detail panels (fetching shards over HTTP), ai_correlate
     and ai_insights —
-    while absolute counters live in the baseline file, rates are recomputable
-    as delta/duration, and hostname/interface repeat the series key.
+    while absolute counters live in the baseline file and hostname/interface
+    repeat the series key. Most rates can be recovered from delta/duration.
+    Keep exceptions when a counter was absent from the previous collection.
     """
     deltas = record.get("deltas")
     slim_deltas = (
@@ -640,7 +641,7 @@ def _history_record(record: Mapping[str, Any]) -> Dict[str, Any]:
     )
     duration = record.get("sample_duration_seconds")
     share = record.get("ecn_share_percent")
-    return {
+    slim = {
         "timestamp": record.get("timestamp"),
         "sample_duration_seconds": (
             round(duration, 3) if isinstance(duration, float) else duration
@@ -653,6 +654,18 @@ def _history_record(record: Mapping[str, Any]) -> Dict[str, Any]:
         ),
         "loss_delta": record.get("loss_delta"),
     }
+    rates = record.get("rates")
+    if isinstance(rates, Mapping) and isinstance(duration, (int, float)) and duration > 0:
+        exceptions = {}
+        for name in ("rx_pause_frames", "tx_pause_frames", "ecn_marked_frames"):
+            delta, rate = slim_deltas.get(name), rates.get(name)
+            if (isinstance(delta, (int, float)) and delta > 0
+                    and isinstance(rate, (int, float)) and math.isfinite(rate) and rate > 0
+                    and not math.isclose(rate, delta / duration)):
+                exceptions[name] = rate
+        if exceptions:
+            slim["rates"] = exceptions
+    return slim
 
 
 def _read_state(path: Path, default: Dict[str, Any]) -> Dict[str, Any]:

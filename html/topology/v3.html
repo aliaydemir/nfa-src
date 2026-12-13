@@ -156,31 +156,83 @@
         }
         #panel td button:hover { text-decoration: underline; }
         #panel .note { color: var(--muted); margin-top: 10px; line-height: 1.5; }
-        #panel .pill {
-            display: inline-flex; align-items: center; gap: 7px; padding: 3px 11px 3px 9px; margin-bottom: 12px;
-            border-radius: 999px; border: 1px solid var(--line); background: var(--surface-2); font-size: 12px;
+        #panel .device-links { display: flex; flex-wrap: wrap; gap: 7px; margin: 12px 0; }
+        #panel .device-links a {
+            display: inline-flex; gap: 7px; align-items: center; padding: 7px 10px;
+            border: 1px solid #42505e; border-radius: 5px; background: #222b35;
+            color: #e3edf6; text-decoration: none; font-weight: 500;
         }
-        #panel .pill i, #panel .findings i {
-            display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none;
-        }
-        #panel .ok > i { background: var(--ok); }
-        #panel .warn > i { background: var(--unexpected); }
-        #panel .crit > i { background: var(--missing); }
-        #panel .findings { list-style: none; }
-        #panel .findings li { display: flex; gap: 9px; padding: 5px 0; border-top: 1px solid #333941; line-height: 1.45; }
-        #panel .findings li:first-child { border-top: none; }
-        #panel .findings i { margin-top: 5px; }
-        #panel .findings a { color: var(--text); }
-        #panel .findings a:hover, #panel .page:hover { color: var(--accent); }
-        #panel .page { color: var(--muted); display: inline-block; margin-bottom: 4px; }
+        #panel .device-links svg { color: #b1db64; flex: none; }
+        #panel .device-links a:is(:hover, :focus-visible) { border-color: var(--accent); color: white; }
+        #panel .notice { border-left: 3px solid var(--missing); padding-left: 8px; margin-bottom: 12px; }
         .st-ok { color: var(--ok); }
         .st-missing { color: var(--missing); }
         .st-nolldp { color: var(--nolldp); }
         .st-unexpected { color: var(--unexpected); }
 
-        @media (max-width: 760px) {
-            .toolbar .status, #hint { display: none; }
-            .toolbar input[type="search"] { width: 130px; }
+        .toolbar { gap: 7px 10px; background: #191e25; border-color: #303741; }
+        .toolbar .title small { color: #a1d84a; }
+        .toolbar button, .toolbar input[type=search], select, .field, #panel .action {
+            border-radius: 5px; background: #272e38; color: var(--text); border: 1px solid #3b4552;
+            padding: 6px 9px; font: inherit; max-width: 100%; min-width: 0;
+        }
+        select { color-scheme: dark; cursor: pointer; }
+        select:disabled, button:disabled { opacity: .48; cursor: default; }
+        #btn-trace, #panel .primary { background: #9bd438; color: #111a09; font-weight: 600; border-color: transparent; }
+        .toolbar button:hover, #panel .action:hover, #btn-trace:hover { border-color: #97c954; }
+        .toolbar .status, .toggle, .legend, .tour { color: #b6c1ce; }
+        .group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+        .group label, #fresh { color: #a5b0bf; font-size: 12px; }
+        #layers { background: #11161e; font-size: 12px; }
+        .legend { gap: 5px; }
+        .legend button { background: none; border-color: transparent; }
+        .legend i { width: 14px; }
+        .legend .unreachable i { width: 8px; height: 8px; border: 0; border-radius: 50%; background: var(--missing); }
+        .legend .unreachable b { color: var(--missing); }
+        #sim-clear, #fresh.old { color: #f0c684; }
+        #panel { background: rgba(25,31,40,.98); width: 364px; }
+        #panel .action { display: inline-block; cursor: pointer; text-decoration: none; }
+        #panel .group { margin: 10px 0; }
+        #panel .pair { color: #9acaf8; }
+        #panel .trace-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 8px 0; }
+        #panel .trace-grid label { min-width: 0; color: #b5c2d1; }
+        #panel .field, #panel select { display: block; width: 100%; margin-top: 4px; }
+        #panel summary { cursor: pointer; padding: 7px 0; color: #c1d3eb; }
+        #panel details { border-top: 1px solid var(--line); }
+        #panel .metric { font-size: 17px; font-weight: 600; color: #c8ef88; margin: 12px 0 6px; }
+        #panel .trace-row { line-height: 1.5; padding: 4px 0; overflow-wrap: anywhere; }
+        #panel .trace-row small { display: block; color: #acb6c4; font-size: 12px; }
+        .lb.pod { color: #b5cbe6; font-size: 12px; }
+        .lb.shared { color: #63dbea; }
+        .lb.pair { font-size: 10px; color: #95bbdf; }
+        #fresh { white-space: nowrap; }
+        #hint { color: #96a4b8; }
+        #tint { position: absolute; top: 12px; left: 14px; pointer-events: none; font-size: 12px; color: #bdcadd; }
+        #tint:not(:empty) { padding: 8px 12px; background: #131b26e8; border: 1px solid var(--line); border-radius: 6px; }
+        #tint.scale::before { content: ''; display: inline-block; background: linear-gradient(90deg, #4394ff, #47e5df); width: 52px; height: 6px; margin-right: 8px; }
+        #sim-clear, #panel .action { overflow-wrap: anywhere; }
+        #sim-clear { max-width: 290px; }
+        @media (min-width: 901px) {
+            #stage:has(#panel.open) #gl { width: calc(100% - 376px); }
+            #stage:has(#panel.open) :is(#labels, #shade, #hint) { right: 376px; }
+        }
+        @media (max-width: 900px) {
+            .toolbar { gap: 5px 8px; padding: 6px 8px; font-size: 12px; }
+            .toolbar .status, #hint, .sep, #btn-full, .toolbar .spacer { display: none; }
+            .toolbar input[type="search"] { width: 125px; }
+            .toolbar button, select { padding: 5px 7px; }
+            #layers { max-height: 28vh; overflow-y: auto; }
+            .legend { gap: 2px; }
+            #panel { top: 6px; bottom: 6px; }
+            #fresh { font-size: 11px; }
+        }
+        @media (max-width: 560px), (max-height: 530px) {
+            .toolbar .title, #btn-top { display: none; }
+            .toolbar { gap: 4px 6px; }
+            .toolbar .group { gap: 4px; }
+            #layers .group label { display: none; }
+            .legend button { padding: 3px; }
+            #scope, #rail, #health { max-width: 31vw; }
         }
     </style>
 </head>
@@ -192,28 +244,44 @@
                    aria-label="Find device">
             <span id="hits"></span>
         </span>
-        <button type="button" id="btn-fit" title="Show the whole fabric (F)">Fit</button>
-        <button type="button" id="btn-top" title="Look straight down on the fabric">Top</button>
-        <button type="button" id="btn-full" title="Toggle fullscreen">Fullscreen</button>
-        <span class="sep"></span>
-        <label class="toggle" title="Show servers, hosts and firewalls"><input type="checkbox" id="opt-endpoints" autocomplete="off"><span>EndPoint</span></label>
-        <label class="toggle" title="Hide the links that have no problem"><input type="checkbox" id="opt-problems" autocomplete="off"><span>Problems Only</span></label>
-        <span class="sep"></span>
+        <button type="button" id="btn-trace">Path trace</button>
+        <span class="group">
+            <button type="button" id="btn-fit" title="Show the selected fabric (F)">Fit</button>
+            <button type="button" id="btn-top" title="Look straight down">Top</button>
+            <button type="button" id="btn-full">Fullscreen</button>
+            <button type="button" id="btn-views">Views</button>
+            <button type="button" id="btn-png" title="Download the drawing as a PNG">PNG ↓</button>
+        </span>
+        <span class="spacer"></span>
+        <span class="status" id="status"></span>
+        <span id="fresh"></span>
+    </div>
+    <div class="toolbar" id="layers">
+        <span class="group">
+            <label for="scope">Fabric</label><select id="scope" aria-label="Fabric or plane"></select>
+            <label for="rail">Rail</label><select id="rail" aria-label="Rail"></select>
+            <label for="health">Health</label><select id="health" aria-label="Health layer">
+                <option value="both">LLDP + reachability</option><option value="lldp">LLDP</option><option value="reach">Reachability</option>
+            </select>
+        </span>
+        <label class="toggle"><input type="checkbox" id="opt-endpoints" autocomplete="off">Endpoints</label>
+        <label class="toggle" title="Hide healthy links and dim healthy devices"><input type="checkbox" id="opt-problems" autocomplete="off">Problems only</label>
+        <label class="toggle" id="traffic-label" title="Optional 5-minute port utilization"><input type="checkbox" id="traffic" autocomplete="off" disabled>Traffic</label>
+        <button type="button" id="sim-clear" hidden></button>
+        <span class="spacer"></span>
+        <div class="legend" id="legend"></div>
         <span class="tour" id="tour" title="Links that are missing or unexpected, links between switches that say nothing over LLDP, and devices that could not be reached">
             <button type="button" id="btn-prev" title="Fly to the previous problem (P)" aria-label="Previous problem" disabled>‹</button>
             <span id="tour-text">No problems</span>
             <button type="button" id="btn-next" title="Fly to the next problem (N)" aria-label="Next problem" disabled>›</button>
         </span>
-        <span class="sep"></span>
-        <div class="legend" id="legend"></div>
-        <span class="spacer"></span>
-        <span class="status" id="status"></span>
     </div>
 
     <div id="stage">
         <canvas id="gl" aria-label="Fabric topology in 3D"></canvas>
         <div id="shade"></div>
         <div id="labels"></div>
+        <div id="tint" role="status"></div>
         <div id="message">Loading topology…</div>
         <div id="hint">Drag to turn · right-drag or Shift+drag to move · scroll to zoom · click a device or a link · double-click to fly to it · Shift+click a second device to trace paths · N flies to the next problem</div>
         <div id="tip"></div>
@@ -226,6 +294,8 @@
     <script src="v2-layout.js"></script>
     <script src="v2-details.js"></script>
     <script src="v3-layout.js"></script>
+    <script src="v3-tools.js"></script>
+    <script src="v3-traffic.js"></script>
     <script>
     (() => {
         'use strict';
@@ -235,7 +305,7 @@
         // The model and the structure are Topology v2's (v2-layout.js); where
         // each device stands in space is v3-layout.js. Both are pure, so the
         // tests run the same code as this page.
-        // What the analyses say about a device is Topology v2's too (v2-details.js).
+        const T = window.TopologyV3Tools;
         const L = window.TopologyV2Layout, V = window.TopologyV3Layout, D = window.TopologyV2Details;
         const PREFS_KEY = 'nfa_topology_v3';
         const REFRESH_MS = 60000, DETAILS_MS = 5 * 60000;
@@ -260,9 +330,15 @@
         const S = {
             raw: null, data: null, model: null, lay: null, adj: null, links: [],
             sel: null, hover: null, filter: null, example: '',
-            stops: [], stopAt: -1, sources: {}, details: null, detailsState: 'loading',
+            stops: [], stopAt: -1, details: null, pairs: [], facets: null,
+            scope: '', rail: '', health: 'both', traffic: new Map(), fetching: null,
+            omit: null, verified: false, transit: true, draft: {}, tool: '',
+            signedIn: false, checked: 0, modified: 0, stale: false,
             prefs: { endpoints: true, problems: false },
         };
+        const lldp = () => S.health !== 'reach';
+        const reach = () => S.health !== 'lldp';
+        const offline = (n) => reach() && S.model.nodes.get(n.name).unreachable;
         const stage = $('stage'), canvas = $('gl');
         const say = (text, link) => {
             const box = $('message');
@@ -463,20 +539,21 @@ void main() {
             // The worst link of each device, and the worst that counts as a problem.
             const worst = new Uint8Array(nodes.length), bad = new Uint8Array(nodes.length);
             edges.forEach((e) => {
-                const rank = STATE_RANK[e.state];
+                const rank = lldp() ? STATE_RANK[e.state] : 0;
                 [e.a, e.b].forEach((i) => { if (rank > worst[i]) worst[i] = rank; if (e.problem && rank > bad[i]) bad[i] = rank; });
             });
             S.worst = worst; S.bad = bad;
             const nd = new Float32Array(nodes.length * NODE_F);
             nodes.forEach((n, i) => {
-                const led = RGB[BY_RANK[worst[i]]];
+                const led = lldp() ? RGB[BY_RANK[worst[i]]] : [.45, .6, .75];
                 let base = n.endpoint ? [.2, .225, .27] : n.tier === 0 && n.tiers > 1 ? [.44, .52, .66] : [.31, .37, .48];
-                if (S.model.nodes.get(n.name).unreachable) base = mix(base, RGB.missing, .7);
+                if (n.shared) base = [.15, .66, .72];
+                if (offline(n)) base = mix(base, RGB.missing, .7);
                 else if (bad[i]) base = mix(base, RGB[BY_RANK[bad[i]]], .55);
                 nd.set([n.x, n.y, n.z, n.a, n.len, n.hgt, n.dep, base[0], base[1], base[2], led[0], led[1], led[2], i + 1], i * NODE_F);
             });
             const rings = [];
-            lay.blocks.forEach((block) => block.rings.forEach((ring) => {
+            lay.blocks.forEach((block, index) => lay.active.has(index) && block.rings.forEach((ring) => {
                 if (ring.r < .3) return;
                 const arcs = 24, half = Math.PI / arcs, out = ring.r / Math.cos(half);
                 for (let k = 0; k < arcs; k++) {
@@ -486,7 +563,7 @@ void main() {
                         block.cx + ring.r * Math.cos(a1), lay.floor, block.cz + ring.r * Math.sin(a1), .5, .62, .85, 0, 3]);
                 }
             }));
-            S.stops = V.stops(S.model, lay);
+            S.stops = V.stops(S.model, lay, reach());
             const tall = clamp(Math.hypot(lay.box.max[0] - lay.box.min[0], lay.box.max[2] - lay.box.min[2]) * .11, 3, 14);
             S.stops.forEach((stop) => {
                 const n = nodes[stop.at], col = RGB[stop.state], y = n.y + n.hgt / 2;
@@ -496,7 +573,11 @@ void main() {
             let fabric = 0, access = 0, far = 0;
             edges.forEach((e, i) => {
                 // A silent endpoint keeps its colour but is drawn as quietly as a healthy one.
-                const col = RGB[e.state], kind = e.problem ? 2 : !e.access ? 0 : e.far ? 5 : 1;
+                const usage = S.traffic.get(e.key);
+                const normal = lldp() ? RGB[e.state] : [.38, .52, .68];
+                const col = e.problem || !$('traffic').checked ? normal : usage ?
+                    mix([.26, .58, 1], [.28, .9, .88], clamp(usage.pct / 100, 0, 1)) : [.35, .39, .45];
+                const kind = e.problem ? 2 : !e.access ? 0 : e.far ? 5 : 1;
                 if (!e.access) fabric++; else if (e.far) far++; else access++;
                 ld.set([e.p0[0], e.p0[1], e.p0[2], e.c[0], e.c[1], e.c[2], e.p1[0], e.p1[1], e.p1[2], col[0], col[1], col[2], nodes.length + 1 + i, kind], i * EDGE_F);
             });
@@ -520,10 +601,15 @@ void main() {
         const paint = () => {
             if (!S.lay) return;
             const edges = S.lay.edges, ns = G.nodeState, ls = G.linkState, sel = S.sel, hover = S.hover;
-            const focus = !!sel || !!S.filter;
+            const problems = S.prefs.problems && sel?.type !== 'path';
+            const focus = !!sel || !!S.filter || problems;
             ns.fill(focus ? 1 : 0);
-            for (let i = 0; i < edges.length; i++) ls[i] = S.prefs.problems && !edges[i].problem ? 3 : focus ? 1 : 0;
+            for (let i = 0; i < edges.length; i++) ls[i] = problems && !edges[i].problem ? 3 : focus ? 1 : 0;
             for (let i = edges.length; i < ls.length; i++) ls[i] = 0;
+            if (problems && !sel) {
+                S.lay.nodes.forEach((n, i) => { if (offline(n) || S.bad[i]) ns[i] = 4; });
+                edges.forEach((e, i) => { if (e.problem) ls[i] = 0; });
+            }
             const lightNode = (i, how) => {
                 ns[i] = 3;
                 S.links[i].forEach((e) => { ls[e] = how; const o = edges[e].a === i ? edges[e].b : edges[e].a; if (ns[o] !== 3) ns[o] = 4; });
@@ -533,12 +619,20 @@ void main() {
             else if (sel && sel.type === 'path') {
                 if (sel.trace) { sel.trace.nodes.forEach((i) => { ns[i] = 4; }); sel.trace.edges.forEach((e) => { ls[e] = 2; }); }
                 ns[sel.i] = 3; ns[sel.j] = 3;
-            } else if (S.filter) edges.forEach((e, i) => { if (e.state === S.filter) { ls[i] = 4; ns[e.a] = 4; ns[e.b] = 4; } });
+            } else if (S.filter === 'unreachable') S.lay.nodes.forEach((n, i) => { if (offline(n)) ns[i] = 4; });
+            else if (S.filter) edges.forEach((e, i) => { if (S.model.edges.get(e.key).cables.some((c) => c.state === S.filter)) { ls[i] = 4; ns[e.a] = 4; ns[e.b] = 4; } });
             if (hover && hover.type === 'node' && ns[hover.i] !== 3) {
                 ns[hover.i] = 2;
                 if (!focus) S.links[hover.i].forEach((e) => { ls[e] = 4; });
             }
             if (hover && hover.type === 'edge' && ls[hover.i] !== 2) ls[hover.i] = 4;
+            if (problems || S.omit) {
+                edges.forEach((e, i) => {
+                    if ((problems && !e.problem) || (S.omit && (S.omit.edge === e.key ||
+                        [e.a, e.b].some((v) => S.lay.nodes[v].name === S.omit.node)))) ls[i] = 3;
+                });
+                if (S.omit && S.lay.at.has(S.omit.node)) ns[S.lay.at.get(S.omit.node)] = 1;
+            }
             gl.bindBuffer(gl.ARRAY_BUFFER, nodeStateBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, ns);
             gl.bindBuffer(gl.ARRAY_BUFFER, linkStateBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, ls);
             dirty = true;
@@ -709,12 +803,25 @@ void main() {
                     const n = nodes[i], p = project(n.x, n.y + n.hgt / 2, n.z);
                     if (p) want.push({ i, p, rank: ns[i] === 3 || ns[i] === 2 ? 0 : 1 });
                 });
-                lay.blocks.forEach((block) => {
+                lay.marks.forEach((m) => {
+                    const p = project(m.x, m.y, m.z);
+                    if (p) want.push({ pod: m.label + ' · ' + m.count, p, rank: 1, tag: 'shared' });
+                });
+                lay.blocks.forEach((block, index) => {
+                    if (!lay.active.has(index)) return;
                     block.pods.forEach((pod) => { const p = project(pod.x, pod.y, pod.z); if (p) want.push({ pod: pod.label, p, rank: 2 }); });
-                    if (block.label && lay.blocks.length > 1) {
+                    if (block.label && lay.active.size > 1) {
                         const p = project(block.cx, block.top + 1.7, block.cz);
                         if (p) want.push({ pod: block.label, p, rank: 2 });
                     }
+                });
+                S.pairs.forEach(({ a, b, kind }) => {
+                    const x = nodes[lay.at.get(a)], y = nodes[lay.at.get(b)];
+                    if (!x || !y || x.block !== y.block) return;
+                    const u = project(x.x, x.y, x.z), v = project(y.x, y.y, y.z);
+                    if (!u || !v || Math.hypot(u[0]-v[0], u[1]-v[1]) < 65) return;
+                    const p = project((x.x+y.x)/2, (x.y+y.y)/2 - .3, (x.z+y.z)/2);
+                    if (p && (forced.has(lay.at.get(a)) || forced.has(lay.at.get(b)))) want.push({ pod: kind, p, rank: 2, tag: 'pair' });
                 });
                 for (let i = 0; i < nodes.length; i++) {
                     if (forced.has(i)) continue;
@@ -734,11 +841,12 @@ void main() {
                     if (w.rank > 0 && taken.some((t) => x < t[0] + t[2] && x + wide > t[0] && y < t[1] + t[3] && y + high > t[1])) continue;
                     taken.push([x, y, wide, high]);
                     let cls = 'lb';
-                    if (w.pod !== undefined) cls += ' pod';
+                    if (w.pod !== undefined) cls += ' pod ' + (w.tag || '');
                     else {
                         if (host) cls += ' host';
                         if (ns[w.i] === 3 || ns[w.i] === 2) cls += ' hot';
                         else if (ns[w.i] === 1) cls += ' dim';
+                        else if (offline(nodes[w.i])) cls += ' st-missing';
                         else if (S.bad[w.i]) cls += ' st-' + BY_RANK[S.bad[w.i]];
                     }
                     out.push({ text, cls, x: Math.round(x + 3), y: Math.round(y) });
@@ -756,11 +864,13 @@ void main() {
 
         // ---------- frame ----------
         const resize = () => {
-            const box = stage.getBoundingClientRect();
+            const box = canvas.getBoundingClientRect();
             if (box.width < 2 || box.height < 2) return;
+            const fitted = S.lay && Math.abs(goal.dist - fitDist) < .001;
             VIEW.w = box.width; VIEW.h = box.height; VIEW.dpr = Math.min(window.devicePixelRatio || 1, 2);
             canvas.width = Math.round(VIEW.w * VIEW.dpr); canvas.height = Math.round(VIEW.h * VIEW.dpr);
             sizePick();
+            if (fitted) fit(true);
             dirty = true;
         };
         let last = 0, pointer = null, wantPick = false;
@@ -801,22 +911,176 @@ void main() {
         };
         const tick = (now) => { requestAnimationFrame(tick); frame(now); };
 
+        const action = (label, run, primary = false) => {
+            const b = el('button', { type: 'button', class: primary ? 'action primary' : 'action' }, label);
+            b.addEventListener('click', run);
+            return b;
+        };
+        const options = (input, entries, value) => {
+            input.replaceChildren(...entries.map(([v, name]) => el('option', { value: v }, name)));
+            input.value = entries.some(([v]) => v === value) ? value : entries[0][0];
+        };
+        const toggle = (label, value, change) => {
+            const wrap = el('label', { class: 'toggle' }), input = el('input', { type: 'checkbox' });
+            input.checked = value;
+            input.addEventListener('change', () => change(input.checked));
+            wrap.append(input, label);
+            return wrap;
+        };
+        const note = (text) => el('p', { class: 'note' }, text);
+        const usageText = (key) => {
+            if (!$('traffic').checked) return '';
+            const m = S.traffic.get(key);
+            return m ? m.pct.toFixed(1) + '% · ' + m.node + ' ' + m.port + ' · 5 min' : 'No traffic sample';
+        };
+        const showTool = (name) => {
+            if (!S.lay) return;
+            S.tool = name;
+            $('panel-body').scrollTop = 0;
+            panel();
+        };
+        const simulate = (omit) => {
+            S.omit = omit;
+            $('sim-clear').hidden = !omit;
+            $('sim-clear').textContent = omit ? 'Simulation · ' + omit.label + ' ×' : '';
+            if (S.sel && S.sel.type === 'path') S.sel = trace(S.sel.i, S.sel.j);
+            paint(); panel();
+        };
+        const routing = (body) => {
+            body.appendChild(el('h3', null, 'Routing · IP and VRF'));
+            if (S.example) { body.appendChild(note('Routing requires a signed-in fabric.')); return; }
+            body.appendChild(note('Use data-plane addresses. Open Tracepath to compare both directions using the latest route scans.'));
+            const grid = el('div', { class: 'trace-grid' });
+            const link = el('a', { class: 'action', target: '_blank', rel: 'noopener' }, 'Open Tracepath ↗');
+            const update = () => {
+                const url = T.routingURL({ src: '', dst: '', ...S.draft });
+                if (url) link.href = url; else link.removeAttribute('href');
+                link.setAttribute('aria-disabled', String(!url));
+                link.style.opacity = url ? '1' : '.55';
+            };
+            for (const [key, label] of [['src', 'Source IPv4'], ['dst', 'Destination IPv4'], ['srcVrf', 'Source VRF'], ['dstVrf', 'Destination VRF']]) {
+                const wrap = el('label', null, label), vrf = key.endsWith('Vrf');
+                const input = el('input', { class: 'field', placeholder: vrf ? 'Optional' : 'IPv4', maxlength: vrf ? 64 : 15, autocomplete: 'off', spellcheck: 'false' });
+                input.value = S.draft[key] || '';
+                input.addEventListener('input', () => { S.draft[key] = input.value.trim(); update(); });
+                wrap.appendChild(input); grid.appendChild(wrap);
+            }
+            update();
+            body.append(grid, link);
+        };
+        const pathPanel = (body, sel) => {
+            $('panel-title').textContent = 'Path trace';
+            const grid = el('div', { class: 'trace-grid' }), fields = [];
+            const choices = [['', 'Choose device…']].concat(Array.from(S.lay.at.keys()).sort(L.natural).map((name) => [name, name]));
+            const from = sel && (sel.type === 'edge' ? S.lay.edges[sel.i].a : sel.i);
+            const to = sel && (sel.type === 'edge' ? S.lay.edges[sel.i].b : sel.j);
+            [from, to].forEach((i, k) => {
+                const wrap = el('label', null, k ? 'Destination' : 'Source'), input = el('select');
+                options(input, choices, S.lay.nodes[i]?.name || '');
+                fields.push(input); wrap.appendChild(input); grid.appendChild(wrap);
+            });
+            const run = () => {
+                const [a, b] = fields.map((f) => S.lay.at.get(f.value));
+                if (a === undefined || b === undefined || a === b) return;
+                select(trace(a, b), true);
+            };
+            const go = action('Trace physical path', run, true);
+            const ready = () => { go.disabled = !fields[0].value || !fields[1].value || fields[0].value === fields[1].value; };
+            fields.forEach((f) => f.addEventListener('change', () => {
+                ready();
+                if (S.sel?.type !== 'path') return;
+                if (!go.disabled) return run();
+                S.sel = null;
+                S.tool = 'trace';
+                body.querySelector('.path-results')?.remove();
+                paint();
+            }));
+            ready();
+            const controls = el('div', { class: 'group' });
+            controls.append(go, action('Swap', () => {
+                [fields[0].value, fields[1].value] = [fields[1].value, fields[0].value];
+                ready(); if (!go.disabled) run();
+            }));
+            const policy = el('div', { class: 'group' });
+            policy.append(toggle('Normal LLDP only', S.verified, (value) => { S.verified = value; run(); }),
+                toggle('Allow firewall transit', S.transit, (value) => { S.transit = value; run(); }));
+            body.append(el('h3', null, 'Physical · current fabric and rail'), grid, controls, policy);
+            if (S.omit) body.appendChild(action('Restore ' + S.omit.label, () => simulate(null)));
+            if (sel && sel.type === 'path' && !S.tool) {
+                const results = el('section', { class: 'path-results' });
+                body.appendChild(results);
+                const result = sel.trace;
+                if (S.prefs.problems) results.appendChild(note('Problems only is paused while tracing this path.'));
+                const summary = (r) => r ? num(r.count) + (r.count === 1 ? ' path' : ' paths') + ' · ' + num(r.hops) + (r.hops === 1 ? ' hop' : ' hops') : 'No physical path';
+                if (S.omit) results.appendChild(note('Before simulation · ' + summary(sel.before)));
+                results.appendChild(el('p', { class: 'metric' }, summary(result)));
+                if (result) {
+                    const steps = T.hops(S.lay, result), groups = new Map();
+                    for (const { to } of steps[0]) {
+                        const n = S.lay.nodes[S.lay.at.get(to)], label = n.shared ? 'Shared servers' : S.lay.blocks[n.block]?.label || 'Fabric';
+                        groups.set(label, 1 + (groups.get(label) || 0));
+                    }
+                    results.appendChild(note('First hops · ' + [...groups].map(([label, count]) => label + ' × ' + num(count)).join('  ·  ')));
+                    const table = el('table');
+                    result.byHop.forEach((ids, step) => {
+                        const tr = el('tr'), cell = el('td');
+                        ids.forEach((id, k) => {
+                            const name = S.lay.nodes[id].name;
+                            const b = el('button', { type: 'button', title: 'Fly to ' + name }, name);
+                            b.addEventListener('click', () => selectName(name, true));
+                            if (k) cell.append(', ');
+                            cell.appendChild(b);
+                        });
+                        tr.append(el('td', null, step), cell); table.appendChild(tr);
+                    });
+                    results.appendChild(table);
+                    const omit = el('select', { 'aria-label': 'Simulate device or link loss' }), items = [];
+                    for (const i of result.nodes) {
+                        if (i === sel.i || i === sel.j) continue;
+                        const name = S.lay.nodes[i].name;
+                        items.push({ node: name, label: name });
+                    }
+                    for (const list of steps) for (const row of list) {
+                        items.push({ edge: S.lay.edges[row.id].key, label: row.from + ' ↔ ' + row.to });
+                    }
+                    options(omit, [['', 'Simulate device or link loss…'], ...items.map((item, k) => [String(k), item.label])], '');
+                    omit.addEventListener('change', () => { if (omit.value) simulate(items[Number(omit.value)]); });
+                    results.appendChild(omit);
+                    steps.forEach((list, k) => {
+                        const details = el('details');
+                        details.appendChild(el('summary', null, 'Hop ' + (k + 1) + ' · ' + list.length + (list.length === 1 ? ' device pair' : ' device pairs') + ' · ports'));
+                        details.addEventListener('toggle', () => {
+                            if (!details.open || details.childElementCount > 1) return;
+                            for (const { id, from, to } of list) {
+                                const row = el('div', { class: 'trace-row' }, from + ' → ' + to);
+                                S.model.edges.get(S.lay.edges[id].key).cables.forEach((c) => {
+                                    const used = S.verified ? c.state === 'ok' : c.state !== 'missing';
+                                    row.appendChild(el('small', null, cableText(c, from, to) + (lldp() ? ' · ' + STATE_LABEL[c.state] : '') + (used ? '' : ' · excluded')));
+                                });
+                                details.appendChild(row);
+                            }
+                        });
+                        results.appendChild(details);
+                    });
+                } else results.appendChild(note('Check the plane, rail, endpoint and transit filters.'));
+            }
+            body.appendChild(note('Shortest paths use ' + (S.verified ? 'normal LLDP cables' : 'non-missing cables') + '. Parallel cables count once. Simulating a link removes all cables between that pair. Servers and hosts cannot relay. This view does not test packet delivery.'));
+            routing(body);
+        };
+
         // ---------- panel, tooltip, legend ----------
         const cableText = (cable, from, to) => {
             const a = cable.ends[from] || {}, b = cable.ends[to] || {};
             return (a.port || '?') + ' – ' + (b.port || '?');
         };
-        // What the drawing itself knows about a device, for the findings.
-        const wiringOf = (i) => {
-            let problems = 0;
-            S.links[i].forEach((e) => {
-                if (S.lay.edges[e].problem) S.model.edges.get(S.lay.edges[e].key).cables.forEach((cable) => { if (cable.state !== 'ok') problems++; });
-            });
-            return { problems, missing: BY_RANK[S.bad[i]] === 'missing', unreachable: S.model.nodes.get(S.lay.nodes[i].name).unreachable };
-        };
-        const clock = (epoch) => {
-            const when = new Date(epoch * 1000), pad = (n) => String(n).padStart(2, '0');
-            return pad(when.getHours()) + ':' + pad(when.getMinutes());
+        const displayTime = (time) => new Date(time).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
+        const freshness = () => {
+            const badge = $('fresh');
+            badge.classList.toggle('old', S.stale);
+            badge.textContent = (S.stale ? 'Refresh failed · ' : '') +
+                (S.modified ? 'Topology ' + displayTime(S.modified) : S.checked ? 'Checked ' + displayTime(S.checked) : '');
+            badge.title = S.checked ? 'Last successful check ' + displayTime(S.checked) +
+                (S.modified ? '. Topology time comes from the file modification date.' : '. File time unavailable.') : '';
         };
         const showTip = () => {
             const tip = $('tip'), hover = S.hover;
@@ -825,14 +1089,15 @@ void main() {
             if (hover.type === 'node') {
                 const n = S.lay.nodes[hover.i], info = S.model.nodes.get(n.name);
                 tip.appendChild(el('b', null, n.name));
-                tip.appendChild(el('span', null, [info.icon + (info.unreachable ? ' · unreachable' : ''), shown(info.ip), shown(info.model)].filter(Boolean).join(' · ')));
+                tip.appendChild(el('span', null, [info.icon + (offline(n) ? ' · unreachable' : ''), shown(info.ip), shown(info.model)].filter(Boolean).join(' · ')));
                 tip.appendChild(el('span', null, num(S.links[hover.i].length) + ' neighbours' + (S.worst[hover.i] ? ' · worst link: ' + STATE_LABEL[BY_RANK[S.worst[hover.i]]] : '')));
-                const health = S.details ? D.device(S.details, n.name, null) : null;
-                if (health && health.level !== 'unknown') tip.appendChild(el('span', null, 'analyses: ' + health.label));
+                const rail = S.facets.railOf.get(n.name);
+                if (n.shared || rail) tip.appendChild(el('span', null, n.shared ? n.planes.join(' + ') : 'Rail ' + rail));
             } else {
                 const e = S.lay.edges[hover.i], edge = S.model.edges.get(e.key);
                 tip.appendChild(el('b', null, edge.a + ' ↔ ' + edge.b));
-                edge.cables.slice(0, 4).forEach((cable) => tip.appendChild(el('span', null, cableText(cable, edge.a, edge.b) + ' · ' + STATE_LABEL[cable.state])));
+                edge.cables.slice(0, 4).forEach((cable) => tip.appendChild(el('span', null, cableText(cable, edge.a, edge.b) + (lldp() ? ' · ' + STATE_LABEL[cable.state] : ''))));
+                if (usageText(e.key)) tip.appendChild(el('span', null, usageText(e.key)));
                 if (edge.cables.length > 4) tip.appendChild(el('span', null, '+ ' + (edge.cables.length - 4) + ' more'));
             }
             tip.style.display = 'block';
@@ -840,7 +1105,9 @@ void main() {
             tip.style.top = clamp(pointer[1] + 16, 4, Math.max(4, VIEW.h - tip.offsetHeight - 8)) + 'px';
         };
         const select = (sel, fly) => {
+            S.tool = '';
             S.sel = sel;
+            $('panel-body').scrollTop = 0;
             if (sel) S.filter = null;
             if (sel && fly) flyTo(sel);
             paint();
@@ -849,7 +1116,10 @@ void main() {
             tourText();
         };
         const selectName = (name, fly) => { if (S.lay && S.lay.at.has(name)) select({ type: 'node', i: S.lay.at.get(name) }, fly); };
-        const trace = (i, j) => ({ type: 'path', i, j, trace: V.paths(S.model, S.lay, i, j) });
+        const trace = (i, j) => {
+            const { result, before } = T.trace(S.model, S.lay, i, j, S);
+            return { type: 'path', i, j, trace: result, before };
+        };
         // The tour: from one problem to the next, worst first.
         const tourText = () => {
             const n = S.stops.length, stop = S.stops[S.stopAt];
@@ -864,10 +1134,37 @@ void main() {
             S.stopAt = S.stopAt < 0 ? (step > 0 ? 0 : n - 1) : (S.stopAt + step + n) % n;
             select({ type: S.stops[S.stopAt].type, i: S.stops[S.stopAt].i }, true);
         };
+        const deviceLinks = (name, href) => {
+            const links = el('div', { class: 'device-links' });
+            const link = (label, url, shape, newTab = false) => {
+                const a = el('a', { href: url, target: newTab ? '_blank' : '_self', rel: 'noopener' });
+                const ns = 'http://www.w3.org/2000/svg';
+                const icon = document.createElementNS(ns, 'svg');
+                for (const [k, v] of Object.entries({ viewBox: '0 0 20 20', width: 16, height: 16,
+                    fill: 'none', stroke: 'currentColor', 'stroke-width': 1.6, 'stroke-linecap': 'round',
+                    'stroke-linejoin': 'round', 'aria-hidden': 'true' })) icon.setAttribute(k, v);
+                const path = document.createElementNS(ns, 'path');
+                path.setAttribute('d', shape);
+                icon.appendChild(path);
+                a.append(icon, label);
+                links.appendChild(a);
+            };
+            const box = 'M3 3.5h14q1.5 0 1.5 1.5v10q0 1.5-1.5 1.5H3q-1.5 0-1.5-1.5V5Q1.5 3.5 3 3.5Z';
+            if (/^\/[a-zA-Z0-9._-]/.test(href)) {
+                link('Open device page', href, box + ' M2 7h16 M5 10.5h4 M5 13.5h8');
+            }
+            if (S.signedIn && NFAAuth.isAdmin() && S.managed.has(name) && name !== '__nfa_host__') {
+                link('Console', '/console.html?target=' + encodeURIComponent(name), box + ' M5 7l3 3-3 3 M11 13h4', true);
+            }
+            return links;
+        };
         const panel = () => {
             const box = $('panel'), body = $('panel-body'), sel = S.sel;
             body.textContent = '';
-            if (!sel || !S.lay) { box.classList.remove('open'); return; }
+            if (!S.lay || (!sel && !S.tool)) { box.classList.remove('open'); return; }
+            box.classList.add('open');
+            if (S.tool === 'views') return viewsPanel(body);
+            if (S.tool === 'trace' || sel?.type === 'path') return pathPanel(body, sel);
             const row = (dl, key, value) => { if (value) { dl.appendChild(el('dt', null, key)); dl.appendChild(el('dd', null, value)); } };
             const cables = (table, edge, from, to, first) => {
                 edge.cables.forEach((cable, k) => {
@@ -881,127 +1178,67 @@ void main() {
                     tr.appendChild(el('td', null, cableText(cable, from, to)));
                     const end = cable.ends[from] || {};
                     tr.appendChild(el('td', null, [shown(end.speed), shown(end.status)].filter(Boolean).join(' · ')));
-                    tr.appendChild(el('td', { class: 'st-' + cable.state }, STATE_LABEL[cable.state]));
+                    if (lldp()) tr.appendChild(el('td', { class: 'st-' + cable.state }, STATE_LABEL[cable.state]));
                     table.appendChild(tr);
                 });
             };
             const head = (table, cols) => { const tr = el('tr'); cols.forEach((c) => tr.appendChild(el('th', null, c))); table.appendChild(tr); };
-            const deviceButton = (name) => {
-                const go = el('button', { type: 'button', title: 'Fly to ' + name }, name);
-                go.addEventListener('click', () => selectName(name, true));
-                return go;
+            const actions = (omit) => {
+                const controls = el('div', { class: 'group' });
+                controls.append(action('Path trace', () => showTool('trace'), true),
+                    action('Simulate loss', () => simulate(omit)));
+                if (S.omit) controls.appendChild(action('Restore ' + S.omit.label, () => simulate(null)));
+                body.appendChild(controls);
             };
-            if (sel.type === 'path') {
-                const from = S.lay.nodes[sel.i].name, to = S.lay.nodes[sel.j].name, found = sel.trace;
-                $('panel-title').textContent = from + ' → ' + to;
-                if (!found) {
-                    body.appendChild(el('p', { class: 'note' }, 'No path between these devices over links that are not missing.'
-                        + (S.prefs.endpoints ? '' : ' Endpoints are switched off, so nothing runs through a firewall.')));
-                } else {
-                    const dl = el('dl');
-                    row(dl, 'Hops', num(found.hops));
-                    row(dl, 'Equal paths', num(found.count));
-                    row(dl, 'Devices on them', num(found.nodes.size));
-                    row(dl, 'Links on them', num(found.edges.length));
-                    body.appendChild(dl);
-                    body.appendChild(el('h3', null, 'Hop by hop'));
-                    const table = el('table');
-                    head(table, ['Hop', 'Devices']);
-                    found.byHop.forEach((list, hop) => {
-                        const tr = el('tr'), cell = el('td');
-                        tr.appendChild(el('td', null, hop));
-                        list.slice(0, 6).forEach((i, k) => {
-                            if (k) cell.appendChild(document.createTextNode(', '));
-                            cell.appendChild(deviceButton(S.lay.nodes[i].name));
-                        });
-                        if (list.length > 6) cell.appendChild(document.createTextNode(' and ' + num(list.length - 6) + ' more'));
-                        tr.appendChild(cell);
-                        table.appendChild(tr);
-                    });
-                    body.appendChild(table);
-                }
-                body.appendChild(el('p', { class: 'note' }, 'Reachability by hop count over links that are not missing. A server or a host starts or ends a path and is never in between. This is the cabling, not the routing table.'));
-            } else if (sel.type === 'node') {
+            if (sel.type === 'node') {
                 const n = S.lay.nodes[sel.i], info = S.model.nodes.get(n.name), block = S.lay.blocks[n.block];
                 const pod = n.pod >= 0 ? (block.pods.find((p) => p.pod === n.pod) || {}).label : '';
                 $('panel-title').textContent = n.name;
-                // What the analyses say. A made-up fabric has none, and a server
-                // or host the analyses do not cover gets no verdict.
-                const detail = S.example ? null : D.device(S.details, n.name, wiringOf(sel.i));
-                const noData = !detail || detail.level === 'unknown', judged = !!detail && !(noData && n.endpoint);
-                if (judged) {
-                    const pill = el('div', { class: 'pill ' + detail.level });
-                    pill.appendChild(el('i'));
-                    pill.appendChild(el('span', null, !noData ? detail.label
-                        : S.detailsState === 'loading' ? 'reading the analyses…'
-                        : S.detailsState === 'none' ? 'analyses not available' : detail.label));
-                    body.appendChild(pill);
-                }
-                const unit = detail && detail.unit ? (/^u/i.test(detail.unit) ? detail.unit : 'U' + detail.unit) : '';
+                const detail = S.details?.devices.get(n.name);
+                const place = detail?.place, unit = place?.unit ? (/^u/i.test(place.unit) ? place.unit : 'U' + place.unit) : '';
                 const dl = el('dl');
-                row(dl, 'Type', info.icon + (info.unreachable ? ' · unreachable' : ''));
-                row(dl, 'Role', detail ? detail.role : '');
-                row(dl, 'Fabric', S.lay.blocks.length > 1 ? block.label : '');
+                if (offline(n)) body.appendChild(el('p', { class: 'notice' }, 'Device unreachable'));
+                row(dl, 'Type', info.icon);
+                row(dl, 'Role', detail?.assets?.role);
+                row(dl, 'Fabric', n.shared ? n.planes.join(' + ') : block?.label);
+                row(dl, 'Rail', S.facets.railOf.get(n.name));
+                S.pairs.forEach(({ a, b, kind }) => {
+                    if (a === n.name || b === n.name) row(dl, kind, a === n.name ? b : a);
+                });
                 row(dl, 'Pod', pod);
                 row(dl, 'Layer', n.endpoint ? '' : (n.tier + 1) + ' of ' + n.tiers + (n.tier === 0 && n.tiers > 1 ? ' (top)' : ''));
-                row(dl, 'Rack / unit', detail ? [detail.rack, unit].filter(Boolean).join(' ') : '');
+                row(dl, 'Rack / unit', [place?.rack, unit].filter(Boolean).join(' '));
                 row(dl, 'Address', shown(info.ip));
                 row(dl, 'Model', shown(info.model));
                 row(dl, 'Version', shown(info.version));
                 row(dl, 'Serial', shown(info.serial));
-                row(dl, 'Uptime', detail ? detail.uptime : '');
+                row(dl, 'Uptime', detail?.assets?.uptime);
                 body.appendChild(dl);
-                if (info.href) body.appendChild(el('a', { class: 'page', href: info.href, target: '_self' }, 'Open device page'));
-                if (judged) {
-                    body.appendChild(el('h3', null, 'Findings'));
-                    if (detail.findings.length) {
-                        const items = el('ul', { class: 'findings' });
-                        detail.findings.forEach((finding) => {
-                            const item = el('li', { class: finding.level });
-                            item.appendChild(el('i'));
-                            if (finding.href) item.appendChild(el('a', { href: finding.href, target: '_self' }, finding.text));
-                            else item.appendChild(el('span', null, finding.text));
-                            items.appendChild(item);
-                        });
-                        body.appendChild(items);
-                    } else {
-                        body.appendChild(el('p', { class: 'note' }, !noData ? 'Nothing found in the last analysis.'
-                            : S.detailsState === 'loading' ? 'Reading the analyses…'
-                            : S.detailsState === 'none' ? 'The analysis documents could not be read. They are tried again every few minutes.'
-                            : 'The analyses do not cover this device.'));
-                    }
-                    if (detail.analysed && !noData) {
-                        body.appendChild(el('p', { class: 'note' }, 'Analysed ' + clock(detail.analysed) + ' (' + D.ago(Date.now() / 1000 - detail.analysed) + ').'));
-                    }
-                    if (detail.routing) {
-                        const r = detail.routing, routing = el('dl');
-                        body.appendChild(el('h3', null, 'Routing'));
-                        row(routing, 'AS', r.asn);
-                        row(routing, 'BGP', r.sessions ? r.sessions.established + ' established · ' + r.sessions.down + ' not established' : '');
-                        row(routing, 'Families', r.families.join(', '));
-                        row(routing, 'Routes', r.routes ? num(r.routes.total) + ' in ' + r.routes.vrfs + (r.routes.vrfs === 1 ? ' VRF' : ' VRFs')
-                            + ' · ' + num(r.routes.bgp) + ' from BGP' + (r.routes.ecmp > 1 ? ' · ECMP up to ' + r.routes.ecmp : '') : '');
-                        body.appendChild(routing);
-                    }
-                }
-                const list = S.adj.get(n.name) || [], count = list.reduce((sum, item) => sum + item.edge.cables.length, 0);
+                const links = deviceLinks(n.name, info.href);
+                if (links.childElementCount) body.appendChild(links);
+                actions({ node: n.name, label: n.name });
+                const list = S.adj.get(n.name), count = list.reduce((sum, item) => sum + item.edge.cables.length, 0);
                 body.appendChild(el('h3', null, num(list.length) + ' neighbours · ' + num(count) + ' cables'));
                 if (list.length) {
                     const table = el('table');
-                    head(table, ['Neighbour', 'Ports', 'Port', 'LLDP']);
-                    list.forEach((item) => { if (S.lay.at.has(item.other)) cables(table, item.edge, n.name, item.other, true); });
+                    head(table, ['Neighbour', 'Ports', 'Port', ...(lldp() ? ['LLDP'] : [])]);
+                    list.forEach((item) => cables(table, item.edge, n.name, item.other, true));
                     body.appendChild(table);
-                    if (!S.prefs.endpoints && list.some((item) => !S.lay.at.has(item.other))) body.appendChild(el('p', { class: 'note' }, 'Endpoints are switched off; their cables are not listed.'));
-                } else body.appendChild(el('p', { class: 'note' }, 'No cable of this device is in the topology.'));
+                } else body.appendChild(note('No cables for this device in this view.'));
             } else {
                 const e = S.lay.edges[sel.i], edge = S.model.edges.get(e.key);
                 $('panel-title').textContent = edge.a + ' ↔ ' + edge.b;
                 const dl = el('dl');
                 row(dl, 'Cables', num(edge.cables.length));
-                row(dl, 'LLDP', STATE_LABEL[edge.state]);
+                if (lldp()) row(dl, 'LLDP', STATE_LABEL[edge.state]);
+                row(dl, 'Traffic', usageText(e.key));
+                if (reach()) [edge.a, edge.b].forEach((name) => {
+                    if (S.model.nodes.get(name).unreachable) row(dl, 'Unreachable', name);
+                });
+                actions({ edge: e.key, label: edge.a + ' ↔ ' + edge.b });
                 body.appendChild(dl);
                 const table = el('table');
-                head(table, ['', 'Ports', 'Port', 'LLDP']);
+                head(table, ['', 'Ports', 'Port', ...(lldp() ? ['LLDP'] : [])]);
                 cables(table, edge, edge.a, edge.b, false);
                 body.appendChild(table);
                 const ends = el('p', { class: 'note' });
@@ -1014,24 +1251,28 @@ void main() {
                 });
                 body.appendChild(ends);
             }
-            box.classList.add('open');
         };
         const legend = () => {
             const box = $('legend');
             box.textContent = '';
             if (!S.model) return;
-            const counts = { ok: 0, missing: 0, nolldp: 0, unexpected: 0 };
-            const drawn = new Set(S.lay.edges.map((e) => e.key));
-            S.model.edges.forEach((edge) => { if (drawn.has(edge.key)) edge.cables.forEach((cable) => { counts[cable.state]++; }); });
-            STATES.forEach((state) => {
-                const button = el('button', { type: 'button', class: state + (S.filter === state ? ' on' : ''), title: 'Light the ' + STATE_LABEL[state].toLowerCase() + ' links' });
+            const counts = { ok: 0, missing: 0, nolldp: 0, unexpected: 0, unreachable: 0 };
+            S.lay.edges.forEach((e) => S.model.edges.get(e.key).cables.forEach((c) => counts[c.state]++));
+            if (reach()) counts.unreachable = S.lay.nodes.filter(offline).length;
+            const states = lldp() ? STATES.slice() : [];
+            if (reach()) states.push('unreachable');
+            states.forEach((state) => {
+                const label = state === 'unreachable' ? 'Unreachable' : STATE_LABEL[state];
+                const active = S.filter === state;
+                const button = el('button', { type: 'button', class: state + (active ? ' on' : ''),
+                    'aria-pressed': active, title: 'Highlight ' + label.toLowerCase() + (state === 'unreachable' ? ' devices' : ' cables') });
                 button.appendChild(el('i'));
-                button.appendChild(el('span', null, STATE_LABEL[state]));
+                button.appendChild(el('span', null, label));
                 button.appendChild(el('b', null, num(counts[state])));
                 button.addEventListener('click', () => {
-                    S.filter = S.filter === state ? null : state;
-                    S.sel = null;
-                    paint(); legend(); panel();
+                    S.filter = active ? null : state;
+                    S.sel = null; S.tool = '';
+                    paint(); legend(); panel(); tourText();
                 });
                 box.appendChild(button);
             });
@@ -1042,55 +1283,129 @@ void main() {
         };
 
         // ---------- data ----------
+        const tint = () => {
+            const box = $('tint');
+            const visible = S.lay?.edges.filter((e) => S.traffic.has(e.key)).length || 0;
+            box.classList.toggle('scale', $('traffic').checked && !!visible);
+            box.textContent = !$('traffic').checked ? '' : S.fetching ? 'Loading traffic…' :
+                !visible ? 'No traffic samples with known port speeds in this view' :
+                '0–100% · 5 min peak direction · ' + num(visible) + ' measured pairs · gray = no data';
+        };
+        const refreshTraffic = async () => {
+            S.fetching?.abort();
+            S.fetching = null;
+            S.traffic.clear();
+            if (!S.signedIn || !S.model) return;
+            if ($('traffic').checked) {
+                const request = new AbortController();
+                S.fetching = request;
+                tint();
+                const timeout = setTimeout(() => request.abort(), 15000);
+                const result = await window.TopologyV3Traffic.load(S.model, request.signal);
+                clearTimeout(timeout);
+                if (S.fetching !== request) return;
+                S.fetching = null;
+                if (!request.signal.aborted) S.traffic = result;
+            }
+            tint(); upload(); paint(); showTip();
+            if (!S.tool && S.sel?.type === 'edge') panel();
+        };
+        const updatePairs = () => {
+            if (!S.lay) return;
+            S.pairs = D.pairs(S.details, (a, b) => S.adj.get(a)?.some((e) => e.other === b))
+                .filter(({ a, b }) => S.lay.at.has(a) && S.lay.at.has(b));
+            dirty = true;
+        };
         const rebuild = (keepView) => {
             const was = S.sel && S.lay ? (S.sel.type === 'edge' ? S.lay.edges[S.sel.i].key : S.lay.nodes[S.sel.i].name) : null, type = S.sel && S.sel.type;
             const to = was && type === 'path' ? S.lay.nodes[S.sel.j].name : null;
-            S.model = L.buildModel(S.data);
-            S.lay = V.layout(S.model, { showEndpoints: S.prefs.endpoints });
-            S.adj = V.adjacency(S.model, new Map(S.lay.nodes.map((n) => [n.name, -n.y])));
+            if (S.modelData !== S.data) {
+                S.model = L.buildModel(S.data);
+                S.managed = new Set(S.data.nodes.filter((n) => n?.managed === true).map((n) => n.name));
+                S.facets = V.facets(S.model);
+                S.modelData = S.data;
+                S.base = null;
+            }
+            if (!S.base || S.baseEndpoints !== S.prefs.endpoints) {
+                S.base = V.layout(S.model, { showEndpoints: S.prefs.endpoints });
+                S.baseEndpoints = S.prefs.endpoints;
+            }
+            const scopes = [['', 'All fabrics']];
+            if (S.facets.planes.length) scopes.push(['planes', 'All compute planes']);
+            const labels = new Set(S.base.blocks.map((b) => b.label).filter(Boolean));
+            for (const name of labels) scopes.push(['block:' + name, name]);
+            options($('scope'), scopes, S.scope);
+            S.scope = $('scope').value;
+            const rails = T.rails(S.base, S.facets, S.scope);
+            options($('rail'), [['', 'All rails'], ...rails.map((r) => [r, 'Rail ' + r])], S.rail);
+            $('rail').disabled = !rails.length;
+            S.rail = $('rail').value;
+            S.lay = T.view(S.base, S.facets, S.scope, S.rail, lldp());
+            const visible = { nodes: S.lay.at, edges: S.lay.edges.map((e) => S.model.edges.get(e.key)) };
+            S.adj = V.adjacency(visible, new Map(S.lay.nodes.map((n) => [n.name, -n.y])));
+            updatePairs();
             S.hover = null; S.sel = null; S.stopAt = -1;
+            showTip();
             upload();
-            tourText();
             if (was && type === 'node' && S.lay.at.has(was)) S.sel = { type: 'node', i: S.lay.at.get(was) };
             if (was && type === 'edge') { const i = S.lay.edges.findIndex((e) => e.key === was); if (i >= 0) S.sel = { type: 'edge', i }; }
             if (to && S.lay.at.has(was) && S.lay.at.has(to)) S.sel = trace(S.lay.at.get(was), S.lay.at.get(to));
-            say(S.lay.nodes.length ? '' : 'The topology has no devices yet. Run an LLDP check first.');
-            paint(); legend(); panel();
+            say(S.lay.nodes.length ? '' : S.model.nodes.size ? 'No devices match this view.' : 'The topology has no devices yet. Run an LLDP check first.');
+            $('traffic').disabled = !S.signedIn || !S.model.edges.size;
+            paint(); legend(); panel(); tourText(); tint();
             if (!keepView) { fit(); Object.assign(cam, { t: goal.t.slice(), dist: goal.dist * 1.25, az: goal.az - .5, el: goal.el }); }
         };
         const load = async () => {
+            if (S.loading) return;
+            S.loading = true;
+            const request = new AbortController();
+            const timeout = setTimeout(() => request.abort(), 30000);
             try {
-                const res = await fetch('topology.js?_=' + Date.now(), { credentials: 'same-origin', cache: 'no-store' });
+                const res = await fetch('topology.js?_=' + Date.now(), { credentials: 'same-origin', cache: 'no-store', signal: request.signal });
                 if (!res.ok) throw new Error('HTTP ' + res.status);
                 const text = await res.text();
-                if (text === S.raw) return;
-                const from = text.indexOf('{'), to = text.lastIndexOf('}');
-                if (from < 0 || to <= from) throw new Error('not a topology document');
-                const data = JSON.parse(text.slice(from, to + 1));
-                const first = !S.data;
-                S.raw = text; S.data = data;
-                rebuild(!first);
+                if (text !== S.raw) {
+                    const from = text.indexOf('{'), to = text.lastIndexOf('}');
+                    if (from < 0 || to <= from) throw new Error('invalid topology document');
+                    const data = JSON.parse(text.slice(from, to + 1));
+                    if (!Array.isArray(data?.nodes) || !Array.isArray(data.links)) throw new Error('missing devices or links');
+                    const first = !S.data;
+                    S.data = data;
+                    rebuild(!first);
+                    S.raw = text;
+                }
+                S.checked = Date.now();
+                S.modified = Date.parse(res.headers.get('Last-Modified')) || 0;
+                S.stale = false;
+                if ($('traffic').checked) refreshTraffic();
             } catch (error) {
-                if (S.data) return;                 // keep the drawing that is on screen
-                say('Topology data could not be loaded (' + String(error.message || error).slice(0, 80) + '). Trying again every minute.');
+                S.stale = true;
+                if (S.data && $('traffic').checked) {
+                    S.fetching?.abort(); S.fetching = null; S.traffic.clear();
+                    upload(); paint(); tint();
+                    if (!S.tool && S.sel?.type === 'edge') panel();
+                }
+                if (!S.data) say('Topology data could not be loaded (' + String(error.message || error).slice(0, 80) + '). Trying again every minute.');
+            } finally {
+                clearTimeout(timeout);
+                S.loading = false;
+                freshness();
             }
         };
 
-        // What the analyses say about the devices: the documents Topology v2
-        // reads, each of which may be missing. One that could not be read
-        // this time keeps its last reading.
+        // Inventory and redundancy labels only. The topology snapshot is the
+        // single source of health. An inventory refresh cannot re-date it.
         const loadDetails = async () => {
-            const keys = Object.keys(D.SOURCES);
+            const keys = ['assets', 'locations', 'mh', 'flap'];
             const docs = await Promise.all(keys.map(async (key) => {
                 try {
                     const res = await fetch(D.SOURCES[key], { credentials: 'same-origin', cache: 'no-cache' });
                     return res.ok ? await res.json() : null;
                 } catch (error) { return null; }
             }));
-            keys.forEach((key, i) => { if (docs[i] && typeof docs[i] === 'object') S.sources[key] = docs[i]; });
-            if (Object.keys(S.sources).length) { S.details = D.index(S.sources); S.detailsState = 'ready'; }
-            else S.detailsState = 'none';
-            if (S.sel && S.sel.type === 'node') panel();
+            S.details = D.index(Object.fromEntries(keys.map((key, i) => [key, docs[i]])));
+            updatePairs();
+            if (!S.tool && S.sel?.type === 'node') panel();
         };
 
         // ---------- events ----------
@@ -1209,7 +1524,7 @@ void main() {
             } else if (event.key === 'Escape') { search.value = ''; hits.classList.remove('open'); search.blur(); }
         });
         window.addEventListener('keydown', (event) => {
-            if (event.target === search || event.metaKey || event.ctrlKey || event.altKey) return;
+            if (event.target.matches?.('input, select, textarea, [contenteditable=true]') || event.metaKey || event.ctrlKey || event.altKey) return;
             if (event.key === 'Escape') { S.filter = null; select(null, false); }
             else if (event.key === 'f' || event.key === 'F') fit(true);
             else if (event.key === 'n' || event.key === 'N') tour(event.shiftKey ? -1 : 1);
@@ -1232,13 +1547,105 @@ void main() {
                 if (typeof saved.endpoints === 'boolean') S.prefs.endpoints = saved.endpoints;
                 if (typeof saved.problems === 'boolean') S.prefs.problems = saved.problems;
             } catch (_) { /* keep the defaults */ }
+            $('health').value = S.health;
+            $('traffic').checked = false;
             $('opt-endpoints').checked = S.prefs.endpoints;
             $('opt-problems').checked = S.prefs.problems;
         };
         $('opt-endpoints').addEventListener('change', (event) => { S.prefs.endpoints = event.target.checked; savePrefs(); if (S.data) rebuild(true); });
         $('opt-problems').addEventListener('change', (event) => { S.prefs.problems = event.target.checked; savePrefs(); paint(); });
-        if (typeof ResizeObserver === 'function') new ResizeObserver(resize).observe(stage);
+        $('btn-trace').addEventListener('click', () => showTool('trace'));
+        $('sim-clear').addEventListener('click', () => simulate(null));
+        $('traffic').addEventListener('change', refreshTraffic);
+        for (const id of ['scope', 'rail', 'health']) {
+            $(id).addEventListener('change', () => {
+                S[id] = $(id).value;
+                S.filter = null;
+                if (S.data) rebuild(id === 'health');
+            });
+        }
+        if (typeof ResizeObserver === 'function') new ResizeObserver(resize).observe(canvas);
         window.addEventListener('resize', resize);
+
+        // Views stay on this browser. Don't save device addresses, names of
+        // traced hosts or simulated failures in the view settings.
+        const viewsKey = PREFS_KEY + (location.search.includes('demo') ? '_demo_views' : '_views');
+        const viewsPanel = (body) => {
+            $('panel-title').textContent = 'Saved views';
+            body.appendChild(note('Save the current fabric, rail, layers and camera in this browser.'));
+            let list = [];
+            try {
+                const saved = JSON.parse(localStorage.getItem(viewsKey) || '[]');
+                if (Array.isArray(saved)) list = saved.filter((v) => typeof v?.name === 'string' &&
+                    Array.isArray(v.t) && v.t.length === 3 && [v.az, v.el, v.dist, ...v.t].every(Number.isFinite) &&
+                    v.dist > 0 && ['both', 'lldp', 'reach'].includes(v.health)).slice(0, 20);
+            } catch (_) { /* storage disabled */ }
+            const persist = (items) => {
+                try { localStorage.setItem(viewsKey, JSON.stringify(items)); }
+                catch (_) { body.appendChild(note('Could not write browser storage.')); return; }
+                panel();
+            };
+            const input = el('input', { class: 'field', placeholder: 'View name', 'aria-label': 'View name', maxlength: 48 });
+            const save = action('Save view', () => {
+                const name = input.value.trim();
+                if (!name) return input.focus();
+                const view = { name, scope: S.scope, rail: S.rail, health: S.health, ...S.prefs,
+                    az: goal.az, el: goal.el, dist: goal.dist, t: goal.t.slice() };
+                const kept = list.filter((v) => v.name !== name);
+                if (kept.length >= 20) return body.appendChild(note('Remove a view to save another.'));
+                persist([view, ...kept]);
+            }, true);
+            input.addEventListener('keydown', (event) => { if (event.key === 'Enter') save.click(); });
+            body.append(input, save);
+            for (const view of list) {
+                const row = el('div', { class: 'group' });
+                row.append(action(view.name, () => {
+                    S.scope = view.scope; S.rail = view.rail; S.health = $('health').value = view.health;
+                    S.prefs.endpoints = $('opt-endpoints').checked = !!view.endpoints;
+                    S.prefs.problems = $('opt-problems').checked = !!view.problems;
+                    S.omit = null; $('sim-clear').hidden = true; S.filter = null; S.sel = null; S.tool = '';
+                    savePrefs(); rebuild(false);
+                    if (S.scope === view.scope && S.rail === view.rail) {
+                        Object.assign(goal, { t: view.t.slice(), az: view.az, el: view.el, dist: view.dist });
+                        settle(); dirty = true;
+                    }
+                }), action('Remove', () => persist(list.filter((v) => v !== view))));
+                body.appendChild(row);
+            }
+        };
+        $('btn-views').addEventListener('click', () => showTool('views'));
+        $('btn-png').addEventListener('click', () => {
+            if (!S.lay) return;
+            const copy = document.createElement('canvas');
+            copy.width = canvas.width; copy.height = canvas.height;
+            const ctx = copy.getContext('2d');
+            if (!ctx) return;
+            // Read the draw buffer in the same task as the draw, even when
+            // preserveDrawingBuffer is false. Labels are regular DOM text.
+            dirty = true; frame(performance.now());
+            ctx.drawImage(canvas, 0, 0);
+            ctx.scale(copy.width / VIEW.w, copy.height / VIEW.h);
+            ctx.textBaseline = 'top';
+            const stageRect = canvas.getBoundingClientRect();
+            pool.forEach(({ node, on }) => {
+                if (!on) return;
+                const rect = node.getBoundingClientRect(), style = getComputedStyle(node);
+                ctx.font = style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily;
+                ctx.fillStyle = style.color;
+                ctx.fillText(node.textContent, rect.left - stageRect.left, rect.top - stageRect.top);
+            });
+            const caption = [$('scope').selectedOptions[0].text, $('rail').selectedOptions[0].text,
+                $('health').selectedOptions[0].text, S.omit ? 'Simulation · ' + S.omit.label : '', S.example || $('fresh').textContent].filter(Boolean).join('   ·   ');
+            ctx.font = '12px sans-serif'; ctx.fillStyle = '#d8e6f4';
+            ctx.fillText(caption, 12, VIEW.h - 20, VIEW.w - 24);
+            copy.toBlob((blob) => {
+                if (!blob) return;
+                const url = URL.createObjectURL(blob);
+                const a = el('a', { download: 'nfa-topology.png', href: url });
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(url), 30000);
+            });
+        });
 
         // A look from outside, for a quick check from the console.
         window.NFATopology3D = {
@@ -1263,6 +1670,7 @@ void main() {
         const openFabric = async () => {
             const signedIn = await NFAAuth.checkWithRetry();
             if (signedIn) {
+                S.signedIn = true;
                 await load();
                 setInterval(load, REFRESH_MS);
                 loadDetails();

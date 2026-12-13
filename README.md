@@ -1594,45 +1594,52 @@ picture: links are solid and nothing moves. The SVG carries its own styles, so
 it opens the same in a browser, an office document or a drawing program; the
 PNG is drawn at twice the size for sharp text, less for a very large fabric.
 
-**Topology v3** (the third page under Topology, a preview) draws what
-Topology v2 draws, in space: a network is a dome of rings, one ring per layer,
-every pod in its own sector, and endpoints stand in a rack under their
-switch. The devices and the link states are those of Topology v2; where a
-device stands is different, and so is one rule of grouping: networks whose
-layers are numbered apart (a management network above a frontend, two backend
-planes) are a dome each, even where the servers they share or a border ties
-them into one fabric. A layer of few switches stands high on its dome, so a
-wide, thinly cabled network is a tent rather than a plate. Domes that would
-carry the same name are named by what their own switches start with (`be 1`,
-`be 2`, `fe`), and the names written on the drawing leave out the start
-nearly every device shares; the tooltip and the panel give the full name.
+**Topology v3** (3D preview) uses the same devices, cables and LLDP states
+as Topology v2. Each fabric occupies a dome. Rings represent layers, with
+pods in sectors. East-west compute planes appear side by side. Servers
+attached to several planes occupy a shared layer, so a GPU server appears
+once even when it connects to two planes and the frontend.
 
-Drag turns the view, right-drag or Shift+drag moves it, the wheel zooms to
-the pointer, and **Fit** (`F`) and **Top** bring the whole fabric back.
-**Find device** (`/`) flies to a device by name. A click on a device lists
-its neighbours with every cable and its state and, as in Topology v2, what
-the analyses say about it: the verdict, the findings with a link to each
-analysis page, role, rack / unit, uptime and routing. A click on a link lists
-its cables. **Shift+click** on a second device traces every shortest path
-from the selected one to it over links that are not missing, hop by hop.
-Parallel cables count as one hop while any cable remains available. A
-missing cable still appears as a problem. A server or a host starts or
-ends a path and is never in between.
+- **Fabric** selects all networks, all compute planes, or one network.
+  **Rail** selects the corresponding leaves and their upstream switches.
+  Plane groups come from topology configuration or device names. Rail
+  numbers come from rail groups, explicit name suffixes, leaf numbers or,
+  as a fallback, natural leaf order within the plane. Verify inferred rails
+  against the cabling plan. **Endpoints** hides or restores attached devices.
+  Counts, neighbours, search, problem stops and paths use the visible graph.
+- **Health** selects LLDP, reachability or both. The problem tour covers
+  missing and unexpected links, silent switch-to-switch links and unreachable
+  devices. Silent endpoints keep their No LLDP count without raising a
+  problem. Select a legend entry to highlight every matching cable pair.
+  **Problems only** hides healthy links except during a path trace. Use
+  **N** and **P** to visit problems. Several links at one device can share
+  a stop. A failed refresh leaves the previous drawing visible with a notice.
+  The topology file time and last successful HTTP check are shown separately.
+- **Traffic** requests five-minute port rates from the local Prometheus proxy
+  on demand. A pair shows the highest measured port utilization across both
+  ends and directions. A missing speed or sample leaves the pair unmeasured.
+  LLDP problems retain their colour. Traffic and redundancy labels do not
+  add health findings.
+- **Path trace** or **Shift+click** on a second device shows all shortest
+  physical paths. Expand each hop to inspect port pairs. One non-missing
+  cable keeps a pair connected. **Normal LLDP only** requires a confirmed
+  cable. Servers cannot relay traffic. Firewall transit is optional.
+  Simulating a device or pair loss compares the path counts without changing
+  the network. A failed management check alone does not remove a path.
+  To inspect forwarding, enter two IPv4 addresses and optional VRFs and open
+  **Tracepath**. Compare both directions using saved route scans. Neither
+  view sends test packets.
+- Drag to rotate, right-drag or Shift+drag to pan, and scroll to zoom.
+  **Fit** (F), **Top** and **Find device** (/) move the camera. Click a device
+  to inspect its neighbours, ports and inventory. **Open device page** opens
+  the device details. For managed devices, admins also get **Console** beside
+  it to open that device in a new tab. **Views** saves the camera,
+  filters and endpoint and problem settings in this browser. **PNG** exports
+  the drawing and its labels.
 
-The arrows beside the problem count (`N` and `P`) fly from one problem to the
-next, worst first: a device that could not be reached, a link that is missing
-or unexpected, a link between two switches that says nothing over LLDP. A
-device with several such links is one stop, and every stop carries a light
-that is seen from the far side of the fabric. An endpoint that never speaks
-LLDP keeps the No LLDP colour and count but is not a problem. **EndPoint**
-works as in Topology v2; **Problems Only** hides every link that is not a
-problem. The links of servers that several networks share are drawn as a
-haze between the domes until the server or its switch is selected.
-
-Bonds, the red dot for a critical finding, the `EVPN-MH` / `MLAG` brackets
-and export are in Topology v2 only. The page needs WebGL2 and offers Topology
-v2 to a browser without it. `?demo`, `?demo=big` and `?demo=networks` draw
-made-up fabrics without reading anything.
+WebGL2 is required. Browsers without it get a link to Topology v2.
+`?demo`, `?demo=big` and `?demo=networks` draw example fabrics without
+requesting live data.
 
 ### devices.yaml format
 

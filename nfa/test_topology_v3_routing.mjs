@@ -1,0 +1,157 @@
+// Run with node --test nfa/test_topology_v3_routing.mjs. No browser or network required.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import vm from 'node:vm';
+
+const page = readFileSync(new URL('../html/tracepath.html', import.meta.url), 'utf8');
+const scripts = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(match => match[1]);
+const hash = '#src=10.0.0.1&dst=10.0.0.2&srcVrf=blue&dstVrf=green';
+const search = '?source_ip=10.0.0.1&dest_ip=10.0.0.2&vrf=blue&dst_vrf=green';
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+function inferred({ source_ip, dest_ip, vrf, dst_vrf }) {
+    const reverse = source_ip === '10.0.0.2';
+    return {
+        source_ip, destination: dest_ip, path_basis: 'cached-fib-active-lldp-inference',
+        data_quality: { complete: true, timestamp: 't1', lldp: { available: true, timestamp: 't2' } },
+        path: [
+            { role: 'endpoint_src', device: source_ip },
+            { role: 'source', device: reverse ? 'leaf-b' : 'leaf-a', vrf },
+            { role: 'ecmp', devices: reverse ? ['s2', 's1'] : ['s1', 's2'] },
+            { role: 'destination', device: reverse ? 'leaf-a' : 'leaf-b', vrf: dst_vrf },
+            { role: 'endpoint_dst', device: dest_ip },
+        ],
+    };
+}
+
+async function start({ fragment = hash, query = '', authorized = true, trace = inferred, vrfs = ['default'] } = {}) {
+    const fields = Object.fromEntries([...page.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => [id, {
+        value: '', parentElement: {}, events: {},
+        replaceChildren(...options) { this.options = options; },
+        addEventListener(type, cb) { this.events[type] = cb; },
+        setAttribute(name, value) { this[name] = value; },
+        removeAttribute(name) { delete this[name]; },
+    }]));
+    const actions = [], calls = [];
+    const context = vm.createContext({
+        URLSearchParams, AbortController, setTimeout, clearTimeout, console,
+        window: { location: { hash: fragment, search: query } },
+        document: { getElementById: id => fields[id], createElement: () => ({}) },
+        NFAAuth: { check: async () => authorized },
+        async fetch(url, { signal } = {}) {
+            const { action, ...params } = Object.fromEntries(new URL(url, 'https://test.invalid').searchParams);
+            actions.push(action);
+            let data;
+            if (action === 'get-vrfs') data = { vrfs: await vrfs };
+            else if (action === 'scan-status') data = { current_count: 2, stale_count: 0 };
+            else {
+                assert.equal(action, 'trace-path-ip');
+                calls.push(params);
+                data = await trace(params, signal);
+            }
+            return { ok: true, json: async () => data, text: async () => JSON.stringify(data) };
+        },
+    });
+    vm.runInContext(scripts.find(s => s.includes('function tracePath(')), context);
+    await vm.runInContext(scripts.find(s => s.includes('NFAAuth.check()')), context);
+    await tick();
+    return { fields, context, actions, calls, output: () => fields.resultsContent.innerHTML };
+}
+
+test('the auth gate runs before metadata and handoff, even with a legacy query', async () => {
+    const { actions, fields } = await start({ query: search, authorized: false });
+    assert.deepEqual(actions, []);
+    assert.equal(fields.sourceIp.value, '');
+});
+
+test('topology prefill suppresses auto-run and late metadata keeps manual selections', async () => {
+    let finish;
+    const vrfs = new Promise(resolve => { finish = resolve; });
+    const { fields, calls, actions } = await start({ query: search, vrfs });
+    assert.equal(fields.sourceIp.value, '10.0.0.1');
+    assert.equal(fields.destinationIp.value, '10.0.0.2');
+    assert.equal(fields.srcVrfSelect.value, 'blue');
+    assert.equal(fields.dstVrfSelect.value, 'green');
+    fields.sourceIp.events.blur.call(fields.sourceIp);
+    fields.destinationIp.events.blur.call(fields.destinationIp);
+    assert.deepEqual(actions, ['scan-status', 'get-vrfs']);
+    fields.dstVrfSelect.value = 'blue';
+    fields.dstVrfSelect.events.change();
+    finish(['default', 'infra']);
+    await tick();
+    assert.equal(fields.srcVrfSelect.value, 'blue');
+    assert.equal(fields.dstVrfSelect.value, 'blue');
+    assert.ok(fields.srcVrfSelect.options.some(option => option.value === 'infra'));
+    assert.equal(calls.length, 0);
+});
+
+test('invalid IPv4 or VRF handoff cannot fall through to query auto-run', async () => {
+    for (const fragment of ['#src=10.0.0.256', '#dst=10.0.00.1', '#srcVrf=%3Cimg%3E', '#dstVrf=' + 'x'.repeat(65)]) {
+        const { fields, calls } = await start({ fragment, query: search });
+        assert.match(fields.resultsInfo.textContent, /Invalid topology link/);
+        assert.equal(fields.sourceIp.value, '');
+        assert.equal(calls.length, 0);
+    }
+});
+
+test('legacy query still auto-runs exactly one trace', async () => {
+    const { calls, output } = await start({ fragment: '', query: search });
+    assert.deepEqual(calls, [Object.fromEntries(new URLSearchParams(search))]);
+    assert.match(output(), /leaf-a/);
+});
+
+test('compare reverses both endpoint VRFs and addresses, ignoring order within ECMP', async () => {
+    const { calls, context, output, fields } = await start();
+    assert.equal(calls.length, 0);
+    assert.match(page, /id="compareBtn" onclick="tracePath\(true\)"/);
+    await context.tracePath(true);
+    assert.deepEqual(calls, [
+        { source_ip: '10.0.0.1', dest_ip: '10.0.0.2', vrf: 'blue', dst_vrf: 'green' },
+        { source_ip: '10.0.0.2', dest_ip: '10.0.0.1', vrf: 'green', dst_vrf: 'blue' },
+    ]);
+    assert.match(output(), /Same switch groups in reverse order/);
+    assert.match(output(), /10\.0\.0\.2 \(green\) → 10\.0\.0\.1 \(blue\)/);
+    assert.equal(fields.compareBtn.disabled, false);
+});
+
+test('only comparable evidence produces a first differing hop', async () => {
+    for (const [change, message] of [
+        [data => { data.path[2].devices = ['s3']; }, /differ at forward hop 2/],
+        [data => { data.data_quality.timestamp = 't3'; }, /Different scan times/],
+        [data => { data.data_quality.lldp.available = false; }, /Return · Partial/],
+        [data => { delete data.path_basis; }, /Return · Partial/],
+        [data => { data.path[0].device = '10.0.0.3'; }, /Return · Partial/],
+        [data => { data.path[2].devices = []; data.path[2].device = 'Spine summary'; }, /Return · Partial/],
+        [data => { data.warnings = [{ message: 'Stale <scan>' }]; }, /Stale &lt;scan&gt;/],
+        [data => { data.egress_resolved = false; }, /Return · Partial/],
+        [data => { data.path = []; }, /Return · Unavailable/],
+        [() => { throw new Error('<offline>'); }, /&lt;offline&gt;/],
+    ]) {
+        const { context, output } = await start({ trace(params) {
+            const data = inferred(params);
+            if (params.source_ip === '10.0.0.2') change(data);
+            return data;
+        } });
+        await context.tracePath(true);
+        assert.match(output(), /Forward · Inferred/);
+        assert.match(output(), message);
+        assert.doesNotMatch(output(), /Same switch groups|<offline>|<scan>/);
+    }
+});
+
+test('clear cancels both in-flight traces and late responses cannot overwrite the reset', async () => {
+    const signals = [];
+    const { context, fields, output } = await start({ trace(params, signal) {
+        signals.push(signal);
+        return new Promise(resolve => signal.addEventListener('abort', () => resolve(inferred(params))));
+    } });
+    const running = context.tracePath(true);
+    assert.equal(fields.compareBtn.disabled, true);
+    assert.equal(signals.length, 2);
+    context.clearResults();
+    await running;
+    assert.ok(signals.every(signal => signal.aborted));
+    assert.match(output(), /placeholder-text/);
+    assert.equal(fields.compareBtn.disabled, false);
+});

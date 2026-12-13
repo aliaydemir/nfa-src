@@ -1,0 +1,222 @@
+// Pure graph tests. Run with node --test nfa/test_topology_v3_tools.mjs.
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+
+const require = createRequire(import.meta.url);
+const L = require('../html/topology/v2-layout.js');
+const V = require('../html/topology/v3-layout.js');
+const T = require('../html/topology/v3-tools.js');
+
+function graph() {
+    const nodes = [], links = [];
+    return {
+        add(name, layer, icon = 'switch', extra = {}) {
+            nodes.push({ name, icon, layerSortPreference: layer, ...extra });
+            return name;
+        },
+        link(srcDevice, tgtDevice, state = 'no') {
+            links.push({ srcDevice, tgtDevice, srcIfName: 'p' + links.length, tgtIfName: 'q' + links.length, is_missing: state });
+        },
+        draw(options) {
+            const model = L.buildModel({ nodes, links });
+            return { model, lay: V.layout(model, options), facets: V.facets(model) };
+        },
+    };
+}
+
+// Two planes, one with an extra rail. The two servers on rail 1 also
+// share an in-band switch. Neither server should pull that switch into EW.
+function planes(options) {
+    const g = graph();
+    const a = g.add('gpu-a', 8, 'server'), b = g.add('gpu-b', 8, 'server'), c = g.add('gpu-c', 8, 'server');
+    for (const plane of [1, 2]) {
+        const prefix = 'ew-p' + plane;
+        const spine = g.add(prefix + '-spine-01', 1);
+        for (const rail of plane === 1 ? [10, 2, 1] : [2, 1]) {
+            const leaf = g.add(prefix + '-leaf-' + rail, 2);
+            g.link(spine, leaf);
+            if (rail === 1) { g.link(a, leaf); g.link(leaf, b); }
+            if (rail === 2) g.link(c, leaf);
+        }
+    }
+    const ns = g.add('ns-leaf', 6, 'switch', { group: 'In-band' });
+    g.link(ns, a); g.link(ns, b);
+    g.link(ns, g.add('cpu', 8, 'host'));
+    g.link(a, g.add('endpoint-only', 8, 'host'));
+    return g.draw(options);
+}
+
+const names = (lay) => lay.nodes.map((n) => n.name).sort();
+const trace = (model, lay, from, to, options) => T.trace(model, lay, lay.at.get(from), lay.at.get(to), options);
+
+test('rail choices depend on the selected plane and use natural order', () => {
+    const { lay, facets } = planes();
+    for (const scope of ['', 'planes', 'block:EW-P1']) assert.deepEqual(T.rails(lay, facets, scope), ['1', '2', '10']);
+    assert.deepEqual(T.rails(lay, facets, 'block:EW-P2'), ['1', '2']);
+    for (const scope of ['block:In-band', 'block:absent']) assert.deepEqual(T.rails(lay, facets, scope), []);
+});
+
+test('a filtered view keeps positions and remaps every edge to the correct visible devices', () => {
+    const { model, lay, facets } = planes();
+    const all = T.view(lay, facets, '', '', true);
+    assert.deepEqual(names(all), names(lay));
+    assert.deepEqual(all.edges, lay.edges);
+    const single = T.view(lay, facets, 'block:EW-P2', '1', true);
+    assert.deepEqual(names(single), ['ew-p2-leaf-1', 'ew-p2-spine-01', 'gpu-a', 'gpu-b']);
+    assert.equal(single.edges.length, 3);
+    assert.deepEqual([...single.active].map((i) => single.blocks[i].label), ['EW-P2']);
+    single.nodes.forEach((n, i) => {
+        assert.equal(single.at.get(n.name), i);
+        const original = lay.nodes[lay.at.get(n.name)];
+        assert.deepEqual([n.x, n.y, n.z], [original.x, original.y, original.z]);
+        [n.x, n.y, n.z].forEach((value, k) => assert.ok(single.box.min[k] <= value && value <= single.box.max[k]));
+    });
+    single.edges.forEach((e) => {
+        const original = model.edges.get(e.key);
+        assert.equal(single.nodes[e.a].name, original.a);
+        assert.equal(single.nodes[e.b].name, original.b);
+    });
+    assert.deepEqual(names(T.view(lay, facets, 'block:In-band', '', true)), ['cpu', 'gpu-a', 'gpu-b', 'ns-leaf']);
+    assert.deepEqual(names(T.view(lay, facets, '', '10', true)), ['ew-p1-leaf-10', 'ew-p1-spine-01']);
+    assert.deepEqual(names(T.view(lay, facets, 'planes', '10', true)), ['ew-p1-leaf-10', 'ew-p1-spine-01']);
+    assert.equal(trace(model, all, 'gpu-a', 'gpu-b').result.count, 3);
+    assert.equal(trace(model, T.view(lay, facets, 'planes', '', true), 'gpu-a', 'gpu-b').result.count, 2);
+    assert.equal(trace(model, single, 'gpu-a', 'gpu-b').result.count, 1);
+});
+
+test('shared labels count the visible hosts, with no stale mark on a hostless rail', () => {
+    const { lay, facets } = planes();
+    assert.deepEqual(lay.marks.map((m) => m.count), [3]);
+    for (const [rail, counts] of [['1', [2]], ['2', [1]], ['10', []]]) {
+        const filtered = T.view(lay, facets, 'planes', rail, true);
+        assert.deepEqual(filtered.marks.map((m) => m.count), counts);
+    }
+    assert.deepEqual(lay.marks.map((m) => m.count), [3], 'filtering cannot mutate the source mark');
+    const hidden = planes({ showEndpoints: false });
+    assert.deepEqual(T.view(hidden.lay, hidden.facets, 'planes', '2', true).marks, []);
+});
+
+test('stale selections and empty input return a finite, empty view', () => {
+    for (const { lay, facets } of [planes(), graph().draw()]) {
+        const empty = T.view(lay, facets, 'block:EW-P2', '10', true);
+        assert.deepEqual(empty.nodes, []);
+        assert.deepEqual(empty.edges, []);
+        assert.equal(empty.at.size, 0);
+        assert.equal(empty.active.size, 0);
+        assert.ok([...empty.box.min, ...empty.box.max].every(Number.isFinite));
+        assert.deepEqual(T.rails(empty, facets, 'planes'), []);
+    }
+});
+
+test('turning off LLDP findings retains cable state, topology and independent reachability stops', () => {
+    const g = graph();
+    g.add('a', 1, 'switch', { unreachable: true });
+    g.add('b', 2);
+    g.link('a', 'b', 'yes');
+    const { model, lay, facets } = g.draw(), hidden = T.view(lay, facets, '', '', false);
+    assert.equal(hidden.edges[0].problem, false);
+    assert.equal(hidden.edges[0].state, 'missing');
+    assert.equal(hidden.edges[0].connected, false);
+    assert.equal(lay.edges[0].problem, true);
+    assert.deepEqual(V.stops(model, hidden).map((s) => s.unreachable), [true]);
+    assert.equal(V.stops(model, hidden, false).length, 0);
+    assert.deepEqual(V.stops(model, lay, false).map((s) => s.type), ['edge']);
+});
+
+test('trace and hops retain both equal paths and orient each branch in either direction', () => {
+    const g = graph();
+    g.add('z', 2); g.add('a', 2);
+    g.add('m1', 1, 'switch', { unreachable: true }); g.add('m2', 1);
+    g.link('z', 'm1'); g.link('a', 'm1'); g.link('m2', 'z'); g.link('m2', 'a');
+    const { model, lay } = g.draw();
+    for (const [from, to] of [['z', 'a'], ['a', 'z']]) {
+        const { before, result } = trace(model, lay, from, to, { verified: true });
+        assert.deepEqual([before.hops, result.count], [2, 2]);
+        const rows = T.hops(lay, result);
+        assert.deepEqual(rows.map((row) => row.length), [2, 2]);
+        assert.deepEqual(rows[0].map((r) => r.to).sort(), ['m1', 'm2']);
+        assert.deepEqual(rows[1].map((r) => r.from).sort(), ['m1', 'm2']);
+        assert.ok(rows[0].every((r) => r.from === from) && rows[1].every((r) => r.to === to));
+        rows.flat().forEach(({ id, from, to }) => {
+            const e = lay.edges[id];
+            assert.deepEqual([lay.nodes[e.a].name, lay.nodes[e.b].name].sort(), [from, to].sort());
+        });
+        for (const omit of [{ node: 'm2' }, { edge: lay.edges[rows[0].find((r) => r.to === 'm2').id].key }]) {
+            const rerouted = trace(model, lay, from, to, { omit });
+            assert.equal(rerouted.before.count, 2);
+            assert.equal(rerouted.result.count, 1);
+            assert.deepEqual(rerouted.result.byHop[1], [lay.at.get('m1')]);
+        }
+        assert.equal(trace(model, lay, from, to, { omit: { node: to } }).result, null);
+        assert.equal(trace(model, lay, from, to).result.count, 2);
+    }
+    assert.ok(lay.edges.every((e) => e.connected));
+    assert.equal(trace(model, lay, 'a', 'a').result, null);
+    assert.equal(T.trace(model, lay, -1, 0).result, null);
+});
+
+test('verified paths require one confirmed cable per hop and omitting a pair removes every parallel cable', () => {
+    const g = graph();
+    for (const name of ['a', 'b', 'c', 'd']) g.add(name, 1);
+    g.link('a', 'b', 'yes'); g.link('b', 'a');
+    g.link('a', 'c', 'no_lldp'); g.link('b', 'c'); g.link('d', 'a', 'fail');
+    const { model, lay } = g.draw();
+    const pair = lay.edges.find((e) => e.cables === 2);
+    assert.equal(pair.state, 'missing');
+    assert.equal(trace(model, lay, 'a', 'c').result.hops, 1);
+    const filtered = trace(model, lay, 'a', 'c', { verified: true, omit: { edge: pair.key } });
+    assert.deepEqual([filtered.before.count, filtered.before.hops], [1, 2]);
+    assert.equal(filtered.result, null);
+    assert.equal(trace(model, lay, 'd', 'a').result.hops, 1);
+    assert.equal(trace(model, lay, 'd', 'a', { verified: true }).result, null);
+    assert.equal(trace(model, lay, 'a', 'b', { omit: { edge: pair.key } }).result.hops, 2);
+    assert.equal(trace(model, lay, 'a', 'b', { verified: true }).result.hops, 1);
+});
+
+test('transit policy may exclude a firewall but still lets it start or end a path', () => {
+    const g = graph();
+    g.add('leaf-a', 1); g.add('leaf-b', 1);
+    for (const icon of ['firewall', 'server', 'host']) {
+        g.add(icon, 2, icon); g.link(icon, 'leaf-a'); g.link('leaf-b', icon);
+    }
+    const { model, lay } = g.draw();
+    const open = trace(model, lay, 'leaf-a', 'leaf-b').result;
+    assert.deepEqual(open.byHop[1], [lay.at.get('firewall')]);
+    assert.equal(trace(model, lay, 'leaf-a', 'leaf-b', { transit: false }).result, null);
+    assert.equal(trace(model, lay, 'firewall', 'leaf-a', { transit: false }).result.hops, 1);
+    assert.equal(trace(model, lay, 'leaf-b', 'firewall', { transit: false }).result.hops, 1);
+});
+
+test('routing handoff carries strict IPv4 and optional VRFs in the fragment only', () => {
+    const pair = { src: '10.0.0.1', dst: '192.0.2.255' };
+    const base = '/tracepath.html#src=10.0.0.1&dst=192.0.2.255';
+    assert.equal(T.routingURL(pair), base);
+    assert.equal(T.routingURL({ ...pair, srcVrf: '', dstVrf: 'infra' }), base + '&dstVrf=infra');
+    assert.equal(T.routingURL({ ...pair, srcVrf: 'blue-1', dstVrf: 'DC_2.vrf' }), base + '&srcVrf=blue-1&dstVrf=DC_2.vrf');
+    assert.equal(T.routingURL({ ...pair, srcVrf: 'a'.repeat(64) }), base + '&srcVrf=' + 'a'.repeat(64));
+    for (const field of ['src', 'dst']) {
+        for (const value of ['', '10.0.1', '10.0.0.01', '10.0.0.256', '::1', ' 10.0.0.1', '10.0.0.1?x', undefined, null, 123]) {
+            assert.equal(T.routingURL({ ...pair, [field]: value }), '', field + ' ' + value);
+        }
+    }
+    for (const field of ['srcVrf', 'dstVrf']) {
+        for (const value of ['x'.repeat(65), 'blue&dst=10.0.0.1', 'vrf/red', 'bad value', '#x', true]) {
+            assert.equal(T.routingURL({ ...pair, [field]: value }), '', field + ' ' + value);
+        }
+    }
+});
+
+test('numbered FQDN leaves retain their rail IDs and hidden rail pods have no label', () => {
+    const g = graph();
+    const spine = g.add('ew-p1-spine-01.dc1', 1);
+    for (const id of ['03', '08']) g.link(spine, g.add('ew-p1-leaf-' + id + '.dc1', 2));
+    assert.deepEqual(g.draw().facets.rails, ['3', '8']);
+    const grouped = graph();
+    const core = grouped.add('spine', 1, 'switch', { group: 'EW-P1' });
+    for (const id of [1, 2]) grouped.link(core, grouped.add('leaf-' + id, 2, 'switch', { group: 'EW-P1/Rail ' + id }));
+    const { lay, facets } = grouped.draw();
+    assert.equal(lay.blocks[0].pods.length, 2);
+    assert.deepEqual(T.view(lay, facets, '', '2', true).blocks[0].pods.map((p) => p.label), ['Rail 2']);
+    assert.equal(lay.blocks[0].pods.length, 2);
+});

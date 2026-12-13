@@ -5,6 +5,7 @@
  * (v2-layout.js); only the placing is new. A fabric is a dome of rings: one
  * ring per layer, the lowest layer number on top, every pod in its own sector
  * of the rings, and endpoints in a rack under the switch they are cabled to.
+ * Servers connected to several compute planes stand between their domes.
  * Networks that share no layer (a management network numbered above a
  * frontend, two planes numbered apart) are a dome each, even where servers
  * or a border tie them into one fabric.
@@ -56,6 +57,59 @@
         return chars;
     };
     const trim = (text) => text.replace(/^[-_.]+|[-_.]+$/g, '');
+
+    // Explicit topology_config groups precede naming conventions. An arbitrary
+    // "p01" prefix is often a pod behind shared super spines, not a plane.
+    const compute = /^(?:ew|east[-_ ]?west|compute|backend|bk)$/i;
+    const planeOfSwitch = (n) => {
+        const { block, pod } = n;
+        if (block) {
+            if (/^(?:p\d+|(?:.*[-_ ])?plane[-_ ]*[a-z\d]+|(?:ew|east[-_ ]?west|compute|backend|bk)[-_ ]+p?\d+)$/i.test(block)) return block;
+            if (pod && (/^plane[-_ ]*[a-z\d]+$/i.test(pod) || (compute.test(block) && /^p?\d+$/i.test(pod)))) return block + '/' + pod;
+            if (!compute.test(block) || pod) return '';
+        }
+        const match = n.name.match(/(?:^|[-_.])((?:ew|east[-_]?west|compute|backend)[-_](?:p|plane)[-_]?\d+)(?:[-_.]|$)/i);
+        return match ? match[1].toUpperCase() : '';
+    };
+
+    // Use the leaf number within its plane. A rail suffix (e.g. leaf-su001-r2)
+    // identifies the same rail in more than one scalable unit.
+    const facets = (model) => {
+        const planeOf = new Map(), railOf = new Map(), byPlane = new Map();
+        model.nodes.forEach((n, name) => {
+            if (n.endpoint) return;
+            const plane = planeOfSwitch(n);
+            if (!plane) return;
+            planeOf.set(name, plane);
+            push(byPlane, plane, n);
+        });
+        const planes = Array.from(byPlane.keys()).sort(L.natural);
+        planes.forEach((plane) => {
+            const members = byPlane.get(plane);
+            const depth = members.reduce((max, n) => Math.max(max, n.layer), -Infinity);
+            const layered = !model.inferLayers && members.some((n) => n.layer < depth);
+            const leaves = members.filter((n) => !/(?:^|[-_.])(?:s?spine|core)\d*(?:[-_.]|$)/i.test(n.name)
+                && (/(?:^|[-_.])leaf\d*(?:[-_.]|$)/i.test(n.name) || (layered && n.layer === depth)));
+            leaves.sort((a, b) => L.natural(a.name, b.name)).forEach((n, i) => {
+                const rail = n.pod.match(/^(?:rail|r)[-_. ]*(\d+)$/i) || n.name.match(/(?:^|[-_.])(?:rail|r)[-_.]?(\d+)(?:[-_.]|$)/i)
+                    || n.name.match(/(?:^|[-_.])leaf[-_.]?(\d+)(?:\.|$)/i);
+                railOf.set(n.name, String(rail ? Number(rail[1]) : i + 1));
+            });
+        });
+        return { planes, rails: Array.from(new Set(railOf.values())).sort(L.natural), planeOf, railOf };
+    };
+
+    // Split compute planes before structure() connects switches through
+    // shared servers. Leave the v2 model and all unrelated pod groups alone.
+    const separatePlanes = (model, planeOf) => {
+        if (!planeOf.size) return model;
+        const nodes = new Map(model.nodes);
+        planeOf.forEach((plane, name) => {
+            const n = nodes.get(name);
+            nodes.set(name, Object.assign({}, n, { block: plane, pod: plane === n.block ? n.pod : '' }));
+        });
+        return Object.assign({}, model, { nodes });
+    };
 
     // The domes one fabric of v2 is drawn as. Pods that have a layer in common
     // are sectors of one dome. Pods that have none are networks of their own:
@@ -269,20 +323,37 @@
     // Every device and link of `model` (TopologyV2Layout.buildModel) in space.
     // opt.showEndpoints === false leaves servers, hosts and firewalls out.
     const layout = (model, opt) => {
-        const st = L.structure(model, opt), isEnd = (name) => model.nodes.get(name).endpoint;
+        const { planeOf } = facets(model), grouped = separatePlanes(model, planeOf);
+        const st = L.structure(grouped, opt), isEnd = (name) => model.nodes.get(name).endpoint;
         const domes = [], firstDome = [];
         st.blocks.forEach((block) => {
             firstDome.push(domes.length);
-            domesOf(model, block, isEnd, 0).forEach((dome) => domes.push(dome));
+            domesOf(grouped, block, isEnd, 0).forEach((dome) => domes.push(dome));
         });
         nameDomes(domes);
-        const blocks = domes.map((dome) => Object.assign(placeBlock(dome, isEnd), { label: dome.label, cx: 0, cz: 0 }));
+        const blocks = domes.map((dome) => Object.assign(placeBlock(dome, isEnd), {
+            label: dome.label, plane: planeOf.get(dome.nodes[0]), cx: 0, cz: 0,
+        }));
 
         // The largest fabric in the middle, the others side by side on a
         // circle around it, as near as the widest of them allows.
         const order = blocks.map((block, i) => i).sort((x, y) => blocks[y].placed.length - blocks[x].placed.length || x - y);
         const rest = order.slice(1);
-        if (rest.length) {
+        const planes = blocks.filter((b) => b.plane).sort((a, b) => L.natural(a.plane, b.plane));
+        if (planes.length === 2) {
+            // Independent planes side by side, with the other networks in
+            // the background. Keep this arrangement when endpoints hide.
+            const [left, right] = planes;
+            left.cx = (left.r + right.r + GEO.blockGap) / 2;
+            right.cx = -left.cx;
+            const others = blocks.filter((b) => !b.plane);
+            let x = -others.reduce((sum, b) => sum + b.r + GEO.blockGap / 2, 0);
+            others.forEach((b) => {
+                b.cx = x + b.r + GEO.blockGap / 2;
+                b.cz = Math.max(left.r, right.r) + b.r + GEO.blockGap;
+                x += 2 * b.r + GEO.blockGap;
+            });
+        } else if (rest.length) {
             const main = blocks[order[0]];
             let away = Math.max(...rest.map((i) => main.r + GEO.blockGap + blocks[i].r));
             const share = (i) => 2 * Math.asin(Math.min(1, (2 * blocks[i].r + GEO.blockGap) / (2 * away)));
@@ -309,13 +380,18 @@
         // Endpoints: in a rack under the first switch each is cabled to, in
         // the dome most of its cables go to. One with no switch in the
         // drawing stands on the floor of its fabric, under everything else.
-        const kids = new Map(), loose = new Map();
+        const kids = new Map(), loose = new Map(), shared = new Map(), marks = [];
         st.names.forEach((name) => {
             if (!isEnd(name)) return;
             const near = st.adj.get(name).filter((item) => !isEnd(item.other) && at.has(item.other)).sort((x, y) => L.natural(x.other, y.other));
             if (!near.length) { push(loose, blockOf.get(name), name); return; }
             const votes = new Map();
             near.forEach((item) => { const dome = nodes[at.get(item.other)].block; votes.set(dome, (votes.get(dome) || 0) + item.n); });
+            const connected = Array.from(votes.keys()).filter((i) => blocks[i].plane).sort((i, j) => L.natural(blocks[i].plane, blocks[j].plane));
+            if (connected.length > 1 && /^(?:server|host)$/.test(model.nodes.get(name).icon)) {
+                push(shared, connected.join(','), name);
+                return;
+            }
             const most = Math.max(...votes.values());
             push(kids, near.find((item) => votes.get(nodes[at.get(item.other)].block) === most).other, name);
         });
@@ -346,6 +422,35 @@
             });
         });
 
+        // A shared server is drawn once. Its block remains a valid index for
+        // the inspector, but no single leaf owns it. Center each row on the
+        // participating planes, below all existing devices, including racks.
+        let y = nodes.reduce((v, n) => Math.min(v, n.y - n.hgt / 2), 0);
+        shared.forEach((list, key) => {
+            const ids = key.split(',').map(Number), labels = ids.map((i) => blocks[i].plane);
+            const x = ids.reduce((sum, i) => sum + blocks[i].cx, 0) / ids.length;
+            const z = ids.reduce((sum, i) => sum + blocks[i].cz, 0) / ids.length;
+            const cols = Math.min(list.length, Math.ceil(2 * Math.sqrt(list.length)));
+            const len = 0.52, stride = len + 0.12, dy = H.dy + 0.1;
+            const rows = Math.ceil(list.length / cols), dz = H.dep + 0.16;
+            y -= GEO.tierH;
+            const label = list.every((name) => /gpu/i.test(name)) ? 'Shared GPUs' : 'Shared servers';
+            marks.push({ label, x, y: y + 0.65, z, planes: labels, count: list.length });
+            list.sort(L.natural).forEach((name, i) => {
+                const line = Math.floor(i / cols), width = Math.min(cols, list.length - line * cols);
+                at.set(name, nodes.length);
+                // Face the initial camera (-Z). Move lower rows closer by
+                // more than one device depth so they are distinct from above.
+                nodes.push({
+                    name, endpoint: true, shared: true, planes: labels, parent: '',
+                    x: x + ((width - 1) / 2 - i % cols) * stride, y: y - line * dy,
+                    z: z + ((rows - 1) / 2 - line) * dz, a: -Math.PI / 2,
+                    len, hgt: H.hgt, dep: H.dep, block: ids[0], pod: -1, tier: blocks[ids[0]].levels, tiers: blocks[ids[0]].levels, line,
+                });
+            });
+            y -= (rows - 1) * dy + H.hgt;
+        });
+
         // Links. Between two layers of a fabric a link bows outward, like a rib
         // of the dome; inside one layer and between fabrics it arcs upward; to
         // the endpoint hanging under its own switch it is straight.
@@ -358,8 +463,9 @@
             const mx = (p0[0] + p1[0]) / 2, my = (p0[1] + p1[1]) / 2, mz = (p0[2] + p1[2]) / 2;
             const d = Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
             const access = A.endpoint || B.endpoint;
+            const sharedPlane = (A.shared && A.planes.includes(blocks[B.block].plane)) || (B.shared && B.planes.includes(blocks[A.block].plane));
             let c;
-            if (access && (A.parent === B.name || B.parent === A.name)) c = [mx, my, mz];
+            if (sharedPlane || (access && (A.parent === B.name || B.parent === A.name))) c = [mx, my, mz];
             else if (A.block !== B.block) c = [mx, my + 0.3 * d, mz];
             else {
                 const block = blocks[A.block];
@@ -374,7 +480,7 @@
             // The worst cable sets the colour. A hop is still possible over
             // any other cable of the same pair that is not missing.
             const connected = edge.cables.some((cable) => cable.state !== 'missing');
-            edges.push({ key: edge.key, a: ia, b: ib, state: edge.state, cables: edge.cables.length, connected, access, far: A.block !== B.block, problem, p0, c, p1 });
+            edges.push({ key: edge.key, a: ia, b: ib, state: edge.state, cables: edge.cables.length, connected, access, far: !sharedPlane && A.block !== B.block, problem, p0, c, p1 });
         });
 
         // What is written next to a device: its name without the start that
@@ -395,8 +501,8 @@
         if (!nodes.length) { min.fill(-1); max.fill(1); }
         const floor = min[1] - 0.4;
         return {
-            nodes, at, edges,
-            blocks: blocks.map((block) => ({ label: block.label, cx: block.cx, cz: block.cz, r: block.r, top: block.top, rings: block.rings, pods: block.marks })),
+            nodes, at, edges, marks,
+            blocks: blocks.map((block) => ({ label: block.label, plane: block.plane, cx: block.cx, cz: block.cz, r: block.r, top: block.top, rings: block.rings, pods: block.marks })),
             box: { min, max }, floor, inferred: st.inferred,
         };
     };
@@ -405,8 +511,9 @@
     // unexpected, a link between two switches that says nothing over LLDP,
     // and a device that could not be reached. A device with several such
     // links is one stop, not one per link.
-    const stops = (model, lay) => {
+    const stops = (model, lay, reach = true) => {
         const nodes = lay.nodes, edges = lay.edges, rank = L.STATE_RANK;
+        const unreachable = (i) => reach !== false && model.nodes.get(nodes[i].name).unreachable;
         const bad = [], per = new Map();
         edges.forEach((e, i) => {
             if (e.problem) { bad.push(i); push(per, e.a, i); push(per, e.b, i); }
@@ -418,7 +525,7 @@
             if (mine.length < 2) return;
             mine.forEach((e) => taken.add(e));
             held.add(i);
-            out.push({ type: 'node', i, at: i, edges: mine, state: worst(mine), unreachable: model.nodes.get(nodes[i].name).unreachable });
+            out.push({ type: 'node', i, at: i, edges: mine, state: worst(mine), unreachable: unreachable(i) });
         });
         bad.forEach((e) => {
             if (taken.has(e)) return;
@@ -427,7 +534,7 @@
             out.push({ type: 'edge', i: e, at: low ? edges[e].a : edges[e].b, edges: [e], state: edges[e].state, unreachable: false });
         });
         nodes.forEach((n, i) => {
-            if (model.nodes.get(n.name).unreachable && !held.has(i)) out.push({ type: 'node', i, at: i, edges: [], state: 'missing', unreachable: true });
+            if (unreachable(i) && !held.has(i)) out.push({ type: 'node', i, at: i, edges: [], state: 'missing', unreachable: true });
         });
         const weight = (stop) => (stop.unreachable ? 4 : rank[stop.state]);
         return out.sort((x, y) => weight(y) - weight(x) || y.edges.length - x.edges.length || L.natural(nodes[x.at].name, nodes[y.at].name));
@@ -515,8 +622,10 @@
             fw.forEach((f, i) => ftb.forEach((b, j) => link(f, 'eth' + (j + 1), b, port(i + 29))));
             // Backend: two planes that share no switch, every leaf on every spine of its plane.
             const planes = [0, 1].map((p) => {
+                const start = nodes.length;
                 const spines = Array.from({ length: 32 }, (_, i) => sw('bks', p * 32 + i + 1, 80 + p * 20));
                 const leaves = Array.from({ length: 120 }, (_, i) => sw('bkl', p * 120 + i + 1, 90 + p * 20));
+                nodes.slice(start).forEach((node) => { node.group = 'bk ' + (p + 1); });
                 leaves.forEach((l, i) => spines.forEach((s, j) => link(s, port(i % 60 + 1), l, port(j + 33), p === 0 && i === 40 && j === 17 ? 'yes' : 'no')));
                 return leaves;
             });
@@ -562,5 +671,5 @@
         return { nodes, links, example: true };
     };
 
-    return { GEO, bezier, layout, adjacency, stops, paths, example };
+    return { GEO, bezier, facets, layout, adjacency, stops, paths, example };
 });

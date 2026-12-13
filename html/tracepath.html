@@ -152,6 +152,15 @@
             color: #fff;
         }
         
+        .btn-clear:disabled { opacity: .5; cursor: wait; }
+        .comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 16px; }
+        .comparison section { min-width: 0; overflow-wrap: anywhere; }
+        .comparison h3 { font-size: 15px; color: #76b900; margin: 0 0 6px; }
+        .comparison ol { margin: 12px 0; padding-left: 32px; }
+        .comparison li { padding: 6px 0; border-top: 1px solid #444; }
+        .comparison .warning { color: #ffa726; margin-top: 6px; }
+        .trace-note { color: #aaa; font-size: 13px; margin: 8px 0 16px; line-height: 1.5; }
+
         .arrow-icon {
             font-size: 20px;
             color: #76b900;
@@ -545,6 +554,7 @@
                 <svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z" fill="currentColor"/></svg>
                 Trace
             </button>
+            <button type="button" class="btn-clear" id="compareBtn" onclick="tracePath(true)">Compare both directions</button>
             <button type="button" class="btn-clear" onclick="clearResults()">Clear</button>
         </div>
     </div>
@@ -787,7 +797,14 @@
                 if (!response.ok) throw new Error(`HTTP ${response.status}`);
                 const data = await response.json();
                 allKnownVrfs = normalizeVrfList(data.vrfs);
-                syncDstVrf();
+                if (topologyParams()) {
+                    // A late list response may add choices, never reapply the original hash.
+                    const src = document.getElementById('srcVrfSelect');
+                    setVrfOptions(src, allKnownVrfs, src.value, true);
+                    syncDstVrf({ preferredVrf: document.getElementById('dstVrfSelect').value });
+                } else {
+                    syncDstVrf();
+                }
             } catch(e) {}
         }
         
@@ -941,6 +958,7 @@
         document.getElementById('sourceIp').addEventListener('blur', function() {
             if (srcDetectTimeout !== null) clearTimeout(srcDetectTimeout);
             srcDetectTimeout = null;
+            if (topologyParams()?.get('src') === this.value.trim() && document.getElementById('srcVrfSelect').value) return;
             detectSrcVrfs();
         });
         
@@ -957,9 +975,34 @@
             cancelDstVrfDetection();
         });
         
+        // A topology handoff is input only. Never run a trace from the fragment.
+        function topologyParams() {
+            const params = new URLSearchParams((window.location.hash || '').slice(1));
+            return ['src', 'dst', 'srcVrf', 'dstVrf'].some(key => params.has(key)) ? params : null;
+        }
+
+        function prefillTopology(params) {
+            const read = key => (params.get(key) || '').trim();
+            const src = read('src'), dst = read('dst');
+            const srcVrf = read('srcVrf'), dstVrf = read('dstVrf');
+            const validVrf = value => /^[a-zA-Z0-9._-]{0,64}$/.test(value);
+            if ((src && !isValidIpv4(src)) || (dst && !isValidIpv4(dst)) ||
+                !validVrf(srcVrf) || !validVrf(dstVrf)) {
+                setResultsInfo('Invalid topology link. Enter IPv4 addresses and select the VRFs.');
+                return;
+            }
+            document.getElementById('sourceIp').value = src;
+            document.getElementById('destinationIp').value = dst;
+            setVrfOptions(document.getElementById('srcVrfSelect'), allKnownVrfs, srcVrf, true);
+            syncDstVrf({ preferredVrf: dstVrf || srcVrf, preservePrevious: false });
+            setResultsInfo('From Topology 3D · Review the addresses and VRFs before tracing.');
+        }
+
         // Prefill the form from URL query parameters (source_ip, dest_ip,
         // vrf, dst_vrf) and auto-run the trace when both endpoints are given.
         function applyUrlParams() {
+            const handoff = topologyParams();
+            if (handoff) return prefillTopology(handoff);
             const params = new URLSearchParams(window.location.search);
             const sourceIp = (params.get('source_ip') || '').trim();
             const destIp = (params.get('dest_ip') || '').trim();
@@ -984,6 +1027,7 @@
         function setTraceButtonLoading(isLoading) {
             const button = document.getElementById('traceBtn');
             button.disabled = isLoading;
+            document.getElementById('compareBtn').disabled = isLoading;
             button.setAttribute('aria-busy', isLoading ? 'true' : 'false');
             button.innerHTML = isLoading
                 ? `<svg viewBox="0 0 24 24" width="16" height="16" class="spin"><path d="M12 4V2A10 10 0 0 0 2 12h2a8 8 0 0 1 8-8z" fill="currentColor"/></svg> Tracing...`
@@ -1052,7 +1096,95 @@
             }
         }
         
-        async function tracePath() {
+        async function fetchPath(sourceIp, destIp, srcVrf, dstVrf, signal) {
+            const response = await fetch(
+                `/search-api.sh?action=trace-path-ip&source_ip=${encodeURIComponent(sourceIp)}&dest_ip=${encodeURIComponent(destIp)}&vrf=${encodeURIComponent(srcVrf)}&dst_vrf=${encodeURIComponent(dstVrf)}`,
+                { signal }
+            );
+            return parseJsonResponse(response);
+        }
+
+        // Compare groups of possible switches, never individual packet trajectories.
+        function directionResult(reply, src, dst, srcVrf, dstVrf, timedOut) {
+            const data = reply.value || {};
+            const error = reply.status === 'rejected'
+                ? (timedOut && reply.reason?.name === 'AbortError' ? 'Trace timed out.' : reply.reason?.message || 'Request failed.')
+                : data.error;
+            const warnings = dataWarningMessages(data);
+            const quality = data.data_quality;
+            const path = Array.isArray(data.path) ? data.path : [];
+            const groups = [];
+            for (const hop of path) {
+                if (hop?.role === 'endpoint_src' || hop?.role === 'endpoint_dst') continue;
+                const devices = hop?.devices ?? (hop?.role === 'ecmp' ? [] : [hop?.device]);
+                if (!Array.isArray(devices) || !devices.length ||
+                    !devices.every(device => typeof device === 'string' && device.trim())) {
+                    warnings.push('A hop has no device identity.');
+                    continue;
+                }
+                groups.push({ devices: [...new Set(devices)].sort(), vrf: toText(hop.vrf) });
+            }
+            const unavailable = error || (!groups.length && 'No path returned.');
+            if (!unavailable) {
+                if (data.egress_resolved === false || path.some(hop => hop?.role === 'external')) {
+                    warnings.push('The external segment is outside the fabric scan.');
+                }
+                if (data.path_basis !== 'cached-fib-active-lldp-inference' ||
+                    quality?.complete !== true || quality.lldp?.available !== true || !quality.timestamp || !quality.lldp.timestamp) {
+                    warnings.push('Complete, timestamped scan and LLDP evidence is unavailable.');
+                }
+                if (data.source_ip !== src || data.destination !== dst ||
+                    path[0]?.role !== 'endpoint_src' || path[0].device !== src ||
+                    path[path.length - 1]?.role !== 'endpoint_dst' || path[path.length - 1].device !== dst ||
+                    !['source', 'source+destination'].includes(path[1]?.role) ||
+                    !['destination', 'source+destination'].includes(path[path.length - 2]?.role)) {
+                    warnings.push('The scan could not confirm both endpoints.');
+                }
+            }
+            const status = unavailable ? 'Unavailable' : warnings.length ? 'Partial' : 'Inferred';
+            const rows = unavailable ? '' : groups.map(group =>
+                '<li>' + group.devices.map(escapeHtml).join(' · ') +
+                (group.vrf ? '<span class="vrf-badge">' + escapeHtml(group.vrf) + '</span>' : '') + '</li>').join('');
+            const notes = [unavailable, ...warnings].filter(Boolean).map(message =>
+                '<div class="warning">' + escapeHtml(message) + '</div>').join('');
+            const html = '<div>' + escapeHtml(src) + ' (' + escapeHtml(srcVrf || 'auto') + ') → ' +
+                escapeHtml(dst) + ' (' + escapeHtml(dstVrf || 'auto') + ')</div>' +
+                (rows ? '<ol>' + rows + '</ol>' : '') + notes;
+            return { status, groups, html, quality };
+        }
+
+        function renderComparison(replies, src, dst, srcVrf, dstVrf, timedOut) {
+            const a = directionResult(replies[0], src, dst, srcVrf, dstVrf, timedOut);
+            const b = directionResult(replies[1], dst, src, dstVrf, srcVrf, timedOut);
+            let result = 'Insufficient evidence to compare the paths';
+            if (a.status === 'Inferred' && b.status === 'Inferred') {
+                if (a.quality.timestamp !== b.quality.timestamp || a.quality.lldp.timestamp !== b.quality.lldp.timestamp) {
+                    result = 'Different scan times · paths not compared';
+                } else {
+                    const reversed = b.groups.slice().reverse();
+                    const mismatch = a.groups.findIndex((group, i) =>
+                        JSON.stringify(group.devices) !== JSON.stringify(reversed[i]?.devices));
+                    if (mismatch >= 0) {
+                        result = 'Switch groups differ at forward hop ' + (mismatch + 1);
+                    } else if (a.groups.length !== reversed.length) {
+                        result = 'The return path includes more hops';
+                    } else {
+                        result = 'Same switch groups in reverse order';
+                        if (a.groups.some((group, i) => group.vrf !== reversed[i].vrf)) result += ' · VRF labels differ';
+                    }
+                }
+            }
+            setResultsInfo('Two directions · cached fabric scan');
+            document.getElementById('resultsContent').innerHTML = `
+                <strong>${escapeHtml(result)}</strong>
+                <p class="trace-note">Paths are inferred from cached switch routes and LLDP. Each row lists the possible switches at one hop. Host routing and packet delivery remain unverified.</p>
+                <div class="comparison">
+                    <section><h3>Forward · ${a.status}</h3>${a.html}</section>
+                    <section><h3>Return · ${b.status}</h3>${b.html}</section>
+                </div>`;
+        }
+
+        async function tracePath(compare = false) {
             const sourceIp = document.getElementById('sourceIp').value.trim();
             const destIp = document.getElementById('destinationIp').value.trim();
             const srcVrf = document.getElementById('srcVrfSelect').value || '';
@@ -1109,12 +1241,15 @@
             `;
 
             try {
-                const response = await fetch(
-                    `/search-api.sh?action=trace-path-ip&source_ip=${encodeURIComponent(sourceIp)}&dest_ip=${encodeURIComponent(destIp)}&vrf=${encodeURIComponent(srcVrf)}&dst_vrf=${encodeURIComponent(dstVrf)}`,
-                    { signal: controller.signal }
-                );
-                const data = await parseJsonResponse(response);
-
+                const forward = fetchPath(sourceIp, destIp, srcVrf, dstVrf, controller.signal);
+                if (compare) {
+                    const reverse = fetchPath(destIp, sourceIp, dstVrf, srcVrf, controller.signal);
+                    const replies = await Promise.allSettled([forward, reverse]);
+                    if (requestId !== traceRequestId) return;
+                    renderComparison(replies, sourceIp, destIp, srcVrf, dstVrf, didTimeout);
+                    return;
+                }
+                const data = await forward;
                 if (requestId !== traceRequestId || controller.signal.aborted) return;
 
                 if (data.error) {
@@ -1440,6 +1575,7 @@
         document.getElementById('destinationIp').addEventListener('blur', function() {
             if (dstDetectTimeout !== null) clearTimeout(dstDetectTimeout);
             dstDetectTimeout = null;
+            if (topologyParams()?.get('dst') === this.value.trim() && document.getElementById('dstVrfSelect').value) return;
             detectDstVrfs();
         });
 

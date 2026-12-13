@@ -259,7 +259,7 @@ test('networks that share no layer are a dome each, with or without the servers 
         lay.blocks.forEach((a, i) => lay.blocks.forEach((b, j) => {
             if (i < j) assert.ok(Math.hypot(a.cx - b.cx, a.cz - b.cz) >= a.r + b.r, a.label + ' and ' + b.label + ' overlap');
         }));
-        lay.nodes.forEach((n) => { const b = lay.blocks[n.block]; assert.ok(Math.hypot(n.x - b.cx, n.z - b.cz) <= b.r + 1e-9, n.name + ' is outside its dome'); });
+        lay.nodes.filter((n) => !n.shared).forEach((n) => { const b = lay.blocks[n.block]; assert.ok(Math.hypot(n.x - b.cx, n.z - b.cz) <= b.r + 1e-9, n.name + ' is outside its dome'); });
     }
 });
 
@@ -327,16 +327,118 @@ test('a label leaves out the start nearly every device has, never the word that 
     assert.ok(big.nodes.every((n) => n.short === n.name), 'a pod prefix only some devices have is kept');
 });
 
-test('a server hangs in the dome most of its cables go to and its other links run between the domes', () => {
+test('shared compute racks scale to hundreds of servers, while service hosts stay under their switches', () => {
     const { lay } = place(V.example('networks')), gpu = lay.nodes[lay.at.get('dc1-a-nd-gpu1')];
-    assert.equal(gpu.block, domeOf(lay, 'bk 1'));
-    assert.equal(gpu.parent, 'dc1-a-sw-bkl1');
+    assert.equal(lay.nodes.filter((n) => n.shared).length, 960);
+    assert.equal(lay.marks.length, 1);
+    assert.equal(lay.marks[0].count, 960);
+    assert.equal(gpu.parent, '');
+    assert.deepEqual(gpu.planes, ['bk 1', 'bk 2']);
+    assert.ok(lay.nodes[lay.at.get('dc1-a-nd-svc1')].parent);
     const mine = lay.edges.filter((e) => e.a === lay.at.get(gpu.name) || e.b === lay.at.get(gpu.name));
     assert.equal(mine.length, 12);
-    assert.equal(mine.filter((e) => e.far).length, 8);
+    assert.equal(mine.filter((e) => e.far).length, 4);   // frontend and management
     assert.ok(mine.every((e) => e.access));
     // Links between two switches of one dome are never `far`.
-    assert.ok(lay.edges.every((e) => e.far === (lay.nodes[e.a].block !== lay.nodes[e.b].block)));
+    assert.ok(lay.edges.filter((e) => !e.access).every((e) => e.far === (lay.nodes[e.a].block !== lay.nodes[e.b].block)));
+});
+
+// Two planes share the same layer numbers and all GPU hosts. In-band and
+// management run through separate tiers, joined by a pair of borders.
+const dualPlaneLab = () => {
+    const f = fabric();
+    const many = (prefix, n, layer, icon) => Array.from({ length: n }, (_, i) => f.add(prefix + '-' + String(i + 1).padStart(2, '0'), layer, icon));
+    const mesh = (a, b) => a.forEach((x) => b.forEach((y) => f.link(x, y)));
+    const gpus = many('gpu-srv', 16, 25, 'server');
+    for (const plane of ['ew-p1', 'ew-p2']) {
+        const leaves = many(plane + '-leaf', 8, 23);
+        mesh(many(plane + '-spine', 4, 21), leaves);
+        mesh(leaves, gpus);
+    }
+    const ns = many('ns-leaf', 8, 15), spines = many('ns-spine', 4, 14), top = many('ns-sspine', 3, 13);
+    mesh(ns, spines); mesh(spines, top);
+    gpus.forEach((gpu, i) => f.link(gpu, ns[Math.floor(i / 4)]));
+    mesh(ns.slice(4, 6), many('cpu-srv', 6, 17, 'host'));
+    mesh(ns.slice(6), many('storage', 4, 17, 'host'));
+    const borders = many('border', 2, 12, 'router'), oob = many('oobm-spine', 2, 2), fw = f.add('external-fw-01', 11, 'firewall');
+    mesh(borders, top); mesh(borders, oob);
+    f.link(borders[0], borders[1]); f.link(borders[0], borders[1]);
+    mesh([fw], borders); f.link(fw, ns[0]);
+    mesh(oob, many('oobm-leaf', 8, 1)); mesh(oob, many('oobm-tor', 4, 3));
+    return f.data();
+};
+
+test('two compute planes keep independent domes and a centered GPU bank even at identical tiers', () => {
+    const data = dualPlaneLab(), { model, lay } = place(data);
+    const facets = V.facets(model);
+    assert.deepEqual(facets.planes, ['EW-P1', 'EW-P2']);
+    assert.deepEqual(facets.rails, ['1', '2', '3', '4', '5', '6', '7', '8']);
+    assert.equal(facets.planeOf.size, 24);
+    assert.equal(facets.railOf.size, 16);
+    assert.equal(facets.railOf.get('ew-p2-leaf-08'), '8');
+    assert.ok(!facets.railOf.has('ew-p1-spine-01'));
+    assert.equal(lay.nodes.length, 82);
+    assert.deepEqual(lay.blocks.map((b) => b.label), ['oobm', 'ns', 'EW-P1', 'EW-P2']);
+    assert.deepEqual(lay.blocks.map((b) => b.plane).filter(Boolean), facets.planes);
+    assert.equal(lay.edges.length, 438);
+    assert.equal(lay.edges.reduce((sum, e) => sum + e.cables, 0), 439);
+    assert.equal(lay.edges.filter((e) => e.cables === 2).length, 1);
+    const bare = place(data, { showEndpoints: false }).lay;
+    assert.equal(bare.nodes.length, 55);  // the firewall icon is an endpoint
+    assert.equal(bare.edges.reduce((sum, e) => sum + e.cables, 0), 144);
+    const reversed = place({ nodes: data.nodes.slice().reverse(), links: data.links.slice().reverse() }).lay;
+    assert.equal(bare.marks.length, 0);
+    for (const [name, plane] of facets.planeOf) {
+        const n = lay.nodes[lay.at.get(name)];
+        assert.equal(lay.blocks[n.block].label, plane);
+        assert.ok(far(n, bare.nodes[bare.at.get(name)]) < 1e-9);
+        assert.equal(model.nodes.get(name).block, '', 'the shared v2 model was not edited');
+    }
+    lay.nodes.forEach((n) => assert.ok(far(n, reversed.nodes[reversed.at.get(n.name)]) < 1e-9, n.name));
+    const shared = lay.nodes.filter((n) => n.shared);
+    assert.equal(shared.length, 16);
+    assert.ok(shared.every((n) => n.name.startsWith('gpu-srv-') && !n.parent));
+    assert.equal(lay.marks.length, 1);
+    const [a, b] = facets.planes.map((label) => lay.blocks[domeOf(lay, label)]);
+    assert.ok(Math.abs(a.cx - b.cx) > a.r + b.r);
+    assert.equal(lay.marks[0].count, 16);
+    assert.equal(lay.marks[0].x, (a.cx + b.cx) / 2);
+    assert.equal(lay.marks[0].z, (a.cz + b.cz) / 2);
+    assert.deepEqual(Array.from(new Set(shared.map((n) => n.line))), [0, 1]);
+    assert.ok(shared.every((n) => Math.sin(n.a) < -0.99));
+    assert.ok(shared[0].z - shared[8].z > shared[0].dep);
+    assert.equal((shared[0].z + shared[8].z) / 2, lay.marks[0].z);
+    for (const line of [0, 1]) {
+        const row = shared.filter((n) => n.line === line);
+        assert.equal(row.length, 8);
+        assert.equal(new Set(row.map((n) => n.y)).size, 1);
+        assert.ok(Math.abs(row[0].x + row[7].x - a.cx - b.cx) < 1e-9);
+    }
+    const gpu = lay.at.get('gpu-srv-01'), cables = lay.edges.filter((e) => e.a === gpu || e.b === gpu);
+    assert.equal(cables.length, 17);
+    assert.equal(cables.filter((e) => e.far).length, 1);
+    assert.equal(V.paths(model, lay, lay.at.get('ew-p1-leaf-01'), lay.at.get('ew-p2-leaf-01')), null);
+    assert.ok(nearest(lay.nodes).any >= V.GEO.host.dy - 1e-9);
+});
+
+test('configured planes and rail IDs take precedence over names and never relabel ordinary pods', () => {
+    const data = dualPlaneLab();
+    data.nodes.forEach((n) => {
+        if (n.name.startsWith('ew-p1-')) n.group = 'Compute/Plane B';
+        if (n.name.startsWith('ew-p2-')) n.group = 'Plane A';
+        if (n.name === 'ew-p2-leaf-08') n.group = 'Plane A/Rail 7';
+    });
+    const { model, lay } = place(data), f = V.facets(model);
+    assert.deepEqual(f.planes, ['Compute/Plane B', 'Plane A']);
+    assert.equal(f.planeOf.get('ew-p1-leaf-01'), 'Compute/Plane B');
+    assert.equal(f.railOf.get('ew-p2-leaf-08'), '7');
+    assert.deepEqual(lay.nodes[lay.at.get('gpu-srv-01')].planes, f.planes);
+    assert.deepEqual(V.facets(L.buildModel(V.example('big'))).planes, []);
+    const vr = L.buildModel({ nodes: ['ew-p0-leaf-su001-r2', 'ew-p0-leaf-su002-r2', 'ew-p7-leaf-su001-r3', 'ew-p0-spine-001'].map((name) => ({ name, icon: 'switch' })) });
+    const multi = V.facets(vr);
+    assert.deepEqual(multi.planes, ['EW-P0', 'EW-P7']);
+    assert.deepEqual(multi.rails, ['2', '3']);
+    assert.equal(multi.railOf.size, 3);
 });
 
 test('the tour stops at problems, worst first, once per device, and not at endpoints that are merely silent', () => {
@@ -352,6 +454,11 @@ test('the tour stops at problems, worst first, once per device, and not at endpo
         ['edge', 'dc1-a-sw-mgl72', 'nolldp', 1],           // silence between two switches
     ]);
     assert.equal(stops[0].unreachable, true);
+    model.nodes.get('dc1-a-nd-gpu518').unreachable = true;
+    const onlyLinks = V.stops(model, lay, false);
+    assert.ok(onlyLinks.every((s) => !s.unreachable));
+    assert.deepEqual(onlyLinks.map(name), stops.slice(1).map(name));
+    assert.ok(V.stops(model, lay).find((s) => name(s) === 'dc1-a-nd-gpu518').unreachable);
     // 32 servers whose management port never speaks LLDP: drawn in their colour, no problem.
     const silent = lay.edges.filter((e) => e.state === 'nolldp' && e.access);
     assert.equal(silent.length, 32);

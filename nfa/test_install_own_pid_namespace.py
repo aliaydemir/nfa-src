@@ -216,6 +216,70 @@ class OwnNamespacePkillTests(unittest.TestCase):
 
 
 class InstallerCallSiteTests(unittest.TestCase):
+    def test_native_update_preserves_fallback_markers_and_retry_counts(self):
+        fixture = Fixture(self)
+        old, new = fixture.root / "old", fixture.root / "new"
+        old.mkdir()
+        new.mkdir()
+        for kind in ("monitor", "configs", "transceiver"):
+            (old / f".last_{kind}_trigger_check").write_text("1234.5\n")
+            if kind != "transceiver":
+                (old / f".last_{kind}_trigger_check.retry").write_text("1234.6 2\n")
+        result = fixture.run("NFA_TEST_NO_SUDO=true; restore_update_trigger_marks old new")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for path in old.iterdir():
+            self.assertEqual((new / path.name).read_text(), path.read_text())
+
+    def test_inventory_and_setup_drained_on_host_only(self):
+        fixture = Fixture(self)
+        fixture.link(4101, HOST_NAMESPACE)
+        fixture.link(4102, CONTAINER_NAMESPACE)
+        result = fixture.run(f'namespace_link "$$" "{HOST_NAMESPACE}"\n' + r"""
+            INSTALL_MODE=update
+            WEB_ROOT=/var/www/html
+            NFA_UPDATE_LOCK_TIMEOUT=60
+            systemctl() { return 1; }
+            ps() {
+                if [[ "$2" == "$PID" ]]; then echo "/bin/bash $WEB_ROOT/$WRITER"; else echo 1; fi
+            }
+            pgrep() { if [[ "${!#}" == "$WEB_ROOT/$WRITER" ]]; then echo "$PID"; fi; }
+            sleep() { echo "WAIT=$PID/$WRITER"; PID=""; }
+            for WRITER in setup-api.sh inventory-api.sh; do
+                for PID in 4101 4102; do quiesce_update_web; done
+            done
+        """)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(values(result, "WAIT"), ["4101/setup-api.sh", "4101/inventory-api.sh"])
+
+    def test_an_approved_inventory_change_cancels_the_swap_before_it_can_be_lost(self):
+        fixture = Fixture(self)
+        result = fixture.run(r"""
+            NFA_TEST_NO_SUDO=true
+            NFA_INSTALL_DIR=live
+            _preserved_dir=kept
+            mkdir live kept
+            echo 'devices: {}' > live/devices.yaml
+            cp live/devices.yaml kept/
+            verify_update_inventory
+            echo 'devices: {192.0.2.1: leaf01}' > live/devices.yaml
+            if verify_update_inventory; then exit 2; fi
+            grep -q leaf01 live/devices.yaml
+        """)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("devices.yaml changed", result.stderr)
+        start = INSTALL.index("    quiesce_update_web || exit 1")
+        preserve = INSTALL.index('sudo cp -a "$NFA_INSTALL_DIR/devices.yaml"', start)
+        check = INSTALL.index("    verify_update_inventory || exit 1", preserve)
+        swap = INSTALL.index("    prepare_update_rollback || {", check)
+        self.assertGreater(INSTALL.rindex("acquire_update_config_lock", start, check),
+                           INSTALL.rindex("release_update_config_lock", start, check))
+        self.assertNotIn("release_update_config_lock", INSTALL[check:swap])
+        copy = INSTALL.index('sudo cp -r nfa/* "$NFA_INSTALL_DIR/"', swap)
+        restore = INSTALL.index('sudo cp "$_preserved_dir/devices.yaml"', copy)
+        self.assertGreater(INSTALL.rindex("acquire_update_config_lock", swap, copy),
+                           INSTALL.rindex("release_update_config_lock", swap, copy))
+        self.assertNotIn("release_update_config_lock", INSTALL[copy:restore])
+
     def update_stop_block(self) -> str:
         start = INSTALL.index("    _UPDATE_PROCESSES_STOPPED=false\n")
         closing = '        echo "  Processes stopped"\n    fi\n'

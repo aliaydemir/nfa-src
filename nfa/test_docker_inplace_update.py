@@ -453,11 +453,15 @@ class BootTest(Container):
     def test_completed_requests_of_an_older_daemon_survive_update_and_rollback(self):
         marks = [self.put(f'home/nfa/nfa/.last_{name}_trigger_check', '1796540000.555\n')
                  for name in ('monitor', 'configs', 'transceiver')]
+        retries = [self.put(f'home/nfa/nfa/.last_{name}_trigger_check.retry', '1796540000.556 2\n')
+                   for name in ('monitor', 'configs')]
         for operation in ('update', 'rollback'):
             with self.subTest(operation=operation):
                 self.assertEqual(self.boot().returncode, 10)
                 for mark in marks:
                     self.assertEqual(mark.read_text(), '1796540000.555\n')
+                for retry in retries:
+                    self.assertEqual(retry.read_text(), '1796540000.556 2\n')
 
     def test_a_pipe_left_by_a_process_does_not_stop_the_update(self):
         os.mkfifo(self.root / 'home/nfa/nfa/console.pipe')
@@ -785,6 +789,60 @@ class CutShortTest(Container):
                       self.log.read_text())
         # From here on a release can be prepared again.
         self.assertEqual(self.stage().returncode, 0)
+
+    def test_an_interrupted_rollback_cannot_be_acknowledged_as_a_working_release(self):
+        self.assertEqual(self.stage().returncode, 0)
+        self.assertEqual(self.boot().returncode, self.program.REEXEC)
+        copy = self.program.copy_entry
+
+        def interrupted(source, dest):
+            if dest == self.deployment.live('usr/local/bin/nfa'):
+                raise SystemExit(137)
+            copy(source, dest)
+
+        with mock.patch.object(self.program, 'copy_entry', interrupted), self.assertRaises(SystemExit):
+            self.program.boot(self.deployment)
+        self.assertEqual(self.version(), self.RUNNING)
+        self.assertIn('# new nfa', (self.root / 'usr/local/bin/nfa').read_text())
+        self.assertIn('"state": "applying"', (self.state / 'state.json').read_text())
+        self.assertEqual(self.deployment.state()['state'], 'restoring')
+        self.assertEqual(self.tool('started').returncode, 0)
+        self.assertTrue((self.state / 'tool.py').exists())
+        self.assertTrue((self.state / 'previous/complete').exists())
+        self.assertNotIn('__NFA_DONE__:0', self.log.read_text())
+        self.assertEqual(self.boot().returncode, self.program.REEXEC)
+        self.assertEqual(self.version(), self.RUNNING)
+        self.assertIn('# old nfa', (self.root / 'usr/local/bin/nfa').read_text())
+        self.assertEqual(self.read_state()['state'], 'failed')
+        self.assertEqual(self.log.read_text().count('__NFA_DONE__:1'), 1)
+
+    def test_web_acknowledgement_checks_the_version_and_prepared_marker(self):
+        self.assertEqual(self.stage().returncode, 0)
+        self.assertEqual(self.boot().returncode, self.program.REEXEC)
+        self.put('var/www/html/VERSION', self.RUNNING)
+        self.assertNotEqual(self.tool('started').returncode, 0)
+        self.put('var/www/html/VERSION', self.RELEASE)
+        (self.state / 'pending/complete').unlink()
+        self.assertNotEqual(self.tool('started').returncode, 0)
+        self.assertTrue((self.state / 'previous/complete').exists())
+        self.assertEqual(self.boot().returncode, self.program.REEXEC)
+        self.assertEqual(listing(self.root), self.before)
+
+    def test_a_restore_error_stops_the_entrypoint_until_the_files_are_back(self):
+        self.assertEqual(self.stage().returncode, 0)
+        self.assertEqual(self.boot().returncode, self.program.REEXEC)
+        blocked = self.root / 'usr/local/bin/nfa'
+        blocked.unlink()
+        blocked.mkdir()
+        for _ in range(2):
+            self.assertEqual(self.boot().returncode, 1)
+            self.assertEqual(self.read_state()['state'], 'applying')
+            self.assertEqual(self.deployment.state()['state'], 'restoring')
+            self.assertTrue((self.state / 'previous/complete').exists())
+        blocked.rmdir()
+        self.assertEqual(self.boot().returncode, self.program.REEXEC)
+        self.assertEqual(listing(self.root), self.before)
+        self.assertEqual(self.log.read_text().count('__NFA_DONE__:1'), 1)
 
     def test_a_release_that_did_not_start_and_cannot_be_taken_out_is_tried_again(self):
         self.assertEqual(self.stage().returncode, 0)

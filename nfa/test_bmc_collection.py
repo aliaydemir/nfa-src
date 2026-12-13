@@ -215,13 +215,14 @@ class BmcDeploymentTests(unittest.TestCase):
 
     def test_native_update_drains_bmc_writer_before_preserving_configuration(self):
         source = (ROOT / "install.sh").read_text()
-        quiesce = "quiesce_update_web() {" + source.split("quiesce_update_web() {", 1)[1].split("\nsnapshot_update_file()", 1)[0]
+        quiesce = source[source.index("own_namespace_pgrep() {"):source.index("\nsnapshot_update_file()")]
         with tempfile.TemporaryDirectory() as temporary:
             # Simulate one in-flight CGI: the first wait drains it.  An
             # installer that forgets BMC would return without ever waiting.
             script = r'''
 INSTALL_MODE=update
 WEB_ROOT=/web
+NFA_PROC_ROOT="$BMC_TEST_DRAIN/proc"
 NFA_UPDATE_LOCK_TIMEOUT=2
 touch "$BMC_TEST_DRAIN/active"
 systemctl() { return 1; }

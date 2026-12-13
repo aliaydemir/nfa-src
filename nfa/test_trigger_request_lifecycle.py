@@ -231,6 +231,37 @@ class TriggerRequestLifecycleTests(unittest.TestCase):
         self.daemon(iterations=2)
         self.assertFalse(self.calls.exists())
 
+    def test_a_fallback_mark_wins_over_a_stale_primary_even_after_restart(self):
+        requests = {"monitor": BGP_REQUEST, "configs": CONFIG_REQUEST, "transceiver": TRANSCEIVER_REQUEST}
+        for kind, token in requests.items():
+            self.request(f".{kind}_web_trigger", token)
+            self.request(f".last_{kind}_trigger_check", OTHER_REQUEST)
+            (self.install / f".last_{kind}_trigger_check").write_text(token + "\n")
+        self.daemon(iterations=2)
+        self.assertFalse(self.calls.exists())
+        fresh = "1796540000.999999999.4242.7246.1"
+        self.request(".monitor_web_trigger", fresh)
+        self.daemon(iterations=2)
+        self.assertEqual(self.ran("monitor.sh"), 1)
+        self.assertEqual(self.mark(".last_monitor_trigger_check"), fresh)
+
+    def test_success_is_not_retried_when_both_marks_cannot_be_written(self):
+        # Fail the rename even when the suite runs as root.
+        shim = self.install.parent / "bin/mv"
+        shim.write_text('''#!/bin/sh
+case "$3" in
+    */.last_*_trigger_check) exit 1 ;;
+esac
+exec /bin/mv "$@"
+''')
+        shim.chmod(0o755)
+        self.request(".monitor_web_trigger", BGP_REQUEST)
+        self.request(".configs_web_trigger", CONFIG_REQUEST)
+        errors = self.daemon(iterations=3, NFA_TRIGGER_LOOP_SLEEP_SECONDS="0.6")
+        self.assertEqual(errors.count("completed but its mark could not be saved"), 2, errors)
+        self.assertEqual(self.ran("monitor.sh"), 1)
+        self.assertEqual(self.ran("get-configs.sh"), 1)
+
     # -- giving up ---------------------------------------------------------
 
     def test_an_analysis_that_keeps_failing_is_given_up_after_three_tries(self):
@@ -262,6 +293,41 @@ class TriggerRequestLifecycleTests(unittest.TestCase):
         errors = self.daemon(iterations=3, NFA_TRIGGER_MAX_ATTEMPTS="1")
         self.assertEqual(self.ran("monitor.sh"), 1, errors)
         self.assertIn("monitor refresh failed 1 times; the request is given up", errors)
+
+    def test_restart_does_not_reset_the_failed_attempt_budget_for_either_job(self):
+        self.request(".monitor_web_trigger", BGP_REQUEST)
+        self.request(".configs_web_trigger", CONFIG_REQUEST)
+        self.fails("monitor.sh")
+        self.fails("get-configs.sh")
+        for _ in range(5):
+            self.daemon(iterations=1)
+        self.assertEqual(self.ran("monitor.sh"), 3)
+        self.assertEqual(self.ran("get-configs.sh"), 3)
+        self.assertEqual(self.mark(".last_monitor_trigger_check"), BGP_REQUEST)
+        self.assertEqual(self.mark(".last_configs_trigger_check"), CONFIG_REQUEST)
+        self.assertFalse(list(self.triggers.glob("*.retry")))
+
+    def test_retries_match_the_token_and_keep_the_highest_valid_count(self):
+        self.request(".monitor_web_trigger", BGP_REQUEST)
+        self.request(".configs_web_trigger", CONFIG_REQUEST)
+        self.request(".last_monitor_trigger_check.retry", f"{BGP_REQUEST} 1")
+        (self.install / ".last_monitor_trigger_check.retry").write_text(f"{BGP_REQUEST} 2\n")
+        self.request(".last_configs_trigger_check.retry", f"{OTHER_REQUEST} 2")
+        (self.install / ".last_configs_trigger_check.retry").write_text(f"{CONFIG_REQUEST} 2+1\n")
+        self.fails("monitor.sh")
+        self.fails("get-configs.sh")
+        self.daemon()
+        self.assertEqual(self.mark(".last_monitor_trigger_check"), BGP_REQUEST)
+        self.assertEqual(self.mark(".last_configs_trigger_check.retry"), f"{CONFIG_REQUEST} 1")
+        self.assertFalse((self.install / ".last_monitor_trigger_check.retry").exists())
+        self.fails("get-configs.sh", status=75)
+        self.daemon()
+        self.assertEqual(self.mark(".last_configs_trigger_check.retry"), f"{CONFIG_REQUEST} 1")
+        self.fails("get-configs.sh", status=0)
+        self.daemon()
+        self.assertEqual(self.mark(".last_configs_trigger_check"), CONFIG_REQUEST)
+        self.assertFalse((self.install / ".last_configs_trigger_check.retry").exists())
+        self.assertIsNone(self.mark(".last_configs_trigger_check.retry"))
 
     def test_a_request_that_fails_once_and_then_works_is_handled(self):
         self.request(".monitor_web_trigger", BGP_REQUEST)

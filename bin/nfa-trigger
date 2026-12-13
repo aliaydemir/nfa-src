@@ -264,18 +264,48 @@ read_trigger_timestamp() {
 # collection and an analysis nobody had asked for. A mark an older version
 # left in $NFA_DIR is still read.
 read_handled_request() {
-    local marker="$1" legacy_marker="${2:-}" value
+    local marker="$1" legacy_marker="${2:-}" request="${3:-}" value fallback
     value=$(read_trigger_timestamp "$marker")
-    if [[ "$value" == "0" && -n "$legacy_marker" ]]; then
-        value=$(read_trigger_timestamp "$legacy_marker")
+    # A fallback write can leave an older, nonempty primary marker.
+    # Compare identities, never assume that the higher number is newer.
+    if [[ "$value" != "$request" && -n "$legacy_marker" ]]; then
+        fallback=$(read_trigger_timestamp "$legacy_marker")
+        if [[ "$value" == "0" || "$fallback" == "$request" ]]; then
+            value="$fallback"
+        fi
     fi
     printf '%s\n' "$value"
 }
 
 write_handled_request() {
     local marker="$1" legacy_marker="${2:-}" value="$3"
-    write_trigger_timestamp "$marker" "$value" && return 0
-    [[ -n "$legacy_marker" ]] && write_trigger_timestamp "$legacy_marker" "$value"
+    if ! write_trigger_timestamp "$marker" "$value"; then
+        [[ -n "$legacy_marker" ]] && write_trigger_timestamp "$legacy_marker" "$value" || return 1
+    fi
+    # Only discard a retry record once the final mark is durable.
+    [[ ! -f "$marker.retry" ]] || rm -f -- "$marker.retry" || true
+    [[ -z "$legacy_marker" || ! -f "$legacy_marker.retry" ]] || rm -f -- "$legacy_marker.retry" || true
+    return 0
+}
+
+# One record per collector. Only failures for this exact click count and a
+# stale primary must not mask a later failure written to the fallback.
+read_request_attempts() {
+    local marker request="$3" token count extra attempts=0
+    for marker in "$1" "$2"; do
+        [[ -n "$marker" && -f "$marker.retry" ]] || continue
+        IFS=' ' read -r token count extra < "$marker.retry" || continue
+        [[ "$token" == "$request" && -z "$extra" && "$count" =~ ^[1-9][0-9]{0,17}$ ]] || continue
+        if (( count > attempts )); then attempts="$count"; fi
+    done
+    printf '%s\n' "$attempts"
+}
+
+record_request_failure() {
+    local marker="$1" legacy_marker="$2" value="$3 $4"
+    write_trigger_timestamp "$marker.retry" "$value" || \
+        write_trigger_timestamp "$legacy_marker.retry" "$value" || \
+        printf 'nfa-trigger: the failed request attempt count could not be saved\n' >&2
 }
 
 # Only a request already old when the daemon started can be a leftover.
@@ -1191,9 +1221,6 @@ while true; do
     process_assets_jobs || true
 
     # Check Monitor trigger
-    MONITOR_LAST_CHECK=$(read_handled_request \
-        "$MONITOR_LAST_CHECK_FILE" "$MONITOR_LEGACY_LAST_CHECK_FILE")
-
     if [ -f "$MONITOR_TRIGGER_FILE" ]; then
         if read_monitor_trigger_request "$MONITOR_TRIGGER_FILE"; then
             MONITOR_TRIGGER_TIME=$MONITOR_REQUEST_TOKEN
@@ -1202,7 +1229,9 @@ while true; do
             MONITOR_TRIGGER_TIME=0
             MONITOR_TRIGGER_SCOPE=all
         fi
-        
+        MONITOR_LAST_CHECK=$(read_handled_request \
+            "$MONITOR_LAST_CHECK_FILE" "$MONITOR_LEGACY_LAST_CHECK_FILE" "$MONITOR_TRIGGER_TIME")
+
         if [[ "$MONITOR_TRIGGER_TIME" != "0" && "$MONITOR_TRIGGER_TIME" != "$MONITOR_LAST_CHECK" &&
               "$MONITOR_TRIGGER_TIME" != "$MONITOR_CLOSED_TRIGGER_TIME" ]]; then
             if [ "$MONITOR_PENDING_TRIGGER_TIME" != "$MONITOR_TRIGGER_TIME" ]; then
@@ -1210,9 +1239,15 @@ while true; do
                 MONITOR_PENDING_SCOPE="$MONITOR_TRIGGER_SCOPE"
                 MONITOR_NEXT_RETRY_AT=0
                 MONITOR_RETRY_DELAY="$TRIGGER_RETRY_BASE_SECONDS"
-                MONITOR_ATTEMPTS=0
-                if request_was_handled_before "$MONITOR_TRIGGER_FILE" "$MONITOR_LAST_CHECK"; then
-                    printf 'nfa-trigger: an old monitor request with no handled mark is not run again\n' >&2
+                MONITOR_ATTEMPTS=$(read_request_attempts \
+                    "$MONITOR_LAST_CHECK_FILE" "$MONITOR_LEGACY_LAST_CHECK_FILE" "$MONITOR_TRIGGER_TIME")
+                if (( MONITOR_ATTEMPTS >= TRIGGER_MAX_ATTEMPTS )) || \
+                   { (( MONITOR_ATTEMPTS == 0 )) && request_was_handled_before "$MONITOR_TRIGGER_FILE" "$MONITOR_LAST_CHECK"; }; then
+                    if (( MONITOR_ATTEMPTS )); then
+                        printf 'nfa-trigger: monitor request already reached the retry limit\n' >&2
+                    else
+                        printf 'nfa-trigger: an old monitor request with no handled mark is not run again\n' >&2
+                    fi
                     write_handled_request "$MONITOR_LAST_CHECK_FILE" \
                         "$MONITOR_LEGACY_LAST_CHECK_FILE" "$MONITOR_TRIGGER_TIME" || true
                     MONITOR_CLOSED_TRIGGER_TIME="$MONITOR_TRIGGER_TIME"
@@ -1229,9 +1264,11 @@ while true; do
                 run_under_monitor_lock refresh_monitor \
                     "$MONITOR_PENDING_TRIGGER_TIME" "$MONITOR_PENDING_SCOPE"
                 MONITOR_STATUS=$?
-                if (( MONITOR_STATUS == 0 )) && \
-                   write_handled_request "$MONITOR_LAST_CHECK_FILE" \
-                       "$MONITOR_LEGACY_LAST_CHECK_FILE" "$MONITOR_TRIGGER_TIME"; then
+                if (( MONITOR_STATUS == 0 )); then
+                    MONITOR_CLOSED_TRIGGER_TIME="$MONITOR_TRIGGER_TIME"
+                    write_handled_request "$MONITOR_LAST_CHECK_FILE" \
+                        "$MONITOR_LEGACY_LAST_CHECK_FILE" "$MONITOR_TRIGGER_TIME" || \
+                        printf 'nfa-trigger: monitor completed but its mark could not be saved\n' >&2
                     MONITOR_PENDING_TRIGGER_TIME=0
                     MONITOR_PENDING_SCOPE=all
                     MONITOR_NEXT_RETRY_AT=0
@@ -1240,7 +1277,11 @@ while true; do
                 else
                     # 75: another analysis holds the monitor lock. Nothing was
                     # tried, so it does not count against the request.
-                    (( MONITOR_STATUS == 75 )) || MONITOR_ATTEMPTS=$((MONITOR_ATTEMPTS + 1))
+                    if (( MONITOR_STATUS != 75 )); then
+                        MONITOR_ATTEMPTS=$((MONITOR_ATTEMPTS + 1))
+                        record_request_failure "$MONITOR_LAST_CHECK_FILE" "$MONITOR_LEGACY_LAST_CHECK_FILE" \
+                            "$MONITOR_TRIGGER_TIME" "$MONITOR_ATTEMPTS"
+                    fi
                     if (( MONITOR_ATTEMPTS >= TRIGGER_MAX_ATTEMPTS )); then
                         printf 'nfa-trigger: monitor refresh failed %s times; the request is given up\n' \
                             "$MONITOR_ATTEMPTS" >&2
@@ -1266,11 +1307,10 @@ while true; do
     fi
 
     # Check Config collection trigger
-    CONFIGS_LAST_CHECK=$(read_handled_request \
-        "$CONFIGS_LAST_CHECK_FILE" "$CONFIGS_LEGACY_LAST_CHECK_FILE")
-
     if [ -f "$CONFIGS_TRIGGER_FILE" ]; then
         CONFIGS_TRIGGER_TIME=$(read_trigger_timestamp "$CONFIGS_TRIGGER_FILE")
+        CONFIGS_LAST_CHECK=$(read_handled_request \
+            "$CONFIGS_LAST_CHECK_FILE" "$CONFIGS_LEGACY_LAST_CHECK_FILE" "$CONFIGS_TRIGGER_TIME")
 
         if [[ "$CONFIGS_TRIGGER_TIME" != "0" && "$CONFIGS_TRIGGER_TIME" != "$CONFIGS_LAST_CHECK" &&
               "$CONFIGS_TRIGGER_TIME" != "$CONFIGS_CLOSED_TRIGGER_TIME" ]]; then
@@ -1280,9 +1320,15 @@ while true; do
                 CONFIGS_PENDING_TRIGGER_TIME="$CONFIGS_TRIGGER_TIME"
                 CONFIGS_NEXT_RETRY_AT=0
                 CONFIGS_RETRY_DELAY="$CONFIGS_RETRY_BASE_SECONDS"
-                CONFIGS_ATTEMPTS=0
-                if request_was_handled_before "$CONFIGS_TRIGGER_FILE" "$CONFIGS_LAST_CHECK"; then
-                    printf 'nfa-trigger: an old config request with no handled mark is not run again\n' >&2
+                CONFIGS_ATTEMPTS=$(read_request_attempts \
+                    "$CONFIGS_LAST_CHECK_FILE" "$CONFIGS_LEGACY_LAST_CHECK_FILE" "$CONFIGS_TRIGGER_TIME")
+                if (( CONFIGS_ATTEMPTS >= TRIGGER_MAX_ATTEMPTS )) || \
+                   { (( CONFIGS_ATTEMPTS == 0 )) && request_was_handled_before "$CONFIGS_TRIGGER_FILE" "$CONFIGS_LAST_CHECK"; }; then
+                    if (( CONFIGS_ATTEMPTS )); then
+                        printf 'nfa-trigger: config request already reached the retry limit\n' >&2
+                    else
+                        printf 'nfa-trigger: an old config request with no handled mark is not run again\n' >&2
+                    fi
                     write_handled_request "$CONFIGS_LAST_CHECK_FILE" \
                         "$CONFIGS_LEGACY_LAST_CHECK_FILE" "$CONFIGS_TRIGGER_TIME" || true
                     CONFIGS_CLOSED_TRIGGER_TIME="$CONFIGS_TRIGGER_TIME"
@@ -1300,9 +1346,11 @@ while true; do
                 echo $$ > "$CONFIGS_LOCK_FILE"
                 refresh_configs
                 CONFIGS_STATUS=$?
-                if (( CONFIGS_STATUS == 0 )) && \
-                   write_handled_request "$CONFIGS_LAST_CHECK_FILE" \
-                       "$CONFIGS_LEGACY_LAST_CHECK_FILE" "$CONFIGS_TRIGGER_TIME"; then
+                if (( CONFIGS_STATUS == 0 )); then
+                    CONFIGS_CLOSED_TRIGGER_TIME="$CONFIGS_TRIGGER_TIME"
+                    write_handled_request "$CONFIGS_LAST_CHECK_FILE" \
+                        "$CONFIGS_LEGACY_LAST_CHECK_FILE" "$CONFIGS_TRIGGER_TIME" || \
+                        printf 'nfa-trigger: config collection completed but its mark could not be saved\n' >&2
                     CONFIGS_PENDING_TRIGGER_TIME=0
                     CONFIGS_NEXT_RETRY_AT=0
                     CONFIGS_RETRY_DELAY="$CONFIGS_RETRY_BASE_SECONDS"
@@ -1310,7 +1358,11 @@ while true; do
                 else
                     CONFIGS_DETAIL=$(take_collector_excerpt "$CONFIGS_EXCERPT_FILE")
                     # 75: another collection holds the collector's lock.
-                    (( CONFIGS_STATUS == 75 )) || CONFIGS_ATTEMPTS=$((CONFIGS_ATTEMPTS + 1))
+                    if (( CONFIGS_STATUS != 75 )); then
+                        CONFIGS_ATTEMPTS=$((CONFIGS_ATTEMPTS + 1))
+                        record_request_failure "$CONFIGS_LAST_CHECK_FILE" "$CONFIGS_LEGACY_LAST_CHECK_FILE" \
+                            "$CONFIGS_TRIGGER_TIME" "$CONFIGS_ATTEMPTS"
+                    fi
                     if (( CONFIGS_ATTEMPTS >= TRIGGER_MAX_ATTEMPTS )); then
                         printf 'nfa-trigger: config refresh failed %s times; the request is given up%s\n' \
                             "$CONFIGS_ATTEMPTS" "${CONFIGS_DETAIL:+: $CONFIGS_DETAIL}" >&2
@@ -1336,11 +1388,10 @@ while true; do
     fi
     
     # Check Transceiver firmware trigger (on-demand, out-of-band mlxlink sweep)
-    TRANSCEIVER_LAST_CHECK=$(read_handled_request \
-        "$TRANSCEIVER_LAST_CHECK_FILE" "$TRANSCEIVER_LEGACY_LAST_CHECK_FILE")
-
     if [ -f "$TRANSCEIVER_TRIGGER_FILE" ]; then
         TRANSCEIVER_TRIGGER_TIME=$(read_trigger_timestamp "$TRANSCEIVER_TRIGGER_FILE")
+        TRANSCEIVER_LAST_CHECK=$(read_handled_request \
+            "$TRANSCEIVER_LAST_CHECK_FILE" "$TRANSCEIVER_LEGACY_LAST_CHECK_FILE" "$TRANSCEIVER_TRIGGER_TIME")
 
         if [[ "$TRANSCEIVER_TRIGGER_TIME" != "0" && "$TRANSCEIVER_TRIGGER_TIME" != "$TRANSCEIVER_LAST_CHECK" &&
               "$TRANSCEIVER_TRIGGER_TIME" != "$TRANSCEIVER_CLOSED_TRIGGER_TIME" ]]; then

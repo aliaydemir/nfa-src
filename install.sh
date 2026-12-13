@@ -3290,7 +3290,9 @@ acquire_update_provision_locks() {
 # the same host runs its programs under the same paths; pgrep and pkill here
 # see them, and reach them when the container's service user has this uid.
 # A match is printed only when its /proc/<pid>/ns/pid link equals the
-# installer's own. One whose link differs or cannot be read is left alone.
+# installer's own. One whose link differs or cannot be read is never signalled.
+# When waiting for web writers, also check www-data's namespace as root.
+# If procfs is still unreadable, wait conservatively for that writer.
 # Where the installer has no such link itself (no procfs, no PID namespaces),
 # every match is printed, as plain pgrep does. The installer is never printed.
 # Returns 0 when at least one process was printed.
@@ -3301,7 +3303,14 @@ own_namespace_pgrep() {
     while IFS= read -r pid; do
         [[ "$pid" =~ ^[0-9]+$ && "$pid" != "$$" ]] || continue
         if [[ -n "$own_namespace" ]]; then
-            namespace=$(readlink "$proc_root/$pid/ns/pid" 2>/dev/null) || continue
+            namespace=$(readlink "$proc_root/$pid/ns/pid" 2>/dev/null) || {
+                [[ "${2:-}" == drain ]] || continue
+                if [[ "$proc_root" == /proc ]]; then
+                    namespace=$(root_run readlink "/proc/$pid/ns/pid" 2>/dev/null) || namespace="$own_namespace"
+                else
+                    namespace="$own_namespace"
+                fi
+            }
             [[ "$namespace" == "$own_namespace" ]] || continue
         fi
         printf '%s\n' "$pid"
@@ -3337,7 +3346,7 @@ quiesce_update_web() {
     local wait_seconds="${NFA_UPDATE_LOCK_TIMEOUT:-600}"
     local deadline pid args web_cgi_running ancestor ancestor_pids=" " writer
     local -a state_writers=(
-        setup-api.sh edit-devices.sh edit-topology.sh edit-config.sh
+        setup-api.sh inventory-api.sh edit-devices.sh edit-topology.sh edit-config.sh
         fabric-api.sh provision-api.sh ai-api.sh assets-api.sh bmc-api.sh
     )
     [[ "$INSTALL_MODE" == "update" ]] || return 0
@@ -3382,7 +3391,7 @@ quiesce_update_web() {
                 esac
                 web_cgi_running=true
                 break 2
-            done < <(pgrep -f -- "$WEB_ROOT/$writer" 2>/dev/null || true)
+            done < <(own_namespace_pgrep "$WEB_ROOT/$writer" drain || true)
         done
         [[ "$web_cgi_running" == "false" ]] && return 0
         if ((SECONDS >= deadline)); then
@@ -3391,6 +3400,28 @@ quiesce_update_web() {
             return 1
         fi
         sleep 1
+    done
+}
+
+verify_update_inventory() {
+    # Compare under the host configuration lock before moving the old tree.
+    # An unexpected late save must survive, even if its CGI escaped the drain.
+    if [[ -f "$NFA_INSTALL_DIR/devices.yaml" || -f "$_preserved_dir/devices.yaml" ]] && \
+       ! root_run cmp -s -- "$_preserved_dir/devices.yaml" "$NFA_INSTALL_DIR/devices.yaml"; then
+        echo "[!] devices.yaml changed during update. The original installation was kept. Retry the update." >&2
+        return 1
+    fi
+}
+
+restore_update_trigger_marks() {
+    # nfa-trigger can fall back to the install tree if a token directory is
+    # read-only. Keep the matching completion and retry records together.
+    local old="$1" new="$2" mark
+    for mark in .last_{monitor,configs,transceiver}_trigger_check \
+                .last_{monitor,configs}_trigger_check.retry; do
+        if root_run test -f "$old/$mark" && ! root_run test -L "$old/$mark"; then
+            root_run cp -a -- "$old/$mark" "$new/" || return 1
+        fi
     done
 }
 
@@ -4594,6 +4625,9 @@ nfa_install_exit_handler() {
         fi
     fi
 
+    # Rollback can start nfa-recovery.service, which takes this same lock.
+    release_update_config_lock
+
     # A failed update restores the previous executable/config tree first; its
     # preserved runtime data is then moved back into that restored tree.
     if (( status != 0 )) && \
@@ -4683,7 +4717,6 @@ nfa_install_exit_handler() {
     # Keeping these descriptors open in a long-running child would block every
     # subsequent collection or Provision job indefinitely.
     release_update_provision_locks
-    release_update_config_lock
     release_update_process_lock
     release_install_lifecycle_lock
     if (( status != 0 )) && [[ "${_UPDATE_PROCESSES_STOPPED:-false}" == "true" ]] && \
@@ -5606,10 +5639,15 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     # same-filesystem rename and is much cheaper than copying the runtime tree.
     echo "  Preparing automatic update rollback..."
     assert_nfa_install_tree "$NFA_INSTALL_DIR" || exit 1
+    acquire_update_config_lock || exit 1
+    verify_update_inventory || exit 1
     prepare_update_rollback || {
         echo "[!] Could not prepare automatic rollback; update was not started" >&2
         exit 1
     }
+    # The old inventory is now out of reach. Config validation below reads
+    # /etc/nfa.conf under a shared lock, before the new runtime tree exists.
+    release_update_config_lock
     echo "  Ready for update"
 
     # Save safely parsed config values before /etc/nfa.conf is overwritten.
@@ -6011,6 +6049,11 @@ if sudo test -L "$NFA_UNINSTALL_SUDOERS" || \
 fi
 
 echo "  - Copying nfa to $NFA_INSTALL_DIR"
+if [[ "$INSTALL_MODE" == "update" ]]; then
+    # Keep writers out of the new tree until the saved inventory replaces
+    # the packaged sample. The recovery service runs after lock release.
+    acquire_update_config_lock || exit 1
+fi
 sudo mkdir -p "$NFA_INSTALL_DIR"
 sudo cp -r nfa/* "$NFA_INSTALL_DIR/"
 # The source file is packaged with the application, but no installed workflow
@@ -6024,6 +6067,9 @@ sudo chown -R "$NFA_USER:www-data" "$NFA_INSTALL_DIR"
 # Restore preserved configs (update mode)
 if [[ -n "$_preserved_dir" ]] && [[ -d "$_preserved_dir" ]]; then
     echo "  - Restoring preserved configuration files..."
+    if [[ "$UPDATE_ROLLBACK_HAD_INSTALL" == "true" ]]; then
+        restore_update_trigger_marks "$UPDATE_ROLLBACK_DIR/install" "$NFA_INSTALL_DIR" || exit 1
+    fi
     if [[ -f "$_preserved_dir/devices.yaml" ]]; then
         sudo cp "$_preserved_dir/devices.yaml" "$NFA_INSTALL_DIR/" || {
             echo "[!] Could not restore preserved devices.yaml" >&2
@@ -6061,6 +6107,7 @@ if [[ -n "$_preserved_dir" ]] && [[ -d "$_preserved_dir" ]]; then
         echo "    • cumulus-ztp.sh (ZTP script preserved)"
     fi
 fi
+release_update_config_lock
 
 echo "  - Copying telemetry stack to $NFA_INSTALL_DIR/telemetry"
 sudo cp -r telemetry "$NFA_INSTALL_DIR/telemetry"

@@ -77,6 +77,8 @@ LEGACY_TRIGGER_MARKS = frozenset((
     'home/nfa/nfa/.last_monitor_trigger_check',
     'home/nfa/nfa/.last_configs_trigger_check',
     'home/nfa/nfa/.last_transceiver_trigger_check',
+    'home/nfa/nfa/.last_monitor_trigger_check.retry',
+    'home/nfa/nfa/.last_configs_trigger_check.retry',
 ))
 # Replaced file by file: other programs live in these directories too.
 FILE_DIRS = ('usr/local/bin', 'usr/local/libexec')
@@ -587,6 +589,10 @@ def give_up(deployment, state, reason, changed):
     """End an update without the release. With changed, put the replaced files back."""
     settled, phase = True, 'failed'
     if changed:
+        # A SIGKILL during put_back must not leave the state at 'started'.
+        # On disk 'restoring' is the 'applying' state understood by every
+        # entrypoint, so a failed helper stops the boot before any services.
+        deployment.write_state(dict(state, state='restoring', why=reason, at=int(time.time())))
         try:
             put_back(deployment)
         except Exception as error:  # noqa: BLE001 - whatever it is, it is reported
@@ -649,6 +655,9 @@ def boot(deployment):
         return REEXEC
     if phase == 'restoring':
         # An earlier start could not put the old files back and kept their copy.
+        # Rewrite the legacy spelling before the first destructive operation.
+        deployment.write_state(state)
+        interrupted = 'reason' not in state
         try:
             put_back(deployment)
         except Exception as error:  # noqa: BLE001 - the copy stays for the start after this one
@@ -659,7 +668,8 @@ def boot(deployment):
         state.pop('why', None)
         deployment.write_state(state)
         forget_stages(deployment)
-        deployment.log(state, f'--- NFA {earlier} was put back when the container was started again ---')
+        deployment.log(state, f'--- NFA {earlier} was put back when the container was started again ---',
+                       done=1 if interrupted else None)
         return REEXEC
     return 0
 
@@ -667,7 +677,11 @@ def boot(deployment):
 # ── started ──
 def started(deployment):
     state = deployment.state()
+    running = read_version(deployment.live(RUNNING_VERSION))
     if state.get('state') == 'started':
+        if not running or running != state.get('to') or not os.path.isfile(deployment.pending_complete):
+            raise Refused('The running release does not match the prepared update. '
+                          'Its backup is kept for rollback on the next start.')
         state = dict(state, state='active', at=int(time.time()))
         deployment.write_state(state)
         forget_stages(deployment)
@@ -676,7 +690,6 @@ def started(deployment):
         # An update ended, or a preparation was cut short, before its files were removed.
         # Not while old files wait to be put back: their copy is the only one.
         forget_stages(deployment)
-    running = read_version(deployment.live(RUNNING_VERSION))
     record = deployment.live(DATA_VERSION)
     recorded = read_version(record)
     if running and os.path.isdir(os.path.dirname(record)) \
@@ -728,7 +741,12 @@ def main(argv=None):
                 parser.error('stage needs --source')
             return stage(deployment, arguments.source, arguments.log, arguments.job)
         if arguments.command == 'boot':
-            return boot(deployment)
+            result = boot(deployment)
+            # A caught write error can also leave a mixed tree. The hook
+            # checks the protected state and exits on a nonzero return.
+            if deployment.state().get('state') == 'restoring':
+                return 1
+            return result
         return started(deployment)
     except Refused as refusal:
         say(f'ERROR: {refusal}')

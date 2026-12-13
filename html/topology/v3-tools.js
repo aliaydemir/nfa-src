@@ -72,8 +72,10 @@
         const blocks = lay.blocks.map((block, i) => ({
             ...block, pods: block.pods.filter((p) => pods.has(i + ':' + p.pod)),
         }));
-        return { ...lay, nodes, at, edges, blocks, marks, active, box: nodes.length ? { min, max } : lay.box };
+        return { ...lay, nodes, at, edges, blocks, marks, active, lldp, box: nodes.length ? { min, max } : lay.box };
     }
+
+    const usableCable = (c, verified) => !c.unusable && (verified ? c.state === 'ok' : c.state !== 'missing');
 
     // Only exclude edges in a virtual copy. A switch may fail management
     // polling and still forward traffic, so reachability never prunes a path.
@@ -82,7 +84,7 @@
         const edges = lay.edges.map((e) => {
             const allowed = (v) => (transit !== false || v === i || v === j || !lay.nodes[v].endpoint);
             const connected = e.connected && allowed(e.a) && allowed(e.b) &&
-                (!verified || model.edges.get(e.key).cables.some((c) => c.state === 'ok'));
+                (!verified || model.edges.get(e.key).cables.some((c) => usableCable(c, verified)));
             return { ...e, connected };
         });
         const before = V.paths(model, { nodes: lay.nodes, edges }, i, j);
@@ -178,5 +180,5 @@
         return '/tracepath.html#' + query.toString();
     }
 
-    return { rails, view, trace, hops, flowPlan, flowSteps, routingURL };
+    return { rails, view, usableCable, trace, hops, flowPlan, flowSteps, routingURL };
 });

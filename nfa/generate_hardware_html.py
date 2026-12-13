@@ -22,7 +22,10 @@ from datetime import datetime, timezone
 import analysis_events
 import deploy_events
 import export_artifacts
-from hardware_environment import read_platform_environment
+from hardware_environment import (
+    DEFAULT_METRIC_THRESHOLDS, finite_threshold as _finite_number, metric_thresholds,
+    parse_memory_usage, parse_temperatures, read_platform_environment,
+)
 from hardware_fans import FAN_COHORT_RATIO_THRESHOLDS, grade_fans_relative, read_fan_health
 from collection_freshness import (
     is_current_collection,
@@ -43,9 +46,9 @@ except Exception:
 # values are loaded below, while the extra GOOD/EXCELLENT boundaries retain
 # conservative defaults unless explicitly configured.
 DEFAULT_HARDWARE_THRESHOLDS = {
-    "cpu_temp_c": (60.0, 75.0, 85.0),
-    "asic_temp_c": (70.0, 95.0, 105.0),
-    "memory_percent": (60.0, 80.0, 90.0),
+    "cpu_temp_c": DEFAULT_METRIC_THRESHOLDS["cpu_temp"],
+    "asic_temp_c": DEFAULT_METRIC_THRESHOLDS["asic_temp"],
+    "memory_percent": DEFAULT_METRIC_THRESHOLDS["memory_usage"],
     "load_per_core": (0.7, 1.0, 1.5),
     # Low values are bad for fan speed and PSU efficiency.  These tuples are
     # CRITICAL/WARNING/GOOD boundaries; values above the final boundary are
@@ -53,15 +56,6 @@ DEFAULT_HARDWARE_THRESHOLDS = {
     "fan_rpm": (3000.0, 4000.0, 5000.0),
     "psu_efficiency_percent": (30.0, 80.0, 90.0),
 }
-
-
-def _finite_number(mapping, key, fallback):
-    value = mapping.get(key, fallback) if isinstance(mapping, dict) else fallback
-    try:
-        value = float(value)
-    except (TypeError, ValueError):
-        return float(fallback)
-    return value if value == value and abs(value) != float("inf") else float(fallback)
 
 
 def _validated_load_per_core_thresholds(configured):
@@ -109,17 +103,6 @@ def load_hardware_thresholds():
         print(f"Warning: using default hardware thresholds: {exc}")
         return dict(defaults)
 
-    def high_is_bad(key, warning_key, critical_key, excellent_default):
-        warning = _finite_number(configured, warning_key, defaults[key][1])
-        critical = _finite_number(configured, critical_key, defaults[key][2])
-        excellent = _finite_number(
-            configured,
-            f"{warning_key.removesuffix('_warning')}_excellent",
-            excellent_default,
-        )
-        values = (excellent, warning, critical)
-        return values if 0 <= excellent < warning < critical else defaults[key]
-
     def low_is_bad(key, critical_key, warning_key, excellent_default):
         critical = _finite_number(configured, critical_key, defaults[key][0])
         warning = _finite_number(configured, warning_key, defaults[key][1])
@@ -131,25 +114,13 @@ def load_hardware_thresholds():
         values = (critical, warning, excellent)
         return values if 0 <= critical < warning < excellent else defaults[key]
 
-    cpu_warning = _finite_number(configured, "cpu_temp_warning", 75.0)
-    asic_warning = _finite_number(configured, "asic_temp_warning", 95.0)
-    memory_warning = _finite_number(configured, "memory_usage_warning", 80.0)
     fan_warning = _finite_number(configured, "fan_rpm_warning", 4000.0)
     psu_warning = _finite_number(configured, "psu_efficiency_warning", 80.0)
 
     return {
-        "cpu_temp_c": high_is_bad(
-            "cpu_temp_c", "cpu_temp_warning", "cpu_temp_critical",
-            min(defaults["cpu_temp_c"][0], cpu_warning - 1.0),
-        ),
-        "asic_temp_c": high_is_bad(
-            "asic_temp_c", "asic_temp_warning", "asic_temp_critical",
-            min(70.0, asic_warning - 1.0),
-        ),
-        "memory_percent": high_is_bad(
-            "memory_percent", "memory_usage_warning", "memory_usage_critical",
-            min(defaults["memory_percent"][0], memory_warning - 1.0),
-        ),
+        "cpu_temp_c": metric_thresholds(configured, "cpu_temp"),
+        "asic_temp_c": metric_thresholds(configured, "asic_temp"),
+        "memory_percent": metric_thresholds(configured, "memory_usage"),
         "load_per_core": _validated_load_per_core_thresholds(configured),
         "fan_rpm": low_is_bad(
             "fan_rpm", "fan_rpm_critical", "fan_rpm_warning",
@@ -350,59 +321,16 @@ def parse_temperature_from_hardware_file(device_name):
     than averaging cores and disagreeing with the alert state.
     """
     
-    cpu_temp = None
-    asic_temp = None
-    
     hardware_file = f"monitor-results/hardware-data/{device_name}_hardware.txt"
-    
-    if not os.path.exists(hardware_file):
-        return cpu_temp, asic_temp
-    
     try:
         with open(hardware_file, 'r') as f:
-            content = f.read()
-        
-        asic_temperatures = []
-        for pattern in (
-            r'Ambient ASIC Temp:\s*\+?(-?\d+\.?\d*)[°C]',
-            r'^(?:HW_MGMT_ASIC|THERMAL_ZONE_ASIC|HWMON_ASIC):\s*(-?\d+\.?\d*)',
-            r'^\s*Asic-Temp-Sensor\s+(-?\d+\.?\d*)\s+',
-        ):
-            asic_temperatures.extend(
-                float(value) for value in re.findall(
-                    pattern, content, re.MULTILINE | re.IGNORECASE
-                )
-            )
-        # A sensor that cannot be read reports 0.0, which would otherwise be
-        # graded EXCELLENT. No powered switch component sits at or below 0 C,
-        # so treat those readings as absent rather than as good news.
-        asic_temperatures = [value for value in asic_temperatures if value > 0]
-        if asic_temperatures:
-            asic_temp = max(asic_temperatures)
+            return parse_temperatures(f.read())
+    except FileNotFoundError:
+        pass
+    except (OSError, UnicodeError) as exc:
+        print(f"Warning: Could not parse temperatures for {device_name}: {exc}")
+    return None, None
 
-        # Deliberately do not use generic "temp1": it may be a disk or PSU.
-        cpu_temperatures = []
-        for pattern in (
-            r'CPU ACPI temp:\s*\+?(-?\d+\.?\d*)[°C]',
-            r'Core \d+:\s*\+?(-?\d+\.?\d*)[°C]',
-            r'Package id \d+:\s*\+?(-?\d+\.?\d*)[°C]',
-            r'^HW_MGMT_CPU:\s*(-?\d+\.?\d*)',
-            r'^\s*CPU-Core-Sensor-\d+\s+(-?\d+\.?\d*)\s+',
-            r'^\s*CPU-Package-Sensor\s+(-?\d+\.?\d*)\s+',
-        ):
-            cpu_temperatures.extend(
-                float(value) for value in re.findall(
-                    pattern, content, re.MULTILINE | re.IGNORECASE
-                )
-            )
-        cpu_temperatures = [value for value in cpu_temperatures if value > 0]
-        if cpu_temperatures:
-            cpu_temp = max(cpu_temperatures)
-        
-    except Exception as e:
-        print(f"Warning: Could not parse temperatures for {device_name}: {e}")
-    
-    return cpu_temp, asic_temp
 
 def parse_psu_efficiency_from_hardware_file(device_name):
     """Parse PSU efficiency from raw hardware file"""
@@ -566,26 +494,6 @@ def parse_psu_power_in_out_from_hardware_file(device_name):
     except Exception:
         return None, None
 
-def _parse_size_to_gib(size_str: str) -> float:
-    """Convert a size token like '15Gi', '286Mi' into GiB float."""
-    try:
-        m = re.fullmatch(r'(\d+\.?\d*)([KMGT]i)', size_str)
-        if not m:
-            return 0.0
-        value = float(m.group(1))
-        unit = m.group(2)
-        if unit == 'Ki':
-            return value / (1024 * 1024)
-        if unit == 'Mi':
-            return value / 1024
-        if unit == 'Gi':
-            return value
-        if unit == 'Ti':
-            return value * 1024
-    except Exception:
-        return 0.0
-    return 0.0
-
 def parse_fans_from_hardware_file(device_name):
     """Parse fan RPMs from the raw hardware file and return a dict {name: rpm}.
 
@@ -627,23 +535,9 @@ def parse_resources_from_hardware_file(device_name):
         with open(hardware_file, 'r') as f:
             content = f.read()
 
-        # Memory usage from the "Mem:" row
-        # Example: Mem: 15Gi 3.9Gi 9.9Gi 286Mi 2.1Gi 11Gi
-        mem_line = re.search(r'^Mem:\s+(\S+)\s+(\S+)\s+\S+\s+\S+\s+\S+\s+(\S+)', content, re.MULTILINE)
-        # Newer collections add the exact /proc/meminfo figures; the rounded
-        # "free -h" row above them stays the fallback for older samples.
-        mem_exact = re.search(r'^MEM_KB:\s+(\d+)\s+(\d+)\s*$', content, re.MULTILINE)
-        if mem_exact and int(mem_exact.group(1)) > 0:
-            total_kb, avail_kb = int(mem_exact.group(1)), int(mem_exact.group(2))
-            usage_percent = (1.0 - (avail_kb / total_kb)) * 100.0
-            results['memory_usage'] = max(0.0, min(100.0, usage_percent))
-        elif mem_line:
-            total_s, used_s, avail_s = mem_line.group(1), mem_line.group(2), mem_line.group(3)
-            total_gi = _parse_size_to_gib(total_s)
-            avail_gi = _parse_size_to_gib(avail_s)
-            if total_gi > 0:
-                usage_percent = (1.0 - (avail_gi / total_gi)) * 100.0
-                results['memory_usage'] = max(0.0, min(100.0, usage_percent))
+        usage = parse_memory_usage(content)
+        if usage is not None:
+            results["memory_usage"] = usage
 
         # CPU load 5‑min average from CPU_INFO first line: "1.28 0.68 0.43 ..."
         # Current collections include an explicit source-status marker between

@@ -1349,7 +1349,17 @@ class BGPAnalyzer:
             health == BGPHealth.CRITICAL for health in neighbor_health
         )
         
+        # Session-flap alerts have their own severity. Keep queue/policy
+        # warnings on the same peer and all down peers in the neighbor alert.
+        # Only established peers whose sole issue is flapping are exempt.
+        flap_only_warnings = sum(
+            neighbor.state == BGPState.ESTABLISHED
+            and health == BGPHealth.WARNING
+            and self.established_neighbor_issues(neighbor) == ["session_flaps"]
+            for neighbor, health in zip(neighbors, neighbor_health)
+        )
         self.current_bgp_stats[hostname] = {
+            "flap_only_warnings": flap_only_warnings,
             "neighbors": neighbor_dicts,
             "total_neighbors": len(neighbors),
             "established_neighbors": len([n for n in neighbors if n.state == BGPState.ESTABLISHED]),

@@ -616,6 +616,9 @@ void main() {
             const traffic = $('traffic').checked, normalColors = new Set();
             // The worst link of each device, and the worst that counts as a problem.
             const worst = new Uint8Array(nodes.length), bad = new Uint8Array(nodes.length);
+            if (lldp()) nodes.forEach((n, i) => {
+                if (S.model.nodes.get(n.name).selfLinks.length) worst[i] = bad[i] = STATE_RANK.unexpected;
+            });
             edges.forEach((e) => {
                 const rank = lldp() ? STATE_RANK[e.state] : 0;
                 [e.a, e.b].forEach((i) => { if (rank > worst[i]) worst[i] = rank; if (e.problem && rank > bad[i]) bad[i] = rank; });
@@ -705,7 +708,14 @@ void main() {
                     ns[i] = n.shared || (n.endpoint && /gpu/i.test(n.name)) ? 5 : 3;
                 }
             } else if (S.filter === 'unreachable') S.lay.nodes.forEach((n, i) => { if (offline(n)) ns[i] = 4; });
-            else if (S.filter) edges.forEach((e, i) => { if (S.model.edges.get(e.key).cables.some((c) => c.state === S.filter)) { ls[i] = 4; ns[e.a] = 4; ns[e.b] = 4; } });
+            else if (S.filter) {
+                if (S.filter === 'unexpected') S.lay.nodes.forEach((n, i) => {
+                    if (S.model.nodes.get(n.name).selfLinks.length) ns[i] = 4;
+                });
+                edges.forEach((e, i) => {
+                    if (S.model.edges.get(e.key).cables.some((c) => c.state === S.filter)) { ls[i] = 4; ns[e.a] = 4; ns[e.b] = 4; }
+                });
+            }
             if (hover && hover.type === 'node' && ns[hover.i] !== 3 && ns[hover.i] !== 5) {
                 ns[hover.i] = 2;
                 if (!focus) S.links[hover.i].forEach((e) => { ls[e] = 4; });
@@ -881,34 +891,42 @@ void main() {
         };
         // One illustrated cable per pair. Prefer a normal cable even when a
         // less restrictive trace also permits unexpected or silent neighbours.
-        const flowCable = (cables, verified) => cables.find((c) => c.state === 'ok') ||
-            cables.find((c) => !verified && !c.unusable && c.state !== 'missing');
+        // Compare the model's canonical ends, independent of trace direction.
+        const flowPort = (cable, name) => shown(cable.ends[name]?.port);
+        const flowCable = (cables, verified, a, b) => cables.filter((c) => T.usableCable(c, verified))
+            .sort((x, y) => Number(y.state === 'ok') - Number(x.state === 'ok') ||
+                L.natural(flowPort(x, a), flowPort(y, a)) || L.natural(flowPort(x, b), flowPort(y, b)))[0];
         const makeFlow = (result) => {
             const plan = T.flowPlan(S.lay, S.facets, result);
             if (!plan) return null;
             for (const row of plan.rows) for (const step of row) {
-                const edge = S.lay.edges[step.id];
-                const cable = flowCable(S.model.edges.get(edge.key).cables, S.verified);
-                step.ports = [step.from, step.to].map((i) => shown(cable?.ends[S.lay.nodes[i].name]?.port));
+                const edge = S.model.edges.get(S.lay.edges[step.id].key);
+                const cable = flowCable(edge.cables, S.verified, edge.a, edge.b);
+                step.ports = [step.from, step.to].map((i) => flowPort(cable, S.lay.nodes[i].name));
                 step.color = S.colors.get(step.plane) || [.44, .84, 1];
             }
             return { plan, elapsed: 0, cycle: -1 };
         };
         // Rebuilds remap device and cable indices. Compare the naturally
-        // ordered routes by direction and port, then carry over only the clock.
+        // ordered routes by direction. Keep each selected cable if usable,
+        // even when a newly added parallel cable would sort ahead of it.
         const resumeFlow = (oldView, before, after) => {
-            if (!before?.elapsed || !after) return;
+            if (!before || !after) return;
             const prev = before.plan.rows, next = after.plan.rows;
             if (prev.length !== next.length) return;
             for (let i = 0; i < prev.length; i++) {
                 if (prev[i].length !== next[i].length) return;
                 for (let j = 0; j < prev[i].length; j++) {
                     const a = prev[i][j], b = next[i][j];
-                    if (a.plane !== b.plane || a.ports[0] !== b.ports[0] || a.ports[1] !== b.ports[1] ||
-                        oldView.nodes[a.from].name !== S.lay.nodes[b.from].name ||
-                        oldView.nodes[a.to].name !== S.lay.nodes[b.to].name) return;
+                    const from = S.lay.nodes[b.from].name, to = S.lay.nodes[b.to].name;
+                    if (a.plane !== b.plane || oldView.nodes[a.from].name !== from || oldView.nodes[a.to].name !== to) return;
+                    if (a.ports[0] === b.ports[0] && a.ports[1] === b.ports[1]) continue;
+                    const edge = S.model.edges.get(S.lay.edges[b.id].key);
+                    if (!edge.cables.some((c) => T.usableCable(c, S.verified) &&
+                        flowPort(c, from) === a.ports[0] && flowPort(c, to) === a.ports[1])) return;
                 }
             }
+            next.forEach((row, i) => row.forEach((step, j) => { step.ports = prev[i][j].ports; }));
             after.elapsed = before.elapsed;
         };
         // A hop includes time for the ingress and egress indicators. Count
@@ -1406,7 +1424,7 @@ void main() {
                             for (const { id, from, to } of list) {
                                 const row = el('div', { class: 'trace-row' }, from + ' → ' + to);
                                 S.model.edges.get(S.lay.edges[id].key).cables.forEach((c) => {
-                                    const used = !c.unusable && (S.verified ? c.state === 'ok' : c.state !== 'missing');
+                                    const used = T.usableCable(c, S.verified);
                                     row.appendChild(el('small', null, cableText(c, from, to) + (lldp() ? ' · ' + STATE_LABEL[c.state] : '') + (used ? '' : ' · excluded')));
                                 });
                                 details.appendChild(row);
@@ -1569,11 +1587,19 @@ void main() {
                 const links = deviceLinks(n.name, info.href);
                 if (links.childElementCount) body.appendChild(links);
                 actions({ node: n.name, label: n.name });
-                const list = S.adj.get(n.name), count = list.reduce((sum, item) => sum + item.edge.cables.length, 0);
+                const list = S.adj.get(n.name), count = list.reduce((sum, item) => sum + item.edge.cables.length, info.selfLinks.length);
                 body.appendChild(el('h3', null, num(list.length) + ' neighbours · ' + num(count) + ' cables'));
-                if (list.length) {
+                if (count) {
                     const table = el('table');
                     head(table, ['Neighbour', 'Ports', 'Port', ...(lldp() ? ['LLDP'] : [])]);
+                    info.selfLinks.forEach(([a, b]) => {
+                        const tr = el('tr');
+                        tr.appendChild(el('td', null, 'This device'));
+                        tr.appendChild(el('td', null, a + ' ↔ ' + b));
+                        tr.appendChild(el('td', null, '—'));
+                        if (lldp()) tr.appendChild(el('td', { class: 'st-unexpected' }, STATE_LABEL.unexpected));
+                        table.appendChild(tr);
+                    });
                     list.forEach((item) => cables(table, item.edge, n.name, item.other, true));
                     body.appendChild(table);
                 } else body.appendChild(note('No cables for this device in this view.'));
@@ -1610,6 +1636,8 @@ void main() {
             if (!S.model) return;
             const counts = { ok: 0, missing: 0, nolldp: 0, unexpected: 0, unreachable: 0 };
             S.lay.edges.forEach((e) => S.model.edges.get(e.key).cables.forEach((c) => counts[c.state]++));
+            const local = S.lay.nodes.reduce((sum, n) => sum + S.model.nodes.get(n.name).selfLinks.length, 0);
+            counts.unexpected += local;
             if (reach()) counts.unreachable = S.lay.nodes.filter(offline).length;
             const states = lldp() ? STATES.slice() : [];
             if (reach()) states.push('unreachable');
@@ -1630,7 +1658,7 @@ void main() {
             });
             // A link is a cable here, as in the counts beside it; two devices may share several.
             const switches = S.lay.nodes.filter((n) => !n.endpoint).length, ends = S.lay.nodes.length - switches;
-            const cables = S.lay.edges.reduce((sum, e) => sum + e.cables, 0);
+            const cables = S.lay.edges.reduce((sum, e) => sum + e.cables, local);
             $('status').textContent = [num(switches) + ' switches', ends ? num(ends) + ' endpoints' : '', num(cables) + ' links', S.example].filter(Boolean).join(' · ');
         };
 
@@ -2026,7 +2054,7 @@ void main() {
             get ready() { return !!S.lay; },
             get fabric() { return S.lay ? { switches: S.lay.nodes.filter((n) => !n.endpoint).length, devices: S.lay.nodes.length, links: S.lay.edges.length, example: !!S.example } : null; },
             select: (name, fly) => selectName(name, fly !== false),
-            get stops() { return S.stops.map((stop) => ({ type: stop.type, at: S.lay.nodes[stop.at].name, state: stop.state, links: stop.edges.length, unreachable: stop.unreachable })); },
+            get stops() { return S.stops.map((stop) => ({ type: stop.type, at: S.lay.nodes[stop.at].name, state: stop.state, links: stop.edges.length + (stop.selfCount || 0), unreachable: stop.unreachable })); },
             tour: (step) => { tour(step || 1); return S.stopAt; },
             path: (from, to) => {
                 if (!S.lay || !S.lay.at.has(from) || !S.lay.at.has(to) || from === to) return null;

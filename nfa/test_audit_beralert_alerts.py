@@ -15,8 +15,8 @@
 * The summary called N unplugged breakout sub-ports "N expected modules".
 
 The BER tests drive the real process_ber_data_files and read its report and
-history shard through the real NFAAlerts; nothing is delivered because the
-Slack channel is disabled in the throwaway notifications.yaml.
+history shard through the real NFAAlerts. A fake Slack sender records
+deliveries offline.
 """
 
 from __future__ import annotations
@@ -52,7 +52,8 @@ ISOLATED_ENVIRONMENT = (
 NOTIFICATIONS = """notifications:
   enabled: true
   slack:
-    enabled: false
+    enabled: true
+    webhook: https://example.invalid/mock
 alert_types:
   network_alerts: true
 frequency:
@@ -116,6 +117,7 @@ class AlertSiteTestCase(unittest.TestCase):
             alerts = check_alerts.NFAAlerts(str(self.root))
         self.assertTrue(alerts.config)
         alerts.delivered = []
+        alerts.send_slack_message = lambda *args: True
         send = alerts.send_notification
 
         def record(title, message, severity, device, alert_type=""):
@@ -134,9 +136,11 @@ class AlertSiteTestCase(unittest.TestCase):
             success = process_ber_data.process_ber_data_files(str(data))
         self.assertTrue(success, output.getvalue())
 
-    def summary(self, reports=None, real=()):
+    def summary(self, reports=None, real=(), *, muted=False):
         """Run the real summary; reports not named in ``real`` are stubbed."""
         alerts = self.checker()
+        if muted:
+            alerts.config["notifications"]["slack"]["enabled"] = False
         alerts.run_manifest = {"pipeline_complete": True, "skipped": []}
         read_report = alerts.get_stats_from_html
         stubbed = {
@@ -326,6 +330,13 @@ class SummarySignatureTests(AlertSiteTestCase):
         delivered = self.summary(reports)
         self.assertEqual(len(delivered), 1 if expected else 0, reports)
         return delivered
+
+    def test_muting_does_not_consume_the_summary_signature(self):
+        fault = {"hardware": dict(excellent=0, critical=1)}
+        self.assertEqual(self.summary(fault, muted=True), [])
+        self.assertFalse(list((self.root / "alert-states").glob("network_summary*")))
+        self.assert_resends(True, fault)
+        self.assert_resends(False, fault)
 
     def test_healthy_band_moves_do_not_resend_the_summary(self):
         self.assert_resends(True, {})

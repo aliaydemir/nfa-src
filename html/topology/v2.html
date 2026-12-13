@@ -417,9 +417,10 @@
             });
         };
         const problemCount = (name) => (S.adj.get(name) || []).reduce(
-            (sum, item) => sum + item.edge.cables.filter((c) => c.state !== 'ok').length, 0);
+            (sum, item) => sum + item.edge.cables.filter((c) => c.state !== 'ok').length, S.nodes.get(name).selfLinks.length);
         const worstState = (name) => (S.adj.get(name) || []).reduce(
-            (worst, item) => (STATE_RANK[item.edge.state] > STATE_RANK[worst] ? item.edge.state : worst), 'ok');
+            (worst, item) => (STATE_RANK[item.edge.state] > STATE_RANK[worst] ? item.edge.state : worst),
+            S.nodes.get(name).selfLinks.length ? 'unexpected' : 'ok');
 
         // ---------- layout ----------
         // What the drawing is fitted into: the stage, without the strip at its
@@ -606,9 +607,14 @@
             });
         };
 
-        const renderLegend = () => {
+        const visibleLinkCounts = () => {
             const counts = { ok: 0, missing: 0, nolldp: 0, unexpected: 0 };
             S.edgeEls.forEach((g) => g.__edge.cables.forEach((c) => { counts[c.state]++; }));
+            S.nodeEls.forEach((_, name) => { counts.unexpected += S.nodes.get(name).selfLinks.length; });
+            return counts;
+        };
+        const renderLegend = () => {
+            const counts = visibleLinkCounts();
             const legend = $('legend');
             legend.textContent = '';
             STATES.forEach((state) => {
@@ -621,8 +627,7 @@
                 button.appendChild(el('b', null, String(counts[state])));
                 legend.appendChild(button);
             });
-            let cables = 0;
-            S.edgeEls.forEach((g) => { cables += g.__edge.cables.length; });
+            const cables = Object.values(counts).reduce((sum, n) => sum + n, 0);
             $('status').textContent = S.nodeEls.size + ' devices · ' + cables + ' links'
                 + (S.inferred ? ' · rows from cabling' : '')
                 + (S.data && S.data.timestamp ? ' · updated ' + String(S.data.timestamp).slice(0, 40) : '');
@@ -662,7 +667,9 @@
         // ---------- focus, selection, path trace ----------
         // All shortest paths between two devices over links that are not missing.
         const tracePaths = (src, dst) => {
-            const usable = (edge) => edge.state !== 'missing';
+            if (src === dst || !S.adj.has(src) || !S.adj.has(dst)) return null;
+            const allowed = (name) => name === src || name === dst || S.nodes.get(name).relay;
+            const usable = (edge) => edge.connected && allowed(edge.a) && allowed(edge.b);
             const reach = (from) => {
                 const dist = new Map([[from, 0]]), queue = [from];
                 for (let i = 0; i < queue.length; i++) {
@@ -725,6 +732,9 @@
             } else if (sel && sel.type === 'state') {
                 nodes = new Set();
                 edges = new Set();
+                if (sel.state === 'unexpected') S.nodeEls.forEach((_, name) => {
+                    if (S.nodes.get(name).selfLinks.length) nodes.add(name);
+                });
                 S.edgeEls.forEach((g, key) => {
                     const edge = g.__edge;
                     if (!edge.cables.some((c) => c.state === sel.state)) return;
@@ -889,7 +899,7 @@
                     }
                 }
 
-                const rows = [];
+                const rows = node.selfLinks.map(([a, b]) => [a, 'This device', b, '—', stateCell('unexpected')]);
                 (S.adj.get(sel.name) || []).slice().sort((x, y) => natural(x.other, y.other)).forEach((item) => {
                     item.edge.cables.forEach((cable) => {
                         const here = cable.ends[sel.name] || {}, there = cable.ends[item.other] || {};
@@ -995,8 +1005,7 @@
                 root.appendChild(svg('rect', { width: w, height: h + strip, fill: page.backgroundColor }));
                 root.appendChild(topo.querySelector('defs').cloneNode(true));
                 root.appendChild(copy);
-                const counts = { ok: 0, missing: 0, nolldp: 0, unexpected: 0 };
-                S.edgeEls.forEach((g) => g.__edge.cables.forEach((c) => { counts[c.state]++; }));
+                const counts = visibleLinkCounts();
                 const legend = svg('g', { 'font-size': 11, fill: muted }), y = h + strip / 2;
                 let x = 20;
                 STATES.forEach((state, i) => {
@@ -1072,7 +1081,7 @@
         };
         const hideTip = () => { tip.style.display = 'none'; };
         const nodeTip = (node) => {
-            const links = (S.adj.get(node.name) || []).reduce((sum, item) => sum + item.edge.cables.length, 0);
+            const links = (S.adj.get(node.name) || []).reduce((sum, item) => sum + item.edge.cables.length, node.selfLinks.length);
             const problems = problemCount(node.name);
             const health = S.details ? D.device(S.details, node.name, null) : null;
             return [node.name, [node.icon, node.ip].filter(Boolean).join(' · '),

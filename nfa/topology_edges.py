@@ -124,6 +124,7 @@ class DeviceNameResolver:
         short_identities.difference_update(
             short for short, claims in fqdn_claims.items() if len(claims) > 1
         )
+        self._qualified_labels = set(fqdn_claims)
         self._canonical_by_key: dict[str, str] = {}
         self._exact_to_key: dict[str, str] = {}
         canonical_rank: dict[str, tuple[int, int]] = {}
@@ -152,6 +153,7 @@ class DeviceNameResolver:
             canonical_key = self._exact_to_key[exact_key]
             candidates = {
                 exact_key,
+                normalize_hostname(name).casefold(),
                 canonical_key,
                 name.split(".", 1)[0].casefold(),
             }
@@ -169,15 +171,15 @@ class DeviceNameResolver:
         folded = raw.casefold()
         if folded in self._exact_to_key:
             return self._exact_to_key[folded]
-        candidates = (
-            normalize_hostname(raw).casefold(),
-            raw.split(".", 1)[0].casefold(),
-        )
-        for candidate in candidates:
-            canonical_key = self._unique_aliases.get(candidate)
-            if canonical_key:
-                return canonical_key
-        return normalize_hostname(raw).casefold()
+        normalized = normalize_hostname(raw).casefold()
+        if normalized in self._unique_aliases:
+            return self._unique_aliases[normalized]
+        short, dot, _ = normalized.partition(".")
+        # A first label may complete a short name, never replace one
+        # explicit DNS domain with another, even with only one known site.
+        if dot and short in self._qualified_labels:
+            return normalized
+        return self._unique_aliases.get(short, normalized)
 
     def canonical(self, name: Optional[str]) -> str:
         raw = str(name or "").strip().rstrip(".")
@@ -202,6 +204,40 @@ def canonicalize_device_names(
     return canonical
 
 
+def endpoint_inventory(managed, explicit, discovered, planned):
+    """Resolve all endpoint aliases together, keeping inventory spelling first."""
+    resolver = DeviceNameResolver([*managed, *sorted(explicit), *sorted(discovered), *sorted(planned)])
+    names = {resolver.key(name): name for name in managed}
+    for name in [*sorted(explicit), *sorted(discovered)]:
+        names.setdefault(resolver.key(name), name)
+    return ({names[resolver.key(name)] for name in explicit}, set(names.values()) - set(managed))
+
+
+def managed_addresses(devices_yaml_path):
+    """Return validated names and addresses, or None for legacy assets-only input."""
+    try:
+        from parse_devices import get_all_devices, load_devices_yaml
+    except ImportError:
+        from nfa.parse_devices import get_all_devices, load_devices_yaml
+    try:
+        config = load_devices_yaml(devices_yaml_path)
+        if "devices" not in config:
+            return None
+        return {host: address for address, _user, host, _role in get_all_devices(config)}
+    except SystemExit as exc:
+        raise RuntimeError("Could not load managed devices.yaml inventory") from exc
+
+
+def inventory_details(assets, addresses):
+    """Assets enrich current devices, never define membership when inventory exists."""
+    if addresses is None:
+        return assets
+    resolver = DeviceNameResolver([*addresses, *assets])
+    by_name = {resolver.key(name): info for name, info in assets.items()}
+    return {name: {**by_name.get(resolver.key(name), {}), "primaryIP": address}
+            for name, address in addresses.items()}
+
+
 def normalize_port_name(port: Optional[str]) -> str:
     """Normalize LLDP punctuation without changing case-sensitive interface IDs."""
     return str(port or "").strip().strip(",")
@@ -212,7 +248,28 @@ def port_key(port: Optional[str]) -> str:
     return normalize_port_name(port)
 
 
-def expected_link_state(link, advertised_ports, resolver):
+def disputed_ports(advertised_ports, resolver):
+    """Find ports claimed by multiple peers without a unique return observation."""
+    incoming = {}
+    outgoing = {}
+    for device, ports in advertised_ports.items():
+        for local, peers in ports.items():
+            if is_eth0(local):
+                continue
+            source = (resolver.key(device), port_key(local))
+            for name, port in peers:
+                if not name or not port or is_eth0(port):
+                    continue
+                target = (resolver.key(name), port_key(port))
+                outgoing.setdefault(source, set()).add(target)
+                incoming.setdefault(target, set()).add(source)
+    # With an unambiguous local observation, the normal per-cable mismatch
+    # check rejects only stale peers, leaving a reciprocal cable usable.
+    return {port for port, sources in incoming.items()
+            if len(sources) > 1 and len(outgoing.get(port, ())) != 1}
+
+
+def expected_link_state(link, advertised_ports, resolver, disputed=frozenset()):
     """Distinguish an up but silent LLDP port from an outage or a wiring mismatch."""
     state = link["is_missing"]
     # A neighbour may still cache the last advertisement after carrier loss.
@@ -220,6 +277,9 @@ def expected_link_state(link, advertised_ports, resolver):
         return "fail" if state == "fail" else "yes"
     no_lldp = False
     for end, other in (("src", "tgt"), ("tgt", "src")):
+        if (resolver.key(link[end + "Device"]), port_key(link[end + "IfName"])) in disputed:
+            link["conflict"] = True
+            return "fail" if state == "fail" else "yes"
         observed = advertised_ports.get(link[end + "Device"])
         if observed is None:
             continue
@@ -230,7 +290,7 @@ def expected_link_state(link, advertised_ports, resolver):
             # Partial advertisements still distinguish a busy port from silence.
             expected = (resolver.key(link[other + "Device"]), port_key(link[other + "IfName"]))
             if state == "yes" or any(
-                    (name and resolver.key(name) != expected[0]) or (port and port != expected[1])
+                    (resolver.key(name), port) != expected
                     for name, port in peers):
                 if state == "fail":
                     # Keep the unexpected alarm without routing through the stale port.
@@ -293,7 +353,7 @@ def iter_lldp_neighbors(
         resolver = DeviceNameResolver(known_names)
     for section in _LLDP_SEPARATOR_RE.split(content):
         interface_match = re.search(r"Interface:\s*([^\s,]+)", section, re.IGNORECASE)
-        if not interface_match:
+        if not interface_match or "\ufffd" in interface_match.group(1):
             continue
         sys_name_match = re.search(r"SysName:\s*([^\r\n]+)", section, re.IGNORECASE)
         port_id_match = re.search(
@@ -308,7 +368,7 @@ def iter_lldp_neighbors(
         # prose/malformed SysName into multiple report columns.
         device = (
             resolver.canonical(raw_device)
-            if raw_device and not any(char.isspace() for char in raw_device)
+            if raw_device and "\ufffd" not in raw_device and not any(char.isspace() for char in raw_device)
             else None
         )
         prefix_names = tuple(
@@ -322,7 +382,7 @@ def iter_lldp_neighbors(
         yield LLDPNeighbor(
             local_port=normalize_port_name(interface_match.group(1)),
             device=device or None,
-            remote_port=remote_port,
+            remote_port=None if "\ufffd" in (remote_port or "") else remote_port,
         )
 
 

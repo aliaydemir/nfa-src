@@ -485,9 +485,7 @@
             }
             // Silence toward an endpoint is not a problem: many endpoints never speak LLDP.
             const problem = edge.state === 'missing' || edge.state === 'unexpected' || (edge.state === 'nolldp' && !access);
-            // The worst cable sets the colour. A hop is still possible over
-            // any other cable of the same pair that is not missing.
-            const connected = edge.cables.some((cable) => !cable.unusable && cable.state !== 'missing');
+            const connected = edge.connected;
             edges.push({ key: edge.key, a: ia, b: ib, state: edge.state, cables: edge.cables.length, connected, access, far: !sharedPlane && A.block !== B.block, problem, p0, c, p1 });
         });
 
@@ -522,18 +520,24 @@
     const stops = (model, lay, reach = true) => {
         const nodes = lay.nodes, edges = lay.edges, rank = L.STATE_RANK;
         const unreachable = (i) => reach !== false && model.nodes.get(nodes[i].name).unreachable;
+        const local = (i) => lay.lldp === false ? 0 : model.nodes.get(nodes[i].name).selfLinks.length;
         const bad = [], per = new Map();
         edges.forEach((e, i) => {
             if (e.problem) { bad.push(i); push(per, e.a, i); push(per, e.b, i); }
         });
-        const worst = (list) => list.reduce((state, i) => (rank[edges[i].state] > rank[state] ? edges[i].state : state), 'ok');
+        const nodeStop = (i, mine) => {
+            const selfCount = local(i);
+            const state = mine.reduce((s, e) => rank[edges[e].state] > rank[s] ? edges[e].state : s,
+                selfCount ? 'unexpected' : mine.length ? 'ok' : 'missing');
+            return { type: 'node', i, at: i, edges: mine, state, selfCount, unreachable: unreachable(i) };
+        };
         const taken = new Set(), held = new Set(), out = [];
         Array.from(per.keys()).sort((x, y) => per.get(y).length - per.get(x).length || L.natural(nodes[x].name, nodes[y].name)).forEach((i) => {
             const mine = per.get(i).filter((e) => !taken.has(e));
-            if (mine.length < 2) return;
+            if (mine.length < 2 && !local(i)) return;
             mine.forEach((e) => taken.add(e));
             held.add(i);
-            out.push({ type: 'node', i, at: i, edges: mine, state: worst(mine), unreachable: unreachable(i) });
+            out.push(nodeStop(i, mine));
         });
         bad.forEach((e) => {
             if (taken.has(e)) return;
@@ -542,7 +546,7 @@
             out.push({ type: 'edge', i: e, at: low ? edges[e].a : edges[e].b, edges: [e], state: edges[e].state, unreachable: false });
         });
         nodes.forEach((n, i) => {
-            if (unreachable(i) && !held.has(i)) out.push({ type: 'node', i, at: i, edges: [], state: 'missing', unreachable: true });
+            if (!held.has(i) && (unreachable(i) || local(i))) out.push(nodeStop(i, []));
         });
         const weight = (stop) => (stop.unreachable ? 4 : rank[stop.state]);
         return out.sort((x, y) => weight(y) - weight(x) || y.edges.length - x.edges.length || L.natural(nodes[x.at].name, nodes[y.at].name));
@@ -555,7 +559,7 @@
     const paths = (model, lay, src, dst) => {
         const nodes = lay.nodes, edges = lay.edges;
         if (!(src >= 0 && dst >= 0 && src < nodes.length && dst < nodes.length) || src === dst) return null;
-        const relay = nodes.map((n) => { const icon = model.nodes.get(n.name).icon; return !n.endpoint || (icon !== 'server' && icon !== 'host'); });
+        const relay = nodes.map((n) => model.nodes.get(n.name).relay);
         const adj = nodes.map(() => []);
         edges.forEach((e, i) => { if (e.connected) { adj[e.a].push([e.b, i]); adj[e.b].push([e.a, i]); } });
         const reach = (from) => {

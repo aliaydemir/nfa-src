@@ -1,8 +1,9 @@
-"""Shared NVUE power-state evidence for the hardware report and alerts.
+"""Shared hardware sensor and NVUE power-state evidence for the hardware report and alerts.
 
 PSU efficiency describes the supplies that still deliver power. It cannot
 establish whether other supplies failed or the redundancy policy is satisfied.
 """
+import math
 import re
 from pathlib import Path
 
@@ -12,6 +13,97 @@ SOURCE = "__NFA_HARDWARE_SOURCE_STATUS__:PLATFORM_ENVIRONMENT:"
 BAD_STATES = {"bad", "failed", "failure", "fault", "critical", "error"}
 ABSENT_STATES = {"absent", "not-present", "not_present"}
 ROW = re.compile(r"^\s*(\S+)\s+(psu|ps_r_policy|led|fan|temperature|voltage)\s+(.+?)\s*$", re.I)
+
+
+# Boundaries between EXCELLENT, GOOD, WARNING and CRITICAL, in that order.
+DEFAULT_METRIC_THRESHOLDS = {
+    "cpu_temp": (60.0, 75.0, 85.0),
+    "asic_temp": (70.0, 95.0, 105.0),
+    "memory_usage": (60.0, 80.0, 90.0),
+}
+
+
+def finite_threshold(mapping, key, fallback):
+    value = mapping.get(key, fallback) if isinstance(mapping, dict) else fallback
+    try:
+        value = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return float(fallback)
+    return value if math.isfinite(value) else float(fallback)
+
+
+def metric_thresholds(configured, key):
+    """Use the same temperature and memory thresholds in reports and alerts."""
+    defaults = DEFAULT_METRIC_THRESHOLDS[key]
+    warning = finite_threshold(configured, key + "_warning", defaults[1])
+    critical = finite_threshold(configured, key + "_critical", defaults[2])
+    excellent = finite_threshold(
+        configured, key + "_excellent", min(defaults[0], warning - 1.0)
+    )
+    if not 0 <= excellent < warning < critical:
+        return defaults
+    return excellent, warning, critical
+
+
+def _free_size(token):
+    """Read the binary size units emitted by free -h, including zero bytes."""
+    match = re.fullmatch(r"(\d{1,20}(?:\.\d{1,12})?)(B|Ki|Mi|Gi|Ti)", token)
+    if not match:
+        return None
+    exponent = ("B", "Ki", "Mi", "Gi", "Ti").index(match[2])
+    return float(match[1]) * 1024 ** exponent
+
+
+def parse_memory_usage(content):
+    """Return used memory as a percentage, or None without a valid sample."""
+    status = re.findall(r"^__NFA_HARDWARE_SOURCE_STATUS__:MEMORY:([^\r\n]*)", content, re.M)
+    if status and status != ["OK"]:
+        return None
+
+    exact = re.findall(r"^MEM_KB:([^\r\n]*)", content, re.M)
+    if exact:
+        # An invalid /proc/meminfo sample cannot establish recovery using
+        # the rounded row from the same capture.
+        if len(exact) != 1 or not re.fullmatch(r"\s*\d{1,20}\s+\d{1,20}\s*", exact[0]):
+            return None
+        total, available = map(int, exact[0].split())
+    else:
+        rows = re.findall(r"^Mem:([^\r\n]*)", content, re.M)
+        fields = rows[0].split() if len(rows) == 1 else []
+        if len(fields) != 6:
+            return None
+        total = _free_size(fields[0])
+        available = _free_size(fields[5])
+
+    if not total or available is None or not 0 <= available <= total:
+        return None
+    return 100 * (total - available) / total
+
+
+def parse_temperatures(content):
+    """Return the hottest positive CPU and ASIC readings in one capture.
+
+    Sensor failures can report zero. Generic temp1 labels can describe disks
+    or power supplies. Neither is evidence that a CPU or ASIC cooled down.
+    """
+    def hottest(patterns):
+        readings = (
+            float(value) for pattern in patterns
+            for value in re.findall(pattern, content, re.MULTILINE | re.IGNORECASE)
+        )
+        return max((n for n in readings if math.isfinite(n) and n > 0), default=None)
+
+    cpu = hottest((
+        r'(?:CPU ACPI temp|Core \d+|Package id \d+):[ \t]*\+?(\d+\.?\d*)[°C]',
+        r'^\s*HW_MGMT_CPU:[ \t]*\+?(\d+\.?\d*)(?=\s|$)',
+        r'^\s*CPU-(?:Core-Sensor-\d+|Package-Sensor)[ \t]+(\d+\.?\d*)(?=\s|$)',
+    ))
+    asic = hottest((
+        r'ASIC[^:\n]*temp[^:\n]*:[ \t]*\+?(\d+\.?\d*)[°C]',
+        r'^\s*(?:HW_MGMT_ASIC|THERMAL_ZONE_ASIC|HWMON_ASIC):[ \t]*\+?(\d+\.?\d*)(?=\s|$)',
+        r'^\s*Asic-Temp-Sensor[ \t]+(\d+\.?\d*)(?=\s|$)',
+    ))
+    return cpu, asic
 
 
 def parse_platform_environment(content):

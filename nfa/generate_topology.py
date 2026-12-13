@@ -25,8 +25,12 @@ try:
     from topology_edges import (
         DeviceNameResolver,
         is_eth0,
+        disputed_ports,
+        endpoint_inventory,
         expected_link_state,
+        inventory_details,
         iter_lldp_neighbors,
+        managed_addresses,
         normalize_advertised_port,
         parse_topology_file,
         port_key,
@@ -35,8 +39,12 @@ except ImportError:  # Source-tree imports used by unit tests.
     from nfa.topology_edges import (
         DeviceNameResolver,
         is_eth0,
+        disputed_ports,
+        endpoint_inventory,
         expected_link_state,
+        inventory_details,
         iter_lldp_neighbors,
+        managed_addresses,
         normalize_advertised_port,
         parse_topology_file,
         port_key,
@@ -333,7 +341,7 @@ def parse_port_status(filepath):
     """Parse port status from LLDP result file"""
     port_status = {}
     try:
-        with open(filepath, 'r') as file:
+        with open(filepath, "r", encoding="utf-8", errors="replace") as file:
             data = file.read()
         
         # Find PORT_STATUS section
@@ -355,7 +363,7 @@ def parse_port_speed(filepath):
     """Parse port speed from LLDP result file (in Mbps)"""
     port_speed = {}
     try:
-        with open(filepath, 'r') as file:
+        with open(filepath, "r", encoding="utf-8", errors="replace") as file:
             data = file.read()
         
         # Find PORT_SPEED section
@@ -418,9 +426,6 @@ def parse_lldp_results(
     topology_data["layerSource"] = "builtin" if topology_config.get("builtin") else "config"
 
     for device_name, info in device_info.items():
-        if "OOB-MGMT" in device_name:
-            continue
-
         # Use configuration-based device categorization
         layer_sort_preference, dev_icon = categorize_device(device_name, topology_config)
 
@@ -510,7 +515,7 @@ def parse_lldp_results(
         )
         
         try:
-            with open(filepath, 'r') as file:
+            with open(filepath, "r", encoding="utf-8", errors="replace") as file:
                 data = file.read()
         except FileNotFoundError:
             continue
@@ -568,6 +573,10 @@ def parse_lldp_results(
     # A default icon is not an explicit endpoint rule. Keep switch roles
     # intact so an unavailable collection cannot hide a plane or rail.
     for node in topology_data["nodes"]:
+        # Built-in switch name hints (e.g. "core") cannot promote an
+        # unmanaged endpoint into a transit device. Honor configured roles.
+        if topology_config.get("builtin") and not node["managed"] and node["icon"] == "switch":
+            node.update(icon="server", layerSortPreference=topology_config["default"]["layer"], matched=False)
         endpoint = node["matched"] and node["icon"] in ("server", "host", "firewall", "unknown")
         if node["managed"] and not endpoint and node["name"] not in reachable_devices:
             node["unreachable"] = True
@@ -578,38 +587,21 @@ def parse_lldp_results(
 def parse_topology_dot_file(dot_file_path):
     return {edge.as_tuple() for edge in parse_topology_file(dot_file_path)}
 
-def generate_topology_file(output_filename, directory, assets_file_path, devices_yaml_path, dot_file_path):
-    device_info = parse_assets_file(assets_file_path)
+def generate_topology_file(output_filename, directory, assets_file_path, devices_yaml_path, dot_file_path,
+                           inventory=None):
+    if inventory is None and os.path.isfile(devices_yaml_path):
+        inventory = managed_addresses(devices_yaml_path)
+    device_info = inventory_details(parse_assets_file(assets_file_path), inventory)
     host_names, host_patterns = parse_endpoint_hosts(devices_yaml_path)
-    # Resolve exact entries through assets.ini so case/FQDN variants
-    # cannot create a second node for the same device.
-    asset_name_resolver = DeviceNameResolver(device_info)
-    host_names = {
-        asset_name_resolver.canonical(host) for host in host_names
-    }
     defined_links = parse_topology_dot_file(dot_file_path)
     topology_device_names = {
         name for link in defined_links for name in (link[0], link[2])
     }
 
-    # Keep explicitly listed hosts even without a cable, but never promote
-    # them into the managed inventory (which also controls Console access).
-    explicit_hosts = host_names.copy()
-
-    # Apply patterns to LLDP neighbors BEFORE parsing
-    # This ensures pattern-matched hosts are included in the topology
-    if host_patterns:
-        all_lldp_neighbors = scan_lldp_neighbors(directory)
-        pattern_matched_hosts = apply_host_patterns(host_patterns, all_lldp_neighbors)
-        
-        # Add pattern-matched hosts to host_names only (NOT device_info)
-        # This way they'll be in hosts_only_devices and get proper icon/layer from categorize_device
-        for host in pattern_matched_hosts:
-            host_names.add(asset_name_resolver.canonical(host))
-
-    # hosts_only_devices = hosts in host_names but NOT in device_info (assets.ini)
-    # These will get their icon/layer from topology_config.yaml via categorize_device()
-    hosts_only_devices = host_names - set(device_info.keys())
+    # Explicit endpoints survive even when no cable is currently visible.
+    discovered = apply_host_patterns(host_patterns, scan_lldp_neighbors(directory)) if host_patterns else set()
+    explicit_hosts, hosts_only_devices = endpoint_inventory(
+        device_info, host_names, discovered, topology_device_names)
 
     # Parse LLDP to discover all devices (now includes pattern-matched hosts)
     (topology_data, device_nodes, current_link_id, all_lldp_links_found,
@@ -687,6 +679,7 @@ def generate_topology_file(output_filename, directory, assets_file_path, devices
     topology_data["links"].extend(final_links_to_add)
 
     unique_links_filtered = []
+    disputed = disputed_ports(advertised_ports, resolver)
     seen_links_for_dedup = set()
 
     for link in topology_data["links"]:
@@ -699,7 +692,7 @@ def generate_topology_file(output_filename, directory, assets_file_path, devices
         reverse_link_tuple = _link_key(tgt_device, tgt_ifname, src_device, src_ifname)
 
         if current_link_tuple not in seen_links_for_dedup and reverse_link_tuple not in seen_links_for_dedup:
-            link["is_missing"] = expected_link_state(link, advertised_ports, resolver)
+            link["is_missing"] = expected_link_state(link, advertised_ports, resolver, disputed)
             unique_links_filtered.append(link)
             seen_links_for_dedup.add(current_link_tuple)
         else:
@@ -778,6 +771,7 @@ def main(argv=None):
     parser.add_argument('lldp_results_directory', nargs='?', default='lldp-results')
     parser.add_argument('output_file', nargs='?')
     parser.add_argument('--topology-file', default='topology.dot')
+    parser.add_argument('--inventory-stdin', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     lldp_results_directory = args.lldp_results_directory
     assets_file_path = "assets.ini"
@@ -796,7 +790,8 @@ def main(argv=None):
         return 1
 
     try:
-        generate_topology_file(output_file, lldp_results_directory, assets_file_path, devices_yaml_path, dot_file_path)
+        generate_topology_file(output_file, lldp_results_directory, assets_file_path, devices_yaml_path,
+                               dot_file_path, json.load(sys.stdin) if args.inventory_stdin else None)
         return 0
     except Exception as exc:
         print(f"Error generating topology: {exc}")

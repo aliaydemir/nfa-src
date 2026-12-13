@@ -64,6 +64,129 @@ class AlertSite(unittest.TestCase):
         (self.root / "monitor-results" / "bgp_history.json").write_text(json.dumps(payload))
 
 
+class HardwareDeliveryTests(AlertSite):
+    def setUp(self):
+        super().setUp()
+        directory = self.root / "monitor-results" / "hardware-data"
+        directory.mkdir()
+        self.raw = directory / f"{HOST}_hardware.txt"
+
+    def sample(self, text, bypass=False):
+        self.raw.write_text(text)
+        checker = self.alerts()
+        if bypass:
+            checker.config["alert_strategy"] = {
+                "always_immediate": ["cpu_temp_critical", "asic_temp_critical"],
+            }
+            checker.check_always_immediate_alerts([HOST])
+        else:
+            checker.check_hardware_alerts(HOST)
+        self.assertFalse(checker.had_error)
+        return checker
+
+    def check_sensor_transition(self, bypass):
+        normal = "CPU ACPI temp: +60.0°C\nAmbient ASIC Temp: +70.0°C\n"
+        self.sample(normal + "CPU-Package-Sensor 92.0 OK\nAsic-Temp-Sensor 109.0 OK\n", bypass)
+        self.assertEqual([s for s, *_ in self.sent], ["CRITICAL", "CRITICAL"])
+        for key in ("cpu_temp", "asic_temp"):
+            self.age_delivery(HOST, key, 3600)
+        checker = self.sample("CPU ACPI temp: +0.0°C\nAmbient ASIC Temp: +0.0°C\n", bypass)
+        self.assertEqual(len(self.sent), 2)
+        for key in ("cpu_temp", "asic_temp"):
+            self.assertEqual(checker.get_alert_state(HOST, key), "CRITICAL")
+        self.sample(normal, bypass)
+        self.sample(normal, bypass)
+        self.assertEqual([s for s, *_ in self.sent[2:]], ["RECOVERED", "RECOVERED"])
+
+    def test_bypass_waits_for_normal_and_rearms_after_a_downgrade(self):
+        critical = "CPU ACPI temp: +90°C\nAmbient ASIC Temp: +110°C\n"
+        warning = "CPU ACPI temp: +80°C\nAmbient ASIC Temp: +100°C\n"
+        normal = "CPU ACPI temp: +60°C\nAmbient ASIC Temp: +70°C\n"
+        for _ in range(2):
+            self.sample(critical, True)
+            for key in ("cpu_temp", "asic_temp"):
+                self.age_delivery(HOST, key, 3600)
+            checker = self.sample(warning, True)
+            for key in ("cpu_temp", "asic_temp"):
+                self.assertEqual(checker.get_alert_state(HOST, key), "WARNING")
+        self.assertEqual([s for s, *_ in self.sent], ["CRITICAL"] * 4)
+        self.sample(normal, True)
+        self.sample(normal, True)
+        self.assertEqual([s for s, *_ in self.sent[4:]], ["RECOVERED"] * 2)
+
+    def slack_sample(self, text, enabled):
+        checker = check_alerts.NFAAlerts(self.root)
+        checker.config["notifications"]["slack"]["enabled"] = enabled
+        checker.send_slack_message = lambda title, *args: self.sent.append(title) or True
+        self.raw.write_text(text)
+        checker.check_hardware_alerts(HOST)
+        self.assertFalse(checker.had_error)
+        return checker
+
+    def test_unmuting_sends_an_ongoing_incident_once(self):
+        critical = "CPU ACPI temp: +90°C\nAmbient ASIC Temp: +110°C\n"
+        normal = "CPU ACPI temp: +60°C\nAmbient ASIC Temp: +70°C\n"
+        for _ in range(2):
+            checker = self.slack_sample(critical, False)
+        self.assertFalse(self.sent)
+        self.assertFalse(list(checker.state_dir.glob("*.timestamp")))
+        self.assertFalse(list(checker.state_dir.glob("*.attempt")))
+        self.slack_sample(critical, True)
+        self.slack_sample(critical, True)
+        self.assertEqual(self.sent, ["🔥 Critical CPU Temperature", "🔥 Critical ASIC Temperature"])
+        for key in ("cpu_temp", "asic_temp"):
+            self.age_delivery(HOST, key, 3600)
+        self.slack_sample(normal, True)
+        self.assertEqual(self.sent[2:], ["CPU Temperature Recovered", "ASIC Temperature Recovered"])
+
+    def test_incident_seen_only_while_muted_has_no_recovery(self):
+        self.slack_sample("CPU ACPI temp: +90°C", False)
+        self.age_delivery(HOST, "cpu_temp", 3600)
+        self.slack_sample("CPU ACPI temp: +60°C", True)
+        self.assertFalse(self.sent)
+
+    def test_memory_alert_needs_a_valid_recovery_sample(self):
+        normal = "MEM_KB: 1000000 500000\n"
+        high = "MEM_KB: 1000000 50000\n"
+        rounded = "Mem: 16Gi 8Gi 7Gi 0B 1Gi 8Gi\n"
+        self.sample(normal)
+        self.sample(rounded + high)
+        self.sample(high)
+        self.assertEqual(self.sent, [("CRITICAL", "Critical Memory Usage", HOST)])
+        self.age_delivery(HOST, "memory_usage", 3600)
+        for invalid in ("", "__NFA_HARDWARE_SOURCE_STATUS__:MEMORY:ERROR\n" + normal,
+                        rounded + "MEM_KB: 0 0", "MEM_KB: 100 110", "MEM_KB: 100 invalid",
+                        "Mem: 16Gi 8Gi 7Gi 0B 1Gi unknown", high + normal):
+            with self.subTest(invalid=invalid):
+                checker = self.sample(invalid)
+                self.assertEqual(checker.get_alert_state(HOST, "memory_usage"), "CRITICAL")
+        self.sample(normal)
+        self.sample(normal)
+        self.assertEqual(self.sent[1:], [("RECOVERED", "Memory Usage Recovered", HOST)])
+
+    def test_memory_uses_custom_boundaries_and_legacy_free_samples(self):
+        (self.root / "notifications.yaml").write_text(CONFIG +
+            "  hardware:\n    memory_usage_warning: '60'\n    memory_usage_critical: 75\n")
+        self.sample("MEM_KB: 100 40")
+        self.sample("Mem: 16Gi 12Gi 3Gi 0B 1Gi 4096Mi")
+        self.assertEqual([s for s, *_ in self.sent], ["WARNING", "CRITICAL"])
+
+    def test_memory_silent_recovery_still_rearms_an_incident(self):
+        (self.root / "notifications.yaml").write_text(
+            CONFIG.replace("send_recovery: true", "send_recovery: false"))
+        self.sample("MEM_KB: 100 0")
+        checker = self.sample("MEM_KB: 100 50")
+        self.assertEqual(checker.get_alert_state(HOST, "memory_usage"), "OK")
+        self.sample("MEM_KB: 100 10")
+        self.assertEqual([s for s, *_ in self.sent], ["CRITICAL", "CRITICAL"])
+
+    def test_hottest_sensor_and_no_false_recovery_on_zero(self):
+        self.check_sensor_transition(False)
+
+    def test_bypass_hottest_sensor_and_no_false_recovery_on_zero(self):
+        self.check_sensor_transition(True)
+
+
 class BaselineTests(AlertSite):
     def test_a_healthy_first_reading_is_a_baseline_not_a_recovery(self):
         alerts = self.alerts()
@@ -139,8 +262,42 @@ def neighbor(state="established", flaps_1h=0):
 
 
 class BgpNeighborStateTests(AlertSite):
+    def bgp_bypass(self):
+        checker = self.alerts()
+        checker.config["alert_strategy"] = {"always_immediate": ["bgp_neighbors_down"]}
+        checker.check_always_immediate_alerts([HOST])
+        self.assertFalse(checker.had_error)
+        return checker
+
+    def test_bypass_waits_until_the_last_idle_neighbor_is_back(self):
+        for _ in range(2):
+            self.bgp_history([neighbor("idle")], critical_neighbors=1, down_neighbors=1)
+            self.bgp_bypass()
+            self.age_delivery(HOST, "bgp_neighbors", 3600)
+            self.bgp_history([neighbor("idle")], warning_neighbors=1, down_neighbors=1)
+            self.bgp_bypass()
+        self.assertEqual([s for s, *_ in self.sent], ["CRITICAL"] * 2)
+        self.bgp_history([neighbor()])
+        self.bgp_bypass()
+        self.bgp_bypass()
+        self.assertEqual(self.sent[2:], [("RECOVERED", "BGP Neighbors Recovered", HOST)])
+
+    def test_recovery_needs_a_complete_current_set_of_established_peers(self):
+        for peers, stats in (
+            ([], {}), ([neighbor("idle")], {}), ([neighbor()], {"total_neighbors": 2}),
+            ([neighbor()], {"established_neighbors": 0}), ([neighbor()], {"data_status": "stale"}),
+        ):
+            with self.subTest(peers=peers, stats=stats):
+                self.alerts().record_alert_delivery(HOST, "bgp_neighbors", "CRITICAL")
+                self.age_delivery(HOST, "bgp_neighbors", 3600)
+                self.bgp_history(peers, **stats)
+                self.assertEqual(self.bgp_bypass().get_alert_state(HOST, "bgp_neighbors"), "CRITICAL")
+        self.bgp_history([neighbor()], total_neighbors=1, established_neighbors=1)
+        self.bgp_bypass()
+        self.assertEqual(self.sent, [("RECOVERED", "BGP Neighbors Recovered", HOST)])
+
     def test_a_session_that_only_flapped_is_not_a_neighbor_down(self):
-        # The analyzer grades it critical; that is the flap alert's business.
+        # A legacy file may count a flap as critical.
         self.bgp_history([neighbor(flaps_1h=4), neighbor()], critical_neighbors=1)
         self.assertEqual(self.alerts().get_device_bgp_status(HOST), "established")
 
@@ -148,6 +305,17 @@ class BgpNeighborStateTests(AlertSite):
         self.bgp_history([neighbor("idle"), neighbor(flaps_1h=4)],
                          critical_neighbors=2, down_neighbors=1)
         self.assertEqual(self.alerts().get_device_bgp_status(HOST), "critical")
+
+    def test_legacy_flap_cannot_downgrade_an_idle_peer(self):
+        self.bgp_history([neighbor("idle"), neighbor(flaps_1h=4)],
+                         critical_neighbors=1, warning_neighbors=1, down_neighbors=1)
+        self.assertEqual(self.alerts().get_device_bgp_status(HOST), "critical")
+
+    def test_policy_warning_on_flapping_peer_survives(self):
+        self.bgp_history([neighbor(flaps_1h=4)], warning_neighbors=1, flap_only_warnings=0)
+        self.assertEqual(self.alerts().get_device_bgp_status(HOST), "warning")
+        self.bgp_history([neighbor(flaps_1h=4)], warning_neighbors=1, flap_only_warnings=1)
+        self.assertEqual(self.alerts().get_device_bgp_status(HOST), "established")
 
     def test_neighbors_down_clears_when_the_neighbor_is_back_but_flapped(self):
         self.bgp_history([neighbor("idle")], critical_neighbors=1, down_neighbors=1)

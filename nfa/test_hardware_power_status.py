@@ -139,7 +139,7 @@ class PowerPipelineTests(unittest.TestCase):
         self.addCleanup(os.chdir, previous)
         self.raw = self.root / 'monitor-results/hardware-data/i04csw4_hardware.txt'
         self.raw.parent.mkdir(parents=True)
-        (self.root / 'notifications.yaml').write_text('notifications:\n  enabled: true\nfrequency:\n  min_interval_minutes: 0\n  retry_interval_minutes: 0\n')
+        (self.root / 'notifications.yaml').write_text('notifications:\n  enabled: true\n  slack:\n    enabled: true\nfrequency:\n  min_interval_minutes: 0\n  retry_interval_minutes: 0\n')
         (self.root / 'devices.yaml').write_text('devices: {}\n')
 
     def test_grading_rejects_reported_fault_even_at_95_percent_efficiency(self):

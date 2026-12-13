@@ -3,6 +3,7 @@
 the expected neighbor."""
 
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -106,6 +107,34 @@ class ScopedResultCardTests(unittest.TestCase):
         self.assertIn("metric('#total-connections', total);", body)
 
 
+class NeighborSelectionTests(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("wiring_validator", ROOT / "nfa/lldp-validate.py")
+        self.validator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.validator)
+
+    def test_multiple_peers_on_one_port_cannot_pass_or_choose_an_arbitrary_peer(self):
+        v = self.validator
+        resolver = v.DeviceNameResolver(["a", "b"])
+        edge = v.TopologyEdge("a", "swp1", "b", "swp2")
+        for peers in (["b", "B"], ["b", "aux"], ["aux", "b"]):
+            with self.subTest(peers=peers), tempfile.TemporaryDirectory() as tmp:
+                raw = {"a": [{"interface": "swp1", "sys_name": peer, "port_id": "swp2"}
+                             for peer in peers]}
+                row, = v.check_connections([edge], raw, {}, resolver=resolver)["a"]
+                dest = Path(tmp) / "neighbors.json"
+                v.write_neighbors_sidecar(str(dest), raw, resolver, "now")
+                data = json.loads(dest.read_text())
+                if "aux" in peers:
+                    self.assertEqual((row["Status"], row["Act-Nbr"]), ("Fail", "Ambiguous"))
+                    self.assertNotIn("a", data["neighbors"])
+                    self.assertEqual([p["device"] for p in data["ambiguous_neighbors"]["a"]["swp1"]],
+                                     ["aux", "b"])
+                else:
+                    self.assertEqual(row["Status"], "Pass")
+                    self.assertEqual(data["neighbors"]["a"]["swp1"]["device"], "b")
+
+
 class ExpectedNeighborSpellingTests(unittest.TestCase):
     def test_expected_neighbor_is_written_in_the_canonical_spelling(self):
         source = (ROOT / "nfa/lldp-validate.py").read_text(encoding="utf-8")
@@ -136,6 +165,10 @@ class ExpectedNeighborSpellingTests(unittest.TestCase):
                 self.assertEqual(resolver.canonical("LEAF01" + suffix), "leaf01")
         resolver = module.DeviceNameResolver(["leaf01", "leaf01.east.example", "leaf01.local"])
         self.assertEqual(resolver.canonical("leaf01.east.example"), "leaf01")
+        self.assertEqual(resolver.canonical("leaf01.west.example"), "leaf01.west.example")
+        resolver = module.DeviceNameResolver(["leaf01.east.example"])
+        self.assertEqual(resolver.canonical("LEAF01"), "leaf01.east.example")
+        self.assertEqual(resolver.canonical("leaf01.west.example"), "leaf01.west.example")
 
 
 if __name__ == "__main__":

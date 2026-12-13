@@ -10,18 +10,21 @@ from test_topology_no_lldp import GENERATORS, SOURCE, capture, neighbor
 
 
 class WiringTests(unittest.TestCase):
-    def graphs(self, captures, design=(), hosts=(), extra_files=None, config=None):
+    def graphs(self, captures, design=(), hosts=(), extra_files=None, config=None, inventory=None, assets=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             directory = root / "lldp-results"
             directory.mkdir()
             for name, text in captures.items():
-                (directory / f"{name}_lldp_result.ini").write_text(text)
+                (directory / f"{name}_lldp_result.ini").write_bytes(text if isinstance(text, bytes) else text.encode())
             for name, text in (extra_files or {}).items():
                 (directory / name).write_text(text)
             (root / "assets.ini").write_text("# inventory\n" + "".join(
-                f"{name} 192.0.2.1 - - switch v1\n" for name in captures))
-            (root / "devices.yaml").write_text(json.dumps({"endpoint_hosts": hosts}))
+                f"{name} 192.0.2.1 - - switch v1\n" for name in (captures if assets is None else assets)))
+            config_data = {"endpoint_hosts": hosts}
+            if inventory is not None:
+                config_data["devices"] = inventory
+            (root / "devices.yaml").write_text(json.dumps(config_data))
             (root / "topology.dot").write_text("graph {\n" + "".join(
                 f'"{a}":"swp1" -- "{b}":"{port}";\n' for a, b, port in design) + "}\n")
             if config is not None:
@@ -34,16 +37,51 @@ class WiringTests(unittest.TestCase):
                 doc = json.loads(output.read_text().split(" = ", 1)[1].rstrip(";"))
                 yield generator, {n["name"]: n for n in doc["nodes"]}, doc["links"]
 
+    def test_current_inventory_replaces_stale_asset_membership(self):
+        devices = {"leaf-a": capture("UP", neighbor("leaf-b")),
+                   "leaf-b": capture("UNKNOWN", marker="__NFA_LLDP_UNAVAILABLE__")}
+        inventory = {"192.0.2.7": "leaf-a @leaf", "192.0.2.8": {"hostname": "leaf-b"}}
+        for generator, nodes, _ in self.graphs(devices, [("leaf-a", "leaf-b", "swp1")],
+                                               inventory=inventory, assets=["LEAF-A", "leaf-old"]):
+            with self.subTest(generator=generator):
+                self.assertEqual(set(nodes), {"leaf-a", "leaf-b"})
+                self.assertEqual(nodes["leaf-a"]["model"], "switch")
+                self.assertEqual(nodes["leaf-a"]["primaryIP"], "192.0.2.7")
+                self.assertTrue(nodes["leaf-b"]["managed"])
+                self.assertTrue(nodes["leaf-b"]["unreachable"])
+        for generator, nodes, _ in self.graphs({}, inventory={}, assets=["leaf-old"]):
+            with self.subTest(generator=generator):
+                self.assertFalse(nodes)
+
+    def test_foreign_site_cannot_confirm_a_planned_cable(self):
+        east, west = "leaf-b.east.example", "leaf-b.west.example"
+        devices = {"leaf-a": capture("UP", neighbor(west)), east: capture("UP", neighbor("leaf-a"))}
+        for generator, _, links in self.graphs(devices, [("leaf-a", east, "swp1")]):
+            with self.subTest(generator=generator):
+                planned = [link for link in links if east in (link["srcDevice"], link["tgtDevice"])]
+                self.assertEqual([link["is_missing"] for link in planned], ["yes"])
+
+    def test_legacy_description_does_not_drop_data_or_validate_corrupt_identity(self):
+        base = capture("UP", neighbor("leaf-b")).encode()
+        description = base.replace(b"  PortID", b"  SysDescr: r\xe9seau\n  PortID")
+        for raw, state in [(description, "no"), (base.replace(b"leaf-b", b"leaf-b.\xe9"), "yes"),
+                           (base.replace(b"ifname swp1", b"ifname swp\xe9"), "yes")]:
+            devices = {"leaf-a": raw, "leaf-b": capture("UNKNOWN", marker="__NFA_LLDP_UNAVAILABLE__")}
+            for generator, nodes, links in self.graphs(devices, [("leaf-a", "leaf-b", "swp1")]):
+                with self.subTest(generator=generator, raw=raw):
+                    self.assertEqual(set(nodes), set(devices))
+                    self.assertEqual([link["is_missing"] for link in links], [state])
+
     def test_unavailable_collection_preserves_switch_role(self):
         missing = capture("UNKNOWN", marker="__NFA_LLDP_UNAVAILABLE__")
-        devices = {"ew-p1-leaf-01": missing, "clos-07": missing, "oob-fw-1": missing,
+        devices = {"OOB-MGMT-LEAF-02": missing, "ew-p1-leaf-01": missing, "clos-07": missing, "oob-fw-1": missing,
                    "ew-p1-spine-01": capture("UP", neighbor("ew-p1-leaf-01"))}
         for generator, nodes, _ in self.graphs(devices):
             with self.subTest(generator=generator):
                 self.assertEqual(nodes["ew-p1-leaf-01"]["icon"], "switch")
                 self.assertFalse(nodes["clos-07"]["matched"])
                 self.assertEqual({n for n in nodes if nodes[n].get("unreachable")},
-                                 {"ew-p1-leaf-01", "clos-07"})
+                                 {"OOB-MGMT-LEAF-02", "ew-p1-leaf-01", "clos-07"})
 
     def test_exact_and_wildcard_hosts_are_unmanaged_unless_in_inventory(self):
         devices = {"leaf-a": capture("UP", neighbor("gpu-srv-01", "eth1")),
@@ -60,6 +98,30 @@ class WiringTests(unittest.TestCase):
                     self.assertFalse(any(n.get("unreachable") for n in nodes.values()))
                     self.assertEqual([e["is_missing"] for e in links], ["no", "no"])
 
+    def test_exact_and_pattern_aliases_share_one_endpoint_and_keep_both_ports(self):
+        devices = {"leaf-a": capture("UP", neighbor("gpu-01", "eth1")),
+                   "leaf-c": capture("UP", neighbor("gpu-01", "eth2"))}
+        design = [("leaf-a", "gpu-01", "eth1"), ("leaf-c", "gpu-01", "eth2")]
+        files = {"lldp_results.ini": "swp1 Pass gpu-01 eth1 gpu-01 eth1 UP\n"}
+        for generator, nodes, links in self.graphs(devices, design, ["GPU-01", "gpu-*"], files):
+            with self.subTest(generator=generator):
+                self.assertEqual(set(nodes), {*devices, "GPU-01"})
+                self.assertEqual(len(links), 2)
+                self.assertTrue(all("GPU-01" in (link["srcDevice"], link["tgtDevice"]) for link in links))
+
+    def test_endpoint_role_overrides_builtin_but_not_custom_switch_pattern(self):
+        gpu = "gpu-core-01"
+        devices = {"leaf-a": capture("UP", neighbor(gpu, "eth1")),
+                   "leaf-c": capture("UP", neighbor(gpu, "eth2"))}
+        design = [("leaf-a", gpu, "eth1"), ("leaf-c", gpu, "eth2")]
+        custom = {"device_categories": [{"pattern": "core", "layer": 6, "icon": "switch"}]}
+        for config, role in [(None, "server"), (custom, "switch")]:
+            for generator, nodes, links in self.graphs(devices, design, [gpu], config=config):
+                with self.subTest(generator=generator, role=role):
+                    self.assertFalse(nodes[gpu]["managed"])
+                    self.assertEqual(nodes[gpu]["icon"], role)
+                    self.assertEqual(len(links), 2)
+
     def test_directed_conflict_is_not_a_confirmed_cable(self):
         for other, remote, expected in [("leaf-c", "swp1", "yes"), ("leaf-a", "swp2", "yes"),
                                         ("LEAF-A.example.net", "swp1", "no")]:
@@ -73,6 +135,15 @@ class WiringTests(unittest.TestCase):
                     self.assertEqual(states[frozenset([("leaf-a", "swp1"), ("leaf-b", "swp1")])], expected)
                     if other == "leaf-c":
                         self.assertEqual(states[frozenset([("leaf-b", "swp1"), ("leaf-c", "swp1")])], "fail")
+
+    def test_two_sources_cannot_route_through_one_silent_remote_port(self):
+        for silent in [capture("UP"), capture("UNKNOWN", marker="__NFA_LLDP_UNAVAILABLE__")]:
+            devices = {"leaf-a": capture("UP", neighbor("leaf-b")), "leaf-b": silent,
+                       "leaf-c": capture("UP", neighbor("leaf-b"))}
+            for generator, _, links in self.graphs(devices, [("leaf-a", "leaf-b", "swp1")]):
+                with self.subTest(generator=generator, silent=silent):
+                    self.assertCountEqual([link["is_missing"] for link in links], ["yes", "fail"])
+                    self.assertTrue(all(link.get("conflict") for link in links))
 
     def test_unexpected_stale_peer_cannot_displace_the_real_link(self):
         devices = {"leaf-a": capture("UP", neighbor("leaf-b")),

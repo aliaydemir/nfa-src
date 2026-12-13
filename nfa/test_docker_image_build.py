@@ -32,7 +32,8 @@ DOCKER_DOC = (ROOT / 'DOCKER.md').read_text()
 UPLOAD_HINT = re.search(r'(?ms)^if \[ -n "\$\{CHECKSUM_FILE\}" \]; then\n'
                         r'[^\n]*"Upload: .*?^fi\n', BUILD_SCRIPT)
 ARCHIVE = b'not really a docker image\n' * 64
-EXPORT_STEP = BUILD_SCRIPT[BUILD_SCRIPT.index('stage_dir=$(mktemp'):BUILD_SCRIPT.index('exec 9>&-') + len('exec 9>&-')]
+LOCK_STEP = BUILD_SCRIPT[BUILD_SCRIPT.index('archive_name='):BUILD_SCRIPT.index('echo -e "${YELLOW}[1/3]')]
+EXPORT_STEP = LOCK_STEP + BUILD_SCRIPT[BUILD_SCRIPT.index('stage_dir=$(mktemp'):BUILD_SCRIPT.index('exec 9>&-') + len('exec 9>&-')]
 
 
 class ArchivePublicationTests(unittest.TestCase):
@@ -103,6 +104,27 @@ esac
         self.assertEqual((self.root / 'docker-commands').read_text().splitlines(),
                          ['build', 'images', 'save'])
 
+    def test_tag_mutation_and_save_are_both_locked(self):
+        self.tool('sudo', '#!/bin/sh\nexec "$@"\n')
+        self.tool('docker', '''#!/usr/bin/env python3
+import fcntl, pathlib, sys
+state = pathlib.Path.home() / ".local/state/nfa-build-docker"
+lock, = state.glob("*.publish.flock")
+with lock.open("a") as probe:
+    try:
+        fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        pass
+    else:
+        sys.exit("Unlocked docker " + sys.argv[1])
+if sys.argv[1] == "save":
+    print("image")
+''')
+        result = subprocess.run([shutil.which('bash'), str(ROOT / 'docker/docker-build.sh')],
+            env=dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ['PATH'],
+                     HOME=str(self.root)), capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_unavailable_lock_directory_keeps_previous_pair(self):
         self.checksum_tool()
         self.archive.write_bytes(b'previous archive')
@@ -152,7 +174,7 @@ esac
 
     def test_next_build_can_publish_after_lock_holder_is_killed(self):
         self.checksum_tool()
-        lock_step = EXPORT_STEP[EXPORT_STEP.index("publish_state_dir="):EXPORT_STEP.index('if [[ -d "$OUTPUT_FILE"')]
+        lock_step = LOCK_STEP[LOCK_STEP.index("publish_state_dir="):]
         lock_path = self.state / (self.archive.name + '.publish.flock')
         arm_archive = self.root / 'nfa-arm64.tar.gz'
         for lock_tool in ('flock', 'perl'):

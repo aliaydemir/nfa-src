@@ -45,6 +45,21 @@ if ! command -v docker &> /dev/null; then
     exit 1
 fi
 
+# Both Docker tags are shared. Hold the archive lock from the first
+# tag mutation through docker save and publication of the verified pair.
+archive_name=${OUTPUT_FILE##*/}
+# The lock follows the open file description. Keep its inode across builds:
+# concurrent waiters and new publishers must always lock the same file.
+publish_state_dir="$HOME/.local/state/nfa-build-docker"
+mkdir -p -m 700 "$publish_state_dir"
+exec 9>>"$publish_state_dir/$archive_name.publish.flock"
+if command -v flock >/dev/null; then
+    flock -x 9
+else
+    # Stock macOS supplies Perl's flock() without the flock command-line tool.
+    perl -MFcntl=:flock -e 'open(my $fd, ">&=", 9) or die "open lock fd: $!"; flock($fd, LOCK_EX) or die "lock: $!"'
+fi
+
 echo -e "${YELLOW}[1/3]${NC} Building Docker image..."
 cd "$REPO_ROOT"
 sudo docker build \
@@ -65,7 +80,6 @@ echo ""
 echo -e "${YELLOW}[3/3]${NC} Exporting to ${OUTPUT_FILE}..."
 stage_dir=$(mktemp -d "${OUTPUT_FILE}.stage.XXXXXXXX")
 trap 'rm -rf -- "$stage_dir"' EXIT
-archive_name=${OUTPUT_FILE##*/}
 staged_archive="$stage_dir/$archive_name"
 CHECKSUM_FILE="${OUTPUT_FILE}.sha256"
 sudo docker save "${IMAGE_NAME}:${IMAGE_TAG}" "${IMAGE_NAME}:${VERSION}" | gzip > "$staged_archive"
@@ -81,19 +95,7 @@ else
     echo -e "${YELLOW}  ⚠ SHA-256 not written (neither sha256sum nor shasum available)${NC}"
 fi
 
-# Serialize the two public filenames. Withdraw the old checksum before the
-# archive changes, so an interrupted publication never advertises a stale sum.
-# The lock follows the open file description. Keep its inode across builds:
-# concurrent waiters and new publishers must always lock the same file.
-publish_state_dir="$HOME/.local/state/nfa-build-docker"
-mkdir -p -m 700 "$publish_state_dir"
-exec 9>>"$publish_state_dir/$archive_name.publish.flock"
-if command -v flock >/dev/null; then
-    flock -x 9
-else
-    # Stock macOS supplies Perl's flock() without the flock command-line tool.
-    perl -MFcntl=:flock -e 'open(my $fd, ">&=", 9) or die "open lock fd: $!"; flock($fd, LOCK_EX) or die "lock: $!"'
-fi
+# Withdraw the old checksum before swapping the archive.
 if [[ -d "$OUTPUT_FILE" || -d "$CHECKSUM_FILE" ]]; then
     echo "The archive or checksum destination is a directory." >&2
     exit 1

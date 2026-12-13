@@ -38,7 +38,8 @@ from test_audit_flap_ports import STATE_MAPS, FlapSiteTestCase  # noqa: E402
 NOTIFICATIONS = """notifications:
   enabled: true
   slack:
-    enabled: false
+    enabled: true
+    webhook: https://example.invalid/mock
 alert_types:
   network_alerts: true
 frequency:
@@ -136,6 +137,7 @@ class ShortListingTests(FlapSiteTestCase):
             alerts = check_alerts.NFAAlerts(str(self.root))
             self.assertTrue(alerts.config)
             delivered = []
+            alerts.send_slack_message = lambda *args: True
             send = alerts.send_notification
 
             def record(title, message, severity, device, alert_type=""):

@@ -17,8 +17,7 @@ which another link came back, and while another port newly failed.
   not a second "module is unplugged" / "diagnostics are incomplete" warning.
 
 Shard fixtures (health per port) run through the real
-check_processed_network_alerts; nothing is delivered because the Slack
-channel is disabled in the throwaway notifications.yaml.
+check_processed_network_alerts. A fake Slack sender records deliveries offline.
 """
 
 from __future__ import annotations

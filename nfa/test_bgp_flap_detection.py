@@ -110,6 +110,31 @@ class BgpFlapDetectionTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.analyzer = BGPAnalyzer(self.tmp.name)
 
+    def test_flapping_established_peer_cannot_clear_another_peers_outage(self):
+        site = Path(self.tmp.name)
+        (site / "notifications.yaml").write_text(
+            "notifications: {enabled: true}\nthresholds: {network: {bgp_flaps_critical: 3}}\n"
+        )
+        analyzer = BGPAnalyzer(str(site / "monitor-results"))
+        for drops, age in ((0, "00:25:00"), (3, "01:05:00")):
+            report = ESTABLISHED_SUMMARY + (
+                f"swp2 4 65003 100 100 0 0 0 {age} Idle 0 leaf02\n"
+            )
+            data = json.loads(summary_json(dropped=drops, established=drops + 1))
+            af = data["default"]["ipv4Unicast"]
+            af["peers"]["swp2"] = {
+                "remoteAs": 65003, "state": "Idle", "peerUptime": age,
+                "connectionsDropped": 1, "connectionsEstablished": 0,
+            }
+            af["totalPeers"] = 2
+            analyzer.update_bgp_stats("tor-a", report, bgp_json_data=json.dumps(data))
+            analyzer.save_bgp_history()
+            stats = analyzer.current_bgp_stats["tor-a"]
+            self.assertEqual(stats["critical_neighbors"], 1)
+            self.assertEqual(stats["flap_only_warnings"], int(drops > 0))
+            alerts = check_alerts.NFAAlerts(site)
+            self.assertEqual(alerts.get_device_bgp_status("tor-a"), "critical")
+
     def test_counter_delta_records_flap_event_and_anomaly(self):
         self.analyzer.update_bgp_stats(
             "tor-a", ESTABLISHED_SUMMARY,

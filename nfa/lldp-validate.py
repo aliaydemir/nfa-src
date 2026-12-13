@@ -27,8 +27,10 @@ try:
         DeviceNameResolver,
         LLDPNeighbor,
         TopologyEdge,
+        disputed_ports,
         is_eth0,
         iter_lldp_neighbors,
+        managed_addresses,
         parse_topology_file,
         port_key,
     )
@@ -37,16 +39,14 @@ except ImportError:  # Source-tree imports used by unit tests.
         DeviceNameResolver,
         LLDPNeighbor,
         TopologyEdge,
+        disputed_ports,
         is_eth0,
         iter_lldp_neighbors,
+        managed_addresses,
         parse_topology_file,
         port_key,
     )
 
-try:
-    from parse_devices import get_all_devices, load_devices_yaml
-except ImportError:  # Source-tree imports used by unit tests.
-    from nfa.parse_devices import get_all_devices, load_devices_yaml
 
 def web_topology_directory():
     """Resolve the directory the legacy topology publication writes into.
@@ -119,15 +119,6 @@ def get_topology_script_name(config_path="topology_config.yaml"):
         print("Using minimal topology generation")
 
     return script_name
-
-
-def load_managed_device_names(devices_yaml_path):
-    """Return only collection-required ``devices:``, never endpoint_hosts."""
-    try:
-        config = load_devices_yaml(devices_yaml_path)
-        return [hostname for _address, _user, hostname, _role in get_all_devices(config)]
-    except SystemExit as exc:
-        raise RuntimeError('Could not load managed devices.yaml inventory') from exc
 
 
 def snapshot_topology(source_path, destination_directory):
@@ -320,10 +311,19 @@ def write_neighbors_sidecar(destination_path, device_neighbors, resolver, create
     Existing ``neighbors`` consumers are unaffected.
     """
     neighbors = {}
+    ambiguous = {}
     for device in sorted(device_neighbors, key=str.casefold):
         grouped = _group_neighbors(device_neighbors[device], resolver)
         ports = {}
         for local_port in sorted(grouped, key=port_key):
+            candidates = grouped[local_port]
+            if len(candidates) > 1:
+                # Preserve all distinct observations for diagnostics, without
+                # assigning one of them to legacy single-neighbor consumers.
+                ambiguous.setdefault(device, {})[local_port] = [
+                    {'device': peer.device, 'port': peer.remote_port} for peer in candidates
+                ]
+                continue
             chosen = next(
                 (candidate for candidate in grouped[local_port]
                  if candidate.device and candidate.device != 'Unknown'
@@ -359,6 +359,8 @@ def write_neighbors_sidecar(destination_path, device_neighbors, resolver, create
             port_details[device] = ports
     payload = {'version': 1, 'created': created_at, 'neighbors': neighbors,
                'ports': port_details}
+    if ambiguous:
+        payload['ambiguous_neighbors'] = ambiguous
     directory = os.path.dirname(os.path.abspath(destination_path))
     descriptor, temporary_path = tempfile.mkstemp(
         prefix='.lldp_neighbors.json.', dir=directory
@@ -434,13 +436,21 @@ def check_connections(
             ordered_devices.append((resolver.canonical(name), key))
             ordered_keys.add(key)
 
+    grouped = {key: _group_neighbors(device_neighbors[name], resolver)
+               for key, name in collected_by_key.items()}
+    advertisements = {
+        key: {port: [(peer.device, peer.remote_port) for peer in peers
+                     if 'Unknown' not in (peer.device, peer.remote_port)]
+              for port, peers in ports.items()}
+        for key, ports in grouped.items()
+    }
+    disputed = disputed_ports(advertisements, resolver)
     results = {}
     for device, device_key in ordered_devices:
         collected_name = collected_by_key.get(device_key)
         collection_available = collected_name is not None
-        raw_neighbors = device_neighbors.get(collected_name, []) if collected_name else []
         port_status = device_port_status.get(collected_name, {}) if collected_name else {}
-        neighbors_by_port = _group_neighbors(raw_neighbors, resolver)
+        neighbors_by_port = grouped.get(device_key, {})
         device_results = []
         expected_local_ports = set()
 
@@ -483,23 +493,23 @@ def check_connections(
             elif not candidates:
                 status = 'No-Info'
                 reason = 'No LLDP neighbor on expected port'
+            elif len(candidates) > 1:
+                status = 'Fail'
+                reason = 'Ambiguous LLDP neighbors on local port'
             else:
-                exact = [
-                    candidate for candidate in candidates
-                    if resolver.key(candidate.device) == resolver.key(expected_neighbor_sys_name)
-                    and port_key(candidate.remote_port) == port_key(expected_neighbor_port)
-                ]
-                if exact:
-                    active_neighbor = exact[0]
-                    status = 'Pass'
-                    reason = 'Expected LLDP neighbor selected'
+                active_neighbor = candidates[0]
+                if (resolver.key(active_neighbor.device) == resolver.key(expected_neighbor_sys_name)
+                        and port_key(active_neighbor.remote_port) == port_key(expected_neighbor_port)):
+                    remote = (resolver.key(active_neighbor.device), port_key(active_neighbor.remote_port))
+                    if remote in disputed or len(grouped.get(remote[0], {}).get(remote[1], ())) > 1:
+                        status = 'Fail'
+                        reason = 'Ambiguous LLDP neighbors on remote port'
+                    else:
+                        status = 'Pass'
+                        reason = 'Expected LLDP neighbor selected'
                 else:
-                    active_neighbor = candidates[0]
                     status = 'Fail'
-                    reason = (
-                        'Ambiguous LLDP neighbors on local port'
-                        if len(candidates) > 1 else 'LLDP neighbor mismatch'
-                    )
+                    reason = 'LLDP neighbor mismatch'
 
             device_results.append({
                 'Port': expected_interface,
@@ -507,7 +517,8 @@ def check_connections(
                 'Status': status,
                 'Exp-Nbr': resolver.canonical(expected_neighbor_sys_name),
                 'Exp-Nbr-Port': expected_neighbor_port,
-                'Act-Nbr': active_neighbor.device if active_neighbor else 'None',
+                'Act-Nbr': active_neighbor.device if active_neighbor else (
+                    'Ambiguous' if len(candidates) > 1 else 'None'),
                 'Act-Nbr-Port': active_neighbor.remote_port if active_neighbor else 'None',
                 'Port-Status': interface_port_status,
                 'Reason': reason,
@@ -529,15 +540,15 @@ def check_connections(
             ]
             if not candidates:
                 continue
-            active_neighbor = candidates[0]
+            active_neighbor = candidates[0] if len(candidates) == 1 else None
             device_results.append({
                 'Port': local_port,
                 'interface': local_port,
                 'Status': 'Fail',
                 'Exp-Nbr': 'None',
                 'Exp-Nbr-Port': 'None',
-                'Act-Nbr': active_neighbor.device or 'Unknown',
-                'Act-Nbr-Port': active_neighbor.remote_port or 'Unknown',
+                'Act-Nbr': active_neighbor.device if active_neighbor else 'Ambiguous',
+                'Act-Nbr-Port': active_neighbor.remote_port if active_neighbor else 'None',
                 'Port-Status': str(port_status.get(local_port, 'N/A')).upper(),
                 'Reason': (
                     'Ambiguous unexpected LLDP neighbors'
@@ -587,9 +598,11 @@ def main():
     stage_only = os.environ.get("NFA_LLDP_STAGE_ONLY") == "1"
 
     try:
-        managed_devices = load_managed_device_names(
-            os.path.join(script_dir, 'devices.yaml')
-        )
+        # Feed the same run-local inventory to Wiring and the generator.
+        # Only validated names and addresses go over the pipe.
+        inventory = managed_addresses(os.path.join(script_dir, 'devices.yaml')) or {}
+        managed_devices = list(inventory)
+        inventory_data = json.dumps(inventory).encode('utf-8')
         topology_snapshot_path = snapshot_topology(topology_file, input_folder)
         topology_edges = parse_topology_file(topology_snapshot_path)
         known_device_names = list(managed_devices)
@@ -655,8 +668,8 @@ def main():
             # indefinitely and block every later collection cycle.
             subprocess.run(
                 [sys.executable, generate_topology_script, input_folder,
-                 staged_topology, '--topology-file', topology_snapshot_path],
-                check=True,
+                 staged_topology, '--topology-file', topology_snapshot_path, '--inventory-stdin'],
+                input=inventory_data, check=True,
                 cwd=script_dir,
                 timeout=600,
             )
@@ -684,8 +697,8 @@ def main():
         subprocess.run(
             [*local_publication_command(web_topology_directory()),
              "python3", generate_topology_script, input_folder,
-             '--topology-file', topology_snapshot_path],
-            check=True,
+             '--topology-file', topology_snapshot_path, '--inventory-stdin'],
+            input=inventory_data, check=True,
             cwd=script_dir,
             timeout=600,
         )

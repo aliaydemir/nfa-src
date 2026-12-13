@@ -83,13 +83,25 @@
             nodes.set(n.name, {
                 name: n.name, icon, layer: Number.isFinite(layer) ? layer : 99,
                 endpoint, unreachable: n.unreachable === true,
+                relay: icon !== 'server' && icon !== 'host', selfLinks: [],
                 block: group[0] || '', pod: group[0] && group[1] ? group[1] : '',
                 ip: n.primaryIP, model: n.model, serial: n.serial_number, version: n.version,
                 href: typeof n.dcimDeviceLink === 'string' && n.dcimDeviceLink.startsWith('/') ? n.dcimDeviceLink : '',
             });
         });
+        const seenSelf = new Set();
         (Array.isArray(data && data.links) ? data.links : []).forEach((l) => {
-            if (!l || !nodes.has(l.srcDevice) || !nodes.has(l.tgtDevice) || l.srcDevice === l.tgtDevice) return;
+            if (!l || !nodes.has(l.srcDevice) || !nodes.has(l.tgtDevice)) return;
+            // A same-device LLDP failure belongs to this device only. Keep
+            // both ports, but never put a self-loop in the routing graph.
+            if (l.srcDevice === l.tgtDevice) {
+                if (l.is_missing !== 'fail') return;
+                const ports = [String(l.srcIfName || '?'), String(l.tgtIfName || '?')].sort(natural);
+                const key = JSON.stringify([l.srcDevice, ...ports]);
+                if (!seenSelf.has(key)) nodes.get(l.srcDevice).selfLinks.push(ports);
+                seenSelf.add(key);
+                return;
+            }
             const a = natural(l.srcDevice, l.tgtDevice) <= 0 ? l.srcDevice : l.tgtDevice;
             const b = a === l.srcDevice ? l.tgtDevice : l.srcDevice;
             const key = a + '\u0000' + b;
@@ -105,6 +117,11 @@
                 },
             });
             if (STATE_RANK[state] > STATE_RANK[edge.state]) edge.state = state;
+        });
+        // Worst state drives both drawings. A single usable cable still
+        // connects a pair for path tracing, even when a sibling is missing.
+        edges.forEach((edge) => {
+            edge.connected = edge.cables.some((c) => !c.unusable && c.state !== 'missing');
         });
         // Without a configuration file the layer numbers are name guesses.
         return { nodes, edges, inferLayers: !!data && data.layerSource === 'builtin' };

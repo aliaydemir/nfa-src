@@ -1,0 +1,77 @@
+// Exercise the page's path selection with the same graph used for v3.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+import vm from 'node:vm';
+
+const require = createRequire(import.meta.url);
+const L = require('../html/topology/v2-layout.js');
+const V = require('../html/topology/v3-layout.js');
+const page = readFileSync(new URL('../html/topology/v2.html', import.meta.url), 'utf8');
+const section = (first, next) => page.slice(page.indexOf(first), page.indexOf(next, page.indexOf(first)));
+const paths = section('const shown =', 'const problemCount =') + section('const tracePaths =', 'const renderFocus =');
+const device = (name, icon = 'switch') => ({ name, icon });
+const link = (srcDevice, tgtDevice, extra = {}) => ({ srcDevice, tgtDevice, is_missing: 'no', ...extra });
+
+function compare(data, from, to, expected, endpoints = true) {
+    const model = L.buildModel(data);
+    const S = { ...model, prefs: { endpoints } };
+    const v2 = vm.runInNewContext(paths + '\nbuildGraph(); tracePaths', { S })(from, to);
+    const lay = V.layout(model, { showEndpoints: endpoints });
+    const v3 = V.paths(model, lay, lay.at.get(from), lay.at.get(to));
+    for (const path of [v2, v3]) assert.deepEqual(path && [path.hops, path.count], expected);
+    return v2;
+}
+
+test('shared hosts cannot join two planes or displace a longer valid route', () => {
+    for (const icon of ['server', 'host']) {
+        const data = {
+            nodes: [device('ew-p1-leaf-01'), device('ew-p2-leaf-01'), device('gpu', icon)],
+            links: [link('ew-p1-leaf-01', 'gpu'), link('gpu', 'ew-p2-leaf-01')],
+        };
+        compare(data, 'ew-p1-leaf-01', 'ew-p2-leaf-01', null);
+        compare(data, 'gpu', 'ew-p1-leaf-01', [1, 1]);
+        compare(data, 'ew-p1-leaf-01', 'gpu', [1, 1]);
+        compare(data, 'gpu', 'ew-p1-leaf-01', null, false);
+        data.nodes.push(device('sw'), device('fw', 'firewall'));
+        data.links.push(link('ew-p1-leaf-01', 'sw'), link('sw', 'fw'), link('fw', 'ew-p2-leaf-01'));
+        const route = compare(data, 'ew-p1-leaf-01', 'ew-p2-leaf-01', [3, 1]);
+        assert.deepEqual([...route.sample], ['ew-p1-leaf-01', 'sw', 'fw', 'ew-p2-leaf-01']);
+        compare(data, 'ew-p1-leaf-01', 'ew-p2-leaf-01', null, false);
+    }
+});
+
+test('one surviving cable connects the pair, a DOWN or contradicted unexpected cable cannot', () => {
+    for (const bad of [{ is_missing: 'yes' }, { tgtPortStatus: 'DOWN' },
+        { is_missing: 'fail', srcPortStatus: 'DOWN' }, { is_missing: 'fail', conflict: true }]) {
+        const data = { nodes: [device('leaf'), device('spine')], links: [link('leaf', 'spine', bad)] };
+        compare(data, 'leaf', 'spine', null);
+        data.links.push(link('spine', 'leaf'));
+        compare(data, 'leaf', 'spine', [1, 1]);
+    }
+});
+
+test('a same-device LLDP failure is counted once on the device and never becomes a route', () => {
+    const name = 'leaf-a';
+    const loop = (a, b) => link(name, name, { srcIfName: a, tgtIfName: b, is_missing: 'fail' });
+    const data = {
+        nodes: [device(name)],
+        links: [loop('swp2', 'swp1'), loop('swp1', 'swp2'), link(name, name)],
+    };
+    const model = L.buildModel(data);
+    const S = { ...model, prefs: { endpoints: true }, nodeEls: new Map([[name, {}]]), edgeEls: new Map() };
+    const api = vm.runInNewContext(section('const shown =', '// ---------- layout') +
+        section('const visibleLinkCounts =', 'const renderLegend =') +
+        '\nbuildGraph(); ({problemCount, worstState, visibleLinkCounts})', { S, STATE_RANK: L.STATE_RANK });
+    assert.deepEqual(model.nodes.get(name).selfLinks, [['swp1', 'swp2']]);
+    assert.equal(api.problemCount(name), 1);
+    assert.equal(api.worstState(name), 'unexpected');
+    assert.equal(api.visibleLinkCounts().unexpected, 1);
+    assert.deepEqual(S.adj.get(name).length, 0);
+    const lay = V.layout(model);
+    assert.equal(lay.edges.length, 0);
+    const [stop] = V.stops(model, lay);
+    assert.deepEqual([stop.type, stop.state, lay.nodes[stop.i].name, stop.edges], ['node', 'unexpected', name, []]);
+    assert.equal(V.paths(model, lay, 0, 0), null);
+});

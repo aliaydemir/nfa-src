@@ -122,7 +122,9 @@ test('refresh keeps the paused hop on identical directed routes and drops it aft
             links.push({ srcDevice: name, tgtDevice: gpu, srcIfName: port, tgtIfName: 'eth' + plane + rail, is_missing: 'no' });
         }
     }
-    Object.assign(S, { data: { nodes, links }, sel: null, prefs: { endpoints: true }, health: 'both', scope: 'planes', rail: '' });
+    const later = { ...links[3], srcIfName: 'swp10', tgtIfName: 'eth10' };
+    const earlier = { ...links[3], srcIfName: 'swp0', tgtIfName: 'eth0' };
+    Object.assign(S, { data: { nodes, links: [...links, later] }, sel: null, prefs: { endpoints: true }, health: 'both', scope: 'planes', rail: '' });
     rebuild(true);
     S.sel = trace(S.lay.at.get('gpu-a'), S.lay.at.get('gpu-b'));
     const draw = () => api.drawFlow(S.sel.flow, .5);
@@ -135,7 +137,9 @@ test('refresh keeps the paused hop on identical directed routes and drops it aft
     S.health = 'reach';
     const sourceIndex = S.sel.i;
     const extra = { name: 'ew-p1-leaf-0', icon: 'switch' };
-    for (const data of [S.data, { nodes, links, timestamp: 'new' },
+    for (const data of [S.data, { ...S.data, timestamp: 'new' },
+        { nodes, links: [later, ...links] },
+        { nodes, links: [earlier, ...links] },
         { nodes: [extra, ...nodes].reverse(), links: [...links].reverse() }]) {
         S.data = data;
         rebuild(true);
@@ -144,6 +148,11 @@ test('refresh keeps the paused hop on identical directed routes and drops it aft
         assert.deepEqual(at(), expected);
     }
     assert.notEqual(S.sel.i, sourceIndex, 'device indices were remapped');
+    S.data = { nodes, links: [...links.map((link, i) => i === 3 ? { ...link, srcPortStatus: 'DOWN' } : link), later] };
+    rebuild(true);
+    assert.equal(S.sel.flow.elapsed, 0);
+    assert.deepEqual([...S.sel.flow.plan.rows[1].find((s) => S.lay.nodes[s.from].name === 'ew-p1-leaf-2').ports], ['swp10', 'eth10']);
+    S.sel.flow.elapsed = 4.1;
     S.data = { nodes, links: links.map((link, i) => i === 3 ? { ...link, srcIfName: 'swp99' } : link) };
     rebuild(true);
     assert.equal(S.sel.flow.elapsed, 0);
@@ -209,12 +218,12 @@ test('trace callouts stay on screen and apart when two servers project together 
     }
 });
 
-function drawing(health = 'both') {
+function drawing(health = 'both', extra = []) {
     const nodes = [{ name: 'leaf', icon: 'switch', unreachable: true }, { name: 'spine', icon: 'switch' }];
     const links = ['yes', 'no'].map((is_missing, i) => ({
         srcDevice: 'leaf', tgtDevice: 'spine', srcIfName: 'swp' + (i + 1), tgtIfName: 'swp' + (i + 1), is_missing,
     }));
-    const model = L.buildModel({ nodes, links });
+    const model = L.buildModel({ nodes, links: links.concat(extra) });
     const lay = T.view(V.layout(model), V.facets(model), '', '', health !== 'reach');
     const S = { model, lay, health, prefs: { problems: false } };
     const G = { nodeState: new Float32Array(2), linkState: new Float32Array(1) };
@@ -340,4 +349,63 @@ test('a stale LLDP advertisement cannot light a DOWN port or suppress a healthy 
             else assert.deepEqual([...flow.plan.rows[0][0].ports], ['swp2', 'swp3']);
         }
     }
+});
+
+test('a local LLDP failure highlights the device, honours the health layer and joins other alarms there', () => {
+    const local = { srcDevice: 'leaf', tgtDevice: 'leaf', srcIfName: 'swp3', tgtIfName: 'swp4', is_missing: 'fail' };
+    const { buttons, G, S, ui } = drawing('both', [local]);
+    const button = buttons().get('Unexpected');
+    assert.equal(button.children[2].text, '1');
+    assert.match(ui.status.text, /3 links/);
+    button.click();
+    assert.equal(G.nodeState[S.lay.at.get('leaf')], 4);
+    assert.notEqual(G.nodeState[S.lay.at.get('spine')], 4);
+    assert.notEqual(G.linkState[0], 4);
+    const stops = V.stops(S.model, S.lay);
+    assert.equal(stops.length, 1);
+    assert.deepEqual([stops[0].state, stops[0].unreachable, stops[0].edges.length], ['missing', true, 1]);
+    const { S: away } = drawing('reach', [local]);
+    assert.equal(V.stops(away.model, away.lay, false).length, 0);
+    assert.deepEqual(V.stops(away.model, away.lay).map((s) => s.state), ['missing']);
+});
+
+test('self-link alerts disappear with their endpoint or filtered rail', () => {
+    const nodes = [{ name: 'gpu', icon: 'server' }, ...['ew-p1-leaf-1', 'ew-p1-leaf-2'].map((name) => ({ name, icon: 'switch' }))];
+    const links = nodes.slice(0, 2).map(({ name }) => ({ srcDevice: name, tgtDevice: name,
+        srcIfName: 'swp1', tgtIfName: 'swp2', is_missing: 'fail' }));
+    const model = L.buildModel({ nodes, links });
+    assert.equal(V.stops(model, V.layout(model)).length, 2);
+    const lay = V.layout(model, { showEndpoints: false });
+    assert.equal(V.stops(model, lay).length, 1);
+    const filtered = T.view(lay, V.facets(model), 'planes', '2', true);
+    assert.deepEqual(filtered.nodes.map((n) => n.name), ['ew-p1-leaf-2']);
+    assert.equal(V.stops(model, filtered).length, 0);
+});
+
+test('initial packet cable uses natural port order in either direction and skips conflicted ports', () => {
+    const { S, api } = packetDrawing();
+    const nodes = ['a', 'b'].map((name) => ({ name, icon: 'switch' }));
+    const link = (a, b, extra = {}) => ({ srcDevice: 'a', tgtDevice: 'b', srcIfName: a,
+        tgtIfName: b, is_missing: 'no', ...extra });
+    const all = [link('swp1', 'swp9', { conflict: true }), link('swp10', 'swp1'),
+        link('swp2', 'swp3'), link('swp0', 'swp0', { is_missing: 'no_lldp' })];
+    const ports = (from, to) => {
+        const path = T.trace(S.model, S.lay, S.lay.at.get(from), S.lay.at.get(to), S).result;
+        return path && [...api.makeFlow(path).plan.rows[0][0].ports];
+    };
+    for (const links of [all, [...all].reverse()]) {
+        S.model = L.buildModel({ nodes, links });
+        S.lay = V.layout(S.model);
+        for (const verified of [true, false]) {
+            S.verified = verified;
+            assert.deepEqual(ports('a', 'b'), ['swp2', 'swp3']);
+            assert.deepEqual(ports('b', 'a'), ['swp3', 'swp2']);
+        }
+    }
+    S.model = L.buildModel({ nodes, links: [all[0], all[3]] });
+    S.lay = V.layout(S.model);
+    S.verified = true;
+    assert.equal(ports('a', 'b'), null);
+    S.verified = false;
+    assert.deepEqual(ports('a', 'b'), ['swp0', 'swp0']);
 });

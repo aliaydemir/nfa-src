@@ -23,7 +23,9 @@ import urllib.parse
 from pathlib import Path
 
 try:
-    from .hardware_environment import parse_platform_environment
+    from .hardware_environment import (
+        metric_thresholds, parse_memory_usage, parse_platform_environment, parse_temperatures,
+    )
     from .hardware_fans import evaluate_fan_health
     from .lldp_report import LLDPReportError, parse_lldp_report
     from .collection_freshness import (
@@ -31,7 +33,9 @@ try:
         parse_created_timestamp,
     )
 except ImportError:  # Direct script execution has no package context.
-    from hardware_environment import parse_platform_environment
+    from hardware_environment import (
+        metric_thresholds, parse_memory_usage, parse_platform_environment, parse_temperatures,
+    )
     from hardware_fans import evaluate_fan_health
     from lldp_report import LLDPReportError, parse_lldp_report
     from collection_freshness import (
@@ -562,6 +566,9 @@ class NFAAlerts:
             return False
         return 0 <= time.time() - marker_time < seconds
     
+    def _slack_enabled(self):
+        return bool(self.config and self.config.get("notifications", {}).get("slack", {}).get("enabled"))
+
     def send_notification(self, title, message, severity, device, alert_type=""):
         """Send notification to configured channels and report delivery success."""
         if not self.config:
@@ -580,7 +587,7 @@ class NFAAlerts:
         
         # Send to Slack
         slack_config = self.config.get('notifications', {}).get('slack', {})
-        if not slack_config.get('enabled'):
+        if not self._slack_enabled():
             # Preserve the existing disabled-channel behavior: there is no
             # requested delivery to retry.
             return True
@@ -598,6 +605,10 @@ class NFAAlerts:
     def send_stateful_notification(self, title, message, severity, device,
                                    alert_type, current_state):
         """Attempt an alert and advance its state only after delivery succeeds."""
+        if not self._slack_enabled():
+            # Muted is a successful no-op. Leave the last delivered incident
+            # and its markers intact so unmuting compares against real delivery.
+            return True
         self.record_alert_attempt(device, alert_type)
         delivered = self.send_notification(
             title, message, severity, device, alert_type
@@ -684,101 +695,52 @@ class NFAAlerts:
 
         self.check_power_supply_alert(device, parse_platform_environment(hardware_data))
         
-        # Check CPU temperature. Cumulus hardware-management fallbacks are
-        # emitted without a degree suffix, while lm-sensors uses °C.
-        cpu_temperatures = []
-        for pattern in (
-            r'CPU ACPI temp:\s*\+?([0-9.]+)°C',
-            r'Core \d+:\s*\+?([0-9.]+)°C',
-            r'Package id \d+:\s*\+?([0-9.]+)°C',
-            r'HW_MGMT_CPU:\s*([0-9.]+)',
-        ):
-            cpu_temperatures.extend(
-                float(value) for value in re.findall(pattern, hardware_data)
-            )
-
-        if cpu_temperatures:
-            cpu_temp = max(cpu_temperatures)
-            cpu_critical = thresholds.get('cpu_temp_critical', 85)
-            cpu_warning = thresholds.get('cpu_temp_warning', 75)
-            
-            if cpu_temp >= cpu_critical:
-                current_state = "CRITICAL"
-            elif cpu_temp >= cpu_warning:
-                current_state = "WARNING"
-            else:
-                current_state = "OK"
-            
-            send_recovery = self.config.get('frequency', {}).get('send_recovery', True)
-            if current_state == "OK" and not send_recovery:
-                self.record_state_without_delivery(device, "cpu_temp", current_state)
-            elif self.should_send_alert(device, "cpu_temp", current_state):
-                if current_state == "CRITICAL":
-                    self.send_stateful_notification(
-                        f"🔥 Critical CPU Temperature",
-                        f"CPU temperature: {cpu_temp}°C (threshold: {cpu_critical}°C)",
-                        "CRITICAL", device, "cpu_temp", current_state
-                    )
-                elif current_state == "WARNING":
-                    self.send_stateful_notification(
-                        f"⚠️ High CPU Temperature",
-                        f"CPU temperature: {cpu_temp}°C (threshold: {cpu_warning}°C)",
-                        "WARNING", device, "cpu_temp", current_state
-                    )
-                elif current_state == "OK":
-                    self.send_stateful_notification(
-                        f"CPU Temperature Recovered",
-                        f"CPU temperature: {cpu_temp}°C (back to normal)",
-                        "RECOVERED", device, "cpu_temp", current_state
-                    )
-        
-        # Check ASIC temperature across sensors and Cumulus fallback labels.
-        asic_temperatures = []
-        for pattern in (
-            r'ASIC.*temp.*:\s*\+?([0-9.]+)°C',
-            r'(?:HW_MGMT_ASIC|THERMAL_ZONE_ASIC|HWMON_ASIC):\s*([0-9.]+)',
-        ):
-            asic_temperatures.extend(
-                float(value) for value in re.findall(
-                    pattern, hardware_data, re.IGNORECASE
-                )
-            )
-        if asic_temperatures:
-            asic_temp = max(asic_temperatures)
-            asic_critical = thresholds.get('asic_temp_critical', 105)
-            asic_warning = thresholds.get('asic_temp_warning', 95)
-            
-            if asic_temp >= asic_critical:
-                current_state = "CRITICAL"
-            elif asic_temp >= asic_warning:
-                current_state = "WARNING"
-            else:
-                current_state = "OK"
-                
-            send_recovery = self.config.get('frequency', {}).get('send_recovery', True)
-            if current_state == "OK" and not send_recovery:
-                self.record_state_without_delivery(device, "asic_temp", current_state)
-            elif self.should_send_alert(device, "asic_temp", current_state):
-                if current_state == "CRITICAL":
-                    self.send_stateful_notification(
-                        f"🔥 Critical ASIC Temperature",
-                        f"ASIC temperature: {asic_temp}°C (threshold: {asic_critical}°C)",
-                        "CRITICAL", device, "asic_temp", current_state
-                    )
-                elif current_state == "WARNING":
-                    self.send_stateful_notification(
-                        f"⚠️ High ASIC Temperature",
-                        f"ASIC temperature: {asic_temp}°C (threshold: {asic_warning}°C)",
-                        "WARNING", device, "asic_temp", current_state
-                    )
-                elif current_state == "OK":
-                    self.send_stateful_notification(
-                        f"ASIC Temperature Recovered",
-                        f"ASIC temperature: {asic_temp}°C (back to normal)",
-                        "RECOVERED", device, "asic_temp", current_state
-                    )
-
+        self._check_hardware_metrics(device, hardware_data, thresholds)
         self.check_fan_alert(device, hardware_data, thresholds)
+
+    def _critical_bypass_transition(self, device, key, state):
+        """Keep a downgraded incident open until OK and re-arm its next escalation."""
+        if state == "CRITICAL":
+            return True
+        last = self.get_alert_state(device, key)
+        if state == "WARNING" and last == "CRITICAL":
+            # The warning belongs in the summary. Only an existing incident
+            # needs a recovery later, never a warning seen on its own.
+            self.record_state_without_delivery(device, key, state)
+        return state == "OK" and last in ("WARNING", "CRITICAL")
+
+    def _check_hardware_metrics(self, device, hardware_data, thresholds, bypass=None):
+        cpu, asic = self._extract_hardware_temperatures(hardware_data)
+        send_recovery = self.config.get('frequency', {}).get('send_recovery', True)
+        samples = [
+            ("cpu_temp", cpu, "CPU", "Temperature", "°C"),
+            ("asic_temp", asic, "ASIC", "Temperature", "°C"),
+        ]
+        if bypass is None:
+            samples.append(("memory_usage", parse_memory_usage(hardware_data), "Memory", "Usage", "%"))
+        for key, value, label, metric, unit in samples:
+            if value is None or (bypass is not None and key + "_critical" not in bypass):
+                continue
+            _, warning, critical = metric_thresholds(thresholds, key)
+            state = "CRITICAL" if value >= critical else "WARNING" if value >= warning else "OK"
+            if bypass is not None and not self._critical_bypass_transition(device, key, state):
+                continue
+            if state == "OK" and not send_recovery:
+                self.record_state_without_delivery(device, key, state)
+                continue
+            if not self.should_send_alert(device, key, state):
+                continue
+            name = f"{label} {metric}"
+            if state == "OK":
+                title, detail = f"{name} Recovered", "back to normal"
+            else:
+                level, threshold = ("Critical", critical) if state == "CRITICAL" else ("High", warning)
+                icon = "" if unit == "%" else ("🔥 " if state == "CRITICAL" else "⚠️ ")
+                title, detail = f"{icon}{level} {name}", f"threshold: {threshold:g}{unit}"
+            self.send_stateful_notification(
+                title, f"{label} {metric.lower()}: {value:.1f}{unit} ({detail})",
+                "RECOVERED" if state == "OK" else state, device, key, state,
+            )
 
     def check_power_supply_alert(self, device, power):
         self.check_component_alert(device, power, 'power_supply',
@@ -1929,27 +1891,7 @@ class NFAAlerts:
         print("Alert check completed")
         return not self.had_error
 
-    @staticmethod
-    def _extract_hardware_temperatures(hardware_data):
-        """Return (max_cpu_temp, max_asic_temp) floats or None if unavailable."""
-        cpu_temps = []
-        for pattern in (
-            r'CPU ACPI temp:\s*\+?([0-9.]+)°C',
-            r'Core \d+:\s*\+?([0-9.]+)°C',
-            r'Package id \d+:\s*\+?([0-9.]+)°C',
-            r'HW_MGMT_CPU:\s*([0-9.]+)',
-        ):
-            cpu_temps.extend(float(v) for v in re.findall(pattern, hardware_data))
-        asic_temps = []
-        for pattern in (
-            r'ASIC.*temp.*:\s*\+?([0-9.]+)°C',
-            r'(?:HW_MGMT_ASIC|THERMAL_ZONE_ASIC|HWMON_ASIC):\s*([0-9.]+)',
-        ):
-            asic_temps.extend(
-                float(v) for v in re.findall(pattern, hardware_data, re.IGNORECASE)
-            )
-        return (max(cpu_temps) if cpu_temps else None,
-                max(asic_temps) if asic_temps else None)
+    _extract_hardware_temperatures = staticmethod(parse_temperatures)
 
     def _check_bgp_session_flaps_alert(self, device, critical_only=False):
         """Evaluate BGP session flaps for one device using stateful alerts.
@@ -2060,45 +2002,7 @@ class NFAAlerts:
                         except (OSError, OverflowError, RuntimeError, TypeError, ValueError):
                             hw_data = None
                         if hw_data is not None:
-                            cpu_temp, asic_temp = self._extract_hardware_temperatures(hw_data)
-                            if "cpu_temp_critical" in enabled and cpu_temp is not None:
-                                cpu_crit = hw_thresholds.get('cpu_temp_critical', 85)
-                                state = "CRITICAL" if cpu_temp >= cpu_crit else "OK"
-                                last = self.get_alert_state(device, "cpu_temp")
-                                if state == "CRITICAL" and self.should_send_alert(device, "cpu_temp", state):
-                                    self.send_stateful_notification(
-                                        "🔥 Critical CPU Temperature",
-                                        f"CPU temperature: {cpu_temp}°C (threshold: {cpu_crit}°C)",
-                                        "CRITICAL", device, "cpu_temp", state,
-                                    )
-                                elif state == "OK" and last == "CRITICAL":
-                                    if not send_recovery:
-                                        self.record_state_without_delivery(device, "cpu_temp", "OK")
-                                    elif self.should_send_alert(device, "cpu_temp", "OK"):
-                                        self.send_stateful_notification(
-                                            "CPU Temperature Recovered",
-                                            f"CPU temperature: {cpu_temp}°C (back to normal)",
-                                            "RECOVERED", device, "cpu_temp", "OK",
-                                        )
-                            if "asic_temp_critical" in enabled and asic_temp is not None:
-                                asic_crit = hw_thresholds.get('asic_temp_critical', 105)
-                                state = "CRITICAL" if asic_temp >= asic_crit else "OK"
-                                last = self.get_alert_state(device, "asic_temp")
-                                if state == "CRITICAL" and self.should_send_alert(device, "asic_temp", state):
-                                    self.send_stateful_notification(
-                                        "🔥 Critical ASIC Temperature",
-                                        f"ASIC temperature: {asic_temp}°C (threshold: {asic_crit}°C)",
-                                        "CRITICAL", device, "asic_temp", state,
-                                    )
-                                elif state == "OK" and last == "CRITICAL":
-                                    if not send_recovery:
-                                        self.record_state_without_delivery(device, "asic_temp", "OK")
-                                    elif self.should_send_alert(device, "asic_temp", "OK"):
-                                        self.send_stateful_notification(
-                                            "ASIC Temperature Recovered",
-                                            f"ASIC temperature: {asic_temp}°C (back to normal)",
-                                            "RECOVERED", device, "asic_temp", "OK",
-                                        )
+                            self._check_hardware_metrics(device, hw_data, hw_thresholds, enabled)
                             if "fan_critical_failure" in enabled:
                                 fans = evaluate_fan_health(hw_data, hw_thresholds)
                                 last_fan = self.get_alert_state(device, "fan_speed") or ""
@@ -2114,7 +2018,6 @@ class NFAAlerts:
                 if net_enabled:
                     if "bgp_neighbors_down" in enabled:
                         bgp_status = self.get_device_bgp_status(device)
-                        last_bgp = self.get_alert_state(device, "bgp_neighbors")
                         if bgp_status == "critical" and self.should_send_alert(
                             device, "bgp_neighbors", "CRITICAL"
                         ):
@@ -2124,10 +2027,9 @@ class NFAAlerts:
                                 "exceeded the configured down-duration threshold",
                                 "CRITICAL", device, "bgp_neighbors", "CRITICAL",
                             )
-                        elif bgp_status in ("established", "warning") and last_bgp == "CRITICAL":
-                            # No neighbor is past the down threshold any
-                            # more. Leaving CRITICAL in place here suppressed
-                            # the next outage.
+                        elif bgp_status in ("established", "warning") and self._critical_bypass_transition(
+                            device, "bgp_neighbors", "OK" if bgp_status == "established" else "WARNING"
+                        ):
                             if not send_recovery:
                                 self.record_state_without_delivery(
                                     device, "bgp_neighbors", "OK"
@@ -2356,6 +2258,10 @@ class NFAAlerts:
             )
             return False
         
+        # A muted run must not consume a delivery slot, signature or metric baseline.
+        if not self._slack_enabled():
+            return True
+
         # A missing or malformed report is unknown evidence, not a healthy zero.
         total_devices = len(devices)
         hardware_stats = self.get_stats_from_html("hardware-analysis.html")
@@ -3249,29 +3155,36 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 warning_neighbors = int(
                     device_bgp.get("warning_neighbors", 0) or 0
                 )
-                # An established session that flapped this hour is graded
-                # warning/critical by the analyzer and has its own alert
-                # (bgp_session_flaps). Counted here it was reported as a
-                # neighbor "down past the threshold", and it kept the
-                # neighbors-down state from ever clearing.
-                flap_critical, flap_warning = self._bgp_flap_only_neighbors(device_bgp)
-                critical_neighbors = max(0, critical_neighbors - flap_critical)
-                warning_neighbors = max(0, warning_neighbors - flap_warning)
-                if critical_neighbors > 0:
-                    return "critical"
-                if warning_neighbors > 0:
-                    return "warning"
-
-                # Legacy history did not persist severity buckets.  Keep its
-                # prior fail-closed behavior until one new analysis is saved.
-                if "critical_neighbors" not in device_bgp:
-                    down_neighbors = int(
-                        device_bgp.get("down_neighbors", 0) or 0
+                down = int(device_bgp.get("down_neighbors", 0) or 0)
+                peers = device_bgp.get("neighbors")
+                all_established = (
+                    isinstance(peers, list) and bool(peers)
+                    and int(device_bgp.get("total_neighbors", len(peers))) == len(peers)
+                    and int(device_bgp.get("established_neighbors", len(peers))) == len(peers)
+                    and all(
+                        isinstance(n, dict) and str(n.get("state", "")).lower()
+                        in {"established", "bgpstate.established"} for n in peers
                     )
-                    if down_neighbors > 0:
-                        return "critical"
-                return "established"
-            
+                )
+                if "flap_only_warnings" in device_bgp:
+                    # The analyzer grades established sessions as at most
+                    # warning, even when their separate flap alarm is critical.
+                    warning_neighbors -= int(device_bgp["flap_only_warnings"])
+                elif not down and all_established:
+                    # Older snapshots lack a per-issue breakdown. Only discount
+                    # flaps when every peer is known to be established.
+                    critical, warning = self._bgp_flap_only_neighbors(device_bgp)
+                    warning_neighbors -= warning + max(0, critical - critical_neighbors)
+                    critical_neighbors -= critical
+                if critical_neighbors > 0 or (down and "critical_neighbors" not in device_bgp):
+                    return "critical"
+                if warning_neighbors > 0 or down > 0:
+                    return "warning"
+                # A zero count alone cannot prove that every peer is back.
+                if data_status == "current" and all_established:
+                    return "established"
+                return "unknown"
+
             return "unknown"
         except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
             print(f"    ❌ Error reading BGP status for {device}: {exc}")

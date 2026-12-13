@@ -16,6 +16,7 @@ Standard library only.
 
 from __future__ import annotations
 
+from array import array
 import bisect
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -28,7 +29,7 @@ import statistics
 import time
 from typing import Any, Callable, Mapping, Sequence
 
-from .port_history import PortHistory
+from .port_history import TAIL, PortHistory
 from .schemas import (
     CongestionPortSample,
     FAMILY_CONGESTION,
@@ -327,6 +328,13 @@ def linear_slope(timestamps: Sequence[float], values: Sequence[float], *, unit_s
     if len(pairs) < 2:
         return 0.0
     pairs.sort(key=lambda p: p[0])
+    return _fitted_slope(pairs, unit_seconds)
+
+
+def _fitted_slope(pairs: Sequence[tuple[float, float]], unit_seconds: float) -> float:
+    """The least-squares slope of two or more finite ``(time, value)`` pairs
+    in time order: what linear_slope makes of them, without reading them
+    again. The windows of a series are fitted many times over."""
     t0 = pairs[0][0]
     xs = [(t - t0) / unit_seconds for t, _ in pairs]
     ys = [v for _, v in pairs]
@@ -402,6 +410,70 @@ def spans_too_long(sample: CongestionPortSample) -> bool:
     trend.
     """
     return sample.sample_duration_seconds > CONGESTION_SAMPLE_MAX_SPAN_SECONDS
+
+
+# The readings an entry of the optical history holds for a sample.
+_OPTICAL_HISTORY_READINGS = (
+    "rx_power_dbm",
+    "tx_power_dbm",
+    "bias_current_ma",
+    "temperature_c",
+    "voltage_v",
+    "link_margin_db",
+    "link_margin_ref_dbm",
+)
+
+# The counters of a PFC/ECN history record that a quiet port has at zero.
+_PLAIN_QUIET_COUNTERS = (
+    "rx_pause_frames",
+    "tx_pause_frames",
+    "ecn_marked_frames",
+    "tx_uc_buffer_discards",
+    "wred_discards",
+)
+
+# The fewest leading records of a port's PFC/ECN history that are worth
+# putting away unbuilt.
+_PLAIN_QUIET_MIN_RECORDS = 8
+
+
+def _plain_quiet_seconds(rec: Any) -> float | None:
+    """The length of a PFC/ECN history record that says nothing but that the
+    port was quiet over it, ``None`` for any other record.
+
+    Such a record makes a sample that differs from an empty one by its time
+    and its length alone, and that counts as a reading: it was analyzed and
+    spans no more than CONGESTION_SAMPLE_MAX_SPAN_SECONDS.
+    """
+    if not isinstance(rec, dict):
+        return None
+    if rec.get("sample_status") != "analyzed" or rec.get("signal") != "quiet":
+        return None
+    if rec.get("ecn_share_percent") or rec.get("loss_delta") or rec.get("rates"):
+        return None
+    deltas = rec.get("deltas")
+    if deltas:
+        if not isinstance(deltas, dict):
+            return None
+        for name in _PLAIN_QUIET_COUNTERS:
+            if deltas.get(name):
+                return None
+    seconds = max(_num(rec.get("sample_duration_seconds")) or 600.0, 1.0)
+    if seconds > CONGESTION_SAMPLE_MAX_SPAN_SECONDS:
+        return None
+    return seconds
+
+
+def _plain_quiet_samples(stored: tuple[str, str, Sequence[float], Sequence[float]]) -> list[CongestionPortSample]:
+    """The samples that the plain quiet records of a port's history make."""
+    device, port, stamps, lengths = stored
+    role = _infer_role(device)
+    samples = []
+    for stamp, seconds in zip(stamps, lengths):
+        sample = CongestionPortSample(device=device, port=port, timestamp=stamp, device_role=role)
+        sample.sample_duration_seconds = seconds
+        samples.append(sample)
+    return samples
 
 
 def _rate_span_seconds(row: Mapping[str, Any]) -> float:
@@ -579,9 +651,11 @@ def windowed_slopes(
         """The slope of these samples, ``0.0`` when it does not stand."""
         if not _spans_enough(sub):
             return 0.0
+        slope = _fitted_slope(sub, unit_seconds) if len(sub) >= 2 else 0.0
+        if slope == 0.0:
+            return slope
         times = [p[0] for p in sub]
         readings = [p[1] for p in sub]
-        slope = linear_slope(times, readings, unit_seconds=unit_seconds)
         if reading_step is not None and slope != 0.0:
             lowest = min(readings)
             if max(readings) - lowest <= reading_step(lowest) + 1e-9:
@@ -605,7 +679,7 @@ def windowed_slopes(
         readings = [p[1] for p in sub]
         spread = 2.0 * max(min_scatter, scatter_fraction * abs(statistics.median(readings)))
         xs = [(p[0] - sub[0][0]) / unit_seconds for p in sub]
-        slope = linear_slope([p[0] for p in sub], readings, unit_seconds=unit_seconds)
+        slope = _fitted_slope(sub, unit_seconds)
         mx = sum(xs) / count
         my = sum(readings) / count
         off_the_line = sum((y - my - slope * (x - mx)) ** 2 for x, y in zip(xs, readings))
@@ -688,8 +762,8 @@ def windowed_slopes(
         early = pairs[: mid + 1]
         late = pairs[mid:]
         if _spans_enough(early) and _spans_enough(late):
-            s_early = linear_slope([p[0] for p in early], [p[1] for p in early], unit_seconds=unit_seconds)
-            s_late = linear_slope([p[0] for p in late], [p[1] for p in late], unit_seconds=unit_seconds)
+            s_early = _fitted_slope(early, unit_seconds)
+            s_late = _fitted_slope(late, unit_seconds)
             accel = s_late - s_early
     return short_s, med_s, long_s, accel
 
@@ -1043,69 +1117,72 @@ class NFASnapshotLoader:
     def _load_optical(
         self, root: Path, snapshot: NFASnapshot, devices: set[str], ref_now: float
     ) -> None:
+        def current_of(key: str, rec: Any) -> None:
+            if not isinstance(rec, dict):
+                return
+            dev, port = _split_port_key(key)
+            if not dev or not port:
+                return
+            devices.add(dev)
+            ts = _epoch(rec.get("last_updated") or rec.get("timestamp"), ref_now) or ref_now
+            s = self._upsert_physical(snapshot, dev, port, ts)
+            if rec.get("rx_power_dbm") is not None:
+                s.rx_power_dbm = _num(rec.get("rx_power_dbm"))
+            if rec.get("tx_power_dbm") is not None:
+                s.tx_power_dbm = _num(rec.get("tx_power_dbm"))
+            if rec.get("bias_current_ma") is not None:
+                s.bias_current_ma = _num(rec.get("bias_current_ma"))
+            if rec.get("temperature_c") is not None:
+                s.temperature_c = _num(rec.get("temperature_c"))
+            if rec.get("voltage_v") is not None:
+                s.voltage_v = _num(rec.get("voltage_v"))
+            if rec.get("link_margin_db") is not None:
+                s.link_margin_db = _num(rec.get("link_margin_db"))
+            if rec.get("health_status"):
+                s.health_status = _norm_grade(rec.get("health_status"))
+            if isinstance(rec.get("health_causes"), list):
+                s.health_causes = [str(c) for c in rec["health_causes"]]
+            if rec.get("link_state"):
+                s.link_state = str(rec["link_state"])
+            s.rx_power_lanes_dbm = _parse_float_list(rec.get("rx_power_lanes_dbm")) or s.rx_power_lanes_dbm
+            s.tx_power_lanes_dbm = _parse_float_list(rec.get("tx_power_lanes_dbm")) or s.tx_power_lanes_dbm
+            s.bias_current_lanes_ma = _parse_float_list(rec.get("bias_current_lanes_ma")) or s.bias_current_lanes_ma
+            bias_thr = rec.get("bias_thresholds_ma")
+            if isinstance(bias_thr, dict):
+                s.bias_high_warning_ma = _num(bias_thr.get("high_warning"))
+                s.bias_high_alarm_ma = _num(bias_thr.get("high_alarm"))
+
         loaded_history = False
         for histories, currents in _port_history_shards(
             root, "optical-history", "optical_history.json", "optical_history", "current_optical_stats"
         ):
             loaded_history |= bool(histories or currents)
+            # A port's current reading follows its history at once, while the
+            # port is at hand: taken after the histories of the whole switch,
+            # every port was fetched from the working file a second time.
             for key, entries in histories.items():
-                if not isinstance(entries, list):
-                    continue
-                dev, port = _split_port_key(key)
-                if not dev or not port:
-                    continue
-                devices.add(dev)
-                for entry in entries:
-                    if not isinstance(entry, dict):
-                        continue
-                    ts = _epoch(entry.get("timestamp"), ref_now)
-                    if ts is None:
-                        continue
-                    s = self._upsert_physical(snapshot, dev, port, ts)
-                    s.rx_power_dbm = _num(entry.get("rx_power_dbm")) if entry.get("rx_power_dbm") is not None else s.rx_power_dbm
-                    s.tx_power_dbm = _num(entry.get("tx_power_dbm")) if entry.get("tx_power_dbm") is not None else s.tx_power_dbm
-                    s.bias_current_ma = _num(entry.get("bias_current_ma")) if entry.get("bias_current_ma") is not None else s.bias_current_ma
-                    s.temperature_c = _num(entry.get("temperature_c")) if entry.get("temperature_c") is not None else s.temperature_c
-                    s.voltage_v = _num(entry.get("voltage_v")) if entry.get("voltage_v") is not None else s.voltage_v
-                    s.link_margin_db = _num(entry.get("link_margin_db")) if entry.get("link_margin_db") is not None else s.link_margin_db
-                    s.link_margin_ref_dbm = _num(entry.get("link_margin_ref_dbm")) if entry.get("link_margin_ref_dbm") is not None else s.link_margin_ref_dbm
-                    if entry.get("health") or entry.get("health_status"):
-                        s.health_status = _norm_grade(entry.get("health_status") or entry.get("health"))
-
+                dev, port = _split_port_key(key) if isinstance(entries, list) else ("", "")
+                if dev and port:
+                    devices.add(dev)
+                    for entry in entries:
+                        if not isinstance(entry, dict):
+                            continue
+                        ts = _epoch(entry.get("timestamp"), ref_now)
+                        if ts is None:
+                            continue
+                        s = self._upsert_physical(snapshot, dev, port, ts)
+                        for name in _OPTICAL_HISTORY_READINGS:
+                            value = entry.get(name)
+                            if value is not None:
+                                setattr(s, name, _num(value))
+                        health = entry.get("health_status") or entry.get("health")
+                        if health:
+                            s.health_status = _norm_grade(health)
+                if key in currents:
+                    current_of(key, currents[key])
             for key, rec in currents.items():
-                if not isinstance(rec, dict):
-                    continue
-                dev, port = _split_port_key(key)
-                if not dev or not port:
-                    continue
-                devices.add(dev)
-                ts = _epoch(rec.get("last_updated") or rec.get("timestamp"), ref_now) or ref_now
-                s = self._upsert_physical(snapshot, dev, port, ts)
-                if rec.get("rx_power_dbm") is not None:
-                    s.rx_power_dbm = _num(rec.get("rx_power_dbm"))
-                if rec.get("tx_power_dbm") is not None:
-                    s.tx_power_dbm = _num(rec.get("tx_power_dbm"))
-                if rec.get("bias_current_ma") is not None:
-                    s.bias_current_ma = _num(rec.get("bias_current_ma"))
-                if rec.get("temperature_c") is not None:
-                    s.temperature_c = _num(rec.get("temperature_c"))
-                if rec.get("voltage_v") is not None:
-                    s.voltage_v = _num(rec.get("voltage_v"))
-                if rec.get("link_margin_db") is not None:
-                    s.link_margin_db = _num(rec.get("link_margin_db"))
-                if rec.get("health_status"):
-                    s.health_status = _norm_grade(rec.get("health_status"))
-                if isinstance(rec.get("health_causes"), list):
-                    s.health_causes = [str(c) for c in rec["health_causes"]]
-                if rec.get("link_state"):
-                    s.link_state = str(rec["link_state"])
-                s.rx_power_lanes_dbm = _parse_float_list(rec.get("rx_power_lanes_dbm")) or s.rx_power_lanes_dbm
-                s.tx_power_lanes_dbm = _parse_float_list(rec.get("tx_power_lanes_dbm")) or s.tx_power_lanes_dbm
-                s.bias_current_lanes_ma = _parse_float_list(rec.get("bias_current_lanes_ma")) or s.bias_current_lanes_ma
-                bias_thr = rec.get("bias_thresholds_ma")
-                if isinstance(bias_thr, dict):
-                    s.bias_high_warning_ma = _num(bias_thr.get("high_warning"))
-                    s.bias_high_alarm_ma = _num(bias_thr.get("high_alarm"))
+                if key not in histories:
+                    current_of(key, rec)
 
         # Enrich from export/optical.json if present
         exp = _load_json(root / "export" / "optical.json")
@@ -1146,81 +1223,85 @@ class NFASnapshotLoader:
         ref_now: float,
         neighbor_edges: list[tuple[str, str, str, str]] | None = None,
     ) -> None:
+        def current_of(key: str, rec: Any) -> None:
+            if not isinstance(rec, dict):
+                return
+            dev, port = _split_port_key(key)
+            if not dev or not port:
+                return
+            devices.add(dev)
+            ts = _epoch(rec.get("timestamp"), ref_now) or ref_now
+            s = self._upsert_physical(snapshot, dev, port, ts)
+            if rec.get("raw_ber") is not None:
+                s.raw_ber = _num(rec.get("raw_ber"))
+            if rec.get("effective_ber") is not None:
+                s.effective_ber = _num(rec.get("effective_ber"))
+            if rec.get("frame_error_density") is not None or rec.get("ber_value") is not None:
+                s.frame_error_density = _num(
+                    rec.get("frame_error_density", rec.get("ber_value"))
+                )
+            if rec.get("symbol_errors") is not None:
+                s.symbol_errors = _int(rec.get("symbol_errors"))
+            if rec.get("symbol_error_delta") is not None:
+                s.symbol_error_delta = _int(rec.get("symbol_error_delta")) or 0
+            s.delta_rx_errors = _int(rec.get("delta_rx_errors")) or s.delta_rx_errors
+            s.delta_tx_errors = _int(rec.get("delta_tx_errors")) or s.delta_tx_errors
+            s.delta_rx_dropped = _int(rec.get("delta_rx_dropped")) or s.delta_rx_dropped
+            s.delta_tx_dropped = _int(rec.get("delta_tx_dropped")) or s.delta_tx_dropped
+            s.delta_packets = _int(rec.get("delta_packets")) or s.delta_packets
+            grade = rec.get("status") or rec.get("effective_grade") or rec.get("grade")
+            if grade:
+                s.ber_grade = _norm_grade(grade)
+
         loaded_history = False
         for histories, currents in _port_history_shards(
             root, "ber-history", "ber_history.json", "ber_history", "current_ber_stats"
         ):
             loaded_history |= bool(histories or currents)
+            # A port's current reading follows its history at once, as in
+            # the optical history.
             for key, entries in histories.items():
-                if not isinstance(entries, list):
-                    continue
-                dev, port = _split_port_key(key)
-                if not dev or not port:
-                    continue
-                devices.add(dev)
-                prev_sym: int | None = None
-                for entry in entries:
-                    if not isinstance(entry, dict):
-                        continue
-                    ts = _epoch(entry.get("timestamp"), ref_now)
-                    if ts is None:
-                        continue
-                    s = self._upsert_physical(snapshot, dev, port, ts)
-                    if entry.get("raw_ber") is not None:
-                        s.raw_ber = _num(entry.get("raw_ber"))
-                    if entry.get("effective_ber") is not None:
-                        s.effective_ber = _num(entry.get("effective_ber"))
-                    if entry.get("ber_value") is not None or entry.get("frame_error_density") is not None:
-                        s.frame_error_density = _num(
-                            entry.get("frame_error_density", entry.get("ber_value"))
-                        )
-                    sym = _int(entry.get("symbol_errors"))
-                    if sym is not None:
-                        s.symbol_errors = sym
-                        if prev_sym is not None and sym >= prev_sym:
-                            s.symbol_error_delta = max(s.symbol_error_delta, sym - prev_sym)
-                        prev_sym = sym
-                    if entry.get("symbol_error_delta") is not None:
-                        s.symbol_error_delta = max(s.symbol_error_delta, _int(entry.get("symbol_error_delta")) or 0)
-                    if entry.get("delta_errors") is not None:
-                        s.delta_rx_errors = max(s.delta_rx_errors, _int(entry.get("delta_errors")) or 0)
-                    if entry.get("fec_uncorrectable_delta") is not None:
-                        s.fec_uncorrectable_delta = max(
-                            s.fec_uncorrectable_delta, _int(entry.get("fec_uncorrectable_delta")) or 0
-                        )
-                    grade = entry.get("status") or entry.get("grade")
-                    if grade:
-                        s.ber_grade = _norm_grade(grade)
-
+                dev, port = _split_port_key(key) if isinstance(entries, list) else ("", "")
+                if dev and port:
+                    devices.add(dev)
+                    prev_sym: int | None = None
+                    for entry in entries:
+                        if not isinstance(entry, dict):
+                            continue
+                        ts = _epoch(entry.get("timestamp"), ref_now)
+                        if ts is None:
+                            continue
+                        s = self._upsert_physical(snapshot, dev, port, ts)
+                        if entry.get("raw_ber") is not None:
+                            s.raw_ber = _num(entry.get("raw_ber"))
+                        if entry.get("effective_ber") is not None:
+                            s.effective_ber = _num(entry.get("effective_ber"))
+                        if entry.get("ber_value") is not None or entry.get("frame_error_density") is not None:
+                            s.frame_error_density = _num(
+                                entry.get("frame_error_density", entry.get("ber_value"))
+                            )
+                        sym = _int(entry.get("symbol_errors"))
+                        if sym is not None:
+                            s.symbol_errors = sym
+                            if prev_sym is not None and sym >= prev_sym:
+                                s.symbol_error_delta = max(s.symbol_error_delta, sym - prev_sym)
+                            prev_sym = sym
+                        if entry.get("symbol_error_delta") is not None:
+                            s.symbol_error_delta = max(s.symbol_error_delta, _int(entry.get("symbol_error_delta")) or 0)
+                        if entry.get("delta_errors") is not None:
+                            s.delta_rx_errors = max(s.delta_rx_errors, _int(entry.get("delta_errors")) or 0)
+                        if entry.get("fec_uncorrectable_delta") is not None:
+                            s.fec_uncorrectable_delta = max(
+                                s.fec_uncorrectable_delta, _int(entry.get("fec_uncorrectable_delta")) or 0
+                            )
+                        grade = entry.get("status") or entry.get("grade")
+                        if grade:
+                            s.ber_grade = _norm_grade(grade)
+                if key in currents:
+                    current_of(key, currents[key])
             for key, rec in currents.items():
-                if not isinstance(rec, dict):
-                    continue
-                dev, port = _split_port_key(key)
-                if not dev or not port:
-                    continue
-                devices.add(dev)
-                ts = _epoch(rec.get("timestamp"), ref_now) or ref_now
-                s = self._upsert_physical(snapshot, dev, port, ts)
-                if rec.get("raw_ber") is not None:
-                    s.raw_ber = _num(rec.get("raw_ber"))
-                if rec.get("effective_ber") is not None:
-                    s.effective_ber = _num(rec.get("effective_ber"))
-                if rec.get("frame_error_density") is not None or rec.get("ber_value") is not None:
-                    s.frame_error_density = _num(
-                        rec.get("frame_error_density", rec.get("ber_value"))
-                    )
-                if rec.get("symbol_errors") is not None:
-                    s.symbol_errors = _int(rec.get("symbol_errors"))
-                if rec.get("symbol_error_delta") is not None:
-                    s.symbol_error_delta = _int(rec.get("symbol_error_delta")) or 0
-                s.delta_rx_errors = _int(rec.get("delta_rx_errors")) or s.delta_rx_errors
-                s.delta_tx_errors = _int(rec.get("delta_tx_errors")) or s.delta_tx_errors
-                s.delta_rx_dropped = _int(rec.get("delta_rx_dropped")) or s.delta_rx_dropped
-                s.delta_tx_dropped = _int(rec.get("delta_tx_dropped")) or s.delta_tx_dropped
-                s.delta_packets = _int(rec.get("delta_packets")) or s.delta_packets
-                grade = rec.get("status") or rec.get("effective_grade") or rec.get("grade")
-                if grade:
-                    s.ber_grade = _norm_grade(grade)
+                if key not in histories:
+                    current_of(key, rec)
 
         exp = _load_json(root / "export" / "ber.json")
         if isinstance(exp, dict) and isinstance(exp.get("rows"), list):
@@ -1445,10 +1526,62 @@ class NFASnapshotLoader:
 
     # ---- Family B Loaders ----
 
+    @staticmethod
+    def _put_away_plain_quiet(
+        history: PortHistory, device: str, port: str, entries: list[Any], ref_now: float
+    ) -> int:
+        """Put away the leading plain quiet records of a port's PFC/ECN
+        history without building their samples; how many they were.
+
+        A day of congestion history is 144 records for every port of a
+        fabric collected every ten minutes, and on most ports every one of
+        them says that the port was quiet: 7.3 million samples on a fabric
+        of 51,000 ports, built, written to the working file and read back
+        to find that none has a trend. Their times and lengths are kept
+        instead, and the samples are built from them only when a reading
+        falls among them or the port has something to fit a trend to.
+
+        Only for a port that has no sample yet, and only records in time
+        order more than the two minutes apart within which a reading
+        belongs to an existing sample. The newest records stay samples.
+        """
+        key = f"{device}:{port}"
+        limit = len(entries) - TAIL
+        if limit < _PLAIN_QUIET_MIN_RECORDS or key in history:
+            return 0
+        stamps = array("d")
+        lengths = array("d")
+        previous = None
+        for rec in entries[: limit + 1]:
+            seconds = _plain_quiet_seconds(rec)
+            if seconds is None:
+                break
+            stamp = _epoch(rec.get("timestamp"), ref_now)
+            if stamp is None or (previous is not None and not stamp - previous > 120.0):
+                break
+            stamps.append(stamp)
+            lengths.append(seconds)
+            previous = stamp
+        # The last record of the run stays a sample: the record after it may
+        # be a reading that belongs to it.
+        count = min(len(stamps) - 1, limit)
+        if count < _PLAIN_QUIET_MIN_RECORDS:
+            return 0
+        history.put_away_plain(
+            key,
+            (device, port, stamps[:count], lengths[:count]),
+            count,
+            stamps[0],
+            stamps[count - 1],
+            _plain_quiet_samples,
+        )
+        return count
+
     def _load_pfc_ecn(
         self, root: Path, snapshot: NFASnapshot, devices: set[str], ref_now: float
     ) -> None:
         loaded_history = False
+        on_disk = snapshot.congestion if isinstance(snapshot.congestion, PortHistory) else None
         for histories, _ in _port_history_shards(
             root, "pfc-ecn-history", "pfc_ecn_history.json", "history"
         ):
@@ -1460,6 +1593,10 @@ class NFASnapshotLoader:
                 if not dev or not port:
                     continue
                 devices.add(dev)
+                if on_disk is not None:
+                    put_away = self._put_away_plain_quiet(on_disk, dev, port, entries, ref_now)
+                    if put_away:
+                        entries = entries[put_away:]
                 for rec in entries:
                     if not isinstance(rec, dict):
                         continue
@@ -2677,21 +2814,45 @@ class FeatureExtractor:
                 )
                 continue
 
-            valid_series = [
-                s for s in series
-                if s.sample_status not in non_analyzed and s.signal not in non_analyzed
-                and not spans_too_long(s)
-            ] or [latest]
-            ts_all = [s.timestamp for s in valid_series]
-            rx_p_series = [math.log1p(max(0.0, s.rx_pause_rate)) for s in valid_series]
-            tx_p_series = [math.log1p(max(0.0, s.tx_pause_rate)) for s in valid_series]
-            tot_p_series = [math.log1p(max(0.0, s.rx_pause_rate + s.tx_pause_rate)) for s in valid_series]
-            ecn_series = [max(0.0, s.ecn_share_percent) for s in valid_series]
+            # The oldest samples of a port may be put away unbuilt: plain
+            # quiet readings, every one of which counts. When none of the
+            # others carried a pause frame or a marked packet either, every
+            # series a trend is fitted to is zeros and every trend is none.
+            plain = getattr(series, "plain", 0)
+            flat = False
+            if plain:
+                others = [
+                    s for s in series.rest()
+                    if s.sample_status not in non_analyzed and s.signal not in non_analyzed
+                    and not spans_too_long(s)
+                ]
+                flat = all(
+                    max(0.0, s.rx_pause_rate) == 0.0
+                    and max(0.0, s.tx_pause_rate) == 0.0
+                    and max(0.0, s.rx_pause_rate + s.tx_pause_rate) == 0.0
+                    and max(0.0, s.ecn_share_percent) == 0.0
+                    for s in others
+                )
+            if flat:
+                valid_count = plain + len(others)
+                rx_p_slope_1h = tx_p_slope_1h = pfc_accel = ecn_slope_1h = 0.0
+            else:
+                valid_series = [
+                    s for s in series
+                    if s.sample_status not in non_analyzed and s.signal not in non_analyzed
+                    and not spans_too_long(s)
+                ] or [latest]
+                valid_count = len(valid_series)
+                ts_all = [s.timestamp for s in valid_series]
+                rx_p_series = [math.log1p(max(0.0, s.rx_pause_rate)) for s in valid_series]
+                tx_p_series = [math.log1p(max(0.0, s.tx_pause_rate)) for s in valid_series]
+                tot_p_series = [math.log1p(max(0.0, s.rx_pause_rate + s.tx_pause_rate)) for s in valid_series]
+                ecn_series = [max(0.0, s.ecn_share_percent) for s in valid_series]
 
-            rx_p_slope_1h = linear_slope(ts_all, rx_p_series, unit_seconds=3600.0)
-            tx_p_slope_1h = linear_slope(ts_all, tx_p_series, unit_seconds=3600.0)
-            _, _, _, pfc_accel = windowed_slopes(ts_all, tot_p_series, unit_seconds=3600.0)
-            ecn_slope_1h = linear_slope(ts_all, ecn_series, unit_seconds=3600.0)
+                rx_p_slope_1h = linear_slope(ts_all, rx_p_series, unit_seconds=3600.0)
+                tx_p_slope_1h = linear_slope(ts_all, tx_p_series, unit_seconds=3600.0)
+                _, _, _, pfc_accel = windowed_slopes(ts_all, tot_p_series, unit_seconds=3600.0)
+                ecn_slope_1h = linear_slope(ts_all, ecn_series, unit_seconds=3600.0)
 
             rx_p_log = math.log1p(max(0.0, latest.rx_pause_rate))
             tx_p_log = math.log1p(max(0.0, latest.tx_pause_rate))
@@ -2763,7 +2924,7 @@ class FeatureExtractor:
                     values=values,
                     peer_zscore=float(peer_mad),
                     peer_group_size=peer_sizes.get(key, 1),
-                    sample_count=len(valid_series),
+                    sample_count=valid_count,
                     slope_metrics={
                         "tx_pause_log_slope_per_1h": round(tx_p_slope_1h, 4),
                         "rx_pause_log_slope_per_1h": round(rx_p_slope_1h, 4),

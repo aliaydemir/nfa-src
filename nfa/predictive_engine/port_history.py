@@ -22,17 +22,27 @@ def _packed(samples):
     return zlib.compress(pickle.dumps(samples, protocol=4), level=1)
 
 
+def _plain(samples):
+    # The newest samples of a port are written by every writer that touches
+    # them and read by the next: packing them each time cost as much as
+    # reading them. The older ones are written once and are packed.
+    return pickle.dumps(samples, protocol=4)
+
+
 class _Port:
     """Where the samples of one port are in the backing file."""
 
-    __slots__ = ("chunks", "older", "oldest", "newest", "tail", "kept", "ordered", "last")
+    __slots__ = ("chunks", "older", "plain", "oldest", "newest", "tail", "kept", "ordered", "last")
 
     def __init__(self):
-        self.chunks = []      # (offset, size) of the samples put away, oldest first
+        # (offset, size, expand) of the samples put away, oldest first:
+        # ``expand`` builds the samples of a record that was put away unbuilt.
+        self.chunks = []
         self.older = 0        # how many they are
+        self.plain = 0        # how many of them were put away unbuilt
         self.oldest = None    # the least and the greatest of their timestamps
         self.newest = None
-        self.tail = None      # (offset, size) of the samples added last
+        self.tail = None      # (offset, size, room) of the samples added last
         self.kept = 0         # how many they are
         self.ordered = True   # no sample was added with a time before another's
         self.last = None      # the greatest timestamp of all of them
@@ -61,9 +71,24 @@ class PortSeries(Sequence):
     def __bool__(self):
         return len(self) > 0
 
+    @property
+    def plain(self):
+        """How many of the oldest samples are put away unbuilt, and can stay so."""
+        return self._port.plain if self._all is None and self._port.ordered else 0
+
+    def rest(self):
+        """The samples other than those, in time order."""
+        samples = []
+        for offset, size, expand in self._port.chunks:
+            if expand is None:
+                samples.extend(self._history._read((offset, size)))
+        self._history._finalized(samples)
+        samples.extend(self._newest())
+        return samples
+
     def _newest(self):
         if self._tail is None:
-            tail = self._history._read(self._port.tail) if self._port.tail else []
+            tail = self._history._read_newest(self._port.tail) if self._port.tail else []
             self._history._finalized(tail)
             self._tail = tail
         return self._tail
@@ -78,7 +103,7 @@ class PortSeries(Sequence):
                 samples.extend(self._newest())
             else:
                 samples = self._history._older(port)
-                samples.extend(self._history._read(port.tail) if port.tail else [])
+                samples.extend(self._history._read_newest(port.tail) if port.tail else [])
                 self._history._finalized(samples)
             self._all = samples
         return self._all
@@ -151,19 +176,39 @@ class PortHistory(Mapping):
         self._stream.seek(offset)
         return pickle.loads(zlib.decompress(self._stream.read(size)))
 
-    def _write(self, samples, previous=None):
+    def _read_newest(self, place):
+        offset, size, _ = place
+        self._stream.seek(offset)
+        return pickle.loads(self._stream.read(size))
+
+    def _write(self, samples):
         data = _packed(samples)
-        if previous and len(data) <= previous[1]:
-            offset = self._stream.seek(previous[0])
-        else:
-            offset = self._stream.seek(0, 2)
+        offset = self._stream.seek(0, 2)
         self._stream.write(data)
         return offset, len(data)
 
+    def _write_newest(self, samples, previous=None):
+        """Write a port's newest samples over those it had, where they fit."""
+        data = _plain(samples)
+        if previous and len(data) <= previous[2]:
+            offset, room = previous[0], previous[2]
+            self._stream.seek(offset)
+            self._stream.write(data)
+        else:
+            # A sample grows as each writer fills in what it read: room for
+            # that is left, or the record would move to the end of the file
+            # with every writer and leave its old place unused.
+            offset = self._stream.seek(0, 2)
+            room = len(data) + len(data) // 2 + 64
+            self._stream.write(data)
+            self._stream.write(bytes(room - len(data)))
+        return offset, len(data), room
+
     def _older(self, port):
         samples = []
-        for place in port.chunks:
-            samples.extend(self._read(place))
+        for offset, size, expand in port.chunks:
+            stored = self._read((offset, size))
+            samples.extend(stored if expand is None else expand(stored))
         return samples
 
     def _finalized(self, samples):
@@ -173,7 +218,7 @@ class PortHistory(Mapping):
     def _put_away(self, port, series, count):
         """Move the first ``count`` samples of the active series to a record of their own."""
         older = series[:count]
-        port.chunks.append(self._write(older))
+        port.chunks.append(self._write(older) + (None,))
         port.older += count
         stamps = [sample.timestamp for sample in older]
         port.oldest = min(stamps) if port.oldest is None else min(port.oldest, min(stamps))
@@ -191,7 +236,7 @@ class PortHistory(Mapping):
                 port = self._index[key] = _Port()
                 series = default if default is not None else []
             else:
-                series = self._read(port.tail) if port.tail else []
+                series = self._read_newest(port.tail) if port.tail else []
             self._active_key = key
             self._active_series = series
             self._active_whole = not port.chunks
@@ -199,7 +244,7 @@ class PortHistory(Mapping):
         if whole and not self._active_whole:
             self._active_series[:0] = self._older(port)
             port.chunks = []
-            port.older = 0
+            port.older = port.plain = 0
             port.oldest = port.newest = None
             self._active_whole = True
         return port
@@ -237,6 +282,24 @@ class PortHistory(Mapping):
         if len(series) >= TAIL + CHUNK:
             self._put_away(port, series, CHUNK)
 
+    def put_away_plain(self, key, stored, count, oldest, newest, expand):
+        """Put away the first ``count`` samples of a port unbuilt.
+
+        For a port that has no sample yet, and for samples in time order
+        that say nothing but what ``stored`` holds of them: ``expand(stored)``
+        builds them when a reading falls among them or scoring asks for the
+        whole series. ``oldest`` and ``newest`` are the first and the last of
+        their timestamps.
+        """
+        if key in self._index:
+            raise ValueError(f"{key} already has samples")
+        self.flush()
+        port = self._index[key] = _Port()
+        port.chunks.append(self._write(stored) + (expand,))
+        port.older = port.plain = count
+        port.oldest = oldest
+        port.newest = port.last = newest
+
     def setdefault(self, key, default):
         """The whole series of a port, to edit in place."""
         self._activate(key, default, whole=True)
@@ -255,7 +318,7 @@ class PortHistory(Mapping):
             port.ordered = all(a <= b for a, b in zip(stamps, stamps[1:]))
         if len(series) > TAIL:
             self._put_away(port, series, len(series) - TAIL)
-        port.tail = self._write(series, port.tail)
+        port.tail = self._write_newest(series, port.tail)
         port.kept = len(series)
         self._active_key = self._active_series = None
         self._active_whole = False

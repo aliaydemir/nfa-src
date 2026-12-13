@@ -63,6 +63,10 @@ class Counting(PortHistory):
         self.reads += 1
         return super()._read(place)
 
+    def _read_newest(self, place):
+        self.reads += 1
+        return super()._read_newest(place)
+
 
 def upsert(history, key, timestamp):
     """What the loader does with a reading: the sample it belongs to, or a new one."""

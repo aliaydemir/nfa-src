@@ -93,6 +93,7 @@ EXPORT_SCHEMAS: dict[str, tuple[str, ...]] = {
         "device", "interface", "status", "signal", "ecn_marked_delta",
         "ecn_marked_rate", "rx_pause_delta", "rx_pause_rate",
         "tx_pause_delta", "tx_pause_rate", "loss_delta", "sample_status",
+        "timestamp", "sample_duration_seconds", "ecn_share_percent",
     ),
     "hardware": (
         "device", "model", "health", "cpu_temp_c", "asic_temp_c",

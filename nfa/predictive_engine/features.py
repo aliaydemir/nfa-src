@@ -412,6 +412,12 @@ def spans_too_long(sample: CongestionPortSample) -> bool:
     return sample.sample_duration_seconds > CONGESTION_SAMPLE_MAX_SPAN_SECONDS
 
 
+def _usable_congestion(sample: CongestionPortSample) -> bool:
+    return (sample.sample_status not in {"collection_error", "first_sample"}
+            and sample.signal not in {"collection_error", "first_sample"}
+            and not spans_too_long(sample))
+
+
 # The readings an entry of the optical history holds for a sample.
 _OPTICAL_HISTORY_READINGS = (
     "rx_power_dbm",
@@ -479,9 +485,9 @@ def _plain_quiet_samples(stored: tuple[str, str, Sequence[float], Sequence[float
 def _rate_span_seconds(row: Mapping[str, Any]) -> float:
     """The time the rates of a PFC/ECN export row were measured over.
 
-    The row carries counts and rates but not the length of its sample; a
-    count divided by its rate is that length. ``0.0`` when the row has no
-    count with a rate.
+    A counter can have an older baseline than the port. The count divided
+    by its rate gives that counter's span, even on older exports that did
+    not carry the port's measurement interval.
     """
     spans = []
     for count_key, rate_key in (
@@ -493,6 +499,38 @@ def _rate_span_seconds(row: Mapping[str, Any]) -> float:
         if count and rate and count > 0 and rate > 0:
             spans.append(count / rate)
     return max(spans, default=0.0)
+
+
+def _pfc_export_time(
+    row: Mapping[str, Any], generated_at: float, snapshot: NFASnapshot, key: str
+) -> float:
+    """Prefer the switch reading's time to the time the report was written."""
+    stamp = _epoch(row.get("timestamp"))
+    if stamp is not None:
+        return stamp
+    # Older reports have no measurement timestamp. Reuse an active history
+    # record only when the complete set of counters and its status agree.
+    # Silence alone cannot identify a reading.
+    counters = ("rx_pause_delta", "tx_pause_delta", "ecn_marked_delta", "loss_delta")
+    if not all(name in row for name in counters) or not any(row[name] for name in counters):
+        return generated_at
+    series = snapshot.congestion.get(key)
+    if not series:
+        return generated_at
+    latest = series[-1]
+    if (latest.timestamp > generated_at
+            or latest.sample_status != row.get("sample_status")
+            or latest.signal != row.get("signal")
+            or any(getattr(latest, name) != _int(row[name]) for name in counters)):
+        return generated_at
+    # Identical counts over different intervals are different observations.
+    # History rounds a duration to milliseconds before recomputing the rate.
+    for name in ("rx_pause_rate", "tx_pause_rate", "ecn_marked_rate"):
+        rate = _num(row.get(name))
+        if rate is not None and not math.isclose(rate, getattr(latest, name) or 0.0, rel_tol=0.001):
+            return generated_at
+    return latest.timestamp
+
 
 # A laser bias slope counts when it is this many standard errors of its own
 # fit from zero, and the readings are taken to scatter by at least this share
@@ -1078,26 +1116,29 @@ class NFASnapshotLoader:
 
     @staticmethod
     def _upsert_congestion(
-        snapshot: NFASnapshot, device: str, port: str, ts: float
+        snapshot: NFASnapshot, device: str, port: str, ts: float, *, telemetry: bool = False
     ) -> CongestionPortSample:
         key = f"{device}:{port}"
         history = snapshot.congestion
         if isinstance(history, PortHistory):
-            sample = history.near(key, ts, 120.0)
-            if sample is None:
-                sample = CongestionPortSample(
-                    device=device, port=port, timestamp=ts, device_role=_infer_role(device)
-                )
-                history.add(key, sample)
-            return sample
-        series = history.setdefault(key, [])
-        for existing in reversed(series):
-            if abs(existing.timestamp - ts) <= 120.0:
+            existing = history.near(key, ts, 120.0)
+        else:
+            series = history.setdefault(key, [])
+            existing = next((s for s in reversed(series) if abs(s.timestamp - ts) <= 120.0), None)
+        if existing is not None:
+            if not telemetry or _usable_congestion(existing):
                 return existing
+            # The PFC time span and collection status only describe its own
+            # counters. Keep the invalid sample out of trends and give the
+            # independent readings their own sample at the end of this slot.
+            ts = max(ts, existing.timestamp)
         sample = CongestionPortSample(
             device=device, port=port, timestamp=ts, device_role=_infer_role(device)
         )
-        series.append(sample)
+        if isinstance(history, PortHistory):
+            history.add(key, sample)
+        else:
+            series.append(sample)
         return sample
 
     @staticmethod
@@ -1623,7 +1664,7 @@ class NFASnapshotLoader:
 
         exp = _load_json(root / "export" / "pfc-ecn.json")
         if isinstance(exp, dict) and isinstance(exp.get("rows"), list):
-            ts = _epoch(exp.get("generated_at"), ref_now) or ref_now
+            generated_at = _epoch(exp.get("generated_at"), ref_now) or ref_now
             for row in exp["rows"]:
                 if not isinstance(row, dict):
                     continue
@@ -1632,10 +1673,11 @@ class NFASnapshotLoader:
                 if not dev or not port:
                     continue
                 devices.add(dev)
+                ts = _pfc_export_time(row, generated_at, snapshot, f"{dev}:{port}")
                 s = self._upsert_congestion(snapshot, dev, port, ts)
-                # A row that did not meet its history sample (the switch was
-                # read more than two minutes before the export was written)
-                # is a sample of its own, of unknown length.
+                duration = _num(row.get("sample_duration_seconds"))
+                if duration and duration > 0:
+                    s.sample_duration_seconds = duration
                 s.sample_duration_seconds = max(s.sample_duration_seconds, _rate_span_seconds(row))
                 if s.rx_pause_delta == 0 and row.get("rx_pause_delta") is not None:
                     s.rx_pause_delta = _int(row.get("rx_pause_delta")) or 0
@@ -1681,7 +1723,7 @@ class NFASnapshotLoader:
                         if not isinstance(rec, dict):
                             continue
                         ts = _epoch(rec.get("timestamp"), ref_now) or ref_now
-                        c = self._upsert_congestion(snapshot, dev, port, ts)
+                        c = self._upsert_congestion(snapshot, dev, port, ts, telemetry=True)
                         c.rx_buffer_full_rate = max(c.rx_buffer_full_rate, _num(rec.get("rx_buffer_full_rate") or rec.get("cumulus_nvswitch_interface_rx_buffer_full")) or 0.0)
                         c.rx_buffer_almost_full_rate = max(c.rx_buffer_almost_full_rate, _num(rec.get("rx_buffer_almost_full_rate") or rec.get("cumulus_nvswitch_interface_rx_buffer_almost_full")) or 0.0)
                         c.egress_hoq_rate = max(c.egress_hoq_rate, _num(rec.get("egress_hoq_rate") or rec.get("cumulus_nvswitch_interface_discards_egress_hoq")) or 0.0)
@@ -1727,7 +1769,7 @@ class NFASnapshotLoader:
                         else:
                             p.fcs_errors_rate = max(p.fcs_errors_rate, val)
                         continue
-                    c = self._upsert_congestion(snapshot, dev, port, ts)
+                    c = self._upsert_congestion(snapshot, dev, port, ts, telemetry=True)
                     if mname.endswith("rx_buffer_full"):
                         c.rx_buffer_full_rate = max(c.rx_buffer_full_rate, val)
                     elif mname.endswith("rx_buffer_almost_full"):
@@ -2458,9 +2500,14 @@ class FeatureExtractor:
                 continue
             opt_lat = self._latest_with(
                 series,
-                lambda s: s.rx_power_dbm is not None or s.bias_current_ma is not None or s.temperature_c is not None,
+                lambda s: (s.rx_power_dbm is not None or s.bias_current_ma is not None
+                           or s.temperature_c is not None or link_was_down(s)),
             )
             opt_latest_map[key] = opt_lat
+            # Keep scoring the port's own flaps and temperature, but its
+            # dark receiver and idle laser are no baseline for live links.
+            if link_was_down(opt_lat):
+                continue
             if opt_lat.rx_power_dbm is not None:
                 by_device_rx.setdefault(opt_lat.device, {})[key] = opt_lat.rx_power_dbm
                 all_rx[key] = opt_lat.rx_power_dbm
@@ -2731,7 +2778,6 @@ class FeatureExtractor:
     # ---- Family B: RoCEv2 Congestion (PFC/ECN + Prometheus/OTEL) ----
 
     def extract_congestion(self, snapshot: NFASnapshot) -> list[ExtractedEntityFeatures]:
-        non_analyzed = {"collection_error", "first_sample"}
         congestion_sources = {"pfc-ecn", "prometheus_otel"}.intersection(snapshot.domain_coverage)
         # Peer congestion intensity per switch (excluding collection_error / first_sample ports)
         by_device_intensity: dict[str, dict[str, float]] = {}
@@ -2740,9 +2786,7 @@ class FeatureExtractor:
             if not series:
                 continue
             latest = series[-1]
-            if latest.sample_status in non_analyzed or latest.signal in non_analyzed:
-                continue
-            if spans_too_long(latest):
+            if not _usable_congestion(latest):
                 continue
             intensity = (
                 math.log1p(max(0.0, latest.tx_pause_rate))
@@ -2769,12 +2813,7 @@ class FeatureExtractor:
             if not series:
                 continue
             latest = series[-1]
-            is_unusable = (
-                latest.sample_status in non_analyzed
-                or latest.signal in non_analyzed
-                or spans_too_long(latest)
-            )
-            if is_unusable:
+            if not _usable_congestion(latest):
                 values = [0.0] * len(CONGESTION_FEATURE_NAMES)
                 extracted.append(
                     ExtractedEntityFeatures(
@@ -2821,11 +2860,7 @@ class FeatureExtractor:
             plain = getattr(series, "plain", 0)
             flat = False
             if plain:
-                others = [
-                    s for s in series.rest()
-                    if s.sample_status not in non_analyzed and s.signal not in non_analyzed
-                    and not spans_too_long(s)
-                ]
+                others = [s for s in series.rest() if _usable_congestion(s)]
                 flat = all(
                     max(0.0, s.rx_pause_rate) == 0.0
                     and max(0.0, s.tx_pause_rate) == 0.0
@@ -2837,11 +2872,7 @@ class FeatureExtractor:
                 valid_count = plain + len(others)
                 rx_p_slope_1h = tx_p_slope_1h = pfc_accel = ecn_slope_1h = 0.0
             else:
-                valid_series = [
-                    s for s in series
-                    if s.sample_status not in non_analyzed and s.signal not in non_analyzed
-                    and not spans_too_long(s)
-                ] or [latest]
+                valid_series = [s for s in series if _usable_congestion(s)] or [latest]
                 valid_count = len(valid_series)
                 ts_all = [s.timestamp for s in valid_series]
                 rx_p_series = [math.log1p(max(0.0, s.rx_pause_rate)) for s in valid_series]

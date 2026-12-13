@@ -1132,7 +1132,7 @@ class NFAAlerts:
 
         # carrier_changes is cumulative. Use the analyzer's timestamped deltas
         # rather than counting lines in the raw snapshot.
-        flap_counts = self.get_device_flap_counts(device, window_seconds=3600)
+        flap_counts = self.get_device_flap_counts(device, window_seconds=3600, precise_rate=True)
         if flap_counts is not None:
             high_flap_interfaces = []
             critical_flap_interfaces = []
@@ -1153,9 +1153,9 @@ class NFAAlerts:
             day_warnings = self.get_device_flap_day_warnings(device) or {}
             for interface, flap_count in sorted(flap_counts.items()):
                 if flap_critical > 0 and flap_count >= flap_critical:
-                    critical_flap_interfaces.append(f"{interface}: {flap_count}")
+                    critical_flap_interfaces.append(f"{interface}: {flap_count:g}")
                 elif flap_warning > 0 and flap_count >= flap_warning:
-                    high_flap_interfaces.append(f"{interface}: {flap_count}")
+                    high_flap_interfaces.append(f"{interface}: {flap_count:g}")
                 elif interface in day_warnings:
                     high_flap_interfaces.append(
                         f"{interface}: {day_warnings[interface]} in 24 hours")
@@ -1450,7 +1450,7 @@ class NFAAlerts:
         return False
 
     def get_device_flap_counts(self, device, window_seconds=3600,
-                               newest_at_rate=True, by_share=False):
+                               newest_at_rate=True, by_share=False, *, precise_rate=False):
         """Return per-interface flap deltas recorded inside the time window.
 
         An interval shorter than the window that began before it counts by
@@ -1459,6 +1459,9 @@ class NFAAlerts:
         window.
         ``newest_at_rate=False`` leaves out the newest interval that does
         not fit the window: the count of a column of the Flap page.
+        ``precise_rate=True`` preserves the newest interval's hourly rate
+        for threshold checks. Its default one-decimal display value may
+        round up across a threshold the Flap page did not reach.
         ``by_share=True`` counts an interval that began before the window by
         the part of it within the window, from the instant the history was
         saved with: the count of the 12h and 24h columns of that page."""
@@ -1577,10 +1580,9 @@ class NFAAlerts:
                     total += int(part + 0.5)
                 if at_rate:
                     scaled = total + at_rate
-                    total = (
-                        int(scaled) if float(scaled).is_integer()
-                        else round(scaled, 1)
-                    )
+                    total = int(scaled) if scaled.is_integer() else scaled
+                    if not precise_rate:
+                        total = round(total, 1)
                 counts[interface] = total
             return counts
         except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
@@ -3551,7 +3553,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
 
     def get_device_flap_status(self, device):
         """Get link flap status for a device from processed summary"""
-        counts = self.get_device_flap_counts(device, window_seconds=3600)
+        counts = self.get_device_flap_counts(device, window_seconds=3600, precise_rate=True)
         if counts is None:
             return "unknown"
         thresholds = self.config.get('thresholds', {}).get('network', {})

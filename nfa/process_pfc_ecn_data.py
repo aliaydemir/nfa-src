@@ -2258,6 +2258,9 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
             "tx_pause_rate": rates.get("tx_pause_frames"),
             "loss_delta": row.get("loss_delta"),
             "sample_status": status,
+            "timestamp": row["timestamp"],
+            "sample_duration_seconds": row.get("sample_duration_seconds"),
+            "ecn_share_percent": row.get("ecn_share_percent"),
         })
     export_artifacts.write_export(
         result_dir, "pfc-ecn", export_rows, metrics,

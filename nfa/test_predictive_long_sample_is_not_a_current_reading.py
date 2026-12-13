@@ -162,6 +162,51 @@ def iso(epoch):
     return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).isoformat()
 
 
+class IndependentTelemetryTests(unittest.TestCase):
+    """A PFC collection gap must not hide a live reading from another collector."""
+
+    def score(self, lag, *, on_disk, native, status="analyzed"):
+        rates = {"rx_buffer_full_rate": 100, "egress_hoq_rate": 20,
+                 "egress_hoq_stall_rate": 20, "tx_wait_rate": 1000, "if_out_discards_rate": 2000}
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile() as spool:
+            root = Path(tmp)
+            if lag is not None:
+                # Nonzero stale counters must not leak into the live score either.
+                write_json(root / "pfc-ecn-history" / "leaf.json", {"history": {"leaf:swp1": [{
+                    "timestamp": NOW - lag, "sample_duration_seconds": NIGHT if status == "analyzed" else MINUTES,
+                    "sample_status": status, "signal": "combined", "loss_delta": 99,
+                    "deltas": {"tx_pause_frames": 300000}, "ecn_share_percent": 75,
+                }]}})
+            if native:
+                names = ["rx_buffer_full", "discards_egress_hoq", "discards_egress_hoq_stall",
+                         "tx_wait", "if_out_discards"]
+                write_json(root / "prometheus_telemetry.json", {"data": {"result": [
+                    {"metric": {"__name__": name, "host": "leaf", "interface": "swp1"},
+                     "value": [NOW, str(value)]} for name, value in zip(names, rates.values())
+                ]}})
+            else:
+                write_json(root / "otel_telemetry.json", {"ports": {"leaf:swp1": [{"timestamp": NOW, **rates}]}})
+            snapshot = NFASnapshotLoader().load(root, now=NOW, port_spool=spool if on_disk else None)
+            feat, = FeatureExtractor().extract_congestion(snapshot)
+            signal, = PredictiveRiskModel.load(SCRIPT_DIR / "predictive_model.json").predict_features([feat])
+            self.assertEqual(signal.severity, "CRITICAL")
+            self.assertEqual(feat.domains, ["prometheus_otel"])
+            self.assertEqual(feat.sample_count, 1)
+            self.assertEqual(feat.context["loss_delta"], 0)
+            return signal.risk_score, signal.top_reasons, feat.values
+
+    def test_live_telemetry_keeps_its_score_across_the_merge_boundary(self):
+        baseline = self.score(None, on_disk=False, native=False)
+        for on_disk in (False, True):
+            for native in (False, True):
+                for lag in (0, 120, 121, -10):
+                    with self.subTest(on_disk=on_disk, native=native, lag=lag):
+                        self.assertEqual(self.score(lag, on_disk=on_disk, native=native), baseline)
+        for status in ("first_sample", "collection_error"):
+            with self.subTest(status=status):
+                self.assertEqual(self.score(0, on_disk=True, native=False, status=status), baseline)
+
+
 class ExportRowTests(unittest.TestCase):
     """The newest sample of a port is its export row when the switch was
     read more than two minutes before the export was written. The row has

@@ -124,6 +124,31 @@ class DownLinkTests(unittest.TestCase):
                         signal.top_reasons)
         self.assertNotEqual(signal.severity, "INFO", signal.top_reasons)
 
+    def test_idle_lanes_do_not_hide_a_working_receivers_warning(self):
+        for fleet in (False, True):
+            snapshot = NFASnapshot(timestamp=NOW)
+            for n in range(1, 6):
+                device = "spine" if fleet and n > 1 else "leaf"
+                snapshot.physical[f"{device}:swp{n}"] = [PhysicalPortSample(
+                    device=device, port=f"swp{n}", timestamp=NOW, link_state="up",
+                    rx_power_dbm=-9.87 if n == 1 else 1.8, link_margin_db=0.03 if n == 1 else 11.7,
+                    health_status="warning" if n == 1 else "good", bias_current_ma=20.0)]
+            for dark in (0, 5, 12):
+                for n in range(6, dark + 6):
+                    snapshot.physical[f"leaf:swp{n}"] = [PhysicalPortSample(
+                        device="leaf", port=f"swp{n}", timestamp=NOW, rx_power_dbm=-40.0,
+                        link_state="down" if n % 2 else "unknown", health_status="unknown" if n % 2 else "down",
+                        bias_current_ma=5.0)]
+                with self.subTest(fleet=fleet, dark=dark):
+                    weak = next(f for f in self.extractor.extract_physical(snapshot) if f.port == "swp1")
+                    signal, = self.model.predict_features([weak])
+                    self.assertEqual(signal.severity, "WARNING")
+                    self.assertEqual(weak.peer_group_size, 5)
+                    self.assertEqual(weak.context["peer_bias_median_ma"], 20.0)
+                    if not dark:
+                        baseline = signal.risk_score
+                    self.assertEqual(signal.risk_score, baseline)
+
     def test_a_link_that_came_back_is_judged_by_its_light_again(self):
         def came_back_weak(i):
             if i < LAST:

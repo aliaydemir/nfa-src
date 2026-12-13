@@ -248,6 +248,24 @@ class AlertTests(unittest.TestCase):
         self.assertEqual(status, "critical")
         self.assertEqual([args[2] for args in sent], ["CRITICAL"])
 
+    def test_rounding_the_hourly_rate_cannot_raise_the_alert_grade(self):
+        # 10 and 20 in 3605 seconds are 9.986 and 19.972 per hour.
+        # Rounded to one decimal both would reach the next threshold.
+        for seconds in (3600, 3605, 3620):
+            for count in (10, 20):
+                with self.subTest(seconds=seconds, count=count):
+                    report, status, _, sent = self.checked(((seconds / HOUR, 0), (0.0, count)))
+                    if seconds == 3600:
+                        expected = FlapStatus.WARNING if count == 10 else FlapStatus.CRITICAL
+                    else:
+                        expected = FlapStatus.OK if count == 10 else FlapStatus.WARNING
+                    self.assertEqual(report, expected)
+                    self.assertEqual((status, [args[2] for args in sent]), {
+                        FlapStatus.OK: ("stable", ["RECOVERED"]),
+                        FlapStatus.WARNING: ("warnings", ["WARNING"]),
+                        FlapStatus.CRITICAL: ("critical", ["CRITICAL"]),
+                    }[report])
+
     def test_the_alerts_and_the_report_agree_on_the_day(self):
         for name, readings, seconds_after in (
             ("the fabric", AS_THE_FABRIC_HAD_IT, 30.0),

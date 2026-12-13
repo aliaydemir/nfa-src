@@ -4432,6 +4432,9 @@ EOF
         # are not such lines are the ones kept, however many came between.
         _nfa_log_noise="BULK_COUNTER: .*(Parallel port counter sessions cannot have any port overlap|failed to select port session [(]Resource is in use[)])"
         _nfa_log_read=200000
+        # All overlapping journal samples end at the same device time.
+        # A burst between reads belongs to the next collection.
+        _nfa_log_until="@$(date +%s)"
         # The other sections asked the journal for a window and a number of
         # lines. The systemd of these switches answers that with the first
         # lines of the window, not the last: on a switch that wrote a BGP
@@ -4512,7 +4515,7 @@ EOF
         _nfa_log_read_newest() {
             _nfa_log_keep=$1 _nfa_log_count=$2 _nfa_log_want=$3 _nfa_log_skip=$4
             shift 4
-            _nfa_log_kept=$( { _nfa_run_bounded "$@" 2>/dev/null; echo $? > "$_nfa_snapshot_dir/log.status"; } | _nfa_log_newest "$_nfa_log_keep" "$_nfa_log_count" "$_nfa_log_want" "$_nfa_log_skip")
+            _nfa_log_kept=$( { _nfa_run_bounded "$@" --until="$_nfa_log_until" 2>/dev/null; echo $? > "$_nfa_snapshot_dir/log.status"; } | _nfa_log_newest "$_nfa_log_keep" "$_nfa_log_count" "$_nfa_log_want" "$_nfa_log_skip")
             _source_status=$(cat "$_nfa_snapshot_dir/log.status" 2>/dev/null || echo 1)
         }
         # journalctl exits 1 when --grep matched nothing or the window is

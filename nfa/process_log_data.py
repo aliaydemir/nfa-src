@@ -587,11 +587,10 @@ class LogAnalyzer:
             # keeping as many actual rows as the fullest sample retained.
             events = self.seen_events[device_name]
             windows = []
-            marked = set()
             for section_name, lines in sections.items():
                 occurrences = defaultdict(int)
                 extras = {}
-                windows.append((occurrences, extras))
+                windows.append((section_name, occurrences, extras))
                 for index, line in enumerate(lines):
                     if len(line.strip()) < 5:  # Skip very short lines
                         continue
@@ -606,7 +605,6 @@ class LogAnalyzer:
                     rows = events.setdefault(normalized_line, [])
                     occurrences[normalized_line] += 1
                     if (section_name, index) in more_alike:
-                        marked.add(normalized_line)
                         extras[normalized_line] = more_alike[section_name, index]
                     if occurrences[normalized_line] <= len(rows):
                         continue
@@ -628,23 +626,37 @@ class LogAnalyzer:
                     self.log_analysis[device_name][severity].append(log_entry)
                     self.log_counts[device_name][severity] += 1
 
-            # Compare only windows sharing the same newest message. One may
-            # hold one row plus nine repeats, another three plus seven. Both
-            # describe ten events, even when the earlier timestamps differ.
-            if marked:
+            # The compressed counter covers the whole message family in
+            # its window. Older collectors could read the priority window
+            # after several more events arrived. Even if both three-row
+            # tails have shifted, their hidden prefixes still overlap.
+            if more_alike:
                 kinds = {message: self._repeat_key(message) for message in events}
-                samples = defaultdict(list)
-                for counts, extras in windows:
+                visible = defaultdict(int)
+                for message, rows in events.items():
+                    visible[kinds[message]] += len(rows)
+                fullest = {}
+                # The two priority ranges are disjoint, even if an application
+                # logged the same text at both levels. Together they form one
+                # sample to compare with the service-specific reads.
+                priorities = defaultdict(int)
+                for section, counts, extras in windows:
                     kept = defaultdict(int)
                     for message, count in counts.items():
                         kept[kinds[message]] += count
-                    for message in marked.intersection(counts):
-                        n = kept[kinds[message]]
-                        samples[message].append((n, n + extras.get(message, 0)))
-                for message, sizes in samples.items():
-                    repeats = max(total for _, total in sizes) - max(n for n, _ in sizes)
-                    newest = events[message][-1]
-                    newest['repeats'] = max(newest['repeats'], repeats)
+                    if section in ('JOURNALCTL_PRIORITY_LOGS', 'JOURNALCTL_WARNING_LOGS'):
+                        for kind, count in kept.items():
+                            priorities[kind] += count
+                        for message, hidden in extras.items():
+                            priorities[kinds[message]] += hidden
+                    for message, hidden in extras.items():
+                        kind = kinds[message]
+                        total = kept[kind] + hidden
+                        if kind not in fullest or total >= fullest[kind][0]:
+                            fullest[kind] = total, message
+                for kind, (total, message) in fullest.items():
+                    # Every retained occurrence already contributes one.
+                    events[message][-1]['repeats'] = max(0, max(total, priorities[kind]) - visible[kind])
 
             return True
         

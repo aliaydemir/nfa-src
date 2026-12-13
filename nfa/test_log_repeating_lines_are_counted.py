@@ -315,6 +315,23 @@ class AnalyzerTests(unittest.TestCase):
                 self.assertEqual(len(rows), 3)
                 self.assertEqual(sum(r["repeats"] + 1 for r in rows), 10)
 
+    def test_priority_read_after_a_burst_does_not_add_the_old_hidden_rows_again(self):
+        # Older collectors read the service first. With three new messages
+        # even the two retained tails may not have any rows in common.
+        def tail(count, peer):
+            return "".join(text(retry(i, peer)) + "\n" for i in range(count - 3, count)) + MORE + str(count - 3) + "\n"
+
+        for count in (10, 100):
+            for added in (0, 1, 3):
+                with self.subTest(count=count, added=added):
+                    content = ("FRR_ROUTING_LOGS:\n" + tail(count, "fd00::1") +
+                               "JOURNALCTL_PRIORITY_LOGS:\n" + tail(count + added, "fd00::1") +
+                               tail(5, "fd00::2"))
+                    _, _, export, _ = self.analyze({"leaf01": content})
+                    for peer, expected in (("fd00::1", count + added), ("fd00::2", 5)):
+                        rows = [r for r in export["rows"] if peer in r["message"]]
+                        self.assertEqual(sum(1 + r["repeats"] for r in rows), expected)
+
     def test_the_newest_line_carries_how_many_more_there_were(self):
         _summary, _report, export, _root = self.analyze({"leaf01": self.sample(routing_more=7197)})
         rows = self.rows(export)
@@ -322,6 +339,14 @@ class AnalyzerTests(unittest.TestCase):
         self.assertEqual(rows[self.RETRY % (58, 41)]["repeats"], 0)
         self.assertEqual(rows[self.RETRY % (57, 40)]["repeats"], 0)
         self.assertEqual(rows[self.DOWN]["repeats"], 0)
+
+    def test_disjoint_priority_ranges_keep_both_totals(self):
+        content = ""
+        for offset, name in ((0, "PRIORITY"), (10, "WARNING")):
+            content += "JOURNALCTL_" + name + "_LOGS:\n"
+            content += "".join(text(retry(i + offset)) + "\n" for i in range(3)) + MORE + "7\n"
+        _, _, export, _ = self.analyze({"leaf01": content})
+        self.assertEqual(sum(r["repeats"] + 1 for r in export["rows"]), 20)
 
     def test_a_line_read_in_two_windows_carries_the_larger_count(self):
         # Two hours of the routing section, three of the error priorities.

@@ -41,11 +41,26 @@
             const id = key(node, port);
             rates.set(id, Math.max(rates.get(id) || 0, bps));
         }
+        // Older captures can assign the very same measured port to two
+        // different peers. A counter alone cannot identify the right peer.
+        const owners = new Map();
+        const measuredCable = (c) => !c.unusable && c.state !== 'missing' && c.state !== 'nolldp';
+        for (const edge of model.edges.values()) {
+            for (const cable of edge.cables) {
+                if (!measuredCable(cable)) continue;
+                for (const node of [edge.a, edge.b]) {
+                    const id = key(node, cable.ends[node]?.port);
+                    if (!rates.has(id)) continue;
+                    if (owners.has(id) && owners.get(id) !== edge.key) rates.delete(id);
+                    else owners.set(id, edge.key);
+                }
+            }
+        }
         for (const edge of model.edges.values()) {
             for (const cable of edge.cables) {
                 // A missing expected cable may share a port with the actual,
                 // unexpected cable. Don't attribute traffic to an unverified peer.
-                if (cable.state === 'missing' || cable.state === 'nolldp') continue;
+                if (!measuredCable(cable)) continue;
                 for (const node of [edge.a, edge.b]) {
                     const end = cable.ends[node];
                     if (!end?.port || String(end.status).trim().toUpperCase() === 'DOWN') continue;

@@ -22,9 +22,20 @@
             active.add(n.block);
             if (facets.planeOf.has(n.name)) planes.add(facets.planeOf.get(n.name));
         });
-        if (rail) lay.nodes.forEach((n, i) => {
-            if (!n.endpoint && active.has(n.block) && !facets.railOf.has(n.name)) keep.add(i);
-        });
+        if (rail) {
+            // Follow the selected leaves upwards, including missing expected
+            // cables. Never descend from a shared core into another rail.
+            const upstream = lay.nodes.map(() => []);
+            const add = (i, j) => {
+                const from = lay.nodes[i], to = lay.nodes[j];
+                if (from.block !== to.block || from.endpoint || to.endpoint || facets.railOf.has(to.name)) return;
+                // In a flat inferred layout a leaf and its spine can share a tier.
+                if (from.tier > to.tier || facets.railOf.has(from.name)) upstream[i].push(j);
+            };
+            for (const { a, b } of lay.edges) { add(a, b); add(b, a); }
+            // Set iteration also visits newly added upstream switches once.
+            for (const i of keep) for (const j of upstream[i]) keep.add(j);
+        }
         // Only direct access links can introduce an endpoint. A shared server
         // must never bring back another fabric or another rail.
         if (scope || rail) lay.edges.forEach(({ a, b }) => {

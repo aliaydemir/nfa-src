@@ -45,7 +45,7 @@ if ! command -v docker &> /dev/null; then
     exit 1
 fi
 
-echo -e "${YELLOW}[1/4]${NC} Building Docker image..."
+echo -e "${YELLOW}[1/3]${NC} Building Docker image..."
 cd "$REPO_ROOT"
 sudo docker build \
     -f docker/Dockerfile \
@@ -58,11 +58,11 @@ sudo docker build \
 echo -e "${GREEN}  ✓ Built${NC}"
 echo ""
 
-echo -e "${YELLOW}[2/4]${NC} Image info:"
+echo -e "${YELLOW}[2/3]${NC} Image info:"
 sudo docker images ${IMAGE_NAME} --format '  {{.Repository}}:{{.Tag}}\t{{.Size}}\t{{.CreatedAt}}'
 echo ""
 
-echo -e "${YELLOW}[3/4]${NC} Exporting to ${OUTPUT_FILE}..."
+echo -e "${YELLOW}[3/3]${NC} Exporting to ${OUTPUT_FILE}..."
 stage_dir=$(mktemp -d "${OUTPUT_FILE}.stage.XXXXXXXX")
 trap 'rm -rf -- "$stage_dir"' EXIT
 archive_name=${OUTPUT_FILE##*/}
@@ -127,11 +127,6 @@ else
 fi
 exec 9>&-
 echo -e "${GREEN}  ✓ Exported (${SIZE})${NC}"
-echo ""
-
-echo -e "${YELLOW}[4/4]${NC} Cleaning up old test containers..."
-sudo docker rm -f nfa-test 2>/dev/null || true
-echo -e "${GREEN}  ✓ Clean${NC}"
 echo ""
 
 echo -e "${GREEN}╔══════════════════════════════════════╗${NC}"

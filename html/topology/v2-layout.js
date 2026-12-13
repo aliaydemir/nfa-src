@@ -74,7 +74,10 @@
             const layer = Number(n.layerSortPreference);
             // A device NFA manages is a switch unless a rule of the
             // configuration says otherwise; the default icon says nothing.
-            const endpoint = n.managed === true && n.matched === false ? false : ENDPOINTS.has(icon);
+            // Older snapshots replaced an unreachable switch's icon with "unknown".
+            const managedSwitch = n.managed === true &&
+                (n.matched === false || (icon === 'unknown' && n.unreachable === true));
+            const endpoint = !managedSwitch && ENDPOINTS.has(icon);
             if (!endpoint && ENDPOINTS.has(icon)) icon = 'switch';
             const group = typeof n.group === 'string' ? n.group.split('/').map((part) => part.trim()) : [];
             nodes.set(n.name, {
@@ -92,9 +95,10 @@
             const key = a + '\u0000' + b;
             let edge = edges.get(key);
             if (!edge) { edge = { key, a, b, cables: [], state: 'ok' }; edges.set(key, edge); }
-            const state = linkState(l.is_missing);
+            const down = [l.srcPortStatus, l.tgtPortStatus].some((s) => String(s).trim().toUpperCase() === 'DOWN');
+            const state = down && l.is_missing !== 'fail' ? 'missing' : linkState(l.is_missing);
             edge.cables.push({
-                state,
+                state, unusable: down || l.conflict === true,
                 ends: {
                     [l.srcDevice]: { port: l.srcIfName, status: l.srcPortStatus, speed: l.srcPortSpeed },
                     [l.tgtDevice]: { port: l.tgtIfName, status: l.tgtPortStatus, speed: l.tgtPortSpeed },

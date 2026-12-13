@@ -212,22 +212,32 @@ def port_key(port: Optional[str]) -> str:
     return normalize_port_name(port)
 
 
-def expected_link_state(link, advertised_ports):
+def expected_link_state(link, advertised_ports, resolver):
     """Distinguish an up but silent LLDP port from an outage or a wiring mismatch."""
     state = link["is_missing"]
-    if state == "fail":  # An unexpected observed connection.
-        return state
+    # A neighbour may still cache the last advertisement after carrier loss.
+    if any(link[end + "PortStatus"] == "DOWN" for end in ("src", "tgt")):
+        return "fail" if state == "fail" else "yes"
     no_lldp = False
-    for end in ("src", "tgt"):
+    for end, other in (("src", "tgt"), ("tgt", "src")):
         observed = advertised_ports.get(link[end + "Device"])
         if observed is None:
             continue
         status = link[end + "PortStatus"]
-        has_neighbor = port_key(link[end + "IfName"]) in observed
-        if status == "DOWN" or (state == "yes" and has_neighbor):
-            # A down port or a different advertised peer explains a missing link.
-            return state
-        if status == "UP" and not has_neighbor:
+        peers = observed.get(port_key(link[end + "IfName"]))
+        if peers:
+            # A stale one-way report cannot override a contradictory peer.
+            # Partial advertisements still distinguish a busy port from silence.
+            expected = (resolver.key(link[other + "Device"]), port_key(link[other + "IfName"]))
+            if state == "yes" or any(
+                    (name and resolver.key(name) != expected[0]) or (port and port != expected[1])
+                    for name, port in peers):
+                if state == "fail":
+                    # Keep the unexpected alarm without routing through the stale port.
+                    link["conflict"] = True
+                    return "fail"
+                return "yes"
+        elif status == "UP" and state != "fail":
             no_lldp = True
     return "no_lldp" if no_lldp else state
 

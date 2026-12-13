@@ -101,6 +101,72 @@ const style = vm.runInNewContext([
     '({ RGB, planeColors, linkColor, traceLabels })',
 ].join('\n'));
 
+test('refresh keeps the paused hop on identical directed routes and drops it after a port or path change', () => {
+    const { S, api, playback } = packetDrawing();
+    const ui = {};
+    const { trace, rebuild } = vm.runInNewContext([
+        part('const shown =', 'const S ='),
+        part('const portIndex =', '// ---------- labels'),
+        part('const trace =', '// The tour'),
+        part('const rebuild =', 'const load = async'),
+        '({ trace, rebuild })',
+    ].join('\n'), { S, L, V, T, $: (id) => ui[id] ??= {}, options: (field, _, value) => { field.value = value; },
+        lldp: () => S.health !== 'reach', planeColors: style.planeColors,
+        showTip: noop, upload: noop, paint: noop, panel: noop, legend: noop, updatePairs: noop,
+        say: noop, tourText: noop, tint: noop });
+    const nodes = ['gpu-a', 'gpu-b'].map((name) => ({ name, icon: 'server' })), links = [];
+    for (const plane of [1, 2]) for (const rail of [1, 2]) {
+        const name = 'ew-p' + plane + '-leaf-' + rail;
+        nodes.push({ name, icon: 'switch' });
+        for (const [gpu, port] of [['gpu-a', 'swp1'], ['gpu-b', 'swp2']]) {
+            links.push({ srcDevice: name, tgtDevice: gpu, srcIfName: port, tgtIfName: 'eth' + plane + rail, is_missing: 'no' });
+        }
+    }
+    Object.assign(S, { data: { nodes, links }, sel: null, prefs: { endpoints: true }, health: 'both', scope: 'planes', rail: '' });
+    rebuild(true);
+    S.sel = trace(S.lay.at.get('gpu-a'), S.lay.at.get('gpu-b'));
+    const draw = () => api.drawFlow(S.sel.flow, .5);
+    const at = () => Array.from(S.sel.flow.steps[1], (step) => [S.lay.nodes[step.from].name, ...step.ports]);
+    S.sel.flow.elapsed = 4.1;
+    playback.running = false;
+    draw();
+    const expected = [['ew-p1-leaf-2', 'swp2', 'eth12'], ['ew-p2-leaf-2', 'swp2', 'eth22']];
+    assert.deepEqual(at(), expected);
+    S.health = 'reach';
+    const sourceIndex = S.sel.i;
+    const extra = { name: 'ew-p1-leaf-0', icon: 'switch' };
+    for (const data of [S.data, { nodes, links, timestamp: 'new' },
+        { nodes: [extra, ...nodes].reverse(), links: [...links].reverse() }]) {
+        S.data = data;
+        rebuild(true);
+        draw();
+        assert.deepEqual([S.sel.flow.elapsed, S.sel.flow.cycle, S.sel.flow.hop], [4.1, 1, 1]);
+        assert.deepEqual(at(), expected);
+    }
+    assert.notEqual(S.sel.i, sourceIndex, 'device indices were remapped');
+    S.data = { nodes, links: links.map((link, i) => i === 3 ? { ...link, srcIfName: 'swp99' } : link) };
+    rebuild(true);
+    assert.equal(S.sel.flow.elapsed, 0);
+    S.sel.flow.elapsed = 4.1;
+    S.rail = '1';
+    rebuild(true);
+    assert.equal(S.sel.flow.elapsed, 0);
+    assert.equal(S.sel.trace.count, 2);
+    S.sel.flow.elapsed = 4.1;
+    S.sel = trace(S.sel.j, S.sel.i);
+    assert.equal(S.sel.flow.elapsed, 0);
+    S.sel.flow.elapsed = 4.1;
+    S.data = { nodes, links: links.map((link) => ({ ...link, is_missing: 'yes' })) };
+    rebuild(true);
+    assert.equal(S.sel.flow, null);
+    S.data = { nodes, links };
+    rebuild(true);
+    assert.equal(S.sel.flow.elapsed, 0);
+    S.prefs.endpoints = false;
+    rebuild(true);
+    assert.equal(S.sel, null);
+});
+
 test('plane colour follows the switch at either end without overriding alarms or traffic', () => {
     const { RGB, planeColors, linkColor } = style;
     const colors = planeColors(['EW-P1', 'EW-P2']);
@@ -256,4 +322,22 @@ test('a managed device has labeled icon links, Console is admin only and uses th
     S.signedIn = true;
     ctx.NFAAuth.isAdmin = () => false;
     assert.equal(links(name, href).children.length, 1);
+});
+
+test('a stale LLDP advertisement cannot light a DOWN port or suppress a healthy parallel cable', () => {
+    const { S, api } = packetDrawing();
+    const nodes = [{ name: 'a', icon: 'switch' }, { name: 'b', icon: 'switch' }];
+    const stale = { srcDevice: 'a', tgtDevice: 'b', srcIfName: 'swp1', tgtIfName: 'swp1',
+        srcPortStatus: 'UP', tgtPortStatus: 'DOWN', is_missing: 'no' };
+    const good = { ...stale, srcIfName: 'swp2', tgtIfName: 'swp3', tgtPortStatus: 'N/A' };
+    for (const links of [[stale], [stale, good]]) {
+        S.model = L.buildModel({ nodes, links });
+        S.lay = V.layout(S.model);
+        for (const verified of [true, false]) {
+            S.verified = verified;
+            const flow = api.makeFlow(T.trace(S.model, S.lay, S.lay.at.get('a'), S.lay.at.get('b'), S).result);
+            if (links.length === 1) assert.equal(flow, null);
+            else assert.deepEqual([...flow.plan.rows[0][0].ports], ['swp2', 'swp3']);
+        }
+    }
 });

@@ -132,3 +132,30 @@ test('missing telemetry, expired sessions and cancellation yield no measurements
     assert.equal((await traffic.load(modelOf())).size, 0);
     assert.equal(count, 0);
 });
+
+test('a port attributed to conflicting peers does not supply two traffic measurements', () => {
+    const model = modelOf({}, { is_missing: 'fail', srcIfName: 'swp0', tgtDevice: 'gpu' });
+    const ambiguous = sample('leaf', 'swp0', 200e9);
+    assert.equal(measurements(model, [ambiguous]).size, 0);
+    const rates = measurements(model, [ambiguous, sample('gpu', 'swp1', 80e9)]);
+    assert.equal(rates.size, 1);
+    assert.equal([...rates.values()][0].pct, 20);
+});
+
+test('a contradicted unexpected neighbour stays visible but cannot relay or take the real port rate', () => {
+    const model = modelOf({}, { is_missing: 'fail', conflict: true, srcIfName: 'swp0', tgtDevice: 'gpu' });
+    const V = require('../html/topology/v3-layout.js');
+    const view = V.layout(model);
+    const stale = view.edges.find((e) => e.state === 'unexpected');
+    assert.equal(stale.problem, true);
+    assert.equal(stale.connected, false);
+    assert.equal(V.paths(model, view, view.at.get('spine'), view.at.get('gpu')), null);
+    const rates = measurements(model, [sample('leaf', 'swp0', 80e9)]);
+    assert.deepEqual([...rates.values()].map((x) => x.pct), [20]);
+});
+
+test('a 2 Gbps sample on a 2500 Mbps port is 80 percent', () => {
+    const model = modelOf({ srcPortSpeed: '2500Mbps' });
+    const rates = measurements(model, [sample('leaf', 'swp0', 2e9)]);
+    assert.equal([...rates.values()][0].pct, 80);
+});

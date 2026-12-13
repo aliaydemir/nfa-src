@@ -388,7 +388,7 @@ def format_speed(speed_mbps):
     """Format speed in Mbps to human readable (e.g., 400Gbps)"""
     if not speed_mbps or speed_mbps == 0:
         return "N/A"
-    if speed_mbps >= 1000:
+    if speed_mbps >= 1000 and speed_mbps % 1000 == 0:
         return f"{speed_mbps // 1000}Gbps"
     return f"{speed_mbps}Mbps"
 
@@ -515,16 +515,17 @@ def parse_lldp_results(
         except FileNotFoundError:
             continue
 
-        local_advertisements = set()
+        local_advertisements = {}
         if device_name_from_lldp in reachable_devices:
-            advertised_ports[device_name_from_lldp] = local_advertisements
+            local_advertisements = advertised_ports.setdefault(device_name_from_lldp, {})
         for neighbor in iter_lldp_neighbors(
                 data,
                 resolver=resolver,
                 known_device_names=known_device_names_for_normalization):
             interface_name = neighbor.local_port
             # A partial record or a discovery outside the graph is still an advertisement.
-            local_advertisements.add(port_key(interface_name))
+            local_advertisements.setdefault(port_key(interface_name), set()).add(
+                (neighbor.device, port_key(neighbor.remote_port)))
             neighbor_device = neighbor.device
             tgt_ifname = neighbor.remote_port
             if not interface_name or not neighbor_device or not tgt_ifname:
@@ -564,16 +565,11 @@ def parse_lldp_results(
                 all_lldp_links_found.add((target_node_name, tgt_ifname, source_node_name, interface_name))
 
 
-    # Mark unreachable managed devices as "unknown" — but NOT hosts/servers/endpoints.
-    # A device is "unreachable" if it's in device_info (assets.ini) but has no LLDP file.
-    # Hosts/servers (e.g. RTX, DGX) are expected to not have LLDP files — they're not switches.
+    # A default icon is not an explicit endpoint rule. Keep switch roles
+    # intact so an unavailable collection cannot hide a plane or rail.
     for node in topology_data["nodes"]:
-        if node["name"] in device_info and \
-           node["name"] not in hosts_only_devices and \
-           node["name"] not in reachable_devices and \
-           node["icon"] not in ("server", "host", "firewall"):
-            node["icon"] = "unknown"
-            # Explicit flag so the UI can tell a dead switch from an endpoint
+        endpoint = node["matched"] and node["icon"] in ("server", "host", "firewall", "unknown")
+        if node["managed"] and not endpoint and node["name"] not in reachable_devices:
             node["unreachable"] = True
 
     return (topology_data, device_nodes, link_id, all_lldp_links_found,
@@ -585,9 +581,8 @@ def parse_topology_dot_file(dot_file_path):
 def generate_topology_file(output_filename, directory, assets_file_path, devices_yaml_path, dot_file_path):
     device_info = parse_assets_file(assets_file_path)
     host_names, host_patterns = parse_endpoint_hosts(devices_yaml_path)
-    # assets.ini is the authoritative inventory spelling.  Resolve exact
-    # endpoint entries through it before extending device_info so DNS-style
-    # case/FQDN variants cannot create a second node (for example B + b).
+    # Resolve exact entries through assets.ini so case/FQDN variants
+    # cannot create a second node for the same device.
     asset_name_resolver = DeviceNameResolver(device_info)
     host_names = {
         asset_name_resolver.canonical(host) for host in host_names
@@ -597,16 +592,9 @@ def generate_topology_file(output_filename, directory, assets_file_path, devices
         name for link in defined_links for name in (link[0], link[2])
     }
 
-    # First pass: add exact hostnames to device_info
-    for host in host_names:
-        if host not in device_info:
-            device_info[host] = {
-                "primaryIP": "N/A",
-                "mac": "N/A",
-                "serial_number": "N/A",
-                "model": "N/A",
-                "version": "N/A"
-            }
+    # Keep explicitly listed hosts even without a cable, but never promote
+    # them into the managed inventory (which also controls Console access).
+    explicit_hosts = host_names.copy()
 
     # Apply patterns to LLDP neighbors BEFORE parsing
     # This ensures pattern-matched hosts are included in the topology
@@ -711,7 +699,7 @@ def generate_topology_file(output_filename, directory, assets_file_path, devices
         reverse_link_tuple = _link_key(tgt_device, tgt_ifname, src_device, src_ifname)
 
         if current_link_tuple not in seen_links_for_dedup and reverse_link_tuple not in seen_links_for_dedup:
-            link["is_missing"] = expected_link_state(link, advertised_ports)
+            link["is_missing"] = expected_link_state(link, advertised_ports, resolver)
             unique_links_filtered.append(link)
             seen_links_for_dedup.add(current_link_tuple)
         else:
@@ -720,6 +708,7 @@ def generate_topology_file(output_filename, directory, assets_file_path, devices
     topology_data["links"] = unique_links_filtered
 
     final_nodes_set = {resolver.key(name) for name in device_info}
+    final_nodes_set.update(resolver.key(name) for name in explicit_hosts)
 
     for link in topology_data["links"]:
         final_nodes_set.add(resolver.key(link["srcDevice"]))

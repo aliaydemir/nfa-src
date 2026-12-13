@@ -85,6 +85,39 @@ test('a filtered view keeps positions and remaps every edge to the correct visib
     assert.equal(trace(model, single, 'gpu-a', 'gpu-b').result.count, 1);
 });
 
+test('a rail retains its own upstream faults without crossing a shared core to an unrelated spine', () => {
+    for (const shared of [false, true]) {
+        const g = graph();
+        if (shared) g.add('ew-p1-core-1', 1);
+        for (const id of [1, 2]) {
+            const leaf = g.add('ew-p1-leaf-' + id, 3);
+            const spine = g.add('ew-p1-spine-' + id, 2, 'switch', { unreachable: id === 2 });
+            g.link(g.add('gpu-' + id, 4, 'server'), leaf);
+            g.link(spine, leaf);
+            if (shared) g.link(spine, 'ew-p1-core-1');
+        }
+        const { model, lay, facets } = g.draw();
+        const rail = (id) => T.view(lay, facets, 'block:EW-P1', id, true);
+        const one = rail('1'), two = rail('2');
+        const kept = ['ew-p1-leaf-1', 'ew-p1-spine-1', 'gpu-1'];
+        if (shared) kept.unshift('ew-p1-core-1');
+        assert.deepEqual(names(one), kept);
+        assert.deepEqual(V.stops(model, one), []);
+        assert.deepEqual(V.stops(model, two).map((stop) => two.nodes[stop.at].name), ['ew-p1-spine-2']);
+    }
+});
+
+test('rail membership includes missing uplinks and works with inferred flat layouts', () => {
+    const g = graph();
+    for (const id of [1, 2]) g.link(g.add('ew-p1-leaf-' + id, 1), g.add('ew-p1-spine-' + id, 1), 'yes');
+    const { model, lay, facets } = g.draw({ showEndpoints: false });
+    const one = T.view(lay, facets, 'planes', '1', true);
+    assert.deepEqual(names(one), ['ew-p1-leaf-1', 'ew-p1-spine-1']);
+    assert.equal(one.edges[0].state, 'missing');
+    assert.equal(one.edges[0].connected, false);
+    assert.equal(V.stops(model, one).length, 1);
+});
+
 test('shared labels count the visible hosts, with no stale mark on a hostless rail', () => {
     const { lay, facets } = planes();
     assert.deepEqual(lay.marks.map((m) => m.count), [3]);
@@ -295,4 +328,17 @@ test('numbered FQDN leaves retain their rail IDs and hidden rail pods have no la
     assert.equal(lay.blocks[0].pods.length, 2);
     assert.deepEqual(T.view(lay, facets, '', '2', true).blocks[0].pods.map((p) => p.label), ['Rail 2']);
     assert.equal(lay.blocks[0].pods.length, 2);
+});
+
+test('unreachable switches keep their rail and alert when endpoints are hidden, including old snapshots', () => {
+    for (const icon of ['unknown', 'switch']) {
+        const g = graph();
+        const leaf = g.add('ew-p1-leaf-01', 2, icon, { managed: true, matched: true, unreachable: true });
+        g.link(g.add('ew-p1-spine-01', 1), leaf);
+        g.link(leaf, g.add('gpu-01', 3, 'server'));
+        const { model, lay, facets } = g.draw({ showEndpoints: false });
+        const view = T.view(lay, facets, 'block:EW-P1', '1', false);
+        assert.deepEqual(names(view), [leaf, 'ew-p1-spine-01']);
+        assert.deepEqual(V.stops(model, view, true).map((s) => view.nodes[s.at].name), [leaf]);
+    }
 });

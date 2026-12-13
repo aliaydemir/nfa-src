@@ -487,7 +487,7 @@
             const problem = edge.state === 'missing' || edge.state === 'unexpected' || (edge.state === 'nolldp' && !access);
             // The worst cable sets the colour. A hop is still possible over
             // any other cable of the same pair that is not missing.
-            const connected = edge.cables.some((cable) => cable.state !== 'missing');
+            const connected = edge.cables.some((cable) => !cable.unusable && cable.state !== 'missing');
             edges.push({ key: edge.key, a: ia, b: ib, state: edge.state, cables: edge.cables.length, connected, access, far: !sharedPlane && A.block !== B.block, problem, p0, c, p1 });
         });
 

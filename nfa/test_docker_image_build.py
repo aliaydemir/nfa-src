@@ -32,8 +32,7 @@ DOCKER_DOC = (ROOT / 'DOCKER.md').read_text()
 UPLOAD_HINT = re.search(r'(?ms)^if \[ -n "\$\{CHECKSUM_FILE\}" \]; then\n'
                         r'[^\n]*"Upload: .*?^fi\n', BUILD_SCRIPT)
 ARCHIVE = b'not really a docker image\n' * 64
-EXPORT_STEP = BUILD_SCRIPT.split('stage_dir=$(mktemp', 1)[1].split('Cleaning up old test containers', 1)[0]
-EXPORT_STEP = 'stage_dir=$(mktemp' + EXPORT_STEP.rsplit('echo -e', 1)[0]
+EXPORT_STEP = BUILD_SCRIPT[BUILD_SCRIPT.index('stage_dir=$(mktemp'):BUILD_SCRIPT.index('exec 9>&-') + len('exec 9>&-')]
 
 
 class ArchivePublicationTests(unittest.TestCase):
@@ -84,6 +83,25 @@ class ArchivePublicationTests(unittest.TestCase):
         self.assertEqual(self.state.stat().st_uid, os.getuid())
         self.assertEqual(self.state.stat().st_mode & 0o777, 0o700)
         self.assertEqual(list(self.root.glob('*.publish.flock')), [])
+
+    def test_full_build_leaves_unrelated_containers_alone(self):
+        # Run every step, including any cleanup that follows a successful export.
+        self.tool('sudo', '#!/bin/sh\nexec "$@"\n')
+        self.tool('docker', '''#!/bin/sh
+echo "$1" >> "$HOME/docker-commands"
+case "$1" in
+    build|images) exit 0 ;;
+    save) cat "$IMAGE_BYTES" ;;
+    *) exit 99 ;;
+esac
+''')
+        result = subprocess.run([shutil.which('bash'), str(ROOT / 'docker/docker-build.sh')],
+            env=dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ['PATH'],
+                     HOME=str(self.root), IMAGE_BYTES=str(self.input)),
+            capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / 'docker-commands').read_text().splitlines(),
+                         ['build', 'images', 'save'])
 
     def test_unavailable_lock_directory_keeps_previous_pair(self):
         self.checksum_tool()

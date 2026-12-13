@@ -882,7 +882,7 @@ void main() {
         // One illustrated cable per pair. Prefer a normal cable even when a
         // less restrictive trace also permits unexpected or silent neighbours.
         const flowCable = (cables, verified) => cables.find((c) => c.state === 'ok') ||
-            cables.find((c) => !verified && c.state !== 'missing');
+            cables.find((c) => !verified && !c.unusable && c.state !== 'missing');
         const makeFlow = (result) => {
             const plan = T.flowPlan(S.lay, S.facets, result);
             if (!plan) return null;
@@ -893,6 +893,23 @@ void main() {
                 step.color = S.colors.get(step.plane) || [.44, .84, 1];
             }
             return { plan, elapsed: 0, cycle: -1 };
+        };
+        // Rebuilds remap device and cable indices. Compare the naturally
+        // ordered routes by direction and port, then carry over only the clock.
+        const resumeFlow = (oldView, before, after) => {
+            if (!before?.elapsed || !after) return;
+            const prev = before.plan.rows, next = after.plan.rows;
+            if (prev.length !== next.length) return;
+            for (let i = 0; i < prev.length; i++) {
+                if (prev[i].length !== next[i].length) return;
+                for (let j = 0; j < prev[i].length; j++) {
+                    const a = prev[i][j], b = next[i][j];
+                    if (a.plane !== b.plane || a.ports[0] !== b.ports[0] || a.ports[1] !== b.ports[1] ||
+                        oldView.nodes[a.from].name !== S.lay.nodes[b.from].name ||
+                        oldView.nodes[a.to].name !== S.lay.nodes[b.to].name) return;
+                }
+            }
+            after.elapsed = before.elapsed;
         };
         // A hop includes time for the ingress and egress indicators. Count
         // simulation time only while playing, independent of the camera.
@@ -1389,7 +1406,7 @@ void main() {
                             for (const { id, from, to } of list) {
                                 const row = el('div', { class: 'trace-row' }, from + ' → ' + to);
                                 S.model.edges.get(S.lay.edges[id].key).cables.forEach((c) => {
-                                    const used = S.verified ? c.state === 'ok' : c.state !== 'missing';
+                                    const used = !c.unusable && (S.verified ? c.state === 'ok' : c.state !== 'missing');
                                     row.appendChild(el('small', null, cableText(c, from, to) + (lldp() ? ' · ' + STATE_LABEL[c.state] : '') + (used ? '' : ' · excluded')));
                                 });
                                 details.appendChild(row);
@@ -1652,6 +1669,7 @@ void main() {
             dirty = true;
         };
         const rebuild = (keepView) => {
+            const oldView = S.lay, oldFlow = S.sel?.flow;
             const was = S.sel && S.lay ? (S.sel.type === 'edge' ? S.lay.edges[S.sel.i].key : S.lay.nodes[S.sel.i].name) : null, type = S.sel && S.sel.type;
             const to = was && type === 'path' ? S.lay.nodes[S.sel.j].name : null;
             if (S.modelData !== S.data) {
@@ -1686,7 +1704,10 @@ void main() {
             upload();
             if (was && type === 'node' && S.lay.at.has(was)) S.sel = { type: 'node', i: S.lay.at.get(was) };
             if (was && type === 'edge') { const i = S.lay.edges.findIndex((e) => e.key === was); if (i >= 0) S.sel = { type: 'edge', i }; }
-            if (to && S.lay.at.has(was) && S.lay.at.has(to)) S.sel = trace(S.lay.at.get(was), S.lay.at.get(to));
+            if (to && S.lay.at.has(was) && S.lay.at.has(to)) {
+                S.sel = trace(S.lay.at.get(was), S.lay.at.get(to));
+                resumeFlow(oldView, oldFlow, S.sel.flow);
+            }
             say(S.lay.nodes.length ? '' : S.model.nodes.size ? 'No devices match this view.' : 'The topology has no devices yet. Run an LLDP check first.');
             $('traffic').disabled = !S.signedIn || !S.model.edges.size;
             paint(); legend(); panel(); tourText(); tint();

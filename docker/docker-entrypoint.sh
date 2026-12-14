@@ -3032,13 +3032,21 @@ if [ -f /usr/local/libexec/nfa-inplace-update.py ]; then
     # Remove a stale PID first: exec keeps this shell's PID across restarts
     # of the container too (normally PID 1).
     rm -f /run/nginx.pid
+    attempts=0
     (
         while sleep 2; do
             [ "$(cat /run/nginx.pid 2>/dev/null)" = "$$" ] || continue
-            if nfa-vrf curl -fsS --max-time 10 "http://127.0.0.1:${NFA_HTTP_LISTEN_PORT:-80}/auth-api?action=check" 2>/dev/null \
-                    | grep -q '"authenticated"'; then
-                python3 /usr/local/libexec/nfa-inplace-update.py started --state-dir "$NFA_INPLACE_DIR" || true
-                break
+            if nfa-vrf curl -fsS --max-time 10 "http://127.0.0.1:${NFA_HTTP_LISTEN_PORT:-80}/auth-api?action=check" -w '%{http_code}:%{exitcode}' 2>/dev/null \
+                    | /usr/bin/python3 -I -c 'import json,sys; s=sys.stdin.buffer.read(); sys.exit(0 if s.endswith(b"200:0") and type(json.loads(s[:-5]).get("authenticated")) is bool else 1)' 2>/dev/null; then
+                if python3 /usr/local/libexec/nfa-inplace-update.py started --state-dir "$NFA_INPLACE_DIR"; then
+                    break
+                fi
+                attempts=$((attempts + 1))
+                if [ "$attempts" -ge 3 ]; then
+                    echo "ERROR: NFA could not confirm startup after three attempts. Check update state before restarting." >&2
+                    break
+                fi
+                echo "WARNING: NFA could not confirm startup, retrying." >&2
             fi
         done
     ) </dev/null &

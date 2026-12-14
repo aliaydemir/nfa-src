@@ -25,7 +25,7 @@ function inferred({ source_ip, dest_ip, vrf, dst_vrf }) {
     };
 }
 
-async function start({ fragment = hash, query = '', authorized = true, trace = inferred, vrfs = ['default'] } = {}) {
+async function start({ fragment = hash, query = '', authorized = true, trace = inferred, vrfs = ['default'], detect } = {}) {
     const fields = Object.fromEntries([...page.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => [id, {
         value: '', parentElement: {}, events: {},
         replaceChildren(...options) { this.options = options; },
@@ -45,6 +45,7 @@ async function start({ fragment = hash, query = '', authorized = true, trace = i
             let data;
             if (action === 'get-vrfs') data = { vrfs: await vrfs };
             else if (action === 'scan-status') data = { current_count: 2, stale_count: 0 };
+            else if (action === 'find-ip-vrf') data = { vrfs: await detect(params.ip) };
             else {
                 assert.equal(action, 'trace-path-ip');
                 calls.push(params);
@@ -113,6 +114,51 @@ test('compare reverses both endpoint VRFs and addresses, ignoring order within E
     assert.match(output(), /Same switch groups in reverse order/);
     assert.match(output(), /10\.0\.0\.2 \(green\) → 10\.0\.0\.1 \(blue\)/);
     assert.equal(fields.compareBtn.disabled, false);
+});
+
+function enterIp(field, ip) {
+    field.value = ip;
+    field.events.input.call(field);
+    field.events.blur.call(field);
+}
+
+test('compare uses both detected VRFs regardless of which lookup returns first', async () => {
+    for (const order of [[1, 2], [2, 1]]) {
+        const pending = new Map();
+        const { context, fields, calls } = await start({
+            fragment: '',
+            detect: ip => new Promise(resolve => pending.set(ip, resolve)),
+        });
+        enterIp(fields.sourceIp, '10.0.0.1');
+        enterIp(fields.destinationIp, '10.0.0.2');
+        for (const host of order) {
+            pending.get('10.0.0.' + host)([host === 1 ? 'blue' : 'green']);
+            await tick();
+        }
+        await context.tracePath(true);
+        assert.deepEqual(calls.map(q => [q.vrf, q.dst_vrf]), [['blue', 'green'], ['green', 'blue']]);
+    }
+});
+
+test('an obsolete destination lookup cannot replace a new result or manual choice', async () => {
+    const pending = new Map();
+    const { fields } = await start({
+        fragment: '', vrfs: ['blue', 'green'],
+        detect: ip => new Promise(resolve => pending.set(ip, resolve)),
+    });
+    enterIp(fields.destinationIp, '10.0.0.1');
+    enterIp(fields.destinationIp, '10.0.0.2');
+    pending.get('10.0.0.2')(['green']);
+    await tick();
+    pending.get('10.0.0.1')(['blue']);
+    await tick();
+    assert.equal(fields.dstVrfSelect.value, 'green');
+    enterIp(fields.destinationIp, '10.0.0.3');
+    fields.dstVrfSelect.value = 'blue';
+    fields.dstVrfSelect.events.change();
+    pending.get('10.0.0.3')(['green']);
+    await tick();
+    assert.equal(fields.dstVrfSelect.value, 'blue');
 });
 
 test('only comparable evidence produces a first differing hop', async () => {

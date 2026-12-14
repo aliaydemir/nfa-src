@@ -127,7 +127,9 @@ HOLD
 stage() {
     docker exec "$NAME" rm -rf /tmp/inplace-src
     docker cp "$WORK/$1/nfa-src" "$NAME:/tmp/inplace-src" >/dev/null
-    docker exec "$NAME" bash -c ": > /tmp/inplace-test.log; python3 $TOOL stage --source /tmp/inplace-src --log /tmp/inplace-test.log --job $(printf 'a%.0s' {1..32}) >> /tmp/inplace-test.log 2>&1"
+    local job
+    job=$(printf 'a%.0s' {1..32})
+    docker exec "$NAME" bash -c "echo __NFA_JOB__:$job > /tmp/inplace-test.log; python3 $TOOL stage --source /tmp/inplace-src --log /tmp/inplace-test.log --job $job >> /tmp/inplace-test.log 2>&1"
 }
 
 # Have the container started again, as Setup does, and wait for the start

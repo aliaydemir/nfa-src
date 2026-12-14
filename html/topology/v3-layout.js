@@ -61,12 +61,15 @@
     // Explicit topology_config groups precede naming conventions. An arbitrary
     // "p01" prefix is often a pod behind shared super spines, not a plane.
     const compute = /^(?:ew|east[-_ ]?west|compute|backend|bk)$/i;
+    const railGroup = /^(?:rail|r)[-_. ]*(\d+)$/i;
     const planeOfSwitch = (n) => {
         const { block, pod } = n;
         if (block) {
             if (/^(?:p\d+|(?:.*[-_ ])?plane[-_ ]*[a-z\d]+|(?:ew|east[-_ ]?west|compute|backend|bk)[-_ ]+p?\d+)$/i.test(block)) return block;
             if (pod && (/^plane[-_ ]*[a-z\d]+$/i.test(pod) || (compute.test(block) && /^p?\d+$/i.test(pod)))) return block + '/' + pod;
-            if (!compute.test(block) || pod) return '';
+            // EW/Rail 7 gives the rail only. Still read the plane from
+            // the switch name, while preserving unrelated explicit pods.
+            if (!compute.test(block) || (pod && !railGroup.test(pod))) return '';
         }
         const match = n.name.match(/(?:^|[-_.])((?:ew|east[-_]?west|compute|backend)[-_](?:p|plane)[-_]?\d+)(?:[-_.]|$)/i);
         return match ? match[1].toUpperCase() : '';
@@ -88,12 +91,17 @@
             const members = byPlane.get(plane);
             const depth = members.reduce((max, n) => Math.max(max, n.layer), -Infinity);
             const layered = !model.inferLayers && members.some((n) => n.layer < depth);
-            const railGroup = /^(?:rail|r)[-_. ]*(\d+)$/i;
-            const leaves = members.filter((n) => railGroup.test(n.pod) ||
-                (!/(?:^|[-_.])(?:s?spine|core)\d*(?:[-_.]|$)/i.test(n.name)
-                    && (/(?:^|[-_.])leaf\d*(?:[-_.]|$)/i.test(n.name) || (layered && n.layer === depth))));
+            const railName = /(?:^|[-_.])(?:rail|r)[-_.]?(\d+)(?:[-_.]|$)/i;
+            const leaves = members.filter((n) => {
+                if (railGroup.test(n.pod)) return true;
+                if (/(?:^|[-_.])(?:s?spine|core)\d*(?:[-_.]|$)/i.test(n.name)) return false;
+                // A named rail is meaningful even when ToRs share a tier
+                // with their spines or sit at different depths.
+                return railName.test(n.name) || /(?:^|[-_.])leaf\d*(?:[-_.]|$)/i.test(n.name)
+                    || (layered && n.layer === depth);
+            });
             leaves.sort((a, b) => L.natural(a.name, b.name)).forEach((n, i) => {
-                const rail = n.pod.match(railGroup) || n.name.match(/(?:^|[-_.])(?:rail|r)[-_.]?(\d+)(?:[-_.]|$)/i)
+                const rail = n.pod.match(railGroup) || n.name.match(railName)
                     || n.name.match(/(?:^|[-_.])leaf[-_.]?(\d+)(?:\.|$)/i);
                 railOf.set(n.name, String(rail ? Number(rail[1]) : i + 1));
             });
@@ -108,7 +116,7 @@
         const nodes = new Map(model.nodes);
         planeOf.forEach((plane, name) => {
             const n = nodes.get(name);
-            nodes.set(name, Object.assign({}, n, { block: plane, pod: plane === n.block ? n.pod : '' }));
+            nodes.set(name, Object.assign({}, n, { block: plane, pod: plane === n.block || railGroup.test(n.pod) ? n.pod : '' }));
         });
         return Object.assign({}, model, { nodes });
     };
@@ -371,8 +379,7 @@
             });
         }
 
-        const nodes = [], at = new Map(), blockOf = new Map();
-        st.blocks.forEach((block, bi) => block.nodes.forEach((name) => blockOf.set(name, firstDome[bi])));
+        const nodes = [], at = new Map();
         blocks.forEach((block, bi) => {
             block.placed.forEach((node) => {
                 node.x += block.cx; node.z += block.cz; node.block = bi;
@@ -382,6 +389,25 @@
             block.marks.forEach((mark) => { mark.x += block.cx; mark.z += block.cz; });
         });
 
+        // A fabric can split into several domes. An explicit pod belongs
+        // to the dome containing its switches, even for a disconnected host.
+        // Where no dome is unique, let the view follow actual attachments.
+        const membership = new Map(), loosePlacement = new Map();
+        st.blocks.forEach((block, bi) => {
+            const first = firstDome[bi], end = firstDome[bi + 1] ?? domes.length;
+            const podDome = block.pods.map((pod) => {
+                const ids = new Set(pod.nodes.filter((name) => !isEnd(name))
+                    .map((name) => nodes[at.get(name)].block));
+                if (ids.size === 1) return ids.values().next().value;
+            });
+            block.nodes.forEach((name) => {
+                if (!isEnd(name)) return;
+                const id = end === first + 1 ? first : podDome[block.podOf.get(name)];
+                if (id !== undefined && model.nodes.get(name).block) membership.set(name, blocks[id].label);
+                loosePlacement.set(name, id ?? first);
+            });
+        });
+
         // Endpoints: in a rack under the first switch each is cabled to, in
         // the dome most of its cables go to. One with no switch in the
         // drawing stands on the floor of its fabric, under everything else.
@@ -389,7 +415,7 @@
         st.names.forEach((name) => {
             if (!isEnd(name)) return;
             const near = st.adj.get(name).filter((item) => !isEnd(item.other) && at.has(item.other)).sort((x, y) => L.natural(x.other, y.other));
-            if (!near.length) { push(loose, blockOf.get(name), name); return; }
+            if (!near.length) { push(loose, loosePlacement.get(name), name); return; }
             const votes = new Map();
             near.forEach((item) => { const dome = nodes[at.get(item.other)].block; votes.set(dome, (votes.get(dome) || 0) + item.n); });
             const connected = Array.from(votes.keys()).filter((i) => blocks[i].plane).sort((i, j) => L.natural(blocks[i].plane, blocks[j].plane));
@@ -500,7 +526,7 @@
         nodes.forEach((n) => {
             // An endpoint can be drawn below a switch from another fabric.
             // Keep its explicit membership independent of that placement.
-            if (n.endpoint && model.nodes.get(n.name).block) n.fabric = blocks[blockOf.get(n.name)].label;
+            if (membership.has(n.name)) n.fabric = membership.get(n.name);
             n.short = brief(n.name, starts[n.endpoint ? 1 : 0]);
             if (n.short === n.name) n.short = brief(n.name, starts[n.endpoint ? 0 : 1]);
         });
@@ -528,7 +554,8 @@
     const stops = (model, lay, reach = true) => {
         const nodes = lay.nodes, edges = lay.edges, rank = L.STATE_RANK;
         const unreachable = (i) => reach !== false && model.nodes.get(nodes[i].name).unreachable;
-        const local = (i) => lay.lldp === false ? 0 : model.nodes.get(nodes[i].name).selfLinks.length;
+        const local = (i) => lay.lldp === false ? 0 : model.nodes.get(nodes[i].name).selfLinks
+            .filter((c) => c.state !== 'ok' && (c.state !== 'nolldp' || !nodes[i].endpoint)).length;
         const bad = [], per = new Map();
         edges.forEach((e, i) => {
             if (e.problem) { bad.push(i); push(per, e.a, i); push(per, e.b, i); }

@@ -207,12 +207,15 @@ def _live_ports() -> Any:
         return None
 
 
-def _build_p2p_index(p2p_design: Any) -> dict:
+def _build_p2p_index(p2p_design: Any, report: LLDPReport) -> dict:
     if p2p_design is None:
         return {}
     try:
         canonical = ai_p2p.load_connections(p2p_design)
-        return ai_p2p.build_port_index(canonical, _live_ports())
+        live = dict(_live_ports() or {})
+        for row in report.rows:
+            live.setdefault(row.local_device, {})
+        return ai_p2p.build_port_index(canonical, live)
     except (AttributeError, OSError, TypeError, UnicodeError, ValueError):
         # P2P enrichment is optional. A stale/truncated active design must not
         # make the already-valid LLDP report unavailable to headless clients.
@@ -269,7 +272,7 @@ def build_csv(
     default reproduces the toggle-off download byte for byte.
     """
     items = classified_rows(report)
-    p2p_index = _build_p2p_index(p2p_design)
+    p2p_index = _build_p2p_index(p2p_design, report)
     locations = device_locations.resolve_locations(p2p_design, location_design)["locations"]
     maps = alias_maps(aliases)
     lines = [",".join(export_artifacts.csv_field(h) for h in CSV_HEADERS)]

@@ -176,7 +176,7 @@ class ServiceWatchdogContractTest(unittest.TestCase):
         """auth-api?action=check answers 200 JSON with no session cookie."""
         self.assertIn("HEALTHCHECK", self.dockerfile)
         self.assertIn("auth-api?action=check", self.dockerfile)
-        self.assertIn('grep -q \'"authenticated"\'', self.dockerfile)
+        self.assertIn('type(json.loads(s[:-5]).get("authenticated")) is bool', self.dockerfile)
 
 
 if __name__ == "__main__":

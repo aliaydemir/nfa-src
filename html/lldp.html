@@ -1304,14 +1304,16 @@
         // Device key of the breakout fit, built over the known device names
         // (mirror of ai_p2p._breakout_device_key). A name is its lowercase
         // spelling. Its first label is usable only for a unique FQDN.
-        function p2pDeviceKeyFnJs(names) {
+        function p2pDeviceKeyFnJs(names, liveNames = []) {
+            const live = new Set(liveNames.map(name => String(name || '').trim().toLowerCase()));
             const claims = new Map();
-            (names || []).forEach(name => {
+            [...(names || []), ...live].forEach(name => {
                 const low = String(name == null ? '' : name).trim().toLowerCase();
                 if (low.indexOf('.') > -1) {
                     const short = low.split('.')[0];
                     if (!claims.has(short)) claims.set(short, new Set());
                     claims.get(short).add(low);
+                    if (live.has(low) && live.has(short)) claims.get(short).add(short);
                 }
             });
             return name => {
@@ -1377,10 +1379,9 @@
             const rows = (records || []).filter(rec => rec && typeof rec === 'object');
             const names = [];
             rows.forEach(rec => names.push(rec.source_name, rec.dest_name));
-            if (livePorts && typeof livePorts === 'object' && !Array.isArray(livePorts)) {
-                Object.keys(livePorts).forEach(name => names.push(name));
-            }
-            const deviceKey = p2pDeviceKeyFnJs(names);
+            const liveNames = livePorts && typeof livePorts === 'object' && !Array.isArray(livePorts)
+                ? Object.keys(livePorts) : [];
+            const deviceKey = p2pDeviceKeyFnJs(names, liveNames);
             rows.forEach(rec => {
                 ['source', 'dest'].forEach(loc => {
                     const dev = deviceKey(rec[loc + '_name']);
@@ -1439,7 +1440,8 @@
         function livePortInventoryJs(connections) {
             const sets = new Map();
             const keyCache = new Map();
-            const deviceKey = p2pDeviceKeyFnJs((connections || []).flatMap(c => [c.localDevice, c.actualDevice]));
+            const deviceKey = p2pDeviceKeyFnJs((connections || []).map(c => c.actualDevice),
+                (connections || []).map(c => c.localDevice));
             const namesOf = device => {
                 const low = String(device).trim().toLowerCase();
                 const names = new Set([low]);
@@ -1460,6 +1462,10 @@
                 });
             };
             (connections || []).forEach(conn => {
+                // Even an unavailable local switch has its own inventory
+                // identity. Do not borrow another host's breakout evidence.
+                const local = String(conn.localDevice || '').trim().toLowerCase();
+                if (local && !sets.has(local)) sets.set(local, new Set());
                 const seen = !isMissingValue(conn.actualDevice) && !isMissingValue(conn.actualPort);
                 // Port-Status is N/A for a port the switch did not list.
                 if (seen || ['UP', 'DOWN', 'UNKNOWN'].includes(conn.portStatus)) {
@@ -1897,6 +1903,9 @@
                 throw new Error('LLDP report has an invalid Created timestamp');
             }
 
+            if (lines.length > 1 && /^# NFA LLDP scan: [0-9a-f]{32}$/.test(lines[1].text)) {
+                lines.splice(1, 1);
+            }
             const completeEmpty = lines[lines.length - 1].text === '# NFA LLDP complete: 0 rows';
             if (completeEmpty) lines.pop();
             let hasColumns = false;

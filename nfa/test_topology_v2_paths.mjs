@@ -94,6 +94,29 @@ test('a planned same-device cable missing in both directions is one local proble
     assert.equal(V.paths(model, lay, 0, 0), null);
 });
 
+test('a verified or silent local cable is counted once and only silence alerts', () => {
+    const name = 'leaf-a';
+    for (const [a, b, expected] of [['no', 'no', 'ok'], ['no_lldp', 'no_lldp', 'nolldp'], ['no', 'no_lldp', 'nolldp']]) {
+        const model = L.buildModel({ nodes: [device(name)], links: [
+            link(name, name, { srcIfName: 'swp1', tgtIfName: 'swp2', is_missing: a }),
+            link(name, name, { srcIfName: 'swp2', tgtIfName: 'swp1', is_missing: b }),
+        ] });
+        const S = { ...model, prefs: { endpoints: true }, nodeEls: new Map([[name, {}]]), edgeEls: new Map() };
+        const api = vm.runInNewContext(section('const shown =', '// ---------- layout') +
+            section('const visibleLinkCounts =', 'const renderLegend =') +
+            '\nbuildGraph(); ({problemCount, worstState, visibleLinkCounts})', { S, STATE_RANK: L.STATE_RANK });
+        assert.equal(model.nodes.get(name).selfLinks.length, 1);
+        assert.equal(api.visibleLinkCounts()[expected], 1);
+        assert.equal(api.problemCount(name), expected === 'ok' ? 0 : 1);
+        assert.equal(api.worstState(name), expected);
+        const lay = V.layout(model);
+        assert.equal(lay.edges.length, 0);
+        assert.equal(S.adj.get(name).length, 0);
+        assert.deepEqual(V.stops(model, lay).map((s) => s.state), expected === 'ok' ? [] : ['nolldp']);
+        assert.equal(V.stops(model, { ...lay, lldp: false }).length, 0);
+    }
+});
+
 test('v2 ignores a late older response and warns on failed refreshes until the next valid snapshot', async () => {
     const pending = [], S = { prefs: { endpoints: true } };
     const warning = { hidden: true };

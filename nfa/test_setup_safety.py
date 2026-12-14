@@ -102,6 +102,41 @@ class SetupSafetyWriteTests(unittest.TestCase):
         self.assertEqual(Path(str(self.target) + ".bak").read_bytes(), self.original)
         self.assertFalse(self.journal.exists())
 
+    def test_inventory_change_cannot_merge_two_wired_ports(self):
+        web = self.root / "web"
+        web.mkdir()
+        dot = web / "topology.dot"
+        dot.write_text('graph {\n"a":"swp1" -- "b":"swp1";\n'
+                       '"c":"swp1" -- "b.east":"swp1";\n}\n')
+        (self.root / "topology.dot").symlink_to(dot)
+        devices = {f"192.0.2.{i}": name for i, name in enumerate(("a", "b", "b.east", "c"), 1)}
+        original = json.dumps({"devices": devices})
+        self.target.write_text(original)
+        del devices["192.0.2.2"]
+        candidate = json.dumps({"devices": devices})
+        argv = [str(HELPER_PATH), "save-devices", "--target", str(self.target),
+                "--inventory-lock", str(web / ".inventory.lock"),
+                "--web-root", str(web), "--managed-root", str(self.root),
+                "--parser", str(ROOT / "nfa" / "parse_devices.py"),
+                "--expected-revision", SAFETY.revision_text(original)]
+
+        def save():
+            with (mock.patch.object(sys, "argv", argv),
+                  mock.patch.object(sys, "stdin", mock.Mock(buffer=io.BytesIO(candidate.encode()))),
+                  mock.patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,
+                  mock.patch.object(SAFETY, "acquire_global_configuration_lock",
+                                    side_effect=lambda: os.open(os.devnull, os.O_RDONLY))):
+                SAFETY._main()
+            return json.loads(stdout.getvalue())
+
+        response = save()
+        self.assertFalse(response["success"])
+        self.assertRegex(response["error"], r"topology\.dot:3:.*reused.*line 2")
+        self.assertEqual(self.target.read_text(), original)
+        dot.write_text('graph { "c":"swp1" -- "b.east":"swp1"; }\n')
+        self.assertTrue(save()["success"])
+        self.assertEqual(self.target.read_text(), candidate)
+
     def test_nfa_dir_save_preserves_restrictive_mode(self):
         # devices.yaml (0o640) is not web-served and may hold secrets, so a save
         # must not floor its group/other read bits on.

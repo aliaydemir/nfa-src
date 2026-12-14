@@ -88,6 +88,16 @@ class WiringTests(unittest.TestCase):
                 self.assertEqual(set(nodes), set(names))
                 self.assertEqual([l["is_missing"] for l in links], ["no"])
 
+    def test_short_prefixed_port_ids_match_qualified_plan_in_both_directions(self):
+        a, b = "a.east.example", "b.east.example"
+        data = {a: capture("UP", neighbor(b, "b-swp1")),
+                b: capture("UP", neighbor(a, "a-swp1"))}
+        for generator, _, links in self.graphs(data, [(a, b, "swp1")],
+                                               inventory={"192.0.2.1": a, "192.0.2.2": b}):
+            with self.subTest(generator=generator):
+                self.assertEqual([l["is_missing"] for l in links], ["no"])
+                self.assertEqual((links[0]["srcIfName"], links[0]["tgtIfName"]), ("swp1", "swp1"))
+
     def test_current_inventory_replaces_stale_asset_membership(self):
         devices = {"leaf-a": capture("UP", neighbor("leaf-b")),
                    "leaf-b": capture("UNKNOWN", marker="__NFA_LLDP_UNAVAILABLE__")}

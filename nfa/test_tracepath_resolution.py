@@ -48,16 +48,16 @@ LOOPBACKS = {"leaf-01": "10.0.0.1", "leaf-02": "10.0.0.2", "leaf-03": "10.0.0.3"
              "border-01": "10.0.0.31", "border-02": "10.0.0.32"}
 
 
-def lldp_text():
+def lldp_text(links=LINKS):
     rows = {}
-    for a, a_port, b, b_port in LINKS:
+    for a, a_port, b, b_port in links:
         rows.setdefault(a, []).append((a_port, b, b_port))
         rows.setdefault(b, []).append((b_port, a, a_port))
     out = ["Created on %s" % datetime.now().strftime("%Y-%m-%d %H-%M-%S"), ""]
     for device in SWITCHES:
         out.append("=" * 20 + " %s " % device + "=" * 20)
         out.append("Port Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status")
-        for port, neighbor, neighbor_port in rows[device]:
+        for port, neighbor, neighbor_port in rows.get(device, ()):
             out.append("%s Pass %s %s %s %s UP" % (port, neighbor, neighbor_port,
                                                     neighbor, neighbor_port))
         out.append("")
@@ -241,6 +241,85 @@ class TracepathResolutionTests(unittest.TestCase):
             ["sspine-01", "sspine-02"], ["border-01", "border-02"],
             "External Network", "8.8.8.8",
         ])
+
+    def test_conflicting_port_claims_are_excluded_without_losing_other_spines(self):
+        original = "swp1 Pass leaf-01 swp51 leaf-01 swp51 UP"
+        for replacement in (
+            "swp1 Fail leaf-01 swp51 leaf-03 swp51 UP",
+            "swp1 Fail leaf-01 swp51 leaf-03 Unknown UP",
+            "swp1 Fail leaf-01 swp51 Ambiguous local=leaf-01:swp51,leaf-03:swp51 UP",
+        ):
+            with self.subTest(row=replacement), Fabric() as fabric:
+                path = Path(fabric.env["WEB_ROOT"]) / "lldp_results.ini"
+                path.write_text(lldp_text().replace(original, replacement, 1))
+                result = fabric.trace("10.0.0.1", "10.0.0.2")
+                self.assertIn("conflicting_lldp_ports", warning_codes(result))
+                self.assertEqual(hop_devices(result), [
+                    "10.0.0.1", "leaf-01", "spine-02", "leaf-02", "10.0.0.2",
+                ])
+
+    def test_a_stale_third_device_does_not_displace_a_reciprocal_pair(self):
+        with Fabric() as fabric:
+            path = Path(fabric.env["WEB_ROOT"]) / "lldp_results.ini"
+            text = lldp_text().replace("swp51 Pass spine-01 swp3 spine-01 swp3 UP",
+                                       "swp51 Fail spine-01 swp3 spine-01 swp1 UP")
+            path.write_text(text)
+            result = fabric.trace("10.0.0.1", "10.0.0.2")
+            self.assertIn("conflicting_lldp_ports", warning_codes(result))
+            self.assertEqual(hop_devices(result)[2], ["spine-01", "spine-02"])
+            stale = fabric.trace("10.0.0.3", "10.0.0.2")
+            self.assertEqual(hop_devices(stale)[2], "spine-02")
+
+    def test_remote_down_without_a_neighbor_disables_only_its_own_link(self):
+        original = "swp1 Pass leaf-01 swp51 leaf-01 swp51 UP"
+        down = "swp1 Fail leaf-01 swp51 None None DOWN"
+        with Fabric() as fabric:
+            path = Path(fabric.env["WEB_ROOT"]) / "lldp_results.ini"
+            text = lldp_text().replace(original, down, 1)
+            path.write_text(text)
+            result = fabric.trace("10.0.0.1", "10.0.0.2")
+            self.assertEqual(result["data_quality"]["lldp"]["down_links"], 1)
+            self.assertEqual(hop_devices(result)[2], "spine-02")
+            # Add a second live uplink to the affected spine.
+            text = text.replace(down, down + "\nswp4 Pass leaf-01 swp54 leaf-01 swp54 UP", 1)
+            path.write_text(text)
+            result = fabric.trace("10.0.0.1", "10.0.0.2")
+            hop = result["path"][2]
+            self.assertEqual(hop["devices"], ["spine-01", "spine-02"])
+            self.assertEqual((hop["links_up"], hop["links_down"]), (4, 1))
+
+    def test_short_lldp_uses_only_unique_scan_names_and_exact_names_win(self):
+        with Fabric() as fabric:
+            for name in SWITCHES:
+                (fabric.tables_dir / (name + ".json")).rename(
+                    fabric.tables_dir / (name + ".east.example.json"))
+            result = fabric.trace("10.0.0.1", "10.0.0.2")
+            self.assertEqual(hop_devices(result)[2],
+                             ["spine-01.east.example", "spine-02.east.example"])
+            for name in ("spine-01.west.example", "spine-01"):
+                (fabric.tables_dir / (name + ".json")).write_text("{}")
+                result = fabric.trace("10.0.0.1", "10.0.0.2")
+                if name == "spine-01.west.example":
+                    self.assertEqual(hop_devices(result)[2], "spine-02.east.example")
+                else:
+                    self.assertEqual(hop_devices(result)[2],
+                                     ["spine-01", "spine-02.east.example"])
+
+    def test_spine_without_a_core_link_is_not_a_cross_pod_option(self):
+        with Fabric() as fabric:
+            path = Path(fabric.env["WEB_ROOT"]) / "lldp_results.ini"
+            path.write_text(lldp_text([
+                ("leaf-01", "swp51", "spine-01", "swp1"),
+                ("leaf-01", "swp52", "sspine-02", "swp1"),  # stranded
+                ("leaf-02", "swp51", "spine-02", "swp1"),
+                ("spine-01", "swp31", "sspine-01", "swp1"),
+                ("spine-02", "swp31", "sspine-01", "swp2"),
+            ]))
+            expected = ["10.0.0.1", "leaf-01", "spine-01", "sspine-01",
+                        "spine-02", "leaf-02", "10.0.0.2"]
+            for order in (expected, expected[::-1]):
+                result = fabric.trace(order[0], order[-1])
+                self.assertEqual(hop_devices(result), order)
 
     def test_same_pod_trace_is_unchanged(self):
         with Fabric() as fabric:

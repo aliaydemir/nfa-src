@@ -14,6 +14,7 @@ import json
 import os
 import pwd
 import re
+import secrets
 import stat
 import shutil
 import subprocess
@@ -25,7 +26,7 @@ from datetime import datetime
 try:
     from topology_edges import (
         DeviceNameResolver,
-        advertised_names,
+        collection_resolver,
         observation_resolver,
         parse_endpoint_hosts,
         LLDPNeighbor,
@@ -40,7 +41,7 @@ try:
 except ImportError:  # Source-tree imports used by unit tests.
     from nfa.topology_edges import (
         DeviceNameResolver,
-        advertised_names,
+        collection_resolver,
         observation_resolver,
         parse_endpoint_hosts,
         LLDPNeighbor,
@@ -302,7 +303,7 @@ def _group_neighbors(neighbors, resolver):
 
 
 def write_neighbors_sidecar(destination_path, device_neighbors, resolver, created_at,
-                            device_port_status=None, device_port_attrs=None):
+                            device_port_status=None, device_port_attrs=None, *, scan_id=None):
     """Serialize every observed LLDP neighbor for display enrichment.
 
     The wiring aggregate intentionally omits ports whose neighbor is an
@@ -318,6 +319,7 @@ def write_neighbors_sidecar(destination_path, device_neighbors, resolver, create
     """
     neighbors = {}
     ambiguous = {}
+    incomplete = {}
     # The port map uses collection filenames. Keep neighbor references in
     # that same namespace even if a plan abbreviates the managed hostname.
     collected = {resolver.key(name): name for name in device_neighbors}
@@ -333,17 +335,18 @@ def write_neighbors_sidecar(destination_path, device_neighbors, resolver, create
                     {'device': peer.device, 'port': peer.remote_port} for peer in candidates
                 ]
                 continue
-            chosen = next(
-                (candidate for candidate in grouped[local_port]
-                 if candidate.device and candidate.device != 'Unknown'
-                 and candidate.remote_port and candidate.remote_port != 'Unknown'),
-                None,
-            )
-            if chosen is not None:
-                ports[local_port] = {
-                    'device': collected.get(resolver.key(chosen.device), chosen.device),
-                    'port': chosen.remote_port,
-                }
+            chosen, = candidates
+            peer = {
+                'device': collected.get(resolver.key(chosen.device), chosen.device),
+                'port': chosen.remote_port,
+            }
+            # A partly decoded advertisement is not silence. Preserve it
+            # separately so it can disprove a one-way cable without becoming
+            # a usable neighbor for consumers of the legacy map.
+            if 'Unknown' in peer.values():
+                incomplete.setdefault(device, {})[local_port] = peer
+            else:
+                ports[local_port] = peer
         if ports:
             neighbors[device] = ports
     device_port_status = device_port_status or {}
@@ -368,8 +371,12 @@ def write_neighbors_sidecar(destination_path, device_neighbors, resolver, create
             port_details[device] = ports
     payload = {'version': 1, 'created': created_at, 'neighbors': neighbors,
                'ports': port_details}
+    if scan_id:
+        payload['scan_id'] = scan_id
     if ambiguous:
         payload['ambiguous_neighbors'] = ambiguous
+    if incomplete:
+        payload['incomplete_neighbors'] = incomplete
     directory = os.path.dirname(os.path.abspath(destination_path))
     descriptor, temporary_path = tempfile.mkstemp(
         prefix='.lldp_neighbors.json.', dir=directory
@@ -575,9 +582,12 @@ def check_connections(
     return results
 
 
-def write_results_report(output_file, results, created_at):
+def write_results_report(output_file, results, created_at, *, scan_id=None):
     """Serialize the backward-compatible aggregate consumed by NFA pages."""
-    output_file.write(f"Created on {created_at}\n\n")
+    output_file.write(f"Created on {created_at}\n")
+    if scan_id:
+        output_file.write(f"# NFA LLDP scan: {scan_id}\n")
+    output_file.write("\n")
     for device in sorted(results, key=str.casefold):
         total_length = 96
         device_length = len(device)
@@ -630,9 +640,9 @@ def main():
             for name in (edge.left_device, edge.right_device)
         )
         endpoints, _ = parse_endpoint_hosts(os.path.join(script_dir, 'devices.yaml'))
-        resolver = observation_resolver(
-            [*known_device_names, *sorted(endpoints)], advertised_names(input_folder),
-            managed=managed_devices)
+        resolver, _ = collection_resolver(
+            input_folder, [*known_device_names, *sorted(endpoints)], managed_devices,
+            (edge.as_tuple() for edge in topology_edges))
         (device_neighbors, device_port_status, device_port_attrs,
          _files_in_order) = get_device_neighbors(
             input_folder, resolver=resolver
@@ -645,6 +655,9 @@ def main():
             resolver=resolver,
         )
         date_str = datetime.now().strftime('%Y-%m-%d %H-%M-%S')
+        # Consecutive runs can share a timestamp and identical Wiring rows
+        # while port attributes change. Identify the pair independently.
+        scan_id = secrets.token_hex(16)
         script_name = get_topology_script_name(
             os.path.join(script_dir, 'topology_config.yaml')
         )
@@ -664,7 +677,7 @@ def main():
                 report_mode = 0o664
             # Web-served output: nginx must always retain read access.
             os.fchmod(output_file.fileno(), report_mode | 0o644)
-            write_results_report(output_file, results, date_str)
+            write_results_report(output_file, results, date_str, scan_id=scan_id)
             output_file.flush()
             os.fsync(output_file.fileno())
 
@@ -681,7 +694,7 @@ def main():
                 write_neighbors_sidecar(
                     os.path.join(input_folder, "lldp_neighbors.json"),
                     device_neighbors, resolver, date_str,
-                    device_port_status, device_port_attrs,
+                    device_port_status, device_port_attrs, scan_id=scan_id,
                 )
             except Exception as sidecar_exc:
                 print(f"Warning: could not stage LLDP neighbor sidecar: {sidecar_exc}")
@@ -731,7 +744,7 @@ def main():
             write_neighbors_sidecar(
                 os.path.join(lldp_results_folder, "lldp_neighbors.json"),
                 device_neighbors, resolver, date_str,
-                device_port_status, device_port_attrs,
+                device_port_status, device_port_attrs, scan_id=scan_id,
             )
         except Exception as sidecar_exc:
             print(f"Warning: could not write LLDP neighbor sidecar: {sidecar_exc}")

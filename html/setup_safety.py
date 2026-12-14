@@ -248,7 +248,7 @@ def _yaml_load_mapping(content: str, label: str):
     return value
 
 
-def validate_devices(content: str, parser_path: str) -> None:
+def validate_devices(content: str, parser_path: str, *, topology: Optional[str] = None) -> None:
     """Validate syntax and then use the collector's canonical inventory parser."""
     data = _yaml_load_mapping(content, "devices.yaml")
     if "devices" not in data or not isinstance(data.get("devices"), dict) or not data["devices"]:
@@ -283,6 +283,14 @@ def validate_devices(content: str, parser_path: str) -> None:
             raise SetupSafetyError("Canonical device parser returned invalid data") from exc
         if not isinstance(records, list) or not records:
             raise SetupSafetyError("devices.yaml must define at least one usable device")
+        if topology is not None:
+            # Removing one of two managed hosts can turn a previously
+            # distinct short name into an alias of the remaining FQDN.
+            # Test the proposed identities before changing either file.
+            _validate_topology_semantics(
+                topology, os.path.join(os.path.dirname(parser_path), "topology_edges.py"),
+                inventory=candidate,
+            )
     except subprocess.TimeoutExpired as exc:
         raise SetupSafetyError("Canonical devices.yaml validation timed out") from exc
     finally:
@@ -292,27 +300,34 @@ def validate_devices(content: str, parser_path: str) -> None:
             pass
 
 
+def _validate_topology_semantics(content, topology_parser_path, inventory=None):
+    if not os.path.isfile(topology_parser_path):
+        raise SetupSafetyError(
+            "Shared topology parser is missing; repair the NFA installation"
+        )
+    command = [sys.executable, topology_parser_path, "--validate-stdin"]
+    if inventory:
+        command.extend(["--inventory", inventory])
+    try:
+        semantic = subprocess.run(
+            command,
+            input=content,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise SetupSafetyError("Topology semantic validation timed out") from exc
+    if semantic.returncode != 0:
+        detail = (semantic.stderr or semantic.stdout or "invalid topology").strip()
+        raise SetupSafetyError("Invalid topology semantics: " + detail[:300])
+
+
 def validate_topology_dot(content: str, topology_parser_path: str = None) -> None:
     if not content.strip():
         raise SetupSafetyError("topology.dot cannot be empty")
     if topology_parser_path:
-        if not os.path.isfile(topology_parser_path):
-            raise SetupSafetyError(
-                "Shared topology parser is missing; repair the NFA installation"
-            )
-        try:
-            semantic = subprocess.run(
-                [sys.executable, topology_parser_path, "--validate-stdin"],
-                input=content,
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise SetupSafetyError("Topology semantic validation timed out") from exc
-        if semantic.returncode != 0:
-            detail = (semantic.stderr or semantic.stdout or "invalid topology").strip()
-            raise SetupSafetyError("Invalid topology semantics: " + detail[:300])
+        _validate_topology_semantics(content, topology_parser_path)
     else:
         # Older installs do not have the shared parser. Enforce the subset that
         # lldp-validate.py consumes, rather than trusting Graphviz alone.
@@ -1762,7 +1777,17 @@ def _main() -> int:
         if args.command == "save-devices":
             if not args.parser:
                 raise SetupSafetyError("Canonical parser path is required")
-            validate_devices(content, args.parser)
+            # The installed topology is usually a symlink to the web root.
+            # Keep the inventory write restricted to its own managed roots.
+            root = os.path.dirname(os.path.abspath(args.target))
+            topology = os.path.join(root, "topology.dot")
+            if not os.path.lexists(topology) and args.web_root:
+                topology = os.path.join(args.web_root, "topology.dot")
+            plan = None
+            if os.path.lexists(topology):
+                roots = [root] + ([args.web_root] if args.web_root else [])
+                plan, _, _ = read_managed_text(topology, managed_roots=roots)
+            validate_devices(content, args.parser, topology=plan)
         elif args.command == "save-topology":
             validate_topology_dot(content, args.topology_parser)
         elif args.command == "save-topology-config":

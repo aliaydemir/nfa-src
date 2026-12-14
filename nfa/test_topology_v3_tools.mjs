@@ -155,6 +155,57 @@ test('explicit rail groups work on ToR devices regardless of their name or depth
     }
 });
 
+test('explicit rails under a generic EW group keep the plane from the switch name', () => {
+    const g = graph();
+    g.add('ew-p1-spine', 1, 'switch', { group: 'EW' });
+    g.link('ew-p1-spine', g.add('ew-p1-tor-r7', 2, 'switch', { group: 'EW/Rail 7' }), 'yes');
+    g.link('ew-p1-spine', g.add('ew-p1-tor-r8', 2, 'switch', { group: 'EW/Rail 8' }));
+    g.add('ew-p1-tor-r9', 2, 'switch', { group: 'EW/Named pod' });
+    const { model, lay, facets } = g.draw();
+    const view = T.view(lay, facets, 'planes', '', true);
+    assert.deepEqual(names(view), ['ew-p1-spine', 'ew-p1-tor-r7', 'ew-p1-tor-r8']);
+    assert.deepEqual(T.rails(lay, facets, 'planes'), ['7', '8']);
+    assert.deepEqual(V.stops(model, view).map(stop => stop.state), ['missing']);
+    assert.deepEqual(names(T.view(lay, facets, 'block:EW-P1', '7', true)), ['ew-p1-spine', 'ew-p1-tor-r7']);
+});
+
+test('named ToR rails survive flat or uneven layers without claiming a spine', () => {
+    for (const [top, a, b] of [[1, 2, 2], [1, 1, 1], [1, 2, 3]]) {
+        const g = graph(), extra = { group: 'EW-P1' };
+        g.add('ew-p1-spine-r1', top, 'switch', extra);
+        g.link('ew-p1-spine-r1', g.add('ew-p1-tor-r7', a, 'switch', extra));
+        g.link('ew-p1-spine-r1', g.add('ew-p1-tor-r8', b, 'switch', extra));
+        const { lay, facets } = g.draw();
+        assert.deepEqual(T.rails(lay, facets, 'planes'), ['7', '8']);
+        for (const id of ['7', '8']) {
+            assert.deepEqual(names(T.view(lay, facets, 'planes', id, true)), ['ew-p1-spine-r1', 'ew-p1-tor-r' + id]);
+        }
+    }
+});
+
+test('a split fabric keeps endpoints and faults in the right pod', () => {
+    const g = graph();
+    for (const [site, tier] of [['sea', 1], ['ist', 11]]) {
+        const extra = { group: 'Frontend/' + site };
+        g.add(site + '-leaf', tier + 1, 'switch', extra);
+        g.link(site + '-leaf', g.add(site + '-spine', tier, 'switch', extra));
+        g.link(site + '-leaf', g.add(site + '-fw', 20, 'firewall', extra));
+    }
+    g.add('ist-fw2', 20, 'firewall', { group: 'Frontend/ist' });
+    g.link('ist-leaf', 'ist-fw2');
+    g.link('ist-fw', 'ist-fw2', 'yes');
+    for (const shared of [false, true]) {
+        if (shared) g.link('sea-leaf', 'ist-fw2');
+        const { lay, facets, model } = g.draw();
+        const sea = T.view(lay, facets, 'block:sea', '', true);
+        const ist = T.view(lay, facets, 'block:ist', '', true);
+        assert.deepEqual(names(sea), [...(shared ? ['ist-fw2'] : []), 'sea-fw', 'sea-leaf', 'sea-spine']);
+        assert.deepEqual(names(ist), ['ist-fw', 'ist-fw2', 'ist-leaf', 'ist-spine']);
+        assert.equal(V.stops(model, sea).length, 0);
+        assert.equal(V.stops(model, ist).length, 1);
+    }
+});
+
 test('a fabric of explicit endpoints remains selectable even when they hang below a different fabric', () => {
     for (const attached of [false, true]) {
         const g = graph();

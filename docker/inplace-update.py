@@ -197,12 +197,20 @@ class Deployment:
 
     # ── state ──
     def state(self):
+        # This record owns the recovery tree. Do not use read_text(), which
+        # treats I/O errors like an unconfigured optional setting.
         try:
-            value = json.loads(read_text(os.path.join(self.state_dir, 'state.json')) or '{}')
-        except ValueError:
+            with open(os.path.join(self.state_dir, 'state.json'), encoding='utf-8') as handle:
+                value = json.load(handle)
+        except FileNotFoundError as error:
+            if os.path.lexists(self.previous):
+                raise Refused('Missing update state. Keeping the rollback files.') from error
             return {}
-        if not isinstance(value, dict):
-            return {}
+        except (OSError, ValueError) as error:
+            raise Refused(f'Cannot read update state ({error}). Keeping the recovery files.') from error
+        if not isinstance(value, dict) or value.get('state') not in (
+                'preparing', 'pending', 'applying', 'started', 'restoring', 'active', 'failed'):
+            raise Refused('Invalid update state. Keeping the recovery files.')
         if value.get('state') == 'applying' and value.pop('restoring', False):
             value['state'] = 'restoring'
         return value
@@ -240,17 +248,34 @@ class Deployment:
     def log(self, state, text, done=None):
         """Add to the update log the web UI follows; best effort."""
         say(text)
-        path = state.get('log')
+        path, job = state.get('log'), state.get('job')
         if not isinstance(path, str) or not os.path.isabs(path):
             return
+        if not isinstance(job, str) or not re.fullmatch(r'[a-f0-9]{32}', job):
+            return
+        # Setup replaces the log for each new job. Check the marker and
+        # append on one descriptor so late callbacks stay with their job.
         try:
-            descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | getattr(os, 'O_NOFOLLOW', 0))
+            descriptor = os.open(path, os.O_RDWR | os.O_APPEND | os.O_NONBLOCK |
+                                 getattr(os, 'O_NOFOLLOW', 0))
+            try:
+                if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                    return
+                marker = f'__NFA_JOB__:{job}\n'.encode()
+                if os.pread(descriptor, len(marker), 0) != marker:
+                    return
+                message = text.rstrip('\n') + '\n'
+                if done is not None:
+                    end = f'__NFA_DONE__:{done}\n'
+                    offset = os.fstat(descriptor).st_size - len(end)
+                    if offset >= 0 and os.pread(descriptor, len(end), offset) == end.encode():
+                        return  # The last confirmation already logged this result.
+                    message += end
+                os.write(descriptor, message.encode())
+            finally:
+                os.close(descriptor)
         except OSError:
             return
-        with os.fdopen(descriptor, 'a', encoding='utf-8') as handle:
-            handle.write(text.rstrip('\n') + '\n')
-            if done is not None:
-                handle.write(f'__NFA_DONE__:{done}\n')
 
     # ── what is left alone ──
     def left_alone(self, relative, *paths):
@@ -684,9 +709,14 @@ def started(deployment):
                           'Its backup is kept for rollback on the next start.')
         state = dict(state, state='active', at=int(time.time()))
         deployment.write_state(state)
+    if state.get('state') == 'active' and stages_left(deployment):
+        # Writing the public status can fail after the private state has
+        # already committed. Complete the same job when confirmation retries.
+        if not running or running != state.get('to'):
+            raise Refused('The active release cannot be verified. Keeping the recovery files.')
+        deployment.log(state, f"--- NFA {running} is running ---", done=0)
         forget_stages(deployment)
-        deployment.log(state, f"--- NFA {state.get('to', '?')} is running ---", done=0)
-    elif state.get('state') not in ('pending', 'applying', 'restoring') and stages_left(deployment):
+    elif state.get('state') in ('failed', 'preparing') and stages_left(deployment):
         # An update ended, or a preparation was cut short, before its files were removed.
         # Not while old files wait to be put back: their copy is the only one.
         forget_stages(deployment)

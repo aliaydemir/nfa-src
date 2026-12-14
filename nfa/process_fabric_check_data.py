@@ -38,9 +38,11 @@ import time
 import export_artifacts
 
 try:
+    from lldp_report import matches_lldp_scan
     from topology_edges import DeviceNameResolver, disputed_ports, is_eth0
     from parse_devices import get_all_devices, load_devices_yaml
 except ImportError:  # Source-tree imports used by unit tests.
+    from nfa.lldp_report import matches_lldp_scan
     from nfa.topology_edges import DeviceNameResolver, disputed_ports, is_eth0
     from nfa.parse_devices import get_all_devices, load_devices_yaml
 
@@ -226,8 +228,21 @@ def _neighbor_claims(neighbors, ambiguous, resolver):
             reverse[(resolver.key(device), port)] = (resolver.key(remote), other)
     if isinstance(ambiguous, dict):
         for device, ports in ambiguous.items():
-            if isinstance(ports, dict):
-                blocked.update((resolver.key(device), port) for port in ports)
+            if not isinstance(ports, dict):
+                continue
+            for port, candidates in ports.items():
+                blocked.add((resolver.key(device), port))
+                if not isinstance(candidates, list):
+                    continue
+                # An ambiguous local port cannot supply a measurement, but
+                # its possible peers still dispute other one-way claims.
+                for peer in candidates:
+                    if not isinstance(peer, dict):
+                        continue
+                    remote = str(peer.get("device") or "")
+                    other = str(peer.get("port") or "")
+                    if remote and other and "Unknown" not in (remote, other):
+                        advertised.setdefault(device, {}).setdefault(port, []).append((remote, other))
     return reverse, blocked | disputed_ports(advertised, resolver)
 
 
@@ -257,7 +272,7 @@ class FabricCheckAnalyzer:
         self.sidecar_created = None
         self.sidecar_age = None          # seconds since the sidecar was written
         self.configs_oldest = None       # epoch of the oldest config export read
-        self.sidecar_state = "missing"   # missing | legacy | ok
+        self.sidecar_state = "missing"   # missing | legacy | mismatched | ok
 
     # ------------------------------------------------------------------
     # Analysis
@@ -286,15 +301,22 @@ class FabricCheckAnalyzer:
             # LLDP collection with the PORT_MTU/PORT_SPEED sections.
             self.sidecar_state = "legacy"
             return
+        report = os.path.join(os.path.dirname(self.sidecar_path), "lldp_results.ini")
+        if not matches_lldp_scan(report, sidecar):
+            self.sidecar_state = "mismatched"
+            return
         self.sidecar_state = "ok"
 
         managed_fold = {name.casefold(): name for name in self.managed_devices}
-        # Legacy sidecars can refer to a fully qualified port owner by its
-        # short name. Resolve only unique aliases, never a different site.
-        resolver = DeviceNameResolver(self.managed_devices, managed=self.managed_devices,
-                                      allow_unlisted_fqdn=False)
+        # Resolve legacy abbreviations against both inventories. An owner
+        # removed since collection must keep its identity, even if its name
+        # would now be a unique alias for another managed switch.
+        owners = [*self.managed_devices, *ports_map]
+        resolver = DeviceNameResolver(owners, managed=owners, allow_unlisted_fqdn=False)
         device_key = {resolver.key(name): name for name in ports_map
                       if name.casefold() in managed_fold}
+        retired = {resolver.key(name) for name in ports_map
+                   if name.casefold() not in managed_fold}
 
         for device, ports in ports_map.items():
             if not isinstance(ports, dict):
@@ -324,6 +346,11 @@ class FabricCheckAnalyzer:
                      } if isinstance(ambiguous, dict) else {}
         self.ports_ambiguous = sum(len(ports) for ports in ambiguous.values())
         claims, blocked = _neighbor_claims(current_neighbors, ambiguous, resolver)
+        incomplete = sidecar.get("incomplete_neighbors")
+        if isinstance(incomplete, dict):
+            for device, ports in incomplete.items():
+                if device in self.devices_covered and isinstance(ports, dict):
+                    blocked.update((resolver.key(device), port) for port in ports)
         seen_links = set()
         for device, port_neighbors in sorted(current_neighbors.items(),
                                              key=lambda kv: str(kv[0]).casefold()):
@@ -339,7 +366,11 @@ class FabricCheckAnalyzer:
                 if (not remote_name or not remote_port or is_eth0(port)
                         or is_eth0(remote_port)):
                     continue
-                remote_device = device_key.get(resolver.key(remote_name))
+                remote_key = resolver.key(remote_name)
+                if remote_key in retired:
+                    self.links_conflicting += 1
+                    continue
+                remote_device = device_key.get(remote_key)
                 if remote_device is None:
                     continue    # unmanaged / uncollected neighbor: no attrs
                 link_key = tuple(sorted((
@@ -363,6 +394,10 @@ class FabricCheckAnalyzer:
                     if isinstance(remote_ports, dict) else None
                 local_attrs = local_attrs if isinstance(local_attrs, dict) else {}
                 remote_attrs = remote_attrs if isinstance(remote_attrs, dict) else {}
+                if any(str(attrs.get("oper")).upper() == "DOWN"
+                       for attrs in (local_attrs, remote_attrs)):
+                    self.links_conflicting += 1
+                    continue
                 self.links_checked += 1
 
                 local_mtu = local_attrs.get("mtu")
@@ -583,7 +618,13 @@ class FabricCheckAnalyzer:
 
         coverage_banner = ""
         if status == "unavailable":
-            if self.sidecar_state == "legacy":
+            if self.sidecar_state == "mismatched":
+                coverage_banner = (
+                    "<div class='coverage-banner banner-critical'>"
+                    "The LLDP port data does not match the latest Wiring report. "
+                    "Run a fresh collection to compare link settings.</div>"
+                )
+            elif self.sidecar_state == "legacy":
                 coverage_banner = (
                     "<div class='coverage-banner banner-critical'>"
                     "The LLDP neighbor sidecar predates port-attribute "

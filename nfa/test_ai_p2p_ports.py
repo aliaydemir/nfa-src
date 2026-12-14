@@ -53,6 +53,18 @@ class PortAliasTests(unittest.TestCase):
 
 
 class ResolvePortMapTests(unittest.TestCase):
+    def test_two_collected_switches_keep_their_own_cables_in_either_order(self):
+        live = {"LEAF": ["swp1"], "leaf.east": ["swp1"]}
+        records = [dict(_conn(name, "swp1", peer, "swp1"), row_number=i)
+                   for i, (name, peer) in enumerate([("leaf", "b"), ("leaf.east", "c")], 2)]
+        for rows in (records, records[::-1]):
+            index = ai_p2p.build_port_index(rows, live)
+            for name, peer in (("leaf", "b"), ("leaf.east", "c")):
+                self.assertEqual(ai_p2p.lookup_by_device_port(index, name, "swp1")["peer_device"], peer)
+            self.assertFalse(ai_generate.validate_p2p(rows, live_ports=live)["issues"])
+            self.assertEqual(ai_generate.p2p_to_topology_dot(rows, live_ports=live).count(" -- "), 2)
+        self.assertEqual(ai_generate.validate_p2p(records)["issues"][0]["kind"], "duplicate-port")
+
     def test_full_8x_group(self):
         conns = [
             _conn("LEAF-%d" % i, "49", "SPINE SP-01", "1/%d/%d" % (y, z))

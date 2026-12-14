@@ -58,7 +58,7 @@ elif [ "$METHOD" = "POST" ]; then
         exit 0
     fi
     ARGS=("$SETUP_SAFETY" save-devices --request-json --target "$DEVICES_FILE" \
-        --parser "$NFA_HOME/parse_devices.py" --managed-root "$NFA_HOME" \
+        --parser "$NFA_HOME/parse_devices.py" --managed-root "$NFA_HOME" --web-root "$WEB_ROOT" \
         --inventory-lock "$INVENTORY_LOCK" \
         --direct-write-state-dir "$DIRECT_WRITE_STATE_DIR")
     RESULT=$(printf '%s' "$POST_DATA" | sudo -n -H -u "$NFA_USER" /usr/bin/bash -c 'exec python3 "$@"' -- "${ARGS[@]}" 2>/dev/null)

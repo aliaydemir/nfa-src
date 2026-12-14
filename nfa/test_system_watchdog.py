@@ -367,6 +367,29 @@ class WatchdogDeliveryTests(unittest.TestCase):
         self.assertEqual([10], [r[0] for r in self.sent])
         self.assertIn("frr.service x1", self.sent[0][2])
 
+    def test_partial_service_sample_keeps_baseline_and_open_unit(self):
+        self.poll(0)
+        self.poll(10, 1)
+        self.poll(40, None, 1)
+        partial = self.poll(80, None, 1)
+        self.assertEqual([10, 40], [r[0] for r in self.sent])
+        self.assertIn("frr.service", partial.get_alert_state("leaf1", "service_restart"))
+        current = self.poll(90, 3, 1)
+        with mock.patch("time.time", return_value=self.t0 + 90 * 60):
+            events = current.get_device_watchdog_events("leaf1", "service-restart")
+        self.assertEqual([("frr.service", 2)], [(e["unit"], e["count"]) for e in events])
+        self.assertNotIn("Services Stable", [r[1] for r in self.sent])
+        self.poll(120, 3, 1)
+        self.assertEqual("Services Stable", self.sent[-1][1])
+
+    def test_reboot_discards_missing_units_old_counters(self):
+        previous = {"services": {"frr.service": 1}, "wall_ts": 100}
+        reboot, _ = ghh.evaluate_sys_watchdog_sample(
+            previous, {"uptime_seconds": 2, "services": None}, 1000)
+        _, events = ghh.evaluate_sys_watchdog_sample(
+            reboot, {"uptime_seconds": 602, "services": {"frr.service": 3}}, 1600)
+        self.assertEqual(events, [])
+
     def test_distinct_critical_service_not_hidden_by_same_severity(self):
         self.poll(0)
         for minute in (10, 20, 30, 40):

@@ -1721,7 +1721,7 @@ def load_data_quality(all_data):
 
 # ─── LLDP parsing ───
 
-def load_lldp_data():
+def load_lldp_data(all_data):
     """Parse lldp_results.ini -> neighbors, port_neighbors, link_status.
     neighbors: {device: set(neighbor_devices)}
     port_neighbors: {device: {port: neighbor_device}}
@@ -1770,27 +1770,39 @@ def load_lldp_data():
             except ValueError:
                 quality['timestamp'] = None
         
+        # Resolve both sides before merging reciprocal rows or disputing
+        # port ownership. Exact scan keys win. A short DOT label may fill
+        # in one DNS suffix, never choose between sites or change a domain.
+        names = {base(key).casefold(): base(key) for key in all_data}
+        by_label = {}
+        for key, name in names.items():
+            by_label.setdefault(key.split('.', 1)[0], []).append(name)
+        for label, matches in by_label.items():
+            if len(matches) == 1:
+                names.setdefault(label, matches[0])
+
+        def scan_name(value):
+            name = base(value).rstrip('.')
+            return names.get(name.casefold(), name)
+
         current_device = None
         physical_links = {}
         invalid_neighbor_values = {
             '', '-', 'none', 'n/a', 'no-info', 'no_info', 'unknown', 'act-nbr'
         }
 
-        def physical_link_key(device, local_port, neighbor, neighbor_port):
-            left = (base(device), local_port)
-            right = (base(neighbor), neighbor_port)
-            if neighbor_port.lower() not in invalid_neighbor_values:
-                return tuple(sorted((left, right)))
-            # A legacy row without the remote port cannot be safely paired
-            # with its reciprocal row. Keep the local endpoint in the key to
-            # avoid collapsing genuine parallel links.
-            return (tuple(sorted((base(device), base(neighbor)))), left)
+        # Reconcile both ends before exposing any adjacency. A one-sided
+        # observation is useful only when no other row contradicts it.
+        partners = {}
+        reported = {}
+        ambiguous = set()
+        down_ports = set()
 
         state_rank = {'up': 0, 'fail': 1, 'down': 2}
         for line in content.split('\n'):
             m = re.match(r'^=+\s+(\S+)\s+=+$', line)
             if m:
-                current_device = base(m.group(1))
+                current_device = scan_name(m.group(1))
                 neighbors.setdefault(current_device, set())
                 port_neighbors.setdefault(current_device, {})
                 continue
@@ -1808,11 +1820,19 @@ def load_lldp_data():
                 act_nbr_port = parts[5]               # Actual neighbor port
                 port_status = parts[6].upper()         # UP/DOWN/UNKNOWN
 
+                local = (current_device, local_port)
+                # A DOWN port normally loses its neighbor fields. Keep its
+                # carrier state even when only the opposite end names the link.
+                if port_status == 'DOWN':
+                    down_ports.add(local)
+                if act_nbr_raw == 'Ambiguous' and act_nbr_port.startswith(('local=', 'remote=')):
+                    ambiguous.add(local)
+                    continue
                 if act_nbr_raw.lower() in invalid_neighbor_values:
                     quality['invalid_rows'] += 1
                     continue
 
-                act_nbr = base(act_nbr_raw)
+                act_nbr = scan_name(act_nbr_raw)
                 quality['rows'] += 1
                 if port_status == 'DOWN':
                     state = 'down'
@@ -1821,7 +1841,14 @@ def load_lldp_data():
                 else:
                     state = 'up'
 
-                key = physical_link_key(current_device, local_port, act_nbr, act_nbr_port)
+                remote_known = act_nbr_port.lower() not in invalid_neighbor_values
+                remote = (act_nbr, act_nbr_port if remote_known else '')
+                reported.setdefault(local, set()).add(remote)
+                partners.setdefault(local, set()).add(remote)
+                if remote_known:
+                    partners.setdefault(remote, set()).add(local)
+                # Keep a legacy unnumbered peer distinct from other ports.
+                key = tuple(sorted((local, remote)))
                 observation = physical_links.get(key)
                 mapping = (current_device, local_port, act_nbr)
                 if observation is None:
@@ -1837,18 +1864,35 @@ def load_lldp_data():
             elif parts and not stripped.startswith('='):
                 quality['invalid_rows'] += 1
 
-        for observation in physical_links.values():
+        disputed = ambiguous | {port for port, peers in partners.items() if len(peers) > 1}
+        if disputed:
+            quality['conflicting_ports'] = len(disputed)
+            add_warning(
+                'conflicting_lldp_ports',
+                'Conflicting LLDP neighbor reports were excluded from the path graph.',
+                conflicting_ports=len(disputed),
+            )
+        for endpoints, observation in physical_links.items():
+            left, right = endpoints
+            if disputed.intersection(endpoints):
+                # A stale third claim does not invalidate a unique,
+                # reciprocal pair. Never choose between competing reports.
+                if (ambiguous.intersection(endpoints) or
+                        reported.get(left) != {right} or reported.get(right) != {left}):
+                    continue
             device_pair = observation['devices']
             status = link_status.setdefault(
                 device_pair, {'up': 0, 'down': 0, 'fail': 0}
             )
-            state = observation['state']
+            state = 'down' if down_ports.intersection(endpoints) else observation['state']
             status[state] += 1
             if state == 'down':
                 quality['down_links'] += 1
                 continue
 
             device_a, device_b = device_pair
+            if device_a == device_b:
+                continue  # A local cable cannot carry a transit hop.
             neighbors.setdefault(device_a, set()).add(device_b)
             neighbors.setdefault(device_b, set()).add(device_a)
             for device, local_port, neighbor in observation['mappings']:
@@ -2146,7 +2190,7 @@ try:
         exit()
 
     data_quality = load_data_quality(all_data)
-    lldp_neighbors, lldp_port_neighbors, lldp_link_status, lldp_quality = load_lldp_data()
+    lldp_neighbors, lldp_port_neighbors, lldp_link_status, lldp_quality = load_lldp_data(all_data)
     data_quality['lldp'] = lldp_quality
     if not lldp_quality.get('available'):
         add_warning(
@@ -2165,28 +2209,6 @@ try:
             'Some LLDP rows were incomplete or had no usable actual neighbor.',
             invalid_rows=lldp_quality['invalid_rows'],
         )
-    # LLDP and the scan can spell a hostname differently (SPINE-01 against
-    # spine-01.json). Every comparison below is exact, so LLDP names take
-    # the scan's spelling here, once.
-    scan_spelling = {base(key).casefold(): base(key) for key in all_data}
-
-    def scan_name(name):
-        return scan_spelling.get(str(name).casefold(), name)
-
-    respelled_neighbors, respelled_ports, respelled_links = {}, {}, {}
-    for device, nbrs in lldp_neighbors.items():
-        respelled_neighbors.setdefault(scan_name(device), set()).update(
-            scan_name(n) for n in nbrs)
-    for device, ports in lldp_port_neighbors.items():
-        respelled_ports.setdefault(scan_name(device), {}).update(
-            {port: scan_name(n) for port, n in ports.items()})
-    for pair, status in lldp_link_status.items():
-        respelled = tuple(sorted(scan_name(name) for name in pair))
-        merged = respelled_links.setdefault(respelled, {'up': 0, 'down': 0, 'fail': 0})
-        for state, count in status.items():
-            merged[state] = merged.get(state, 0) + count
-    lldp_neighbors, lldp_port_neighbors = respelled_neighbors, respelled_ports
-    lldp_link_status = respelled_links
 
     known_hosts = build_host_set(all_data, lldp_port_neighbors)
     # Only switches are scanned, so an LLDP neighbor without a snapshot is an
@@ -2392,9 +2414,6 @@ try:
                     if dst_spines_set & nbr_neighbors:
                         cores.add(nbr)
             
-            layers = []
-            if src_spines:
-                layers.append({"tier": 1, "devices": src_spines, "label": "Spine"})
             if not cores:
                 # One side hangs off the layer above the other side's spines
                 # (a border leaf on the super spines):
@@ -2428,12 +2447,17 @@ try:
 
                 return [attachment_layer(src_side, dst_lower and not src_lower),
                         attachment_layer(dst_side, src_lower and not dst_lower)]
-            layers.append({"tier": 2, "devices": sorted(cores), "label": "Core"})
-            if dst_spines and dst_spines != src_spines:
-                layers.append({"tier": 1, "devices": dst_spines, "label": "Spine"})
-            
-            return layers
-    
+            # Only advertise spines on a complete leaf-to-leaf path.
+            # Each selected core has at least one attachment on both sides.
+            def connected_spines(candidates):
+                return [s for s in candidates if get_lldp_neighbors(s) & cores]
+
+            return [
+                {"tier": 1, "devices": connected_spines(src_spines), "label": "Spine"},
+                {"tier": 2, "devices": sorted(cores), "label": "Core"},
+                {"tier": 1, "devices": connected_spines(dst_spines), "label": "Spine"},
+            ]
+
     # ─── Resolve source and dest ───
 
     def emit_trace_error(message):

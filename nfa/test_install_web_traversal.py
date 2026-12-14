@@ -362,12 +362,18 @@ curl(){
     echo probe >> checks
     case "$CASE:$_api_attempt" in
         network:*) printf '000'; return 7 ;;
-        healthy:*|recover:3) printf '200' ;;
+        healthy:*|recover:3) printf '{"authenticated":false}200' ;;
+        html:*) printf '<html>maintenance</html>200' ;;
+        empty:*) printf '200' ;;
+        partial:*) printf '{"authenticated":false200' ;;
+        wrongtype:*) printf '{"authenticated":"false"}200' ;;
+        redirect:*) printf '{"authenticated":true}302' ;;
         *) printf '502' ;;
     esac
 }
 '''
-        cases = [('healthy', 1, 0), ('recover', 3, 0), ('persistent', 3, 69), ('network', 3, 69)]
+        cases = [('healthy', 1, 0), ('recover', 3, 0), ('persistent', 3, 69), ('network', 3, 69),
+                 ('html', 3, 69), ('empty', 3, 69), ('partial', 3, 69), ('wrongtype', 3, 69), ('redirect', 3, 69)]
         for mode in ('fresh', 'update'):
             for case, attempts, code in cases:
                 with self.subTest(mode=mode, outcome=case), tempfile.TemporaryDirectory() as tmp:
@@ -384,7 +390,8 @@ curl(){
                     self.assertEqual('completed successfully!' in display, code == 0)
                     if code:
                         self.assertNotIn(' Complete!', display)
-                        self.assertIn('HTTP 000' if case == 'network' else 'HTTP 502', display)
+                        expected = {'network': '000', 'persistent': '502', 'redirect': '302'}.get(case, '200, invalid')
+                        self.assertIn('HTTP ' + expected, display)
 
 
 if __name__ == "__main__":

@@ -94,10 +94,11 @@
             if (!l || !nodes.has(l.srcDevice) || !nodes.has(l.tgtDevice)) return;
             const down = [l.srcPortStatus, l.tgtPortStatus].some((s) => String(s).trim().toUpperCase() === 'DOWN');
             const state = down && l.is_missing !== 'fail' ? 'missing' : linkState(l.is_missing);
-            // A same-device LLDP failure belongs to this device only. Keep
-            // both ports, but never put a self-loop in the routing graph.
+            // Count a local cable once in either direction, including
+            // verified and silent pairs. Never put a loop in the path graph.
             if (l.srcDevice === l.tgtDevice) {
-                if (state !== 'missing' && state !== 'unexpected') return;
+                if ((state === 'ok' || state === 'nolldp') &&
+                        (!l.srcIfName || !l.tgtIfName || l.srcIfName === l.tgtIfName)) return;
                 const node = nodes.get(l.srcDevice);
                 const ports = [String(l.srcIfName || '?'), String(l.tgtIfName || '?')].sort(natural);
                 const key = JSON.stringify([l.srcDevice, ...ports]);

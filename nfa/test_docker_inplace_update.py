@@ -587,6 +587,20 @@ class BootTest(Container):
         self.assertEqual(self.boot().returncode, 10)
         self.assertEqual(listing(self.root), self.before)
 
+    def test_callbacks_do_not_complete_a_later_rejected_job(self):
+        newer = self.build_release(self.base / 'rejected', '10.0.0', level='2\n')
+        job = 'b' * 32
+        self.log.write_text(f'__NFA_JOB__:{job}\n')
+        result = self.tool('stage', '--source', str(newer), '--log', str(self.log), '--job', job)
+        self.assertEqual(result.returncode, 3)
+        with self.log.open('a') as stream:
+            stream.write(result.stdout + '__NFA_DONE__:3\n')
+        rejected = self.log.read_bytes()
+        self.assertEqual(self.boot().returncode, 10)
+        self.assertEqual(self.tool('started').returncode, 0)
+        self.assertEqual(self.read_state()['state'], 'active')
+        self.assertEqual(self.log.read_bytes(), rejected)
+
     def test_without_an_update_the_start_changes_nothing(self):
         (self.state / 'state.json').unlink()
         result = self.boot()
@@ -628,6 +642,45 @@ class CutShortTest(Container):
             else:
                 entry.unlink()
 
+    def test_health_confirmation_preserves_rollback_on_io_error_or_invalid_state(self):
+        self.assertEqual(self.stage().returncode, 0)
+        self.assertEqual(self.boot().returncode, 10)
+        path = self.state / 'state.json'
+        original = path.read_bytes()
+        with mock.patch('builtins.open', side_effect=OSError('transient failure')):
+            with self.assertRaises(self.program.Refused):
+                self.program.started(self.deployment)
+        self.assertEqual(path.read_bytes(), original)
+        for data in (None, b'', b'{}', b'[]', b'{"state":', b'{"state":"unknown"}'):
+            with self.subTest(data=data):
+                if data is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(data)
+                self.assertEqual(self.tool('started').returncode, 3)
+                for name in ('previous/complete', 'pending/complete', 'tool.py'):
+                    self.assertTrue((self.state / name).is_file())
+                self.assertNotIn('__NFA_DONE__:', self.log.read_text())
+        path.write_bytes(original)
+        self.assertEqual(self.tool('started').returncode, 0)
+        self.assertEqual(self.read_state()['state'], 'active')
+        self.assertEqual(self.log.read_text().count('__NFA_DONE__:0'), 1)
+
+    def test_confirmation_retries_after_active_state_but_before_public_status(self):
+        self.assertEqual(self.stage().returncode, 0)
+        self.assertEqual(self.boot().returncode, 10)
+        with mock.patch.object(self.deployment, 'write_status', side_effect=OSError('status unavailable')):
+            with self.assertRaises(OSError):
+                self.program.started(self.deployment)
+        self.assertEqual(self.read_state()['state'], 'active')
+        self.assertTrue((self.state / 'previous/complete').exists())
+        self.assertNotIn('__NFA_DONE__:', self.log.read_text())
+        for _ in range(2):
+            self.assertEqual(self.tool('started').returncode, 0)
+            self.assertEqual(self.log.read_text().count('__NFA_DONE__:0'), 1)
+        self.assertEqual(self.status()['last']['state'], 'active')
+        self.assertFalse((self.state / 'previous').exists())
+
     def test_the_end_of_an_update_is_written_down_before_its_files_are_removed(self):
         self.assertEqual(self.stage().returncode, 0)
         self.assertEqual(self.boot().returncode, 10)
@@ -648,6 +701,7 @@ class CutShortTest(Container):
         for name in ('pending', 'previous', 'tool.py'):
             self.assertFalse((self.state / name).exists(), name)
         self.assertEqual(self.read_state()['state'], 'active')
+        self.assertEqual(self.log.read_text().count('__NFA_DONE__:0'), 1)
 
     def test_a_release_that_was_taken_out_is_not_taken_out_twice(self):
         self.assertEqual(self.stage().returncode, 0)
@@ -1112,7 +1166,7 @@ class StartScriptTest(unittest.TestCase):
         # Answers from the ANSWER_AT-th request on; before that, as with nothing listening.
         self.stub('curl', '#!/bin/sh\necho "$*" >> "$CALLS.curl"\n'
                           '[ $(($(wc -l < "$CALLS.curl"))) -ge "${ANSWER_AT:-1}" ] || exit 7\n'
-                          'printf "%s" "$ANSWER"\n')
+                          'printf "%s%s:%s" "$ANSWER" "${STATUS:-200}" "${CURL_EXIT:-0}"\n')
         # No waiting in a test; after SLEEPS rounds the stand-in ends the loop.
         self.stub('sleep', '#!/bin/sh\necho x >> "$CALLS.sleep"\n'
                            'if [ "$MASTER" = this ]; then echo "$SERVER_PID" > "$PIDFILE"; fi\n'
@@ -1147,19 +1201,38 @@ class StartScriptTest(unittest.TestCase):
 
     def test_the_question_is_the_one_of_the_health_check_of_the_image(self):
         dockerfile = (ROOT / 'docker/Dockerfile').read_text()
-        self.assertIn('CMD nfa-vrf curl -fsS "http://127.0.0.1:${NFA_HTTP_PORT:-80}/auth-api?action=check" '
-                      "| grep -q '\"authenticated\"' || exit 1", dockerfile)
+        command = next(line.strip()[4:] for line in dockerfile.splitlines()
+                       if line.strip().startswith('CMD nfa-vrf curl '))
+        self.assertIn('http://127.0.0.1:${NFA_HTTP_PORT:-80}/auth-api?action=check', command)
         last = ENTRYPOINT[ENTRYPOINT.index(KEEP_BEGIN):]
-        # The start script knows the port by the name it gave it.
-        self.assertIn('nfa-vrf curl -fsS --max-time 10 '
-                      '"http://127.0.0.1:${NFA_HTTP_LISTEN_PORT:-80}/auth-api?action=check" 2>/dev/null', last)
-        self.assertIn("| grep -q '\"authenticated\"'; then", last)
+        self.assertIn('http://127.0.0.1:${NFA_HTTP_LISTEN_PORT:-80}/auth-api?action=check', last)
+        self.assertIn(command.split('| ', 1)[1].split(' || exit 1')[0], last)
         self.assertIn('\nNFA_HTTP_LISTEN_PORT=80\n', ENTRYPOINT)
         self.assertIn('    NFA_HTTP_LISTEN_PORT=$port\n', ENTRYPOINT)
         (self.base / 'installed.py').write_text('# installed\n')
         self.stub('python3', '#!/bin/sh\nexit 0\n')
         self.keep(NFA_HTTP_LISTEN_PORT='8081')
-        self.assertEqual(self.asked(), ['-fsS --max-time 10 http://127.0.0.1:8081/auth-api?action=check'])
+        self.assertEqual(self.asked(), ['-fsS --max-time 10 http://127.0.0.1:8081/auth-api?action=check -w %{http_code}:%{exitcode}'])
+
+    def test_health_requires_complete_auth_json_and_a_successful_http_200(self):
+        dockerfile = (ROOT / 'docker/Dockerfile').read_text()
+        command = next(line.strip()[4:] for line in dockerfile.splitlines()
+                       if line.strip().startswith('CMD nfa-vrf curl '))
+        (self.base / 'installed.py').touch()
+        self.stub('python3', '#!/bin/sh\necho started >> "$CALLS"\n')
+        valid = '{"authenticated":false}'
+        for body, status, rc, want in [
+                (valid, '200', '0', True), ('{"authenticated": true}', '200', '0', True),
+                (valid, '302', '0', False), (valid, '200', '18', False),
+                (valid[:-1], '200', '0', False), ('{"authenticated":"false"}', '200', '0', False),
+                ('[]', '200', '0', False), ('', '200', '0', False), ('{}', '200', '0', False)]:
+            with self.subTest(body=body, http=status, curl=rc):
+                self.calls.unlink(missing_ok=True)
+                Path(str(self.calls) + '.sleep').unlink(missing_ok=True)
+                env = dict(ANSWER=body, STATUS=status, CURL_EXIT=rc, SLEEPS='1')
+                self.assertEqual(self.keep(**env).returncode, 0)
+                self.assertEqual(self.calls.exists(), want)
+                self.assertEqual(self.run_script(command, **env).returncode, 0 if want else 1)
 
     def test_a_web_server_that_does_not_answer_keeps_nothing(self):
         # nginx could not take its port and ended, or what answers is broken:
@@ -1201,7 +1274,18 @@ class StartScriptTest(unittest.TestCase):
         self.stub('python3', '#!/bin/sh\nexit 1\n')
         result = self.keep()
         self.assertEqual((result.returncode, result.stdout), (0, 'NGINX STARTS\n'), result.stderr)
-        self.assertEqual(len(self.asked()), 1)
+        self.assertEqual(len(self.asked()), 3)
+        self.assertIn('could not confirm startup after three attempts', result.stderr)
+
+    def test_retry_a_transient_start_confirmation_error_after_another_health_check(self):
+        (self.base / 'installed.py').touch()
+        self.stub('python3', '#!/bin/sh\necho attempt >> "$CALLS"\n[ "$(wc -l < "$CALLS")" -gt 1 ]\n')
+        result = self.keep(SLEEPS='5')
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(len(self.asked()), 2)
+        self.assertEqual(self.calls.read_text().splitlines(), ['attempt', 'attempt'])
+        self.assertIn('retrying', result.stderr)
+        self.assertNotIn('ERROR:', result.stderr)
 
     def test_an_image_without_the_program_starts_as_before(self):
         result = self.keep()

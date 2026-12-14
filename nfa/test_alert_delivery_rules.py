@@ -221,10 +221,12 @@ class BaselineTests(AlertSite):
                           + "Port Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status\n"
                           + "# NFA LLDP complete: 0 rows\n")
         alerts.set_alert_state("_fabric", "lldp_topology", "CRITICAL:1:0:0")
-        self.assertFalse(alerts.check_lldp_alerts())
+        self.assertTrue(alerts.check_lldp_alerts())
         self.assertFalse(alerts.had_error)
         self.assertEqual(self.sent, [])
         self.assertEqual(alerts.get_alert_state("_fabric", "lldp_topology"), "CRITICAL:1:0:0")
+        report.write_text(report.read_text().split("# NFA")[0])
+        self.assertFalse(alerts.check_lldp_alerts())  # Truncated, no completion marker.
 
 
     def test_a_healthy_first_reading_is_a_baseline_not_a_recovery(self):
@@ -246,6 +248,19 @@ class BaselineTests(AlertSite):
 
 
 class SummaryCoverageTests(AlertSite):
+    def test_empty_wiring_does_not_hide_other_alerts(self):
+        alerts = self.alerts()
+        alerts.run_manifest = {"pipeline_complete": True, "skipped": ["optical", "duplicate"]}
+        alerts.get_stats_from_html = lambda *_: defaultdict(int, total=1)
+        alerts.get_log_stats_from_json = lambda: defaultdict(int, critical=2)
+        alerts.get_asset_stats = lambda *_: defaultdict(int, statuses={})
+        alerts.get_lldp_stats_from_ini = lambda: defaultdict(int, total=0)
+        messages = []
+        alerts.send_notification = lambda title, body, *args: messages.append(body) or True
+        self.assertTrue(alerts.send_summary_alert([HOST], include_schedule=False))
+        self.assertIn("2 critical log entries", messages[0])
+        self.assertIn("No connections were checked", messages[0])
+
     def report(self, names=(), metrics=None):
         alerts = self.alerts()
         alerts.run_manifest = {"pipeline_complete": True, "skipped": ["optical", "duplicate"]}
@@ -415,6 +430,22 @@ class BgpNeighborStateTests(AlertSite):
 
 
 class FlapBypassTests(AlertSite):
+    def test_recovery_checks_affected_vrf_even_with_a_permanently_idle_peer(self):
+        def poll(count, measured):
+            self.flaps(count)
+            a = self.alerts()
+            stats, _ = a._load_bgp_current_stats()
+            stats[HOST].update(flaps_compared=False, compared_sessions={"flaps": [measured]})
+            a._check_bgp_session_flaps_alert(HOST, critical_only=True)
+
+        poll(3, "default/swp1")
+        self.age_delivery(HOST, "bgp_session_flaps", 3600)
+        poll(0, "red/swp1")
+        self.assertEqual(len(self.sent), 1)
+        poll(0, "default/swp1")
+        poll(3, "default/swp1")
+        self.assertEqual([row[0] for row in self.sent], ["CRITICAL", "RECOVERED", "CRITICAL"])
+
     def flaps(self, count):
         payload = {"current_bgp_stats": {HOST: {"data_status": "current", "neighbors": []}},
                    "flap_events": {HOST: [{"ts": time.time() - 60, "vrf": "default",
@@ -491,6 +522,49 @@ class UpdateStormTests(AlertSite):
 
 
 class ReachabilityTests(AlertSite):
+    def test_legacy_muted_outages_require_one_confirmation(self):
+        for key, device, state in (("availability", "_fabric", "OUTAGE"),
+                                   ("reachability", "leaf-b", "CRITICAL")):
+            with self.subTest(key=key):
+                a = self.alerts()
+                a.set_alert_state(device, key, state)
+                self.age_delivery(device, key, 1)
+                self.assertEqual(a.get_alert_state(device, key), "UNKNOWN")
+                self.assertTrue(a.should_send_alert(device, key, state))
+                self.assertTrue(a.record_alert_delivery(device, key, state))
+                self.assertFalse(self.alerts().should_send_alert(device, key, state))
+
+    def test_short_recovery_rearms_both_access_alerts(self):
+        for key, device in (("availability", "_fabric"), ("reachability", "leaf-b")):
+            with self.subTest(key=key):
+                self.sent.clear()
+                def poll(down):
+                    a = self.alerts()
+                    a.get_inventory_devices = lambda: ["leaf-a", "leaf-b"]
+                    statuses = {"leaf-a": "successful", "leaf-b": "successful"}
+                    if down:
+                        statuses["leaf-b"] = "unreachable"
+                        if key == "availability":
+                            statuses["leaf-a"] = "unreachable"
+                    a.get_asset_stats = lambda _: {
+                        "successful": list(statuses.values()).count("successful"),
+                        "statuses": statuses,
+                    }
+                    self.assertTrue(a.check_fabric_availability())
+                    a.check_device_reachability_alerts(list(statuses))
+                poll(False)
+                poll(True)
+                poll(False)
+                self.assertEqual(self.alerts().get_alert_state(device, key), "OK")
+                self.age_delivery(device, key, 3600)
+                poll(True)
+                poll(True)
+                self.assertEqual([row[0] for row in self.sent], ["CRITICAL"] * 2)
+                poll(False)
+                self.age_delivery(device, key, 3600)
+                poll(False)
+                self.assertEqual(self.sent[-1][0], "RECOVERED")
+
     def run_check(self, statuses):
         alerts = self.alerts()
         alerts.get_asset_stats = lambda devices: {

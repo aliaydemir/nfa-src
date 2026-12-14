@@ -855,15 +855,23 @@ def evaluate_sys_watchdog_sample(previous, sample, sample_ts):
         state["wall_ts"] = int(sample_ts)
 
     services_now = sample.get("services")
+    if rebooted:
+        # Counters from a previous boot cannot be compared, even if some
+        # units are missing from the first post-boot sample.
+        state.pop("services", None)
+        state.pop("services_ts", None)
+    state["services_compared"] = []
     if isinstance(services_now, dict) and services_now:
         state["services_ts"] = int(sample_ts)
-        baseline = previous.get("services") if previous is not None else None
-        if isinstance(baseline, dict) and not rebooted:
+        baseline = state.get("services")
+        if isinstance(baseline, dict):
             for unit, count in sorted(services_now.items()):
                 try:
                     delta = int(count) - int(baseline[unit])
                 except (KeyError, TypeError, ValueError):
                     continue  # unit newly appeared: baseline only
+                if delta >= 0:
+                    state["services_compared"].append(unit)
                 if delta > 0:
                     events.append({
                         "ts": int(sample_ts),
@@ -873,10 +881,13 @@ def evaluate_sys_watchdog_sample(previous, sample, sample_ts):
                     })
                 # delta < 0: package reinstall / systemd reload; re-baseline
                 # silently.
-        state["services"] = {
+        # An omitted unit may have restarted before collection recovers.
+        # Keep its last count separately from this sample's coverage.
+        state["services"] = dict(baseline) if isinstance(baseline, dict) else {}
+        state["services"].update({
             str(unit): int(count) for unit, count in services_now.items()
             if isinstance(count, int) and not isinstance(count, bool)
-        }
+        })
     return state, events
 
 

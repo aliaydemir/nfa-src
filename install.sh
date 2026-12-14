@@ -7365,10 +7365,22 @@ _api_port=$(grep -ohm1 '^[[:space:]]*listen[[:space:]]\+[0-9]\+' \
     /etc/nginx/sites-enabled/nfa 2>/dev/null | grep -o '[0-9]\+' || true)
 _api_port=${_api_port:-80}
 for _api_attempt in 1 2 3; do
-    _api_status=$(curl -sS --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 5 \
+    _api_status=$(curl -sS --noproxy '*' -w '%{http_code}' --max-time 5 \
         "http://127.0.0.1:${_api_port}/auth-api?action=check" 2>/dev/null) || _api_status=000
-    if [[ "$_api_status" == 200 || "$_api_attempt" == 3 ]]; then break; fi
-    sleep 1
+    # curl appends the three-digit HTTP status to the response. A maintenance
+    # page or a partial JSON document must not finish an update successfully.
+    _api_body=${_api_status%???}
+    _api_status=${_api_status: -3}
+    if [[ "$_api_status" == 200 ]]; then
+        if python3 -I -c 'import json,sys
+reply = json.load(sys.stdin)
+sys.exit(0 if isinstance(reply, dict) and type(reply.get("authenticated")) is bool else 1)' \
+                <<<"$_api_body" 2>/dev/null; then
+            break
+        fi
+        _api_status="200, invalid authentication response"
+    fi
+    if [[ "$_api_attempt" != 3 ]]; then sleep 1; fi
 done
 if [[ "$_api_status" == "200" ]]; then
     echo "    Authentication API responded on port $_api_port"

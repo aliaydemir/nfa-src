@@ -900,7 +900,6 @@
             const ip = document.getElementById('destinationIp').value.trim();
             const sel = document.getElementById('dstVrfSelect');
             sel.setAttribute('aria-busy', 'false');
-            const selectionAtStart = sel.value;
             const requestId = ++dstVrfRequestId;
 
             if (!ip || !isValidIpv4(ip)) {
@@ -927,9 +926,9 @@
                 if (requestId !== dstVrfRequestId || controller.signal.aborted ||
                     document.getElementById('destinationIp').value.trim() !== ip) return;
 
-                // A manual change made while the lookup was running wins.
-                if (sel.value !== selectionAtStart) return;
-
+                // A manual change cancels this request via the change event.
+                // syncDstVrf can also change the select when the source lookup
+                // finishes first. That automatic fallback must not win here.
                 const vrfs = normalizeVrfList(data.vrfs);
                 if (vrfs.length > 0) {
                     syncDstVrf({ preferredVrf: vrfs[0], preservePrevious: false });

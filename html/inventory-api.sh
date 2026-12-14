@@ -1106,7 +1106,7 @@ def action_generate_devices():
     if not_ini:
         # The page says which file it is that gave no role, and why.
         roles['not_ini'] = not_ini
-    args = ['save-devices', '--parser', PARSE_DEVICES, '--managed-root', NFA_DIR,
+    args = ['save-devices', '--parser', PARSE_DEVICES, '--managed-root', NFA_DIR, '--web-root', WEB_ROOT,
             '--inventory-lock', INVENTORY_LOCK]
     finish_generation(DEVICES_FILE, result['yaml'], revision, args, diff=result['diff'],
                       skipped=result['skipped'], roles=roles, source_version=version)

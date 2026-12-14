@@ -163,6 +163,34 @@ class NeighborSelectionTests(unittest.TestCase):
             self.assertFalse(rows.get(qualified))
             self.assertEqual(rows["b"][0]["Status"], "Pass")
 
+    def test_abbreviated_plan_preserves_inventory_keys_for_scopes_and_locations(self):
+        v = self.validator
+        a, b = "leaf-a.east.example", "leaf-b.east.example"
+        edge = v.TopologyEdge("leaf-a", "swp1", "leaf-b", "swp1")
+        data = {a: [], b: [{"interface": "swp1", "sys_name": a, "port_id": "swp1"}]}
+        rows = v.check_connections([edge], data, {a: {"swp1": "DOWN"}}, managed_devices=[a, b])
+        self.assertEqual(set(rows), {a, b})
+        self.assertEqual((rows[a][0]["Exp-Nbr"], rows[a][0]["Port-Status"]), (b, "DOWN"))
+        self.assertEqual((rows[b][0]["Act-Nbr"], rows[b][0]["Status"]), (a, "Pass"))
+
+    def test_prefixed_port_id_requires_unique_short_name_and_no_literal_match(self):
+        v = self.validator
+        peer = "leaf.east"
+        raw = "Interface: swp1, via: LLDP\n SysName: leaf.east\n PortID: ifname leaf-swp2\n"
+        for names, planned, observed, expected in [
+                ([peer], [], "", "swp2"),
+                ([peer, "leaf.west"], [], "", "leaf-swp2"),
+                ([peer, "leaf"], [], "", "leaf-swp2"),
+                ([peer], [("a", "swp1", peer, "leaf-swp2")], "", "leaf-swp2"),
+                ([peer], [], "leaf-swp2 UP", "leaf-swp2")]:
+            with self.subTest(names=names, planned=planned, observed=observed), \
+                    tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "leaf.east_lldp_result.ini").write_text(
+                    f"===PORT_STATUS_START===\n{observed}\n===PORT_STATUS_END===\n")
+                resolver, _ = v.collection_resolver(tmp, names, names, planned)
+                row, = v.iter_lldp_neighbors(raw, resolver=resolver)
+                self.assertEqual(row.remote_port, expected)
+
     def test_multiple_peers_on_one_port_cannot_pass_or_choose_an_arbitrary_peer(self):
         v = self.validator
         resolver = v.DeviceNameResolver(["a", "b"])
@@ -183,6 +211,16 @@ class NeighborSelectionTests(unittest.TestCase):
                 else:
                     self.assertEqual(row["Status"], "Pass")
                     self.assertEqual(data["neighbors"]["a"]["swp1"]["device"], "b")
+
+    def test_incomplete_advertisement_is_preserved_without_inventing_a_port(self):
+        v = self.validator
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp) / "neighbors.json"
+            v.write_neighbors_sidecar(str(destination), {"b": [{"interface": "swp1", "sys_name": "c"}]},
+                                      v.DeviceNameResolver(["a", "b", "c"]), "now")
+            data = json.loads(destination.read_text())
+            self.assertFalse(data["neighbors"])
+            self.assertEqual(data["incomplete_neighbors"]["b"]["swp1"], {"device": "c", "port": "Unknown"})
 
 
 class ExpectedNeighborSpellingTests(unittest.TestCase):

@@ -30,6 +30,7 @@ _AWARE_CREATED_RE = re.compile(
     re.IGNORECASE,
 )
 _DEVICE_HEADER_RE = re.compile(r"^=+\s+(\S+)\s+=+$")
+_SCAN_HEADER_RE = re.compile(r"# NFA LLDP scan: ([0-9a-f]{32})")
 _SEPARATOR_RE = re.compile(r"^-{3,}$")
 
 _COLUMN_HEADER = (
@@ -185,6 +186,25 @@ def _nonempty_lines(text: str) -> Iterable[tuple[int, str]]:
             yield line_number, line
 
 
+def matches_lldp_scan(report_path: Union[str, Path], sidecar: dict) -> bool:
+    """Only join port attributes to their own collection's report."""
+    try:
+        with open(report_path, encoding="utf-8") as report:
+            created = report.readline(128).strip()
+            marker = report.readline(128).strip()
+    except FileNotFoundError:
+        # Legacy standalone inputs have no associated report.
+        return "scan_id" not in sidecar
+    except (OSError, UnicodeError):
+        return False
+    if created != f"Created on {sidecar.get('created')}":
+        return False
+    match = _SCAN_HEADER_RE.fullmatch(marker)
+    if match:
+        return match[1] == sidecar.get("scan_id")
+    return "scan_id" not in sidecar and not marker.startswith("# NFA LLDP scan")
+
+
 def parse_lldp_report(
     text: str,
     *,
@@ -206,6 +226,8 @@ def parse_lldp_report(
     created_at = parse_created_header(
         created_header, legacy_timezone=legacy_timezone
     )
+    if len(lines) > 1 and _SCAN_HEADER_RE.fullmatch(lines[1][1]):
+        lines.pop(1)
 
     complete_empty = lines[-1][1] == "# NFA LLDP complete: 0 rows"
     if complete_empty:
@@ -314,6 +336,7 @@ __all__ = (
     "LLDPReportError",
     "LLDPRow",
     "load_lldp_report",
+    "matches_lldp_scan",
     "parse_created_header",
     "parse_lldp_report",
 )

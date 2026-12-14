@@ -617,7 +617,9 @@ void main() {
             // The worst link of each device, and the worst that counts as a problem.
             const worst = new Uint8Array(nodes.length), bad = new Uint8Array(nodes.length);
             if (lldp()) nodes.forEach((n, i) => {
-                worst[i] = bad[i] = STATE_RANK[S.model.nodes.get(n.name).selfState];
+                const state = S.model.nodes.get(n.name).selfState;
+                worst[i] = STATE_RANK[state];
+                if (state !== 'nolldp' || !n.endpoint) bad[i] = worst[i];
             });
             edges.forEach((e) => {
                 const rank = lldp() ? STATE_RANK[e.state] : 0;

@@ -22,8 +22,7 @@ from datetime import datetime
 
 try:
     from topology_edges import (
-        advertised_names,
-        observation_resolver,
+        collection_resolver,
         parse_endpoint_hosts,
         is_eth0,
         disputed_ports,
@@ -38,8 +37,7 @@ try:
     )
 except ImportError:  # Source-tree imports used by unit tests.
     from nfa.topology_edges import (
-        advertised_names,
-        observation_resolver,
+        collection_resolver,
         parse_endpoint_hosts,
         is_eth0,
         disputed_ports,
@@ -527,10 +525,9 @@ def generate_topology_file(output_filename, directory, assets_file_path, devices
         name for link in defined_links for name in (link[0], link[2])
     }
 
-    raw_names = advertised_names(directory)
-    resolver = observation_resolver(
-        [*device_info, *sorted(host_names), *sorted(topology_device_names)], raw_names,
-        managed=device_info)
+    resolver, raw_names = collection_resolver(
+        directory, [*device_info, *sorted(host_names), *sorted(topology_device_names)],
+        device_info, defined_links)
     # Explicit endpoints survive even when no cable is currently visible.
     # The aggregate intentionally omits unplanned external neighbors.
     # Include raw names and the plan so a planned endpoint survives LLDP loss.

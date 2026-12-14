@@ -697,7 +697,7 @@ def _reconcile_network(rows, warnings):
         row["connection_type"] = connection
 
 
-def _reconciled_records(records, warnings):
+def _reconciled_records(records, warnings, *, device_key=None):
     """Resolve duplicate networks in JSON, including previously stored designs.
 
     Keep the rows for duplicate diagnostics. Only conflicting copies need
@@ -706,7 +706,7 @@ def _reconciled_records(records, warnings):
     records = list(records)
     if len({r.get("network_type") or "eth" for r in records}) < 2:
         return records
-    device_key = cable_device_key(records)
+    device_key = device_key or cable_device_key(records)
     groups = {}
     for i, record in enumerate(records):
         if not record.get("unresolved"):
@@ -1026,7 +1026,7 @@ def design_live_ports(live_ports, device_aliases=None):
     """
     if not isinstance(live_ports, dict) or not live_ports:
         return None
-    device_key = _breakout_device_key(live_ports)
+    device_key = _breakout_device_key((), live_ports)
     by_key = {device_key(name): ports for name, ports in live_ports.items()}
     merged = dict(live_ports)
     for label, real in (device_aliases or {}).items():
@@ -1068,14 +1068,24 @@ def load_live_ports(path, device_aliases=None, now=None):
     return design_live_ports(ports, device_aliases)
 
 
-def _breakout_device_key(names):
+def _breakout_device_key(names, live_names=()):
     """key(name) for the breakout fit, built over the known device names.
 
     A short name can stand for one FQDN. When two sites use the same
     label, even a third device bearing that label cannot merge the sites.
     An unknown FQDN must not match another site's unique short alias.
     """
+    # Independent live entries override the design's spelling shortcuts.
+    # A lone live short name may still identify a single FQDN in a workbook.
+    live = {str(name).strip().lower() for name in live_names}
     claims = {}
+    for low in live:
+        if "." in low:
+            short = low.split(".", 1)[0]
+            owners = claims.setdefault(short, set())
+            owners.add(low)
+            if short in live:
+                owners.add(short)
     for name in names:
         low = str(name or "").strip().lower()
         if "." in low:
@@ -1110,9 +1120,9 @@ def design_device_key(conns, live_ports=None):
     over every endpoint name of the design and every device of the live
     inventory. The keys of resolve_port_map() are made with it."""
     return _breakout_device_key(
-        [record.get(side + "_name", "") for record in _records_of(conns)
-         if isinstance(record, dict) for side in ("source", "dest")]
-        + (list(live_ports) if isinstance(live_ports, dict) else []))
+        (record.get(side + "_name", "") for record in _records_of(conns)
+         if isinstance(record, dict) for side in ("source", "dest")),
+        live_ports if isinstance(live_ports, dict) else ())
 
 
 def _live_port_index(live_ports, device_key=None):
@@ -1124,7 +1134,7 @@ def _live_port_index(live_ports, device_key=None):
     if not isinstance(live_ports, dict):
         return index
     if device_key is None:
-        device_key = _breakout_device_key(live_ports)
+        device_key = _breakout_device_key((), live_ports)
     for name, ports in live_ports.items():
         dev = device_key(name)
         if not dev or not isinstance(ports, (dict, list, tuple, set, frozenset)):
@@ -1444,14 +1454,14 @@ def lookup(conns, device, port=None):
     return results
 
 
-def expected_links(conns, network_type=None):
+def expected_links(conns, network_type=None, *, device_key=None):
     """Deduped, resolved-only design links: [{a_dev, a_port, b_dev, b_port, meta}].
 
     Unresolved rows (tbd/customer-provided/blank peers) are excluded so this
     can be used as link truth when diffing design vs live LLDP.
     """
-    records = _reconciled_records(_records_of(conns), [])
-    device_key = cable_device_key(records)
+    records = _reconciled_records(_records_of(conns), [], device_key=device_key)
+    device_key = device_key or cable_device_key(records)
     seen = {}
     for record in records:
         if record.get("unresolved"):

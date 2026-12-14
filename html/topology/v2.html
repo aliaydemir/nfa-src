@@ -419,7 +419,8 @@
             });
         };
         const problemCount = (name) => (S.adj.get(name) || []).reduce(
-            (sum, item) => sum + item.edge.cables.filter((c) => c.state !== 'ok').length, S.nodes.get(name).selfLinks.length);
+            (sum, item) => sum + item.edge.cables.filter((c) => c.state !== 'ok').length,
+            S.nodes.get(name).selfLinks.filter((c) => c.state !== 'ok').length);
         const worstState = (name) => (S.adj.get(name) || []).reduce(
             (worst, item) => (STATE_RANK[item.edge.state] > STATE_RANK[worst] ? item.edge.state : worst),
             S.nodes.get(name).selfState);

@@ -295,6 +295,18 @@ test('two switches that share a first label are fitted apart', () => {
     assert.equal(p.designFor({ localDevice: 'H5', localPort: 'swp1' }).peer_port_os, 'swp1s2');
 });
 
+test('a short name and an independently collected FQDN have distinct design rows', () => {
+    const design = [cable('leaf', 'swp1', 'b', 'swp1'), cable('leaf.east', 'swp1', 'c', 'swp1')];
+    const report = [pass('leaf', 'swp1', 'b', 'swp1'), pass('leaf.east', 'swp1', 'c', 'swp1')];
+    for (const rows of [design, [...design].reverse()]) {
+        const p = page();
+        p.design(rows);
+        p.report(reportText(report));
+        assert.equal(p.designFor(find(p, 'leaf', 'swp1')).peer_device, 'b');
+        assert.equal(p.designFor(find(p, 'leaf.east', 'swp1')).peer_device, 'c');
+    }
+});
+
 test('a design that names its switch by FQDN is fitted with the live ports of the short name', () => {
     const p = page();
     p.design(MIXED_DESIGN.map(rec => ({ ...rec, source_name: 'leaf-01.example.com' })));

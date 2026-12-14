@@ -1117,7 +1117,13 @@ fi
 printf '%s\n' "$job" > "$active/job_id" || exit 76
 date +%s > "$active/created" || exit 76
 printf '%s\n' "$job" > "${active%.active}.last-job" || exit 76
-printf '__NFA_JOB__:%s\n' "$job" > "$logfile" || exit 76
+# A delayed in-place update can still have the previous job's log open.
+# Publish a fresh inode, so it cannot write a result into this job.
+nextlog=$(mktemp "$logfile.XXXXXXXX") || exit 76
+if ! printf '__NFA_JOB__:%s\n' "$job" > "$nextlog" || ! mv -fT -- "$nextlog" "$logfile"; then
+  rm -f -- "$nextlog"
+  exit 76
+fi
 '''
     result = subprocess.run(
         ['sudo', '-n', '-u', nfa_user, '/usr/bin/bash', '-c', script,

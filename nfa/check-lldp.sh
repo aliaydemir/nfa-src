@@ -1199,11 +1199,23 @@ fi
 
 # Neighbor sidecar for analysis pages (BER "Neighbor" columns): every observed
 # LLDP neighbor, including unmanaged endpoint hosts that the wiring aggregate
-# intentionally omits. Display-only enrichment, so it stays outside the
-# rollback-capable LKG transaction above; a failed publication only leaves the
-# previous copy in place.
+# intentionally omits. This optional file stays outside the Wiring transaction.
+# Fabric-Check verifies the same scan ID again on read, so a failed publication
+# cannot promote the previous copy to a current measurement.
 if [[ -f "$collection_dir/lldp_neighbors.json" ]]; then
-    if ! publish_web_file "$collection_dir/lldp_neighbors.json" \
+    if ! python3 - "$SCRIPT_DIR" "$collection_dir" <<'PYTHON'
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from lldp_report import matches_lldp_scan
+staged = Path(sys.argv[2])
+with (staged / "lldp_neighbors.json").open(encoding="utf-8") as handle:
+    sidecar = json.load(handle)
+sys.exit(0 if matches_lldp_scan(staged / "lldp_results.ini", sidecar) else 1)
+PYTHON
+    then
+        echo "Warning: LLDP neighbor data does not match the staged report." >&2
+    elif ! publish_web_file "$collection_dir/lldp_neighbors.json" \
             "$SCRIPT_DIR/lldp-results/lldp_neighbors.json"; then
         echo "Warning: LLDP neighbor sidecar publication failed; analysis pages keep the previous copy." >&2
     fi

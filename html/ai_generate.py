@@ -253,16 +253,16 @@ def p2p_to_topology_dot(connections, graph_name="FABRIC", device_aliases=None,
     seen_edges = set()
     # Group-fitted breakout resolution for three-part 'X/Y/Z' ports (needs the
     # whole design for context); _os_port stays as the per-port fallback.
-    resolved = ai_p2p.resolve_port_map(
-        connections, _design_live_ports(live_ports, device_aliases))
+    live = _design_live_ports(live_ports, device_aliases)
+    resolved = ai_p2p.resolve_port_map(connections, live)
     if scope == "sw-to-sw" and switch_names:
         # A short-only inventory can describe a unique FQDN in the design.
         # Include names from both sources before granting that alias.
         devices = {_clean(row.get(side + "_name")).lower()
                    for row in ai_p2p._records_of(connections) for side in ("source", "dest")}
-        key = ai_p2p._breakout_device_key(devices | switch_names)
+        key = ai_p2p._breakout_device_key(devices | switch_names, live or ())
         switch_names = switch_names | {dev for dev in devices if key(dev) in switch_names}
-    for link in ai_p2p.expected_links(connections):
+    for link in ai_p2p.expected_links(connections, device_key=resolved.device_key):
         meta = link.get("meta") or {}
         ctype = str(meta.get("connection_type") or "general").lower()
         ntype = str(meta.get("network_type") or "").lower()
@@ -440,13 +440,12 @@ def validate_p2p(connections, live_ports=None, device_aliases=None):
     """
     records = ai_p2p._records_of(connections)
     warnings = list(connections.get("warnings", [])) if isinstance(connections, dict) else []
-    records = ai_p2p._reconciled_records(records, warnings)
     issues = []
 
     live = _design_live_ports(live_ports, device_aliases)
     resolved, fits = ai_p2p._fit_breakout_ports(connections, live)
-    device_key = ai_p2p.cable_device_key(records)
-    fit_key = resolved.device_key
+    device_key = resolved.device_key
+    records = ai_p2p._reconciled_records(records, warnings, device_key=device_key)
     # LLDP may report only part of a switch. Check fitted lanes where we
     # actually have evidence for that cage, and keep discrepancies advisory.
     reported = {}
@@ -457,7 +456,7 @@ def validate_p2p(connections, live_ports=None, device_aliases=None):
             port = str(port).strip().lower()
             match = re.fullmatch(r"(swp\d+)(?:s\d+)?", port)
             if match:
-                reported.setdefault((fit_key(name), match.group(1)), set()).add(port)
+                reported.setdefault((device_key(name), match.group(1)), set()).add(port)
     port_owner = {}       # (device_key, os_port) -> (sheet_name, row_number)
     base_usage = {}       # (device_key, base_port) -> {"whole": [...], "split": [...]}
     edge_seen = {}        # frozenset endpoint keys -> first row_number
@@ -529,7 +528,7 @@ def validate_p2p(connections, live_ports=None, device_aliases=None):
             m = re.match(r"^swp(\d+)(s\d+)?$", os_port)
             if m:
                 if m.group(2) and ai_p2p.resolved_os_port(resolved, dev, raw_port):
-                    seen = reported.get((fit_key(dev), "swp" + m.group(1)))
+                    seen = reported.get((dev_key, "swp" + m.group(1)))
                     if seen and os_port not in seen:
                         issues.append({
                             "severity": "warning", "kind": "breakout-lane-unconfirmed",
@@ -556,13 +555,13 @@ def validate_p2p(connections, live_ports=None, device_aliases=None):
             "row": usage["whole"][0][3],
         })
 
-    row_of = {}           # (fit_key, design port text) -> first row_number
+    row_of = {}           # (device_key, design port text) -> first row_number
     for record in records:
         for side in ("source", "dest"):
             dev = _clean(record.get(side + "_name"))
             port = _clean(record.get(side + "_port")).lower().replace(" ", "")
             if dev and port and record.get("row_number") is not None:
-                row_of.setdefault((fit_key(dev), port), record["row_number"])
+                row_of.setdefault((device_key(dev), port), record["row_number"])
     issues.extend(_breakout_width_issues(fits, row_of))
 
     if unresolved:

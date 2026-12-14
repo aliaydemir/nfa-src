@@ -184,7 +184,7 @@ class HttpPortRefusalTests(HttpPortCase):
 class HealthProbeTests(unittest.TestCase):
     def test_probe_asks_the_port_the_listener_is_on(self):
         self.assertIn('    CMD nfa-vrf curl -fsS "http://127.0.0.1:${NFA_HTTP_PORT:-80}/auth-api'
-                      '?action=check" | grep -q \'"authenticated"\' || exit 1\n', DOCKERFILE)
+                      '?action=check" -w ', DOCKERFILE)
 
     def test_guide_shows_the_variable_with_host_networking(self):
         guide = (ROOT / 'DOCKER.md').read_text()

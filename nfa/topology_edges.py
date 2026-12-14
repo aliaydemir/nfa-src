@@ -99,6 +99,7 @@ class DeviceNameResolver:
     def __init__(self, known_names: Iterable[str] = (), *,
                  managed: Iterable[str] = (), allow_unlisted_fqdn: bool = True):
         self._allow_unlisted_fqdn = allow_unlisted_fqdn
+        self.literal_ports: set[tuple[str, str]] = set()
         names: list[str] = []
         seen: set[str] = set()
         for raw in known_names:
@@ -152,10 +153,13 @@ class DeviceNameResolver:
                 canonical_key = exact_key
             self._exact_to_key[exact_key] = canonical_key
 
-            # Prefer a literal short hostname over a suffix-decorated spelling,
-            # irrespective of input order. Otherwise preserve the first known
-            # spelling so configured names remain stable in reports and graphs.
-            rank = (0 if "." not in name else 1, position)
+            # Wiring rows drive scope, rack and alias lookups by inventory
+            # name. A shorter spelling from DOT must not replace that identity.
+            # For unmanaged peers keep preferring the literal short name.
+            if exact_key in managed_by_label.get(short_key, ()):
+                rank = (0, position)
+            else:
+                rank = (1 if "." not in name else 2, position)
             if canonical_key not in canonical_rank or rank < canonical_rank[canonical_key]:
                 canonical_rank[canonical_key] = rank
                 self._canonical_by_key[canonical_key] = name
@@ -259,7 +263,7 @@ def parse_endpoint_hosts(devices_yaml_path):
         pass
     return host_names, patterns
 
-def advertised_names(directory):
+def advertised_names(directory, literal_ports=None):
     """Read unaliased identities before resolving any device in this run."""
     names = set()
     raw = DeviceNameResolver()
@@ -268,12 +272,38 @@ def advertised_names(directory):
             continue
         try:
             with open(os.path.join(directory, filename), encoding="utf-8", errors="replace") as stream:
-                for peer in iter_lldp_neighbors(stream.read(), resolver=raw):
+                content = stream.read()
+                owner = filename[:-len("_lldp_result.ini")]
+                if literal_ports is not None:
+                    # Only hyphenated ports can be confused with a prefix.
+                    for section in re.findall(r"===PORT_STATUS_START===(.*?)===PORT_STATUS_END===",
+                                              content, re.DOTALL)[-1:]:
+                        for line in section.splitlines():
+                            parts = line.split()
+                            if len(parts) >= 2 and "-" in parts[0]:
+                                literal_ports.add((owner, parts[0]))
+                for peer in iter_lldp_neighbors(content, resolver=raw):
+                    if literal_ports is not None and "-" in peer.local_port:
+                        literal_ports.add((owner, peer.local_port))
                     if peer.device and not is_eth0(peer.local_port) and not is_eth0(peer.remote_port):
                         names.add(peer.device)
         except FileNotFoundError:
             continue
     return names
+
+
+def collection_resolver(directory, configured, managed, planned):
+    """Use the same host aliases and literal interface evidence on every page."""
+    literal_ports = set()
+    names = advertised_names(directory, literal_ports)
+    resolver = observation_resolver(configured, names, managed=managed)
+    for a, p, b, q in planned:
+        if "-" in p:
+            literal_ports.add((a, p))
+        if "-" in q:
+            literal_ports.add((b, q))
+    resolver.literal_ports = {(resolver.key(owner), port) for owner, port in literal_ports}
+    return resolver, names
 
 
 def observation_resolver(configured, observed, *, managed=()):
@@ -458,16 +488,18 @@ def iter_lldp_neighbors(
             else None
         )
         prefix_names = tuple(name for name in (raw_device, device) if name)
-        # A fully qualified SysName may still advertise <short>-eth0.
-        # Only strip the short prefix for this management-port convention.
+        # A qualified SysName may advertise <short>-swp1. Require a
+        # unique short identity, except for the legacy management convention.
         short = raw_device.partition(".")[0]
-        if short and port_id_match and port_id_match.group(1).casefold() == short.casefold() + "-eth0":
+        if short and (resolver.key(short) == resolver.key(device) or
+                      (port_id_match and port_id_match.group(1).casefold() == short.casefold() + "-eth0")):
             prefix_names += (short,)
         remote_port = normalize_advertised_port(
             port_id_match.group(1) if port_id_match else None,
             port_description_match.group(1) if port_description_match else None,
-            prefix_names,
         )
+        if remote_port and (resolver.key(device), remote_port) not in resolver.literal_ports:
+            remote_port = _strip_device_prefix(remote_port, prefix_names)
         yield LLDPNeighbor(
             local_port=normalize_port_name(interface_match.group(1)),
             device=device or None,
@@ -820,6 +852,7 @@ def parse_topology_file(
 def _main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Validate NFA topology edge semantics")
     parser.add_argument("--validate-stdin", action="store_true")
+    parser.add_argument("--inventory", help="Validate using this candidate devices.yaml")
     parser.add_argument("path", nargs="?")
     args = parser.parse_args(argv)
     if not args.validate_stdin and not args.path:
@@ -827,11 +860,12 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         if args.validate_stdin:
             # The editor invokes the installed parser next to its inventory.
-            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "devices.yaml")
-            managed = (managed_addresses(path) or {}) if os.path.isfile(path) else {}
+            path = args.inventory or os.path.join(os.path.dirname(os.path.abspath(__file__)), "devices.yaml")
+            managed = (managed_addresses(path) or {}) if args.inventory or os.path.isfile(path) else {}
             edges = parse_topology_text(sys.stdin.read(), managed=managed)
         else:
-            edges = parse_topology_file(args.path)
+            managed = (managed_addresses(args.inventory) or {}) if args.inventory else {}
+            edges = parse_topology_file(args.path, managed=managed)
     except (OSError, TopologyError, RuntimeError) as exc:
         print(str(exc), file=sys.stderr)
         return 2

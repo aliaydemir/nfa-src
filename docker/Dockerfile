@@ -298,6 +298,6 @@ EXPOSE 80 2033
 # starts the probe outside the services' VRF, where their loopback listener is
 # not reachable, so it goes through nfa-vrf.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
-    CMD nfa-vrf curl -fsS "http://127.0.0.1:${NFA_HTTP_PORT:-80}/auth-api?action=check" | grep -q '"authenticated"' || exit 1
+    CMD nfa-vrf curl -fsS "http://127.0.0.1:${NFA_HTTP_PORT:-80}/auth-api?action=check" -w '%{http_code}:%{exitcode}' | /usr/bin/python3 -I -c 'import json,sys; s=sys.stdin.buffer.read(); sys.exit(0 if s.endswith(b"200:0") and type(json.loads(s[:-5]).get("authenticated")) is bool else 1)' 2>/dev/null || exit 1
 
 ENTRYPOINT ["/docker-entrypoint.sh"]

@@ -322,10 +322,24 @@ class BgpFlapDetectionTests(unittest.TestCase):
             "tor-a", ESTABLISHED_SUMMARY,
             bgp_json_data=summary_json(dropped=0, established=1))
         self.analyzer.update_bgp_stats(
-            "tor-a", ESTABLISHED_SUMMARY,
+            "tor-a", ESTABLISHED_SUMMARY.replace("swp1", "swp9"),
             bgp_json_data=summary_json(dropped=0, established=1, peer="swp9"))
         self.assertEqual(["default|swp9"],
                          list(self.analyzer.flap_baselines["tor-a"]))
+
+    def test_unusable_json_cannot_erase_a_visible_peer_baseline(self):
+        update = self.analyzer.update_bgp_stats
+        update("tor-a", ESTABLISHED_SUMMARY, bgp_json_data=summary_json(dropped=0))
+        empty = {"default": {"ipv4Unicast": {"peers": {}, "totalPeers": 0}}}
+        for document in ({}, {"warning": "not ready"}, empty,
+                         {"default": {"ipv4Unicast": {"peers": {}, "totalPeers": 1}}}):
+            update("tor-a", ESTABLISHED_SUMMARY, bgp_json_data=json.dumps(document))
+            self.assertIn("default|swp1", self.analyzer.flap_baselines["tor-a"])
+            self.assertFalse(self.analyzer.current_bgp_stats["tor-a"]["flaps_compared"])
+        update("tor-a", ESTABLISHED_SUMMARY, bgp_json_data=summary_json(dropped=3))
+        self.assertEqual(self.analyzer.flap_events["tor-a"][0]["count"], 3)
+        update("tor-a", "Total number of neighbors 0", bgp_json_data=json.dumps(empty))
+        self.assertEqual(self.analyzer.flap_baselines["tor-a"], {})
 
     def test_flap_events_pruned_to_window_and_capped(self):
         now = time.time()
@@ -469,6 +483,34 @@ class BgpFlapDetectionTests(unittest.TestCase):
         self.assertEqual(5, analyzer.thresholds["bgp_flaps_critical"])
         self.assertIsNone(analyzer.flap_severity(4))
         self.assertEqual("critical", analyzer.flap_severity(5))
+
+    def test_thresholds_match_history_timeline_and_notifications(self):
+        for warning, critical, expected in ((0, 0, None), (5, 2, None),
+                                             (0, 2, "critical"), (1, 0, "warning")):
+            with self.subTest(warning=warning, critical=critical), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "notifications.yaml").write_text(
+                    "notifications: {enabled: true, slack: {enabled: true}}\n"
+                    "thresholds:\n  network:\n"
+                    f"    bgp_flaps_warning: {warning}\n"
+                    f"    bgp_flaps_critical: {critical}\n"
+                    f"    bgp_update_storm_warning: {warning}\n"
+                    f"    bgp_update_storm_critical: {critical}\n")
+                analyzer = BGPAnalyzer(str(root / "monitor-results"))
+                for drops in (0, 2):
+                    analyzer.update_bgp_stats(
+                        "leaf", ESTABLISHED_SUMMARY,
+                        bgp_json_data=summary_json(dropped=drops, established=drops + 1))
+                analyzer.save_bgp_history()
+                self.assertIsNone(analyzer.storm_severity(0))
+                self.assertEqual(analyzer.storm_severity(2), expected)
+                self.assertEqual(analyzer.flap_severity(2), expected)
+                self.assertEqual(analyzer.cycle_events[-1]["severity"], expected or "info")
+                sent = []
+                checker = check_alerts.NFAAlerts(root)
+                checker.send_notification = lambda _, msg, severity, *args: sent.append(severity) or True
+                checker._check_bgp_session_flaps_alert("leaf")
+                self.assertEqual(sent, [expected.upper()] if expected else [])
 
     def test_inverted_storm_thresholds_are_clamped(self):
         # storm_severity checks critical first: an inverted config
@@ -826,6 +868,18 @@ class BgpUpdateStormTests(unittest.TestCase):
         self.assertEqual(
             10,
             self.analyzer.flap_baselines["tor-a"]["default|swp1"]["msg_rcvd"])
+
+    def test_counter_reset_discards_quiet_floor_even_when_messages_increased(self):
+        now = time.time()
+        for index, (drops, received) in enumerate([(7, 100), (7, 110), (0, 5000)]):
+            self.analyzer.update_bgp_flap_stats(
+                "tor-a", summary_json(dropped=drops, established=drops + 1,
+                                      msg_rcvd=received),
+                now=now + index * 600)
+        self.assertNotIn("tor-a", self.analyzer.update_storms)
+        baseline = self.analyzer.flap_baselines["tor-a"]["default|swp1"]
+        self.assertNotIn("msg_floor", baseline)
+        self.assertEqual(5000, baseline["msg_rcvd"])
 
     def test_short_elapsed_window_skips_evaluation(self):
         self._baseline(msg_rcvd=100, age=60)

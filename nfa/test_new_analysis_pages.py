@@ -325,6 +325,28 @@ class FabricCheckAnalyzerTests(unittest.TestCase):
                          "fabric-check-analysis.html"))
         return analyzer
 
+    def test_same_timestamp_does_not_make_a_previous_sidecar_current(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = dict(self.SIDECAR)
+            report = Path(tmp) / "lldp_results.ini"
+            report.write_text("Created on " + data["created"] +
+                              "\n# NFA LLDP scan: " + "a" * 32 + "\n\n")
+            for scan in (None, "b" * 32):
+                if scan:
+                    data["scan_id"] = scan
+                analyzer = self._run(tmp, data)
+                self.assertEqual(analyzer.collection_status(), "unavailable")
+                self.assertEqual(analyzer.links_checked, 0)
+                page = (Path(tmp) / "monitor-results" / "fabric-check-analysis.html").read_text()
+                self.assertIn("does not match the latest Wiring report", page)
+                self.assertNotIn("No link consistency issues found", page)
+            data["scan_id"] = "a" * 32
+            result = self._run(tmp, data)
+            self.assertEqual(result.collection_status(), "current")
+            self.assertEqual(result.summary_counts()["mtu_mismatches"], 1)
+            report.unlink()
+            self.assertEqual(self._run(tmp, data).collection_status(), "unavailable")
+
     def test_legacy_short_references_match_only_unique_managed_port_owners(self):
         data = json.loads(json.dumps(self.SIDECAR))
         for key in ("ports", "neighbors"):
@@ -364,11 +386,57 @@ class FabricCheckAnalyzerTests(unittest.TestCase):
             self.assertEqual(result.ports_ambiguous, 2)
             self.assertEqual(result.collection_status(), "partial")
 
+    def test_ambiguous_claim_still_disputes_a_silent_target(self):
+        ports = {name: {"p": {"mtu": 1500 if name == "a" else 9216}} for name in "abc"}
+        data = {"ports": ports, "neighbors": {"a": {"p": {"device": "b", "port": "p"}}},
+                "ambiguous_neighbors": {"c": {"p": [
+                    {"device": "b", "port": "p"}, {"device": "aux", "port": "p"}]}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            disputed = self._run(tmp, data, managed=list(ports))
+            self.assertEqual((disputed.links_conflicting, disputed.ports_ambiguous), (1, 1))
+            self.assertEqual(disputed.links_mtu_compared, 0)
+            self.assertFalse(disputed.findings)
+            data["neighbors"]["b"] = {"p": {"device": "a", "port": "p"}}
+            reciprocal = self._run(tmp, data, managed=list(ports))
+            self.assertEqual(reciprocal.links_mtu_compared, 1)
+            self.assertEqual(reciprocal.summary_counts()["mtu_mismatches"], 1)
+
+    def test_one_way_link_requires_silence_and_no_carrier_loss(self):
+        ports = {"a": {"p": {"mtu": 1500}}, "b": {"p": {"mtu": 9216}}}
+        data = {"ports": ports, "neighbors": {"a": {"p": {"device": "b", "port": "p"}}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self._run(tmp, data, managed=list(ports)).links_mtu_compared, 1)
+            for condition in ("incomplete", "a", "b"):
+                with self.subTest(condition=condition):
+                    attempt = json.loads(json.dumps(data))
+                    if condition == "incomplete":
+                        attempt["incomplete_neighbors"] = {"b": {"p": {"device": "c", "port": "Unknown"}}}
+                    else:
+                        attempt["ports"][condition]["p"]["oper"] = "DOWN"
+                    result = self._run(tmp, attempt, managed=list(ports))
+                    self.assertEqual(result.collection_status(), "partial")
+                    self.assertEqual(result.links_mtu_compared, 0)
+                    self.assertFalse(result.findings)
+
     def test_removed_device_does_not_contribute_a_comparison_in_either_direction(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = self._run(tmp, self.SIDECAR, managed=["Leaf1"])
             self.assertEqual(result.devices_covered, {"Leaf1"})
             self.assertEqual(result.links_checked, 0)
+            self.assertFalse(result.findings)
+
+    def test_removed_short_name_cannot_be_reassigned_to_another_collected_device(self):
+        data = {"ports": {name: {"p": {"mtu": mtu}} for name, mtu in
+                          [("a", 1500), ("b", 1500), ("b.east", 9216)]},
+                "neighbors": {"a": {"p": {"device": "b", "port": "p"}},
+                              "b": {"p": {"device": "a", "port": "p"}}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            initial = self._run(tmp, data, managed=list(data["ports"]))
+            self.assertEqual(initial.links_mtu_compared, 1)
+            self.assertFalse(initial.findings)
+            result = self._run(tmp, data, managed=["a", "b.east"])
+            self.assertEqual(result.links_mtu_compared, 0)
+            self.assertEqual(result.collection_status(), "partial")
             self.assertFalse(result.findings)
 
     def test_detects_all_three_check_types(self):

@@ -78,10 +78,16 @@
         var pieces = value.split(/[\s,;|/<>]+/);
         pieces.push(value);
         pieces.forEach(function (piece) {
-            var candidate = String(piece || '').trim().replace(/^['"(]+|['"),]+$/g, '');
+            var candidate = String(piece || '').trim();
             var colon = candidate.indexOf(':');
             if (colon > 0) candidate = candidate.slice(0, colon);
+            // Parentheses are legal in the inventory itself. Only strip
+            // punctuation from display text when the literal lookup fails.
             var known = state.byName.get(candidate.toLowerCase());
+            if (!known) {
+                candidate = candidate.replace(/^['"(]+|['"),]+$/g, '');
+                known = state.byName.get(candidate.toLowerCase());
+            }
             if (known) output.add(known);
         });
     }

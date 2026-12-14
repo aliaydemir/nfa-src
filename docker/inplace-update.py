@@ -235,6 +235,11 @@ class Deployment:
         try:
             self.write_status(state)
         except (OSError, Refused) as exc:
+            if state['state'] in ('failed', 'restoring'):
+                # The rollback decision is durable. Finish its job log even
+                # when the public copy cannot be published yet.
+                say(f'⚠ Could not publish rollback status ({exc}).')
+                return
             if state['state'] != 'pending':
                 raise
             # The rename above has already committed the next boot. Never
@@ -265,12 +270,15 @@ class Deployment:
         return status
 
     def log_rollback(self, state, message):
+        state = dict(state, failure_log_pending=True)
+        self.write_state(state)
         # The next 'started' callback may be from an older release. Retry a
         # transient log error before handing control to the restored helper.
         for _ in range(2):
             if self.log(state, message, done=1) is not False:
+                state.pop('failure_log_pending')
+                self.write_state(state)
                 return
-        self.write_state(dict(state, failure_log_pending=True))
 
     def log(self, state, text, done=None):
         """Report progress. Confirmation retries incomplete terminal writes."""
@@ -410,38 +418,54 @@ def copy_tree(deployment, source, target, relative):
         # A socket or a pipe belongs to a process that is gone by now.
 
 
+def entry_mode(path):
+    """Distinguish a missing name from a filesystem error, including for links."""
+    try:
+        return os.lstat(path).st_mode
+    except FileNotFoundError:
+        return None
+
+
+def require_directory(path):
+    if not stat.S_ISDIR(os.stat(path).st_mode):
+        raise NotADirectoryError(path)
+
+
 def staged_files(deployment, stage):
     """The file-by-file part of a stage, as relative paths."""
     found = []
     for directory in FILE_DIRS:
         base = os.path.join(stage, directory)
-        if os.path.isdir(base):
-            found += [f'{directory}/{name}' for name in sorted(os.listdir(base))
-                      if not os.path.isdir(os.path.join(base, name))
-                      or os.path.islink(os.path.join(base, name))]
-    found += [name for name in FILES if os.path.lexists(os.path.join(stage, name))]
+        require_directory(base)
+        found += [f'{directory}/{name}' for name in sorted(os.listdir(base))
+                  if not stat.S_ISDIR(os.lstat(os.path.join(base, name)).st_mode)]
+    found += [name for name in FILES if entry_mode(os.path.join(stage, name)) is not None]
     return found
 
 
 def keep_previous(deployment):
     """Copy what is about to be replaced; complete or not there at all."""
     marker = deployment.previous_complete
-    if os.path.exists(marker):
+    if entry_mode(marker) is not None:
         return
-    if os.path.lexists(deployment.previous):
+    if entry_mode(deployment.previous) is not None:
         shutil.rmtree(deployment.previous)
     root = os.path.join(deployment.previous, 'root')
     os.makedirs(root, mode=0o700)
+    # Even an empty directory must be distinguishable from a missing backup.
+    for directory in FILE_DIRS:
+        os.makedirs(os.path.join(root, directory), exist_ok=True)
     for tree in TREES:
         os.makedirs(os.path.dirname(os.path.join(root, tree)), exist_ok=True)
         copy_tree(deployment, deployment.live(tree), os.path.join(root, tree), tree)
     added = []
     for relative in staged_files(deployment, deployment.pending) + list(RETIRED):
         live = deployment.live(relative)
-        if not os.path.lexists(live):
+        mode = entry_mode(live)
+        if mode is None:
             added.append(relative)
             continue
-        if is_mounted(live, deployment.mounts) or (os.path.isdir(live) and not os.path.islink(live)):
+        if is_mounted(live, deployment.mounts) or stat.S_ISDIR(mode):
             continue
         os.makedirs(os.path.dirname(os.path.join(root, relative)), exist_ok=True)
         copy_entry(live, os.path.join(root, relative))
@@ -452,13 +476,14 @@ def keep_previous(deployment):
 
 def put_in_place(deployment, stage, remove_files=()):
     """Make the container's files those of a stage (a release or what it replaced)."""
+    files = staged_files(deployment, stage)
     for tree in TREES:
         source = os.path.join(stage, tree)
         if not os.path.isdir(source):
             raise OSError(f'{tree} is missing from {stage}')
         clear_tree(deployment, deployment.live(tree), tree)
         copy_tree(deployment, source, deployment.live(tree), tree)
-    for relative in staged_files(deployment, stage):
+    for relative in files:
         live = deployment.live(relative)
         if is_mounted(live, deployment.mounts):
             say(f'  left as mounted: /{relative}')
@@ -467,8 +492,8 @@ def put_in_place(deployment, stage, remove_files=()):
         copy_entry(os.path.join(stage, relative), live)
     for relative in remove_files:
         live = deployment.live(relative)
-        if os.path.lexists(live) and not is_mounted(live, deployment.mounts) \
-                and (os.path.islink(live) or not os.path.isdir(live)):
+        mode = entry_mode(live)
+        if mode is not None and not is_mounted(live, deployment.mounts) and not stat.S_ISDIR(mode):
             os.unlink(live)
     os.sync()
 
@@ -694,7 +719,6 @@ def give_up(deployment, state, reason, changed):
             else:
                 reason += ': create the container again on the host to return to the NFA of its image.'
     state = dict(state, state=phase, at=int(time.time()), reason=reason)
-    deployment.write_state(state)
     deployment.log_rollback(state, f'--- {reason} ---')
     if settled:
         forget_stages(deployment)
@@ -718,7 +742,7 @@ def boot(deployment):
                     raise OSError(f'/{tree} is on a volume of its own, mounted on {volume}')
             # Once files have been replaced, what is in place is no longer
             # what was there before: only a copy made earlier can stand for it.
-            if not changed or os.path.exists(deployment.previous_complete):
+            if not changed:
                 keep_previous(deployment)
             deployment.write_state(dict(state, state='applying'))
             changed = True
@@ -750,11 +774,11 @@ def boot(deployment):
         state = dict(state, state='failed', at=int(time.time()),
                      reason=state.get('why') or f'NFA {earlier} was put back.')
         state.pop('why', None)
-        deployment.write_state(state)
         message = f'--- NFA {earlier} was put back when the container was started again ---'
         if interrupted:
             deployment.log_rollback(state, message)
         else:
+            deployment.write_state(state)
             deployment.log(state, message)
         forget_stages(deployment)
         return REEXEC
@@ -781,9 +805,9 @@ def started(deployment):
     # the data volume identifies the version that has actually used it.
     record = deployment.live(DATA_VERSION)
     recorded = read_version(record)
-    if running and os.path.isdir(os.path.dirname(record)) \
-            and (not recorded or version_key(running) > version_key(recorded)):
+    if running and (not recorded or version_key(running) > version_key(recorded)):
         try:
+            require_directory(os.path.dirname(record))
             write_atomic(record, running + '\n', 0o644)
         except OSError as error:
             reason = f'Could not record NFA {running} beside its data: {error}'

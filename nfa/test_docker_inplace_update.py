@@ -696,6 +696,73 @@ class CutShortTest(Container):
         self.assertFalse(command.exists())
         self.assertEqual(self.version(), self.RUNNING)
 
+    def fail_lookup(self, name, target, occurrence=1):
+        lookup = getattr(os, name)
+        def fail(path, *args, **kwargs):
+            nonlocal occurrence
+            if str(path) == str(target):
+                occurrence -= 1
+                if occurrence == 0:
+                    raise OSError('metadata unavailable')
+            return lookup(path, *args, **kwargs)
+        return mock.patch.object(os, name, fail)
+
+    def test_unreadable_command_is_not_marked_new(self):
+        path = self.root / 'usr/local/bin/nfa'
+        old = path.read_bytes()
+        self.assertEqual(self.stage().returncode, 0)
+        with self.fail_lookup('lstat', path):
+            self.assertEqual(self.program.boot(self.deployment), 0)
+        self.assertEqual(self.read_state()['state'], 'failed')
+        self.assertEqual(self.version(), self.RUNNING)
+        self.assertEqual(path.read_bytes(), old)
+
+    def test_failed_install_listing_restores_commands_and_web_together(self):
+        cmd = self.root / 'usr/local/bin/nfa'
+        old = cmd.read_bytes()
+        self.assertEqual(self.stage().returncode, 0)
+        with self.fail_lookup('stat', self.state / 'pending/root/usr/local/bin', 2):
+            self.assertEqual(self.program.boot(self.deployment), self.program.REEXEC)
+        self.assertEqual(self.read_state()['state'], 'failed')
+        self.assertEqual((self.version(), cmd.read_bytes()), (self.RUNNING, old))
+
+    def test_failed_restore_listing_keeps_the_only_copy_until_retry(self):
+        cmd = self.root / 'usr/local/bin/nfa'
+        old = cmd.read_bytes()
+        self.assertEqual(self.stage().returncode, 0)
+        self.assertEqual(self.boot().returncode, 10)
+        with self.fail_lookup('stat', self.state / 'previous/root/usr/local/bin'):
+            self.program.boot(self.deployment)
+        self.assertEqual(self.deployment.state()['state'], 'restoring')
+        self.assertTrue((self.state / 'previous/complete').exists())
+        self.assertEqual(self.boot().returncode, 10)
+        self.assertEqual((self.version(), cmd.read_bytes()), (self.RUNNING, old))
+
+    def test_confirmation_retries_failed_data_directory_lookup(self):
+        note = self.put(self.program.DATA_VERSION, self.RUNNING + '\n')
+        self.assertEqual(self.stage().returncode, 0)
+        self.assertEqual(self.boot().returncode, 10)
+        with self.fail_lookup('stat', note.parent), self.assertRaises(self.program.Refused):
+            self.program.started(self.deployment)
+        self.assertTrue((self.state / 'previous/complete').exists())
+        self.assertNotIn('__NFA_DONE__', self.log.read_text())
+        self.assertEqual(self.program.started(self.deployment), 0)
+        self.assertEqual(note.read_text().strip(), self.RELEASE)
+
+    def test_rollback_status_failure_cannot_lose_terminal_log(self):
+        self.assertEqual(self.stage().returncode, 0)
+        self.assertEqual(self.boot().returncode, 10)
+        publish = self.deployment.write_status
+        def fail_once(state):
+            if state.get('failure_log_pending'):
+                raise OSError('temporary status failure')
+            return publish(state)
+        with mock.patch.object(self.deployment, 'write_status', fail_once):
+            self.assertEqual(self.program.boot(self.deployment), self.program.REEXEC)
+        self.assertEqual(self.program.started(self.deployment), 0)
+        self.assertEqual(self.status()['last']['state'], 'failed')
+        self.assertEqual(self.log.read_text().count('__NFA_DONE__:1'), 1)
+
     def test_unreadable_backup_marker_prevents_start_and_preserves_backup(self):
         self.assertEqual(self.stage().returncode, 0)
         self.assertEqual(self.boot().returncode, 10)

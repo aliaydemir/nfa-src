@@ -300,6 +300,11 @@ class InventoryPageTests(unittest.TestCase):
             for i, name in enumerate(names, 1)}}))
         self.assertEqual(self.preview().count(' -- '), 2)
         self.assertEqual(self.validate()["issues"], [])
+        devices = json.loads(path.read_text())
+        devices["devices"]["unrelated.example"] = "leaf-aux @leaf"
+        path.write_text(json.dumps(devices))
+        self.assertEqual(self.preview().count(' -- '), 2)
+        self.assertEqual(self.validate()["issues"], [])
         path.unlink()
         version = "1700000008-abc12345.json"
         self.seed_version("ipam", version, {"fabric": [
@@ -309,6 +314,48 @@ class InventoryPageTests(unittest.TestCase):
         reply = self.run_api("generate-topology", QS_SCOPE="sw-to-sw")
         self.assertEqual(reply["stats"]["edges"], 2)
         self.assertEqual(self.validate()["issues"], [])
+
+    def test_aliases_preserve_independent_short_and_qualified_devices_before_lldp(self):
+        names = ["leaf-01", "spine-01", "leaf-01.east", "spine-01.east"]
+        aliases = dict(zip(names, ("L1", "S1", "L2", "S2")))
+        (self.web_root / "display-aliases.json").write_text(json.dumps({"devices": aliases}))
+        self.activate(design([["L1", "swp1", "S1", "swp1"], ["L2", "swp1", "S2", "swp1"]]))
+        version = "1700000008-abc12345.json"
+        self.seed_version("ipam", version, {"fabric": [
+            {"hostname": name, "role": name.split("-")[0]} for name in names]})
+        self.set_active("ipam", version)
+        for live in (False, True):
+            if live:
+                write_sidecar(self.root, live={name: ['swp1'] for name in names})
+            result = self.run_api("generate-topology", QS_SCOPE="sw-to-sw")
+            self.assertEqual(result["stats"]["edges"], 2)
+            self.assertIn('"leaf-01.east":"swp1" -- "spine-01.east":"swp1"', result["preview"])
+            self.assertEqual(self.validate()["issues"], [])
+
+    def test_invalid_alias_file_cannot_turn_labels_into_device_names(self):
+        self.activate(design([["L1", "swp1", "S1", "swp1"]]))
+        path = self.web_root / "display-aliases.json"
+        self.assertIn('"L1":"swp1"', self.preview())
+        for content in ('{', 'null', '{"devices": []}', '{"devices": {"leaf": "L1", "leaf": "L2"}}'):
+            path.write_text(content)
+            for action, mode in (("validate", "preview"), ("generate-topology", "preview"),
+                                 ("generate-topology", "apply")):
+                result = self.run_api(action, KIND="p2p", QS_SCOPE="full", QS_MODE=mode)
+                self.assertFalse(result["success"])
+                self.assertIn("display-aliases.json", result["error"])
+                self.assertNotIn("token", result)
+
+    def test_generate_rejects_mixed_whole_and_breakout_after_alias_resolution(self):
+        path = self.web_root / "display-aliases.json"
+        path.write_text(json.dumps({"interfaces": {"swp1s0": "lane1"}}))
+        self.activate(design([["leaf", "swp1", "spine-a", "swp1"],
+                              ["leaf", "lane1", "spine-b", "swp1"]]))
+        self.assertEqual(self.validate()["counts"]["breakout_conflicts"], 1)
+        for mode in ("preview", "apply"):
+            result = self.run_api("generate-topology", QS_SCOPE="full", QS_MODE=mode)
+            self.assertFalse(result["success"])
+            self.assertIn("whole and as breakout", result["error"])
+            self.assertNotIn("token", result)
 
     def test_ambiguous_interface_label_rejected_only_when_used(self):
         path = self.web_root / "display-aliases.json"

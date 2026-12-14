@@ -31,6 +31,7 @@ Whether a real Cumulus `chpasswd -e` accepts the line stays a lab step.
 from __future__ import annotations
 
 import ast
+import contextlib
 import hashlib
 import json
 import os
@@ -660,12 +661,16 @@ class SaveActionTests(StandInTools):
             write_managed_text=lambda path, content, mode=0o664:
                 self.written.append((path, content, mode)),
             bind_ztp_image_name=lambda content: content,
+            hashlib=hashlib,
+            upgrade_coordinator_lock=contextlib.nullcontext,
+            ztp_script_snapshot=lambda: {'revision': 'missing'},
+            list_os_image_objects=lambda: [],
             valid_os_image_name=lambda name: False,
             ensure_provision_root_link=lambda name: None,
         )
 
     def save(self, content):
-        self.api["POST_DATA"] = json.dumps({"content": content})
+        self.api["POST_DATA"] = json.dumps({"content": content, "revision": "missing"})
         with self.path_first():
             with self.assertRaises(Emitted) as response:
                 self.api["action_save_ztp_script"]()

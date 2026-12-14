@@ -459,6 +459,47 @@ class FabricCheckAnalyzerTests(unittest.TestCase):
             self.assertEqual((result.links_checked, result.links_mtu_compared), (2, 2))
             self.assertEqual(result.summary_counts()["mtu_mismatches"], 1)
 
+    def test_new_mtu_mismatch_does_not_inherit_removed_rule(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = json.loads(json.dumps(self.SIDECAR))
+            data["ports"]["Spine2"]["swp1"]["speed"] = 400000
+            data["ports"]["Spine1"]["swp1"]["mtu"] = 9216
+            self._run(tmp, data, "nv set interface swp50 link mtu 1500\n")
+            data["ports"]["Spine1"]["swp1"]["mtu"] = 1500
+            mixed = self._run(tmp, data, "nv set interface swp50 link state up\n")
+            self.assertEqual(mixed.summary_counts()["mtu_mismatches"], 1)
+            self.assertFalse(mixed.scope_changed)
+            data["ports"]["Spine1"]["swp1"]["mtu"] = 9216
+            repaired = self._run(tmp, data)
+            self.assertFalse(repaired.scope_changed)
+            self.assertFalse(repaired.unverified)
+
+    def test_recabled_ports_need_both_wiring_confirmations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = json.loads(json.dumps(self.SIDECAR))
+            data["ports"]["Spine2"]["swp1"]["speed"] = 400000
+            self._run(tmp, data)
+            data["ports"]["Spine1"]["swp1"]["mtu"] = 9216
+            lines = ["Created on " + data["created"], "# NFA LLDP scan: " + "a" * 32]
+            data["scan_id"] = "a" * 32
+            for port, spine in (("swp49", "Spine2"), ("swp50", "Spine1")):
+                data["neighbors"]["Leaf1"][port]["device"] = spine
+                data["neighbors"][spine]["swp1"]["port"] = port
+            for host, neighbors in data["neighbors"].items():
+                lines += [f"===== {host} =====",
+                          "Port Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status"]
+                for port, target in neighbors.items():
+                    peer = target["device"] + " " + target["port"]
+                    lines.append(f"{port} Pass {peer} {peer} UP")
+            report = Path(tmp) / "lldp_results.ini"
+            report.write_text("\n".join(lines[:-1]) + "\n")
+            self.assertEqual(self._run(tmp, data).collection_status(), "partial")
+            report.write_text("\n".join(lines) + "\n")
+            retired = self._run(tmp, data)
+            self.assertEqual(retired.collection_status(), "current")
+            self.assertFalse(retired.unverified)
+            self.assertTrue(retired.scope_changed)
+
     def test_reciprocal_pair_wins_and_disputed_or_ambiguous_ports_are_skipped(self):
         ports = {n: {"p": {"mtu": 1500 if n == "a" else 9216}} for n in "abc"}
         for peers, blocked, count, conflicts in [

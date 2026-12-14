@@ -138,6 +138,15 @@ class ProvisionImageWebLinkTests(unittest.TestCase):
         self.assertEqual(self.api['provision_root_link_state'](IMAGE), 'ok')
         self.assertTrue(self.listed()['served'])
 
+    def test_two_regular_copies_must_have_identical_contents(self):
+        self.store()
+        original = Path(self.listed()['path']).read_bytes()
+        self.link().write_bytes(bytes([original[0] ^ 1]) + original[1:])
+        self.assertFalse(self.listed()['served'])
+        self.assertFalse(self.api['ensure_provision_root_link'](IMAGE))
+        self.link().write_bytes(original)
+        self.assertTrue(self.listed()['served'])
+
     def test_a_legacy_web_root_copy_is_never_replaced_by_a_link(self):
         """Overwriting it would serve different bytes than the operator put there."""
         self.store()

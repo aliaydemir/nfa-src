@@ -36,6 +36,19 @@ def resolve(configured, warn=None):
     return limits
 
 
+def storm_excess(limits, rate, quiet):
+    """Keep an exact threshold hit when subtracting two rounded rates."""
+    excess = rate - quiet
+    if excess > 0 and math.isfinite(excess):
+        # Bound the correction by input precision, never by display digits.
+        tolerance = math.ulp(rate) + math.ulp(quiet)
+        for tier in ("critical", "warning"):
+            limit = limits["bgp_update_storm_" + tier]
+            if 0 < limit - excess <= tolerance:
+                return limit
+    return excess
+
+
 def grade(limits, metric, value):
     """Grade a count or rate using the resolved limits."""
     for severity in ("critical", "warning"):

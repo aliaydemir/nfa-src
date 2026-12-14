@@ -1571,11 +1571,27 @@
                 
                 // Combine MAC results with cross-reference MAC results
                 let allMacEntries = macData.success && macData.entries ? [...macData.entries] : [];
+                const locationKey = entry => JSON.stringify([entry.device, entry.mac, entry.vlan, entry.interface]);
+                const seenLocations = new Set(allMacEntries.map(locationKey));
                 crossRefMacResults.forEach(e => {
-                    if (!allMacEntries.some(x => x.mac === e.mac && x.device === e.device)) {
+                    const key = locationKey(e);
+                    if (!seenLocations.has(key)) {
+                        seenLocations.add(key);
                         allMacEntries.push(e);
                     }
                 });
+                if (crossRefMacResults.length > 0) {
+                    // Rank exact SVI matches before the display limit without
+                    // losing other observations of the same MAC.
+                    const vlanKey = (entry, vlan) => JSON.stringify([entry.device, entry.mac, String(vlan)]);
+                    const observed = new Set();
+                    arpData.entries.forEach(entry => {
+                        const svi = /^vlan(\d+)$/i.exec(entry.interface || '');
+                        if (svi) observed.add(vlanKey(entry, svi[1]));
+                    });
+                    const matches = entry => observed.has(vlanKey(entry, entry.vlan));
+                    allMacEntries.sort((a, b) => Number(matches(b)) - Number(matches(a)));
+                }
                 
                 // Same bond names are only candidates. A bond name alone does
                 // not prove ESI membership and must never fabricate MAC rows.
@@ -1670,19 +1686,34 @@
                         return 0;
                     });
                     
-                    // Subnet search: deduplicate by IP (show first device only)
+                    // Give each IP and VRF a row before showing secondary
+                    // locations. Keep distinct devices, interfaces and MACs.
                     let arpToShow = arpData.entries;
                     let dedupNote = '';
                     if (isSubnetSearch) {
-                        const seen = new Map(); // ip -> entry
-                        arpToShow = [];
+                        const primary = new Map();
+                        const alternatives = [];
+                        const seen = new Set();
+                        const rank = entry => (entry.snapshot_status ? 8 : 0) +
+                            (entry.extern_learn ? 4 : 0) +
+                            (['NOARP', 'STALE', 'FAILED', 'INCOMPLETE'].includes(entry.state) ? 2 : 0);
                         for (const entry of arpData.entries) {
                             const key = entry.ip + '|' + (entry.vrf || 'default');
-                            if (!seen.has(key)) {
-                                seen.set(key, entry);
-                                arpToShow.push(entry);
+                            const best = primary.get(key);
+                            if (!best || rank(entry) < rank(best)) {
+                                if (best) alternatives.push(best);
+                                primary.set(key, entry);
+                            } else {
+                                alternatives.push(entry);
                             }
                         }
+                        alternatives.sort((a, b) => rank(a) - rank(b));
+                        arpToShow = [...primary.values(), ...alternatives].filter(entry => {
+                            const key = JSON.stringify([entry.ip, entry.vrf || 'default', entry.device, entry.mac, entry.interface]);
+                            if (seen.has(key)) return false;
+                            seen.add(key);
+                            return true;
+                        });
                         if (arpToShow.length < arpData.entries.length) {
                             dedupNote = ' <span style="color:#888;font-size:12px;">(' + arpData.entries.length + ' total, deduplicated)</span>';
                         }
@@ -1704,7 +1735,9 @@
 
                     arpEntriesToShow.forEach(entry => {
                         html += '<tr>';
-                        html += '<td class="device">' + escapeHtml(entry.device || '-') + '</td>';
+                        html += '<td class="device">' + escapeHtml(entry.device || '-') +
+                            (entry.extern_learn ? ' <small>(remote)</small>' : '') +
+                            (entry.snapshot_status ? ' <small>(' + escapeHtml(entry.snapshot_status) + ')</small>' : '') + '</td>';
                         html += '<td class="mac">' + escapeHtml(entry.mac) + '</td>';
                         html += '<td>' + escapeHtml(entry.interface || '-') + '</td>';
                         html += '<td class="ip">' + escapeHtml(entry.ip) + '</td>';
@@ -1763,19 +1796,33 @@
                                     html += '</tr>';
                                 } else {
                                     const signatures = new Map();
+                                    // The same link-local gateway may occur on
+                                    // multiple ports. Compare unique pairs,
+                                    // independent of kernel enumeration order.
+                                    const nextHops = route => {
+                                        const members = Array.isArray(route.ecmp_nexthops) ? route.ecmp_nexthops : [];
+                                        return [...new Set(members.map(hop =>
+                                            JSON.stringify([hop.ip || '', hop.interface || ''])))].sort().map(key => JSON.parse(key));
+                                    };
                                     routeRows.forEach(route => {
                                         const key = JSON.stringify([
                                             route.prefix || '', route.nexthop || '',
-                                            route.interface || '', route.protocol || ''
+                                            route.interface || '', route.protocol || '', nextHops(route)
                                         ]);
                                         if (!signatures.has(key)) signatures.set(key, []);
                                         signatures.get(key).push(route);
                                     });
 
                                     const fullyConsistent = routeData.complete !== false && signatures.size === 1 && missingDevices.length === 0 &&
+                                        (routeRows[0].nexthop !== 'ECMP' || nextHops(routeRows[0]).length > 0) &&
                                         (expectedCount === null || new Set(routeRows.map(route => route.device).filter(Boolean)).size === expectedCount);
                                     signatures.forEach(group => {
                                         const route = group[0];
+                                        const hops = nextHops(route);
+                                        const hopText = hops.length
+                                            ? '<details><summary>ECMP (' + hops.length + ')</summary>' +
+                                              hops.map(([ip, port]) => escapeHtml((ip || '-') + ' via ' + (port || '-'))).join('<br>') + '</details>'
+                                            : escapeHtml(route.nexthop || '-');
                                         const deviceCount = new Set(group.map(item => item.device).filter(Boolean)).size || group.length;
                                         const deviceText = expectedCount === null
                                             ? deviceCount + ' reported'
@@ -1783,7 +1830,7 @@
                                         html += '<tr>';
                                         html += '<td><span class="badge ' + getVrfBadgeClass(vrf) + '">' + escapeHtml(vrf) + '</span></td>';
                                         html += '<td style="color: #f0ad4e;">' + escapeHtml(route.prefix || '-') + '</td>';
-                                        html += '<td class="ip">' + escapeHtml(route.nexthop || '-') + '</td>';
+                                        html += '<td class="ip">' + hopText + '</td>';
                                         html += '<td>' + escapeHtml(route.interface || '-') + '</td>';
                                         html += '<td>' + escapeHtml(route.protocol || '-') + '</td>';
                                         html += '<td style="text-align: right; color:' + (fullyConsistent ? '#76b900' : '#f0ad4e') + ';">' +

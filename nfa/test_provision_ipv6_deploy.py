@@ -152,6 +152,93 @@ class DeploymentTests(unittest.TestCase):
         self.assertTrue(result['success'], result)
         return result['job']
 
+    def test_before_queue_swap_is_rejected_by_all_deploy_paths(self):
+        (self.collector / 'devices.yaml').write_text('devices:\n  192.0.2.10: leaf-v4 @leaf\n')
+        base = self.action('action_list_devices', {})['devices'][0]
+        upgrade = self.action('action_upgrade_candidates', {})['devices'][0]
+        for target in (base, upgrade):
+            self.assertEqual(target['expected_mac'], self.devices[1]['mac'])
+        self.devices[1]['mac'] = '02:00:00:00:00:99'
+        self.inventory.write_text(json.dumps({'bindings': self.devices}))
+        self.calls.clear()
+        for name, payload in (
+            ('action_upgrade_start', self.upgrade_payload(devices=[upgrade])),
+            ('action_config_deploy_start', base),
+            ('action_config_deploy_start', {'devices': [base]}),
+            ('action_base_deploy_start', {'devices': [base], 'files': ['tmux.conf']}),
+        ):
+            with self.subTest(name=name):
+                result = self.action(name, payload)
+                self.assertFalse(result['success'])
+                self.assertIn('MAC changed', result['error'])
+        self.assertFalse(any('scp' in args or 'ssh' in args for args, _ in self.calls))
+
+    def test_old_browser_must_refresh_before_creating_jobs(self):
+        target = {key: self.devices[1][key] for key in ('ip', 'hostname', 'username')}
+        for name, request in (
+            ('action_upgrade_start', self.upgrade_payload(devices=[target])),
+            ('action_config_deploy_start', target),
+            ('action_base_deploy_start', {'devices': [target], 'files': ['tmux.conf']}),
+        ):
+            result = self.action(name, request)
+            self.assertFalse(result['success'])
+            self.assertIn('Refresh and reselect', result['error'])
+
+    def test_conflicting_image_is_not_replaced_or_deleted_on_upgrade(self):
+        legacy = self.web / self.image_name
+        legacy.write_text('legacy content')
+        for action, request in [('action_upgrade_start', self.upgrade_payload()),
+                                ('action_delete_os_image', {'name': self.image_name})]:
+            self.assertFalse(self.action(action, request)['success'])
+            self.assertEqual(legacy.read_text(), 'legacy content')
+            self.assertTrue((self.uploads / self.image_name).exists())
+        legacy.unlink()
+        job = self.start_job()
+        legacy.unlink()
+        legacy.write_text('different copy')
+        with self.assertRaisesRegex(RuntimeError, 'conflicts'):
+            self.api['verify_upgrade_job_image'](job)
+
+    def test_auto_target_disabled_after_scan_cannot_be_mutated(self):
+        self.devices[1]['commented'] = True
+        self.inventory.write_text(json.dumps({'bindings': self.devices}))
+        target = dict(self.devices[1], automatic_provision=True)
+        with self.assertRaisesRegex(ValueError, 'disabled'):
+            with self.api['canonical_device_mutation'](target):
+                self.fail('disabled target authorized')
+
+    def test_ztp_save_checks_revision_and_preserves_the_explicit_selection(self):
+        other = self.image_name.replace('-mlx-', '-mlnx-')
+        (self.uploads / other).write_bytes(b'other image')
+        self.api['hash_ztp_password_lines'] = lambda text: text
+        original = self.action('action_get_ztp_script', {})
+        request = {'content': original['content'], 'revision': original['revision']}
+        ambiguous = self.action('action_save_ztp_script', request)
+        self.assertFalse(ambiguous['success'])
+        self.assertIn('Multiple images', ambiguous['error'])
+        saved = self.action('action_save_ztp_script', dict(request, image_name=other))
+        self.assertTrue(saved['success'], saved)
+        self.assertIn(other, saved['content'])
+        self.assertEqual(saved['revision'], hashlib.sha256(self.script.read_bytes()).hexdigest())
+        for data in [request, {'content': original['content']}, dict(request, image_name=self.image_name)]:
+            reply = self.action('action_save_ztp_script', data)
+            self.assertEqual(reply['error_code'], 'revision_conflict')
+            self.assertEqual(self.script.read_text(), saved['content'])
+
+    def test_target_change_cannot_keep_a_stale_image(self):
+        self.api['hash_ztp_password_lines'] = lambda text: text
+        rev = self.api['ztp_script_snapshot']()['revision']
+        script = self.api['rewrite_ztp_image_name'](
+            self.original_script.replace('5.16.0', '5.16.1'), self.image_name)
+        for count in (0, 2):
+            for i in range(count):
+                (self.uploads / f'cumulus-linux-5.16.1-site-{i}.bin').write_bytes(b'image')
+            for text in (script, script.replace('5.16.1', '5.16.1 # site')):
+                result = self.action('action_save_ztp_script', {'content': text, 'revision': rev})
+                self.assertFalse(result['success'])
+                self.assertIn('target release', result['error'])
+                self.assertEqual(self.script.read_text(), self.original_script)
+
     def test_target_lists_canonicalize_expanded_ipv6_before_ui_status_keying(self):
         (self.collector / 'devices.yaml').write_text(
             'devices:\n  "2001:0DB8:0:0:0:0:0:10": leaf-v6 @leaf\n'
@@ -209,7 +296,8 @@ class DeploymentTests(unittest.TestCase):
             with self.subTest(field=field):
                 device['serial'] = 'S1'
                 self.inventory.write_text(json.dumps({'bindings': self.devices}))
-                payload = {'devices': [{'ip': device['ip'], 'hostname': device['hostname']}],
+                payload = {'devices': [{'ip': device['ip'], 'hostname': device['hostname'],
+                                        'expected_mac': device['mac'], 'expected_serial': device['serial']}],
                            'files': ['tmux.conf']}
                 job = self.action('action_base_deploy_start', payload)['job']
                 device[field] = '02:00:00:00:00:55' if field == 'mac' else 'S2'
@@ -680,7 +768,20 @@ function find_config_url(){""" + lookup + '\n}\nfind_config_url leaf-v4 startup.
         self.assertEqual(restored[0]['devices'][0]['ip'], '2001:db8::10')
         self.api['verify_upgrade_job_ztp'](restored[0])
 
+    def test_incomplete_automatic_base_after_upgrade_cannot_finish_or_disable_ztp(self):
+        job = self.start_job(base_config_after=True)
+        for i in range(3):
+            if i == 2:
+                self.remote_version = '5.16.0'
+            job = self.api['update_upgrade_job'](job)
+            self.api['save_upgrade_job'](job)
+        self.assertEqual(job['devices'][0]['status'], 'failed')
+        self.assertIn('base config failed', job['devices'][0]['error'])
+        self.assertFalse(any('scp' in args for args, _ in self.calls))
+
     def test_upgrade_worker_claim_launch_and_completion_over_ipv6(self):
+        for name in self.api['FILE_DEPLOY_MAP']:
+            (self.base / name).write_bytes((ROOT / 'nfa/sw-base' / name).read_bytes())
         job = self.start_job(base_config_after=True)
         job = self.api['update_upgrade_job'](job)
         self.assertEqual(job['devices'][0]['status'], 'starting')

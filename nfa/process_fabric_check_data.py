@@ -38,11 +38,11 @@ import time
 import export_artifacts
 
 try:
-    from lldp_report import matches_lldp_scan
+    from lldp_report import matches_lldp_scan, parse_lldp_report
     from topology_edges import DeviceNameResolver, disputed_ports, is_eth0
     from parse_devices import get_all_devices, load_devices_yaml
 except ImportError:  # Source-tree imports used by unit tests.
-    from nfa.lldp_report import matches_lldp_scan
+    from nfa.lldp_report import matches_lldp_scan, parse_lldp_report
     from nfa.topology_edges import DeviceNameResolver, disputed_ports, is_eth0
     from nfa.parse_devices import get_all_devices, load_devices_yaml
 
@@ -252,6 +252,29 @@ def _finding_key(row):
     if row.get("device_b"):
         ends.append((row["device_b"].casefold(), row["port_b"]))
     return row["check"], tuple(sorted(ends))
+
+
+def _verified_peers(report, scan_id):
+    """Bidirectional wiring confirmations from the same collection only."""
+    if not scan_id:
+        return {}
+    try:
+        with open(report, encoding="utf-8") as handle:
+            text = handle.read()
+        if f"# NFA LLDP scan: {scan_id}" not in text.splitlines()[:2]:
+            return {}
+        rows = parse_lldp_report(text).rows
+    except (OSError, ValueError):
+        return {}
+    peers = {}
+    for row in rows:
+        key = (row.local_device.casefold(), row.local_port)
+        if key in peers or row.status != "Pass" or row.port_status != "UP":
+            peers[key] = None
+        else:
+            peers[key] = (row.actual_device.casefold(), row.actual_port)
+    return {src: dst for src, dst in peers.items()
+            if dst and peers.get(dst) == src}
 
 
 class FabricCheckAnalyzer:
@@ -554,6 +577,8 @@ class FabricCheckAnalyzer:
             if (managed_fold and len(self.devices_covered) == len(managed_fold)
                     and not self.links_conflicting and not self.ports_ambiguous):
                 retired = set()
+                peers = (_verified_peers(report, sidecar.get("scan_id"))
+                         if self.unverified else {})
                 for kind, ends in self.unverified:
                     if any(host not in managed_fold for host, _ in ends):
                         retired.add((kind, ends))
@@ -561,11 +586,20 @@ class FabricCheckAnalyzer:
                         host, port = ends[0]
                         if host in config_ports and port not in config_ports[host]:
                             retired.add((kind, ends))
+                    elif len(ends) == 2 and all(
+                            end in peers and peers[end] not in ends
+                            and (kind, tuple(sorted((end, peers[end])))) in self.compared
+                            for end in ends):
+                        # Both ports now pass against different peers and
+                        # have real measurements. The old cable left scope.
+                        retired.add((kind, ends))
                 self.unverified.difference_update(retired)
-                if retired:
-                    self.scope_changed = True
-                elif self.findings and not self.unverified:
+                # A verified new incident needs its own recovery even if an
+                # unrelated check left scope during this same collection.
+                if self.findings and not self.unverified:
                     self.scope_changed = False
+                elif retired:
+                    self.scope_changed = True
         severity_rank = {"critical": 0, "warning": 1}
         self.findings.sort(key=lambda item: (
             severity_rank.get(item["severity"], 2), item["check"],

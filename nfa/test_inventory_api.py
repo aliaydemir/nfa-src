@@ -371,6 +371,21 @@ fcntl.flock = observed_flock
         result = self.run_api("generate-devices", QS_ROLES="ipam")
         self.assertEqual(result["preview"].count("2001:db8::1"), 1)
 
+    def test_duplicate_ipam_host_with_different_roles_cannot_pick_by_row_order(self):
+        version = "1700000003-eeeeeeee.json"
+        rows = [{"hostname": "switch-01", "role": role, "mgmt_ip": "192.0.2.1"}
+                for role in ("leaf", "spine")]
+        for records in (rows, rows[::-1]):
+            self.seed_version("ipam", version, {"fabric": records})
+            self.set_active("ipam", version)
+            issues = self.run_api("validate", KIND="ipam")["report"]["issues"]
+            self.assertEqual([(i["severity"], i["kind"]) for i in issues], [("error", "conflicting-role")])
+            for mode in ("preview", "apply"):
+                result = self.run_api("generate-devices", QS_MODE=mode, QS_ROLES="ipam")
+                self.assertFalse(result["success"])
+                self.assertNotIn("token", result)
+                self.assertIn("Conflicting roles", result["error"])
+
     def test_validate_ipam_clean_design_has_no_issues(self):
         version = "1700000003-eeeeeeee.json"
         data = {

@@ -559,6 +559,11 @@ class BGPAnalyzer:
             r"Total number of neighbors\s+(\d+)\b", bgp_data, re.IGNORECASE
         )
         if not totals:
+            # FRR can report an empty table with this line instead of a
+            # numeric footer. Do not infer zero from arbitrary diagnostics.
+            if re.fullmatch(r"\s*%?\s*no\s+(?:bgp\s+)?neighbors(?:\s+found)?\.?\s*",
+                            bgp_data, re.IGNORECASE):
+                return 0
             return None
         return sum(int(value) for value in totals)
     
@@ -1167,7 +1172,7 @@ class BGPAnalyzer:
                     if quiet is not None and comparisons is not None:
                         comparisons["storms"].add(key)
                     quiet = rate if quiet is None else min(quiet, rate)
-                    excess = rate - quiet
+                    excess = bgp_thresholds.storm_excess(self.thresholds, rate, quiet)
                     storm_severity = self.storm_severity(excess)
                     if storm_severity is not None:
                         storms.append({

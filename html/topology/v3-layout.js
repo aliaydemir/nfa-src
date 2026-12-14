@@ -116,12 +116,15 @@
 
     // Split compute planes before structure() connects switches through
     // shared servers. Leave the v2 model and all unrelated pod groups alone.
-    const separatePlanes = (model, planeOf) => {
+    const separatePlanes = (model, { planeOf, railOf }) => {
         if (!planeOf.size) return model;
         const nodes = new Map(model.nodes);
         planeOf.forEach((plane, name) => {
             const n = nodes.get(name);
-            nodes.set(name, Object.assign({}, n, { block: plane, pod: plane === n.block || railGroup.test(n.pod) ? n.pod : '' }));
+            nodes.set(name, Object.assign({}, n, {
+                block: plane, pod: plane === n.block || railGroup.test(n.pod) ? n.pod : '',
+                railLeaf: railOf.has(name),
+            }));
         });
         return Object.assign({}, model, { nodes });
     };
@@ -340,7 +343,7 @@
     // Every device and link of `model` (TopologyV2Layout.buildModel) in space.
     // opt.showEndpoints === false leaves servers, hosts and firewalls out.
     const layout = (model, opt) => {
-        const { planeOf } = facets(model), grouped = separatePlanes(model, planeOf);
+        const groups = facets(model), { planeOf } = groups, grouped = separatePlanes(model, groups);
         // Cables to hosts identify access switches even when those hosts
         // are hidden. Infer the tiers once from the complete graph.
         const st = L.structure(grouped), isEnd = (name) => model.nodes.get(name).endpoint;

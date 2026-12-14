@@ -15,6 +15,7 @@ from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from datetime import datetime
 import analysis_sidecar
+from analysis_state import read_input
 import export_artifacts
 from optical_analyzer import (
     HISTORY_DIR_NAME,
@@ -126,12 +127,9 @@ def _is_subinterface(interface):
 
 def read_optical_diagnostics_file(filepath):
     """Read one optical file once and return ports plus collection failures."""
-    try:
-        with open(filepath, "r") as stream:
-            content = stream.read()
-    except Exception as exc:
-        print(f"Error parsing {filepath}: {exc}")
-        return {}, []
+    # An empty collection retires absent ports. A read failure cannot
+    # supply that evidence, so let persistent errors abort publication.
+    content = read_input(filepath)
     return (
         _parse_optical_diagnostics_content(content),
         parse_optical_collection_errors(content),
@@ -259,9 +257,10 @@ def _classify_optical_file(filepath, hostname):
     # The persisted current snapshot is rebuilt from this run's data only,
     # so the shard's old current is deliberately discarded here.
     analyzer.current_optical_stats = {}
-    analyzer.optical_history, _stale_current, shard = (
+    analyzer.optical_history, stale_current, shard = (
         analyzer.load_history_shard(hostname)
     )
+    analyzer.pending_metrics = analyzer.pending_from_shard(shard, stale_current)
     try:
         source_mtime = os.path.getmtime(filepath)
     except OSError:
@@ -324,8 +323,7 @@ def _classify_optical_file(filepath, hostname):
                               re.IGNORECASE | re.MULTILINE)):
                 if _has_optical_history(analyzer, port_name):
                     state_op(port_name, 'unplugged', optical_data[:500])
-            elif (NO_TRANSCEIVER_DATA_RE.search(optical_data) and
-                    _has_optical_history(analyzer, port_name)):
+            elif _has_optical_history(analyzer, port_name):
                 state_match = INTERFACE_STATE_RE.search(optical_data)
                 if state_match and state_match.group(1).lower() == "up":
                     state_op(port_name, 'unknown', optical_data[:500],

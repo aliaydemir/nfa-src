@@ -2720,6 +2720,8 @@ class NFAAlerts:
         )))
         if lldp_empty:
             summary_signature += "_lldp_empty"
+        elif lldp_stats.get("issue_signature"):
+            summary_signature += "_" + lldp_stats["issue_signature"]
         if unreachable_names:
             # A recovered host and a newly unreachable host can cancel
             # numerically. Track all names, including those beyond the preview.
@@ -2783,6 +2785,8 @@ class NFAAlerts:
                 f"Successful: {lldp_stats['successful']}     Failed: {lldp_stats['failed']}     "
                 f"Warnings: {lldp_stats['warnings']}     🔵 No Info: {lldp_stats['no_info']}"
             )
+            if lldp_stats.get("issue_ports"):
+                lldp_section += "\nAffected ports: " + lldp_stats["issue_ports"]
             # Create clean dashboard-style message with spacing
             title = (
                 "Network Health Summary (Weekly Report)"
@@ -2961,6 +2965,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             severity, notification_severity = "OK", "RECOVERED"
             title = "LLDP Topology Recovered"
         state = f"{severity}:{failed}:{warnings}:{no_info}"
+        if stats.get("issue_signature"):
+            state += ":" + stats["issue_signature"]
         previous_state = self.get_alert_state("_fabric", "lldp_topology")
         if severity == "OK" and previous_state == "UNKNOWN":
             return self.record_state_without_delivery(
@@ -2977,6 +2983,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             f"Failed connections: {failed}; warning connections: {warnings}; "
             f"connections without current information: {no_info}."
         )
+        if stats.get("issue_ports"):
+            message += " Affected ports: " + stats["issue_ports"]
         return self.send_stateful_notification(
             title, message, notification_severity, "_fabric",
             "lldp_topology", state,
@@ -3106,13 +3114,18 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         else:
             severity = "OK"
             title = "Route Tables Stable"
-        state = ":".join(map(str, (severity, drops, vrf_losses, stale)))
+        counts = ":".join(map(str, (severity, drops, vrf_losses, stale)))
+        batch = stats.get("latest_event_id") or ""
+        state = counts + (":" + batch if batch else "")
         previous_state = self.get_alert_state("_fabric", "routes")
+        previous = previous_state.split(":", 4)
+        old_counts = ":".join(previous[:4])
+        old_batch = previous[4] if len(previous) == 5 else ""
         if severity == "OK" and previous_state == "UNKNOWN":
             return self.record_state_without_delivery(
                 "_fabric", "routes", state
             )
-        if self._only_counts_decreased(previous_state, state):
+        if (old_batch == batch and self._only_counts_decreased(old_counts, counts)):
             # An event left the 24 hour window; nothing new happened.
             return self.record_state_without_delivery(
                 "_fabric", "routes", state
@@ -3719,7 +3732,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 # An idle port (no traffic and no errors: unused or down)
                 # is complete evidence of nothing to grade, not a missing
                 # sample, and must not turn the device unknown.
-                if port_stats.get("sample_status") == "idle":
+                if (port_stats.get("sample_status") == "idle"
+                        and not port_stats.get("pending_phy")):
                     idle_ports += 1
                     evaluated.add(port_name)
                     continue
@@ -4309,7 +4323,22 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 print("    ❌ lldp_results.ini is stale or from the future")
                 return {}
             
-            return report.counts.as_dict(include_total=True)
+            stats = report.counts.as_dict(include_total=True)
+            # A different endpoint can fail while the totals stay fixed.
+            # The full set drives the alert, independent of file order.
+            issues = sorted(
+                (r.local_device, r.local_port, r.status, r.expected_device,
+                 r.expected_port, r.actual_device, r.actual_port, r.port_status)
+                for r in report.rows if r.status != "Pass"
+                or r.local_port.strip().lower() in {"", "none", "n/a"})
+            if issues:
+                stats["issue_signature"] = hashlib.sha256(
+                    json.dumps(issues).encode()).hexdigest()
+                stats["issue_ports"] = ", ".join(
+                    f"{host}/{port}" for host, port, *_ in issues[:3])
+                if len(issues) > 3:
+                    stats["issue_ports"] += f" (+{len(issues) - 3} more)"
+            return stats
             
         except LLDPReportError as e:
             print(f"    ❌ Invalid lldp_results.ini schema: {e}")

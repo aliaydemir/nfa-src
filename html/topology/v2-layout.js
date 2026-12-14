@@ -156,7 +156,8 @@
     // Rows from the cabling, used when the layer numbers say nothing: endpoints
     // at the bottom, the switches that serve them above, and every other
     // switch as many hops higher as it is away from those. A fabric with no
-    // endpoint in sight starts from its least connected switches.
+    // endpoint in sight starts from its known rail leaves, or otherwise
+    // its least connected switches.
     const inferTiers = (names, adj, nodes) => {
         const isEnd = (name) => nodes.get(name).endpoint;
         const mixed = names.some(isEnd) && !names.every(isEnd);
@@ -191,7 +192,10 @@
             const inside = new Set(group);
             const degree = (name) => adj.get(name).filter((item) => inside.has(item.other)).length;
             const least = Math.min(...group.map(degree));
-            const start = group.filter((name) => degree(name) <= least);
+            // A shared core can have as few links as an access switch in a
+            // dense plane. Use the rail membership supplied by v3 if known.
+            const leaves = group.filter((name) => nodes.get(name).railLeaf);
+            const start = leaves.length ? leaves : group.filter((name) => degree(name) <= least);
             start.forEach((name) => dist.set(name, mixed ? 1 : 0));
             spread(start.slice(), (name) => inside.has(name));
         });

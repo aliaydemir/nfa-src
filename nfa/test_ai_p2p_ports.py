@@ -463,6 +463,14 @@ class ValidateP2PTests(unittest.TestCase):
         self.assertIn("row 9", issue["message"])
         self.assertIn("swp64s0", issue["message"])
         self.assertEqual(report["counts"]["breakout_conflicts"], 1)
+        for order in (conns, conns[::-1]):
+            with self.assertRaisesRegex(ValueError, "swp64.*breakout"):
+                ai_generate.p2p_to_topology_dot(order, scope="sw-to-sw")
+        # A cable excluded by the operator's scope cannot block this draft.
+        conns[1]["network_type"] = "ib"
+        self.assertEqual(ai_generate.p2p_to_topology_dot(conns, scope="sw-to-sw").count(' -- '), 1)
+        conns[0]["source_port"] = "64/2"
+        self.assertEqual(ai_generate.p2p_to_topology_dot(conns, scope="full").count(' -- '), 2)
 
     def test_issue_sort_is_numeric_with_unrowed_last(self):
         def self_loop(dev, row=None):
@@ -503,6 +511,29 @@ class DevicesYamlRoleTests(unittest.TestCase):
             {"hostname": "spine-x", "role": "Tan Spine (row 3)!", "mgmt_ip": "10.0.0.1"},
         ])
         self.assertIn("spine-x @tan_spine_row_3", text)
+
+    def test_dotted_roles_are_distinct_in_the_design_and_ansible_inventory(self):
+        rows = [{"hostname": "leaf-a", "role": "Leaf.Pod1", "mgmt_ip": "10.0.0.1"},
+                {"hostname": "leaf-b", "role": "leafpod1", "mgmt_ip": "10.0.0.2"}]
+        roles = ai_generate.ansible_inventory_roles("[leaf.pod1]\nleaf-a\n[leafpod1]\nleaf-b\n")
+        self.assertEqual(roles, {"leaf-a": "leaf.pod1", "leaf-b": "leafpod1"})
+        for groups in (None, roles):
+            output = ai_generate.ipam_to_devices_yaml({"fabric": rows}, roles=groups)["yaml"]
+            self.assertIn("leaf-a @leaf.pod1", output)
+            self.assertIn("leaf-b @leafpod1", output)
+        rows[0]["role"] = "leaf+pod1"
+        with self.assertRaisesRegex(ValueError, "Conflicting role labels"):
+            self._yaml(rows)
+
+    def test_dns_root_dot_preserves_operational_settings_and_diff_in_both_orders(self):
+        existing = "devices:\n  192.0.2.1: {hostname: leaf-01, username: special, role: leaf}\n"
+        plain = {"hostname": "leaf-01", "role": "leaf", "mgmt_ip": "192.0.2.1"}
+        dotted = dict(plain, hostname="LEAF-01.")
+        for rows in ([dotted], [dotted, plain], [plain, dotted]):
+            result = ai_generate.ipam_to_devices_yaml({"fabric": rows}, existing_yaml=existing)
+            self.assertIn("username: special", result["yaml"])
+            self.assertEqual(result["diff"], {"added": [], "removed": [], "changed": []})
+            self.assertEqual(result["roles"]["devices"], 1)
 
     def test_capitalized_role_normalized_for_sort_and_diff(self):
         ipam = {"format": "ipam", "subnets": [], "hosts": [], "fabric": [

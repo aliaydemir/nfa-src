@@ -3663,6 +3663,13 @@ Their persisted defaults are `AUTO_BASE_CONFIG=true`,
 `AUTO_ZTP_DISABLE=true`, and `AUTO_SET_HOSTNAME=true`; each action still
 requires the identity and completion checks described below.
 
+An explicitly disabled inventory row remains visible to discovery. It is
+excluded from automatic changes, including when disabled during a scan.
+Automatic provisioning uses the configured SSH account. A missing file in
+the standard Base Config set blocks automatic installation and ZTP disable.
+Restore all eight files before retrying. An invalid completion marker needs
+operator review. Use **Base Config** for a deliberate new deployment.
+
 ### Post-Provision Automation
 
 Before any mutation, the scheduler verifies the responding device identity
@@ -3838,6 +3845,14 @@ exactly. API clients must pass the `revision` from `get-serial-mapping`
 with `mappings` to `save-serial-mapping` and use the returned revision
 for the next change.
 
+The script has a separate revision. Send the `revision` from `get-ztp-script`
+or the `ztp_script` object in `load-ztp-tab` with `content` to `save-ztp-script`,
+including when selecting an image. Use the revision in the save response for
+the next edit. On a conflict, copy unsaved edits before reloading. A failed
+reload blocks Apply and Save. When changing releases, use **Use for ZTP**
+to choose between matching images. If both the upload folder and the web
+root contain a regular file with the same name, their contents must agree.
+
 The ZTP script handles: OS version check + upgrade, password change, sudo fix, SSH key installation.
 
 `/cumulus-ztp.sh` is served without login, as ZTP requires. **Save** therefore
@@ -3887,6 +3902,17 @@ To verify on a switch after ZTP:
 `sudo chage -l cumulus | head -2` must not ask for a password change.
 
 ### Upgrade Tab
+
+Refresh Candidates retains a selection only when the name, address and
+inventory identity still match. Check the target list in the confirmation
+dialog. Upgrade, Base Config and NVUE Re-deploy compare the selected MAC
+and serial number with current inventory before queuing work. Refresh and
+select again if a device has been replaced.
+Refresh any Provision tab opened before this update. API clients starting
+queued deployments must include the selected `expected_mac` and
+`expected_serial` values from the device list, or the corresponding
+`binding_mac` and `binding_serial` values from Discover as those fields.
+At least one must identify the device.
 
 Upgrade is intended for already-running Cumulus switches; ZTP remains the
 workflow for new devices. Administrators select an uploaded target image,

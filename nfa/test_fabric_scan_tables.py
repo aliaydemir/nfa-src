@@ -123,6 +123,15 @@ class NextHopIdTests(unittest.TestCase):
         self.assertEqual(route["interface"], "swp11")
         self.assertNotIn("ecmp_nexthops", route)
 
+    def test_inline_gateway_cannot_hide_a_matching_nhid_down_flag(self):
+        for dev, blocked in (("swp52", True), ("swp51", False)):
+            with self.subTest(dev=dev):
+                raw = ("===NEXTHOPS===\nid 32 via 10.0.0.12 dev swp52 linkdown\n"
+                       "===ROUTES===\nVRF:red\n"
+                       f"10.1.2.10 nhid 32 via 10.0.0.12 dev {dev} proto bgp metric 20\n")
+                route = scan(raw)["routes"]["red"][0]
+                self.assertEqual(route["nexthop"], "unreachable" if blocked else "10.0.0.12")
+
     def test_a_next_hop_group_is_still_multipath(self):
         route = self.routes()["10.1.0.0/24"]
         self.assertEqual(route["nexthop"], "ECMP")

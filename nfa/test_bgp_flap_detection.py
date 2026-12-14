@@ -372,6 +372,36 @@ class BgpFlapDetectionTests(unittest.TestCase):
                 event, = self.analyzer.update_storms[host]
                 self.assertEqual((event["above_quiet"], event["severity"]), (limit, severity))
 
+    def test_fractional_quiet_rate_at_exact_storm_boundary(self):
+        for quiet, limit, severity in ((23, 30, "warning"), (82, 120, "critical")):
+            for offset in (-1, 0, 1):
+                host = f"tor-{limit}-{offset}"
+                for minute, value in ((0, 100), (10, 100 + quiet),
+                                      (20, 100 + 2 * quiet + 10 * limit + offset)):
+                    self.analyzer.update_bgp_flap_stats(
+                        host, summary_json(dropped=0, msg_rcvd=value),
+                        now=1000 + 60 * minute)
+                events = self.analyzer.update_storms.get(host, [])
+                if offset < 0 and limit == 30:
+                    self.assertFalse(events)
+                else:
+                    self.assertEqual(events[0]["severity"], "warning" if offset < 0 else severity)
+                    self.assertAlmostEqual(events[0]["above_quiet"], limit + offset / 10)
+
+    def test_zero_neighbor_message_needs_matching_json_twice(self):
+        empty = json.loads(summary_json())
+        empty["default"]["ipv4Unicast"].update(peers={}, totalPeers=0)
+
+        def poll(text, doc):
+            self.analyzer.update_bgp_stats("leaf", text, bgp_json_data=doc)
+            return self.analyzer.current_bgp_stats["leaf"]["inventory_confirmed"]
+
+        text = "No BGP neighbors found\n"
+        self.assertFalse(poll(text, summary_json()))
+        self.assertFalse(poll(text, json.dumps(empty)))
+        self.assertTrue(poll(text, json.dumps(empty)))
+        self.assertFalse(poll("unavailable", json.dumps(empty)))
+
     def test_unusable_json_cannot_erase_a_visible_peer_baseline(self):
         update = self.analyzer.update_bgp_stats
         update("tor-a", ESTABLISHED_SUMMARY, bgp_json_data=summary_json(dropped=0))

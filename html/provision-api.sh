@@ -1160,10 +1160,11 @@ def normalize_inventory_bindings(bindings):
             unique('mac', mac, hostname)
         unique('serial', serial, hostname)
         inv_status = str(raw.get('inv_status', '')).strip()
-        ipv6 = bool(ip and address_family(ip) == 6)
-        if raw.get('commented') is True:
+        # A previous scan's planned flag may predate a MAC edit. Recompute
+        # monitoring eligibility for Save, Discover export and Rebuild alike.
+        if raw.get('commented') is True or not ip or (dhcp and placeholder_mac):
             inv_status = 'planned'
-        elif ipv6 and inv_status == 'planned':
+        elif inv_status == 'planned':
             inv_status = 'active'
         normalized.append({
             'hostname': hostname,
@@ -1499,17 +1500,7 @@ def supplement_with_monitored_devices(canonical):
 
 
 def _load_canonical_inventory_bindings_unlocked(include_monitored=False):
-    bindings = []
-    if os.path.exists(INVENTORY_FILE):
-        with open(INVENTORY_FILE, 'r', encoding='utf-8') as handle:
-            payload = json.load(handle)
-        bindings = payload.get('bindings', [])
-    if not bindings:
-        bindings = [
-            binding for binding in parse_dhcp_hosts(get_dhcp_hosts_path())
-            if not binding.get('commented')
-        ]
-    normalized = normalize_inventory_bindings(bindings)
+    normalized = normalize_inventory_bindings(dhcp_hosts_bindings_unlocked())
     if include_monitored:
         normalized = supplement_with_monitored_devices(normalized)
     return normalized
@@ -1556,9 +1547,9 @@ def canonicalize_inventory_target(device, bindings=None):
         )
     requested_mac = normalize_identity_mac(device.get('expected_mac', ''))
     requested_serial = normalize_identity_serial(device.get('expected_serial', ''))
-    if requested_mac and requested_mac != current_mac:
+    if 'expected_mac' in device and requested_mac != current_mac:
         raise ValueError('Inventory MAC changed after target selection')
-    if requested_serial and requested_serial != current_serial:
+    if 'expected_serial' in device and requested_serial != current_serial:
         raise ValueError('Inventory serial changed after target selection')
     canonical = dict(device)
     _resolver = globals().get('resolve_device_ssh_username')
@@ -1662,26 +1653,35 @@ def generate_dhcp_hosts(bindings):
     return '\n'.join(lines) + '\n', skipped
 
 
-def dhcp_hosts_bindings_unlocked():
+def dhcp_hosts_bindings_unlocked(*, with_source=False):
     """Bindings that dhcpd.hosts is regenerated from, inventory.json first.
 
     Installations that predate inventory.json only have the reservation file
     itself; regenerating from an empty inventory would delete every one of
     them.
     """
-    if os.path.exists(INVENTORY_FILE):
-        try:
-            with open(INVENTORY_FILE, 'r') as handle:
-                bindings = (json.load(handle) or {}).get('bindings', [])
-        except (OSError, ValueError):
-            bindings = []
-        if bindings:
-            return bindings
+    try:
+        handle = open(INVENTORY_FILE, 'r', encoding='utf-8')
+    except FileNotFoundError:
+        # A missing persistent volume target is not a fresh installation.
+        if os.path.islink(INVENTORY_FILE):
+            raise
+        payload = {}
+    else:
+        with handle:
+            payload = json.load(handle)
+    # The installer seeds {} on a new installation. Once an operator saves,
+    # even an explicitly empty bindings list is authoritative.
+    if payload != {}:
+        bindings = payload.get('bindings') if isinstance(payload, dict) else None
+        if not isinstance(bindings, list) or not all(isinstance(row, dict) for row in bindings):
+            raise ValueError('Invalid inventory.json bindings')
+        return (bindings, 'inventory') if with_source else bindings
     legacy = [entry for entry in parse_dhcp_hosts(get_dhcp_hosts_path())
               if not entry.get('commented')]
     for entry in legacy:
         entry['dhcp'] = True
-    return legacy
+    return (legacy, 'dhcpd.hosts') if with_source else legacy
 
 _server_ip_cache = None
 
@@ -1758,26 +1758,10 @@ def action_list_bindings():
     inventory_read_lock = open(INVENTORY_LOCK_FILE, 'a+')
     fcntl.flock(inventory_read_lock.fileno(), fcntl.LOCK_SH)
 
-    # Primary: read from inventory.json (preserves planned entries)
-    bindings = []
-    source = 'inventory'
-    if os.path.exists(INVENTORY_FILE):
-        try:
-            with open(INVENTORY_FILE, 'r') as f:
-                inv_data = json.load(f)
-            bindings = inv_data.get('bindings', [])
-        except Exception:
-            bindings = []
-    
-    # Fallback: read from dhcpd.hosts (legacy / first run)
-    if not bindings:
-        filepath = get_dhcp_hosts_path()
-        bindings = parse_dhcp_hosts(filepath)
-        source = 'dhcpd.hosts'
-        # Legacy entries from dhcpd.hosts: skip commented entries (they are not active DHCP)
-        bindings = [b for b in bindings if not b.get('commented')]
-        for b in bindings:
-            b['dhcp'] = True
+    try:
+        bindings, source = dhcp_hosts_bindings_unlocked(with_source=True)
+    except (OSError, ValueError) as exc:
+        error_json(f'Could not load inventory. Reload before editing. {exc}')
     
     # Enrich with role from devices.yaml and serial from discovery cache
     roles = {}
@@ -1832,31 +1816,11 @@ def action_list_bindings():
             b['mac'] = '-'
         disc = disc_cache.get(b['ip'], {})
         
-        # Status: planned / active / discovered
-        # - active: fully operational (has MAC, or static IP + reachable)
-        # - planned: incomplete record (DHCP device without MAC, or unreachable static)
-        # - discovered: reachable but not provisioned (no SSH key)
+        # A static management address is monitorable without a learned MAC.
+        # Reachability is independent of monitoring eligibility on IPv4 and IPv6.
         needs_dhcp = b.get('dhcp', True)
-        if b.get('commented'):
+        if b.get('commented') or not b.get('ip') or (is_placeholder and needs_dhcp):
             b['inv_status'] = 'planned'
-        elif address_family(b.get('ip', '')) == 6:
-            # A static management address is monitorable without a learned MAC.
-            # Reachability is shown separately; an unscanned row must not turn
-            # into a commented devices.yaml entry on the next export.
-            b['inv_status'] = 'discovered' if disc.get('device_type') == 'not_provisioned' else 'active'
-        elif is_placeholder and needs_dhcp:
-            # DHCP device without MAC = always planned (waiting for MAC)
-            b['inv_status'] = 'planned'
-        elif is_placeholder and not needs_dhcp:
-            # Static IP device without MAC — status depends on reachability
-            if disc.get('device_type') == 'provisioned':
-                b['inv_status'] = 'active'
-            elif disc.get('device_type') and disc['device_type'] != 'unreachable':
-                b['inv_status'] = 'discovered'
-            else:
-                b['inv_status'] = 'planned'
-        elif disc.get('device_type') == 'provisioned':
-            b['inv_status'] = 'active'
         elif disc.get('device_type') == 'not_provisioned':
             b['inv_status'] = 'discovered'
         else:
@@ -1866,7 +1830,14 @@ def action_list_bindings():
         if not b.get('role'):
             b['role'] = roles.get(b['hostname'], '')
         if not b.get('serial'):
-            b['serial'] = disc.get('serial', '')
+            # This value is posted back even when only another row changes.
+            # A cache entry by IP alone may belong to a previous occupant.
+            # Verify its observed MAC against today's binding as well.
+            mac = normalize_identity_mac(b.get('mac'))
+            verified = (disc.get('identity_verified') is True and mac
+                        and disc.get('mac_status') != 'mismatch'
+                        and normalize_identity_mac(disc.get('discovered_mac')) == mac)
+            b['serial'] = normalize_identity_serial(disc.get('serial')) if verified else ''
         # DHCP flag: default True for backward compat (existing entries without flag)
         if 'dhcp' not in b:
             b['dhcp'] = True
@@ -2006,7 +1977,10 @@ def _action_save_bindings_locked():
     initial_revision = inventory_revision()
     filepath = get_dhcp_hosts_path()
     content, skipped = generate_dhcp_hosts(bindings)
-    previous_bindings = dhcp_hosts_bindings_unlocked()
+    try:
+        previous_bindings = dhcp_hosts_bindings_unlocked()
+    except (OSError, ValueError) as exc:
+        error_json(f'Could not read the previous inventory. Nothing was saved. {exc}')
     has_ipv6 = any(':' in str(row.get('ip', '')) for row in bindings + previous_bindings)
     previous_content, _ = generate_dhcp_hosts(previous_bindings)
     # Compare reservations independent of row order; preserve the live DHCP
@@ -2279,15 +2253,17 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True, *, mov
         # A static management address is monitorable without a MAC, unless the
         # operator explicitly left the row commented. Also reconcile files
         # written by earlier versions that activated such a row on Save.
-        if b.get('commented') is True:
+        has_mac = bool(mac and mac != '-' and 'x' not in mac.lower())
+        if b.get('commented') is True or not ip or (b.get('dhcp', True) and not has_mac):
+            # A formerly monitored row can become planned during a move.
+            # Retire its old key, never the device at the proposed address.
             key = source_key(hostname)
             if key is not None and key not in removed_keys:
                 removed_keys.add(key)
                 removed += 1
             continue
 
-        has_mac = bool(mac and mac != '-' and 'x' not in mac.lower())
-        if not hostname or not ip or (b.get('dhcp', True) and not has_mac):
+        if not hostname:
             continue
         complete_bindings.append((hostname, ip, role))
 
@@ -2949,8 +2925,16 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None):
                  f"{{ test -f {LEGACY_BASE_MARKER} || test -f /etc/lldpq-base-config.sha256 "
                  f"|| test -f /etc/lldpq-base-deployed; }} "
                  "&& echo NFA_LEGACY_BASE=1 || echo NFA_LEGACY_BASE=0; "
-                 f"{{ test -f {ZTP_STATE_FILE} || test -f /etc/lldpq-ztp-disabled; }} "
-                 "&& echo NFA_ZTP_DISABLED=1 || echo NFA_ZTP_DISABLED=0; "
+                 f"test ! -f {BASE_STATE_FILE} || echo NFA_BASE_FILE=1; "
+                 f"if test -f {ZTP_STATE_FILE}; then "
+                 f"if test \"$(cat {ZTP_STATE_FILE} 2>/dev/null)\" = disabled "
+                 "&& state=$(sudo ztp -s 2>/dev/null); then "
+                 "case $(printf '%s\\n' \"$state\" | awk '$1 == \"State\" {print $2}') in "
+                 "disabled) echo NFA_ZTP_DISABLED=1;; enabled) echo NFA_ZTP_DISABLED=0;; "
+                 "*) echo NFA_ZTP_DISABLED=unknown;; esac; "
+                 "else echo NFA_ZTP_DISABLED=unknown; fi; "
+                 "elif test -f /etc/lldpq-ztp-disabled; then echo NFA_ZTP_DISABLED=1; "
+                 "else echo NFA_ZTP_DISABLED=0; fi; "
                  "printf 'NFA_HOSTNAME=%s\\n' \"$(hostname)\""],
                 capture_output=True, text=True, timeout=10
             )
@@ -2963,13 +2947,18 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None):
                 serial = values.get('NFA_SERIAL', '')
                 if not serial or serial.lower() in ('', 'na', 'n/a', 'not specified', 'none'):
                     serial = ''
+                base_hash = values.get('NFA_BASE_HASH', '')
+                bad_hash = bool((base_hash or values.get('NFA_BASE_FILE') == '1')
+                                and not re.fullmatch(r'[0-9a-fA-F]{64}', base_hash))
                 return {
                     'ip': ip, 'device_type': 'provisioned', 'serial': serial,
                     'ssh_seen': True,
                     'management_mac': normalize_identity_mac(
                         values.get('NFA_MGMT_MAC', '')
                     ),
-                    'base_hash': values.get('NFA_BASE_HASH', ''),
+                    'base_hash': '' if bad_hash else base_hash,
+                    'base_marker_invalid': bad_hash,
+                    'ztp_unverified': values.get('NFA_ZTP_DISABLED') == 'unknown',
                     'legacy_base': values.get('NFA_LEGACY_BASE') == '1',
                     'ztp_disabled': values.get('NFA_ZTP_DISABLED') == '1',
                     'actual_hostname': values.get('NFA_HOSTNAME', ''),
@@ -3080,10 +3069,13 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None):
                 ('TCP22', tcp_open), ('SSH', bool(probe.get('ssh_seen')))
             ) if present),
             'has_binding': binding is not None,
+            'automation_disabled': bool(binding and binding.get('commented')),
             'identity_verified': identity_verified,
             'identity_error': identity_error,
             'post_provision': 'already' if (probe.get('base_hash') or probe.get('legacy_base')) else None,
             'base_manifest': probe.get('base_hash', ''),
+            'base_marker_invalid': bool(probe.get('base_marker_invalid')),
+            'ztp_unverified': bool(probe.get('ztp_unverified')),
             'legacy_base': bool(probe.get('legacy_base')),
             'ztp_disabled': bool(probe.get('ztp_disabled')),
             'actual_hostname': probe.get('actual_hostname', ''),
@@ -3123,7 +3115,7 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None):
             )
             return {
                 'base_config': bool(
-                    auto_base and current_base_manifest and not base_complete
+                    auto_base and not base_complete
                 ),
                 'ztp_disable': bool(
                     auto_ztp and not entry.get('ztp_disabled')
@@ -3141,7 +3133,7 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None):
             pending = pending_post_provision_actions(entry)
             actions = {
                 'base_config': (
-                    'skipped' if not auto_base or not current_base_manifest
+                    'skipped' if not auto_base
                     else 'already'
                 ),
                 'ztp_disable': 'skipped' if not auto_ztp else 'already',
@@ -3155,13 +3147,15 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None):
 
         provisioned_entries = [
             e for e in entries
-            if not e['monitor_only'] and e['device_type'] == 'provisioned' and e['has_binding']
+            if not e['monitor_only'] and not e['automation_disabled']
+            and e['device_type'] == 'provisioned' and e['has_binding']
             and e.get('identity_verified')
             and has_pending_post_provision_action(e)
         ]
         blocked_entries = [
             e for e in entries
-            if not e['monitor_only'] and e['device_type'] == 'provisioned' and e['has_binding']
+            if not e['monitor_only'] and not e['automation_disabled']
+            and e['device_type'] == 'provisioned' and e['has_binding']
             and not e.get('identity_verified')
             and has_pending_post_provision_action(e)
         ]
@@ -3193,9 +3187,18 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None):
                 explicit=canonical.get('username', ''),
             )
 
-            if needs_base:
+            if needs_base and (entry['base_marker_invalid'] or not current_base_manifest or
+                               set(available_base_files) != set(FILE_DEPLOY_MAP)):
+                # A damaged completion marker is not a request to roll out
+                # new files. A partial rollout must not disable ZTP either.
+                actions['base_config'] = 'blocked'
+                entry['post_provision_error'] = (
+                    'Invalid Base Config marker. Verify the device and deploy explicitly.'
+                    if entry['base_marker_invalid'] else 'Missing or unreadable Base Config files.'
+                )
+            elif needs_base:
                 result = _deploy_to_device(
-                    dict(canonical, username=ssh_user),
+                    dict(canonical, username=ssh_user, base_manifest=current_base_manifest),
                     available_base_files, False
                 )
                 actions['base_config'] = 'success' if result.get('success') else 'failed'
@@ -3207,7 +3210,11 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None):
                 '-o', 'UserKnownHostsFile=/dev/null', '-o', 'LogLevel=ERROR',
                 f'{ssh_user}@{ip}'
             ]
-            if needs_ztp:
+            if needs_ztp and (entry['ztp_unverified'] or actions['base_config'] in ('blocked', 'failed')):
+                actions['ztp_disable'] = 'blocked'
+                if entry['ztp_unverified']:
+                    entry.setdefault('post_provision_error', 'Could not verify ZTP state. Check the switch.')
+            elif needs_ztp:
                 command = (
                     "set -e; " + identity_guard + "; sudo ztp -d; "
                     f"printf '%s\\n' disabled | sudo tee {ZTP_STATE_FILE} >/dev/null; "
@@ -3238,14 +3245,14 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None):
                 except Exception:
                     actions['hostname'] = 'failed'
 
-            failed = any(value == 'failed' for value in actions.values())
+            failed = any(value in ('failed', 'blocked') for value in actions.values())
             status = 'failed' if failed else ('deployed' if changed else 'already')
             return ip, status, actions
 
         def post_provision_one(entry):
             requested = {
                 'ip': entry['ip'], 'hostname': entry['hostname'],
-                'username': 'cumulus',
+                'automatic_provision': True,
                 'expected_mac': entry.get('binding_mac', ''),
                 'expected_serial': entry.get('binding_serial', ''),
             }
@@ -3288,7 +3295,7 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None):
                 base_status = actions.get('base_config')
                 if base_status == 'success':
                     entry['post_provision'] = 'deployed'
-                elif base_status == 'failed':
+                elif base_status in ('failed', 'blocked'):
                     entry['post_provision'] = 'failed'
                 elif base_status == 'already':
                     entry['post_provision'] = 'already'
@@ -3810,18 +3817,25 @@ def action_save_post_provision():
 
 # ======================== ZTP SCRIPT ========================
 
+def ztp_script_snapshot():
+    """Only absence is an empty editor. Preserve the revision of the exact bytes read."""
+    for path in dict.fromkeys((ZTP_SCRIPT_FILE, os.path.join(WEB_ROOT, 'cumulus-ztp.sh'))):
+        try:
+            with open(path, 'rb') as handle:
+                raw = handle.read()
+        except FileNotFoundError:
+            continue
+        return dict(success=True, file=path, content=raw.decode('utf-8'),
+                    revision=hashlib.sha256(raw).hexdigest())
+    return dict(success=True, file=ZTP_SCRIPT_FILE, content='', revision='missing')
+
+
 def action_get_ztp_script():
-    if not os.path.exists(ZTP_SCRIPT_FILE):
-        # Try alternate locations
-        for alt in ['/var/www/html/cumulus-ztp.sh', f'{WEB_ROOT}/cumulus-ztp.sh']:
-            if os.path.exists(alt):
-                with open(alt, 'r') as f:
-                    result_json({"success": True, "content": f.read(), "file": alt})
-        result_json({"success": True, "content": "", "file": ZTP_SCRIPT_FILE})
-    
-    with open(ZTP_SCRIPT_FILE, 'r') as f:
-        content = f.read()
-    result_json({"success": True, "content": content, "file": ZTP_SCRIPT_FILE})
+    try:
+        snapshot = ztp_script_snapshot()
+    except (OSError, UnicodeError) as exc:
+        error_json(f'Cannot load ZTP script: {exc}')
+    result_json(snapshot)
 
 
 def validate_ztp_script_content(content):
@@ -3915,7 +3929,7 @@ def ztp_script_static_setting(content, name):
         if not re.match(rf'^\s*{re.escape(name)}=', line):
             continue
         try:
-            fields = shlex.split(line.strip(), posix=True)
+            fields = shlex.split(line.strip(), comments=True, posix=True)
         except ValueError:
             return ''
         if len(fields) != 1 or not fields[0].startswith(name + '='):
@@ -3972,7 +3986,8 @@ def refresh_ztp_image_binding():
             with open(ZTP_SCRIPT_FILE, 'r') as f:
                 content = f.read()
             updated = bind_ztp_image_name(content)
-            if updated != content:
+            if updated != content and ensure_provision_root_link(
+                    ztp_script_static_setting(updated, 'CUMULUS_IMAGE_NAME')):
                 write_managed_text(ZTP_SCRIPT_FILE, updated, 0o775)
     except Exception:
         pass
@@ -4091,30 +4106,37 @@ def action_save_ztp_script():
         })
     selected = data.get('image_name')
     try:
-        # An explicit selection and image deletion use the same lock through
-        # the script write. Ordinary script edits keep their automatic binding.
-        if 'image_name' in data:
-            with upgrade_coordinator_lock():
+        # Serialize ordinary edits with selection, upload rebinding and deletion.
+        with upgrade_coordinator_lock():
+            if data.get('revision') != ztp_script_snapshot()['revision']:
+                result_json({
+                    'success': False, 'error_code': 'revision_conflict',
+                    'error': 'ZTP script changed. Copy local edits and reload before saving.',
+                })
+            target = ztp_script_static_setting(content, 'CUMULUS_TARGET_RELEASE')
+            if 'image_name' in data:
                 if (not isinstance(selected, str) or not valid_os_image_name(selected)
                         or not resolve_os_image_path(selected)):
                     raise ValueError('The selected OS image is no longer available')
-                target = ztp_script_static_setting(content, 'CUMULUS_TARGET_RELEASE')
                 if not target or image_version_from_name(selected) != target:
                     raise ValueError('The selected OS image does not match the target release')
                 content = rewrite_ztp_image_name(content, selected)
                 if ztp_script_static_setting(content, 'CUMULUS_IMAGE_NAME') != selected:
                     raise ValueError('The script needs a single CUMULUS_IMAGE_NAME setting')
-                if not ensure_provision_root_link(selected):
-                    raise ValueError('The selected OS image could not be published for ZTP')
-                write_managed_text(ZTP_SCRIPT_FILE, content, 0o775)
-        else:
-            content = bind_ztp_image_name(content)
-            bound_image = ztp_script_static_setting(content, 'CUMULUS_IMAGE_NAME')
-            if bound_image and valid_os_image_name(bound_image):
-                try:
-                    ensure_provision_root_link(bound_image)
-                except Exception:
-                    pass
+            else:
+                content = bind_ztp_image_name(content)
+            image = ztp_script_static_setting(content, 'CUMULUS_IMAGE_NAME')
+            if not image and target and re.search(r'^\s*CUMULUS_IMAGE_NAME=', content, re.MULTILINE):
+                matches = [item for item in list_os_image_objects()
+                           if item.get('version') == target and valid_os_image_name(item['name'])]
+                if len(matches) > 1:
+                    raise ValueError('Multiple images match the target release. Select one with Use for ZTP.')
+            if image and valid_os_image_name(image):
+                version = image_version_from_name(image)
+                if version and target and version != target:
+                    raise ValueError('Image and target release differ. Upload or select the correct image.')
+                if not resolve_os_image_path(image) or not ensure_provision_root_link(image):
+                    raise ValueError('Cannot publish this OS image. Check for a missing or conflicting web-root file.')
             write_managed_text(ZTP_SCRIPT_FILE, content, 0o775)
     except Exception as exc:
         result_json({
@@ -4123,7 +4145,8 @@ def action_save_ztp_script():
         })
 
     # The stored script differs from the request once the password is hashed.
-    result_json({"success": True, "message": "ZTP script saved", "content": content})
+    result_json({"success": True, "message": "ZTP script saved", "content": content,
+                 "revision": hashlib.sha256(content.encode('utf-8')).hexdigest()})
 
 # ======================== DHCP STATUS ========================
 
@@ -5385,6 +5408,28 @@ def action_dhcp_log():
 
 # ======================== LIST DEVICES ========================
 
+def require_selected_identity(device):
+    """Reject jobs from stale tabs that supplied only a logical name and IP."""
+    for key in ('mac', 'serial'):
+        if key in device:
+            device.setdefault('expected_' + key, device[key])
+    if not (normalize_identity_mac(device.get('expected_mac')) or
+            normalize_identity_serial(device.get('expected_serial'))):
+        raise ValueError('Missing inventory MAC or serial at selection. Refresh and reselect the device.')
+
+
+def selection_identities():
+    """Snapshot the inventory the operator is selecting from, before any probe."""
+    try:
+        rows = load_canonical_inventory_bindings(include_monitored=True)
+    except Exception as exc:
+        error_json(f'Could not load current inventory: {exc}')
+    return {(row['ip'], row['hostname'].lower()): {
+        'expected_mac': normalize_identity_mac(row.get('mac', '')),
+        'expected_serial': normalize_identity_serial(row.get('serial', '')),
+    } for row in rows}
+
+
 def action_list_devices():
     """List devices from devices.yaml for base config deploy target selection."""
     from addressing import normalize_address
@@ -5409,6 +5454,7 @@ def action_list_devices():
     devices_section = raw_section if isinstance(raw_section, dict) else {}
     devices = []
     
+    identities = selection_identities()
     groups = {}  # role -> [devices]
     
     for ip, info in devices_section.items():
@@ -5419,7 +5465,9 @@ def action_list_devices():
         if isinstance(info, dict):
             hostname = info.get('hostname', str(ip))
             username = info.get('username', default_username)
-            role = info.get('role', 'ungrouped')
+            raw_role = info.get('role')
+            if raw_role is not None and raw_role is not False:
+                role = str(raw_role).strip().lower() or 'ungrouped'
         elif isinstance(info, str):
             # Format: "hostname @role" or just "hostname"
             raw = info.strip()
@@ -5440,6 +5488,8 @@ def action_list_devices():
         except ValueError as exc:
             error_json(f'Invalid devices.yaml management address: {exc}')
         dev = {'ip': ip, 'hostname': hostname, 'username': username, 'role': role}
+        dev.update(identities.get((ip, str(hostname).lower()),
+                                  {'expected_mac': '', 'expected_serial': ''}))
         groups.setdefault(role, []).append(dev)
     
     # Sort devices within each group by hostname
@@ -5772,6 +5822,10 @@ def canonical_device_mutation(device):
     with fabric_operation_lock(), inventory_shared_lock():
         bindings = _load_canonical_inventory_bindings_unlocked(include_monitored=True)
         canonical = canonicalize_inventory_target(device, bindings)
+        if device.get('automatic_provision') and any(
+            b['ip'] == canonical['ip'] and b.get('commented') for b in bindings
+        ):
+            raise ValueError('Inventory entry disabled before automatic provisioning')
         with device_mutation_lock(canonical['ip']):
             yield canonical
 
@@ -5793,7 +5847,7 @@ def deploy_to_device(device, files, disable_ztp):
             'error': f'Target authorization failed: {exc}',
         }
 
-def prepare_base_config_deploy(data):
+def prepare_base_config_deploy(data, *, queued=False):
     """Validate base-config deploy request and resolve per-device SSH usernames."""
     from addressing import normalize_address
     if not isinstance(data, dict):
@@ -5841,10 +5895,11 @@ def prepare_base_config_deploy(data):
             )
         # Pin the operator's targets before queuing. The worker revalidates
         # these values under the inventory lock before any switch I/O.
+        if queued:
+            require_selected_identity(device)
         requested_devices.append(canonicalize_inventory_target({
             'hostname': hostname, 'ip': ip, 'username': username,
-            'expected_mac': device.get('expected_mac', ''),
-            'expected_serial': device.get('expected_serial', ''),
+            **{key: device[key] for key in ('expected_mac', 'expected_serial') if key in device},
         }, inventory))
 
     order = next_deploy_order()
@@ -5971,7 +6026,29 @@ def provision_root_link_state(name):
         )
         return 'ok' if os.readlink(link) == expected else 'foreign'
     if os.path.isfile(link):
-        return 'ok'
+        # Never replace an operator's regular file. A second copy must be
+        # byte-identical to the persistent image we advertise to the UI.
+        persistent = os.path.join(PROVISION_UPLOAD_DIR, name)
+        try:
+            os.stat(persistent)
+        except FileNotFoundError:
+            return 'ok'
+        except OSError:
+            return 'foreign'
+        try:
+            if os.path.samefile(link, persistent):
+                return 'ok'
+            if os.path.getsize(link) != os.path.getsize(persistent):
+                return 'foreign'
+            with open(link, 'rb') as served, open(persistent, 'rb') as stored:
+                while True:
+                    data = served.read(1024 * 1024)
+                    if data != stored.read(1024 * 1024):
+                        return 'foreign'
+                    if not data:
+                        return 'ok'
+        except OSError:
+            return 'foreign'
     return 'missing' if not os.path.lexists(link) else 'foreign'
 
 
@@ -6228,7 +6305,7 @@ def get_device_version(device):
 def action_upgrade_candidates():
     from addressing import normalize_address
     devices = []
-    data_holder = {}
+    identities = selection_identities()
     # Reuse devices.yaml parsing logic from list-devices without emitting JSON.
     devices_file = os.path.join(NFA_DIR, 'devices.yaml')
     if not os.path.exists(devices_file):
@@ -6267,6 +6344,9 @@ def action_upgrade_candidates():
         futures = {executor.submit(get_device_version, d): d for d in devices}
         for future in as_completed(futures):
             info = future.result()
+            target = futures[future]
+            info.update(identities.get((target['ip'], str(target['hostname']).lower()),
+                                       {'expected_mac': '', 'expected_serial': ''}))
             candidates.append(info)
             # Stream one NDJSON progress line per device as it completes so
             # the fastcgi timeout never cuts off a full-fabric sweep.
@@ -6367,6 +6447,8 @@ def check_upgrade_management_recovery(device, operation_id='', image_url='', ztp
 
 def run_upgrade_precheck(device, target_version, image_name, server_ip):
     info = get_device_version(device)
+    for key in ('expected_mac', 'expected_serial'):
+        info[key] = device.get(key, '')
     info['target_version'] = target_version
     info['precheck_ok'] = False
     checks = []
@@ -7167,6 +7249,8 @@ def verify_upgrade_job_image(job):
     actual_hash = sha256_file(image_path)
     if actual_hash != job.get('image_sha256'):
         raise RuntimeError('Upgrade image content changed after the job started')
+    if not ensure_provision_root_link(job['image_name']):
+        raise RuntimeError('Upgrade image conflicts with the file at its web-root URL')
 
 
 def start_claimed_upgrade(job, dev, image_url, ztp_url):
@@ -7411,7 +7495,7 @@ def update_upgrade_job(job):
             dev.pop('launch_uncertain', None)
             dev.pop('message', None)
             if job.get('base_config_after', True):
-                files = [f for f in FILE_DEPLOY_MAP if os.path.exists(os.path.join(BASE_CONFIG_DIR, f))]
+                files = list(FILE_DEPLOY_MAP)
                 res = deploy_to_device(dev, files, True)
                 if res.get('success'):
                     dev['status'] = 'done'
@@ -7689,7 +7773,7 @@ def ensure_onie_symlinks(image_name):
     # out of the OS-image list (which globs *.bin).
     created = []
     persistent_image = os.path.dirname(os.path.realpath(image_path)) == os.path.realpath(PROVISION_UPLOAD_DIR)
-    if persistent_image and not publish_provision_root_link(image_name):
+    if persistent_image and not ensure_provision_root_link(image_name):
         return []
     for n in ONIE_ALIAS_NAMES:
         if persistent_image:
@@ -8003,6 +8087,7 @@ def action_upgrade_start():
         if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.-]{0,31}', username):
             error_json('Invalid SSH username')
         try:
+            require_selected_identity(d)
             item = canonicalize_inventory_target(d, inventory)
         except ValueError as exc:
             error_json(f'Upgrade target authorization failed: {exc}')
@@ -8035,6 +8120,8 @@ def action_upgrade_start():
                 'job': active,
             })
 
+        if not ensure_provision_root_link(image_name):
+            error_json('Upgrade image conflicts with the file at its web-root URL')
         try:
             alias_snapshot = snapshot_onie_aliases()
             serialized_alias_snapshot = serialize_onie_alias_snapshot(
@@ -9002,6 +9089,8 @@ def action_delete_os_image():
         error_json(str(exc))
     if any(job.get('image_name') == name for job in active_image_jobs):
         error_json('This image is in use by an active upgrade job and cannot be deleted')
+    if provision_root_link_state(name) == 'foreign':
+        error_json('The web-root file conflicts with this upload. Resolve the conflict before deleting.')
 
     def remove_path(path):
         if not os.path.lexists(path):
@@ -9420,7 +9509,7 @@ def deploy_config_to_device(device, server_ip="", config_bytes=None):
             'success': False, 'error': f'Target authorization failed: {e}',
         }
 
-def prepare_generated_config_deploy(data):
+def prepare_generated_config_deploy(data, *, queued=False):
     """Validate generated-config targets and freeze config snapshots under lock."""
     from addressing import normalize_address
     if not isinstance(data, dict):
@@ -9430,6 +9519,9 @@ def prepare_generated_config_deploy(data):
     if not devices and data.get('hostname') and data.get('ip'):
         single = {'hostname': data['hostname'], 'ip': data['ip'],
                   'config_sha256': data.get('config_sha256')}
+        for key in ('expected_mac', 'expected_serial', 'mac', 'serial'):
+            if key in data:
+                single[key] = data[key]
         if data.get('username'):
             single['username'] = data['username']
         devices = [single]
@@ -9492,14 +9584,17 @@ def prepare_generated_config_deploy(data):
             explicit=raw_username,
             user_map=ssh_users,
         )
-        canonical_devices.append({
-            'hostname': binding['hostname'],
-            'ip': binding['ip'],
-            'username': username,
-            'expected_mac': expected_mac,
-            'expected_serial': expected_serial,
-            'expected_config_sha256': requested.get('config_sha256'),
-        })
+        try:
+            if queued:
+                require_selected_identity(requested)
+            target = canonicalize_inventory_target({
+                'hostname': hostname, 'ip': ip, 'username': username,
+                **{key: requested[key] for key in ('expected_mac', 'expected_serial') if key in requested},
+            }, [binding])
+        except ValueError as exc:
+            return None, None, {'success': False, 'error_code': 'target_changed', 'error': str(exc)}
+        target['expected_config_sha256'] = requested.get('config_sha256')
+        canonical_devices.append(target)
 
     try:
         with upgrade_coordinator_lock():
@@ -9887,7 +9982,7 @@ def action_base_deploy_start():
     except Exception:
         error_json("Invalid JSON data")
     try:
-        requested_devices, files, disable_ztp = prepare_base_config_deploy(data)
+        requested_devices, files, disable_ztp = prepare_base_config_deploy(data, queued=True)
     except ValueError as exc:
         error_json(str(exc))
     job = start_deploy_job(
@@ -9909,7 +10004,7 @@ def action_config_deploy_start():
         data = json.loads(POST_DATA)
     except Exception:
         error_json("Invalid JSON data")
-    canonical_devices, config_snapshots, err = prepare_generated_config_deploy(data)
+    canonical_devices, config_snapshots, err = prepare_generated_config_deploy(data, queued=True)
     if err is not None:
         result_json(err)
     job = start_deploy_job(
@@ -10139,11 +10234,9 @@ def action_rebuild_devices_yaml():
                      'revision': initial_revision})
     devices_file = os.path.join(NFA_DIR, 'devices.yaml')
     
-    # This legacy endpoint takes the active/planned flag from its caller.
+    # Use the same missing-MAC policy as Discover's inventory export.
     try:
-        content, active_count, planned_count = render_inventory_devices_yaml(
-            bindings, plan_missing_mac=False
-        )
+        content, active_count, planned_count = render_inventory_devices_yaml(bindings)
     except Exception as exc:
         error_json(f"Failed to render devices.yaml: {exc}")
 
@@ -10384,11 +10477,7 @@ def action_load_ztp_tab():
 
     # ZTP script
     try:
-        if os.path.exists(ZTP_SCRIPT_FILE):
-            with open(ZTP_SCRIPT_FILE, 'r') as f:
-                result['ztp_script'] = {"success": True, "content": f.read(), "file": ZTP_SCRIPT_FILE}
-        else:
-            result['ztp_script'] = {"success": True, "content": "", "file": ZTP_SCRIPT_FILE}
+        result['ztp_script'] = ztp_script_snapshot()
     except Exception as e:
         result['ztp_script'] = {"success": False, "error": str(e)}
 

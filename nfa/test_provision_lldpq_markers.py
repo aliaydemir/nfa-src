@@ -53,6 +53,7 @@ class LldpqMarkerTests(ApiFixture):
         start = probe.index('; ', probe.index('NFA_BASE_HASH')) + 2
         checks = probe[start:probe.index("printf 'NFA_HOSTNAME")]
         checks = checks.replace('/etc/lldpq-', f'{self.switch_etc}/lldpq-')
+        checks = checks.replace('sudo ztp -s', 'echo State ' + getattr(self, 'live_ztp', 'disabled'))
         return self.real_run(['bash', '-c', checks], capture_output=True,
                              text=True, check=True).stdout
 
@@ -109,6 +110,29 @@ class LldpqMarkerTests(ApiFixture):
         self.assertTrue(entry['ztp_disabled'])
         self.api['_deploy_to_device'].assert_called_once()
         self.assertEqual(self.ztp_disable_commands(), [])
+
+    def test_empty_ztp_note_or_unverified_live_state_is_not_success(self):
+        note = self.switch_etc / 'nfa-ztp-disabled'
+        for content, live in [('', 'disabled'), ('disabled\n', 'unknown')]:
+            note.write_text(content)
+            self.live_ztp = live
+            result = self.scan()
+            self.assertFalse(result['ztp_disabled'])
+            self.assertEqual(result['post_provision_actions']['ztp_disable'], 'blocked')
+        self.assertEqual(self.ztp_disable_commands(), [])
+        self.live_ztp = 'enabled'
+        self.assertEqual(self.scan()['post_provision_actions']['ztp_disable'], 'success')
+        self.assertEqual(len(self.ztp_disable_commands()), 1)
+
+    def test_bad_manifest_or_partial_source_prevents_automatic_rollout(self):
+        note = self.switch_etc / 'nfa-base-config.sha256'
+        note.touch()
+        self.assertEqual(self.scan()['post_provision_actions']['base_config'], 'blocked')
+        note.unlink()
+        self.api['FILE_DEPLOY_MAP']['missing'] = ('unused',)
+        self.assertEqual(self.scan()['post_provision_actions']['base_config'], 'blocked')
+        self.api['_deploy_to_device'].assert_not_called()
+        self.assertFalse(self.ztp_disable_commands())
 
     def test_nfa_markers_are_still_recognised(self):
         (self.switch_etc / 'nfa-base-deployed').write_text('')

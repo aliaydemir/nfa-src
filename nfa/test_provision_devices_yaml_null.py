@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import hashlib
 import fcntl
 import importlib.machinery
 import importlib.util
@@ -136,6 +137,7 @@ class DevicesYamlFixture(unittest.TestCase):
             "os": os, "re": re, "io": io, "json": json, "time": time,
             "fcntl": fcntl, "shutil": shutil, "ipaddress": ipaddress,
             "NFA_DIR": str(self.root),
+            "selection_identities": lambda: {},
             "INVENTORY_LOCK_FILE": str(self.root / ".inventory.lock"),
             "POST_DATA": "",
             "result_json": lambda payload: (_ for _ in ()).throw(Emitted(payload)),
@@ -165,6 +167,14 @@ class DevicesYamlFixture(unittest.TestCase):
 
 class RendererTests(DevicesYamlFixture):
     """Zero active entries must still render a parseable devices map."""
+
+    def test_device_list_groups_mapping_and_inline_roles_together(self):
+        self.devices_file.write_text(
+            'devices:\n  192.0.2.1: {hostname: leaf-a, role: Leaf.Pod1}\n'
+            '  192.0.2.2: leaf-b @Leaf.Pod1\n  192.0.2.3: {hostname: leaf-c, role: false}\n')
+        groups = self.call('action_list_devices')['groups']
+        self.assertEqual(list(groups), ['leaf.pod1', 'ungrouped'])
+        self.assertEqual([d['hostname'] for d in groups['leaf.pod1']], ['leaf-a', 'leaf-b'])
 
     def test_all_planned_render_parses_to_an_empty_devices_map(self):
         content, active_count, planned_count = self.api[
@@ -575,6 +585,7 @@ class ZtpImageNameBindingTests(unittest.TestCase):
                          'publish_provision_root_link', 'ztp_image_listing'):
             exec(compile(extract_source(function), 'provision-api.sh', 'exec'), self.api)
         self.api.update(json=json, upgrade_coordinator_lock=nullcontext,
+                        hashlib=hashlib, ztp_script_snapshot=lambda: {'revision': 'v1'},
                         validate_ztp_script_content=lambda text: text,
                         hash_ztp_password_lines=lambda text: text,
                         reconcile_provision_root_links=lambda images: False,
@@ -587,7 +598,7 @@ class ZtpImageNameBindingTests(unittest.TestCase):
         self.ztp_script.write_text(initial)
 
         def save(name):
-            self.api['POST_DATA'] = json.dumps({'content': initial, 'image_name': name})
+            self.api['POST_DATA'] = json.dumps({'content': initial, 'image_name': name, 'revision': 'v1'})
             with self.assertRaises(SystemExit) as response:
                 self.api['action_save_ztp_script']()
             return response.exception.code

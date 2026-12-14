@@ -343,6 +343,7 @@ class ProvisionDeviceListTests(ProvisionFixture):
                 for ip, (hostname, role) in self.canonical.items()}
 
     def emitted(self, name):
+        self.api['selection_identities'] = lambda: {}
         self.api["error_json"] = lambda message: (_ for _ in ()).throw(
             Emitted({"success": False, "error": message}))
         self.load(name)

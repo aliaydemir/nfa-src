@@ -236,6 +236,28 @@ test('hiding endpoints preserves inferred rail levels and upstream faults', () =
     }
 });
 
+test('a dense plane without GPUs keeps the shared core above both rails', () => {
+    const g = graph();
+    const core = g.add('ew-p1-core-1', 1);
+    const spines = [1, 2].map(id => g.add('ew-p1-spine-' + id, 1));
+    spines.forEach((s, i) => g.link(s, core, i === 0 ? 'yes' : 'no'));
+    for (const id of [1, 2]) {
+        const leaf = g.add('ew-p1-leaf-' + id, 1);
+        for (const spine of spines) g.link(leaf, spine);
+    }
+    const { model, facets } = g.draw();
+    for (const inferLayers of [true, false]) {
+        const lay = V.layout({ ...model, inferLayers });
+        for (const id of ['1', '2']) {
+            const view = T.view(lay, facets, 'planes', id, true);
+            const tier = name => view.nodes[view.at.get(name)].tier;
+            assert.deepEqual(names(view), [core, 'ew-p1-leaf-' + id, ...spines]);
+            assert.ok(tier(core) < tier(spines[0]) && tier(spines[0]) < tier('ew-p1-leaf-' + id));
+            assert.deepEqual(V.stops(model, view).map(stop => stop.state), ['missing']);
+        }
+    }
+});
+
 test('a split fabric keeps endpoints and faults in the right pod', () => {
     const g = graph();
     for (const [site, tier] of [['sea', 1], ['ist', 11]]) {

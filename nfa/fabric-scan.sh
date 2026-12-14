@@ -521,6 +521,13 @@ for line, members in route_blocks(sections.get('ROUTES', [])):
         'protocol': protocol,
         'metric': metric
     }
+    # A single typed nexthop can also be repeated inline. Combine link
+    # state only for the same gateway and port (including scoped addresses).
+    if nhid and nexthop and not members:
+        down = down or any(
+            nexthop_table.get(key) == (nexthop, interface, True)
+            for key in groups.get(nhid, [nhid])
+        )
     if not reject and down:
         reject = 'unreachable'
     if not reject and (members or (nhid and not nexthop)):

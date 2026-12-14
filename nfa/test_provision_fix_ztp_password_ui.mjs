@@ -59,7 +59,7 @@ function harness(content) {
     context.showToast = (message, kind) => events.push({ message, kind });
     context.showConfirmModal = (title, message, callback) => confirmations.push({ title, message, callback });
     context.apiCall = async (action, payload) => { requests.push({ action, payload }); return reply; };
-    vm.runInContext('ztpLoaded = true;', context);
+    vm.runInContext('ztpLoaded = true; ztpRevision = "original";', context);
     // What loadZTPScript does once the script arrived.
     element('ztpEditor').value = content;
     context.parseQuickSettings(content);
@@ -67,7 +67,7 @@ function harness(content) {
         context, element, events, requests, confirmations,
         editor: () => element('ztpEditor').value,
         type(password) { element('ztpPassword').value = password; },
-        replyWith(value) { reply = value; },
+        replyWith(value) { reply = {revision:'saved', ...value}; },
     };
 }
 
@@ -196,7 +196,7 @@ test('after a save the editor shows the stored script and the field is cleared',
     h.element('ztpEditor').value = submitted;
     h.replyWith({ success: true, message: 'ZTP script saved', content: stored });
     assert.equal(await h.context.saveZTPScript(), true);
-    assert.deepEqual(JSON.parse(JSON.stringify(h.requests)), [{ action: 'save-ztp-script', payload: { content: submitted } }]);
+    assert.deepEqual(JSON.parse(JSON.stringify(h.requests)), [{ action: 'save-ztp-script', payload: { content: submitted, revision: 'original' } }]);
     assert.equal(h.editor(), stored);
     assert.ok(!h.editor().includes('Typed1'));
     assert.equal(h.element('ztpPassword').value, '');
@@ -280,6 +280,44 @@ test('the stored-line pattern accepts both forms and nothing else', () => {
     assert.ok(!pattern.test("    echo 'root:Plain1' | chpasswd"));
     assert.ok(!pattern.test("    # echo 'cumulus:Plain1' | chpasswd"));
     assert.ok(!pattern.test("    echo 'cumulus:Plain1' | chpasswd -c SHA512"));
+});
+
+test('a failed reload preserves the site script and blocks apply and save', async () => {
+    const script = savedScript(HASHED_LINE) + '\n# SITE\n';
+    for (const failure of [{success:false}, {success:true,ztp_script:{success:false}}]) {
+        const h = harness(script);
+        h.replyWith(failure);
+        await h.context.loadZTPScript();
+        assert.equal(h.context.applyQuickSettings(), false);
+        assert.equal(await h.context.saveZTPScript(), false);
+        assert.equal(h.editor(), script);
+        assert.equal(h.requests.some(r => r.action === 'save-ztp-script'), false);
+    }
+});
+
+test('slow save retains newer edits but advances the revision for the next save', async () => {
+    const script = savedScript(HASHED_LINE);
+    const h = harness(script);
+    h.replyWith({success:true, content:script, revision:'updated'});
+    const pending = h.context.saveZTPScript();
+    h.element('ztpEditor').value += '\n# NEWER';
+    assert.equal(await pending, true);
+    assert.match(h.editor(), /NEWER$/);
+    await h.context.saveZTPScript();
+    assert.equal(h.requests.at(-1).payload.revision, 'updated');
+    assert.match(h.requests.at(-1).payload.content, /NEWER$/);
+});
+
+test('a late local edit cannot silently revert a server-side image selection', async () => {
+    const script = savedScript(HASHED_LINE);
+    const h = harness(script);
+    h.replyWith({success:true, content:script + '\n# changed image', revision:'updated'});
+    const pending = h.context.saveZTPScript('cumulus-linux-5.16.0-site.bin');
+    h.element('ztpEditor').value += '\n# NEWER';
+    await pending;
+    assert.match(h.editor(), /NEWER$/);
+    assert.equal(await h.context.saveZTPScript(), false);
+    assert.equal(h.requests.length, 1);
 });
 
 test('Use for ZTP selects the exact image even when both candidates have the same release', async () => {

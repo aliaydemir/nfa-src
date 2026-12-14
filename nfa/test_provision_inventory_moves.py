@@ -99,6 +99,16 @@ class InventoryMoveTests(ApiFixture):
         self.assertFalse(response['success'])
         self.assertEqual(self.devices_file.read_bytes(), before)
 
+    def test_moving_a_binding_to_planned_retires_only_its_original_device(self):
+        self.original(2)
+        self.write_inventory([self.binding(1, '10.0.0.1'), self.binding(2, '10.0.0.2')])
+        renamed = dict(self.binding(1, '10.0.0.3', 'renamed'), renamed_from='leaf1', mac='-')
+        devices = self.assert_saved([renamed, self.binding(2, '10.0.0.2')])
+        self.assertEqual(list(devices), ['10.0.0.2'])
+        self.assertEqual(devices['10.0.0.2']['username'], 'admin2')
+        self.assertNotIn('10.0.0.1', self.hosts.read_text())
+        self.assertNotIn('10.0.0.3', self.hosts.read_text())
+
     def test_same_ip_hostname_change_keeps_overrides_and_removes_old_role(self):
         self.original(1)
         binding = dict(self.binding(1, '10.0.0.1', 'leaf-renamed'), role='')

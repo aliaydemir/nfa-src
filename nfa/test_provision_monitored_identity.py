@@ -37,6 +37,7 @@ FUNCTIONS = (
     "_devices_yaml_targets",
     "_monitored_device_macs",
     "supplement_with_monitored_devices",
+    "dhcp_hosts_bindings_unlocked",
     "_load_canonical_inventory_bindings_unlocked",
     "canonicalize_inventory_target",
 )
@@ -228,6 +229,11 @@ class MonitoredIdentityTest(unittest.TestCase):
         self.assertEqual([b["hostname"] for b in self.load()], ["OOB-LF-10"])
 
     # ---------- unchanged for every existing caller ----------
+    def test_explicitly_empty_inventory_does_not_authorize_stale_dhcp_records(self):
+        self.write_inventory([])
+        self.api['parse_dhcp_hosts'] = lambda _: self.fail('unexpected DHCP fallback')
+        self.assertEqual(self.load(include_monitored=False), [])
+
     def test_discovery_path_sees_the_unsupplemented_inventory(self):
         self.assertEqual(self.load(include_monitored=False), [])
 

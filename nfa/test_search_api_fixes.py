@@ -292,6 +292,17 @@ class SearchApiFixesTests(unittest.TestCase):
         self.assertEqual(routes["10.0.0.0/24"]["ecmp"], 2)
         self.assertEqual(routes["10.0.1.0/24"]["ecmp"], 1)
 
+    def test_installed_kernel_reject_precedes_less_specific_forwarding_route(self):
+        subnet = "VRF red:\nB>* 10.1.2.0/24 [20/0] via 10.0.0.2, swp2, weight 1, 00:01:01\n"
+        for kind in ("unreachable", "blackhole", "prohibit"):
+            with self.subTest(kind=kind):
+                row = f"K>* 10.1.2.10/32 [0/10] {kind}, 00:01:01\n"
+                best = self._run_route_parser(subnet + row, "10.1.2.10")["best_matches"]["red"]
+                self.assertEqual((best["prefix"], best["nexthop"]), ("10.1.2.10/32", kind))
+        inactive = "B   10.1.2.10/32 [20/0] via 10.0.0.4 inactive, weight 1, 00:01:01\n"
+        best = self._run_route_parser(subnet + inactive, "10.1.2.10")["best_matches"]["red"]
+        self.assertEqual(best["prefix"], "10.1.2.0/24")
+
     def test_route_parser_keeps_sharp_and_unknown_codes(self):
         payload = (
             "VRF default:\n"

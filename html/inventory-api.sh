@@ -900,8 +900,7 @@ def action_validate():
     if kind == 'p2p':
         # Judge the sub-port names generate-topology will write.
         port_warnings = []
-        live_ports = _live_ports(data, port_warnings)
-        device_aliases, port_aliases = _reverse_display_aliases(data, live_ports=live_ports)
+        device_aliases, port_aliases, live_ports = _design_inputs(data, port_warnings)
         report = ai_generate.validate_p2p(
             data, live_ports=live_ports, device_aliases=device_aliases, port_aliases=port_aliases)
         for message in port_warnings:
@@ -920,7 +919,7 @@ def validate_ipam(data):
         host = str(record.get('hostname') or record.get('device') or '').strip()
         if not host:
             continue
-        key = host.casefold().rstrip('.')
+        key = ai_generate._host_key(host)
         mgmt_ip = str(record.get('mgmt_ip') or '').strip()
         if not mgmt_ip:
             issues.append({'severity': 'warning', 'kind': 'missing-mgmt-ip',
@@ -932,18 +931,24 @@ def validate_ipam(data):
             issues.append({'severity': 'error', 'kind': 'invalid-mgmt-ip',
                            'message': '%s has an invalid mgmt_ip: %s' % (host, mgmt_ip)})
             continue
+        role = ai_generate._switch_role(record.get('role'), host)
         if key in seen:
-            if seen[key] != address_key:
+            previous_ip, previous_role = seen[key]
+            if previous_ip != address_key:
                 issues.append({'severity': 'error', 'kind': 'conflicting-mgmt-ip',
                                'message': 'Conflicting management addresses for %s: %s and %s'
-                               % (host, seen[key], address_key)})
+                               % (host, previous_ip, address_key)})
+            elif previous_role != role:
+                issues.append({'severity': 'error', 'kind': 'conflicting-role',
+                               'message': 'Conflicting roles for %s: %s and %s'
+                               % (host, previous_role, role)})
             else:
                 issues.append({'severity': 'warning', 'kind': 'duplicate-record',
                                'message': 'duplicate fabric record for %s' % host})
         else:
-            seen[key] = address_key
+            seen[key] = address_key, role
         owner = ip_owner.get(address_key)
-        if owner and owner.casefold().rstrip('.') != key:
+        if owner and ai_generate._host_key(owner) != key:
             issues.append({'severity': 'error', 'kind': 'duplicate-mgmt-ip',
                            'message': 'mgmt_ip %s is assigned to both %s and %s' % (mgmt_ip, owner, host)})
         else:
@@ -972,15 +977,15 @@ def _apply_request():
     return payload if isinstance(payload, dict) else {}
 
 
-def _reverse_display_aliases(design=None, *, live_ports=None, include_ports=True):
-    """{lower(designLabel): liveName} maps from display-aliases.json (both
-    namespaces), so generated files carry the names LLDP actually reports.
-    Missing/empty alias file means no translation."""
+def _design_inputs(design, warnings=None, *, include_ports=True):
+    """Resolve device labels first, then live identity and interface aliases
+    with the same snapshot of display-aliases.json.
+    Only a missing file or an empty map means no translation."""
+    from setup_safety import load_aliases, SetupSafetyError
     try:
-        with open(os.path.join(WEB_ROOT, 'display-aliases.json'), 'r') as fh:
-            data = json.load(fh) or {}
-    except (OSError, ValueError):
-        return {}, {}
+        data, _ = load_aliases(os.path.join(WEB_ROOT, 'display-aliases.json'))
+    except (OSError, SetupSafetyError) as exc:
+        fail(f'Could not read display-aliases.json. Correct it before generating topology. {exc}')
 
     used_devices = {str(row.get(side + '_name') or '').strip().lower()
                     for row in ai_p2p._records_of(design) for side in ('source', 'dest')}
@@ -1018,10 +1023,13 @@ def _reverse_display_aliases(design=None, *, live_ports=None, include_ports=True
         return out
 
     device_aliases = reverse(data.get('devices'), devices=True)
-    return device_aliases, reverse(data.get('interfaces')) if include_ports else {}
+    if not include_ports:
+        return device_aliases, {}, None
+    live_ports = _live_ports(used_devices, device_aliases, warnings)
+    return device_aliases, reverse(data.get('interfaces')), live_ports
 
 
-def _live_ports(design, warnings=None):
+def _live_ports(used_devices, device_aliases, warnings):
     """Keep distinct managed hosts separate even before the first LLDP run.
 
     Only the LLDP sidecar supplies interfaces. Independent owners of a short
@@ -1030,8 +1038,7 @@ def _live_ports(design, warnings=None):
     """
     ports = ai_p2p.load_live_ports(
         os.path.join(NFA_DIR, 'lldp-results', 'lldp_neighbors.json'), warnings=warnings) or {}
-    names = {str(row.get(side + '_name') or '').strip().lower()
-             for row in ai_p2p._records_of(design) for side in ('source', 'dest')}
+    names = {device_aliases.get(name, name).lower() for name in used_devices}
     if not any('.' in name and name.split('.', 1)[0] in names for name in names):
         return ports or None
 
@@ -1102,8 +1109,7 @@ def action_generate_topology():
     include_mgmt = QS_MGMT in ('1', 'true', 'yes', 'on')
     data, version = _load_active('p2p')
     port_warnings = []
-    live_ports = _live_ports(data, port_warnings)
-    device_aliases, port_aliases = _reverse_display_aliases(data, live_ports=live_ports)
+    device_aliases, port_aliases, live_ports = _design_inputs(data, port_warnings)
     # The IPAM fabric sheet is the authoritative switch list for the sw-to-sw
     # scope (storage appliances may name their NICs swp-style and would fool
     # the port-form fallback heuristic). Optional: absent IPAM design degrades
@@ -1193,7 +1199,7 @@ def action_generate_topology_config():
     p2p_data = p2p_wrapper.get('data') if p2p_wrapper else None
     # The patterns are for the names generate-topology writes: the live ones.
     content = ai_generate.ipam_to_topology_config_yaml(
-        data, p2p=p2p_data, device_aliases=_reverse_display_aliases(p2p_data, include_ports=False)[0])
+        data, p2p=p2p_data, device_aliases=_design_inputs(p2p_data, include_ports=False)[0])
     _, revision = read_generation_base(TOPOLOGY_CONFIG_FILE)
     args = ['save-topology-config', '--managed-root', WEB_ROOT, '--managed-root', NFA_DIR]
     finish_generation(TOPOLOGY_CONFIG_FILE, content, revision, args, source_version=version)

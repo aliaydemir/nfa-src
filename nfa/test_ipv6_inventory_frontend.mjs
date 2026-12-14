@@ -172,6 +172,64 @@ test('IPv6 modal edits preserve metadata and reject an equivalent address assign
     assert.match(h.events.at(-1).message, /Duplicate/);
 });
 
+test('editing a disabled binding requires explicit reactivation on both address families', () => {
+    for (const ip of ['192.0.2.1', '2001:db8::1']) {
+        const h = harness([{hostname: 'a', ip, role: 'leaf', mac: 'aa:bb:cc:dd:ee:01', commented: true}]);
+        h.context.editBinding('a');
+        h.edit({ Role: 'spine' });
+        assert.equal(h.state()[0].commented, true);
+        h.context.editBinding('a');
+        h.element('modalReactivate').checked = true;
+        h.context.saveBinding();
+        assert.equal(h.state()[0].commented, false);
+    }
+});
+
+test('Refresh confirms discard and clears pending deletions only on a successful reload', async () => {
+    const saved = [{hostname: 'a', ip: '192.0.2.1', role: 'leaf', mac: '-'}];
+    const h = harness(saved);
+    h.context.deleteBinding('a');
+    await h.confirmations.pop().callback();
+    for (const success of [false, true]) {
+        h.context.apiCall = async () => ({success, bindings: saved, revision: 'new'});
+        await h.context.loadBindings();
+        assert.equal(h.state().length, 0);
+        await h.confirmations.pop().callback();
+        assert.equal(h.run('bindingsModified'), !success);
+        assert.equal(h.run('pendingRemovals.length'), success ? 0 : 1);
+        assert.equal(h.state().length, success ? 1 : 0);
+    }
+});
+
+test('Save refreshes planned state before Rebuild without requiring a manual reload', async () => {
+    const h = harness();
+    h.edit({Hostname: 'leaf', IP: '192.0.2.1', MAC: '-'});
+    for (const [mac, status] of [['-', 'planned'], ['aa:bb:cc:dd:ee:01', 'active']]) {
+        h.edit({Hostname: 'leaf', OrigHostname: 'leaf', IP: '192.0.2.1', MAC: mac});
+        await h.context.saveBindings();
+        await h.context.rebuildDevicesYaml();
+        await h.confirmations.pop().callback();
+        assert.equal(h.requests.at(-1).payload.bindings[0].inv_status, status);
+    }
+});
+
+test('CSV conflicts identify both original line numbers and leave inventory untouched', () => {
+    const first = 'leaf-01,aa:bb:cc:dd:ee:01,192.0.2.1,SN11,leaf,false';
+    for (const other of [first.replace('.1,', '.99,'), first.replace('false', 'true')]) {
+        for (const rows of [[first, other], [other, first]]) {
+            const h = harness();
+            h.import('# import\nHostname,MAC,IP,Serial,Role,DHCP\n' + rows.join('\n\n'));
+            assert.match(h.element('bulkImportPreview').innerHTML, /Lines 3 and 5.*conflicting/);
+            assert.deepEqual(h.state(), []);
+            assert.equal(h.run('bindingsModified'), false);
+        }
+    }
+    const h = harness();
+    h.import([first, first].join('\n'));
+    assert.equal(h.state().length, 1);
+    assert.equal(h.state()[0].dhcp, false);
+});
+
 test('Rebuild never persists an unsaved deletion, even after the confirmation opens', async () => {
     const h = harness([{hostname: 'leaf', ip: '192.0.2.1', mac: '-', role: 'leaf'}]);
     await h.context.rebuildDevicesYaml();
@@ -270,6 +328,42 @@ test('discovery export retains the saved management address for a dual-stack ide
     assert.equal(h.state()[1].ip, '2001:db8::2');
     assert.equal(h.state()[1].dhcp, false);
     assert.equal(h.requests[0].payload.restart_dhcp, false);
+});
+
+test('export rejects different hardware even at the same management address', async () => {
+    for (const hostname of ['leaf', 'other']) {
+        const h = harness([{ hostname: 'leaf', ip: '192.0.2.1', mac: 'aa:bb:cc:dd:ee:01', serial: 'SN1' }]);
+        h.setDiscovered([{ hostname, ip: '192.0.2.1', device_type: 'provisioned',
+            discovered_mac: 'aa:bb:cc:dd:ee:02', serial: 'SN2' }]);
+        await h.context.exportDiscoveredToDevicesYaml();
+        assert.equal(h.requests.length, 0);
+        assert.equal(h.confirmations.length, 0);
+        assert.match(h.events.at(-1).message, /conflicting MAC or serial identities/);
+    }
+});
+
+test('a late Discover export preserves a pending deletion and adds only new discoveries', async () => {
+    const h = harness([{ hostname: 'leaf', ip: '192.0.2.1', mac: '-', role: 'leaf' }]);
+    h.setDiscovered([{ hostname: 'new', ip: '2001:db8::1', device_type: 'provisioned' }]);
+    let finish;
+    const calls = [];
+    h.context.apiCall = async (action, data) => {
+        calls.push(data);
+        if (calls.length === 1) return new Promise(resolve => { finish = resolve; });
+        return {success: true, dhcp_changed: false};
+    };
+    await h.context.exportDiscoveredToDevicesYaml();
+    const exporting = h.confirmations.pop().callback();
+    h.context.deleteBinding('leaf');
+    await h.confirmations.pop().callback();
+    finish({success: true, revision: 'exported'});
+    await exporting;
+    assert.equal(h.run('bindingsModified'), true);
+    assert.deepEqual(h.state().map(d => d.hostname), ['new']);
+    await h.context.saveBindings();
+    assert.equal(calls[1].revision, 'exported');
+    assert.deepEqual([...calls[1].remove_devices], ['leaf']);
+    assert.deepEqual(Array.from(calls[1].bindings, row => row.hostname), ['new']);
 });
 
 test('discovery export reports conflicting factory hostnames instead of discarding a physical device', async () => {
@@ -423,6 +517,16 @@ test('ZTP badges follow the newest scan even after a partial sync', async () => 
     await sync;
     assert.match(list(), /updated/);
     assert.match(h.events.at(-1).message, /duplicate/);
+});
+
+test('candidate refresh keeps only the same inventory identity', () => {
+    const h = harness();
+    const before = {ip:'192.0.2.10', hostname:'leaf-v4', expected_mac:'02:00:00:00:00:01', expected_serial:'SN01'};
+    for (const change of [{}, {hostname:'spine-new'}, {expected_mac:'02:00:00:00:00:99'}, {expected_serial:'SN02'}]) {
+        const selected = new Set([before.ip]);
+        h.context.retainDeploySelections(selected, [before], [{...before, ...change}]);
+        assert.equal(selected.has(before.ip), !Object.keys(change).length);
+    }
 });
 
 test('reachable IPv6 devices can be selected for explicit Upgrade and Base Config', () => {

@@ -43,6 +43,7 @@ import ai_ipam  # noqa: E402
 # ---------------------------------------------------------------------------
 
 _WS_RE = re.compile(r"[\s\x00-\x1f\x7f]")
+_SWP_CAGE = re.compile(r"swp(\d+)(s\d+)?")
 
 
 def _clean(value):
@@ -250,6 +251,7 @@ def p2p_to_topology_dot(connections, graph_name="FABRIC", device_aliases=None,
 
     grouped = {}
     used_endpoints = {}
+    cage_modes = {}
     seen_edges = set()
     # Group-fitted breakout resolution for three-part 'X/Y/Z' ports (needs the
     # whole design for context); _os_port stays as the per-port fallback.
@@ -300,6 +302,16 @@ def p2p_to_topology_dot(connections, graph_name="FABRIC", device_aliases=None,
                                  % (":".join(endpoint), ":".join(used_endpoints[endpoint]),
                                     ":".join(peer)))
             used_endpoints[endpoint] = peer
+            # Only cables surviving the requested scope count. Two child
+            # lanes are valid together, but a whole port conflicts with either.
+            device, port = endpoint
+            match = _SWP_CAGE.fullmatch(port)
+            if match:
+                cage = (device, int(match.group(1)))
+                split = bool(match.group(2))
+                if cage_modes.setdefault(cage, split) != split:
+                    raise ValueError("%s port swp%d is cabled both whole and as breakout. "
+                                     "Correct the P2P design before generating topology." % cage)
         seen_edges.add(edge_key)
         grouped.setdefault(ctype, []).append((a_dev, a_port, b_dev, b_port))
 
@@ -533,7 +545,7 @@ def validate_p2p(connections, live_ports=None, device_aliases=None, port_aliases
                 port_owner.setdefault(key, (sheet, row))
             # port(OS)/breakout mismatch bookkeeping: a whole swpN and any
             # swpNsM child cabled on the same device is a design inconsistency.
-            m = re.match(r"^swp(\d+)(s\d+)?$", os_port)
+            m = _SWP_CAGE.fullmatch(os_port)
             if m:
                 if m.group(2) and ai_p2p.resolved_os_port(resolved, dev, raw_port):
                     seen = reported.get((dev_key, "swp" + m.group(1)))
@@ -637,7 +649,7 @@ def _switch_role(role, hostname):
     if canon is None:
         return None
     verbatim = re.sub(r"\s+", "_", str(role or "").strip())
-    verbatim = re.sub(r"[^A-Za-z0-9_-]", "", verbatim)
+    verbatim = re.sub(r"[^A-Za-z0-9_.-]", "", verbatim)
     # Lowercased so role sorting and devices.yaml diffs stay case-stable
     # (design 'Spine' must equal canon 'spine').
     return verbatim.lower() or canon
@@ -662,6 +674,11 @@ def _map_switch_role(role, hostname):
     if _NONSWITCH_RE.search(role_text) or _NONSWITCH_RE.search(host_text):
         return None
     return None
+
+
+def _host_key(name):
+    """Same identity as the collector's hostname uniqueness check."""
+    return str(name or "").strip().rstrip(".").casefold()
 
 
 def _parse_existing_devices(text):
@@ -695,7 +712,12 @@ def _parse_existing_devices(text):
             host, role = _split_host_role(value)
         else:
             raise ValueError(f'Invalid devices.yaml entry for {address}')
-        devices.append({'ip': str(ipaddress.ip_address(str(address))), 'key': address,
+        # Existing inventories can use SSH aliases or DNS names. Only literal
+        # addresses need canonicalization for the diff. This index neither
+        # connects to nor resolves management destinations.
+        original = str(address).strip()
+        address_text = str(ipaddress.ip_address(original)) if _is_ip(original) else original
+        devices.append({'ip': address_text, 'key': address,
                         'hostname': host, 'role': role, 'value': value})
     return config, devices
 
@@ -762,7 +784,7 @@ def ansible_inventory_roles(text):
     [group:vars] list no host. A host that two groups list has no one role
     and is left out, as are the hosts of [all] and [ungrouped], those before
     the first section, and a group whose name is no role (letters, digits,
-    '_' and '-').
+    '_', '.' and '-').
     """
     listed = {}
     group = None
@@ -774,7 +796,7 @@ def ansible_inventory_roles(text):
             header = re.match(r"^\[([^\]:]+)(?::(\w+))?\]", line)
             group = None
             if header and not header.group(2) and header.group(1) not in ("all", "ungrouped") \
-                    and re.fullmatch(r"[A-Za-z0-9_-]+", header.group(1)):
+                    and re.fullmatch(r"[A-Za-z0-9_.-]+", header.group(1)):
                 group = header.group(1)
             continue
         if group is None:
@@ -789,7 +811,7 @@ def ansible_inventory_roles(text):
             continue
         name = re.sub(r":\d+$", "", words[0])
         for host in _host_range(name) or ():
-            for key in ai_p2p._device_keys(host):
+            for key in ai_p2p._device_keys(_host_key(host)):
                 if key:
                     listed.setdefault(key, set()).add(group)
     return dict((key, next(iter(groups))) for key, groups in listed.items() if len(groups) == 1)
@@ -833,13 +855,19 @@ def ipam_to_devices_yaml(ipam, existing_yaml=None, roles=None):
     from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
     config, existing_devices = _parse_existing_devices(existing_yaml)
-    existing_by_name = {d['hostname'].casefold(): d for d in existing_devices}
+    existing_by_name = {}
+    for existing in existing_devices:
+        key = _host_key(existing['hostname'])
+        if key and key in existing_by_name:
+            raise ValueError(f'Duplicate devices.yaml hostname {existing["hostname"]}')
+        existing_by_name[key] = existing
     existing_comments = getattr(config.get('devices'), 'ca', None)
 
     entries = []      # {ip, hostname, role}
     skipped = []
     seen_hosts = {}
     from_inventory, renamed = 0, []
+    role_sources = {}
     # The switches of the design a name can mean: leaf-01 is the short name
     # of leaf-01.east and of leaf-01.west. The short names the inventory has
     # from full names of its own.
@@ -849,9 +877,9 @@ def ipam_to_devices_yaml(ipam, existing_yaml=None, roles=None):
         if not hostname or _switch_role(record.get("role"), hostname) is None:
             continue
         for name in (hostname, record.get("device")):
-            for key in ai_p2p._device_keys(name):
+            for key in ai_p2p._device_keys(_host_key(name)):
                 if key:
-                    named.setdefault(key, set()).add(hostname.casefold())
+                    named.setdefault(key, set()).add(_host_key(hostname))
     shortened = set(name.split(".", 1)[0] for name in roles or () if "." in name)
     for record in (ipam.get("fabric") if isinstance(ipam, dict) else []) or []:
         hostname = str(record.get("hostname") or record.get("device") or "").strip()
@@ -866,28 +894,39 @@ def ipam_to_devices_yaml(ipam, existing_yaml=None, roles=None):
             skipped.append(hostname)
             continue
         mgmt_ip = str(ipaddress.ip_address(mgmt_ip))
-        key = hostname.casefold().rstrip(".")
-        if key in seen_hosts:
-            if seen_hosts[key] != mgmt_ip:
-                raise ValueError(f'Conflicting management addresses for {hostname}: '
-                                 f'{seen_hosts[key]} and {mgmt_ip}')
-            continue
-        seen_hosts[key] = mgmt_ip
+        key = _host_key(hostname)
         # Whether a device is a switch is the design's call; what the role
         # is called is the inventory's, where it lists the device.
         # A Device label is an alias only when it names this switch alone.
         # The actual hostname always takes precedence over that label.
-        names = [hostname.lower()]
-        label = str(record.get("device") or "").strip().lower()
+        names = [key]
+        label = _host_key(record.get("device"))
         if label and label != names[0] and len(named.get(label, ())) == 1:
             names.append(label)
         group = _inventory_group(names, roles, shortened, named) if roles else None
+        effective = (group or role).lower()
+        if key in seen_hosts:
+            old_ip, old_role = seen_hosts[key]
+            if old_ip != mgmt_ip:
+                raise ValueError(f'Conflicting management addresses for {hostname}: '
+                                 f'{old_ip} and {mgmt_ip}')
+            if old_role != effective:
+                raise ValueError(f'Conflicting roles for {hostname}: {old_role} and {effective}')
+        # A punctuation-stripped IPAM label must not silently merge two
+        # different rollout groups. Case alone has no meaning in a role.
+        source = group or str(record.get("role") or "").strip() or role
+        previous = role_sources.setdefault((group or role).casefold(), source)
+        if source.casefold() != previous.casefold():
+            raise ValueError(f'Conflicting role labels {previous!r} and {source!r} '
+                             f'produce the same role {group or role!r}')
+        if key in seen_hosts:
+            continue
+        seen_hosts[key] = mgmt_ip, effective
         if group:
             from_inventory += 1
-            if group != role:
-                renamed.append({"hostname": hostname, "role": group, "ipam": role})
-            role = group
-        entries.append({"ip": mgmt_ip, "hostname": hostname, "role": role})
+            if effective != role:
+                renamed.append({"hostname": hostname, "role": effective, "ipam": role})
+        entries.append({"ip": mgmt_ip, "hostname": hostname, "role": effective})
 
     entries.sort(key=lambda e: (_ROLE_SORT.get(e["role"], 8), _ip_sort_key(e["ip"])))
 
@@ -898,7 +937,7 @@ def ipam_to_devices_yaml(ipam, existing_yaml=None, roles=None):
             raise ValueError(f'Multiple IPAM switches use management address {address}')
         if ':' in address:
             address = DoubleQuotedScalarString(address)
-        original = existing_by_name.get(hostname.casefold(), {})
+        original = existing_by_name.get(_host_key(hostname), {})
         previous = original.get('value')
         if isinstance(previous, dict) and (previous.keys() - {'hostname', 'role'} or
                                            previous.ca.items):
@@ -941,7 +980,7 @@ def _devices_diff(existing, generated):
         for item in items:
             host = str(item.get("hostname") or "").strip()
             if host:
-                out[host.casefold()] = {
+                out[_host_key(host)] = {
                     "ip": str(item.get("ip") or ""),
                     "hostname": host,
                     "role": str(item.get("role") or "").lstrip("@"),

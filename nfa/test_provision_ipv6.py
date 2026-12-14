@@ -204,6 +204,84 @@ class ManagementInventoryTests(ApiFixture):
         self.assertEqual(list(devices), ['192.0.2.1', '1:2:3:4:5:6:7:8',
                                         '2001:db8::2', '2001:db8::10'])
 
+    def test_bindings_read_failure_never_offers_a_partial_list_or_loses_a_move(self):
+        rows = [binding('192.168.100.11', 'v4', mac='02:00:00:00:00:11', dhcp=True),
+                binding()]
+        self.write_inventory(rows)
+        self.hosts.write_text(self.api['generate_dhcp_hosts'](rows)[0])
+        self.devices.write_text('devices:\n  "2001:db8::10": {hostname: leaf-v6, username: special}\n')
+        files = (self.inventory, self.hosts, self.devices)
+        before = [f.read_bytes() for f in files]
+        for action in ('list', 'save'):
+            failures = []
+
+            def transient(path, mode='r', *args, **kwargs):
+                if Path(path) == self.inventory and mode == 'r' and not failures:
+                    failures.append(action)
+                    raise OSError(5, 'read interrupted')
+                return open(path, mode, *args, **kwargs)
+
+            with self.subTest(action=action), mock.patch.dict(self.api, open=transient):
+                if action == 'list':
+                    with self.assertRaises(Emitted) as response:
+                        self.api['action_list_bindings']()
+                    result = response.exception.payload
+                    self.assertNotIn('bindings', result)
+                else:
+                    moved = binding('2001:db8::11', 'renamed', renamed_from='leaf-v6')
+                    result = self.save_bindings([rows[0], moved], sync_devices=True)
+                self.assertEqual(failures, [action])
+                self.assertFalse(result['success'])
+                self.assertIn('read interrupted', result['error'])
+                self.assertEqual(before, [f.read_bytes() for f in files])
+
+    def test_only_new_inventory_can_inherit_legacy_reservations(self):
+        self.hosts.write_text('host leaf {hardware ethernet 02:00:00:00:00:11; fixed-address 192.0.2.1;}\n')
+        read = self.api['dhcp_hosts_bindings_unlocked']
+        self.assertEqual(len(read()), 1)
+        self.inventory.write_text('{}')
+        self.assertEqual(len(read()), 1)
+        self.write_inventory([])
+        self.assertEqual(read(), [])
+        for invalid in ('{', 'null', '{"bindings": null}', '{"timestamp": 1}', '{"bindings": [null]}'):
+            self.inventory.write_text(invalid)
+            with self.assertRaises(ValueError):
+                read()
+
+    def test_inventory_serial_requires_a_verified_observation_for_the_current_mac(self):
+        cache = self.web_root / 'discovery.json'
+        self.api['DISCOVERY_CACHE_FILE'] = str(cache)
+        mac = '02:00:00:00:00:11'
+        current = binding(mac=mac)
+        self.write_inventory([current])
+        for verified, observed, expected in ((True, mac, 'SN11'), (False, mac, ''),
+                                             (False, mac[:-2] + '77', ''), (True, mac[:-2] + '77', '')):
+            with self.subTest(verified=verified, observed=observed):
+                cache.write_text(json.dumps({'entries': [
+                    dict(ip=current['ip'], serial='SN' + observed[-2:], identity_verified=verified,
+                         discovered_mac=observed, mac_status='match' if verified else 'mismatch')]}))
+                with self.assertRaises(Emitted) as response:
+                    self.api['action_list_bindings']()
+                self.assertEqual(response.exception.payload['bindings'][0]['serial'], expected)
+
+    def test_dhcp_mac_changes_override_stale_status_for_immediate_rebuild(self):
+        for mac, status, active in (('-', 'active', 0), ('02:00:00:00:00:11', 'planned', 1)):
+            row = binding('192.0.2.1', mac=mac, dhcp=True, inv_status=status)
+            rows = self.api['normalize_inventory_bindings']([row])
+            self.assertEqual(rows[0]['inv_status'], 'active' if active else 'planned')
+            self.assertEqual(self.api['render_inventory_devices_yaml'](rows)[1], active)
+
+    def test_static_ipv4_without_a_mac_stays_monitored_before_first_scan(self):
+        self.write_inventory([binding('192.0.2.1', 'leaf-v4', inv_status='planned')])
+        self.api['DISCOVERY_CACHE_FILE'] = str(self.web_root / 'no-discovery.json')
+        with self.assertRaises(Emitted) as response:
+            self.api['action_list_bindings']()
+        rows = response.exception.payload['bindings']
+        self.assertEqual(rows[0]['inv_status'], 'active')
+        rendered, active, planned = self.api['render_inventory_devices_yaml'](rows)
+        self.assertEqual((active, planned), (1, 0))
+        self.assertIn('192.0.2.1', yaml.safe_load(rendered)['devices'])
+
     def test_list_without_mac_stays_monitorable_after_reload_and_export(self):
         self.write_inventory([binding(inv_status='planned')])
         self.api['DISCOVERY_CACHE_FILE'] = str(self.web_root / 'no-discovery.json')

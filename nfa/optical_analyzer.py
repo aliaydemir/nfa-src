@@ -18,6 +18,7 @@ import multiprocessing
 import tempfile
 
 import analysis_sidecar
+from analysis_state import read_input
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Dict, List, Any, Optional
@@ -295,6 +296,7 @@ class OpticalAnalyzer:
         self.data_dir = data_dir
         self.optical_history = {}  # port -> historical readings
         self.current_optical_stats = {}  # port -> current optical status
+        self.pending_metrics = {}  # port -> fault measurements awaiting confirmation
         self._legacy_history_loaded = False
         self.thresholds = self.DEFAULT_THRESHOLDS.copy()
         self._load_network_thresholds()
@@ -379,6 +381,7 @@ class OpticalAnalyzer:
                 data = json.load(f)
             self.optical_history = data.get("optical_history", {})
             self.current_optical_stats = data.get("current_optical_stats", {})
+            self.pending_metrics = self.pending_from_shard(data, self.current_optical_stats)
             self._legacy_history_loaded = True
             return
         except (FileNotFoundError, json.JSONDecodeError):
@@ -393,9 +396,10 @@ class OpticalAnalyzer:
             if not name.endswith(".json"):
                 continue
             host = name[: -len(".json")]
-            history, current, _shard = self.load_history_shard(host)
+            history, current, shard = self.load_history_shard(host)
             self.optical_history.update(history)
             self.current_optical_stats.update(current)
+            self.pending_metrics.update(self.pending_from_shard(shard, current))
 
     def history_shard_path(self, host: str) -> str:
         return os.path.join(self.data_dir, HISTORY_DIR_NAME, f"{host}.json")
@@ -404,19 +408,18 @@ class OpticalAnalyzer:
         """Return (history, current, shard) for one device's shard.
 
         ``shard`` is the raw document (callers read idempotency metadata from
-        it) or None when the file does not exist; a corrupt or unreadable
-        shard yields an empty non-None dict, dropping only this device's
-        history (its trends restart from the current run).
+        it) or None when the file does not exist. A malformed document
+        yields an empty dict. An I/O error stops the worker before writing.
 
         Parse workers seed their per-file state with this.
         """
         path = self.history_shard_path(host)
         try:
-            with open(path, "r") as f:
-                shard = json.load(f)
-        except FileNotFoundError:
-            return {}, {}, None
-        except (OSError, UnicodeError, json.JSONDecodeError) as e:
+            content = read_input(path, optional=True)
+            if content is None:
+                return {}, {}, None
+            shard = json.loads(content)
+        except (UnicodeError, json.JSONDecodeError) as e:
             print(f"Error reading optical history shard {host}.json: {e}")
             return {}, {}, {}
         if not isinstance(shard, dict):
@@ -429,6 +432,17 @@ class OpticalAnalyzer:
             current = {}
         return history, current, shard
 
+    @staticmethod
+    def pending_from_shard(shard, current):
+        """Recover unresolved metrics, including from pre-upgrade snapshots."""
+        saved = (shard or {}).get("pending_metrics")
+        if not isinstance(saved, dict):
+            saved = {port: row.get("health_causes") for port, row in current.items()
+                     if isinstance(row, dict) and row.get("health_status") in
+                     ("warning", "critical")}
+        return {port: metrics for port, metrics in saved.items()
+                if isinstance(metrics, list) and metrics}
+
     def _host_bucket(self, host: str) -> Dict[str, Dict[str, Any]]:
         """This host's slice of the in-memory history/current state.
 
@@ -438,7 +452,12 @@ class OpticalAnalyzer:
         it (the detail sidecars are built from there).
         """
         prefix = f"{host}:"
+        # A fault belongs to the port, not to each sample of its trend.
+        # Keep it through no-data cycles, and retire it with the port.
+        pending = {port: metrics for port, metrics in self.pending_metrics.items()
+                   if port.startswith(prefix) and port in self.optical_history}
         return {
+            **({"pending_metrics": pending} if pending else {}),
             "history": {
                 port: entries
                 for port, entries in self.optical_history.items()
@@ -1979,6 +1998,24 @@ class OpticalAnalyzer:
 
         health = self.assess_optical_health(optical_params)
         health_causes = self._health_causes(optical_params, health)
+        # Keep a fault's metric across partial DOM readings. Other sensors
+        # can still raise a fault, but cannot certify this one's recovery.
+        previous = self.pending_metrics.get(port_name, ())
+        # A power monitor ruled out by the whole module is not a gap in
+        # a supported sensor (including on a breakout sub-port).
+        unmonitored = optical_params.get("_not_monitored", ())
+        missing = [metric for metric, field in (
+            ("temperature", "temperature_c"), ("voltage", "voltage_v"),
+            ("rx_power", "rx_power_dbm"), ("tx_power", "tx_power_dbm"),
+            ("bias_current", "bias_current_ma"),
+        ) if metric in previous and metric not in unmonitored
+            and optical_params.get(field) is None]
+        if health_causes or missing:
+            self.pending_metrics[port_name] = sorted(set(health_causes + missing))
+        else:
+            self.pending_metrics.pop(port_name, None)
+        if missing and health in (OpticalHealth.EXCELLENT, OpticalHealth.GOOD):
+            health = OpticalHealth.UNKNOWN
         if link_down:
             health = OpticalHealth.DOWN
 
@@ -2048,6 +2085,9 @@ class OpticalAnalyzer:
             'last_updated': time.time(),
             'raw_data': optical_data[:500]  # Store first 500 chars for debugging
         }
+        if missing and health == OpticalHealth.UNKNOWN:
+            self.current_optical_stats[port_name]['note'] = (
+                'Awaiting optical measurement: ' + ', '.join(missing))
         if health == OpticalHealth.DOWN:
             # A dark or undriven side is what a down port looks like; only
             # the evidence that can explain the outage is kept and named.

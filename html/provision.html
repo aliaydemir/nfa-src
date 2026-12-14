@@ -1501,6 +1501,10 @@
             </div>
         </div>
         <input type="hidden" id="modalOrigHostname">
+        <label id="modalReactivateLabel" style="display:none;margin-top:12px">
+            <input type="checkbox" id="modalReactivate">
+            Re-enable this disabled binding for monitoring and configured DHCP
+        </label>
         <div class="modal-actions">
             <button class="btn btn-secondary" onclick="closeBindingModal()">Cancel</button>
             <button class="btn btn-primary" onclick="saveBinding()" id="modalSaveBtn">Add</button>
@@ -1642,7 +1646,7 @@ function onTabSwitch(tab) {
     }
     if (tab === 'dhcpd') { loadDHCPConfig(); loadDHCPHosts(); updateDhcpLiveBtn(); restartDhcpLogTimer(); }
     if (tab === 'bindings') {
-        if (allBindings.length === 0) loadBindings();
+        if (!inventoryLoaded && !bindingsModified) loadBindings();
         // Ensure discovery data is loaded for serial picker
         if (allDiscovered.length === 0) loadDiscoveryCache();
         loadGeneratedConfigs(false);
@@ -2679,9 +2683,7 @@ async function rebuildDevicesYaml() {
         showToast('Inventory has not loaded yet; reload before rebuilding.', 'error');
         return;
     }
-    // Count what will be written, as the server does it: every entry with a
-    // hostname and an address is written, inv_status == 'planned' alone
-    // decides the comment, and an entry without a role goes under "ungrouped".
+    // Saving refreshes monitoring eligibility, including changes to the MAC.
     const written = allBindings.filter(b => b.hostname && b.ip);
     const active = written.filter(b => b.inv_status !== 'planned');
     const planned = written.filter(b => b.inv_status === 'planned');
@@ -2749,9 +2751,11 @@ function closeBulkImport() {
 function parseBulkText(text) {
     // Do not trim the complete payload: a trailing tab/comma represents an
     // explicitly provided empty final column.
-    const lines = String(text || '').split(/\r?\n/).filter(l => l.trim() && !l.trim().startsWith('#'));
+    const lines = String(text || '').split(/\r?\n/);
     const entries = [];
     const errors = [];
+    const seen = new Map();
+    let first = true;
 
     const clean = v => (!v || v === '-') ? '' : v.trim();
     // Case-insensitive: the value is lower-cased below, and a MAC copied
@@ -2761,7 +2765,10 @@ function parseBulkText(text) {
 
     lines.forEach((line, idx) => {
         // Skip CSV header row
-        if (idx === 0 && /^hostname[,\s]+mac[,\s]+ip(?:[,\s]|$)/i.test(line.trim())) return;
+        if (!line.trim() || line.trim().startsWith('#')) return;
+        const header = first && /^hostname[,\s]+mac[,\s]+ip(?:[,\s]|$)/i.test(line.trim());
+        first = false;
+        if (header) return;
         // Delimited formats must preserve empty columns so our own CSV export
         // round-trips correctly. Compact whitespace input keeps its legacy
         // two-column hostname + MAC/IP behaviour.
@@ -2841,7 +2848,27 @@ function parseBulkText(text) {
         // IPv6 management entries never create DHCP reservations.
         const dhcp = !NFAIP.isIPv6(ip) && (provided.dhcp ? dhcpText === 'true' : mac !== '-');
 
-        entries.push({ hostname, mac, ip, serial, role: role.toLowerCase(), commented: false, dhcp, _provided: provided });
+        const entry = { hostname, mac, ip, serial, role: role.toLowerCase(), commented: false, dhcp, _provided: provided };
+        const key = hostname.toLowerCase().replace(/\.+$/, '');
+        // Compare supplied fields before touching the in-memory inventory.
+        // Repeated identical rows and complementary compact rows are safe.
+        if (!seen.has(key)) {
+            seen.set(key, { entry, lineFor: {} });
+            entries.push(entry);
+        }
+        const { entry: combined, lineFor } = seen.get(key);
+        for (const field of Object.keys(provided)) {
+            if (!provided[field]) continue;
+            if (lineFor[field] && combined[field] !== entry[field]) {
+                errors.push(`Lines ${lineFor[field]} and ${idx + 1} have conflicting ${field} values for "${hostname}".`);
+                return;
+            }
+            lineFor[field] ||= idx + 1;
+            combined[field] = entry[field];
+            combined._provided[field] = true;
+        }
+        if (!combined._provided.dhcp) combined.dhcp = combined.mac !== '-';
+        if (NFAIP.isIPv6(combined.ip)) combined.dhcp = false;
     });
 
     return { entries, errors };
@@ -2920,11 +2947,22 @@ function applyBulkImport() {
 }
 
 // ===================== TAB 1: BINDINGS =====================
-async function loadBindings() {
+async function loadBindings(discard = false) {
+    if (bindingsModified && !discard) {
+        discardBindingChanges();
+        return false;
+    }
+    const snapshot = JSON.stringify([inventoryRevision, allBindings, pendingRemovals]);
     document.getElementById('bindingsBody').innerHTML = '<tr><td colspan="11" class="loading">Loading inventory...</td></tr>';
     const data = await apiCall('list-bindings');
+    if (snapshot !== JSON.stringify([inventoryRevision, allBindings, pendingRemovals])) {
+        renderBindings();
+        showToast('Inventory changed during reload. Kept the newer edits.', 'info');
+        return false;
+    }
     if (data.success) {
         allBindings = data.bindings || [];
+        pendingRemovals = [];
         inventoryRevision = data.revision || '';
         inventoryLoaded = true;
         bindingsModified = false;
@@ -2932,7 +2970,13 @@ async function loadBindings() {
         renderBindings();
         return true;
     } else {
-        document.getElementById('bindingsBody').innerHTML = `<tr><td colspan="11" style="color:#f44336;padding:20px;">Error: ${data.error}</td></tr>`;
+        if (bindingsModified) {
+            renderBindings();
+            showToast(data.error || 'Could not reload inventory. Kept unsaved changes.', 'error');
+            return false;
+        }
+        inventoryLoaded = false;
+        document.getElementById('bindingsBody').innerHTML = `<tr><td colspan="11" style="color:#f44336;padding:20px;">Error: ${escHtml(data.error || 'Could not load inventory')}</td></tr>`;
         return false;
     }
 }
@@ -3039,7 +3083,8 @@ function renderBindings() {
         // Status badge
         let statusBadge;
         const st = b.inv_status || 'active';
-        if (st === 'planned') statusBadge = '<span class="badge badge-pending">Planned</span>';
+        if (b.commented) statusBadge = '<span class="badge badge-pending">Disabled</span>';
+        else if (st === 'planned') statusBadge = '<span class="badge badge-pending">Planned</span>';
         else if (st === 'discovered') statusBadge = '<span class="badge badge-info">Discovered</span>';
         else statusBadge = '<span class="badge badge-active">Active</span>';
 
@@ -3392,6 +3437,7 @@ function showAddBinding() {
     document.getElementById('modalSerial').value = '';
     document.getElementById('modalRole').value = '';
     document.getElementById('modalOrigHostname').value = '';
+    document.getElementById('modalReactivateLabel').style.display = 'none';
     document.getElementById('modalSaveBtn').textContent = 'Add';
     populateModalSerialDropdown('');
     populateModalRoleDropdown('');
@@ -3409,6 +3455,8 @@ function editBinding(hostname) {
     document.getElementById('modalSerial').value = b.serial || '';
     document.getElementById('modalRole').value = b.role || '';
     document.getElementById('modalOrigHostname').value = b.hostname;
+    document.getElementById('modalReactivateLabel').style.display = b.commented ? 'block' : 'none';
+    document.getElementById('modalReactivate').checked = false;
     document.getElementById('modalSaveBtn').textContent = 'Update';
     populateModalSerialDropdown(b.serial || '');
     populateModalRoleDropdown(b.role || '');
@@ -3515,7 +3563,11 @@ function saveBinding() {
         const idx = allBindings.findIndex(x => x.hostname === origHostname);
         if (idx >= 0) {
             const old = allBindings[idx];
-            const changed = { ...old, hostname, mac, ip, serial, role, commented: false };
+            const changed = { ...old, hostname, mac, ip, serial, role };
+            if (old.commented && document.getElementById('modalReactivate').checked) {
+                changed.commented = false;
+                changed.inv_status = 'active';
+            }
             // Keep the original name through multiple edits, including an IP
             // move. The CGI consumes this hint only for a saved inventory row.
             if (hostname !== origHostname) changed.renamed_from = old.renamed_from || origHostname;
@@ -3592,6 +3644,14 @@ async function saveBindings() {
         pendingRemovals = pendingRemovals.map(name => savedNames.get(name) || name);
         const savedRows = sentRows.map(({ renamed_from, ...row }) => row);
         bindingsModified = pendingRemovals.length > 0 || JSON.stringify(savedRows) !== JSON.stringify(allBindings);
+        if (!bindingsModified) {
+            for (const row of allBindings) {
+                const missingMac = !row.mac || row.mac === '-' || /x/i.test(row.mac);
+                if (row.commented || !row.ip || (row.dhcp !== false && missingMac)) row.inv_status = 'planned';
+                else if (row.inv_status !== 'discovered') row.inv_status = 'active';
+            }
+            renderBindings();
+        }
         btn.style.display = bindingsModified ? '' : 'none';
         document.getElementById('btnDiscardBindings').style.display = btn.style.display;
         if (bindingsModified) showToast('Saved. Later changes are still unsaved.', 'info');
@@ -3610,12 +3670,8 @@ async function saveBindings() {
 
 
 function discardBindingChanges() {
-    showConfirmModal('Discard Changes', 'Discard all unsaved changes and reload bindings from server?', () => {
-        pendingRemovals = [];
-        bindingsModified = false;
-        document.getElementById('btnSaveBindings').style.display = 'none'; document.getElementById('btnDiscardBindings').style.display = 'none';
-        loadBindings();
-        showToast('Changes discarded', 'info');
+    showConfirmModal('Discard Changes', 'Discard all unsaved changes and reload bindings from server?', async () => {
+        if (await loadBindings(true)) showToast('Changes discarded', 'info');
     });
 }
 
@@ -3830,12 +3886,18 @@ async function exportDiscoveredToDevicesYaml() {
     msg += `<strong>${writtenTotal}</strong> inventory entries will be in devices.yaml afterwards<br>`;
     msg += `<br><span style="color:#888;font-size:12px;">Adds missing devices to inventory, saves, then rebuilds devices.yaml (grouped by role, sorted by IP).</span>`;
 
+    const revision = inventoryRevision;
     showConfirmModal('Export to devices.yaml', msg, async () => {
+        if (bindingsModified || !inventoryLoaded || revision !== inventoryRevision) {
+            showToast('Inventory changed. Review it before exporting again.', 'error');
+            return;
+        }
         const conflict = discoveredIdentityConflict(allBindings, provisioned);
         if (conflict) { showToast(conflict, 'error'); return; }
         // Build a detached candidate. Failed validation/conflict must not
         // leave unsaved rows in the live UI state.
         const candidateBindings = allBindings.map(binding => ({ ...binding }));
+        const originalCount = candidateBindings.length;
         let added = 0;
         for (const d of provisioned) {
             if (!candidateBindings.some(b => sameDiscoveredDevice(b, d))) {
@@ -3866,11 +3928,28 @@ async function exportDiscoveredToDevicesYaml() {
             showToast('Save failed: ' + (saveData.error || ''), 'error');
             return;
         }
-        allBindings = candidateBindings;
+        if (inventoryRevision !== revision) {
+            showToast('Export saved. Inventory also changed. Reload before editing again.', 'info');
+            return;
+        }
+        if (bindingsModified) {
+            // Only the added rows came from this request. Replacing the list
+            // here would resurrect deletions and discard edits made in flight.
+            const additions = candidateBindings.slice(originalCount);
+            if (additions.some(row => allBindings.some(b => b.hostname === row.hostname ||
+                    NFAIP.key(b.ip) === NFAIP.key(row.ip)))) {
+                showToast('Export saved. Later edits overlap imported rows. Review and reload before saving.', 'error');
+                return;
+            }
+            allBindings.push(...additions);
+        } else {
+            allBindings = candidateBindings;
+        }
         inventoryRevision = saveData.revision || inventoryRevision;
         const active = Number.isInteger(saveData.active) ? saveData.active : candidateBindings.filter(b => b.hostname && b.ip && (!b.dhcp || (b.mac && b.mac !== '-' && !b.mac.includes('x')))).length;
         const planned = Number.isInteger(saveData.planned) ? saveData.planned : candidateBindings.length - active;
-        showToast(`Exported: ${active} active, ${planned} planned. ${added} new devices added.`, 'success');
+        showToast(`Exported: ${active} active, ${planned} planned. ${added} new devices added.` +
+            (bindingsModified ? ' Later changes are still unsaved.' : ''), 'success');
 
         // Refresh bindings if on inventory tab
         if (allBindings.length > 0) renderBindings();
@@ -3898,6 +3977,7 @@ async function runSubnetScan() {
 }
 
 function renderPostProvisionBadge(device) {
+    if (device.automation_disabled) return '<span class="badge" title="Automatic provisioning disabled in Inventory">Disabled</span>';
     if (NFAIP.isIPv6(device.ip)) return '<span class="badge badge-info" style="font-size:10px;" title="Discovery does not deploy configuration to IPv6 devices automatically; use Base Config explicitly.">Manual</span>';
     const actionLabels = {
         base_config: 'Base Config',
@@ -3912,7 +3992,7 @@ function renderPostProvisionBadge(device) {
         .filter(status => status === 'success' || status === 'already').length;
     if (device.post_provision_overall === 'failed' || failedActions.length > 0) {
         const label = completedActions > 0 && failedActions.length > 0 ? 'Partial' : 'Failed';
-        const detail = device.identity_error || `Failed: ${failedActions.join(', ') || 'post-provision action'}`;
+        const detail = device.identity_error || device.post_provision_error || `Failed: ${failedActions.join(', ') || 'post-provision action'}`;
         return `<span class="badge badge-error" style="font-size:10px;" title="${escHtml(detail)}">${label}</span>`;
     }
     if (device.post_provision === 'deployed') return '<span class="badge badge-match" style="font-size:10px;">Just Now</span>';
@@ -3971,7 +4051,8 @@ function renderGeneratedConfigAction(device, configHostnames) {
             `title="${reason}" aria-label="${reason}" style="${style}">Re-deploy</button>`;
     }
     return `<button type="button" class="btn btn-primary btn-sm" ` +
-        `onclick="deployGeneratedConfig('${escAttr(device.hostname)}','${escAttr(device.ip)}')" ` +
+        `data-mac="${escHtml(device.binding_mac || '')}" data-serial="${escHtml(device.binding_serial || '')}" ` +
+        `onclick="deployGeneratedConfig('${escAttr(device.hostname)}','${escAttr(device.ip)}',this.dataset.mac,this.dataset.serial)" ` +
         `title="${escHtml(state.reason)}" ` +
         `aria-label="Re-deploy NVUE config to ${escHtml(device.hostname)}" ` +
         `style="${style}">Re-deploy</button>`;
@@ -4140,7 +4221,6 @@ function downloadDiscoveredCSV() {
 function sameDiscoveredDevice(binding, device) {
     // Keep one management address per device when a dual-stack switch is seen
     // at both addresses. Never replace the operator's saved address on export.
-    if (binding.ip && device.ip && NFAIP.key(binding.ip) === NFAIP.key(device.ip)) return true;
     const knownMac = value => /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(value || '') ? value.toLowerCase() : '';
     const knownSerial = value => value && value !== '-' ? String(value).trim().toLowerCase() : '';
     const savedMac = knownMac(binding.mac), liveMac = knownMac(device.discovered_mac);
@@ -4148,6 +4228,7 @@ function sameDiscoveredDevice(binding, device) {
     // Factory hostnames are not unique. Contradictory physical identities must
     // surface as a conflict instead of silently dropping a discovered device.
     if ((savedMac && liveMac && savedMac !== liveMac) || (savedSerial && liveSerial && savedSerial !== liveSerial)) return false;
+    if (binding.ip && device.ip && NFAIP.key(binding.ip) === NFAIP.key(device.ip)) return true;
     return !!((savedMac && savedMac === liveMac) || (savedSerial && savedSerial === liveSerial) ||
         (binding.hostname && device.hostname && binding.hostname.toLowerCase() === device.hostname.toLowerCase()));
 }
@@ -4155,6 +4236,11 @@ function sameDiscoveredDevice(binding, device) {
 function discoveredIdentityConflict(bindings, discovered) {
     const candidates = bindings.map(binding => ({ ...binding }));
     for (const device of discovered) {
+        const addressed = candidates.find(binding => binding.ip && device.ip &&
+            NFAIP.key(binding.ip) === NFAIP.key(device.ip));
+        if (addressed && !sameDiscoveredDevice(addressed, device)) {
+            return `Cannot export "${device.hostname}". Inventory and discovery have conflicting MAC or serial identities at ${device.ip}. Check the binding and scan again.`;
+        }
         const named = candidates.find(binding => binding.hostname && device.hostname &&
             binding.hostname.toLowerCase() === device.hostname.toLowerCase());
         if (named && !sameDiscoveredDevice(named, device)) {
@@ -4202,7 +4288,7 @@ async function pollDeployJob(statusAction, jobId, onProgress) {
     }
 }
 
-async function deployGeneratedConfig(hostname, ip) {
+async function deployGeneratedConfig(hostname, ip, expected_mac, expected_serial) {
     const preview = await apiCall('list-generated-configs', { hostname });
     if (!preview.success || !preview.filename || !preview.config_sha256) {
         showToast(preview.error || 'Could not confirm the saved config.', 'error');
@@ -4216,7 +4302,9 @@ async function deployGeneratedConfig(hostname, ip) {
         `<span style="color:#ff9800;">The switch configuration will be fully replaced.</span>`,
         async () => {
             showToast(`Re-deploying config to ${hostname}...`, 'info');
-            const started = await apiCall('config-deploy-start', { hostname, ip, config_sha256: preview.config_sha256 });
+            const started = await apiCall('config-deploy-start', {
+                hostname, ip, expected_mac, expected_serial, config_sha256: preview.config_sha256
+            });
             if (!started.success || !started.job) {
                 showToast(`Deploy failed: ${started.error || 'Unknown error'}`, 'error');
                 return;
@@ -4243,6 +4331,8 @@ async function deployGeneratedConfig(hostname, ip) {
 
 // ===================== TAB 3: ZTP SCRIPT =====================
 let ztpLoaded = false;
+let ztpRevision = '';
+let ztpRequest = 0;
 let scriptEditorVisible = false;
 let serialMappings = [];
 let generatedConfigs = [];
@@ -4552,6 +4642,7 @@ async function useImageForZTP(name) {
     const version = imageVersionFromName(name);
     if (!version) { showToast('Cannot detect version from image name', 'error'); return; }
     if (!ztpLoaded) await loadZTPScript();
+    if (!ztpLoaded) return;
     const editor = document.getElementById('ztpEditor');
     const upgradeLegacyTemplate = ztpTemplateNeedsUpgrade(editor.value);
     const migrationNotice = upgradeLegacyTemplate
@@ -4578,26 +4669,34 @@ async function useImageForZTP(name) {
 
 async function loadZTPScript() {
     const editor = document.getElementById('ztpEditor');
-    editor.value = '# Loading...';
+    const request = ++ztpRequest;
+    ztpLoaded = false;
+    ztpRevision = '';
+    editor.readOnly = true;
 
     // Single API call loads everything for ZTP tab
     const configRequest = ++configRequestId;
     const mappingRequest = beginSerialLoad();
     const data = await apiCall('load-ztp-tab');
+    if (request !== ztpRequest) return;
     applySerialLoad(mappingRequest, data.success ? data.serial_mapping : null);
     if (!data.success) {
-        editor.value = '# Error loading ZTP data';
+        showToast(data.error || 'Failed to load ZTP data. Reload before editing.', 'error');
         return;
     }
 
     // ZTP script
-    if (data.ztp_script && data.ztp_script.success) {
-        editor.value = data.ztp_script.content || '';
+    if (data.ztp_script?.success && data.ztp_script.revision && typeof data.ztp_script.content === 'string') {
+        editor.value = data.ztp_script.content;
+        ztpRevision = data.ztp_script.revision;
+        editor.readOnly = false;
         ztpLoaded = true;
         parseQuickSettings(data.ztp_script.content);
         if (ztpTemplateNeedsUpgrade(data.ztp_script.content || '')) {
             showToast('Legacy ZTP script detected — Apply to Script to review the hardened upgrade', 'info');
         }
+    } else {
+        showToast(data.ztp_script?.error || 'ZTP script unavailable. Reload before editing.', 'error');
     }
 
     // SSH key
@@ -5350,18 +5449,43 @@ fi
 }
 
 async function saveZTPScript(selectedImage) {
+    if (!ztpLoaded || !ztpRevision) {
+        showToast('Reload the ZTP script before saving.', 'error');
+        return false;
+    }
+    const request = ztpRequest;
     const content = document.getElementById('ztpEditor').value;
     // A typed password is only saved once "Apply to Script" wrote it into the editor.
     const typed = document.getElementById('ztpPassword').value.trim();
     const applied = !typed ||
         ztpPasswordCommand(content) === `echo 'cumulus:${escapeBashSingleQuote(typed)}' | chpasswd`;
     const payload = { content };
+    payload.revision = ztpRevision;
     if (selectedImage) payload.image_name = selectedImage;
     const data = await apiCall('save-ztp-script', payload);
+    if (request !== ztpRequest) return false;
     if (data.success) {
+        if (document.getElementById('ztpEditor').value !== content) {
+            if (data.content !== content) {
+                // A server-side image binding or password hash is missing
+                // from the edited text. It cannot safely replace that revision.
+                ztpRevision = '';
+                showToast('Saved script changed on the server. Copy newer edits and reload before saving again.', 'error');
+                return true;
+            }
+            ztpRevision = data.revision;
+            showToast('Saved the submitted script. Newer edits are still unsaved.', 'info');
+            return true;
+        }
+        ztpRevision = data.revision;
         // The server stores the cumulus password as a hash: show what was saved.
         if (typeof data.content === 'string') {
             document.getElementById('ztpEditor').value = data.content;
+            if (document.getElementById('ztpPassword').value.trim() !== typed) {
+                renderZtpPasswordState(data.content);
+                showToast('Script saved. Your latest password edit is still unsaved.', 'info');
+                return true;
+            }
             if (applied) document.getElementById('ztpPassword').value = '';
             renderZtpPasswordState(data.content);
         }
@@ -5375,6 +5499,19 @@ async function saveZTPScript(selectedImage) {
 }
 
 // ===================== TAB 5: UPGRADE =====================
+function sameDeployTarget(a, b) {
+    return !!a && !!b && a.ip === b.ip && !!a.hostname &&
+        a.hostname.toLowerCase() === String(b.hostname || '').toLowerCase() &&
+        !!(a.expected_mac || a.expected_serial) &&
+        a.expected_mac === b.expected_mac && a.expected_serial === b.expected_serial;
+}
+
+function retainDeploySelections(selected, previous, current) {
+    const before = new Map(previous.map(d => [d.ip, d]));
+    const retained = new Set(current.filter(d => sameDeployTarget(d, before.get(d.ip))).map(d => d.ip));
+    for (const ip of selected) if (!retained.has(ip)) selected.delete(ip);
+}
+
 let upgradeDevices = [];
 let upgradeSelected = new Set();
 function upgradeSetSel(ip, checked) {
@@ -5534,6 +5671,7 @@ async function loadUpgradeCandidates() {
     upgradeDetectedServerIP = data.server_ip || upgradeDetectedServerIP;
     syncUpgradeServerIPFromZTP();
     upgradeImages = data.images || [];
+    retainDeploySelections(upgradeSelected, upgradeDevices, data.devices || []);
     upgradeDevices = data.devices || [];
     renderUpgradeImages();
     renderUpgradeTable();
@@ -5645,7 +5783,7 @@ function renderUpgradeTable(job = null) {
     const indexMap = new Map(upgradeDevices.map((d, i) => [d.ip, i]));
     const rows = upgradeDevices.map(d => {
         const jd = jobByIp.get(d.ip);
-        const merged = Object.assign({}, d, jd || {});
+        const merged = Object.assign({}, d, sameDeployTarget(d, jd) ? jd : {});
         const current = merged.current_version || '';
         const already = target && current === target;
         const candidate = merged.reachable && !already;
@@ -5691,7 +5829,8 @@ async function runUpgradePrecheck() {
     const data = await apiCall('upgrade-precheck', payload);
     if (!data.success) { showToast('Precheck failed: ' + (data.error || ''), 'error'); return; }
     const byIp = new Map((data.results || []).map(r => [r.ip, r]));
-    upgradeDevices = upgradeDevices.map(d => byIp.get(d.ip) ? Object.assign({}, d, byIp.get(d.ip)) : d);
+    upgradeDevices = upgradeDevices.map(d => sameDeployTarget(d, byIp.get(d.ip))
+        ? Object.assign({}, d, byIp.get(d.ip)) : d);
     renderUpgradeTable();
     const ok = (data.results || []).filter(r => r.precheck_ok).length;
     document.getElementById('upgradeStatusText').textContent = `Precheck: ${ok}/${data.results.length} OK`;
@@ -5723,7 +5862,10 @@ function startUpgradeJob() {
     const payload = getUpgradePayload(devices);
     if (!payload) return;
     showConfirmModal('Start OS Upgrade',
-        `Start upgrade for <strong>${devices.length}</strong> device(s)?<br><br>` +
+        `Start upgrade for <strong>${devices.length}</strong> device(s)?<br>` +
+        '<div style="max-height:160px;overflow:auto;margin:8px 0">' +
+        devices.map(d => [d.hostname, d.ip, d.expected_mac, d.expected_serial]
+            .filter(Boolean).map(escHtml).join(' · ')).join('<br>') + '</div>' +
         `Image: <code>${escHtml(payload.image_name)}</code><br>` +
         `The installer restores the saved NVUE startup configuration and will reboot upgraded devices. ` +
         `IPv6 recovery checks must pass before installation.`,
@@ -5747,7 +5889,8 @@ function startUpgradeJob() {
 
 function renderUpgradeJob(job) {
     const byIp = new Map((job.devices || []).map(d => [d.ip, d]));
-    upgradeDevices = upgradeDevices.map(d => byIp.get(d.ip) ? Object.assign({}, d, byIp.get(d.ip)) : d);
+    upgradeDevices = upgradeDevices.map(d => sameDeployTarget(d, byIp.get(d.ip))
+        ? Object.assign({}, d, byIp.get(d.ip)) : d);
     renderUpgradeTable(job);
     const done = job.devices.filter(d => d.status === 'done').length;
     const failed = job.devices.filter(d => d.status === 'failed').length;
@@ -5820,6 +5963,7 @@ function bcSetSel(ip, checked) {
 async function loadDeviceList() {
     const data = await apiCall('list-devices');
     if (data.success) {
+        retainDeploySelections(bcSelected, deviceList, data.devices || []);
         deviceList = data.devices || [];
         bcDeviceGroups = data.groups || {};
         renderBCDeviceList();
@@ -5856,7 +6000,7 @@ function renderBCDeviceList() {
                 <div id="bcd-${groupId}" style="display:none;">
                     ${filtered.map(d => `
                         <label style="display:flex; align-items:center; gap:8px; padding:4px 10px 4px 28px; cursor:pointer; font-size:12px; transition:background 0.1s;" onmouseover="this.style.background='#2a2a2a'" onmouseout="this.style.background=''">
-                            <input type="checkbox" class="bc-dev-cb" data-ip="${escHtml(d.ip)}" data-hostname="${escHtml(d.hostname)}" data-username="${escHtml(d.username || 'cumulus')}" data-group="${groupId}" ${bcSelected.has(d.ip) ? 'checked' : ''} style="accent-color:#76b900; width:13px; height:13px;" onchange="bcSetSel(this.dataset.ip, this.checked); bcUpdateCounts()">
+                            <input type="checkbox" class="bc-dev-cb" data-ip="${escHtml(d.ip)}" data-hostname="${escHtml(d.hostname)}" data-username="${escHtml(d.username || 'cumulus')}" data-mac="${escHtml(d.expected_mac || '')}" data-serial="${escHtml(d.expected_serial || '')}" data-group="${groupId}" ${bcSelected.has(d.ip) ? 'checked' : ''} style="accent-color:#76b900; width:13px; height:13px;" onchange="bcSetSel(this.dataset.ip, this.checked); bcUpdateCounts()">
                             <span style="flex:1; color:#d4d4d4;">${escHtml(d.hostname)}</span>
                             <span style="color:#666; font-family:monospace; font-size:11px;">${escHtml(d.ip)}</span>
                         </label>
@@ -5913,7 +6057,9 @@ async function deployBaseConfig() {
     const selectedDevices = Array.from(document.querySelectorAll('.bc-dev-cb:checked')).map(cb => ({
         ip: cb.dataset.ip,
         hostname: cb.dataset.hostname,
-        username: cb.dataset.username
+        username: cb.dataset.username,
+        expected_mac: cb.dataset.mac,
+        expected_serial: cb.dataset.serial
     }));
 
     if (selectedDevices.length === 0) {

@@ -46,6 +46,7 @@ import tempfile
 from datetime import datetime, timezone
 
 import export_artifacts
+from analysis_state import read_input
 from lldp_report import matches_lldp_scan
 
 try:
@@ -280,47 +281,31 @@ class DuplicateAnalyzer:
             "fdb_current": set(),
             "failures": [], "partial": True,
         }
-        self.prev_state = self._load_state()
+        self.prev_state = self._load_state(self.state_file)
         self.new_state = {}
         # Cross-cycle memory of each duplicate IP's owner ports + MACs (fast flappers rarely have
         # BOTH ends captured in one snapshot). Keyed "vlan|ip" -> {ports:{host:port}, macs:[], ts}.
         self.ip_state_file = os.path.join(self.dup_dir, "dup_ip_state.json")
-        self.prev_ip_state = self._load_ip_state()
+        self.prev_ip_state = self._load_state(self.ip_state_file)
         self.new_ip_state = {}
 
     # ------------------------------------------------------------------ state
-    def _load_state(self):
-        try:
-            with open(self.state_file) as f:
-                return json.load(f)
-        except FileNotFoundError:
+    @staticmethod
+    def _load_state(path):
+        contents = read_input(path, optional=True)
+        if contents is None:
             return {}
-        except Exception as e:
-            print(f"Error reading duplicate sequence state: {e}")
-            return {}
-
-    def _load_ip_state(self):
-        try:
-            with open(self.ip_state_file) as f:
-                return json.load(f)
-        except FileNotFoundError:
-            return {}
-        except Exception as e:
-            print(f"Error reading duplicate IP state: {e}")
-            return {}
+        data = json.loads(contents)
+        if not isinstance(data, dict):
+            raise ValueError(f"Invalid duplicate state in {path}")
+        return data
 
     def _save_state(self):
-        # A dropped write is not cosmetic: the next run reloads empty state and
-        # reclassifies a still-active duplicate as quiesced, so the failure has
-        # to be visible in the collection log.
-        try:
-            _atomic_write(self.state_file, json.dumps(self.new_state))
-        except Exception as e:
-            print(f"Error saving duplicate sequence state: {e}")
-        try:
-            _atomic_write(self.ip_state_file, json.dumps(self.new_ip_state))
-        except Exception as e:
-            print(f"Error saving duplicate IP state: {e}")
+        # Both files are part of monitor's analyzer transaction. A lost
+        # baseline would count the same movement twice. Let either error
+        # abort publication and restore the previous pair and report.
+        _atomic_write(self.state_file, json.dumps(self.new_state))
+        _atomic_write(self.ip_state_file, json.dumps(self.new_ip_state))
 
     # ------------------------------------------------------------------ parse
     def _hosts(self):
@@ -687,6 +672,8 @@ class DuplicateAnalyzer:
             rec["macs"].add(mac)
             rec["authoritative_macs"].add(mac)
             rec["seq"] = max(rec["seq"], seq)
+            if seq_m:
+                rec["seq_by_host"][host] = max(rec["seq_by_host"].get(host, 0), seq)
             rec["flagged"] = True
             rec["authoritative_hosts"].add(host)
             self.authoritative_ip_pairs.setdefault((str(vni), neighbor), set()).add(host)
@@ -704,7 +691,7 @@ class DuplicateAnalyzer:
         return {"vlan": vlan, "vni": str(vni), "ip": ip, "macs": set(), "seq": 0,
                 "evidence_macs": set(), "stale_macs": set(),
                 "flagged": False, "local_hosts": set(), "vteps": set(),
-                "authoritative_hosts": set(),
+                "authoritative_hosts": set(), "seq_by_host": {},
                 "authoritative_macs": set(),
                 "arp_observed": False, "arp_hosts": set(),
                 "ports": set(), "apipa": False, "recency": None, "delta": None,
@@ -1020,6 +1007,48 @@ class DuplicateAnalyzer:
         if prev_seq is None or seq < prev_seq:   # reset/boot -> no meaningful delta
             return None
         return seq - prev_seq
+
+    def _ip_sequence_delta(self, rec):
+        """Only compare IP DAD counters from the same reporting switch."""
+        key = "%s|%s" % (rec["vni"], rec["ip"])
+        skey = "ip:" + key
+        aggregate = self._seq_delta("ip", key, rec["seq"])
+        previous = self.prev_state.get(skey, {})
+        old = previous.get("observers", {})
+        now = self.analysis_now.timestamp()
+        samples = {}
+        deltas = []
+        for host, seq in rec["seq_by_host"].items():
+            if host not in self.coverage["current"]:
+                continue
+            samples[host] = {"seq": seq, "observed_at": now}
+            last = old.get(host, {})
+            if (last.get("observed_at", 0) >= now - IP_EVIDENCE_TTL_SEC
+                    and isinstance(last.get("seq"), int) and seq >= last["seq"]):
+                deltas.append(seq - last["seq"])
+        if rec["flagged"]:
+            self.new_state[skey]["observers"] = samples
+        if "observers" not in previous:
+            # One transition from pre-observer sequence history.
+            return aggregate
+        delta = max(deltas, default=None)
+        if delta:
+            self.new_state[skey]["ts"] = now
+        return delta
+
+    def _carry_missing_ip_observers(self):
+        """Retain a baseline through missing polls, never through a valid zero."""
+        unavailable = self.coverage["expected"] - self.coverage["current"]
+        if not unavailable:
+            return
+        cutoff = self.analysis_now.timestamp() - IP_EVIDENCE_TTL_SEC
+        for key, prev in self.prev_state.items():
+            if not key.startswith("ip:") or not isinstance(prev, dict):
+                continue
+            for host, sample in prev.get("observers", {}).items():
+                if host in unavailable and sample.get("observed_at", 0) >= cutoff:
+                    entry = self.new_state.setdefault(key, dict(prev, observers={}))
+                    entry.setdefault("observers", {})[host] = sample
 
     @staticmethod
     def _remembered_macs(prev, now_ts):
@@ -1574,7 +1603,7 @@ class DuplicateAnalyzer:
                 rec["evidence_macs"].update(ev["macs"])
                 rec["vteps"].update(ev["vteps"])
             rec["recency"] = self._recency(rec["latest"])
-            rec["delta"] = self._seq_delta("ip", "%s|%s" % (rec["vni"], ip), rec["seq"])
+            rec["delta"] = self._ip_sequence_delta(rec)
             # owner port from FDB local for any of its MACs (the ports the
             # device may be attached to, not the trunks it is seen through)
             for mac in self._evidence_macs(rec):
@@ -1630,7 +1659,7 @@ class DuplicateAnalyzer:
                 rec["delta"] = delta
                 self.ip_dups[(vni, ip)] = rec
             rec["seq"] = max(rec["seq"], mob["seq"])
-            if rec["delta"] is None:
+            if rec["delta"] is None and not rec["flagged"]:
                 rec["delta"] = self._seq_delta("ip", "%s|%s" % (rec["vni"], ip), rec["seq"])
             rec["severity"] = self._ip_sev(rec)
 
@@ -1724,13 +1753,21 @@ class DuplicateAnalyzer:
             # entry immortal: every cycle rewrote the whole union and reset the
             # clock, so an address accumulated every MAC it had ever seen.
             remembered = self._remembered_macs(prev, now_ts)
+            # Retain the last real sighting of each port. Import the old
+            # shared timestamp once for entries written before this field.
+            port_seen = {host: now_ts for host in ports}
+            previous_stamps = prev.get("port_seen") or {}
             if prev.get("ts", 0) >= now_ts - IP_EVIDENCE_TTL_SEC:
                 for h, pt in (prev.get("ports") or {}).items():
+                    seen = previous_stamps.get(h, prev.get("ts", 0))
+                    if not isinstance(seen, (float, int)) or seen < now_ts - IP_EVIDENCE_TTL_SEC:
+                        continue
                     # A port remembered from a collection that could not tell
                     # it was a transit port is not an owner location.
                     if h not in ports and self._fdb_port_role(
                             h, pt, rec["vlan"]) != "transit":
                         ports[h] = pt
+                        port_seen[h] = seen
                         rec["ports"].add("%s:%s" % (h, pt))
             rec["evidence_macs"].update(remembered)
             # Stamped alongside the claimants: a stale binding is still
@@ -1739,7 +1776,7 @@ class DuplicateAnalyzer:
             for mac in set(rec["macs"]) | set(rec["stale_macs"]):
                 remembered[mac] = now_ts
             self.new_ip_state[key] = {
-                "ports": ports, "macs": remembered, "ts": now_ts,
+                "ports": ports, "port_seen": port_seen, "macs": remembered, "ts": now_ts,
             }
             rec["severity"] = self._ip_sev(rec)
 
@@ -1799,6 +1836,7 @@ class DuplicateAnalyzer:
         for rec in self.mac_dups.values():
             _mark_stale(rec, "mac", rec["mac"])
 
+        self._carry_missing_ip_observers()
         self._carry_mac_observer_state()
         self._save_state()
 

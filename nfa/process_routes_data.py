@@ -26,6 +26,7 @@ State / outputs (all under monitor-results/)
 Copyright (c) 2024 LLDPq Project - MIT License
 """
 
+import hashlib
 import html
 import json
 import os
@@ -405,6 +406,21 @@ class RoutesAnalyzer:
             return "partial"
         return "current"
 
+    def _latest_event_id(self):
+        """A new drop can replace an expired one with identical counts.
+
+        Persist the newest batch across polls so throttled deliveries can
+        retry. An older event expiring must not change this identity.
+        """
+        recent = [event for event in self.events
+                  if self.now - int(event.get("ts") or 0) <= 86400]
+        if not recent:
+            return ""
+        latest = max(int(event["ts"]) for event in recent)
+        events = sorted(json.dumps(event, sort_keys=True) for event in recent
+                        if int(event["ts"]) == latest)
+        return hashlib.sha256("\n".join(events).encode()).hexdigest()
+
     def summary_counts(self):
         drops_24h = sum(1 for event in self.events
                         if event.get("kind") == "route-drop"
@@ -661,6 +677,7 @@ class RoutesAnalyzer:
             "domain": "routes",
             "generated_at": generated_at,
             "collection_status": status,
+            "latest_event_id": self._latest_event_id(),
             **summary_counts,
         }) + "\n")
 

@@ -17,6 +17,7 @@ import tempfile
 import html
 
 import analysis_sidecar
+from analysis_state import read_input
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from typing import Dict, List, Any, Optional
@@ -233,11 +234,10 @@ class BERAnalyzer:
             if not name.endswith(".json"):
                 continue
             try:
-                with open(os.path.join(shard_dir, name), "r") as f:
-                    shard = json.load(f)
-            except (OSError, UnicodeError, json.JSONDecodeError) as e:
-                # A corrupt or unreadable shard drops only this device's
-                # history; its trends restart from the current run.
+                shard = json.loads(read_input(os.path.join(shard_dir, name)))
+            except (UnicodeError, json.JSONDecodeError) as e:
+                # Preserve the existing per-device policy for corrupt JSON.
+                # I/O failures must abort before replacing the counter history.
                 print(f"Error reading BER history shard {name}: {e}")
                 continue
             if not isinstance(shard, dict):
@@ -570,6 +570,8 @@ class BERAnalyzer:
         combined_status = record.get("status") or record.get("effective_grade")
         if combined_status and combined_status != slim["grade"]:
             slim["status"] = combined_status
+        if record.get("pending_phy"):
+            slim["pending_phy"] = record["pending_phy"]
         symbol_errors = record.get("symbol_errors")
         if isinstance(symbol_errors, int):
             slim["symbol_errors"] = symbol_errors
@@ -1466,6 +1468,29 @@ class BERAnalyzer:
                          + stats.get('delta_tx_dropped', 0)) <= 0))):
             sample_status = 'idle'
             stats['sample_status'] = sample_status
+
+        # A healthy frame counter cannot clear a PHY incident. Remember
+        # only failed measurements until a comparable grade arrives, even
+        # across consecutive gaps or a new symbol-counter baseline.
+        prior = next((entry for entry in reversed(self.ber_history.get(port_name, ()))
+                      if entry is not stats and isinstance(entry, dict)), {})
+        pending = prior.get("pending_phy")
+        previous = pending if isinstance(pending, list) else []
+        missing = []
+        faults = []
+        for label, grade in (("raw BER", raw_grade),
+                             ("effective BER", effective_grade),
+                             ("symbol errors", symbol_grade)):
+            if grade in (BERGrade.WARNING.value, BERGrade.CRITICAL.value):
+                faults.append(label)
+            elif grade == BERGrade.UNKNOWN.value and label in previous:
+                missing.append(label)
+        if faults or missing:
+            stats["pending_phy"] = faults + missing
+        if missing and sample_status != 'idle':
+            reasons.append("Awaiting PHY measurement: " + ", ".join(missing))
+            if status in (BERGrade.EXCELLENT.value, BERGrade.GOOD.value):
+                status = BERGrade.UNKNOWN.value
 
         # Persist the L1 snapshot on the current history record so the next run
         # can calculate a real symbol counter delta.

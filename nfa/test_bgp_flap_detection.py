@@ -645,6 +645,19 @@ class BgpUpdateStormTests(unittest.TestCase):
                       if a["type"] == "BGP_UPDATE_STORM"]
         self.assertEqual("critical", anomaly["severity"])
 
+    def test_history_keeps_rates_on_the_correct_side_of_a_threshold(self):
+        start = int(time.time()) - 1201
+        for elapsed, messages in ((0, 100), (600, 110), (1200.7, 1321)):
+            self.analyzer.update_bgp_flap_stats(
+                "tor-a", summary_json(dropped=0, established=1, msg_rcvd=messages),
+                now=start + elapsed)
+        self.analyzer.save_bgp_history()
+        reloaded = BGPAnalyzer(self.tmp.name)
+        storm, = reloaded.update_storms["tor-a"]
+        self.assertEqual(storm["severity"], "warning")
+        self.assertAlmostEqual(storm["above_quiet"], 119.95888, places=4)
+        self.assertEqual(reloaded.storm_severity(storm["above_quiet"]), "warning")
+
     def test_keepalive_noise_stays_quiet(self):
         self._baseline(msg_rcvd=100, age=600)
         # ~0.2 msgs/min keepalive noise: rate recorded, no storm.
@@ -787,6 +800,28 @@ class BgpUpdateStormTests(unittest.TestCase):
         self.assertNotIn("msg_quiet", baseline)
         self.assertAlmostEqual(82.0, baseline["msg_floor"], delta=0.5)
 
+    def test_active_storm_peaks_survive_the_detail_limit_and_reload(self):
+        now = int(time.time())
+        rows = [{"ts": now, "vrf": "default", "neighbor": f"swp{i}",
+                 "rate": 41, "above_quiet": 40, "quiet": 1}
+                for i in range(201)]
+        rows[0].update(rate=151, above_quiet=150)
+        for entries in (rows, rows[::-1]):
+            self.analyzer.update_storms["tor-a"] = entries[:]
+            self.analyzer.update_bgp_flap_stats("tor-a", summary_json(), now=now)
+            self.analyzer.save_bgp_history()
+            reloaded = BGPAnalyzer(self.tmp.name)
+            saved = reloaded.update_storms["tor-a"]
+            self.assertEqual(len(saved), 201)
+            self.assertEqual([e["neighbor"] for e in saved if e["above_quiet"] == 150],
+                             ["swp0"])
+        # An older peak expires before a later, lower reading.
+        peaks = [dict(rows[0], ts=now-3500), dict(rows[0], ts=now-600, above_quiet=90)]
+        bounded = self.analyzer._bounded_storm_events(peaks + rows[1:], now)
+        self.assertEqual(bounded[:2], peaks)
+        self.assertEqual(self.analyzer._bounded_storm_events(bounded, now+200)[0],
+                         peaks[1])
+
     def test_storms_judged_against_the_assumed_rate_are_forgotten_on_load(self):
         now = int(time.time())
         assumed = {"ts": now - 600, "vrf": "default", "neighbor": "swp1",
@@ -859,6 +894,20 @@ class BgpUpdateStormTests(unittest.TestCase):
         self.assertEqual(
             9000,
             self.analyzer.flap_baselines["tor-a"]["default|swp1"]["msg_rcvd"])
+
+    def test_short_uptime_resets_the_rate_even_with_identical_counters(self):
+        self._baseline(msg_rcvd=100, age=1200)
+        self._quiet_sample(110)
+        compared = {"flaps": set(), "storms": set()}
+        self.analyzer.update_bgp_flap_stats(
+            "tor-a", summary_json(dropped=0, established=1, msg_rcvd=4210,
+                                  uptime="00:00:41", uptime_msec=41000),
+            comparisons=compared)
+        self.assertNotIn("tor-a", self.analyzer.update_storms)
+        self.assertFalse(compared["storms"])
+        baseline = self.analyzer.flap_baselines["tor-a"]["default|swp1"]
+        self.assertEqual(baseline["msg_rcvd"], 4210)
+        self.assertNotIn("msg_floor", baseline)
 
     def test_counter_reset_rebaselines_without_storm(self):
         self._baseline(msg_rcvd=5000, age=600)

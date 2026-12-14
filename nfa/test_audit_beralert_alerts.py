@@ -324,6 +324,23 @@ class IdlePortImmediateTests(AlertSiteTestCase):
         self.assertEqual(alerts.get_device_ber_status(HOST), "not_applicable")
         self.assertEqual(alerts.delivered, [])
 
+    def test_low_traffic_cannot_hide_frame_or_phy_faults(self):
+        self.collect_ber({"swp1": (0, 0, 0, 0)})
+        self.immediate()
+        self.collect_ber({"swp1": (50, 50, 5, 0)})
+        first = self.immediate()
+        self.assertEqual([title for _, title, _ in first.delivered], ["BER Critical"])
+        shard = self.results / "ber-history" / f"{HOST}.json"
+        data = json.loads(shard.read_text())
+        record = data["current"][HOST + ":swp1"]
+        self.assertEqual(record["sample_status"], "insufficient_traffic")
+        record.update(grade="unknown", effective_grade="critical", symbol_error_delta=2000)
+        shard.write_text(json.dumps(data))
+        still_bad = self.immediate()
+        self.assertEqual(still_bad.get_device_ber_status(HOST), "critical")
+        self.assertEqual(still_bad._ber_idle_ports[HOST], 0)
+        self.assertEqual(still_bad.delivered, [])
+
 
 class SummarySignatureTests(AlertSiteTestCase):
     def assert_resends(self, expected, reports):

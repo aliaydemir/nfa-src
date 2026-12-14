@@ -71,6 +71,23 @@ function harness(content) {
     };
 }
 
+test('saved first-match v3 lookup offers a migration without editing the script', () => {
+    const current = savedScript(HASHED_LINE);
+    const old = current.replace(/^function find_config_url\(\)\s*\{[\s\S]*?^\}/m,
+        'function find_config_url(){\n    for extension in yaml yml; do\n' +
+        '        printf \'%s\\n\' "$url"\n        return 0\n    done\n}');
+    const h = harness(old);
+    assert.equal(h.context.ztpTemplateNeedsUpgrade(old), true);
+    assert.equal(h.editor(), old);
+    assert.equal(h.context.ztpTemplateNeedsUpgrade(current), false);
+    h.context.applyQuickSettings();
+    assert.equal(h.confirmations.length, 1);
+    assert.equal(h.editor(), old);
+    h.confirmations[0].callback();
+    assert.match(h.editor(), /Conflicting YAML files/);
+    assert.deepEqual(passwordLines(h.editor()), [HASHED_LINE]);
+});
+
 test('a stored hash is reported as set and never put into the field', () => {
     const h = harness(savedScript(HASHED_LINE));
     assert.equal(h.element('ztpPassword').value, '');

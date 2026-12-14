@@ -246,6 +246,14 @@ def _neighbor_claims(neighbors, ambiguous, resolver):
     return reverse, blocked | disputed_ports(advertised, resolver)
 
 
+def _finding_key(row):
+    """A measurement belongs to the same cable regardless of LLDP direction."""
+    ends = [(row["device_a"].casefold(), row["port_a"])]
+    if row.get("device_b"):
+        ends.append((row["device_b"].casefold(), row["port_b"]))
+    return row["check"], tuple(sorted(ends))
+
+
 class FabricCheckAnalyzer:
     def __init__(self, result_dir=RESULT_DIR, sidecar_path=None,
                  configs_dir=None, now=None):
@@ -258,6 +266,8 @@ class FabricCheckAnalyzer:
         self.now = int(now if now is not None else time.time())
         self.managed_devices = load_managed_devices(script_dir)
         self.findings = []
+        self.compared = set()
+        self.unverified = set()
         self.links_checked = 0
         self.links_conflicting = 0
         self.ports_ambiguous = 0
@@ -277,7 +287,28 @@ class FabricCheckAnalyzer:
     # ------------------------------------------------------------------
     # Analysis
     # ------------------------------------------------------------------
+    def _previous_checks(self):
+        # The summary is published together with the HTML. Keep only identities
+        # of open checks there, never stale values in the current findings.
+        try:
+            with open(os.path.join(self.result_dir, "summary", "fabric-check-summary.json"),
+                      encoding="utf-8") as handle:
+                summary = json.load(handle)
+            if "open_checks" in summary:
+                return {(kind, tuple(tuple(end) for end in ends))
+                        for kind, ends in summary["open_checks"]}
+            # A pre-upgrade summary only contains totals. Its paired export
+            # has the devices, ports and metric for each previous mismatch.
+            if summary.get("findings_total"):
+                with open(os.path.join(self.result_dir, "export", "fabric-check.json"),
+                          encoding="utf-8") as handle:
+                    return {_finding_key(row) for row in json.load(handle)["rows"]}
+        except FileNotFoundError:
+            pass
+        return set()
+
     def analyze(self):
+        self.unverified = self._previous_checks()
         try:
             with open(self.sidecar_path, encoding="utf-8") as handle:
                 sidecar = json.load(handle)
@@ -403,6 +434,7 @@ class FabricCheckAnalyzer:
                 local_mtu = local_attrs.get("mtu")
                 remote_mtu = remote_attrs.get("mtu")
                 if isinstance(local_mtu, int) and isinstance(remote_mtu, int):
+                    self.compared.add(("mtu-mismatch", link_key))
                     self.links_mtu_compared += 1
                     if local_mtu != remote_mtu:
                         self.findings.append({
@@ -417,6 +449,7 @@ class FabricCheckAnalyzer:
                 local_speed = local_attrs.get("speed")
                 remote_speed = remote_attrs.get("speed")
                 if isinstance(local_speed, int) and isinstance(remote_speed, int):
+                    self.compared.add(("speed-mismatch", link_key))
                     self.links_speed_compared += 1
                     if local_speed != remote_speed:
                         self.findings.append({
@@ -436,6 +469,7 @@ class FabricCheckAnalyzer:
                 local_fec = _comparable_fec(local_attrs.get("fec"))
                 remote_fec = _comparable_fec(remote_attrs.get("fec"))
                 if local_fec and remote_fec:
+                    self.compared.add(("fec-mismatch", link_key))
                     self.links_fec_compared += 1
                     if local_fec != remote_fec:
                         self.findings.append({
@@ -451,6 +485,7 @@ class FabricCheckAnalyzer:
                 local_an = str(local_attrs.get("autoneg") or "").casefold()
                 remote_an = str(remote_attrs.get("autoneg") or "").casefold()
                 if local_an in ("on", "off") and remote_an in ("on", "off"):
+                    self.compared.add(("autoneg-mismatch", link_key))
                     self.links_autoneg_compared += 1
                     if local_an != remote_an:
                         self.findings.append({
@@ -488,6 +523,7 @@ class FabricCheckAnalyzer:
                 if not isinstance(running, int) or expected is None:
                     continue
                 self.ports_config_compared += 1
+                self.compared.add(("config-mtu-mismatch", ((device.casefold(), port),)))
                 if running != expected:
                     self.findings.append({
                         "check": "config-mtu-mismatch", "severity": "warning",
@@ -499,6 +535,8 @@ class FabricCheckAnalyzer:
                                   "`link mtu`",
                     })
 
+        if not self.wiring_data_stale():
+            self.unverified.difference_update(self.compared)
         severity_rank = {"critical": 0, "warning": 1}
         self.findings.sort(key=lambda item: (
             severity_rank.get(item["severity"], 2), item["check"],
@@ -516,7 +554,8 @@ class FabricCheckAnalyzer:
             return "unavailable"
         if not self.devices_covered:
             return "unavailable"
-        if self.links_conflicting or self.ports_ambiguous or self.wiring_data_stale():
+        if (self.unverified or self.links_conflicting or self.ports_ambiguous
+                or self.wiring_data_stale()):
             # Old inputs are not a current view of every device.
             return "partial"
         missing = {name.casefold() for name in self.managed_devices} - \
@@ -661,6 +700,15 @@ class FabricCheckAnalyzer:
                 "conflicting links and %d ports with ambiguous LLDP neighbors. "
                 "Review Wiring.</div>"
             ) % (self.links_conflicting, self.ports_ambiguous)
+        if self.unverified:
+            details = [
+                kind + " " + " ↔ ".join(f"{host}:{port}" for host, port in ends)
+                for kind, ends in sorted(self.unverified)[:6]
+            ]
+            coverage_banner += (
+                "<div class='coverage-banner'>%d previous mismatch(es) could not be "
+                "rechecked. Recovery is unconfirmed. %s</div>"
+            ) % (len(self.unverified), html.escape(", ".join(details)))
         coverage_banner = stale_banner + coverage_banner
 
         def check_card(bad_class, mismatches, compared, label, action):
@@ -796,6 +844,8 @@ class FabricCheckAnalyzer:
             "domain": "fabric-check",
             "generated_at": generated_at,
             "collection_status": status,
+            "open_checks": sorted(self.unverified | {_finding_key(row) for row in self.findings}),
+            "unverified_checks": len(self.unverified),
             **summary_counts,
         }) + "\n")
 

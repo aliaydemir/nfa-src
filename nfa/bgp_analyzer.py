@@ -399,8 +399,7 @@ class BGPAnalyzer:
                         event for event in events
                         if not self.storm_judged_against_assumed_rate(event)
                     ]
-                    if len(events) > self.FLAP_EVENTS_MAX_PER_HOST:
-                        events = events[-self.FLAP_EVENTS_MAX_PER_HOST:]
+                    events = self._bounded_storm_events(events, current_time)
                 if events:
                     event_map[hostname] = events
                 else:
@@ -717,6 +716,36 @@ class BGPAnalyzer:
         bounded = sorted(folded.values(), key=lambda event: float(event["ts"]))
         bounded.extend(events[-keep:])
         return bounded[-self.FLAP_EVENTS_HARD_MAX_PER_HOST:]
+
+    def _bounded_storm_events(self, events, now):
+        """Keep recent details plus the peaks needed by the rolling hour.
+
+        A newer equal or higher rate for the same peer outlasts an older
+        hit. A lower one can become the peak later, when the older hit
+        expires. The active portion is bounded by peer count and the
+        minimum storm sampling interval.
+        """
+        limit = self.FLAP_EVENTS_MAX_PER_HOST
+        if len(events) <= limit:
+            return events
+        peaks = {}
+        kept = []
+        for index, event in enumerate(reversed(events)):
+            keep = index < limit
+            if float(event["ts"]) >= now - 3600:
+                peer = (event.get("vrf") or "default", event.get("neighbor"))
+                try:
+                    rate = (float(event["above_quiet"]) if event.get("above_quiet") is not None
+                            else float(event["rate"]) - self.STORM_ASSUMED_QUIET_RATE)
+                except (TypeError, KeyError, ValueError):
+                    rate = 0
+                if rate > peaks.get(peer, 0):
+                    peaks[peer] = rate
+                    keep = True
+            if keep:
+                kept.append(event)
+        kept.reverse()
+        return kept
 
     @classmethod
     def storm_judged_against_assumed_rate(cls, event):
@@ -1094,8 +1123,14 @@ class BGPAnalyzer:
                 # down receives nothing, and folding that 0 in made every
                 # later keepalive count as an update storm.
                 # A new session may already have received more messages
-                # than the previous one by the time it is sampled.
+                # than the previous one by the time it is sampled. After
+                # an FRR restart even the drop/established counters can
+                # be identical to their old values.
+                uptime = record["uptime_seconds"]
+                restarted = (uptime is not None
+                             and uptime < msg_elapsed - self.FLAP_UPTIME_SKEW_SECONDS)
                 same_session = (not skip_events and not counter_reset
+                                and not restarted
                                 and previous_msg is not None and flaps == 0
                                 and record["state"] == "established"
                                 and record["msg_rcvd"] >= previous_msg)
@@ -1122,9 +1157,11 @@ class BGPAnalyzer:
                             "ts": int(now),
                             "vrf": vrf,
                             "neighbor": neighbor,
-                            "rate": round(rate, 1),
-                            "above_quiet": round(excess, 1),
-                            "quiet": round(quiet, 1),
+                            # The analyzer and notification reader grade
+                            # these values again after a history reload.
+                            "rate": rate,
+                            "above_quiet": excess,
+                            "quiet": quiet,
                             "severity": storm_severity,
                         })
                         self.cycle_events.append({
@@ -1140,7 +1177,7 @@ class BGPAnalyzer:
                                           excess, quiet),
                         })
                 if quiet is not None:
-                    new_baseline["msg_floor"] = round(quiet, 1)
+                    new_baseline["msg_floor"] = quiet
             baselines[key] = new_baseline
 
         # Only prune peers absent from both commands. A partial JSON result
@@ -1169,9 +1206,7 @@ class BGPAnalyzer:
                 event for event in storm_events
                 if float(event.get("ts") or 0) >= now - retention_seconds
             ]
-            if len(storm_events) > self.FLAP_EVENTS_MAX_PER_HOST:
-                del storm_events[
-                    :len(storm_events) - self.FLAP_EVENTS_MAX_PER_HOST]
+            storm_events[:] = self._bounded_storm_events(storm_events, now)
             if not storm_events:
                 self.update_storms.pop(hostname, None)
         return cycle_flaps

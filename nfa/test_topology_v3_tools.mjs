@@ -183,6 +183,39 @@ test('named ToR rails survive flat or uneven layers without claiming a spine', (
     }
 });
 
+test('a rack number inside an upstream name cannot hide its missing rail cable', () => {
+    for (const suffix of ['', '.dc1.example']) {
+        const g = graph();
+        const upper = g.add('ew-p1-r12-sw01' + suffix, 1);
+        for (const id of [7, 8]) g.link(upper, g.add('ew-p1-tor-r' + id + suffix, 2), id === 7 ? 'yes' : 'no');
+        const { model, lay, facets } = g.draw();
+        const view = T.view(lay, facets, 'planes', '7', true);
+        assert.deepEqual(facets.rails, ['7', '8']);
+        assert.deepEqual(names(view), [upper, 'ew-p1-tor-r7' + suffix]);
+        assert.deepEqual(V.stops(model, view).map((stop) => stop.state), ['missing']);
+    }
+});
+
+test('hiding endpoints preserves inferred rail levels and upstream faults', () => {
+    const g = graph();
+    const core = g.add('ew-p1-sspine-01', 1);
+    const spines = [1, 2].map((id) => g.add('ew-p1-spine-' + id, 1));
+    spines.forEach((spine, i) => g.link(core, spine, i === 0 ? 'yes' : 'no'));
+    for (const id of [1, 2]) {
+        const leaf = g.add('ew-p1-leaf-' + id, 1);
+        for (const spine of spines) g.link(spine, leaf);
+        g.link(leaf, g.add('gpu-' + id, 1, 'server'));
+    }
+    const { model, facets } = g.draw();
+    for (const inferLayers of [true, false]) {
+        const view = (showEndpoints) => T.view(V.layout({ ...model, inferLayers }, { showEndpoints }), facets, 'planes', '1', true);
+        const all = view(true), hidden = view(false);
+        assert.deepEqual(hidden.nodes, all.nodes.filter((n) => !n.endpoint));
+        assert.ok(hidden.at.has(core));
+        assert.deepEqual(V.stops(model, hidden).map((stop) => stop.state), ['missing']);
+    }
+});
+
 test('a split fabric keeps endpoints and faults in the right pod', () => {
     const g = graph();
     for (const [site, tier] of [['sea', 1], ['ist', 11]]) {

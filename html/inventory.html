@@ -726,7 +726,11 @@ async function preview(artifact) {
     if (data.source_version) stat += (stat ? ' · ' : '') + 'from ' + data.source_version;
     document.getElementById(ui.stat).textContent = stat;
     document.getElementById(ui.pw).classList.add('show');
-    setStatus(ui.st, 'Preview ready. Review, then confirm to write ' + ui.file + '.', 'ok');
+    if (artifact === 'topology' && data.warnings?.length) {
+        setStatus(ui.st, data.warnings.join(' '), 'info');
+    } else {
+        setStatus(ui.st, 'Preview ready. Review, then confirm to write ' + ui.file + '.', 'ok');
+    }
     const clearBtn = document.getElementById('btn-clear-' + artifact);
     if (clearBtn) clearBtn.style.display = '';
 }

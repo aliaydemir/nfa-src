@@ -325,6 +325,40 @@ class FabricCheckAnalyzerTests(unittest.TestCase):
                          "fabric-check-analysis.html"))
         return analyzer
 
+    def test_only_same_cable_and_metric_can_close_a_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ports = {d: {p: {"mtu": 9216, "speed": 100000}
+                         for p in ("swp1", "swp2")} for d in ["a", "b"]}
+            data = {"ports": ports, "neighbors": {
+                d: {p: {"device": peer, "port": p} for p in ports[d]}
+                for d, peer in [("a", "b"), ("b", "a")]}}
+            run = lambda: self._run(tmp, data, managed=["a", "b"])
+            ports["a"]["swp1"]["mtu"] = 1500
+            self.assertEqual(run().summary_counts()["mtu_mismatches"], 1)
+            # Exercise the upgrade from the previous summary format.
+            summary = Path(tmp) / "monitor-results/summary/fabric-check-summary.json"
+            previous = json.loads(summary.read_text())
+            del previous["open_checks"]
+            summary.write_text(json.dumps(previous))
+            del ports["b"]["swp1"]["mtu"]
+            missing = run()
+            self.assertEqual((missing.links_mtu_compared, missing.links_speed_compared), (1, 2))
+            self.assertEqual(missing.collection_status(), "partial")
+            page = (Path(tmp) / "monitor-results/fabric-check-analysis.html").read_text()
+            self.assertIn("Recovery is unconfirmed", page)
+            self.assertNotIn("No link consistency issues found", page)
+            # A different verified fault is still reported during a gap.
+            ports["a"]["swp2"]["speed"] = 40000
+            self.assertEqual(run().summary_counts()["speed_mismatches"], 1)
+            ports["a"]["swp2"]["speed"] = 100000
+            for d in data["neighbors"]:
+                del data["neighbors"][d]["swp1"]
+            self.assertEqual(run().collection_status(), "partial")
+            ports["b"]["swp1"]["mtu"] = 1500
+            data["neighbors"]["b"]["swp1"] = {"device": "a", "port": "swp1"}
+            self.assertEqual(run().collection_status(), "current")
+            self.assertEqual(json.loads(summary.read_text())["open_checks"], [])
+
     def test_same_timestamp_does_not_make_a_previous_sidecar_current(self):
         with tempfile.TemporaryDirectory() as tmp:
             data = dict(self.SIDECAR)

@@ -3385,6 +3385,13 @@ Alerts start after both the master notifications switch and Slack are enabled
 and a valid webhook is configured. Check `~/nfa/alert-states/` for alert
 history.
 
+On upgrade from 0.1.62 or earlier, an open device or fabric outage may
+have a timestamp without a delivery receipt. Older versions also recorded
+timestamps while Slack was muted. With recovery messages enabled, the first
+healthy check schedules a single informational status message explaining
+that earlier delivery is unconfirmed. If the outage is still present, NFA
+announces the active outage and tracks its delivery for a normal recovery.
+
 Upgrades of LLDPq 4.3.1 or earlier could send one extra summary or one
 `BER Recovered` or `Optical Warning` per switch when the analyzers first processed
 old history. See the [LLDPq 4.3.1 upgrade notes](#lldpq-431-upgrade-notes).

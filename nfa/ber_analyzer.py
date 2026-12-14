@@ -50,7 +50,7 @@ except Exception:
         return _n
 
 try:
-    from lldp_report import parse_lldp_report
+    from lldp_report import matches_lldp_scan, parse_lldp_report
     _HAVE_LLDP_REPORT = True
 except Exception:
     _HAVE_LLDP_REPORT = False
@@ -1667,12 +1667,19 @@ class BERAnalyzer:
             os.path.join(os.path.dirname(os.path.abspath(__file__)),
                          "lldp-results", "lldp_neighbors.json"),
         ]
+        lldp_ini = os.path.join(self.data_dir, ".pipeline-inputs", "lldp_results.ini")
         for _sidecar_path in dict.fromkeys(sidecar_candidates):
             if not os.path.isfile(_sidecar_path):
                 continue
             try:
                 with open(_sidecar_path, encoding="utf-8") as _f:
                     _sidecar = json.load(_f)
+                # Match the frozen pipeline report when present. A new
+                # collection may already have replaced the live files.
+                _report_path = (lldp_ini if os.path.exists(lldp_ini) else
+                                os.path.join(os.path.dirname(_sidecar_path), "lldp_results.ini"))
+                if not _HAVE_LLDP_REPORT or not matches_lldp_scan(_report_path, _sidecar):
+                    break
                 _devices = _sidecar.get("neighbors")
                 if not isinstance(_devices, dict):
                     continue
@@ -1693,7 +1700,6 @@ class BERAnalyzer:
                 continue
         # The validated wiring view wins for topology-modeled ports (it
         # prefers the expected neighbor when several are advertised).
-        lldp_ini = os.path.join(self.data_dir, ".pipeline-inputs", "lldp_results.ini")
         if _HAVE_LLDP_REPORT and os.path.exists(lldp_ini):
             try:
                 with open(lldp_ini, encoding="utf-8") as _f:

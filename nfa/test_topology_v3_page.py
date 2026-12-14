@@ -137,7 +137,9 @@ class PageTests(unittest.TestCase):
         self.assertIn("S.base = V.layout(S.model, { showEndpoints: S.prefs.endpoints });", self.page)
         self.assertIn("factory(require('./v2-layout.js'))", self.layout)
         self.assertIn("factory(root.TopologyV2Layout)", self.layout)
-        self.assertIn("L.structure(grouped, opt)", self.layout)
+        # Resolve tiers from the full graph before applying visibility.
+        self.assertIn("L.structure(grouped)", self.layout)
+        self.assertIn("opt.showEndpoints !== false", self.layout)
         for text in (self.page, self.layout):
             self.assertIsNone(re.search(r"\b(?:buildModel|structure|inferTiers)\s*=", text))
 

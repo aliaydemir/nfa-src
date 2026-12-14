@@ -1097,6 +1097,8 @@ def normalize_inventory_bindings(bindings):
         if not value:
             return
         key = value if kind == 'ip' else value.lower()
+        if kind == 'hostname':
+            key = key.rstrip('.')
         previous = seen[kind].get(key)
         if previous:
             raise ValueError(f'Duplicate {kind} "{value}" ({previous}, {hostname})')
@@ -1114,7 +1116,8 @@ def normalize_inventory_bindings(bindings):
         if not isinstance(raw_dhcp, bool):
             raise ValueError(f'Inventory row {index} has an invalid DHCP flag')
         dhcp = raw_dhcp
-        if not is_valid_provision_hostname(hostname):
+        if (not is_valid_provision_hostname(hostname) or '..' in hostname
+                or hostname.rstrip('.').lower() in {'created', 'device-name'}):
             raise ValueError(f'Inventory row {index} has an invalid hostname')
         if ip:
             try:
@@ -1861,7 +1864,7 @@ def action_list_bindings():
                  "revision": inventory_revision()})
 
 
-def render_inventory_devices_yaml(bindings):
+def render_inventory_devices_yaml(bindings, *, plan_missing_mac=True):
     """Render the existing grouped Inventory Export format without writing."""
     from addressing import address_sort_key
     devices_file = os.path.join(NFA_DIR, 'devices.yaml')
@@ -1892,7 +1895,7 @@ def render_inventory_devices_yaml(bindings):
         )
         planned = bool(
             binding.get('inv_status') == 'planned' or
-            (binding.get('dhcp', True) and not has_mac)
+            (plan_missing_mac and binding.get('dhcp', True) and not has_mac)
         )
         groups[role].append({
             'hostname': hostname,
@@ -1905,7 +1908,7 @@ def render_inventory_devices_yaml(bindings):
     lines = [
         '# devices.yaml — Auto-generated from Provision Inventory',
         f'# Generated: {time.strftime("%Y-%m-%d %H:%M:%S")}',
-        '#', '', 'defaults:', f'  username: {defaults_username}', '',
+        '#', '', 'defaults:', f'  username: {json.dumps(defaults_username)}', '',
         'devices:',
     ]
     active_count = 0
@@ -1920,7 +1923,8 @@ def render_inventory_devices_yaml(bindings):
                 planned_count += 1
             else:
                 key = json.dumps(entry['ip']) if ':' in entry['ip'] else entry['ip']
-                lines.append(f"  {key}: {entry['hostname']}{suffix}")
+                value = entry['hostname'] + suffix if suffix else json.dumps(entry['hostname'])
+                lines.append(f"  {key}: {value}")
                 active_count += 1
     if active_count == 0:
         # Comment-only output would safe_load as devices: null and crash
@@ -1929,7 +1933,7 @@ def render_inventory_devices_yaml(bindings):
     if endpoint_hosts:
         lines.extend(('', 'endpoint_hosts:'))
         for endpoint in endpoint_hosts:
-            lines.append(f'- "{endpoint}"')
+            lines.append(f'- {json.dumps(endpoint)}')
     lines.append('')
     content = '\n'.join(lines)
     import yaml as verify_yaml
@@ -2039,6 +2043,14 @@ def _action_save_bindings_locked():
                 'error': 'Inventory changed on the server. Reload before saving.',
                 'revision': current_revision,
             })
+
+        if devices_content is not None:
+            try:
+                from parse_devices import validate_inventory_candidate
+                validate_inventory_candidate(devices_content, NFA_DIR)
+            except (ImportError, OSError, ValueError) as exc:
+                result_json({'success': False, 'error': str(exc),
+                             'rollback_performed': False})
 
         # A reservation outside every pool is not a syntax error: dhcpd parses
         # it and then silently never serves it.  Judge the final state against
@@ -2213,7 +2225,16 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True):
         ip = b.get('ip', '').strip()
         mac = b.get('mac', '').strip()
         role = b.get('role', '').strip().lower()
-        
+        # A static IPv6 address is monitorable without a MAC, unless the
+        # operator explicitly left the row commented. Also reconcile files
+        # written by earlier versions that activated such a row on Save.
+        if ':' in ip and b.get('commented') is True:
+            key = hostname_to_key.get(hostname)
+            if key is not None and key not in removed_keys:
+                removed_keys.add(key)
+                removed += 1
+            continue
+
         has_mac = bool(mac and mac != '-' and 'x' not in mac.lower())
         if not hostname or not ip or (b.get('dhcp', True) and not has_mac):
             continue
@@ -2262,6 +2283,10 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True):
         devices.pop(key, None)
     for existing_key, hostname, ip, role in changes:
         info = copy.deepcopy(original_devices.get(existing_key))
+        if yaml:
+            from parse_devices import quote_inventory_scalar
+            hostname = quote_inventory_scalar(hostname)
+            role = quote_inventory_scalar(role) if role else role
         if isinstance(info, dict):
             info['hostname'] = hostname
             if role:
@@ -2290,6 +2315,8 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True):
     verify_yaml.safe_load(rendered)
     if not write:
         return rendered, message
+    from parse_devices import validate_inventory_candidate
+    validate_inventory_candidate(rendered, NFA_DIR)
     atomic_write_text(devices_file, rendered, 0o664)
     return message
 
@@ -5416,13 +5443,13 @@ HOSTNAME_STATE_FILE = '/etc/nfa-hostname-target'
 LEGACY_BASE_MARKER = '/etc/nfa-base-deployed'
 
 
-def base_config_manifest(files):
+def base_config_manifest(files, directory=None):
     digest = hashlib.sha256()
     selected = []
     for fname in sorted(set(files)):
         if fname not in FILE_DEPLOY_MAP:
             continue
-        source = os.path.join(BASE_CONFIG_DIR, fname)
+        source = os.path.join(directory or BASE_CONFIG_DIR, fname)
         if not os.path.isfile(source):
             continue
         selected.append(fname)
@@ -5443,6 +5470,27 @@ def base_config_manifest(files):
 
 
 def _deploy_to_device(device, files, disable_ztp):
+    # Only the selected files go into this private, group-readable directory.
+    # sudo -u NFA_USER scp inherits read access via the www-data group.
+    try:
+        with tempfile.TemporaryDirectory(dir=ensure_deploy_jobs_dir(), prefix='.base-') as stage:
+            os.chmod(stage, 0o2750)
+            for name in set(files):
+                if name not in FILE_DEPLOY_MAP:
+                    raise ValueError(f'Invalid base file: {name}')
+                path = os.path.join(stage, name)
+                shutil.copyfile(os.path.join(BASE_CONFIG_DIR, name), path)
+                os.chmod(path, 0o640)
+            selected, manifest = base_config_manifest(files, stage)
+            if set(selected) != set(files) or manifest != device.get('base_manifest', manifest):
+                raise ValueError('Selected base files changed. Refresh and retry.')
+            return _send_base_snapshot(device, selected, disable_ztp, stage, manifest)
+    except (OSError, ValueError) as exc:
+        return {'ip': device['ip'], 'hostname': device['hostname'],
+                'success': False, 'error': f'Cannot prepare base files: {exc}'}
+
+
+def _send_base_snapshot(device, files, disable_ztp, stage, manifest):
     """Deploy base config files to a single device via SCP + SSH.
     Returns result dict.
     """
@@ -5466,12 +5514,15 @@ def _deploy_to_device(device, files, disable_ztp):
                   'state_write': 'pending'}
     }
 
-    try:
-        files, manifest = base_config_manifest(files)
-    except ValueError as exc:
-        result['error'] = str(exc)
-        return result
     remote_dir = f'/tmp/nfa-base-{uuid.uuid4().hex}'
+    verify_commands = []
+    # Check the whole transfer before installing the first file or writing
+    # the completion marker. All basenames come from FILE_DEPLOY_MAP.
+    for fname in files:
+        with open(os.path.join(stage, fname), 'rb') as handle:
+            checksum = hashlib.sha256(handle.read()).hexdigest()
+        line = f'{checksum}  {remote_dir}/{fname}'
+        verify_commands.append(f"printf '%s\\n' {shlex.quote(line)} | sha256sum -c -")
     ssh_opts = ['-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=no', '-o', 'BatchMode=yes']
 
     def ssh_run(command, timeout=30, script_input=None):
@@ -5512,7 +5563,7 @@ def _deploy_to_device(device, files, disable_ztp):
         return result
     
     # Step 2: SCP the exact manifest to the private staging directory.
-    scp_files = [os.path.join(BASE_CONFIG_DIR, fname) for fname in files]
+    scp_files = [os.path.join(stage, fname) for fname in files]
     try:
         # SCP separates the host and path with ':', so IPv6 (including a
         # collector-local scope) must be bracketed. SSH targets stay bare.
@@ -5535,7 +5586,7 @@ def _deploy_to_device(device, files, disable_ztp):
     
     # Step 3: Install and verify through a fail-fast remote script. Optional
     # actions cannot change the exit status of preceding file operations.
-    install_commands = []
+    install_commands = list(verify_commands)
     has_bashrc = False
     for fname in files:
         for target in FILE_DEPLOY_MAP[fname]:
@@ -5679,6 +5730,10 @@ def deploy_to_device(device, files, disable_ztp):
     """Authorize and serialize irreversible base-config writes per switch."""
     try:
         with canonical_device_mutation(device) as canonical:
+            if 'deploy_order' in device:
+                claim_deploy_order(canonical['ip'], 'base', device['deploy_order'])
+            if 'base_manifest' in device:
+                canonical['base_manifest'] = device['base_manifest']
             return _deploy_to_device(canonical, files, disable_ztp)
     except Exception as exc:
         return {
@@ -5697,8 +5752,8 @@ def prepare_base_config_deploy(data):
     devices = data.get('devices', [])
     disable_ztp = bool(data.get('disable_ztp', False))
 
-    if not files:
-        files = list(FILE_DEPLOY_MAP.keys())
+    if not isinstance(files, list) or any(not isinstance(f, str) or f not in FILE_DEPLOY_MAP for f in files):
+        raise ValueError('Invalid base file selection')
     if not isinstance(devices, list) or not devices:
         raise ValueError("No devices selected")
     if len(devices) > 1000:
@@ -5734,12 +5789,16 @@ def prepare_base_config_deploy(data):
             'hostname': hostname, 'ip': ip, 'username': username,
         })
 
-    available_files = [
-        f for f in files
-        if f in FILE_DEPLOY_MAP and os.path.exists(os.path.join(BASE_CONFIG_DIR, f))
-    ]
-    if not available_files:
-        raise ValueError("No deploy files found in " + BASE_CONFIG_DIR)
+    order = next_deploy_order()
+    try:
+        available_files, manifest = base_config_manifest(files or FILE_DEPLOY_MAP)
+    except OSError as exc:
+        raise ValueError(f'Cannot read selected base files: {exc}') from exc
+    if files and set(files) != set(available_files):
+        raise ValueError('Missing selected base files: ' + ', '.join(sorted(set(files) - set(available_files))))
+    for device in requested_devices:
+        device['base_manifest'] = manifest
+        device['deploy_order'] = order
     return requested_devices, available_files, disable_ztp
 
 
@@ -8986,8 +9045,66 @@ def valid_generated_config_name(filename):
         r'[A-Za-z0-9][A-Za-z0-9_.-]{0,252}\.ya?ml', str(filename or '')
     ))
 
+def generated_config_index(sources=()):
+    """Group case and terminal-dot variants using the inventory name rules."""
+    index = {}
+    existing = os.listdir(GENERATED_CONFIGS_DIR) if os.path.isdir(GENERATED_CONFIGS_DIR) else []
+    for name in set(existing).union(sources):
+        if valid_generated_config_name(name):
+            key = name.rsplit('.', 1)[0].lower().rstrip('.')
+            index.setdefault(key, set()).add(name)
+    return index
+
+
+def check_generated_config_name(name, index):
+    key = name.rsplit('.', 1)[0].lower().rstrip('.')
+    conflicts = index.get(key, set()) - {name}
+    if conflicts:
+        raise ValueError(f'Conflicting config names: {name} and {min(conflicts)}. '
+                         'Use the existing filename and keep only one file per switch.')
+
+
+def generated_config_snapshot(hostname, index=None):
+    """Select from one locked view. Equivalent legacy duplicates are harmless."""
+    if index is None:
+        index = generated_config_index()
+    aliases = index.get(hostname.lower().rstrip('.'), set()) - {hostname + '.yaml', hostname + '.yml'}
+    if aliases:
+        raise ValueError(f'Config name {min(aliases)} differs from inventory hostname {hostname}')
+    selected = None
+    for suffix in ('.yaml', '.yml'):
+        name = hostname + suffix
+        path = os.path.join(GENERATED_CONFIGS_DIR, name)
+        try:
+            with open(path, 'rb') as handle:
+                raw = handle.read()
+        except FileNotFoundError:
+            continue
+        if not raw:
+            raise ValueError(f'Generated config is empty: {name}')
+        if selected is None:
+            selected = (name, raw)
+        elif selected[1] != raw:
+            raise ValueError(f'Conflicting .yaml and .yml configs for {hostname}. Keep only one.')
+    if selected is None:
+        raise ValueError(f'No generated config found for {hostname}')
+    return selected
+
+
 def action_list_generated_configs():
-    """List YAML config files in generated_config_folder."""
+    """List files or preview a single unambiguous config for confirmation."""
+    if POST_DATA:
+        try:
+            hostname = json.loads(POST_DATA).get('hostname')
+            if hostname:
+                if not isinstance(hostname, str) or not valid_generated_config_name(hostname + '.yaml'):
+                    error_json('Invalid device hostname')
+                with upgrade_coordinator_lock():
+                    name, raw = generated_config_snapshot(hostname)
+                result_json({'success': True, 'filename': name,
+                             'config_sha256': hashlib.sha256(raw).hexdigest()})
+        except Exception as exc:
+            error_json(str(exc))
     configs = []
     if os.path.isdir(GENERATED_CONFIGS_DIR):
         for f in sorted(os.listdir(GENERATED_CONFIGS_DIR)):
@@ -9002,6 +9119,30 @@ def action_list_generated_configs():
                     'mtime': int(stat.st_mtime)
                 })
     result_json({"success": True, "configs": configs, "dir": GENERATED_CONFIGS_DIR})
+
+def write_generated_config(path, content):
+    """Verify the exact bytes and owner operations before exposing the file."""
+    raw = content.encode('utf-8')
+    if not raw or len(raw) > 16777216:
+        raise ValueError('Config must be nonempty and no larger than 16 MiB')
+    directory = os.path.dirname(path)
+    fd, stage = tempfile.mkstemp(prefix='.nvue-', dir=directory)
+    try:
+        with os.fdopen(fd, 'w+b') as handle:
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+            handle.seek(0)
+            if handle.read() != raw:
+                raise OSError('Generated config verification failed')
+            os.fchmod(handle.fileno(), 0o664)
+        run_checked(['sudo', 'chown', f'{NFA_USER}:www-data', stage], timeout=5)
+        os.replace(stage, path)
+    finally:
+        if os.path.exists(stage):
+            os.unlink(stage)
+    fsync_directory(directory)
+
 
 def action_sync_generated_configs():
     """Copy generated configs from Ansible directory to web root."""
@@ -9033,7 +9174,9 @@ def action_sync_generated_configs():
         except Exception as exc:
             error_json(f'Could not prepare generated config directory: {exc}')
 
-        for f in os.listdir(src_dir):
+        sources = set(os.listdir(src_dir))
+        index = generated_config_index(sources)
+        for f in sorted(sources):
             if f.endswith(('.yaml', '.yml')):
                 src = os.path.join(src_dir, f)
                 dst = os.path.join(GENERATED_CONFIGS_DIR, f)
@@ -9041,9 +9184,10 @@ def action_sync_generated_configs():
                     errors.append(f'{f}: invalid generated config filename')
                     continue
                 try:
-                    with open(src, 'r', encoding='utf-8') as handle:
+                    check_generated_config_name(f, index)
+                    with open(src, 'r', encoding='utf-8', newline='') as handle:
                         content = handle.read()
-                    write_managed_text(dst, content, 0o664)
+                    write_generated_config(dst, content)
                     copied += 1
                 except Exception as e:
                     errors.append(f"{f}: {str(e)}")
@@ -9085,7 +9229,11 @@ def action_upload_generated_config():
         except Exception as exc:
             error_json(f'Could not prepare generated config directory: {exc}')
         try:
-            write_managed_text(dest, content, 0o664)
+            check_generated_config_name(filename, generated_config_index())
+        except (OSError, ValueError) as exc:
+            result_json({'success': False, 'error_code': 'config_conflict', 'error': str(exc)})
+        try:
+            write_generated_config(dest, content)
         except Exception as exc:
             result_json({
                 'success': False, 'error_code': 'write_failed',
@@ -9102,14 +9250,16 @@ def deploy_config_to_device(device, server_ip="", config_bytes=None):
         with canonical_device_mutation(device) as canonical:
             ip = canonical['ip']
             hostname = canonical['hostname']
+            claim_deploy_order(ip, 'generated', device.get('deploy_order', 0))
             filename = str(device.get('config_filename', ''))
             if filename not in (hostname + '.yaml', hostname + '.yml') or \
                     not valid_generated_config_name(filename):
                 raise ValueError('Generated config no longer matches target hostname')
             if config_bytes is None:
                 with upgrade_coordinator_lock():
-                    with open(os.path.join(GENERATED_CONFIGS_DIR, filename), 'rb') as handle:
-                        config_bytes = handle.read()
+                    selected, config_bytes = generated_config_snapshot(hostname)
+                    if filename != selected:
+                        raise ValueError('Generated config name changed')
             if not config_bytes:
                 raise ValueError('Generated config is empty')
             encoded_config = base64.b64encode(config_bytes).decode('ascii')
@@ -9175,7 +9325,8 @@ def prepare_generated_config_deploy(data):
 
     devices = data.get('devices', [])
     if not devices and data.get('hostname') and data.get('ip'):
-        single = {'hostname': data['hostname'], 'ip': data['ip']}
+        single = {'hostname': data['hostname'], 'ip': data['ip'],
+                  'config_sha256': data.get('config_sha256')}
         if data.get('username'):
             single['username'] = data['username']
         devices = [single]
@@ -9232,14 +9383,6 @@ def prepare_generated_config_deploy(data):
                 'error_code': 'identity_unverifiable',
                 'error': f'{hostname} has no inventory MAC or serial for identity verification',
             }
-        config_filename = ''
-        for suffix in ('.yaml', '.yml'):
-            candidate = hostname + suffix
-            if os.path.isfile(os.path.join(GENERATED_CONFIGS_DIR, candidate)):
-                config_filename = candidate
-                break
-        if not config_filename:
-            return None, None, {'success': False, 'error': f'No generated config found for {hostname}'}
         username = resolve_device_ssh_username(
             hostname=binding['hostname'],
             ip=binding['ip'],
@@ -9252,18 +9395,21 @@ def prepare_generated_config_deploy(data):
             'username': username,
             'expected_mac': expected_mac,
             'expected_serial': expected_serial,
-            'config_filename': config_filename,
+            'expected_config_sha256': requested.get('config_sha256'),
         })
 
     try:
         with upgrade_coordinator_lock():
             config_snapshots = {}
+            index = generated_config_index()
+            order = next_deploy_order()
             for dev in canonical_devices:
-                filename = dev['config_filename']
-                with open(os.path.join(GENERATED_CONFIGS_DIR, filename), 'rb') as handle:
-                    content = handle.read()
-                if not content:
-                    raise ValueError(f'Generated config is empty: {filename}')
+                dev['deploy_order'] = order
+                filename, content = generated_config_snapshot(dev['hostname'], index)
+                expected = dev.pop('expected_config_sha256', None)
+                if expected is not None and expected != hashlib.sha256(content).hexdigest():
+                    raise ValueError(f'Config changed for {filename}. Refresh and confirm again.')
+                dev['config_filename'] = filename
                 config_snapshots[filename] = content
     except Exception as exc:
         return None, None, {'success': False, 'error': f'Could not snapshot generated configs: {exc}'}
@@ -9340,6 +9486,35 @@ def deploy_coordinator_lock():
     directory = ensure_deploy_jobs_dir()
     with exclusive_file_lock(os.path.join(directory, '.coordinator.lock')):
         yield
+
+
+def next_deploy_order():
+    # Persist separately from prunable job records. Wall time cannot order
+    # submissions in one second, or across a clock correction.
+    with deploy_coordinator_lock():
+        path = os.path.join(deploy_jobs_dir(), '.order')
+        try:
+            with open(path, encoding='ascii') as handle:
+                value = int(handle.read()) + 1
+        except FileNotFoundError:
+            value = 1
+        atomic_write_text(path, str(value) + '\n')
+        return value
+
+
+def claim_deploy_order(ip, kind, order):
+    """Called under the device lock, before the first remote operation."""
+    key = hashlib.sha256(ip.encode()).hexdigest()
+    path = os.path.join(ensure_deploy_jobs_dir(), f'.latest-{kind}-{key}')
+    try:
+        with open(path, encoding='ascii') as handle:
+            latest = int(handle.read())
+    except FileNotFoundError:
+        latest = 0
+    if order < latest:
+        raise ValueError('Deployment superseded by a newer request for this device')
+    if order > latest:
+        atomic_write_text(path, str(order) + '\n')
 
 
 def save_deploy_job(job):
@@ -9494,11 +9669,13 @@ def run_deploy_worker(job_id):
         try:
             def run_one(dev):
                 if kind == 'base_config':
+                    dev.setdefault('deploy_order', 0)
                     return deploy_to_device(dev, files, disable_ztp)
                 if kind == 'generated_config':
-                    return deploy_config_to_device(
-                        dev, '', snapshots.get(dev.get('config_filename', ''))
-                    )
+                    filename = dev.get('config_filename', '')
+                    if filename not in snapshots:
+                        raise ValueError('Missing queued generated config snapshot')
+                    return deploy_config_to_device(dev, '', snapshots[filename])
                 raise ValueError(f'Unsupported deploy job kind: {kind}')
 
             if pending:
@@ -9688,6 +9865,9 @@ def action_update_role():
     try:
         # Read with ruamel.yaml to preserve comments
         from ruamel.yaml import YAML
+        from parse_devices import quote_inventory_scalar
+        hostname = quote_inventory_scalar(hostname)
+        role = quote_inventory_scalar(role) if role else role
         yaml = YAML()
         yaml.preserve_quotes = True
         
@@ -9756,8 +9936,8 @@ def action_update_role():
         output = io.StringIO()
         yaml.dump(ddata, output)
         content = output.getvalue()
-        import yaml as verify_yaml
-        verify_yaml.safe_load(content)
+        from parse_devices import validate_inventory_candidate
+        validate_inventory_candidate(content, NFA_DIR)
         atomic_write_text(devices_file, content, 0o664)
         
         result_json({"success": True,
@@ -9811,7 +9991,11 @@ def action_update_role():
                 ddata, default_flow_style=False, allow_unicode=True,
                 sort_keys=False,
             )
-            pyyaml.safe_load(content)
+            from parse_devices import validate_inventory_candidate
+            try:
+                validate_inventory_candidate(content, NFA_DIR)
+            except (OSError, ValueError) as exc:
+                error_json(str(exc))
             atomic_write_text(devices_file, content, 0o664)
             result_json({"success": True,
                          "message": f"Role updated: {hostname} -> {role or '(none)'}",
@@ -9852,90 +10036,14 @@ def action_rebuild_devices_yaml():
                      'revision': initial_revision})
     devices_file = os.path.join(NFA_DIR, 'devices.yaml')
     
-    # Read existing file to preserve defaults, endpoint_hosts, and header
-    defaults_username = 'cumulus'
-    endpoint_hosts = []
-    if os.path.exists(devices_file):
-        try:
-            import yaml
-            with open(devices_file, 'r') as f:
-                existing = yaml.safe_load(f) or {}
-            d = existing.get('defaults', {})
-            if isinstance(d, dict) and d.get('username'):
-                defaults_username = d['username']
-            eh = existing.get('endpoint_hosts', [])
-            if isinstance(eh, list):
-                endpoint_hosts = eh
-        except Exception:
-            pass
-    
-    # Group bindings by role, sort by IP within each group
-    from collections import defaultdict
-    from addressing import address_sort_key
-    groups = defaultdict(list)
-    for b in bindings:
-        hostname = b.get('hostname', '').strip()
-        ip = b.get('ip', '').strip()
-        if not hostname or not ip:
-            continue
-        role = b.get('role', '').strip() or 'ungrouped'
-        # Use inv_status to decide: active/discovered → normal line, planned → commented
-        # Static IP devices (dhcp=false) without MAC can still be active
-        is_planned = b.get('inv_status', '') == 'planned'
-        groups[role].append({
-            'hostname': hostname,
-            'ip': ip,
-            'role': role,
-            'planned': is_planned,
-            'ip_num': address_sort_key(ip),
-        })
-    
-    # Sort groups alphabetically, sort entries by IP within each group
-    sorted_roles = sorted(groups.keys())
-    
-    # Build YAML content
-    lines = []
-    lines.append('# devices.yaml — Auto-generated from Provision Inventory')
-    lines.append(f'# Generated: {time.strftime("%Y-%m-%d %H:%M:%S")}')
-    lines.append('#')
-    lines.append('')
-    lines.append('defaults:')
-    lines.append(f'  username: {defaults_username}')
-    lines.append('')
-    lines.append('devices:')
-    
-    active_count = 0
-    planned_count = 0
-    
-    for role in sorted_roles:
-        entries = sorted(groups[role], key=lambda e: e['ip_num'])
-        lines.append('')
-        lines.append(f'  # {role}')
-        for e in entries:
-            role_suffix = f" @{e['role']}" if e['role'] != 'ungrouped' else ''
-            key = json.dumps(e['ip']) if ':' in e['ip'] else e['ip']
-            if e['planned']:
-                lines.append(f"#  {key}: {e['hostname']}{role_suffix}")
-                planned_count += 1
-            else:
-                lines.append(f"  {key}: {e['hostname']}{role_suffix}")
-                active_count += 1
+    # This legacy endpoint takes the active/planned flag from its caller.
+    try:
+        content, active_count, planned_count = render_inventory_devices_yaml(
+            bindings, plan_missing_mac=False
+        )
+    except Exception as exc:
+        error_json(f"Failed to render devices.yaml: {exc}")
 
-    if active_count == 0:
-        # Comment-only output would safe_load as devices: null and crash
-        # every consumer that iterates the map; keep it an empty dict.
-        lines[lines.index('devices:')] = 'devices: {}'
-
-    # Preserve endpoint_hosts
-    if endpoint_hosts:
-        lines.append('')
-        lines.append('endpoint_hosts:')
-        for eh in endpoint_hosts:
-            lines.append(f'- "{eh}"')
-    
-    lines.append('')
-    content = '\n'.join(lines)
-    
     # Commit only if none of the canonical inventory files changed while the
     # candidate was being rendered.
     backup_path = None
@@ -9945,6 +10053,11 @@ def action_rebuild_devices_yaml():
             result_json({'success': False, 'error_code': 'inventory_conflict',
                          'error': 'Inventory changed while devices.yaml was being rebuilt.',
                          'revision': current_revision})
+        try:
+            from parse_devices import validate_inventory_candidate
+            validate_inventory_candidate(content, NFA_DIR)
+        except (ImportError, OSError, ValueError) as exc:
+            error_json(str(exc))
         if os.path.exists(devices_file):
             backup_path = f"{devices_file}.bak"
             try:
@@ -9952,8 +10065,6 @@ def action_rebuild_devices_yaml():
             except Exception:
                 backup_path = None
         try:
-            import yaml as verify_yaml
-            verify_yaml.safe_load(content)
             atomic_write_text(devices_file, content, 0o664)
         except Exception as exc:
             error_json(f"Failed to write: {exc}")

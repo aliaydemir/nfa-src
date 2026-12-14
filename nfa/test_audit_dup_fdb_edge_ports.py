@@ -514,6 +514,38 @@ class RealDuplicateTests(FabricFixture):
 
 
 class EvidenceLimitTests(FabricFixture):
+    def test_old_scan_cannot_confirm_duplicate_even_in_the_same_second(self):
+        for name in ("leaf-a", "leaf-b"):
+            self.switch(name, fdb(mac(7), "swp7"))
+        path = self.lldp({name: {"swp7": link("server-" + name, "eth1")}
+                          for name in self.switches})
+        data = json.loads(path.read_text())
+        data["scan_id"] = "a" * 32
+        path.write_text(json.dumps(data))
+        report = path.with_name("lldp_results.ini")
+        header = "Created on " + data["created"] + "\n# NFA LLDP scan: "
+        report.write_text(header + "b" * 32 + "\n")
+        result = self.analyze()
+        self.assertEqual(result.lldp_state, "mismatched")
+        self.assert_seen_not_confirmed(result, [mac(7)])
+        report.write_text(header + "a" * 32 + "\n")
+        self.assertEqual(self.analyze().summary()["confirmed_mac_total"], 1)
+
+    def test_other_covered_port_cannot_confirm_ambiguous_or_incomplete_neighbor(self):
+        self.switch("leaf-a", fdb(mac(7), "swp7"))
+        self.switch("leaf-b", fdb(mac(7), "swp7"))
+        for field in ("ambiguous_neighbors", "incomplete_neighbors"):
+            with self.subTest(field=field):
+                path = self.lldp({"leaf-a": {"swp49": link("spine", "swp1")},
+                                  "leaf-b": {"swp7": link("server", "eth1")}})
+                data = json.loads(path.read_text())
+                data[field] = {"leaf-a": {"swp7": [link("switch", "swp7")]}}
+                path.write_text(json.dumps(data))
+                obj = self.analyze()
+                self.assertEqual(obj._fdb_port_role("leaf-a", "swp7", VLAN), "unknown")
+                self.assertEqual(obj.summary()["confirmed_mac_total"], 0)
+                self.assertEqual(obj.summary()["mac_fdb_observed_total"], 1)
+
     """What the analyzer may claim when the port roles cannot be shown."""
 
     DUP = "0c:42:a1:de:ad:02"

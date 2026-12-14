@@ -734,15 +734,32 @@ def _repeating_sheets(sheets, warnings):
     earlier copy otherwise.
     """
     keys, copies, order = {}, {}, {}
-    device_key = cable_device_key(record for _, rows, _ in sheets for record in rows)
+    # Distinct cabling tabs can describe two managed devices such as
+    # "leaf" and "leaf.east". Only a labelled master/summary can abbreviate
+    # a detail row, and only if a single detail cable matches that alias.
+    def exact(name):
+        return str(name or "").strip().casefold()
+
+    summaries = {name for name, _, _ in sheets
+                 if re.search(r"\b(master|summary)\b", name, re.IGNORECASE)}
+    aliases = {}
+    if summaries:
+        device_key = cable_device_key(record for _, rows, _ in sheets for record in rows)
+        for name, rows, _ in sheets:
+            if name not in summaries:
+                for row in rows:
+                    aliases.setdefault(_cable_key(row, device_key), set()).add(_cable_key(row, exact))
     for index, (name, records, _) in enumerate(sheets):
         cables = keys[name] = set()
         for record in records:
-            cable = _cable_key(record, device_key)
+            cable = _cable_key(record, exact)
+            if name in summaries:
+                matches = aliases.get(_cable_key(record, device_key), ())
+                if len(matches) == 1:
+                    cable = next(iter(matches))
             cables.add(cable)
             copies.setdefault(cable, []).append(record)
-        summary = re.search(r"\b(master|summary)\b", name, re.IGNORECASE)
-        order[name] = (-len(cables), summary is None, -index)
+        order[name] = (-len(cables), name not in summaries, -index)
     listed = {}
     for cable, rows in copies.items():
         listed[cable] = len({row["sheet_name"] for row in rows})
@@ -1036,7 +1053,25 @@ def design_live_ports(live_ports, device_aliases=None):
     return merged
 
 
-def load_live_ports(path, device_aliases=None, now=None):
+def _wiring_matches(path, sidecar):
+    """Header contract of lldp_report.matches_lldp_scan for standalone web tools."""
+    try:
+        with Path(path).with_name("lldp_results.ini").open(encoding="utf-8") as handle:
+            created, marker = handle.readline(128).strip(), handle.readline(128).strip()
+    except FileNotFoundError:
+        return "scan_id" not in sidecar
+    except (OSError, UnicodeError):
+        return False
+    if created != f"Created on {sidecar.get('created')}":
+        return False
+    if "scan_id" in sidecar:
+        scan_id = sidecar["scan_id"]
+        return (isinstance(scan_id, str) and bool(re.fullmatch("[0-9a-f]{32}", scan_id))
+                and marker == "# NFA LLDP scan: " + scan_id)
+    return not marker.startswith("# NFA LLDP scan")
+
+
+def load_live_ports(path, device_aliases=None, now=None, *, warnings=None):
     """Live interface inventory for resolve_port_map() from the LLDP neighbour
     sidecar (lldp-results/lldp_neighbors.json): its 'ports' section,
     {device: {interface name: attributes}}, one entry per collected port,
@@ -1053,6 +1088,11 @@ def load_live_ports(path, device_aliases=None, now=None):
         return None
     ports = sidecar.get("ports") if isinstance(sidecar, dict) else None
     if not isinstance(ports, dict) or not ports:
+        return None
+    if not _wiring_matches(path, sidecar):
+        if warnings is not None:
+            warnings.append("Live port data does not match the current Wiring scan. "
+                            "Breakout widths use the design only. Run LLDP again to verify them.")
         return None
     now = time.time() if now is None else now
     try:

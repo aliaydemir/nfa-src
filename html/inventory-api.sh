@@ -899,9 +899,13 @@ def action_validate():
             'counts': preview['counts'], 'warnings': preview['warnings']})
     if kind == 'p2p':
         # Judge the sub-port names generate-topology will write.
+        port_warnings = []
         report = ai_generate.validate_p2p(
-            data, live_ports=_live_ports(),
-            device_aliases=_reverse_display_aliases()[0])
+            data, live_ports=_live_ports(port_warnings),
+            device_aliases=_reverse_display_aliases(data)[0])
+        for message in port_warnings:
+            report['issues'].append({'severity': 'warning', 'kind': 'lldp-scan-mismatch',
+                                     'message': message})
     else:
         report = validate_ipam(data)
     ok(kind=kind, version=version, report=report)
@@ -962,7 +966,7 @@ def _apply_request():
     return payload if isinstance(payload, dict) else {}
 
 
-def _reverse_display_aliases():
+def _reverse_display_aliases(design=None):
     """{lower(designLabel): liveName} maps from display-aliases.json (both
     namespaces), so generated files carry the names LLDP actually reports.
     Missing/empty alias file means no translation."""
@@ -972,23 +976,36 @@ def _reverse_display_aliases():
     except (OSError, ValueError):
         return {}, {}
 
-    def reverse(mapping):
+    used_devices = {str(row.get(side + '_name') or '').strip().lower()
+                    for row in ai_p2p._records_of(design) for side in ('source', 'dest')}
+
+    def reverse(mapping, devices=False):
         out = {}
+        ambiguous = set()
         for real, label in (mapping or {}).items():
             if real and label:
-                out[str(label).strip().lower()] = str(real).strip()
+                key = str(label).strip().lower()
+                name = str(real).strip()
+                if devices and key in out and out[key].lower() != name.lower():
+                    ambiguous.add(key)
+                out[key] = name
+        for key in sorted(ambiguous):
+            if key in used_devices:
+                fail('Ambiguous display name "%s" maps to multiple devices. '
+                     'Use a unique label before generating topology.' % key)
+            del out[key]
         return out
 
-    return reverse(data.get('devices')), reverse(data.get('interfaces'))
+    return reverse(data.get('devices'), devices=True), reverse(data.get('interfaces'))
 
 
-def _live_ports():
+def _live_ports(warnings=None):
     """Interfaces the switches reported in the last LLDP run (the 'ports'
     section of lldp-results/lldp_neighbors.json), so three-part design ports
     take their breakout width from the switch. None when the file is missing,
     unreadable or stale: the design alone then decides, as before."""
     return ai_p2p.load_live_ports(
-        os.path.join(NFA_DIR, 'lldp-results', 'lldp_neighbors.json'))
+        os.path.join(NFA_DIR, 'lldp-results', 'lldp_neighbors.json'), warnings=warnings)
 
 
 def read_generation_base(target):
@@ -1032,7 +1049,7 @@ def action_generate_topology():
         fail("scope must be one of: %s" % ", ".join(ai_generate.TOPOLOGY_SCOPES))
     include_mgmt = QS_MGMT in ('1', 'true', 'yes', 'on')
     data, version = _load_active('p2p')
-    device_aliases, port_aliases = _reverse_display_aliases()
+    device_aliases, port_aliases = _reverse_display_aliases(data)
     # The IPAM fabric sheet is the authoritative switch list for the sw-to-sw
     # scope (storage appliances may name their NICs swp-style and would fool
     # the port-form fallback heuristic). Optional: absent IPAM design degrades
@@ -1051,10 +1068,11 @@ def action_generate_topology():
             raise
         except Exception:
             switch_names = set()
+    port_warnings = []
     content = ai_generate.p2p_to_topology_dot(
         data, device_aliases=device_aliases, port_aliases=port_aliases,
         scope=scope, include_mgmt=include_mgmt,
-        switch_names=switch_names or None, live_ports=_live_ports())
+        switch_names=switch_names or None, live_ports=_live_ports(port_warnings))
     _, revision = read_generation_base(TOPOLOGY_FILE)
     stats = {'edges': content.count(' -- '), 'source_version': version,
              'scope': scope, 'include_mgmt': include_mgmt,
@@ -1063,7 +1081,8 @@ def action_generate_topology():
     args = ['save-topology', '--managed-root', WEB_ROOT, '--managed-root', NFA_DIR]
     if os.path.exists(TOPOLOGY_EDGES):
         args += ['--topology-parser', TOPOLOGY_EDGES]
-    finish_generation(TOPOLOGY_FILE, content, revision, args, stats=stats, source_version=version)
+    finish_generation(TOPOLOGY_FILE, content, revision, args, stats=stats,
+                      source_version=version, warnings=port_warnings)
 
 
 def _ansible_inventory_roles():
@@ -1118,7 +1137,7 @@ def action_generate_topology_config():
     p2p_data = p2p_wrapper.get('data') if p2p_wrapper else None
     # The patterns are for the names generate-topology writes: the live ones.
     content = ai_generate.ipam_to_topology_config_yaml(
-        data, p2p=p2p_data, device_aliases=_reverse_display_aliases()[0])
+        data, p2p=p2p_data, device_aliases=_reverse_display_aliases(p2p_data)[0])
     _, revision = read_generation_base(TOPOLOGY_CONFIG_FILE)
     args = ['save-topology-config', '--managed-root', WEB_ROOT, '--managed-root', NFA_DIR]
     finish_generation(TOPOLOGY_CONFIG_FILE, content, revision, args, source_version=version)

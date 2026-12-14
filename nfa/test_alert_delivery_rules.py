@@ -205,6 +205,17 @@ class HardwareDeliveryTests(AlertSite):
         self.sample("MEM_KB: 100 10")
         self.assertEqual([s for s, *_ in self.sent], ["CRITICAL", "CRITICAL"])
 
+    def test_deferred_recovery_rearms_an_independent_incident(self):
+        for bypass in (False, True):
+            with self.subTest(bypass=bypass):
+                self.sent.clear()
+                for temperature in (90, 60, 60, 90, 90):
+                    self.sample(f"Core 0: +{temperature}°C", bypass)
+                self.assertEqual([s for s, *_ in self.sent], ["CRITICAL"] * 2)
+                self.age_delivery(HOST, "cpu_temp", 3600)
+                self.sample("Core 0: +60°C", bypass)
+                self.assertEqual(self.sent[-1][0], "RECOVERED")
+
     def test_hottest_sensor_and_no_false_recovery_on_zero(self):
         self.check_sensor_transition(False)
 
@@ -430,6 +441,45 @@ class BgpNeighborStateTests(AlertSite):
 
 
 class FlapBypassTests(AlertSite):
+    def test_missing_critical_peer_does_not_inherit_a_different_peers_warning(self):
+        key = "bgp_session_flaps"
+        self.flaps(3)
+        a = self.alerts()
+        stats, _ = a._load_bgp_current_stats()
+        stats[HOST]["compared_sessions"] = {"flaps": ["default/swp1"]}
+        a._check_bgp_session_flaps_alert(HOST)
+        self.age_delivery(HOST, key, 4200)
+        for peers in (["default/swp2"], ["default/swp2"],
+                      ["default/swp1", "default/swp2"]):
+            self.flaps(1)
+            a = self.alerts()
+            stats, _ = a._load_bgp_current_stats()
+            stats[HOST]["compared_sessions"] = {"flaps": peers}
+            a._bgp_flap_events[HOST][0]["neighbor"] = "swp2"
+            a._check_bgp_session_flaps_alert(HOST)
+            if len(peers) == 1:
+                self.assertEqual(a.get_alert_state(HOST, key), "CRITICAL")
+                self.assertEqual(a._read_bgp_incident(HOST, key),
+                                 {"default/swp1": "CRITICAL", "default/swp2": "WARNING"})
+            self.age_delivery(HOST, key, 4200)
+        self.assertEqual([s for s, *_ in self.sent], ["CRITICAL", "CRITICAL", "WARNING"])
+        self.assertEqual(a._read_bgp_incident(HOST, key), {"default/swp2": "WARNING"})
+
+    def test_pre_upgrade_delivery_recovers_its_original_sessions(self):
+        self.flaps(3)
+        self.bypass()
+        self.assertFalse((self.root / "alert-states" / f"{HOST}_bgp_session_flaps.peers").exists())
+        self.age_delivery(HOST, "bgp_session_flaps", 4200)
+        self.flaps(3)
+        a = self.alerts()
+        stats, _ = a._load_bgp_current_stats()
+        stats[HOST].update(flaps_compared=False, compared_sessions={"flaps": ["default/swp1"]})
+        a._bgp_flap_events[HOST][0]["ts"] = time.time() - 4250
+        a._check_bgp_session_flaps_alert(HOST, critical_only=True)
+        self.flaps(3)
+        self.bypass()
+        self.assertEqual([s for s, *_ in self.sent], ["CRITICAL", "RECOVERED", "CRITICAL"])
+
     def test_recovery_checks_affected_vrf_even_with_a_permanently_idle_peer(self):
         def poll(count, measured):
             self.flaps(count)
@@ -522,6 +572,27 @@ class UpdateStormTests(AlertSite):
 
 
 class ReachabilityTests(AlertSite):
+    def test_legacy_outage_without_receipt_announces_current_status_once(self):
+        for key, device, state, title in (
+                ("reachability", HOST, "CRITICAL", "Device Reachability Status"),
+                ("availability", "_fabric", "OUTAGE", "Fabric Availability Status")):
+            with self.subTest(key=key):
+                self.sent.clear()
+                self.alerts().set_alert_state(device, key, state)
+                self.age_delivery(device, key, 60)
+                self.alerts()._check_access_recovery(device, key, "Recovered", "Available.")
+                self.assertEqual(self.sent, [])
+                self.age_delivery(device, key, 2400)
+                failed = self.alerts()
+                failed.send_notification = lambda *args: False
+                self.assertFalse(failed._check_access_recovery(
+                    device, key, "Recovered", "Available."))
+                failed._clear_alert_attempt(device, key)
+                for _ in range(2):
+                    self.alerts()._check_access_recovery(device, key, "Recovered", "Available.")
+                self.assertEqual(self.sent, [("INFO", title, device)])
+                self.assertEqual(self.alerts().get_alert_state(device, key), "OK")
+
     def test_legacy_muted_outages_require_one_confirmation(self):
         for key, device, state in (("availability", "_fabric", "OUTAGE"),
                                    ("reachability", "leaf-b", "CRITICAL")):

@@ -1478,7 +1478,8 @@ try:
                     for route in vrf_routes:
                         prefix = route.get('prefix', '')
                         protocol = route.get('protocol', '')
-                        if protocol in ['kernel', 'connected', 'local']:
+                        if protocol in ['kernel', 'connected', 'local'] and route.get('type') not in {
+                                'blackhole', 'unreachable', 'prohibit', 'throw', 'reject'}:
                             if prefix and prefix_match(search_ip, prefix) > 0:
                                 vrfs_found.add(vrf)
                                 device_connected_vrfs.add(vrf)
@@ -1601,8 +1602,8 @@ def find_best_route(ip, routes, vrf):
                 metric = 0
             candidates.append((
                 -ml,
-                -int(route_is_usable(r)),
                 metric,
+                -int(route_is_usable(r)),
                 json.dumps(r, sort_keys=True, separators=(',', ':')),
                 r,
             ))
@@ -1613,7 +1614,7 @@ def find_best_route(ip, routes, vrf):
     return selected[-1], -selected[0]
 
 def route_is_usable(route):
-    """Fabric scan normally filters rejects; keep the API safe for old caches too."""
+    """Negative routes may win the lookup but cannot forward traffic."""
     if not isinstance(route, dict):
         return False
     protocol = str(route.get('protocol', '')).strip().lower()
@@ -1631,8 +1632,6 @@ def base(name):
 def load_all_data():
     all_data = {}
     invalid_files = []
-    if not os.path.exists(tables_dir):
-        return all_data
     for fn in sorted(os.listdir(tables_dir)):
         if not fn.endswith('.json') or fn == 'summary.json':
             continue
@@ -1645,16 +1644,6 @@ def load_all_data():
                 invalid_files.append(fn)
         except (OSError, json.JSONDecodeError):
             invalid_files.append(fn)
-    if invalid_files:
-        add_warning(
-            'cache_file_invalid',
-            'One or more device cache files could not be read; path coverage may be incomplete.',
-            invalid_files=sorted(invalid_files),
-        )
-    return all_data
-
-def load_data_quality(all_data):
-    """Describe cache coverage and surface stale/partial evidence to callers."""
     summary_path = os.path.join(tables_dir, 'summary.json')
     summary = None
     try:
@@ -1664,7 +1653,35 @@ def load_data_quality(all_data):
             summary = loaded
     except (OSError, json.JSONDecodeError):
         pass
+    return all_data, summary, invalid_files
 
+def load_snapshot():
+    """Fabric Scan swaps an entire directory. Retry if any read crossed that swap."""
+    for _ in range(3):
+        try:
+            before = os.stat(tables_dir)
+            snapshot = load_all_data()
+            after = os.stat(tables_dir)
+        except FileNotFoundError:
+            # The portable publisher briefly removes the path between renames.
+            continue
+        if os.path.samestat(before, after) and before.st_ctime_ns == after.st_ctime_ns:
+            return snapshot
+    if not os.path.exists(tables_dir):
+        return {}, None, []
+    add_warning('snapshot_changed', 'Fabric Scan changed during the trace. Retry after collection finishes.')
+    print(json.dumps({'error': 'No consistent fabric snapshot available.',
+                      'warnings': warnings, 'data_quality': {'complete': False, 'timestamp': None}}))
+    raise SystemExit(0)
+
+def load_data_quality(all_data, summary, invalid_files):
+    """Describe cache coverage and surface stale/partial evidence to callers."""
+    if invalid_files:
+        add_warning(
+            'cache_file_invalid',
+            'One or more device cache files could not be read; path coverage may be incomplete.',
+            invalid_files=sorted(invalid_files),
+        )
     if summary is None:
         counts = {'current': 0, 'stale': 0, 'unavailable': 0}
         for data in all_data.values():
@@ -2184,12 +2201,12 @@ def find_border_leaf_devices(src_vrf, all_data, tier_func):
 # ─── Main logic ───
 
 try:
-    all_data = load_all_data()
+    all_data, summary, invalid_files = load_snapshot()
     if not all_data:
         print(json.dumps({"error": "No cached data. Run Fabric Scan first."}))
         exit()
 
-    data_quality = load_data_quality(all_data)
+    data_quality = load_data_quality(all_data, summary, invalid_files)
     lldp_neighbors, lldp_port_neighbors, lldp_link_status, lldp_quality = load_lldp_data(all_data)
     data_quality['lldp'] = lldp_quality
     if not lldp_quality.get('available'):
@@ -2243,6 +2260,23 @@ try:
         return len([n for n in lldp_neighbors.get(base(hostname), set())
                     if n not in known_hosts])
 
+    def connected_route(route, ip):
+        return (route.get('protocol') in ('connected', 'kernel', 'local')
+                and route_is_usable(route)
+                and prefix_match(ip, route.get('prefix', '')) > 0)
+
+    def neighbor_location(data, arp):
+        """Return local, unconfirmed or remote based on this VRF and interface."""
+        vrf = arp.get('vrf') or 'default'
+        iface = arp.get('interface') or ''
+        # Old snapshots have the NOARP state but no extern_learn flag.
+        remote_hint = arp.get('extern_learn') or arp.get('state') == 'NOARP'
+        for route in data.get('routes', {}).get(vrf, []):
+            if connected_route(route, arp['ip']):
+                if not remote_hint or (iface and iface == route.get('interface')):
+                    return 'local'
+        return 'remote' if remote_hint else 'unconfirmed'
+
     def find_device_prefer_leaf(ip, prefer_vrf=None, require_vrf=False,
                                 allow_route_fallback=True):
         # A switch loopback/VTEP address belongs to the switch that reports
@@ -2267,40 +2301,20 @@ try:
                     v = arp.get('vrf', 'default') or 'default'
                     if require_vrf and prefer_vrf and v != prefer_vrf:
                         continue
-                    # Check if this device has a CONNECTED route for the IP's subnet.
-                    # Connected route = IP is locally attached = real local leaf.
-                    # Remote EVPN-learned ARP entries exist on all leaves but
-                    # only the local leaf has the connected route.
-                    is_local = 0  # 0 = local (best), 1 = remote
-                    has_connected = False
-                    for route in data.get('routes', {}).get(v, []):
-                        if route.get('protocol') in ('connected', 'kernel', 'local'):
-                            if route.get('prefix') and prefix_match(ip, route['prefix']) > 0:
-                                has_connected = True
-                                break
-                    is_local = 0 if has_connected else 1
-                    if attached_only and not has_connected:
+                    location = neighbor_location(data, arp)
+                    if location == 'remote' or (attached_only and location != 'local'):
                         continue
                     # Fabric degree: leaf has fewer fabric neighbors than spine.
                     # Use this to prefer leaf over spine when both have connected routes.
-                    b = base(hostname)
-                    fab_degree = len([n for n in lldp_neighbors.get(b, set())
-                                     if n not in known_hosts])
-                    candidates.append((hostname, v if v else 'default', is_local, fab_degree))
+                    candidates.append((hostname, v, location != 'local', fabric_degree(hostname)))
         if not candidates and allow_route_fallback and not attached_only:
             for hostname in sorted(all_data):
                 data = all_data[hostname]
                 for v in sorted(data.get('routes', {})):
                     if require_vrf and prefer_vrf and v != prefer_vrf:
                         continue
-                    vr = data.get('routes', {}).get(v, [])
-                    for r in vr:
-                        if r.get('protocol') in ['kernel', 'connected', 'local']:
-                            if r.get('prefix') and prefix_match(ip, r['prefix']) > 0:
-                                b = base(hostname)
-                                fab_degree = len([n for n in lldp_neighbors.get(b, set())
-                                                 if n not in known_hosts])
-                                candidates.append((hostname, v, 0, fab_degree))
+                    if any(connected_route(r, ip) for r in data['routes'][v]):
+                        candidates.append((hostname, v, 0, fabric_degree(hostname)))
         if not candidates:
             return None, None
         candidate_vrfs = {candidate[1] for candidate in candidates}
@@ -2488,6 +2502,7 @@ try:
     # Must check BEFORE error handling — external IPs (8.8.8.8) won't be in
     # any device and that's OK.
     destination_vrfs = set()
+    remote_destination_vrfs = set()
     connected_destination_vrfs = set()
     destination_is_loopback = bool(loopback_owners(dest_ip))
     if destination_is_loopback:
@@ -2496,15 +2511,25 @@ try:
         dd = all_data[hn]
         for arp in dd.get('arp', []):
             if arp.get('ip') == dest_ip and not destination_is_loopback:
-                destination_vrfs.add(arp.get('vrf', 'default') or 'default')
+                if neighbor_location(dd, arp) == 'remote':
+                    remote_destination_vrfs.add(arp.get('vrf') or 'default')
+                else:
+                    destination_vrfs.add(arp.get('vrf') or 'default')
         for route_vrf, routes in dd.get('routes', {}).items():
-            for route in routes:
-                if str(route.get('protocol', '')).lower() not in {'connected', 'kernel', 'local'}:
-                    continue
-                route_prefix = route.get('prefix', '')
-                if route_prefix and prefix_match(dest_ip, route_prefix) > 0:
-                    connected_destination_vrfs.add(route_vrf or 'default')
+            if any(connected_route(r, dest_ip) for r in routes):
+                connected_destination_vrfs.add(route_vrf or 'default')
     dest_is_local = bool(destination_vrfs)
+
+    # A remote-only observation cannot justify local switching, fallback to
+    # an unrelated VRF, or treating the address as an external destination.
+    if remote_destination_vrfs and (not dest_is_local or
+            selected_dst_vrf in remote_destination_vrfs - destination_vrfs):
+        add_warning(
+            'fabric_endpoint_unresolved',
+            'Only remote neighbor evidence is available in the destination VRF.',
+            candidate_vrfs=sorted(connected_destination_vrfs | remote_destination_vrfs),
+        )
+        emit_trace_error(f"Destination IP {dest_ip} has no confirmed local endpoint.")
 
     if not dest_is_local and connected_destination_vrfs:
         add_warning(
@@ -2656,6 +2681,17 @@ try:
         # ─── Helper functions ───
         def make_layer_hop(devices, vrf, indent, label, tier=1):
             """Create a hop dict for a layer of devices."""
+            if tier == 2:
+                # Bridging two spines proves physical transit, but a host-facing
+                # leaf can do that too. Keep the links and avoid a false role.
+                uncertain = [d for d in devices if get_tier(d) == 0 and get_lldp_neighbors(d) & known_hosts]
+                if uncertain:
+                    label, tier = 'Transit', None
+                    add_warning(
+                        'transit_role_uncertain',
+                        'Host-facing switches on this transit layer cannot be confirmed as core switches.',
+                        devices=uncertain,
+                    )
             if len(devices) == 1:
                 return {"device": devices[0], "vrf": vrf, "role": "transit",
                         "indent": indent, "label": label, "tier": tier}
@@ -2688,6 +2724,38 @@ try:
             return {"device": f'Border Leaf ({len(borders)} devices)',
                     "devices": borders, "vrf": vrf,
                     "role": "border", "indent": indent}
+
+        def border_layers(leaf, candidates, inbound=False):
+            """Combine active LLDP paths, keeping a real attachment for every exit."""
+            paths = {}
+            for border in candidates:
+                if base(border) in get_lldp_neighbors(leaf):
+                    paths[border] = []
+                    continue
+                start, end = (border, leaf) if inbound else (leaf, border)
+                layers = find_on_path_layers(start, end)
+                if layers:
+                    paths[border] = layers
+            # The UI represents equal-depth parallel branches as one column
+            # per hop. Padding a shorter branch would invent physical links.
+            depth = min(map(len, paths.values()), default=0)
+            shown = sorted(b for b, layers in paths.items() if len(layers) == depth)
+            if len(shown) != len(candidates):
+                trace_state['egress_resolved'] = False
+                add_warning(
+                    'topology_path_incomplete',
+                    'Only shortest active LLDP paths are shown. Some border leaves '
+                    'have longer paths or lack a confirmed attachment.',
+                    omitted_borders=sorted(set(candidates) - set(shown)),
+                )
+            merged = []
+            for i in range(depth):
+                group = [paths[b][i] for b in shown]
+                devices = sorted({name for layer in group for name in layer['devices']})
+                labels = {(layer['tier'], layer['label']) for layer in group}
+                tier, label = labels.pop() if len(labels) == 1 else (None, 'Transit')
+                merged.append({'devices': devices, 'tier': tier, 'label': label})
+            return shown, merged
         
         # ─── Build intermediate path ───
         if has_external:
@@ -2696,26 +2764,20 @@ try:
             borders = find_border_leaf_devices(src_vrf, all_data, get_tier)
             if not borders:
                 borders = find_border_leaf_devices(dst_vrf, all_data, get_tier)
-            border = borders[0] if borders else None
-            
             if borders:
                 mapped_borders = sorted(set(map_to_fabric_name(b) for b in borders))
                 source_is_border = source_leaf in mapped_borders
                 destination_is_border = dest_leaf in mapped_borders
                 # Source → fabric layers → Border
                 if not source_is_border:
-                    s2b = find_on_path_layers(source_leaf, border)
-                    if not s2b:
-                        add_warning(
-                            'topology_path_incomplete',
-                            'No active LLDP transit path was found for one or more routed segments.'
-                        )
+                    exits, s2b = border_layers(source_leaf, borders)
                     s2b_asc = s2b[: (len(s2b) + 1) // 2]
                     s2b_desc = s2b[(len(s2b) + 1) // 2:]
                     add_ascending(path, s2b_asc, src_vrf)
                     add_descending(path, s2b_desc, src_vrf)
                     peak = max(h.get('indent', 0) for h in path)
-                    path.append(make_border_hop(borders, src_vrf, peak + 1))
+                    if exits:
+                        path.append(make_border_hop(exits, src_vrf, peak + 1))
                 else:
                     path[-1]["label"] = "Source & Border Leaf"
                 
@@ -2726,13 +2788,9 @@ try:
                 # Border → fabric layers → Dest (symmetric descent)
                 border_indent = ext_indent - 1
                 if not destination_is_border:
-                    path.append(make_border_hop(borders, dst_vrf, border_indent))
-                    b2d = find_on_path_layers(border, dest_leaf)
-                    if not b2d:
-                        add_warning(
-                            'topology_path_incomplete',
-                            'No active LLDP transit path was found for one or more routed segments.'
-                        )
+                    entries, b2d = border_layers(dest_leaf, borders, inbound=True)
+                    if entries:
+                        path.append(make_border_hop(entries, dst_vrf, border_indent))
                     for idx, layer in enumerate(b2d):
                         devices = sorted(set(map_to_fabric_name(d) for d in layer["devices"]))
                         layer_indent = max(2, border_indent - idx - 1)
@@ -2771,22 +2829,16 @@ try:
             # ── External dest (same VRF): Source → Spines → Border → External → dest ──
             # One-way flow: indent keeps increasing (drilling deeper toward exit)
             borders = find_border_leaf_devices(src_vrf, all_data, get_tier)
-            border = borders[0] if borders else None
-            
             if borders:
                 mapped_borders = sorted(set(map_to_fabric_name(b) for b in borders))
                 source_is_border = source_leaf in mapped_borders
                 if not source_is_border:
-                    s2b = find_on_path_layers(source_leaf, border)
-                    if not s2b:
-                        add_warning(
-                            'topology_path_incomplete',
-                            'No active LLDP transit path was found for one or more routed segments.'
-                        )
+                    exits, s2b = border_layers(source_leaf, borders)
                     # Add ALL layers as ascending (one-way, no descent)
                     add_ascending(path, s2b, src_vrf)
                     border_indent = max(h.get('indent', 0) for h in path) + 1
-                    path.append(make_border_hop(borders, src_vrf, border_indent))
+                    if exits:
+                        path.append(make_border_hop(exits, src_vrf, border_indent))
                 else:
                     path[-1]["label"] = "Source & Border Leaf"
 
@@ -3045,7 +3097,8 @@ def is_destination_local(dest_ip, device_data, vrf):
     # An ARP observation only proves reachability in its recorded VRF.
     # Legacy rows without a VRF are not proof for any requested tenant.
     for arp in device_data.get('arp', []):
-        if arp.get('ip') == dest_ip and arp.get('vrf') == vrf:
+        if (arp.get('ip') == dest_ip and arp.get('vrf') == vrf
+                and not arp.get('extern_learn') and arp.get('state') != 'NOARP'):
             return True
     
     return False
@@ -3078,6 +3131,13 @@ try:
         if not device_data:
             break
         
+        # A more specific negative route also overrides a connected subnet.
+        routes = device_data.get('routes', {})
+        best_route, prefix_len = find_best_route(dest_ip, routes, vrf)
+        if best_route and best_route.get('type') in {'blackhole', 'unreachable', 'prohibit', 'throw', 'reject'}:
+            path.append(dict(best_route, device=current_device, vrf=vrf, is_dead_end=True))
+            break
+
         # Check if destination is local to this device
         if is_destination_local(dest_ip, device_data, vrf):
             hop = {
@@ -3091,10 +3151,6 @@ try:
             }
             path.append(hop)
             break
-        
-        # Find best route
-        routes = device_data.get('routes', {})
-        best_route, prefix_len = find_best_route(dest_ip, routes, vrf)
         
         if not best_route:
             # No route found

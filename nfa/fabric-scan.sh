@@ -300,6 +300,7 @@ collect_device_data() {
     # Parse the completed snapshot. Source data is read as data from a file,
     # never interpolated into Python source.
     if ! python3 - "$raw_file" "$output_file" "$hostname" "$ip" <<'PYEOF'
+import ipaddress
 import json
 import re
 import sys
@@ -353,7 +354,10 @@ for line in sections.get('ARP', []):
     state = next((p for p in reversed(parts) if p in NEIGHBOR_STATES), '')
     if mac and not re.search(r'-v\d+$', iface):
         vrf = iface_vrf.get(iface, 'default')
-        arp_entries.append({'ip': ip_addr, 'mac': mac, 'interface': iface, 'vrf': vrf, 'state': state})
+        neighbor = {'ip': ip_addr, 'mac': mac, 'interface': iface, 'vrf': vrf, 'state': state}
+        if 'extern_learn' in parts:
+            neighbor['extern_learn'] = True
+        arp_entries.append(neighbor)
 
 # Parse MAC
 mac_entries = []
@@ -455,12 +459,13 @@ def resolve_nhid(nhid):
 # Parse ROUTES (per VRF)
 route_entries = {}  # vrf -> list of routes
 current_vrf = 'default'
-last_ecmp_entry = None  # Track last ECMP route for continuation lines
+last_ecmp_entry = None
+seen_hops = set()
 
 for line in sections.get('ROUTES', []):
-    raw_line = line
     line = line.strip()
     if not line:
+        last_ecmp_entry = None
         continue
     if line.startswith('VRF:'):
         current_vrf = line[4:]
@@ -469,33 +474,40 @@ for line in sections.get('ROUTES', []):
         last_ecmp_entry = None
         continue
     
-    # ECMP continuation line: starts with whitespace + "nexthop"
-    # e.g. "        nexthop via 10.0.0.1 dev swp1 weight 1"
-    if raw_line.startswith(' ') and 'nexthop' in line and 'via' in line:
-        if last_ecmp_entry is not None:
-            # Parse individual ECMP nexthop
-            nh_parts = line.split()
-            nh_ip = ''
-            nh_iface = ''
-            for i, p in enumerate(nh_parts):
-                if p == 'via' and i+1 < len(nh_parts): nh_ip = nh_parts[i+1]
-                if p == 'dev' and i+1 < len(nh_parts): nh_iface = nh_parts[i+1]
-            if nh_ip:
-                if 'ecmp_nexthops' not in last_ecmp_entry:
-                    last_ecmp_entry['ecmp_nexthops'] = []
-                last_ecmp_entry['ecmp_nexthops'].append({'ip': nh_ip, 'interface': nh_iface})
-        continue
-    
-    # Parse route line: prefix [via nexthop] [nhid X] [dev interface] [proto protocol] [metric X]
     parts = line.split()
-    if not parts:
+    # ip route may expand the group inline, with or without an nhid. Keep
+    # distinct interfaces even for equal link-local next-hop addresses.
+    if parts[0] == 'nexthop':
+        if last_ecmp_entry is None or 'linkdown' in parts:
+            continue
+        fields = dict(zip(parts, parts[1:]))
+        ip, iface = fields.get('via'), fields.get('dev', '')
+        if ip and (ip, iface) not in seen_hops:
+            seen_hops.add((ip, iface))
+            last_ecmp_entry['nexthop'] = 'ECMP'
+            last_ecmp_entry.setdefault('ecmp_nexthops', []).append({'ip': ip, 'interface': iface})
         continue
+
+    last_ecmp_entry = None
+    seen_hops.clear()
     
+    # A negative route still participates in longest-prefix lookup. Dropping
+    # it would make the less specific forwarding route look usable.
+    reject = parts[0] if parts[0] in {'blackhole', 'unreachable', 'prohibit', 'throw', 'reject'} else ''
+    if reject:
+        parts = parts[1:]
+        if not parts:
+            continue
     prefix = parts[0]
     
     # Convert 'default' to '0.0.0.0/0'
     if prefix == 'default':
         prefix = '0.0.0.0/0'
+    if reject:
+        try:
+            prefix = str(ipaddress.ip_network(prefix, strict=False))
+        except ValueError:
+            continue
     
     nexthop = ''
     nhid = ''
@@ -514,14 +526,12 @@ for line in sections.get('ROUTES', []):
     if not nexthop and nhid:
         nexthop = 'ECMP'
     
-    # Skip unusable routes (linkdown, unreachable, redirect)
+    # Skip linkdown and redirect routes.
     # But KEEP kernel routes with dev (connected subnets - needed for nexthop resolution)
-    if 'linkdown' in line or 'unreachable' in line or protocol == 'redirect':
-        last_ecmp_entry = None
+    if 'linkdown' in parts or protocol == 'redirect':
         continue
     # Skip kernel routes without interface (loopback, etc.) but keep ones with dev
-    if protocol == 'kernel' and not interface:
-        last_ecmp_entry = None
+    if protocol == 'kernel' and not interface and not reject:
         continue
     
     if current_vrf not in route_entries:
@@ -534,6 +544,11 @@ for line in sections.get('ROUTES', []):
         'protocol': protocol,
         'metric': metric
     }
+    if reject:
+        entry['type'] = reject
+        entry['nexthop'] = reject
+        route_entries[current_vrf].append(entry)
+        continue
     
     # Resolve ECMP nexthops from nexthop table
     if nexthop == 'ECMP' and nhid:
@@ -548,11 +563,14 @@ for line in sections.get('ROUTES', []):
     
     route_entries[current_vrf].append(entry)
     
-    # Track ECMP entries for continuation lines
-    if nexthop == 'ECMP':
+    # A multipath route header can have neither a via nor a nexthop id.
+    if nexthop == 'ECMP' or (not nexthop and not interface):
+        try:
+            ipaddress.ip_network(prefix, strict=False)
+        except ValueError:
+            continue
         last_ecmp_entry = entry
-    else:
-        last_ecmp_entry = None
+        seen_hops.update((hop['ip'], hop['interface']) for hop in entry.get('ecmp_nexthops', []))
 
 # Parse LOOPBACK IPs
 loopback_ips = []

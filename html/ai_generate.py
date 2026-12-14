@@ -260,8 +260,13 @@ def p2p_to_topology_dot(connections, graph_name="FABRIC", device_aliases=None,
         # Include names from both sources before granting that alias.
         devices = {_clean(row.get(side + "_name")).lower()
                    for row in ai_p2p._records_of(connections) for side in ("source", "dest")}
-        key = ai_p2p._breakout_device_key(devices | switch_names, live or ())
-        switch_names = switch_names | {dev for dev in devices if key(dev) in switch_names}
+        real_names = {dev: live_device(dev).lower() for dev in devices}
+        key = ai_p2p._breakout_device_key(
+            devices | switch_names | set(real_names.values()), live or ())
+        switch_names = switch_names | {
+            dev for dev, real in real_names.items()
+            if key(dev) in switch_names or real in switch_names or key(real) in switch_names
+        }
     for link in ai_p2p.expected_links(connections, device_key=resolved.device_key):
         meta = link.get("meta") or {}
         ctype = str(meta.get("connection_type") or "general").lower()
@@ -271,8 +276,8 @@ def p2p_to_topology_dot(connections, graph_name="FABRIC", device_aliases=None,
                   or _os_port(link.get("a_port")))
         b_port = (ai_p2p.resolved_os_port(resolved, b_dev, link.get("b_port"))
                   or _os_port(link.get("b_port")))
-        # Scope is judged on the design-side names/OS spelling, before display-
-        # alias translation (which only renames, never changes what a port is).
+        # Switch membership includes display labels. Keep port filtering on
+        # the original OS names so an alias cannot turn a host NIC into a switch.
         if not _link_in_scope(ctype, ntype, a_dev, a_port.lower(),
                               b_dev, b_port.lower(), scope, include_mgmt,
                               switch_names):

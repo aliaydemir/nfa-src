@@ -244,6 +244,50 @@ def get_all_devices(config):
     
     return result
 
+def quote_inventory_scalar(value):
+    """Preserve a YAML 1.1 implicit scalar as text when emitting with ruamel."""
+    if yaml.resolver.Resolver().resolve(yaml.ScalarNode, value, (True, False)) == 'tag:yaml.org,2002:str':
+        return value
+    from ruamel.yaml.scalarstring import DoubleQuotedScalarString
+    return DoubleQuotedScalarString(value)
+
+
+def validate_inventory_candidate(content, directory):
+    """Check exactly what the collectors will read before a Provision write."""
+    import contextlib
+    import io
+
+    try:
+        data = yaml.load(content, Loader=UniqueKeyLoader)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Invalid devices.yaml: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError("devices.yaml must contain a mapping")
+    # Provision also supports a legacy flat document, and a fully planned
+    # inventory has a valid, empty devices map.
+    if 'devices' not in data:
+        data = dict(data, devices={k: v for k, v in data.items()
+                                   if k not in ('defaults', 'endpoint_hosts')})
+    if not isinstance(data['devices'], dict):
+        raise ValueError("devices.yaml 'devices' must be a mapping")
+    errors = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(errors):
+            records = get_all_devices(data)
+    except SystemExit as exc:
+        raise ValueError(errors.getvalue().strip() or "Invalid devices.yaml") from exc
+    try:
+        with open(os.path.join(directory, 'topology.dot'), encoding='utf-8') as source:
+            plan = source.read()
+    except FileNotFoundError:
+        return
+    if __package__:
+        from .topology_edges import parse_topology_text
+    else:
+        from topology_edges import parse_topology_text
+    parse_topology_text(plan, managed=[name for _, _, name, _ in records])
+
+
 def generate_bash_array(devices_list):
     """Convert device list to bash array compatible with bash 3.2+"""
     

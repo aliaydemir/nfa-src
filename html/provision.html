@@ -1622,7 +1622,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // Load generated configs up-front so the NVUE re-deploy action is deterministic.
     // (Discover is the default tab; without this the action only appeared once some later render
     //  happened to run after configs loaded — hence the "comes and goes" flicker.)
-    apiCall('list-generated-configs').then(d => { if (d.success) { generatedConfigs = d.configs || []; renderDiscovered(); } });
+    loadGeneratedConfigs(false);
     loadDeviceList();
     loadKnownRoles();
     checkDHCPStatus();
@@ -1634,16 +1634,14 @@ function onTabSwitch(tab) {
     if (tab !== 'dhcpd') stopDhcpLog();   // stop log polling when leaving the DHCP tab
     if (tab === 'discover') {
         loadDiscoveryCache();
-        // Re-render after configs load so the re-deploy action has no flicker.
-        if (generatedConfigs.length === 0) apiCall('list-generated-configs').then(d => { if (d.success) { generatedConfigs = d.configs || []; renderDiscovered(); } });
+        loadGeneratedConfigs(false);
     }
     if (tab === 'dhcpd') { loadDHCPConfig(); loadDHCPHosts(); updateDhcpLiveBtn(); restartDhcpLogTimer(); }
     if (tab === 'bindings') {
         if (allBindings.length === 0) loadBindings();
         // Ensure discovery data is loaded for serial picker
         if (allDiscovered.length === 0) loadDiscoveryCache();
-        // Load generated configs for Cfg column (if not loaded yet)
-        if (generatedConfigs.length === 0) apiCall('list-generated-configs').then(d => { if (d.success) { generatedConfigs = d.configs || []; renderBindings(); } });
+        loadGeneratedConfigs(false);
     }
     if (tab === 'handover') {
         if (!trackingLoaded) loadTracking();
@@ -3459,9 +3457,15 @@ function saveBinding() {
     }
     ip = address.canonical;
 
+    const hostKey = value => value.toLowerCase().replace(/\.+$/, '');
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,252}$/.test(hostname) ||
+        hostname.includes('..') || ['created', 'device-name'].includes(hostKey(hostname))) {
+        showToast('Invalid or reserved inventory hostname', 'error');
+        return;
+    }
     const duplicate = allBindings.find(x =>
         x.hostname !== origHostname && (
-            x.hostname.toLowerCase() === hostname.toLowerCase() ||
+            hostKey(x.hostname) === hostKey(hostname) ||
             (ip && NFAIP.key(x.ip) === NFAIP.key(ip)) ||
             (mac !== '-' && x.mac && x.mac !== '-' && x.mac.toLowerCase() === mac) ||
             (serial && x.serial && x.serial.toLowerCase() === serial.toLowerCase())
@@ -3617,6 +3621,7 @@ function applyDiscoveryResult(data, interactive) {
     allDiscovered = data.entries || [];
     renderDiscoveredStats();
     renderDiscovered();
+    loadGeneratedConfigs(false);
     updateDiscoveryInfo(0);
     if (allBindings.length > 0) renderBindings();
     if (!interactive) return;
@@ -4141,14 +4146,20 @@ async function pollDeployJob(statusAction, jobId, onProgress) {
 }
 
 async function deployGeneratedConfig(hostname, ip) {
+    const preview = await apiCall('list-generated-configs', { hostname });
+    if (!preview.success || !preview.filename || !preview.config_sha256) {
+        showToast(preview.error || 'Could not confirm the saved config.', 'error');
+        return;
+    }
     showConfirmModal('Re-deploy NVUE Config',
         `Re-deploy the saved NVUE config to <strong>${escHtml(hostname)}</strong> (${escHtml(ip)})?<br><br>` +
+        `<code>${escHtml(preview.filename)}</code><br>SHA-256 <code style="overflow-wrap:anywhere">${escHtml(preview.config_sha256)}</code><br><br>` +
         `This will run:<br>` +
         `<code style="font-size:11px;color:#76b900;">nv config replace + apply + save</code><br><br>` +
         `<span style="color:#ff9800;">The switch configuration will be fully replaced.</span>`,
         async () => {
             showToast(`Re-deploying config to ${hostname}...`, 'info');
-            const started = await apiCall('config-deploy-start', { hostname, ip });
+            const started = await apiCall('config-deploy-start', { hostname, ip, config_sha256: preview.config_sha256 });
             if (!started.success || !started.job) {
                 showToast(`Deploy failed: ${started.error || 'Unknown error'}`, 'error');
                 return;
@@ -4178,6 +4189,7 @@ let ztpLoaded = false;
 let scriptEditorVisible = false;
 let serialMappings = [];
 let generatedConfigs = [];
+let configRequestId = 0;
 let ztpImagesUnserved = new Set();
 
 // ---- Serial Mapping ----
@@ -4304,14 +4316,21 @@ async function autoFillFromInventory() {
 
 // ---- Generated Configs ----
 
-async function loadGeneratedConfigs() {
+async function loadGeneratedConfigs(updateZtp = true) {
+    const request = ++configRequestId;
     const data = await apiCall('list-generated-configs');
+    if (request !== configRequestId) return;
+    generatedConfigs = data.success ? (data.configs || []) : [];
+    renderDiscovered();
+    if (allBindings.length) renderBindings();
     if (data.success) {
-        generatedConfigs = data.configs || [];
         renderGeneratedConfigsBadges();
-        renderSerialMapping();
+        // A background scan must not redraw a serial field under the cursor.
+        const table = document.getElementById('serialMappingBody');
+        if (updateZtp || (table && !table.contains?.(document.activeElement))) renderSerialMapping();
     } else {
-        document.getElementById('generatedConfigsList').innerHTML = `<span style="color:#ff4444;">${data.error || 'Failed to load'}</span>`;
+        document.getElementById('generatedConfigsList').textContent = data.error || 'Failed to load';
+        document.getElementById('generatedConfigsStatus').textContent = '';
     }
 }
 
@@ -4348,6 +4367,7 @@ async function uploadGeneratedConfigs(input) {
 
     showToast(`Uploading ${yamlFiles.length} config(s)...`, 'info');
     let ok = 0, fail = 0;
+    let firstError = '';
 
     for (const file of yamlFiles) {
         try {
@@ -4359,23 +4379,26 @@ async function uploadGeneratedConfigs(input) {
             });
             const data = await resp.json();
             if (data.success) ok++;
-            else fail++;
+            else {
+                fail++;
+                if (!firstError) firstError = data.error || '';
+            }
         } catch (e) {
             fail++;
         }
     }
 
     input.value = '';
-    loadGeneratedConfigs().then(() => renderSerialMapping());
-    showToast(`Uploaded ${ok} config(s)${fail ? `, ${fail} failed` : ''}`, ok > 0 ? 'success' : 'error');
+    loadGeneratedConfigs();
+    showToast(`Uploaded ${ok} config(s)${fail ? `, ${fail} failed. ${firstError}` : ''}`, fail ? 'error' : 'success');
 }
 
 async function syncGeneratedConfigs() {
     showToast('Syncing configs from Ansible...', 'info');
     const data = await apiCall('sync-generated-configs');
+    if (data.success || data.copied > 0) await loadGeneratedConfigs();
     if (data.success) {
         showToast(data.message, 'success');
-        loadGeneratedConfigs();
     } else {
         showToast('Sync failed: ' + (data.error || 'Unknown error'), 'error');
     }
@@ -4458,6 +4481,7 @@ async function loadZTPScript() {
     editor.value = '# Loading...';
 
     // Single API call loads everything for ZTP tab
+    const configRequest = ++configRequestId;
     const data = await apiCall('load-ztp-tab');
     if (!data.success) {
         editor.value = '# Error loading ZTP data';
@@ -4483,8 +4507,10 @@ async function loadZTPScript() {
     }
 
     // Serial mapping + generated configs (cross-dependent)
-    if (data.generated_configs && data.generated_configs.success) {
+    if (configRequest === configRequestId && data.generated_configs && data.generated_configs.success) {
         generatedConfigs = data.generated_configs.configs || [];
+        renderDiscovered();
+        if (allBindings.length) renderBindings();
     }
     if (data.serial_mapping && data.serial_mapping.success) {
         serialMappings = data.serial_mapping.mappings || [];
@@ -4730,7 +4756,11 @@ function ztpTemplateNeedsUpgrade(content) {
     });
     const hasMainGuard = /if\s+\[\[\s*"\$\{BASH_SOURCE\[0\]\}"\s*==\s*"\$0"\s*\]\]\s*;?\s*then/m.test(content);
     const hasMainCall = /^\s*main\s+"\$@"\s*$/m.test(content);
-    return version < ZTP_TEMPLATE_VERSION || !hasFunctions || !hasMainGuard || !hasMainCall;
+    // Earlier v3 templates returned on the first HTTP 200. Offer the
+    // existing, confirmed migration without replacing a saved script on load.
+    const lookup = content.match(/^function find_config_url\(\)\s*\{[\s\S]*?^\}/m);
+    const firstMatchOnly = lookup && /for extension in yaml yml; do[\s\S]*?printf [^\n]*"\$url"\s+return 0/.test(lookup[0]);
+    return version < ZTP_TEMPLATE_VERSION || !hasFunctions || !hasMainGuard || !hasMainCall || Boolean(firstMatchOnly);
 }
 
 function isValidZtpPublicKey(value) {
@@ -4783,7 +4813,7 @@ function applyQuickSettings(afterApply = null, upgradeConfirmed = false) {
             'Current script uses a legacy or unversioned ZTP template.<br><br>' +
             'Upgrade to the hardened template with:<br>' +
             '&bull; Unique, validated serial-to-hostname mapping<br>' +
-            '&bull; Safe <code>.yaml</code>/<code>.yml</code> config selection<br>' +
+            '&bull; Check both <code>.yaml</code> and <code>.yml</code> and stop if their contents differ<br>' +
             '&bull; Checked download and NVUE apply/save results<br>' +
             '&bull; Idempotent SSH key installation<br>' +
             '&bull; OS image URL bound to the uploaded filename (<code>CUMULUS_IMAGE_NAME</code>)<br><br>' +
@@ -4978,6 +5008,7 @@ function find_config_url(){
     local candidate=""
     local http_code=""
     local byte_count=0
+    local selected_url=""
 
     [[ -n "$hostname" && \${#hostname} -le 253 && \\
         "$hostname" =~ ^[[:alnum:]][[:alnum:]_.-]*$ ]] || return 2
@@ -5010,9 +5041,16 @@ function find_config_url(){
                     echo "Generated config from $url is too large" >&2
                     return 2
                 fi
-                mv -f -- "$candidate" "$destination" || return 2
-                printf '%s\\n' "$url"
-                return 0
+                if [ -z "$selected_url" ]; then
+                    mv -f -- "$candidate" "$destination" || return 2
+                    selected_url="$url"
+                elif ! cmp -s -- "$candidate" "$destination"; then
+                    echo "Conflicting YAML files for $hostname" >&2
+                    rm -f -- "$candidate" "$destination"
+                    return 2
+                else
+                    rm -f -- "$candidate"
+                fi
                 ;;
             404)
                 rm -f -- "$candidate"
@@ -5024,6 +5062,10 @@ function find_config_url(){
                 ;;
         esac
     done
+    if [ -n "$selected_url" ]; then
+        printf '%s\\n' "$selected_url"
+        return 0
+    fi
     return 1
 }
 

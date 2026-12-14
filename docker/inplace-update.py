@@ -114,7 +114,15 @@ def read_text(path):
 
 
 def read_version(path):
-    text = read_text(path).strip()
+    # Only a missing note (first boot) or invalid text can be replaced.
+    # A failed read must not authorize an older release or rewrite the note.
+    try:
+        with open(path, encoding='utf-8') as handle:
+            text = handle.read().strip()
+    except (FileNotFoundError, UnicodeError):
+        return ''
+    except OSError as error:
+        raise Refused(f'Cannot read version at {path}: {error}. Retry the operation.') from error
     return text if VERSION_RE.match(text) else ''
 
 
@@ -246,7 +254,7 @@ class Deployment:
         return status
 
     def log(self, state, text, done=None):
-        """Add to the update log the web UI follows; best effort."""
+        """Report progress. Confirmation retries incomplete terminal writes."""
         say(text)
         path, job = state.get('log'), state.get('job')
         if not isinstance(path, str) or not os.path.isabs(path):
@@ -271,11 +279,23 @@ class Deployment:
                     if offset >= 0 and os.pread(descriptor, len(end), offset) == end.encode():
                         return  # The last confirmation already logged this result.
                     message += end
-                os.write(descriptor, message.encode())
+                payload = memoryview(message.encode())
+                while payload:
+                    written = os.write(descriptor, payload)
+                    if not written:
+                        raise OSError('short write to update log')
+                    payload = payload[written:]
+                if done is not None:
+                    os.fsync(descriptor)
             finally:
                 os.close(descriptor)
-        except OSError:
-            return
+        except FileNotFoundError:
+            return  # Setup may already have retired the log.
+        except OSError as error:
+            if done == 0:
+                # The active state is committed. Keep stages until the
+                # entrypoint retries this job and its marker is confirmed.
+                raise Refused(f'Could not confirm update in the job log: {error}') from error
 
     # ── what is left alone ──
     def left_alone(self, relative, *paths):
@@ -524,7 +544,9 @@ def check_release(deployment, source):
                       'container: the first lines of the start script, which take a release out '
                       'again if it does not start, are not those of this image. ' + HOST_UPDATE)
     running = read_version(deployment.live(RUNNING_VERSION))
-    if running and version_key(release) < version_key(running):
+    if not running:
+        raise Refused('Cannot verify the running version. No update was staged.')
+    if version_key(release) < version_key(running):
         raise Refused(f'NFA {release} is older than NFA {running}, which is running. To go '
                       'back to the NFA of the image, create the container again on the host.')
     earlier = deployment.state()
@@ -605,9 +627,16 @@ def put_back(deployment):
     """Make the container's files those an update replaced, from the copy that was kept."""
     if not os.path.exists(deployment.previous_complete):
         raise OSError('the files it replaced were not kept')
-    added = json.loads(read_text(os.path.join(deployment.previous, 'added.json')) or '[]')
-    put_in_place(deployment, os.path.join(deployment.previous, 'root'),
-                 remove_files=[name for name in added if isinstance(name, str)])
+    # Validate the whole removal list before changing even the first tree.
+    # Errors must leave the recovery state and backup intact for retry.
+    with open(os.path.join(deployment.previous, 'added.json'), encoding='utf-8') as handle:
+        added = json.load(handle)
+    if not isinstance(added, list) or any(
+            not isinstance(name, str) or os.path.normpath(name) != name or
+            (name not in FILES and os.path.dirname(name) not in FILE_DIRS)
+            for name in added):
+        raise ValueError('Invalid rollback file list')
+    put_in_place(deployment, os.path.join(deployment.previous, 'root'), remove_files=added)
 
 
 def give_up(deployment, state, reason, changed):

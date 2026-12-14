@@ -46,6 +46,7 @@ import tempfile
 from datetime import datetime, timezone
 
 import export_artifacts
+from lldp_report import matches_lldp_scan
 
 try:
     from device_names import canonical
@@ -258,7 +259,8 @@ class DuplicateAnalyzer:
         self.lldp_neighbor_hosts = {}  # (host.casefold(), port) -> that neighbour's name, casefolded
         self.lldp_switch_links = set() # (host.casefold(), port) linked to a switch port of a monitored switch
         self.lldp_hosts = set()        # host.casefold() with current LLDP neighbour data
-        self.lldp_state = "missing"    # missing | stale | ok
+        self.lldp_uncertain_ports = set()
+        self.lldp_state = "missing"    # missing | stale | mismatched | ok
         self.if_desc = {}              # (host, port) -> interface description (ifalias)
         self.arp_pairs = {}            # (vlan, ip) -> {mac -> set(hosts)}   (kernel view: VLAN only)
         self.arp_states = {}           # (vlan, ip, mac) -> set(NUD states seen fabric-wide)
@@ -1242,6 +1244,7 @@ class DuplicateAnalyzer:
         self.lldp_neighbor_ports = {}
         self.lldp_neighbor_hosts = {}
         self.lldp_hosts = set()
+        self.lldp_uncertain_ports = set()
         self.lldp_state = "missing"
         try:
             with open(self.lldp_sidecar, encoding="utf-8") as f:
@@ -1255,6 +1258,21 @@ class DuplicateAnalyzer:
         neighbors = sidecar.get("neighbors") if isinstance(sidecar, dict) else None
         if not isinstance(neighbors, dict):
             return
+        report = os.path.join(os.path.dirname(self.lldp_sidecar), "lldp_results.ini")
+        if not matches_lldp_scan(report, sidecar):
+            self.lldp_state = "mismatched"
+            return
+        # A separate, valid port on this switch does not prove that an
+        # ambiguous or incomplete observation belongs to an endpoint.
+        for section in ("ambiguous_neighbors", "incomplete_neighbors"):
+            claims = sidecar.get(section)
+            if not isinstance(claims, dict):
+                continue
+            for device, ports in claims.items():
+                if isinstance(ports, dict):
+                    self.lldp_uncertain_ports.update(
+                        (str(device).strip().casefold(), str(port).strip()) for port in ports
+                    )
         direct, reverse, hosts = {}, {}, set()
         direct_names, reverse_names = {}, {}
         for device, ports in neighbors.items():
@@ -1392,6 +1410,8 @@ class DuplicateAnalyzer:
             return "transit"
         if (host, port, vlan) in self.fdb_fanout_ports:
             return "transit"
+        if (key, port) in self.lldp_uncertain_ports:
+            return "unknown"
         return "edge" if key in self.lldp_hosts else "unknown"
 
     def _fdb_attachments(self, vlan, mac):
@@ -1942,6 +1962,10 @@ class DuplicateAnalyzer:
             reason = ("LLDP neighbor data is stale (older than %d hours; the "
                       "inter-switch links it lists are still excluded)"
                       % (LLDP_EVIDENCE_MAX_AGE_SEC // 3600))
+        elif self.lldp_state == "mismatched":
+            reason = "LLDP neighbors and Wiring report are from different scans"
+        elif self.lldp_uncertain_ports and self.lldp_hosts:
+            reason = "incomplete or ambiguous LLDP evidence on these ports"
         elif self.lldp_hosts:
             reason = "LLDP has no neighbor data for %s" % ", ".join(
                 rec.get("fdb_unverified_hosts") or ["these switches"])

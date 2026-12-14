@@ -106,6 +106,24 @@ class NextHopIdTests(unittest.TestCase):
         self.assertEqual(route["nexthop"], "ECMP")
         self.assertEqual(len(route["ecmp_nexthops"]), 2)
 
+    def test_multiline_ecmp_with_or_without_a_group_preserves_each_exit_once(self):
+        for nhid in ("", " nhid 500"):
+            for indent in ("        ", "\t"):
+                with self.subTest(nhid=nhid, indent=indent):
+                    raw = self.RAW.split("default nhid")[0] + "default" + nhid + " proto bgp metric 20\n"
+                    for dev in ("swp1", "swp2"):
+                        raw += indent + "nexthop via 169.254.0.1 dev " + dev + " weight 1\n"
+                    raw += ("10.2.0.0/24 proto redirect\n"
+                            "        nexthop via 169.254.0.1 dev swp3 weight 1\n"
+                            "VRF:blue\n\tnexthop via 169.254.0.1 dev swp4 weight 1\n")
+                    routes = scan(raw)["routes"]
+                    self.assertEqual(routes["blue"], [])
+                    self.assertEqual(len(routes["edge"]), 1)
+                    route = routes["edge"][0]
+                    self.assertEqual(route["nexthop"], "ECMP")
+                    self.assertEqual(route["ecmp_nexthops"],
+                                     [{"ip": "169.254.0.1", "interface": dev} for dev in ("swp1", "swp2")])
+
 
 class ScanTimeTests(unittest.TestCase):
     def test_collection_times_carry_their_utc_offset(self):

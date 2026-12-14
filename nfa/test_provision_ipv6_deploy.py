@@ -182,6 +182,60 @@ class DeploymentTests(unittest.TestCase):
         self.assertTrue(any('cumulus@fe80::12%eth0' in argv for argv in ssh))
         self.assertFalse(any('sudo ztp -d' in (kwargs.get('input') or '') for _, kwargs in self.calls))
 
+    def test_config_crlf_is_byte_exact_and_failed_stage_leaves_previous_file(self):
+        path = self.generated / 'leaf-v4.yaml'
+        raw = 'set: [new]\r\n'
+        def upload():
+            return self.action('action_upload_generated_config', {'filename': path.name, 'content': raw})
+        old = path.read_bytes()
+        run = self.api['run_checked']
+        def fail_stage(argv, **kwargs):
+            if argv[1] == 'chown' and Path(argv[-1]) != self.generated:
+                raise OSError('ownership change failed')
+            return run(argv, **kwargs)
+        with mock.patch.dict(self.api, run_checked=fail_stage):
+            self.assertEqual(upload()['error_code'], 'write_failed')
+        self.assertEqual(path.read_bytes(), old)
+        self.assertFalse(list(self.generated.glob('.nvue-*')))
+        self.assertTrue(upload()['success'])
+        self.assertEqual(path.read_bytes(), raw.encode())
+        result = self.action('action_deploy_generated_config', self.devices[1])
+        self.assertEqual(result['results'][0]['config_sha256'], hashlib.sha256(raw.encode()).hexdigest())
+
+    def test_selected_base_files_must_all_match_before_copy(self):
+        self.api['launch_deploy_worker'] = mock.Mock(return_value=1)
+        payload = {'devices': self.devices[:1], 'files': ['tmux.conf', 'bash.bashrc']}
+        path = self.base / 'bash.bashrc'
+        self.assertFalse(self.action('action_base_deploy_start', payload)['success'])
+        for missing in (False, True):
+            path.write_text('original\n')
+            job = self.action('action_base_deploy_start', payload)['job']['id']
+            if missing:
+                path.unlink()
+            else:
+                path.write_text('changed\n')
+            self.api['run_deploy_worker'](job)
+            self.assertEqual(self.api['load_deploy_job'](job)['fail'], 1)
+        self.assertFalse(any('scp' in cmd for cmd, _ in self.calls))
+
+    def test_base_scp_reads_only_staged_bytes_and_verifies_before_install(self):
+        source = self.base / 'tmux.conf'
+        expected = source.read_bytes()
+        actual = []
+        def copy(cmd, **kwargs):
+            if 'scp' in cmd:
+                source.write_bytes(b'new content\n')
+                actual.append(Path(cmd[-2]).read_bytes())
+            return self.run_command(cmd, **kwargs)
+        with mock.patch('subprocess.run', side_effect=copy):
+            result = self.action('action_deploy_base_config', {'devices': self.devices[:1]})
+        self.assertEqual(result['summary']['ok'], 1, result)
+        self.assertEqual(actual, [expected])
+        script = next(kw['input'] for _, kw in self.calls if 'NFA_BASE_OK' in (kw.get('input') or ''))
+        self.assertIn(hashlib.sha256(expected).hexdigest(), script)
+        self.assertLess(script.index('sha256sum -c'), script.index('sudo install'))
+        self.assertFalse(list(Path(self.api['deploy_jobs_dir']()).glob('.base-*')))
+
     def test_base_device_identity_failure_never_copies_or_installs(self):
         self.remote_identity_ok = False
         result = self.action('action_deploy_base_config', {'devices': [self.devices[0]], 'files': ['tmux.conf']})
@@ -225,6 +279,94 @@ class DeploymentTests(unittest.TestCase):
         self.assertIn(base64.b64encode(content).decode(), script)
         self.assertNotIn('touch /tmp/not-executed', script)
         self.assertLess(script.index('EXPECTED_MAC='), script.index('sudo nv config replace'))
+
+    def test_generated_config_selects_only_one_payload_for_both_extensions(self):
+        device = self.devices[1]
+        path = self.generated / 'leaf-v4.yaml'
+        alternate = path.with_suffix('.yml')
+        upload = lambda name: self.action('action_upload_generated_config',
+                                         {'filename': name, 'content': 'set: [new]\n'})
+        for alias in ('LEAF-v4.yml', 'leaf-v4..yml', 'LEAF-V4.yaml'):
+            self.assertEqual(upload(alias)['error_code'], 'config_conflict')
+        for first, second in ((path, alternate), (alternate, path)):
+            if not first.exists():
+                second.rename(first)
+            before = first.read_bytes()
+            self.assertEqual(upload(second.name)['error_code'], 'config_conflict')
+            self.assertFalse(second.exists())
+            self.assertEqual(first.read_bytes(), before)
+            second.write_bytes(b'different\n')
+            self.assertFalse(self.action('action_config_deploy_start', device)['success'])
+            self.assertFalse(self.action('action_list_generated_configs', device)['success'])
+            second.write_bytes(before)
+            preview = self.action('action_list_generated_configs', device)
+            self.assertEqual(preview['config_sha256'], hashlib.sha256(before).hexdigest())
+            second.unlink()
+            self.assertTrue(upload(first.name)['success'])
+            first.write_bytes(b'changed after preview\n')
+            changed = dict(device, config_sha256=preview['config_sha256'])
+            self.assertFalse(self.action('action_config_deploy_start', changed)['success'])
+            first.write_bytes(before)
+        self.assertFalse(any('ssh' in cmd for cmd, _ in self.calls))
+
+    def test_sync_rejects_duplicate_source_and_destination_extensions(self):
+        folder = self.root / 'files/generated_config_folder'
+        folder.mkdir(parents=True)
+        for name in ('leaf-v4.yml', 'new.yml', 'new.yaml', 'unique.yaml'):
+            (folder / name).write_text('set: [new]\n')
+        with mock.patch.dict(os.environ, ANSIBLE_DIR=str(self.root)):
+            reply = self.action('action_sync_generated_configs', {})
+        self.assertFalse(reply['success'])
+        self.assertEqual(reply['copied'], 1)
+        self.assertEqual(len(reply['errors']), 3)
+        self.assertEqual((self.generated / 'leaf-v4.yaml').read_text(), 'set: []\n')
+        self.assertFalse((self.generated / 'leaf-v4.yml').exists())
+        self.assertFalse(list(self.generated.glob('new.*')))
+
+    def test_ztp_checks_both_names_before_accepting_a_config(self):
+        lookup = self.original_script.split('function find_config_url(){', 1)[1].split('\n}', 1)[0]
+        script = """
+curl() {
+    while [ "$1" != --output ]; do shift; done
+    dest=$2
+    while [ "$1" != -- ]; do shift; done
+    file=$(basename "$2")
+    if [ -f "$file" ]; then cp "$file" "$dest"; printf 200; else printf 404; fi
+}
+function find_config_url(){""" + lookup + '\n}\nfind_config_url leaf-v4 startup.test\n'
+        def run():
+            return self.real_run(['bash', '--noprofile', '--norc', '-s'], input=script,
+                                 cwd=self.generated, capture_output=True, text=True)
+        other = self.generated / 'leaf-v4.yml'
+        other.write_text('different\n')
+        self.assertEqual(run().returncode, 2)
+        self.assertFalse((self.generated / 'startup.test').exists())
+        other.write_text('set: []\n')
+        self.assertEqual(run().returncode, 0)
+        (self.generated / 'leaf-v4.yaml').unlink()
+        self.assertTrue(run().stdout.strip().endswith('leaf-v4.yml'))
+        other.unlink()
+        self.assertEqual(run().returncode, 1)
+
+    def test_stale_worker_cannot_undo_a_later_deployment_after_pruning(self):
+        self.api['launch_deploy_worker'] = mock.Mock(return_value=1)
+        first = self.action('action_config_deploy_start', {'devices': self.devices[:2]})['job']
+        stale = self.api['load_deploy_job'](first['id'])
+        stale['worker_started_at'] = stale['worker_heartbeat'] = int(time.time()) - 190
+        self.api['save_deploy_job'](stale)
+        (self.generated / 'leaf-v4.yaml').write_bytes(b'new\n')
+        second = self.action('action_config_deploy_start', self.devices[1])['job']
+        self.api['run_deploy_worker'](second['id'])
+        self.assertEqual(self.api['load_deploy_job'](second['id'])['ok'], 1)
+        self.api['prune_deploy_jobs'](0)
+        self.calls.clear()
+        self.action('action_config_deploy_status', {'job_id': first['id']})
+        self.api['launch_deploy_worker'].assert_called_with(first['id'])
+        self.api['run_deploy_worker'](first['id'])
+        result = self.api['load_deploy_job'](first['id'])
+        self.assertEqual((result['ok'], result['fail']), (1, 1))
+        self.assertIn('superseded', next(r['error'] for r in result['results'] if not r['success']))
+        self.assertFalse(any('192.0.2.10' in str(cmd) for cmd, _ in self.calls if 'ssh' in cmd))
 
     def test_generated_config_ipv4_uses_verified_snapshot(self):
         self.api['get_server_ip'] = mock.Mock(side_effect=AssertionError('Config must not require HTTP'))

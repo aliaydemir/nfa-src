@@ -407,6 +407,12 @@ class WatchdogDeliveryTests(unittest.TestCase):
         self.assertEqual([10, 40], [r[0] for r in self.sent])
         self.assertIn("switchd.service x1", self.sent[-1][2])
 
+    def test_same_unit_restarts_after_two_stable_polls(self):
+        for minute, count in ((0, 0), (10, 1), (20, 1), (30, 1), (40, 2), (40, 2)):
+            self.poll(minute, count)
+        self.assertEqual([10, 40], [r[0] for r in self.sent])
+        self.assertTrue(all("frr.service x1" in row[2] for row in self.sent))
+
 
 class WatchdogAlertTests(unittest.TestCase):
     def _checker(self, tmp, host_state, config_overrides=None):

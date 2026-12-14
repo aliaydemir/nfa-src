@@ -159,6 +159,20 @@ class WorkbookTests(unittest.TestCase):
 
 
 class RepeatedSheetTests(unittest.TestCase):
+    def test_separate_short_and_qualified_devices_survive_sheet_dedup_in_either_order(self):
+        a = cable("leaf01", "swp1", "spine01", "swp1")
+        b = cable("leaf01.east", "swp1", "spine01.east", "swp1")
+        tabs = [("ETH 1", sheet(a)), ("ETH 2", sheet(b))]
+        live = {dev: {"swp1": {}} for dev in
+                ("leaf01", "leaf01.east", "spine01", "spine01.east")}
+        for order in (tabs, tabs[::-1]):
+            result = parse(order)
+            self.assertEqual(result["total_connections"], 2)
+            dot = ai_generate.p2p_to_topology_dot(result, scope="sw-to-sw",
+                                                 switch_names=set(live), live_ports=live)
+            self.assertEqual(dot.count(" -- "), 2)
+        self.assertEqual(parse([tabs[0], ("ETH 2", sheet(a))])["total_connections"], 1)
+
     def test_json_network_conflicts_match_the_workbook_in_either_order(self):
         master, ib, eth = [
             parse([(name, sheet(POD1[0]))])["connections"][0]

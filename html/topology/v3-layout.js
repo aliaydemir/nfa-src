@@ -91,7 +91,9 @@
             const members = byPlane.get(plane);
             const depth = members.reduce((max, n) => Math.max(max, n.layer), -Infinity);
             const layered = !model.inferLayers && members.some((n) => n.layer < depth);
-            const railName = /(?:^|[-_.])(?:rail|r)[-_.]?(\d+)(?:[-_.]|$)/i;
+            // A rail is a hostname suffix (possibly before a DNS domain).
+            // An interior token such as r12 in r12-sw01 may be the rack.
+            const railName = /(?:^|[-_.])(?:rail|r)[-_.]?(\d+)(?:\.|$)/i;
             const leaves = members.filter((n) => {
                 if (railGroup.test(n.pod)) return true;
                 if (/(?:^|[-_.])(?:s?spine|core)\d*(?:[-_.]|$)/i.test(n.name)) return false;
@@ -336,9 +338,13 @@
     // opt.showEndpoints === false leaves servers, hosts and firewalls out.
     const layout = (model, opt) => {
         const { planeOf } = facets(model), grouped = separatePlanes(model, planeOf);
-        const st = L.structure(grouped, opt), isEnd = (name) => model.nodes.get(name).endpoint;
+        // Cables to hosts identify access switches even when those hosts
+        // are hidden. Infer the tiers once from the complete graph.
+        const st = L.structure(grouped), isEnd = (name) => model.nodes.get(name).endpoint;
+        const showEndpoints = !opt || opt.showEndpoints !== false;
+        const fabrics = showEndpoints ? st.blocks : st.blocks.filter((b) => b.nodes.some((name) => !isEnd(name)));
         const domes = [], firstDome = [];
-        st.blocks.forEach((block) => {
+        fabrics.forEach((block) => {
             firstDome.push(domes.length);
             const onePlane = block.nodes.some((name) => planeOf.has(name));
             domesOf(grouped, block, isEnd, 0, onePlane).forEach((dome) => domes.push(dome));
@@ -393,7 +399,8 @@
         // to the dome containing its switches, even for a disconnected host.
         // Where no dome is unique, let the view follow actual attachments.
         const membership = new Map(), loosePlacement = new Map();
-        st.blocks.forEach((block, bi) => {
+        fabrics.forEach((block, bi) => {
+            if (!showEndpoints) return;
             const first = firstDome[bi], end = firstDome[bi + 1] ?? domes.length;
             const podDome = block.pods.map((pod) => {
                 const ids = new Set(pod.nodes.filter((name) => !isEnd(name))
@@ -413,7 +420,7 @@
         // drawing stands on the floor of its fabric, under everything else.
         const kids = new Map(), loose = new Map(), shared = new Map(), marks = [];
         st.names.forEach((name) => {
-            if (!isEnd(name)) return;
+            if (!showEndpoints || !isEnd(name)) return;
             const near = st.adj.get(name).filter((item) => !isEnd(item.other) && at.has(item.other)).sort((x, y) => L.natural(x.other, y.other));
             if (!near.length) { push(loose, loosePlacement.get(name), name); return; }
             const votes = new Map();

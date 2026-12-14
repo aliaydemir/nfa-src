@@ -93,6 +93,15 @@ test('private-range warning applies only to IPv4, including when IPv6 embeds dot
     assert.match(h.context.checkPrivateRange('92.168.0.1-92.168.0.3'), /not a private IP/);
 });
 
+test('Inventory form rejects reserved hostnames and DNS aliases of existing devices', () => {
+    for (const name of ['LEAF.lab.', 'created.', 'Device-Name', 'leaf..lab']) {
+        const h = harness([{hostname: 'leaf.lab', ip: '2001:db8::1'}]);
+        h.edit({Hostname: name, IP: '2001:db8::2'});
+        assert.equal(h.state().length, 1);
+        assert.equal(h.events.at(-1).kind, 'error');
+    }
+});
+
 test('bulk CSV and compact IPv6 lines normalize addresses without enabling DHCP', () => {
     const h = harness();
     const parsed = h.context.parseBulkText('Hostname,MAC,IP,Serial,Role\nv6,aa:bb:cc:dd:ee:01,2001:0DB8:0:0:0:0:0:1,,leaf\nv4,aa:bb:cc:dd:ee:02,192.0.2.2,,leaf\nlink fe80::1%eth0');
@@ -267,12 +276,73 @@ test('IPv6 discovery leaves deployment manual and explicit generated config stil
     assert.match(h.context.renderGeneratedConfigAction(device, new Set(['leaf'])), /Re-deploy/);
     assert.equal(h.context.generatedConfigDeployState({ ...device, identity_verified: false }, new Set(['leaf'])).enabled, false);
     assert.equal(h.context.generatedConfigDeployState({ ...device, mac_status: 'mismatch' }, new Set(['leaf'])).enabled, false);
+    const call = h.context.apiCall;
+    h.context.apiCall = async (action, data) => {
+        if (action === 'list-generated-configs') {
+            assert.equal(data.hostname, 'leaf');
+            return { success: true, filename: 'leaf.yml', config_sha256: 'abc' };
+        }
+        return call(action, data);
+    };
     await h.context.deployGeneratedConfig('leaf', device.ip);
     assert.equal(h.requests.length, 0);
     assert.equal(h.confirmations.length, 1);
+    assert.match(h.confirmations[0].message, /leaf\.yml.*abc/);
     await h.confirmations[0].callback();
     assert.equal(h.requests[0].action, 'config-deploy-start');
     assert.equal(h.requests[0].payload.ip, device.ip);
+    assert.equal(h.requests[0].payload.config_sha256, 'abc');
+    h.context.apiCall = async () => ({success: false, error: 'conflicting names'});
+    await h.context.deployGeneratedConfig('leaf', device.ip);
+    assert.equal(h.confirmations.length, 1);
+});
+
+test('Discovery refreshes a populated config list and ignores late responses', async () => {
+    const h = harness();
+    h.element('discoveredFilter').value = 'all';
+    h.run("generatedConfigs = [{hostname:'other'}]");
+    const pending = [];
+    h.context.apiCall = async action => {
+        if (action === 'list-generated-configs') return new Promise(resolve => pending.push(resolve));
+        return {success: false};
+    };
+    h.context.onTabSwitch('discover');
+    const entries = [{hostname:'leaf',ip:'192.0.2.15',mac_status:'match',device_type:'provisioned',identity_verified:true}];
+    h.context.applyDiscoveryResult({entries}, true);
+    assert.equal(pending.length, 2);
+    const button = () => h.element('discoveredBody').innerHTML.includes('>Re-deploy<');
+    pending[1]({success: true, configs: [{hostname:'leaf'}]});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(button(), true);
+    pending[0]({success: true, configs: [{hostname:'other'}]});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(button(), true);
+    h.context.applyDiscoveryResult({entries}, true);
+    pending[2]({success: true, configs: []});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(button(), false);
+});
+
+test('ZTP badges follow the newest scan even after a partial sync', async () => {
+    const h = harness();
+    const pending = {};
+    h.context.apiCall = action => new Promise(resolve => { pending[action] = resolve; });
+    const list = () => h.element('generatedConfigsList').innerHTML;
+    h.run("generatedConfigs = [{hostname:'old'}]");
+    const ztp = h.context.loadZTPScript();
+    const scan = h.context.loadGeneratedConfigs(false);
+    pending['load-ztp-tab']({success: true, generated_configs: {success: true, configs: [{hostname:'older'}]}});
+    await ztp;
+    pending['list-generated-configs']({success: true, configs: [{hostname:'current'}]});
+    await scan;
+    assert.match(list(), /current/);
+    const sync = h.context.syncGeneratedConfigs();
+    pending['sync-generated-configs']({success: false, copied: 1, error: 'duplicate'});
+    await new Promise(resolve => setImmediate(resolve));
+    pending['list-generated-configs']({success: true, configs: [{hostname:'updated'}]});
+    await sync;
+    assert.match(list(), /updated/);
+    assert.match(h.events.at(-1).message, /duplicate/);
 });
 
 test('reachable IPv6 devices can be selected for explicit Upgrade and Base Config', () => {

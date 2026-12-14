@@ -666,6 +666,54 @@ class CutShortTest(Container):
         self.assertEqual(self.read_state()['state'], 'active')
         self.assertEqual(self.log.read_text().count('__NFA_DONE__:0'), 1)
 
+    def test_io_error_never_looks_like_an_absent_version(self):
+        note = self.put(self.program.DATA_VERSION, '9.9.9\n')
+        with mock.patch('builtins.open', side_effect=OSError('read failed')):
+            with self.assertRaises(self.program.Refused):
+                self.program.read_version(str(note))
+        self.assertEqual(note.read_text(), '9.9.9\n')
+        self.put(self.program.RUNNING_VERSION, '')
+        self.assertEqual(self.stage().returncode, 3)
+        self.assertFalse((self.state / 'pending').exists())
+
+    def test_rollback_retains_everything_until_removal_list_can_be_read(self):
+        self.assertEqual(self.stage().returncode, 0)
+        self.assertEqual(self.boot().returncode, 10)
+        path = self.state / 'previous/added.json'
+        raw = path.read_bytes()
+        command = self.root / 'usr/local/bin/nfa-new-command'
+        for malformed in (None, b'', b'{}', b'[null]', b'["usr/local/bin/../invalid"]'):
+            if malformed is None:
+                path.unlink()
+            else:
+                path.write_bytes(malformed)
+            self.assertEqual(self.boot().returncode, 1)
+            self.assertEqual(self.deployment.state()['state'], 'restoring')
+            self.assertTrue((self.state / 'previous/complete').exists())
+            self.assertTrue(command.exists())
+        path.write_bytes(raw)
+        self.assertEqual(self.boot().returncode, 10)
+        self.assertFalse(command.exists())
+        self.assertEqual(self.version(), self.RUNNING)
+
+    def test_log_io_failure_retries_terminal_marker_without_reapplying(self):
+        self.assertEqual(self.stage().returncode, 0)
+        self.assertEqual(self.boot().returncode, 10)
+        original = os.open
+        def fail_log(path, *args, **kwargs):
+            if str(path) == str(self.log):
+                raise OSError('temporary log failure')
+            return original(path, *args, **kwargs)
+        with mock.patch.object(os, 'open', fail_log):
+            with self.assertRaises(self.program.Refused):
+                self.program.started(self.deployment)
+        self.assertEqual(self.read_state()['state'], 'active')
+        self.assertTrue((self.state / 'previous/complete').exists())
+        for _ in range(2):
+            self.assertEqual(self.tool('started').returncode, 0)
+            self.assertEqual(self.log.read_text().count('__NFA_DONE__:0'), 1)
+        self.assertFalse((self.state / 'previous').exists())
+
     def test_confirmation_retries_after_active_state_but_before_public_status(self):
         self.assertEqual(self.stage().returncode, 0)
         self.assertEqual(self.boot().returncode, 10)

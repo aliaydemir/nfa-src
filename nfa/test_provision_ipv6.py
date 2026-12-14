@@ -63,6 +63,42 @@ class ManagementInventoryTests(ApiFixture):
         with self.assertRaisesRegex(ValueError, 'invalid IP'):
             self.api['normalize_inventory_bindings']([binding('fe80::1')])
 
+    def test_save_checks_candidate_identity_against_current_cables_before_writing(self):
+        names = ['leaf-a', 'leaf-b', 'leaf-c', 'leaf-b.east.example']
+        rows = [binding('2001:db8::' + str(i), name)
+                for i, name in enumerate(names, 1)]
+        self.write_inventory(rows)
+        self.devices.write_text(self.api['render_inventory_devices_yaml'](rows)[0])
+        self.hosts.write_text('# original\n')
+        original = {path: path.read_bytes() for path in
+                    (self.inventory, self.devices, self.hosts)}
+        plan = self.nfa_dir / 'topology.dot'
+        keep = '"leaf-c":"swp1" -- "leaf-b.east.example":"swp1";'
+        plan.write_text('graph {\n"leaf-a":"swp1" -- "leaf-b":"swp1";\n' + keep + '\n}\n')
+        remaining = [b for b in rows if b['hostname'] != 'leaf-b']
+        for options in (dict(sync_devices=True, remove_devices=['leaf-b']),
+                        dict(rebuild_devices=True)):
+            response = self.save_bindings(remaining, **options)
+            self.assertFalse(response['success'])
+            self.assertIn('reused', response['error'])
+            self.assertEqual(self.calls['transactions'], [])
+            self.assertEqual(original, {path: path.read_bytes() for path in original})
+        plan.write_text('graph {\n' + keep + '\n}\n')
+        self.assertTrue(self.save_bindings(remaining, rebuild_devices=True)['success'])
+
+    def test_canonical_names_and_yaml_scalar_types_in_both_writers(self):
+        for options in (dict(sync_devices=True), dict(rebuild_devices=True)):
+            for invalid in ('CREATED.', 'device-name', 'leaf..lab', 'LEAF.lab.'):
+                result = self.save_bindings([binding(hostname='leaf.lab'),
+                                             binding('2001:db8::11', invalid)], **options)
+                self.assertFalse(result['success'], result)
+            rows = [binding('2001:db8::11', '0037', role=''),
+                    binding('2001:db8::12', 'on', role='')]
+            result = self.save_bindings(rows, **options)
+            self.assertTrue(result['success'], result)
+            self.assertEqual(yaml.safe_load(self.devices.read_text())['devices'],
+                             {row['ip']: row['hostname'] for row in rows})
+
     def test_ipv6_never_leaks_into_dhcp_even_when_raw_flag_is_true(self):
         content, skipped = self.api['generate_dhcp_hosts']([
             binding(dhcp=True, mac='aa:bb:cc:dd:ee:10')])
@@ -170,6 +206,21 @@ class ManagementInventoryTests(ApiFixture):
         self.assertEqual((active, planned), (0, 1))
         self.assertEqual(yaml.safe_load(rendered)['devices'], {})
         self.assertIn('#  "2001:db8::10":', rendered)
+
+    def test_sync_preserves_explicitly_commented_ipv6_until_user_reactivates_it(self):
+        active = binding('2001:db8::11', 'leaf-a')
+        planned = binding('2001:db8::12', 'leaf-b', commented=True)
+        self.write_inventory([active, planned])
+        self.devices.write_text(self.api['render_inventory_devices_yaml'](
+            self.api['normalize_inventory_bindings']([active, planned]))[0])
+        for comment in (True, False, True):
+            response = self.save_bindings(
+                [dict(active, role='spine'), dict(planned, commented=comment)],
+                sync_devices=True)
+            self.assertTrue(response['success'], response)
+            devices = yaml.safe_load(self.devices.read_text())['devices']
+            self.assertEqual(devices[active['ip']], 'leaf-a @spine')
+            self.assertEqual(planned['ip'] in devices, not comment)
 
     def test_role_add_rejects_equivalent_address_occupied_by_another_hostname(self):
         for address in ('2001:db8::10', '2001:0db8:0:0:0:0:0:10'):

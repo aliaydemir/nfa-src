@@ -587,6 +587,7 @@
         let dstDetectTimeout = null;
         let dstVrfRequestController = null;
         let dstVrfRequestId = 0;
+        let explicitDstVrfIp = null;
         let traceController = null;
         let traceRequestId = 0;
 
@@ -726,6 +727,7 @@
             cancelDstVrfDetection();
             srcIp.value = oldDestinationIp;
             dstIp.value = oldSourceIp;
+            explicitDstVrfIp = oldSourceVrf ? oldSourceIp.trim() : null;
 
             setVrfOptions(srcVrf, oldDestinationVrf ? [oldDestinationVrf] : [], oldDestinationVrf, true);
             syncDstVrf({ preferredVrf: oldSourceVrf, preservePrevious: false });
@@ -972,6 +974,7 @@
         document.getElementById('dstVrfSelect').addEventListener('change', function() {
             cancelActiveTraceForChangedInput();
             cancelDstVrfDetection();
+            explicitDstVrfIp = document.getElementById('destinationIp').value.trim();
         });
         
         // A topology handoff is input only. Never run a trace from the fragment.
@@ -992,6 +995,7 @@
             }
             document.getElementById('sourceIp').value = src;
             document.getElementById('destinationIp').value = dst;
+            explicitDstVrfIp = (dstVrf || srcVrf) ? dst : null;
             setVrfOptions(document.getElementById('srcVrfSelect'), allKnownVrfs, srcVrf, true);
             syncDstVrf({ preferredVrf: dstVrf || srcVrf, preservePrevious: false });
             setResultsInfo('From Topology 3D · Review the addresses and VRFs before tracing.');
@@ -1012,7 +1016,10 @@
             if (sourceIp) document.getElementById('sourceIp').value = sourceIp;
             if (destIp) document.getElementById('destinationIp').value = destIp;
             if (vrf) setVrfOptions(document.getElementById('srcVrfSelect'), [vrf], vrf, true);
-            if (dstVrf) syncDstVrf({ preferredVrf: dstVrf, preservePrevious: false });
+            if (dstVrf) {
+                explicitDstVrfIp = destIp;
+                syncDstVrf({ preferredVrf: dstVrf, preservePrevious: false });
+            }
 
             if (sourceIp && destIp && isValidIpv4(sourceIp) && isValidIpv4(destIp)) {
                 tracePath();
@@ -1559,12 +1566,15 @@
             cancelTraceRequest();
             cancelDstVrfDetection();
             document.getElementById('destinationIp').value = '';
+            explicitDstVrfIp = null;
             syncDstVrf({ preferredVrf: '', preservePrevious: false });
             resetResultsDisplay();
         }
         
         // Debounced auto-detect for destination IP (mirrors the source field)
         document.getElementById('destinationIp').addEventListener('input', function() {
+            if (explicitDstVrfIp === this.value.trim()) return;
+            explicitDstVrfIp = null;
             cancelActiveTraceForChangedInput();
             cancelDstVrfDetection();
             // Never carry a detected VRF from the previous destination address.
@@ -1574,7 +1584,7 @@
         document.getElementById('destinationIp').addEventListener('blur', function() {
             if (dstDetectTimeout !== null) clearTimeout(dstDetectTimeout);
             dstDetectTimeout = null;
-            if (topologyParams()?.get('dst') === this.value.trim() && document.getElementById('dstVrfSelect').value) return;
+            if (explicitDstVrfIp === this.value.trim()) return;
             detectDstVrfs();
         });
 

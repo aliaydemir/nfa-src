@@ -149,6 +149,26 @@ class LoadLivePortsTests(unittest.TestCase):
         self.assertEqual(sorted(ports), sorted(LIVE_PORTS))
         self.assertEqual(sorted(ports["LEAF-01"]), sorted(LIVE_PORTS["LEAF-01"]))
 
+    def test_ber_rejects_neighbor_from_a_different_scan_than_pipeline_snapshot(self):
+        from ber_analyzer import BERAnalyzer
+        path = write_sidecar(self.root)
+        data = json.loads(path.read_text())
+        data["scan_id"] = "a" * 32
+        data["neighbors"] = {"LEAF-01": {"swp7": {"device": "gpu", "port": "eth1"}}}
+        path.write_text(json.dumps(data))
+        out = self.root / "monitor-results"
+        inputs = out / ".pipeline-inputs"
+        inputs.mkdir(parents=True)
+        header = "Created on " + data["created"] + "\n# NFA LLDP scan: "
+        path.with_name("lldp_results.ini").write_text(header + "a" * 32 + "\n")
+        for scan, expected in [("b", ""), ("a", "gpu")]:
+            (inputs / "lldp_results.ini").write_text(header + scan * 32 + "\n")
+            obj = BERAnalyzer(data_dir=str(out))
+            obj.current_ber_stats = {"LEAF-01:swp7": dict(
+                ber_value=.001, delta_packets=10000, timestamp=time.time(), delta_rx_errors=10)}
+            obj.export_ber_data_for_web(str(out / "ber.html"))
+            self.assertEqual(obj.export_rows[0]["neighbor_device"] or "", expected)
+
     def test_display_alias_reaches_the_ports_of_the_switch_it_names(self):
         path = write_sidecar(self.root)
         ports = ai_p2p.load_live_ports(path, {"leaf a1": "leaf-01", "ghost": "nowhere"})
@@ -240,6 +260,22 @@ class InventoryPageTests(unittest.TestCase):
             without.replace('"LEAF-01":"swp1s2"', '"LEAF-01":"swp1s1"')
                    .replace('"LEAF-01":"swp5s0"', '"LEAF-01":"swp5"'))
 
+    def test_generation_warns_when_falling_back_from_mismatched_lldp(self):
+        self.activate(design())
+        without = self.preview()
+        path = write_sidecar(self.root)
+        data = json.loads(path.read_text())
+        data["scan_id"] = "a" * 32
+        path.write_text(json.dumps(data))
+        header = "Created on " + data["created"] + "\n# NFA LLDP scan: "
+        path.with_name("lldp_results.ini").write_text(header + "b" * 32 + "\n")
+        response = self.run_api("generate-topology", QS_SCOPE="full")
+        self.assertEqual(response["preview"], without)
+        self.assertIn("Wiring scan", response["warnings"][0])
+        self.assertIn("lldp-scan-mismatch", {i["kind"] for i in self.validate()["issues"]})
+        path.with_name("lldp_results.ini").write_text(header + "a" * 32 + "\n")
+        self.assertNotEqual(self.preview(), without)
+
     def test_validate_judges_the_names_generation_will_write(self):
         self.activate(design())
         without = self.validate()
@@ -252,6 +288,25 @@ class InventoryPageTests(unittest.TestCase):
                          ["breakout-mixed-width"])
         self.assertIn("port 1 has 1", report["issues"][0]["message"])
         self.assertIn("port 33 has 2", report["issues"][0]["message"])
+
+    def test_ipam_switch_scope_uses_only_unambiguous_display_aliases(self):
+        self.activate(design([["design-leaf", "swp1", "design-spine", "swp2"]]))
+        version = "1700000008-abc12345.json"
+        self.seed_version("ipam", version, {"fabric": [
+            {"hostname": "leaf-01", "role": "leaf"},
+            {"hostname": "spine-01", "role": "spine"}]})
+        self.set_active("ipam", version)
+        aliases = {"leaf-01": "design-leaf", "spine-01": "design-spine"}
+        path = self.web_root / "display-aliases.json"
+        path.write_text(json.dumps({"devices": aliases}))
+        reply = self.run_api("generate-topology", QS_SCOPE="sw-to-sw")
+        self.assertEqual(reply["stats"]["edges"], 1)
+        self.assertIn('"leaf-01":"swp1" -- "spine-01":"swp2"', reply["preview"])
+        aliases["leaf-02"] = "Design-Leaf"
+        path.write_text(json.dumps({"devices": aliases}))
+        reply = self.run_api("generate-topology", QS_SCOPE="sw-to-sw")
+        self.assertFalse(reply["success"])
+        self.assertIn("Ambiguous display name", reply["error"])
 
     def test_design_label_reaches_its_switch_through_the_display_alias(self):
         self.activate(design(leaf="LEAF A1"))

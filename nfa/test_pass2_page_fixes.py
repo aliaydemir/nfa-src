@@ -540,8 +540,22 @@ class SmallPageFixTests(unittest.TestCase):
         page = (ROOT / "html/provision.html").read_text(encoding="utf-8")
         self.assertIn("const written = allBindings.filter(b => b.hostname && b.ip);", page)
         self.assertNotIn("entries without role (skipped)", page)
-        # The server: no role -> the 'ungrouped' section, not skipped.
-        self.assertIn("role = b.get('role', '').strip() or 'ungrouped'", PROVISION_API)
+        # Exercise the shared renderer used by Rebuild, including its
+        # caller-supplied planned state. An unassigned role is still written.
+        import yaml
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+                sys, "path", [str(ROOT / "nfa"), *sys.path]):
+            render = provision_function("render_inventory_devices_yaml",
+                                        {"NFA_DIR": directory, "os": os, "json": json, "time": time})
+            content, active, planned = render([
+                {"hostname": "leaf-a", "ip": "192.0.2.1", "role": ""},
+                {"hostname": "leaf-b", "ip": "192.0.2.2", "inv_status": "planned"},
+                {"hostname": "", "ip": "192.0.2.3"},
+            ], plan_missing_mac=False)
+        self.assertEqual((active, planned), (1, 1))
+        self.assertIn("# ungrouped", content)
+        self.assertEqual(yaml.safe_load(content)["devices"], {"192.0.2.1": "leaf-a"})
+        self.assertRegex(content, r"(?m)^#\s+192\.0\.2\.2: leaf-b$")
 
     def test_a_scan_interval_that_is_not_a_preset_survives_a_save(self):
         page = (ROOT / "html/provision.html").read_text(encoding="utf-8")

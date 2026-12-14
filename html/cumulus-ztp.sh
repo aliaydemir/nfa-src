@@ -147,6 +147,7 @@ function find_config_url(){
     local candidate=""
     local http_code=""
     local byte_count=0
+    local selected_url=""
 
     [[ -n "$hostname" && ${#hostname} -le 253 && \
         "$hostname" =~ ^[[:alnum:]][[:alnum:]_.-]*$ ]] || return 2
@@ -179,9 +180,16 @@ function find_config_url(){
                     echo "Generated config from $url is too large" >&2
                     return 2
                 fi
-                mv -f -- "$candidate" "$destination" || return 2
-                printf '%s\n' "$url"
-                return 0
+                if [ -z "$selected_url" ]; then
+                    mv -f -- "$candidate" "$destination" || return 2
+                    selected_url="$url"
+                elif ! cmp -s -- "$candidate" "$destination"; then
+                    echo "Conflicting YAML files for $hostname" >&2
+                    rm -f -- "$candidate" "$destination"
+                    return 2
+                else
+                    rm -f -- "$candidate"
+                fi
                 ;;
             404)
                 rm -f -- "$candidate"
@@ -193,6 +201,10 @@ function find_config_url(){
                 ;;
         esac
     done
+    if [ -n "$selected_url" ]; then
+        printf '%s\n' "$selected_url"
+        return 0
+    fi
     return 1
 }
 

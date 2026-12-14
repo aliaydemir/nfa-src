@@ -140,6 +140,25 @@ test('compare uses both detected VRFs regardless of which lookup returns first',
     }
 });
 
+test('manual VRFs for overlapping IPs survive refocus until the destination changes', async () => {
+    const vrfs = ['blue', 'green'];
+    const { context, fields, calls } = await start({ fragment: '', vrfs, detect: () => vrfs });
+    enterIp(fields.sourceIp, '10.0.0.1');
+    enterIp(fields.destinationIp, '10.0.0.2');
+    await tick();
+    for (const field of [fields.srcVrfSelect, fields.dstVrfSelect]) {
+        field.value = 'green';
+        field.events.change();
+    }
+    fields.destinationIp.events.blur.call(fields.destinationIp);
+    await tick();
+    await context.tracePath(true);
+    assert.deepEqual(calls.map(q => [q.vrf, q.dst_vrf]), [['green', 'green'], ['green', 'green']]);
+    enterIp(fields.destinationIp, '10.0.0.3');
+    await tick();
+    assert.equal(fields.dstVrfSelect.value, 'blue');
+});
+
 test('an obsolete destination lookup cannot replace a new result or manual choice', async () => {
     const pending = new Map();
     const { fields } = await start({

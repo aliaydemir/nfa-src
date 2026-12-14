@@ -224,6 +224,27 @@ class HardwareDeliveryTests(AlertSite):
 
 
 class BaselineTests(AlertSite):
+    def test_duplicate_ip_recovery_requires_an_incident(self):
+        def sample(count, active=0, partial=False):
+            checker = self.alerts()
+            checker.get_duplicate_stats = lambda: {
+                "active": active, "quiesced": 0, "coverage_current": count,
+                "coverage_expected": count + int(partial), "coverage_partial": partial,
+            }
+            self.assertTrue(checker.check_duplicate_alerts())
+
+        for n in (2, 3, 1):
+            sample(n)
+        self.assertFalse(self.sent)
+        sample(1, partial=True)
+        self.age_delivery("_fabric", "duplicate_ip", 3600)
+        sample(2)
+        self.assertEqual(self.sent[-1][1], "Duplicate IP Coverage Restored")
+        sample(2, active=1)
+        self.age_delivery("_fabric", "duplicate_ip", 3600)
+        sample(2)
+        self.assertEqual(self.sent[-1][1], "Duplicate IP Conflicts Cleared")
+
     def test_valid_empty_lldp_export_cannot_clear_an_open_incident(self):
         alerts = self.alerts()
         report = self.root / "monitor-results" / "lldp_results.ini"
@@ -441,6 +462,25 @@ class BgpNeighborStateTests(AlertSite):
 
 
 class FlapBypassTests(AlertSite):
+    def test_expired_incident_of_retired_peer_cannot_promote_another_warning(self):
+        key = "bgp_session_flaps"
+        self.flaps(3)
+        obj = self.alerts()
+        stats, _ = obj._load_bgp_current_stats()
+        stats[HOST]["compared_sessions"] = {"flaps": ["default/swp1"]}
+        obj._check_bgp_session_flaps_alert(HOST)
+        self.age_delivery(HOST, key, 4200)
+        for count in (0, 1):
+            self.flaps(count)
+            obj = self.alerts()
+            stats, _ = obj._load_bgp_current_stats()
+            stats[HOST].update(inventory_confirmed=True, compared_sessions={
+                "flaps": ["default/swp2"], "inventory": ["default/swp2"]})
+            if count:
+                obj._bgp_flap_events[HOST][0]["neighbor"] = "swp2"
+            obj._check_bgp_session_flaps_alert(HOST)
+        self.assertEqual([s for s, *_ in self.sent], ["CRITICAL", "WARNING"])
+
     def test_missing_critical_peer_does_not_inherit_a_different_peers_warning(self):
         key = "bgp_session_flaps"
         self.flaps(3)

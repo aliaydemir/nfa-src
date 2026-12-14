@@ -94,7 +94,7 @@ test('private-range warning applies only to IPv4, including when IPv6 embeds dot
 });
 
 test('Inventory form rejects reserved hostnames and DNS aliases of existing devices', () => {
-    for (const name of ['LEAF.lab.', 'created.', 'Device-Name', 'leaf..lab']) {
+    for (const name of ['LEAF.lab.', 'created.', 'Device-Name', 'summary', 'SUMMARY.', 'leaf..lab']) {
         const h = harness([{hostname: 'leaf.lab', ip: '2001:db8::1'}]);
         h.edit({Hostname: name, IP: '2001:db8::2'});
         assert.equal(h.state().length, 1);
@@ -113,10 +113,37 @@ test('bulk CSV and compact IPv6 lines normalize addresses without enabling DHCP'
     assert.equal(parsed.entries[2].dhcp, false);
 });
 
+test('CSV preserves DHCP selection, including static IPv4 with a MAC and legacy imports', async () => {
+    const row = {hostname: 'leaf', mac: 'aa:bb:cc:dd:ee:01', ip: '192.0.2.1', serial: 'a,"b"', role: 'leaf', dhcp: false};
+    const h = harness([row]);
+    h.context.downloadBindingsCSV();
+    const csv = await h.blobs[0].text();
+    assert.match(csv, /Role,DHCP\n/);
+    for (const target of [h, harness()]) {
+        target.import(csv);
+        assert.equal(target.state()[0].dhcp, false);
+        assert.equal(target.state()[0].serial, row.serial);
+        target.import('leaf,aa:bb:cc:dd:ee:01,192.0.2.1,,leaf');
+        assert.equal(target.state()[0].dhcp, false);
+        target.import('leaf,aa:bb:cc:dd:ee:01,192.0.2.1,,leaf,true');
+        assert.equal(target.state()[0].dhcp, true);
+        target.import('leaf,aa:bb:cc:dd:ee:01,192.0.2.1,,leaf,typo');
+        assert.match(target.element('bulkImportPreview').innerHTML, /DHCP/);
+        target.import('leaf,aa:bb:cc:dd:ee:01,2001:db8::1,,leaf,true');
+        assert.equal(target.state()[0].dhcp, false);
+    }
+});
+
 test('import preserves unrelated fields and disables DHCP on IPv4-to-IPv6 change', () => {
     const h = harness([{ hostname: 'leaf', ip: '192.0.2.1', mac: 'aa:bb:cc:dd:ee:01', dhcp: true, username: 'custom', password: 'example', role: 'leaf', notes: 'keep' }]);
     h.import('leaf 2001:0db8::1');
     assert.deepEqual(h.state()[0], { hostname: 'leaf', ip: '2001:db8::1', mac: 'aa:bb:cc:dd:ee:01', dhcp: false, username: 'custom', password: 'example', role: 'leaf', notes: 'keep', serial: '', commented: false });
+});
+
+test('importing a MAC keeps an explicitly disabled IPv4 device planned', () => {
+    const h = harness([{ hostname: 'leaf', ip: '192.0.2.11', mac: '-', commented: true, dhcp: false }]);
+    h.import('leaf aa:bb:cc:dd:ee:01');
+    assert.equal(h.state()[0].commented, true);
 });
 
 test('importing a MAC alone cannot enable DHCP on an existing IPv6 device', () => {
@@ -143,6 +170,59 @@ test('IPv6 modal edits preserve metadata and reject an equivalent address assign
     h.edit({ Hostname: 'other', OrigHostname: '', IP: '2001:0db8:0:0:0:0:0:1', MAC: '-' });
     assert.equal(h.state().length, 1);
     assert.match(h.events.at(-1).message, /Duplicate/);
+});
+
+test('Rebuild never persists an unsaved deletion, even after the confirmation opens', async () => {
+    const h = harness([{hostname: 'leaf', ip: '192.0.2.1', mac: '-', role: 'leaf'}]);
+    await h.context.rebuildDevicesYaml();
+    const rebuild = h.confirmations.pop();
+    h.context.deleteBinding('leaf');
+    await h.confirmations.pop().callback();
+    await rebuild.callback();
+    await h.context.rebuildDevicesYaml();
+    assert.equal(h.confirmations.length, 0);
+    assert.equal(h.requests.length, 0);
+    assert.match(h.events.at(-1).message, /Save or discard/);
+});
+
+test('a late Save response preserves a later deletion and its new revision', async () => {
+    const h = harness([{hostname: 'a', ip: '192.0.2.1', role: 'leaf', mac: '-'},
+        {hostname: 'b', ip: '192.0.2.2', role: 'leaf', mac: '-'}]);
+    h.context.inlineRoleSave('a', '192.0.2.1', 'spine');
+    let finish;
+    const calls = [];
+    h.context.apiCall = async (action, data) => {
+        calls.push(data);
+        if (calls.length === 1) return new Promise(resolve => { finish = resolve; });
+        return {success: true, dhcp_changed: false};
+    };
+    const first = h.context.saveBindings();
+    h.context.deleteBinding('b');
+    await h.confirmations.pop().callback();
+    finish({success: true, dhcp_changed: false, revision: 'new'});
+    await first;
+    assert.equal(h.run('bindingsModified'), true);
+    assert.equal(h.element('btnSaveBindings').style.display, '');
+    await h.context.saveBindings();
+    assert.equal(calls[0].bindings.length, 2);
+    assert.equal(calls[1].revision, 'new');
+    assert.deepEqual([...calls[1].remove_devices], ['b']);
+    assert.equal(calls[1].bindings.length, 1);
+    assert.equal(h.run('bindingsModified'), false);
+});
+
+test('renaming and moving a device retains the saved name until Save succeeds', async () => {
+    const h = harness([{ hostname: 'leaf', ip: '2001:db8::1', mac: '-', role: 'leaf' }]);
+    h.edit({ Hostname: 'next', OrigHostname: 'leaf', IP: '2001:db8::2', MAC: '-', Role: 'leaf' });
+    h.edit({ Hostname: 'final', OrigHostname: 'next', IP: '2001:db8::3', MAC: '-', Role: 'leaf' });
+    let payload;
+    h.context.apiCall = async (action, data) => {
+        payload = JSON.parse(JSON.stringify(data));
+        return {success: true, dhcp_changed: false};
+    };
+    await h.context.saveBindings();
+    assert.equal(payload.bindings[0].renamed_from, 'leaf');
+    assert.equal(h.state()[0].renamed_from, undefined);
 });
 
 test('bare link-local modal save leaves inventory untouched; scoped save succeeds', () => {
@@ -396,6 +476,8 @@ test('explicit Base Config sends mixed addresses and updates scoped IPv6 progres
     await h.context.deployBaseConfig();
     assert.equal(h.requests.length, 1);
     assert.equal(h.requests[0].action, 'base-deploy-start');
+    assert.deepEqual([...h.requests[0].payload.files],
+        ['bash.bashrc', 'motd.sh', 'tmux.conf', 'nanorc', 'cmd', 'nvc', 'nvt', 'exa']);
     assert.equal(h.requests[0].payload.devices[1].ip, 'fe80::1%en-1');
     assert.equal(h.requests[0].payload.disable_ztp, false);
     assert.match(h.element('deployProgress').innerHTML, /id="deploy-address-fe80%3A%3A1%25en-1"/);
@@ -507,4 +589,31 @@ test('an oversized IPv6 discovery range is rejected without sending a request', 
     await h.context.saveDiscoverySettings();
     assert.equal(h.requests.length, 0);
     assert.match(h.events[0].message, /1,500/);
+});
+
+test('ZTP mapping load failure, incomplete edits and stale writes preserve rows', async () => {
+    const h = harness();
+    const rows = [{ serial: 'S1', hostname: 'leaf' }];
+    let reply = { success: false };
+    const calls = [];
+    h.context.apiCall = async (action, data) => {
+        if (action === 'load-ztp-tab') return { success: true, serial_mapping: reply };
+        if (action === 'get-serial-mapping') return reply;
+        calls.push(data);
+        return { success: false, error_code: 'revision_conflict', error: 'reload' };
+    };
+    await h.context.loadZTPScript();
+    await h.context.saveSerialMapping();
+    assert.equal(calls.length, 0);
+    assert.equal(h.element('serialEditor').disabled, true);
+    reply = { success: true, revision: 'v1', mappings: rows };
+    await h.context.loadSerialMapping();
+    rows[0].hostname = '';
+    await h.context.saveSerialMapping();
+    assert.equal(calls.length, 0);
+    rows[0].hostname = 'leaf-a';
+    await h.context.saveSerialMapping();
+    assert.equal(calls[0].revision, 'v1');
+    assert.equal(h.element('serialSave').disabled, true);
+    assert.equal(h.run('serialMappings[0].hostname'), 'leaf-a');
 });

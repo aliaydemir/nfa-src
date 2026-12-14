@@ -202,6 +202,63 @@ class DeploymentTests(unittest.TestCase):
         result = self.action('action_deploy_generated_config', self.devices[1])
         self.assertEqual(result['results'][0]['config_sha256'], hashlib.sha256(raw.encode()).hexdigest())
 
+    def test_base_job_rejects_reassigned_inventory_before_contact(self):
+        self.api['launch_deploy_worker'] = mock.Mock(return_value=1)
+        device = self.devices[1]
+        for field in ('mac', 'serial'):
+            with self.subTest(field=field):
+                device['serial'] = 'S1'
+                self.inventory.write_text(json.dumps({'bindings': self.devices}))
+                payload = {'devices': [{'ip': device['ip'], 'hostname': device['hostname']}],
+                           'files': ['tmux.conf']}
+                job = self.action('action_base_deploy_start', payload)['job']
+                device[field] = '02:00:00:00:00:55' if field == 'mac' else 'S2'
+                self.inventory.write_text(json.dumps({'bindings': self.devices}))
+                self.api['run_deploy_worker'](job['id'])
+                self.assertEqual(self.api['load_deploy_job'](job['id'])['fail'], 1)
+        self.assertFalse(any('scp' in args or 'ssh' in args for args, _ in self.calls))
+
+    def test_serial_mapping_requires_current_read_and_atomic_publication(self):
+        def read():
+            return self.action('action_get_serial_mapping', {})
+        def write(rev, rows):
+            return self.action('action_save_serial_mapping', {'revision': rev, 'mappings': rows})
+        rows = [{'hostname': 'leaf-v4', 'serial': 'S1'}]
+        original = read()['revision']
+        saved = write(original, rows)
+        self.assertEqual(saved['revision'], read()['revision'])
+        self.assertEqual(write(original, [])['error_code'], 'revision_conflict')
+        with mock.patch.dict(self.api, run_checked=mock.Mock(side_effect=OSError('chown'))):
+            self.assertEqual(write(saved['revision'], [])['error_code'], 'write_failed')
+            with self.assertRaises(OSError):
+                self.api['write_managed_text'](str(self.script), 'new', 0o775)
+        self.assertEqual(read()['mappings'], rows)
+        self.assertEqual(self.script.read_text(), self.original_script)
+        self.assertFalse(list(self.web.glob('.ztp-*')))
+
+    def test_serial_mapping_matches_config_in_both_creation_orders(self):
+        def save(hostname):
+            rev = self.action('action_get_serial_mapping', {})['revision']
+            return self.action('action_save_serial_mapping', {
+                'revision': rev, 'mappings': [{'serial': 'S1', 'hostname': hostname}]})
+        for alias in ('LEAF-V4', 'leaf-v4.'):
+            self.assertEqual(save(alias)['mappings'][0]['hostname'], 'leaf-v4')
+        self.assertTrue(save('Leaf-99')['success'])
+        payload = {'filename': 'leaf-99.yml', 'content': 'set: []'}
+        self.assertEqual(self.action('action_upload_generated_config', payload)['error_code'],
+                         'config_conflict')
+        payload['filename'] = 'Leaf-99.yml'
+        self.assertTrue(self.action('action_upload_generated_config', payload)['success'])
+
+    def test_missing_default_base_files_stop_before_queue(self):
+        self.api['launch_deploy_worker'] = mock.Mock(return_value=1)
+        for extra in ({}, {'files': []}, {'files': list(self.api['FILE_DEPLOY_MAP'])}):
+            result = self.action('action_base_deploy_start', {
+                'devices': self.devices[:1], 'disable_ztp': True, **extra})
+            self.assertFalse(result['success'])
+            self.assertIn('nvc', result['error'])
+        self.api['launch_deploy_worker'].assert_not_called()
+
     def test_selected_base_files_must_all_match_before_copy(self):
         self.api['launch_deploy_worker'] = mock.Mock(return_value=1)
         payload = {'devices': self.devices[:1], 'files': ['tmux.conf', 'bash.bashrc']}
@@ -228,7 +285,7 @@ class DeploymentTests(unittest.TestCase):
                 actual.append(Path(cmd[-2]).read_bytes())
             return self.run_command(cmd, **kwargs)
         with mock.patch('subprocess.run', side_effect=copy):
-            result = self.action('action_deploy_base_config', {'devices': self.devices[:1]})
+            result = self.action('action_deploy_base_config', {'devices': self.devices[:1], 'files': ['tmux.conf']})
         self.assertEqual(result['summary']['ok'], 1, result)
         self.assertEqual(actual, [expected])
         script = next(kw['input'] for _, kw in self.calls if 'NFA_BASE_OK' in (kw.get('input') or ''))

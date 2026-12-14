@@ -220,3 +220,13 @@ test('a committed native update with a failed web health check stays visible aft
         assert.deepEqual(marks, [['update', false]]);
     }
 });
+
+test('Setup shows an unconfirmed data version until the next successful confirmation', async () => {
+    const reason = 'Could not record NFA 0.1.10 beside its data';
+    const inplace = { ...usable, last: { state: 'unconfirmed', reason } };
+    const view = page({ success: true, docker: true, inplace });
+    await view.context.checkDockerForUpdate();
+    assert.deepEqual(view.warnings(), [reason]);
+    view.context.showUpdateEnvironment(true, { ...usable, last: { state: 'active' } });
+    assert.deepEqual(view.warnings(), []);
+});

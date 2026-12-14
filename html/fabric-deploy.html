@@ -1484,7 +1484,7 @@
             totalDeviceCount = uniqueDevices.size;
             
             for (const [group, groupDevices] of Object.entries(devices)) {
-                const groupId = group.replace(/[^a-zA-Z0-9]/g, '_');
+                const groupId = group.replace(/[^a-zA-Z0-9]/g, c => '_' + c.charCodeAt(0).toString(16) + '_');
                 
                 // Count modified in this group. Git-only marks are counted
                 // apart, under the word their device rows use.

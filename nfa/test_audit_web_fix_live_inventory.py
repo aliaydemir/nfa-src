@@ -289,6 +289,61 @@ class InventoryPageTests(unittest.TestCase):
         self.assertIn("port 1 has 1", report["issues"][0]["message"])
         self.assertIn("port 33 has 2", report["issues"][0]["message"])
 
+    def test_distinct_qualified_and_short_hosts_before_first_scan(self):
+        rows = [["leaf-01", "swp1", "spine-01", "swp1"],
+                ["leaf-01.east", "swp1", "spine-01.east", "swp1"]]
+        self.activate(design(rows))
+        names = [name for row in rows for name in (row[0], row[2])]
+        path = self.root / "devices.yaml"
+        path.write_text(json.dumps({"devices": {
+            f"192.0.2.{i}": {"hostname": name} if i % 2 else name + " @spine"
+            for i, name in enumerate(names, 1)}}))
+        self.assertEqual(self.preview().count(' -- '), 2)
+        self.assertEqual(self.validate()["issues"], [])
+        path.unlink()
+        version = "1700000008-abc12345.json"
+        self.seed_version("ipam", version, {"fabric": [
+            {"hostname": name, "role": name.split("-")[0]} for name in names]})
+        self.set_active("ipam", version)
+        self.activate(design(rows[::-1]))
+        reply = self.run_api("generate-topology", QS_SCOPE="sw-to-sw")
+        self.assertEqual(reply["stats"]["edges"], 2)
+        self.assertEqual(self.validate()["issues"], [])
+
+    def test_ambiguous_interface_label_rejected_only_when_used(self):
+        path = self.web_root / "display-aliases.json"
+        path.write_text(json.dumps({"interfaces": {"enp2s0": "m1", "enp1s0": "M1"}}))
+        self.activate(design([["leaf", "swp1", "gpu", "M1"]]))
+        for action in ("validate", "generate-topology"):
+            result = self.run_api(action, KIND="p2p", QS_SCOPE="full")
+            self.assertFalse(result["success"])
+            self.assertIn("enp1s0, enp2s0", result["error"])
+            self.assertNotIn("token", result)
+        self.activate(design([["leaf", "swp1", "gpu", "enp3s0"]]))
+        self.assertIn('"gpu":"enp3s0"', self.preview())
+        self.assertEqual(self.validate()["issues"], [])
+
+    def test_reused_physical_port_stops_preview_and_direct_apply(self):
+        path = self.web_root / "display-aliases.json"
+        path.write_text(json.dumps({"devices": {"leaf": "design-leaf"},
+                                    "interfaces": {"swp1": "M1"}}))
+        target = self.web_root / "topology.dot"
+        target.write_text("graph before {}")
+        for dev, port in (("design-leaf", "swp1"), ("leaf", "M1"), ("leaf", "swp1")):
+            self.activate(design([[dev, port, "spine-a", "swp1"],
+                                  ["leaf", "swp1", "spine-b", "swp1"]]))
+            self.assertEqual(self.validate()["counts"]["duplicate_ports"], 1)
+            for mode in ("preview", "apply"):
+                result = self.run_api("generate-topology", QS_SCOPE="full", QS_MODE=mode)
+                self.assertFalse(result["success"])
+                self.assertIn("Conflicting connections for leaf:swp1", result["error"])
+                self.assertNotIn("token", result)
+                self.assertEqual(target.read_text(), "graph before {}")
+        self.activate(design([["design-leaf", "M1", "spine-a", "swp1"],
+                              ["spine-a", "swp1", "leaf", "swp1"]]))
+        self.assertEqual(self.preview().count(' -- '), 1)
+        self.assertEqual(self.validate()["counts"]["duplicate_ports"], 0)
+
     def test_ipam_switch_scope_uses_only_unambiguous_display_aliases(self):
         self.activate(design([["design-leaf", "swp1", "design-spine", "swp2"]]))
         version = "1700000008-abc12345.json"

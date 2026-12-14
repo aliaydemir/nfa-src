@@ -129,6 +129,13 @@ class DownPortClassificationTests(unittest.TestCase):
             "an empty cage that never carried a module is not a monitored port",
         )
 
+    def test_unavailable_link_state_cannot_erase_a_previously_monitored_optic(self):
+        body = "--- Interface: swp8\nInterface state: unknown\nNo transceiver data\n"
+        self.assertEqual(self._classify(body), [])
+        ops = self._classify(body, history={
+            "leaf1:swp8": [{"timestamp": 1.0, "health": "critical"}]})
+        self.assertEqual([(op[0], op[2]) for op in ops], [("state", "unknown")])
+
     def test_a_healthy_up_port_is_unaffected(self):
         ops = self._classify(
             "--- Interface: swp1\n"

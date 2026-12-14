@@ -393,7 +393,7 @@ class BGPAnalyzer:
                 ]
                 events.sort(key=lambda event: float(event["ts"]))
                 if event_map is self.flap_events:
-                    events = self._bounded_flap_events(events)
+                    events = self._bounded_flap_events(events, current_time)
                 else:
                     events = [
                         event for event in events
@@ -692,19 +692,22 @@ class BGPAnalyzer:
         name = interface or neighbor_name
         return "%s|%s" % (vrf or "default", name)
 
-    def _bounded_flap_events(self, events):
+    def _bounded_flap_events(self, events, now=None):
         """Bound one host's flap events without losing counts in the window.
 
-        The newest events stay as recorded.  Older ones are folded into one
-        event per session and hour, stamped with the last drop of that hour.
+        Within the rolling alert hour only drops from the same sample
+        second may be merged. Older history folds by session and hour.
         """
         if len(events) <= self.FLAP_EVENTS_MAX_PER_HOST:
             return events
+        cutoff = (float(events[-1]["ts"]) if now is None else now) - 3600
         keep = self.FLAP_EVENTS_MAX_PER_HOST // 2
         folded = {}
         for event in events[:-keep]:
             ts = float(event["ts"])
-            key = (event.get("vrf"), event.get("neighbor"), int(ts // 3600))
+            bucket_time = ("second", int(ts)) if ts >= cutoff else ("hour", int(ts // 3600))
+            key = (event.get("vrf"), event.get("neighbor"), bucket_time,
+                   event.get("gap_start") if ts >= cutoff else None)
             bucket = folded.get(key)
             if bucket is None:
                 folded[key] = dict(event)
@@ -715,7 +718,9 @@ class BGPAnalyzer:
                 bucket["estimated"] = True
         bounded = sorted(folded.values(), key=lambda event: float(event["ts"]))
         bounded.extend(events[-keep:])
-        return bounded[-self.FLAP_EVENTS_HARD_MAX_PER_HOST:]
+        # A burst across many peers must not discard a live alert.
+        active = sum(float(event["ts"]) >= cutoff for event in bounded)
+        return bounded[-max(active, self.FLAP_EVENTS_HARD_MAX_PER_HOST):]
 
     def _bounded_storm_events(self, events, now):
         """Keep recent details plus the peaks needed by the rolling hour.
@@ -993,6 +998,8 @@ class BGPAnalyzer:
         peers = self.parse_bgp_summary_json(bgp_json_data)
         if peers is None:
             return 0
+        if comparisons is not None and text_sessions == peers.keys():
+            comparisons["inventory"] = text_sessions
         now = time.time() if now is None else now
         baselines = self.flap_baselines.setdefault(hostname, {})
         events = self.flap_events.setdefault(hostname, [])
@@ -1021,6 +1028,10 @@ class BGPAnalyzer:
 
             flaps = 0
             estimated = False
+            try:
+                elapsed = now - float((baseline or {}).get("ts", now))
+            except (TypeError, ValueError):
+                elapsed = 0.0
             skip_events = (
                 baseline is None          # first sight: baseline only
                 or record["admin_down"]   # admin action, not a flap
@@ -1048,10 +1059,6 @@ class BGPAnalyzer:
                             flaps = delta
                 # else: counters appeared for the first time; baseline only.
             elif not skip_events and "dropped" not in baseline:
-                try:
-                    elapsed = now - float(baseline.get("ts") or now)
-                except (TypeError, ValueError):
-                    elapsed = 0.0
                 was_established = bool(baseline.get("established"))
                 if (
                     record["state"] == "established"
@@ -1075,6 +1082,17 @@ class BGPAnalyzer:
                 }
                 if estimated:
                     event["estimated"] = True
+                if elapsed > 3600:
+                    # The count spans multiple alert windows. Established
+                    # uptime bounds the last possible drop. Keep the daily
+                    # count, but never assign the whole gap to this hour.
+                    event["gap_start"] = now - elapsed
+                    uptime = record["uptime_seconds"]
+                    outside_hour = (record["state"] == "established"
+                                    and uptime is not None and uptime > 3600)
+                    if not outside_hour and comparisons is not None:
+                        # The delta cannot confirm recovery either.
+                        comparisons["flaps"].discard(key)
                 events.append(event)
                 cycle_flaps += int(flaps)
                 recent, _ = self.neighbor_flap_stats(
@@ -1087,10 +1105,11 @@ class BGPAnalyzer:
                     "device": hostname,
                     "object": neighbor,
                     "kind": "bgp-session-flap",
-                    "detail": "BGP session flap: %s vrf %s %s (%d drop%s)%s%s" % (
+                    "detail": "BGP session flap: %s vrf %s %s (%d drop%s)%s%s%s" % (
                         hostname, vrf, neighbor, flaps,
                         "" if flaps == 1 else "s",
                         " [estimated]" if estimated else "",
+                        " [across a collection gap]" if "gap_start" in event else "",
                         "; last reset: %s" % reason if reason else ""),
                 })
 
@@ -1101,6 +1120,9 @@ class BGPAnalyzer:
             # first sight, counter decrease (session reset), a flap this
             # cycle, or an elapsed window too short to rate meaningfully.
             if record["msg_rcvd"] is not None:
+                # Both ends of the rate interval need subsecond precision.
+                # Rounding just the baseline lowers exact threshold hits.
+                new_baseline["ts"] = now
                 new_baseline["msg_rcvd"] = record["msg_rcvd"]
                 previous_msg = None
                 if baseline is not None and "msg_rcvd" in baseline:
@@ -1108,12 +1130,7 @@ class BGPAnalyzer:
                         previous_msg = int(baseline["msg_rcvd"])
                     except (TypeError, ValueError):
                         previous_msg = None
-                msg_elapsed = 0.0
-                if baseline is not None:
-                    try:
-                        msg_elapsed = now - float(baseline.get("ts") or now)
-                    except (TypeError, ValueError):
-                        msg_elapsed = 0.0
+                msg_elapsed = elapsed
                 # The lowest rate this session has been measured at since it
                 # came up is its quiet rate; a flap or a counter reset starts
                 # over. (The msg_quiet of older versions is not read: it could
@@ -1193,7 +1210,7 @@ class BGPAnalyzer:
             event for event in events
             if float(event.get("ts") or 0) >= now - retention_seconds
         ]
-        events[:] = self._bounded_flap_events(events)
+        events[:] = self._bounded_flap_events(events, now)
         if not events:
             self.flap_events.pop(hostname, None)
 
@@ -1230,6 +1247,8 @@ class BGPAnalyzer:
             try:
                 ts = float(event.get("ts") or 0)
                 count = int(event.get("count") or 0)
+                if window_seconds <= 3600 and "gap_start" in event:
+                    continue
             except (TypeError, ValueError):
                 continue
             if ts < cutoff or count <= 0:
@@ -1276,6 +1295,20 @@ class BGPAnalyzer:
 
         if previous_stats is None:
             previous_stats = self.current_bgp_stats.get(hostname, {})
+        # A session disappearing from one command can be a missed read.
+        # Require a matching, complete inventory on two consecutive polls
+        # before retiring an incident for a session outside that inventory.
+        if self.declared_neighbor_total(bgp_data) != len(neighbors):
+            comparisons.pop("inventory", None)
+        compared_sessions = {
+            metric: sorted(key.replace("|", "/", 1) for key in keys & sessions)
+            for metric, keys in comparisons.items()
+        }
+        confirmed = (
+            "inventory" in compared_sessions and isinstance(previous_stats, dict)
+            and previous_stats.get("data_status", "current") == "current"
+            and previous_stats.get("compared_sessions", {}).get("inventory")
+            == compared_sessions["inventory"])
         if (
             isinstance(previous_stats, dict)
             and previous_stats.get("data_status") in ("stale", "unknown")
@@ -1397,10 +1430,8 @@ class BGPAnalyzer:
             "storms_compared": bool(sessions) and sessions <= comparisons["storms"],
             # A never-established peer cannot confirm its own recovery, but
             # must not block another peer whose counters were compared.
-            "compared_sessions": {
-                metric: sorted(key.replace("|", "/", 1) for key in keys & sessions)
-                for metric, keys in comparisons.items()
-            },
+            "compared_sessions": compared_sessions,
+            "inventory_confirmed": confirmed,
             "flap_only_warnings": flap_only_warnings,
             "neighbors": neighbor_dicts,
             "total_neighbors": len(neighbors),
@@ -1891,7 +1922,7 @@ class BGPAnalyzer:
                     count = int(event.get("count") or 0)
                 except (TypeError, ValueError):
                     continue
-                if ts < flap_cutoff or count <= 0:
+                if ts < flap_cutoff or count <= 0 or "gap_start" in event:
                     continue
                 session = (
                     str(event.get("vrf") or "default"),

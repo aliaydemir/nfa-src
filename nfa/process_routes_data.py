@@ -36,6 +36,7 @@ import time
 from datetime import datetime
 
 import analysis_events
+from analysis_state import load_state
 import export_artifacts
 
 try:
@@ -181,9 +182,7 @@ class RoutesAnalyzer:
         self.now = int(now if now is not None else time.time())
         script_dir = os.path.dirname(os.path.abspath(__file__))
         self.managed_devices = load_managed_devices(script_dir)
-        events = _load_json(self.events_path, {}).get("events")
-        self.events = [event for event in events if isinstance(event, dict)] \
-            if isinstance(events, list) else []
+        self.events = load_state(self.events_path, "events")["events"]
         self.new_events = 0
         self.rows = []
         self.device_status = {}
@@ -251,12 +250,10 @@ class RoutesAnalyzer:
                         arp_by_vrf[vrf] = arp_by_vrf.get(vrf, 0) + 1
 
             shard_path = os.path.join(self.history_dir, "%s.json" % host)
-            shard = _load_json(shard_path, {})
-            history = shard.get("history")
-            history = [record for record in history
-                       if isinstance(record, dict)
-                       and isinstance(record.get("timestamp"), (int, float))] \
-                if isinstance(history, list) else []
+            history = load_state(shard_path, "history")["history"]
+            if any(not isinstance(record.get("timestamp"), (int, float))
+                   or not isinstance(record.get("vrfs"), dict) for record in history):
+                raise ValueError(f"Invalid route history in {shard_path}")
             previous = history[-1] if history else None
             new_sample = fresh and (previous is None or
                                     sample_time > previous["timestamp"])

@@ -348,6 +348,15 @@ class UnpluggedAndUnreadableTests(OpticalStateTestCase):
 
 
 class StateFormatTests(OpticalStateTestCase):
+    def test_throttled_recovery_rearms_a_different_port(self):
+        options = {"min_interval": 30}
+        self.assertEqual(self.run_once(options, swp1="critical", swp2="good")[1],
+                         [CRITICAL])
+        self.assertFalse(self.run_once(options, swp1="good", swp2="good")[1])
+        self.assertEqual(self.run_once(options, swp1="good", swp2="critical")[1],
+                         [CRITICAL])
+        self.assertFalse(self.run_once(options, swp1="good", swp2="critical")[1])
+
     def test_state_written_before_the_port_record_is_adopted_silently(self):
         # The last commit stored the bare name; the same condition must not
         # be announced again only because the record gained its ports.

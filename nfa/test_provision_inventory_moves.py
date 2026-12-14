@@ -80,6 +80,25 @@ class InventoryMoveTests(ApiFixture):
                 self.assertEqual(devices['10.0.0.2']['username'], 'admin1')
                 self.assertEqual(devices['10.0.0.1']['username'], 'admin2')
 
+    def test_explicit_rename_and_address_change_move_one_record_with_its_overrides(self):
+        original = self.original(2)
+        self.write_inventory([self.binding(1, '10.0.0.1'), self.binding(2, '10.0.0.2')])
+        bindings = [dict(self.binding(1, '10.0.0.3', 'renamed'), renamed_from='leaf1'),
+                    self.binding(2, '10.0.0.2')]
+        devices = self.assert_saved(bindings)
+        self.assertEqual(set(devices), {'10.0.0.2', '10.0.0.3'})
+        self.assertEqual(devices['10.0.0.3'], dict(original['10.0.0.1'], hostname='renamed', role='leaf'))
+        self.assertNotIn('renamed_from', self.inventory.read_text())
+
+    def test_rename_rejects_disagreement_about_original_address(self):
+        self.original(2)
+        self.write_inventory([self.binding(1, '10.0.0.99')])
+        before = self.devices_file.read_bytes()
+        binding = dict(self.binding(1, '10.0.0.3', 'renamed'), renamed_from='leaf1')
+        response = self.save_bindings([binding], sync_devices=True)
+        self.assertFalse(response['success'])
+        self.assertEqual(self.devices_file.read_bytes(), before)
+
     def test_same_ip_hostname_change_keeps_overrides_and_removes_old_role(self):
         self.original(1)
         binding = dict(self.binding(1, '10.0.0.1', 'leaf-renamed'), role='')

@@ -284,6 +284,17 @@ class DepartedPortTests(BerSiteTestCase):
         self.assertEqual(after["symbol_error_delta"], 5)
         self.assertEqual(after["status"], "WARNING")
 
+    def test_missing_l1_during_reset_still_ends_the_counter_epoch(self):
+        self.collect({"swp1": (BUSY, BUSY, 0, 0)}, l1={"swp1": (1, -9, 120)})
+        self.collect({"swp1": (1, 1, 0, 0)})
+        self.assertEqual(self.rows()["swp1"]["sample_status"], "counter_reset")
+        self.collect({"swp1": (2 * BUSY, 2 * BUSY, 0, 0)},
+                     l1={"swp1": (1, -9, 4010)})
+        self.assertIsNone(self.rows()["swp1"]["symbol_error_delta"])
+        self.collect({"swp1": (3 * BUSY, 3 * BUSY, 0, 0)},
+                     l1={"swp1": (1, -9, 4011)})
+        self.assertEqual(self.rows()["swp1"]["symbol_error_delta"], 1)
+
     def test_incomplete_counter_file_prunes_nothing(self):
         both = {"swp1": (BUSY, BUSY, 0, 0), "swp2": (BUSY, BUSY, 0, 0)}
         self.collect(both, l1={"swp1": (1, -9, 0), "swp2": (1, -9, 40)})

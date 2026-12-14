@@ -269,6 +269,19 @@ class FlapEventFoldingTests(unittest.TestCase):
     def test_a_short_list_is_left_as_recorded(self):
         self.assertEqual(self.analyzer._bounded_flap_events(self.events[:50]), self.events[:50])
 
+    def test_drops_in_same_wall_hour_expire_at_different_rolling_cutoffs(self):
+        events = [
+            {"ts": self.now + 600, "vrf": "default", "neighbor": "swp1", "count": 2},
+            {"ts": self.now + 2400, "vrf": "default", "neighbor": "swp1", "count": 1},
+        ] + [{"ts": self.now + 3000, "vrf": "default", "neighbor": f"p{i}", "count": 1}
+             for i in range(199)]
+        self.analyzer.flap_events["leaf"] = self.analyzer._bounded_flap_events(
+            events, self.now + 3000)
+        for minute, count in ((50, 3), (80, 1), (110, 0)):
+            self.assertEqual(self.analyzer.neighbor_flap_stats(
+                "leaf", "default", "swp1", now=self.now + minute * 60, window_seconds=3600
+            )[0], count)
+
 
 def interface_log_block():
     """The interface section of the remote log collection in monitor.sh."""

@@ -1426,11 +1426,16 @@ class DuplicateAnalyzer:
         for host, port in self.fdb_local.get((vlan, mac), {}).items():
             if host not in current:
                 continue
+            # A second bridge can report the same MAC behind a port whose
+            # LLDP is incomplete. Keep that sighting only as a fallback.
+            # For equal evidence keep the last port in the switch's FDB.
             for candidate in [port] + sorted(others.get(host, ())):
                 role = self._fdb_port_role(host, candidate, vlan)
-                if role != "transit":
+                if role == "edge":
                     attachments[host] = (candidate, role)
                     break
+                if role == "unknown":
+                    attachments.setdefault(host, (candidate, role))
         return attachments
 
     def _is_monitored_switch_link(self, host, port):

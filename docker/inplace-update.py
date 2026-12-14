@@ -232,7 +232,18 @@ class Deployment:
         saved = dict(state, state='applying', restoring=True) if state['state'] == 'restoring' else state
         write_atomic(os.path.join(self.state_dir, 'state.json'),
                      json.dumps(saved, indent=1, sort_keys=True) + '\n', 0o600)
-        self.write_status(state)
+        try:
+            self.write_status(state)
+        except (OSError, Refused) as exc:
+            if state['state'] != 'pending':
+                raise
+            # The rename above has already committed the next boot. Never
+            # tell Setup to terminate the job as failed after that decision.
+            try:
+                self.write_status(state)
+            except (OSError, Refused) as retry:
+                say(f'⚠ Update prepared. Public status unavailable ({exc}, {retry}). '
+                    'Restart to apply the prepared release.')
 
     def write_status(self, state=None):
         """What the web UI may know; it cannot read state.json."""
@@ -252,6 +263,14 @@ class Deployment:
         write_atomic(os.path.join(self.state_dir, 'status.json'),
                      json.dumps(status, indent=1, sort_keys=True) + '\n', 0o644)
         return status
+
+    def log_rollback(self, state, message):
+        # The next 'started' callback may be from an older release. Retry a
+        # transient log error before handing control to the restored helper.
+        for _ in range(2):
+            if self.log(state, message, done=1) is not False:
+                return
+        self.write_state(dict(state, failure_log_pending=True))
 
     def log(self, state, text, done=None):
         """Report progress. Confirmation retries incomplete terminal writes."""
@@ -292,6 +311,8 @@ class Deployment:
         except FileNotFoundError:
             return  # Setup may already have retired the log.
         except OSError as error:
+            if done == 1:
+                return False  # Retry after the old application is running.
             if done == 0:
                 # The active state is committed. Keep stages until the
                 # entrypoint retries this job and its marker is confirmed.
@@ -653,7 +674,16 @@ def give_up(deployment, state, reason, changed):
             settled = False
             why = reason
             reason += f' Putting NFA {state.get("from", "?")} back failed as well ({error})'
-            if os.path.exists(deployment.previous_complete):
+            try:
+                os.stat(deployment.previous_complete)
+            except FileNotFoundError:
+                retry_restore = False
+            except OSError:
+                # A failed lookup is not evidence the backup is gone.
+                retry_restore = True
+            else:
+                retry_restore = True
+            if retry_restore:
                 # The copy is all that is left of the old files. It stays, and
                 # the starts after this one try again (boot): what stopped
                 # this one, a full disk for one, may be over by then.
@@ -665,9 +695,9 @@ def give_up(deployment, state, reason, changed):
                 reason += ': create the container again on the host to return to the NFA of its image.'
     state = dict(state, state=phase, at=int(time.time()), reason=reason)
     deployment.write_state(state)
+    deployment.log_rollback(state, f'--- {reason} ---')
     if settled:
         forget_stages(deployment)
-    deployment.log(state, f'--- {reason} ---', done=1)
 
 
 def boot(deployment):
@@ -711,7 +741,7 @@ def boot(deployment):
         # An earlier start could not put the old files back and kept their copy.
         # Rewrite the legacy spelling before the first destructive operation.
         deployment.write_state(state)
-        interrupted = 'reason' not in state
+        interrupted = 'reason' not in state or state.pop('failure_log_pending', False)
         try:
             put_back(deployment)
         except Exception as error:  # noqa: BLE001 - the copy stays for the start after this one
@@ -721,9 +751,12 @@ def boot(deployment):
                      reason=state.get('why') or f'NFA {earlier} was put back.')
         state.pop('why', None)
         deployment.write_state(state)
+        message = f'--- NFA {earlier} was put back when the container was started again ---'
+        if interrupted:
+            deployment.log_rollback(state, message)
+        else:
+            deployment.log(state, message)
         forget_stages(deployment)
-        deployment.log(state, f'--- NFA {earlier} was put back when the container was started again ---',
-                       done=1 if interrupted else None)
         return REEXEC
     return 0
 
@@ -738,6 +771,24 @@ def started(deployment):
                           'Its backup is kept for rollback on the next start.')
         state = dict(state, state='active', at=int(time.time()))
         deployment.write_state(state)
+    if state.get('state') == 'failed' and state.get('failure_log_pending'):
+        if deployment.log(state, f"--- {state['reason']} ---", done=1) is False:
+            raise Refused('Could not confirm rollback in the job log. Retry confirmation.')
+        state.pop('failure_log_pending')
+        deployment.write_state(state)
+
+    # The entrypoint retries nonzero confirmations. Keep the job open until
+    # the data volume identifies the version that has actually used it.
+    record = deployment.live(DATA_VERSION)
+    recorded = read_version(record)
+    if running and os.path.isdir(os.path.dirname(record)) \
+            and (not recorded or version_key(running) > version_key(recorded)):
+        try:
+            write_atomic(record, running + '\n', 0o644)
+        except OSError as error:
+            reason = f'Could not record NFA {running} beside its data: {error}'
+            deployment.write_status(dict(state, reason=reason, state='unconfirmed'))
+            raise Refused(reason) from error
     if state.get('state') == 'active' and stages_left(deployment):
         # Writing the public status can fail after the private state has
         # already committed. Complete the same job when confirmation retries.
@@ -749,14 +800,6 @@ def started(deployment):
         # An update ended, or a preparation was cut short, before its files were removed.
         # Not while old files wait to be put back: their copy is the only one.
         forget_stages(deployment)
-    record = deployment.live(DATA_VERSION)
-    recorded = read_version(record)
-    if running and os.path.isdir(os.path.dirname(record)) \
-            and (not recorded or version_key(running) > version_key(recorded)):
-        try:
-            write_atomic(record, running + '\n', 0o644)
-        except OSError as error:
-            say(f'⚠ Could not note the running NFA version beside the data: {error}')
     status = deployment.write_status()
     if status['behind_data']:
         say(f"⚠ This container runs NFA {status['version']}, but its data was last used by "

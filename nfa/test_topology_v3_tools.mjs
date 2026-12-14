@@ -196,6 +196,26 @@ test('a rack number inside an upstream name cannot hide its missing rail cable',
     }
 });
 
+test('a rack or role in the DNS domain cannot create a rail or hide an upstream fault', () => {
+    for (const suffix of ['.r12.site.test', '.core.site.test']) {
+        for (const explicit of [true, false]) {
+            const g = graph();
+            const upper = g.add('ew-p1-sw01' + suffix, 1);
+            for (const id of [7, 8]) {
+                const attrs = explicit ? { group: 'EW-P1/Rail ' + id } : {};
+                const leaf = g.add('ew-p1-leaf-0' + id + suffix, 2, 'switch', attrs);
+                g.link(leaf, upper, id === 7 ? 'yes' : 'no');
+            }
+            const { model, lay, facets } = g.draw();
+            const view = T.view(lay, facets, 'planes', '7', true);
+            assert.deepEqual(facets.rails, ['7', '8']);
+            assert.equal(view.nodes.length, 2);
+            assert.equal(view.edges.length, 1);
+            assert.deepEqual(V.stops(model, view).map(stop => stop.state), ['missing']);
+        }
+    }
+});
+
 test('hiding endpoints preserves inferred rail levels and upstream faults', () => {
     const g = graph();
     const core = g.add('ew-p1-sspine-01', 1);

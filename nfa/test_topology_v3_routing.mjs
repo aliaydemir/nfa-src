@@ -159,6 +159,38 @@ test('manual VRFs for overlapping IPs survive refocus until the destination chan
     assert.equal(fields.dstVrfSelect.value, 'blue');
 });
 
+test('an unverified manual source VRF survives refocus until the address changes', async () => {
+    for (const result of [null, [], ['blue'], ['blue', 'green']]) {
+        let reply = ['blue', 'green'];
+        const { fields, context, calls } = await start({
+            fragment: '', vrfs: reply,
+            detect() {
+                if (!reply) throw new Error('HTTP 503');
+                return reply;
+            },
+        });
+        enterIp(fields.sourceIp, '10.0.0.1');
+        enterIp(fields.destinationIp, '10.0.0.2');
+        await tick();
+        for (const field of [fields.srcVrfSelect, fields.dstVrfSelect]) {
+            field.value = 'green';
+            field.events.change();
+        }
+        reply = result;
+        fields.sourceIp.events.blur.call(fields.sourceIp);
+        await tick();
+        assert.equal(fields.srcVrfWarning.hidden, !!result?.includes('green'));
+        if (!fields.srcVrfWarning.hidden) assert.match(fields.srcVrfWarning.textContent, /green/);
+        await context.tracePath(true);
+        assert.deepEqual(calls.map(q => [q.vrf, q.dst_vrf]), [['green', 'green'], ['green', 'green']]);
+        reply = ['blue'];
+        enterIp(fields.sourceIp, '10.0.0.3');
+        await tick();
+        assert.equal(fields.srcVrfSelect.value, 'blue');
+        assert.equal(fields.srcVrfWarning.hidden, true);
+    }
+});
+
 test('an obsolete destination lookup cannot replace a new result or manual choice', async () => {
     const pending = new Map();
     const { fields } = await start({

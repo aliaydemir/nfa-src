@@ -1197,20 +1197,34 @@ except ipaddress.AddressValueError:
     }))
     raise SystemExit(0)
 
-results = {}  # vrf -> [routes with best match]
-all_vrfs = set()  # Collect all unique VRFs
-device_vrfs = {}  # Track which VRFs each device has
-warnings = []
-candidate_file_count = 0
-processed_device_count = 0
-failed_devices = []
-summary_devices = {}
-snapshot_hostnames = set()
+def route_is_usable(route):
+    """Negative routes may win the lookup but cannot forward traffic."""
+    if not isinstance(route, dict):
+        return False
+    protocol = str(route.get('protocol', '')).strip().lower()
+    nexthop = str(route.get('nexthop', '')).strip().lower()
+    route_type = str(route.get('type', '')).strip().lower()
+    rejected = {'unreachable', 'blackhole', 'prohibit', 'throw', 'reject'}
+    return protocol not in rejected and nexthop not in rejected and route_type not in rejected
 
-try:
-    if not os.path.exists(tables_dir):
-        print(json.dumps({"success": False, "error": "No cached data. Run Fabric Scan first."}))
-        exit()
+def route_rank(route, prefix_len):
+    try:
+        metric = int(route.get('metric') or 0)
+    except (TypeError, ValueError):
+        metric = 0
+    return (-prefix_len, metric, not route_is_usable(route),
+            json.dumps(route, sort_keys=True, separators=(',', ':')))
+
+def read_snapshot():
+    results = {}  # vrf -> [routes with best match]
+    all_vrfs = set()  # Collect all unique VRFs
+    device_vrfs = {}  # Track which VRFs each device has
+    warnings = []
+    candidate_file_count = 0
+    processed_device_count = 0
+    failed_devices = []
+    summary_devices = {}
+    snapshot_hostnames = set()
 
     if os.path.exists(summary_file):
         try:
@@ -1224,12 +1238,12 @@ try:
             warnings.append(f"summary.json: {exc}")
     
     # First pass: collect all VRFs and find best matches
-    for filename in os.listdir(tables_dir):
+    for filename in sorted(os.listdir(tables_dir)):
         if not filename.endswith('.json') or filename == 'summary.json':
             continue
         candidate_file_count += 1
         
-        hostname = filename.replace('.json', '')
+        hostname = os.path.splitext(filename)[0]
         snapshot_hostnames.add(hostname)
         filepath = os.path.join(tables_dir, filename)
         
@@ -1265,7 +1279,7 @@ try:
                 device_vrfs[hostname].add(vrf)
                 
                 best_match = None
-                best_prefix_len = -1
+                best_rank = None
                 
                 for route in vrf_routes:
                     if not isinstance(route, dict):
@@ -1277,8 +1291,11 @@ try:
                     except (ipaddress.AddressValueError, ipaddress.NetmaskValueError, TypeError, ValueError):
                         skipped_routes += 1
                         continue
-                    if search_ip in network and network.prefixlen > best_prefix_len:
-                        best_prefix_len = network.prefixlen
+                    if search_ip not in network:
+                        continue
+                    key = route_rank(route, network.prefixlen)
+                    if best_rank is None or key < best_rank:
+                        best_rank = key
                         best_match = route.copy()
                         best_match['device'] = hostname
                         best_match['vrf'] = vrf
@@ -1295,6 +1312,28 @@ try:
         except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
             warnings.append(f"{filename}: {exc}")
             failed_devices.append(hostname)
+    return (results, all_vrfs, device_vrfs, warnings, candidate_file_count, processed_device_count,
+            summary_devices, snapshot_hostnames, failed_devices)
+
+try:
+    if not os.path.exists(tables_dir):
+        print(json.dumps({"success": False, "error": "No cached data. Run Fabric Scan first."}))
+        exit()
+
+    # Fabric Scan publishes by replacing the directory, including its summary.
+    for _ in range(3):
+        try:
+            before = os.stat(tables_dir)
+            snapshot = read_snapshot()
+            after = os.stat(tables_dir)
+        except FileNotFoundError:
+            continue
+        if os.path.samestat(before, after) and before.st_ctime_ns == after.st_ctime_ns:
+            break
+    else:
+        raise RuntimeError("Fabric Scan changed during search. Retry after collection finishes.")
+    (results, all_vrfs, device_vrfs, warnings, candidate_file_count, processed_device_count,
+            summary_devices, snapshot_hostnames, failed_devices) = snapshot
 
     for hostname, status in summary_devices.items():
         if hostname not in snapshot_hostnames:
@@ -1390,11 +1429,10 @@ import os
 nfa_dir = os.environ.get('NFA_DIR', os.path.expanduser('~/nfa'))
 tables_dir = f"{nfa_dir}/monitor-results/fabric-tables"
 
-vrfs = set(['default'])
-
-try:
+def read_snapshot():
+    vrfs = {'default'}
     if os.path.exists(tables_dir):
-        for filename in os.listdir(tables_dir):
+        for filename in sorted(os.listdir(tables_dir)):
             if not filename.endswith('.json') or filename == 'summary.json':
                 continue
             
@@ -1408,7 +1446,22 @@ try:
                     vrfs.add(vrf)
             except:
                 pass
-    
+    return vrfs
+
+
+try:
+    for _ in range(3):
+        try:
+            before = os.stat(tables_dir)
+            vrfs = read_snapshot()
+            after = os.stat(tables_dir)
+        except FileNotFoundError:
+            continue
+        if os.path.samestat(before, after) and before.st_ctime_ns == after.st_ctime_ns:
+            break
+    else:
+        raise RuntimeError("No consistent fabric snapshot available.")
+
     print(json.dumps({"vrfs": sorted(list(vrfs))}))
 except Exception as e:
     print(json.dumps({"vrfs": ["default"], "error": str(e)}))
@@ -1440,13 +1493,13 @@ def prefix_match(ip, prefix):
     except:
         return -1
 
-try:
+def read_snapshot():
     vrfs_found = set()
     loopback_owned = False
     locally_attached_vrfs = set()
     
     if os.path.exists(tables_dir):
-        for filename in os.listdir(tables_dir):
+        for filename in sorted(os.listdir(tables_dir)):
             if not filename.endswith('.json') or filename == 'summary.json':
                 continue
             
@@ -1464,7 +1517,7 @@ try:
                 # Check ARP entries
                 device_arp_vrfs = set()
                 for arp in data.get('arp', []):
-                    if arp.get('ip') == search_ip:
+                    if arp.get('ip') == search_ip and not arp.get('extern_learn'):
                         vrf = arp.get('vrf', 'default')
                         vrfs_found.add(vrf if vrf else 'default')
                         device_arp_vrfs.add(vrf if vrf else 'default')
@@ -1488,7 +1541,22 @@ try:
                 locally_attached_vrfs.update(device_arp_vrfs & device_connected_vrfs)
             except:
                 pass
-    
+    return vrfs_found, locally_attached_vrfs, loopback_owned
+
+
+try:
+    for _ in range(3):
+        try:
+            before = os.stat(tables_dir)
+            vrfs_found, locally_attached_vrfs, loopback_owned = read_snapshot()
+            after = os.stat(tables_dir)
+        except FileNotFoundError:
+            continue
+        if os.path.samestat(before, after) and before.st_ctime_ns == after.st_ctime_ns:
+            break
+    else:
+        raise RuntimeError("No consistent fabric snapshot available.")
+
     if loopback_owned:
         # The L3 VNI entries every VTEP holds for the loopback are dropped;
         # a tenant VRF where the same address is a locally attached host stays.
@@ -1588,31 +1656,6 @@ def prefix_match(ip, prefix):
     except:
         return -1
 
-def find_best_route(ip, routes, vrf):
-    candidates = []
-    for r in routes.get(vrf, []):
-        p = r.get('prefix', '')
-        if p:
-            ml = prefix_match(ip, p)
-            if ml < 0:
-                continue
-            try:
-                metric = int(r.get('metric') or 0)
-            except (TypeError, ValueError):
-                metric = 0
-            candidates.append((
-                -ml,
-                metric,
-                -int(route_is_usable(r)),
-                json.dumps(r, sort_keys=True, separators=(',', ':')),
-                r,
-            ))
-    if not candidates:
-        return None, -1
-    candidates.sort(key=lambda candidate: candidate[:-1])
-    selected = candidates[0]
-    return selected[-1], -selected[0]
-
 def route_is_usable(route):
     """Negative routes may win the lookup but cannot forward traffic."""
     if not isinstance(route, dict):
@@ -1622,6 +1665,25 @@ def route_is_usable(route):
     route_type = str(route.get('type', '')).strip().lower()
     rejected = {'unreachable', 'blackhole', 'prohibit', 'throw', 'reject'}
     return protocol not in rejected and nexthop not in rejected and route_type not in rejected
+
+def route_rank(route, prefix_len):
+    try:
+        metric = int(route.get('metric') or 0)
+    except (TypeError, ValueError):
+        metric = 0
+    return (-prefix_len, metric, not route_is_usable(route),
+            json.dumps(route, sort_keys=True, separators=(',', ':')))
+
+def find_best_route(ip, routes, vrf):
+    best = rank = None
+    for route in routes.get(vrf, []):
+        length = prefix_match(ip, route.get('prefix', ''))
+        if length < 0:
+            continue
+        key = route_rank(route, length)
+        if rank is None or key < rank:
+            best, rank = route, key
+    return (best, -rank[0]) if best else (None, -1)
 
 def base(name):
     """Extract base hostname: 'csw-3na-17-39 @core' -> 'csw-3na-17-39'"""
@@ -1638,8 +1700,9 @@ def load_all_data():
         try:
             with open(os.path.join(tables_dir, fn)) as f:
                 data = json.load(f)
-            if isinstance(data, dict):
-                all_data[fn.replace('.json', '')] = data
+            if (isinstance(data, dict) and isinstance(data.get('arp'), list)
+                    and isinstance(data.get('routes'), dict)):
+                all_data[os.path.splitext(fn)[0]] = data
             else:
                 invalid_files.append(fn)
         except (OSError, json.JSONDecodeError):
@@ -1715,8 +1778,32 @@ def load_data_quality(all_data, summary, invalid_files):
             'status_counts': counts,
         }
 
+    # A published summary describes what the scanner wrote. A removed,
+    # damaged or replaced file can no longer support that coverage claim.
+    expected = {d['hostname']: d.get('status', 'current')
+                for d in ((summary or {}).get('devices') or [])
+                if isinstance(d, dict) and isinstance(d.get('hostname'), str)}
+    observed = {}
+    for host, data in all_data.items():
+        collection = data.get('_collection', {})
+        status = collection.get('status', 'current') if isinstance(collection, dict) else 'unavailable'
+        observed[host] = status if status in ('current', 'stale') else 'unavailable'
+    mismatch = {host for host, state in expected.items() if observed.get(host, 'unavailable') != state}
+    if expected:
+        mismatch.update(set(observed) - set(expected))
     counts = quality['status_counts']
+    current = sum(status == 'current' for status in observed.values())
+    stale = sum(status == 'stale' for status in observed.values())
+    if invalid_files or mismatch or (sum(counts.values()) and
+                                     (counts['current'] != current or counts['stale'] != stale)):
+        total = max(sum(counts.values()), len(set(expected) | set(observed)), len(all_data) + len(invalid_files))
+        counts.update(current=current, stale=stale, unavailable=total - current - stale)
+        quality['complete'] = False
+        add_warning('cache_coverage_mismatch',
+                    'Available device snapshots do not match the Fabric Scan summary.',
+                    devices=sorted(mismatch))
     if not quality['complete'] or counts.get('stale', 0) or counts.get('unavailable', 0):
+        quality['complete'] = False
         add_warning(
             'partial_snapshot',
             'Trace uses partial fabric data; one or more device snapshots are stale or unavailable.',
@@ -2128,36 +2215,35 @@ def find_border_leaf_devices(src_vrf, all_data, tier_func):
             continue
         
         routes = data.get('routes', {}).get(src_vrf, [])
-        for r in routes:
-            if r.get('prefix') != '0.0.0.0/0':
-                continue
-            
-            nh = r.get('nexthop', '')
-            nexthops = set()
-            
-            if nh and nh not in ('', '-', 'ECMP', 'link-local', 'unreachable', 'connected'):
+        defaults = [r for r in routes if r.get('prefix') == '0.0.0.0/0']
+        r, _ = find_best_route('0.0.0.0', {src_vrf: defaults}, src_vrf)
+        if not route_is_usable(r):
+            continue
+        nh = r.get('nexthop', '')
+        nexthops = set()
+
+        if nh and nh not in ('', '-', 'ECMP', 'link-local', 'unreachable', 'connected'):
+            try:
+                parsed_nh = ipaddress.ip_address(nh)
+                if isinstance(parsed_nh, ipaddress.IPv4Address):
+                    nexthops.add(str(parsed_nh))
+            except ValueError:
+                pass
+
+        if nh == 'ECMP':
+            ecmp_nhs = r.get('ecmp_nexthops', [])
+            for enh in ecmp_nhs:
+                enh_ip = enh.get('ip', '')
                 try:
-                    parsed_nh = ipaddress.ip_address(nh)
+                    parsed_nh = ipaddress.ip_address(enh_ip)
                     if isinstance(parsed_nh, ipaddress.IPv4Address):
                         nexthops.add(str(parsed_nh))
                 except ValueError:
                     pass
-            
-            if nh == 'ECMP':
-                ecmp_nhs = r.get('ecmp_nexthops', [])
-                for enh in ecmp_nhs:
-                    enh_ip = enh.get('ip', '')
-                    try:
-                        parsed_nh = ipaddress.ip_address(enh_ip)
-                        if isinstance(parsed_nh, ipaddress.IPv4Address):
-                            nexthops.add(str(parsed_nh))
-                    except ValueError:
-                        pass
-            
-            if nexthops:
-                leaf_signatures[hostname] = tuple(sorted(nexthops))
-                signature_tiers[hostname] = tier_func(hostname)
-            break
+
+        if nexthops:
+            leaf_signatures[hostname] = tuple(sorted(nexthops))
+            signature_tiers[hostname] = tier_func(hostname)
     
     if not leaf_signatures:
         return []
@@ -2207,6 +2293,10 @@ try:
         exit()
 
     data_quality = load_data_quality(all_data, summary, invalid_files)
+    # A missing FIB does not remove a switch from LLDP or make a shared
+    # short hostname unambiguous. Retain its identity without adding routes.
+    for filename in invalid_files:
+        all_data[os.path.splitext(filename)[0]] = {}
     lldp_neighbors, lldp_port_neighbors, lldp_link_status, lldp_quality = load_lldp_data(all_data)
     data_quality['lldp'] = lldp_quality
     if not lldp_quality.get('available'):
@@ -2256,6 +2346,10 @@ try:
         return [hostname for hostname in sorted(all_data)
                 if ip in (all_data[hostname].get('loopbacks') or [])]
 
+    def stale_device(hostname):
+        collection = all_data[hostname].get('_collection')
+        return isinstance(collection, dict) and collection.get('status', 'current') != 'current'
+
     def fabric_degree(hostname):
         return len([n for n in lldp_neighbors.get(base(hostname), set())
                     if n not in known_hosts])
@@ -2269,8 +2363,12 @@ try:
         """Return local, unconfirmed or remote based on this VRF and interface."""
         vrf = arp.get('vrf') or 'default'
         iface = arp.get('interface') or ''
+        # A stretched SVI is connected on every VTEP. An explicitly remote
+        # advertisement there cannot identify the host's local attachment.
+        if arp.get('extern_learn'):
+            return 'remote'
         # Old snapshots have the NOARP state but no extern_learn flag.
-        remote_hint = arp.get('extern_learn') or arp.get('state') == 'NOARP'
+        remote_hint = arp.get('state') == 'NOARP'
         for route in data.get('routes', {}).get(vrf, []):
             if connected_route(route, arp['ip']):
                 if not remote_hint or (iface and iface == route.get('interface')):
@@ -2287,13 +2385,14 @@ try:
         attached_only = False
         if owners:
             if not (require_vrf and prefer_vrf and prefer_vrf != 'default'):
-                owners.sort(key=lambda h: (fabric_degree(h), base(h), h))
+                owners.sort(key=lambda h: (stale_device(h), fabric_degree(h), base(h), h))
                 return owners[0], 'default'
             # A tenant VRF was asked for. The address can also be a host
             # there (overlapping address space), but only a neighbor entry
             # on a switch with the subnet connected in that VRF shows it.
             attached_only = True
         candidates = []
+        remote_vrfs = set()
         for hostname in sorted(all_data):
             data = all_data[hostname]
             for arp in data.get('arp', []):
@@ -2302,7 +2401,10 @@ try:
                     if require_vrf and prefer_vrf and v != prefer_vrf:
                         continue
                     location = neighbor_location(data, arp)
-                    if location == 'remote' or (attached_only and location != 'local'):
+                    if location == 'remote':
+                        remote_vrfs.add(v)
+                        continue
+                    if attached_only and location != 'local':
                         continue
                     # Fabric degree: leaf has fewer fabric neighbors than spine.
                     # Use this to prefer leaf over spine when both have connected routes.
@@ -2313,7 +2415,7 @@ try:
                 for v in sorted(data.get('routes', {})):
                     if require_vrf and prefer_vrf and v != prefer_vrf:
                         continue
-                    if any(connected_route(r, ip) for r in data['routes'][v]):
+                    if v not in remote_vrfs and any(connected_route(r, ip) for r in data['routes'][v]):
                         candidates.append((hostname, v, 0, fabric_degree(hostname)))
         if not candidates:
             return None, None
@@ -2323,12 +2425,19 @@ try:
                 f"IP {ip} is present in multiple VRFs ({', '.join(sorted(candidate_vrfs))}); "
                 "specify a VRF for this trace."
             )
-        # Sort: prefer matching VRF, then local (connected route), then lowest degree (leaf < spine)
+        # Within a VRF a host can move. A stale local attachment must not
+        # displace a current neighbor on a different switch.
         def sort_key(x):
             vrf_match = 0 if (prefer_vrf and x[1] == prefer_vrf) else 1
-            return (vrf_match, x[2], x[3], base(x[0]), x[0], x[1])
+            return (vrf_match, stale_device(x[0]), x[2], x[3], base(x[0]), x[0], x[1])
         candidates.sort(key=sort_key)
-        return candidates[0][0], candidates[0][1]
+        selected, vrf = candidates[0][:2]
+        stale = {host for host, v, *_ in candidates if v == vrf and stale_device(host)}
+        if stale and selected not in stale:
+            add_warning('stale_endpoint_conflict',
+                        'Current endpoint evidence supersedes a stale attachment on another switch.',
+                        ip=ip, vrf=vrf, device=selected, stale_devices=sorted(stale))
+        return selected, vrf
     
     # ─── Find on-path devices using LLDP neighbors ───
     
@@ -2474,8 +2583,8 @@ try:
 
     # ─── Resolve source and dest ───
 
-    def emit_trace_error(message):
-        response = {"error": message}
+    def emit_trace_error(message, **details):
+        response = {"error": message, **details}
         if warnings:
             response['warnings'] = warnings
         response['data_quality'] = data_quality
@@ -2540,6 +2649,11 @@ try:
         emit_trace_error(
             f"Destination IP {dest_ip} is in a connected fabric subnet, but its endpoint could not be resolved."
         )
+
+    if not dest_is_local and ('cache_coverage_mismatch' in warning_codes
+                              or data_quality['status_counts']['unavailable']):
+        emit_trace_error(f"Cannot determine whether {dest_ip} is external with incomplete device data.",
+                         egress_resolved=False)
 
     if dest_is_local:
         # First require the selected destination VRF. If the IP does not exist
@@ -2757,6 +2871,36 @@ try:
                 merged.append({'devices': devices, 'tier': tier, 'label': label})
             return shown, merged
         
+        def egress_candidates(borders):
+            # A source FIB can select just one of the inferred exits. A
+            # missing LLDP attachment must not redirect us to its sibling.
+            nhs = [hop.get('ip') for hop in source_route.get('ecmp_nexthops', [])]
+            nhs.append(source_route.get('nexthop'))
+            owners = {owner for nh in nhs if nh for owner in loopback_owners(nh)}
+            matching = [b for b in borders if b in owners]
+            if matching:
+                borders = matching
+            elif owners and dest_is_external and source_route_len > 0:
+                add_warning('source_next_hop_unresolved',
+                            'The source next hop could not be verified as an active border.',
+                            next_hop_devices=sorted(owners))
+                return []
+            # A default route identifies a possible border. Its winning
+            # route for this address overrides that general inference.
+            rejected = set()
+            for border in borders:
+                route, _ = find_best_route(dest_ip, all_data[border].get('routes', {}), src_vrf)
+                if route and not route_is_usable(route):
+                    rejected.add(border)
+            if rejected:
+                add_warning('border_route_rejected',
+                            'A border has no usable route for the destination.',
+                            omitted_borders=sorted(rejected))
+                if len(rejected) == len(borders):
+                    emit_trace_error(f"No usable border route to {dest_ip} in VRF {src_vrf}.",
+                                     egress_resolved=False)
+            return [border for border in borders if border not in rejected]
+
         # ─── Build intermediate path ───
         if has_external:
             # ── Inter-VRF: Source → Border → External GW → Border → Dest ──
@@ -2764,6 +2908,7 @@ try:
             borders = find_border_leaf_devices(src_vrf, all_data, get_tier)
             if not borders:
                 borders = find_border_leaf_devices(dst_vrf, all_data, get_tier)
+            borders = egress_candidates(borders)
             if borders:
                 mapped_borders = sorted(set(map_to_fabric_name(b) for b in borders))
                 source_is_border = source_leaf in mapped_borders
@@ -2828,7 +2973,7 @@ try:
         elif dest_is_external:
             # ── External dest (same VRF): Source → Spines → Border → External → dest ──
             # One-way flow: indent keeps increasing (drilling deeper toward exit)
-            borders = find_border_leaf_devices(src_vrf, all_data, get_tier)
+            borders = egress_candidates(find_border_leaf_devices(src_vrf, all_data, get_tier))
             if borders:
                 mapped_borders = sorted(set(map_to_fabric_name(b) for b in borders))
                 source_is_border = source_leaf in mapped_borders
@@ -2861,8 +3006,15 @@ try:
         
         else:
             # ── Same-VRF local: Source → layers → Dest ──
-            layers = find_on_path_layers(source_leaf, dest_leaf)
-            if not layers and source_leaf != dest_leaf:
+            # An active direct cable needs no transit layer. Do not use
+            # peerlinks or override a physical egress on another neighbor.
+            ports = lldp_port_neighbors.get(base(source_leaf), {})
+            selected_neighbor = ports.get(source_route.get('interface'))
+            direct = (base(dest_leaf) in get_lldp_neighbors(source_leaf)
+                      and base(dest_leaf) not in bond_peers.get(base(source_leaf), set())
+                      and selected_neighbor in (None, base(dest_leaf)))
+            layers = [] if direct else find_on_path_layers(source_leaf, dest_leaf)
+            if not direct and not layers and source_leaf != dest_leaf:
                 add_warning(
                     'topology_path_incomplete',
                     'No active LLDP transit path was found for one or more routed segments.'
@@ -3011,23 +3163,34 @@ def prefix_match(ip, prefix):
     except:
         return -1
 
+def route_is_usable(route):
+    """Negative routes may win the lookup but cannot forward traffic."""
+    if not isinstance(route, dict):
+        return False
+    protocol = str(route.get('protocol', '')).strip().lower()
+    nexthop = str(route.get('nexthop', '')).strip().lower()
+    route_type = str(route.get('type', '')).strip().lower()
+    rejected = {'unreachable', 'blackhole', 'prohibit', 'throw', 'reject'}
+    return protocol not in rejected and nexthop not in rejected and route_type not in rejected
+
+def route_rank(route, prefix_len):
+    try:
+        metric = int(route.get('metric') or 0)
+    except (TypeError, ValueError):
+        metric = 0
+    return (-prefix_len, metric, not route_is_usable(route),
+            json.dumps(route, sort_keys=True, separators=(',', ':')))
+
 def find_best_route(ip, routes, vrf):
-    """Find the best matching route for an IP in a VRF."""
-    vrf_routes = routes.get(vrf, [])
-    best_match = None
-    best_prefix_len = -1
-    
-    for route in vrf_routes:
-        prefix = route.get('prefix', '')
-        if not prefix:
+    best = rank = None
+    for route in routes.get(vrf, []):
+        length = prefix_match(ip, route.get('prefix', ''))
+        if length < 0:
             continue
-        
-        match_len = prefix_match(ip, prefix)
-        if match_len > best_prefix_len:
-            best_prefix_len = match_len
-            best_match = route
-    
-    return best_match, best_prefix_len
+        key = route_rank(route, length)
+        if rank is None or key < rank:
+            best, rank = route, key
+    return (best, -rank[0]) if best else (None, -1)
 
 def load_all_data():
     """Load all fabric table data."""
@@ -3036,11 +3199,11 @@ def load_all_data():
     if not os.path.exists(tables_dir):
         return all_data
     
-    for filename in os.listdir(tables_dir):
+    for filename in sorted(os.listdir(tables_dir)):
         if not filename.endswith('.json') or filename == 'summary.json':
             continue
         
-        hostname = filename.replace('.json', '')
+        hostname = os.path.splitext(filename)[0]
         filepath = os.path.join(tables_dir, filename)
         
         try:
@@ -3059,6 +3222,12 @@ def find_device_by_nexthop(nexthop_ip, all_data, exclude_devices, vrf):
     the default VRF because EVPN/VXLAN nexthops are underlay (VTEP loopback)
     addresses that live in the default VRF.
     """
+    # Exact loopback ownership outranks a connected tenant subnet that
+    # happens to contain the same address. Never guess on ambiguous owners.
+    owners = [hostname for hostname, data in all_data.items()
+              if nexthop_ip in (data.get('loopbacks') or [])]
+    if owners:
+        return owners[0] if len(owners) == 1 and owners[0] not in exclude_devices else None
     scan_vrfs = [vrf] if vrf == 'default' else [vrf, 'default']
     for scan_vrf in scan_vrfs:
         for hostname, data in all_data.items():
@@ -3083,6 +3252,10 @@ def find_device_by_nexthop(nexthop_ip, all_data, exclude_devices, vrf):
 
 def is_destination_local(dest_ip, device_data, vrf):
     """Check if destination IP is local to this device."""
+    peers = [arp for arp in device_data.get('arp', [])
+             if arp.get('ip') == dest_ip and arp.get('vrf') == vrf]
+    if peers and all(arp.get('extern_learn') for arp in peers):
+        return False
     routes = device_data.get('routes', {})
     vrf_routes = routes.get(vrf, [])
     
@@ -3104,8 +3277,19 @@ def is_destination_local(dest_ip, device_data, vrf):
     return False
 
 try:
-    all_data = load_all_data()
-    
+    for _ in range(3):
+        try:
+            before = os.stat(tables_dir)
+            all_data = load_all_data()
+            after = os.stat(tables_dir)
+        except FileNotFoundError:
+            continue
+        if os.path.samestat(before, after) and before.st_ctime_ns == after.st_ctime_ns:
+            break
+    else:
+        print(json.dumps({"error": "No consistent fabric snapshot available."}))
+        exit()
+
     if not all_data:
         print(json.dumps({"error": "No cached data. Run Fabric Scan first."}))
         exit()
@@ -3134,7 +3318,7 @@ try:
         # A more specific negative route also overrides a connected subnet.
         routes = device_data.get('routes', {})
         best_route, prefix_len = find_best_route(dest_ip, routes, vrf)
-        if best_route and best_route.get('type') in {'blackhole', 'unreachable', 'prohibit', 'throw', 'reject'}:
+        if best_route and not route_is_usable(best_route):
             path.append(dict(best_route, device=current_device, vrf=vrf, is_dead_end=True))
             break
 
@@ -3241,18 +3425,14 @@ try:
 except ipaddress.AddressValueError:
     is_full_ip = False
 
-entries = []
-warnings = []
-candidate_file_count = 0
-processed_device_count = 0
-summary_devices = {}
-snapshot_hostnames = set()
-failed_devices = set()
-
-try:
-    if not os.path.exists(tables_dir):
-        print(json.dumps({"success": False, "error": "No cached data. Run Fabric Scan first."}))
-        exit()
+def read_snapshot():
+    entries = []
+    warnings = []
+    candidate_file_count = 0
+    processed_device_count = 0
+    summary_devices = {}
+    snapshot_hostnames = set()
+    failed_devices = set()
 
     if os.path.exists(summary_file):
         try:
@@ -3265,12 +3445,12 @@ try:
         except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
             warnings.append(f"summary.json: {exc}")
     
-    for filename in os.listdir(tables_dir):
+    for filename in sorted(os.listdir(tables_dir)):
         if not filename.endswith('.json') or filename == 'summary.json':
             continue
         candidate_file_count += 1
         
-        hostname = filename.replace('.json', '')
+        hostname = os.path.splitext(filename)[0]
         snapshot_hostnames.add(hostname)
         filepath = os.path.join(tables_dir, filename)
         
@@ -3335,6 +3515,28 @@ try:
         except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
             warnings.append(f"{filename}: {exc}")
             failed_devices.add(hostname)
+    return (entries, warnings, candidate_file_count, processed_device_count,
+            summary_devices, snapshot_hostnames, failed_devices)
+
+try:
+    if not os.path.exists(tables_dir):
+        print(json.dumps({"success": False, "error": "No cached data. Run Fabric Scan first."}))
+        exit()
+
+    # Fabric Scan publishes by replacing the directory, including its summary.
+    for _ in range(3):
+        try:
+            before = os.stat(tables_dir)
+            snapshot = read_snapshot()
+            after = os.stat(tables_dir)
+        except FileNotFoundError:
+            continue
+        if os.path.samestat(before, after) and before.st_ctime_ns == after.st_ctime_ns:
+            break
+    else:
+        raise RuntimeError("Fabric Scan changed during search. Retry after collection finishes.")
+    (entries, warnings, candidate_file_count, processed_device_count,
+            summary_devices, snapshot_hostnames, failed_devices) = snapshot
 
     for hostname, status in summary_devices.items():
         if hostname not in snapshot_hostnames:

@@ -1660,7 +1660,11 @@ void main() {
             // A link is a cable here, as in the counts beside it; two devices may share several.
             const switches = S.lay.nodes.filter((n) => !n.endpoint).length, ends = S.lay.nodes.length - switches;
             const cables = STATES.reduce((sum, state) => sum + counts[state], 0);
-            $('status').textContent = [num(switches) + ' switches', ends ? num(ends) + ' endpoints' : '', num(cables) + ' links', S.example].filter(Boolean).join(' · ');
+            const countLabel = (n, one, many) => num(n) + ' ' + (n === 1 ? one : many);
+            $('status').textContent = [
+                countLabel(switches, 'switch', 'switches'),
+                ends ? countLabel(ends, 'endpoint', 'endpoints') : '',
+                countLabel(cables, 'link', 'links'), S.example].filter(Boolean).join(' · ');
         };
 
         // ---------- data ----------

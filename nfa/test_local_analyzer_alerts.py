@@ -128,6 +128,45 @@ class LocalAnalyzerAlertTests(unittest.TestCase):
             self.assertTrue(ok)
             self.assertEqual(sent["severity"], "WARNING")
 
+    def test_fabric_check_identity_moves_with_the_fault(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checker = _checker(tmp)
+            states = []
+            for port in ("swp1", "swp2", "swp2"):
+                _write_summary(tmp, "fabric-check-summary.json", {
+                    "mtu_mismatches": 1, "open_checks": [
+                        ["mtu-mismatch", [["leaf", port], ["spine", port]]]]})
+                ok, sent, _ = self._run(checker, checker.check_fabric_check_alerts)
+                self.assertTrue(ok)
+                self.assertIn("leaf/" + port, sent["message"])
+                states.append(sent["state"])
+            self.assertNotEqual(states[0], states[1])
+            self.assertEqual(states[1], states[2])
+
+    def test_partial_warning_does_not_downgrade_unverified_critical_mtu(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checker = _checker(tmp)
+            _write_summary(tmp, "fabric-check-summary.json", {
+                "collection_status": "partial", "config_mtu_mismatches": 1,
+                "unverified_checks": 1, "open_checks": [
+                    ["mtu-mismatch", [["leaf", "swp1"], ["spine", "swp1"]]],
+                    ["config-mtu-mismatch", [["leaf", "swp2"]]]]})
+            ok, sent, _ = self._run(checker, checker.check_fabric_check_alerts,
+                                     state="CRITICAL:1:0:0:0:0")
+            self.assertTrue(ok)
+            self.assertEqual(sent["severity"], "CRITICAL")
+            self.assertIn("await recheck", sent["message"])
+
+    def test_retired_fabric_check_closes_without_claiming_repair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checker = _checker(tmp)
+            _write_summary(tmp, "fabric-check-summary.json", {"checks_retired": True})
+            ok, sent, recorded = self._run(
+                checker, checker.check_fabric_check_alerts, state="CRITICAL:1:0:0:0:0")
+            self.assertTrue(ok)
+            self.assertFalse(sent)
+            self.assertTrue(recorded["state"].startswith("OK:"))
+
     def test_missing_summary_is_an_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             checker = _checker(tmp)

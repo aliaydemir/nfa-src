@@ -252,6 +252,39 @@ class IdlePortImmediateTests(AlertSiteTestCase):
         # Shard era without an optical shard: the optical domain stays silent.
         (self.results / "optical-history").mkdir()
 
+    def test_sibling_cannot_recover_an_unmeasured_faulty_port(self):
+        def sample(packets, errors, cycle):
+            self.collect_ber({
+                "swp1": (packets, packets, errors, 0),
+                "swp2": (cycle * BUSY, cycle * BUSY, 0, 0),
+                "swp3": (cycle, cycle, 0, 0),
+            })
+            return self.immediate()
+
+        sample(0, 0, 0)
+        self.assertEqual(sample(BUSY, 200000, 1).delivered[0][0], "CRITICAL")
+        for poll in (sample(BUSY + 40, 200000, 2), sample(0, 0, 3)):
+            self.assertFalse(poll.delivered)
+            self.assertEqual(poll.get_alert_state(HOST, "ber_health"), "CRITICAL")
+        # swp3 continues to await a sample. Only swp1 needs to recover.
+        self.assertEqual(sample(BUSY, 0, 4).delivered[0][0], "RECOVERED")
+
+    def test_removed_ber_port_retires_silently_only_after_a_complete_capture(self):
+        self.collect_ber({"swp1": (0, 0, 0, 0), "swp2": (0, 0, 0, 0)})
+        self.immediate()
+        self.collect_ber({"swp1": (BUSY, BUSY, 200000, 0), "swp2": (BUSY, BUSY, 0, 0)})
+        self.assertEqual(self.immediate().delivered[0][0], "CRITICAL")
+        self.collect_ber({"swp2": (2 * BUSY, 2 * BUSY, 0, 0)})
+        path = self.results / "ber-history" / f"{HOST}.json"
+        shard = json.loads(path.read_text())
+        self.assertTrue(shard["interfaces_complete"])
+        path.write_text(json.dumps(dict(shard, interfaces_complete=False)))
+        self.assertEqual(self.immediate().get_alert_state(HOST, "ber_health"), "CRITICAL")
+        path.write_text(json.dumps(shard))
+        poll = self.immediate()
+        self.assertEqual(poll.get_alert_state(HOST, "ber_health"), "OK")
+        self.assertFalse(poll.delivered)
+
     def test_device_with_an_unused_port_recovers_and_stays_ok(self):
         def ports(cycle):
             return {

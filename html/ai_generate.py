@@ -211,9 +211,9 @@ def p2p_to_topology_dot(connections, graph_name="FABRIC", device_aliases=None,
 
     Only resolved links are emitted (ai_p2p already drops tbd/blank/customer
     endpoints). Ports are normalized to OS interface spelling, the power plane is
-    excluded, and any endpoint that is reused by a later link is dropped so the
-    output satisfies NFA's point-to-point semantics (topology_edges rejects a
-    reused endpoint or a duplicate edge). The result parses cleanly through both
+    excluded, and repeated instances of the same cable are emitted once.
+    A physical endpoint connected to different peers within the selected scope
+    raises ValueError. The result parses cleanly through both
     ai_correlate.load_expected_links and nfa/topology_edges.parse_topology_file.
 
     device_aliases / port_aliases translate design labels to the live spelling
@@ -249,7 +249,7 @@ def p2p_to_topology_dot(connections, graph_name="FABRIC", device_aliases=None,
         return port_aliases.get(port.lower(), port)
 
     grouped = {}
-    used_endpoints = set()
+    used_endpoints = {}
     seen_edges = set()
     # Group-fitted breakout resolution for three-part 'X/Y/Z' ports (needs the
     # whole design for context); _os_port stays as the per-port fallback.
@@ -286,21 +286,21 @@ def p2p_to_topology_dot(connections, graph_name="FABRIC", device_aliases=None,
         a_port, b_port = live_port(a_port), live_port(b_port)
         if _bad_token(a_dev) or _bad_token(a_port) or _bad_token(b_dev) or _bad_token(b_port):
             continue
-        left = (a_dev.casefold(), a_port)
-        right = (b_dev.casefold(), b_port)
+        left = (resolved.device_key(a_dev), a_port)
+        right = (resolved.device_key(b_dev), b_port)
         if left == right:
             continue  # self-loop
         edge_key = tuple(sorted((left, right)))
         if edge_key in seen_edges:
             continue
-        if left in used_endpoints or right in used_endpoints:
-            # Reused endpoint: keep the first link, drop the conflicting one so
-            # the file passes strict topology validation. validate_p2p surfaces
-            # the underlying design conflict separately.
-            continue
+        for endpoint, peer in ((left, right), (right, left)):
+            if endpoint in used_endpoints:
+                raise ValueError("Conflicting connections for %s: %s and %s. "
+                                 "Correct the P2P design before generating topology."
+                                 % (":".join(endpoint), ":".join(used_endpoints[endpoint]),
+                                    ":".join(peer)))
+            used_endpoints[endpoint] = peer
         seen_edges.add(edge_key)
-        used_endpoints.add(left)
-        used_endpoints.add(right)
         grouped.setdefault(ctype, []).append((a_dev, a_port, b_dev, b_port))
 
     lines = ["graph \"%s\" {" % name]
@@ -428,7 +428,7 @@ def _breakout_width_issues(fits, row_of):
     return issues
 
 
-def validate_p2p(connections, live_ports=None, device_aliases=None):
+def validate_p2p(connections, live_ports=None, device_aliases=None, port_aliases=None):
     """Deterministic design-quality report for the Inventory validate action.
 
     Reuses the parser warnings carried on the canonical dict and adds structural
@@ -436,7 +436,7 @@ def validate_p2p(connections, live_ports=None, device_aliases=None):
     mismatches, unresolved (tbd/blank) endpoints, duplicate cable records, and
     three-part ports whose breakout width is mixed on a switch or not proven.
 
-    live_ports / device_aliases are the optional live interface inventory and
+    live_ports / device_aliases / port_aliases are the optional interface inventory and
     display aliases of p2p_to_topology_dot; with them the report judges the
     same sub-port names topology.dot will carry.
 
@@ -470,6 +470,9 @@ def validate_p2p(connections, live_ports=None, device_aliases=None):
     def _loc(s, r):
         return ("'%s' row %s" % (s, r)) if s else ("row %s" % r)
 
+    def physical_device(dev):
+        return device_key((device_aliases or {}).get(dev.lower(), dev))
+
     for record in records:
         row = record.get("row_number", "?")
         sheet = record.get("sheet_name", "")
@@ -483,13 +486,13 @@ def validate_p2p(connections, live_ports=None, device_aliases=None):
             raw_port = _clean(record.get(side + "_port"))
             os_port = (ai_p2p.resolved_os_port(resolved, dev, raw_port)
                        or _os_port(raw_port))
-            endpoints.append((dev, raw_port, os_port))
+            endpoints.append((dev, raw_port, (port_aliases or {}).get(os_port.lower(), os_port)))
 
         (a_dev, a_raw, a_os), (b_dev, b_raw, b_os) = endpoints
         if a_dev and b_dev and a_raw and b_raw:
             edge_key = frozenset((
-                (device_key(a_dev), a_os),
-                (device_key(b_dev), b_os),
+                (physical_device(a_dev), a_os),
+                (physical_device(b_dev), b_os),
             ))
             if len(edge_key) == 1:
                 issues.append({
@@ -515,7 +518,7 @@ def validate_p2p(connections, live_ports=None, device_aliases=None):
                 continue
             if ai_p2p._is_placeholder_name(raw_port):
                 continue  # 'tbd'/'x'/'-' pseudo-ports are not cabled endpoints
-            dev_key = device_key(dev)
+            dev_key = physical_device(dev)
             key = (dev_key, os_port)
             if key in port_owner and port_owner[key] != (sheet, row):
                 first_sheet, first_row = port_owner[key]
@@ -835,7 +838,7 @@ def ipam_to_devices_yaml(ipam, existing_yaml=None, roles=None):
 
     entries = []      # {ip, hostname, role}
     skipped = []
-    seen_hosts = set()
+    seen_hosts = {}
     from_inventory, renamed = 0, []
     # The switches of the design a name can mean: leaf-01 is the short name
     # of leaf-01.east and of leaf-01.west. The short names the inventory has
@@ -863,10 +866,13 @@ def ipam_to_devices_yaml(ipam, existing_yaml=None, roles=None):
             skipped.append(hostname)
             continue
         mgmt_ip = str(ipaddress.ip_address(mgmt_ip))
-        key = hostname.casefold()
+        key = hostname.casefold().rstrip(".")
         if key in seen_hosts:
+            if seen_hosts[key] != mgmt_ip:
+                raise ValueError(f'Conflicting management addresses for {hostname}: '
+                                 f'{seen_hosts[key]} and {mgmt_ip}')
             continue
-        seen_hosts.add(key)
+        seen_hosts[key] = mgmt_ip
         # Whether a device is a switch is the design's call; what the role
         # is called is the inventory's, where it lists the device.
         # A Device label is an alias only when it names this switch alone.

@@ -218,6 +218,24 @@ class BgpFlapDetectionTests(unittest.TestCase):
                       if a["type"] == "BGP_SESSION_FLAPS"]
         self.assertEqual("critical", anomaly["severity"])
 
+    def test_long_gap_before_a_stable_session_is_daily_history_only(self):
+        site = Path(self.tmp.name)
+        (site / "notifications.yaml").write_text("notifications: {enabled: true}\n")
+        analyzer = BGPAnalyzer(str(site / "monitor-results"))
+        start = int(time.time()) - 3 * 3600
+        analyzer.update_bgp_flap_stats("leaf", summary_json(dropped=0), now=start)
+        analyzer.update_bgp_stats(
+            "leaf", ESTABLISHED_SUMMARY,
+            bgp_json_data=summary_json(dropped=3, uptime="02:00:00", uptime_msec=7200000))
+        analyzer.save_bgp_history()
+        peer, = analyzer.current_bgp_stats["leaf"]["neighbors"]
+        self.assertEqual((peer["flaps_24h"], peer["flaps_1h"]), (3, 0))
+        self.assertFalse(any(row["type"] == "BGP_SESSION_FLAPS"
+                             for row in analyzer.detect_bgp_anomalies()))
+        alerts = check_alerts.NFAAlerts(site)
+        self.assertEqual(alerts.get_device_bgp_flap_counts("leaf"), {})
+        self.assertEqual(alerts.get_device_bgp_flap_counts("leaf", 86400), {"default/swp1": 3})
+
     def test_counter_reset_rebaselines_without_flap(self):
         self.analyzer.update_bgp_stats(
             "tor-a", ESTABLISHED_SUMMARY,
@@ -326,6 +344,33 @@ class BgpFlapDetectionTests(unittest.TestCase):
             bgp_json_data=summary_json(dropped=0, established=1, peer="swp9"))
         self.assertEqual(["default|swp9"],
                          list(self.analyzer.flap_baselines["tor-a"]))
+
+    def test_inventory_confirmation_needs_two_matching_complete_polls(self):
+        def poll(peer, json_peer, count=1):
+            self.analyzer.update_bgp_stats(
+                "leaf", ESTABLISHED_SUMMARY.replace("swp1", peer)
+                + f"Total number of neighbors {count}\n",
+                bgp_json_data=summary_json(peer=json_peer, dropped=0))
+            return self.analyzer.current_bgp_stats["leaf"]["inventory_confirmed"]
+
+        self.assertFalse(poll("swp1", "swp1"))
+        self.assertFalse(poll("swp2", "swp2"))
+        self.assertFalse(poll("swp2", "swp1"))
+        self.assertFalse(poll("swp2", "swp2"))
+        self.assertFalse(poll("swp2", "swp2", count=2))
+        self.assertFalse(poll("swp2", "swp2"))
+        self.assertTrue(poll("swp2", "swp2"))
+
+    def test_equal_subsecond_phases_preserve_exact_message_rate_thresholds(self):
+        for limit, severity in ((30, "warning"), (120, "critical")):
+            for counter in (0, None):
+                host = f"tor-{limit}-{counter}"
+                for minute, value in ((0, 100), (10, 110), (20, 120 + 10 * limit)):
+                    self.analyzer.update_bgp_flap_stats(
+                        host, summary_json(dropped=counter, msg_rcvd=value),
+                        now=1000.9 + 60 * minute)
+                event, = self.analyzer.update_storms[host]
+                self.assertEqual((event["above_quiet"], event["severity"]), (limit, severity))
 
     def test_unusable_json_cannot_erase_a_visible_peer_baseline(self):
         update = self.analyzer.update_bgp_stats

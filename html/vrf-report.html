@@ -1240,7 +1240,7 @@
                 if (data.success && data.devices) {
                     let html = '';
                     for (const [group, devices] of Object.entries(data.devices)) {
-                        const groupId = group.replace(/[^a-zA-Z0-9]/g, '_');
+                        const groupId = group.replace(/[^a-zA-Z0-9]/g, c => '_' + c.charCodeAt(0).toString(16) + '_');
                         html += `<div style="display: flex; align-items: center; gap: 6px; color: #76b900; font-size: 11px; padding: 5px 0 3px 0; border-bottom: 1px solid #333; cursor: pointer;" onclick="toggleGroupHeader('${groupId}', 'create-vrf-devices')">
                             <input type="checkbox" id="group-${groupId}" style="width: 12px; height: 12px;" onclick="event.stopPropagation(); toggleGroupDevices('${groupId}', 'create-vrf-devices')">
                             <span>${escapeHtml(group)}</span>

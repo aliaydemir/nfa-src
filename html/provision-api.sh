@@ -770,14 +770,30 @@ def ensure_managed_directory(path, mode=0o775):
 
 
 def write_managed_text(path, content, mode=0o664):
-    """Atomically write and verify a text artifact owned by the service user."""
-    atomic_write_text(path, content, mode)
-    run_checked(
-        ['sudo', 'chown', f'{NFA_USER}:www-data', path], timeout=5
-    )
-    run_checked(['sudo', 'chmod', format(mode, 'o'), path], timeout=5)
-    if _read_text_with_privileged_fallback(path) != content:
-        raise OSError(f'Write verification failed for {path}')
+    """Verify bytes, permissions and ownership before publishing ZTP inputs."""
+    target = os.path.realpath(path)
+    if is_direct_file_mount(target):
+        if _read_text_with_privileged_fallback(target) == content:
+            return
+        raise direct_file_mount_error(path)
+    directory = os.path.dirname(target)
+    raw = content.encode('utf-8')
+    fd, stage = tempfile.mkstemp(prefix='.ztp-', dir=directory)
+    try:
+        with os.fdopen(fd, 'w+b') as handle:
+            handle.write(raw)
+            handle.flush()
+            handle.seek(0)
+            if handle.read() != raw:
+                raise OSError(f'Write verification failed for {path}')
+            os.fchmod(handle.fileno(), mode)
+            run_checked(['sudo', 'chown', f'{NFA_USER}:www-data', stage], timeout=5)
+            os.fsync(handle.fileno())
+        os.replace(stage, target)
+    finally:
+        if os.path.exists(stage):
+            os.unlink(stage)
+    fsync_directory(directory)
 
 
 def snapshot_file(path):
@@ -1117,7 +1133,7 @@ def normalize_inventory_bindings(bindings):
             raise ValueError(f'Inventory row {index} has an invalid DHCP flag')
         dhcp = raw_dhcp
         if (not is_valid_provision_hostname(hostname) or '..' in hostname
-                or hostname.rstrip('.').lower() in {'created', 'device-name'}):
+                or hostname.rstrip('.').lower() in {'created', 'device-name', 'summary'}):
             raise ValueError(f'Inventory row {index} has an invalid hostname')
         if ip:
             try:
@@ -1145,7 +1161,7 @@ def normalize_inventory_bindings(bindings):
         unique('serial', serial, hostname)
         inv_status = str(raw.get('inv_status', '')).strip()
         ipv6 = bool(ip and address_family(ip) == 6)
-        if ipv6 and raw.get('commented') is True:
+        if raw.get('commented') is True:
             inv_status = 'planned'
         elif ipv6 and inv_status == 'planned':
             inv_status = 'active'
@@ -1158,7 +1174,7 @@ def normalize_inventory_bindings(bindings):
             'inv_status': inv_status,
             'dhcp': dhcp,
         })
-        if ipv6 and raw.get('commented') is True:
+        if raw.get('commented') is True:
             normalized[-1]['commented'] = True
     return normalized
 
@@ -1200,7 +1216,7 @@ def normalize_serial_mappings(mappings):
         if not is_valid_provision_hostname(hostname):
             raise ValueError(f'Serial mapping row {index} has an invalid hostname')
         serial_key = serial.casefold()
-        hostname_key = hostname.casefold()
+        hostname_key = hostname.rstrip('.').casefold()
         if serial_key in seen_serials:
             raise ValueError(
                 f'Duplicate serial "{serial}" (rows {seen_serials[serial_key]} and {index})'
@@ -1624,7 +1640,7 @@ def generate_dhcp_hosts(bindings):
         ip = b.get('ip', '').strip()
 
         # Skip entries without complete info (no placeholder MACs, no commented entries)
-        if not hostname or not ip:
+        if b.get('commented') or not hostname or not ip:
             skipped += 1
             continue
         if not mac or mac == '-' or 'x' in mac.lower():
@@ -1821,14 +1837,13 @@ def action_list_bindings():
         # - planned: incomplete record (DHCP device without MAC, or unreachable static)
         # - discovered: reachable but not provisioned (no SSH key)
         needs_dhcp = b.get('dhcp', True)
-        if address_family(b.get('ip', '')) == 6:
+        if b.get('commented'):
+            b['inv_status'] = 'planned'
+        elif address_family(b.get('ip', '')) == 6:
             # A static management address is monitorable without a learned MAC.
             # Reachability is shown separately; an unscanned row must not turn
             # into a commented devices.yaml entry on the next export.
-            if b.get('commented'):
-                b['inv_status'] = 'planned'
-            else:
-                b['inv_status'] = 'discovered' if disc.get('device_type') == 'not_provisioned' else 'active'
+            b['inv_status'] = 'discovered' if disc.get('device_type') == 'not_provisioned' else 'active'
         elif is_placeholder and needs_dhcp:
             # DHCP device without MAC = always planned (waiting for MAC)
             b['inv_status'] = 'planned'
@@ -1844,8 +1859,6 @@ def action_list_bindings():
             b['inv_status'] = 'active'
         elif disc.get('device_type') == 'not_provisioned':
             b['inv_status'] = 'discovered'
-        elif b.get('commented'):
-            b['inv_status'] = 'planned'
         else:
             b['inv_status'] = 'active'
         
@@ -1870,6 +1883,7 @@ def render_inventory_devices_yaml(bindings, *, plan_missing_mac=True):
     devices_file = os.path.join(NFA_DIR, 'devices.yaml')
     defaults_username = 'cumulus'
     endpoint_hosts = []
+    overrides = {}
     if os.path.exists(devices_file):
         import yaml
         with open(devices_file, 'r') as handle:
@@ -1880,6 +1894,14 @@ def render_inventory_devices_yaml(bindings, *, plan_missing_mac=True):
         existing_endpoints = existing.get('endpoint_hosts', [])
         if isinstance(existing_endpoints, list):
             endpoint_hosts = existing_endpoints
+        # Rebuild and Discover export project the same inventory. Keep
+        # device-specific SSH settings by name, never by a recycled address.
+        for key, row in (existing.get('devices', existing) or {}).items():
+            if key in ('defaults', 'endpoint_hosts') or not isinstance(row, dict):
+                continue
+            name = str(row.get('hostname') or '').strip().rstrip('.').casefold()
+            if name:
+                overrides[name] = {k: v for k, v in row.items() if k not in ('hostname', 'role')}
 
     from collections import defaultdict
     groups = defaultdict(list)
@@ -1924,7 +1946,16 @@ def render_inventory_devices_yaml(bindings, *, plan_missing_mac=True):
             else:
                 key = json.dumps(entry['ip']) if ':' in entry['ip'] else entry['ip']
                 value = entry['hostname'] + suffix if suffix else json.dumps(entry['hostname'])
-                lines.append(f"  {key}: {value}")
+                settings = overrides.get(entry['hostname'].rstrip('.').casefold())
+                if settings:
+                    device = dict(settings, hostname=entry['hostname'])
+                    if suffix:
+                        device['role'] = entry['role']
+                    lines.append(f"  {key}:")
+                    lines.extend('    ' + line for line in yaml.safe_dump(
+                        device, sort_keys=False, allow_unicode=True).splitlines())
+                else:
+                    lines.append(f"  {key}: {value}")
                 active_count += 1
     if active_count == 0:
         # Comment-only output would safe_load as devices: null and crash
@@ -2015,8 +2046,16 @@ def _action_save_bindings_locked():
             error_json('remove_devices must be a list of hostnames')
         if os.path.exists(devices_file):
             try:
+                # Only a row in the locked, previous inventory can supply the
+                # source of a move. An edit of a new, unsaved row has no source.
+                prior = {row.get('hostname'): row for row in previous_bindings}
+                moves = {}
+                for raw, binding in zip(data.get('bindings', []), bindings):
+                    source = raw.get('renamed_from')
+                    if source and isinstance(source, str) and source in prior:
+                        moves[binding['hostname']] = prior[source]
                 devices_content, devices_msg = sync_bindings_to_devices_yaml(
-                    bindings, remove_devices, write=False
+                    bindings, remove_devices, write=False, moves=moves
                 )
             except ValueError as exc:
                 error_json(str(exc))
@@ -2150,7 +2189,7 @@ def action_save_bindings():
         return run_with_dhcp_operation_lock(_action_save_bindings_locked)
     return _action_save_bindings_locked()
 
-def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True):
+def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True, *, moves=None):
     """Sync inventory bindings to devices.yaml.
     - Add/update DHCP devices with a MAC and static devices with hostname + IP
     - Remove devices listed in remove_hostnames
@@ -2187,6 +2226,8 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True):
     # Build IP→hostname map from current devices.yaml
     ip_to_key = {}
     hostname_to_key = {}
+    def host_key(value):
+        return str(value).strip().rstrip('.').casefold()
     for key, info in list(devices.items()):
         if key in ('defaults', 'endpoint_hosts'):
             continue
@@ -2204,7 +2245,17 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True):
         if normalized_key in ip_to_key:
             raise ValueError(f'Duplicate address in devices.yaml: {normalized_key}')
         ip_to_key[normalized_key] = key
-        hostname_to_key[h] = key
+        hostname_to_key[host_key(h)] = key
+
+    def source_key(name):
+        previous = (moves or {}).get(name)
+        if not previous:
+            return hostname_to_key.get(host_key(name))
+        existing = hostname_to_key.get(host_key(previous['hostname']))
+        if existing is not None and (not previous.get('ip') or
+                ip_to_key.get(normalize_address(previous['ip'])) != existing):
+            raise ValueError(f'Original address for {name} has changed in devices.yaml')
+        return existing
     
     # Resolve every source before changing keys. Reading from the dictionary
     # while moving entries loses hosts (and their SSH overrides) on IP swaps
@@ -2213,7 +2264,7 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True):
     original_devices = copy.deepcopy(devices)
     removed_keys = set()
     for h in remove_hostnames:
-        key = hostname_to_key.get(h)
+        key = hostname_to_key.get(host_key(h))
         if key is not None and key in devices and key not in removed_keys:
             removed_keys.add(key)
             removed += 1
@@ -2225,11 +2276,11 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True):
         ip = b.get('ip', '').strip()
         mac = b.get('mac', '').strip()
         role = b.get('role', '').strip().lower()
-        # A static IPv6 address is monitorable without a MAC, unless the
+        # A static management address is monitorable without a MAC, unless the
         # operator explicitly left the row commented. Also reconcile files
         # written by earlier versions that activated such a row on Save.
-        if ':' in ip and b.get('commented') is True:
-            key = hostname_to_key.get(hostname)
+        if b.get('commented') is True:
+            key = source_key(hostname)
             if key is not None and key not in removed_keys:
                 removed_keys.add(key)
                 removed += 1
@@ -2243,15 +2294,14 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True):
     # A hostname match owns its old metadata even if another binding takes
     # its old address. IP fallback supports a same-address hostname rename.
     hostname_keys = {
-        hostname_to_key[hostname] for hostname, _, _ in complete_bindings
-        if hostname in hostname_to_key
-        and hostname_to_key[hostname] not in removed_keys
+        key for hostname, _, _ in complete_bindings
+        if (key := source_key(hostname)) is not None and key not in removed_keys
     }
     changes = []
     source_keys = set()
     target_ips = set()
     for hostname, ip, role in complete_bindings:
-        existing_key = hostname_to_key.get(hostname)
+        existing_key = source_key(hostname)
         if existing_key in removed_keys:
             existing_key = None
         if existing_key is None:
@@ -5759,6 +5809,10 @@ def prepare_base_config_deploy(data):
     if len(devices) > 1000:
         raise ValueError('Too many devices selected')
 
+    try:
+        inventory = load_canonical_inventory_bindings(include_monitored=True)
+    except Exception as exc:
+        raise ValueError(f'Could not load current inventory: {exc}') from exc
     ssh_users = _devices_yaml_ssh_users()
     requested_devices = []
     seen_ips = set()
@@ -5785,16 +5839,21 @@ def prepare_base_config_deploy(data):
             username = resolve_device_ssh_username(
                 hostname=hostname, ip=ip, user_map=ssh_users
             )
-        requested_devices.append({
+        # Pin the operator's targets before queuing. The worker revalidates
+        # these values under the inventory lock before any switch I/O.
+        requested_devices.append(canonicalize_inventory_target({
             'hostname': hostname, 'ip': ip, 'username': username,
-        })
+            'expected_mac': device.get('expected_mac', ''),
+            'expected_serial': device.get('expected_serial', ''),
+        }, inventory))
 
     order = next_deploy_order()
+    files = files or list(FILE_DEPLOY_MAP)
     try:
-        available_files, manifest = base_config_manifest(files or FILE_DEPLOY_MAP)
+        available_files, manifest = base_config_manifest(files)
     except OSError as exc:
         raise ValueError(f'Cannot read selected base files: {exc}') from exc
-    if files and set(files) != set(available_files):
+    if set(files) != set(available_files):
         raise ValueError('Missing selected base files: ' + ', '.join(sorted(set(files) - set(available_files))))
     for device in requested_devices:
         device['base_manifest'] = manifest
@@ -8982,19 +9041,36 @@ def action_delete_os_image():
 
 # ======================== SERIAL MAPPING ========================
 
-def action_get_serial_mapping():
-    """Read serial-mapping.txt and return as structured data."""
+def read_serial_mapping():
+    """The revision and every displayed row come from the same open file."""
+    try:
+        with open(SERIAL_MAPPING_FILE, 'rb') as handle:
+            raw = handle.read()
+    except FileNotFoundError:
+        raw = b''
     mappings = []
-    if os.path.exists(SERIAL_MAPPING_FILE):
-        with open(SERIAL_MAPPING_FILE, 'r') as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith('#'):
-                    continue
-                parts = line.split(None, 1)
-                if len(parts) == 2:
-                    mappings.append({'serial': parts[0], 'hostname': parts[1]})
-    result_json({"success": True, "mappings": mappings, "file": SERIAL_MAPPING_FILE})
+    for number, line in enumerate(raw.decode('utf-8').splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        parts = line.split()
+        if len(parts) != 2:
+            raise ValueError(f'Invalid serial mapping on line {number}')
+        mappings.append({'serial': parts[0], 'hostname': parts[1]})
+    return {'success': True, 'mappings': mappings,
+            'revision': hashlib.sha256(raw).hexdigest()}
+
+
+def serial_mapping_result():
+    try:
+        return read_serial_mapping()
+    except (OSError, ValueError) as exc:
+        return {'success': False, 'error': str(exc)}
+
+
+def action_get_serial_mapping():
+    result_json(dict(serial_mapping_result(), file=SERIAL_MAPPING_FILE))
+
 
 def action_save_serial_mapping():
     """Save serial-mapping.txt from structured data."""
@@ -9015,16 +9091,30 @@ def action_save_serial_mapping():
             'success': False, 'error_code': 'invalid_mapping',
             'error': f'Serial mapping was not saved: {exc}',
         })
-    lines = ["# Serial → Hostname mapping for ZTP config resolution",
-             "# Format: SERIAL_NUMBER  HOSTNAME",
-             ""]
-    for m in mappings:
-        lines.append(f"{m['serial']}  {m['hostname']}")
-
-    content = '\n'.join(lines) + '\n'
     with upgrade_coordinator_lock():
         reject_provision_source_change_during_upgrade()
         try:
+            current = read_serial_mapping()
+            if data.get('revision') != current['revision']:
+                result_json({
+                    'success': False, 'error_code': 'revision_conflict',
+                    'error': 'Serial mapping changed or was not loaded. Reload and review before saving.',
+                })
+            # The switch downloads an exact URL. Use the existing spelling
+            # only when it uniquely identifies a file, regardless of case.
+            index = generated_config_index()
+            lines = ["# Serial → Hostname mapping for ZTP config resolution",
+                     "# Format: SERIAL_NUMBER  HOSTNAME", ""]
+            for row in mappings:
+                key = row['hostname'].rstrip('.').lower()
+                matches = index.get(key, set())
+                if len(matches) > 1:
+                    result_json({'success': False, 'error_code': 'config_conflict',
+                                 'error': f'Multiple generated configs for {key}. Keep one file.'})
+                if matches:
+                    row['hostname'] = next(iter(matches)).rsplit('.', 1)[0]
+                lines.append(f"{row['serial']}  {row['hostname']}")
+            content = '\n'.join(lines) + '\n'
             write_managed_text(SERIAL_MAPPING_FILE, content, 0o664)
         except Exception as exc:
             result_json({
@@ -9036,6 +9126,8 @@ def action_save_serial_mapping():
         "success": True,
         "message": f"Saved {len(mappings)} mapping(s)",
         "saved": len(mappings),
+        "mappings": mappings,
+        "revision": hashlib.sha256(content.encode('utf-8')).hexdigest(),
     })
 
 # ======================== GENERATED CONFIGS ========================
@@ -9056,8 +9148,15 @@ def generated_config_index(sources=()):
     return index
 
 
-def check_generated_config_name(name, index):
+def serial_mapping_names():
+    return {row['hostname'].rstrip('.').lower(): row['hostname']
+            for row in read_serial_mapping()['mappings']}
+
+
+def check_generated_config_name(name, index, mapped):
     key = name.rsplit('.', 1)[0].lower().rstrip('.')
+    if key in mapped and mapped[key] != name.rsplit('.', 1)[0]:
+        raise ValueError(f'Config filename must match the ZTP mapping for {mapped[key]} exactly.')
     conflicts = index.get(key, set()) - {name}
     if conflicts:
         raise ValueError(f'Conflicting config names: {name} and {min(conflicts)}. '
@@ -9175,6 +9274,10 @@ def action_sync_generated_configs():
             error_json(f'Could not prepare generated config directory: {exc}')
 
         sources = set(os.listdir(src_dir))
+        try:
+            mapped = serial_mapping_names()
+        except (OSError, ValueError) as exc:
+            error_json(f'Could not verify ZTP mappings: {exc}')
         index = generated_config_index(sources)
         for f in sorted(sources):
             if f.endswith(('.yaml', '.yml')):
@@ -9184,7 +9287,7 @@ def action_sync_generated_configs():
                     errors.append(f'{f}: invalid generated config filename')
                     continue
                 try:
-                    check_generated_config_name(f, index)
+                    check_generated_config_name(f, index, mapped)
                     with open(src, 'r', encoding='utf-8', newline='') as handle:
                         content = handle.read()
                     write_generated_config(dst, content)
@@ -9229,7 +9332,7 @@ def action_upload_generated_config():
         except Exception as exc:
             error_json(f'Could not prepare generated config directory: {exc}')
         try:
-            check_generated_config_name(filename, generated_config_index())
+            check_generated_config_name(filename, generated_config_index(), serial_mapping_names())
         except (OSError, ValueError) as exc:
             result_json({'success': False, 'error_code': 'config_conflict', 'error': str(exc)})
         try:
@@ -10303,21 +10406,7 @@ def action_load_ztp_tab():
     except Exception as e:
         result['os_images'] = {"success": False, "error": str(e)}
 
-    # Serial mapping
-    try:
-        mappings = []
-        if os.path.exists(SERIAL_MAPPING_FILE):
-            with open(SERIAL_MAPPING_FILE, 'r') as f:
-                for line in f:
-                    line = line.strip()
-                    if not line or line.startswith('#'):
-                        continue
-                    parts = line.split(None, 1)
-                    if len(parts) == 2:
-                        mappings.append({'serial': parts[0], 'hostname': parts[1]})
-        result['serial_mapping'] = {"success": True, "mappings": mappings}
-    except Exception as e:
-        result['serial_mapping'] = {"success": False, "error": str(e)}
+    result['serial_mapping'] = serial_mapping_result()
 
     # Generated configs
     try:

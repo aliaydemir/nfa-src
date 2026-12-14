@@ -3,6 +3,7 @@
 pipeline, trigger, menu, dashboard and nginx wiring."""
 
 from datetime import datetime, timezone
+import errno
 import importlib.util
 import json
 import os
@@ -11,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "nfa"))
@@ -19,6 +21,19 @@ import export_artifacts
 import process_config_drift_data as config_drift
 import process_fabric_check_data as fabric_check
 import process_routes_data as routes
+
+
+def fail_reads(suffix, times):
+    remaining = times
+
+    def try_open(path, mode="r", *args, **kwargs):
+        nonlocal remaining
+        if remaining and "r" in mode and str(path).endswith(suffix):
+            remaining -= 1
+            raise OSError(errno.EIO, "simulated read failure")
+        return open(path, mode, *args, **kwargs)
+
+    return patch("analysis_state.open", try_open, create=True)
 
 
 def _load_lldp_validate():
@@ -41,6 +56,21 @@ class ExportSchemaTests(unittest.TestCase):
 
 
 class ConfigDriftAnalyzerTests(unittest.TestCase):
+    def test_read_errors_preserve_drift_history_and_baselines(self):
+        for name in ("config_drift_state.json", "config_drift_history.json"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                config = Path(tmp) / "configs/Leaf1.txt"
+                config.parent.mkdir()
+                for n, mtu in enumerate((9216, 1500)):
+                    config.write_text(f"nv set interface swp1 link mtu {mtu}\n")
+                    self._run(tmp, 1000 + n)
+                config.write_text("nv set interface swp1 link mtu 9000\n")
+                with fail_reads(name, 2), self.assertRaises(OSError):
+                    self._run(tmp, 1002)
+                with fail_reads(name, 1):
+                    result = self._run(tmp, 1003)
+                self.assertEqual((len(result.events), result.new_events), (2, 1))
+
     def _analyzer(self, tmp, now):
         analyzer = config_drift.ConfigDriftAnalyzer(
             os.path.join(tmp, "monitor-results"),
@@ -127,6 +157,21 @@ class ConfigDriftAnalyzerTests(unittest.TestCase):
 
 
 class RoutesAnalyzerTests(unittest.TestCase):
+    def test_read_errors_preserve_drops_and_vrf_losses(self):
+        for name in ("routes-history/Leaf1.json", "routes_events.json"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                self._snapshot(tmp, "Leaf1", 100, ("default", "red"), epoch=1000)
+                self._run(tmp, 1000)
+                self._snapshot(tmp, "Leaf1", 40, epoch=1600)
+                if name == "routes_events.json":
+                    self._run(tmp, 1600)
+                with fail_reads(name, 2), self.assertRaises(OSError):
+                    self._run(tmp, 1601)
+                with fail_reads(name, 1):
+                    result = self._run(tmp, 1602)
+                self.assertEqual(sorted(e["kind"] for e in result.events),
+                                 ["route-drop", "vrf-disappeared"])
+
     def _snapshot(self, tmp, host, count, vrfs=("default",), status="current",
                   epoch=2_000_000_000):
         tables = Path(tmp) / "monitor-results" / "fabric-tables"
@@ -380,6 +425,30 @@ class FabricCheckAnalyzerTests(unittest.TestCase):
             self.assertEqual(result.summary_counts()["mtu_mismatches"], 1)
             report.unlink()
             self.assertEqual(self._run(tmp, data).collection_status(), "unavailable")
+
+    def test_retirement_requires_inventory_change_or_readable_nvue_export(self):
+        data = {"ports": {"Leaf1": {"p": {"mtu": 9216}},
+                          "Leaf2": {"p": {"mtu": 1500}}},
+                "neighbors": {"Leaf1": {"p": {"device": "Leaf2", "port": "p"}}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            initial = self._run(tmp, data, managed=["Leaf1", "Leaf2"])
+            self.assertEqual(len(initial.findings), 1)
+            data["ports"].pop("Leaf2")
+            data["neighbors"].clear()
+            gap = self._run(tmp, data, managed=["Leaf1", "Leaf2"])
+            self.assertEqual(gap.collection_status(), "partial")
+            retired = self._run(tmp, data, managed=["Leaf1"])
+            self.assertEqual(retired.collection_status(), "current")
+            self.assertTrue(retired.scope_changed)
+            cfg = "nv set interface p link mtu 1500\n"
+            self.assertEqual(len(self._run(tmp, data, cfg, managed=["Leaf1"]).findings), 1)
+            for content in (" ", "nv set interface p link mtu\n", "failed\n"):
+                gap = self._run(tmp, data, content, managed=["Leaf1"])
+                self.assertEqual(gap.collection_status(), "partial")
+            retired = self._run(tmp, data, "nv set interface p link state up\n",
+                                managed=["Leaf1"])
+            self.assertEqual(retired.collection_status(), "current")
+            self.assertTrue(retired.scope_changed)
 
     def test_legacy_short_references_match_only_unique_managed_port_owners(self):
         data = json.loads(json.dumps(self.SIDECAR))

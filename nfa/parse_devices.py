@@ -218,10 +218,10 @@ def get_all_devices(config):
         # silently replace the first.  Treat DNS-style case variants as the
         # same hostname as well.
         hostname_key = fields['hostname'].rstrip('.').casefold()
-        if hostname_key in {'created', 'device-name'}:
+        if hostname_key in {'created', 'device-name', 'summary'}:
             print(
                 f"ERROR: Reserved hostname {fields['hostname']!r} cannot be used "
-                "in the Assets report",
+                "in the Assets report or Fabric Scan cache",
                 file=sys.stderr,
             )
             sys.exit(1)

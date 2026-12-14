@@ -420,77 +420,67 @@ for entry in mac_entries:
 # Format: "id 18578 via 10.10.10.4 dev vlan4063_l3 scope link proto zebra onlink"
 # Format: "id 40050 group 18578/18635/18652 proto zebra"
 # Format: "id 40051 group 18578,255/18635,255 proto zebra" (weighted: id,weight)
-nexthop_table = {}  # nhid -> {'via': ip, 'dev': iface} or {'group': [nhid1, nhid2, ...]}
-for line in sections.get('NEXTHOPS', []):
-    line = line.strip()
-    if not line or not line.startswith('id '):
-        continue
-    parts = line.split()
-    nhid = ''
-    via = ''
-    dev = ''
-    group_ids = []
-    for i, p in enumerate(parts):
-        if p == 'id' and i+1 < len(parts): nhid = parts[i+1]
-        if p == 'via' and i+1 < len(parts): via = parts[i+1]
-        if p == 'dev' and i+1 < len(parts): dev = parts[i+1]
-        if p == 'group' and i+1 < len(parts):
-            group_ids = [member.split(',', 1)[0] for member in parts[i+1].split('/')]
-    if nhid:
-        if group_ids:
-            nexthop_table[nhid] = {'group': group_ids}
-        elif via:
-            nexthop_table[nhid] = {'via': via, 'dev': dev}
+def route_hop(parts):
+    fields = dict(zip(parts, parts[1:]))
+    gateway = fields.get('via', '')
+    if gateway in ('inet', 'inet6'):
+        gateway = fields.get(gateway, '')
+    return gateway, fields.get('dev', ''), 'linkdown' in parts or 'dead' in parts
 
-def resolve_nhid(nhid):
-    """Resolve a nexthop ID to a list of (ip, dev) tuples."""
-    entry = nexthop_table.get(nhid, {})
-    if 'via' in entry:
-        return [{'ip': entry['via'], 'interface': entry.get('dev', '')}]
-    if 'group' in entry:
-        result = []
-        for gid in entry['group']:
-            sub = nexthop_table.get(gid, {})
-            if 'via' in sub:
-                result.append({'ip': sub['via'], 'interface': sub.get('dev', '')})
-        return result
-    return []
+
+nexthop_table = {}
+groups = {}
+for line in sections.get('NEXTHOPS', []):
+    parts = line.split()
+    if len(parts) < 3 or parts[0] != 'id':
+        continue
+    nhid = parts[1]
+    if parts[2] == 'group' and len(parts) > 3:
+        groups[nhid] = [member.split(',', 1)[0] for member in parts[3].split('/')]
+    else:
+        nexthop_table[nhid] = route_hop(parts)
+
+
+def route_blocks(lines):
+    """Read the whole group before deciding whether any exits remain."""
+    header, members = '', []
+    for line in lines:
+        line = line.strip()
+        if line.startswith(('nexthop ', 'nexthop\t')):
+            if header:
+                members.append(route_hop(line.split()))
+            continue
+        if header:
+            yield header, members
+        header, members = line, []
+    if header:
+        yield header, members
+
+
+def usable_hops(nhid, members):
+    # The kernel can print a group twice. A down flag in either record
+    # takes precedence. Link-local addresses are scoped to their interface.
+    hops = {}
+    for key in groups.get(nhid, [nhid]):
+        if key in nexthop_table:
+            ip, dev, down = nexthop_table[key]
+            if ip or dev:
+                hops[ip, dev] = down or hops.get((ip, dev), False)
+    for ip, dev, down in members:
+        if ip or dev:
+            hops[ip, dev] = down or hops.get((ip, dev), False)
+    return [{'ip': ip, 'interface': dev} for (ip, dev), down in hops.items() if not down]
+
 
 # Parse ROUTES (per VRF)
-route_entries = {}  # vrf -> list of routes
+route_entries = {}
 current_vrf = 'default'
-last_ecmp_entry = None
-seen_hops = set()
-
-for line in sections.get('ROUTES', []):
-    line = line.strip()
-    if not line:
-        last_ecmp_entry = None
-        continue
+for line, members in route_blocks(sections.get('ROUTES', [])):
     if line.startswith('VRF:'):
         current_vrf = line[4:]
-        if current_vrf not in route_entries:
-            route_entries[current_vrf] = []
-        last_ecmp_entry = None
+        route_entries.setdefault(current_vrf, [])
         continue
-    
     parts = line.split()
-    # ip route may expand the group inline, with or without an nhid. Keep
-    # distinct interfaces even for equal link-local next-hop addresses.
-    if parts[0] == 'nexthop':
-        if last_ecmp_entry is None or 'linkdown' in parts:
-            continue
-        fields = dict(zip(parts, parts[1:]))
-        ip, iface = fields.get('via'), fields.get('dev', '')
-        if ip and (ip, iface) not in seen_hops:
-            seen_hops.add((ip, iface))
-            last_ecmp_entry['nexthop'] = 'ECMP'
-            last_ecmp_entry.setdefault('ecmp_nexthops', []).append({'ip': ip, 'interface': iface})
-        continue
-
-    last_ecmp_entry = None
-    seen_hops.clear()
-    
     # A negative route still participates in longest-prefix lookup. Dropping
     # it would make the less specific forwarding route look usable.
     reject = parts[0] if parts[0] in {'blackhole', 'unreachable', 'prohibit', 'throw', 'reject'} else ''
@@ -509,34 +499,21 @@ for line in sections.get('ROUTES', []):
         except ValueError:
             continue
     
-    nexthop = ''
+    nexthop, interface, down = route_hop(parts)
     nhid = ''
-    interface = ''
     protocol = ''
     metric = ''
     
     for i, p in enumerate(parts):
-        if p == 'via' and i+1 < len(parts): nexthop = parts[i+1]
         if p == 'nhid' and i+1 < len(parts): nhid = parts[i+1]
-        if p == 'dev' and i+1 < len(parts): interface = parts[i+1]
         if p == 'proto' and i+1 < len(parts): protocol = parts[i+1]
         if p == 'metric' and i+1 < len(parts): metric = parts[i+1]
     
-    # If no via but has nhid, it's ECMP (mark as such)
-    if not nexthop and nhid:
-        nexthop = 'ECMP'
-    
-    # Skip linkdown and redirect routes.
-    # But KEEP kernel routes with dev (connected subnets - needed for nexthop resolution)
-    if 'linkdown' in parts or protocol == 'redirect':
+    if protocol == 'redirect':
         continue
-    # Skip kernel routes without interface (loopback, etc.) but keep ones with dev
-    if protocol == 'kernel' and not interface and not reject:
+    if protocol == 'kernel' and not interface and not reject and not members and not nhid:
         continue
-    
-    if current_vrf not in route_entries:
-        route_entries[current_vrf] = []
-    
+
     entry = {
         'prefix': prefix,
         'nexthop': nexthop,
@@ -544,33 +521,25 @@ for line in sections.get('ROUTES', []):
         'protocol': protocol,
         'metric': metric
     }
+    if not reject and down:
+        reject = 'unreachable'
+    if not reject and (members or (nhid and not nexthop)):
+        resolved = usable_hops(nhid, members)
+        if not resolved:
+            # Retain this prefix. A less specific route must not be used
+            # when all members are down or an id could not be resolved.
+            reject = 'unreachable'
+            entry['reason'] = 'no_usable_nexthop'
+        elif len(resolved) == 1:
+            entry['nexthop'] = resolved[0]['ip']
+            entry['interface'] = resolved[0]['interface'] or interface
+        else:
+            entry['nexthop'] = 'ECMP'
+            entry['ecmp_nexthops'] = resolved
     if reject:
         entry['type'] = reject
         entry['nexthop'] = reject
-        route_entries[current_vrf].append(entry)
-        continue
-    
-    # Resolve ECMP nexthops from nexthop table
-    if nexthop == 'ECMP' and nhid:
-        resolved = resolve_nhid(nhid)
-        if len(resolved) == 1:
-            # A next-hop id that names one next hop is not multipath: the
-            # route table showed "ECMP" with nothing behind it.
-            nexthop = entry['nexthop'] = resolved[0]['ip']
-            entry['interface'] = interface or resolved[0]['interface']
-        elif resolved:
-            entry['ecmp_nexthops'] = resolved
-    
-    route_entries[current_vrf].append(entry)
-    
-    # A multipath route header can have neither a via nor a nexthop id.
-    if nexthop == 'ECMP' or (not nexthop and not interface):
-        try:
-            ipaddress.ip_network(prefix, strict=False)
-        except ValueError:
-            continue
-        last_ecmp_entry = entry
-        seen_hops.update((hop['ip'], hop['interface']) for hop in entry.get('ecmp_nexthops', []))
+    route_entries.setdefault(current_vrf, []).append(entry)
 
 # Parse LOOPBACK IPs
 loopback_ips = []

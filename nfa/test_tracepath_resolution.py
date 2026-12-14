@@ -26,7 +26,7 @@ API = (ROOT / "html/search-api.sh").read_text(encoding="utf-8")
 def heredoc(function):
     start = API.index("\n%s() {\n" % function)
     body = API[start:API.index("\nPYTHON\n}\n", start)]
-    return body[body.index("<<'PYTHON'\n") + len("<<'PYTHON'\n"):]
+    return body.split("'PYTHON'\n", 1)[1]
 
 
 LINKS = [
@@ -152,6 +152,12 @@ class Fabric:
     def trace(self, source, destination, vrf="", dst_vrf=""):
         return self.run("trace_path_ip", source, destination, vrf, dst_vrf)
 
+    def read(self, name):
+        return json.loads((self.tables_dir / (name + ".json")).read_text())
+
+    def write(self, name, data):
+        (self.tables_dir / (name + ".json")).write_text(json.dumps(data))
+
 
 def hop_devices(result):
     return [hop.get("devices") or hop["device"] for hop in result["path"]]
@@ -161,10 +167,7 @@ def warning_codes(result):
     return [warning["code"] for warning in result.get("warnings", [])]
 
 
-class TracepathResolutionTests(unittest.TestCase):
-    def test_publication_mid_read_retries_the_entire_snapshot_including_the_summary(self):
-        # A has a route only. B has ARP only. A mix could invent a good path.
-        hook = """
+SWAP_HOOK = """
 import builtins, os
 original = builtins.open
 swaps = 0
@@ -179,6 +182,11 @@ def opening(filename, *args, **kw):
     return original(filename, *args, **kw)
 builtins.open = opening
 """
+
+
+class TracepathResolutionTests(unittest.TestCase):
+    def test_publication_mid_read_retries_the_entire_snapshot_including_the_summary(self):
+        # A has a route only. B has ARP only. A mix could invent a good path.
         for at, count in (("leaf-02.json", 1), ("summary.json", 1), ("summary.json", 10)):
             with self.subTest(at=at, count=count), Fabric() as fabric:
                 second = fabric.tables_dir.with_suffix(".next")
@@ -190,7 +198,7 @@ builtins.open = opening
                 source["routes"]["red"] = source["routes"]["red"][:2]
                 src.write_text(json.dumps(source))
                 p = subprocess.run([sys.executable, "-", "10.1.1.10", "10.1.2.10", "red", "red"],
-                                   input=hook + heredoc("trace_path_ip"), capture_output=True, text=True,
+                                   input=SWAP_HOOK + heredoc("trace_path_ip"), capture_output=True, text=True,
                                    env=dict(fabric.env, SWAP_AT=at, SWAPS=str(count)), check=True)
                 result = json.loads(p.stdout)
                 self.assertNotIn("path", result)
@@ -200,6 +208,51 @@ builtins.open = opening
                 else:
                     self.assertIn("snapshot_changed", warning_codes(result))
                     self.assertFalse(result["data_quality"]["complete"])
+
+    def test_cache_readers_restart_when_publication_moves_an_endpoint(self):
+        target = "10.1.2.10"
+        for fn, args in [("search_cached_tables", ["arp", target]),
+                         ("search_cached_routes", [target]),
+                         ("find_ip_vrf", [target]), ("get_vrfs", []),
+                         ("trace_path", [target, "red", "leaf-01"])]:
+            with self.subTest(fn=fn), Fabric() as f:
+                # The endpoint and its entire subnet move between two device reads.
+                old = f.read("leaf-01")
+                old["arp"].append(f.read("leaf-02")["arp"][0])
+                old["routes"]["red"].append(f.read("leaf-02")["routes"]["red"][0])
+                old["routes"]["departed"] = [old["routes"]["red"][-1]]
+                shutil.copytree(f.tables_dir, f.tables_dir.with_suffix(".next"))
+                f.write("leaf-01", old)
+                f.write("leaf-02", dict(f.read("leaf-02"), arp=[], routes={}))
+                before = f.run(fn, *args)
+                hook = SWAP_HOOK + "ls = os.listdir\nos.listdir = lambda p: sorted(ls(p))\n"
+                p = subprocess.run([sys.executable, "-", *args], input=hook + heredoc(fn),
+                                   capture_output=True, text=True, check=True,
+                                   env=dict(f.env, SWAP_AT="leaf-02.json", SWAPS="1"))
+                after = f.run(fn, *args)
+                self.assertNotEqual(before, after)
+                self.assertEqual(json.loads(p.stdout), after)
+
+    def test_route_metric_precedes_file_order_for_search_trace_and_egress(self):
+        target = "10.1.2.10"
+        for metric, first in [(10, False), (10, True), (50, True)]:
+            with self.subTest(metric=metric, first=first), Fabric() as f:
+                for device in ("leaf-01", "border-01", "border-02"):
+                    data = f.read(device)
+                    routes = data["routes"]["red"]
+                    prefix = "10.1.2.0/24" if device == "leaf-01" else "0.0.0.0/0"
+                    routes.insert(0 if first else len(routes), {
+                        "type": "blackhole", "prefix": prefix, "metric": str(metric),
+                        "nexthop": "blackhole", "protocol": "static"})
+                    f.write(device, data)
+                found = f.run("search_cached_routes", target)["vrf_routes"]["red"]
+                match = next(row for row in found if row["device"] == "leaf-01")
+                legacy = f.run("trace_path", target, "red", "leaf-01")["path"][0]
+                self.assertEqual(match["nexthop"], legacy["nexthop"])
+                self.assertEqual(match["nexthop"] == "blackhole", metric < 20)
+                self.assertEqual("error" in f.trace("10.1.1.10", target, "red"), metric < 20)
+                self.assertEqual(f.trace("10.1.1.10", "198.51.100.10", "red")["egress_resolved"],
+                                 metric > 20)
 
     def test_negative_host_route_wins_over_forwarding_subnet(self):
         raw = ("===ROUTES===\nVRF:red\n"
@@ -219,6 +272,35 @@ builtins.open = opening
                     self.assertIn("No usable route", result["error"])
                     legacy = fabric.run("trace_path", "10.1.2.10", "red", "leaf-01")
                     self.assertTrue(legacy["path"][0]["is_dead_end"])
+
+    def test_no_live_ecmp_exit_blocks_fallback_with_or_without_group_id(self):
+        prefix = "10.1.2.0/24"
+        with Fabric() as fabric:
+            path = fabric.tables_dir / "leaf-01.json"
+            source = json.loads(path.read_text())
+            for mode in ("inline", "group", "both", "inline-down", "group-down"):
+                for count in (1, 2):
+                    with self.subTest(mode=mode, down=count):
+                        table, inline = ["===NEXTHOPS==="], []
+                        for k in (1, 2):
+                            via = f"via 10.0.0.1{k} dev swp5{k}"
+                            suffix = " linkdown" if k <= count else ""
+                            table.append(f"id {k} {via}" + ("" if mode == "inline-down" else suffix))
+                            if mode != "group":
+                                inline.append(f"  nexthop {via} weight 1" + ("" if mode == "group-down" else suffix))
+                        nhid = "" if mode == "inline" else " nhid 3"
+                        lines = table + ["id 3 group 1/2", "===ROUTES===", "VRF:red",
+                                         prefix + nhid + " proto bgp metric 20"] + inline
+                        rows = scan("\n".join(lines))["routes"]["red"]
+                        source["routes"]["red"] = source["routes"]["red"][:2] + rows
+                        path.write_text(json.dumps(source))
+                        res = fabric.trace("10.1.1.10", "10.1.2.10", "red")
+                        if count == 1:
+                            self.assertEqual(rows[0]["interface"], "swp52")
+                            self.assertEqual(res["path"][1]["nexthop"], "10.0.0.12")
+                        else:
+                            self.assertEqual(rows[0]["type"], "unreachable")
+                            self.assertIn("No usable route", res["error"])
 
     def test_remote_evpn_neighbor_cannot_stand_in_for_a_local_endpoint(self):
         raw = RAW.replace("===ARP===", "===ARP===\n10.1.2.10 dev vlan4001_l3 "
@@ -246,6 +328,81 @@ builtins.open = opening
                 self.assertNotIn("path", result)
                 self.assertIn("fabric_endpoint_unresolved", warning_codes(result))
 
+    def test_stretched_vlan_is_not_evidence_for_an_externally_learned_neighbor(self):
+        with Fabric() as fabric:
+            src, dst = (fabric.tables_dir / name for name in ("leaf-01.json", "leaf-02.json"))
+            a, b = json.loads(src.read_text()), json.loads(dst.read_text())
+            # Both switches have the same subnet on the same VLAN.
+            a["routes"]["red"] = a["routes"]["red"][:2] + b["routes"]["red"][:1]
+            a["arp"].append(dict(b["arp"][0], extern_learn=True, state="NOARP"))
+            src.write_text(json.dumps(a))
+            target = "10.1.2.10"
+            self.assertEqual(fabric.trace("10.1.1.10", target, "red")["dest_device"], "leaf-02")
+            self.assertEqual(fabric.trace(target, "10.1.3.10", "red")["source_device"], "leaf-02")
+            legacy = fabric.run("trace_path", target, "red", "leaf-01")
+            self.assertFalse(legacy["path"][0].get("is_destination"))
+            b["arp"].pop(0)
+            dst.write_text(json.dumps(b))
+            self.assertNotIn("path", fabric.trace("10.1.1.10", target, "red"))
+            self.assertNotIn("path", fabric.trace(target, "10.1.3.10", "red"))
+
+    def test_cache_name_strips_only_the_final_json_extension(self):
+        target = "10.1.2.10"
+        for name in ("leaf-02.json01.lab", "leaf-02.site01.lab"):
+            with self.subTest(name=name), Fabric() as f:
+                (f.tables_dir / "leaf-02.json").rename(f.tables_dir / (name + ".json"))
+                lldp = Path(f.env["WEB_ROOT"]) / "lldp_results.ini"
+                lldp.write_text(lldp_text().replace("leaf-02", name))
+                summary = f.read("summary")
+                summary["devices"] = [dict(hostname=name if h == "leaf-02" else h, status="current")
+                                      for h in SWITCHES]
+                f.write("summary", summary)
+                arp = f.run("search_cached_tables", "arp", target)
+                self.assertEqual(arp["entries"][0]["device"], name)
+                self.assertTrue(arp["complete"])
+                routes = f.run("search_cached_routes", target)
+                self.assertIn(name, [row["device"] for row in routes["vrf_routes"]["red"]])
+                self.assertTrue(routes["complete"])
+                self.assertEqual(f.trace("10.1.1.10", target, "red")["dest_device"], name)
+                self.assertTrue(f.run("trace_path", target, "red", name)["path"][0]["is_destination"])
+
+    def test_incomplete_files_do_not_turn_internal_destinations_into_external_ones(self):
+        with Fabric() as f:
+            summary = f.read("summary")
+            summary["devices"] = [dict(hostname=h, status="current") for h in SWITCHES]
+            f.write("summary", summary)
+            path = f.tables_dir / "leaf-02.json"
+            for content in (None, "{", "{}", '{"arp": [], "routes": []}'):
+                with self.subTest(content=content):
+                    if content is None:
+                        path.unlink()
+                    else:
+                        path.write_text(content)
+                    result = f.trace("10.1.1.10", "10.1.2.10", "red")
+                    self.assertIn("cache_coverage_mismatch", warning_codes(result))
+                    self.assertFalse(result["data_quality"]["complete"])
+                    self.assertEqual(result["data_quality"]["status_counts"]["unavailable"], 1)
+                    self.assertFalse(result["egress_resolved"])
+                    self.assertNotIn("path", result)
+
+    def test_current_attachment_beats_stale_stretched_vlan_entry(self):
+        with Fabric() as f:
+            old, new = f.read("leaf-01"), f.read("leaf-02")
+            old["arp"].append(new["arp"][0])
+            old["routes"]["red"].append(new["routes"]["red"][0])
+            old["_collection"]["status"] = "stale"
+            f.write("leaf-01", old)
+            summary = f.read("summary")
+            summary["complete"] = False
+            summary["status_counts"].update(current=len(SWITCHES)-1, stale=1)
+            f.write("summary", summary)
+            for src, dst, key in [("10.1.3.10", "10.1.2.10", "dest_device"),
+                                  ("10.1.2.10", "10.1.3.10", "source_device")]:
+                result = f.trace(src, dst, "red", "red")
+                self.assertEqual(result[key], "leaf-02")
+                self.assertIn("stale_endpoint_conflict", warning_codes(result))
+                self.assertIn("partial_snapshot", warning_codes(result))
+
     def test_mlag_border_pair_is_the_exit_and_the_path_climbs_to_it(self):
         with Fabric() as fabric:
             result = fabric.trace("10.1.1.10", "8.8.8.8", "red")
@@ -259,6 +416,59 @@ builtins.open = opening
         ])
         labels = [hop["device"] for hop in result["path"] if hop.get("role") == "ecmp"]
         self.assertEqual(labels, ["Spine (2 devices)", "Core (2 devices)"])
+
+    def test_border_reject_route_wins_over_the_default(self):
+        with Fabric() as fabric:
+            target = "198.51.100.10"
+            for i, kind in enumerate(("blackhole", "prohibit"), start=1):
+                file = fabric.tables_dir / f"border-0{i}.json"
+                data = json.loads(file.read_text())
+                data["routes"]["red"].extend(scan(
+                    f"===ROUTES===\nVRF:red\n{kind} {target} proto static metric 10\n"
+                )["routes"]["red"])
+                file.write_text(json.dumps(data))
+                r = fabric.trace("10.1.1.10", target, "red")
+                self.assertIn("border_route_rejected", warning_codes(r))
+                if i == 1:
+                    self.assertEqual(hop_devices(r)[4], "border-02")
+                else:
+                    self.assertFalse(r["egress_resolved"])
+                    self.assertNotIn("path", r)
+            unaffected = fabric.trace("10.1.1.10", "198.51.100.11", "red")
+            self.assertEqual(hop_devices(unaffected)[4], ["border-01", "border-02"])
+
+    def test_explicit_egress_does_not_fall_back_to_another_border(self):
+        target = "198.51.100.10"
+        with Fabric() as f:
+            src = f.read("leaf-01")
+            src["routes"]["red"].append(dict(prefix=target + "/32", nexthop="10.0.0.32",
+                                              interface="vlan4001_l3", protocol="bgp"))
+            f.write("leaf-01", src)
+            result = f.trace("10.1.1.10", target, "red")
+            self.assertTrue(result["egress_resolved"])
+            self.assertEqual(hop_devices(result)[4], "border-02")
+            src["routes"]["red"][-1]["nexthop"] = "10.0.0.31"
+            f.write("leaf-01", src)
+            links = [e for e in LINKS if not (e[0] == "border-01" and e[2].startswith("sspine-"))]
+            (Path(f.env["WEB_ROOT"]) / "lldp_results.ini").write_text(lldp_text(links))
+            result = f.trace("10.1.1.10", target, "red")
+            self.assertFalse(result["egress_resolved"])
+            self.assertNotIn("border-02", str(hop_devices(result)))
+            self.assertTrue(warning_codes(result))
+
+    def test_active_direct_link_wins_over_parallel_spines(self):
+        with Fabric() as f:
+            src = f.read("leaf-01")
+            src["routes"]["red"].append(dict(prefix="10.1.2.10/32", nexthop="10.0.0.2",
+                                              interface="swp49", protocol="bgp"))
+            f.write("leaf-01", src)
+            cable = ("leaf-01", "swp49", "leaf-02", "swp50")
+            lldp = Path(f.env["WEB_ROOT"]) / "lldp_results.ini"
+            for links in (LINKS + [cable], [cable], []):
+                lldp.write_text(lldp_text(links))
+                result = f.trace("10.1.1.10", "10.1.2.10", "red")
+                self.assertEqual(hop_devices(result), ["10.1.1.10", "leaf-01", "leaf-02", "10.1.2.10"])
+                self.assertEqual("topology_path_incomplete" in warning_codes(result), not links)
 
     def test_mlag_peer_is_not_a_transit_layer(self):
         with Fabric() as fabric:
@@ -300,6 +510,24 @@ builtins.open = opening
             self.assertFalse(direct["egress_resolved"])
             self.assertIn("topology_path_incomplete", warning_codes(direct))
             self.assertEqual(hop_devices(direct)[2], "border-02")
+
+    def test_hostname_trace_prefers_exact_loopback_over_an_overlapping_tenant_subnet(self):
+        target = "10.1.2.10"
+        with Fabric() as f:
+            src = f.read("leaf-01")
+            src["routes"]["red"].append(dict(prefix=target + "/32", nexthop="10.0.0.2",
+                                              interface="vlan4001_l3", protocol="bgp"))
+            f.write("leaf-01", src)
+            overlap = f.read("leaf-03")
+            overlap["routes"]["red"].append(dict(prefix="10.0.0.0/24", protocol="kernel"))
+            f.write("leaf-03", overlap)
+            result = f.run("trace_path", target, "red", "leaf-01")
+            self.assertEqual(hop_devices(result), ["leaf-01", "leaf-02"])
+            self.assertTrue(result["path"][-1]["is_destination"])
+            self.assertEqual(f.trace("10.1.1.10", target, "red")["dest_device"], "leaf-02")
+            overlap["loopbacks"].append("10.0.0.2")
+            f.write("leaf-03", overlap)
+            self.assertEqual(hop_devices(f.run("trace_path", target, "red", "leaf-01")), ["leaf-01"])
 
     def test_loopback_resolves_to_its_owner_not_to_an_evpn_neighbor_entry(self):
         with Fabric() as fabric:

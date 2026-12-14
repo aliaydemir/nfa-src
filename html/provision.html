@@ -1261,12 +1261,13 @@
             </div>
             <div style="display: flex; gap: 8px;">
                 <button class="btn btn-secondary btn-sm" onclick="loadSerialMapping()">Reload</button>
-                <button class="btn btn-primary btn-sm" onclick="saveSerialMapping()">
+                <button id="serialSave" class="btn btn-primary btn-sm" disabled onclick="saveSerialMapping()">
                     <svg viewBox="0 0 24 24" style="width:14px;height:14px;"><path d="M17 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm3-10H5V5h10v4z"/></svg>
                     Save
                 </button>
             </div>
         </div>
+        <fieldset id="serialEditor" disabled style="border:0; padding:0; margin:0; min-width:0;">
         <div id="serialMappingTable" style="max-height: 300px; overflow-y: auto;">
             <table class="data-table" style="width: 100%; table-layout: fixed;">
                 <thead><tr>
@@ -1298,6 +1299,7 @@
                 <button class="btn btn-secondary btn-sm" onclick="toggleBulkSerialMapping()">Cancel</button>
             </div>
         </div>
+        </fieldset>
     </div>
 
     <!-- Generated Configs Section -->
@@ -1511,7 +1513,9 @@
     <div class="modal" style="min-width: 800px; max-width: 90vw;">
         <h3>Bulk Import Inventory</h3>
         <div class="section-desc" style="margin-bottom: 10px;">
-            Paste one entry per line. Column order: <strong>Hostname  MAC  IP  Serial  Role</strong>. Use <code style="color:#76b900;">-</code> for unknown fields. DHCP is auto-enabled for entries with a MAC address; static IP devices (no MAC) get DHCP disabled.
+            Paste one entry per line in this order <strong>Hostname  MAC  IP  Serial  Role  DHCP</strong>.
+            Use <code style="color:#76b900;">-</code> for unknown fields. The optional DHCP column accepts true or false.
+            If omitted, existing devices keep their setting. New IPv4 devices with a MAC use DHCP. IPv6 always uses static addressing.
         </div>
         <div style="margin-bottom: 10px; padding: 10px; background: #1e1e1e; border-radius: 4px; font-size: 12px; color: #888; font-family: 'Cascadia Code','Consolas',monospace; white-space: pre; overflow-x: auto; line-height: 1.8;">
 <span style="color:#76b900;">Hostname  MAC                IP               Serial       Role</span>
@@ -2667,6 +2671,10 @@ async function loadDiscoverySettings() {
 
 // ===================== DOWNLOAD CSV =====================
 async function rebuildDevicesYaml() {
+    if (bindingsModified) {
+        showToast('Save or discard the current Inventory changes before rebuilding devices.yaml.', 'error');
+        return;
+    }
     if (!inventoryLoaded) {
         showToast('Inventory has not loaded yet; reload before rebuilding.', 'error');
         return;
@@ -2686,6 +2694,10 @@ async function rebuildDevicesYaml() {
     msg += `<br><span style="color:#888;font-size:12px;">Grouped by role, sorted by IP within each group.</span>`;
 
     showConfirmModal('Rebuild devices.yaml', msg, async () => {
+        if (bindingsModified) {
+            showToast('Inventory changed. Save or discard changes before rebuilding devices.yaml.', 'error');
+            return;
+        }
         const data = await apiCall('rebuild-devices-yaml', {
             bindings: allBindings,
             revision: inventoryRevision
@@ -2704,12 +2716,13 @@ function downloadBindingsCSV() {
         showToast('No bindings to download', 'error');
         return;
     }
-    // Format: hostname  MAC  IP (same as Bulk Import expects)
+    const csvField = value => /[",]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value;
     const lines = allBindings
         .filter(b => b.hostname && b.ip)
         .sort((a, b) => NFAIP.compare(a.ip, b.ip))
-        .map(b => `${b.hostname},${b.mac || '-'},${b.ip},${b.serial || ''},${b.role || ''}`);
-    const header = 'Hostname,MAC,IP,Serial,Role';
+        .map(b => [b.hostname, b.mac || '-', b.ip, csvField(b.serial || ''), b.role || '',
+                   !NFAIP.isIPv6(b.ip) && b.dhcp !== false].join(','));
+    const header = 'Hostname,MAC,IP,Serial,Role,DHCP';
     const content = header + '\n' + lines.join('\n') + '\n';
     const blob = new Blob([content], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
@@ -2748,7 +2761,7 @@ function parseBulkText(text) {
 
     lines.forEach((line, idx) => {
         // Skip CSV header row
-        if (idx === 0 && /^hostname/i.test(line.trim())) return;
+        if (idx === 0 && /^hostname[,\s]+mac[,\s]+ip(?:[,\s]|$)/i.test(line.trim())) return;
         // Delimited formats must preserve empty columns so our own CSV export
         // round-trips correctly. Compact whitespace input keeps its legacy
         // two-column hostname + MAC/IP behaviour.
@@ -2756,7 +2769,22 @@ function parseBulkText(text) {
         const trimmedLine = rawLine.trim();
         let parts;
         if (rawLine.includes(',')) {
-            parts = rawLine.split(',').map(part => part.trim());
+            // A serial can contain commas or quotes. Never let it shift the
+            // remaining fields into the DHCP column.
+            parts = [];
+            const field = /(?:\s*"((?:[^"]|"")*)"\s*|([^",]*))(?:,|$)/y;
+            let pos = 0;
+            for (;;) {
+                field.lastIndex = pos;
+                const match = field.exec(rawLine);
+                if (!match) {
+                    errors.push(`Line ${idx + 1}: invalid CSV quoting`);
+                    return;
+                }
+                parts.push((match[1] === undefined ? match[2] : match[1].replace(/""/g, '"')).trim());
+                if (!match[0].endsWith(',')) break;
+                pos = field.lastIndex;
+            }
         } else if (rawLine.includes('\t')) {
             parts = rawLine.split('\t').map(part => part.trim());
         } else {
@@ -2764,14 +2792,20 @@ function parseBulkText(text) {
         }
         if (parts.length < 1) return;
 
-        // Fixed column order: Hostname  MAC  IP  Serial  Role
+        // Fixed column order: Hostname  MAC  IP  Serial  Role  [DHCP]
         // Use "-" for empty fields. Short lines OK (missing = empty).
         let hostname = parts[0];
+        const dhcpText = clean(parts[5]).toLowerCase();
+        if (parts.length > 6 || (dhcpText && !['true', 'false'].includes(dhcpText))) {
+            errors.push(`Line ${idx + 1}: expected true or false in the optional DHCP column`);
+            return;
+        }
         const provided = {
             mac: parts.length > 1,
             ip: parts.length > 2,
             serial: parts.length > 3,
             role: parts.length > 4,
+            dhcp: !!dhcpText,
         };
         let mac = clean(parts[1]) || '';
         let ip = clean(parts[2]) || '';
@@ -2805,7 +2839,7 @@ function parseBulkText(text) {
         if (!mac) mac = '-';
 
         // IPv6 management entries never create DHCP reservations.
-        const dhcp = !NFAIP.isIPv6(ip) && !!(mac && mac !== '-');
+        const dhcp = !NFAIP.isIPv6(ip) && (provided.dhcp ? dhcpText === 'true' : mac !== '-');
 
         entries.push({ hostname, mac, ip, serial, role: role.toLowerCase(), commented: false, dhcp, _provided: provided });
     });
@@ -2854,8 +2888,8 @@ function applyBulkImport() {
                 ip: provided.ip ? entry.ip : old.ip,
                 serial: provided.serial ? entry.serial : (old.serial || ''),
                 role: provided.role ? entry.role : (old.role || ''),
-                dhcp: NFAIP.isIPv6(provided.ip ? entry.ip : old.ip) ? false : (provided.mac ? entry.dhcp : old.dhcp),
-                commented: false,
+                dhcp: NFAIP.isIPv6(provided.ip ? entry.ip : old.ip) ? false : (provided.dhcp ? entry.dhcp : old.dhcp),
+                commented: old.commented === true,
             };
             updated++;
         } else {
@@ -3459,7 +3493,7 @@ function saveBinding() {
 
     const hostKey = value => value.toLowerCase().replace(/\.+$/, '');
     if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,252}$/.test(hostname) ||
-        hostname.includes('..') || ['created', 'device-name'].includes(hostKey(hostname))) {
+        hostname.includes('..') || ['created', 'device-name', 'summary'].includes(hostKey(hostname))) {
         showToast('Invalid or reserved inventory hostname', 'error');
         return;
     }
@@ -3480,7 +3514,12 @@ function saveBinding() {
         // Edit existing
         const idx = allBindings.findIndex(x => x.hostname === origHostname);
         if (idx >= 0) {
-            allBindings[idx] = { ...allBindings[idx], hostname, mac, ip, serial, role, commented: false };
+            const old = allBindings[idx];
+            const changed = { ...old, hostname, mac, ip, serial, role, commented: false };
+            // Keep the original name through multiple edits, including an IP
+            // move. The CGI consumes this hint only for a saved inventory row.
+            if (hostname !== origHostname) changed.renamed_from = old.renamed_from || origHostname;
+            allBindings[idx] = changed;
             if (address.version === 6) allBindings[idx].dhcp = false;
         }
     } else {
@@ -3507,8 +3546,9 @@ function deleteBinding(hostname) {
     showConfirmModal('Delete Binding',
         `Delete binding for <strong>${escHtml(hostname)}</strong>?<br><br><span style="color:#ff9800;font-size:12px;">This will also remove the device from devices.yaml (inventory).</span>`,
         () => {
+            const original = allBindings.find(x => x.hostname === hostname)?.renamed_from;
             allBindings = allBindings.filter(x => x.hostname !== hostname);
-            pendingRemovals.push(hostname);
+            pendingRemovals.push(original || hostname);
             bindingsModified = true;
             document.getElementById('btnSaveBindings').style.display = ''; document.getElementById('btnDiscardBindings').style.display = '';
             renderBindings();
@@ -3522,23 +3562,40 @@ async function saveBindings() {
         return;
     }
     const btn = document.getElementById('btnSaveBindings');
+    if (btn.disabled) return;
     btn.disabled = true;
     btn.textContent = 'Saving...';
 
+    const sentRows = allBindings.map(binding => ({ ...binding }));
+    const sentRemovals = [...pendingRemovals];
     const data = await apiCall('save-bindings', {
-        bindings: allBindings,
+        bindings: sentRows,
         sync_devices: true,
-        remove_devices: pendingRemovals,
+        remove_devices: sentRemovals,
         restart_dhcp: false,
         revision: inventoryRevision
     });
     if (data.success) {
         inventoryRevision = data.revision || inventoryRevision;
-        bindingsModified = false;
-        pendingRemovals = [];
-        btn.style.display = 'none';
-        document.getElementById('btnDiscardBindings').style.display = 'none';
-        showToast(data.message || 'Saved', 'success');
+        // Acknowledge only the snapshot we posted. Renames and deletions
+        // made in the meantime must reference the newly saved hostnames.
+        const savedNames = new Map(sentRows.filter(row => row.renamed_from)
+            .map(row => [row.renamed_from, row.hostname]));
+        allBindings.forEach(row => {
+            if (!savedNames.has(row.renamed_from)) return;
+            row.renamed_from = savedNames.get(row.renamed_from);
+            if (row.renamed_from === row.hostname) delete row.renamed_from;
+        });
+        if (sentRemovals.every((name, i) => pendingRemovals[i] === name)) {
+            pendingRemovals.splice(0, sentRemovals.length);
+        }
+        pendingRemovals = pendingRemovals.map(name => savedNames.get(name) || name);
+        const savedRows = sentRows.map(({ renamed_from, ...row }) => row);
+        bindingsModified = pendingRemovals.length > 0 || JSON.stringify(savedRows) !== JSON.stringify(allBindings);
+        btn.style.display = bindingsModified ? '' : 'none';
+        document.getElementById('btnDiscardBindings').style.display = btn.style.display;
+        if (bindingsModified) showToast('Saved. Later changes are still unsaved.', 'info');
+        else showToast(data.message || 'Saved', 'success');
         loadKnownRoles();
         // Ask if user wants to restart DHCP
         if (data.dhcp_changed !== false) showConfirmModal('Restart DHCP?',
@@ -4194,13 +4251,42 @@ let ztpImagesUnserved = new Set();
 
 // ---- Serial Mapping ----
 
-async function loadSerialMapping() {
-    const data = await apiCall('get-serial-mapping');
-    if (data.success) {
-        serialMappings = data.mappings || [];
-        renderSerialMapping();
-        renderGeneratedConfigsBadges();
+let serialRevision = null;
+let serialRequest = 0;
+let serialSaving = false;
+
+function setSerialControls(enabled, message = '') {
+    document.getElementById('serialSave').disabled = !enabled;
+    document.getElementById('serialEditor').disabled = !enabled;
+    const status = document.getElementById('serialMappingStatus');
+    status.textContent = message;
+    status.style.color = enabled ? '#888' : '#ff9800';
+}
+
+function beginSerialLoad() {
+    if (serialSaving) return null;
+    serialRevision = null;
+    setSerialControls(false, 'Loading mappings…');
+    return ++serialRequest;
+}
+
+function applySerialLoad(request, data) {
+    if (request !== serialRequest) return;
+    if (!data?.success || !Array.isArray(data.mappings) || !data.revision) {
+        setSerialControls(false, 'Unable to load mappings. Click Reload to retry.');
+        return;
     }
+    serialRevision = data.revision;
+    serialMappings = data.mappings;
+    setSerialControls(true);
+    renderSerialMapping();
+}
+
+async function loadSerialMapping() {
+    const request = beginSerialLoad();
+    if (request === null) return;
+    applySerialLoad(request, await apiCall('get-serial-mapping'));
+    renderGeneratedConfigsBadges();
 }
 
 function renderSerialMapping() {
@@ -4230,15 +4316,29 @@ function addSerialMappingRow() {
 }
 
 async function saveSerialMapping() {
-    const valid = serialMappings.filter(m => m.serial.trim() && m.hostname.trim());
-    const data = await apiCall('save-serial-mapping', { mappings: valid });
-    if (data.success) {
-        showToast(data.message, 'success');
-        serialMappings = valid;
-        renderSerialMapping();
-        document.getElementById('serialMappingStatus').textContent = '';
-    } else {
-        showToast('Save failed: ' + (data.error || 'Unknown error'), 'error');
+    if (serialSaving || serialRevision === null) return;
+    const incomplete = serialMappings.findIndex(m => !m.serial.trim() || !m.hostname.trim());
+    if (incomplete >= 0) {
+        showToast('Complete or remove serial mapping row ' + (incomplete + 1) + ' before saving.', 'error');
+        return;
+    }
+    serialSaving = true;
+    setSerialControls(false, 'Saving mappings…');
+    try {
+        const data = await apiCall('save-serial-mapping', { mappings: serialMappings, revision: serialRevision });
+        if (data.success) {
+            serialMappings = data.mappings;
+            serialRevision = data.revision || null;
+            renderSerialMapping();
+            renderGeneratedConfigsBadges();
+            showToast(data.message, 'success');
+        } else {
+            if (data.error_code === 'revision_conflict') serialRevision = null;
+            showToast('Save failed: ' + (data.error || 'Unknown error'), 'error');
+        }
+    } finally {
+        serialSaving = false;
+        setSerialControls(!!serialRevision, serialRevision ? '' : 'Reload and review the current mappings.');
     }
 }
 
@@ -4482,7 +4582,9 @@ async function loadZTPScript() {
 
     // Single API call loads everything for ZTP tab
     const configRequest = ++configRequestId;
+    const mappingRequest = beginSerialLoad();
     const data = await apiCall('load-ztp-tab');
+    applySerialLoad(mappingRequest, data.success ? data.serial_mapping : null);
     if (!data.success) {
         editor.value = '# Error loading ZTP data';
         return;
@@ -4511,9 +4613,6 @@ async function loadZTPScript() {
         generatedConfigs = data.generated_configs.configs || [];
         renderDiscovered();
         if (allBindings.length) renderBindings();
-    }
-    if (data.serial_mapping && data.serial_mapping.success) {
-        serialMappings = data.serial_mapping.mappings || [];
     }
     renderGeneratedConfigsBadges();
     renderSerialMapping();
@@ -5746,7 +5845,7 @@ function renderBCDeviceList() {
         if (filtered.length === 0) continue;
         totalCount += filtered.length;
 
-        const groupId = role.replace(/[^a-zA-Z0-9]/g, '_');
+        const groupId = role.replace(/[^a-zA-Z0-9]/g, c => '_' + c.charCodeAt(0).toString(16) + '_');
         html += `
             <div style="margin-bottom: 2px;">
                 <div style="display:flex; align-items:center; gap:8px; padding:6px 10px; background:#2d2d2d; cursor:pointer; user-select:none;" onclick="bcToggleGroup('${groupId}')">
@@ -5796,7 +5895,7 @@ function bcUpdateCounts() {
 
     // Update group checkboxes
     for (const role of Object.keys(bcDeviceGroups)) {
-        const groupId = role.replace(/[^a-zA-Z0-9]/g, '_');
+        const groupId = role.replace(/[^a-zA-Z0-9]/g, c => '_' + c.charCodeAt(0).toString(16) + '_');
         const groupCbs = document.querySelectorAll(`.bc-dev-cb[data-group="${groupId}"]:not(:disabled)`);
         const groupChecked = document.querySelectorAll(`.bc-dev-cb[data-group="${groupId}"]:checked:not(:disabled)`);
         const gcb = document.getElementById('bcg-' + groupId);
@@ -5869,6 +5968,7 @@ async function deployBaseConfig() {
     // Start detached deploy worker so large fleets never hit the 180s CGI timeout.
     const started = await apiCall('base-deploy-start', {
         devices: selectedDevices,
+        files: BASE_CONFIG_FILES.map(file => file.name),
         disable_ztp: disableZTP
     });
 

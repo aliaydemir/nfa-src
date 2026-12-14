@@ -158,7 +158,7 @@
         .comparison h3 { font-size: 15px; color: #76b900; margin: 0 0 6px; }
         .comparison ol { margin: 12px 0; padding-left: 32px; }
         .comparison li { padding: 6px 0; border-top: 1px solid #444; }
-        .comparison .warning { color: #ffa726; margin-top: 6px; }
+        .comparison .warning, #srcVrfWarning { color: #ffa726; margin-top: 6px; }
         .trace-note { color: #aaa; font-size: 13px; margin: 8px 0 16px; line-height: 1.5; }
 
         .arrow-icon {
@@ -557,6 +557,7 @@
             <button type="button" class="btn-clear" id="compareBtn" onclick="tracePath(true)">Compare both directions</button>
             <button type="button" class="btn-clear" onclick="clearResults()">Clear</button>
         </div>
+        <div id="srcVrfWarning" hidden role="status"></div>
     </div>
     
     <div class="results-section" role="region" aria-labelledby="resultsTitle">
@@ -584,6 +585,7 @@
         let srcDetectTimeout = null;
         let srcVrfRequestController = null;
         let srcVrfRequestId = 0;
+        let explicitSrcVrfIp = null;
         let dstDetectTimeout = null;
         let dstVrfRequestController = null;
         let dstVrfRequestId = 0;
@@ -680,6 +682,14 @@
             setVrfOptions(dstSelect, vrfList, selected, true);
         }
 
+        function warnUnverifiedSource(vrf = '') {
+            const notice = document.getElementById('srcVrfWarning');
+            notice.hidden = !vrf;
+            notice.textContent = vrf
+                ? `Source VRF "${vrf}" could not be verified. Check your selection before tracing or comparing.`
+                : '';
+        }
+
         function cancelSrcVrfDetection() {
             if (srcDetectTimeout !== null) {
                 clearTimeout(srcDetectTimeout);
@@ -728,6 +738,8 @@
             srcIp.value = oldDestinationIp;
             dstIp.value = oldSourceIp;
             explicitDstVrfIp = oldSourceVrf ? oldSourceIp.trim() : null;
+            explicitSrcVrfIp = oldDestinationVrf ? oldDestinationIp.trim() : null;
+            warnUnverifiedSource();
 
             setVrfOptions(srcVrf, oldDestinationVrf ? [oldDestinationVrf] : [], oldDestinationVrf, true);
             syncDstVrf({ preferredVrf: oldSourceVrf, preservePrevious: false });
@@ -823,6 +835,7 @@
 
             const ip = document.getElementById('sourceIp').value.trim();
             const sel = document.getElementById('srcVrfSelect');
+            preservePreferred = preservePreferred || explicitSrcVrfIp === ip;
             sel.setAttribute('aria-busy', 'false');
             const selectionAtStart = sel.value;
             const requestedSelection = preferredVrf === undefined
@@ -858,6 +871,8 @@
                     document.getElementById('sourceIp').value.trim() !== ip) return;
 
                 const vrfs = normalizeVrfList(data.vrfs);
+                warnUnverifiedSource(preservePreferred && !vrfs.includes(requestedSelection)
+                    ? requestedSelection : '');
                 if (preservePreferred && requestedSelection && !vrfs.includes(requestedSelection)) {
                     vrfs.unshift(requestedSelection);
                 }
@@ -876,6 +891,7 @@
                 if (requestId !== srcVrfRequestId || (controller.signal.aborted && !didTimeout)) return;
                 if (didTimeout) console.error('Source VRF lookup timed out');
                 const fallback = preservePreferred ? requestedSelection : '';
+                warnUnverifiedSource(fallback);
                 setVrfOptions(sel, fallback ? [fallback] : [], fallback, true);
                 syncDstVrf();
             } finally {
@@ -949,6 +965,9 @@
 
         // Debounced auto-detect for source IP
         document.getElementById('sourceIp').addEventListener('input', function() {
+            if (explicitSrcVrfIp === this.value.trim()) return;
+            explicitSrcVrfIp = null;
+            warnUnverifiedSource();
             cancelActiveTraceForChangedInput();
             cancelSrcVrfDetection();
             // Never carry a detected VRF from the previous source address.
@@ -967,6 +986,9 @@
         document.getElementById('srcVrfSelect').addEventListener('change', function() {
             cancelActiveTraceForChangedInput();
             cancelSrcVrfDetection();
+            explicitSrcVrfIp = document.getElementById('srcVrfSelect').value
+                ? document.getElementById('sourceIp').value.trim() : null;
+            warnUnverifiedSource();
             syncDstVrf();
         });
         // Destination VRF changed manually → a pending detection must not
@@ -996,6 +1018,7 @@
             document.getElementById('sourceIp').value = src;
             document.getElementById('destinationIp').value = dst;
             explicitDstVrfIp = (dstVrf || srcVrf) ? dst : null;
+            explicitSrcVrfIp = srcVrf ? src : null;
             setVrfOptions(document.getElementById('srcVrfSelect'), allKnownVrfs, srcVrf, true);
             syncDstVrf({ preferredVrf: dstVrf || srcVrf, preservePrevious: false });
             setResultsInfo('From Topology 3D · Review the addresses and VRFs before tracing.');
@@ -1015,7 +1038,10 @@
 
             if (sourceIp) document.getElementById('sourceIp').value = sourceIp;
             if (destIp) document.getElementById('destinationIp').value = destIp;
-            if (vrf) setVrfOptions(document.getElementById('srcVrfSelect'), [vrf], vrf, true);
+            if (vrf) {
+                explicitSrcVrfIp = sourceIp;
+                setVrfOptions(document.getElementById('srcVrfSelect'), [vrf], vrf, true);
+            }
             if (dstVrf) {
                 explicitDstVrfIp = destIp;
                 syncDstVrf({ preferredVrf: dstVrf, preservePrevious: false });
@@ -1203,6 +1229,7 @@
             // The disabled button does not prevent keyboard handlers from calling this function.
             if (traceController || btn.disabled) return;
             // Freeze the VRF selection used by this request.
+            if (srcVrfRequestController && explicitSrcVrfIp === sourceIp) warnUnverifiedSource(srcVrf);
             cancelSrcVrfDetection();
             cancelDstVrfDetection();
             

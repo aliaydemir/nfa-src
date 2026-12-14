@@ -531,6 +531,22 @@ class EvidenceLimitTests(FabricFixture):
         report.write_text(header + "a" * 32 + "\n")
         self.assertEqual(self.analyze().summary()["confirmed_mac_total"], 1)
 
+    def test_confirmed_attachment_beats_ambiguous_second_port_in_both_fdb_orders(self):
+        self.switch("leaf-b", fdb(mac(7), "swp9"))
+        for field in ("ambiguous_neighbors", "incomplete_neighbors"):
+            for ports in (("swp7", "swp49"), ("swp49", "swp7")):
+                with self.subTest(field=field, ports=ports):
+                    self.switch("leaf-a", *(fdb(mac(7), p) for p in ports))
+                    path = self.lldp({"leaf-a": {"swp7": link("gpu-1", "eth1")},
+                                      "leaf-b": {"swp9": link("gpu-2", "eth1")}})
+                    data = json.loads(path.read_text())
+                    data[field] = {"leaf-a": {"swp49": [link("spine", "swp1")]}}
+                    path.write_text(json.dumps(data))
+                    obj = self.analyze()
+                    self.assertEqual(obj._fdb_port_role("leaf-a", "swp49", VLAN), "unknown")
+                    self.assertEqual(obj._fdb_attachments(VLAN, mac(7))["leaf-a"], ("swp7", "edge"))
+                    self.assertEqual(obj.summary()["confirmed_mac_total"], 1)
+
     def test_other_covered_port_cannot_confirm_ambiguous_or_incomplete_neighbor(self):
         self.switch("leaf-a", fdb(mac(7), "swp7"))
         self.switch("leaf-b", fdb(mac(7), "swp7"))

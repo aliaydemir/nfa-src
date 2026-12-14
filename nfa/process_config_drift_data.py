@@ -37,6 +37,7 @@ import tempfile
 import time
 
 import analysis_events
+from analysis_state import load_state
 import export_artifacts
 
 try:
@@ -121,17 +122,6 @@ def load_managed_devices(script_dir):
     return [hostname for _addr, _user, hostname, _role in get_all_devices(config)]
 
 
-def _load_json(path, default):
-    try:
-        with open(path, encoding="utf-8") as handle:
-            payload = json.load(handle)
-        if not isinstance(payload, dict):
-            return dict(default)
-        return payload
-    except (OSError, ValueError):
-        return dict(default)
-
-
 def _read_config_text(path):
     with open(path, "r", encoding="utf-8", errors="replace") as handle:
         return handle.read()
@@ -176,13 +166,8 @@ class ConfigDriftAnalyzer:
         self.now = int(now if now is not None else time.time())
         script_dir = os.path.dirname(os.path.abspath(__file__))
         self.managed_devices = load_managed_devices(script_dir)
-        self.state = _load_json(self.state_path, {"version": 1, "hosts": {}})
-        if not isinstance(self.state.get("hosts"), dict):
-            self.state["hosts"] = {}
-        history = _load_json(self.history_path, {"version": 1, "events": []})
-        events = history.get("events")
-        self.events = [event for event in events if isinstance(event, dict)] \
-            if isinstance(events, list) else []
+        self.state = load_state(self.state_path, "hosts", dict)
+        self.events = load_state(self.history_path, "events")["events"]
         self.new_events = 0
         self.baselines_created = 0
         self.devices_missing = []
@@ -302,7 +287,7 @@ class ConfigDriftAnalyzer:
             with open(self._baseline_path(host), "r", encoding="utf-8",
                       errors="replace") as handle:
                 return handle.read()
-        except OSError:
+        except FileNotFoundError:
             return ""
 
     def _write_baseline(self, host, content):

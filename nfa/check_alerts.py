@@ -1372,7 +1372,11 @@ class NFAAlerts:
             # Only the ports behind the same state changed (or, under
             # CRITICAL, the other condition appeared, changed or went
             # away): keep the record current without a new alert.
-            if state != previous_state:
+            # A healthy period separates incidents even when the new
+            # degradation is on different ports. Let should_send_alert
+            # handle that transition and any pending delivery retries.
+            if (state != previous_state and not self._alert_marker_file(
+                    device, alert_type, "rearmed").is_file()):
                 return self.record_state_without_delivery(
                     device, alert_type, state
                 )
@@ -1408,12 +1412,22 @@ class NFAAlerts:
         """Evaluate BER and Optical domains in individual-alert mode."""
         if not self.config.get('alert_types', {}).get('network_alerts', True):
             return True
-        results = [
-            self._notify_processed_health(
-                device, "ber_health", "BER", self.get_device_ber_status(device),
+        ber = self.get_device_ber_status(device)
+        scope = getattr(self, "_ber_scope", {}).get(device)
+        if scope and self._slack_enabled():
+            # The public BER state is a bare grade. Track the ports separately,
+            # including new faults of the same grade while an alert is open.
+            self._atomic_write_state(
+                self._alert_marker_file(device, "ber_health", "ports"),
+                json.dumps(scope, sort_keys=True))
+        if (device in getattr(self, "_ber_retired", ()) and
+                ber in ("ok", "good", "excellent")):
+            results = [self.record_state_without_delivery(device, "ber_health", "OK")]
+        else:
+            results = [self._notify_processed_health(
+                device, "ber_health", "BER", ber,
                 idle_ports=getattr(self, "_ber_idle_ports", {}).get(device, 0),
-            )
-        ]
+            )]
         run_manifest = getattr(self, "run_manifest", None)
         skipped = (
             set(run_manifest.get("skipped", []))
@@ -2071,6 +2085,16 @@ class NFAAlerts:
                     self._atomic_write_state(self._alert_marker_file(device, key, "peers"),
                                              json.dumps(previous, sort_keys=True))
         unresolved = previous.keys() - set(compared)
+        inventory = stats.get("compared_sessions", {}).get("inventory")
+        if stats.get("inventory_confirmed") and isinstance(inventory, list):
+            # Honor recent, still active events. Once they expire, a
+            # confirmed removal retires the incident without claiming that
+            # we measured a healthy rate on a session that no longer exists.
+            retired = unresolved - set(inventory) - affected["warning"] - affected["critical"]
+            unresolved -= retired
+            if retired and not unresolved and not any(affected.values()):
+                self.record_state_without_delivery(device, key, "OK")
+                return False, set()
         critical = {peer for peer in unresolved if previous[peer] == "CRITICAL"}
         # A new warning cannot lower a different session's unresolved
         # critical state. Keep per-session grades so a later recheck of
@@ -2988,11 +3012,15 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         )))
         previous_state = self.get_alert_state("_fabric", "duplicate_ip")
 
-        # Establish a clean first-run baseline without sending a fake recovery.
-        if severity == "OK" and previous_state == "UNKNOWN":
-            return self.record_state_without_delivery(
-                "_fabric", "duplicate_ip", state
-            )
+        if severity == "OK":
+            # Inventory growth and shrinkage change the coverage counts,
+            # but a healthy-to-healthy transition closes no incident.
+            if not self._state_severity_rank(previous_state):
+                return self.record_state_without_delivery(
+                    "_fabric", "duplicate_ip", state
+                )
+            if previous_state.startswith("WARNING:0:0:"):
+                title = "Duplicate IP Coverage Restored"
         if not self.should_send_alert("_fabric", "duplicate_ip", state):
             return True
 
@@ -3159,7 +3187,13 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             print(f"    ⚠️ Preserving fabric-check alert state: collection is {coverage}")
             self.had_error = True
             return False
-        if mtu or speed or fec:
+        # A fault can move between cables without changing any total. The
+        # analyzer canonicalizes both LLDP directions to the same endpoints.
+        checks = sorted(stats.get("open_checks") or [])
+        pending = int(stats.get("unverified_checks") or 0)
+        critical_open = any(kind in {"mtu-mismatch", "speed-mismatch", "fec-mismatch"}
+                            for kind, _ends in checks)
+        if mtu or speed or fec or critical_open:
             severity = "CRITICAL"
             title = "Fabric Link Mismatches"
         elif autoneg or config:
@@ -3169,8 +3203,12 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             severity = "OK"
             title = "Fabric Links Consistent"
         state = ":".join(map(str, (severity, mtu, speed, fec, autoneg, config)))
+        if checks:
+            state += ":" + json.dumps(checks, separators=(",", ":"))
         previous_state = self.get_alert_state("_fabric", "fabric_check")
-        if severity == "OK" and previous_state == "UNKNOWN":
+        if severity == "OK" and (previous_state == "UNKNOWN" or stats.get("checks_retired")):
+            # A device or configured MTU rule left scope. No measurement
+            # verified a repair of the old cable.
             return self.record_state_without_delivery(
                 "_fabric", "fabric_check", state
             )
@@ -3181,6 +3219,15 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             f"mismatches: {fec}; autoneg mismatches: {autoneg}; configured "
             f"vs running MTU: {config}. See the Fabric-Check analysis page."
         )
+        if checks:
+            if pending:
+                message += f" {pending} previous mismatch(es) still await recheck."
+            message += " Open checks: " + "; ".join(
+                kind + " " + " ↔ ".join(f"{host}/{port}" for host, port in ends)
+                for kind, ends in checks[:3]
+            )
+            if len(checks) > 3:
+                message += f" (+{len(checks) - 3} more)"
         if severity == "OK":
             if not self.config.get('frequency', {}).get('send_recovery', True):
                 return self.record_state_without_delivery(
@@ -3476,6 +3523,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                     raise ValueError(f"invalid BGP flap timestamp for {device}")
                 if as_of is not None and timestamp > as_of:
                     continue
+                if window <= 3600 and "gap_start" in event:
+                    continue
                 if timestamp >= cutoff and flap_count > 0:
                     session = "%s/%s" % (
                         event.get("vrf") or "default",
@@ -3483,6 +3532,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                     )
                     counts[session] = counts.get(session, 0) + flap_count
             if (not counts and device_bgp.get("flaps_compared") is False
+                    and not device_bgp.get("inventory_confirmed")
                     and not device_bgp.get("compared_sessions", {}).get("flaps")):
                 return None
             return counts
@@ -3538,6 +3588,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                     )
                     rates[session] = max(rates.get(session, 0.0), rate)
             if (not rates and device_bgp.get("storms_compared") is False
+                    and not device_bgp.get("inventory_confirmed")
                     and not device_bgp.get("compared_sessions", {}).get("storms")):
                 return None
             return rates
@@ -3624,6 +3675,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
 
     def get_device_ber_status(self, device):
         """Get BER status for a device"""
+        self.__dict__.setdefault("_ber_scope", {}).pop(device, None)
+        self.__dict__.setdefault("_ber_retired", set()).discard(device)
         try:
             # Per-device shard first (ber-history/<host>.json); the legacy
             # monolith stays readable until its one-time migration runs.
@@ -3643,6 +3696,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             if not isinstance(current, dict):
                 raise ValueError("current BER stats must be an object")
             grades = []
+            evaluated = set()
+            faults = {}
             idle_ports = 0
             awaiting = 0
             max_age_seconds = self.get_data_max_age_seconds()
@@ -3666,6 +3721,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 # sample, and must not turn the device unknown.
                 if port_stats.get("sample_status") == "idle":
                     idle_ports += 1
+                    evaluated.add(port_name)
                     continue
                 # The effective grade includes live PHY evidence and error
                 # deltas even below the packet threshold for frame density.
@@ -3681,15 +3737,43 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                     awaiting += 1
                     continue
                 grades.append(grade)
+                if grade in ("warning", "warnings", "critical"):
+                    faults[port_name] = grade
+                    evaluated.add(port_name)
+                elif grade in ("excellent", "good", "ok"):
+                    evaluated.add(port_name)
             # Remembered for the alert step, which words a recovery
             # differently while idle ports are left ungraded.
             self.__dict__.setdefault("_ber_idle_ports", {})[device] = idle_ports
+            previous = {}
+            if self._state_severity_rank(self.get_alert_state(device, "ber_health")):
+                marker = self._alert_marker_file(device, "ber_health", "ports")
+                try:
+                    previous = json.loads(marker.read_text())
+                    if not isinstance(previous, dict):
+                        raise ValueError("invalid BER incident ports")
+                except FileNotFoundError:
+                    # Before per-port tracking an open incident had no scope.
+                    if awaiting and not faults:
+                        return "not_applicable"
+            unresolved = {port: grade for port, grade in previous.items()
+                          if port not in evaluated}
+            if unresolved and evaluated and payload.get("interfaces_complete") is True:
+                # The same complete /proc/net/dev inventory that retires
+                # baselines confirms split/renamed ports. An incomplete
+                # capture or a still-listed, ungraded port cannot do so.
+                for port in unresolved.keys() - current.keys():
+                    self._ber_retired.add(device)
+                    del unresolved[port]
+            scope = {**unresolved, **faults}
+            if scope != previous:
+                self._ber_scope[device] = scope
+            # A sibling cannot clear or downgrade an unmeasured port. New
+            # critical evidence still raises an alert during a partial poll.
+            if unresolved and (not faults or (
+                    "critical" in unresolved.values() and "critical" not in faults.values())):
+                return "not_applicable"
             if not grades:
-                # Establish the initial baseline silently. Waiting for a
-                # usable sample alone cannot resolve an open incident.
-                if awaiting and self._state_severity_rank(
-                        self.get_alert_state(device, "ber_health")):
-                    return "not_applicable"
                 return "ok" if idle_ports or awaiting else "not_applicable"
             priority = {
                 "critical": 4, "warning": 3, "warnings": 3,

@@ -62,6 +62,8 @@
     // "p01" prefix is often a pod behind shared super spines, not a plane.
     const compute = /^(?:ew|east[-_ ]?west|compute|backend|bk)$/i;
     const railGroup = /^(?:rail|r)[-_. ]*(\d+)$/i;
+    // DNS labels such as r12 or core describe the site, not the switch.
+    const shortName = (n) => n.name.split('.', 1)[0];
     const planeOfSwitch = (n) => {
         const { block, pod } = n;
         if (block) {
@@ -71,7 +73,7 @@
             // the switch name, while preserving unrelated explicit pods.
             if (!compute.test(block) || (pod && !railGroup.test(pod))) return '';
         }
-        const match = n.name.match(/(?:^|[-_.])((?:ew|east[-_]?west|compute|backend)[-_](?:p|plane)[-_]?\d+)(?:[-_.]|$)/i);
+        const match = shortName(n).match(/(?:^|[-_])((?:ew|east[-_]?west|compute|backend)[-_](?:p|plane)[-_]?\d+)(?:[-_]|$)/i);
         return match ? match[1].toUpperCase() : '';
     };
 
@@ -93,18 +95,19 @@
             const layered = !model.inferLayers && members.some((n) => n.layer < depth);
             // A rail is a hostname suffix (possibly before a DNS domain).
             // An interior token such as r12 in r12-sw01 may be the rack.
-            const railName = /(?:^|[-_.])(?:rail|r)[-_.]?(\d+)(?:\.|$)/i;
+            const railName = /(?:^|[-_])(?:rail|r)[-_]?(\d+)$/i;
             const leaves = members.filter((n) => {
                 if (railGroup.test(n.pod)) return true;
-                if (/(?:^|[-_.])(?:s?spine|core)\d*(?:[-_.]|$)/i.test(n.name)) return false;
+                const name = shortName(n);
+                if (/(?:^|[-_])(?:s?spine|core)\d*(?:[-_]|$)/i.test(name)) return false;
                 // A named rail is meaningful even when ToRs share a tier
                 // with their spines or sit at different depths.
-                return railName.test(n.name) || /(?:^|[-_.])leaf\d*(?:[-_.]|$)/i.test(n.name)
+                return railName.test(name) || /(?:^|[-_])leaf\d*(?:[-_]|$)/i.test(name)
                     || (layered && n.layer === depth);
             });
             leaves.sort((a, b) => L.natural(a.name, b.name)).forEach((n, i) => {
-                const rail = n.pod.match(railGroup) || n.name.match(railName)
-                    || n.name.match(/(?:^|[-_.])leaf[-_.]?(\d+)(?:\.|$)/i);
+                const rail = n.pod.match(railGroup) || shortName(n).match(railName)
+                    || shortName(n).match(/(?:^|[-_])leaf[-_]?(\d+)$/i);
                 railOf.set(n.name, String(rail ? Number(rail[1]) : i + 1));
             });
         });

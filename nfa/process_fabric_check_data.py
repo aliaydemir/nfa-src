@@ -268,6 +268,7 @@ class FabricCheckAnalyzer:
         self.findings = []
         self.compared = set()
         self.unverified = set()
+        self.scope_changed = False
         self.links_checked = 0
         self.links_conflicting = 0
         self.ports_ambiguous = 0
@@ -294,6 +295,9 @@ class FabricCheckAnalyzer:
             with open(os.path.join(self.result_dir, "summary", "fabric-check-summary.json"),
                       encoding="utf-8") as handle:
                 summary = json.load(handle)
+            # Keep this distinction until the next incident, including
+            # across a skipped notification cycle.
+            self.scope_changed = bool(summary.get("checks_retired"))
             if "open_checks" in summary:
                 return {(kind, tuple(tuple(end) for end in ends))
                         for kind, ends in summary["open_checks"]}
@@ -502,15 +506,25 @@ class FabricCheckAnalyzer:
         # Configured vs running MTU (per managed port with an explicit
         # `link mtu` line in the collected NVUE command export)
         # ------------------------------------------------------------------
+        config_ports = {}
         for device in sorted(self.devices_covered, key=str.casefold):
             config_path = os.path.join(self.configs_dir, "%s.txt" % device)
             try:
                 with open(config_path, encoding="utf-8",
                           errors="replace") as handle:
-                    configured = parse_configured_mtus(handle.read())
+                    text = handle.read()
+                    configured = parse_configured_mtus(text)
                     written = os.fstat(handle.fileno()).st_mtime
             except OSError:
                 continue
+            # Only a readable NVUE export can establish the removal of an
+            # explicit MTU rule. Empty, damaged or missing input is a gap.
+            commands = [s.strip() for s in text.splitlines()
+                        if s.strip() and not s.lstrip().startswith("#")]
+            if (commands and all(s.startswith(("nv set ", "nv unset ")) and
+                                 (not re.search(r"\blink\s+mtu\b", s) or _NV_MTU_RE.match(s))
+                                 for s in commands)):
+                config_ports[device.casefold()] = configured.keys()
             if self.configs_oldest is None or written < self.configs_oldest:
                 self.configs_oldest = written
             ports = ports_map.get(device)
@@ -537,6 +551,21 @@ class FabricCheckAnalyzer:
 
         if not self.wiring_data_stale():
             self.unverified.difference_update(self.compared)
+            if (managed_fold and len(self.devices_covered) == len(managed_fold)
+                    and not self.links_conflicting and not self.ports_ambiguous):
+                retired = set()
+                for kind, ends in self.unverified:
+                    if any(host not in managed_fold for host, _ in ends):
+                        retired.add((kind, ends))
+                    elif kind == "config-mtu-mismatch":
+                        host, port = ends[0]
+                        if host in config_ports and port not in config_ports[host]:
+                            retired.add((kind, ends))
+                self.unverified.difference_update(retired)
+                if retired:
+                    self.scope_changed = True
+                elif self.findings and not self.unverified:
+                    self.scope_changed = False
         severity_rank = {"critical": 0, "warning": 1}
         self.findings.sort(key=lambda item: (
             severity_rank.get(item["severity"], 2), item["check"],
@@ -846,6 +875,7 @@ class FabricCheckAnalyzer:
             "collection_status": status,
             "open_checks": sorted(self.unverified | {_finding_key(row) for row in self.findings}),
             "unverified_checks": len(self.unverified),
+            "checks_retired": self.scope_changed,
             **summary_counts,
         }) + "\n")
 

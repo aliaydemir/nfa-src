@@ -342,6 +342,35 @@ fcntl.flock = observed_flock
         # A clean record raises nothing about leaf05.
         self.assertFalse(any("leaf05" in i["message"] for i in issues))
 
+    def test_conflicting_addresses_of_one_hostname_block_devices_generation(self):
+        version = "1700000003-eeeeeeee.json"
+        rows = [{"hostname": "leaf-01", "role": "leaf", "mgmt_ip": "192.0.2.1"},
+                {"hostname": "LEAF-01", "role": "leaf", "mgmt_ip": "192.0.2.2"}]
+        path = self.root / "devices.yaml"
+        before = "devices:\n  192.0.2.3: leaf-old\n"
+        path.write_text(before)
+        for records in (rows, rows[::-1]):
+            self.seed_version("ipam", version, {"fabric": records})
+            self.set_active("ipam", version)
+            issues = self.run_api("validate", KIND="ipam")["report"]["issues"]
+            self.assertEqual([(i["severity"], i["kind"]) for i in issues],
+                             [("error", "conflicting-mgmt-ip")])
+            for mode in ("preview", "apply"):
+                result = self.run_api("generate-devices", QS_MODE=mode, QS_ROLES="ipam")
+                self.assertFalse(result["success"])
+                self.assertNotIn("token", result)
+                self.assertIn("192.0.2.1", result["error"])
+                self.assertIn("192.0.2.2", result["error"])
+                self.assertEqual(path.read_text(), before)
+        rows[0]["mgmt_ip"] = "2001:0db8::1"
+        rows[1]["mgmt_ip"] = "2001:db8::1"
+        self.seed_version("ipam", version, {"fabric": rows})
+        issues = self.run_api("validate", KIND="ipam")["report"]["issues"]
+        self.assertEqual([(i["severity"], i["kind"]) for i in issues],
+                         [("warning", "duplicate-record")])
+        result = self.run_api("generate-devices", QS_ROLES="ipam")
+        self.assertEqual(result["preview"].count("2001:db8::1"), 1)
+
     def test_validate_ipam_clean_design_has_no_issues(self):
         version = "1700000003-eeeeeeee.json"
         data = {

@@ -2447,7 +2447,7 @@
             let html = '';
             
             for (const [group, devices] of Object.entries(devicesByGroup)) {
-                const groupId = group.replace(/[^a-zA-Z0-9]/g, '_');
+                const groupId = group.replace(/[^a-zA-Z0-9]/g, c => '_' + c.charCodeAt(0).toString(16) + '_');
                 const enabledCount = devices.filter(d => d.status === 'enabled').length;
                 const statusText = `${enabledCount}/${devices.length} enabled`;
                 
@@ -2488,7 +2488,7 @@
             
             // Update group checkboxes based on pre-selected devices
             for (const group of Object.keys(devicesByGroup)) {
-                const groupId = group.replace(/[^a-zA-Z0-9]/g, '_');
+                const groupId = group.replace(/[^a-zA-Z0-9]/g, c => '_' + c.charCodeAt(0).toString(16) + '_');
                 updateGroupCheckbox(mode, groupId);
             }
             
@@ -2540,7 +2540,7 @@
             document.querySelectorAll('input[name="enableDevice"]').forEach(cb => cb.checked = checked);
             // Update all group checkboxes
             for (const group of Object.keys(devicesByGroup)) {
-                const groupId = group.replace(/[^a-zA-Z0-9]/g, '_');
+                const groupId = group.replace(/[^a-zA-Z0-9]/g, c => '_' + c.charCodeAt(0).toString(16) + '_');
                 updateGroupCheckbox('enable', groupId);
             }
             updateSelectedCount('enable');
@@ -2550,7 +2550,7 @@
             document.querySelectorAll('input[name="disableDevice"]').forEach(cb => cb.checked = checked);
             // Update all group checkboxes
             for (const group of Object.keys(devicesByGroup)) {
-                const groupId = group.replace(/[^a-zA-Z0-9]/g, '_');
+                const groupId = group.replace(/[^a-zA-Z0-9]/g, c => '_' + c.charCodeAt(0).toString(16) + '_');
                 updateGroupCheckbox('disable', groupId);
             }
             updateSelectedCount('disable');

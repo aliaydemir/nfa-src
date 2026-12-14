@@ -324,17 +324,23 @@ def _classify_optical_file(filepath, hostname):
                               re.IGNORECASE | re.MULTILINE)):
                 if _has_optical_history(analyzer, port_name):
                     state_op(port_name, 'unplugged', optical_data[:500])
-            # A link that is up has a module in the cage: the same text on
-            # a port that delivered diagnostics before is a module that
-            # stopped answering (EEPROM I/O error, refused read), not an
-            # empty cage.  Fixed copper ports never have optical history.
             elif (NO_TRANSCEIVER_DATA_RE.search(optical_data) and
-                    re.search(r'^\s*Interface\s+state\s*:\s*up\b',
-                              optical_data,
-                              re.IGNORECASE | re.MULTILINE) and
                     _has_optical_history(analyzer, port_name)):
-                state_op(port_name, 'unknown', optical_data[:500],
-                         DOM_UNREADABLE_NOTE)
+                state_match = INTERFACE_STATE_RE.search(optical_data)
+                if state_match and state_match.group(1).lower() == "up":
+                    state_op(port_name, 'unknown', optical_data[:500],
+                             DOM_UNREADABLE_NOTE)
+                else:
+                    # Do not invent a link-up DOM fault for dormant or
+                    # unknown carrier. Preserve an unresolved degradation
+                    # so a healthy sibling cannot clear it.
+                    last_grade = next((
+                        row.get("health") for row in reversed(analyzer.optical_history[port_name])
+                        if isinstance(row, dict) and row.get("health") in
+                        ("excellent", "good", "warning", "critical")
+                    ), None)
+                    if last_grade in ("warning", "critical"):
+                        state_op(port_name, 'unknown', optical_data[:500])
             continue
 
         # DAC/Copper cables do not provide optical diagnostics.  Keep

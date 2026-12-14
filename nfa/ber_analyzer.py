@@ -600,6 +600,7 @@ class BERAnalyzer:
                     "updated_at": time.time(),
                     "host": host,
                     "history_schema_version": self.HISTORY_SCHEMA_VERSION,
+                    "interfaces_complete": host in getattr(self, "_complete_hosts", ()),
                     **payload,
                 },
             )
@@ -869,6 +870,7 @@ class BERAnalyzer:
         name must start from a fresh baseline instead of being compared with
         its predecessor.
         """
+        self._complete_hosts = set(present_by_host)
         for hostname, present in present_by_host.items():
             baseline = self.baseline_data.get(hostname)
             if not isinstance(baseline, dict):
@@ -1276,6 +1278,10 @@ class BERAnalyzer:
             value = entry.get('symbol_errors')
             if isinstance(value, int):
                 return value, entry.get('timestamp')
+            # A reset with no L1 sample ends the previous counter epoch.
+            # The next symbol reading establishes the new baseline.
+            if entry.get('sample_status') == 'counter_reset':
+                break
         return None, None
 
     def _previous_symbol_errors(self, port_name: str,

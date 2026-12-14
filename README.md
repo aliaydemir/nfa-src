@@ -3696,6 +3696,12 @@ reachability, manage static DHCP bindings, and rebuild `devices.yaml` from the
 eligible inventory rows. Active rows are written normally; planned rows are
 retained as commented entries.
 
+The CSV export includes a sixth column, `DHCP`, with `true` or `false`.
+When importing a five-column file, the existing setting is preserved for
+matching IPv4 devices. Save or discard pending edits before rebuilding
+`devices.yaml`. The names `summary`, `Created` and `Device-Name` are
+reserved for scan results and reports.
+
 Placeholder MAC values can be used until the physical device is known. Saving
 DHCP selections writes the guarded desired state; service activation remains
 an explicit DHCP Server action. A save is refused when a DHCP-enabled row falls
@@ -3823,6 +3829,15 @@ Manage the Zero Touch Provisioning script (`cumulus-ztp.sh`):
 - **Generated Configs**: upload and synchronize generated per-switch NVUE YAML configurations
 - **Script Editor**: collapsible Monaco-style editor with Reload/Save
 
+Serial Mapping opens for editing after it loads successfully. If another
+operator saves first, copy your edits, reload the table and review the new
+rows before saving again. Complete a partial row or remove it explicitly.
+A unique existing YAML file determines the exact spelling of the hostname.
+When uploading a config after creating a mapping, match the saved name
+exactly. API clients must pass the `revision` from `get-serial-mapping`
+with `mappings` to `save-serial-mapping` and use the returned revision
+for the next change.
+
 The ZTP script handles: OS version check + upgrade, password change, sudo fix, SSH key installation.
 
 `/cumulus-ztp.sh` is served without login, as ZTP requires. **Save** therefore
@@ -3915,6 +3930,11 @@ Deploy standard switch tools and configs to selected devices:
 - **Parallel deploy**: 20 concurrent SSH/SCP workers
 - **Progress table**: per-device OK/FAIL status
 - **ZTP disable** option after deploy
+
+The page requests all eight files. A missing file stops the job before
+transfer. The job records the inventory MAC and serial at submission.
+If the recorded identity changes before the worker runs, review the
+new target and start a fresh job.
 
 ### Full ZTP Workflow
 

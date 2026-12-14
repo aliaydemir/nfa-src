@@ -88,7 +88,7 @@ class ManagementInventoryTests(ApiFixture):
 
     def test_canonical_names_and_yaml_scalar_types_in_both_writers(self):
         for options in (dict(sync_devices=True), dict(rebuild_devices=True)):
-            for invalid in ('CREATED.', 'device-name', 'leaf..lab', 'LEAF.lab.'):
+            for invalid in ('CREATED.', 'device-name', 'summary', 'SUMMARY.', 'leaf..lab', 'LEAF.lab.'):
                 result = self.save_bindings([binding(hostname='leaf.lab'),
                                              binding('2001:db8::11', invalid)], **options)
                 self.assertFalse(result['success'], result)
@@ -98,6 +98,30 @@ class ManagementInventoryTests(ApiFixture):
             self.assertTrue(result['success'], result)
             self.assertEqual(yaml.safe_load(self.devices.read_text())['devices'],
                              {row['ip']: row['hostname'] for row in rows})
+
+    def test_inventory_rebuild_and_discover_export_keep_access_overrides_by_name(self):
+        for explicit in (True, False):
+            with self.subTest(explicit=explicit):
+                self.devices.write_text(yaml.safe_dump({
+                    'defaults': {'username': 'cumulus'},
+                    'devices': {'2001:db8::11': {'hostname': 'Leaf-A', 'username': 'special',
+                                                 'role': 'leaf', 'options': {'port': 2222}}}}))
+                rows = [binding('2001:db8::12', 'leaf-a', role='spine'),
+                        binding('2001:db8::11', 'leaf-b')]
+                if explicit:
+                    self.api.update(exclusive_file_lock=lambda _: contextlib.nullcontext())
+                    exec(extract_source('action_rebuild_devices_yaml'), self.api)
+                    self.api['POST_DATA'] = json.dumps({'bindings': rows})
+                    with self.assertRaises(Emitted) as caught:
+                        self.api['action_rebuild_devices_yaml']()
+                    result = caught.exception.payload
+                else:
+                    result = self.save_bindings(rows, rebuild_devices=True)
+                self.assertTrue(result['success'], result)
+                devices = yaml.safe_load(self.devices.read_text())['devices']
+                self.assertEqual(devices['2001:db8::12'], dict(
+                    hostname='leaf-a', username='special', role='spine', options={'port': 2222}))
+                self.assertEqual(devices['2001:db8::11'], 'leaf-b @leaf')
 
     def test_ipv6_never_leaks_into_dhcp_even_when_raw_flag_is_true(self):
         content, skipped = self.api['generate_dhcp_hosts']([
@@ -206,6 +230,28 @@ class ManagementInventoryTests(ApiFixture):
         self.assertEqual((active, planned), (0, 1))
         self.assertEqual(yaml.safe_load(rendered)['devices'], {})
         self.assertIn('#  "2001:db8::10":', rendered)
+
+    def test_commented_ipv4_stays_disabled_when_another_role_changes(self):
+        active = binding('2001:db8::11', 'leaf-a')
+        disabled = binding('192.0.2.11', 'leaf-b', commented=True)
+        self.write_inventory([active, disabled])
+        self.api['DISCOVERY_CACHE_FILE'] = str(self.web_root / 'no-discovery.json')
+        with self.assertRaises(Emitted) as emitted:
+            self.api['action_list_bindings']()
+        rows = emitted.exception.payload['bindings']
+        next(row for row in rows if row['hostname'] == 'leaf-a')['role'] = 'spine'
+        response = self.save_bindings(rows, sync_devices=True)
+        self.assertTrue(response['success'], response)
+        saved = json.loads(self.inventory.read_text())['bindings']
+        planned = next(row for row in saved if row['hostname'] == 'leaf-b')
+        self.assertTrue(planned['commented'])
+        self.assertEqual(planned['inv_status'], 'planned')
+        self.assertEqual(yaml.safe_load(self.devices.read_text())['devices'],
+                         {active['ip']: 'leaf-a @spine'})
+        text, skipped = self.api['generate_dhcp_hosts'](
+            [dict(disabled, dhcp=True, mac='aa:bb:cc:dd:ee:11')])
+        self.assertEqual(skipped, 1)
+        self.assertNotIn('host leaf-b', text)
 
     def test_sync_preserves_explicitly_commented_ipv6_until_user_reactivates_it(self):
         active = binding('2001:db8::11', 'leaf-a')

@@ -54,6 +54,28 @@ def scan(raw=RAW):
         return json.loads(output.read_text())
 
 
+class RouteGatewayTests(unittest.TestCase):
+    def test_inet6_gateway_stays_scoped_to_its_interface(self):
+        rows = scan("""===NEXTHOPS===
+id 1 via inet6 fe80::1 dev swp51
+id 2 via inet6 fe80::1 dev swp52
+id 3 group 1/2 proto zebra
+===ROUTES===
+VRF:red
+10.0.1.0/24 via inet6 fe80::1 dev swp51 proto bgp
+10.0.2.0/24 nhid 3 proto bgp
+10.0.3.0/24 proto bgp
+  nexthop via inet6 fe80::1 dev swp51 weight 1
+  nexthop via inet6 fe80::1 dev swp52 weight 1
+""")["routes"]["red"]
+        self.assertEqual(len(rows), 3)
+        self.assertEqual((rows[0]["nexthop"], rows[0]["interface"]), ("fe80::1", "swp51"))
+        for row in rows[1:]:
+            self.assertEqual(row["ecmp_nexthops"], [
+                {"ip": "fe80::1", "interface": dev} for dev in ("swp51", "swp52")
+            ])
+
+
 class NeighborVrfTests(unittest.TestCase):
     def test_every_interface_reports_its_master(self):
         # A routed switch port or a bond can sit in a VRF just like an SVI.

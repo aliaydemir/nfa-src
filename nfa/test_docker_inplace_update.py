@@ -696,6 +696,88 @@ class CutShortTest(Container):
         self.assertFalse(command.exists())
         self.assertEqual(self.version(), self.RUNNING)
 
+    def test_unreadable_backup_marker_prevents_start_and_preserves_backup(self):
+        self.assertEqual(self.stage().returncode, 0)
+        self.assertEqual(self.boot().returncode, 10)
+        original = os.stat
+        def unreadable(path, *args, **kwargs):
+            if str(path) == self.deployment.previous_complete:
+                raise OSError('temporary metadata failure')
+            return original(path, *args, **kwargs)
+        with mock.patch.object(os, 'stat', unreadable):
+            self.program.boot(self.deployment)
+        self.assertEqual(self.deployment.state()['state'], 'restoring')
+        self.assertTrue((self.state / 'previous/complete').exists())
+        self.assertEqual(self.boot().returncode, 10)
+        self.assertEqual(self.version(), self.RUNNING)
+
+    def test_committed_pending_does_not_report_failure_on_status_read_error(self):
+        write = self.deployment.write_status
+        seen = []
+        def publish(state):
+            seen.append(state['state'])
+            if seen.count('pending') == 1 and state['state'] == 'pending':
+                raise self.program.Refused('version temporarily unreadable')
+            return write(state)
+        with mock.patch.object(self.deployment, 'write_status', publish):
+            self.deployment.write_state({'state': 'pending'})
+        self.assertEqual(seen, ['pending', 'pending'])
+        self.assertEqual(self.status()['last']['state'], 'pending')
+
+    def test_rollback_retries_transient_log_error_before_legacy_callback(self):
+        self.assertEqual(self.stage().returncode, 0)
+        self.assertEqual(self.boot().returncode, 10)
+        original = os.open
+        failed = []
+        def fail_once(path, *args, **kwargs):
+            if str(path) == str(self.log) and not failed:
+                failed.append(path)
+                raise OSError('one log failure')
+            return original(path, *args, **kwargs)
+        with mock.patch.object(os, 'open', fail_once):
+            self.assertEqual(self.program.boot(self.deployment), self.program.REEXEC)
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(self.log.read_text().count('__NFA_DONE__:1'), 1)
+        self.assertNotIn('failure_log_pending', self.read_state())
+
+    def test_failed_job_retries_log_once_after_rollback(self):
+        self.assertEqual(self.stage().returncode, 0)
+        self.assertEqual(self.boot().returncode, 10)
+        original = os.open
+        def fail_log(path, *args, **kwargs):
+            if str(path) == str(self.log):
+                raise OSError('temporary log failure')
+            return original(path, *args, **kwargs)
+        with mock.patch.object(os, 'open', fail_log):
+            self.assertEqual(self.program.boot(self.deployment), self.program.REEXEC)
+        self.assertEqual(self.version(), self.RUNNING)
+        self.assertNotIn('__NFA_DONE__', self.log.read_text())
+        for _ in range(2):
+            self.assertEqual(self.program.started(self.deployment), 0)
+            self.assertEqual(self.log.read_text().count('__NFA_DONE__:1'), 1)
+
+    def test_data_version_write_failure_holds_completion_for_retry(self):
+        note = self.put(self.program.DATA_VERSION, self.RUNNING + '\n')
+        self.assertEqual(self.stage().returncode, 0)
+        self.assertEqual(self.boot().returncode, 10)
+        original = self.program.write_atomic
+        def fail_note(path, *args):
+            if str(path) == str(note):
+                raise OSError('temporary failure')
+            return original(path, *args)
+        with mock.patch.object(self.program, 'write_atomic', fail_note):
+            with self.assertRaises(self.program.Refused):
+                self.program.started(self.deployment)
+        self.assertNotIn('__NFA_DONE__', self.log.read_text())
+        self.assertEqual(self.status()['last']['state'], 'unconfirmed')
+        self.assertIn('Could not record', self.status()['last']['reason'])
+        self.assertTrue((self.state / 'previous/complete').exists())
+        self.assertEqual(self.program.started(self.deployment), 0)
+        self.assertEqual(self.status()['last']['state'], 'active')
+        self.assertNotIn('reason', self.status()['last'])
+        self.assertEqual(note.read_text().strip(), self.RELEASE)
+        self.assertEqual(self.log.read_text().count('__NFA_DONE__:0'), 1)
+
     def test_log_io_failure_retries_terminal_marker_without_reapplying(self):
         self.assertEqual(self.stage().returncode, 0)
         self.assertEqual(self.boot().returncode, 10)

@@ -246,6 +246,23 @@ function drawing(health = 'both', extra = []) {
     return { S, G, buttons, context, ui };
 }
 
+test('Rail 7 legend shows 2 switches · 1 link and singular device labels', () => {
+    const { S, context, ui } = drawing();
+    assert.equal(ui.status.text, '2 switches · 2 links');
+    const names = ['ew-p1-sw01.r12.site.test', 'ew-p1-leaf-07.r12.site.test', 'ew-p1-leaf-08.r12.site.test'];
+    const nodes = names.map((name, i) => ({ name, icon: 'switch', group: 'EW-P1', layerSortPreference: i ? 2 : 1 }));
+    const links = names.slice(1).map((srcDevice, i) => ({
+        srcDevice, tgtDevice: names[0], srcIfName: 'swp1', tgtIfName: 'swp' + (i + 1), is_missing: i ? 'no' : 'yes',
+    }));
+    S.model = L.buildModel({ nodes, links });
+    S.lay = T.view(V.layout(S.model), V.facets(S.model), 'planes', '7', true);
+    vm.runInContext('legend()', context);
+    assert.equal(ui.status.text, '2 switches · 1 link');
+    S.lay.nodes[1].endpoint = true;
+    vm.runInContext('legend()', context);
+    assert.equal(ui.status.text, '1 switch · 1 endpoint · 1 link');
+});
+
 test('T4: each counted cable lights its pair, including a healthy member of a degraded bundle', () => {
     const { buttons, G } = drawing();
     for (const label of ['Normal', 'Missing']) {

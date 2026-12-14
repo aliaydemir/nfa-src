@@ -1421,7 +1421,7 @@
             invalidateTabData(tab, { preserveSearch: false });
         }
         
-        async function globalSearch() {
+        async function globalSearch(retried = false) {
             const requestToken = beginRequest('global');
             const searchTerm = document.getElementById('globalSearchInput').value.trim();
             const resultsDiv = document.getElementById('globalSearchResults');
@@ -1450,6 +1450,19 @@
                     apiFetchJson('search-api.sh?action=search-cached-arp&search=' + encodeURIComponent(searchTerm))
                 ]);
                 if (!isCurrentRequest('global', requestToken)) return;
+                // MAC, ARP and route queries are separate CGI calls. If a
+                // scan was published between them, restart the whole join.
+                const snapshot = arpData.snapshot_id || macData.snapshot_id;
+                const changed = data => data.success && data.snapshot_id !== snapshot;
+                const retrySearch = () => {
+                    if (!retried && document.getElementById('globalSearchInput').value.trim() === searchTerm) {
+                        return globalSearch(true);
+                    }
+                    resultsDiv.innerHTML = renderDataWarnings({
+                        warning: 'Fabric Scan changed during search. Repeat the search after the scan finishes.'
+                    });
+                };
+                if (changed(macData) || changed(arpData)) return retrySearch();
                 
                 // Filter interfaces - vxlan from MAC, VRR from ARP
                 const filterMac = (entries) => entries.filter(e => {
@@ -1519,21 +1532,30 @@
                 
                 // If we found cross-references, search for them too (using cached data)
                 let crossRefMacResults = [];
+                const crossRefWarnings = [];
                 if (crossRefMacs.size > 0) {
                     for (const mac of crossRefMacs) {
                         try {
                             const data = await apiFetchJson('search-api.sh?action=search-cached-mac&search=' + encodeURIComponent(mac));
                             if (!isCurrentRequest('global', requestToken)) return;
+                            if (changed(data)) return retrySearch();
+                            const issues = collectDataWarnings(data);
+                            if (!data.success || !Array.isArray(data.entries)) {
+                                issues.push('MAC locations could not be retrieved.');
+                            }
+                            crossRefWarnings.push(...issues.map(issue => mac + ' • ' + issue));
                             if (data.success && Array.isArray(data.entries)) {
                                 crossRefMacResults.push(...filterMac(data.entries));
                             }
                         } catch (e) {
                             if (e.isAuthError) throw e;
+                            if (!isCurrentRequest('global', requestToken)) return;
+                            crossRefWarnings.push(mac + ' • MAC locations could not be retrieved.');
                         }
                     }
                 }
                 
-                let html = renderDataWarnings(macData, arpData);
+                let html = renderDataWarnings(macData, arpData, { warnings: crossRefWarnings });
                 let displayedRows = 0;
                 
                 // Cross-reference summary - show only unique IP ↔ MAC pairs
@@ -1590,7 +1612,8 @@
                         if (svi) observed.add(vlanKey(entry, svi[1]));
                     });
                     const matches = entry => observed.has(vlanKey(entry, entry.vlan));
-                    allMacEntries.sort((a, b) => Number(matches(b)) - Number(matches(a)));
+                    allMacEntries.sort((a, b) => Number(!!a.snapshot_status) - Number(!!b.snapshot_status)
+                        || Number(matches(b)) - Number(matches(a)));
                 }
                 
                 // Same bond names are only candidates. A bond name alone does
@@ -1663,8 +1686,9 @@
 
                     entriesToShow.forEach(entry => {
                         const bondPorts = entry.bond_ports ? entry.bond_ports.join(', ') : '';
+                        const status = entry.snapshot_status ? ' (' + entry.snapshot_status + ')' : '';
                         html += '<tr>';
-                        html += '<td class="device">' + escapeHtml(entry.device || '-') + '</td>';
+                        html += '<td class="device">' + escapeHtml((entry.device || '-') + status) + '</td>';
                         html += '<td class="mac">' + escapeHtml(entry.mac) + '</td>';
                         html += '<td>' + escapeHtml(entry.interface || '-') + '</td>';
                         html += '<td style="color: #4fc3f7;">' + escapeHtml(bondPorts) + '</td>';
@@ -1754,6 +1778,7 @@
                     try {
                         const routeData = await apiFetchJson('search-api.sh?action=search-cached-routes&search=' + encodeURIComponent(searchTerm));
                         if (!isCurrentRequest('global', requestToken)) return;
+                        if (changed(routeData)) return retrySearch();
                         html += renderDataWarnings(routeData);
 
                         if (routeData.success && routeData.vrf_routes && Object.keys(routeData.vrf_routes).length > 0) {

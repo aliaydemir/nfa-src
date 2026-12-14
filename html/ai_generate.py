@@ -50,6 +50,15 @@ def _clean(value):
     return ai_p2p._clean_value(value)
 
 
+def _checked_port(port):
+    """Breakout columns in a cabling sheet start at 1, OS lane suffixes at 0."""
+    low = ai_p2p._port_text(port)
+    if re.fullmatch(r"\d+(?:/\d+){1,2}", low) and any(
+            not field.strip('0') for field in low.split('/')[1:]):
+        raise ValueError(f'Invalid breakout {port!r}. Group and lane numbers start at 1.')
+    return low
+
+
 def _os_port(port):
     """Normalize a design port to the OS/LLDP interface spelling topology.dot uses.
 
@@ -62,7 +71,7 @@ def _os_port(port):
     raw = _clean(port)
     if not raw:
         return ""
-    low = ai_p2p._port_text(raw)
+    low = _checked_port(raw)
     match = re.match(r"^(\d+)/(\d+)$", low)  # breakout N/M -> swpNs(M-1) (0-based sub-port)
     if match:
         return "swp%ss%d" % (match.group(1), int(match.group(2)) - 1)
@@ -274,6 +283,10 @@ def p2p_to_topology_dot(connections, graph_name="FABRIC", device_aliases=None,
         ctype = str(meta.get("connection_type") or "general").lower()
         ntype = str(meta.get("network_type") or "").lower()
         a_dev, b_dev = _clean(link.get("a_dev")), _clean(link.get("b_dev"))
+        # Reject bad input before either the pre-fitted three-part port or
+        # the sw-to-sw scope filter can hide it.
+        _checked_port(link.get("a_port"))
+        _checked_port(link.get("b_port"))
         a_port = (ai_p2p.resolved_os_port(resolved, a_dev, link.get("a_port"))
                   or _os_port(link.get("a_port")))
         b_port = (ai_p2p.resolved_os_port(resolved, b_dev, link.get("b_port"))
@@ -496,10 +509,19 @@ def validate_p2p(connections, live_ports=None, device_aliases=None, port_aliases
         for side in ("source", "dest"):
             dev = _clean(record.get(side + "_name"))
             raw_port = _clean(record.get(side + "_port"))
+            try:
+                _checked_port(raw_port)
+            except ValueError as exc:
+                issues.append({"severity": "error", "kind": "invalid-breakout",
+                               "message": f"{dev} at {_loc(sheet, row)}. {exc}",
+                               "device": dev, "port": raw_port, "row": row})
+                continue
             os_port = (ai_p2p.resolved_os_port(resolved, dev, raw_port)
                        or _os_port(raw_port))
             endpoints.append((dev, raw_port, (port_aliases or {}).get(os_port.lower(), os_port)))
 
+        if len(endpoints) != 2:
+            continue
         (a_dev, a_raw, a_os), (b_dev, b_raw, b_os) = endpoints
         if a_dev and b_dev and a_raw and b_raw:
             edge_key = frozenset((
@@ -853,6 +875,13 @@ def ipam_to_devices_yaml(ipam, existing_yaml=None, roles=None):
     from ruamel.yaml import YAML
     from ruamel.yaml.comments import CommentedMap
     from ruamel.yaml.scalarstring import DoubleQuotedScalarString
+    import yaml as pyyaml
+
+    def device_text(value):
+        # ruamel defaults to YAML 1.2. The collector reads YAML 1.1 and
+        # would interpret a plain "on", "no" or "0037" as a non-string.
+        tag = pyyaml.resolver.Resolver().resolve(pyyaml.ScalarNode, value, (True, False))
+        return value if tag == 'tag:yaml.org,2002:str' else DoubleQuotedScalarString(value)
 
     config, existing_devices = _parse_existing_devices(existing_yaml)
     existing_by_name = {}
@@ -942,10 +971,10 @@ def ipam_to_devices_yaml(ipam, existing_yaml=None, roles=None):
         if isinstance(previous, dict) and (previous.keys() - {'hostname', 'role'} or
                                            previous.ca.items):
             value = previous.copy()
-            value['hostname'] = hostname
-            value['role'] = role
+            value['hostname'] = device_text(hostname)
+            value['role'] = device_text(role)
         else:
-            value = f'{hostname} @{role}' if role else hostname
+            value = f'{hostname} @{role}' if role else device_text(hostname)
         draft_devices[address] = value
         if existing_comments and original.get('key') in existing_comments.items:
             draft_devices.ca.items[address] = existing_comments.items[original['key']]

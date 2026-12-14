@@ -35,7 +35,7 @@ class ManagementInventoryTests(ApiFixture):
         self.devices.write_text('defaults:\n  username: cumulus\ndevices: {}\n')
         self.api.update(io=io)
         for name in ('render_inventory_devices_yaml', 'sync_bindings_to_devices_yaml',
-                     'canonicalize_inventory_target', 'normalize_identity_mac',
+                     'canonicalize_inventory_target', 'normalize_identity_mac', 'evaluate_device_identity',
                      'normalize_identity_serial', 'action_update_role', 'action_list_bindings'):
             exec(extract_source(name), self.api)
 
@@ -52,6 +52,54 @@ class ManagementInventoryTests(ApiFixture):
             [binding(dhcp=True)])[0]['dhcp'])
         self.assertEqual(self.api['normalize_inventory_bindings'](
             [binding(inv_status='planned')])[0]['inv_status'], 'active')
+
+    def test_rebuild_revision_cannot_acknowledge_a_later_addition(self):
+        rows = [binding()]
+        self.write_inventory(rows)
+        revision = self.api['inventory_revision']()
+
+        @contextlib.contextmanager
+        def unlock_then_add(_):
+            yield
+            self.write_inventory(rows + [binding('2001:db8::11', 'another')])
+
+        self.api.update(exclusive_file_lock=unlock_then_add)
+        exec(extract_source('action_rebuild_devices_yaml'), self.api)
+        self.api['POST_DATA'] = json.dumps({'bindings': rows, 'revision': revision})
+        with self.assertRaises(Emitted) as event:
+            self.api['action_rebuild_devices_yaml']()
+        token = event.exception.payload['revision']
+        self.assertNotEqual(token, self.api['inventory_revision']())
+        for first in (False, True):
+            result = self.save_bindings(rows, first_run=first, revision=token)
+            self.assertEqual(result['error_code'], 'inventory_conflict')
+            self.assertEqual(len(json.loads(self.inventory.read_text())['bindings']), 2)
+
+    def test_missing_bindings_is_not_an_empty_inventory(self):
+        self.write_inventory([binding()])
+        before = self.inventory.read_bytes()
+        exec(extract_source('action_rebuild_devices_yaml'), self.api)
+        for action in ('_action_save_bindings_locked', 'action_rebuild_devices_yaml'):
+            self.api['POST_DATA'] = '{"restart_dhcp":false}'
+            with self.assertRaises(Emitted) as response:
+                self.api[action]()
+            self.assertFalse(response.exception.payload['success'])
+            self.assertEqual(self.inventory.read_bytes(), before)
+            self.assertFalse(self.calls['transactions'])
+
+    def test_unrelated_save_cannot_reverse_an_ipam_change(self):
+        rows = [binding(), binding('2001:db8::11', 'other')]
+        self.write_inventory(rows)
+        for projected in ([], [binding('2001:db8::12')], [binding(role='border')]):
+            self.devices.write_text(self.api['render_inventory_devices_yaml'](projected + rows[1:])[0])
+            before = self.devices.read_bytes()
+            result = self.save_bindings(
+                [rows[0], dict(rows[1], role='spine')], sync_devices=True,
+                revision=self.api['inventory_revision']())
+            self.assertFalse(result['success'])
+            self.assertIn('IPAM', result['error'])
+            self.assertEqual(before, self.devices.read_bytes())
+            self.assertFalse(self.calls['transactions'])
 
     def test_equivalent_ipv6_addresses_cannot_make_duplicate_inventory_rows(self):
         with self.assertRaisesRegex(ValueError, 'Duplicate ip'):
@@ -146,6 +194,7 @@ class ManagementInventoryTests(ApiFixture):
     def test_mixed_monitor_edit_preserves_dhcp_bytes_without_daemon_or_pools(self):
         v4 = binding('192.0.2.11', 'leaf-v4', dhcp=True, mac='aa:bb:cc:dd:ee:11')
         self.write_inventory([v4])
+        self.devices.write_text(self.api['render_inventory_devices_yaml']([v4])[0])
         original = '# hand-maintained\nhost leaf-v4 { fixed-address 192.0.2.11; }\n'
         self.hosts.write_text(original)
         result = self.save_bindings([binding(), v4], restart_dhcp=True,
@@ -259,10 +308,12 @@ class ManagementInventoryTests(ApiFixture):
             with self.subTest(verified=verified, observed=observed):
                 cache.write_text(json.dumps({'entries': [
                     dict(ip=current['ip'], serial='SN' + observed[-2:], identity_verified=verified,
-                         discovered_mac=observed, mac_status='match' if verified else 'mismatch')]}))
+                         discovered_mac=observed, post_provision='deployed',
+                         mac_status='match' if verified else 'mismatch')]}))
                 with self.assertRaises(Emitted) as response:
                     self.api['action_list_bindings']()
                 self.assertEqual(response.exception.payload['bindings'][0]['serial'], expected)
+                self.assertEqual(response.exception.payload['bindings'][0]['base_config'], bool(expected))
 
     def test_dhcp_mac_changes_override_stale_status_for_immediate_rebuild(self):
         for mac, status, active in (('-', 'active', 0), ('02:00:00:00:00:11', 'planned', 1)):
@@ -362,6 +413,25 @@ class ManagementInventoryTests(ApiFixture):
                     self.assertFalse(result['success'], result)
                     self.assertIn('already used', result['error'])
                     self.assertEqual(self.devices.read_bytes(), before)
+
+    def test_role_api_requires_active_identity_and_persists_to_both_documents(self):
+        row = binding()
+        self.devices.write_text(self.api['render_inventory_devices_yaml']([row])[0])
+        first = self.devices.read_bytes()
+        for disabled, address in [(True, row['ip']), (False, '2001:db8::11'), (False, row['ip'])]:
+            self.write_inventory([dict(row, commented=disabled)])
+            self.api['POST_DATA'] = json.dumps(dict(row, ip=address, role='spine'))
+            with self.assertRaises(Emitted) as response:
+                self.api['action_update_role']()
+            accepted = not disabled and address == row['ip']
+            self.assertEqual(response.exception.payload['success'], accepted, response.exception.payload)
+            saved = json.loads(self.inventory.read_text())['bindings']
+            self.assertEqual(saved[0]['role'], 'spine' if accepted else 'leaf')
+            if not accepted:
+                self.assertEqual(self.devices.read_bytes(), first)
+        self.assertTrue(self.save_bindings(saved, sync_devices=True)['success'])
+        self.assertEqual(yaml.safe_load(self.devices.read_text())['devices'][row['ip']], 'leaf-v6 @spine')
+        self.assertEqual(self.calls['restarts'], [])
 
     def test_ipv6_remote_mutation_requires_inventory_identity(self):
         with self.assertRaisesRegex(ValueError, 'no inventory MAC or serial'):
@@ -509,7 +579,7 @@ class DiscoveryTests(ApiFixture):
             'canonical_device_mutation': mock.Mock(side_effect=AssertionError('IPv6 mutation attempted')),
             '_deploy_to_device': mock.Mock(side_effect=AssertionError('IPv6 deployment attempted')),
         })
-        for name in ('normalize_identity_mac', 'run_subnet_scan'):
+        for name in ('normalize_identity_mac', 'disable_ztp_shell', 'run_subnet_scan'):
             exec(extract_source(name), self.api)
 
     def run_scan(self):

@@ -108,7 +108,7 @@ class DeploymentTests(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 0 if self.scp_ok else 1, '', 'copy failed')
         if 'ssh' in argv:
             script = (kwargs.get('input') or '')
-            if 'EXPECTED_MAC=' in script and not self.remote_identity_ok:
+            if 'EXPECTED_MAC=' in (script + argv[-1]) and not self.remote_identity_ok:
                 return subprocess.CompletedProcess(argv, 42, '', 'management MAC identity mismatch')
             if 'curl --globoff' in script and not self.http_ok:
                 return subprocess.CompletedProcess(argv, 22, '', 'HTTP resource unreachable')
@@ -147,8 +147,18 @@ class DeploymentTests(unittest.TestCase):
         value.update(overrides)
         return value
 
+    def checked_payload(self, **overrides):
+        payload = self.upgrade_payload(**overrides)
+        reply = self.action('action_upgrade_precheck', payload)
+        by_ip = {d['ip']: d for d in reply['results']}
+        payload['devices'] = [dict(d, precheck_revision=by_ip[d['ip']]['precheck_revision'])
+                              for d in payload['devices']]
+        return payload
+
     def start_job(self, **overrides):
-        result = self.action('action_upgrade_start', self.upgrade_payload(**overrides))
+        payload = self.checked_payload(**overrides)
+        self.calls.clear()  # Inspect Start separately from the read-only SSH checks.
+        result = self.action('action_upgrade_start', payload)
         self.assertTrue(result['success'], result)
         return result['job']
 
@@ -183,6 +193,16 @@ class DeploymentTests(unittest.TestCase):
             result = self.action(name, request)
             self.assertFalse(result['success'])
             self.assertIn('Refresh and reselect', result['error'])
+
+    def test_failed_unbind_keeps_selected_image(self):
+        self.api['refresh_ztp_image_binding']()
+        before = self.script.read_bytes()
+        self.assertIn(self.image_name.encode(), before)
+        with mock.patch.dict(self.api, write_managed_text=mock.Mock(side_effect=OSError('EIO'))):
+            result = self.action('action_delete_os_image', {'name': self.image_name})
+        self.assertFalse(result['success'])
+        self.assertTrue((self.uploads / self.image_name).exists())
+        self.assertEqual(self.script.read_bytes(), before)
 
     def test_conflicting_image_is_not_replaced_or_deleted_on_upgrade(self):
         legacy = self.web / self.image_name
@@ -268,6 +288,19 @@ class DeploymentTests(unittest.TestCase):
         self.assertTrue(any('cumulus@2001:db8::10' in argv for argv in ssh))
         self.assertTrue(any('cumulus@fe80::12%eth0' in argv for argv in ssh))
         self.assertFalse(any('sudo ztp -d' in (kwargs.get('input') or '') for _, kwargs in self.calls))
+
+    def test_invalid_generated_config_preserves_existing_file_and_cannot_be_queued(self):
+        path = self.generated / 'leaf-v4.yaml'
+        original = path.read_bytes()
+        for content in ('  \n', '# pending\n', '- set: [\n', 'foo: bar', '[null]'):
+            with self.subTest(content=content):
+                reply = self.action('action_upload_generated_config',
+                                    {'filename': path.name, 'content': content})
+                self.assertFalse(reply['success'])
+                self.assertEqual(path.read_bytes(), original)
+                path.write_text(content)
+                self.assertFalse(self.action('action_config_deploy_start', self.devices[1])['success'])
+                path.write_bytes(original)
 
     def test_config_crlf_is_byte_exact_and_failed_stage_leaves_previous_file(self):
         path = self.generated / 'leaf-v4.yaml'
@@ -493,13 +526,44 @@ function find_config_url(){""" + lookup + '\n}\nfind_config_url leaf-v4 startup.
         other.unlink()
         self.assertEqual(run().returncode, 1)
 
+    def test_corrupt_snapshot_and_unlaunchable_worker_reach_terminal_state(self):
+        for malformed in (False, True):
+            self.api['launch_deploy_worker'] = mock.Mock(return_value=1)
+            job_id = self.action('action_config_deploy_start', self.devices[1])['job']['id']
+            job = self.api['load_deploy_job'](job_id)
+            if malformed:
+                job['config_snapshots_b64']['leaf-v4.yaml'] = 'Y'
+            job['worker_started_at'] = job['worker_heartbeat'] = int(time.time()) - 240
+            self.api['save_deploy_job'](job)
+            launcher = mock.Mock(side_effect=self.api['run_deploy_worker'] if malformed else OSError('EIO'))
+            with mock.patch.dict(self.api, launch_deploy_worker=launcher):
+                for _ in range(4):
+                    state = self.action('action_config_deploy_status', {'job_id': job_id})['job']
+            self.assertTrue(state['complete'])
+            self.assertEqual(state['status'], 'failed')
+            self.assertTrue(state['error'])
+            self.assertLessEqual(launcher.call_count, 3)
+
+    def test_missing_local_result_cannot_repeat_remote_nvue_replace(self):
+        self.api['launch_deploy_worker'] = mock.Mock(return_value=1)
+        job_id = self.action('action_config_deploy_start', self.devices[1])['job']['id']
+        pending = self.api['load_deploy_job'](job_id)
+        self.api['run_deploy_worker'](job_id)
+        self.assertEqual(self.api['load_deploy_job'](job_id)['ok'], 1)
+        self.api['save_deploy_job'](pending)
+        self.calls.clear()
+        self.api['run_deploy_worker'](job_id)
+        result = self.api['load_deploy_job'](job_id)
+        self.assertIn('outcome unknown', result['results'][0]['error'])
+        self.assertFalse(any('ssh' in cmd for cmd, _ in self.calls))
+
     def test_stale_worker_cannot_undo_a_later_deployment_after_pruning(self):
         self.api['launch_deploy_worker'] = mock.Mock(return_value=1)
         first = self.action('action_config_deploy_start', {'devices': self.devices[:2]})['job']
         stale = self.api['load_deploy_job'](first['id'])
         stale['worker_started_at'] = stale['worker_heartbeat'] = int(time.time()) - 190
         self.api['save_deploy_job'](stale)
-        (self.generated / 'leaf-v4.yaml').write_bytes(b'new\n')
+        (self.generated / 'leaf-v4.yaml').write_bytes(b'- set:\n    system: {}\n')
         second = self.action('action_config_deploy_start', self.devices[1])['job']
         self.api['run_deploy_worker'](second['id'])
         self.assertEqual(self.api['load_deploy_job'](second['id'])['ok'], 1)
@@ -769,15 +833,43 @@ function find_config_url(){""" + lookup + '\n}\nfind_config_url leaf-v4 startup.
         self.api['verify_upgrade_job_ztp'](restored[0])
 
     def test_incomplete_automatic_base_after_upgrade_cannot_finish_or_disable_ztp(self):
+        payload = self.checked_payload(base_config_after=True)
+        self.assertFalse(payload['devices'][0]['precheck_revision'])
+        self.assertIn('Missing Base Config', self.action('action_upgrade_start', payload)['error'])
+        self.api['launch_upgrade_worker'].assert_not_called()
+        for name in self.api['FILE_DEPLOY_MAP']:
+            (self.base / name).write_bytes((ROOT / 'nfa/sw-base' / name).read_bytes())
         job = self.start_job(base_config_after=True)
         for i in range(3):
             if i == 2:
+                (self.base / 'nvc').write_text('changed')
                 self.remote_version = '5.16.0'
             job = self.api['update_upgrade_job'](job)
             self.api['save_upgrade_job'](job)
         self.assertEqual(job['devices'][0]['status'], 'failed')
         self.assertIn('base config failed', job['devices'][0]['error'])
         self.assertFalse(any('scp' in args for args, _ in self.calls))
+
+    def test_at_target_before_dispatch_is_not_reinstalled(self):
+        job = self.start_job()
+        job = self.api['update_upgrade_job'](job)
+        self.api['save_upgrade_job'](job)
+        self.remote_version = job['target_version']
+        job = self.api['update_upgrade_job'](job)
+        self.assertIn('skipped', job['devices'][0]['message'])
+        self.assertFalse(any('NFA_UPGRADE_DISPATCHING' in (kw.get('input') or '')
+                             for _, kw in self.calls))
+
+    def test_reboot_on_different_hardware_stops_the_batch(self):
+        job = self.start_job(devices=self.devices[:2])
+        for _ in range(2):
+            job = self.api['update_upgrade_job'](job)
+            self.api['save_upgrade_job'](job)
+        self.remote_version = job['target_version']
+        self.remote_identity_ok = False
+        job = self.api['update_upgrade_job'](job)
+        self.assertEqual([d['status'] for d in job['devices']], ['failed', 'blocked'])
+        self.assertTrue(self.api['upgrade_job_holds_provision_resources'](job))
 
     def test_upgrade_worker_claim_launch_and_completion_over_ipv6(self):
         for name in self.api['FILE_DEPLOY_MAP']:
@@ -819,7 +911,7 @@ function find_config_url(){""" + lookup + '\n}\nfind_config_url leaf-v4 startup.
 
     def test_failed_worker_launch_rolls_back_aliases_and_persists_blocked_job(self):
         self.api['launch_upgrade_worker'].side_effect = RuntimeError('worker unavailable')
-        result = self.action('action_upgrade_start', self.upgrade_payload())
+        result = self.action('action_upgrade_start', self.checked_payload())
         self.assertFalse(result['success'])
         self.assertIn('no device upgrade was started', result['error'])
         jobs = self.api['list_upgrade_jobs'](strict=True)
@@ -830,6 +922,15 @@ function find_config_url(){""" + lookup + '\n}\nfind_config_url leaf-v4 startup.
             self.assertFalse(os.path.lexists(self.web / name))
             self.assertFalse(os.path.lexists(self.uploads / name))
         self.assertEqual(self.script.read_text(), self.original_script)
+
+    def test_precheck_pins_server_and_same_size_image_bytes(self):
+        p = self.checked_payload()
+        for request in (self.upgrade_payload(), dict(p, server_ip='192.0.2.250')):
+            self.assertIn('Precheck', self.action('action_upgrade_start', request)['error'])
+        image = self.uploads / self.image_name
+        image.write_bytes(b'X' * image.stat().st_size)
+        self.assertIn('Precheck', self.action('action_upgrade_start', p)['error'])
+        self.api['launch_upgrade_worker'].assert_not_called()
 
     def test_persisted_job_rejects_equivalent_ipv6_duplicate_and_missing_scope(self):
         job = self.start_job()

@@ -263,12 +263,9 @@ def validate_inventory_candidate(content, directory):
         raise ValueError(f"Invalid devices.yaml: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError("devices.yaml must contain a mapping")
-    # Provision also supports a legacy flat document, and a fully planned
-    # inventory has a valid, empty devices map.
-    if 'devices' not in data:
-        data = dict(data, devices={k: v for k, v in data.items()
-                                   if k not in ('defaults', 'endpoint_hosts')})
-    if not isinstance(data['devices'], dict):
+    # Validate exactly the document the collector will read. Provision
+    # migrates flat legacy input before submitting the rendered candidate.
+    if not isinstance(data.get('devices'), dict):
         raise ValueError("devices.yaml 'devices' must be a mapping")
     errors = io.StringIO()
     try:

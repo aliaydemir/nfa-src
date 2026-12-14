@@ -26,7 +26,6 @@ State / outputs (all under monitor-results/)
 Copyright (c) 2024 LLDPq Project - MIT License
 """
 
-import hashlib
 import html
 import json
 import os
@@ -37,7 +36,7 @@ import time
 from datetime import datetime
 
 import analysis_events
-from analysis_state import load_state
+from analysis_state import latest_event_id, load_state
 import export_artifacts
 
 try:
@@ -145,6 +144,38 @@ def _scan_interval_seconds():
     return seconds if seconds > 0 else 0
 
 
+def _summary_devices(summary):
+    """Only legacy timestamp-only summaries have no device scope."""
+    if "devices" not in summary:
+        return None
+    records = {}
+    if isinstance(summary["devices"], list):
+        for row in summary["devices"]:
+            name = row.get("hostname") if isinstance(row, dict) else None
+            if isinstance(name, str) and name:
+                # Conflicting rows cannot certify a sample.
+                records[name] = row if name not in records else None
+    return records
+
+
+def _matches_summary(snapshot, host, devices):
+    """Only a sample from the published scan can advance route history."""
+    if devices is None:
+        return True
+    row = devices.get(host)
+    if not row or row.get("status", "current") != "current" or row.get("collection_error"):
+        return False
+    collection = snapshot["_collection"]
+    if "last_success" in row and row["last_success"] != collection.get("last_success"):
+        return False
+    for table in ("arp", "mac", "vtep", "lldp"):
+        rows = snapshot.get(table, [])
+        count = row.get(table + "_count")
+        if count is not None and (not isinstance(rows, list) or len(rows) != count):
+            return False
+    return True
+
+
 def _vrf_metrics(route_entries, arp_by_vrf, vrf):
     total = 0
     bgp = kernel = static = other = 0
@@ -197,6 +228,7 @@ class RoutesAnalyzer:
     def analyze(self):
         os.makedirs(self.history_dir, exist_ok=True)
         summary = _load_json(os.path.join(self.tables_dir, "summary.json"), {})
+        devices = _summary_devices(summary)
         self.scan_timestamp = summary.get("timestamp")
         self.scan_stale = self._scan_is_stale()
 
@@ -235,6 +267,7 @@ class RoutesAnalyzer:
             sample_time = self._sample_epoch(collection.get("last_success"))
             fresh = (not self.scan_stale and status == "current"
                      and sample_time is not None
+                     and _matches_summary(snapshot, host, devices)
                      and -1 < self.now - sample_time <= _scan_max_age_seconds())
             if status == "current" and not fresh:
                 status = "stale"
@@ -405,21 +438,6 @@ class RoutesAnalyzer:
         if any(status != "current" for status in self.device_status.values()):
             return "partial"
         return "current"
-
-    def _latest_event_id(self):
-        """A new drop can replace an expired one with identical counts.
-
-        Persist the newest batch across polls so throttled deliveries can
-        retry. An older event expiring must not change this identity.
-        """
-        recent = [event for event in self.events
-                  if self.now - int(event.get("ts") or 0) <= 86400]
-        if not recent:
-            return ""
-        latest = max(int(event["ts"]) for event in recent)
-        events = sorted(json.dumps(event, sort_keys=True) for event in recent
-                        if int(event["ts"]) == latest)
-        return hashlib.sha256("\n".join(events).encode()).hexdigest()
 
     def summary_counts(self):
         drops_24h = sum(1 for event in self.events
@@ -677,7 +695,7 @@ class RoutesAnalyzer:
             "domain": "routes",
             "generated_at": generated_at,
             "collection_status": status,
-            "latest_event_id": self._latest_event_id(),
+            "latest_event_id": latest_event_id(self.events, self.now),
             **summary_counts,
         }) + "\n")
 

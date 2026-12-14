@@ -235,4 +235,9 @@ recipe() {
 
 mkdir -p "$R/etc/nginx/sites-enabled"
 recipe
+# The staging helper belongs to the running image and may predate the
+# manifest. The layout and the next boot helper both come from the release.
+if [[ "$R" == */pending/root ]]; then
+    python3 "$SRC/docker/inplace-update.py" manifest --root "$R" > "$R/../manifest.json"
+fi
 echo "app-layout: NFA $(cat "$SRC/VERSION") is laid out under $R"

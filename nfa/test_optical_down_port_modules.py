@@ -104,6 +104,14 @@ class DownPortClassificationTests(unittest.TestCase):
         )
         self.assertIn("update", {op[0] for op in ops})
 
+    def test_down_module_with_identity_only_preserves_previously_monitored_port(self):
+        body = ("--- Interface: swp8\nInterface state: down\n"
+                "Identifier : 0x11 (QSFP28)\nTransceiver type : 100G Base-SR4\n")
+        self.assertEqual(self._classify(body), [])
+        ops = self._classify(body, history={
+            "leaf1:swp8": [{"timestamp": 1.0, "health": "critical"}]})
+        self.assertEqual([(op[0], op[2]) for op in ops], [("state", "down")])
+
     def test_an_empty_cage_with_prior_readings_is_unplugged(self):
         # The unplugged decision needs the device's earlier readings; the
         # worker resolves it from the device's history shard, loaded above.

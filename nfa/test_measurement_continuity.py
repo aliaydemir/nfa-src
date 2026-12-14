@@ -65,6 +65,28 @@ class MeasurementTests(AlertSiteTestCase):
             self.assertEqual(gap.get_alert_state(HOST, "ber_health"), "CRITICAL")
         self.assertEqual(self.ber(6, 23).delivered[0][1], "BER Recovered")
 
+    def test_pre_pending_phy_shard_does_not_close_incident_on_missing_l1(self):
+        self.ber(1, 120)
+        self.ber(2, 4010)
+        shard = self.results / "ber-history" / f"{HOST}.json"
+        doc = json.loads(shard.read_text())
+        for record in (doc["history"][HOST + ":swp1"][-1], doc["current"][HOST + ":swp1"]):
+            del record["pending_phy"]
+        shard.write_text(json.dumps(doc))
+        self.assertEqual(self.ber(3, None).get_alert_state(HOST, "ber_health"), "CRITICAL")
+        self.assertEqual(self.ber(4, 4010).delivered[0][1], "BER Recovered")
+
+    def test_l1_read_retries_without_advancing_failed_baselines(self):
+        phy = self.results / "ber-data" / f"{HOST}_l1_show.txt"
+        self.ber(1, 120)
+        baseline = self.results / "ber_baseline.json"
+        before = baseline.read_bytes()
+        with read_error(phy, persistent=True), self.assertRaises(OSError):
+            self.ber(2, 4010)
+        self.assertEqual(baseline.read_bytes(), before)
+        with read_error(phy):
+            self.assertEqual(self.ber(3, 4010).delivered[0][1], "BER Critical")
+
     def optics(self, cycle, diagnostics):
         path = self.results / "optical-data" / f"{HOST}_optical.txt"
         path.write_text(
@@ -92,6 +114,24 @@ class MeasurementTests(AlertSiteTestCase):
             self.assertFalse(any(s == "RECOVERED" for s, *_ in alert.delivered))
         self.assertEqual(self.optics(6, DOM_SAMPLE).delivered[0][1], "Optical Recovered")
 
+    def test_missing_faulty_lane_cannot_be_cleared_by_another_lane(self):
+        extra = "".join(line.replace("Channel 1", "Channel 2") + "\n"
+                        for line in DOM_SAMPLE.splitlines() if "Channel 1" in line)
+        fault = extra.replace("0.6982 mW / -1.56", "0.0010 mW / -30.00")
+        self.optics(1, DOM_SAMPLE + fault)
+        for i, reading in enumerate(("", extra.replace("0.6982 mW / -1.56 dBm", "N/A")), 2):
+            alert = self.optics(i, DOM_SAMPLE + reading)
+            self.assertEqual(alert._optical_port_health[HOST]["swp1"], "unknown")
+        self.assertEqual(self.optics(4, DOM_SAMPLE + extra).delivered[0][1], "Optical Recovered")
+
+    def test_rx_alarm_does_not_forget_temperature_warning(self):
+        hot = DOM_SAMPLE.replace("31.50", "65.50")
+        self.optics(1, hot)
+        self.optics(2, hot.replace("0.6982 mW / -1.56", "0.0010 mW / -30.00"))
+        gap = self.optics(3, DOM_SAMPLE.replace("31.50", "N/A"))
+        self.assertEqual(gap._optical_port_health[HOST]["swp1"], "unknown")
+        self.assertEqual(self.optics(4, DOM_SAMPLE).delivered[0][1], "Optical Recovered")
+
     def test_persistent_read_errors_leave_previous_shards_intact(self):
         self.ber(1, 120)
         self.optics(1, DOM_SAMPLE)
@@ -116,9 +156,10 @@ class DuplicateContinuityTests(AlertSiteTestCase):
         expected = {"tor-a", "tor-b"}
         analyzer.coverage.update(expected=expected, current=expected.difference(missing))
         if host is not None:
+            counter = f" {seq}/{seq-1}" if seq is not None else ""
             analyzer._parse_arp_dup(host, [
                 "VNI 100008 #ARP (IPv4 and IPv6, local and remote) 1",
-                f"10.2.240.88 local active 00:11:22:33:44:55 {seq}/{seq-1}",
+                f"10.2.240.88 local active 00:11:22:33:44:55{counter}",
             ])
         analyzer._finalize()
         return analyzer.ip_dups.get(("100008", "10.2.240.88"))
@@ -135,6 +176,35 @@ class DuplicateContinuityTests(AlertSiteTestCase):
         with read_error(path, persistent=True), self.assertRaises(OSError):
             self.poll("tor-a", 7)
         self.assertEqual(path.read_bytes(), before)
+
+    def test_present_dad_row_without_counter_keeps_original_baseline_and_age(self):
+        path = self.results / "dup-data" / "dup_seq_state.json"
+        self.poll("tor-a", 20)
+        key = "ip:100008|10.2.240.88"
+        before = json.loads(path.read_text())[key]
+        self.assertIsNone(self.poll("tor-a", None)["delta"])
+        self.assertEqual(json.loads(path.read_text())[key], before)
+        self.assertEqual(self.poll("tor-a", 21)["delta"], 1)
+        self.poll(None, None)
+        self.assertIsNone(self.poll("tor-a", 22)["delta"])
+
+    def test_mobility_counter_is_never_an_authoritative_dad_baseline(self):
+        self.poll("tor-a", 20)
+        analyzer = DuplicateAnalyzer(str(self.results))
+        analyzer.coverage.update(expected={"tor-a", "tor-b"}, current={"tor-a", "tor-b"})
+        analyzer._parse_ip_mobility("tor-b", [
+            "VNI 100008 #ARP (IPv4 and IPv6, local and remote) 1",
+            "10.2.240.88 local active 00:11:22:33:44:55 10/9",
+        ])
+        analyzer._finalize()
+        key = "100008|10.2.240.88"
+        self.assertIn("ip-mobility:" + key, analyzer.new_state)
+        self.assertNotIn("ip:" + key, analyzer.new_state)
+        self.assertIsNone(self.poll("tor-a", 20)["delta"])
+        # A versioned old file with an ambiguous IP row must also start fresh.
+        analyzer.new_state["ip:" + key] = analyzer.new_state.pop("ip-mobility:" + key)
+        analyzer._save_state()
+        self.assertIsNone(self.poll("tor-a", 20)["delta"])
 
     def test_no_delta_for_different_expired_or_retired_observer(self):
         path = self.results / "dup-data" / "dup_seq_state.json"
@@ -172,6 +242,52 @@ class DuplicateContinuityTests(AlertSiteTestCase):
 
 
 class EventIdentityTests(AlertSiteTestCase):
+    def test_active_duplicate_identity_includes_vni_and_address_not_order(self):
+        def poll(pairs):
+            analyzer = DuplicateAnalyzer(str(self.results))
+            analyzer.coverage.update(expected={HOST}, current={HOST}, partial=False)
+            for vni, ip in pairs:
+                row = analyzer._blank_ip(vni, vni, ip)
+                row["flagged"] = True
+                row["severity"] = "CRITICAL"
+                row["authoritative_hosts"].add(HOST)
+                analyzer.ip_dups[(vni, ip)] = row
+            analyzer.export_html(str(self.results / "duplicate-analysis.html"))
+            alerts = self.checker()
+            self.assertTrue(alerts.check_duplicate_alerts())
+            return alerts.delivered
+
+        one = ("8001", "10.0.20.5")
+        two = ("8001", "10.0.20.6")
+        self.assertEqual(poll([one, two])[0][0], "CRITICAL")
+        self.assertEqual(poll([two, one]), [])
+        self.assertEqual(poll([two, ("8001", "10.0.20.7")])[0][0], "CRITICAL")
+        self.assertEqual(poll([two, ("8002", "10.0.20.7")])[0][0], "CRITICAL")
+
+    def test_new_config_change_retries_when_number_of_devices_stays_constant(self):
+        from test_new_analysis_pages import ConfigDriftAnalyzerTests
+        test = ConfigDriftAnalyzerTests()
+        folder = self.root / "configs"
+        folder.mkdir()
+        start = int(time.time())
+
+        def poll(minute, host, mtu):
+            epoch = start + minute * 60
+            with mock.patch("time.time", return_value=epoch):
+                (folder / f"{host}.txt").write_text(f"nv set interface swp1 link mtu {mtu}\n")
+                test._run(self.root, epoch)
+                alerts = self.checker(min_interval=30)
+                self.assertTrue(alerts.check_config_drift_alerts())
+                return alerts.delivered
+
+        self.assertEqual(poll(0, "Leaf1", 9216), [])
+        self.assertEqual(poll(1, "Leaf2", 9216), [])
+        self.assertEqual(poll(10, "Leaf1", 1500)[0][0], "WARNING")
+        self.assertEqual(poll(20, "Leaf1", 9000), [])
+        self.assertEqual(poll(50, "Leaf1", 9000)[0][0], "WARNING")
+        self.assertEqual(poll(90, "Leaf1", 9000), [])
+        self.assertEqual(poll(1470, "Leaf2", 1500)[0][0], "WARNING")
+
     def test_lldp_change_at_same_count_and_row_reordering(self):
         path = self.root / "lldp-results" / "lldp_results.ini"
         path.parent.mkdir()

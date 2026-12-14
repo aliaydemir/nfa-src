@@ -1573,7 +1573,7 @@ def canonicalize_inventory_target(device, bindings=None):
 
 # ======================== BINDINGS ========================
 
-def parse_dhcp_hosts(filepath):
+def parse_dhcp_hosts(filepath, *, strict=True):
     """Parse ISC dhcpd.hosts file into a list of bindings.
     Format: host HOSTNAME {hardware ethernet MAC; fixed-address IP; ...}
     Also handles commented-out lines (starting with #).
@@ -1585,28 +1585,30 @@ def parse_dhcp_hosts(filepath):
     with open(filepath, 'r') as f:
         content = f.read()
 
-    # Match host entries (both active and commented)
-    pattern = re.compile(
-        r'^(\s*#?\s*)'                            # optional comment marker
-        r'host\s+(\S+)\s*\{'                      # host HOSTNAME {
-        r'[^}]*hardware\s+ethernet\s+([\w:]+)\s*;' # hardware ethernet MAC;
-        r'[^}]*fixed-address\s+([\d.]+)\s*;'       # fixed-address IP;
-        r'[^}]*\}',                                 # }
-        re.MULTILINE
-    )
+    # ISC allows the two declarations in either order. Never combine fields
+    # from different reservations or pick up a commented-out MAC.
+    scan, _ = _mask_dhcp_comments(content)
+    pattern = re.compile(r'(?:^|(?<=[{};]))\s*host\s+([^\s{]+)\s*\{([^{}]*)\}', re.M)
+    def append_host(match, commented):
+        hostname, body = match.groups()
+        macs = re.findall(r'(?:^|(?<=;))\s*hardware\s+ethernet\s+([\w:]+)\s*;', body)
+        ips = re.findall(r'(?:^|(?<=;))\s*fixed-address\s+([\d.]+)\s*;', body)
+        if len(macs) != 1 or len(ips) != 1:
+            if strict and not commented:
+                raise ValueError(f'Cannot safely read DHCP reservation for {hostname}')
+            return
+        bindings.append({'hostname': hostname, 'mac': macs[0].lower(),
+                         'ip': ips[0], 'commented': commented})
 
-    for m in pattern.finditer(content):
-        prefix = m.group(1).strip()
-        commented = prefix.startswith('#')
-        hostname = m.group(2)
-        mac = m.group(3).lower()
-        ip = m.group(4)
-        bindings.append({
-            'hostname': hostname,
-            'mac': mac,
-            'ip': ip,
-            'commented': commented
-        })
+    for match in pattern.finditer(scan):
+        append_host(match, False)
+    if strict and len(bindings) != len(re.findall(r'(?:^|(?<=[{};]))\s*host\s+', scan, re.M)):
+        raise ValueError('Cannot safely read all DHCP host declarations')
+    for line in content.splitlines():
+        if line.lstrip().startswith('#'):
+            match = pattern.match(line.lstrip()[1:])
+            if match:
+                append_host(match, True)
 
     return bindings
 
@@ -1829,20 +1831,19 @@ def action_list_bindings():
         # Only overwrite role from devices.yaml if binding has no role yet
         if not b.get('role'):
             b['role'] = roles.get(b['hostname'], '')
+        # The cache can describe a previous occupant. Apply the same current
+        # identity check to the saved serial and the Base Config badge.
+        verified = (disc.get('identity_verified') is True
+                    and disc.get('mac_status') != 'mismatch'
+                    and evaluate_device_identity(
+                        b, disc.get('discovered_mac'), disc.get('serial'))[0])
         if not b.get('serial'):
-            # This value is posted back even when only another row changes.
-            # A cache entry by IP alone may belong to a previous occupant.
-            # Verify its observed MAC against today's binding as well.
-            mac = normalize_identity_mac(b.get('mac'))
-            verified = (disc.get('identity_verified') is True and mac
-                        and disc.get('mac_status') != 'mismatch'
-                        and normalize_identity_mac(disc.get('discovered_mac')) == mac)
             b['serial'] = normalize_identity_serial(disc.get('serial')) if verified else ''
         # DHCP flag: default True for backward compat (existing entries without flag)
         if 'dhcp' not in b:
             b['dhcp'] = True
         # Base config status from discovery cache
-        b['base_config'] = disc.get('post_provision', '') in ('already', 'deployed')
+        b['base_config'] = verified and disc.get('post_provision') in ('already', 'deployed')
     
     result_json({"success": True, "bindings": bindings, "source": source,
                  "revision": inventory_revision()})
@@ -1949,7 +1950,7 @@ def _action_save_bindings_locked():
         error_json("Invalid JSON data")
     
     try:
-        bindings = normalize_inventory_bindings(data.get('bindings', []))
+        bindings = normalize_inventory_bindings(data.get('bindings') if isinstance(data, dict) else None)
     except ValueError as exc:
         error_json(str(exc))
     sync_devices = data.get('sync_devices', False)
@@ -1957,7 +1958,6 @@ def _action_save_bindings_locked():
     remove_devices = data.get('remove_devices', [])  # hostnames to remove from devices.yaml
     do_restart = data.get('restart_dhcp', True)  # default True for backward compat
     client_revision = str(data.get('revision', '')).strip()
-    first_run = bool(data.get('first_run', False))
 
     # Hold the canonical inventory lock before reading dhcpd.hosts or
     # devices.yaml to build candidates.  This prevents DHCP Save from changing
@@ -1975,10 +1975,14 @@ def _action_save_bindings_locked():
     else:
         fcntl.flock(inventory_lock.fileno(), fcntl.LOCK_EX)
     initial_revision = inventory_revision()
+    if client_revision and client_revision != initial_revision:
+        result_json({'success': False, 'error_code': 'inventory_conflict',
+                     'error': 'Inventory changed on the server. Reload before saving.',
+                     'revision': initial_revision})
     filepath = get_dhcp_hosts_path()
     content, skipped = generate_dhcp_hosts(bindings)
     try:
-        previous_bindings = dhcp_hosts_bindings_unlocked()
+        previous_bindings, inventory_source = dhcp_hosts_bindings_unlocked(with_source=True)
     except (OSError, ValueError) as exc:
         error_json(f'Could not read the previous inventory. Nothing was saved. {exc}')
     has_ipv6 = any(':' in str(row.get('ip', '')) for row in bindings + previous_bindings)
@@ -2029,7 +2033,8 @@ def _action_save_bindings_locked():
                     if source and isinstance(source, str) and source in prior:
                         moves[binding['hostname']] = prior[source]
                 devices_content, devices_msg = sync_bindings_to_devices_yaml(
-                    bindings, remove_devices, write=False, moves=moves
+                    bindings, remove_devices, write=False, moves=moves,
+                    previous=previous_bindings if inventory_source == 'inventory' else (),
                 )
             except ValueError as exc:
                 error_json(str(exc))
@@ -2047,9 +2052,7 @@ def _action_save_bindings_locked():
         current_revision = inventory_revision()
         # Callers that omit 'revision' opt out of the client-side conflict check
         # (legacy API behavior); the initial-vs-current server check still applies.
-        if current_revision != initial_revision or (
-            (not first_run) and client_revision and client_revision != current_revision
-        ):
+        if current_revision != initial_revision:
             result_json({
                 'success': False,
                 'error_code': 'inventory_conflict',
@@ -2159,17 +2162,19 @@ def action_save_bindings():
         payload = json.loads(POST_DATA)
     except Exception:
         return _action_save_bindings_locked()
-    if payload.get('restart_dhcp', True):
+    if isinstance(payload, dict) and payload.get('restart_dhcp', True):
         return run_with_dhcp_operation_lock(_action_save_bindings_locked)
     return _action_save_bindings_locked()
 
-def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True, *, moves=None):
+def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True, *, moves=None,
+                                 previous=(), role_only=False):
     """Sync inventory bindings to devices.yaml.
     - Add/update DHCP devices with a MAC and static devices with hostname + IP
     - Remove devices listed in remove_hostnames
     - Preserves existing comments and structure using ruamel.yaml
     """
-    from addressing import normalize_address
+    import copy
+    from addressing import normalize_address, address_family
     devices_file = os.path.join(NFA_DIR, 'devices.yaml')
     if not os.path.exists(devices_file):
         return 'devices.yaml not found'
@@ -2179,20 +2184,36 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True, *, mov
         yaml = YAML()
         yaml.preserve_quotes = True
         with open(devices_file, 'r') as f:
-            ddata = yaml.load(f) or {}
+            ddata = yaml.load(f)
     except ImportError:
         import yaml as pyyaml
         with open(devices_file, 'r') as f:
-            ddata = pyyaml.safe_load(f) or {}
+            ddata = pyyaml.safe_load(f)
         yaml = None
 
-    # Legacy flat files keep the map at top level ('devices' key absent);
-    # a rebuilt all-planned file carries devices: null. Normalize both.
-    raw = ddata.get('devices', ddata)
-    devices = raw if isinstance(raw, dict) else {}
-    if devices is not raw and 'devices' in ddata:
-        # Reattach so additions below land in the dumped document.
+    # Collectors require a devices mapping. Upgrade a flat file on explicit
+    # save, retaining settings at the root and moving only the device rows.
+    if ddata is None:
+        ddata = {}
+    if not isinstance(ddata, dict):
+        raise ValueError('devices.yaml must contain a mapping')
+    if 'devices' not in ddata:
+        devices = copy.deepcopy(ddata)
+        if hasattr(devices, 'ca'):
+            devices.ca.comment = None
+        for key in list(ddata):
+            # Only literal address keys identify legacy device rows. Treat
+            # other top-level values as settings, never as new SSH targets.
+            if address_family(str(key)):
+                del ddata[key]
+            else:
+                del devices[key]
         ddata['devices'] = devices
+    elif ddata['devices'] is None:
+        ddata['devices'] = {}
+    devices = ddata['devices']
+    if not isinstance(devices, dict):
+        raise ValueError("devices.yaml 'devices' must be a mapping")
     added = 0
     updated = 0
     removed = 0
@@ -2200,6 +2221,7 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True, *, mov
     # Build IP→hostname map from current devices.yaml
     ip_to_key = {}
     hostname_to_key = {}
+    monitored_roles = {}
     def host_key(value):
         return str(value).strip().rstrip('.').casefold()
     for key, info in list(devices.items()):
@@ -2208,8 +2230,10 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True, *, mov
         if isinstance(info, str):
             m = re.match(r'^(.+?)\s+@([A-Za-z0-9_.-]+)$', info.strip())
             h = m.group(1).strip() if m else info.strip()
+            monitored_roles[key] = m.group(2).lower() if m else ''
         elif isinstance(info, dict):
             h = info.get('hostname', str(key))
+            monitored_roles[key] = str(info.get('role') or '').strip().lower()
         else:
             h = str(key)
         try:
@@ -2234,7 +2258,6 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True, *, mov
     # Resolve every source before changing keys. Reading from the dictionary
     # while moving entries loses hosts (and their SSH overrides) on IP swaps
     # or cycles. Deep copies also keep YAML aliases from sharing mutations.
-    import copy
     original_devices = copy.deepcopy(devices)
     removed_keys = set()
     for h in remove_hostnames:
@@ -2250,6 +2273,15 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True, *, mov
         ip = b.get('ip', '').strip()
         mac = b.get('mac', '').strip()
         role = b.get('role', '').strip().lower()
+        if role_only:
+            named = source_key(hostname)
+            if named is not None:
+                current = normalize_address(str(named), allow_hostname=True)
+                if ip and current != ip:
+                    raise ValueError('Monitored hostname and address do not match')
+                ip = current
+            elif not ip:
+                raise ValueError(f'Device {hostname} not found in devices.yaml')
         # A static management address is monitorable without a MAC, unless the
         # operator explicitly left the row commented. Also reconcile files
         # written by earlier versions that activated such a row on Save.
@@ -2267,23 +2299,37 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True, *, mov
             continue
         complete_bindings.append((hostname, ip, role))
 
-    # A hostname match owns its old metadata even if another binding takes
-    # its old address. IP fallback supports a same-address hostname rename.
-    hostname_keys = {
-        key for hostname, _, _ in complete_bindings
-        if (key := source_key(hostname)) is not None and key not in removed_keys
-    }
+    # IPAM can update devices.yaml independently of inventory.json. A fresh
+    # revision can therefore still contain two conflicting versions of the
+    # same row. Never overwrite an independent edit during an unrelated save.
+    prior = {host_key(row.get('hostname')): row for row in previous}
     changes = []
     source_keys = set()
     target_ips = set()
     for hostname, ip, role in complete_bindings:
         existing_key = source_key(hostname)
+        old = prior.get(host_key(hostname))
+        if (old and old.get('ip') and not old.get('commented')
+                and (not old.get('dhcp', True) or re.fullmatch(
+                    r'(?:[0-9a-f]{2}:){5}[0-9a-f]{2}', old.get('mac', ''), re.I))
+                and hostname not in (moves or {})):
+            previous_ip = normalize_address(old['ip'])
+            previous_role = str(old.get('role') or '').strip().lower()
+            # Explicitly adopting the IPAM value resolves the difference.
+            if existing_key is None:
+                conflict = ip == previous_ip and role == previous_role
+            else:
+                conflict = (existing_key not in (ip_to_key.get(previous_ip), ip_to_key.get(ip))
+                            or monitored_roles.get(existing_key) not in (previous_role, role))
+            if conflict:
+                raise ValueError(
+                    f'{hostname} differs between Inventory and devices.yaml. '
+                    'Review IPAM changes, reconcile this binding or explicitly rebuild devices.yaml.'
+                )
         if existing_key in removed_keys:
             existing_key = None
-        if existing_key is None:
-            candidate = ip_to_key.get(ip)
-            if candidate not in removed_keys and candidate not in hostname_keys:
-                existing_key = candidate
+        # A same-IP rename must identify its previous inventory row via
+        # renamed_from. An IP alone never transfers SSH settings.
         if ip in target_ips or (existing_key is not None and existing_key in source_keys):
             raise ValueError('Multiple bindings refer to the same devices.yaml entry')
         target_ips.add(ip)
@@ -2569,7 +2615,7 @@ def action_ping_scan():
     """Parallel ping all binding IPs, then read local ARP for MAC cross-reference.
     Much more accurate than fabric-tables — gives real-time reachability + MAC match.
     """
-    bindings = parse_dhcp_hosts(get_dhcp_hosts_path())
+    bindings = parse_dhcp_hosts(get_dhcp_hosts_path(), strict=False)
     if not bindings:
         error_json("No bindings to scan")
     
@@ -2959,7 +3005,9 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None):
                     'base_hash': '' if bad_hash else base_hash,
                     'base_marker_invalid': bad_hash,
                     'ztp_unverified': values.get('NFA_ZTP_DISABLED') == 'unknown',
-                    'legacy_base': values.get('NFA_LEGACY_BASE') == '1',
+                    # Modern installs also touch the aggregate marker. Never
+                    # let that compatibility file hide a damaged manifest.
+                    'legacy_base': not bad_hash and values.get('NFA_LEGACY_BASE') == '1',
                     'ztp_disabled': values.get('NFA_ZTP_DISABLED') == '1',
                     'actual_hostname': values.get('NFA_HOSTNAME', ''),
                 }
@@ -3210,16 +3258,13 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None):
                 '-o', 'UserKnownHostsFile=/dev/null', '-o', 'LogLevel=ERROR',
                 f'{ssh_user}@{ip}'
             ]
-            if needs_ztp and (entry['ztp_unverified'] or actions['base_config'] in ('blocked', 'failed')):
+            if needs_ztp and (entry['ztp_unverified'] or entry['base_marker_invalid']
+                              or actions['base_config'] in ('blocked', 'failed')):
                 actions['ztp_disable'] = 'blocked'
                 if entry['ztp_unverified']:
                     entry.setdefault('post_provision_error', 'Could not verify ZTP state. Check the switch.')
             elif needs_ztp:
-                command = (
-                    "set -e; " + identity_guard + "; sudo ztp -d; "
-                    f"printf '%s\\n' disabled | sudo tee {ZTP_STATE_FILE} >/dev/null; "
-                    f"test \"$(sudo cat {ZTP_STATE_FILE})\" = disabled"
-                )
+                command = "set -e; " + identity_guard + "; " + disable_ztp_shell()
                 try:
                     result = subprocess.run(ssh_base + [command], capture_output=True,
                                             text=True, timeout=30)
@@ -3994,27 +4039,24 @@ def refresh_ztp_image_binding():
 
 
 def unbind_ztp_image_name(deleted_name):
-    """Best-effort unbind of the saved ZTP script after an image delete.
+    """Unbind before deleting the image. Propagate read and write failures.
 
     A v3 script still bound to the deleted filename would 404 at install
     time, so drop it back to the empty legacy release-derived fallback
     until a new upload re-binds it.
     """
     try:
-        if not os.path.exists(ZTP_SCRIPT_FILE):
-            return False
         with open(ZTP_SCRIPT_FILE, 'r') as f:
             content = f.read()
-        if ztp_script_static_setting(
-                content, 'CUMULUS_IMAGE_NAME') != deleted_name:
-            return False
-        updated = rewrite_ztp_image_name(content, '')
-        if updated == content:
-            return False
-        write_managed_text(ZTP_SCRIPT_FILE, updated, 0o775)
-        return True
-    except Exception:
+    except FileNotFoundError:
         return False
+    if ztp_script_static_setting(content, 'CUMULUS_IMAGE_NAME') != deleted_name:
+        return False
+    updated = rewrite_ztp_image_name(content, '')
+    if updated == content:
+        raise ValueError('Cannot clear the current ZTP binding')
+    write_managed_text(ZTP_SCRIPT_FILE, updated, 0o775)
+    return True
 
 
 def hash_ztp_password(password):
@@ -4381,6 +4423,9 @@ def _read_dhcp_subnet_block(plain, header, body_start, body_end):
     )
     if found:
         pool['provision_url'] = found.group(1)
+    found = re.search(r'\boption\s+www-server\s+([\d.]+)\s*;', body)
+    if found:
+        pool['server_ip'] = found.group(1)
     found = re.search(r'\bdefault-lease-time\s+(\d+)', body)
     if found:
         pool['lease_time'] = found.group(1)
@@ -4477,26 +4522,37 @@ def parse_dhcp_pools(content):
     for index, pool in enumerate(pools):
         if not pool['name']:
             pool['name'] = f'Pool-{index + 1}'
+    # One dynamic range per card. A second range, including one in a nested
+    # pool, would be lost on the next save and escape reservation checks.
+    if len(re.findall(r'(?:^|[;{}])\s*range\s+', scan, re.M)) != sum(
+            bool(pool['range_start']) for pool in pools):
+        return [], ('Unsupported DHCP ranges. Each subnet may have at most one '
+                    'range with explicit start and end addresses. Review dhcpd.conf.')
     return pools, ''
 
 
 def read_dhcp_conf_text():
     conf_path = os.environ.get('DHCP_CONF_FILE', '/etc/dhcp/dhcpd.conf')
-    if not os.path.exists(conf_path):
-        return ''
     try:
         with open(conf_path, 'r') as handle:
             return handle.read()
+    except FileNotFoundError:
+        if os.path.islink(conf_path):
+            raise
+        return ''
     except PermissionError:
         result = subprocess.run(['sudo', 'cat', conf_path], capture_output=True,
                                 text=True, timeout=5)
-        return result.stdout if result.returncode == 0 else ''
-    except OSError:
-        return ''
+        if result.returncode:
+            raise OSError('Could not read dhcpd.conf')
+        return result.stdout
 
 
 def read_dhcp_pools_from_live_config():
-    return parse_dhcp_pools(read_dhcp_conf_text())
+    try:
+        return parse_dhcp_pools(read_dhcp_conf_text())
+    except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
+        return [], f'Could not read dhcpd.conf. Nothing was saved. {exc}'
 
 
 def dhcp_pools_from_parsed(parsed):
@@ -4534,6 +4590,8 @@ def dhcp_pools_from_parsed(parsed):
             'label': f'Pool {index + 1}',
             'network': network,
             'gateway': gateway,
+            'server_ip': entry.get('server_ip'),
+            'provision_url': entry.get('provision_url', ''),
             'range_start': range_start,
             'range_end': range_end,
         })
@@ -4599,14 +4657,17 @@ def render_isc_dhcp_defaults(iface):
     return f'INTERFACESv4="{iface}"\nINTERFACESv6=""\n'
 
 
-def interface_ipv4_addresses(iface):
-    """Return (addresses, enumerated) for one interface.
+def interface_ipv4_addresses(iface=None):
+    """Return (addresses, enumerated) for one interface or the entire host.
 
     `enumerated` is False only when the address list could not be read at all,
     so a host without an `ip` binary is not told its pool is misconfigured.
     """
     try:
-        result = subprocess.run(['ip', '-4', '-o', 'addr', 'show', 'dev', iface],
+        command = ['ip', '-4', '-o', 'addr', 'show']
+        if iface:
+            command.extend(['dev', iface])
+        result = subprocess.run(command,
                                 capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return [], False
@@ -4827,6 +4888,28 @@ def _describe_bindings(entries):
     )
 
 
+def dhcp_server_addresses(pools):
+    """All local IPv4 and advertised provisioning addresses across pools."""
+    from urllib.parse import urlsplit
+    addresses = set(interface_ipv4_addresses()[0])
+    candidates = [os.environ.get('PROVISION_SERVER_IP')]
+    for pool in pools:
+        candidates.append(pool.get('server_ip'))
+        # Older configurations may specify just the literal ZTP URL.
+        if pool.get('provision_url'):
+            try:
+                candidates.append(urlsplit(pool['provision_url']).hostname)
+            except ValueError:
+                pass
+    for value in candidates:
+        if value:
+            try:
+                addresses.add(ipaddress.IPv4Address(str(value)))
+            except ipaddress.AddressValueError:
+                continue
+    return addresses
+
+
 def validate_bindings_against_pools(bindings, pools):
     """Check the final reservation set against the final pool set.
 
@@ -4837,6 +4920,7 @@ def validate_bindings_against_pools(bindings, pools):
     """
     if not pools:
         return []
+    servers = dhcp_server_addresses(pools)
     orphans = []
     conflicts = []
     for binding in bindings:
@@ -4858,6 +4942,8 @@ def validate_bindings_against_pools(bindings, pools):
             reason = 'is the broadcast address of'
         elif pool['gateway'] is not None and address == pool['gateway']:
             reason = 'is the gateway of'
+        elif address in servers:
+            reason = 'is a server or interface address in'
         elif pool['range_start'] is not None and \
                 int(pool['range_start']) <= int(address) <= int(pool['range_end']):
             reason = 'is inside the dynamic range of'
@@ -4915,6 +5001,7 @@ def validate_pool_protected_addresses(pools, hosts_content):
     fixed address to an unrelated client.  Each check is scoped to the pool the
     address belongs to; a reservation in one pool must not block another's range.
     """
+    servers = dhcp_server_addresses(pools)
     reservations = []
     for address in re.findall(r'\bfixed-address\s+([0-9.]+)\s*;', hosts_content):
         try:
@@ -4925,9 +5012,8 @@ def validate_pool_protected_addresses(pools, hosts_content):
         if pool['range_start'] is None:
             continue
         pool_start, pool_end = int(pool['range_start']), int(pool['range_end'])
-        protected = {str(pool['gateway']): 'gateway'}
-        if pool['server_ip'] is not None and pool['server_ip'] in pool['network']:
-            protected[str(pool['server_ip'])] = 'provision server'
+        protected = {str(ip): 'server or interface' for ip in servers if ip in pool['network']}
+        protected[str(pool['gateway'])] = 'gateway'
         for reserved in reservations:
             if reserved in pool['network']:
                 protected[str(reserved)] = 'fixed reservation'
@@ -5006,9 +5092,22 @@ def render_dhcp_conf(pools, hosts_path):
     return '\n'.join(sections)
 
 
+def dhcp_config_revision(content, interface):
+    return 'sha256:' + hashlib.sha256(
+        (interface + '\0' + content).encode('utf-8')
+    ).hexdigest()
+
+
 def action_get_dhcp_config():
     """Read dhcpd.conf and isc-dhcp-server defaults, return parsed settings."""
-    pools, config_error = parse_dhcp_pools(read_dhcp_conf_text())
+    try:
+        with open(INVENTORY_LOCK_FILE, 'a+') as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_SH)
+            content = read_dhcp_conf_text()
+            iface = read_isc_dhcp_interface()
+    except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
+        error_json(f'Could not load DHCP configuration. Reload before editing. {exc}')
+    pools, config_error = parse_dhcp_pools(content)
 
     # The flat keys mirror pool 1 so a page loaded before multi-pool support
     # still shows the primary pool instead of nothing.
@@ -5023,7 +5122,8 @@ def action_get_dhcp_config():
         'domain': primary.get('domain', ''),
         'provision_url': primary.get('provision_url', ''),
         'lease_time': primary.get('lease_time', str(DEFAULT_DHCP_LEASE_TIME)),
-        'interface': read_isc_dhcp_interface() or 'eth0',
+        'interface': iface or 'eth0',
+        'revision': dhcp_config_revision(content, iface),
     }
 
     # List network interfaces with every IPv4 address they carry: the relay
@@ -5176,6 +5276,9 @@ def _action_save_dhcp_config_locked():
         fcntl.flock(inventory_lock.fileno(), fcntl.LOCK_EX)
 
     try:
+        if 'revision' in data and data['revision'] != dhcp_config_revision(
+                read_dhcp_conf_text(), read_isc_dhcp_interface()):
+            raise ValueError('DHCP configuration changed on the server. Reload before saving.')
         live_pools, live_pools_error = read_live_dhcp_pools()
         if live_pools_error:
             raise ValueError(live_pools_error)
@@ -5189,6 +5292,8 @@ def _action_save_dhcp_config_locked():
         removal_errors = validate_removed_pools(live_pools, pools, bindings)
         if removal_errors:
             raise ValueError(' '.join(removal_errors))
+        if 'revision' not in data and len(pools) < len(live_pools):
+            raise ValueError('Reload DHCP configuration before removing a pool.')
         binding_errors = validate_bindings_against_pools(bindings, pools)
         if binding_errors:
             raise ValueError(' '.join(binding_errors))
@@ -5294,6 +5399,7 @@ def _action_save_dhcp_config_locked():
     result_json({
         "success": True,
         "message": f"{len(pools)} pool(s) saved. DHCP: {msg}",
+        "revision": dhcp_config_revision(conf, iface),
         "dhcp_restart": bool(was_running),
         "validated": True,
         "rollback_performed": rollback_performed,
@@ -5359,7 +5465,7 @@ def parse_dhcp_leases(filepath):
 
 def action_dhcp_leases():
     leases = parse_dhcp_leases(DHCP_LEASES_FILE)
-    bindings = parse_dhcp_hosts(get_dhcp_hosts_path())
+    bindings = parse_dhcp_hosts(get_dhcp_hosts_path(), strict=False)
     result_json({
         "success": True,
         "leases": leases,
@@ -5543,6 +5649,17 @@ HOSTNAME_STATE_FILE = '/etc/nfa-hostname-target'
 LEGACY_BASE_MARKER = '/etc/nfa-base-deployed'
 
 
+def disable_ztp_shell():
+    """Run under set -e. Publish the marker only after verifying live state."""
+    return (
+        "sudo ztp -d; "
+        "state=$(sudo ztp -s); "
+        "test \"$(printf '%s\\n' \"$state\" | awk '$1 == \"State\" {print $2}')\" = disabled; "
+        f"printf '%s\\n' disabled | sudo tee {ZTP_STATE_FILE} >/dev/null; "
+        f"test \"$(sudo cat {ZTP_STATE_FILE})\" = disabled"
+    )
+
+
 def base_config_manifest(files, directory=None):
     digest = hashlib.sha256()
     selected = []
@@ -5558,6 +5675,8 @@ def base_config_manifest(files, directory=None):
             digest.update(target['dest'].encode('utf-8') + b'\0')
             digest.update(target['mode'].encode('ascii') + b'\0')
         with open(source, 'rb') as handle:
+            if not os.fstat(handle.fileno()).st_size:
+                raise ValueError(f'Empty Base Config file: {fname}')
             while True:
                 chunk = handle.read(65536)
                 if not chunk:
@@ -5709,9 +5828,7 @@ def _send_base_snapshot(device, files, disable_ztp, stage, manifest):
     ])
     if disable_ztp:
         install_commands.extend([
-            'sudo ztp -d',
-            f"printf '%s\\n' disabled | sudo tee {ZTP_STATE_FILE} >/dev/null",
-            f"test \"$(sudo cat {ZTP_STATE_FILE})\" = disabled",
+            disable_ztp_shell(),
             'echo NFA_ZTP_OK',
         ])
 
@@ -6267,12 +6384,21 @@ def get_device_version(device):
             "test -s /tmp/nfa-upgrade.exit && printf 'UPGRADE_EXIT=%s\\n' \"$(cat /tmp/nfa-upgrade.exit)\" || true; "
             "test -s /tmp/nfa-upgrade.log && printf 'UPGRADE_LOG=%s\\n' \"$(tail -1 /tmp/nfa-upgrade.log | tr '\\r\\n' '  ')\" || true"
         )
+        # A reboot may return a different machine on the same address.
+        # Run the identity check and OS probe in one SSH session.
+        if device.get('operation_id'):
+            cmd = remote_identity_guard_shell(
+                device.get('expected_mac'), device.get('expected_serial')
+            ) + '\n' + cmd
         r = subprocess.run(
             ['sudo', '-u', NFA_USER, 'ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5',
              '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null',
              '-o', 'LogLevel=ERROR', f'{username}@{ip}', cmd],
             capture_output=True, text=True, timeout=12
         )
+        if r.returncode == 42 and device.get('operation_id'):
+            result['identity_error'] = (r.stderr or 'Device identity changed').strip()[:300]
+            return result
         if r.returncode != 0 or 'OK' not in r.stdout:
             result['error'] = (r.stderr or 'SSH failed').strip()[:200]
             return result
@@ -6291,7 +6417,7 @@ def get_device_version(device):
             if line.startswith('UPGRADE_LOG='):
                 result['upgrade_log'] = line.split('=', 1)[1][:300]
                 continue
-            if not result['current_version'] and line != 'OK' and \
+            if not result['current_version'] and line not in ('OK', 'NFA_IDENTITY_OK') and \
                not line.startswith('STARTUP_') and not line.startswith('BASE_'):
                 result['current_version'] = line
                 continue
@@ -6485,6 +6611,35 @@ def run_upgrade_precheck(device, target_version, image_name, server_ip):
     info['checks'] = checks
     return info
 
+def upgrade_base_manifest():
+    selected, digest = base_config_manifest(FILE_DEPLOY_MAP)
+    missing = set(FILE_DEPLOY_MAP).difference(selected)
+    if missing:
+        raise ValueError('Missing Base Config files: ' + ', '.join(sorted(missing)))
+    return digest
+
+
+def upgrade_inputs(image_name, target_version, server_ip, base_after):
+    """Fingerprint exactly what Precheck approved, once for the whole batch."""
+    path = resolve_os_image_path(image_name)
+    if not path or not os.path.getsize(path):
+        raise ValueError('Selected image is missing or empty')
+    version = image_version_from_name(image_name)
+    if version and version != target_version:
+        raise ValueError('Target version does not match selected image version')
+    if provision_root_link_state(image_name) == 'foreign':
+        raise ValueError('Upgrade image conflicts with the file at its web-root URL')
+    return {'image_sha256': sha256_file(path), 'image_size': os.path.getsize(path),
+            'image_name': image_name, 'target_version': target_version,
+            'server_ip': server_ip, 'base_config_after': base_after,
+            'base_manifest': upgrade_base_manifest() if base_after else ''}
+
+
+def upgrade_revision(inputs, device):
+    target = [device.get(k, '') for k in ('ip', 'hostname', 'username', 'expected_mac', 'expected_serial')]
+    return hashlib.sha256(json.dumps([inputs, target], sort_keys=True).encode()).hexdigest()
+
+
 def action_upgrade_precheck():
     from addressing import normalize_server_ref
     try:
@@ -6524,6 +6679,15 @@ def action_upgrade_precheck():
             error_json(f'Upgrade target authorization failed: {exc}')
         canonical['username'] = username
         canonical_devices.append(canonical)
+    try:
+        with upgrade_coordinator_lock():
+            inputs = upgrade_inputs(image_name, target_version, server_ip,
+                                    data.get('base_config_after', True))
+    except (ValueError, OSError) as exc:
+        result_json({'success': True, 'results': [
+            dict(dev, precheck_ok=False, precheck_revision='', checks=[str(exc)])
+            for dev in canonical_devices
+        ]})
     results = []
     with ThreadPoolExecutor(max_workers=10) as executor:
         futures = {
@@ -6532,7 +6696,11 @@ def action_upgrade_precheck():
             ): d for d in canonical_devices
         }
         for future in as_completed(futures):
-            results.append(future.result())
+            entry = future.result()
+            entry['precheck_revision'] = (
+                upgrade_revision(inputs, futures[future]) if entry['precheck_ok'] else ''
+            )
+            results.append(entry)
     results.sort(key=lambda x: x.get('hostname', ''))
     result_json({'success': True, 'results': results})
 
@@ -7108,6 +7276,9 @@ if [ "$current_operation" = "$OPERATION_ID" ]; then
     exit 0
   fi
 fi
+# Recheck in the installer session too. Another process can finish an
+# upgrade after the collector's last observation.
+__NFA_VERSION_GUARD__
 # Verify both HTTP resources from this switch before configuration changes or
 # dispatch. IPv6 transport does not imply the image server is reachable over
 # the same family; only a successful HTTP request establishes that path.
@@ -7141,6 +7312,15 @@ __NFA_SNAPSHOT_FAILED_CLEANUP__
 fi
 echo NFA_UPGRADE_STARTED
 '''.replace('__NFA_SAVE_AND_MANAGEMENT_GUARD__', save_and_guard)
+    target = dev.get('target_version')
+    guard = ''
+    if target:
+        guard = (
+            "version=$(sed -n 's/^VERSION_ID=//p' /etc/os-release | tr -d '\"')\n"
+            "test -n \"$version\" || { echo 'Missing OS version' >&2; exit 1; }\n"
+            f'if [ "$version" = {shlex.quote(target)} ]; then echo NFA_AT_TARGET; exit 0; fi'
+        )
+    remote = remote.replace('__NFA_VERSION_GUARD__', guard)
     remote = remote.replace('__NFA_SNAPSHOT_ENV__', snapshot_env)
     remote = remote.replace('__NFA_STARTUP_ARGUMENT__', startup_argument)
     remote = remote.replace('__NFA_SNAPSHOT_CHILD_CLEANUP__', snapshot_child_cleanup)
@@ -7166,6 +7346,8 @@ echo NFA_UPGRADE_STARTED
         return False, detail, ambiguous
     except Exception as exc:
         return False, str(exc)[:300], False
+    if r.returncode == 0 and 'NFA_AT_TARGET' in r.stdout.splitlines():
+        return True, 'NFA_AT_TARGET', False
     started = (
         r.returncode == 0 and
         ('NFA_UPGRADE_STARTED' in r.stdout or
@@ -7253,6 +7435,16 @@ def verify_upgrade_job_image(job):
         raise RuntimeError('Upgrade image conflicts with the file at its web-root URL')
 
 
+def observe_upgrade_target(dev):
+    """Keep the original inventory assignment pinned while probing a reboot."""
+    try:
+        with inventory_shared_lock():
+            bindings = _load_canonical_inventory_bindings_unlocked(include_monitored=True)
+            return get_device_version(canonicalize_inventory_target(dev, bindings))
+    except Exception as exc:
+        return {'identity_error': f'Cannot verify upgrade target: {exc}'[:300]}
+
+
 def start_claimed_upgrade(job, dev, image_url, ztp_url):
     """Authorize, launch and merge one crash-safe `starting` claim."""
     job_id = job['id']
@@ -7283,7 +7475,10 @@ def start_claimed_upgrade(job, dev, image_url, ztp_url):
         if not launch_attempted:
             try:
                 verify_upgrade_job_preserve_hook(current)
-            except RuntimeError as exc:
+                if current.get('base_config_after') and (
+                        current.get('base_manifest') != upgrade_base_manifest()):
+                    raise ValueError('Base Config changed since Precheck. Create a new job.')
+            except (RuntimeError, ValueError, OSError) as exc:
                 current_dev['status'] = 'failed'
                 current_dev['error'] = str(exc)
                 finalize_upgrade_job(current)
@@ -7338,8 +7533,11 @@ def start_claimed_upgrade(job, dev, image_url, ztp_url):
             save_upgrade_job(current)
 
     if launch_attempted:
-        info = get_device_version(dev)
-        if info.get('current_version') == job['target_version']:
+        info = observe_upgrade_target(dev)
+        if info.get('identity_error'):
+            launch_status = 'failed'
+            ok, detail = False, info['identity_error']
+        elif info.get('current_version') == job['target_version']:
             launch_status = 'upgrading'
             ok, detail = True, 'Target version detected after worker recovery'
         elif not info.get('reachable'):
@@ -7371,6 +7569,7 @@ def start_claimed_upgrade(job, dev, image_url, ztp_url):
                 'waiting_reboot' if ambiguous else 'failed'
             )
     else:
+        info = observe_upgrade_target(dev)
         with upgrade_job_lock(job_id):
             current = load_upgrade_job(job_id)
             current_dev = current_device(current)
@@ -7382,6 +7581,17 @@ def start_claimed_upgrade(job, dev, image_url, ztp_url):
             if current.get('cancelled'):
                 current_dev['status'] = 'cancelled'
                 current_dev.pop('operation_id', None)
+                finalize_upgrade_job(current)
+                save_upgrade_job(current)
+                return dict(current_dev)
+            version = info.get('current_version')
+            if not version or version == job['target_version']:
+                if version:
+                    current_dev.update(status='done', current_version=version,
+                                       message='Already at target. Installation skipped.')
+                else:
+                    current_dev.update(status='failed', error=info.get('identity_error')
+                                       or info.get('error') or 'Cannot verify current version')
                 finalize_upgrade_job(current)
                 save_upgrade_job(current)
                 return dict(current_dev)
@@ -7407,7 +7617,10 @@ def start_claimed_upgrade(job, dev, image_url, ztp_url):
         if current_dev.get('status') != 'starting':
             return dict(current_dev)
         current_dev['status'] = launch_status
-        if launch_status == 'waiting_reboot':
+        if ok and detail == 'NFA_AT_TARGET':
+            current_dev.update(status='done', current_version=job['target_version'],
+                               message='Already at target. Installation skipped.')
+        elif launch_status == 'waiting_reboot':
             current_dev['launch_uncertain'] = True
             current_dev['message'] = detail or 'Launch response unavailable; waiting for reboot'
             current_dev.pop('error', None)
@@ -7417,6 +7630,8 @@ def start_claimed_upgrade(job, dev, image_url, ztp_url):
             current_dev.pop('launch_uncertain', None)
         else:
             current_dev['error'] = detail or 'Failed to start upgrade'
+            if launch_attempted and info.get('identity_error'):
+                current_dev['launch_uncertain'] = True
         save_upgrade_job(current)
         return dict(current_dev)
 
@@ -7463,12 +7678,17 @@ def update_upgrade_job(job):
             dev['status'] = 'failed'
             dev['error'] = 'Upgrade timeout'
             continue
-        info = get_device_version(dev)
+        info = observe_upgrade_target(dev)
+        if info.get('identity_error'):
+            dev.update(status='failed', launch_uncertain=True, error=info['identity_error'])
+            continue
         dev['last_check'] = int(now)
         dev['reachable'] = info.get('reachable', False)
         dev['current_version'] = info.get('current_version', dev.get('current_version', ''))
-        if info.get('upgrade_exit') not in (None, 0) and \
-           info.get('current_version') != job['target_version']:
+        if info.get('upgrade_exit') not in (None, 0) and (
+            info.get('current_version') != job['target_version'] or
+            info.get('upgrade_operation') == dev.get('operation_id')
+        ):
             dev['status'] = 'failed'
             detail = info.get('upgrade_log') or 'onie-install exited before reaching target version'
             dev['error'] = f"Upgrade command exited ({info['upgrade_exit']}): {detail}"[:500]
@@ -7496,7 +7716,8 @@ def update_upgrade_job(job):
             dev.pop('message', None)
             if job.get('base_config_after', True):
                 files = list(FILE_DEPLOY_MAP)
-                res = deploy_to_device(dev, files, True)
+                res = deploy_to_device(dict(dev, base_manifest=job.get('base_manifest', '')),
+                                       files, True)
                 if res.get('success'):
                     dev['status'] = 'done'
                     dev['message'] = 'Upgraded and base config deployed'
@@ -8095,6 +8316,10 @@ def action_upgrade_start():
         if ip in seen_ips:
             error_json(f'Duplicate upgrade device IP: {ip}')
         seen_ips.add(ip)
+        # A browser row can contain state from an earlier job. Never take
+        # launch markers, timestamps or operation IDs from a selection.
+        item = {key: item[key] for key in ('hostname', 'expected_mac', 'expected_serial',
+                'role', 'precheck_revision') if key in item}
         item['ip'] = ip
         item['username'] = username
         item['status'] = 'queued'
@@ -8120,6 +8345,14 @@ def action_upgrade_start():
                 'job': active,
             })
 
+        try:
+            inputs = upgrade_inputs(image_name, target_version, server_ip,
+                                    data.get('base_config_after', True))
+        except (ValueError, OSError) as exc:
+            error_json(str(exc))
+        for item in normalized_devices:
+            if item.pop('precheck_revision', '') != upgrade_revision(inputs, item):
+                error_json('Missing Precheck or upgrade inputs changed. Run Precheck again.')
         if not ensure_provision_root_link(image_name):
             error_json('Upgrade image conflicts with the file at its web-root URL')
         try:
@@ -8135,14 +8368,9 @@ def action_upgrade_start():
             'schema_version': UPGRADE_JOB_SCHEMA_VERSION,
             'id': str(uuid.uuid4()),
             'created_at': now,
-            'target_version': target_version,
-            'image_name': image_name,
-            'image_size': os.path.getsize(image_path),
-            'image_sha256': sha256_file(image_path),
-            'server_ip': server_ip,
+            **inputs,
             'batch_size': batch_size,
             'stop_on_failure': data.get('stop_on_failure', True),
-            'base_config_after': data.get('base_config_after', True),
             'timeout_seconds': 3600,
             'complete': False,
             'cancelled': False,
@@ -9104,8 +9332,21 @@ def action_delete_os_image():
             )
             return result.returncode == 0 and not os.path.lexists(path)
 
-    if not remove_path(filepath):
-        error_json(f"Could not delete {name}")
+    try:
+        previous = ztp_script_snapshot()
+        unbound = unbind_ztp_image_name(name)
+    except Exception as exc:
+        error_json(f'Image retained. Could not clear ZTP binding: {exc}')
+    try:
+        if not remove_path(filepath):
+            raise OSError(f'Could not delete {name}')
+    except Exception as exc:
+        if unbound:
+            try:
+                write_managed_text(ZTP_SCRIPT_FILE, previous['content'], 0o775)
+            except Exception as restore:
+                error_json(f'Deletion failed and ZTP binding could not be restored: {restore}')
+        error_json(str(exc))
     root_link = os.path.join(WEB_ROOT, name)
     if os.path.abspath(filepath) != os.path.abspath(root_link) and not remove_path(root_link):
         error_json(f"Image deleted but web link could not be removed: {name}")
@@ -9121,7 +9362,7 @@ def action_delete_os_image():
             remove_path(root_alias)
 
     payload = {"success": True, "message": f"Deleted {name}"}
-    if unbind_ztp_image_name(name):
+    if unbound:
         payload["ztp_note"] = (
             'ZTP script was bound to the deleted image; reset to the '
             'release-derived default filename'
@@ -9252,6 +9493,22 @@ def check_generated_config_name(name, index, mapped):
                          'Use the existing filename and keep only one file per switch.')
 
 
+def validate_generated_config(raw):
+    """Validate the NVUE document before replacing any existing bytes."""
+    import yaml
+    if not raw or len(raw) > 16777216:
+        raise ValueError('Config must be nonempty and no larger than 16 MiB')
+    try:
+        doc = yaml.safe_load(raw.decode('utf-8'))
+    except (UnicodeError, yaml.YAMLError, RecursionError) as exc:
+        raise ValueError('Invalid generated YAML') from exc
+    entries = doc if isinstance(doc, list) else [doc]
+    if not all(isinstance(row, dict) for row in entries) or not any(
+        isinstance(row.get('set'), (dict, list)) for row in entries
+    ):
+        raise ValueError('Expected an NVUE configuration with a set section')
+
+
 def generated_config_snapshot(hostname, index=None):
     """Select from one locked view. Equivalent legacy duplicates are harmless."""
     if index is None:
@@ -9276,6 +9533,7 @@ def generated_config_snapshot(hostname, index=None):
             raise ValueError(f'Conflicting .yaml and .yml configs for {hostname}. Keep only one.')
     if selected is None:
         raise ValueError(f'No generated config found for {hostname}')
+    validate_generated_config(selected[1])
     return selected
 
 
@@ -9311,8 +9569,7 @@ def action_list_generated_configs():
 def write_generated_config(path, content):
     """Verify the exact bytes and owner operations before exposing the file."""
     raw = content.encode('utf-8')
-    if not raw or len(raw) > 16777216:
-        raise ValueError('Config must be nonempty and no larger than 16 MiB')
+    validate_generated_config(raw)
     directory = os.path.dirname(path)
     fd, stage = tempfile.mkstemp(prefix='.nvue-', dir=directory)
     try:
@@ -9442,7 +9699,13 @@ def deploy_config_to_device(device, server_ip="", config_bytes=None):
         with canonical_device_mutation(device) as canonical:
             ip = canonical['ip']
             hostname = canonical['hostname']
-            claim_deploy_order(ip, 'generated', device.get('deploy_order', 0))
+            order = device.get('deploy_order')
+            if order is None and config_bytes is None:
+                # Direct calls select the live file here, without a queued snapshot.
+                order = next_deploy_order()
+            if not order:
+                raise ValueError('Missing NVUE deployment order. Start a new deployment.')
+            claim_deploy_order(ip, 'generated', order)
             filename = str(device.get('config_filename', ''))
             if filename not in (hostname + '.yaml', hostname + '.yml') or \
                     not valid_generated_config_name(filename):
@@ -9452,8 +9715,7 @@ def deploy_config_to_device(device, server_ip="", config_bytes=None):
                     selected, config_bytes = generated_config_snapshot(hostname)
                     if filename != selected:
                         raise ValueError('Generated config name changed')
-            if not config_bytes:
-                raise ValueError('Generated config is empty')
+            validate_generated_config(config_bytes)
             encoded_config = base64.b64encode(config_bytes).decode('ascii')
             config_sha256 = hashlib.sha256(config_bytes).hexdigest()
             download_commands = [
@@ -9711,6 +9973,11 @@ def claim_deploy_order(ip, kind, order):
         latest = 0
     if order < latest:
         raise ValueError('Deployment superseded by a newer request for this device')
+    if kind == 'generated' and order == latest:
+        # This claim is committed before the SSH write. A missing result
+        # after a worker crash cannot tell us whether replace took effect.
+        raise ValueError('NVUE deployment outcome unknown. Verify the running config '
+                         'before submitting a new deployment.')
     if order > latest:
         atomic_write_text(path, str(order) + '\n')
 
@@ -9856,15 +10123,14 @@ def run_deploy_worker(job_id):
             }
             files = list(job.get('files') or [])
             disable_ztp = bool(job.get('disable_ztp', False))
-            snapshots_b64 = dict(job.get('config_snapshots_b64') or {})
-
-        pending = [dev for dev in devices if str(dev.get('ip', '')) not in done_ips]
-        snapshots = {
-            name: base64.b64decode(encoded.encode('ascii'))
-            for name, encoded in snapshots_b64.items()
-        }
 
         try:
+            pending = [dev for dev in devices if str(dev.get('ip', '')) not in done_ips]
+            snapshots = {
+                name: base64.b64decode(encoded.encode('ascii'), validate=True)
+                for name, encoded in (job.get('config_snapshots_b64') or {}).items()
+            }
+
             def run_one(dev):
                 if kind == 'base_config':
                     dev.setdefault('deploy_order', 0)
@@ -9948,6 +10214,38 @@ def run_deploy_worker(job_id):
         worker.close()
 
 
+def recover_deploy_worker(job_id):
+    """Reserve each retry once. Never terminate a slow worker holding its lock."""
+    with open(deploy_job_path(job_id) + '.worker.lock', 'a+') as worker:
+        try:
+            fcntl.flock(worker.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        with deploy_job_lock(job_id):
+            job = load_deploy_job(job_id)
+            now = int(time.time())
+            if job.get('complete') or now - job.get('worker_heartbeat', 0) <= 180:
+                return
+            attempts = job.get('restart_attempts', 0)
+            if attempts >= 3:
+                job.update(status='failed', complete=True, completed_at=now,
+                           error=job.get('restart_error') or 'Deploy worker did not resume')
+                job.pop('config_snapshots_b64', None)
+                save_deploy_job(job)
+                return
+            job.update(restart_attempts=attempts + 1, worker_heartbeat=now)
+            save_deploy_job(job)
+    try:
+        launch_deploy_worker(job_id)
+    except Exception as exc:
+        with deploy_job_lock(job_id):
+            job = load_deploy_job(job_id)
+            if not job.get('complete') and job.get('worker_heartbeat') == now:
+                job['restart_error'] = 'Cannot restart deploy worker: ' + str(exc)[:300]
+                job['worker_heartbeat'] = 0
+                save_deploy_job(job)
+
+
 def _action_deploy_status(expected_kind):
     try:
         data = json.loads(POST_DATA)
@@ -9963,9 +10261,11 @@ def _action_deploy_status(expected_kind):
                         int(job.get('worker_started_at', 0) or 0))
         if time.time() - heartbeat > 180:
             try:
-                launch_deploy_worker(job['id'])
-            except Exception:
-                pass
+                recover_deploy_worker(job_id)
+                with deploy_job_lock(job_id):
+                    job = load_deploy_job(job_id)
+            except Exception as exc:
+                error_json(f'Could not recover deploy job: {exc}')
     result_json({'success': True, 'job': public_deploy_job(job)})
 
 
@@ -10023,186 +10323,84 @@ def action_config_deploy_active():
 # ======================== UPDATE ROLE ========================
 
 def action_update_role():
-    """Update device role in devices.yaml. Adds @role suffix or updates existing."""
+    """Update an active binding and its monitored role in one transaction."""
+    from addressing import normalize_address
     try:
         data = json.loads(POST_DATA)
-    except Exception:
-        error_json("Invalid JSON data")
-    
-    hostname = data.get('hostname', '').strip()
-    ip = data.get('ip', '').strip()
-    role = data.get('role', '').strip().lower()
-    
-    if not hostname or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,252}', hostname):
-        error_json("Valid hostname required")
+        hostname = data.get('hostname', '').strip()
+        ip = data.get('ip', '').strip()
+        role = data.get('role', '').strip().lower()
+    except (ValueError, AttributeError):
+        error_json('Invalid JSON data')
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,252}', hostname):
+        error_json('Valid hostname required')
     if role and not re.fullmatch(r'[a-z0-9][a-z0-9_.-]{0,63}', role):
-        error_json("Invalid role")
+        error_json('Invalid role')
     if ip:
-        from addressing import normalize_address
         try:
             ip = normalize_address(ip)
         except ValueError:
-            error_json("Invalid IP address")
+            error_json('Invalid IP address')
 
     devices_file = os.path.join(NFA_DIR, 'devices.yaml')
-    if not os.path.exists(devices_file):
-        error_json("devices.yaml not found")
-
-    # Every devices.yaml writer participates in the inventory transaction.
-    # This endpoint terminates via result_json/error_json, so the short-lived
-    # CGI process releases this handle on every response path.
-    role_lock = open(INVENTORY_LOCK_FILE, 'a+')
-    # Bounded in production; standalone test extraction runs this function
-    # without the helper against an uncontended lock, where plain flock is
-    # equivalent.
-    if 'flock_inventory_exclusive' in globals():
-        flock_inventory_exclusive(role_lock)
-    else:
-        fcntl.flock(role_lock.fileno(), fcntl.LOCK_EX)
-    
-    try:
-        # Read with ruamel.yaml to preserve comments
-        from ruamel.yaml import YAML
-        from parse_devices import quote_inventory_scalar
-        hostname = quote_inventory_scalar(hostname)
-        role = quote_inventory_scalar(role) if role else role
-        yaml = YAML()
-        yaml.preserve_quotes = True
-        
-        with open(devices_file, 'r') as f:
-            ddata = yaml.load(f)
-        
-        if not ddata:
-            ddata = {}
-
-        # Legacy flat files keep the map at top level; a rebuilt all-planned
-        # file carries devices: null. Normalize both to a dict.
-        raw = ddata.get('devices', ddata)
-        devices = raw if isinstance(raw, dict) else {}
-        if devices is not raw and 'devices' in ddata:
-            ddata['devices'] = devices
-
-        # Find the device by hostname
-        found = False
-        for dev_ip, info in devices.items():
-            if dev_ip in ('defaults', 'endpoint_hosts'):
-                continue
-            if isinstance(info, str):
-                # Parse "Hostname @role" format. Uses the module-level re: a
-                # function-local import would shadow it and break the hostname
-                # validation above with UnboundLocalError.
-                m = re.match(r'^(.+?)\s+@([A-Za-z0-9_.-]+)$', info.strip())
-                h = m.group(1).strip() if m else info.strip()
-                if h == hostname:
-                    # Update: set new value with role
-                    if role:
-                        devices[dev_ip] = f"{hostname} @{role}"
-                    else:
-                        devices[dev_ip] = hostname
-                    found = True
-                    break
-            elif isinstance(info, dict):
-                if info.get('hostname', '') == hostname:
-                    if role:
-                        info['role'] = role
-                    elif 'role' in info:
-                        del info['role']
-                    found = True
-                    break
-        
-        # If not found and we have IP, add it
-        if not found and ip:
-            for existing_ip in devices:
-                if existing_ip in ('defaults', 'endpoint_hosts'):
-                    continue
-                try:
-                    occupied = normalize_address(str(existing_ip), allow_hostname=True)
-                except ValueError:
-                    continue
-                if occupied == ip:
-                    error_json(f'IP {ip} is already used in devices.yaml; update its existing device instead')
-            if role:
-                devices[ip] = f"{hostname} @{role}"
-            else:
-                devices[ip] = hostname
-            found = True
-        
-        if not found:
-            error_json(f"Device {hostname} not found in devices.yaml")
-        
-        # Render and validate completely before the atomic replacement.
-        output = io.StringIO()
-        yaml.dump(ddata, output)
-        content = output.getvalue()
-        from parse_devices import validate_inventory_candidate
-        validate_inventory_candidate(content, NFA_DIR)
-        atomic_write_text(devices_file, content, 0o664)
-        
-        result_json({"success": True,
-                     "message": f"Role updated: {hostname} -> {role or '(none)'}",
-                     "revision": inventory_revision()})
-    
-    except ImportError:
-        # Fallback: use pyyaml (no comment preservation)
-        import yaml as pyyaml
-        with open(devices_file, 'r') as f:
-            ddata = pyyaml.safe_load(f) or {}
-
-        raw = ddata.get('devices', ddata)
-        devices = raw if isinstance(raw, dict) else {}
-        if devices is not raw and 'devices' in ddata:
-            ddata['devices'] = devices
-        found = False
-        for dev_ip, info in list(devices.items()):
-            if dev_ip in ('defaults', 'endpoint_hosts'):
-                continue
-            if isinstance(info, str):
-                m = re.match(r'^(.+?)\s+@([A-Za-z0-9_.-]+)$', info.strip())
-                h = m.group(1).strip() if m else info.strip()
-                if h == hostname:
-                    devices[dev_ip] = f"{hostname} @{role}" if role else hostname
-                    found = True
-                    break
-            elif isinstance(info, dict) and info.get('hostname', '') == hostname:
-                if role:
-                    info['role'] = role
-                elif 'role' in info:
-                    del info['role']
-                found = True
-                break
-        
-        if not found and ip:
-            for existing_ip in devices:
-                if existing_ip in ('defaults', 'endpoint_hosts'):
-                    continue
-                try:
-                    occupied = normalize_address(str(existing_ip), allow_hostname=True)
-                except ValueError:
-                    continue
-                if occupied == ip:
-                    error_json(f'IP {ip} is already used in devices.yaml; update its existing device instead')
-            devices[ip] = f"{hostname} @{role}" if role else hostname
-            found = True
-        
-        if found:
-            content = pyyaml.safe_dump(
-                ddata, default_flow_style=False, allow_unicode=True,
-                sort_keys=False,
-            )
-            from parse_devices import validate_inventory_candidate
-            try:
-                validate_inventory_candidate(content, NFA_DIR)
-            except (OSError, ValueError) as exc:
-                error_json(str(exc))
-            atomic_write_text(devices_file, content, 0o664)
-            result_json({"success": True,
-                         "message": f"Role updated: {hostname} -> {role or '(none)'}",
-                         "revision": inventory_revision()})
+    with open(INVENTORY_LOCK_FILE, 'a+') as lock:
+        if 'flock_inventory_exclusive' in globals():
+            flock_inventory_exclusive(lock)
         else:
-            error_json(f"Device {hostname} not found")
-    
-    except Exception as e:
-        error_json(f"Failed to update role: {str(e)}")
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        journal = None
+        try:
+            if not os.path.exists(devices_file):
+                raise ValueError('devices.yaml not found')
+            if data.get('revision') and data['revision'] != inventory_revision():
+                raise ValueError('Inventory changed. Reload before updating a role.')
+            rows, source = dhcp_hosts_bindings_unlocked(with_source=True)
+            selected = None
+            name_key = hostname.rstrip('.').casefold()
+            for row in rows:
+                address = normalize_address(row['ip']) if row.get('ip') else ''
+                if row.get('hostname', '').rstrip('.').casefold() != name_key:
+                    if address and address == ip:
+                        raise ValueError(f'IP {ip} is already used by another binding')
+                    continue
+                if selected is not None or not address or (ip and ip != address):
+                    raise ValueError('Inventory hostname and address do not match')
+                mac = str(row.get('mac') or '').lower()
+                if row.get('commented') or (':' not in address and row.get('dhcp', True)
+                                             and (mac in ('', '-') or 'x' in mac)):
+                    raise ValueError('Cannot update a disabled or planned binding')
+                selected = row
+                hostname, ip = row['hostname'], address
+
+            # YAML-only devices still support a hostname-only request. Do
+            # not convert a stale role edit into an IP move or a rename.
+            target = {'ip': ip, 'hostname': hostname, 'role': role, 'dhcp': False}
+            content, _ = sync_bindings_to_devices_yaml(
+                [target], [], write=False, role_only=True)
+            from parse_devices import validate_inventory_candidate
+            validate_inventory_candidate(content, NFA_DIR)
+            if selected is not None and source == 'inventory':
+                selected['role'] = role
+                inventory = json.dumps({'bindings': rows, 'timestamp': time.time()}, indent=2) + '\n'
+                candidates = [(INVENTORY_FILE, inventory, 0o664), (devices_file, content, 0o664)]
+                journal = begin_provision_transaction('inventory-save', candidates, None, None)
+                mark_provision_transaction(journal, 'activating')
+                atomic_write_text(INVENTORY_FILE, inventory, 0o664)
+            atomic_write_text(devices_file, content, 0o664)
+            if journal:
+                sync_provision_transaction_targets(journal)
+                mark_provision_transaction(journal, 'committed')
+                _clear_provision_transaction()
+        except Exception as exc:
+            detail = str(exc)
+            if journal and journal.get('phase') != 'committed':
+                try:
+                    rollback_provision_transaction(journal)
+                except Exception as rollback_error:
+                    detail += '; rollback pending recovery: ' + str(rollback_error)
+            error_json('Failed to update role: ' + detail)
+        result_json({'success': True, 'revision': inventory_revision(),
+                     'message': f"Role updated: {hostname} -> {role or '(none)'}"})
 
 # ======================== LIST ROLES ========================
 
@@ -10221,14 +10419,13 @@ def action_rebuild_devices_yaml():
         error_json("Invalid JSON")
     
     try:
-        bindings = normalize_inventory_bindings(data.get('bindings', []))
+        bindings = normalize_inventory_bindings(data.get('bindings') if isinstance(data, dict) else None)
     except ValueError as exc:
         error_json(str(exc))
     client_revision = str(data.get('revision', '')).strip()
-    first_run = bool(data.get('first_run', False))
     initial_revision = inventory_revision()
     # Callers that omit 'revision' opt out of the conflict check (legacy API behavior).
-    if (not first_run) and client_revision and client_revision != initial_revision:
+    if client_revision and client_revision != initial_revision:
         result_json({'success': False, 'error_code': 'inventory_conflict',
                      'error': 'Inventory changed on the server. Reload before rebuilding.',
                      'revision': initial_revision})
@@ -10264,12 +10461,14 @@ def action_rebuild_devices_yaml():
             atomic_write_text(devices_file, content, 0o664)
         except Exception as exc:
             error_json(f"Failed to write: {exc}")
+        # A concurrent save after lock release must invalidate this view.
+        rebuilt_revision = inventory_revision()
     
     msg = f"devices.yaml rebuilt: {active_count} active, {planned_count} planned (commented)"
     if backup_path:
         msg += f". Backup: {os.path.basename(backup_path)}"
     result_json({"success": True, "message": msg, "active": active_count,
-                 "planned": planned_count, "revision": inventory_revision()})
+                 "planned": planned_count, "revision": rebuilt_revision})
 
 def action_list_roles():
     """List all unique roles from devices.yaml for dropdown population."""
@@ -10568,7 +10767,7 @@ elif ACTION == 'dhcp-service-control':
     action_dhcp_service_control()
 elif ACTION == 'get-dhcp-hosts':
     hosts_path = get_dhcp_hosts_path()
-    bindings = parse_dhcp_hosts(hosts_path)
+    bindings = parse_dhcp_hosts(hosts_path, strict=False)
     annotate_bindings_with_pool(bindings)
     result_json({"success": True, "bindings": bindings, "file": hosts_path})
 elif ACTION == 'get-dhcp-config':

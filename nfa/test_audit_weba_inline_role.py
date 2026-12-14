@@ -255,8 +255,9 @@ class ProvisionRoleDropdownTests(ProvisionFixture):
                 Emitted({"success": False, "error": message})),
             "atomic_write_text": atomic_write_text,
             "inventory_revision": lambda: "rev0",
+            "dhcp_hosts_bindings_unlocked": lambda **kwargs: ([], 'dhcpd.hosts'),
         })
-        self.load("action_update_role")
+        self.load("sync_bindings_to_devices_yaml", "action_update_role")
         with self.assertRaises(Emitted) as response:
             self.api["action_update_role"]()
         self.assertTrue(response.exception.payload["success"],

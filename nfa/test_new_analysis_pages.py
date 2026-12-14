@@ -210,6 +210,25 @@ class RoutesAnalyzerTests(unittest.TestCase):
         analyzer.save_state()
         return analyzer
 
+    def test_mismatched_scan_does_not_change_route_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._snapshot(tmp, "Leaf1", 100, epoch=1000)
+            self._run(tmp, 1000)
+            valid = {"hostname": "Leaf1", "status": "current", "arp_count": 1}
+            mismatches = ([], [dict(valid, status="stale")], [dict(valid, last_success="older")],
+                          [dict(valid, arp_count=2)], [valid, valid])
+            for i, devices in enumerate(mismatches):
+                epoch = 1100 + i * 100
+                self._snapshot(tmp, "Leaf1", 85, epoch=epoch)
+                path = Path(tmp) / "monitor-results" / "fabric-tables" / "summary.json"
+                path.write_text(json.dumps(dict(json.loads(path.read_text()), devices=devices)))
+                skipped = self._run(tmp, epoch)
+                self.assertEqual(skipped.device_status["Leaf1"], "stale")
+                self.assertEqual(skipped.events, [])
+            self._snapshot(tmp, "Leaf1", 72, epoch=1600)
+            dropped = self._run(tmp, 1600)
+            self.assertEqual([(e["prev"], e["current"]) for e in dropped.events], [(100, 72)])
+
     def test_drop_and_vrf_loss_events(self):
         with tempfile.TemporaryDirectory() as tmp:
             self._snapshot(tmp, "Leaf1", 100, vrfs=("default", "tenant-a"))

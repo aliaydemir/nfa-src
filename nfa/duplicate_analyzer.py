@@ -37,6 +37,7 @@ DAD move-rate policy; a small positive delta alone is not a CRITICAL conflict.
 Copyright (c) 2024 LLDPq Project - MIT License
 """
 
+import hashlib
 import os
 import re
 import json
@@ -994,9 +995,19 @@ class DuplicateAnalyzer:
         except Exception:
             return None
 
+    def _legacy_ip_counter(self, entry):
+        # Older unversioned files kept just one sequence per VNI and IP.
+        # In a versioned file an entry without observers can be mobility
+        # context from 0.1.66 and cannot stand in for a DAD reading.
+        return "observers" not in entry and "__mac_observer_state_version__" not in self.prev_state
+
     def _seq_delta(self, kind, key, seq):
         skey = "%s:%s" % (kind, key)
         prev = self.prev_state.get(skey, {})
+        if kind == "ip-mobility" and not prev:
+            legacy = self.prev_state.get("ip:" + key, {})
+            if self._legacy_ip_counter(legacy):
+                prev = legacy
         prev_seq = prev.get("seq")
         now = time.time()
         # "ts" = wall-clock of the last time this entry's sequence CHANGED (moved). If unchanged we
@@ -1011,6 +1022,8 @@ class DuplicateAnalyzer:
     def _ip_sequence_delta(self, rec):
         """Only compare IP DAD counters from the same reporting switch."""
         key = "%s|%s" % (rec["vni"], rec["ip"])
+        if not rec["flagged"]:
+            return self._seq_delta("ip-arp", key, rec["seq"])
         skey = "ip:" + key
         aggregate = self._seq_delta("ip", key, rec["seq"])
         previous = self.prev_state.get(skey, {})
@@ -1026,10 +1039,16 @@ class DuplicateAnalyzer:
             if (last.get("observed_at", 0) >= now - IP_EVIDENCE_TTL_SEC
                     and isinstance(last.get("seq"), int) and seq >= last["seq"]):
                 deltas.append(seq - last["seq"])
-        if rec["flagged"]:
-            self.new_state[skey]["observers"] = samples
-        if "observers" not in previous:
-            # One transition from pre-observer sequence history.
+        # A DAD row without a readable counter confirms only that the
+        # binding still exists. Keep the last reading's original expiry.
+        for host in rec["authoritative_hosts"] - rec["seq_by_host"].keys():
+            last = old.get(host)
+            if last and last.get("observed_at", 0) >= now - IP_EVIDENCE_TTL_SEC:
+                samples[host] = last
+        if not rec["seq_by_host"] and samples:
+            self.new_state[skey] = dict(previous)
+        self.new_state[skey]["observers"] = samples
+        if self._legacy_ip_counter(previous):
             return aggregate
         delta = max(deltas, default=None)
         if delta:
@@ -1643,12 +1662,12 @@ class DuplicateAnalyzer:
         # evidence of movement rather than proof of a simultaneous duplicate.
         for (vni, ip), mob in self.ip_mob.items():
             rec = self.ip_dups.get((vni, ip))
+            delta = self._seq_delta("ip-mobility", "%s|%s" % (vni, ip), mob["seq"])
             if rec is None:
                 # Mobility-only sighting. Treat as a duplicate only with corroboration: 2+ distinct
                 # MACs (real IP conflict), a climbing sequence (active), or an extreme sequence
                 # (a past storm). A single MAC with a modest stable seq is ordinary EVPN-MH
                 # mobility churn, NOT a duplicate -> skip it.
-                delta = self._seq_delta("ip", "%s|%s" % (mob["vni"], ip), mob["seq"])
                 climbing = delta is not None and delta > 0
                 if not (len(mob["macs"]) >= 2 or climbing or mob["seq"] >= SEQ_STORM):
                     continue
@@ -1656,11 +1675,10 @@ class DuplicateAnalyzer:
                 rec["macs"].update(mob["macs"])
                 rec["vteps"].update(mob["vteps"])
                 rec["mobility"] = True
-                rec["delta"] = delta
                 self.ip_dups[(vni, ip)] = rec
             rec["seq"] = max(rec["seq"], mob["seq"])
-            if rec["delta"] is None and not rec["flagged"]:
-                rec["delta"] = self._seq_delta("ip", "%s|%s" % (rec["vni"], ip), rec["seq"])
+            if not rec["flagged"]:
+                rec["delta"] = delta
             rec["severity"] = self._ip_sev(rec)
 
         for (vni, mac), mob in self.mac_mob.items():
@@ -1832,7 +1850,9 @@ class DuplicateAnalyzer:
                                 and not rec.get("fdb_unverified")
                                 and (rec.get("recency") is None or rec["recency"] >= STALE_AGE_SEC))
         for rec in self.ip_dups.values():
-            _mark_stale(rec, "ip", rec["ip"])
+            kind = "ip" if rec["flagged"] else (
+                "ip-mobility" if (rec["vni"], rec["ip"]) in self.ip_mob else "ip-arp")
+            _mark_stale(rec, kind, rec["ip"])
         for rec in self.mac_dups.values():
             _mark_stale(rec, "mac", rec["mac"])
 
@@ -2021,7 +2041,11 @@ class DuplicateAnalyzer:
     # -------------------------------------------------------------- summary
     def summary(self):
         confirmed_ips = [r for r in self.ip_dups.values() if self._is_confirmed_ip(r)]
-        ip_active = sum(1 for r in confirmed_ips if r.get("severity") == "CRITICAL")
+        # Sequence deltas and row order change between polls. The incident
+        # identity is the set of active authoritative VNI/address pairs.
+        active_keys = sorted((str(r["vni"]), r["ip"]) for r in confirmed_ips
+                             if r.get("severity") == "CRITICAL")
+        ip_active = len(active_keys)
         ip_quiesced = sum(1 for r in confirmed_ips if r.get("severity") == "WARNING")
         # An anycast/VRR gateway address answered by several switch interfaces is
         # intended configuration, so it is counted apart from real observations
@@ -2065,6 +2089,8 @@ class DuplicateAnalyzer:
         return {
             "ip_active": ip_active, "ip_quiesced": ip_quiesced,
             "confirmed_ip_active": ip_active,
+            "active_ip_signature": (hashlib.sha256(json.dumps(active_keys).encode()).hexdigest()
+                                    if active_keys else ""),
             # Cross-device ARP evidence without an authoritative FRR row is a
             # distinct, lower-confidence class; it never inflates ip_active/
             # ip_quiesced/ip_total.
@@ -2682,6 +2708,7 @@ class DuplicateAnalyzer:
             '<div data-analysis-summary="duplicate"'
             ' data-collection-status="%s"'
             ' data-confirmed-ip-active="%d"'
+            ' data-active-ip-signature="%s"'
             ' data-ip-quiesced="%d"'
             ' data-ip-arp-observed="%d"'
             ' data-ip-multi-mac="%d"'
@@ -2701,7 +2728,7 @@ class DuplicateAnalyzer:
             ' data-coverage-failure-details="%s" style="display:none"></div>'
         ) % (
             collection_status,
-            s["confirmed_ip_active"], s["ip_quiesced"],
+            s["confirmed_ip_active"], s["active_ip_signature"], s["ip_quiesced"],
             s["ip_arp_observed"],
             s["ip_multi_mac"], s["ip_single_mac"],
             s["confirmed_mac_total"], s["mac_fdb_observed_total"],

@@ -368,8 +368,9 @@ def _classify_optical_file(filepath, hostname):
             if state_match else None
         )
         if interface_state in {'down', 'lowerlayerdown', 'dormant'}:
-            # Preserve a DOWN row only when real DOM values remain
-            # readable.  The no-data and DAC cases were excluded above.
+            # A present module may provide only its identity after a link
+            # failure. Keep previously monitored optics in the health set
+            # without adding a fictitious reading to their history.
             usable_dom = any(
                 parsed.get(metric) is not None for metric in (
                     'rx_power_dbm', 'tx_power_dbm', 'temperature_c',
@@ -377,6 +378,8 @@ def _classify_optical_file(filepath, hostname):
                 )
             )
             if not usable_dom:
+                if _has_optical_history(analyzer, port_name):
+                    state_op(port_name, 'down', optical_data[:500])
                 continue
             # The row is DOWN whatever the module reads; the analyzer keeps
             # the readings that can explain the outage next to the state.

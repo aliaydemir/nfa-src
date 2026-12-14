@@ -45,7 +45,7 @@ class LldpqMarkerTests(ApiFixture):
             'remote_identity_guard_shell': lambda *args: 'true',
             '_deploy_to_device': mock.Mock(return_value={'success': True}),
         })
-        for name in ('normalize_identity_mac', 'run_subnet_scan'):
+        for name in ('normalize_identity_mac', 'disable_ztp_shell', 'run_subnet_scan'):
             exec(extract_source(name), self.api)
 
     def marker_output(self, probe):
@@ -70,6 +70,12 @@ class LldpqMarkerTests(ApiFixture):
                          'NFA_HOSTNAME=leaf-01\n')
                 if 'NFA_OK' in command[-1]:
                     reply += self.marker_output(command[-1])
+                elif 'sudo ztp -d' in command[-1]:
+                    check = command[-1].replace('sudo ztp -d', 'true').replace(
+                        'sudo ztp -s', 'echo State ' + getattr(self, 'live_ztp', 'disabled')
+                    ).replace('sudo tee ', 'tee ').replace('sudo cat ', 'cat ')
+                    self.assertNotIn('sudo ', check)
+                    return self.real_run(['bash', '-c', check], capture_output=True, text=True)
                 return subprocess.CompletedProcess(command, 0, reply, '')
             raise AssertionError(command)
 
@@ -121,8 +127,21 @@ class LldpqMarkerTests(ApiFixture):
             self.assertEqual(result['post_provision_actions']['ztp_disable'], 'blocked')
         self.assertEqual(self.ztp_disable_commands(), [])
         self.live_ztp = 'enabled'
-        self.assertEqual(self.scan()['post_provision_actions']['ztp_disable'], 'success')
+        self.assertEqual(self.scan()['post_provision_actions']['ztp_disable'], 'failed')
         self.assertEqual(len(self.ztp_disable_commands()), 1)
+        self.live_ztp = 'disabled'
+        note.unlink()
+        self.assertEqual(self.scan()['post_provision_actions']['ztp_disable'], 'success')
+
+    def test_current_marker_damage_beats_aggregate_marker(self):
+        (self.switch_etc / 'nfa-base-deployed').touch()
+        (self.switch_etc / 'nfa-base-config.sha256').write_text('truncated\n')
+        entry = self.scan()
+        self.assertTrue(entry['base_marker_invalid'])
+        self.assertEqual(entry['post_provision_actions']['base_config'], 'blocked')
+        self.assertEqual(entry['post_provision_actions']['ztp_disable'], 'blocked')
+        self.api['_deploy_to_device'].assert_not_called()
+        self.assertFalse(self.ztp_disable_commands())
 
     def test_bad_manifest_or_partial_source_prevents_automatic_rollout(self):
         note = self.switch_etc / 'nfa-base-config.sha256'

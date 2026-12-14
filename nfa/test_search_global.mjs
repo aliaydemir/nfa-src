@@ -14,7 +14,7 @@ const script = sections.map(([start, end]) =>
     page.slice(page.indexOf(start), page.indexOf(end, page.indexOf(start)))).join('\n');
 const ip = '10.1.2.10', mac = '00:00:00:00:02:10';
 
-async function search(term, { routes = [], arp = [], locations = [] }) {
+async function search(term, { routes = [], arp = [], locations = [], response = () => ({}) }) {
     const output = { style: {} };
     const fields = { globalSearchInput: { value: term }, globalSearchResults: output };
     const ctx = vm.createContext({
@@ -22,13 +22,14 @@ async function search(term, { routes = [], arp = [], locations = [] }) {
         beginRequest: () => 1, isCurrentRequest: () => true,
         apiFetchJson: async url => {
             const args = new URL(url, 'https://test.invalid').searchParams;
+            const metadata = response(args.get('action'), args.get('search'));
             if (args.get('action') === 'search-cached-routes') {
-                return { success: true, complete: true, vrf_routes: routes.length ? { red: routes } : {},
+                return { success: true, complete: true, ...metadata, vrf_routes: routes.length ? { red: routes } : {},
                     route_coverage: { red: { expected_device_count: routes.length } } };
             }
             const entries = args.get('action') === 'search-cached-arp' ? arp :
                 args.get('search') === mac ? locations : [];
-            return { success: true, entries };
+            return { success: true, entries, ...metadata };
         },
     });
     vm.runInContext(script, ctx);
@@ -36,6 +37,47 @@ async function search(term, { routes = [], arp = [], locations = [] }) {
     assert.doesNotMatch(output.innerHTML, /Search failed|lookup unavailable/);
     return output.innerHTML.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
 }
+
+test('one scan change retries the join, repeated changes never link an old IP to a new port', async () => {
+    for (const repeated of [false, true]) {
+        let passes = 0;
+        const text = await search(ip, {
+            arp: [{ mac, ip, device: 'leaf1' }],
+            locations: [{ mac, device: 'leaf1', interface: 'swp42' }],
+            response(action, query) {
+                if (action === 'search-cached-mac' && query === ip) passes++;
+                return { snapshot_id: query === mac || (passes > 1 && !repeated) ? 'second' : 'first' };
+            },
+        });
+        assert.equal(passes, 2);
+        assert.equal(text.includes('swp42'), !repeated);
+        assert.equal(text.includes('Fabric Scan changed'), repeated);
+    }
+});
+
+test('the secondary MAC lookup keeps partial results and reports its own limits', async () => {
+    for (const [metadata, expected] of [
+        [{ truncated: true, total: 502, returned_total: 500 }, /500 of 502/],
+        [{ warnings: ['device missing'] }, /device missing/],
+        [{ success: false }, /MAC locations could not be retrieved/],
+    ]) {
+        const text = await search(ip, {
+            arp: [{ mac, ip, device: 'leaf1' }],
+            response: (action, query) => query === mac ? metadata : {},
+        });
+        assert.match(text, expected);
+        assert.match(text, /ARP Table Matches/);
+    }
+});
+
+test('current MAC observations precede stale SVI matches at the display limit', async () => {
+    const arp = [{ device: 'leaf1', mac, ip, interface: 'vlan20' }];
+    const locations = Array.from({ length: 60 }, (_, i) =>
+        ({ mac, device: 'leaf1', interface: 'swp' + i, vlan: '20', snapshot_status: 'stale' }));
+    locations.push({ mac, device: 'leaf2', interface: 'swp82', vlan: '30' });
+    const text = await search(ip, { arp, locations });
+    assert.match(text, /swp82 .*leaf1 \(stale\)/);
+});
 
 test('ECMP consistency compares addresses and ports while ignoring order and repetition', async () => {
     const route = (device, members) => ({ device, prefix: '10.1.2.0/24', nexthop: 'ECMP',

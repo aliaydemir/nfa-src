@@ -684,6 +684,29 @@ fcntl.flock = observed_flock
         # Another file than without the alias: the token of that preview does not apply it.
         self.assertNotEqual(config["token"], plain["token"])
 
+    def test_role_labels_in_extended_devices_remain_text_for_collectors(self):
+        import parse_devices
+        import yaml
+        labels = ['on', 'off', 'no', 'leaf']
+        version = '1700000004-ffffffff.json'
+        rows = [dict(hostname=f'leaf-{i}', role=role, mgmt_ip=f'192.0.2.{i}')
+                for i, role in enumerate(labels, 1)]
+        self.seed_version('ipam', version, {'fabric': rows})
+        self.set_active('ipam', version)
+        target = self.root / 'devices.yaml'
+        target.write_text(yaml.safe_dump({'devices': {
+            entry['mgmt_ip']: dict(hostname=entry['hostname'], username='fabricops')
+            for entry in rows}}))
+        preview = self.run_api('generate-devices', QS_ROLES='ipam')
+        self.assertTrue(preview['success'], preview)
+        body = self.root / 'confirmation.json'
+        body.write_text(json.dumps({'confirm': preview['token']}))
+        result = self.run_api('generate-devices', QS_MODE='apply', QS_ROLES='ipam', POST_DATA_FILE=body)
+        self.assertTrue(result['success'], result)
+        records = parse_devices.get_all_devices(parse_devices.load_devices_yaml(target))
+        self.assertEqual({name: role for _, _, name, role in records},
+                         {entry['hostname']: entry['role'] for entry in rows})
+
     def test_regeneration_preserves_device_access_and_endpoints(self):
         import yaml
         version = "1700000004-ffffffff.json"

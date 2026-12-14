@@ -357,6 +357,17 @@ class InventoryPageTests(unittest.TestCase):
             self.assertIn("whole and as breakout", result["error"])
             self.assertNotIn("token", result)
 
+    def test_zero_based_design_breakouts_are_blocked_before_scope_filtering(self):
+        for port in ('1/0', '1/1/0', '1/0/1'):
+            self.activate(design([['leaf', port, 'spine-a', 'swp1'],
+                                  ['leaf2', 'swp1', 'spine-b', 'swp1']]))
+            self.assertIn('invalid-breakout', [i['kind'] for i in self.validate()['issues']])
+            for scope in ('sw-to-sw', 'full'):
+                result = self.run_api('generate-topology', QS_SCOPE=scope)
+                self.assertFalse(result['success'])
+                self.assertIn('start at 1', result['error'])
+                self.assertNotIn('token', result)
+
     def test_ambiguous_interface_label_rejected_only_when_used(self):
         path = self.web_root / "display-aliases.json"
         path.write_text(json.dumps({"interfaces": {"enp2s0": "m1", "enp1s0": "M1"}}))

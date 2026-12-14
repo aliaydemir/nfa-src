@@ -236,6 +236,25 @@ test('hiding endpoints preserves inferred rail levels and upstream faults', () =
     }
 });
 
+test('one visible GPU cannot move a core fault between rails', () => {
+    const g = graph();
+    const core = g.add('ew-p1-core-1', 1);
+    for (const id of [1, 2]) {
+        const leaf = g.add('ew-p1-leaf-' + id, 1);
+        const spine = g.add('ew-p1-spine-' + id, 1);
+        g.link(leaf, spine);
+        g.link(spine, core, id === 2 ? 'yes' : 'no');
+        if (id === 1) g.link(leaf, g.add('gpu-1', 1, 'server'));
+    }
+    const { model, facets } = g.draw();
+    for (const inferLayers of [true, false]) {
+        const lay = V.layout({ ...model, inferLayers });
+        const faults = rail => V.stops(model, T.view(lay, facets, 'planes', rail, true));
+        assert.deepEqual(faults('1'), []);
+        assert.deepEqual(faults('2').map(stop => stop.state), ['missing']);
+    }
+});
+
 test('a dense plane without GPUs keeps the shared core above both rails', () => {
     const g = graph();
     const core = g.add('ew-p1-core-1', 1);

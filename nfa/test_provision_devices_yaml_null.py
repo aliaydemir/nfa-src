@@ -147,6 +147,7 @@ class DevicesYamlFixture(unittest.TestCase):
             "atomic_write_text": atomic_write_text,
             "exclusive_file_lock": exclusive_file_lock,
             "inventory_revision": lambda: "rev0",
+            "dhcp_hosts_bindings_unlocked": lambda **kwargs: ([], 'dhcpd.hosts'),
         }
         for name in API_NAMES:
             exec(compile(extract_source(name), "provision-api.sh", "exec"),
@@ -273,8 +274,7 @@ class EmptyFileConsumerTests(DevicesYamlFixture):
             [active('leaf01', '10.0.0.1', 'aa:bb:cc:dd:ee:01')],
             [], write=False)
         self.assertIn('1 added', message)
-        # No 'devices' key existed, so the flat legacy layout is kept.
-        self.assertEqual(pyyaml.safe_load(rendered), {'10.0.0.1': 'leaf01'})
+        self.assertEqual(pyyaml.safe_load(rendered), {'devices': {'10.0.0.1': 'leaf01'}})
 
     def test_list_devices_handles_an_empty_file(self):
         payload = self.call('action_list_devices')
@@ -290,15 +290,36 @@ class LegacyFlatFileTests(DevicesYamlFixture):
         self.devices_file.write_text(
             "10.0.0.1: leaf01 @leaf\n10.0.0.2: leaf02\n", encoding="utf-8")
 
-    def test_sync_still_edits_the_flat_map_in_place(self):
+    def test_sync_migrates_the_flat_map_for_collectors(self):
         rendered, message = self.api['sync_bindings_to_devices_yaml'](
             [active('leaf03', '10.0.0.3', 'aa:bb:cc:dd:ee:03', 'spine')],
             [], write=False)
         self.assertIn('1 added', message)
-        parsed = pyyaml.safe_load(rendered)
-        self.assertNotIn('devices', parsed)
+        parsed = pyyaml.safe_load(rendered)['devices']
         self.assertEqual(parsed['10.0.0.1'], 'leaf01 @leaf')
+        self.assertEqual(parsed['10.0.0.2'], 'leaf02')
         self.assertEqual(parsed['10.0.0.3'], 'leaf03 @spine')
+
+    def test_flat_migration_does_not_collect_settings_or_strip_comments(self):
+        self.devices_file.write_text(
+            '# site inventory\n'
+            'defaults: {username: user} # global settings\n'
+            'endpoint_hosts: [gpu1]\n'
+            'site: east # local metadata\n'
+            'extra: {region: us}\n'
+            '10.0.0.1: leaf01 @leaf # first rack\n'
+            '"2001:db8::1": {hostname: leaf02, username: ops} # second rack\n')
+        rendered, _ = self.api['sync_bindings_to_devices_yaml'](
+            [active('leaf03', '10.0.0.3', 'aa:bb:cc:dd:ee:03', 'spine')], [], write=False)
+        actual = pyyaml.safe_load(rendered)
+        self.assertEqual(actual['defaults'], {'username': 'user'})
+        self.assertEqual(actual['endpoint_hosts'], ['gpu1'])
+        self.assertEqual(actual['site'], 'east')
+        self.assertEqual(actual['extra'], {'region': 'us'})
+        self.assertEqual(set(actual['devices']), {'10.0.0.1', '2001:db8::1', '10.0.0.3'})
+        self.assertEqual(actual['devices']['2001:db8::1']['username'], 'ops')
+        for comment in ('site inventory', 'global settings', 'local metadata', 'first rack', 'second rack'):
+            self.assertEqual(rendered.count('# ' + comment), 1, rendered)
 
     def test_list_devices_still_reads_the_flat_map(self):
         payload = self.call('action_list_devices')

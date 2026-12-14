@@ -1517,9 +1517,9 @@
     <div class="modal" style="min-width: 800px; max-width: 90vw;">
         <h3>Bulk Import Inventory</h3>
         <div class="section-desc" style="margin-bottom: 10px;">
-            Paste one entry per line in this order <strong>Hostname  MAC  IP  Serial  Role  DHCP</strong>.
-            Use <code style="color:#76b900;">-</code> for unknown fields. The optional DHCP column accepts true or false.
-            If omitted, existing devices keep their setting. New IPv4 devices with a MAC use DHCP. IPv6 always uses static addressing.
+            Paste one entry per line in this order <strong>Hostname  MAC  IP  Serial  Role  DHCP  Disabled</strong>.
+            Use <code style="color:#76b900;">-</code> for unknown fields. The optional DHCP and Disabled columns accept true or false.
+            If omitted, existing devices keep their settings. New IPv4 devices with a MAC use DHCP. IPv6 always uses static addressing.
         </div>
         <div style="margin-bottom: 10px; padding: 10px; background: #1e1e1e; border-radius: 4px; font-size: 12px; color: #888; font-family: 'Cascadia Code','Consolas',monospace; white-space: pre; overflow-x: auto; line-height: 1.8;">
 <span style="color:#76b900;">Hostname  MAC                IP               Serial       Role</span>
@@ -2243,6 +2243,7 @@ const DHCP_POOL_NAME_RE = /^[A-Za-z0-9 ._-]+$/;
 let _dhcpInterfaces = [];
 let _dhcpMaxPools = 8;
 let _dhcpConfigError = '';
+let _dhcpRevision = '';
 
 function ipToInt(value) {
     const parts = String(value == null ? '' : value).trim().split('.');
@@ -2515,6 +2516,7 @@ function removeDHCPPool(btn) {
 async function loadDHCPConfig() {
     const data = await apiCall('get-dhcp-config');
     if (data.success) {
+        _dhcpRevision = data.revision || '';
         _dhcpInterfaces = Array.isArray(data.interfaces) ? data.interfaces : [];
         const maxPools = parseInt(data.max_pools, 10);
         _dhcpMaxPools = maxPools > 0 ? maxPools : 8;
@@ -2586,6 +2588,7 @@ async function saveDHCPConfig() {
         pools: pools,
         interface: document.getElementById('dhcpInterface').value.trim(),
     };
+    if (_dhcpRevision) config.revision = _dhcpRevision;
 
     if (!beginDhcpServiceOperation()) {
         showToast('Another DHCP operation is already in progress', 'error');
@@ -2594,6 +2597,7 @@ async function saveDHCPConfig() {
     try {
         const data = await apiCall('save-dhcp-config', config);
         if (data.success) {
+            if (data.revision && _dhcpRevision === config.revision) _dhcpRevision = data.revision;
             showToast(data.message || 'DHCP config saved & server restarted', 'success');
         } else {
             showToast('Save failed: ' + (data.error || 'Unknown error'), 'error');
@@ -2723,8 +2727,8 @@ function downloadBindingsCSV() {
         .filter(b => b.hostname && b.ip)
         .sort((a, b) => NFAIP.compare(a.ip, b.ip))
         .map(b => [b.hostname, b.mac || '-', b.ip, csvField(b.serial || ''), b.role || '',
-                   !NFAIP.isIPv6(b.ip) && b.dhcp !== false].join(','));
-    const header = 'Hostname,MAC,IP,Serial,Role,DHCP';
+                   !NFAIP.isIPv6(b.ip) && b.dhcp !== false, b.commented === true].join(','));
+    const header = 'Hostname,MAC,IP,Serial,Role,DHCP,Disabled';
     const content = header + '\n' + lines.join('\n') + '\n';
     const blob = new Blob([content], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
@@ -2799,11 +2803,16 @@ function parseBulkText(text) {
         }
         if (parts.length < 1) return;
 
-        // Fixed column order: Hostname  MAC  IP  Serial  Role  [DHCP]
+        // Fixed column order: Hostname  MAC  IP  Serial  Role  [DHCP]  [Disabled]
         // Use "-" for empty fields. Short lines OK (missing = empty).
         let hostname = parts[0];
         const dhcpText = clean(parts[5]).toLowerCase();
-        if (parts.length > 6 || (dhcpText && !['true', 'false'].includes(dhcpText))) {
+        const disabledText = clean(parts[6]).toLowerCase();
+        if (parts.length > 7 || (disabledText && !['true', 'false'].includes(disabledText))) {
+            errors.push(`Line ${idx + 1}: expected true or false in the optional Disabled column`);
+            return;
+        }
+        if (dhcpText && !['true', 'false'].includes(dhcpText)) {
             errors.push(`Line ${idx + 1}: expected true or false in the optional DHCP column`);
             return;
         }
@@ -2813,6 +2822,7 @@ function parseBulkText(text) {
             serial: parts.length > 3,
             role: parts.length > 4,
             dhcp: !!dhcpText,
+            commented: !!disabledText,
         };
         let mac = clean(parts[1]) || '';
         let ip = clean(parts[2]) || '';
@@ -2848,7 +2858,7 @@ function parseBulkText(text) {
         // IPv6 management entries never create DHCP reservations.
         const dhcp = !NFAIP.isIPv6(ip) && (provided.dhcp ? dhcpText === 'true' : mac !== '-');
 
-        const entry = { hostname, mac, ip, serial, role: role.toLowerCase(), commented: false, dhcp, _provided: provided };
+        const entry = { hostname, mac, ip, serial, role: role.toLowerCase(), commented: disabledText === 'true', dhcp, _provided: provided };
         const key = hostname.toLowerCase().replace(/\.+$/, '');
         // Compare supplied fields before touching the in-memory inventory.
         // Repeated identical rows and complementary compact rows are safe.
@@ -2902,21 +2912,21 @@ function applyBulkImport() {
     // Merge with existing bindings (preserve existing fields not in import)
     let added = 0, updated = 0;
     const candidateBindings = allBindings.map(binding => ({ ...binding }));
+    const nameKey = name => name.toLowerCase().replace(/\.+$/, '');
     entries.forEach(entry => {
-        const existing = candidateBindings.findIndex(b => b.hostname === entry.hostname);
+        const existing = candidateBindings.findIndex(b => nameKey(b.hostname) === nameKey(entry.hostname));
         if (existing >= 0) {
             // Merge: keep existing values for fields not provided in import
             const old = candidateBindings[existing];
             const provided = entry._provided || {};
             candidateBindings[existing] = {
                 ...old,
-                hostname: entry.hostname,
                 mac: provided.mac ? entry.mac : old.mac,
                 ip: provided.ip ? entry.ip : old.ip,
                 serial: provided.serial ? entry.serial : (old.serial || ''),
                 role: provided.role ? entry.role : (old.role || ''),
                 dhcp: NFAIP.isIPv6(provided.ip ? entry.ip : old.ip) ? false : (provided.dhcp ? entry.dhcp : old.dhcp),
-                commented: old.commented === true,
+                commented: provided.commented ? entry.commented : old.commented === true,
             };
             updated++;
         } else {
@@ -3104,12 +3114,13 @@ function renderBindings() {
         } else {
             // Option 1: discovery has serial for same IP → quick-fill button
             const discForIp = disc;
-            if (discForIp.serial) {
+            if (discForIp.serial && sameDiscoveredDevice(b, discForIp, true)) {
                 serialHtml = `<span onclick="fillFromDiscovery('${escAttr(b.hostname)}','serial','${escAttr(discForIp.serial)}')" style="cursor:pointer;padding:2px 6px;border-radius:3px;font-size:10px;background:rgba(66,165,245,0.15);color:#42a5f5;font-family:'Cascadia Code','Consolas',monospace;" title="Fill from discovery">${escHtml(discForIp.serial)}</span>`;
             } else {
                 // Option 2: dropdown of unbound serials from other discovered devices
                 const boundSerials = new Set(allBindings.map(x => x.serial).filter(Boolean));
-                const availSerials = (allDiscovered || []).filter(d => d.serial && !boundSerials.has(d.serial));
+                const availSerials = (allDiscovered || []).filter(d => d.serial && !boundSerials.has(d.serial)
+                    && sameDiscoveredDevice(b, d, 'manual'));
                 if (availSerials.length > 0) {
                     const serialOpts = availSerials.map(d => `<option value="${escHtml(d.serial)}" data-mac="${escHtml(d.discovered_mac || '')}">${escHtml(d.serial)} (${escHtml(d.hostname || d.ip)})</option>`).join('');
                     serialHtml = `<select class="inline-select" onchange="inlineSerialSave('${escAttr(b.hostname)}','${escAttr(b.ip)}',this)" style="background:#1a1a1a;color:#888;border:1px solid #3c3c3c;border-radius:3px;padding:1px 4px;font-size:11px;outline:none;max-width:140px;cursor:pointer;font-family:'Cascadia Code','Consolas',monospace;"><option value="">—</option>${serialOpts}</select>`;
@@ -3130,7 +3141,7 @@ function renderBindings() {
 
         // Base Config badge
         let baseHtml;
-        if (b.base_config) {
+        if (b.base_config && (!disc.ip || sameDiscoveredDevice(b, disc, true))) {
             baseHtml = '<span style="display:inline-block;padding:2px 6px;border-radius:3px;font-size:10px;background:rgba(76,175,80,0.15);color:#81c784;">Yes</span>';
         } else {
             baseHtml = '<span style="color:#555;font-size:11px;">-</span>';
@@ -3147,7 +3158,7 @@ function renderBindings() {
         let macHtml;
         if (hasValidMac) {
             macHtml = escHtml(b.mac);
-        } else if (disc.discovered_mac) {
+        } else if (disc.discovered_mac && disc.mac_status !== 'mismatch' && sameDiscoveredDevice(b, disc)) {
             macHtml = `<span onclick="fillFromDiscovery('${escAttr(b.hostname)}','mac','${escAttr(disc.discovered_mac)}')" style="cursor:pointer;padding:2px 6px;border-radius:3px;font-size:11px;background:rgba(66,165,245,0.15);color:#42a5f5;font-family:'Cascadia Code','Consolas',monospace;" title="Fill MAC from discovery: ${escAttr(disc.discovered_mac)}">${escHtml(disc.discovered_mac)}</span>`;
         } else {
             macHtml = '<span style="color:#555;">-</span>';
@@ -3175,6 +3186,15 @@ function renderBindings() {
 function fillFromDiscovery(hostname, field, value) {
     const b = allBindings.find(x => x.hostname === hostname);
     if (!b) return;
+    const disc = (allDiscovered || []).find(d => NFAIP.key(d.ip) === NFAIP.key(b.ip));
+    if (!disc || disc.mac_status === 'mismatch' ||
+        !sameDiscoveredDevice(b, disc, field === 'serial') ||
+        (field === 'serial' ? disc.serial : disc.discovered_mac) !== value) {
+        showToast('Discovery identity changed. Check this binding and scan again.', 'error');
+        renderBindings();
+        return;
+    }
+    const verified = sameDiscoveredDevice(b, disc, true);
     b[field] = value;
     bindingsModified = true;
     document.getElementById('btnSaveBindings').style.display = '';
@@ -3182,8 +3202,7 @@ function fillFromDiscovery(hostname, field, value) {
     
     // If filling MAC, also fill serial from discovery if available
     if (field === 'mac') {
-        const disc = (allDiscovered || []).find(d => NFAIP.key(d.ip) === NFAIP.key(b.ip));
-        if (disc && disc.serial && !b.serial) {
+        if (verified && disc.serial && !b.serial) {
             b.serial = disc.serial;
             showToast(`MAC + Serial filled from discovery`, 'success');
         } else {
@@ -3191,8 +3210,7 @@ function fillFromDiscovery(hostname, field, value) {
         }
     } else if (field === 'serial') {
         // If filling serial, also fill MAC if available
-        const disc = (allDiscovered || []).find(d => NFAIP.key(d.ip) === NFAIP.key(b.ip));
-        if (disc && disc.discovered_mac && (!b.mac || b.mac === '-')) {
+        if (disc.discovered_mac && (!b.mac || b.mac === '-')) {
             b.mac = disc.discovered_mac;
             showToast(`Serial + MAC filled from discovery`, 'success');
         } else {
@@ -3254,7 +3272,8 @@ function inlineSerialSave(hostname, ip, selectEl) {
     const selectedOpt = selectEl.options[selectEl.selectedIndex];
     const discMac = selectedOpt.dataset.mac || '';
     const b = allBindings.find(x => x.hostname === hostname);
-    if (b) {
+    if (b && allDiscovered.some(d => d.serial === newSerial && (d.discovered_mac || '') === discMac
+            && sameDiscoveredDevice(b, d, 'manual'))) {
         b.serial = newSerial;
         bindingsModified = true;
         document.getElementById('btnSaveBindings').style.display = ''; document.getElementById('btnDiscardBindings').style.display = '';
@@ -3362,8 +3381,11 @@ function editSerial(hostname, ip, el) {
     const currentSerial = el.textContent.trim();
     const boundSerials = new Set(allBindings.map(b => b.serial).filter(Boolean));
     // Unbound serials from discovered data
+    const binding = allBindings.find(b => b.hostname === hostname);
+    if (!binding) return;
     const available = (allDiscovered || [])
-        .filter(d => d.serial && (!boundSerials.has(d.serial) || d.serial === currentSerial))
+        .filter(d => d.serial && (!boundSerials.has(d.serial) || d.serial === currentSerial)
+            && sameDiscoveredDevice(binding, d, 'manual'))
         .map(d => ({ serial: d.serial, hostname: d.hostname, ip: d.ip, mac: d.discovered_mac }));
 
     const select = document.createElement('select');
@@ -3409,7 +3431,8 @@ function editSerial(hostname, ip, el) {
 
         // Update local binding
         const b = allBindings.find(x => x.hostname === hostname);
-        if (b) {
+        if (b && (!newSerial || allDiscovered.some(d => d.serial === newSerial
+                && (d.discovered_mac || '') === discMac && sameDiscoveredDevice(b, d, 'manual')))) {
             b.serial = newSerial;
             bindingsModified = true;
             document.getElementById('btnSaveBindings').style.display = ''; document.getElementById('btnDiscardBindings').style.display = '';
@@ -4218,7 +4241,7 @@ function downloadDiscoveredCSV() {
     showToast(`Downloaded ${filtered.length} devices (filter: ${typeFilter})`, 'success');
 }
 
-function sameDiscoveredDevice(binding, device) {
+function sameDiscoveredDevice(binding, device, verifyIdentity = false) {
     // Keep one management address per device when a dual-stack switch is seen
     // at both addresses. Never replace the operator's saved address on export.
     const knownMac = value => /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(value || '') ? value.toLowerCase() : '';
@@ -4228,6 +4251,13 @@ function sameDiscoveredDevice(binding, device) {
     // Factory hostnames are not unique. Contradictory physical identities must
     // surface as a conflict instead of silently dropping a discovered device.
     if ((savedMac && liveMac && savedMac !== liveMac) || (savedSerial && liveSerial && savedSerial !== liveSerial)) return false;
+    // Let an operator pair an empty row explicitly. Never offer a device
+    // with an observed conflict or use this exception for quick-fill.
+    if (verifyIdentity === 'manual' && !savedMac && !savedSerial) return device.mac_status !== 'mismatch';
+    if (verifyIdentity) {
+        return device.identity_verified === true && device.mac_status !== 'mismatch' &&
+            !!((savedMac && savedMac === liveMac) || (savedSerial && binding.serial === device.serial));
+    }
     if (binding.ip && device.ip && NFAIP.key(binding.ip) === NFAIP.key(device.ip)) return true;
     return !!((savedMac && savedMac === liveMac) || (savedSerial && savedSerial === liveSerial) ||
         (binding.hostname && device.hostname && binding.hostname.toLowerCase() === device.hostname.toLowerCase()));
@@ -4644,6 +4674,11 @@ async function useImageForZTP(name) {
     if (!ztpLoaded) await loadZTPScript();
     if (!ztpLoaded) return;
     const editor = document.getElementById('ztpEditor');
+    const original = editor.value;
+    if (!ztpPlaceholder(original) && !ztpSetting(original, 'CUMULUS_TARGET_RELEASE')) {
+        showToast('Custom ZTP script preserved. Review it in the editor before choosing an image.', 'error');
+        return;
+    }
     const upgradeLegacyTemplate = ztpTemplateNeedsUpgrade(editor.value);
     const migrationNotice = upgradeLegacyTemplate
         ? '<br><br><span style="color:#ff9800;">The saved script is legacy and will be replaced with the hardened v3 template after confirmation.</span>'
@@ -4654,6 +4689,10 @@ async function useImageForZTP(name) {
     showConfirmModal('Use Image for ZTP',
         `Set ZTP target version to <strong>${escHtml(version)}</strong> and save <code>cumulus-ztp.sh</code>?<br><br>Image: <code>${escHtml(name)}</code>${servedNotice}${migrationNotice}`,
         async () => {
+            if (editor.value !== original) {
+                showToast('Script changed. Review it and select the image again.', 'error');
+                return;
+            }
             document.getElementById('ztpTargetOS').value = version;
             applyQuickSettings(async () => {
                 const ok = await saveZTPScript(name);
@@ -4688,6 +4727,7 @@ async function loadZTPScript() {
     // ZTP script
     if (data.ztp_script?.success && data.ztp_script.revision && typeof data.ztp_script.content === 'string') {
         editor.value = data.ztp_script.content;
+        editor.ztpSaved = editor.value;
         ztpRevision = data.ztp_script.revision;
         editor.readOnly = false;
         ztpLoaded = true;
@@ -4837,6 +4877,34 @@ async function loadOSImages() {
     }
 }
 
+async function syncZtpImageBinding() {
+    if (!ztpLoaded || !ztpRevision) return;
+    const revision = ztpRevision, request = ztpRequest;
+    const data = await apiCall('get-ztp-script');
+    if (request !== ztpRequest || revision !== ztpRevision) return;
+    if (!data.success || !data.revision || typeof data.content !== 'string') {
+        showToast('Cannot check the updated ZTP script. Reload before saving.', 'error');
+        return;
+    }
+    if (revision === data.revision) return;
+    // Merge only a single server-side binding change. A different edit
+    // (including a local change to that same line) still needs review.
+    const editor = document.getElementById('ztpEditor');
+    const before = editor.ztpSaved || '';
+    const after = data.content.replace(/\r\n/g, '\n');
+    const line = /^[ \t]*CUMULUS_IMAGE_NAME=.*$/gm;
+    const original = before.match(line) || [], updated = after.match(line) || [];
+    const draft = editor.value.match(line) || [];
+    if (original.length !== 1 || updated.length !== 1 || draft.length !== 1 ||
+        draft[0] !== original[0] || before.replace(line, () => updated[0]) !== after) {
+        showToast('ZTP script changed. Copy your edits and reload to review the changes.', 'error');
+        return;
+    }
+    editor.value = editor.value.replace(line, () => updated[0]);
+    editor.ztpSaved = after;
+    ztpRevision = data.revision;
+}
+
 async function uploadImage(input) {
     const file = input.files[0];
     if (!file) return;
@@ -4856,6 +4924,7 @@ async function uploadImage(input) {
         if (data.success) {
             showToast(`Image "${file.name}" uploaded successfully`, 'success');
             loadOSImages();
+            await syncZtpImageBinding();
         } else {
             showToast('Upload failed: ' + (data.error || 'Unknown'), 'error');
         }
@@ -4869,7 +4938,11 @@ async function uploadImage(input) {
 function deleteOSImage(name) {
     showConfirmModal('Delete OS Image', `Delete image <strong>${escHtml(name)}</strong>?`, async () => {
         const data = await apiCall('delete-os-image', { name });
-        if (data.success) { showToast('Image deleted', 'success'); loadOSImages(); }
+        if (data.success) {
+            showToast(data.ztp_note || 'Image deleted', 'success');
+            loadOSImages();
+            await syncZtpImageBinding();
+        }
         else { showToast('Delete failed: ' + (data.error || ''), 'error'); }
     });
 }
@@ -4911,16 +4984,29 @@ function renderZtpPasswordState(content) {
     }
 }
 
+function ztpSetting(content, name) {
+    // Only literal assignments, never commented examples or shell programs.
+    const lines = [...content.matchAll(new RegExp('^([ \\t]*)' + name + '=(.*)$', 'gm'))];
+    if (lines.length !== 1) return null;
+    const [line] = lines;
+    const value = line[2].match(/^(?:"([^"]*)"|'([^']*)'|([^\s'"#]+))([ \t]*(?:#.*)?)$/);
+    if (!value) return null;
+    const raw = value[1] ?? value[2] ?? value[3];
+    const start = line.index + line[1].length + name.length + 1;
+    const end = line.index + line[0].length - value[4].length;
+    return {value: raw, update: next => content.slice(0, start) + next + content.slice(end)};
+}
+
 function parseQuickSettings(content) {
-    const osMatch = content.match(/CUMULUS_TARGET_RELEASE=(\S+)/);
-    const ipMatch = content.match(/IMAGE_SERVER_HOSTNAME=(\S+)/);
+    const osMatch = ztpSetting(content, 'CUMULUS_TARGET_RELEASE');
+    const ipMatch = ztpSetting(content, 'IMAGE_SERVER_HOSTNAME');
     // Don't overwrite SSH key from script — loadSSHKey() handles that from actual key file
 
-    if (osMatch) document.getElementById('ztpTargetOS').value = osMatch[1];
+    document.getElementById('ztpTargetOS').value = osMatch?.value || '';
     // The stored password is never read back into the field: blank keeps it.
     document.getElementById('ztpPassword').value = '';
     renderZtpPasswordState(content);
-    if (ipMatch) document.getElementById('ztpImageServer').value = ipMatch[1];
+    document.getElementById('ztpImageServer').value = ipMatch?.value || '';
     syncUpgradeServerIPFromZTP();
 }
 
@@ -4937,8 +5023,14 @@ function escapeBashDoubleQuote(s) {
 
 const ZTP_TEMPLATE_VERSION = 3;
 
+function ztpPlaceholder(content) {
+    const text = (content || '').trim().replace(/\r\n/g, '\n');
+    return !text || /^#!\/bin\/bash\n# CUMULUS-AUTOPROVISIONING(?:\n# Edit this script from the Provision page)?$/.test(text);
+}
+
 function ztpTemplateNeedsUpgrade(content) {
-    if (!content || !content.includes('CUMULUS_TARGET_RELEASE')) return false;
+    if (ztpPlaceholder(content)) return false;
+    if (!content.includes('CUMULUS_TARGET_RELEASE')) return true;
     const match = content.match(/NFA_ZTP_TEMPLATE_VERSION=(\d+)/);
     const version = match ? parseInt(match[1], 10) : 0;
     const requiredFunctions = [
@@ -5002,7 +5094,7 @@ function applyQuickSettings(afterApply = null, upgradeConfirmed = false) {
     const needsUpgrade = ztpTemplateNeedsUpgrade(content);
 
     // If script is placeholder/empty, generate full template
-    if (!content.includes('CUMULUS_TARGET_RELEASE') && !content.includes('init_ztp')) {
+    if (ztpPlaceholder(content)) {
         content = generateZTPScript(os, pw, ip, key, keptPassword);
     } else if (needsUpgrade && !upgradeConfirmed) {
         // Never silently overwrite a customized persisted script. Upgrade is
@@ -5018,6 +5110,10 @@ function applyQuickSettings(afterApply = null, upgradeConfirmed = false) {
             '<span style="color:#ff9800;">The editor content will be replaced only after confirmation.</span><br><br>' +
             'Quick Settings (OS version, password, IP, SSH key) will be preserved.',
             () => {
+                if (document.getElementById('ztpEditor').value !== content) {
+                    showToast('Script changed. Review the current content first.', 'error');
+                    return;
+                }
                 const newContent = generateZTPScript(os, pw, ip, key, keptPassword);
                 document.getElementById('ztpEditor').value = newContent;
                 if (!scriptEditorVisible) toggleScriptEditor();
@@ -5029,13 +5125,18 @@ function applyQuickSettings(afterApply = null, upgradeConfirmed = false) {
     } else if (needsUpgrade) {
         content = generateZTPScript(os, pw, ip, key, keptPassword);
     } else {
-        // Update existing script via regex (already has serial logic or custom)
-        if (os) content = content.replace(/CUMULUS_TARGET_RELEASE=\S+/, `CUMULUS_TARGET_RELEASE=${os}`);
+        for (const [name, next] of [['CUMULUS_TARGET_RELEASE', os], ['IMAGE_SERVER_HOSTNAME', ip]]) {
+            const setting = ztpSetting(content, name);
+            if (!setting) {
+                showToast(`Expected one literal ${name} assignment. Review the script.`, 'error');
+                return false;
+            }
+            content = setting.update(next);
+        }
         if (pwTyped) content = content.replace(
             ZTP_PASSWORD_LINE,
             (_match, indent) => `${indent}echo 'cumulus:${pw}' | chpasswd`
         );
-        if (ip) content = content.replace(/IMAGE_SERVER_HOSTNAME=\S+/, `IMAGE_SERVER_HOSTNAME=${ip}`);
         if (key) {
             const escapedKey = escapeBashDoubleQuote(key);
             if (/^\s*KEY=.*$/m.test(content)) {
@@ -5473,6 +5574,7 @@ async function saveZTPScript(selectedImage) {
                 showToast('Saved script changed on the server. Copy newer edits and reload before saving again.', 'error');
                 return true;
             }
+            document.getElementById('ztpEditor').ztpSaved = content;
             ztpRevision = data.revision;
             showToast('Saved the submitted script. Newer edits are still unsaved.', 'info');
             return true;
@@ -5481,6 +5583,7 @@ async function saveZTPScript(selectedImage) {
         // The server stores the cumulus password as a hash: show what was saved.
         if (typeof data.content === 'string') {
             document.getElementById('ztpEditor').value = data.content;
+            document.getElementById('ztpEditor').ztpSaved = document.getElementById('ztpEditor').value;
             if (document.getElementById('ztpPassword').value.trim() !== typed) {
                 renderZtpPasswordState(data.content);
                 showToast('Script saved. Your latest password edit is still unsaved.', 'info');
@@ -5861,6 +5964,10 @@ function startUpgradeJob() {
     const devices = selectedUpgradeDevices();
     const payload = getUpgradePayload(devices);
     if (!payload) return;
+    if (devices.some(d => !d.precheck_ok || !d.precheck_revision)) {
+        showToast('Run Precheck successfully for all selected devices first.', 'error');
+        return;
+    }
     showConfirmModal('Start OS Upgrade',
         `Start upgrade for <strong>${devices.length}</strong> device(s)?<br>` +
         '<div style="max-height:160px;overflow:auto;margin:8px 0">' +

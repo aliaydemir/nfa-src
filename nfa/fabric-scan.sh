@@ -723,11 +723,6 @@ prepare_last_known_snapshot() {
     local existing_file="$OUTPUT_DIR/${hostname}.json"
     local staged_file="$STAGING_DIR/data/${hostname}.json"
 
-    if [[ ! -f "$existing_file" ]]; then
-        write_collection_status "$hostname" "unavailable" "$reason"
-        return 0
-    fi
-
     if python3 - "$existing_file" "$staged_file" "$reason" <<'PYEOF'
 import json
 import os
@@ -735,17 +730,22 @@ import sys
 from datetime import datetime
 
 source, destination, reason = sys.argv[1:4]
-with open(source, 'r', encoding='utf-8') as fh:
-    data = json.load(fh)
+try:
+    with open(source, 'r', encoding='utf-8') as fh:
+        data = json.load(fh)
+except FileNotFoundError:
+    sys.exit(10)
+except ValueError:
+    sys.exit(11)
 if not isinstance(data, dict):
-    raise ValueError('cached device snapshot is not an object')
+    sys.exit(11)
 
 collection = data.get('_collection')
 if not isinstance(collection, dict):
     collection = {}
 if collection.get('status') == 'unavailable' and not any(
         key in data for key in ('arp', 'mac', 'routes')):
-    raise ValueError('BMC-only cache has no last-known-good fabric snapshot')
+    sys.exit(11)  # BMC-only cache has no last-known-good fabric snapshot
 last_success = collection.get('last_success') or collection.get('checked_at')
 if not last_success:
     last_success = datetime.fromtimestamp(os.path.getmtime(source)).astimezone().isoformat()
@@ -762,20 +762,27 @@ PYEOF
     then
         write_collection_status "$hostname" "stale" "$reason"
     else
+        # A missing or malformed cache can be replaced. On I/O or staging
+        # failures no device may lose its previous good network tables.
+        case "$?" in
+            10) ;;
+            11) reason="${reason};invalid_lkg" ;;
+            *) return 1 ;;
+        esac
         rm -f "$staged_file"
-        write_collection_status "$hostname" "unavailable" "${reason};invalid_lkg"
+        write_collection_status "$hostname" "unavailable" "$reason"
     fi
 }
 
 build_summary() {
     python3 - "$STAGING_DIR/inventory.tsv" "$STAGING_DIR/status" \
-        "$STAGING_DIR/data" "$OUTPUT_DIR" "$STAGING_DIR/summary.json" <<'PYEOF'
+        "$STAGING_DIR/data" "$STAGING_DIR/summary.json" <<'PYEOF'
 import json
 import os
 import sys
 from datetime import datetime
 
-inventory_file, status_dir, staged_dir, output_dir, summary_file = sys.argv[1:6]
+inventory_file, status_dir, staged_dir, summary_file = sys.argv[1:5]
 summary = {
     'timestamp': datetime.now().astimezone().isoformat(),
     'complete': True,
@@ -787,11 +794,8 @@ with open(inventory_file, 'r', encoding='utf-8') as inventory:
     for line in inventory:
         address, username, hostname = line.rstrip('\n').split('\t', 2)
         status_path = os.path.join(status_dir, hostname + '.status')
-        try:
-            with open(status_path, 'r', encoding='utf-8') as status_file:
-                status, reason = (status_file.readline().rstrip('\n').split('\t', 1) + [''])[:2]
-        except OSError:
-            status, reason = 'unavailable', 'missing_child_status'
+        with open(status_path, 'r', encoding='utf-8') as status_file:
+            status, reason = (status_file.readline().rstrip('\n').split('\t', 1) + [''])[:2]
 
         if status not in {'current', 'stale', 'unavailable'}:
             status = 'unavailable'
@@ -799,18 +803,14 @@ with open(inventory_file, 'r', encoding='utf-8') as inventory:
         if status != 'current':
             summary['complete'] = False
 
+        # Publish only counts derived from the exact candidate being
+        # activated. A read failure must leave the preceding tree intact.
         candidate = os.path.join(staged_dir, hostname + '.json')
-        if not os.path.isfile(candidate):
-            candidate = os.path.join(output_dir, hostname + '.json')
-        data = {}
-        try:
-            with open(candidate, 'r', encoding='utf-8') as fh:
-                loaded = json.load(fh)
-            if isinstance(loaded, dict):
-                data = loaded
-        except (OSError, json.JSONDecodeError):
-            pass
-        collection = data.get('_collection', {}) if isinstance(data, dict) else {}
+        with open(candidate, 'r', encoding='utf-8') as fh:
+            data = json.load(fh)
+        collection = data.get('_collection', {})
+        if collection.get('status') != status:
+            raise ValueError(f'Inconsistent staging status for {hostname}')
         summary['devices'].append({
             'hostname': hostname,
             'address': address,
@@ -915,7 +915,10 @@ for ip in "${!devices[@]}"; do
     IFS=$'\t' read -r collection_status collection_reason < "$status_file"
     if [[ "$collection_status" != "current" ]]; then
         scan_failures+=("${hostname}:${collection_status}")
-        prepare_last_known_snapshot "$hostname" "${collection_reason:-collection_failed}"
+        if ! prepare_last_known_snapshot "$hostname" "${collection_reason:-collection_failed}"; then
+            echo "Could not stage cached tables for $hostname. Previous fabric cache preserved." >&2
+            exit 1
+        fi
     fi
 done
 

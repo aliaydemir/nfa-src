@@ -179,6 +179,31 @@ test('regenerating a legacy template with a typed password uses the typed one', 
     assert.deepEqual(passwordLines(h.editor()), ["echo 'cumulus:Typed1' | chpasswd"]);
 });
 
+test('quick settings edit the active assignment and reset missing values on reload', () => {
+    const before = savedScript(HASHED_LINE)
+        .replace('CUMULUS_TARGET_RELEASE=', '# CUMULUS_TARGET_RELEASE=5.1\n    CUMULUS_TARGET_RELEASE=')
+        .replace(/IMAGE_SERVER_HOSTNAME=\S+/, 'IMAGE_SERVER_HOSTNAME="192.0.2.250"');
+    const h = harness(before);
+    assert.equal(h.element('ztpImageServer').value, '192.0.2.250');
+    h.element('ztpTargetOS').value = '5.16.1';
+    assert.equal(h.context.applyQuickSettings(), true);
+    assert.match(h.editor(), /# CUMULUS_TARGET_RELEASE=5\.1\n +CUMULUS_TARGET_RELEASE=5\.16\.1/);
+    h.context.parseQuickSettings('# custom');
+    assert.equal(h.element('ztpImageServer').value, '');
+    assert.equal(h.element('ztpTargetOS').value, '');
+    assert.equal(h.context.ztpSetting('VAR=x\nVAR=y', 'VAR'), null);
+});
+
+test('image selection cannot silently replace a site script', async () => {
+    const original = '#!/bin/bash\n# CUMULUS-AUTOPROVISIONING\necho SITE_LOGIC\n';
+    const h = harness(original);
+    await h.context.useImageForZTP('cumulus-linux-5.16.0-mlx-amd64.bin');
+    assert.equal(h.requests.length, 0);
+    assert.equal(h.context.applyQuickSettings(), false);
+    assert.match(h.confirmations[0].message, /will be replaced/);
+    assert.equal(h.editor(), original);
+});
+
 test('a script that never had a password still gets the built-in default', () => {
     const h = harness('#!/bin/bash\n# CUMULUS-AUTOPROVISIONING\n# Edit this script from the Provision page\n');
     h.element('ztpTargetOS').value = '5.16.0';
@@ -318,6 +343,20 @@ test('a late local edit cannot silently revert a server-side image selection', a
     assert.match(h.editor(), /NEWER$/);
     assert.equal(await h.context.saveZTPScript(), false);
     assert.equal(h.requests.length, 1);
+});
+
+test('upload and deletion update only the binding line and keep unrelated edits', async () => {
+    const old = 'CUMULUS_IMAGE_NAME=""\n', bound = 'CUMULUS_IMAGE_NAME="site.bin"\n';
+    for (const [before, after] of [[old, bound], [bound, old]]) {
+        const h = harness(before);
+        h.element('ztpEditor').ztpSaved = before;
+        h.element('ztpEditor').value += '# draft\n';
+        h.replyWith({success:true, content:after, revision:'updated'});
+        await h.context.syncZtpImageBinding();
+        await h.context.saveZTPScript();
+        assert.equal(h.requests[1].payload.content, after + '# draft\n');
+        assert.equal(h.requests[1].payload.revision, 'updated');
+    }
 });
 
 test('Use for ZTP selects the exact image even when both candidates have the same release', async () => {

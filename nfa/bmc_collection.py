@@ -28,7 +28,7 @@ def read_json(path: Path) -> dict:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
         return value if isinstance(value, dict) else {}
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
         return {}
 
 
@@ -205,8 +205,13 @@ def merge_snapshots(inventory: Path, raw_dir: Path, staged_dir: Path,
     for address, _username, hostname in rows:
         old = read_json(previous_dir / f"{hostname}.json")
         destination = staged_dir / f"{hostname}.json"
-        data = read_json(destination)
-        if not data:
+        # A first failed scan can have BMC data only. Any other read
+        # failure must abort publication before a partial snapshot wins.
+        try:
+            data = json.loads(destination.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or not data:
+                raise ValueError(f"Invalid staged fabric data for {hostname}")
+        except FileNotFoundError:
             data = {"_collection": {"status": "unavailable", "address": address,
                                      "error": "fabric_collection_unavailable"}}
         try:

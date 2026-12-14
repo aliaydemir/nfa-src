@@ -303,6 +303,13 @@ class SearchApiFixesTests(unittest.TestCase):
         best = self._run_route_parser(subnet + inactive, "10.1.2.10")["best_matches"]["red"]
         self.assertEqual(best["prefix"], "10.1.2.0/24")
 
+    def test_uninstalled_host_route_cannot_hide_a_forwarding_subnet(self):
+        subnet = "VRF red:\nB>* 10.1.2.0/24 [20/0] via 10.0.0.2, swp2, weight 1, 00:01:01\n"
+        for flags, expected in (("  ", "10.1.2.0/24"), ("> ", "10.1.2.0/24"), (">*", "10.1.2.10/32")):
+            row = f"S{flags} 10.1.2.10/32 [1/0] unreachable, 00:01:01\n"
+            routes = self._run_route_parser(subnet + row, "10.1.2.10")
+            self.assertEqual(routes["best_matches"]["red"]["prefix"], expected)
+
     def test_route_parser_keeps_sharp_and_unknown_codes(self):
         payload = (
             "VRF default:\n"

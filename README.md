@@ -3703,11 +3703,21 @@ reachability, manage static DHCP bindings, and rebuild `devices.yaml` from the
 eligible inventory rows. Active rows are written normally; planned rows are
 retained as commented entries.
 
-The CSV export includes a sixth column, `DHCP`, with `true` or `false`.
-When importing a five-column file, the existing setting is preserved for
-matching IPv4 devices. Save or discard pending edits before rebuilding
+CSV export includes two optional boolean columns, `DHCP` and `Disabled`.
+Older files still import. Keep the seventh column when moving disabled
+devices to an empty inventory so that they remain disabled.
+Save or discard pending edits before rebuilding
 `devices.yaml`. The names `summary`, `Created` and `Device-Name` are
 reserved for scan results and reports.
+
+When a save reports a conflict, reload and review changes made in other
+tabs or through IPAM. API clients must send the complete `bindings` list.
+Include its revision to detect concurrent changes. An empty list clears
+the inventory. For a rename, include
+the prior hostname as `renamed_from`. Include the revision returned by
+the DHCP editor when saving pools. Reducing the pool count requires this
+revision. If a subnet uses multiple dynamic ranges,
+manage that configuration outside this editor to preserve all ranges.
 
 Placeholder MAC values can be used until the physical device is known. Saving
 DHCP selections writes the guarded desired state; service activation remains
@@ -3913,6 +3923,19 @@ queued deployments must include the selected `expected_mac` and
 `expected_serial` values from the device list, or the corresponding
 `binding_mac` and `binding_serial` values from Discover as those fields.
 At least one must identify the device.
+
+Run **Precheck** for each selected switch. API clients must copy each
+successful result's `precheck_revision` into the corresponding device in
+`upgrade-start`. Rerun Precheck after changing the target, server, image
+or Base Config selection. When deploying Base Config after the upgrade,
+all standard files must be present and nonempty. A change to the files
+after queuing stops deployment. Check the switch before retrying.
+
+The worker skips installation when the switch has already reached its
+target version. After reboot it checks the responding switch against the
+selected identity and the current inventory before advancing the queue.
+If an interrupted NVUE replacement has an unknown outcome, check the
+running configuration before explicitly requesting another deployment.
 
 Upgrade is intended for already-running Cumulus switches; ZTP remains the
 workflow for new devices. Administrators select an uploaded target image,

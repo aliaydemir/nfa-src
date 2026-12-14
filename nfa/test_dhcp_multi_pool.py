@@ -216,9 +216,9 @@ API_NAMES = (
     'render_isc_dhcp_defaults', 'interface_ipv4_addresses',
     'sanitize_dhcp_pool_name', 'normalize_dhcp_pool', 'normalize_dhcp_pools',
     'validate_primary_pool_is_directly_attached', '_binding_is_dhcp_managed',
-    '_binding_address', '_describe_bindings', 'validate_bindings_against_pools',
+    '_binding_address', '_describe_bindings', 'dhcp_server_addresses', 'validate_bindings_against_pools',
     'validate_removed_pools', 'validate_pool_protected_addresses',
-    'render_dhcp_conf', '_action_save_dhcp_config_locked',
+    'render_dhcp_conf', 'dhcp_config_revision', '_action_save_dhcp_config_locked',
     '_action_save_bindings_locked',
 )
 
@@ -1018,6 +1018,86 @@ class FlatReservationFileTests(ApiFixture):
 
 
 class DhcpConfigSaveTests(ApiFixture):
+    def test_servers_and_interfaces_are_excluded_from_all_reservations_and_ranges(self):
+        primary = self.primary(provision_url='')
+        relay = self.relayed(provision_url='http://192.168.100.90/cumulus-ztp.sh')
+        self.conf.write_text(self.render(primary, relay))
+        for last in (90, 200):
+            ip = f'192.168.100.{last}'
+            row = {'hostname': 'leaf', 'mac': 'aa:bb:cc:dd:ee:01', 'ip': ip}
+            self.write_inventory([])
+            self.assertFalse(self.save_bindings([row])['success'])
+            self.write_inventory([row])
+            self.assertFalse(self.save_config([primary, relay])['success'])
+            self.write_inventory([])
+            self.assertFalse(self.save_config([
+                dict(primary, range_start=ip, range_end=f'192.168.100.{last+1}'), relay
+            ])['success'])
+        self.assertFalse(self.calls['transactions'])
+
+    def test_same_size_stale_dhcp_edits_and_older_pages_dropping_a_pool_are_rejected(self):
+        self.api['read_nfa_conf_key'] = lambda _key, default='': default
+        exec(extract_source('action_get_dhcp_config'), self.api)
+        with self.assertRaises(Emitted) as loaded:
+            self.api['action_get_dhcp_config']()
+        token = loaded.exception.payload['revision']
+        added = self.save_config([self.primary(), self.relayed()], revision=token)
+        self.assertTrue(added['success'], added)
+        before = self.conf.read_bytes()
+        for extra in ({}, {'revision': token}):
+            reply = self.save_config([self.primary()], **extra)
+            self.assertFalse(reply['success'], reply)
+            self.assertEqual(self.conf.read_bytes(), before)
+        self.isc_default.write_text('INTERFACESv4="changed"\n')
+        stale = self.save_config([self.primary(), self.relayed()], revision=added['revision'])
+        self.assertFalse(stale['success'])
+        self.assertIn('Reload', stale['error'])
+
+    def test_unreadable_config_does_not_permit_a_conflicting_reservation(self):
+        self.conf.write_text(self.render(self.primary()))
+        seen = []
+
+        def faulty_open(path, *args, **kwargs):
+            if Path(path) == self.conf and not seen:
+                seen.append(path)
+                raise OSError(5, 'read interrupted')
+            return open(path, *args, **kwargs)
+
+        with mock.patch.dict(self.api, open=faulty_open):
+            result = self.save_bindings([{
+                'hostname': 'leaf', 'mac': 'aa:bb:cc:dd:ee:01', 'ip': '192.168.100.215',
+            }])
+        self.assertFalse(result['success'])
+        self.assertIn('read interrupted', result['error'])
+        self.assertFalse(self.calls['transactions'])
+
+    def test_multiple_ranges_block_both_save_paths_without_losing_existing_options(self):
+        first = 'range 192.168.100.210 192.168.100.249;'
+        other = 'range 192.168.100.40 192.168.100.60;'
+        for ranges in (first + other, f'pool {{ {first} }} pool {{ {other} }}'):
+            old = self.render(self.primary()).replace(first, ranges)
+            self.conf.write_text(old)
+            result = self.save_bindings([{
+                'hostname': 'leaf', 'mac': 'aa:bb:cc:dd:ee:01', 'ip': '192.168.100.50',
+            }])
+            self.assertFalse(result['success'])
+            self.assertIn('range', result['error'])
+            self.assertFalse(self.save_config([self.primary(lease_time=600)])['success'])
+            self.assertEqual(self.conf.read_text(), old)
+            self.assertFalse(self.calls['transactions'])
+
+    def test_legacy_hosts_can_put_ip_first_and_comment_out_old_mac(self):
+        self.hosts.write_text(
+            'host leaf { fixed-address 192.168.100.11;\n'
+            '# hardware ethernet aa:bb:cc:dd:ee:02;\n'
+            'hardware ethernet aa:bb:cc:dd:ee:01; }\n')
+        payload = self.save_config([self.primary()])
+        self.assertTrue(payload['success'], payload)
+        self.assertIn('aa:bb:cc:dd:ee:01', self.hosts.read_text())
+        self.assertNotIn('aa:bb:cc:dd:ee:02', self.hosts.read_text())
+        self.hosts.write_text('host leaf { fixed-address 192.168.100.11; }\n')
+        self.assertFalse(self.save_config([self.primary()])['success'])
+
     def test_two_pools_are_written_as_siblings_with_flat_reservations(self):
         self.write_inventory([
             {"hostname": "leaf01", "mac": "aa:bb:cc:dd:ee:01",
@@ -1115,7 +1195,8 @@ class DhcpConfigSaveTests(ApiFixture):
             {"hostname": "monitored", "mac": "aa:bb:cc:dd:ee:09",
              "ip": "10.20.30.9", "dhcp": False},
         ])
-        payload = self.save_config([self.primary()])
+        revision = self.api['dhcp_config_revision'](self.conf.read_text(), '')
+        payload = self.save_config([self.primary()], revision=revision)
         self.assertTrue(payload["success"], payload)
         conf = self.conf.read_text(encoding="utf-8")
         self.assertEqual(self.subnet_headers(conf),

@@ -440,8 +440,22 @@ class OpticalAnalyzer:
             saved = {port: row.get("health_causes") for port, row in current.items()
                      if isinstance(row, dict) and row.get("health_status") in
                      ("warning", "critical")}
-        return {port: metrics for port, metrics in saved.items()
-                if isinstance(metrics, list) and metrics}
+        pending = {}
+        for port, metrics in saved.items():
+            if not isinstance(metrics, list) or not metrics:
+                continue
+            row = current.get(port)
+            for key in metrics:
+                if not isinstance(key, str):
+                    continue
+                # Older shards only named the metric. Use their displayed
+                # failing lane when the snapshot still describes that fault.
+                if (isinstance(row, dict) and row.get("health_status") in ("warning", "critical")
+                        and key in ("rx_power", "tx_power", "bias_current")
+                        and isinstance(row.get(f"{key}_lane"), int)):
+                    key = f"{key}:{row[key + '_lane']}"
+                pending.setdefault(port, []).append(key)
+        return pending
 
     def _host_bucket(self, host: str) -> Dict[str, Dict[str, Any]]:
         """This host's slice of the in-memory history/current state.
@@ -1876,8 +1890,8 @@ class OpticalAnalyzer:
         return OpticalHealth.EXCELLENT
 
     def _health_causes(self, optical_params: Dict[str, Any],
-                       health: OpticalHealth) -> List[str]:
-        """The parameters that put a port at WARNING or CRITICAL.
+                       health: OpticalHealth) -> tuple:
+        """Return display causes and the measurements needed for recovery.
 
         Each parameter is held against the limits that graded it in
         assess_optical_health (the module's table, else the generic rules).
@@ -1885,7 +1899,7 @@ class OpticalAnalyzer:
         module (temperature, voltage) from one of a lane.
         """
         if health not in (OpticalHealth.WARNING, OpticalHealth.CRITICAL):
-            return []
+            return [], set()
         floor = 3 if health == OpticalHealth.CRITICAL else 2
         deciding, _tier, events = self._grade_module_limits(optical_params)
         readings = self._module_limit_readings(optical_params)
@@ -1903,20 +1917,44 @@ class OpticalAnalyzer:
             return (3 if (value < generic['voltage_min_v'] or
                           value > generic['voltage_max_v']) else 1)
 
-        causes = []
-        for metric in self.MODULE_LIMIT_METRICS:
-            beyond = any(level(metric, value) >= floor
-                         for _lane, value in readings[metric])
-            beyond = beyond or any(
-                event['metric'] == metric and
-                (floor == 2 or event['severity'] == 'critical')
-                for event in events)
-            if beyond:
+        causes, pending = [], set()
+
+        def fault(metric, lane, tier):
+            # A critical reading determines the badge. It must not erase
+            # a simultaneous warning that needs its own recovery sample.
+            if tier >= 2:
+                pending.add(metric if lane is None else f"{metric}:{lane}")
+            if tier >= floor and metric not in causes:
                 causes.append(metric)
-        bias = self._assess_bias(optical_params)['status']
-        if bias == 'critical' or (floor == 2 and bias == 'warning'):
-            causes.append('bias_current')
-        return causes
+
+        for metric in self.MODULE_LIMIT_METRICS:
+            for lane, value in readings[metric]:
+                fault(metric, lane, level(metric, value))
+            for event in events:
+                if event['metric'] == metric:
+                    fault(metric, event['lane'], 3 if event['severity'] == 'critical' else 2)
+        for event in self._assess_bias(optical_params)['events']:
+            fault('bias_current', event['lane'], 3 if event['severity'] == 'critical' else 2)
+        return causes, pending
+
+    @staticmethod
+    def _awaiting_measurement(key, params):
+        metric, _, lane = key.partition(":")
+        # A power side that the entire module cannot monitor is not a gap.
+        if metric in params.get("_not_monitored", ()):
+            return False
+        if lane.isdigit():
+            if int(lane) in (params.get(f"_{metric}_lane_ids") or ()):
+                return False
+            if metric == "bias_current":
+                flags = (params.get("bias_flags") or {}).get(lane) or {}
+                if {"low_alarm", "low_warning", "high_warning", "high_alarm"}.issubset(flags):
+                    return False
+            return params.get(f"{metric}_lane") != int(lane)
+        field = {"temperature": "temperature_c", "voltage": "voltage_v",
+                 "rx_power": "rx_power_dbm", "tx_power": "tx_power_dbm",
+                 "bias_current": "bias_current_ma"}.get(metric)
+        return bool(field and params.get(field) is None)
 
     def _restate_margin_history(self, port_name: str, reference: float) -> None:
         """Keep a port's margin history on the level the new sample uses.
@@ -1997,21 +2035,13 @@ class OpticalAnalyzer:
         self._select_in_service_lanes(optical_params)
 
         health = self.assess_optical_health(optical_params)
-        health_causes = self._health_causes(optical_params, health)
+        health_causes, pending = self._health_causes(optical_params, health)
         # Keep a fault's metric across partial DOM readings. Other sensors
         # can still raise a fault, but cannot certify this one's recovery.
         previous = self.pending_metrics.get(port_name, ())
-        # A power monitor ruled out by the whole module is not a gap in
-        # a supported sensor (including on a breakout sub-port).
-        unmonitored = optical_params.get("_not_monitored", ())
-        missing = [metric for metric, field in (
-            ("temperature", "temperature_c"), ("voltage", "voltage_v"),
-            ("rx_power", "rx_power_dbm"), ("tx_power", "tx_power_dbm"),
-            ("bias_current", "bias_current_ma"),
-        ) if metric in previous and metric not in unmonitored
-            and optical_params.get(field) is None]
-        if health_causes or missing:
-            self.pending_metrics[port_name] = sorted(set(health_causes + missing))
+        missing = [key for key in previous if self._awaiting_measurement(key, optical_params)]
+        if pending or missing:
+            self.pending_metrics[port_name] = sorted(pending.union(missing))
         else:
             self.pending_metrics.pop(port_name, None)
         if missing and health in (OpticalHealth.EXCELLENT, OpticalHealth.GOOD):

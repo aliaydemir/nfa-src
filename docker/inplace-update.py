@@ -38,6 +38,7 @@ docker/IMAGE_LEVEL being one whole number.
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -304,7 +305,10 @@ class Deployment:
                     end = f'__NFA_DONE__:{done}\n'
                     offset = os.fstat(descriptor).st_size - len(end)
                     if offset >= 0 and os.pread(descriptor, len(end), offset) == end.encode():
-                        return  # The last confirmation already logged this result.
+                        # The previous write may be visible even though its
+                        # fsync failed or the writer stopped before syncing.
+                        os.fsync(descriptor)
+                        return
                     message += end
                 payload = memoryview(message.encode())
                 while payload:
@@ -443,6 +447,44 @@ def staged_files(deployment, stage):
     return found
 
 
+def stage_manifest(root, added=()):
+    """Inventory the exact staged tree, including symlinks and empty directories.
+
+    The rollback removal list identifies paths absent from the old release.
+    Never follow links: they usually refer to paths in the running container.
+    """
+    files = {}
+
+    def visit(path):
+        info = os.lstat(path)
+        if stat.S_ISLNK(info.st_mode):
+            content = os.readlink(path)
+        elif stat.S_ISREG(info.st_mode):
+            digest = hashlib.sha256()
+            with open(path, 'rb') as handle:
+                for block in iter(lambda: handle.read(1024 * 1024), b''):
+                    digest.update(block)
+            content = digest.hexdigest()
+        elif stat.S_ISDIR(info.st_mode):
+            content = None
+            for name in os.listdir(path):
+                visit(os.path.join(path, name))
+        else:
+            raise OSError(f'Unsupported entry in update stage: {path}')
+        files[os.path.relpath(path, root)] = [info.st_mode, info.st_uid, info.st_gid, content]
+
+    visit(root)
+    return {'files': files, 'added': list(added)}
+
+
+def verify_stage(root, added=()):
+    path = os.path.join(os.path.dirname(root), 'manifest.json')
+    with open(path, encoding='utf-8') as handle:
+        expected = json.load(handle)
+    if expected != stage_manifest(root, added):
+        raise ValueError(f'Update stage does not match its saved manifest: {root}')
+
+
 def keep_previous(deployment):
     """Copy what is about to be replaced; complete or not there at all."""
     marker = deployment.previous_complete
@@ -470,6 +512,8 @@ def keep_previous(deployment):
         os.makedirs(os.path.dirname(os.path.join(root, relative)), exist_ok=True)
         copy_entry(live, os.path.join(root, relative))
     write_atomic(os.path.join(deployment.previous, 'added.json'), json.dumps(added) + '\n', 0o600)
+    write_atomic(os.path.join(deployment.previous, 'manifest.json'),
+                 json.dumps(stage_manifest(root, added)) + '\n', 0o600)
     os.sync()
     write_atomic(marker, 'complete\n', 0o600)
 
@@ -538,7 +582,7 @@ def live_bytes(deployment):
 
 
 def stages_left(deployment):
-    return any(os.path.lexists(path) for path in (
+    return any(entry_mode(path) is not None for path in (
         os.path.join(deployment.state_dir, 'pending'), deployment.previous, deployment.tool))
 
 
@@ -599,6 +643,12 @@ def check_release(deployment, source):
     if earlier.get('state') in BETWEEN:
         raise Refused(f"NFA {earlier.get('to', '?')} is being put in place. Start the container "
                       'again on the host and wait for it to come up.')
+    # A running web server commits the active release before its data
+    # version and terminal job record have been acknowledged. A second
+    # preparation would erase both the recovery copy and the pending job.
+    if earlier.get('state') == 'active' and stages_left(deployment):
+        raise Refused('The running release still awaits confirmation. '
+                      'Wait for startup to finish before preparing another release.')
     if earlier.get('state') == 'restoring':
         raise Refused(f"NFA {earlier.get('from', '?')} could not be put back after an update that "
                       'failed; its files are kept for the next start. Start the container again '
@@ -669,8 +719,8 @@ def stage(deployment, source, log, job):
 
 
 # ── boot ──
-def put_back(deployment):
-    """Make the container's files those an update replaced, from the copy that was kept."""
+def checked_backup(deployment):
+    """Validate all recovery files and the removal list before touching live files."""
     if not os.path.exists(deployment.previous_complete):
         raise OSError('the files it replaced were not kept')
     # Validate the whole removal list before changing even the first tree.
@@ -682,7 +732,15 @@ def put_back(deployment):
             (name not in FILES and os.path.dirname(name) not in FILE_DIRS)
             for name in added):
         raise ValueError('Invalid rollback file list')
-    put_in_place(deployment, os.path.join(deployment.previous, 'root'), remove_files=added)
+    root = os.path.join(deployment.previous, 'root')
+    verify_stage(root, added)
+    return root, added
+
+
+def put_back(deployment):
+    """Make the container's files those an update replaced, from the copy that was kept."""
+    root, added = checked_backup(deployment)
+    put_in_place(deployment, root, remove_files=added)
 
 
 def give_up(deployment, state, reason, changed):
@@ -734,6 +792,7 @@ def boot(deployment):
         try:
             if not os.path.isfile(deployment.pending_complete) or not os.path.isdir(deployment.pending):
                 raise OSError('its prepared files are gone')
+            verify_stage(deployment.pending)
             # Asked again here: the release may have been prepared by the
             # program of an image that did not ask.
             for tree in TREES:
@@ -744,6 +803,7 @@ def boot(deployment):
             # what was there before: only a copy made earlier can stand for it.
             if not changed:
                 keep_previous(deployment)
+                checked_backup(deployment)
             deployment.write_state(dict(state, state='applying'))
             changed = True
             put_in_place(deployment, deployment.pending, remove_files=RETIRED)
@@ -841,13 +901,19 @@ def restart():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('command', choices=('stage', 'boot', 'started', 'restart'))
+    parser.add_argument('command', choices=('stage', 'boot', 'started', 'restart', 'manifest'))
     parser.add_argument('--source', help='stage: the extracted release')
     parser.add_argument('--log', default='', help='stage: the update log the web UI follows')
     parser.add_argument('--job', default='', help='stage: the id of that update job')
     parser.add_argument('--root', default='/', help=argparse.SUPPRESS)
     parser.add_argument('--state-dir', default=STATE_DIR, help=argparse.SUPPRESS)
     arguments = parser.parse_args(argv)
+    if arguments.command == 'manifest':
+        # Called by app-layout.sh under the staging process's existing lock.
+        if not arguments.root.endswith('/pending/root'):
+            parser.error('manifest requires a pending release directory')
+        print(json.dumps(stage_manifest(arguments.root)))
+        return 0
     if arguments.root == '/' and os.geteuid() != 0:
         print('nfa-inplace-update: has to run as root', file=sys.stderr)
         return 77

@@ -37,7 +37,7 @@ import tempfile
 import time
 
 import analysis_events
-from analysis_state import load_state
+from analysis_state import latest_event_id, load_state
 import export_artifacts
 
 try:
@@ -535,6 +535,8 @@ class ConfigDriftAnalyzer:
             "domain": "config-drift",
             "generated_at": generated_at,
             "collection_status": status,
+            "latest_event_id": latest_event_id(
+                (event for event in self.events if event.get("type") == "modified"), self.now),
             **summary_counts,
         }) + "\n")
 

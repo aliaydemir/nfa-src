@@ -26,6 +26,10 @@ class InventoryMoveTests(ApiFixture):
                      'provision-api.sh', 'exec'), self.api)
 
     def original(self, count=3, flat=False):
+        # A new subtest starts from a new saved inventory too. Replacing
+        # only devices.yaml simulates an independent IPAM edit.
+        self.inventory.unlink(missing_ok=True)
+        self.hosts.write_text('')
         devices = {
             f'10.0.0.{index}': {
                 'hostname': f'leaf{index}', 'username': f'admin{index}',
@@ -79,10 +83,14 @@ class InventoryMoveTests(ApiFixture):
                     self.binding(1, '10.0.0.2'), self.binding(2, '10.0.0.1')])
                 self.assertEqual(devices['10.0.0.2']['username'], 'admin1')
                 self.assertEqual(devices['10.0.0.1']['username'], 'admin2')
+                from nfa import parse_devices
+                parsed = parse_devices.get_all_devices(parse_devices.load_devices_yaml(self.devices_file))
+                self.assertEqual({(ip, user) for ip, user, _, _ in parsed},
+                                 {('10.0.0.2', 'admin1'), ('10.0.0.1', 'admin2')})
 
     def test_explicit_rename_and_address_change_move_one_record_with_its_overrides(self):
         original = self.original(2)
-        self.write_inventory([self.binding(1, '10.0.0.1'), self.binding(2, '10.0.0.2')])
+        self.write_inventory([dict(self.binding(i, f'10.0.0.{i}'), role='old-role') for i in (1, 2)])
         bindings = [dict(self.binding(1, '10.0.0.3', 'renamed'), renamed_from='leaf1'),
                     self.binding(2, '10.0.0.2')]
         devices = self.assert_saved(bindings)
@@ -101,7 +109,7 @@ class InventoryMoveTests(ApiFixture):
 
     def test_moving_a_binding_to_planned_retires_only_its_original_device(self):
         self.original(2)
-        self.write_inventory([self.binding(1, '10.0.0.1'), self.binding(2, '10.0.0.2')])
+        self.write_inventory([dict(self.binding(i, f'10.0.0.{i}'), role='old-role') for i in (1, 2)])
         renamed = dict(self.binding(1, '10.0.0.3', 'renamed'), renamed_from='leaf1', mac='-')
         devices = self.assert_saved([renamed, self.binding(2, '10.0.0.2')])
         self.assertEqual(list(devices), ['10.0.0.2'])
@@ -111,7 +119,8 @@ class InventoryMoveTests(ApiFixture):
 
     def test_same_ip_hostname_change_keeps_overrides_and_removes_old_role(self):
         self.original(1)
-        binding = dict(self.binding(1, '10.0.0.1', 'leaf-renamed'), role='')
+        self.write_inventory([self.binding(1, '10.0.0.1')])
+        binding = dict(self.binding(1, '10.0.0.1', 'leaf-renamed'), role='', renamed_from='leaf1')
         devices = self.assert_saved([binding])
         self.assertEqual(devices['10.0.0.1'], {
             'hostname': 'leaf-renamed', 'username': 'admin1',
@@ -137,6 +146,15 @@ class InventoryMoveTests(ApiFixture):
         self.assertEqual(self.devices_file.read_bytes(), before)
         self.assertEqual(self.hosts.read_text(), '')
         self.assertFalse(self.inventory.exists())
+
+    def test_new_binding_cannot_take_a_monitored_only_address(self):
+        self.original(1)
+        before = self.devices_file.read_bytes()
+        response = self.save_bindings([self.binding(3, '10.0.0.1')], sync_devices=True)
+        self.assertFalse(response['success'])
+        self.assertIn('already used', response['error'])
+        self.assertEqual(self.devices_file.read_bytes(), before)
+        self.assertFalse(self.calls['transactions'])
 
     def test_explicit_remove_allows_reusing_an_occupied_ip(self):
         self.original(2)

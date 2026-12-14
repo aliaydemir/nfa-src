@@ -1,6 +1,18 @@
-"""Readers for analyzer state that the current run will overwrite."""
+"""Shared analyzer state and event identity helpers."""
 
+import hashlib
 import json
+
+
+def latest_event_id(events, now):
+    """Keep the newest 24h batch stable for retry as earlier events expire."""
+    recent = [event for event in events if now - int(event.get("ts") or 0) <= 86400]
+    if not recent:
+        return ""
+    latest = max(int(event.get("ts") or 0) for event in recent)
+    batch = sorted(json.dumps(event, sort_keys=True) for event in recent
+                   if int(event.get("ts") or 0) == latest)
+    return hashlib.sha256("\n".join(batch).encode()).hexdigest()
 
 
 def read_input(path, *, optional=False):

@@ -175,7 +175,10 @@
         if (mixed) {
             names.forEach((name) => { if (isEnd(name)) dist.set(name, 0); });
             // One firewall on a border does not make it an access switch.
-            const access = names.filter((name) => {
+            // A GPU inventory may cover only one rail. A known rail leaf
+            // remains an access switch even without a visible endpoint.
+            const railLeaves = names.filter((name) => !isEnd(name) && nodes.get(name).railLeaf);
+            const access = railLeaves.length ? railLeaves : names.filter((name) => {
                 if (isEnd(name)) return false;
                 const ends = adj.get(name).filter((item) => isEnd(item.other)).length;
                 return ends >= 2 || (ends >= 1 && ends >= 0.3 * adj.get(name).length);

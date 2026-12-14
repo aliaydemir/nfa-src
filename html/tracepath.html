@@ -675,8 +675,6 @@
                 selected = preferred;
             } else if (preservePrevious && previous) {
                 selected = previous;
-            } else if (srcVrf) {
-                selected = srcVrf;
             }
 
             setVrfOptions(dstSelect, vrfList, selected, true);
@@ -884,7 +882,7 @@
                     : requestedSelection;
                 const selected = candidate && vrfs.includes(candidate)
                     ? candidate
-                    : (vrfs[0] || '');
+                    : (vrfs.length === 1 ? vrfs[0] : '');
                 setVrfOptions(sel, vrfs, selected, preservePreferred);
                 syncDstVrf();
             } catch(e) {
@@ -944,13 +942,11 @@
                 if (requestId !== dstVrfRequestId || controller.signal.aborted ||
                     document.getElementById('destinationIp').value.trim() !== ip) return;
 
-                // A manual change cancels this request via the change event.
-                // syncDstVrf can also change the select when the source lookup
-                // finishes first. That automatic fallback must not win here.
+                // An overlapping IP does not imply the first tenant in
+                // sort order. Leave automatic selection to the path API.
                 const vrfs = normalizeVrfList(data.vrfs);
-                if (vrfs.length > 0) {
-                    syncDstVrf({ preferredVrf: vrfs[0], preservePrevious: false });
-                }
+                allKnownVrfs = normalizeVrfList([...allKnownVrfs, ...vrfs]);
+                syncDstVrf({ preferredVrf: vrfs.length === 1 ? vrfs[0] : '', preservePrevious: false });
             } catch(e) {
                 if (requestId !== dstVrfRequestId || (controller.signal.aborted && !didTimeout)) return;
                 if (didTimeout) console.error('Destination VRF lookup timed out');
@@ -1220,8 +1216,7 @@
             const sourceIp = document.getElementById('sourceIp').value.trim();
             const destIp = document.getElementById('destinationIp').value.trim();
             const srcVrf = document.getElementById('srcVrfSelect').value || '';
-            // Dest VRF: if empty/"same", use source VRF
-            const dstVrf = document.getElementById('dstVrfSelect').value || srcVrf;
+            const dstVrf = document.getElementById('dstVrfSelect').value || '';
             const vrf = srcVrf; // backward compat: primary VRF hint
             const btn = document.getElementById('traceBtn');
             const resultsContent = document.getElementById('resultsContent');

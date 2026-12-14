@@ -2692,6 +2692,8 @@ class NFAAlerts:
             f"{duplicate_stats.get('coverage_failures', 0)}:"
             f"{int(bool(duplicate_stats.get('coverage_partial')))}"
         )
+        if duplicate_stats and duplicate_stats.get("active_ip_signature"):
+            duplicate_signature += ":" + duplicate_stats["active_ip_signature"]
         summary_signature = "_".join(map(str, (
             total_devices,
             hardware_stats['warnings'], hardware_stats['critical'],
@@ -3018,6 +3020,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             stats.get("coverage_current"), stats.get("coverage_expected"),
             int(partial),
         )))
+        if active and stats.get("active_ip_signature"):
+            state += ":" + stats["active_ip_signature"]
         previous_state = self.get_alert_state("_fabric", "duplicate_ip")
 
         if severity == "OK":
@@ -3158,15 +3162,19 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         changed = int(stats.get("changed_24h") or 0)
         missing = int(stats.get("devices_missing") or 0)
         severity = "WARNING" if changed else "OK"
-        state = f"{severity}:{changed}:{missing}"
+        counts = f"{severity}:{changed}:{missing}"
+        batch = stats.get("latest_event_id") or ""
+        state = counts + (":" + batch if changed and batch else "")
         # Config changes are discrete events, not an outage that recovers:
         # the cleared state is always recorded silently.
         if severity == "OK":
             return self.record_state_without_delivery(
                 "_fabric", "config_drift", state
             )
-        if self._only_counts_decreased(
-                self.get_alert_state("_fabric", "config_drift"), state):
+        previous = self.get_alert_state("_fabric", "config_drift").split(":", 3)
+        old_counts = ":".join(previous[:3])
+        old_batch = previous[3] if len(previous) == 4 else ""
+        if old_batch == batch and self._only_counts_decreased(old_counts, counts):
             # A change left the 24 hour window; nothing new happened.
             return self.record_state_without_delivery(
                 "_fabric", "config_drift", state
@@ -4145,6 +4153,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         active = self.extract_attribute_int(
             content, "data-confirmed-ip-active"
         )
+        signature = self.extract_attribute_value(content, "data-active-ip-signature") or ""
         quiesced = self.extract_attribute_int(content, "data-ip-quiesced")
         expected = self.extract_attribute_int(content, "data-coverage-expected")
         current = self.extract_attribute_int(content, "data-coverage-current")
@@ -4173,6 +4182,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         )
         return {
             "active": active,
+            "active_ip_signature": signature if active and re.fullmatch(r"[a-f0-9]{64}", signature) else "",
             "quiesced": quiesced,
             "coverage_expected": expected,
             "coverage_current": current,

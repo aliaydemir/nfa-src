@@ -387,18 +387,16 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
     # that fails cannot leave a half-pruned baseline behind.
     ber_analyzer.prune_absent_interfaces(complete_host_ports)
 
-    # Save baseline data once after all interfaces processed.  History is
-    # saved after classification because _analyze_port enriches the current
-    # record with the L1 snapshot required by the next symbol-delta sample.
-    if not ber_analyzer.save_baseline_data():
-        print("❌ BER baseline state could not be saved")
-        return False
-
     # Classify every port once, then reuse the exact same objects for anomaly
     # reporting and HTML generation.  This avoids repeated L1 parsing and
     # repeated mutation of current history records.
     summary = ber_analyzer.get_ber_summary()
     anomalies = ber_analyzer.detect_ber_anomalies(summary)
+    # L1 reads occur during classification. Leave both baselines untouched
+    # on read failure so the next run sees the original measurement window.
+    if not ber_analyzer.save_baseline_data():
+        print("❌ BER baseline state could not be saved")
+        return False
     if not ber_analyzer.save_ber_history():
         print("❌ BER history state could not be saved")
         return False

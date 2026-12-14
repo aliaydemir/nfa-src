@@ -156,7 +156,26 @@ test('manual VRFs for overlapping IPs survive refocus until the destination chan
     assert.deepEqual(calls.map(q => [q.vrf, q.dst_vrf]), [['green', 'green'], ['green', 'green']]);
     enterIp(fields.destinationIp, '10.0.0.3');
     await tick();
-    assert.equal(fields.dstVrfSelect.value, 'blue');
+    assert.equal(fields.dstVrfSelect.value, '');
+    await context.tracePath();
+    assert.equal(calls.at(-1).dst_vrf, '');
+});
+
+test('auto does not pick the alphabetically first tenant on overlapping addresses', async () => {
+    for (const order of [[1, 2], [2, 1]]) {
+        const pending = new Map();
+        const { context, fields, calls } = await start({
+            fragment: '', detect: ip => new Promise(resolve => pending.set(ip, resolve)),
+        });
+        enterIp(fields.sourceIp, '10.0.0.1');
+        enterIp(fields.destinationIp, '10.0.0.2');
+        for (const host of order) {
+            pending.get('10.0.0.' + host)(host === 1 ? ['red'] : ['blue', 'green', 'red']);
+            await tick();
+        }
+        await context.tracePath();
+        assert.deepEqual(calls.map(q => [q.vrf, q.dst_vrf]), [['red', '']]);
+    }
 });
 
 test('an unverified manual source VRF survives refocus until the address changes', async () => {

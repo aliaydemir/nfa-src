@@ -433,31 +433,28 @@ class BERAnalyzer:
                         pass
             flush()
 
-        # 1) Prefer direct l1-show output if present
+        # Parse both projections from one capture. A missing capture is a
+        # supported platform case, a failed read must abort before saving.
         l1_path = f"{self.data_dir}/ber-data/{hostname}_l1_show.txt"
-        try:
-            if os.path.exists(l1_path):
-                with open(l1_path, "r") as f:
-                    parse_content(f.read())
-        except Exception as e:
-            # The file is present but unreadable, so report why before the
-            # legacy fallback quietly takes over.
-            print(f"Error reading L1 show data for {hostname}: {e}")
+        l1 = read_input(l1_path, optional=True) or ""
+        parse_content(l1)
 
         # 2) Fallback to legacy detailed counters
         if not result:
             legacy_path = f"{self.data_dir}/ber-data/{hostname}_detailed_counters.txt"
-            try:
-                if os.path.exists(legacy_path):
-                    with open(legacy_path, "r") as f:
-                        parse_content(f.read())
-            except Exception:
-                pass
+            parse_content(read_input(legacy_path, optional=True) or "")
 
+        self._l1_extras_cache[hostname] = self._l1_extras(l1)
         self._raw_phy_ber_cache[hostname] = result
         return result
 
     def _parse_l1_extras_for_device(self, hostname: str) -> Dict[str, Dict[str, Any]]:
+        if hostname not in self._l1_extras_cache:
+            self._parse_raw_phy_ber_for_device(hostname)
+        return self._l1_extras_cache[hostname]
+
+    @staticmethod
+    def _l1_extras(l1: str) -> Dict[str, Dict[str, Any]]:
         """Parse Effective (post-FEC) PHY BER and PHY symbol errors per interface from l1-show.
 
         Effective BER = effective_ber_coef * 10^effective_ber_magnitude (same encoding as raw BER).
@@ -465,9 +462,6 @@ class BERAnalyzer:
         `l1-show all -p` output already collected per cycle -- no extra collection needed.
         Returns { interface: {'effective_ber': float|None, 'symbol_errors': int|None} }.
         """
-        if hostname in self._l1_extras_cache:
-            return self._l1_extras_cache[hostname]
-
         result: Dict[str, Dict[str, Any]] = {}
 
         def parse_content(content: str):
@@ -516,17 +510,7 @@ class BERAnalyzer:
                         pass
             flush()
 
-        l1_path = f"{self.data_dir}/ber-data/{hostname}_l1_show.txt"
-        try:
-            if os.path.exists(l1_path):
-                with open(l1_path, "r") as f:
-                    parse_content(f.read())
-        except Exception as e:
-            # No fallback here: an unreported failure leaves this device with
-            # empty L1 extras and its ports rendered as unknown.
-            print(f"Error reading L1 extras for {hostname}: {e}")
-
-        self._l1_extras_cache[hostname] = result
+        parse_content(l1)
         return result
 
     @staticmethod
@@ -1290,6 +1274,30 @@ class BERAnalyzer:
                                 current_stats: Dict[str, Any]) -> Optional[int]:
         return self._previous_symbol_reading(port_name, current_stats)[0]
 
+    def _legacy_phy_faults(self, port_name, prior):
+        """Recover outstanding measurements from pre-pending_phy history."""
+        severity = prior.get("status") or prior.get("effective_grade") or prior.get("grade")
+        if severity not in (BERGrade.WARNING.value, BERGrade.CRITICAL.value):
+            return []
+        faults = []
+        for key, label, grade in (
+            ("raw_ber", "raw BER", self.get_raw_phy_ber_grade),
+            ("effective_ber", "effective BER", self.get_effective_phy_ber_grade),
+        ):
+            value = prior.get(key)
+            if (isinstance(value, (int, float)) and 0 <= value < self.config["phy_ber_invalid_floor"]
+                    and grade(value) in (BERGrade.WARNING, BERGrade.CRITICAL)):
+                faults.append(label)
+        symbols = prior.get("symbol_errors")
+        if isinstance(symbols, int) and prior.get("sample_status") != "counter_reset":
+            baseline = self._previous_symbol_errors(port_name, prior)
+            # Retention may have dropped the baseline. Only infer the missing
+            # delta then if no other metric accounts for the combined grade.
+            if ((baseline is not None and symbols - baseline >= self.config["symbol_error_warning_delta"])
+                    or (baseline is None and not faults and severity != prior.get("grade"))):
+                faults.append("symbol errors")
+        return faults
+
     def _analyze_port(self, port_name: str,
                       stats: Dict[str, Any]) -> Dict[str, Any]:
         """Combine frame-density, PHY BER and symbol-delta evidence once."""
@@ -1475,7 +1483,8 @@ class BERAnalyzer:
         prior = next((entry for entry in reversed(self.ber_history.get(port_name, ()))
                       if entry is not stats and isinstance(entry, dict)), {})
         pending = prior.get("pending_phy")
-        previous = pending if isinstance(pending, list) else []
+        previous = (pending if isinstance(pending, list)
+                    else self._legacy_phy_faults(port_name, prior))
         missing = []
         faults = []
         for label, grade in (("raw BER", raw_grade),

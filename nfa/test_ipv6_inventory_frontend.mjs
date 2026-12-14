@@ -118,7 +118,7 @@ test('CSV preserves DHCP selection, including static IPv4 with a MAC and legacy 
     const h = harness([row]);
     h.context.downloadBindingsCSV();
     const csv = await h.blobs[0].text();
-    assert.match(csv, /Role,DHCP\n/);
+    assert.match(csv, /Role,DHCP,Disabled\n/);
     for (const target of [h, harness()]) {
         target.import(csv);
         assert.equal(target.state()[0].dhcp, false);
@@ -138,6 +138,42 @@ test('import preserves unrelated fields and disables DHCP on IPv4-to-IPv6 change
     const h = harness([{ hostname: 'leaf', ip: '192.0.2.1', mac: 'aa:bb:cc:dd:ee:01', dhcp: true, username: 'custom', password: 'example', role: 'leaf', notes: 'keep' }]);
     h.import('leaf 2001:0db8::1');
     assert.deepEqual(h.state()[0], { hostname: 'leaf', ip: '2001:db8::1', mac: 'aa:bb:cc:dd:ee:01', dhcp: false, username: 'custom', password: 'example', role: 'leaf', notes: 'keep', serial: '', commented: false });
+});
+
+test('CSV preserves disabled devices, including on an empty target and a partial import', async () => {
+    const h = harness([{ hostname: 'leaf', mac: 'aa:bb:cc:dd:ee:01', ip: '192.0.2.1', commented: true }]);
+    h.context.downloadBindingsCSV();
+    const target = harness();
+    target.import(await h.blobs[0].text());
+    assert.equal(target.state()[0].commented, true);
+    target.import('leaf,192.0.2.2');
+    assert.equal(target.state()[0].commented, true);
+    target.import('leaf,aa:bb:cc:dd:ee:01,192.0.2.2,,leaf,true,false');
+    assert.equal(target.state()[0].commented, false);
+});
+
+test('CSV merges equivalent hostnames and retains the original spelling', () => {
+    const h = harness([{ hostname: 'Leaf-01', ip: '192.0.2.1', role: 'leaf' }]);
+    for (const name of ['LEAF-01', 'leaf-01.']) {
+        h.import(name + ',192.0.2.2');
+        assert.equal(h.state().length, 1);
+        assert.equal(h.state()[0].hostname, 'Leaf-01');
+        assert.equal(h.state()[0].ip, '192.0.2.2');
+    }
+});
+
+test('discovery cannot suggest or quick-fill another device’s serial or Base Config', () => {
+    const h = harness([{hostname: 'leaf', ip: '192.0.2.1', mac: 'aa:bb:cc:dd:ee:01', base_config: true}]);
+    const device = {ip: '192.0.2.1', serial: 'SN33', discovered_mac: 'aa:bb:cc:dd:ee:33',
+                    identity_verified: true, mac_status: 'match'};
+    h.setDiscovered([device]);
+    h.context.renderBindings();
+    assert.doesNotMatch(h.element('bindingsBody').innerHTML, /SN33|>Yes</);
+    h.context.fillFromDiscovery('leaf', 'serial', device.serial);
+    assert.equal(h.state()[0].serial, undefined);
+    h.setDiscovered([{...device, discovered_mac: 'aa:bb:cc:dd:ee:01', serial: 'SN11'}]);
+    h.context.fillFromDiscovery('leaf', 'serial', 'SN11');
+    assert.equal(h.state()[0].serial, 'SN11');
 });
 
 test('importing a MAC keeps an explicitly disabled IPv4 device planned', () => {

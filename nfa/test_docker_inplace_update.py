@@ -569,6 +569,42 @@ class BootTest(Container):
         self.assertEqual(self.read_state()['state'], 'failed')
         self.assertIn('its prepared files are gone', self.read_state()['reason'])
 
+    def test_incomplete_or_altered_stage_is_rejected_before_application(self):
+        stage = self.state / 'pending/root'
+        for action in ('missing', 'changed', 'added', 'link', 'lost_manifest'):
+            with self.subTest(action=action):
+                if action != 'missing':
+                    self.assertEqual(self.stage().returncode, 0)
+                if action == 'missing':
+                    (stage / 'usr/local/bin/nfa').unlink()
+                elif action == 'changed':
+                    (stage / 'var/www/html/index.html').write_text('changed\n')
+                elif action == 'added':
+                    (stage / 'usr/local/libexec/another-tool').touch()
+                elif action == 'link':
+                    link = stage / 'home/nfa/nfa/topology.dot'
+                    link.unlink()
+                    link.symlink_to('/other')
+                else:
+                    (stage.parent / 'manifest.json').unlink()
+                self.assertEqual(self.boot().returncode, 0)
+                self.assertEqual(listing(self.root), self.before)
+                self.assertEqual(self.read_state()['state'], 'failed')
+
+    def test_missing_rollback_file_keeps_tree_and_backup_until_repaired(self):
+        self.assertEqual(self.boot().returncode, 10)
+        active = listing(self.root)
+        backup = self.state / 'previous/root/usr/local/bin/nfa'
+        parked = self.state / 'detached'
+        backup.rename(parked)
+        self.assertEqual(self.boot().returncode, 1)
+        self.assertTrue(self.read_state()['restoring'])
+        self.assertTrue((self.state / 'previous/complete').exists())
+        self.assertEqual(listing(self.root), active)
+        parked.rename(backup)
+        self.assertEqual(self.boot().returncode, 10)
+        self.assertEqual(listing(self.root), self.before)
+
     def test_putting_in_place_that_was_cut_short_is_done_again(self):
         tool = load_tool()
         deployment = tool.Deployment(str(self.root), str(self.state),
@@ -682,7 +718,7 @@ class CutShortTest(Container):
         path = self.state / 'previous/added.json'
         raw = path.read_bytes()
         command = self.root / 'usr/local/bin/nfa-new-command'
-        for malformed in (None, b'', b'{}', b'[null]', b'["usr/local/bin/../invalid"]'):
+        for malformed in (None, b'', b'{}', b'[null]', b'["usr/local/bin/../invalid"]', b'[]'):
             if malformed is None:
                 path.unlink()
             else:
@@ -839,11 +875,38 @@ class CutShortTest(Container):
         self.assertEqual(self.status()['last']['state'], 'unconfirmed')
         self.assertIn('Could not record', self.status()['last']['reason'])
         self.assertTrue((self.state / 'previous/complete').exists())
+        self.assertEqual(self.stage().returncode, 3)
+        self.assertTrue((self.state / 'previous/complete').exists())
+        self.assertEqual(note.read_text().strip(), self.RUNNING)
         self.assertEqual(self.program.started(self.deployment), 0)
         self.assertEqual(self.status()['last']['state'], 'active')
         self.assertNotIn('reason', self.status()['last'])
         self.assertEqual(note.read_text().strip(), self.RELEASE)
         self.assertEqual(self.log.read_text().count('__NFA_DONE__:0'), 1)
+        self.assertEqual(self.stage().returncode, 0)
+
+    def test_log_sync_retry_confirms_existing_marker_before_cleanup(self):
+        self.assertEqual(self.stage().returncode, 0)
+        self.assertEqual(self.boot().returncode, 10)
+        log_stat = self.log.stat()
+        original = os.fsync
+        failures = []
+
+        def fail_sync(fd):
+            if os.path.samestat(log_stat, os.fstat(fd)):
+                failures.append(fd)
+                raise OSError('log sync failed')
+            original(fd)
+
+        with mock.patch.object(os, 'fsync', fail_sync):
+            for _ in range(2):
+                with self.assertRaises(self.program.Refused):
+                    self.program.started(self.deployment)
+                self.assertTrue((self.state / 'previous/complete').exists())
+        self.assertEqual(len(failures), 2)
+        self.assertEqual(self.program.started(self.deployment), 0)
+        self.assertEqual(self.log.read_text().count('__NFA_DONE__:0'), 1)
+        self.assertFalse((self.state / 'previous').exists())
 
     def test_log_io_failure_retries_terminal_marker_without_reapplying(self):
         self.assertEqual(self.stage().returncode, 0)

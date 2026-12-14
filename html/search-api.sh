@@ -751,7 +751,7 @@ if search_ip is not None:
         best_route = None
         best_rank = (-1, False, False)
         for route in routes:
-            if route['nexthop'].endswith(' (inactive)'):
+            if not route['installed'] or route['nexthop'].endswith(' (inactive)'):
                 continue
             try:
                 network = ipaddress.IPv4Network(route['prefix'], strict=False)
@@ -1242,6 +1242,7 @@ def read_snapshot():
     failed_devices = []
     summary_devices = {}
     listed = False
+    scan_time = ""
     snapshot_hostnames = set()
 
     if os.path.exists(summary_file):
@@ -1250,6 +1251,7 @@ def read_snapshot():
                 summary = json.load(summary_handle)
             if not isinstance(summary, dict) or not isinstance(summary.get('devices', []), list):
                 raise ValueError("invalid device list")
+            scan_time = summary.get('timestamp') or ''
             listed = 'devices' in summary
             for device in summary.get('devices', []):
                 if not isinstance(device, dict) or not device.get('hostname'):
@@ -1340,7 +1342,7 @@ def read_snapshot():
             warnings.append(f"{filename}: {exc}")
             failed_devices.append(hostname)
     return (results, all_vrfs, device_vrfs, warnings, candidate_file_count, processed_device_count,
-            summary_devices, snapshot_hostnames, failed_devices)
+            summary_devices, snapshot_hostnames, failed_devices, scan_time)
 
 try:
     if not os.path.exists(tables_dir):
@@ -1360,7 +1362,7 @@ try:
     else:
         raise RuntimeError("Fabric Scan changed during search. Retry after collection finishes.")
     (results, all_vrfs, device_vrfs, warnings, candidate_file_count, processed_device_count,
-            summary_devices, snapshot_hostnames, failed_devices) = snapshot
+            summary_devices, snapshot_hostnames, failed_devices, scan_time) = snapshot
 
     for hostname, device in summary_devices.items():
         status = device.get('status', 'unknown')
@@ -1432,6 +1434,7 @@ try:
         "success": True,
         "vrf_routes": results,
         "cached": True,
+        "snapshot_id": f"{after.st_ino}:{after.st_ctime_ns}:{scan_time}",
         "warnings": warnings,
         "partial": bool(warnings),
         "complete": not warnings,
@@ -1457,11 +1460,29 @@ import os
 nfa_dir = os.environ.get('NFA_DIR', os.path.expanduser('~/nfa'))
 tables_dir = f"{nfa_dir}/monitor-results/fabric-tables"
 
+
+def scan_scope():
+    # A missing device list is a legacy scan. An explicitly empty one
+    # excludes every leftover JSON file in the directory.
+    try:
+        with open(os.path.join(tables_dir, "summary.json"), encoding="utf-8") as fh:
+            summary = json.load(fh)
+    except FileNotFoundError:
+        return None
+    if not isinstance(summary, dict) or not isinstance(summary.get('devices', []), list):
+        raise ValueError('Invalid Fabric Scan summary')
+    if 'devices' in summary:
+        return {row['hostname'] for row in summary['devices'] if isinstance(row, dict) and row.get('hostname')}
+    return None
+
 def read_snapshot():
     vrfs = {'default'}
     if os.path.exists(tables_dir):
+        scope = scan_scope()
         for filename in sorted(os.listdir(tables_dir)):
             if not filename.endswith('.json') or filename == 'summary.json':
+                continue
+            if scope is not None and filename[:-5] not in scope:
                 continue
             
             filepath = os.path.join(tables_dir, filename)
@@ -1521,14 +1542,32 @@ def prefix_match(ip, prefix):
     except:
         return -1
 
+
+def scan_scope():
+    # A missing device list is a legacy scan. An explicitly empty one
+    # excludes every leftover JSON file in the directory.
+    try:
+        with open(os.path.join(tables_dir, "summary.json"), encoding="utf-8") as fh:
+            summary = json.load(fh)
+    except FileNotFoundError:
+        return None
+    if not isinstance(summary, dict) or not isinstance(summary.get('devices', []), list):
+        raise ValueError('Invalid Fabric Scan summary')
+    if 'devices' in summary:
+        return {row['hostname'] for row in summary['devices'] if isinstance(row, dict) and row.get('hostname')}
+    return None
+
 def read_snapshot():
     vrfs_found = set()
     loopback_owned = False
     locally_attached_vrfs = set()
     
     if os.path.exists(tables_dir):
+        scope = scan_scope()
         for filename in sorted(os.listdir(tables_dir)):
             if not filename.endswith('.json') or filename == 'summary.json':
+                continue
+            if scope is not None and filename[:-5] not in scope:
                 continue
             
             filepath = os.path.join(tables_dir, filename)
@@ -1545,7 +1584,8 @@ def read_snapshot():
                 # Check ARP entries
                 device_arp_vrfs = set()
                 for arp in data.get('arp', []):
-                    if arp.get('ip') == search_ip and not arp.get('extern_learn'):
+                    if (arp.get('ip') == search_ip and not arp.get('extern_learn')
+                            and str(arp.get('state')).upper() not in ('FAILED', 'INCOMPLETE')):
                         vrf = arp.get('vrf', 'default')
                         vrfs_found.add(vrf if vrf else 'default')
                         device_arp_vrfs.add(vrf if vrf else 'default')
@@ -1744,6 +1784,17 @@ def load_all_data():
             summary = loaded
     except (OSError, json.JSONDecodeError):
         pass
+    if summary is not None and 'devices' in summary:
+        if not isinstance(summary['devices'], list):
+            raise ValueError('Invalid Fabric Scan device list')
+        scope = {row['hostname'] for row in summary['devices'] if isinstance(row, dict) and row.get('hostname')}
+        retired = sorted(set(all_data) - scope)
+        if retired:
+            add_warning('retired_devices_ignored',
+                        'Snapshots absent from the current Fabric Scan were ignored.',
+                        devices=retired)
+        all_data = {host: data for host, data in all_data.items() if host in scope}
+        invalid_files = [fn for fn in invalid_files if fn[:-5] in scope]
     return all_data, summary, invalid_files
 
 def load_snapshot():
@@ -2414,18 +2465,24 @@ try:
         iface = arp.get('interface') or ''
         # A stretched SVI is connected on every VTEP. An explicitly remote
         # advertisement there cannot identify the host's local attachment.
+        if str(arp.get('state')).upper() in ('FAILED', 'INCOMPLETE'):
+            return 'invalid'
         if arp.get('extern_learn') or forwards_elsewhere(data, vrf, arp['ip']):
             return 'remote'
         # Old snapshots have the NOARP state but no extern_learn flag.
         remote_hint = arp.get('state') == 'NOARP'
-        for route in data.get('routes', {}).get(vrf, []):
-            if connected_route(route, arp['ip']):
+        connected = [r for r in data.get('routes', {}).get(vrf, []) if connected_route(r, arp['ip'])]
+        if connected:
+            for route in connected:
+                if iface and route.get('interface') and iface != route['interface']:
+                    continue
                 if not remote_hint or (iface and iface == route.get('interface')):
                     return 'local'
+            return 'invalid'
         return 'remote' if remote_hint else 'unconfirmed'
 
     def find_device_prefer_leaf(ip, prefer_vrf=None, require_vrf=False,
-                                allow_route_fallback=True):
+                                allow_route_fallback=True, routing_from=None):
         # A switch loopback/VTEP address belongs to the switch that reports
         # it on lo (default VRF). EVPN installs the same address as a
         # neighbor on every other VTEP, so ARP evidence would pick whichever
@@ -2457,7 +2514,7 @@ try:
                     if require_vrf and prefer_vrf and v != prefer_vrf:
                         continue
                     location = neighbor_location(data, arp)
-                    if location == 'remote':
+                    if location in ('remote', 'invalid'):
                         remote_vrfs.add(v)
                         continue
                     if attached_only and location != 'local':
@@ -2491,6 +2548,25 @@ try:
         candidates.sort(key=sort_key)
         selected, vrf = candidates[0][:2]
         stale = {host for host, v, *_ in candidates if v == vrf and stale_device(host)}
+        local = {host for host, v, unconfirmed, _ in candidates
+                 if v == vrf and not unconfirmed and host not in stale}
+        if len(local) > 1:
+            # A stretched VLAN can have multiple local records, even with
+            # different MACs. Only a specific route can disambiguate them.
+            via = set()
+            if routing_from:
+                route, length = find_best_route(ip, all_data[routing_from]['routes'], vrf)
+                if length > 0 and route_is_usable(route):
+                    via = {m.get('ip') or m.get('nexthop')
+                           for m in route.get('ecmp_nexthops') or [route]}
+            routed = {host for host in local if via.intersection(all_data[host].get('loopbacks') or [])}
+            if len(routed) == 1:
+                selected = next(iter(routed))
+            else:
+                add_warning('ambiguous_endpoint', 'Several devices report a local endpoint.',
+                            ip=ip, vrf=vrf, devices=sorted(local))
+                emit_trace_error(f"Cannot identify a unique switch for {ip} in VRF {vrf}.",
+                                 candidate_devices=sorted(local))
         if stale and selected not in stale:
             add_warning('stale_endpoint_conflict',
                         'Current endpoint evidence supersedes a stale attachment on another switch.',
@@ -2680,7 +2756,7 @@ try:
         dd = all_data[hn]
         for arp in dd.get('arp', []):
             if arp.get('ip') == dest_ip and not destination_is_loopback:
-                if neighbor_location(dd, arp) == 'remote':
+                if neighbor_location(dd, arp) in ('remote', 'invalid'):
                     remote_destination_vrfs.add(arp.get('vrf') or 'default')
                 else:
                     destination_vrfs.add(arp.get('vrf') or 'default')
@@ -2695,7 +2771,7 @@ try:
             selected_dst_vrf in remote_destination_vrfs - destination_vrfs):
         add_warning(
             'fabric_endpoint_unresolved',
-            'Only remote neighbor evidence is available in the destination VRF.',
+            'No usable local neighbor evidence is available in the destination VRF.',
             candidate_vrfs=sorted(connected_destination_vrfs | remote_destination_vrfs),
         )
         emit_trace_error(f"Destination IP {dest_ip} has no confirmed local endpoint.")
@@ -2710,8 +2786,7 @@ try:
             f"Destination IP {dest_ip} is in a connected fabric subnet, but its endpoint could not be resolved."
         )
 
-    if not dest_is_local and ('cache_coverage_mismatch' in warning_codes
-                              or data_quality['status_counts']['unavailable']):
+    if not dest_is_local and (not data_quality['complete'] or summary is None):
         emit_trace_error(f"Cannot determine whether {dest_ip} is external with incomplete device data.",
                          egress_resolved=False)
 
@@ -2721,13 +2796,13 @@ try:
         # leaf in the detected VRF so device and VRF cannot disagree.
         dest_leaf, detected_dest_vrf = find_device_prefer_leaf(
             dest_ip, selected_dst_vrf, require_vrf=True,
-            allow_route_fallback=False,
+            allow_route_fallback=False, routing_from=source_leaf,
         )
         if dest_leaf:
             dst_vrf = selected_dst_vrf
         else:
             dest_leaf, detected_dest_vrf = find_device_prefer_leaf(
-                dest_ip, selected_dst_vrf, allow_route_fallback=False
+                dest_ip, selected_dst_vrf, allow_route_fallback=False, routing_from=source_leaf
             )
             if not dest_leaf:
                 emit_trace_error(f"Destination IP {dest_ip} not found in any device.")
@@ -2742,7 +2817,7 @@ try:
 
         resolved_leaf, resolved_vrf = find_device_prefer_leaf(
             dest_ip, dst_vrf, require_vrf=True,
-            allow_route_fallback=False,
+            allow_route_fallback=False, routing_from=source_leaf,
         )
         if not resolved_leaf:
             emit_trace_error(
@@ -2808,6 +2883,10 @@ try:
                         'The winning route at the destination switch blocks delivery.',
                         device=dest_leaf, vrf=dst_vrf, prefix=final_route.get('prefix'))
             emit_trace_error(f"No usable route to {dest_ip} on {dest_leaf} in VRF {dst_vrf}.")
+        if not destination_is_loopback and (not final_route or
+                prefix_match(dest_ip, final_route.get('prefix', '')) <= 0):
+            add_warning('fabric_endpoint_unresolved', 'The neighbor lacks a delivery route.')
+            emit_trace_error(f"No local route to {dest_ip} on {dest_leaf} in VRF {dst_vrf}.")
 
     if src_vrf != dst_vrf and source_leaf and dest_is_local:
         if source_route_len > 0 and route_has_explicit_leak_evidence(source_route, dst_vrf):
@@ -2834,6 +2913,72 @@ try:
             if base(key) == b:
                 return key
         return lldp_name
+
+    def physical_exits(device, route):
+        """None means no physical constraint. An empty set means no live exit."""
+        ports = lldp_port_neighbors.get(base(device), {})
+        bonds = all_data[device].get('bonds') or {}
+        constrained = False
+        neighbors = set()
+        for member in route.get('ecmp_nexthops') or [route]:
+            interface = (member.get('interface') or '').split('.')[0]
+            if not interface or interface in ('-', 'lo'):
+                continue
+            if interface not in bonds and interface not in ports and interface.startswith(
+                    ('vlan', 'vxlan', 'bridge', 'br_', 'vni')):
+                continue
+            constrained = True
+            links = bonds.get(interface, [interface])
+            if isinstance(links, str):
+                links = links.split()
+            neighbors.update(ports[link] for link in links if link in ports)
+        return neighbors if constrained else None
+
+    def filter_transit(layers, start, end, target, vrf):
+        """Prune branches that cannot forward to the next active layer."""
+        if not layers:
+            return layers
+        # Work backwards first: surviving devices need a valid exit all
+        # the way to the far leaf, not just a link to the next column.
+        following = {base(end)}
+        exits = []
+        rejected = set()
+        for layer in reversed(layers):
+            neighbors = {}
+            for name in layer['devices']:
+                device = map_to_fabric_name(name)
+                routes = all_data.get(device, {}).get('routes', {})
+                route, _ = find_best_route(target, routes, vrf)
+                choices = get_lldp_neighbors(name) & following
+                if route:
+                    if not route_is_usable(route):
+                        choices.clear()
+                    else:
+                        allowed = physical_exits(device, route)
+                        # At an intermediate hop LLDP may cover only one
+                        # side of the router. A mapped egress constrains the
+                        # branch, an unmapped transit exit is inconclusive.
+                        if allowed:
+                            choices &= allowed
+                if choices:
+                    neighbors[name] = choices
+                else:
+                    rejected.add(name)
+            exits.append(neighbors)
+            following = set(neighbors)
+        if rejected:
+            add_warning('transit_route_rejected',
+                        'Some transit branches cannot forward toward the next layer.',
+                        devices=sorted(rejected), vrf=vrf, target=target)
+        if not following:
+            return []
+        # A core still able to reach the destination may have lost every
+        # incoming branch. Keep only nodes also reachable from the source.
+        seen = get_lldp_neighbors(start)
+        for layer, neighbors in zip(layers, reversed(exits)):
+            layer['devices'] = sorted(seen.intersection(neighbors))
+            seen = {n for device in layer['devices'] for n in neighbors[device]}
+        return layers
 
     trace_state = {'egress_resolved': True}
 
@@ -2865,9 +3010,37 @@ try:
         # ─── Helper functions ───
         # LLDP may still advertise a link after the FIB has removed it from
         # ECMP. A logical overlay interface has no physical port constraint.
-        ports = lldp_port_neighbors.get(base(source_leaf), {})
-        members = source_route.get('ecmp_nexthops') or [source_route]
-        first_hops = {ports[m['interface']] for m in members if m.get('interface') in ports} or None
+        first_hops = physical_exits(source_leaf, source_route)
+        transit_ip, transit_vrf = dest_ip, src_vrf
+        if first_hops is None and dest_is_local and not has_inter_vrf and src_vrf != 'default':
+            # A tenant route over the L3 VNI is carried to the advertised
+            # VTEP by the default VRF. Use its actual underlay exit set.
+            via = {m.get('ip') or m.get('nexthop')
+                   for m in source_route.get('ecmp_nexthops') or [source_route]}
+            vteps = {ip for ip in via if ip and loopback_owners(ip)}
+            if vteps:
+                matching = sorted(vteps.intersection(all_data[dest_leaf].get('loopbacks') or []))
+                if not matching:
+                    add_warning('vtep_mismatch', 'The selected VTEP does not own the endpoint.')
+                    emit_trace_error('The destination does not match the routed VTEP.')
+                first_hops = set()
+                for ip in matching:
+                    underlay, _ = find_best_route(ip, src_data.get('routes', {}), 'default')
+                    if not route_is_usable(underlay):
+                        continue
+                    first_hops.update(physical_exits(source_leaf, underlay) or ())
+                if not first_hops:
+                    add_warning('vtep_route_unresolved', 'No active underlay exit reaches the VTEP.')
+                    emit_trace_error('The destination VTEP is unreachable or unresolved.')
+                if len(matching) == 1:
+                    transit_ip, transit_vrf = matching[0], 'default'
+        if first_hops == set():
+            add_warning('source_port_unresolved',
+                        'No active LLDP neighbor matches the routed exit on the source.')
+            data_quality['complete'] = False
+            if get_lldp_neighbors(source_leaf):
+                emit_trace_error('The selected source exit has no active LLDP attachment.',
+                                 egress_resolved=False)
 
         def make_layer_hop(devices, vrf, indent, label, tier=1):
             """Create a hop dict for a layer of devices."""
@@ -2926,6 +3099,7 @@ try:
                     continue
                 start, end = (border, leaf) if inbound else (leaf, border)
                 layers = find_on_path_layers(start, end, allowed)
+                layers = filter_transit(layers, start, end, dest_ip, dst_vrf if inbound else src_vrf)
                 if layers:
                     paths[border] = layers
             # The UI represents equal-depth parallel branches as one column
@@ -3091,6 +3265,10 @@ try:
                       and base(dest_leaf) not in bond_peers.get(base(source_leaf), set())
                       and (first_hops is None or base(dest_leaf) in first_hops))
             layers = [] if direct else find_on_path_layers(source_leaf, dest_leaf, first_hops)
+            if layers:
+                layers = filter_transit(layers, source_leaf, dest_leaf, transit_ip, transit_vrf)
+                if not layers:
+                    emit_trace_error('No transit branch can forward to the destination.')
             if not direct and not layers and source_leaf != dest_leaf:
                 add_warning(
                     'topology_path_incomplete',
@@ -3269,6 +3447,21 @@ def find_best_route(ip, routes, vrf):
             best, rank = route, key
     return (best, -rank[0]) if best else (None, -1)
 
+
+def scan_scope():
+    # A missing device list is a legacy scan. An explicitly empty one
+    # excludes every leftover JSON file in the directory.
+    try:
+        with open(os.path.join(tables_dir, "summary.json"), encoding="utf-8") as fh:
+            summary = json.load(fh)
+    except FileNotFoundError:
+        return None
+    if not isinstance(summary, dict) or not isinstance(summary.get('devices', []), list):
+        raise ValueError('Invalid Fabric Scan summary')
+    if 'devices' in summary:
+        return {row['hostname'] for row in summary['devices'] if isinstance(row, dict) and row.get('hostname')}
+    return None
+
 def load_all_data():
     """Load all fabric table data."""
     all_data = {}
@@ -3276,8 +3469,11 @@ def load_all_data():
     if not os.path.exists(tables_dir):
         return all_data
     
+    scope = scan_scope()
     for filename in sorted(os.listdir(tables_dir)):
         if not filename.endswith('.json') or filename == 'summary.json':
+            continue
+        if scope is not None and filename[:-5] not in scope:
             continue
         
         hostname = os.path.splitext(filename)[0]
@@ -3331,7 +3527,9 @@ def is_destination_local(dest_ip, device_data, vrf):
     """Check if destination IP is local to this device."""
     peers = [arp for arp in device_data.get('arp', [])
              if arp.get('ip') == dest_ip and arp.get('vrf') == vrf]
-    if peers and all(arp.get('extern_learn') for arp in peers):
+    usable = [arp for arp in peers if not arp.get('extern_learn')
+              and str(arp.get('state')).upper() not in ('FAILED', 'INCOMPLETE')]
+    if peers and not usable:
         return False
     routes = device_data.get('routes', {})
     vrf_routes = routes.get(vrf, [])
@@ -3341,17 +3539,17 @@ def is_destination_local(dest_ip, device_data, vrf):
         protocol = route.get('protocol', '')
         
         if protocol in ['kernel', 'connected', 'local']:
-            if prefix and prefix_match(dest_ip, prefix) > 0:
-                return True
+            if prefix and prefix_match(dest_ip, prefix) > 0 and route_is_usable(route):
+                if not peers or any(
+                        (arp.get('interface') == route.get('interface') and arp.get('interface'))
+                        or (arp.get('state') != 'NOARP'
+                            and not (arp.get('interface') and route.get('interface')))
+                        for arp in usable):
+                    return True
     
     # An ARP observation only proves reachability in its recorded VRF.
     # Legacy rows without a VRF are not proof for any requested tenant.
-    for arp in device_data.get('arp', []):
-        if (arp.get('ip') == dest_ip and arp.get('vrf') == vrf
-                and not arp.get('extern_learn') and arp.get('state') != 'NOARP'):
-            return True
-    
-    return False
+    return 'routes' not in device_data and any(arp.get('state') != 'NOARP' for arp in usable)
 
 try:
     for _ in range(3):
@@ -3525,6 +3723,7 @@ def read_snapshot():
     processed_device_count = 0
     summary_devices = {}
     listed = False
+    scan_time = ""
     snapshot_hostnames = set()
     failed_devices = set()
 
@@ -3534,6 +3733,7 @@ def read_snapshot():
                 summary = json.load(summary_handle)
             if not isinstance(summary, dict) or not isinstance(summary.get('devices', []), list):
                 raise ValueError("invalid device list")
+            scan_time = summary.get('timestamp') or ''
             listed = 'devices' in summary
             for device in summary.get('devices', []):
                 if not isinstance(device, dict) or not device.get('hostname'):
@@ -3608,8 +3808,12 @@ def read_snapshot():
                     iface = entry.get('interface', '')
                     if re.search(r'-v\d+$', iface):
                         continue
-                    if isinstance(collection, dict) and collection.get('status') in ('stale', 'unavailable'):
-                        entry['snapshot_status'] = collection['status']
+                # Rank stale rows behind current ones for MAC and ARP
+                # before truncation, even if only the summary marked them.
+                for metadata in (collection, summary_devices.get(hostname)):
+                    if isinstance(metadata, dict) and metadata.get('status') in ('stale', 'unavailable'):
+                        entry['snapshot_status'] = metadata['status']
+                        break
                 
                 entries.append(entry)
             if skipped_entries:
@@ -3621,7 +3825,7 @@ def read_snapshot():
             warnings.append(f"{filename}: {exc}")
             failed_devices.add(hostname)
     return (entries, warnings, candidate_file_count, processed_device_count,
-            summary_devices, snapshot_hostnames, failed_devices)
+            summary_devices, snapshot_hostnames, failed_devices, scan_time)
 
 try:
     if not os.path.exists(tables_dir):
@@ -3641,7 +3845,7 @@ try:
     else:
         raise RuntimeError("Fabric Scan changed during search. Retry after collection finishes.")
     (entries, warnings, candidate_file_count, processed_device_count,
-            summary_devices, snapshot_hostnames, failed_devices) = snapshot
+            summary_devices, snapshot_hostnames, failed_devices, scan_time) = snapshot
 
     for hostname, device in summary_devices.items():
         status = device.get('status', 'unknown')
@@ -3697,6 +3901,7 @@ try:
         "limit": limit,
         "truncated": len(returned) < len(entries),
         "cached": True,
+        "snapshot_id": f"{after.st_ino}:{after.st_ctime_ns}:{scan_time}",
         "warnings": warnings,
         "partial": bool(warnings),
         "complete": not warnings,

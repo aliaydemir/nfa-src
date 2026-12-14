@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bmc_collection import merge_snapshots, observe, parse_fdb, parse_links
@@ -196,6 +197,42 @@ class BmcFabricIntegrationTests(unittest.TestCase):
             self.assertEqual(summary["devices"][0]["status"], "unavailable")
             self.assertEqual(snapshot["_collection"]["status"], "unavailable")
             self.assertEqual(snapshot["bmc"]["fdb_status"], "ok")
+
+    def test_one_unreadable_file_never_replaces_the_last_complete_scan(self):
+        first, summary = self.scan()
+        published = self.root / "monitor-results/fabric-tables"
+        # Inject a single read failure inside the scan subprocess, before
+        # the file is opened by either pathlib or the inline scan helpers.
+        (self.bin / "sitecustomize.py").write_text("""
+import errno, os, sys
+def fail_read(event, args):
+    if event != "open" or args[1] != "r" or getattr(sys, "audit_failed", False) or len(sys.argv) < 2:
+        return
+    phase = os.environ.get("TEST_FAULT")
+    if phase == "merge":
+        match = sys.argv[0].endswith("bmc_collection.py")
+    elif phase == "summary":
+        match = sys.argv[0] == "-" and sys.argv[-1].endswith("/summary.json")
+    else:
+        match = sys.argv[0] == "-" and sys.argv[1].endswith("/fabric-tables/oob1.json")
+    directory = "fabric-tables" if phase == "fallback" else "data"
+    if match and str(args[0]).endswith("/" + directory + "/oob1.json"):
+        sys.audit_failed = True
+        raise OSError(errno.EIO, "simulated fabric read failure")
+sys.addaudithook(fail_read)
+""")
+        for phase in ("merge", "fallback", "summary"):
+            with self.subTest(phase=phase):
+                self.snapshot.write_text(raw(route_error=phase == "fallback"))
+                env = dict(self.env, TEST_FAULT=phase,
+                           PYTHONPATH=os.pathsep.join([str(self.bin), str(Path(yaml.__file__).parent.parent),
+                                                      self.env.get("PYTHONPATH", "")]))
+                result = subprocess.run([shutil.which("bash"), str(ROOT / "nfa/fabric-scan.sh")],
+                                        env=env, text=True, capture_output=True, timeout=25)
+                self.assertIn("simulated fabric read failure", result.stderr)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(first, json.loads((published / "oob1.json").read_text()))
+                self.assertEqual(summary, json.loads((published / "summary.json").read_text()))
 
     def test_missing_json_link_support_does_not_break_existing_fabric(self):
         self.snapshot.write_text(raw(links="__NFA_COLLECTION_ERROR__:BMC_LINK"))

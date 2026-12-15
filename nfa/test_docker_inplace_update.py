@@ -324,6 +324,13 @@ class StageTest(Container):
                 self.assertFalse((self.state / 'pending').exists())
                 self.mounted = kept
 
+    def test_parent_volumes_of_individual_files_block_preparation(self):
+        for path in ('usr/local', 'usr/local/bin', 'usr/local/libexec', 'etc/nginx'):
+            with self.subTest(path=path):
+                self.mount(path)
+                self.refused(self.stage(), 'mounted on /' + path)
+                self.mounted.pop()
+
     def test_a_tree_on_a_volume_is_named_before_the_settings_are(self):
         # Its settings are on that volume; "keeps its settings inside itself" would be wrong.
         self.mounted = [self.root / 'home/nfa/nfa']
@@ -559,6 +566,17 @@ class BootTest(Container):
                          'NFA 9.9.9 could not be put in place (/var/www/html is on a volume of its '
                          'own, mounted on /var/www/html); NFA 0.1.9 stays.')
         self.assertFalse((self.state / 'pending').exists())
+
+    def test_one_missing_backup_marker_blocks_start_until_repaired(self):
+        self.assertEqual(self.boot().returncode, 10)
+        marker = self.state / 'previous/complete'
+        marker.unlink()
+        self.assertEqual(self.boot().returncode, 1)
+        self.assertTrue(self.read_state()['restoring'])
+        self.assertTrue((self.state / 'previous/root/usr/local/bin/nfa').exists())
+        marker.write_text('complete\n')
+        self.assertEqual(self.boot().returncode, 10)
+        self.assertEqual(listing(self.root), self.before)
 
     def test_a_release_whose_prepared_files_are_gone_changes_nothing(self):
         import shutil
@@ -855,9 +873,30 @@ class CutShortTest(Container):
             self.assertEqual(self.program.boot(self.deployment), self.program.REEXEC)
         self.assertEqual(self.version(), self.RUNNING)
         self.assertNotIn('__NFA_DONE__', self.log.read_text())
+        self.assertEqual(self.stage().returncode, 3)
+        self.assertTrue(self.read_state()['failure_log_pending'])
         for _ in range(2):
             self.assertEqual(self.program.started(self.deployment), 0)
             self.assertEqual(self.log.read_text().count('__NFA_DONE__:1'), 1)
+
+    def test_data_directory_sync_retries_after_visible_rename(self):
+        note = self.put(self.program.DATA_VERSION, self.RUNNING + '\n')
+        self.assertEqual(self.stage().returncode, 0)
+        self.assertEqual(self.boot().returncode, 10)
+        sync = os.fsync
+        def fail(fd):
+            if os.path.samestat(os.fstat(fd), note.parent.stat()):
+                raise OSError('data volume sync failed')
+            sync(fd)
+        with mock.patch.object(os, 'fsync', fail):
+            for _ in range(2):
+                with self.assertRaises(self.program.Refused):
+                    self.program.started(self.deployment)
+                self.assertEqual(note.read_text().strip(), self.RELEASE)
+                self.assertNotIn('__NFA_DONE__', self.log.read_text())
+                self.assertTrue((self.state / 'previous/complete').exists())
+        self.assertEqual(self.program.started(self.deployment), 0)
+        self.assertEqual(self.log.read_text().count('__NFA_DONE__:0'), 1)
 
     def test_data_version_write_failure_holds_completion_for_retry(self):
         note = self.put(self.program.DATA_VERSION, self.RUNNING + '\n')
@@ -1014,24 +1053,32 @@ class CutShortTest(Container):
         self.assertTrue((self.state / 'pending/root').exists())
 
     def test_files_already_half_replaced_are_never_kept_as_the_ones_from_before(self):
-        # Should the copy of the old files be missing once replacing has begun,
-        # the release is finished; what is in place is not copied as "before".
+        # Neither take a fresh backup of the mixed tree, nor overwrite
+        # further live files when there is no way back.
         import shutil
         self.assertEqual(self.stage().returncode, 0)
         self.program.keep_previous(self.deployment)
         self.deployment.write_state(dict(self.deployment.state(), state='applying'))
         self.program.clear_tree(self.deployment, self.deployment.live('var/www/html'), 'var/www/html')
         shutil.rmtree(self.state / 'previous')
-        self.assertEqual(self.program.boot(self.deployment), self.program.REEXEC)
-        self.assertEqual(self.read_state()['state'], 'started')
-        self.assertEqual(self.version(), '9.9.9')
+        before = listing(self.root)
+        self.assertEqual(self.boot().returncode, 1)
+        self.assertEqual(self.deployment.state()['state'], 'restoring')
+        self.assertEqual(listing(self.root), before)
         self.assertFalse((self.state / 'previous').exists())
-        # A start that then fails cannot go back, and says what does.
-        self.assertEqual(self.program.boot(self.deployment), self.program.REEXEC)
+        self.assertEqual(self.boot().returncode, 1)
         reason = self.read_state()['reason']
         self.assertIn('Putting NFA 0.1.9 back failed as well (the files it replaced were not kept)', reason)
-        self.assertIn('create the container again on the host', reason)
-        self.assertEqual(self.version(), '9.9.9')
+        self.assertIn('creating the container again on the host', reason)
+
+    def test_resume_rechecks_backup_before_first_write(self):
+        self.assertEqual(self.stage().returncode, 0)
+        self.program.keep_previous(self.deployment)
+        self.deployment.write_state(dict(self.deployment.state(), state='applying'))
+        (self.state / 'previous/root/usr/local/bin/nfa').unlink()
+        self.assertEqual(self.boot().returncode, 1)
+        self.assertTrue(self.read_state()['restoring'])
+        self.assertEqual(listing(self.root), self.before)
 
     def failing_writes(self, relative):
         """Writing one file of the container fails, as on a full or failing disk."""
@@ -1270,6 +1317,17 @@ class DataVersionTest(Container):
 
 
 class MountsTest(unittest.TestCase):
+    def test_unavailable_mount_table_is_not_an_empty_set(self):
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / 'mountinfo'
+            with mock.patch.dict(os.environ, NFA_INPLACE_MOUNTINFO=str(source)):
+                for content in (None, '', 'not a mount entry'):
+                    if content is not None:
+                        source.write_text(content)
+                    with self.assertRaises(tool.Refused):
+                        tool.mount_points()
+
     def test_mount_points_are_read_with_their_escapes(self):
         tool = load_tool()
         with tempfile.TemporaryDirectory() as tmp:

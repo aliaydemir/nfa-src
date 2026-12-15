@@ -719,17 +719,17 @@ publish_complete_tree() {
 }
 
 prepare_last_known_snapshot() {
-    local hostname="$1" reason="$2"
+    local hostname="$1" reason="$2" address="$3"
     local existing_file="$OUTPUT_DIR/${hostname}.json"
     local staged_file="$STAGING_DIR/data/${hostname}.json"
 
-    if python3 - "$existing_file" "$staged_file" "$reason" <<'PYEOF'
+    if python3 - "$existing_file" "$staged_file" "$reason" "$address" <<'PYEOF'
 import json
 import os
 import sys
 from datetime import datetime
 
-source, destination, reason = sys.argv[1:4]
+source, destination, reason, address = sys.argv[1:5]
 try:
     with open(source, 'r', encoding='utf-8') as fh:
         data = json.load(fh)
@@ -743,6 +743,9 @@ if not isinstance(data, dict):
 collection = data.get('_collection')
 if not isinstance(collection, dict):
     collection = {}
+if collection.get('address') and collection['address'] != address:
+    # A reused hostname is insufficient evidence of device identity.
+    sys.exit(12)
 if collection.get('status') == 'unavailable' and not any(
         key in data for key in ('arp', 'mac', 'routes')):
     sys.exit(11)  # BMC-only cache has no last-known-good fabric snapshot
@@ -767,6 +770,7 @@ PYEOF
         case "$?" in
             10) ;;
             11) reason="${reason};invalid_lkg" ;;
+            12) reason="${reason};management_address_changed" ;;
             *) return 1 ;;
         esac
         rm -f "$staged_file"
@@ -776,13 +780,13 @@ PYEOF
 
 build_summary() {
     python3 - "$STAGING_DIR/inventory.tsv" "$STAGING_DIR/status" \
-        "$STAGING_DIR/data" "$STAGING_DIR/summary.json" <<'PYEOF'
+        "$STAGING_DIR/data" "$device_count" "$STAGING_DIR/summary.json" <<'PYEOF'
 import json
 import os
 import sys
 from datetime import datetime
 
-inventory_file, status_dir, staged_dir, summary_file = sys.argv[1:5]
+inventory_file, status_dir, staged_dir, expected_count, summary_file = sys.argv[1:6]
 summary = {
     'timestamp': datetime.now().astimezone().isoformat(),
     'complete': True,
@@ -823,6 +827,13 @@ with open(inventory_file, 'r', encoding='utf-8') as inventory:
             'lldp_count': len(data.get('lldp', [])),
         })
 
+# The dispatcher traverses the validated inventory directly; the summary
+# reader uses a separate staging file. Verify both observations agree.
+names = {row['hostname'] for row in summary['devices']}
+dispatched = {name[:-7] for name in os.listdir(status_dir) if name.endswith('.status')}
+if len(names) != int(expected_count) or len(summary['devices']) != len(names) or names != dispatched:
+    raise ValueError('Incomplete fabric scan inventory')
+
 with open(summary_file, 'w', encoding='utf-8') as fh:
     json.dump(summary, fh, indent=2)
 PYEOF
@@ -857,7 +868,10 @@ STAGING_DIR=$(mktemp -d "${TMPDIR:-/tmp}/nfa-fabric-scan.XXXXXX") || exit 1
 mkdir -p "$STAGING_DIR/raw" "$STAGING_DIR/data" "$STAGING_DIR/status" || exit 1
 for ip in "${!devices[@]}"; do
     IFS=' ' read -r username hostname <<< "${devices[$ip]}"
-    printf '%s\t%s\t%s\n' "$ip" "$username" "$hostname" >> "$STAGING_DIR/inventory.tsv"
+    if ! printf '%s\t%s\t%s\n' "$ip" "$username" "$hostname" >> "$STAGING_DIR/inventory.tsv"; then
+        echo "Could not stage inventory for $hostname. Previous fabric cache preserved." >&2
+        exit 1
+    fi
 done
 mkdir -p "$OUTPUT_DIR" || exit 1
 
@@ -915,7 +929,7 @@ for ip in "${!devices[@]}"; do
     IFS=$'\t' read -r collection_status collection_reason < "$status_file"
     if [[ "$collection_status" != "current" ]]; then
         scan_failures+=("${hostname}:${collection_status}")
-        if ! prepare_last_known_snapshot "$hostname" "${collection_reason:-collection_failed}"; then
+        if ! prepare_last_known_snapshot "$hostname" "${collection_reason:-collection_failed}" "$ip"; then
             echo "Could not stage cached tables for $hostname. Previous fabric cache preserved." >&2
             exit 1
         fi

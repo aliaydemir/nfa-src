@@ -21,6 +21,8 @@ class LldpqMarkerTests(ApiFixture):
         self.switch_etc = self.root / 'switch-etc'
         self.switch_etc.mkdir()
         self.commands = []
+        self.settings = self.root / 'nfa.conf'
+        self.settings.write_text(f'DISCOVERY_RANGE={SWITCH}\n')
 
         @contextlib.contextmanager
         def authorize(device):
@@ -35,7 +37,7 @@ class LldpqMarkerTests(ApiFixture):
             'HOSTNAME_STATE_FILE': str(self.switch_etc / 'nfa-hostname-target'),
             'FILE_DEPLOY_MAP': {'base': ('unused',)},
             'DISCOVERY_CACHE_FILE': str(self.web_root / 'discovery.json'),
-            'read_nfa_conf_key': lambda key, default='': SWITCH if key == 'DISCOVERY_RANGE' else 'true',
+            'NFA_CONF_FILE': str(self.settings),
             'load_canonical_inventory_bindings': lambda: [{
                 'hostname': 'leaf-01', 'ip': SWITCH, 'mac': '-', 'role': 'leaf',
                 'dhcp': True, 'inv_status': 'active'}],
@@ -45,7 +47,7 @@ class LldpqMarkerTests(ApiFixture):
             'remote_identity_guard_shell': lambda *args: 'true',
             '_deploy_to_device': mock.Mock(return_value={'success': True}),
         })
-        for name in ('normalize_identity_mac', 'disable_ztp_shell', 'run_subnet_scan'):
+        for name in ('read_nfa_conf_values', 'normalize_identity_mac', 'disable_ztp_shell', 'run_subnet_scan'):
             exec(extract_source(name), self.api)
 
     def marker_output(self, probe):
@@ -87,6 +89,17 @@ class LldpqMarkerTests(ApiFixture):
     def ztp_disable_commands(self):
         return [command for command in self.commands
                 if 'ssh' in command and 'sudo ztp -d' in command[-1]]
+
+    def test_discovery_settings_read_error_preserves_read_only_scan(self):
+        self.api['DISCOVERY_RANGE'] = SWITCH
+        read = self.api['read_nfa_conf_values']
+        with mock.patch.dict(self.api, read_nfa_conf_values=mock.Mock(
+            side_effect=[read(), OSError('read failed')])):
+            entry = self.scan()
+        self.assertTrue(entry['identity_verified'])
+        self.api['_deploy_to_device'].assert_not_called()
+        self.assertFalse(self.ztp_disable_commands())
+        self.assertFalse(any('nv set system hostname' in cmd[-1] for cmd in self.commands))
 
     def test_unprovisioned_switch_still_gets_base_config_and_ztp_disable(self):
         entry = self.scan()

@@ -218,7 +218,7 @@ API_NAMES = (
     'validate_primary_pool_is_directly_attached', '_binding_is_dhcp_managed',
     '_binding_address', '_describe_bindings', 'dhcp_server_addresses', 'validate_bindings_against_pools',
     'validate_removed_pools', 'validate_pool_protected_addresses',
-    'render_dhcp_conf', 'dhcp_config_revision', '_action_save_dhcp_config_locked',
+    'render_dhcp_conf', 'dhcp_config_revision', 'default_discovery_range', '_action_save_dhcp_config_locked',
     '_action_save_bindings_locked',
 )
 
@@ -358,6 +358,7 @@ class ApiFixture(unittest.TestCase):
             "dhcp_is_running": lambda: self.running,
             "restart_dhcp": lambda: (self.calls["restarts"].append(True),
                                      (True, "restarted"))[1],
+            "read_nfa_conf_values": lambda **kw: ({}, 'test-revision') if kw else {},
             "update_nfa_conf_values":
                 lambda updates: self.calls["conf_updates"].append(updates),
             "sync_bindings_to_devices_yaml": None,
@@ -773,13 +774,14 @@ class PoolValidationTests(ApiFixture):
             self.api["validate_primary_pool_is_directly_attached"](pools, "ifa")
         self.assertIn("no IPv4 address", str(caught.exception))
 
-    def test_a_host_that_cannot_be_enumerated_is_not_told_it_is_broken(self):
+    def test_failed_interface_query_prevents_an_unverified_pool_change(self):
         self.write_tool("ip", "exit 1\n")
         pools = self.normalize(self.primary(subnet="10.90.0.0",
                                             range_start="", range_end="",
                                             gateway="10.90.0.1", dns="10.90.0.1",
                                             provision_url=""))
-        self.api["validate_primary_pool_is_directly_attached"](pools, "ifa")
+        with self.assertRaisesRegex(ValueError, 'Could not verify'):
+            self.api["validate_primary_pool_is_directly_attached"](pools, "ifa")
 
     def test_a_relayed_pool_needs_no_server_address_of_its_own(self):
         pools = self.normalize(self.primary(), self.relayed())
@@ -1018,6 +1020,30 @@ class FlatReservationFileTests(ApiFixture):
 
 
 class DhcpConfigSaveTests(ApiFixture):
+    def test_custom_subnet_rules_block_lossy_save_and_ambiguous_reservations(self):
+        dynamic = 'range 192.168.100.210 192.168.100.249;'
+        for rule in ('pool { deny unknown-clients; ' + dynamic + ' }',
+                     'include "/custom/ranges.conf";',
+                     'option routers 192.168.100.1, 192.168.100.2;',
+                     'option domain-name-servers 192.168.100.1, 192.168.100.2;'):
+            with self.subTest(rule=rule):
+                original = self.render(self.primary()).replace(dynamic, rule)
+                self.conf.write_text(original)
+                self.assertFalse(self.save_config([self.primary()])['success'])
+                self.assertFalse(self.save_bindings([dict(hostname='leaf1', ip='192.168.100.215',
+                                                          mac='00:11:22:33:44:55')])['success'])
+                self.assertFalse(self.calls['transactions'])
+                self.assertEqual(self.conf.read_text(), original)
+
+    def test_local_address_read_failure_blocks_reservations_and_ranges(self):
+        self.conf.write_text(self.render(self.primary(provision_url='')))
+        reader = self.api['interface_ipv4_addresses']
+        self.api['interface_ipv4_addresses'] = lambda iface=None: reader(iface) if iface else ([], False)
+        self.assertFalse(self.save_bindings([dict(hostname='leaf1', ip='192.168.100.200',
+                                                  mac='00:11:22:33:44:55')])['success'])
+        self.assertFalse(self.save_config([self.primary(provision_url='', range_start='192.168.100.195')])['success'])
+        self.assertFalse(self.calls['transactions'])
+
     def test_servers_and_interfaces_are_excluded_from_all_reservations_and_ranges(self):
         primary = self.primary(provision_url='')
         relay = self.relayed(provision_url='http://192.168.100.90/cumulus-ztp.sh')
@@ -1259,6 +1285,19 @@ class DhcpConfigSaveTests(ApiFixture):
 
 
 class InventorySaveBindingTests(ApiFixture):
+    def test_ipv6_monitoring_does_not_skip_checks_on_new_planned_ipv4_claims(self):
+        self.conf.write_text(self.render(self.primary()))
+        v6 = dict(hostname='leaf2', ip='2001:db8::11', dhcp=False)
+        self.write_inventory([v6])
+        before = self.inventory.read_bytes()
+        collision = dict(hostname='leaf1', ip='192.168.100.215', mac='-')
+        reply = self.save_bindings([v6, collision])
+        self.assertFalse(reply['success'], reply)
+        self.assertIn('dynamic range', reply['error'])
+        self.assertEqual(before, self.inventory.read_bytes())
+        self.assertFalse(self.calls['transactions'])
+        self.assertTrue(self.save_bindings([v6, dict(collision, ip='192.168.100.15')])['success'])
+
     def setUp(self):
         super().setUp()
         self.conf.write_text(self.render(self.primary(), self.relayed()),
@@ -1574,7 +1613,7 @@ class DiscoveryIsUntouchedTests(unittest.TestCase):
     def test_the_scan_still_derives_its_range_from_the_first_subnet(self):
         source = extract_source("run_subnet_scan")
         self.assertIn("DISCOVERY_RANGE", source)
-        self.assertIn(r"re.search(r'(?m)^[^#\n]*?\bsubnet\s+([\d.]+)'", source)
+        self.assertIn("default_discovery_range()", source)
         self.assertNotIn("parse_dhcp_pools", source)
 
     # The distribution's sample dhcpd.conf, which a monitoring-only container
@@ -1601,11 +1640,13 @@ class DiscoveryIsUntouchedTests(unittest.TestCase):
 
         namespace = {
             "os": os, "re": re, "DISCOVERY_RANGE": "",
+            "read_nfa_conf_values": lambda: {'DISCOVERY_RANGE': configured},
             "read_nfa_conf_key":
                 lambda key, default="": configured or default,
             "ip_range_to_list": chosen,
         }
-        exec(extract_source("run_subnet_scan"), namespace)
+        for name in ('_mask_dhcp_comments', 'read_dhcp_conf_text', 'default_discovery_range', 'run_subnet_scan'):
+            exec(extract_source(name), namespace)
         with tempfile.TemporaryDirectory() as directory:
             conf = Path(directory) / "dhcpd.conf"
             if conf_text is not None:
@@ -1645,6 +1686,16 @@ class DiscoveryIsUntouchedTests(unittest.TestCase):
             self.scan_range(self.PACKAGED_SAMPLE_CONF, "10.7.0.5-10.7.0.9"),
             "10.7.0.5-10.7.0.9")
 
+    def test_non_24_subnets_use_the_actual_mask_and_respect_the_target_limit(self):
+        for cidr in ('192.168.100.192/27', '192.168.100.128/25', '192.168.100.0/23'):
+            network = ipaddress.IPv4Network(cidr)
+            conf = f'subnet {network.network_address} netmask {network.netmask} {{}}'
+            self.assertEqual(self.scan_range(conf), cidr)
+        too_large = 'subnet 10.1.0.0 netmask 255.255.0.0 {}'
+        self.assertEqual(self.schedule(too_large), ([], []))
+        with self.assertRaisesRegex(ValueError, 'No discovery range'):
+            self.scan_range(too_large)
+
     def schedule(self, conf_text, configured="", active=()):
         """Run the real once-per-minute check; report what it started."""
         started, relaunched = [], []
@@ -1662,11 +1713,12 @@ class DiscoveryIsUntouchedTests(unittest.TestCase):
                     else default),
                 "list_discovery_jobs":
                     lambda unfinished_only=False: list(active),
-                "launch_discovery_worker": relaunched.append,
+                "recover_provision_worker": relaunched.append,
                 "start_discovery_job":
                     lambda trigger, apply: started.append((trigger, apply)),
             }
-            for name in ("discovery_range_available", "run_discovery_schedule"):
+            for name in ('_mask_dhcp_comments', 'read_dhcp_conf_text', 'default_discovery_range',
+                         "discovery_range_available", "run_discovery_schedule"):
                 exec(extract_source(name), namespace)
             with mock.patch.dict(os.environ, {"DHCP_CONF_FILE": str(conf)}):
                 namespace["run_discovery_schedule"]()
@@ -1692,9 +1744,10 @@ class DiscoveryIsUntouchedTests(unittest.TestCase):
             ([], ["job-1"]))
 
     def test_the_scheduler_and_the_scan_share_one_fallback_expression(self):
-        expression = r"re.search(r'(?m)^[^#\n]*?\bsubnet\s+([\d.]+)'"
+        expression = 'default_discovery_range()'
         self.assertIn(expression, extract_source("run_subnet_scan"))
         self.assertIn(expression, extract_source("discovery_range_available"))
+        self.assertIn('default_discovery_range(content)', extract_source("action_get_dhcp_config"))
         self.assertIn("discovery_range_available()",
                       extract_source("run_discovery_schedule"))
 

@@ -273,13 +273,14 @@ class ProvisionDiscoveryTests(ProvisionFixture):
     """provision-api.sh run_subnet_scan: hostname and role of unbound addresses."""
 
     def scan(self):
+        config = self.web_root / "nfa.conf"
+        config.write_text('DISCOVERY_RANGE="192.0.2.11-192.0.2.18"\n', encoding="utf-8")
         self.api.update({
             "DISCOVERY_RANGE": "", "NFA_USER": "collector",
             "BASE_STATE_FILE": "/base-state", "LEGACY_BASE_MARKER": "/legacy-base",
             "ZTP_STATE_FILE": "/ztp-state", "FILE_DEPLOY_MAP": {"base": ("unused",)},
             "DISCOVERY_CACHE_FILE": str(self.web_root / "discovery-cache.json"),
-            "read_nfa_conf_key": lambda key, default="": (
-                "192.0.2.11-192.0.2.18" if key == "DISCOVERY_RANGE" else "true"),
+            "NFA_CONF_FILE": str(config),
             # No inventory binding: the names can only come from devices.yaml.
             "load_canonical_inventory_bindings": lambda: [],
             "base_config_manifest": lambda files: (["base"], "manifest"),
@@ -287,7 +288,7 @@ class ProvisionDiscoveryTests(ProvisionFixture):
             "atomic_write_text": lambda path, content, mode=0o664:
                 Path(path).write_text(content, encoding="utf-8"),
         })
-        self.load("ip_range_to_list", "is_valid_provision_hostname",
+        self.load("read_nfa_conf_values", "ip_range_to_list", "is_valid_provision_hostname",
                   "normalize_identity_mac", "run_subnet_scan")
         commands = []
 

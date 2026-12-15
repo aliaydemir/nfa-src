@@ -825,6 +825,7 @@
     </div>
 </div>
 
+<div id="expiredDeployments" role="status" style="color:#ffb74d" hidden></div>
 <!-- Tab Navigation -->
 <div class="tab-nav">
     <button class="tab-btn active" data-tab="discover">Discover</button>
@@ -876,7 +877,8 @@
             </div>
         </div>
         <div style="margin-top: 10px;">
-            <button class="btn btn-secondary btn-sm" onclick="saveDiscoverySettings()">Save Discovery Settings</button>
+            <button class="btn btn-secondary btn-sm" id="discoverySave" onclick="saveDiscoverySettings()" disabled>Save Discovery Settings</button>
+            <span id="discoverySettingsStatus" role="status">Loading discovery settings…</span>
         </div>
     </div>
 
@@ -983,7 +985,7 @@
                 <svg viewBox="0 0 24 24"><path d="M17 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm3-10H5V5h10v4z"/></svg>
                 Save Config &amp; Restart DHCP
             </button>
-            <button class="btn btn-secondary btn-sm" onclick="loadDHCPConfig()">Reload</button>
+            <button class="btn btn-secondary btn-sm" onclick="showConfirmModal('Reload DHCP', 'Discard local pool and interface edits and reload?', loadDHCPConfig, 'Reload')">Reload</button>
         </div>
     </div>
 
@@ -1260,7 +1262,7 @@
                 <div class="section-desc">Map switch serial numbers to hostnames. ZTP script uses this to resolve which config to apply.</div>
             </div>
             <div style="display: flex; gap: 8px;">
-                <button class="btn btn-secondary btn-sm" onclick="loadSerialMapping()">Reload</button>
+                <button class="btn btn-secondary btn-sm" onclick="showConfirmModal('Reload serial mappings', 'Discard local serial mapping edits and reload?', loadSerialMapping, 'Reload')">Reload</button>
                 <button id="serialSave" class="btn btn-primary btn-sm" disabled onclick="saveSerialMapping()">
                     <svg viewBox="0 0 24 24" style="width:14px;height:14px;"><path d="M17 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm3-10H5V5h10v4z"/></svg>
                     Save
@@ -1333,7 +1335,7 @@
                 cumulus-ztp.sh — Click to edit
             </span>
             <div style="display: flex; gap: 8px;" onclick="event.stopPropagation();">
-                <button class="btn btn-secondary btn-sm" onclick="loadZTPScript()">Reload</button>
+                <button class="btn btn-secondary btn-sm" onclick="showConfirmModal('Reload ZTP', 'Discard local script and Quick Settings edits and reload?', loadZTPScript, 'Reload')">Reload</button>
                 <button class="btn btn-primary btn-sm" onclick="saveZTPScript()">
                     <svg viewBox="0 0 24 24"><path d="M17 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm3-10H5V5h10v4z"/></svg>
                     Save
@@ -1627,6 +1629,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // Load initial data
     loadDiscoverySettings();
     loadDiscoveryCache();
+    checkExpiredDeployments();
     // Load generated configs up-front so the NVUE re-deploy action is deterministic.
     // (Discover is the default tab; without this the action only appeared once some later render
     //  happened to run after configs loaded — hence the "comes and goes" flicker.)
@@ -1644,7 +1647,12 @@ function onTabSwitch(tab) {
         loadDiscoveryCache();
         loadGeneratedConfigs(false);
     }
-    if (tab === 'dhcpd') { loadDHCPConfig(); loadDHCPHosts(); updateDhcpLiveBtn(); restartDhcpLogTimer(); }
+    if (tab === 'dhcpd') {
+        if (!dhcpConfigLoaded) loadDHCPConfig();
+        loadDHCPHosts();
+        updateDhcpLiveBtn();
+        restartDhcpLogTimer();
+    }
     if (tab === 'bindings') {
         if (!inventoryLoaded && !bindingsModified) loadBindings();
         // Ensure discovery data is loaded for serial picker
@@ -1655,7 +1663,10 @@ function onTabSwitch(tab) {
         if (!trackingLoaded) loadTracking();
         else renderTracking();
     }
-    if (tab === 'ztp-script') loadZTPScript();
+    if (tab === 'ztp-script') {
+        if (!ztpLoaded) loadZTPScript();
+        else loadGeneratedConfigs(false);
+    }
     if (tab === 'upgrade') loadUpgradeCandidates();
 }
 
@@ -2244,6 +2255,8 @@ let _dhcpInterfaces = [];
 let _dhcpMaxPools = 8;
 let _dhcpConfigError = '';
 let _dhcpRevision = '';
+let dhcpConfigLoaded = false;
+let dhcpConfigRequest = 0;
 
 function ipToInt(value) {
     const parts = String(value == null ? '' : value).trim().split('.');
@@ -2514,8 +2527,11 @@ function removeDHCPPool(btn) {
 }
 
 async function loadDHCPConfig() {
+    const request = ++dhcpConfigRequest;
     const data = await apiCall('get-dhcp-config');
+    if (request !== dhcpConfigRequest) return;
     if (data.success) {
+        dhcpConfigLoaded = true;
         _dhcpRevision = data.revision || '';
         _dhcpInterfaces = Array.isArray(data.interfaces) ? data.interfaces : [];
         const maxPools = parseInt(data.max_pools, 10);
@@ -2619,6 +2635,10 @@ function checkPrivateRange(rangeStr) {
     return `Warning: "${firstIp}" is not a private IP (RFC1918). Did you mean 192.${parts.slice(1).join('.')}? Save anyway?`;
 }
 
+let discoverySettingsRevision = '';
+let discoverySettingsRequest = 0;
+let discoverySaving = false;
+
 async function saveDiscoverySettings() {
     const rangeVal = document.getElementById('discoveryRange').value.trim();
     const error = NFAIP.discoveryError(rangeVal);
@@ -2628,30 +2648,50 @@ async function saveDiscoverySettings() {
         showConfirmModal('Non-Private IP Range', rangeWarning, () => _doSaveDiscoverySettings(rangeVal));
         return;
     }
-    _doSaveDiscoverySettings(rangeVal);
+    await _doSaveDiscoverySettings(rangeVal);
 }
 
 async function _doSaveDiscoverySettings(rangeVal) {
+    if (!discoverySettingsRevision || discoverySaving) {
+        showToast('Wait for discovery settings to load or reload the page.', 'error');
+        return;
+    }
     const settings = {
+        settings_revision: discoverySettingsRevision,
         discovery_range: rangeVal,
         auto_base_config: document.getElementById('autoBaseConfig').checked,
         auto_ztp_disable: document.getElementById('autoZtpDisable').checked,
         auto_set_hostname: document.getElementById('autoSetHostname').checked,
         scan_interval: parseInt(document.getElementById('scanInterval').value) || 0,
     };
+    discoverySaving = true;
+    const save = document.getElementById('discoverySave');
+    save.disabled = true;
     const data = await apiCall('save-post-provision', settings);
+    discoverySaving = false;
     if (data.success) {
+        discoverySettingsRevision = data.settings_revision || '';
         showToast('Discovery settings saved', 'success');
     } else {
+        if (data.error_code === 'revision_conflict') discoverySettingsRevision = '';
         showToast('Save failed: ' + (data.error || ''), 'error');
     }
+    save.disabled = !discoverySettingsRevision;
+    if (save.disabled) document.getElementById('discoverySettingsStatus').textContent = 'Reload and review before saving again.';
 }
 
 async function loadDiscoverySettings() {
     // Uses same endpoint as loadDHCPConfig() but only sets discovery-specific fields.
     // On page load this runs first; loadDHCPConfig() runs when DHCP tab is opened.
+    if (discoverySaving) return;
+    const request = ++discoverySettingsRequest;
+    discoverySettingsRevision = '';
+    const save = document.getElementById('discoverySave');
+    const status = document.getElementById('discoverySettingsStatus');
+    save.disabled = true;
     const data = await apiCall('get-dhcp-config');
-    if (data.success) {
+    if (request !== discoverySettingsRequest) return;
+    if (data.success && data.settings_revision) {
         document.getElementById('discoveryRange').value = data.discovery_range || '';
         document.getElementById('autoBaseConfig').checked = data.auto_base_config !== false;
         document.getElementById('autoZtpDisable').checked = data.auto_ztp_disable !== false;
@@ -2673,6 +2713,11 @@ async function loadDiscoverySettings() {
         }
         intervalSelect.value = interval;
         applyScanInterval();
+        discoverySettingsRevision = data.settings_revision;
+        save.disabled = false;
+        status.textContent = '';
+    } else {
+        status.textContent = 'Discovery settings could not be loaded. Reload before editing.';
     }
 }
 
@@ -2724,8 +2769,8 @@ function downloadBindingsCSV() {
     }
     const csvField = value => /[",]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value;
     const lines = allBindings
-        .filter(b => b.hostname && b.ip)
-        .sort((a, b) => NFAIP.compare(a.ip, b.ip))
+        .filter(b => b.hostname)
+        .sort((a, b) => NFAIP.compare(a.ip || '', b.ip || ''))
         .map(b => [b.hostname, b.mac || '-', b.ip, csvField(b.serial || ''), b.role || '',
                    !NFAIP.isIPv6(b.ip) && b.dhcp !== false, b.commented === true].join(','));
     const header = 'Hostname,MAC,IP,Serial,Role,DHCP,Disabled';
@@ -3817,6 +3862,10 @@ function trackDiscoveryJob(jobId, interactive) {
         }
         const job = data.job || {};
         if (!job.complete) {
+            if (job.worker_error && interactive) {
+                document.getElementById('discoveredBody').innerHTML =
+                    `<tr><td colspan="9" class="loading">${escHtml(job.worker_error)}</td></tr>`;
+            }
             pollAttempts += 1;
             discoveryPollTimer = setTimeout(
                 poll, pollAttempts <= 10 ? 1000 : 3000
@@ -4285,6 +4334,19 @@ function discoveredIdentityConflict(bindings, discovered) {
 
 function filterDiscovered() { renderDiscovered(); }
 
+async function checkExpiredDeployments() {
+    const expired = [];
+    for (const [kind, label] of [['base', 'Base Config'], ['config', 'NVUE']]) {
+        const reply = await apiCall(kind + '-deploy-active');
+        for (const job of (reply?.expired || [])) expired.push(label + ' ' + job.id.slice(0, 8));
+    }
+    if (expired.length) {
+        const notice = document.getElementById('expiredDeployments');
+        notice.textContent = 'Deployments expired after one idle hour. Review the devices before resubmitting. ' + expired.join(', ');
+        notice.hidden = false;
+    }
+}
+
 async function pollDeployJob(statusAction, jobId, onProgress) {
     let pollFailures = 0;
     while (true) {
@@ -4372,6 +4434,7 @@ let ztpImagesUnserved = new Set();
 // ---- Serial Mapping ----
 
 let serialRevision = null;
+let serialInventoryRevision = '';
 let serialRequest = 0;
 let serialSaving = false;
 
@@ -4397,6 +4460,7 @@ function applySerialLoad(request, data) {
         return;
     }
     serialRevision = data.revision;
+    serialInventoryRevision = '';
     serialMappings = data.mappings;
     setSerialControls(true);
     renderSerialMapping();
@@ -4437,6 +4501,10 @@ function addSerialMappingRow() {
 
 async function saveSerialMapping() {
     if (serialSaving || serialRevision === null) return;
+    if (serialInventoryRevision && (bindingsModified || serialInventoryRevision !== inventoryRevision)) {
+        showToast('Inventory changed since Auto-fill. Review Inventory and reload mappings.', 'error');
+        return;
+    }
     const incomplete = serialMappings.findIndex(m => !m.serial.trim() || !m.hostname.trim());
     if (incomplete >= 0) {
         showToast('Complete or remove serial mapping row ' + (incomplete + 1) + ' before saving.', 'error');
@@ -4445,8 +4513,11 @@ async function saveSerialMapping() {
     serialSaving = true;
     setSerialControls(false, 'Saving mappings…');
     try {
-        const data = await apiCall('save-serial-mapping', { mappings: serialMappings, revision: serialRevision });
+        const payload = { mappings: serialMappings, revision: serialRevision };
+        if (serialInventoryRevision) payload.inventory_revision = serialInventoryRevision;
+        const data = await apiCall('save-serial-mapping', payload);
         if (data.success) {
+            serialInventoryRevision = '';
             serialMappings = data.mappings;
             serialRevision = data.revision || null;
             renderSerialMapping();
@@ -4515,11 +4586,18 @@ async function autoFillFromInventory() {
         showToast('Inventory could not be loaded; nothing was filled in.', 'error');
         return;
     }
+    if (bindingsModified || !inventoryRevision ||
+            (serialInventoryRevision && serialInventoryRevision !== inventoryRevision)) {
+        showToast('Save or reload Inventory and review mappings before Auto-fill.', 'error');
+        return;
+    }
+    if (serialSaving || serialRevision === null) return;
     const existing = new Set(serialMappings.map(m => m.serial.toUpperCase()));
     let added = 0;
     allBindings.forEach(b => {
-        if (b.serial && b.hostname && !existing.has(b.serial.toUpperCase())) {
+        if (!b.commented && b.serial && b.hostname && !existing.has(b.serial.toUpperCase())) {
             serialMappings.push({ serial: b.serial, hostname: b.hostname });
+            serialInventoryRevision = inventoryRevision;
             existing.add(b.serial.toUpperCase());
             added++;
         }
@@ -4650,7 +4728,7 @@ function renderOSImages(images, activeTarget, activeImage) {
         images.filter(img => img.served === false).map(img => img.name));
 
     container.innerHTML = images.map(img => {
-        const version = img.version || imageVersionFromName(img.name);
+        const version = img.cleanup_only ? '' : (img.version || imageVersionFromName(img.name));
         const active = img.name === activeImage;
         // Stored is not served: onie-install fetches the image over HTTP, so an
         // image whose web-root URL is absent would only fail on the switch.
@@ -4660,7 +4738,8 @@ function renderOSImages(images, activeTarget, activeImage) {
                 <svg viewBox="0 0 24 24" style="width:18px;height:18px;fill:#76b900;flex-shrink:0;"><path d="M14,2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V8L14,2M18,20H6V4H13V9H18V20Z"/></svg>
                 <span style="flex:1;font-family:monospace;font-size:12px;">${escHtml(img.name)}</span>
                 ${active ? '<span class="badge badge-success">Active ZTP</span>' : ''}
-                ${unserved ? '<span class="badge badge-warning" title="The image is stored but not reachable at http://&lt;image server&gt;/' + escAttr(img.name) + '. NFA could not publish the web-root link; check that the web root is writable by the install user and www-data.">Not served</span>' : ''}
+                ${img.cleanup_only ? '<span class="badge badge-warning">Reserved name. Upload under a new name.</span>' :
+                    unserved ? '<span class="badge badge-warning" title="The image is stored but not reachable at http://&lt;image server&gt;/' + escAttr(img.name) + '. NFA could not publish the web-root link; check that the web root is writable by the install user and www-data.">Not served</span>' : ''}
                 <span style="color:#888;font-size:11px;">${escHtml(normalizeImageSize(img))}</span>
                 ${version ? `<button class="btn btn-primary btn-sm" onclick="useImageForZTP('${escAttr(img.name)}')" style="padding:2px 8px;font-size:11px;">Use for ZTP</button>` : ''}
                 <button class="btn btn-danger btn-sm" onclick="deleteOSImage('${escAttr(img.name)}')" style="padding:2px 8px;font-size:11px;">Del</button>
@@ -4715,10 +4794,12 @@ async function loadZTPScript() {
 
     // Single API call loads everything for ZTP tab
     const configRequest = ++configRequestId;
-    const mappingRequest = beginSerialLoad();
+    // The serial editor has its own reload and revision. A script reload
+    // must not replace an independent mapping draft.
+    const mappingRequest = serialRequest === 0 ? beginSerialLoad() : null;
     const data = await apiCall('load-ztp-tab');
+    if (mappingRequest !== null) applySerialLoad(mappingRequest, data.success ? data.serial_mapping : null);
     if (request !== ztpRequest) return;
-    applySerialLoad(mappingRequest, data.success ? data.serial_mapping : null);
     if (!data.success) {
         showToast(data.error || 'Failed to load ZTP data. Reload before editing.', 'error');
         return;
@@ -5639,10 +5720,11 @@ function rowIdFromIp(ip) {
 }
 
 function isUsableImageServer(value) {
-    return !!value && !value.includes('__') && !value.includes('_') && /^[A-Za-z0-9.-]+(:[0-9]{1,5})?$/.test(value);
+    const server = upgradeImageServerRef(value);
+    return !!server && !server.startsWith('[');
 }
 
-// Upgrade accepts an independent HTTP authority; ZTP validation stays unchanged.
+// Both flows accept hostnames and IPv4. Only Upgrade supports IPv6.
 function upgradeImageServerRef(value) {
     const text = String(value || '').trim();
     if (!text || /\s/.test(text)) return '';
@@ -6001,16 +6083,20 @@ function renderUpgradeJob(job) {
     renderUpgradeTable(job);
     const done = job.devices.filter(d => d.status === 'done').length;
     const failed = job.devices.filter(d => d.status === 'failed').length;
+    const blocked = job.devices.filter(d => d.status === 'blocked').length;
+    const cancelled = job.devices.filter(d => d.status === 'cancelled').length;
     const active = job.devices.filter(d => ['starting', 'upgrading', 'waiting_reboot'].includes(d.status)).length;
-    document.getElementById('upgradeStatusText').textContent = `Job ${job.id.slice(0, 8)}: ${done} done, ${failed} failed, ${active} active` +
-        (job.worker_error ? ` — worker retrying: ${job.worker_error}` : '');
+    const counts = `${done} done, ${failed} failed, ${blocked} blocked, ${cancelled} cancelled`;
+    const detail = job.worker_error ? ' — ' + (job.complete ? '' : 'worker retrying: ') + job.worker_error : '';
+    document.getElementById('upgradeStatusText').textContent = `Job ${job.id.slice(0, 8)}: ${counts}, ${active} active` + detail;
     if (job.complete) {
         upgradePollGeneration++;
         clearTimeout(upgradePollTimer);
         upgradePollTimer = null;
         document.getElementById('btnStartUpgrade').disabled = false;
         document.getElementById('btnCancelUpgrade').style.display = 'none';
-        showToast(`Upgrade complete: ${done} done, ${failed} failed`, failed ? 'error' : 'success');
+        const successful = done > 0 && done === job.devices.length && !job.worker_error;
+        showToast(`Upgrade complete: ${counts}`, successful ? 'success' : 'error');
     }
 }
 

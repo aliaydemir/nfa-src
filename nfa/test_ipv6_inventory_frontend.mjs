@@ -677,7 +677,33 @@ test('Upgrade image server accepts IPv6 authorities while ZTP retains its existi
         '[2001:db8::1]:0', '[2001:db8::1]:65536', 'host:99999',
     ]) assert.equal(h.context.upgradeImageServerRef(value), '', value);
     assert.equal(h.context.isUsableImageServer('192.0.2.10'), true);
+    assert.equal(h.context.isUsableImageServer('192.0.2.10:8090'), true);
+    assert.equal(h.context.isUsableImageServer('192.0.2.10:99999'), false);
+    assert.equal(h.context.isUsableImageServer('999.999.999.999'), false);
     assert.equal(h.context.isUsableImageServer('[2001:db8::10]'), false);
+});
+
+test('Completed upgrade with a blocked device reports an error without promising a retry', () => {
+    const h = harness();
+    h.context.renderUpgradeTable = () => {};
+    h.context.renderUpgradeJob({id:'job', complete:true, devices:[{ip:'192.0.2.1',status:'blocked'}], worker_error:'rollback failure'});
+    assert.match(h.element('upgradeStatusText').textContent, /1 blocked/);
+    assert.doesNotMatch(h.element('upgradeStatusText').textContent, /retrying/);
+    assert.equal(h.events.at(-1).kind, 'error');
+});
+
+test('Expired approvals are visible after reopening Provision without dispatching', async () => {
+    const h = harness();
+    const calls = [];
+    h.context.apiCall = async action => {
+        calls.push(action);
+        return {expired:[{id:'123456789'}]};
+    };
+    await h.context.checkExpiredDeployments();
+    assert.deepEqual(calls, ['base-deploy-active', 'config-deploy-active']);
+    const notice = h.element('expiredDeployments');
+    assert.equal(notice.hidden, false);
+    assert.match(notice.textContent, /Base Config 12345678, NVUE 12345678/);
 });
 
 test('Upgrade server override survives refresh without modifying the saved ZTP input', () => {
@@ -721,6 +747,92 @@ test('Upgrade payload accepts IPv6 devices and canonically brackets the separate
     h.element('upgradeServerIP').value = '[fe80::10%eth0]';
     assert.equal(h.context.getUpgradePayload(devices), null);
     assert.match(h.events.at(-1).message, /Link-local image servers are not supported/);
+});
+
+test('Discovery saves only the loaded generation and ignores a late settings response', async () => {
+    const h = harness();
+    const calls = [];
+    let finish;
+    h.context.apiCall = async (action, data) => {
+        if (action === 'get-dhcp-config') return new Promise(resolve => { finish = resolve; });
+        calls.push(data);
+        return {success:true, settings_revision:'saved'};
+    };
+    const late = h.context.loadDiscoverySettings();
+    await h.context.saveDiscoverySettings();
+    const first = finish;
+    const failed = h.context.loadDiscoverySettings();
+    finish({success:false});
+    await failed;
+    await h.context.saveDiscoverySettings();
+    assert.equal(calls.length, 0);
+    const current = h.context.loadDiscoverySettings();
+    finish({success:true, settings_revision:'current', auto_base_config:false, scan_interval:0});
+    await current;
+    first({success:true, settings_revision:'stale', auto_base_config:true, scan_interval:300});
+    await late;
+    h.element('discoveryRange').value = '192.168.100.35';
+    await h.context.saveDiscoverySettings();
+    await h.context.saveDiscoverySettings();
+    assert.deepEqual(calls.map(x => x.settings_revision), ['current', 'saved']);
+    assert.equal(calls[0].auto_base_config, false);
+    assert.equal(calls[0].scan_interval, 0);
+});
+
+test('Serial Auto-fill ignores unsaved rows and carries the Inventory revision on Save', async () => {
+    const h = harness([{serial:'SN11',hostname:'leaf1'},{serial:'SN22',hostname:'leaf2',commented:true}]);
+    h.run("serialRevision='s'; inventoryRevision='i'; bindingsModified=true");
+    await h.context.autoFillFromInventory();
+    assert.equal(h.run('serialMappings.length'), 0);
+    h.run('bindingsModified=false');
+    await h.context.autoFillFromInventory();
+    assert.equal(h.run('serialMappings.length'), 1);
+    h.context.apiCall = async (action, payload) => {
+        assert.equal(action, 'save-serial-mapping');
+        assert.equal(payload.inventory_revision, 'i');
+        h.requests.push(payload);
+        return {success:true, mappings:payload.mappings, revision:'updated'};
+    };
+    await h.context.saveSerialMapping();
+    assert.equal(h.requests.length, 1);
+});
+
+test('CSV round-trips disabled, planned rows without addresses', async () => {
+    const h = harness([{hostname:'leaf3',ip:'',serial:'SN33',mac:'-',role:'spine',dhcp:true,commented:true}]);
+    h.context.downloadBindingsCSV();
+    const loaded = harness();
+    loaded.import(await h.blobs[0].text());
+    const [row] = loaded.state();
+    assert.equal(row.ip, '');
+    assert.equal(row.serial, 'SN33');
+    assert.equal(row.commented, true);
+    assert.equal(row.role, 'spine');
+});
+
+test('tab navigation preserves the script, serial and DHCP drafts without a save', async () => {
+    const h = harness();
+    const calls = [];
+    for (const fn of ['loadDHCPHosts','updateDhcpLiveBtn','restartDhcpLogTimer','stopDhcpLog',
+                      'loadGeneratedConfigs','applyDhcpConfigError']) h.context[fn] = () => {};
+    h.context.renderDHCPPoolCards = pools => { h.element('lease').value = pools[0].lease_time; };
+    h.context.apiCall = async action => {
+        calls.push(action);
+        if (action === 'get-dhcp-config') return {success:true, revision:'d', pools:[{lease_time:480}]};
+        return {success:true, ztp_script:{success:true, revision:'s', content:'original'},
+            serial_mapping:{success:true, revision:'m', mappings:[]}};
+    };
+    await h.context.loadZTPScript();
+    await h.context.loadDHCPConfig();
+    h.element('ztpEditor').value = 'custom';
+    h.run("serialMappings.push({serial:'SN22',hostname:'leaf2'})");
+    h.element('lease').value = 7200;
+    h.context.onTabSwitch('ztp-script');
+    h.context.onTabSwitch('dhcpd');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.element('ztpEditor').value, 'custom');
+    assert.equal(h.run('serialMappings[0].serial'), 'SN22');
+    assert.equal(h.element('lease').value, 7200);
+    assert.deepEqual(calls, ['load-ztp-tab', 'get-dhcp-config']);
 });
 
 test('an oversized IPv6 discovery range is rejected without sending a request', async () => {

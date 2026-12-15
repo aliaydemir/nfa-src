@@ -244,6 +244,54 @@ def get_all_devices(config):
     
     return result
 
+def inventory_ssh_users(config, bindings, previous=(), *, plan_missing_mac=True):
+    """Keep disabled accounts outside the collector's active devices map.
+
+    The private projection in devices.yaml is never supplied by a CSV row.
+    A hostname or a reused address alone cannot reattach an old account.
+    """
+    def key(row):
+        return str(row.get('hostname') or '').strip().rstrip('.').casefold()
+
+    def identity(row):
+        mac = str(row.get('mac') or '').lower()
+        serial = str(row.get('serial') or '').strip()
+        fields = {}
+        if re.fullmatch(r'(?:[0-9a-f]{2}:){5}[0-9a-f]{2}', mac):
+            fields['mac'] = mac
+        if serial.lower() not in ('', '-', 'na', 'n/a', 'not specified', 'none'):
+            fields['serial'] = serial
+        return fields
+
+    old = {key(row): row for row in previous or ()}
+    users = {key(row): row['username'] for row in (config.get('devices', config) or {}).values()
+             if isinstance(row, dict) and row.get('hostname') and row.get('username')}
+    stored = config.get('inactive_ssh_users', {})
+    if not isinstance(stored, dict):
+        raise ValueError('inactive_ssh_users must be a mapping')
+    inactive, restored = {}, {}
+    for row in bindings:
+        name = key(row)
+        current = identity(row)
+        planned = (row.get('commented') or row.get('inv_status') == 'planned'
+                   or not row.get('ip') or
+                   (plan_missing_mac and row.get('dhcp', True) and 'mac' not in current))
+        record = stored.get(name, {})
+        if planned and name in users and name in old:
+            record = dict(identity(old[name]), username=str(users[name]))
+        if not isinstance(record, dict) or not record.get('username'):
+            continue
+        saved = identity(record)
+        common = set(saved).intersection(current)
+        if not saved or any(saved[field] != current[field] for field in common):
+            continue
+        if planned:
+            inactive[name] = dict(saved, username=str(record['username']))
+        elif common and name not in users:
+            restored[name] = str(record['username'])
+    return inactive, restored
+
+
 def quote_inventory_scalar(value):
     """Preserve a YAML 1.1 implicit scalar as text when emitting with ruamel."""
     if yaml.resolver.Resolver().resolve(yaml.ScalarNode, value, (True, False)) == 'tag:yaml.org,2002:str':

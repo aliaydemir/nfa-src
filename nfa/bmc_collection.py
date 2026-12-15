@@ -17,6 +17,13 @@ import time
 
 import yaml
 
+try:
+    from .bmc_config import BMCValidationError, access_port, port_state, validate_document
+    from .parse_devices import UniqueKeyLoader
+except ImportError:
+    from bmc_config import BMCValidationError, access_port, port_state, validate_document
+    from parse_devices import UniqueKeyLoader
+
 
 MAC = re.compile(r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}\Z")
 PHYSICAL_PORT = re.compile(r"swp\d+(?:s\d+)?\Z")
@@ -125,12 +132,17 @@ def parse_links(lines: list[str] | None, uplinks: set[str]) -> dict:
             # kind.  It is a physical port driver, not a virtual interface.
             "is_physical": bool(PHYSICAL_PORT.fullmatch(name) and kind in ("", "sx_netdev")),
             "is_uplink": name in uplinks,
+            "is_bond_member": linkinfo.get("info_slave_kind") == "bond",
         }
+    for port in ports.values():
+        if ports.get(port["master"], {}).get("kind") == "bond":
+            port["is_bond_member"] = True
     return ports
 
 
-def observe(raw: str, previous: dict, mappings: list[dict], *,
-            checked_at: str | None = None, uplinks: set[str] | None = None) -> dict:
+def observe(raw: str, previous: dict, mappings: list[dict] | None, *,
+            checked_at: str | None = None, uplinks: set[str] | None = None,
+            uplinks_known: bool = True) -> dict:
     checked_at = checked_at or datetime.now(timezone.utc).isoformat()
     sections = closed_sections(raw)
     result = {
@@ -151,7 +163,7 @@ def observe(raw: str, previous: dict, mappings: list[dict], *,
     # Keep history only for currently configured expectations.  Never grow a
     # second complete FDB database or stamp an old entry with today's time.
     wanted = {(str(row.get("port", "")), str(row.get("expected_mac", "")).lower(),
-               row.get("vlan")) for row in mappings if row.get("enabled", True)}
+               row.get("vlan")) for row in mappings or [] if row.get("enabled", True)}
     previous_history = previous.get("last_seen", {})
     previous_history = previous_history if isinstance(previous_history, dict) else {}
     history = {}
@@ -163,12 +175,15 @@ def observe(raw: str, previous: dict, mappings: list[dict], *,
             vlan = int(vlan_text) if vlan_text else None
         except ValueError:
             continue
-        if (port, mac, vlan) in wanted or (port, mac, None) in wanted:
+        if mappings is None or (port, mac, vlan) in wanted or (port, mac, None) in wanted:
             history[key] = value
-    if result["fdb_status"] == "ok":
+    if not uplinks_known:
+        result["uplink_error"] = "Could not verify switch uplinks from LLDP."
+    if result["fdb_status"] == "ok" and uplinks_known:
         for entry in result["macs"]:
             identity = (entry["port"], entry["mac"], entry["vlan"])
-            if (entry["is_local"] and entry["port"] not in (uplinks or set()) and
+            port = result["ports"].get(entry["port"])
+            if (entry["is_local"] and access_port(port) and port_state(port) == "UP" and
                     (identity in wanted or (identity[0], identity[1], None) in wanted)):
                 key = f'{identity[0]}|{identity[1]}|{identity[2] or ""}'
                 history[key] = checked_at
@@ -176,32 +191,70 @@ def observe(raw: str, previous: dict, mappings: list[dict], *,
     return result
 
 
+def switch_uplinks(lldp: Path, switches: set[str]) -> dict[str, set[str]] | None:
+    """Include incomplete and disputed switch observations as exclusion evidence."""
+    try:
+        modified = lldp.stat().st_mtime
+    except FileNotFoundError:
+        # LLDP is optional on installations running the fabric scan alone.
+        return {}
+    except OSError:
+        return None
+    if not 0 <= time.time() - modified <= 900:
+        return None
+    try:
+        payload = json.loads(lldp.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict) or not isinstance(payload.get("neighbors"), dict):
+        return None
+
+    # A short advertisement can exclude candidate uplinks but cannot
+    # prove a direct host connection. Never join distinct full names.
+    by_short = {}
+    for switch in switches:
+        by_short.setdefault(switch.split(".")[0], set()).add(switch)
+
+    def candidates(name):
+        if not isinstance(name, str):
+            return set()
+        key = name.casefold().rstrip(".")
+        if "." not in key:
+            return by_short.get(key, set())
+        return {key, key.split(".")[0]} & switches
+
+    uplinks = {}
+    for field in ("neighbors", "ambiguous_neighbors", "incomplete_neighbors"):
+        devices = payload.get(field, {})
+        if not isinstance(devices, dict):
+            return None
+        for device, ports in devices.items():
+            if not isinstance(ports, dict):
+                return None
+            for port, peers in ports.items():
+                peers = peers if isinstance(peers, list) else [peers]
+                if not peers or not all(isinstance(peer, dict) for peer in peers):
+                    return None
+                if any(candidates(peer.get("device")) for peer in peers):
+                    for switch in candidates(device):
+                        uplinks.setdefault(switch, set()).add(port)
+    return uplinks
+
+
 def merge_snapshots(inventory: Path, raw_dir: Path, staged_dir: Path,
                     previous_dir: Path, config: Path, lldp: Path) -> None:
     rows = [line.split("\t", 2) for line in inventory.read_text().splitlines() if line]
     known_switches = {row[2].casefold() for row in rows}
-    configured = {}
     try:
-        content = yaml.safe_load(config.read_text(encoding="utf-8")) or {}
-        for row in content.get("mappings", []):
-            if (isinstance(row, dict) and isinstance(row.get("switch"), str)
-                    and PHYSICAL_PORT.fullmatch(str(row.get("port", "")))
-                    and MAC.fullmatch(str(row.get("expected_mac", "")).lower())
-                    and (row.get("vlan") is None or
-                         type(row["vlan"]) is int and 1 <= row["vlan"] <= 4094)):
-                configured.setdefault(str(row.get("switch", "")).casefold(), []).append(row)
-    except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError):
-        # Invalid inventory is reported by the mappings API; other fabric
-        # consumers must continue to receive their network tables.
-        pass
-    neighbors = {}
-    try:
-        if 0 <= time.time() - lldp.stat().st_mtime <= 900:
-            neighbors = read_json(lldp).get("neighbors", {})
-    except OSError:
-        pass
-    neighbors = neighbors if isinstance(neighbors, dict) else {}
-    neighbors = {str(key).casefold(): value for key, value in neighbors.items()}
+        content = yaml.load(config.read_text(encoding="utf-8"), Loader=UniqueKeyLoader)
+        configured = {}
+        for row in validate_document(content)["mappings"]:
+            configured.setdefault(row["switch"].casefold(), []).append(row)
+    except (OSError, ValueError, TypeError, BMCValidationError, yaml.YAMLError):
+        # A failed read cannot establish that the operator removed any
+        # mappings. Freeze last_seen until a valid configuration is available.
+        configured = None
+    uplinks = switch_uplinks(lldp, known_switches)
     for address, _username, hostname in rows:
         old = read_json(previous_dir / f"{hostname}.json")
         destination = staged_dir / f"{hostname}.json"
@@ -223,15 +276,15 @@ def merge_snapshots(inventory: Path, raw_dir: Path, staged_dir: Path,
             datetime.fromisoformat(checked_at.replace("Z", "+00:00"))
         except (OSError, ValueError):
             checked_at = None
-        peer_ports = neighbors.get(hostname.casefold(), {})
-        uplinks = {
-            port for port, peer in peer_ports.items()
-            if isinstance(peer, dict) and str(peer.get("device", "")).casefold() in known_switches
-        } if isinstance(peer_ports, dict) else set()
         previous = old.get("bmc", {})
+        old_collection = old.get("_collection")
+        if (isinstance(old_collection, dict) and old_collection.get("address")
+                and old_collection["address"] != address):
+            previous = {}
         data["bmc"] = observe(raw, previous if isinstance(previous, dict) else {},
-                              configured.get(hostname.casefold(), []),
-                              checked_at=checked_at, uplinks=uplinks)
+                              configured.get(hostname.casefold(), []) if configured is not None else None,
+                              checked_at=checked_at, uplinks=(uplinks or {}).get(hostname.casefold()),
+                              uplinks_known=uplinks is not None)
         destination.write_text(json.dumps(data), encoding="utf-8")
 
 

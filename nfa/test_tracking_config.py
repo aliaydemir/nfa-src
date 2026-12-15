@@ -157,6 +157,17 @@ class TrackingConfigTest(unittest.TestCase):
         with self.assertRaisesRegex(TrackingValidationError, "duplicate hostname"):
             self.save(revision, ["LEAF-01", "LEAF-01"])
 
+    def test_handover_survives_case_and_final_dot_changes_without_duplicate_history(self):
+        self.save(self.payload()['revision'], ['LEAF-01'], note='kept')
+        for spelling in ('leaf-01.', 'leaf-01', 'LEAF-01'):
+            self.devices.write_text(DEVICES_YAML.replace('LEAF-01', spelling))
+            before = self.payload()
+            self.assertEqual(before['handed_over_switches'], [spelling])
+            self.assertEqual(before['orphaned_switches'], [])
+            after = self.save(before['revision'], [spelling], note='ignored')
+            self.assertEqual(after['devices'][0]['note'], 'kept')
+            self.assertEqual(list(yaml.safe_load(self.tracking.read_text())['switches']), [spelling])
+
     def test_normal_save_preserves_orphaned_transition_history(self):
         self.tracking.write_text(
             """\

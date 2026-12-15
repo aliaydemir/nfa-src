@@ -2366,7 +2366,14 @@ SSH address with the saved interface, prefix and VRF, and checks for a saved
 connected or static return path to the collector. An unsupported or missing
 recovery path blocks installation with a reason in the device row.
 
-Precheck is read-only. At launch, NFA saves NVUE and repeats the recovery
+Precheck is read-only. The install worker downloads the image and ZTP hook
+to a private directory under `/var/tmp` on each switch. Allow space there
+for both files in addition to the space ONIE needs for installation.
+The worker checks both SHA-256 digests against the approved job, then
+passes those local files to `onie-install`. A mismatch stops the installation.
+The HTTP aliases used by ONIE fallback discovery remain available.
+
+At launch, NFA saves NVUE and repeats the recovery
 validation. It stages a checksum-verified copy of the approved IPv6 startup
 configuration for `onie-install`, then tracks reboot, installed version and
 optional Base Config deployment. Job state survives NFA service/container
@@ -3650,12 +3657,12 @@ alone does not mark a device reachable. Importing an IPv6 discovery result into
 Inventory keeps DHCP disabled and does not run post-provision actions.
 See [IPv6 support](#03c-ipv6-support) for complete examples and unsupported features.
 
-With an empty Discovery Range, the range is taken from the first
-`subnet a.b.c.d` line of `dhcpd.conf` that is not commented out
-(`a.b.c.10-a.b.c.249`); the `#subnet ...` sample lines of a packaged file do
-not count. With neither a range nor such a subnet, the scheduled scan creates
-no job, and **Scan** answers
-`No discovery range configured. Set it in DHCP Server Configuration.`
+When Discovery Range is empty, NFA reads the first IPv4 subnet declaration
+in `dhcpd.conf` that is not commented out. For a `/24`, the default range is
+`a.b.c.10-a.b.c.249`. Other subnets use the configured netmask. For example,
+`192.0.2.192/27` selects `192.0.2.193-192.0.2.222`. If the subnet is missing,
+invalid or exceeds 1500 targets, the scheduler starts no new scan. **Scan** shows
+`No discovery range configured. Enter a range of up to 1500 targets in Discover.`
 
 The Discover tab also owns the discovery IP range and the independent
 post-provision toggles for Base Config, ZTP disable, and hostname assignment.
@@ -3818,11 +3825,9 @@ finds nothing. If that subnet's range had been added to the Discovery Range by
 hand, it must be cleaned up manually, as must the relay/helper configuration on
 the gateway.
 
-Discovery is deliberately unchanged. Only the first pool's subnet feeds the
-default Discovery Range; extra pools are not scanned automatically. To have a
-second range scanned, add it to the existing Discovery Range field, which
-already accepts comma-separated ranges within the existing 1500-address total
-limit.
+Only the first pool's subnet feeds the default Discovery Range. To scan
+multiple pools, enter all desired ranges in the Discovery Range field,
+separated by commas. The combined limit is 1500 targets.
 
 Not supported in this release: configuring the relay on the gateway from NFA,
 multiple DHCP listen interfaces or 802.1Q trunk mode, several IP subnets on the

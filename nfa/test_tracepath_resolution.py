@@ -72,14 +72,27 @@ def ecmp(*addresses, interface="vlan4001_l3"):
             "ecmp_nexthops": [{"ip": ip, "interface": interface} for ip in addresses]}
 
 
+def underlay_ports(name, owner):
+    # A transit FIB is checked against the ports of that switch. Only the
+    # leaves in LINKS use swp51/swp52; the borders use swp5/swp6.
+    if name in LEAVES:
+        return ["swp51", "swp52"]
+    if name.startswith("border-"):
+        return ["swp5", "swp6"]
+    if name.startswith("spine-"):
+        return ["swp" + owner[-1]] if owner in LEAVES else ["swp31", "swp32"]
+    if owner.startswith("border-"):
+        return ["swp" + str(2 + int(owner[-1]))]
+    return ["swp1", "swp2"]
+
+
 def tables():
     data = {}
     for name in SWITCHES:
-        # Both uplinks participate in these loopback traces.
-        underlay = [dict(ecmp("169.254.0.1", interface="swp51"), prefix=ip + "/32")
+        underlay = [dict(ecmp(), prefix=ip + "/32",
+                         ecmp_nexthops=[{"ip": "169.254.0.1", "interface": port}
+                                        for port in underlay_ports(name, owner)])
                     for owner, ip in LOOPBACKS.items() if owner != name]
-        for route in underlay:
-            route["ecmp_nexthops"].append({"ip": "169.254.0.1", "interface": "swp52"})
         data[name] = {
             "arp": [], "mac": [], "vtep": [], "bonds": {},
             "loopbacks": [LOOPBACKS[name]],
@@ -161,6 +174,20 @@ class Fabric:
     def write(self, name, data):
         (self.tables_dir / (name + ".json")).write_text(json.dumps(data))
 
+    def set_exits(self, name, owner, *ports):
+        """Keep loopback route exits in sync with a test's alternate cabling."""
+        node = self.read(name)
+        route = next(r for r in node["routes"]["default"] if r["prefix"] == LOOPBACKS[owner] + "/32")
+        route["ecmp_nexthops"] = [{"ip": "169.254.0.1", "interface": port} for port in ports]
+        self.write(name, node)
+
+    def route_via_borders(self):
+        # Once the subnet moves to a different VRF, the sending leaf uses
+        # its default via the two borders, not its old route via leaf-02.
+        node = self.read("leaf-01")
+        node["routes"]["red"] = [r for r in node["routes"]["red"] if r["prefix"] != "10.1.2.0/24"]
+        self.write("leaf-01", node)
+
 
 def hop_devices(result):
     return [hop.get("devices") or hop["device"] for hop in result["path"]]
@@ -203,6 +230,24 @@ class TracepathResolutionTests(unittest.TestCase):
             self.assertIn("source_port_unresolved", warning_codes(result))
             self.assertNotIn("path", result)
 
+    def test_unavailable_transit_exit_cannot_switch_to_an_unrelated_live_port(self):
+        target = "10.1.2.10"
+        with Fabric() as f:
+            data = f.read("leaf-01")
+            data["routes"]["red"].append(dict(prefix=target + "/32", interface="swp52"))
+            f.write("leaf-01", data)
+            data = f.read("spine-02")
+            data["routes"]["red"] = [dict(prefix=target + "/32", interface="swp3")]
+            f.write("spine-02", data)
+            for text in (lldp_text([link for link in LINKS if link[:2] != ("leaf-03", "swp52")]),
+                         lldp_text().replace("swp3 Pass leaf-03 swp52 leaf-03 swp52 UP",
+                                             "swp3 Fail leaf-03 swp52 None None DOWN")):
+                (Path(f.env["WEB_ROOT"]) / "lldp_results.ini").write_text(text)
+                result = f.trace("10.1.1.10", target, "red")
+                self.assertIn("transit_port_unresolved", warning_codes(result))
+                self.assertFalse(result["data_quality"]["complete"])
+                self.assertNotIn("path", result)
+
     def test_transit_reject_prunes_only_the_affected_branch(self):
         target = "10.1.2.10"
         with Fabric() as f:
@@ -236,6 +281,78 @@ class TracepathResolutionTests(unittest.TestCase):
             routes.remove(vtep)
             f.write("leaf-01", data)
             self.assertNotIn("path", f.trace(*args))
+
+    def test_unknown_vtep_is_not_an_unconstrained_lldp_route(self):
+        target = "10.1.2.10"
+        with Fabric() as f:
+            data = f.read("leaf-01")
+            data["routes"]["red"].append(dict(ecmp("10.0.0.99"), prefix=target + "/32"))
+            for entry in [dict(type="blackhole"), dict(interface="swp51")]:
+                data["routes"]["default"] = [dict(entry, prefix="10.0.0.99/32")]
+                f.write("leaf-01", data)
+                result = f.trace("10.1.1.10", target, "red")
+                self.assertIn("vtep_owner_unknown", warning_codes(result))
+                self.assertFalse(result["data_quality"]["complete"])
+                self.assertEqual("vtep_route_unresolved" in warning_codes(result), "type" in entry)
+                self.assertNotIn("path", result)
+
+    def test_border_vtep_requires_a_live_underlay_route_including_transit(self):
+        target = "198.51.100.10"
+        with Fabric() as f:
+            data = f.read("leaf-01")
+            data["routes"]["red"].append(dict(ecmp("10.0.0.31"), prefix=target + "/32"))
+            f.write("leaf-01", data)
+            f.set_exits("leaf-01", "border-01", "swp52")
+            args = ("10.1.1.10", target, "red")
+            self.assertEqual(hop_devices(f.trace(*args))[2], "spine-02")
+            for device in ["spine-02", "leaf-01"]:
+                node = f.read(device)
+                node["routes"]["default"] = [dict(prefix="10.0.0.31/32", type="blackhole")]
+                f.write(device, node)
+                result = f.trace(*args)
+                self.assertFalse(result["egress_resolved"])
+                self.assertNotIn("path", result)
+            data["routes"]["default"] = []
+            f.write("leaf-01", data)
+            self.assertIn("vtep_route_unresolved", warning_codes(f.trace(*args)))
+
+    def test_ingress_border_checks_both_vtep_and_physical_exits(self):
+        target = "10.1.2.10"
+        with Fabric() as f:
+            f.route_via_borders()
+            leaf = f.read("leaf-02")
+            leaf["arp"][0]["vrf"] = "blue"
+            leaf["routes"]["blue"] = [leaf["routes"]["red"].pop(0)]
+            f.write("leaf-02", leaf)
+            for ip, port in [("10.0.0.3", "vlan4001_l3"), ("10.9.9.4", "swp10"),
+                             ("10.0.0.22", "swp6")]:
+                for border in ("border-01", "border-02"):
+                    node = f.read(border)
+                    node["routes"]["blue"] = [dict(prefix=target + "/32", nexthop=ip, interface=port)]
+                    f.write(border, node)
+                result = f.trace("10.1.1.10", target, "red", "blue")
+                if port == "swp6":
+                    self.assertTrue(result["egress_resolved"])
+                    self.assertEqual(hop_devices(result)[7], "sspine-02")
+                else:
+                    self.assertIn("border_ingress_unresolved", warning_codes(result))
+                    self.assertFalse(result["egress_resolved"])
+                    self.assertNotIn("path", result)
+
+    def test_winning_host_route_must_match_local_arp_interface(self):
+        target = "10.1.2.10"
+        with Fabric() as f:
+            for port in ("vlan22", "swp8", "vlan20", "bond2"):
+                node = tables()["leaf-02"]
+                if port == "bond2":
+                    node["bonds"]["bond2"] = ["swp8"]
+                    node["arp"][0]["interface"] = "swp8"
+                node["routes"]["red"].append(dict(prefix=target + "/32", protocol="kernel", interface=port))
+                f.write("leaf-02", node)
+                matches = port in ("vlan20", "bond2")
+                self.assertEqual("path" in f.trace("10.1.1.10", target, "red"), matches)
+                hop = f.run("trace_path", target, "red", "leaf-02")["path"][-1]
+                self.assertEqual(bool(hop.get("is_destination")), matches)
 
     def test_unusable_neighbor_cannot_turn_a_connected_subnet_into_a_local_endpoint(self):
         for edit in (dict(state="FAILED"), dict(state="INCOMPLETE"), dict(interface="vlan43")):
@@ -297,6 +414,26 @@ class TracepathResolutionTests(unittest.TestCase):
                 self.assertEqual(f.run(fn, *args)["snapshot_id"], result["snapshot_id"])
             f.write("summary", dict(f.read("summary"), timestamp="2026-01-02T03:04:05"))
             self.assertNotEqual(f.run("search_cached_tables", "mac", mac)["snapshot_id"], result["snapshot_id"])
+
+    def test_matching_local_svi_is_ranked_before_the_mac_api_limit(self):
+        target = "10.1.2.10"
+        with Fabric() as f:
+            local = f.read("leaf-02")
+            mac = local["arp"][0]["mac"]
+            local["mac"] = [dict(mac=mac, vlan=20, interface="swp22")]
+            f.write("leaf-02", local)
+            other = f.read("leaf-01")
+            other["mac"] = [dict(mac=mac, vlan=50+i, interface="swp11") for i in range(501)]
+            other["arp"] = [dict(mac=mac, ip="10.1.2.11", interface="vlan50")]
+            f.write("leaf-01", other)
+            result = f.run("search_cached_tables", "mac", mac, target)
+            self.assertTrue(result["truncated"])
+            self.assertEqual(len(result["entries"]), 500)
+            self.assertEqual(result["entries"][0]["interface"], "swp22")
+            local["arp"][0]["state"] = "FAILED"
+            f.write("leaf-02", local)
+            self.assertEqual(f.run("search_cached_tables", "mac", mac, target)["entries"][0]["interface"],
+                             "swp11")
 
     def test_publication_mid_read_retries_the_entire_snapshot_including_the_summary(self):
         # A has a route only. B has ARP only. A mix could invent a good path.
@@ -735,6 +872,7 @@ class TracepathResolutionTests(unittest.TestCase):
             data["routes"]["green"] = data["routes"]["red"][:1]
             data["routes"]["red"] = data["routes"]["red"][1:]
             leaf.write_text(json.dumps(data))
+            fabric.route_via_borders()
             for border in borders:
                 router = fabric.read(border)
                 router["routes"]["green"] = [dict(ecmp("10.0.0.2"), prefix="10.1.2.0/24")]
@@ -746,6 +884,9 @@ class TracepathResolutionTests(unittest.TestCase):
             # One exit is now directly attached. The two paths cannot share
             # a layer without inventing a link.
             path.write_text(lldp_text(split + [("leaf-01", "swp9", "border-02", "swp9")]))
+            # A new physical link alone does not change the underlay route.
+            self.assertEqual(hop_devices(fabric.trace("10.1.1.10", "8.8.8.8", "red"))[4], borders)
+            fabric.set_exits("leaf-01", "border-02", "swp9")
             direct = fabric.trace("10.1.1.10", "8.8.8.8", "red")
             self.assertFalse(direct["egress_resolved"])
             self.assertIn("topology_path_incomplete", warning_codes(direct))
@@ -754,6 +895,7 @@ class TracepathResolutionTests(unittest.TestCase):
     def test_inter_vrf_ingress_requires_an_independent_forwarding_route(self):
         target = "10.1.2.10"
         with Fabric() as f:
+            f.route_via_borders()
             data = f.read("leaf-02")
             data["arp"][0]["vrf"] = "blue"
             data["routes"]["blue"] = [data["routes"]["red"].pop(0)]
@@ -785,10 +927,11 @@ class TracepathResolutionTests(unittest.TestCase):
         with Fabric() as f:
             target = "10.1.2.10"
             original = f.read("leaf-02")
+            f.route_via_borders()
             for border in ("border-01", "border-02"):
                 router = f.read(border)
-                for vrf in ("blue", "green"):
-                    router["routes"][vrf] = [dict(ecmp("10.0.0.2"), prefix="10.1.2.0/24")]
+                for vrf, vtep in (("blue", "10.0.0.2"), ("green", "10.0.0.3")):
+                    router["routes"][vrf] = [dict(ecmp(vtep), prefix="10.1.2.0/24")]
                 f.write(border, router)
             for name, vrf in (("leaf-02", "blue"), ("leaf-03", "green")):
                 data = f.read(name)
@@ -970,6 +1113,9 @@ class TracepathResolutionTests(unittest.TestCase):
 
     def test_spine_without_a_core_link_is_not_a_cross_pod_option(self):
         with Fabric() as fabric:
+            fabric.set_exits("spine-01", "leaf-02", "swp31")
+            fabric.set_exits("spine-02", "leaf-01", "swp31")
+            fabric.set_exits("spine-02", "leaf-02", "swp1")
             path = Path(fabric.env["WEB_ROOT"]) / "lldp_results.ini"
             path.write_text(lldp_text([
                 ("leaf-01", "swp51", "spine-01", "swp1"),
@@ -988,6 +1134,7 @@ class TracepathResolutionTests(unittest.TestCase):
         links = [link for link in LINKS if (link[0], link[2]) not in (
             ("leaf-01", "spine-02"), ("leaf-02", "spine-01"))]
         with Fabric() as fabric:
+            fabric.set_exits("spine-01", "leaf-02", "swp3", "swp31", "swp32")
             path = Path(fabric.env["WEB_ROOT"]) / "lldp_results.ini"
             for cores in (True, False):
                 path.write_text(lldp_text([link for link in links if cores or not link[2].startswith("sspine-")]))

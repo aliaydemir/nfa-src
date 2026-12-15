@@ -229,15 +229,23 @@
         const nodes = model.nodes;
         const showEndpoints = !opt || opt.showEndpoints !== false;
         const names = Array.from(nodes.keys()).filter((name) => showEndpoints || !nodes.get(name).endpoint).sort(natural);
+        const flat = new Set(names.map((name) => nodes.get(name).layer)).size <= 1 && names.length > 1;
+        const inferred = flat || !!model.inferLayers;
         const adj = new Map(names.map((name) => [name, []]));
+        // Keep unexpected cables visible, but do not let an LLDP conflict
+        // shorten another rail's distance to the core. Missing planned
+        // cables still establish the relative positions of the switches.
+        const planned = inferred && new Map(names.map((name) => [name, []]));
         model.edges.forEach((edge) => {
             if (!adj.has(edge.a) || !adj.has(edge.b)) return;
             adj.get(edge.a).push({ other: edge.b, n: edge.cables.length });
             adj.get(edge.b).push({ other: edge.a, n: edge.cables.length });
+            if (planned && edge.cables.some((c) => c.state !== 'unexpected')) {
+                planned.get(edge.a).push({ other: edge.b });
+                planned.get(edge.b).push({ other: edge.a });
+            }
         });
-        const flat = new Set(names.map((name) => nodes.get(name).layer)).size <= 1 && names.length > 1;
-        const inferred = flat || !!model.inferLayers;
-        const tiers = inferred ? inferTiers(names, adj, nodes) : new Map(names.map((name) => [name, nodes.get(name).layer]));
+        const tiers = inferred ? inferTiers(names, planned, nodes) : new Map(names.map((name) => [name, nodes.get(name).layer]));
         const cluster = layerClusters(tiers);
         const clusterOf = (name) => cluster.get(tiers.get(name));
         const isSwitch = (name) => !nodes.get(name).endpoint;

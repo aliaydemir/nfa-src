@@ -22,7 +22,7 @@ async function search(term, { routes = [], arp = [], locations = [], response = 
         beginRequest: () => 1, isCurrentRequest: () => true,
         apiFetchJson: async url => {
             const args = new URL(url, 'https://test.invalid').searchParams;
-            const metadata = response(args.get('action'), args.get('search'));
+            const metadata = response(args.get('action'), args.get('search'), args.get('related_ip'));
             if (args.get('action') === 'search-cached-routes') {
                 return { success: true, complete: true, ...metadata, vrf_routes: routes.length ? { red: routes } : {},
                     route_coverage: { red: { expected_device_count: routes.length } } };
@@ -52,6 +52,42 @@ test('one scan change retries the join, repeated changes never link an old IP to
         assert.equal(passes, 2);
         assert.equal(text.includes('swp42'), !repeated);
         assert.equal(text.includes('Fabric Scan changed'), repeated);
+    }
+});
+
+test('bond candidate joins obey the same retry limit and warning handling as the primary lookup', async () => {
+    for (const mode of ['once', 'always', 'truncated', 'failed']) {
+        let passes = 0;
+        const text = await search(ip, {
+            arp: [{ mac, ip, device: 'leaf1' }],
+            locations: [{ mac, device: 'leaf1', interface: 'bond4' }],
+            response(action, query) {
+                if (action === 'search-cached-mac' && query === ip) passes++;
+                if (query !== 'bond4') return { snapshot_id: passes };
+                const mismatch = mode === 'always' || (mode === 'once' && passes === 1);
+                return { snapshot_id: mismatch ? 9 : passes, success: mode !== 'failed',
+                    truncated: mode === 'truncated', total: 502, returned_total: 500,
+                    entries: ['leaf1', 'leaf2'].map(device => ({
+                        device, interface: 'bond4', bond_ports: [mismatch ? 'swpNew' : 'swp6'],
+                    })) };
+            },
+        });
+        assert.doesNotMatch(text, /swpNew/);
+        assert.equal(passes, ['once', 'always'].includes(mode) ? 2 : 1);
+        if (mode === 'once') assert.match(text, /swp6/);
+        if (mode === 'always') assert.match(text, /Fabric Scan changed/);
+        if (mode === 'truncated') assert.match(text, /bond4 .*500 of 502/);
+        if (mode === 'failed') assert.match(text, /Bond candidates could not be retrieved/);
+    }
+});
+
+test('failed and incomplete ARP observations are diagnostic only', async () => {
+    for (const state of ['FAILED', 'INCOMPLETE']) {
+        const arp = [{ mac, ip, state, device: 'leaf1', interface: 'vlan20' }];
+        const text = await search(ip, { arp, locations: [{ mac, device: 'leaf1', vlan: '20', interface: 'swp7' }] });
+        assert.match(text, new RegExp(state));
+        assert.doesNotMatch(text, /Cross Reference|swp7/);
+        assert.doesNotMatch(await search(mac, { arp }), /Cross Reference/);
     }
 });
 
@@ -99,7 +135,11 @@ test('MAC cross-reference preserves each port and VLAN, matching SVI first', asy
     const a = { device, mac, interface: 'swp3', vlan: '10' };
     const b = { device, mac, interface: 'swp4', vlan: '20' };
     for (const locations of [[a, b, a], [b, a]]) {
-        const text = await search(ip, { arp, locations });
+        let lookup;
+        const text = await search(ip, { arp, locations, response(action, query, related) {
+            if (query === mac) lookup = related;
+        } });
+        assert.equal(lookup, ip);
         assert.match(text, /MAC Table Matches 2 shown/);
         assert.match(text, /swp4 20 .*swp3 10/);
     }

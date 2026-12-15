@@ -2471,14 +2471,19 @@ try:
             return 'remote'
         # Old snapshots have the NOARP state but no extern_learn flag.
         remote_hint = arp.get('state') == 'NOARP'
-        connected = [r for r in data.get('routes', {}).get(vrf, []) if connected_route(r, arp['ip'])]
-        if connected:
-            for route in connected:
-                if iface and route.get('interface') and iface != route['interface']:
-                    continue
-                if not remote_hint or (iface and iface == route.get('interface')):
-                    return 'local'
-            return 'invalid'
+        # A more specific route (or equal prefix with a better metric)
+        # supersedes stale neighbors on an older connected interface.
+        route, length = find_best_route(arp['ip'], data.get('routes', {}), vrf)
+        if length > 0 and route_is_usable(route):
+            output = route.get('interface') or ''
+            members = (data.get('bonds') or {}).get(output) or []
+            if isinstance(members, str):
+                members = members.split()
+            matches = iface and (iface == output or iface in members)
+            if iface and output and not matches:
+                return 'invalid'
+            if connected_route(route, arp['ip']):
+                return 'local' if matches or not remote_hint else 'invalid'
         return 'remote' if remote_hint else 'unconfirmed'
 
     def find_device_prefer_leaf(ip, prefer_vrf=None, require_vrf=False,
@@ -2955,11 +2960,15 @@ try:
                         choices.clear()
                     else:
                         allowed = physical_exits(device, route)
-                        # At an intermediate hop LLDP may cover only one
-                        # side of the router. A mapped egress constrains the
-                        # branch, an unmapped transit exit is inconclusive.
-                        if allowed:
+                        # An unmapped physical exit cannot be substituted
+                        # with a different cable that happens to be up.
+                        if allowed is not None:
                             choices &= allowed
+                            if not allowed:
+                                data_quality['complete'] = False
+                                add_warning('transit_port_unresolved',
+                                            'No active LLDP neighbor matches the routed transit exit.',
+                                            device=device, vrf=vrf, target=target)
                 if choices:
                     neighbors[name] = choices
                 else:
@@ -3007,33 +3016,9 @@ try:
             path.append({"device": dest_ip, "role": "endpoint_dst", "indent": 0})
             return path
         
-        # ─── Helper functions ───
         # LLDP may still advertise a link after the FIB has removed it from
-        # ECMP. A logical overlay interface has no physical port constraint.
+        # ECMP. Never infer another exit from the rest of the topology.
         first_hops = physical_exits(source_leaf, source_route)
-        transit_ip, transit_vrf = dest_ip, src_vrf
-        if first_hops is None and dest_is_local and not has_inter_vrf and src_vrf != 'default':
-            # A tenant route over the L3 VNI is carried to the advertised
-            # VTEP by the default VRF. Use its actual underlay exit set.
-            via = {m.get('ip') or m.get('nexthop')
-                   for m in source_route.get('ecmp_nexthops') or [source_route]}
-            vteps = {ip for ip in via if ip and loopback_owners(ip)}
-            if vteps:
-                matching = sorted(vteps.intersection(all_data[dest_leaf].get('loopbacks') or []))
-                if not matching:
-                    add_warning('vtep_mismatch', 'The selected VTEP does not own the endpoint.')
-                    emit_trace_error('The destination does not match the routed VTEP.')
-                first_hops = set()
-                for ip in matching:
-                    underlay, _ = find_best_route(ip, src_data.get('routes', {}), 'default')
-                    if not route_is_usable(underlay):
-                        continue
-                    first_hops.update(physical_exits(source_leaf, underlay) or ())
-                if not first_hops:
-                    add_warning('vtep_route_unresolved', 'No active underlay exit reaches the VTEP.')
-                    emit_trace_error('The destination VTEP is unreachable or unresolved.')
-                if len(matching) == 1:
-                    transit_ip, transit_vrf = matching[0], 'default'
         if first_hops == set():
             add_warning('source_port_unresolved',
                         'No active LLDP neighbor matches the routed exit on the source.')
@@ -3088,24 +3073,89 @@ try:
                     "devices": borders, "vrf": vrf,
                     "role": "border", "indent": indent}
 
-        def border_layers(leaf, candidates, inbound=False):
-            """Combine active LLDP paths, keeping a real attachment for every exit."""
-            paths = {}
-            allowed = None if inbound else first_hops
-            for border in candidates:
-                if (base(border) in get_lldp_neighbors(leaf) and
-                        (allowed is None or base(border) in allowed)):
-                    paths[border] = []
+        def segment_routes(start, end, route, vrf):
+            """Keep the first-hop constraint paired with its own transit lookup."""
+            allowed = physical_exits(start, route)
+            if allowed is None:
+                # Overlay egress, including to a border or from an ingress
+                # border. Each VTEP has its own FIB path in the default VRF.
+                members = route.get('ecmp_nexthops') or [route]
+                vteps = set()
+                for member in members:
+                    ip = member.get('ip') or member.get('nexthop')
+                    interface = member.get('interface') or route.get('interface') or ''
+                    if ip and (interface.endswith('_l3') or interface.startswith(('vxlan', 'vni'))
+                               or (vrf != 'default' and loopback_owners(ip))):
+                        vteps.add(ip)
+                if vteps:
+                    matching = vteps.intersection(all_data[end].get('loopbacks') or [])
+                    for ip in sorted(vteps):
+                        owners = loopback_owners(ip)
+                        if owners and ip not in matching:
+                            if not matching:
+                                add_warning('vtep_mismatch', 'The selected VTEP does not own the endpoint.',
+                                            device=start, destination=end)
+                            continue
+                        underlay, _ = find_best_route(ip, all_data[start].get('routes', {}), 'default')
+                        exits = physical_exits(start, underlay) if route_is_usable(underlay) else None
+                        if not owners:
+                            data_quality['complete'] = False
+                            add_warning('vtep_owner_unknown', 'No scanned switch owns the routed VTEP.',
+                                        device=start, target=ip)
+                        if not exits:
+                            add_warning('vtep_route_unresolved', 'No active underlay exit reaches the VTEP.',
+                                        device=start, target=ip)
+                            continue
+                        if owners:
+                            yield exits, ip, 'default'
+                    return
+            yield allowed, dest_ip, vrf
+
+        def segment_paths(start, end, route, vrf, allow_partial=False):
+            """Return only branches allowed by the FIB in the forwarding direction."""
+            for allowed, target, table in segment_routes(start, end, route, vrf):
+                if (base(end) in get_lldp_neighbors(start)
+                        and base(end) not in bond_peers.get(base(start), set())
+                        and (allowed is None or base(end) in allowed)):
+                    yield []
                     continue
-                start, end = (border, leaf) if inbound else (leaf, border)
                 layers = find_on_path_layers(start, end, allowed)
-                layers = filter_transit(layers, start, end, dest_ip, dst_vrf if inbound else src_vrf)
                 if layers:
-                    paths[border] = layers
+                    layers = filter_transit(layers, start, end, target, table)
+                    if layers:
+                        yield layers
+                elif allow_partial:
+                    add_warning('topology_path_incomplete',
+                                'No active LLDP transit path was found for one or more routed segments.')
+                    yield []
+
+        def shortest_layers(paths):
             # The UI represents equal-depth parallel branches as one column
             # per hop. Padding a shorter branch would invent physical links.
             depth = min(map(len, paths.values()), default=0)
-            shown = sorted(b for b, layers in paths.items() if len(layers) == depth)
+            shown = [key for key, layers in paths.items() if len(layers) == depth]
+            merged = []
+            for i in range(depth):
+                group = [paths[key][i] for key in shown]
+                devices = sorted({name for layer in group for name in layer['devices']})
+                labels = {(layer['tier'], layer['label']) for layer in group}
+                tier, label = labels.pop() if len(labels) == 1 else (None, 'Transit')
+                merged.append({'devices': devices, 'tier': tier, 'label': label})
+            return shown, merged
+
+        def border_layers(leaf, candidates, inbound=False):
+            """Combine active LLDP paths, keeping a real attachment for every exit."""
+            paths = {}
+            for border in candidates:
+                start, end = (border, leaf) if inbound else (leaf, border)
+                vrf = dst_vrf if inbound else src_vrf
+                route, _ = find_best_route(dest_ip, all_data[start].get('routes', {}), vrf)
+                if not route_is_usable(route):
+                    continue
+                for index, layers in enumerate(segment_paths(start, end, route, vrf)):
+                    paths[border, index] = layers
+            keys, merged = shortest_layers(paths)
+            shown = sorted({border for border, _ in keys})
             if len(shown) != len(candidates):
                 trace_state['egress_resolved'] = False
                 add_warning(
@@ -3114,15 +3164,8 @@ try:
                     'have longer paths or lack a confirmed attachment.',
                     omitted_borders=sorted(set(candidates) - set(shown)),
                 )
-            merged = []
-            for i in range(depth):
-                group = [paths[b][i] for b in shown]
-                devices = sorted({name for layer in group for name in layer['devices']})
-                labels = {(layer['tier'], layer['label']) for layer in group}
-                tier, label = labels.pop() if len(labels) == 1 else (None, 'Transit')
-                merged.append({'devices': devices, 'tier': tier, 'label': label})
             return shown, merged
-        
+
         def egress_candidates(borders):
             # A source FIB can select just one of the inferred exits. A
             # missing LLDP attachment must not redirect us to its sibling.
@@ -3188,6 +3231,9 @@ try:
             # Source → fabric layers → Border
             if not source_is_border:
                 exits, s2b = border_layers(source_leaf, borders)
+                if not exits:
+                    emit_trace_error(f"No verified path to a border in VRF {src_vrf}.",
+                                     egress_resolved=False)
                 s2b_asc = s2b[: (len(s2b) + 1) // 2]
                 s2b_desc = s2b[(len(s2b) + 1) // 2:]
                 add_ascending(path, s2b_asc, src_vrf)
@@ -3206,8 +3252,12 @@ try:
             border_indent = ext_indent - 1
             if not destination_is_border:
                 entries, b2d = border_layers(dest_leaf, entries, inbound=True)
-                if entries:
-                    path.append(make_border_hop(entries, dst_vrf, border_indent))
+                if not entries:
+                    add_warning('border_ingress_unresolved',
+                                'No ingress border can forward toward the destination in the receiving VRF.')
+                    emit_trace_error(f"No verified ingress path to {dest_ip} in VRF {dst_vrf}.",
+                                     egress_resolved=False)
+                path.append(make_border_hop(entries, dst_vrf, border_indent))
                 for idx, layer in enumerate(b2d):
                     devices = sorted(set(map_to_fabric_name(d) for d in layer["devices"]))
                     layer_indent = max(2, border_indent - idx - 1)
@@ -3232,6 +3282,10 @@ try:
                 source_is_border = source_leaf in mapped_borders
                 if not source_is_border:
                     exits, s2b = border_layers(source_leaf, borders)
+                    if not exits and warning_codes.intersection({
+                            'vtep_route_unresolved', 'vtep_owner_unknown', 'transit_route_rejected'}):
+                        emit_trace_error('No transit branch can forward to the routed border.',
+                                         egress_resolved=False)
                     # Add ALL layers as ascending (one-way, no descent)
                     add_ascending(path, s2b, src_vrf)
                     border_indent = max(h.get('indent', 0) for h in path) + 1
@@ -3259,21 +3313,11 @@ try:
         
         else:
             # ── Same-VRF local: Source → layers → Dest ──
-            # An active direct cable needs no transit layer. Do not use
-            # peerlinks or override a physical egress on another neighbor.
-            direct = (base(dest_leaf) in get_lldp_neighbors(source_leaf)
-                      and base(dest_leaf) not in bond_peers.get(base(source_leaf), set())
-                      and (first_hops is None or base(dest_leaf) in first_hops))
-            layers = [] if direct else find_on_path_layers(source_leaf, dest_leaf, first_hops)
-            if layers:
-                layers = filter_transit(layers, source_leaf, dest_leaf, transit_ip, transit_vrf)
-                if not layers:
-                    emit_trace_error('No transit branch can forward to the destination.')
-            if not direct and not layers and source_leaf != dest_leaf:
-                add_warning(
-                    'topology_path_incomplete',
-                    'No active LLDP transit path was found for one or more routed segments.'
-                )
+            branches = dict(enumerate(segment_paths(source_leaf, dest_leaf, source_route,
+                                                    src_vrf, allow_partial=True)))
+            if not branches:
+                emit_trace_error('No transit branch can forward to the destination.')
+            _, layers = shortest_layers(branches)
             asc = layers[: (len(layers) + 1) // 2]
             desc = layers[(len(layers) + 1) // 2:]
             add_ascending(path, asc, src_vrf)
@@ -3532,20 +3576,16 @@ def is_destination_local(dest_ip, device_data, vrf):
     if peers and not usable:
         return False
     routes = device_data.get('routes', {})
-    vrf_routes = routes.get(vrf, [])
-    
-    for route in vrf_routes:
-        prefix = route.get('prefix', '')
-        protocol = route.get('protocol', '')
-        
-        if protocol in ['kernel', 'connected', 'local']:
-            if prefix and prefix_match(dest_ip, prefix) > 0 and route_is_usable(route):
-                if not peers or any(
-                        (arp.get('interface') == route.get('interface') and arp.get('interface'))
-                        or (arp.get('state') != 'NOARP'
-                            and not (arp.get('interface') and route.get('interface')))
-                        for arp in usable):
-                    return True
+    route, length = find_best_route(dest_ip, routes, vrf)
+    if length > 0 and route_is_usable(route) and route.get('protocol') in ('kernel', 'connected', 'local'):
+        output = route.get('interface') or ''
+        members = (device_data.get('bonds') or {}).get(output) or []
+        if isinstance(members, str):
+            members = members.split()
+        return not peers or any(
+            (arp.get('interface') and (arp['interface'] == output or arp['interface'] in members))
+            or (arp.get('state') != 'NOARP' and not (arp.get('interface') and output))
+            for arp in usable)
     
     # An ARP observation only proves reachability in its recorded VRF.
     # Legacy rows without a VRF are not proof for any requested tenant.
@@ -3681,8 +3721,9 @@ PYTHON
 search_cached_tables() {
     local table_type="$1"
     local search="$2"
-    
-    python3 - "$table_type" "$search" <<'PYTHON'
+    local related_ip="${3:-}"
+
+    python3 - "$table_type" "$search" "$related_ip" <<'PYTHON'
 import ipaddress
 import json
 import os
@@ -3694,6 +3735,8 @@ tables_dir = f"{nfa_dir}/monitor-results/fabric-tables"
 summary_file = os.path.join(tables_dir, "summary.json")
 table_type = sys.argv[1]
 search = sys.argv[2].lower()
+related_ip = sys.argv[3] if len(sys.argv) > 3 else ''
+exact_mac = table_type == 'mac' and re.fullmatch(r'(?:[\da-f]{2}:){5}[\da-f]{2}', search)
 
 # Detect if search is a full IP (4 octets) → use exact match on IP/ip fields
 try:
@@ -3718,6 +3761,7 @@ def matches_summary(data, device):
 
 def read_snapshot():
     entries = []
+    svi_locations = set()
     warnings = []
     candidate_file_count = 0
     processed_device_count = 0
@@ -3779,6 +3823,18 @@ def read_snapshot():
                 continue
 
             skipped_entries = 0
+            # Use this same scan's ARP observation before applying the
+            # global row limit. The browser cannot rank an omitted SVI.
+            if exact_mac and isinstance(data.get('arp'), list):
+                for arp in data['arp']:
+                    if (not isinstance(arp, dict) or str(arp.get('mac')).lower() != search
+                            or (related_ip and arp.get('ip') != related_ip)
+                            or arp.get('extern_learn') or arp.get('snapshot_status')
+                            or str(arp.get('state')).upper() in ('FAILED', 'INCOMPLETE')):
+                        continue
+                    svi = re.fullmatch(r'vlan(\d+)', str(arp.get('interface')), re.I)
+                    if svi:
+                        svi_locations.add((hostname, search, svi.group(1)))
             
             for cached_entry in table_data:
                 if not isinstance(cached_entry, dict):
@@ -3825,7 +3881,7 @@ def read_snapshot():
             warnings.append(f"{filename}: {exc}")
             failed_devices.add(hostname)
     return (entries, warnings, candidate_file_count, processed_device_count,
-            summary_devices, snapshot_hostnames, failed_devices, scan_time)
+            summary_devices, snapshot_hostnames, failed_devices, scan_time, svi_locations)
 
 try:
     if not os.path.exists(tables_dir):
@@ -3845,7 +3901,7 @@ try:
     else:
         raise RuntimeError("Fabric Scan changed during search. Retry after collection finishes.")
     (entries, warnings, candidate_file_count, processed_device_count,
-            summary_devices, snapshot_hostnames, failed_devices, scan_time) = snapshot
+            summary_devices, snapshot_hostnames, failed_devices, scan_time, svi_locations) = snapshot
 
     for hostname, device in summary_devices.items():
         status = device.get('status', 'unknown')
@@ -3890,6 +3946,7 @@ try:
         bool(entry.get('snapshot_status')),
         bool(entry.get('extern_learn')),
         entry.get('state') in ('NOARP', 'STALE', 'FAILED', 'INCOMPLETE'),
+        (entry['device'], str(entry.get('mac')).lower(), str(entry.get('vlan'))) not in svi_locations,
         str(entry.get('device') or ''),
     ))
     returned = entries[:limit]
@@ -3945,7 +4002,7 @@ case "$ACTION" in
         run_fabric_scan
         ;;
     "search-cached-mac")
-        search_cached_tables "mac" "$SEARCH"
+        search_cached_tables "mac" "$SEARCH" "$(get_query_param related_ip)"
         ;;
     "search-cached-arp")
         search_cached_tables "arp" "$SEARCH"

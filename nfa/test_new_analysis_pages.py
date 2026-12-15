@@ -641,6 +641,18 @@ class FabricCheckAnalyzerTests(unittest.TestCase):
             # Every device is still in the data: no missing-device banner.
             self.assertNotIn("Partial coverage", page)
 
+    def test_invalid_wiring_age_cannot_open_findings_or_compare_config(self):
+        for age in (-10801, 10801):
+            with tempfile.TemporaryDirectory() as tmp:
+                analyzer = self._run(tmp, self.SIDECAR, sidecar_age=age,
+                                     config_lines="nv set interface swp49 link mtu 1500\n")
+                summary = json.loads((Path(tmp) / "monitor-results/summary/fabric-check-summary.json").read_text())
+                self.assertTrue(analyzer.wiring_data_stale())
+                self.assertFalse(summary["wiring_current"])
+                self.assertEqual(summary["wiring_sample_at"], self.NOW - age)
+                self.assertEqual(summary["config_mtu_mismatches"], 0)
+                self.assertEqual(summary["open_checks"], [])
+
     def test_nvue_compacted_interface_lists_are_expanded(self):
         expand = fabric_check.expand_interface_spec
         self.assertEqual(expand("swp1-3,33-34"),

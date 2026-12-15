@@ -710,6 +710,48 @@ class VniVlanResolutionTests(unittest.TestCase):
         self.assertIn("vlan 210", report)
         self.assertIn("VNI &mdash;", report)
 
+    def test_full_ipv6_neighbor_does_not_supply_the_mac(self):
+        ip = "2001:db8:11:22:33:44:55:66"
+        mac = "02:00:00:00:00:01"
+        rows = ["VNI 1020 #ARP 1", f"{ip} local active {mac} 200/199"]
+        self.analyzer._parse_arp_dup("x", rows)
+        self.analyzer._parse_ip_mobility("x", rows)
+        for entries in (self.analyzer.ip_dups, self.analyzer.ip_mob):
+            self.assertEqual(entries["1020", ip]["macs"], {mac})
+
+    def test_future_log_does_not_hide_recent_utc_event(self):
+        from datetime import timedelta
+        now = self.analyzer.analysis_now
+        ip = "192.0.2.1"
+        mac = "02:00:00:00:00:01"
+        self.analyzer._parse_log([
+            (now + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            + f" ZEBRA: VNI 1020: MAC {mac} IP {ip} detected as duplicate, last VTEP 10.0.0.1"
+            for seconds in (86400, -60, 900)])
+        for entry in (self.analyzer.log_events["1020", ip],
+                      self.analyzer.log_events_mac["1020", mac]):
+            self.assertEqual(entry["count"], 1)
+            self.assertEqual(int(self.analyzer._recency(entry["latest"])), 60)
+
+    def test_reused_vlan_cannot_merge_arp_fdb_or_events_across_vnis(self):
+        a = self.analyzer
+        ip = "10.1.1.1"
+        mac = "02:00:00:00:00:01"
+        for host, vni in (("x", "1020"), ("y", "1021")):
+            a._parse_vni_map([f"{vni} L2 vxlan1 0 1 1 1 20"], host)
+        a._parse_arp_dup("x", ["VNI 1020 #ARP 1", f"{ip} local active {mac} 1/1"])
+        for host, addr in (("x", mac), ("y", "02:00:00:00:00:02")):
+            a._parse_neigh(host, f"{ip} dev vlan20 lladdr {addr} REACHABLE")
+            a._parse_fdb(host, f"{mac} dev swp1 vlan 20 master bridge")
+        a.log_events[("20", ip)] = {"count": 1, "latest": None, "macs": set(), "vteps": set()}
+        a._merge_arp_conflicts()
+        a._finalize()
+        rec = a.ip_dups["1020", ip]
+        self.assertEqual(rec["events"], 0)
+        self.assertEqual(rec["macs"], {mac})
+        self.assertEqual(rec["ports"], {"x:swp1"})
+        self.assertEqual(len(a.ip_dups), 1)
+
     def test_reverse_map_resolves_arp_only_finding_to_real_vni(self):
         self.analyzer._parse_vni_map([
             "200210     L2   vxlan48               1        1        "

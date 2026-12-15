@@ -127,8 +127,7 @@ def _is_subinterface(interface):
 
 def read_optical_diagnostics_file(filepath):
     """Read one optical file once and return ports plus collection failures."""
-    # An empty collection retires absent ports. A read failure cannot
-    # supply that evidence, so let persistent errors abort publication.
+    # A read failure cannot retire ports. Let persistent errors abort publication.
     content = read_input(filepath)
     return (
         _parse_optical_diagnostics_content(content),
@@ -261,6 +260,13 @@ def _classify_optical_file(filepath, hostname):
         analyzer.load_history_shard(hostname)
     )
     analyzer.pending_metrics = analyzer.pending_from_shard(shard, stale_current)
+    # A header alone (or only a management interface) can result from
+    # a successful but incomplete link listing. Never use that to forget
+    # the last readings or pending faults of a whole switch.
+    if (not file_failures and analyzer.optical_history and
+            not any(not _is_subinterface(p) and p.startswith("swp") for p in port_data)
+            and any(p.startswith(f"{hostname}:swp") for p in analyzer.optical_history)):
+        file_failures.append(("OPTICAL_LINK_INVENTORY", None))
     try:
         source_mtime = os.path.getmtime(filepath)
     except OSError:

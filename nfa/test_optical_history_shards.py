@@ -144,6 +144,15 @@ class OpticalShardWorkerTests(unittest.TestCase):
         worker = optical._parse_worker_analyzer
         self.assertIn("raw_data", worker.current_optical_stats["leaf1:swp1"])
 
+    def test_empty_inventory_cannot_retire_all_physical_ports(self):
+        self._classify("leaf1", LEAF1_FILE)
+        for body in ("", "--- Interface: eth0\n", "--- Interface: swp1.100\n"):
+            _, failures, error = self._classify("leaf1", "=== OPTICAL DIAGNOSTICS ===\n" + body)
+            self.assertIsNone(error)
+            self.assertIn(("OPTICAL_LINK_INVENTORY", None), failures)
+            payload = json.loads((self.root / "optical-history" / "leaf1.json").read_text())
+            self.assertIn("leaf1:swp1", payload["history"])
+
     def test_complete_collection_prunes_removed_port_history(self):
         seeder = OpticalAnalyzer(str(self.root), load_history=False)
         seeder.optical_history = {

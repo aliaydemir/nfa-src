@@ -1964,7 +1964,8 @@ def inplace_update_blocked():
         return 'The image of this container is from before updates from inside it. ' + INPLACE_HOST_UPDATE
     # A tree that is a volume as a whole is the volume's, not the image's; the
     # update program refuses it for the same reason (volume_under there).
-    for tree in (web_root, nfa_dir):
+    for tree in (web_root, nfa_dir, '/usr/local/bin', '/usr/local/libexec',
+                 '/etc/nginx/sites-available'):
         path = tree
         while path != INPLACE_ROOT and path != os.path.dirname(path):
             if inplace_update_is_mounted(path):

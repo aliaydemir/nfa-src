@@ -85,6 +85,33 @@ test('a filtered view keeps positions and remaps every edge to the correct visib
     assert.equal(trace(model, single, 'gpu-a', 'gpu-b').result.count, 1);
 });
 
+test('a conflicting shortcut on rail 1 cannot hide a valid path or a missing cable on rail 2', () => {
+    for (const missing of [false, true]) {
+        const nodes = [], links = [];
+        const core = 'ew-p1-core-1';
+        const link = (srcDevice, tgtDevice, is_missing = 'no', conflict = false) =>
+            links.push({ srcDevice, tgtDevice, is_missing, conflict });
+        nodes.push({ name: core, icon: 'switch' });
+        for (const id of [1, 2, 3]) {
+            const leaf = 'ew-p1-leaf-su' + id + '-r' + (id === 1 ? 1 : 2);
+            const spine = 'ew-p1-spine-' + id;
+            nodes.push({ name: leaf, icon: 'switch' }, { name: spine, icon: 'switch' },
+                { name: 'gpu-' + id, icon: 'server' });
+            link('gpu-' + id, leaf);
+            link(leaf, spine);
+            link(spine, core, missing && id === 2 ? 'yes' : 'no');
+            if (id === 1) link(leaf, core, 'fail', true);
+        }
+        const model = L.buildModel({ nodes, links, layerSource: 'builtin' });
+        const lay = V.layout(model);
+        assert.ok(lay.edges.some(e => e.state === 'unexpected'));
+        const view = T.view(lay, V.facets(model), 'planes', '2', true);
+        assert.ok(view.at.has(core));
+        assert.equal(view.edges.filter(e => e.state === 'missing').length, missing ? 1 : 0);
+        assert.equal(trace(model, view, 'gpu-2', 'gpu-3', { verified: true }).result?.count || 0, missing ? 0 : 1);
+    }
+});
+
 test('a rail retains its own upstream faults without crossing a shared core to an unrelated spine', () => {
     for (const shared of [false, true]) {
         const g = graph();

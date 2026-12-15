@@ -94,14 +94,22 @@ def parse_temperatures(content, *, cpu_cores=None):
                 if not math.isfinite(value) or value <= 0:
                     continue
                 peak = value if peak is None else max(peak, value)
-                if cores is not None and (core := match.groupdict().get("core")):
-                    cores[core] = max(value, cores.get(core, 0.0))
+                if cores is not None:
+                    # Preserve numeric core IDs used by existing alert states.
+                    # A different sensor is not evidence that the hot one cooled.
+                    sensor = match.groupdict().get("core") or match["sensor"].lower()
+                    if (sensor == "cpu-package-sensor" and SOURCE in content and
+                            re.findall(r"^" + re.escape(SOURCE) + r"(\S+)", content, re.M) != ["OK"]):
+                        # A partial output can still warn, but not clear an
+                        # existing fault for a sensor it failed to measure.
+                        continue
+                    cores[sensor] = max(value, cores.get(sensor, 0.0))
         return peak
 
     cpu = hottest((
-        r'(?:CPU ACPI temp|Core (?P<core>\d+)|Package id \d+):[ \t]*\+?(?P<value>\d+\.?\d*)[°C]',
-        r'^\s*HW_MGMT_CPU:[ \t]*\+?(?P<value>\d+\.?\d*)(?=\s|$)',
-        r'^\s*CPU-(?:Core-Sensor-(?P<core>\d+)|Package-Sensor)[ \t]+(?P<value>\d+\.?\d*)(?=\s|$)',
+        r'(?P<sensor>CPU ACPI temp|Core (?P<core>\d+)|Package id \d+):[ \t]*\+?(?P<value>\d+\.?\d*)[°C]',
+        r'^\s*(?P<sensor>HW_MGMT_CPU):[ \t]*\+?(?P<value>\d+\.?\d*)(?=\s|$)',
+        r'^\s*(?P<sensor>CPU-(?:Core-Sensor-(?P<core>\d+)|Package-Sensor))[ \t]+(?P<value>\d+\.?\d*)(?=\s|$)',
     ), cpu_cores)
     asic = hottest((
         r'ASIC[^:\n]*temp[^:\n]*:[ \t]*\+?(?P<value>\d+\.?\d*)[°C]',

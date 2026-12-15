@@ -345,6 +345,37 @@ class ManagementInventoryTests(ApiFixture):
         self.assertEqual((active, planned), (1, 0))
         self.assertIn('2001:db8::10', yaml.safe_load(rendered)['devices'])
 
+    def test_reactivation_restores_only_the_same_device_account(self):
+        for planned, changed, user in ((False, False, 'special'), (True, False, 'special'),
+                                       (True, True, 'special'), (False, False, 'on')):
+            with self.subTest(planned=planned, changed=changed, user=user):
+                original = binding('192.168.100.11', 'leaf1', dhcp=True,
+                                   serial='SN11', mac='02:00:00:00:00:11')
+                self.conf.write_text(self.render(self.primary()))
+                self.write_inventory([original])
+                self.devices.write_text('devices:\n  192.168.100.11: {hostname: leaf1, username: "' + user + '", role: leaf}\n')
+                pause = dict(original, mac='-') if planned else dict(original, commented=True)
+                self.assertTrue(self.save_bindings([pause], sync_devices=True)['success'])
+                self.assertEqual(yaml.safe_load(self.devices.read_text())['devices'], {})
+                self.assertTrue(self.save_bindings([pause], rebuild_devices=True)['success'])
+                active = dict(original, mac='02:00:00:00:00:12') if changed else original
+                self.assertTrue(self.save_bindings([active], sync_devices=True)['success'])
+                doc = yaml.safe_load(self.devices.read_text())
+                self.assertNotIn('inactive_ssh_users', doc)
+                row = doc['devices']['192.168.100.11']
+                if changed:
+                    self.assertEqual(row, 'leaf1 @leaf')
+                else:
+                    self.assertEqual(row['username'], user)
+
+    def test_ungrouped_is_a_valid_role_independent_of_an_absent_role(self):
+        rows = [binding(role='ungrouped'), binding('2001:db8::11', 'leaf2', role='')]
+        self.assertTrue(self.save_bindings(rows, rebuild_devices=True)['success'])
+        devices = yaml.safe_load(self.devices.read_text())['devices']
+        self.assertEqual(devices['2001:db8::10'], 'leaf-v6 @ungrouped')
+        self.assertEqual(devices['2001:db8::11'], 'leaf2')
+        self.assertTrue(self.save_bindings(rows, sync_devices=True)['success'])
+
     def test_explicitly_commented_ipv6_stays_planned_after_reload_and_export(self):
         self.write_inventory([binding(commented=True)])
         self.api['DISCOVERY_CACHE_FILE'] = str(self.web_root / 'no-discovery.json')
@@ -573,6 +604,7 @@ class DiscoveryTests(ApiFixture):
             'ZTP_STATE_FILE': '/ztp-state', 'FILE_DEPLOY_MAP': {'base': ('unused',)},
             'DISCOVERY_CACHE_FILE': str(self.web_root / 'discovery.json'),
             'read_nfa_conf_key': lambda key, default='': self.targets if key == 'DISCOVERY_RANGE' else 'true',
+            'read_nfa_conf_values': lambda: {'DISCOVERY_RANGE': self.targets},
             'load_canonical_inventory_bindings': lambda: self.bindings,
             'base_config_manifest': lambda files: (['base'], 'manifest'),
             'evaluate_device_identity': lambda *args: (True, ''),

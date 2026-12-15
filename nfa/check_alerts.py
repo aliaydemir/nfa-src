@@ -778,7 +778,7 @@ class NFAAlerts:
             _, warning, critical = metric_thresholds(thresholds, key)
             state = "CRITICAL" if value >= critical else "WARNING" if value >= warning else "OK"
             if key == "cpu_temp" and self._slack_enabled():
-                # A valid cooler sibling does not prove that the hot core
+                # A valid cooler sibling does not prove that the hot sensor
                 # was rechecked. Keep its ID until a positive reading returns.
                 open_state = self.get_alert_state(device, key)
                 prior = self.get_alert_state(device, "cpu_fault_cores")
@@ -1089,7 +1089,9 @@ class NFAAlerts:
             
         # Check BGP status
         processed_bgp_status = self.get_device_bgp_status(device)
-        if processed_bgp_status in {"stale", "unknown"}:
+        if processed_bgp_status == "retired":
+            self.record_state_without_delivery(device, "bgp_neighbors", "OK")
+        elif processed_bgp_status in {"stale", "unknown"}:
             print(
                 f"    ⚠️ Skipping BGP neighbor state for {device}: "
                 f"collection is {processed_bgp_status}"
@@ -2237,7 +2239,9 @@ class NFAAlerts:
                 if net_enabled:
                     if "bgp_neighbors_down" in enabled:
                         bgp_status = self.get_device_bgp_status(device)
-                        if bgp_status == "critical" and self.should_send_alert(
+                        if bgp_status == "retired":
+                            self.record_state_without_delivery(device, "bgp_neighbors", "OK")
+                        elif bgp_status == "critical" and self.should_send_alert(
                             device, "bgp_neighbors", "CRITICAL"
                         ):
                             self.send_stateful_notification(
@@ -3125,6 +3129,11 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         previous = previous_state.split(":", 4)
         old_counts = ":".join(previous[:4])
         old_batch = previous[4] if len(previous) == 5 else ""
+        if (batch and old_batch == batch and previous[0] == severity
+                and severity != "OK"):
+            # Coverage and window counts describe the report, not another
+            # incident. The previous ID is written only on successful delivery.
+            return True
         if severity == "OK" and previous_state == "UNKNOWN":
             return self.record_state_without_delivery(
                 "_fabric", "routes", state
@@ -3174,6 +3183,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         previous = self.get_alert_state("_fabric", "config_drift").split(":", 3)
         old_counts = ":".join(previous[:3])
         old_batch = previous[3] if len(previous) == 4 else ""
+        if batch and old_batch == batch and previous[0] == severity:
+            return True
         if old_batch == batch and self._only_counts_decreased(old_counts, counts):
             # A change left the 24 hour window; nothing new happened.
             return self.record_state_without_delivery(
@@ -3203,6 +3214,11 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         autoneg = int(stats.get("autoneg_mismatches") or 0)
         config = int(stats.get("config_mtu_mismatches") or 0)
         coverage = self._domain_collection_status(stats, "devices_covered")
+        if "wiring_current" in stats:
+            sampled = stats.get("wiring_sample_at")
+            if (stats["wiring_current"] is not True or type(sampled) not in (int, float)
+                    or not -300 <= time.time() - sampled <= 2 * 3600):
+                coverage = "stale"
         if (coverage not in {"current", "partial"}
                 or (coverage != "current" and not (mtu or speed or fec or autoneg or config))):
             print(f"    ⚠️ Preserving fabric-check alert state: collection is {coverage}")
@@ -3475,8 +3491,12 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                     critical_neighbors -= critical
                 if critical_neighbors > 0 or (down and "critical_neighbors" not in device_bgp):
                     return "critical"
+                if device_bgp.get("unresolved_neighbors"):
+                    return "unknown"
                 if warning_neighbors > 0 or down > 0:
                     return "warning"
+                if device_bgp.get("retired_down_neighbors"):
+                    return "retired"
                 # A zero count alone cannot prove that every peer is back.
                 if data_status == "current" and all_established:
                     return "established"

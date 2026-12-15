@@ -136,6 +136,24 @@ class InventoryMoveTests(ApiFixture):
             self.assertEqual(devices['10.0.0.2']['username'], 'admin1')
             self.assertEqual(devices['10.0.0.1'], 'leaf2 @leaf')
 
+    def test_independent_ipam_changes_survive_new_planned_and_renamed_rows(self):
+        for mode in ('planned', 'disabled', 'new', 'renamed', 'removed'):
+            with self.subTest(mode=mode):
+                self.original(1)
+                old = dict(self.binding(1, '10.0.0.1' if mode == 'renamed' else '10.0.0.5'),
+                           commented=mode == 'disabled')
+                if mode == 'planned':
+                    old['mac'] = '-'
+                self.write_inventory([] if mode == 'new' else [old])
+                proposed = dict(old, hostname='leaf3', renamed_from='leaf1') if mode == 'renamed' else old
+                before = self.devices_file.read_bytes()
+                reply = self.save_bindings([] if mode == 'removed' else [proposed], sync_devices=True,
+                                           remove_devices=['leaf1'] if mode == 'removed' else [])
+                self.assertFalse(reply['success'], reply)
+                self.assertIn('IPAM', reply['error'])
+                self.assertEqual(self.devices_file.read_bytes(), before)
+                self.assertFalse(self.calls['transactions'])
+
     def test_move_to_unrelated_monitored_host_is_rejected_without_writes(self):
         self.original(2)
         before = self.devices_file.read_bytes()

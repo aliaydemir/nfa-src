@@ -98,6 +98,10 @@ def _validate_hostname(hostname: Any, address: str) -> str:
     return hostname
 
 
+def _host_key(name: str) -> str:
+    return name.removesuffix(".").casefold()
+
+
 def _parse_devices(raw: bytes) -> List[Dict[str, Any]]:
     config = _load_yaml_mapping(raw, "devices.yaml")
     defaults = config.get("defaults", {})
@@ -143,7 +147,7 @@ def _parse_devices(raw: bytes) -> List[Dict[str, Any]]:
             )
 
         hostname = _validate_hostname(hostname, address)
-        identity = hostname.casefold()
+        identity = _host_key(hostname)
         if identity in seen:
             raise TrackingValidationError(
                 f"devices.yaml contains duplicate hostname {hostname!r}"
@@ -227,7 +231,7 @@ def _parse_tracking(raw: bytes) -> Dict[str, Any]:
             raise TrackingValidationError(
                 f"tracking.yaml contains invalid hostname {raw_hostname!r}"
             )
-        identity = hostname.casefold()
+        identity = _host_key(hostname)
         if identity in casefold_names:
             raise TrackingValidationError(
                 f"tracking.yaml contains duplicate hostname {hostname!r}"
@@ -279,12 +283,18 @@ def _revision(devices_raw: bytes, tracking_raw: bytes) -> str:
     return "sha256:" + digest.hexdigest()
 
 
+def _inventory_entries(devices, tracking_raw):
+    """Use the current spelling of uniquely matched names, retaining orphans."""
+    names = {_host_key(row["hostname"]): row["hostname"] for row in devices}
+    return {names.get(_host_key(host), host): entry
+            for host, entry in _parse_tracking(tracking_raw)["switches"].items()}
+
+
 def _build_payload(
     devices_raw: bytes, tracking_raw: bytes, *, success: bool = True
 ) -> Dict[str, Any]:
     devices = _parse_devices(devices_raw)
-    tracking = _parse_tracking(tracking_raw)
-    entries: Mapping[str, Mapping[str, str]] = tracking["switches"]
+    entries = _inventory_entries(devices, tracking_raw)
     inventory_names = {device["hostname"] for device in devices}
 
     counts = {"total": len(devices), DEFAULT_STATE: 0, "handed_over": 0}
@@ -597,7 +607,7 @@ def save_tracking(
             raise TrackingConflictError(current_revision)
 
         inventory = _parse_devices(devices_raw)
-        existing = _parse_tracking(tracking_raw)["switches"]
+        existing = _inventory_entries(inventory, tracking_raw)
         requested = _normalize_requested_switches(
             handed_over_switches,
             (device["hostname"] for device in inventory),

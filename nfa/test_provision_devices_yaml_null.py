@@ -345,7 +345,7 @@ _CONFIG_HELPER = _load_config_helper()
 # In dependency order.
 CONF_NAMES = (
     '_read_text_with_privileged_fallback', 'update_nfa_conf_values',
-    'read_nfa_conf_key',
+    'read_nfa_conf_values', 'read_nfa_conf_key',
 )
 
 
@@ -390,6 +390,15 @@ class NfaConfDuplicateHealTests(unittest.TestCase):
     def parse(self):
         """The canonical runtime parse every shell entrypoint evals."""
         return _CONFIG_HELPER.parse_config(self.conf)
+
+    def test_discovery_settings_require_the_same_snapshot_under_the_write_lock(self):
+        self.conf.write_text('AUTO_BASE_CONFIG=true\nSCAN_INTERVAL="0"\n')
+        settings, token = self.api['read_nfa_conf_values'](with_revision=True)
+        self.assertEqual(settings, self.parse())
+        self.conf.write_text('AUTO_BASE_CONFIG=false\n')
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            self.api['update_nfa_conf_values'](settings, expected_revision=token)
+        self.assertEqual(self.parse(), {'AUTO_BASE_CONFIG': 'false'})
 
     def test_save_heals_duplicates_and_the_runtime_parser_sees_the_value(self):
         self.conf.write_text(

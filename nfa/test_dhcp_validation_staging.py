@@ -54,6 +54,7 @@ PROVISION_SUDOERS = "/etc/sudoers.d/www-data-provision"
 LIVE_DHCP_DIR = "/etc/dhcp"
 
 FUNCTIONS = (
+    "_mask_dhcp_comments",
     "_stage_validation_file",
     "_discard_validation_file",
     "dhcp_validation_lock",
@@ -354,6 +355,11 @@ class DhcpValidationStagingTest(unittest.TestCase):
         with self.assertRaises(RuntimeError) as caught:
             self.validate(conf_text="subnet 192.168.100.0 netmask 255.255.255.0 {}\n")
         self.assertIn("does not include the managed hosts file", str(caught.exception))
+        self.assertEqual(self.leftovers(), [])
+
+    def test_commented_include_does_not_authorize_inventory_save(self):
+        with self.assertRaisesRegex(RuntimeError, 'does not include'):
+            self.validate(conf_text=self.live_conf().replace('include "', '# include "'))
         self.assertEqual(self.leftovers(), [])
 
     # ---------- the reported failure ----------

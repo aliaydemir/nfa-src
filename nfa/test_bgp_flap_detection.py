@@ -345,6 +345,28 @@ class BgpFlapDetectionTests(unittest.TestCase):
         self.assertEqual(["default|swp9"],
                          list(self.analyzer.flap_baselines["tor-a"]))
 
+    def test_missing_down_neighbor_is_not_a_recovery(self):
+        def poll(text, doc):
+            self.analyzer.cycle_events.clear()
+            self.analyzer.update_bgp_stats(
+                "leaf", text + "Total number of neighbors 1\n", bgp_json_data=doc)
+            return [e['kind'] for e in self.analyzer.cycle_events]
+
+        down = summary_json(state="Active")
+        other = ESTABLISHED_SUMMARY.replace("swp1", "swp2")
+        poll(DOWN_SUMMARY, down)
+        original = self.analyzer.current_bgp_stats["leaf"]["neighbors"][0]["down_since"]
+        self.assertEqual(poll(other, down), [])
+        self.assertEqual(poll(ESTABLISHED_SUMMARY, down), [])
+        self.assertEqual(poll(DOWN_SUMMARY, down), [])
+        self.assertEqual(self.analyzer.current_bgp_stats["leaf"]["neighbors"][0]["down_since"],
+                         original)
+        self.assertEqual(poll(ESTABLISHED_SUMMARY, summary_json()), ["bgp-neighbors-recovered"])
+        poll(DOWN_SUMMARY, down)
+        self.assertEqual(poll(other, summary_json(peer="swp2")), [])
+        self.assertEqual(poll(other, summary_json(peer="swp2")), ["bgp-neighbors-removed"])
+        self.assertFalse(self.analyzer.current_bgp_stats["leaf"]["unresolved_neighbors"])
+
     def test_inventory_confirmation_needs_two_matching_complete_polls(self):
         def poll(peer, json_peer, count=1):
             self.analyzer.update_bgp_stats(

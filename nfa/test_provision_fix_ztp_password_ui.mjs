@@ -379,7 +379,7 @@ test('Use for ZTP selects the exact image even when both candidates have the sam
 test('saving DHCP pools after changing Discover preserves saved and in-progress discovery settings', async () => {
     const h = harness('');
     const pool = {name:'main', subnet:'10.0.0.0', netmask:'255.255.255.0', gateway:'10.0.0.1'};
-    const stored = {success:true, pools:[pool], discovery_range:'10.0.0.10', auto_base_config:true, scan_interval:0};
+    const stored = {success:true, settings_revision:'first', pools:[pool], discovery_range:'10.0.0.10', auto_base_config:true, scan_interval:0};
     const calls = [];
     h.context.apiCall = async (action, body) => {
         calls.push({action, body});

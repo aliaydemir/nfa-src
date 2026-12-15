@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -273,6 +274,8 @@ class IntegrationGuardTests(unittest.TestCase):
         self.api = {}
         exec(compile(body, 'provision-api.sh', 'exec'), self.api)
         self.device = {'ip': '2001:db8::10', 'username': 'cumulus',
+                       'image_sha256': 'a' * 64, 'image_size': 128,
+                       'ztp_sha256': 'b' * 64, 'ztp_size': 32,
                        'expected_mac': 'aa:bb:cc:dd:ee:10'}
         self.calls = []
 
@@ -328,6 +331,49 @@ class IntegrationGuardTests(unittest.TestCase):
         self.assertFalse(result[2])
         self.assertEqual(run.call_count, 1)
         self.assertNotIn('NFA_UPGRADE_DISPATCHING', run.call_args.kwargs['input'])
+
+    def test_installer_checks_free_space_before_nv_save(self):
+        with mock.patch('subprocess.run', side_effect=self.command):
+            self.api['_start_upgrade_for_device'](
+                dict(self.device, ip='192.0.2.10'), 'http://server/image', 'http://server/hook', 'job123')
+        remote = self.calls[0][1]['input']
+        space = remote[remote.index('available_kib='):remote.index('sudo nv config save')]
+        for value, sufficient in [('100000000', True), ('1', False), ('', False), ('N/A', False)]:
+            process = subprocess.run(['/bin/bash', '-c', f'df() {{ echo "disk 100 1 {value} 5% /"; }}\n' + space],
+                                     capture_output=True, timeout=5)
+            self.assertEqual(process.returncode == 0, sufficient)
+
+    @unittest.skipUnless(shutil.which('sha256sum') and shutil.which('curl'), 'needs sha256sum and curl')
+    def test_installer_receives_only_verified_local_artifacts(self):
+        image, hook = b'approved image', b'approved hook'
+        self.device.update(image_sha256=hashlib.sha256(image).hexdigest(),
+                           image_size=len(image), ztp_sha256=hashlib.sha256(hook).hexdigest(),
+                           ztp_size=len(hook))
+        with mock.patch('subprocess.run', side_effect=self.command):
+            self.api['_start_upgrade_for_device'](
+                self.device, 'http://server/image', 'http://server/hook', 'job123')
+        # Exercise only the isolated download/check/install block. No switch,
+        # real installer, root command or reboot is involved.
+        block = self.calls[1][1]['input'].split("nohup bash -c '", 1)[1].split('  rc=$?', 1)[0]
+        self.assertIn('/usr/cumulus/bin/onie-install', block)
+        block = block.replace('/usr/cumulus/bin/onie-install', 'fake_install')
+        block = block.replace('/var/tmp/nfa-install.', './nfa-install.')
+        prefix = ('fake_install() { cmp "$3" expected && cmp "$5" expected-hook && touch called; }\n'
+                  'NFA_STARTUP_FILE=unused\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'expected').write_bytes(image)
+            (root / 'expected-hook').write_bytes(hook)
+            env = dict(os.environ, IMAGE_URL=(root / 'image').as_uri(),
+                       ZTP_URL=(root / 'hook').as_uri())
+            for bad in ('image', 'hook', ''):
+                (root / 'image').write_bytes(b'X' * len(image) if bad == 'image' else image)
+                (root / 'hook').write_bytes(b'X' * len(hook) if bad == 'hook' else hook)
+                process = subprocess.run(['/bin/bash', '-c', prefix + block], cwd=tmp,
+                                         capture_output=True, env=env, timeout=10)
+                self.assertEqual(process.returncode == 0, not bad, process.stderr)
+                self.assertEqual((root / 'called').exists(), not bad)
+                self.assertFalse(list(root.glob('nfa-install.*')))
 
     def test_ipv4_keeps_single_dispatch_and_original_save(self):
         with mock.patch('subprocess.run', side_effect=self.command):

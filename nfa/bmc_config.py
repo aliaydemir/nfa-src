@@ -42,6 +42,26 @@ class BMCConflictError(BMCConfigError):
         self.revision = revision
 
 
+def port_state(port):
+    if not isinstance(port, dict):
+        return "UNKNOWN"
+    if port.get("admin_up") is False or port.get("carrier") is False:
+        return "DOWN"
+    state = str(port.get("operstate", "UNKNOWN")).upper()
+    if state in {"DOWN", "LOWERLAYERDOWN", "NOTPRESENT"}:
+        return "DOWN"
+    if state == "UP" and port.get("admin_up") is not False:
+        return "UP"
+    return "UNKNOWN"
+
+
+def access_port(port):
+    """The same physical port eligibility applies to history, matching and moves."""
+    return (isinstance(port, dict) and port.get("is_physical") is not False
+            and port.get("is_uplink") is not True and port.get("is_bond_member") is not True
+            and port.get("kind", "") in ("", "sx_netdev"))
+
+
 def normalize_mac(value):
     """Accept common Ethernet address notations; reject non-unicast addresses."""
     if not isinstance(value, str):

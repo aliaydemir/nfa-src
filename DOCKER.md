@@ -1241,6 +1241,14 @@ What happens:
    `system-config`, `configs`, `hstr`, `generated_config_folder`,
    `provision-uploads`) are not touched, nor is anything outside those paths:
    `/etc`, SSH keys, sessions, the Ansible directory, NetAgent.
+   The updater checks the mount table again on startup. A volume covering
+   `/usr/local/bin`, `/usr/local/libexec`, `/etc/nginx/sites-available`
+   or a parent of these directories requires an update on the host. A
+   missing or unreadable mount table stops file replacement. A restart
+   after an interruption verifies both the release and its rollback copy
+   before continuing. If the rollback copy is incomplete, service startup
+   stays blocked until recovery succeeds or you recreate the container
+   from its image with the same data volumes.
 4. The start script of the release runs, as it would in a container of the
    new image. Once its web server answers (the request of the image's health
    check, asked every two seconds) the update is kept and the page shows the

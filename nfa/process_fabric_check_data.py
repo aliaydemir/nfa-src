@@ -339,6 +339,7 @@ class FabricCheckAnalyzer:
         try:
             with open(self.sidecar_path, encoding="utf-8") as handle:
                 sidecar = json.load(handle)
+                self.sidecar_age = self.now - int(os.fstat(handle.fileno()).st_mtime)
         except (OSError, ValueError):
             sidecar = None
         if not isinstance(sidecar, dict):
@@ -346,11 +347,6 @@ class FabricCheckAnalyzer:
         neighbors = sidecar.get("neighbors")
         ports_map = sidecar.get("ports")
         self.sidecar_created = sidecar.get("created")
-        try:
-            self.sidecar_age = max(
-                0, self.now - int(os.path.getmtime(self.sidecar_path)))
-        except OSError:
-            self.sidecar_age = None
         if not isinstance(neighbors, dict):
             neighbors = {}
         if not isinstance(ports_map, dict):
@@ -530,7 +526,8 @@ class FabricCheckAnalyzer:
         # `link mtu` line in the collected NVUE command export)
         # ------------------------------------------------------------------
         config_ports = {}
-        for device in sorted(self.devices_covered, key=str.casefold):
+        config_devices = () if self.wiring_data_stale() else self.devices_covered
+        for device in sorted(config_devices, key=str.casefold):
             config_path = os.path.join(self.configs_dir, "%s.txt" % device)
             try:
                 with open(config_path, encoding="utf-8",
@@ -610,7 +607,7 @@ class FabricCheckAnalyzer:
     # ------------------------------------------------------------------
     def wiring_data_stale(self):
         return (self.sidecar_state == "ok" and self.sidecar_age is not None
-                and self.sidecar_age > WIRING_DATA_MAX_AGE_SEC)
+                and not -300 <= self.sidecar_age <= WIRING_DATA_MAX_AGE_SEC)
 
     def collection_status(self):
         if self.sidecar_state != "ok":
@@ -709,7 +706,10 @@ class FabricCheckAnalyzer:
                 "%Y-%m-%d %H:%M:%S", time.localtime(self.configs_oldest))
 
         stale_banner = ""
-        if self.wiring_data_stale():
+        if self.wiring_data_stale() and self.sidecar_age < 0:
+            stale_banner = ("<div class='coverage-banner'>The wiring data has a future "
+                            "timestamp. Check the collector clock and run analysis again.</div>")
+        elif self.wiring_data_stale():
             stale_banner = (
                 "<div class='coverage-banner'>"
                 "The wiring data this page compares was collected at <b>%s</b> "
@@ -907,7 +907,10 @@ class FabricCheckAnalyzer:
             "domain": "fabric-check",
             "generated_at": generated_at,
             "collection_status": status,
-            "open_checks": sorted(self.unverified | {_finding_key(row) for row in self.findings}),
+            "wiring_sample_at": self.now - self.sidecar_age if self.sidecar_age is not None else None,
+            "wiring_current": self.sidecar_state == "ok" and not self.wiring_data_stale(),
+            "open_checks": sorted(self.unverified if self.wiring_data_stale() else
+                                  self.unverified | {_finding_key(row) for row in self.findings}),
             "unverified_checks": len(self.unverified),
             "checks_retired": self.scope_changed,
             **summary_counts,

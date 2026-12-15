@@ -720,6 +720,17 @@ def _parse_existing_devices(text):
         config = {}
     if not isinstance(config, dict):
         raise ValueError('devices.yaml must contain a mapping')
+    if 'devices' not in config:
+        # Older Provision releases placed literal address keys beside
+        # defaults and site metadata. Move only those rows, with comments.
+        from ruamel.yaml.comments import CommentedMap
+        migrated = CommentedMap()
+        for key in list(config):
+            if _is_ip(str(key).strip()):
+                migrated[key] = config.pop(key)
+                if key in config.ca.items:
+                    migrated.ca.items[key] = config.ca.items.pop(key)
+        config['devices'] = migrated
     records = config.get('devices')
     if records is None:
         records = {}

@@ -661,10 +661,12 @@ class ReadmeMatchesTheCodeTests(unittest.TestCase):
 
     def test_discovery_range_fallback(self):
         discover = section(README, '\n### Discover Tab\n', '\n### Post-Provision Automation\n')
-        refused = 'No discovery range configured. Set it in DHCP Server Configuration.'
+        refused = 'No discovery range configured. Enter a range of up to 1500 targets in Discover.'
         self.assertIn(f'raise ValueError("{refused}")', read('html/provision-api.sh'))
         self.assertIn(f'`{refused}`', discover)
         self.assertIn('that is not commented out', discover)
+        self.assertIn('`a.b.c.10-a.b.c.249`', discover)
+        self.assertIn('`192.0.2.192/27` selects `192.0.2.193-192.0.2.222`', discover)
 
 
 if __name__ == '__main__':

@@ -8,10 +8,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bmc_collection import merge_snapshots, observe, parse_fdb, parse_links
+from bmc_collection import merge_snapshots, observe, parse_fdb, parse_links, switch_uplinks
 from bmc_results import get_results
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,6 +38,23 @@ def raw(fdb=None, links=None, route_error=False):
 
 
 class BmcObservationTests(unittest.TestCase):
+    def test_incomplete_or_disputed_lldp_switch_cannot_be_a_direct_bmc(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "lldp.json"
+            for record in ("neighbors", "ambiguous_neighbors", "incomplete_neighbors"):
+                peers = {"device": "SPINE1.site", "port": "Unknown"}
+                if record == "ambiguous_neighbors":
+                    peers = [{"device": "other", "port": "p1"}, peers]
+                value = {"neighbors": {}}
+                value[record] = {"oob1": {"swp1": peers}}
+                path.write_text(json.dumps(value))
+                self.assertEqual(switch_uplinks(path, {"oob1.site", "spine1"}), {"oob1.site": {"swp1"}})
+            with patch.object(Path, "read_text", side_effect=OSError("read failed")):
+                self.assertIsNone(switch_uplinks(path, {"oob1", "spine1"}))
+            result = observe(raw(), {}, [ROW], uplinks_known=False)
+            self.assertTrue(result["uplink_error"])
+            self.assertFalse(result["last_seen"])
+
     def test_unrelated_route_failure_does_not_invalidate_bmc(self):
         result = observe(raw(route_error=True), {}, [ROW])
         self.assertEqual(result["fdb_status"], "ok")
@@ -111,8 +129,40 @@ class BmcObservationTests(unittest.TestCase):
         self.assertEqual(observe(raw(), {}, [ROW], uplinks={"swp1"})["last_seen"], {})
         self.assertEqual(observe(raw(fdb=f"{MAC} dev swp1 self permanent"), {}, [ROW])["last_seen"], {})
 
+    def test_virtual_bonded_and_down_ports_cannot_refresh_an_older_observation(self):
+        previous = observe(raw(), {}, [ROW], checked_at="2026-10-20T01:00:00+00:00")
+        for rows in ([dict(LINKS[0], linkinfo={"info_kind": "vxlan"})],
+                     [dict(LINKS[0], linkinfo={"info_slave_kind": "bond"})],
+                     [dict(LINKS[0], master="team1"),
+                      {"ifname": "team1", "flags": [], "linkinfo": {"info_kind": "bond"}}],
+                     [dict(LINKS[0], operstate="DOWN", flags=["UP", "NO-CARRIER"])]):
+            with self.subTest(rows=rows):
+                result = observe(raw(links=json.dumps(rows)), previous, [ROW])
+                self.assertEqual(result["last_seen"], previous["last_seen"])
+                self.assertTrue(result["macs"][0]["is_local"])
+
     def test_explicit_vlan_history_does_not_accept_other_vlan(self):
         self.assertEqual(observe(raw(), {}, [dict(ROW, vlan=20)])["last_seen"], {})
+
+    def test_unreadable_mappings_freeze_history_until_an_explicit_removal(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            raw_dir, staged, previous = [root / name for name in ("raw", "staged", "previous")]
+            for path in (raw_dir, staged, previous):
+                path.mkdir()
+            inventory = root / "inventory.tsv"
+            inventory.write_text("10.0.0.1\tcumulus\toob1\n")
+            config = root / "bmc.yaml"
+            old = observe(raw(), {}, [ROW], checked_at="2026-10-20T01:00:00+00:00")
+            (previous / "oob1.json").write_text(json.dumps({"bmc": old}))
+            (raw_dir / "oob1.txt").write_text(raw(fdb=""))
+            for value in (None, "mappings: [", "mappings: [{}]", "mappings: []"):
+                if value is not None:
+                    config.write_text(value)
+                merge_snapshots(inventory, raw_dir, staged, previous, config, root / "lldp.json")
+                bmc = json.loads((staged / "oob1.json").read_text())["bmc"]
+                self.assertEqual(bmc["last_seen"], {} if value == "mappings: []" else old["last_seen"])
+                self.assertEqual(bmc["fdb_status"], "ok")
 
     def test_merge_preserves_fabric_stale_status_and_fresh_bmc(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -197,6 +247,44 @@ class BmcFabricIntegrationTests(unittest.TestCase):
             self.assertEqual(summary["devices"][0]["status"], "unavailable")
             self.assertEqual(snapshot["_collection"]["status"], "unavailable")
             self.assertEqual(snapshot["bmc"]["fdb_status"], "ok")
+
+    def test_same_name_at_new_address_cannot_inherit_observations(self):
+        first, _ = self.scan()
+        self.assertTrue(first["bmc"]["last_seen"])
+        devices = self.root / "devices.yaml"
+        devices.write_text("devices:\n  10.0.0.9: oob1\n")
+        results = get_results(devices, self.root / "bmc.yaml", self.root / "monitor-results/fabric-tables")
+        self.assertEqual(results["rows"][0]["status"], "UNKNOWN")
+        self.assertIsNone(results["rows"][0]["last_seen"])
+        self.snapshot.write_text(raw(route_error=True, fdb=""))
+        changed, summary = self.scan()
+        self.assertEqual(summary["devices"][0]["status"], "unavailable")
+        self.assertEqual(changed["_collection"]["address"], "10.0.0.9")
+        self.assertFalse(changed.get("routes"))
+        self.assertFalse(changed["bmc"]["last_seen"])
+
+    def test_inventory_append_error_or_silent_loss_preserves_the_previous_generation(self):
+        (self.root / "devices.yaml").write_text("devices:\n  10.0.0.1: oob1\n  10.0.0.2: oob2\n")
+        _, summary = self.scan()
+        self.assertEqual(len(summary["devices"]), 2)
+        published = self.root / "monitor-results/fabric-tables"
+        previous = {p.name: p.read_bytes() for p in published.glob("*.json")}
+        hook = self.root / "printf.sh"
+        hook.write_text(r"""function printf() {
+    if [[ "$1" == '%s\t%s\t%s\n' && "$4" == oob2 ]]; then
+        echo "inventory fault" >&2
+        return "$FAULT_STATUS"
+    fi
+    builtin printf "$@"
+}
+""")
+        for status in ("1", "0"):
+            result = subprocess.run([shutil.which("bash"), str(ROOT / "nfa/fabric-scan.sh")],
+                                    env=dict(self.env, BASH_ENV=str(hook), FAULT_STATUS=status),
+                                    text=True, capture_output=True, timeout=25)
+            self.assertIn("inventory fault", result.stderr)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual({p.name: p.read_bytes() for p in published.glob("*.json")}, previous)
 
     def test_one_unreadable_file_never_replaces_the_last_complete_scan(self):
         first, summary = self.scan()

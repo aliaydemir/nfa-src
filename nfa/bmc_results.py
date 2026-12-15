@@ -11,9 +11,9 @@ import os
 from pathlib import Path
 
 try:
-    from .bmc_config import BMCValidationError, PORT_PATTERN, get_config, normalize_mac
+    from .bmc_config import BMCValidationError, PORT_PATTERN, access_port, get_config, normalize_mac, port_state
 except ImportError:
-    from bmc_config import BMCValidationError, PORT_PATTERN, get_config, normalize_mac
+    from bmc_config import BMCValidationError, PORT_PATTERN, access_port, get_config, normalize_mac, port_state
 
 
 STATUSES = ("MATCH", "MISMATCH", "WRONG_PORT", "NOT_SEEN", "PORT_DOWN", "UNKNOWN", "STALE", "DISABLED")
@@ -41,19 +41,6 @@ def _vlan(value):
     return value if type(value) is int and 1 <= value <= 4094 else False
 
 
-def _port_state(port):
-    if not isinstance(port, dict):
-        return "UNKNOWN"
-    if port.get("admin_up") is False or port.get("carrier") is False:
-        return "DOWN"
-    state = str(port.get("operstate", "UNKNOWN")).upper()
-    if state in {"DOWN", "LOWERLAYERDOWN", "NOTPRESENT"}:
-        return "DOWN"
-    if state == "UP" and port.get("admin_up") is not False:
-        return "UP"
-    return "UNKNOWN"
-
-
 def _load_observation(directory_fd, hostname, now, max_age):
     observation = {"available": False, "current": False, "stale": False,
                    "checked_at": None, "ports": {}, "entries": [], "history": {},
@@ -66,6 +53,9 @@ def _load_observation(directory_fd, hostname, now, max_age):
             return observation
         if payload.get("hostname", hostname).casefold() != hostname.casefold():
             return observation
+        collection = payload.get("_collection")
+        if isinstance(collection, dict):
+            observation["address"] = collection.get("address")
         data = payload.get("bmc")
         if not isinstance(data, dict) or data.get("schema_version") != 1:
             return observation
@@ -90,6 +80,10 @@ def _load_observation(directory_fd, hostname, now, max_age):
                 if vlan is not False and seen is not None and seen <= now + 120:
                     history[(port, mac)].append((vlan, seen, value))
         observation["history"] = history
+        if data.get("uplink_error"):
+            observation["current"] = False
+            observation["reason"] = "Could not verify switch uplinks from LLDP."
+            return observation
         raw_macs = data.get("macs")
         if not isinstance(raw_macs, list):
             observation["fdb_ok"] = False
@@ -115,12 +109,7 @@ def _load_observation(directory_fd, hostname, now, max_age):
                     or EXCLUDED_FLAGS.intersection(flag.lower() for flag in flags)
                     or entry.get("dst")):
                 continue
-            port_data = observation["ports"].get(port, {})
-            if not isinstance(port_data, dict):
-                continue
-            if port_data.get("is_uplink") is True or port_data.get("is_physical") is False:
-                continue
-            if port_data.get("kind") in {"bond", "bridge", "vxlan", "vlan", "vrf"}:
+            if not access_port(observation["ports"].get(port)):
                 continue
             vlan = _vlan(entry.get("vlan"))
             if vlan is False:
@@ -159,6 +148,7 @@ def get_results(devices_path, bmc_path, tables_dir, *, now=None, max_age_seconds
     now = datetime.now(timezone.utc).timestamp() if now is None else float(now)
     max_age = max(1, float(max_age_seconds))
     names = {switch["hostname"].casefold(): switch["hostname"] for switch in config["switches"]}
+    addresses = {switch["hostname"].casefold(): switch["address"] for switch in config["switches"]}
     enabled_ports = {(row["switch"].casefold(), row["port"])
                      for row in config["mappings"] if row["enabled"]}
     observations = {}
@@ -176,7 +166,12 @@ def get_results(devices_path, bmc_path, tables_dir, *, now=None, max_age_seconds
             # of an old generation can only make its unread files UNKNOWN.
             for switch in sorted({switch for switch, _port in enabled_ports}):
                 if switch in names:
-                    observations[switch] = _load_observation(directory_fd, names[switch], now, max_age)
+                    observation = _load_observation(directory_fd, names[switch], now, max_age)
+                    if observation.get("address") and observation["address"] != addresses[switch]:
+                        # The scan predates the address change. Do not expose
+                        # that switch's MACs as current evidence or history.
+                        continue
+                    observations[switch] = observation
         finally:
             os.close(directory_fd)
     for switch, observation in observations.items():
@@ -185,7 +180,7 @@ def get_results(devices_path, bmc_path, tables_dir, *, now=None, max_age_seconds
                 continue
             by_port[(switch, entry["port"])].append(entry)
             if (observation["current"] and observation["fdb_ok"] and observation["link_ok"]
-                    and _port_state(observation["ports"].get(entry["port"])) == "UP"):
+                    and port_state(observation["ports"].get(entry["port"])) == "UP"):
                 by_mac[entry["mac"]].append({"switch": names[switch], "port": entry["port"],
                                              "vlan": entry["vlan"]})
     rows = []
@@ -209,7 +204,7 @@ def get_results(devices_path, bmc_path, tables_dir, *, now=None, max_age_seconds
             row["warnings"].append("AMBIGUOUS")
         port_data = observation["ports"].get(mapping["port"]) if observation else None
         if observation and observation["current"] and observation["link_ok"]:
-            row["link_state"] = _port_state(port_data)
+            row["link_state"] = port_state(port_data)
         if not mapping["enabled"]:
             status, detail = "DISABLED", "This mapping is disabled."
         elif switch not in names:
@@ -222,8 +217,7 @@ def get_results(devices_path, bmc_path, tables_dir, *, now=None, max_age_seconds
             status, detail = "UNKNOWN", observation["reason"]
         elif isinstance(port_data, dict) and port_data.get("is_uplink") is True:
             status, detail = "UNKNOWN", "This port is a known switch uplink, not a direct BMC connection."
-        elif isinstance(port_data, dict) and (port_data.get("is_physical") is False or
-                port_data.get("kind") in {"bond", "bridge", "vxlan", "vlan", "vrf"}):
+        elif isinstance(port_data, dict) and not access_port(port_data):
             status, detail = "UNKNOWN", "The configured port is not a physical BMC access port."
         elif row["link_state"] == "DOWN":
             status, detail = "PORT_DOWN", "The latest port collection reports the link down."

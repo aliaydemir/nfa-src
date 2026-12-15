@@ -488,6 +488,21 @@ class ValidateP2PTests(unittest.TestCase):
 
 
 class DevicesYamlRoleTests(unittest.TestCase):
+    def test_ipam_migrates_flat_ip_rows_without_losing_ssh_settings(self):
+        import yaml
+        text = ('defaults: {username: cumulus}\nsite: north\n'
+                '192.0.2.1: {hostname: leaf-01, username: special} # retained\n'
+                '"2001:db8::1": {hostname: leaf-02, username: operator}\n')
+        ipam = {'fabric': [
+            dict(hostname='leaf-01', role='leaf', mgmt_ip='192.0.2.11'),
+            dict(hostname='leaf-02', role='leaf', mgmt_ip='2001:db8::11')]}
+        result = ai_generate.ipam_to_devices_yaml(ipam, text)['yaml']
+        loaded = yaml.safe_load(result)
+        self.assertEqual(set(loaded), {'devices', 'site', 'defaults'})
+        self.assertEqual(loaded['devices']['192.0.2.11']['username'], 'special')
+        self.assertEqual(loaded['devices']['2001:db8::11']['username'], 'operator')
+        self.assertIn('# retained', result)
+
     def _yaml(self, records):
         ipam = {"format": "ipam", "fabric": records, "subnets": [], "hosts": []}
         return ai_generate.ipam_to_devices_yaml(ipam)["yaml"]

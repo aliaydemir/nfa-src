@@ -88,7 +88,7 @@ NEIGH_WEAK_STATES = frozenset(("STALE", "FAILED", "INCOMPLETE", "NONE"))
 _NEIGH_TAIL_RE = re.compile(r'\blladdr\s+' + MAC_RE.pattern + r'\s+(.*)$')
 SEQ_RE = re.compile(r'(\d+)\s*/\s*(\d+)\s*$')
 LOG_RE = re.compile(
-    r'(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[.\d]*[+\-]\d{2}:?\d{2})'
+    r'(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+\-]\d{2}:?\d{2}))'
     r'.*?VNI\s+(?P<vni>\d+):\s+MAC\s+(?P<mac>[0-9a-fA-F:]+)\s+IP\s+(?P<ip>\S+)\s+'
     r'detected as duplicate.*?last VTEP\s+(?P<vtep>\S+)'
 )
@@ -215,6 +215,8 @@ def _export_note(note):
 
 def _parse_ts(s):
     """Parse an ISO8601 timestamp (with offset) into an aware datetime, or None."""
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
     try:
         return datetime.fromisoformat(s)
     except Exception:
@@ -235,6 +237,9 @@ class DuplicateAnalyzer:
         os.makedirs(self.dup_dir, exist_ok=True)
 
         self.vni_to_vlan = {}          # vni(str) -> vlan(str)
+        self.host_vnis = {}            # (switch, access VLAN) -> advertised VNIs
+        self._vlan_vnis = {}
+        self._vni_vlans = {}
         self.vlan_to_vni = {}          # vlan(str) -> vni(str), unambiguous entries only
         self.dup_config = {}           # host -> {'enabled': bool, 'max_moves': int, 'time': int}
         # EVPN-derived findings are keyed by VNI (the fabric-wide L2 domain);
@@ -331,7 +336,7 @@ class DuplicateAnalyzer:
             if "_dup.txt" in files:
                 text = self._read(files["_dup.txt"])
                 dup_texts[host] = text
-                self._parse_vni_map(self._split_sections(text).get("VNI MAP", []))
+                self._parse_vni_map(self._split_sections(text).get("VNI MAP", []), canonical(host))
         for host, files in hosts.items():
             ch = canonical(host)
             self.collection_meta.setdefault(ch, {
@@ -409,7 +414,7 @@ class DuplicateAnalyzer:
         self._parse_collection_meta(host, text)
         sec = self._split_sections(text)
         self.collection_meta[host]["arp_section_present"] = "ARP" in sec
-        self._parse_vni_map(sec.get("VNI MAP", []))
+        self._parse_vni_map(sec.get("VNI MAP", []), host)
         self._parse_config(host, sec.get("CONFIG", []))
         self._parse_self(host, sec.get("SELF", []))
         # Only the explicit, successful FRR duplicate command is authoritative
@@ -591,7 +596,7 @@ class DuplicateAnalyzer:
             ),
         }
 
-    def _parse_vni_map(self, lines):
+    def _parse_vni_map(self, lines, host=None):
         for line in lines:
             p = line.split()
             if len(p) >= 8 and p[0].isdigit() and p[1] in ("L2", "L3"):
@@ -600,7 +605,39 @@ class DuplicateAnalyzer:
                 # VLAN that the access switches report.  Older FRR prints no
                 # VLAN column at all (7 fields) -> nothing usable to store.
                 if p[7].isdigit() and p[7] != "0":
-                    self.vni_to_vlan[p[0]] = p[7]
+                    vni, vlan = p[0], p[7]
+                    if host is not None:
+                        self.host_vnis.setdefault((host, vlan), set()).add(vni)
+                    self._vlan_vnis.setdefault(vlan, set()).add(vni)
+                    vlans = self._vni_vlans.setdefault(vni, set())
+                    vlans.add(vlan)
+                    self.vni_to_vlan[vni] = min(vlans, key=int)
+
+    def _domain(self, vlan, vni):
+        # Preserve simple VLAN keys where the mapping is one-to-one. For
+        # reused VLANs (or different access VLANs in one VNI), index ARP,
+        # FDB and history by the overlay, never by a display label.
+        if (len(self._vlan_vnis.get(vlan, ())) > 1 or
+                len(self._vni_vlans.get(vni, ())) > 1 or
+                (vlan in self._vlan_vnis and vni not in self._vlan_vnis[vlan])):
+            return "vni:" + vni
+        return vlan
+
+    def _kernel_domain(self, host, vlan):
+        networks = self.host_vnis.get((host, vlan), self._vlan_vnis.get(vlan))
+        if not networks:
+            return vlan
+        if len(networks) != 1:
+            return None
+        return self._domain(vlan, next(iter(networks)))
+
+    def _record_domain(self, rec):
+        return self._domain(rec["vlan"], rec["vni"])
+
+    def _domain_vni(self, domain):
+        if domain.startswith("vni:"):
+            return domain[4:]
+        return self.vlan_to_vni.get(domain, domain)
 
     def _build_vlan_to_vni(self):
         """Reverse map for kernel-side evidence (FDB/ARP only know the VLAN).
@@ -659,10 +696,9 @@ class DuplicateAnalyzer:
             neighbor = parts[0]
             if not (IPV4_RE.fullmatch(neighbor) or ":" in neighbor):
                 continue
-            mac_m = MAC_RE.search(line)
-            if not mac_m:
+            mac = next((token.lower() for token in parts[1:] if MAC_RE.fullmatch(token)), None)
+            if not mac:
                 continue
-            mac = mac_m.group(0).lower()
             typ = "remote" if re.search(r'\bremote\b', line) else "local"
             ipv4s = [ip for ip in IPV4_RE.findall(line) if ip != neighbor]
             vtep = ipv4s[-1] if (typ == "remote" and ipv4s) else ""
@@ -749,6 +785,10 @@ class DuplicateAnalyzer:
             if not m:
                 continue
             ts = _parse_ts(m.group("ts"))
+            # Reject bad evidence before it displaces a valid older event
+            # in either the IP or MAC window.
+            if self._recency(ts) is None:
+                continue
             vni = m.group("vni")
             ip = m.group("ip")
             mac = m.group("mac").lower()
@@ -814,8 +854,8 @@ class DuplicateAnalyzer:
             if not (IPV4_RE.fullmatch(neighbor) or ":" in neighbor):
                 continue
             seq_m = SEQ_RE.search(line)
-            mac_m = MAC_RE.search(line)
-            if not seq_m or not mac_m:
+            mac = next((token.lower() for token in parts[1:] if MAC_RE.fullmatch(token)), None)
+            if not seq_m or not mac:
                 continue
             seq = max(int(seq_m.group(1)), int(seq_m.group(2)))
             if seq < SEQ_WARN:
@@ -823,7 +863,7 @@ class DuplicateAnalyzer:
             rec = self.ip_mob.setdefault((str(vni), neighbor),
                                          {"seq": 0, "macs": set(), "vteps": set(), "vni": str(vni)})
             rec["seq"] = max(rec["seq"], seq)
-            rec["macs"].add(mac_m.group(0).lower())
+            rec["macs"].add(mac)
             for ip in IPV4_RE.findall(line):
                 if ip != neighbor:
                     rec["vteps"].add(ip)
@@ -841,7 +881,9 @@ class DuplicateAnalyzer:
             if not dev_m or not vlan_m:
                 continue
             dev = dev_m.group(1)
-            vlan = vlan_m.group(1)
+            vlan = self._kernel_domain(host, vlan_m.group(1))
+            if vlan is None:
+                continue
             is_remote = ("extern_learn" in line) or dev.startswith("vxlan")
             if is_remote or not (dev.startswith(("swp", "bond"))):
                 continue
@@ -883,6 +925,9 @@ class DuplicateAnalyzer:
                     ap["per_vlan"][vlan] = ap["per_vlan"].get(vlan, 0) + 1
                 continue
             if vlan and mac_m:
+                vlan = self._kernel_domain(host, vlan)
+                if vlan is None:
+                    continue
                 mac = mac_m.group(1).lower()
                 self.arp_pairs.setdefault((vlan, ip), {}).setdefault(mac, set()).add(host)
                 states = self._neigh_states(line)
@@ -923,10 +968,10 @@ class DuplicateAnalyzer:
                 continue
             # Kernel ARP only knows the VLAN; translate to the VNI key so the
             # evidence lands on the EVPN record instead of a parallel row.
-            vni = self.vlan_to_vni.get(vlan, vlan)
+            vni = self._domain_vni(vlan)
             rec = self.ip_dups.get((vni, ip))
             if rec is None:
-                rec = self._blank_ip(vlan, vni, ip)
+                rec = self._blank_ip(self._vlan_of(vni), vni, ip)
                 self.ip_dups[(vni, ip)] = rec
             # Switches disagreeing about one address is what makes this a finding
             # worth listing, whatever state their entries are in. Whether each
@@ -950,9 +995,10 @@ class DuplicateAnalyzer:
         a binding the switch has stopped confirming, so it is kept as evidence
         (rec["stale_macs"]) instead of being counted as a claimant.
         """
-        for mac, hosts in self.arp_pairs.get((rec["vlan"], rec["ip"]), {}).items():
+        domain = self._record_domain(rec)
+        for mac, hosts in self.arp_pairs.get((domain, rec["ip"]), {}).items():
             rec["arp_hosts"].update(hosts)
-            if self._neigh_binding_is_current(rec["vlan"], rec["ip"], mac):
+            if self._neigh_binding_is_current(domain, rec["ip"], mac):
                 rec["macs"].add(mac)
             else:
                 rec["stale_macs"].add(mac)
@@ -991,7 +1037,8 @@ class DuplicateAnalyzer:
         try:
             if latest.tzinfo is None:
                 latest = latest.replace(tzinfo=timezone.utc)
-            return (self.analysis_now - latest).total_seconds()
+            age = (self.analysis_now - latest).total_seconds()
+            return max(0, age) if age >= -300 else None
         except Exception:
             return None
 
@@ -1612,7 +1659,7 @@ class DuplicateAnalyzer:
 
         for rec in self.ip_dups.values():
             ip = rec["ip"]
-            ev = self.log_events.get((rec["vni"], ip)) or self.log_events.get((rec["vlan"], ip))
+            ev = self.log_events.get((rec["vni"], ip))
             rec["events"] = ev["count"] if ev else 0
             rec["latest"] = ev["latest"] if ev else None
             if ev:
@@ -1626,13 +1673,13 @@ class DuplicateAnalyzer:
             # owner port from FDB local for any of its MACs (the ports the
             # device may be attached to, not the trunks it is seen through)
             for mac in self._evidence_macs(rec):
-                for h, port in self._fdb_located(rec["vlan"], mac).items():
+                for h, port in self._fdb_located(self._record_domain(rec), mac).items():
                     rec["local_hosts"].add(h)
                     rec["ports"].add("%s:%s" % (h, port))
             rec["severity"] = self._ip_sev(rec)
 
         for rec in self.mac_dups.values():
-            for h, (port, _role) in self._fdb_attachments(rec["vlan"], rec["mac"]).items():
+            for h, (port, _role) in self._fdb_attachments(self._record_domain(rec), rec["mac"]).items():
                 rec["local"].setdefault(h, port)
 
         # FDB-only MAC duplicates: same MAC LOCAL on >=2 switches via PHYSICAL (swp) ports.
@@ -1646,7 +1693,7 @@ class DuplicateAnalyzer:
         for (vlan, mac), hosts in self.fdb_local.items():
             if len(hosts) < 2:
                 continue
-            vni = self.vlan_to_vni.get(vlan, vlan)
+            vni = self._domain_vni(vlan)
             if (vni, mac) in self.mac_dups:
                 continue
             phys = {
@@ -1654,7 +1701,7 @@ class DuplicateAnalyzer:
                 if p.startswith("swp")
             }
             if len(phys) >= 2:
-                rec = self._blank_mac(vlan, vni, mac)
+                rec = self._blank_mac(self._vlan_of(vni), vni, mac)
                 rec["local"] = dict(phys)
                 self.mac_dups[(vni, mac)] = rec
 
@@ -1703,7 +1750,7 @@ class DuplicateAnalyzer:
         # flap) + recency to every duplicate, then (re)compute severity.
         for rec in self.ip_dups.values():
             ip = rec["ip"]
-            evm = self.log_events.get((rec["vni"], ip)) or self.log_events.get((rec["vlan"], ip))
+            evm = self.log_events.get((rec["vni"], ip))
             if evm:
                 # The zebra log carries the OTHER contender MAC(s) for this IP. Retain them so a
                 # mobility/arp-detected IP dup (which only knows the currently-winning MAC) still
@@ -1723,7 +1770,7 @@ class DuplicateAnalyzer:
             # Resolve owner ports from FDB for ALL macs now assembled. Mobility/log-detected IP dups
             # are added AFTER the early port pass, so without this they carry no port at all.
             for mac in self._evidence_macs(rec):
-                for h, port in self._fdb_located(rec["vlan"], mac).items():
+                for h, port in self._fdb_located(self._record_domain(rec), mac).items():
                     rec["local_hosts"].add(h)
                     rec["ports"].add("%s:%s" % (h, port))
             rec["severity"] = self._ip_sev(rec)
@@ -1744,7 +1791,7 @@ class DuplicateAnalyzer:
         # an active incident unless it reaches the configured moves/window.
         remove_macs = []
         for key, rec in self.mac_dups.items():
-            self._finalize_mac_semantics(rec["vlan"], rec["mac"], rec)
+            self._finalize_mac_semantics(self._record_domain(rec), rec["mac"], rec)
             if (rec["mobility_only"] and rec["seq"] < SEQ_STORM
                     and (rec["delta"] is None or rec["delta"] <= 0)):
                 remove_macs.append(key)
@@ -1757,7 +1804,7 @@ class DuplicateAnalyzer:
         # when this run only caught one side.
         now_ts = time.time()
         for rec in self.ip_dups.values():
-            key = "%s|%s" % (rec["vlan"], rec["ip"])
+            key = "%s|%s" % (self._record_domain(rec), rec["ip"])
             ports = {}
             # Sorted: when a switch holds two of the address's MACs on two
             # ports, the one remembered must not depend on set order.
@@ -1766,6 +1813,8 @@ class DuplicateAnalyzer:
                     h, pt = p.split(":", 1)
                     ports[h] = pt
             prev = self.prev_ip_state.get(key, {})
+            if prev.get("vni", rec["vni"]) != rec["vni"]:
+                prev = {}
             # Each remembered MAC carries its own last-seen stamp and expires on
             # its own. Re-saving the merged set under one stamp instead made the
             # entry immortal: every cycle rewrote the whole union and reset the
@@ -1783,7 +1832,7 @@ class DuplicateAnalyzer:
                     # A port remembered from a collection that could not tell
                     # it was a transit port is not an owner location.
                     if h not in ports and self._fdb_port_role(
-                            h, pt, rec["vlan"]) != "transit":
+                            h, pt, self._record_domain(rec)) != "transit":
                         ports[h] = pt
                         port_seen[h] = seen
                         rec["ports"].add("%s:%s" % (h, pt))
@@ -1794,6 +1843,7 @@ class DuplicateAnalyzer:
             for mac in set(rec["macs"]) | set(rec["stale_macs"]):
                 remembered[mac] = now_ts
             self.new_ip_state[key] = {
+                "vni": rec["vni"],
                 "ports": ports, "port_seen": port_seen, "macs": remembered, "ts": now_ts,
             }
             rec["severity"] = self._ip_sev(rec)
@@ -1805,7 +1855,7 @@ class DuplicateAnalyzer:
             if not self._is_confirmed_ip(irec):
                 continue
             for m in irec.get("authoritative_macs", set()):
-                dup_ip_macs.setdefault(irec["vlan"], set()).add(m)
+                dup_ip_macs.setdefault(irec["vni"], set()).add(m)
 
         def _endpoints(rec):
             hosts = set(rec["local"].keys())
@@ -1820,20 +1870,20 @@ class DuplicateAnalyzer:
             ep = _endpoints(rec)
             ep_by_mac[key] = ep
             if len(ep) >= 2 and (rec.get("sequence_active") or rec.get("confirmed_conflict")):
-                pair_key = (rec["vlan"], ep)
+                pair_key = (rec["vni"], ep)
                 pair_count[pair_key] = pair_count.get(pair_key, 0) + 1
 
         for key, rec in self.mac_dups.items():
-            has_dup_ip = rec["mac"] in dup_ip_macs.get(rec["vlan"], set())
+            has_dup_ip = rec["mac"] in dup_ip_macs.get(rec["vni"], set())
             ep = ep_by_mac[key]
             if has_dup_ip:
                 rec["participates_in_ip_conflict"] = True
                 rec["classification"] = "ip-conflict-participant"
             elif (not rec.get("confirmed_conflict") and not rec.get("dad_flagged")
                   and len(ep) >= 2
-                  and pair_count.get((rec["vlan"], ep), 0) >= LOOP_MIN_MACS):
+                  and pair_count.get((rec["vni"], ep), 0) >= LOOP_MIN_MACS):
                 rec["classification"] = "loop"
-                rec["loop_count"] = pair_count[(rec["vlan"], ep)]
+                rec["loop_count"] = pair_count[(rec["vni"], ep)]
 
         # Age-out: a quiesced (WARNING) duplicate whose EVPN sequence has not moved for a long time
         # AND has no recent log event is "stale" -- still real, just historical (e.g. storage VIPs
@@ -1969,7 +2019,7 @@ class DuplicateAnalyzer:
         responders = set(rec["macs"]) | self._stale_binding_macs(rec)
         endpoints = {
             mac for mac in responders
-            if self._fdb_places_endpoint(rec["vlan"], mac)
+            if self._fdb_places_endpoint(self._record_domain(rec), mac)
         }
         return endpoints, responders - endpoints
 
@@ -2311,8 +2361,8 @@ class DuplicateAnalyzer:
             # is on the owner's side: its VTEP is not the other end.
             ip_fdb_hosts = set(r["local_hosts"])
             for _m in sorted(self._evidence_macs(r)):
-                ip_ports.update(self._fdb_located(r["vlan"], _m))
-                ip_fdb_hosts.update(self.fdb_local.get((r["vlan"], _m), {}))
+                ip_ports.update(self._fdb_located(self._record_domain(r), _m))
+                ip_fdb_hosts.update(self.fdb_local.get((self._record_domain(r), _m), {}))
             vteps = self._vtep_cell(r["vteps"], ip_fdb_hosts, ip_ports)
             vlanvni = self._vlan_vni_cell(r)
             devs = set(r["local_hosts"]) | set(p.split(":")[0] for p in r["ports"])
@@ -2477,14 +2527,14 @@ class DuplicateAnalyzer:
                     h, pt = p.split(":", 1)
                     ports[h] = pt
             for m in irec.get("authoritative_macs", set()):
-                mac_ip_ports.setdefault((irec["vlan"], m), {}).update(ports)
+                mac_ip_ports.setdefault((self._record_domain(irec), m), {}).update(ports)
         mac_rows = sorted(self.mac_dups.values(),
                           key=lambda r: (sev_rank.get(r["severity"], 3), -(r["seq"])))
         mac_html = []
         for r in mac_rows:
             local = "<br>".join(self._port_label(h, p) for h, p in sorted(r["local"].items())) or "&mdash;"
-            cport = dict(self.fdb_local.get((r["vlan"], r["mac"]), {}))
-            cport.update(mac_ip_ports.get((r["vlan"], r["mac"]), {}))
+            cport = dict(self.fdb_local.get((self._record_domain(r), r["mac"]), {}))
+            cport.update(mac_ip_ports.get((self._record_domain(r), r["mac"]), {}))
             vteps = self._vtep_cell(r["vteps"], set(r["local"].keys()), cport)
             vlanvni = self._vlan_vni_cell(r)
             if r.get("classification") == "loop":

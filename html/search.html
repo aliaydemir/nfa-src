@@ -1509,11 +1509,14 @@
                 const isIpSearch = isFullIp;
                 // Check if search term looks like a MAC
                 const isMacSearch = /^[0-9a-f]{2}[:-]?[0-9a-f]{2}/i.test(searchTerm);
+                const failedNeighbor = entry => ['FAILED', 'INCOMPLETE'].includes(String(entry.state || '').toUpperCase());
+                const usableNeighbor = entry => !failedNeighbor(entry) && !entry.snapshot_status &&
+                    entry.mac && entry.mac !== '00:00:00:00:00:00';
                 
                 if (isIpSearch && !isSubnetSearch && arpData.success && arpData.entries) {
                     // Found IP in ARP, get the associated MAC
                     arpData.entries.forEach(e => {
-                        if (e.mac && e.mac !== '00:00:00:00:00:00') {
+                        if (usableNeighbor(e)) {
                             crossRefMacs.add(e.mac);
                             crossRefInfo.push({type: 'ip-to-mac', ip: e.ip, mac: e.mac, device: e.device});
                         }
@@ -1523,7 +1526,7 @@
                 if (isMacSearch && arpData.success && arpData.entries) {
                     // Found MAC in ARP, get the associated IP
                     arpData.entries.forEach(e => {
-                        if (e.ip) {
+                        if (e.ip && usableNeighbor(e)) {
                             crossRefIps.add(e.ip);
                             crossRefInfo.push({type: 'mac-to-ip', ip: e.ip, mac: e.mac, device: e.device});
                         }
@@ -1536,7 +1539,8 @@
                 if (crossRefMacs.size > 0) {
                     for (const mac of crossRefMacs) {
                         try {
-                            const data = await apiFetchJson('search-api.sh?action=search-cached-mac&search=' + encodeURIComponent(mac));
+                            const data = await apiFetchJson('search-api.sh?action=search-cached-mac&search=' +
+                                encodeURIComponent(mac) + '&related_ip=' + encodeURIComponent(searchTerm));
                             if (!isCurrentRequest('global', requestToken)) return;
                             if (changed(data)) return retrySearch();
                             const issues = collectDataWarnings(data);
@@ -1608,6 +1612,7 @@
                     const vlanKey = (entry, vlan) => JSON.stringify([entry.device, entry.mac, String(vlan)]);
                     const observed = new Set();
                     arpData.entries.forEach(entry => {
+                        if (!usableNeighbor(entry) || entry.extern_learn) return;
                         const svi = /^vlan(\d+)$/i.exec(entry.interface || '');
                         if (svi) observed.add(vlanKey(entry, svi[1]));
                     });
@@ -1628,10 +1633,17 @@
                 // Search for neutral same-bond candidates. Skip broad subnet
                 // searches to avoid unnecessary requests.
                 let sameBondCandidates = [];
+                const bondWarnings = [];
                 for (const bondName of (isSubnetSearch ? [] : bondInterfaces)) {
                     try {
                         const data = await apiFetchJson('search-api.sh?action=search-cached-mac&search=' + encodeURIComponent(bondName));
                         if (!isCurrentRequest('global', requestToken)) return;
+                        if (changed(data)) return retrySearch();
+                        const issues = collectDataWarnings(data);
+                        if (!data.success || !Array.isArray(data.entries)) {
+                            issues.push('Bond candidates could not be retrieved.');
+                        }
+                        bondWarnings.push(...issues.map(issue => bondName + ' • ' + issue));
                         if (data.success && Array.isArray(data.entries)) {
                             // Get devices that have this bond
                             const bondDevices = new Map();
@@ -1648,8 +1660,11 @@
                         }
                     } catch (e) {
                         if (e.isAuthError) throw e;
+                        if (!isCurrentRequest('global', requestToken)) return;
+                        bondWarnings.push(bondName + ' • Bond candidates could not be retrieved.');
                     }
                 }
+                html += renderDataWarnings({ warnings: bondWarnings });
                 
                 // Show the observation without asserting ESI peer status.
                 if (sameBondCandidates.length > 0) {
@@ -1761,6 +1776,7 @@
                         html += '<tr>';
                         html += '<td class="device">' + escapeHtml(entry.device || '-') +
                             (entry.extern_learn ? ' <small>(remote)</small>' : '') +
+                            (failedNeighbor(entry) ? ' <small>(' + escapeHtml(entry.state) + ')</small>' : '') +
                             (entry.snapshot_status ? ' <small>(' + escapeHtml(entry.snapshot_status) + ')</small>' : '') + '</td>';
                         html += '<td class="mac">' + escapeHtml(entry.mac) + '</td>';
                         html += '<td>' + escapeHtml(entry.interface || '-') + '</td>';

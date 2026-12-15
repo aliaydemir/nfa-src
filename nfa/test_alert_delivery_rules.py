@@ -95,9 +95,23 @@ class HardwareDeliveryTests(AlertSite):
         self.assertEqual(len(self.sent), 2)
         for key in ("cpu_temp", "asic_temp"):
             self.assertEqual(checker.get_alert_state(HOST, key), "CRITICAL")
-        self.sample(normal, bypass)
-        self.sample(normal, bypass)
+        # A positive ASIC reading resolves its own alert. A cool ACPI
+        # reading cannot establish that the package returned to normal.
+        checker = self.sample(normal, bypass)
+        self.assertEqual(checker.get_alert_state(HOST, "cpu_temp"), "CRITICAL")
+        self.sample(normal + "CPU-Package-Sensor 55.0 OK\n", bypass)
+        self.sample(normal + "CPU-Package-Sensor 55.0 OK\n", bypass)
         self.assertEqual([s for s, *_ in self.sent[2:]], ["RECOVERED", "RECOVERED"])
+
+    def test_hot_package_must_be_observed_again(self):
+        cold = "Core 0: +50°C\nPackage id 1: +50°C\n"
+        self.sample(cold + "Package id 0: +90°C\n")
+        self.age_delivery(HOST, "cpu_temp", 3600)
+        for missing in ("", "Package id 0: +0°C\n"):
+            checker = self.sample(cold + missing)
+            self.assertEqual(checker.get_alert_state(HOST, "cpu_temp"), "CRITICAL")
+        self.sample(cold + "Package id 0: +55°C\n")
+        self.assertEqual([s for s, *_ in self.sent], ["CRITICAL", "RECOVERED"])
 
     def test_bypass_waits_for_normal_and_rearms_after_a_downgrade(self):
         critical = "CPU ACPI temp: +90°C\nAmbient ASIC Temp: +110°C\n"

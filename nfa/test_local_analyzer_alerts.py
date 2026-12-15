@@ -59,6 +59,22 @@ class LocalAnalyzerAlertTests(unittest.TestCase):
             result = method()
         return result, sent, recorded
 
+    def test_unrelated_coverage_change_does_not_repeat_delivered_event(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checker = _checker(tmp)
+            for domain, method, state, sample in (
+                    ("routes", checker.check_routes_alerts, "CRITICAL:1:0:0",
+                     {"route_drops_24h": 1, "devices_stale": 1}),
+                    ("config-drift", checker.check_config_drift_alerts, "WARNING:1:0",
+                     {"changed_24h": 1, "devices_missing": 1})):
+                _write_summary(tmp, domain + "-summary.json",
+                               dict(sample, latest_event_id="batch"))
+                ok, sent, _ = self._run(checker, method, state=state + ":batch")
+                self.assertTrue(ok)
+                self.assertFalse(sent)
+                ok, sent, _ = self._run(checker, method, state=state + ":older")
+                self.assertTrue(sent)
+
     def test_route_drops_alert_critical(self):
         with tempfile.TemporaryDirectory() as tmp:
             _write_summary(tmp, "routes-summary.json", {

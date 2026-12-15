@@ -157,14 +157,9 @@ def write_atomic(path, text, mode):
 
 def sync_directory(path):
     """Make a rename or a removal in this directory last through a power loss."""
-    try:
-        descriptor = os.open(path, os.O_RDONLY)
-    except OSError:
-        return
+    descriptor = os.open(path, os.O_RDONLY)
     try:
         os.fsync(descriptor)
-    except OSError:
-        pass
     finally:
         os.close(descriptor)
 
@@ -173,11 +168,19 @@ def mount_points():
     """Where something is mounted in this container."""
     points = set()
     source = os.environ.get('NFA_INPLACE_MOUNTINFO', '/proc/self/mountinfo')
-    for line in read_text(source).splitlines():
+    try:
+        with open(source, encoding='utf-8') as handle:
+            lines = handle.read().splitlines()
+    except (OSError, UnicodeError) as error:
+        raise Refused(f'Could not verify container mounts: {error}') from error
+    for line in lines:
         fields = line.split(' ')
-        if len(fields) > 4:
-            point = re.sub(r'\\([0-7]{3})', lambda match: chr(int(match.group(1), 8)), fields[4])
-            points.add(os.path.normpath(point))
+        if len(fields) < 6 or not fields[4].startswith('/'):
+            raise Refused('Invalid container mount table.')
+        point = re.sub(r'\\([0-7]{3})', lambda match: chr(int(match.group(1), 8)), fields[4])
+        points.add(os.path.normpath(point))
+    if not points:
+        raise Refused('Empty container mount table.')
     return points
 
 
@@ -194,7 +197,7 @@ class Deployment:
     def __init__(self, root='/', state_dir=STATE_DIR, mounts=None):
         self.root = os.path.realpath(root)
         self.state_dir = state_dir
-        self.mounts = mount_points() if mounts is None else mounts
+        self._mounts = mounts
         self.pending = os.path.join(state_dir, 'pending', 'root')
         self.pending_complete = os.path.join(state_dir, 'pending', 'complete')
         self.previous = os.path.join(state_dir, 'previous')
@@ -203,6 +206,13 @@ class Deployment:
 
     def live(self, relative):
         return os.path.join(self.root, relative)
+
+    @property
+    def mounts(self):
+        # On rollback, record the protected state before any fallible read.
+        if self._mounts is None:
+            self._mounts = mount_points()
+        return self._mounts
 
     # ── state ──
     def state(self):
@@ -350,6 +360,19 @@ def volume_under(deployment, relative):
             return '/' + os.path.relpath(path, deployment.root)
         path = os.path.dirname(path)
     return ''
+
+
+def replacement_dirs():
+    return TREES + FILE_DIRS + tuple(os.path.dirname(f) for f in FILES if '/' in f)
+
+
+def check_layout(deployment):
+    for directory in replacement_dirs():
+        volume = volume_under(deployment, directory)
+        if volume:
+            raise Refused(f'/{directory} is on a volume of its own, mounted on {volume}')
+    if not is_mounted(deployment.live(CONFIG_DIR), deployment.mounts):
+        raise Refused('The settings volume is no longer mounted.')
 
 
 def copy_owner_and_mode(source_stat, target, link=False):
@@ -520,6 +543,7 @@ def keep_previous(deployment):
 
 def put_in_place(deployment, stage, remove_files=()):
     """Make the container's files those of a stage (a release or what it replaced)."""
+    check_layout(deployment)
     files = staged_files(deployment, stage)
     for tree in TREES:
         source = os.path.join(stage, tree)
@@ -597,7 +621,7 @@ def forget_stages(deployment):
         try:
             os.unlink(marker)
         except FileNotFoundError:
-            pass
+            continue
         sync_directory(os.path.dirname(marker))
     for path in (os.path.join(deployment.state_dir, 'pending'), deployment.previous):
         if os.path.lexists(path):
@@ -640,6 +664,9 @@ def check_release(deployment, source):
         raise Refused(f'NFA {release} is older than NFA {running}, which is running. To go '
                       'back to the NFA of the image, create the container again on the host.')
     earlier = deployment.state()
+    if earlier.get('failure_log_pending'):
+        raise Refused('The previous rollback still awaits confirmation in the job log. '
+                      'Wait for startup to finish before preparing another release.')
     if earlier.get('state') in BETWEEN:
         raise Refused(f"NFA {earlier.get('to', '?')} is being put in place. Start the container "
                       'again on the host and wait for it to come up.')
@@ -653,7 +680,7 @@ def check_release(deployment, source):
         raise Refused(f"NFA {earlier.get('from', '?')} could not be put back after an update that "
                       'failed; its files are kept for the next start. Start the container again '
                       'on the host, or create it again to return to the NFA of its image.')
-    for tree in TREES:
+    for tree in replacement_dirs():
         volume = volume_under(deployment, tree)
         if volume:
             raise Refused(f'/{tree} of this container is on a volume of its own (mounted on '
@@ -757,25 +784,12 @@ def give_up(deployment, state, reason, changed):
             settled = False
             why = reason
             reason += f' Putting NFA {state.get("from", "?")} back failed as well ({error})'
-            try:
-                os.stat(deployment.previous_complete)
-            except FileNotFoundError:
-                retry_restore = False
-            except OSError:
-                # A failed lookup is not evidence the backup is gone.
-                retry_restore = True
-            else:
-                retry_restore = True
-            if retry_restore:
-                # The copy is all that is left of the old files. It stays, and
-                # the starts after this one try again (boot): what stopped
-                # this one, a full disk for one, may be over by then.
-                phase = 'restoring'
-                state = dict(state, why=why)
-                reason += ('. It is tried again when the container is started again; creating '
-                           'the container again on the host returns it to the NFA of its image.')
-            else:
-                reason += ': create the container again on the host to return to the NFA of its image.'
+            # Missing markers do not prove that the live files are safe to
+            # start. Protect any remaining backup from the started callback.
+            phase = 'restoring'
+            state = dict(state, why=why)
+            reason += ('. It is tried again when the container is started again; creating '
+                       'the container again on the host returns it to the NFA of its image.')
     state = dict(state, state=phase, at=int(time.time()), reason=reason)
     deployment.log_rollback(state, f'--- {reason} ---')
     if settled:
@@ -795,15 +809,12 @@ def boot(deployment):
             verify_stage(deployment.pending)
             # Asked again here: the release may have been prepared by the
             # program of an image that did not ask.
-            for tree in TREES:
-                volume = volume_under(deployment, tree)
-                if volume and not changed:
-                    raise OSError(f'/{tree} is on a volume of its own, mounted on {volume}')
+            check_layout(deployment)
             # Once files have been replaced, what is in place is no longer
             # what was there before: only a copy made earlier can stand for it.
             if not changed:
                 keep_previous(deployment)
-                checked_backup(deployment)
+            checked_backup(deployment)
             deployment.write_state(dict(state, state='applying'))
             changed = True
             put_in_place(deployment, deployment.pending, remove_files=RETIRED)
@@ -849,6 +860,9 @@ def boot(deployment):
 def started(deployment):
     state = deployment.state()
     running = read_version(deployment.live(RUNNING_VERSION))
+    if state.get('state') in ('applying', 'restoring') and running != state.get('from'):
+        # A late callback can record the prior version, never the incomplete one.
+        return 0
     if state.get('state') == 'started':
         if not running or running != state.get('to') or not os.path.isfile(deployment.pending_complete):
             raise Refused('The running release does not match the prepared update. '
@@ -865,10 +879,15 @@ def started(deployment):
     # the data volume identifies the version that has actually used it.
     record = deployment.live(DATA_VERSION)
     recorded = read_version(record)
-    if running and (not recorded or version_key(running) > version_key(recorded)):
+    if running:
         try:
-            require_directory(os.path.dirname(record))
-            write_atomic(record, running + '\n', 0o644)
+            if not recorded or version_key(running) > version_key(recorded):
+                require_directory(os.path.dirname(record))
+                write_atomic(record, running + '\n', 0o644)
+            elif state.get('state') == 'active' and stages_left(deployment):
+                # The rename can be visible after directory fsync failed.
+                # Retry the durability barrier before completing the job.
+                sync_directory(os.path.dirname(record))
         except OSError as error:
             reason = f'Could not record NFA {running} beside its data: {error}'
             deployment.write_status(dict(state, reason=reason, state='unconfirmed'))

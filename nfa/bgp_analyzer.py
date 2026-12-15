@@ -833,7 +833,7 @@ class BGPAnalyzer:
                     else max(target[field], other[field])
                 )
 
-    def parse_bgp_summary_json(self, json_text):
+    def parse_bgp_summary_json(self, json_text, *, family_states=None):
         """Parse ``show bgp vrf all summary json`` into per-session records.
 
         Returns {"<vrf>|<neighbor>": record} or None when the document is
@@ -853,16 +853,16 @@ class BGPAnalyzer:
                 continue
             if isinstance(block.get("peers"), dict):
                 # Single-VRF form: the top-level keys are address families.
-                af_blocks = [(str(block.get("vrfName") or "default"), block)]
+                af_blocks = [(str(block.get("vrfName") or "default"), top_key, block)]
             else:
                 # "vrf all" form: VRF name -> address-family blocks.
                 af_blocks = [
-                    (str(af_block.get("vrfName") or top_key), af_block)
-                    for af_block in block.values()
+                    (str(af_block.get("vrfName") or top_key), af, af_block)
+                    for af, af_block in block.items()
                     if isinstance(af_block, dict)
                     and isinstance(af_block.get("peers"), dict)
                 ]
-            for vrf, af_block in af_blocks:
+            for vrf, af, af_block in af_blocks:
                 peers = af_block["peers"]
                 declared = af_block.get("totalPeers")
                 if declared is not None and (
@@ -876,6 +876,8 @@ class BGPAnalyzer:
                         return None
                     record = self._flap_peer_record(peer)
                     key = self.flap_peer_key(vrf, str(peer_name))
+                    if family_states is not None:
+                        family_states[(key, af.lower())] = record["state"]
                     existing = peers_by_key.get(key)
                     if existing is None:
                         peers_by_key[key] = record
@@ -986,7 +988,7 @@ class BGPAnalyzer:
         return len(pending)
 
     def update_bgp_flap_stats(self, hostname, bgp_json_data, now=None, reset_reasons=None,
-                              comparisons=None, text_sessions=None):
+                              comparisons=None, text_sessions=None, family_states=None):
         """Detect session flaps for one CURRENT host from the JSON summary.
 
         Counter path: delta of monotonic connectionsDropped against the
@@ -1000,8 +1002,10 @@ class BGPAnalyzer:
         """
         if not bgp_json_data:
             return 0
-        peers = self.parse_bgp_summary_json(bgp_json_data)
+        peers = self.parse_bgp_summary_json(bgp_json_data, family_states=family_states)
         if peers is None:
+            if family_states is not None:
+                family_states.clear()
             return 0
         if comparisons is not None and text_sessions == peers.keys():
             comparisons["inventory"] = text_sessions
@@ -1287,11 +1291,13 @@ class BGPAnalyzer:
         # Session-flap detection from the same-generation JSON summary.
         # None (old raw file / JSON-only failure) leaves baselines untouched.
         comparisons = {"flaps": set(), "storms": set()}
+        family_states = {}
         sessions = {self.flap_peer_key(n.vrf, n.neighbor_name, n.interface)
                     for n in neighbors}
         cycle_flap_count = self.update_bgp_flap_stats(
             hostname, bgp_json_data, now=current_time, comparisons=comparisons,
             text_sessions=sessions,
+            family_states=family_states,
             reset_reasons={
                 key: detail["last_reset"] for key, detail in neighbor_details.items()
                 if detail.get("last_reset")
@@ -1323,17 +1329,48 @@ class BGPAnalyzer:
             # carries over a missed collection instead of re-stamping to now
             # (which would downgrade CRITICAL to WARNING on recovery).
             previous_stats = previous_stats.get("last_known_stats") or {}
+        # Flap counters represent a transport session, but neighbor outages
+        # belong to a specific address family on it. Do not let an established
+        # sibling, or a temporarily shorter summary, close the incident.
+        def identity(vrf, peer, interface, family):
+            return (self.flap_peer_key(vrf, peer, interface),
+                    re.sub(r"\s+", "", family or "unknown").lower())
+
+        observed = {identity(n.vrf, n.neighbor_name, n.interface, n.address_family): n
+                    for n in neighbors}
+        inventory_complete = ("inventory" in compared_sessions
+                              and observed.keys() == family_states.keys())
         previous_neighbors = {}
+        previous_unresolved = []
         if isinstance(previous_stats, dict):
+            previous_unresolved = previous_stats.get("unresolved_neighbors", [])
             for item in previous_stats.get("neighbors", []):
                 if not isinstance(item, dict):
                     continue
-                identity = (
-                    item.get("vrf", "default"),
-                    item.get("address_family", "unknown"),
-                    item.get("neighbor_name"),
-                )
-                previous_neighbors[identity] = item
+                key = identity(item.get("vrf"), item.get("neighbor_name"),
+                               item.get("interface"), item.get("address_family"))
+                previous_neighbors[key] = item
+        confirmed_removal = (confirmed and inventory_complete and
+                             previous_stats.get("neighbor_inventory_complete") and
+                             previous_neighbors.keys() == observed.keys())
+        for item in previous_unresolved:
+            key = identity(item.get("vrf"), item.get("neighbor_name"),
+                           item.get("interface"), item.get("address_family"))
+            previous_neighbors[key] = item
+        unresolved = []
+        retired = 0
+        for key, old in previous_neighbors.items():
+            if coerce_bgp_state(old.get("state")) == BGPState.ESTABLISHED:
+                continue
+            current = observed.get(key)
+            if current is None:
+                if confirmed_removal:
+                    retired += 1
+                    continue
+            elif (current.state != BGPState.ESTABLISHED or
+                  (not bgp_json_data or family_states.get(key) == "established")):
+                continue
+            unresolved.append(old)
         
         # Set hostname for all neighbors
         for neighbor in neighbors:
@@ -1361,11 +1398,9 @@ class BGPAnalyzer:
                 )
                 continue
 
-            previous = previous_neighbors.get((
-                neighbor.vrf,
-                neighbor.address_family,
-                neighbor.neighbor_name,
-            ), {})
+            previous = previous_neighbors.get(identity(
+                neighbor.vrf, neighbor.neighbor_name, neighbor.interface,
+                neighbor.address_family), {})
             previous_state = coerce_bgp_state(previous.get("state"))
             previous_down_since = previous.get("down_since")
             if (
@@ -1437,6 +1472,9 @@ class BGPAnalyzer:
             # must not block another peer whose counters were compared.
             "compared_sessions": compared_sessions,
             "inventory_confirmed": confirmed,
+            "neighbor_inventory_complete": inventory_complete,
+            "unresolved_neighbors": unresolved,
+            "retired_down_neighbors": retired,
             "flap_only_warnings": flap_only_warnings,
             "neighbors": neighbor_dicts,
             "total_neighbors": len(neighbors),
@@ -1473,10 +1511,17 @@ class BGPAnalyzer:
             if self.bgp_history[hostname] else None
         if isinstance(previous_entry, dict):
             try:
-                previous_down = int(previous_entry.get("down_count") or 0)
+                previous_down = int(previous_entry.get("down_count") or 0) + len(previous_unresolved)
             except (TypeError, ValueError):
                 previous_down = 0
-            current_down = history_entry["down_count"]
+            if retired:
+                self.cycle_events.append({
+                    "ts": int(time.time()), "severity": "info", "device": hostname,
+                    "object": "bgp", "kind": "bgp-neighbors-removed",
+                    "detail": f"{retired} down neighbors removed from inventory",
+                })
+                previous_down = max(0, previous_down - retired)
+            current_down = history_entry["down_count"] + len(unresolved)
             if current_down > previous_down:
                 self.cycle_events.append({
                     "ts": int(time.time()),

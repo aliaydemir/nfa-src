@@ -40,6 +40,11 @@ streaming telemetry, rollback boundaries, and removal, see the
 volumes, one that keeps its settings and can be updated from inside, and one
 that keeps everything.
 
+For a standard `docker run` installation, the
+[Docker host updater](DOCKER.md#docker-host-updater) replaces the image and
+moves data to persistent volumes. The same host commands work for older
+installations such as 0.1.50, even if Setup has no **Copy Commands** button.
+
 Current images normalize the private Provision/config-write journal to
 `nfa:www-data:700` on first start and preserve that ownership across volume
 recreation. An immediate restart loop with
@@ -2064,6 +2069,9 @@ container and starts the container again, from the published source archive
 or from an uploaded one; it does not run `install.sh`. The image itself is
 updated from the Docker host. Both are described under
 [Updating](DOCKER.md#updating) in the Docker guide.
+When Setup shows **Docker Host Update Required**, use **Copy Commands**
+and run the [Docker host updater](DOCKER.md#docker-host-updater) on the
+Linux host. Copying commands leaves the running container untouched.
 
 ### NetAgent add-on (step 12)
 

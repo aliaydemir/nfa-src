@@ -19,10 +19,13 @@ const cut = (from, to) => {
     return html.slice(start, html.indexOf(to, start));
 };
 const source = cut('let updateInContainer = false;', 'async function loadAnsible(')
+    + cut('function setUpdateButtons(', 'function cancelUpdateLogRequest(')
+    + cut('async function pollUpdateLog(', '/* ---- Schedules')
     + cut('function updateProgressText() {', 'async function updateNFA() {');
 const IDS = ['update-docker', 'update-bare', 'update-native-notes', 'update-inplace-notes',
     'update-backup-row', 'offline-backup-row', 'update-inplace-warning', 'update-inplace-versions',
-    'update-inplace-source', 'update-output'];
+    'update-inplace-source', 'update-output', 'update-host-required', 'update-host-commands',
+    'update-host-copy-status'];
 const HINT = html.match(/<pre id="update-output" class="run-output">([^<]*)<\/pre>/)[1].replace('&hellip;', '\u2026');
 
 function page(answer) {
@@ -32,6 +35,11 @@ function page(answer) {
         appendChild(child) { this.children.push(child); },
     }]));
     const context = vm.createContext({
+        navigator: {},
+        setStatus(id, message, state) {
+            const el = elements.get(id);
+            if (el) Object.assign(el, { textContent: message, state });
+        },
         document: {
             getElementById: id => elements.get(id) || null,
             createElement: () => ({ textContent: '' }),
@@ -53,6 +61,7 @@ test('a native installation sees the step as it was', async () => {
     const view = page({ success: true, docker: false, volatile: [] });
     await view.context.checkDockerForUpdate();
     assert.equal(view.shown('update-docker'), 'none');
+    assert.equal(view.shown('update-host-required'), 'none');
     assert.equal(view.shown('update-bare'), 'block');
     assert.equal(view.shown('update-native-notes'), 'block');
     assert.equal(view.shown('update-inplace-notes'), 'none');
@@ -75,6 +84,7 @@ test('a container that can take a release gets the update, with its own notes', 
     assert.equal(view.shown('offline-backup-row'), 'none');
     // The way on the host stays on the page, for the image itself.
     assert.equal(view.shown('update-docker'), 'block');
+    assert.equal(view.shown('update-host-required'), 'none');
     assert.equal(view.shown('update-inplace-warning'), 'none');
     assert.equal(view.shown('update-inplace-versions'), 'none');
     assert.equal(view.elements.get('update-inplace-source').textContent, usable.source);
@@ -118,8 +128,95 @@ test('what stands in the way is shown, and only the way on the host is offered',
     assert.equal(view.shown('update-bare'), 'none');
     assert.equal(view.shown('update-docker'), 'block');
     assert.equal(view.shown('update-inplace-warning'), 'block');
+    assert.equal(view.shown('update-host-required'), 'none');
     assert.deepEqual(view.warnings(), [blocked]);
     assert.equal(view.run('updateInContainer'), false);
+});
+
+test('only an image blocker offers commands on entry or when starting an update', async () => {
+    const blocked = 'This image predates in-place updates.';
+    const view = page({ docker: true, inplace: { blocked, host_update_required: true } });
+    await view.context.checkDockerForUpdate();
+    assert.equal(view.shown('update-host-required'), 'block');
+    assert.equal(view.shown('update-bare'), 'none');
+    assert.deepEqual(view.warnings(), [blocked]);
+    view.context.updateStartFailed({ docker: true, error: 'Mount config first.', host_update_required: false });
+    assert.equal(view.shown('update-host-required'), 'none');
+    assert.deepEqual(view.warnings(), ['Mount config first.']);
+    view.context.updateStartFailed({ docker: true, error: blocked, host_update_required: true });
+    assert.equal(view.shown('update-host-required'), 'block');
+});
+
+test('live and reopened refused jobs show copy only for the image requirement in either request order', async () => {
+    for (const action of ['pollUpdateLog()', 'showUpdateLog()']) {
+        for (const environmentFirst of [true, false]) {
+            const view = page({ docker: true, inplace: usable });
+            const status = [], marks = [];
+            const log = { success: true, done: true, ok: false, job_id: 'job1', exit_code: 3,
+                log: 'ERROR: NFA 0.1.70 needs a newer image', host_update_required: true };
+            Object.assign(view.context, {
+                updatePollEpoch: 1, updatePollTimer: null, updateJobId: 'job1', updateActive: true,
+                fetchUpdateLog: async () => log, clearUpdatePolling() {},
+                setStatus: (id, message, state) => status.push([id, message, state]),
+                markDone: (name, done) => marks.push([name, done]),
+            });
+            if (environmentFirst) await view.context.checkDockerForUpdate();
+            await view.run(action);
+            if (!environmentFirst) await view.context.checkDockerForUpdate();
+            assert.equal(view.shown('update-host-required'), 'block');
+            assert.equal(view.shown('update-bare'), 'block');
+            assert.equal(view.elements.get('update-output').textContent, log.log);
+            assert.match(status.at(-1)[1], /Docker Host Update Required/);
+            assert.deepEqual(marks, [['update', false]]);
+            view.context.showUpdateEnvironment(true, { blocked: 'Config volume required' });
+            assert.equal(view.shown('update-host-required'), 'none');
+            view.context.showUpdateEnvironment(true, usable);
+            view.context.setUpdateButtons(true);
+            assert.equal(view.shown('update-host-required'), 'none');
+            log.host_update_required = false;
+            await view.run(action);
+            assert.equal(view.shown('update-host-required'), 'none');
+            assert.doesNotMatch(status.at(-1)[1], /Docker Host Update Required/);
+        }
+    }
+});
+
+test('copy uses fixed commands and works on HTTP or leaves the text selected on denial', async () => {
+    for (const mode of ['clipboard', 'http', 'denied', 'blocked', 'unsupported']) {
+        const view = page({ docker: true, inplace: { blocked: 'Old image', host_update_required: true } });
+        const commands = view.elements.get('update-host-commands');
+        const result = view.elements.get('update-host-copy-status');
+        const copied = [];
+        Object.assign(commands, {
+            value: 'sample command', focus() {}, select() { this.selected = true; },
+        });
+        if (mode !== 'http') view.context.navigator.clipboard = {
+            async writeText(text) {
+                if (mode !== 'clipboard') throw Error('denied');
+                copied.push(text);
+            },
+        };
+        view.context.document.execCommand = cmd => {
+            assert.equal(cmd, 'copy');
+            assert.equal(commands.selected, true);
+            if (mode === 'blocked') return false;
+            if (mode === 'unsupported') throw Error('unavailable');
+            copied.push(commands.value);
+            return true;
+        };
+        await view.context.checkDockerForUpdate();
+        assert.deepEqual(copied, []);
+        await view.context.copyDockerHostCommands();
+        if (mode === 'blocked' || mode === 'unsupported') {
+            assert.deepEqual(copied, []);
+            assert.equal(result.state, 'err');
+            assert.match(result.textContent, /Ctrl\+C/);
+            assert.equal(commands.selected, true);
+        } else {
+            assert.deepEqual(copied, [commands.value]);
+            assert.equal(result.state, 'ok');
+        }
+    }
 });
 
 test('a container created again from an older image is told to update again', async () => {
@@ -199,13 +296,13 @@ test('the page has what the functions switch, in the order it is read', () => {
 });
 
 test('a committed native update with a failed web health check stays visible after reopening', async () => {
-    const source = cut('async function pollUpdateLog(', '/* ---- Schedules');
+    const pollSource = cut('async function pollUpdateLog(', '/* ---- Schedules');
     for (const action of ['pollUpdateLog()', 'showUpdateLog()']) {
         const statuses = [], marks = [];
         const context = vm.createContext({
             updatePollEpoch: 1, updatePollTimer: null, updateJobId: 'job1', updateActive: true,
             document: { getElementById: () => ({ scrollHeight: 1, scrollTop: 0, clientHeight: 1 }) },
-            setUpdateButtons() {}, clearUpdatePolling() {},
+            setUpdateButtons() {}, clearUpdatePolling() {}, showDockerHostCommands() {},
             setStatus: (id, message, state) => statuses.push([id, message, state]),
             markDone: (name, done) => marks.push([name, done]),
             fetchUpdateLog: async () => ({
@@ -213,7 +310,7 @@ test('a committed native update with a failed web health check stays visible aft
                 exit_code: 69, log: 'NFA files installed. The authentication API is unavailable.',
             }),
         });
-        await vm.runInContext(source + '\n' + action, context);
+        await vm.runInContext(pollSource + '\n' + action, context);
         assert.equal(statuses.length, 1);
         assert.match(statuses[0][1], /authentication API/);
         assert.equal(statuses[0][2], 'err');

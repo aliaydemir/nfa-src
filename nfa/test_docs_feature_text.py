@@ -11,8 +11,13 @@ version), and the update hint of the web UI, which used to offer one command
 that leaves a container created with `docker run` on its old image.
 """
 
+from hashlib import sha256
+from html import unescape
+import os
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 import unittest
 
 
@@ -89,9 +94,8 @@ class WebUiUpdateHintTests(unittest.TestCase):
 
     def test_setup_page_points_at_the_guide_instead_of_a_compose_one_liner(self):
         # The image is replaced on the host; the page says so below the update
-        # that puts a release into the container. It offers no command to
-        # copy: one command fits a Compose deployment only, and on a container
-        # created with `docker run` it leaves the old container running.
+        # that puts a release into the container. Keep the general guide
+        # separate from the conditional host updater.
         self.assertLess(SETUP.index('<div id="update-bare">'), SETUP.index('<div id="update-docker"'))
         hint = section(SETUP, '<div id="update-docker"', '<!-- Add-on: NetAgent')
         self.assertEqual(hint.count('<div class="note">'), 1)
@@ -106,6 +110,46 @@ class WebUiUpdateHintTests(unittest.TestCase):
                      'copyDockerCmd', 'dkFallbackCopy'):
             self.assertNotIn(gone, SETUP, gone)
 
+    def test_setup_host_commands_require_both_downloads_and_the_exact_sha256_record(self):
+        panel = section(SETUP, 'id="update-host-required"', '<div id="update-bare">')
+        self.assertIn('display:none', panel)
+        self.assertIn('Docker Host Update Required', panel)
+        self.assertIn('onclick="copyDockerHostCommands()">Copy Commands', panel)
+        self.assertIn('--container NAME', panel)
+        commands = unescape(re.search(r'<textarea [^>]+readonly[^>]*>(.*?)</textarea>', panel, re.S)[1])
+        self.assertEqual(commands.count("--proto '=https' --proto-redir '=https'"), 2)
+        self.assertIn('sha256sum nfa-docker-update.sh', commands)
+        # Exercise the actual copied Bash with local download and sudo stubs.
+        harness = r"""
+if ! command -v sha256sum >/dev/null; then sha256sum() { shasum -a 256 "$@"; }; fi
+curl() {
+    case "${!#}" in
+        https://aliaydemir.com/nfa-docker-update.sh)
+            [ "$FAIL" != script ] && printf script > nfa-docker-update.sh ;;
+        https://aliaydemir.com/nfa-docker-update.sh.sha256)
+            [ "$FAIL" != checksum ] && printf '%s\n' "$RECORD" > nfa-docker-update.sh.sha256 ;;
+        *) return 2 ;;
+    esac
+}
+sudo() { printf 'would run %s' "$*"; }
+"""
+        digest = sha256(b'script').hexdigest()
+        record = digest + '  nfa-docker-update.sh'
+        with tempfile.TemporaryDirectory() as tmp:
+            for fail, line in (('', record), ('script', record), ('checksum', record),
+                               ('', digest + '  other.sh'), ('', '0' * 64 + record[64:]),
+                               ('', record + '\n' + record)):
+                with self.subTest(fail=fail, line=line):
+                    result = subprocess.run(['bash', '-c', harness + commands], cwd=tmp, timeout=10,
+                                            env=dict(os.environ, TMPDIR=tmp, FAIL=fail, RECORD=line),
+                                            text=True, capture_output=True)
+                    if not fail and line == record:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stdout, 'would run bash nfa-docker-update.sh')
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertNotIn('would run', result.stdout)
+
     def test_offline_archive_instructions_name_the_published_source_and_a_committed_revision(self):
         command = 'git archive --format=tar.gz --prefix=nfa-src/ -o nfa-src.tar.gz HEAD'
         for text in (SETUP, README):
@@ -114,10 +158,12 @@ class WebUiUpdateHintTests(unittest.TestCase):
         self.assertIn('<a href="https://aliaydemir.com/nfa-src.tar.gz" target="_blank" rel="noopener"',
                       SETUP)
         self.assertIn('<https://aliaydemir.com/nfa-src.tar.gz>', README)
-        # ... and that is the only archive of the site these two name: an image
-        # archive is not what the upload takes.
+        # The host updater script and its checksum are separate downloads.
+        # The offline upload continues to accept the source archive only.
         for text in (SETUP, README):
-            self.assertEqual(text.count('aliaydemir.com/nfa-'), text.count('aliaydemir.com/nfa-src.tar.gz'))
+            without_script = text.replace('aliaydemir.com/nfa-docker-update.sh', '')
+            self.assertEqual(without_script.count('aliaydemir.com/nfa-'),
+                             text.count('aliaydemir.com/nfa-src.tar.gz'))
         # The upload is in view without a click.
         self.assertIn('<details open style="margin-top:16px;', SETUP)
         # The guide names the source archive where a release is put into a

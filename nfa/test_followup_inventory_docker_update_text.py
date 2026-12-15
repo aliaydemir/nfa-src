@@ -23,6 +23,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -55,7 +56,8 @@ def inplace_definitions():
                 isinstance(target, ast.Name) and target.id.startswith('INPLACE_')
                 for target in node.targets):
             wanted.append(node)
-        elif isinstance(node, ast.FunctionDef) and node.name.startswith('inplace_update_'):
+        elif isinstance(node, ast.FunctionDef) and (node.name.startswith('inplace_update_')
+                or node.name in ('parse_completion_log', 'update_web_unhealthy')):
             wanted.append(node)
     return compile(ast.Module(body=wanted, type_ignores=[]), 'setup-inplace', 'exec')
 
@@ -186,6 +188,14 @@ class InfoTests(Inside):
     def test_before_any_start_has_written_the_summary(self):
         self.assertEqual(self.info(), {'blocked': '', 'source': ARCHIVE})
 
+    def test_only_an_image_that_lacks_the_tool_needs_host_commands_up_front(self):
+        self.mounted.clear()
+        self.assertFalse(self.info().get('host_update_required'))
+        self.mounted.add(str(self.nfa_dir))
+        self.assertFalse(self.info().get('host_update_required'))
+        self.tool.unlink()
+        self.assertTrue(self.info()['host_update_required'])
+
     def test_the_summary_of_the_program_is_passed_on(self):
         self.status.write_text(json.dumps({
             'image_version': '0.1.9', 'image_level': 1, 'version': '0.1.10',
@@ -234,6 +244,58 @@ class InfoTests(Inside):
                 self.assertNotIn('inplace', answer)
 
 
+class UpdateLogTests(Inside):
+    def answer(self, error, *, docker=True, done=True, code=3):
+        job = 'a' * 32
+        log = (f'__NFA_JOB__:{job}\n--- preparing NFA 0.1.70 for this container ---\n'
+               f'{error}\n--- preparation finished (exit {code}) ---\n__NFA_DONE__:{code}\n')
+        command = mock.Mock()
+        command.run.return_value = subprocess.CompletedProcess([], 0, stdout=log)
+        status = dict(done=done, running=not done, job_id=job, pid_recorded=False, stale_reservation=False)
+        namespace = self.namespace(action='update-log', subprocess=command, cleanup_pending_upload=mock.Mock(),
+                                   background_job_status=mock.Mock(return_value=status))
+        output = io.StringIO()
+        with mock.patch('os.path.exists', return_value=docker), redirect_stdout(output), self.assertRaises(SystemExit):
+            exec(handler('update-log'), namespace)
+        return json.loads(output.getvalue())['host_update_required']
+
+    def test_real_image_level_and_start_refusals_offer_host_commands(self):
+        # Use the actual stage program's messages, including its exit code.
+        level = self.base / 'usr/local/share/nfa/image-level'
+        level.parent.mkdir(parents=True)
+        source = self.base / 'release'
+        (source / 'docker').mkdir(parents=True)
+        (source / 'VERSION').write_text('0.1.70\n')
+        for name in ('app-layout.sh', 'inplace-update.py'):
+            (source / 'docker' / name).touch()
+        (source / 'docker/IMAGE_LEVEL').write_text('2\n')
+        for current, reason in ((None, 'does not say what it holds'), ('1', 'needs a newer image'),
+                                ('2', 'begins its start differently')):
+            with self.subTest(current=current):
+                if current is not None:
+                    level.write_text(current)
+                result = subprocess.run([sys.executable, ROOT / 'docker/inplace-update.py', 'stage',
+                                         '--root', self.base, '--state-dir', self.base / 'state',
+                                         '--source', source], text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn(reason, result.stdout)
+                self.assertTrue(self.answer(result.stdout.strip(), code=result.returncode))
+
+    def test_unrelated_errors_and_a_saved_refusal_after_host_upgrade_do_not_offer_commands(self):
+        error = 'ERROR: NFA 0.1.70 needs a newer image than the one this container was created from. ' + HOST
+        self.assertFalse(self.answer(error, docker=False))
+        self.assertFalse(self.answer(error, done=False))
+        self.assertFalse(self.answer(error, code=1))
+        self.assertFalse(self.answer('ERROR: /var/www/html is on a volume of its own. ' + HOST))
+        self.assertFalse(self.answer(error + '\nERROR: Not enough room'))
+        (self.base / 'www').mkdir()
+        version = self.base / 'www/VERSION'
+        version.write_text('0.1.69')
+        self.assertTrue(self.answer(error))
+        version.write_text('0.1.70')
+        self.assertFalse(self.answer(error))
+
+
 class ActionTests(Inside):
     def test_the_online_update_of_a_container_becomes_a_download(self):
         in_container, mounts = self.container()
@@ -267,6 +329,7 @@ class ActionTests(Inside):
         answer, cleaned = self.answer({'path': '/tmp/nfa-upload-src.x.tar.gz'})
         self.assertEqual(answer['success'], False)
         self.assertIs(answer['docker'], True)
+        self.assertFalse(answer['host_update_required'])
         self.assertIn('This container keeps its settings inside itself', answer['error'])
         # The upload is not left behind.
         self.assertEqual(cleaned, ['/tmp/nfa-upload-src.x.tar.gz'])
@@ -274,7 +337,7 @@ class ActionTests(Inside):
     def test_a_download_is_refused_the_same_way(self):
         self.tool.unlink()
         answer, _cleaned = self.answer({}, inplace_download=ARCHIVE)
-        self.assertEqual(answer, {'success': False, 'docker': True,
+        self.assertEqual(answer, {'success': False, 'docker': True, 'host_update_required': True,
                                   'error': 'The image of this container is from before updates '
                                            'from inside it. ' + HOST})
 

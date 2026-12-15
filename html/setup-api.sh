@@ -1941,6 +1941,7 @@ INPLACE_MOUNTINFO = '/proc/self/mountinfo'
 INPLACE_ROOT = '/'
 INPLACE_HOST_UPDATE = ('Update on the host that runs the container, with the steps under '
                        'Updating in DOCKER.md.')
+INPLACE_OLD_IMAGE = 'The image of this container is from before updates from inside it. ' + INPLACE_HOST_UPDATE
 
 def inplace_update_is_mounted(path):
     """Mounted, by the device or by the mount table, which the update program reads:
@@ -1961,7 +1962,7 @@ def inplace_update_is_mounted(path):
 def inplace_update_blocked():
     """Why a release cannot be put into this container, or '' when it can."""
     if not os.path.isfile(INPLACE_TOOL):
-        return 'The image of this container is from before updates from inside it. ' + INPLACE_HOST_UPDATE
+        return INPLACE_OLD_IMAGE
     # A tree that is a volume as a whole is the volume's, not the image's; the
     # update program refuses it for the same reason (volume_under there).
     for tree in (web_root, nfa_dir, '/usr/local/bin', '/usr/local/libexec',
@@ -1983,6 +1984,8 @@ def inplace_update_blocked():
 def inplace_update_info():
     """What the Update step shows in a container; never more than the summary."""
     info = {'blocked': inplace_update_blocked(), 'source': INPLACE_SOURCE_URL}
+    if info['blocked'] == INPLACE_OLD_IMAGE:
+        info['host_update_required'] = True
     try:
         with open(INPLACE_STATUS, encoding='utf-8') as handle:
             status = json.load(handle)
@@ -1998,6 +2001,34 @@ def inplace_update_info():
             info['last'] = {key: str(last[key])[:400] for key in ('state', 'from', 'to', 'reason')
                             if key in last}
     return info
+
+def inplace_update_requires_host(display, exit_code):
+    """Only a Docker image refusal from check_release warrants the host commands."""
+    if exit_code != 3 or not os.path.exists('/.dockerenv'):
+        return False
+    # Other refusals (including mounted trees) share exit 3 and the guide link.
+    # Inspect the final stage error only, never text from earlier in the log.
+    tail = display.rsplit('\n', 2)
+    if len(tail) < 2 or tail[-1] != '--- preparation finished (exit 3) ---':
+        return False
+    error = tail[-2]
+    if not error.endswith(INPLACE_HOST_UPDATE):
+        return False
+    if not (error.startswith('ERROR: The image of this container does not say what it holds,')
+            or re.match(r'^ERROR: NFA [0-9.]+ (?:needs a newer image than |begins its start differently from )', error)):
+        return False
+    # A persistent .nfa-state can outlive the image that refused this release.
+    match = re.search(r'--- preparing NFA ([0-9]+(?:\.[0-9]+){1,3}) for this container ---$', tail[0])
+    if not match:
+        return True
+    try:
+        with open(os.path.join(web_root, 'VERSION'), encoding='utf-8') as handle:
+            running = handle.read(64).strip()
+        if re.fullmatch(r'[0-9]+(?:\.[0-9]+){1,3}', running):
+            return tuple(map(int, running.split('.'))) < tuple(map(int, match[1].split('.')))
+    except (OSError, ValueError):
+        pass
+    return True
 
 # ─── Action: environment info (is this running inside Docker?) ───
 if action == 'env':
@@ -2174,7 +2205,8 @@ if action == 'update-offline':
         blocked = inplace_update_blocked()
         if blocked:
             cleanup_uploaded_tarball(tarball)
-            print(json.dumps({'success': False, 'docker': True, 'error': blocked}))
+            print(json.dumps({'success': False, 'docker': True, 'error': blocked,
+                              'host_update_required': blocked == INPLACE_OLD_IMAGE}))
             sys.exit(0)
     backup = post_data.get('backup', False)
     if not isinstance(backup, bool):
@@ -2465,6 +2497,7 @@ if action == 'update-log':
                       'pid_recorded': status['pid_recorded'],
                       'stale_reservation': status['stale_reservation'],
                       'web_unhealthy': status['done'] and update_web_unhealthy(display, exit_code),
+                      'host_update_required': status['done'] and inplace_update_requires_host(display, exit_code),
                       'exit_code': exit_code if status['done'] else None,
                       'log': display}))
     sys.exit(0)

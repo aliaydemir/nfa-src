@@ -479,6 +479,25 @@
 
                     <!-- Docker: what stands in the way of an update from inside, or went wrong with one. -->
                     <div class="note danger-note" id="update-inplace-warning" style="display:none;"></div>
+                    <div class="note" id="update-host-required" style="display:none;" role="region" aria-labelledby="update-host-title">
+                        <div class="p-toolbar">
+                            <strong id="update-host-title" style="font-size:15px;">Docker Host Update Required</strong>
+                            <div class="spacer"></div>
+                            <button class="btn secondary" type="button" onclick="copyDockerHostCommands()">Copy Commands</button>
+                        </div>
+                        <strong>Update NFA</strong> only updates files inside the container. For a <code>docker run</code> deployment, copy these commands and run them on the <strong>Linux Docker host</strong>. For Compose or offline updates, follow <a href="https://github.com/aliaydemir/nfa-src/blob/main/DOCKER.md#updating" target="_blank" rel="noopener" style="color:#76b900;">DOCKER.md</a>.
+                        <br>Back up your data and let jobs finish first. The script previews changes and asks for confirmation before replacing <code>nfa</code>. For another container, add <code>--container NAME</code> to the last command.
+                        <textarea id="update-host-commands" class="su-ta" style="min-height:0; margin-top:8px;" readonly spellcheck="false" wrap="off" rows="9" aria-label="Commands to run on the Linux Docker host">(
+  work=$(mktemp -d) &amp;&amp;
+  cd "$work" &amp;&amp;
+  curl -qfsSLO --proto '=https' --proto-redir '=https' https://aliaydemir.com/nfa-docker-update.sh &amp;&amp;
+  curl -qfsSLO --proto '=https' --proto-redir '=https' https://aliaydemir.com/nfa-docker-update.sh.sha256 &amp;&amp;
+  sha256sum nfa-docker-update.sh &gt; local.sha256 &amp;&amp;
+  cmp local.sha256 nfa-docker-update.sh.sha256 &amp;&amp;
+  sudo bash nfa-docker-update.sh
+)</textarea>
+                        <div class="status info" id="update-host-copy-status" role="status"></div>
+                    </div>
 
                     <div id="update-bare">
                     <div id="update-inplace-notes" style="display:none;">
@@ -2160,6 +2179,16 @@ async function showRunLog() {
 /* ---- Step 11: Update NFA (git pull + ./install.sh) with live output ---- */
 function setUpdateButtons(disabled) {
     ['update-btn', 'offline-upload-btn'].forEach(function (id) { const b = document.getElementById(id); if (b) b.disabled = disabled; });
+    if (disabled) showDockerHostCommands(false);
+}
+
+function updateStartFailed(d) {
+    if (d.docker && d.error) {
+        showUpdateEnvironment(true, { blocked: d.error, host_update_required: d.host_update_required });
+    }
+    setStatus('update-status', d.error || 'Failed to start', 'err');
+    setUpdateButtons(false);
+    updateActive = false;
 }
 
 function cancelUpdateLogRequest() {
@@ -2239,7 +2268,7 @@ async function updateNFA() {
         const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'update', backup: backup }) });
         const d = await r.json().catch(() => ({}));
         if (epoch !== updatePollEpoch) return;
-        if (!d.success) { setStatus('update-status', d.error || 'Failed to start', 'err'); setUpdateButtons(false); updateActive = false; return; }
+        if (!d.success) { updateStartFailed(d); return; }
         updateJobId = d.job_id || null;
         setStatus('update-status', updateProgressText(), 'info');
         pollUpdateLog(epoch);
@@ -2317,7 +2346,7 @@ async function uploadAndUpdate() {
         const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'update-offline', path: path, backup: backup }) });
         const d = await r.json().catch(() => ({}));
         if (epoch !== updatePollEpoch) return;
-        if (!d.success) { setStatus('update-status', d.error || 'Failed to start', 'err'); setUpdateButtons(false); updateActive = false; return; }
+        if (!d.success) { updateStartFailed(d); return; }
         updateJobId = d.job_id || null;
         setStatus('update-status', updateProgressText(), 'info');
         pollUpdateLog(epoch);
@@ -2351,6 +2380,7 @@ async function pollUpdateLog(epoch = updatePollEpoch) {
             const atBottom = out.scrollHeight - out.scrollTop - out.clientHeight < 50;
             out.textContent = d.log || '(no output yet)';
             if (atBottom) out.scrollTop = out.scrollHeight;
+            showDockerHostCommands(d.done && d.host_update_required === true);
             if (d.done) {
                 updateActive = false;
                 updateJobId = d.job_id || updateJobId;
@@ -2358,7 +2388,10 @@ async function pollUpdateLog(epoch = updatePollEpoch) {
                 // Reveal terminal lines even if the operator scrolled upward
                 // while the job was running.
                 out.scrollTop = out.scrollHeight;
-                if (d.web_unhealthy) {
+                if (d.host_update_required) {
+                    setStatus('update-status', 'Docker Host Update Required. See the commands above.', 'err');
+                    markDone('update', false);
+                } else if (d.web_unhealthy) {
                     setStatus('update-status', 'NFA files were installed. The authentication API did not respond correctly. Check nginx and fcgiwrap on the host.', 'err');
                     markDone('update', false);
                 } else if (d.ok) {
@@ -2403,6 +2436,7 @@ async function showUpdateLog(retryEpoch) {
     try {
         const d = await fetchUpdateLog({ action:'update-log' });
         if (epoch !== updatePollEpoch) return;
+        showDockerHostCommands(d.done && d.host_update_required === true);
         if (d.log || d.done || d.running || d.job_id) {
             const out = document.getElementById('update-output');
             out.textContent = d.log || '(no output yet)'; out.scrollTop = out.scrollHeight;
@@ -2412,6 +2446,9 @@ async function showUpdateLog(retryEpoch) {
             if (!d.done && d.running) {
                 setStatus('update-status', 'An update is in progress\u2026', 'info');
                 pollUpdateLog(epoch);
+            } else if (d.done && d.host_update_required) {
+                setStatus('update-status', 'Docker Host Update Required. See the commands above.', 'err');
+                markDone('update', false);
             } else if (d.done && d.web_unhealthy) {
                 setStatus('update-status', 'The last update installed the files but the authentication API health check failed. Check nginx and fcgiwrap on the host.', 'err');
                 markDone('update', false);
@@ -2717,6 +2754,40 @@ async function checkContainerStorage() {
    replaced: Update NFA puts a release into the container and restarts it
    (docker/inplace-update.py). The image itself is replaced on the host. */
 let updateInContainer = false;
+let updateImageBlocked = false;
+let updateLogNeedsImage = false;
+
+// Environment and log requests can finish in either order. Volume/config
+// problems take precedence over a previous image refusal in a saved log.
+function showDockerHostCommands(needsImage) {
+    if (needsImage !== undefined) updateLogNeedsImage = needsImage;
+    const visible = updateImageBlocked || (updateInContainer && updateLogNeedsImage);
+    document.getElementById('update-host-required').style.display = visible ? 'block' : 'none';
+    if (!visible) document.getElementById('update-host-copy-status').textContent = '';
+}
+
+async function copyDockerHostCommands() {
+    const commands = document.getElementById('update-host-commands');
+    let copied = false;
+    try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(commands.value);
+            copied = true;
+        }
+    } catch (e) { /* Clipboard access can be denied. Try the selection below. */ }
+    if (!copied) {
+        // Plain HTTP deployments often have no Clipboard API. Leave the text
+        // selected for manual copy if the browser blocks this method too.
+        commands.focus();
+        commands.select();
+        try { copied = document.execCommand('copy'); } catch (e) { /* manual copy */ }
+    }
+    setStatus('update-host-copy-status', copied
+        ? 'Commands copied. Review them before running them on the Docker host.'
+        : 'Automatic copy failed. Press Ctrl+C or Command+C to copy the selected commands.',
+        copied ? 'ok' : 'err');
+}
+
 async function checkDockerForUpdate() {
     let docker = false, inplace = null;
     try {
@@ -2747,6 +2818,8 @@ function inplaceUpdateWarnings(inplace) {
 function showUpdateEnvironment(docker, inplace) {
     const usable = !!(docker && inplace && !inplace.blocked);
     updateInContainer = usable;
+    updateImageBlocked = !!(docker && inplace && inplace.blocked && inplace.host_update_required === true);
+    showDockerHostCommands();
     const show = function (id, visible, shown) { const el = document.getElementById(id); if (el) el.style.display = visible ? (shown || 'block') : 'none'; };
     show('update-docker', docker);
     show('update-bare', !docker || usable);

@@ -16,6 +16,7 @@ For native Linux installation and application features, see the
 - [Ansible integration](#ansible-integration)
 - [NetAgent](#netagent)
 - [Updating](#updating)
+  - [Docker host updater](#docker-host-updater)
 - [Building and checking an image](#building-and-checking-an-image)
 - [Streaming telemetry](#streaming-telemetry)
 - [Removing NFA completely](#removing-nfa-completely)
@@ -1210,10 +1211,98 @@ A container comes to a newer NFA in one of two ways:
 - **From inside the container.** **Setup → Update NFA** puts the files of the
   release into the running container and starts it again. The image stays
   what it is. See [From inside the container](#from-inside-the-container).
-- **On the host.** The new image is loaded and the container is created
-  again, with the scripts under [On the host](#on-the-host). This is the way
-  for a release that needs a new image, and it is what keeps a container on
-  the new version when it is created again.
+- **On the host.** Load the new image and recreate the container to keep
+  the new version across future recreations. For a standard `docker run`
+  installation, use the [Docker host updater](#docker-host-updater).
+  For Compose and custom deployments, see [On the host](#on-the-host).
+
+### Docker host updater
+
+Run `nfa-docker-update.sh` on the **Linux host running Docker**. In versions
+that show **Docker Host Update Required** under **Setup → Update NFA**,
+**Copy Commands** copies the block below to the clipboard. Neither button
+runs a script on the host. Users of earlier versions, including **0.1.50**,
+can use the same commands directly from this guide.
+
+Use this procedure for a running, healthy NFA container created with `docker run`
+on Linux amd64 or arm64, with host networking or the default bridge and
+fixed published ports. It supports the [three examples](#three-examples)
+with 0, 3 or 19 named volumes, and containers already using all 21.
+For [Compose](#compose-deployments) use the Compose procedure. For bind
+mounts, custom networks or other special run options, review the
+[manual migration](#legacy-or-direct-docker-run-migration) and reproduce
+those options explicitly.
+
+The host needs root access, Bash, Python 3.8 or later, the Docker CLI,
+`curl`, `sha256sum` and `cmp`. Back up your data and wait for collections,
+provisioning and OS upgrades to finish. Allow space for the image, the
+backup and any new volumes. Keep Setup and Provision idle during the update.
+
+The following commands download the script into a private directory and
+compare its checksum before running it. The default container name is
+`nfa`. For another name, append `--container NAME` to the last command.
+Add `--check` for a read-only inspection without downloading an image.
+For an update, review the plan and confirm when prompted. If the same
+image and release are already running with all 21 volumes, the updater
+exits without a restart.
+
+```bash
+(
+  work=$(mktemp -d) &&
+  cd "$work" &&
+  curl -qfsSLO --proto '=https' --proto-redir '=https' https://aliaydemir.com/nfa-docker-update.sh &&
+  curl -qfsSLO --proto '=https' --proto-redir '=https' https://aliaydemir.com/nfa-docker-update.sh.sha256 &&
+  sha256sum nfa-docker-update.sh > local.sha256 &&
+  cmp local.sha256 nfa-docker-update.sh.sha256 &&
+  sudo bash nfa-docker-update.sh
+)
+```
+
+**Offline update.** Transfer the
+[script](https://aliaydemir.com/nfa-docker-update.sh), its
+[checksum](https://aliaydemir.com/nfa-docker-update.sh.sha256) and both
+[image files for the Docker host](#download-the-image) to a private
+directory on the host. Keep the published filenames and run the following
+in that directory. For arm64, replace `amd64` with `arm64`.
+
+```bash
+sha256sum nfa-docker-update.sh > local.sha256 &&
+cmp local.sha256 nfa-docker-update.sh.sha256 &&
+sudo bash nfa-docker-update.sh --archive "$PWD/nfa-amd64.tar.gz"
+```
+
+The updater expects `nfa-amd64.tar.gz.sha256` beside `nfa-amd64.tar.gz`,
+with one lowercase SHA-256 digest, two spaces and the exact archive
+filename. Online, it downloads the matching image and checksum itself.
+Checksums from the same site detect incomplete or corrupted downloads.
+Only run a script and image from a source you trust.
+
+**What changes during the update**
+
+- The updater stops the old container and verifies a private backup under
+  `/var/backups` before replacement. The backup includes a tar archive per
+  data path, `paths.json` mapping archives to paths, `volumes.json` with
+  the new mount plan, `inspect.json` and `SHA256SUMS`. Use
+  `--backup-dir /absolute/private/path` to choose another location.
+  Protect the backup as it can contain keys and passwords.
+- The new container keeps the name, network mode, fixed port mappings,
+  environment overrides and restart policy. The updater reuses existing
+  named volumes and copies data from the container into any missing ones.
+  The resulting 21 volumes include the 19 in the third example plus
+  `/home/nfa/.nfa-state` and `/var/lib/nfa/triggers`. If `nfa` cannot
+  write to an existing Setup state volume or its job locks, the updater
+  repairs ownership on a new copy and leaves the original volume intact.
+  It refuses to proceed if another running container uses these volumes.
+- The updater waits up to 120 seconds for the replacement to become healthy.
+  Change `--timeout 120` to adjust the wait in seconds. Reserve `--yes`
+  for unattended runs after reviewing the plan. On success the old
+  container stays stopped under
+  `<name>-pre-update-<id>` with automatic restart disabled. Sign in again
+  and check your inventory, SSH keys and results.
+- If replacement fails, the updater attempts to restart the original
+  container under its original name. **Rollback restores the container
+  only.** A new release may have changed data on shared volumes. Keep the
+  backup for recovery and never start both containers on the same volumes.
 
 ### From inside the container
 
@@ -1291,7 +1380,8 @@ What to know before using it:
   data, use the scripts below, which keep a backup.
 - **A container without volumes** keeps its settings inside itself, and
   putting a release in would set them back to those of the image. The step
-  refuses; use [Legacy or direct `docker run` migration](#legacy-or-direct-docker-run-migration).
+  refuses. Use the [Docker host updater](#docker-host-updater) or the
+  [Legacy or direct `docker run` migration](#legacy-or-direct-docker-run-migration).
 
 ### On the host
 

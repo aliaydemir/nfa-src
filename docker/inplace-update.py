@@ -624,8 +624,17 @@ def forget_stages(deployment):
             continue
         sync_directory(os.path.dirname(marker))
     for path in (os.path.join(deployment.state_dir, 'pending'), deployment.previous):
-        if os.path.lexists(path):
-            shutil.rmtree(path, ignore_errors=True)
+        # A partial cleanup still blocks the next stage. Retry a transient
+        # unlink failure here, then let the startup confirmation retry.
+        for attempt in range(2):
+            if entry_mode(path) is None:
+                break
+            try:
+                shutil.rmtree(path)
+                break
+            except OSError as error:
+                if attempt:
+                    raise Refused(f'Could not finish update cleanup: {error}') from error
     if os.path.lexists(deployment.tool):
         os.unlink(deployment.tool)
     sync_directory(deployment.state_dir)
@@ -740,7 +749,18 @@ def stage(deployment, source, log, job):
     os.chmod(deployment.tool, 0o700)
     os.sync()
     write_atomic(deployment.pending_complete, 'complete\n', 0o600)
-    deployment.write_state(dict(state, state='pending', at=int(time.time())))
+    try:
+        deployment.write_state(dict(state, state='pending', at=int(time.time())))
+    except OSError as error:
+        # The private rename can be visible even when the directory sync
+        # fails. Disarm boot before reporting a failed preparation to Setup.
+        reason = f'Could not commit preparation of NFA {release}: {error}'
+        try:
+            os.unlink(deployment.pending_complete)
+            sync_directory(os.path.dirname(deployment.pending_complete))
+        finally:
+            deployment.write_state(dict(state, state='failed', reason=reason))
+        raise Refused(reason) from error
     say(f'--- NFA {release} is prepared; it is put in place when the container starts again ---')
     return 0
 

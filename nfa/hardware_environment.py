@@ -80,12 +80,19 @@ def parse_memory_usage(content):
     return 100 * (total - available) / total
 
 
-def parse_temperatures(content, *, cpu_cores=None):
+def parse_temperatures(content, *, cpu_cores=None, partial=None):
     """Return the hottest positive CPU and ASIC readings in one capture.
 
     Sensor failures can report zero. Generic temp1 labels can describe disks
     or power supplies. Neither is evidence that a CPU or ASIC cooled down.
     """
+    status = re.findall(r"^" + re.escape(SOURCE) + r"([^\r\n]*)", content, re.M)
+    platform_failed = bool(status and status != ["OK"])
+    # Core numbers are local to a socket. Older, unlabeled output keeps the
+    # numeric key, while lm-sensors identifies the adapter above each group.
+    adapters = [(m.start(), m[0].strip().lower()) for m in re.finditer(
+        r"^coretemp-\S+", content, re.M | re.I)] if cpu_cores is not None else []
+
     def hottest(patterns, cores=None):
         peak = None
         for pattern in patterns:
@@ -98,12 +105,20 @@ def parse_temperatures(content, *, cpu_cores=None):
                     # Preserve numeric core IDs used by existing alert states.
                     # A different sensor is not evidence that the hot one cooled.
                     sensor = match.groupdict().get("core") or match["sensor"].lower()
-                    if (sensor == "cpu-package-sensor" and SOURCE in content and
-                            re.findall(r"^" + re.escape(SOURCE) + r"(\S+)", content, re.M) != ["OK"]):
-                        # A partial output can still warn, but not clear an
-                        # existing fault for a sensor it failed to measure.
-                        continue
+                    if sensor.isdigit() and match["sensor"].lower().startswith("core "):
+                        adapter = next((name for offset, name in reversed(adapters)
+                                        if offset < match.start()), None)
+                        if adapter:
+                            sensor = f"{adapter}/{sensor}"
+                    # A partial output can warn. Keep the affected sensor
+                    # identity, but require a good sample for recovery.
+                    if (platform_failed and partial is not None
+                            and match["sensor"].lower().startswith("cpu-")):
+                        partial.add(sensor)
                     cores[sensor] = max(value, cores.get(sensor, 0.0))
+                elif (platform_failed and partial is not None
+                      and match[0].strip().lower().startswith("asic-temp-sensor")):
+                    partial.add("asic_temp")
         return peak
 
     cpu = hottest((

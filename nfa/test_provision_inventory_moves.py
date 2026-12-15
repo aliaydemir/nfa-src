@@ -28,7 +28,8 @@ class InventoryMoveTests(ApiFixture):
     def original(self, count=3, flat=False):
         # A new subtest starts from a new saved inventory too. Replacing
         # only devices.yaml simulates an independent IPAM edit.
-        self.inventory.unlink(missing_ok=True)
+        self.write_inventory([dict(self.binding(i, f'10.0.0.{i}'), role='old-role')
+                              for i in range(1, count + 1)])
         self.hosts.write_text('')
         devices = {
             f'10.0.0.{index}': {
@@ -154,8 +155,28 @@ class InventoryMoveTests(ApiFixture):
                 self.assertEqual(self.devices_file.read_bytes(), before)
                 self.assertFalse(self.calls['transactions'])
 
+    def test_first_save_cannot_claim_a_different_ipam_address(self):
+        for mode in ('empty', 'absent', 'planned', 'legacy'):
+            with self.subTest(mode=mode):
+                self.original(1)
+                self.inventory.write_text('{}')
+                if mode == 'absent':
+                    self.inventory.unlink()
+                proposed = self.binding(1, '10.0.0.5')
+                if mode == 'planned':
+                    proposed['mac'] = '-'
+                if mode == 'legacy':
+                    self.hosts.write_text(self.api['generate_dhcp_hosts']([proposed])[0])
+                before = self.devices_file.read_bytes(), self.hosts.read_bytes()
+                reply = self.save_bindings([proposed], sync_devices=True)
+                self.assertFalse(reply['success'], reply)
+                self.assertIn('IPAM', reply['error'])
+                self.assertEqual(before, (self.devices_file.read_bytes(), self.hosts.read_bytes()))
+                self.assertFalse(self.calls['transactions'])
+
     def test_move_to_unrelated_monitored_host_is_rejected_without_writes(self):
         self.original(2)
+        inventory = self.inventory.read_bytes()
         before = self.devices_file.read_bytes()
         response = self.save_bindings([self.binding(1, '10.0.0.2')],
                                       sync_devices=True)
@@ -163,7 +184,50 @@ class InventoryMoveTests(ApiFixture):
         self.assertIn('already used', response['error'])
         self.assertEqual(self.devices_file.read_bytes(), before)
         self.assertEqual(self.hosts.read_text(), '')
-        self.assertFalse(self.inventory.exists())
+        self.assertEqual(self.inventory.read_bytes(), inventory)
+
+    def test_renaming_a_disabled_or_planned_binding_keeps_its_account(self):
+        for disabled_first in (True, False):
+            with self.subTest(disabled_first=disabled_first):
+                self.original(1)
+                row = dict(self.binding(1, '10.0.0.1'), serial='SN1', role='old-role')
+                self.write_inventory([row])
+                if disabled_first:
+                    self.assert_saved([dict(row, commented=True)])
+                pending = dict(row, hostname='leaf3', renamed_from='leaf1', mac='-')
+                self.assert_saved([pending])
+                self.assertEqual(yaml.safe_load(self.devices_file.read_text())[
+                    'inactive_ssh_users']['leaf3']['username'], 'admin1')
+                active = self.assert_saved([dict(row, hostname='leaf3')])
+                self.assertEqual(active['10.0.0.1']['username'], 'admin1')
+
+    def test_ipam_projection_restores_account_only_if_identity_matches_and_user_is_implicit(self):
+        for mode in ('implicit', 'explicit', 'replaced'):
+            with self.subTest(mode=mode):
+                self.original(1)
+                row = dict(self.binding(1, '10.0.0.1'), serial='SN1', role='old-role')
+                self.write_inventory([row])
+                self.assert_saved([dict(row, commented=True)])
+                doc = yaml.safe_load(self.devices_file.read_text())
+                current = {'hostname': 'leaf1', 'role': 'old-role', 'options': {'port': 2201}}
+                if mode == 'explicit':
+                    current['username'] = 'ipamuser'
+                if mode == 'replaced':
+                    row['serial'] = 'SN2'
+                doc['devices'] = {'10.0.0.1': current}
+                self.devices_file.write_text(yaml.safe_dump(doc))
+                active = self.assert_saved([row])['10.0.0.1']
+                self.assertEqual(active.get('username'), {
+                    'implicit': 'admin1', 'explicit': 'ipamuser', 'replaced': None}[mode])
+                self.assertEqual(active['options'], {'port': 2201})
+
+    def test_inventory_accepts_collector_compatible_ansible_roles(self):
+        for role in ('_east_leaf', 'e' * 65):
+            with self.subTest(role=role):
+                self.original(1)
+                row = self.binding(1, '10.0.0.1')
+                role_row = self.assert_saved([dict(row, role=role)])['10.0.0.1']
+                self.assertEqual(role_row['role'], role)
 
     def test_new_binding_cannot_take_a_monitored_only_address(self):
         self.original(1)

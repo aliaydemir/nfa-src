@@ -75,6 +75,14 @@ class ManagementInventoryTests(ApiFixture):
             self.assertEqual(result['error_code'], 'inventory_conflict')
             self.assertEqual(len(json.loads(self.inventory.read_text())['bindings']), 2)
 
+    def test_placeholder_serial_is_missing_but_actual_serial_is_case_sensitive(self):
+        for token in ('NA', 'N/A', 'none', ' Not Specified ', '-'):
+            row = self.api['normalize_inventory_bindings']([binding(serial=token, mac='aa:bb:cc:dd:ee:11')])[0]
+            self.assertEqual(row['serial'], '')
+            self.assertTrue(self.api['evaluate_device_identity'](row, row['mac'], 'SN11')[0])
+        self.assertFalse(self.api['evaluate_device_identity'](
+            dict(row, serial='sn11'), row['mac'], 'SN11')[0])
+
     def test_missing_bindings_is_not_an_empty_inventory(self):
         self.write_inventory([binding()])
         before = self.inventory.read_bytes()

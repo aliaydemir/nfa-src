@@ -78,8 +78,9 @@ if [[ "$FABRIC_SCAN_MIN_INTERVAL_SECONDS" -gt 0 && \
     case "$last_scan_success" in
         ''|*[!0-9]*) last_scan_success=0 ;;
     esac
-    if [[ "$last_scan_success" -gt 0 ]] && \
-       (( $(date +%s) - last_scan_success < FABRIC_SCAN_MIN_INTERVAL_SECONDS )); then
+    scan_now=$(date +%s)
+    if (( last_scan_success > 0 && last_scan_success <= scan_now &&
+          scan_now - last_scan_success < FABRIC_SCAN_MIN_INTERVAL_SECONDS )); then
         exit 0
     fi
 fi
@@ -352,7 +353,9 @@ for line in sections.get('ARP', []):
     # The state is not always the last word: "PERMANENT proto zebra",
     # "extern_learn NOARP proto zebra".
     state = next((p for p in reversed(parts) if p in NEIGHBOR_STATES), '')
-    if mac and not re.search(r'-v\d+$', iface):
+    # A failed resolution usually has no lladdr. Preserve the negative
+    # observation so a connected route cannot imply successful delivery.
+    if (mac or (iface and state in ('FAILED', 'INCOMPLETE'))) and not re.search(r'-v\d+$', iface):
         vrf = iface_vrf.get(iface, 'default')
         neighbor = {'ip': ip_addr, 'mac': mac, 'interface': iface, 'vrf': vrf, 'state': state}
         if 'extern_learn' in parts:
@@ -361,6 +364,7 @@ for line in sections.get('ARP', []):
 
 # Parse MAC
 mac_entries = []
+remote_fdb = set()
 for line in sections.get('MAC', []):
     if not line.strip():
         continue
@@ -372,19 +376,31 @@ for line in sections.get('MAC', []):
     if len(parts) < 3:
         continue
     mac = parts[0]
-    iface = vlan = ''
+    iface = vlan = dst = ''
     is_permanent = 'permanent' in line
     for i, p in enumerate(parts):
         if p == 'dev' and i+1 < len(parts): iface = parts[i+1]
         if p == 'vlan' and i+1 < len(parts): vlan = parts[i+1]
+        if p == 'dst' and i+1 < len(parts): dst = parts[i+1]
     # Skip bridge interface entries (switch's own MACs)
     if iface and iface.startswith('br'):
         continue
     if mac and iface:
         entry = {'mac': mac, 'interface': iface, 'vlan': vlan}
+        if 'extern_learn' in parts:
+            entry['extern_learn'] = True
+        if dst:
+            entry['remote_vtep'] = dst
+            remote_fdb.add((mac.lower(), iface))
         if is_permanent:
             entry['type'] = 'static'
         mac_entries.append(entry)
+
+# The VLAN and tunnel destination can be advertised on separate FDB
+# lines. Do not mark the same MAC learned on another device or port.
+for entry in mac_entries:
+    if (entry['mac'].lower(), entry['interface']) in remote_fdb:
+        entry['remote'] = True
 
 # Parse VTEP
 vtep_entries = []
@@ -521,6 +537,8 @@ for line, members in route_blocks(sections.get('ROUTES', [])):
         'protocol': protocol,
         'metric': metric
     }
+    if protocol in ('kernel', 'connected', 'local') and not nexthop and 'src' in parts[:-1]:
+        entry['src'] = parts[parts.index('src') + 1]
     # A single typed nexthop can also be repeated inline. Combine link
     # state only for the same gateway and port (including scoped addresses).
     if nhid and nexthop and not members:

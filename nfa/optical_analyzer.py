@@ -507,7 +507,7 @@ class OpticalAnalyzer:
             return f"{host}: {type(exc).__name__}: {exc}"
 
     def write_history_shard(self, host: str,
-                            source_mtime: Optional[float] = None
+                            source_mtime: Optional[float] = None, missing_faults=()
                             ) -> Optional[str]:
         """Persist one device's shard from the in-memory state.
 
@@ -521,6 +521,8 @@ class OpticalAnalyzer:
         if not SHARD_HOST_RE.fullmatch(host):
             return f"{host!r}: unsafe shard hostname"
         payload = self._host_bucket(host)
+        if missing_faults:
+            payload["missing_faults"] = sorted(missing_faults)
         if source_mtime is not None:
             payload["source_mtime"] = source_mtime
         return self._write_history_shard(host, payload)

@@ -103,6 +103,38 @@ class HardwareDeliveryTests(AlertSite):
         self.sample(normal + "CPU-Package-Sensor 55.0 OK\n", bypass)
         self.assertEqual([s for s, *_ in self.sent[2:]], ["RECOVERED", "RECOVERED"])
 
+    def test_partial_platform_can_open_but_cannot_resolve_a_fault(self):
+        failed = "__NFA_HARDWARE_SOURCE_STATUS__:PLATFORM_ENVIRONMENT:ERROR\n"
+        ok = failed.replace("ERROR", "OK")
+        for marker in [failed, ok]:
+            self.sample(marker + "CPU-Package-Sensor 98\nAsic-Temp-Sensor 110\n")
+            for key in ("cpu_temp", "asic_temp"):
+                self.age_delivery(HOST, key, 3600)
+            self.sample("Core 0: +50°C\n")
+            checker = self.sample(failed + "CPU-Package-Sensor 50\nAsic-Temp-Sensor 65\n")
+            for key in ("cpu_temp", "asic_temp"):
+                self.assertEqual(checker.get_alert_state(HOST, key), "CRITICAL")
+            self.sample(ok + "CPU-Package-Sensor 50\nAsic-Temp-Sensor 65\n")
+        self.assertEqual([s for s, *_ in self.sent], ["CRITICAL"] * 2 + ["RECOVERED"] * 2
+                         + ["CRITICAL"] * 2 + ["RECOVERED"] * 2)
+
+    def test_cool_sibling_on_another_socket_does_not_resolve(self):
+        first = "coretemp-isa-0000\nCore 1: +98°C\n"
+        second = "coretemp-isa-0001\nCore 1: +56°C\n"
+        self.sample(first + second)
+        self.age_delivery(HOST, "cpu_temp", 3600)
+        self.sample(second)
+        self.assertEqual(len(self.sent), 1)
+        self.sample(first.replace("98", "52") + second)
+        self.assertEqual([s for s, *_ in self.sent], ["CRITICAL", "RECOVERED"])
+
+    def test_pre_upgrade_core_number_can_still_clear(self):
+        checker = self.sample("Core 1: +98°C\n")
+        self.assertEqual(checker.get_alert_state(HOST, "cpu_fault_cores"), "1")
+        self.age_delivery(HOST, "cpu_temp", 3600)
+        self.sample("coretemp-isa-0000\nCore 1: +50°C\n")
+        self.assertEqual([s for s, *_ in self.sent], ["CRITICAL", "RECOVERED"])
+
     def test_hot_package_must_be_observed_again(self):
         cold = "Core 0: +50°C\nPackage id 1: +50°C\n"
         self.sample(cold + "Package id 0: +90°C\n")

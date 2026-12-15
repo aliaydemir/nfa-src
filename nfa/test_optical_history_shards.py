@@ -153,6 +153,20 @@ class OpticalShardWorkerTests(unittest.TestCase):
             payload = json.loads((self.root / "optical-history" / "leaf1.json").read_text())
             self.assertIn("leaf1:swp1", payload["history"])
 
+    def test_missing_fault_requires_two_complete_inventories(self):
+        self._classify("leaf1", LEAF1_FILE.replace("31.50", "90.50"))
+        other = LEAF1_FILE.replace("swp1", "swp2")
+        path = self.root / "optical-history" / "leaf1.json"
+        def saved():
+            return json.loads(path.read_text())
+        self._classify("leaf1", other)
+        self.assertIn("leaf1:swp1", saved()["pending_metrics"])
+        sample = self.root / "optical-data" / "leaf1_optical.txt"
+        optical._classify_optical_file(str(sample), "leaf1")
+        self.assertIn("leaf1:swp1", saved()["pending_metrics"])
+        self._classify("leaf1", other)
+        self.assertNotIn("leaf1:swp1", saved()["history"])
+
     def test_complete_collection_prunes_removed_port_history(self):
         seeder = OpticalAnalyzer(str(self.root), load_history=False)
         seeder.optical_history = {

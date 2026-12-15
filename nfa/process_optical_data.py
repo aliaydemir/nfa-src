@@ -440,9 +440,16 @@ def _classify_optical_file(filepath, hostname):
     # (breakout reconfiguration), not a down module — down and empty-cage
     # ports still appear in the file.  An incomplete collection (budget,
     # timeout, inventory failure) must not prune anything.
+    missing_faults = set()
     if not file_failures and analyzer.optical_history:
         live = {f"{hostname}:{iface}" for iface in port_data
                 if not _is_subinterface(iface)}
+        # Hold a missing faulty port through one independent complete poll.
+        # A retry of the same raw file cannot confirm a retirement.
+        missing_faults = analyzer.pending_metrics.keys() - live
+        if shard and source_mtime is not None and source_mtime != shard.get("source_mtime"):
+            missing_faults.difference_update(shard.get("missing_faults", []))
+        live.update(missing_faults)
         analyzer.optical_history = {
             port: entries
             for port, entries in analyzer.optical_history.items()
@@ -465,7 +472,7 @@ def _classify_optical_file(filepath, hostname):
             analyzer.optical_history or analyzer.current_optical_stats
             or shard is not None):
         shard_error = analyzer.write_history_shard(
-            hostname, source_mtime=source_mtime
+            hostname, source_mtime=source_mtime, missing_faults=missing_faults
         )
 
     return ops, file_failures, shard_error

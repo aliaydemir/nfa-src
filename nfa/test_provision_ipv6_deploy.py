@@ -207,6 +207,13 @@ class DeploymentTests(unittest.TestCase):
     def test_conflicting_image_is_not_replaced_or_deleted_on_upgrade(self):
         legacy = self.web / self.image_name
         legacy.write_text('legacy content')
+        stage = self.uploads / '.stage'
+        stage.write_bytes(b'new')
+        with self.assertRaisesRegex(RuntimeError, 'conflicts'):
+            self.api['publish_uploaded_image'](
+                str(stage), str(self.uploads / self.image_name), self.image_name, 3)
+        self.assertEqual(legacy.read_text(), 'legacy content')
+        self.assertEqual((self.uploads / self.image_name).read_bytes(), b'fake image contents\n')
         for action, request in [('action_upgrade_start', self.upgrade_payload()),
                                 ('action_delete_os_image', {'name': self.image_name})]:
             self.assertFalse(self.action(action, request)['success'])
@@ -218,6 +225,25 @@ class DeploymentTests(unittest.TestCase):
         legacy.write_text('different copy')
         with self.assertRaisesRegex(RuntimeError, 'conflicts'):
             self.api['verify_upgrade_job_image'](job)
+
+    def test_image_delete_checks_both_onie_alias_targets(self):
+        self.api['ensure_onie_symlinks'](self.image_name)
+        alias = self.web / 'onie-installer'
+        target = os.readlink(alias)
+        for other in (None, 'other.bin', 'other/' + self.image_name):
+            alias.unlink()
+            if other is None:
+                alias.write_text('standalone')
+            else:
+                alias.symlink_to(other)
+            reply = self.action('action_delete_os_image', {'name': self.image_name})
+            self.assertFalse(reply['success'], reply)
+            self.assertTrue((self.uploads / self.image_name).exists())
+            self.assertEqual(os.readlink(alias) if other else alias.read_text(), other or 'standalone')
+        alias.unlink()
+        alias.symlink_to(target)
+        self.assertTrue(self.action('action_delete_os_image', {'name': self.image_name})['success'])
+        self.assertFalse(os.path.lexists(alias))
 
     def test_auto_target_disabled_after_scan_cannot_be_mutated(self):
         self.devices[1]['commented'] = True
@@ -439,6 +465,20 @@ class DeploymentTests(unittest.TestCase):
             self.assertEqual(self.api['load_deploy_job'](job)['fail'], 1)
         self.assertFalse(any('scp' in cmd for cmd, _ in self.calls))
 
+    def test_incomplete_base_queue_rejected_before_first_device(self):
+        self.api['launch_deploy_worker'] = mock.Mock()
+        for field in ('deploy_order', 'expected_mac', 'expected_serial', 'base_manifest'):
+            job_id = self.action('action_base_deploy_start', {
+                'devices': self.devices[:2], 'files': ['tmux.conf']})['job']['id']
+            job = self.api['load_deploy_job'](job_id)
+            job['devices'][1].pop(field)
+            self.api['save_deploy_job'](job)
+            self.api['run_deploy_worker'](job_id)
+            saved = self.api['load_deploy_job'](job_id)
+            self.assertEqual(saved['status'], 'failed')
+            self.assertIn('Incomplete Base Config', saved['error'])
+        self.assertFalse(any('scp' in cmd or 'ssh' in cmd for cmd, _ in self.calls))
+
     def test_base_scp_reads_only_staged_bytes_and_verifies_before_install(self):
         source = self.base / 'tmux.conf'
         expected = source.read_bytes()
@@ -455,6 +495,9 @@ class DeploymentTests(unittest.TestCase):
         script = next(kw['input'] for _, kw in self.calls if 'NFA_BASE_OK' in (kw.get('input') or ''))
         self.assertIn(hashlib.sha256(expected).hexdigest(), script)
         self.assertLess(script.index('sha256sum -c'), script.index('sudo install'))
+        self.assertLess(script.index('sha256sum -c'), script.index('installing | sudo tee'))
+        self.assertLess(script.index('installing | sudo tee'), script.index('sudo install'))
+        self.assertLess(script.rindex('sudo install'), script.rindex('sudo tee'))
         self.assertFalse(list(Path(self.api['deploy_jobs_dir']()).glob('.base-*')))
 
     def test_base_device_identity_failure_never_copies_or_installs(self):
@@ -968,6 +1011,56 @@ function find_config_url(){""" + lookup + '\n}\nfind_config_url leaf-v4 startup.
         self.api['save_upgrade_job'](job)
         return job
 
+    def test_expired_recovered_upgrade_does_not_dispatch(self):
+        job = self._claim()
+        with mock.patch.dict(self.api, start_upgrade_for_device=mock.Mock(side_effect=SystemExit)):
+            with self.assertRaises(SystemExit):
+                self.api['update_upgrade_job'](job)
+        job = self.api['load_upgrade_job'](job['id'])
+        self.assertTrue(job['devices'][0]['launch_attempted_at'])
+        with mock.patch('time.time', return_value=job['devices'][0]['claimed_at'] + 86400):
+            job = self.api['update_upgrade_job'](job)
+        self.assertEqual(job['devices'][0]['status'], 'failed')
+        self.assertIn('timeout', job['devices'][0]['error'])
+        self.assertTrue(job['devices'][0]['launch_uncertain'])
+        self.assertFalse(any('NFA_UPGRADE_DISPATCHING' in (kw.get('input') or '')
+                             for _, kw in self.calls))
+
+    def test_empty_ssh_reply_after_dispatch_keeps_ownership(self):
+        job = self._claim()
+        def drop(argv, **kwargs):
+            if 'NFA_UPGRADE_DISPATCHING' in (kwargs.get('input') or ''):
+                return subprocess.CompletedProcess(argv, 255, '', 'connection lost')
+            return self.run_command(argv, **kwargs)
+        with mock.patch('subprocess.run', side_effect=drop):
+            job = self.api['update_upgrade_job'](job)
+        self.assertTrue(job['devices'][0]['launch_uncertain'])
+        self.assertFalse(job['complete'])
+        self.assertTrue(self.api['upgrade_job_holds_provision_resources'](job))
+
+    def test_disconnected_worker_reserves_target_until_timeout_grace_ends(self):
+        job = self.api['update_upgrade_job'](self._claim())
+        self.assertEqual(job['devices'][0]['status'], 'waiting_reboot')
+        for timed_out in (False, True):
+            if timed_out:
+                job['devices'][0]['started_at'] -= 3601
+                job = self.api['update_upgrade_job'](job)
+                self.assertTrue(job['complete'])
+            self.api['save_upgrade_job'](job)
+            self.calls.clear()
+            for result in (
+                self.api['deploy_to_device'](self.devices[0], ['tmux.conf'], False),
+                self.api['deploy_config_to_device'](self.devices[0], '', b'set: []\n'),
+            ):
+                self.assertIn('Upgrade still reserves', result['error'])
+            self.assertFalse(any('scp' in cmd or 'ssh' in cmd for cmd, _ in self.calls))
+            with self.api['canonical_device_mutation'](self.devices[1]):
+                pass
+        job['completed_at'] -= self.api['ZTP_ARTIFACT_GRACE_SECONDS'] + 1
+        self.api['save_upgrade_job'](job)
+        with self.api['canonical_device_mutation'](self.devices[0]):
+            pass
+
     def test_confirmed_retry_drops_uncertain_flag(self):
         job = self._claim()
         launch = mock.Mock(side_effect=[(False, 'lost', True), (True, 'NFA_UPGRADE_ALREADY_STARTED', False)])
@@ -978,6 +1071,31 @@ function find_config_url(){""" + lookup + '\n}\nfind_config_url leaf-v4 startup.
         self.assertEqual(launch.call_count, 2)
         self.assertEqual(job['devices'][0]['status'], 'waiting_reboot')
         self.assertFalse(job['devices'][0].get('launch_uncertain'))
+
+    def test_manual_scan_recovery_and_policy_change_do_not_grant_writes(self):
+        settings = self.root / 'nfa.conf'
+        self.api.update(NFA_CONF_FILE=str(settings), launch_discovery_worker=mock.Mock())
+        for mode in ('queue-change', 'queue-expired', 'status', 'schedule'):
+            settings.write_text('DISCOVERY_RANGE=192.0.2.9\nAUTO_BASE_CONFIG=false\n')
+            job, _ = self.api['start_discovery_job']()
+            self.assertEqual(job['discovery_range'], '192.0.2.9')
+            if mode != 'queue-expired':
+                settings.write_text('DISCOVERY_RANGE=192.0.2.10\nAUTO_BASE_CONFIG=true\n')
+            if mode != 'queue-change':
+                old = int(time.time()) - 86400
+                job.update(created_at=old, worker_started_at=old, worker_heartbeat=old)
+                self.api['save_discovery_job'](job)
+            self.api['launch_discovery_worker'].reset_mock()
+            if mode == 'status':
+                self.action('action_discovery_status', {'job_id': job['id']})
+            elif mode == 'schedule':
+                self.api['run_discovery_schedule']()
+            else:
+                self.api['run_discovery_worker'](job['id'])
+            self.api['launch_discovery_worker'].assert_not_called()
+            self.assertEqual(self.api['load_discovery_job'](job['id'])['status'], 'failed')
+            self.assertFalse(any('scp' in cmd or 'ssh' in cmd or 'ping' in cmd
+                                 for cmd, _ in self.calls))
 
     def test_schedule_conflict_and_worker_retries_are_visible_and_bounded(self):
         self.api['launch_discovery_worker'] = mock.Mock(return_value=1)
@@ -1121,6 +1239,19 @@ function find_config_url(){""" + lookup + '\n}\nfind_config_url leaf-v4 startup.
         self.assertEqual(job['devices'][0]['status'], 'starting')
         self.assertIn('no longer matches', job['devices'][0]['message'])
         self.assertFalse(any('ssh' in argv for argv, _ in self.calls))
+
+    def test_failed_onie_rollback_can_be_retried_after_reopening(self):
+        self.api['launch_upgrade_worker'].side_effect = RuntimeError('worker unavailable')
+        with mock.patch.dict(self.api, restore_onie_aliases=mock.Mock(return_value=False)):
+            start = self.action('action_upgrade_start', self.checked_payload())
+        self.assertEqual(start['error_code'], 'upgrade_rollback_required')
+        job = self.action('action_upgrade_active', {})['job']
+        self.assertEqual(job['id'], start['job']['id'])
+        self.assertTrue(job['complete'] and job['alias_rollback_failed'])
+        retry = self.action('action_upgrade_cancel', {'job_id': job['id']})
+        self.assertTrue(retry['success'])
+        self.assertFalse(self.api['upgrade_job_holds_provision_resources'](retry['job']))
+        self.assertIsNone(self.action('action_upgrade_active', {})['job'])
 
     def test_failed_worker_launch_rolls_back_aliases_and_persists_blocked_job(self):
         self.api['launch_upgrade_worker'].side_effect = RuntimeError('worker unavailable')

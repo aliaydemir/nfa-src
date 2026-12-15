@@ -1223,6 +1223,9 @@ def matches_summary(data, device):
     collection = data.get('_collection') or {}
     if not isinstance(collection, dict):
         return False
+    if (device.get('address') and collection.get('address')
+            and device['address'] != collection['address']):
+        return False
     if device.get('last_success') and device['last_success'] != collection.get('last_success'):
         return False
     for table in ('arp', 'mac', 'vtep', 'lldp'):
@@ -1280,7 +1283,7 @@ def read_snapshot():
             if not isinstance(data, dict):
                 raise ValueError("snapshot is not a JSON object")
             if not matches_summary(data, summary_devices.get(hostname, {})):
-                warnings.append(f"{filename}: timestamp or table counts differ from Fabric Scan summary")
+                warnings.append(f"{filename}: timestamp or table counts differ from Fabric Scan summary, or device address changed")
             if 'routes' not in data:
                 raise ValueError("snapshot is missing routes")
             routes = data['routes']
@@ -1821,6 +1824,9 @@ def matches_summary(data, device):
     collection = data.get('_collection') or {}
     if not isinstance(collection, dict):
         return False
+    if (device.get('address') and collection.get('address')
+            and device['address'] != collection['address']):
+        return False
     if device.get('last_success') and device['last_success'] != collection.get('last_success'):
         return False
     for table in ('arp', 'mac', 'vtep', 'lldp'):
@@ -1908,9 +1914,12 @@ def load_data_quality(all_data, summary, invalid_files):
 
     timestamp = parse_iso_timestamp(quality.get('timestamp'))
     if timestamp is not None:
-        age = max(0, int((datetime.now(timezone.utc) - timestamp).total_seconds()))
+        age = int((datetime.now(timezone.utc) - timestamp).total_seconds())
         quality['age_seconds'] = age
-        if age > cache_max_age_seconds():
+        if age < -60:
+            quality['complete'] = False
+            add_warning('future_snapshot', 'Fabric Scan timestamp is in the future.', age_seconds=age)
+        elif age > cache_max_age_seconds():
             add_warning(
                 'stale_snapshot',
                 'Fabric data is older than the Tracepath freshness threshold.',
@@ -1963,9 +1972,7 @@ def load_lldp_data(all_data):
             try:
                 parsed_timestamp = datetime.strptime(raw_timestamp, timestamp_format).replace(tzinfo=local_timezone)
                 quality['timestamp'] = parsed_timestamp.isoformat()
-                quality['age_seconds'] = max(
-                    0, int((datetime.now(timezone.utc) - parsed_timestamp).total_seconds())
-                )
+                quality['age_seconds'] = int((datetime.now(timezone.utc) - parsed_timestamp).total_seconds())
             except ValueError:
                 quality['timestamp'] = None
         
@@ -2399,6 +2406,10 @@ try:
             'lldp_snapshot_missing',
             'LLDP topology data is unavailable; transit-hop coverage may be incomplete.'
         )
+    elif lldp_quality.get('age_seconds') is not None and lldp_quality['age_seconds'] < -60:
+        data_quality['complete'] = False
+        add_warning('future_lldp_snapshot', 'LLDP timestamp is in the future.',
+                    age_seconds=lldp_quality['age_seconds'])
     elif lldp_quality.get('age_seconds') is not None and lldp_quality['age_seconds'] > cache_max_age_seconds():
         add_warning(
             'stale_lldp_snapshot',
@@ -2437,9 +2448,15 @@ try:
             if base(d) == b: return t
         return 999
     
+    loopbacks = {}
+    for hostname in sorted(all_data):
+        addresses = all_data[hostname].get('loopbacks')
+        if isinstance(addresses, list):
+            for address in {value for value in addresses if isinstance(value, str) and value}:
+                loopbacks.setdefault(address, []).append(hostname)
+
     def loopback_owners(ip):
-        return [hostname for hostname in sorted(all_data)
-                if ip in (all_data[hostname].get('loopbacks') or [])]
+        return loopbacks.get(ip, []) if isinstance(ip, str) else []
 
     def stale_device(hostname):
         collection = all_data[hostname].get('_collection')
@@ -2955,20 +2972,39 @@ try:
                 routes = all_data.get(device, {}).get('routes', {})
                 route, _ = find_best_route(target, routes, vrf)
                 choices = get_lldp_neighbors(name) & following
-                if route:
-                    if not route_is_usable(route):
+                # A complete table with no covering prefix is positive
+                # evidence against forwarding. Without a VRF snapshot
+                # we can show the LLDP segment only as unverified.
+                if route is None:
+                    if vrf in routes and not stale_device(device):
                         choices.clear()
                     else:
-                        allowed = physical_exits(device, route)
-                        # An unmapped physical exit cannot be substituted
-                        # with a different cable that happens to be up.
-                        if allowed is not None:
-                            choices &= allowed
-                            if not allowed:
-                                data_quality['complete'] = False
-                                add_warning('transit_port_unresolved',
-                                            'No active LLDP neighbor matches the routed transit exit.',
-                                            device=device, vrf=vrf, target=target)
+                        data_quality['complete'] = False
+                        add_warning('transit_table_unavailable',
+                                    'A transit routing table could not be verified.',
+                                    device=device, vrf=vrf, target=target)
+                elif not route_is_usable(route):
+                    choices.clear()
+                else:
+                    # Preserve port and gateway as a pair. A cable to the
+                    # correct switch cannot override an explicit next hop
+                    # owned by a different switch in the same fabric.
+                    viable = set()
+                    for member in route.get('ecmp_nexthops') or [route]:
+                        allowed = physical_exits(device, member)
+                        if allowed == set():
+                            data_quality['complete'] = False
+                            add_warning('transit_port_unresolved',
+                                        'A routed transit exit has no active LLDP neighbor.',
+                                        device=device, vrf=vrf, target=target)
+                            continue
+                        peers = choices if allowed is None else choices & allowed
+                        gateway = member.get('ip') or member.get('nexthop')
+                        owners = loopback_owners(gateway)
+                        if owners:
+                            peers = peers & {base(owner) for owner in owners}
+                        viable.update(peers)
+                    choices = viable
                 if choices:
                     neighbors[name] = choices
                 else:
@@ -3018,12 +3054,26 @@ try:
         
         # LLDP may still advertise a link after the FIB has removed it from
         # ECMP. Never infer another exit from the rest of the topology.
+        def routed_vteps(start, route, vrf):
+            # An explicit physical next hop stays physical, even if its
+            # address is also a scanned loopback.
+            result = set()
+            for member in route.get('ecmp_nexthops') or [route]:
+                if physical_exits(start, member) is not None:
+                    continue
+                ip = member.get('ip') or member.get('nexthop')
+                interface = member.get('interface') or route.get('interface') or ''
+                if ip and (interface.endswith('_l3') or interface.startswith(('vxlan', 'vni'))
+                           or (vrf != 'default' and loopback_owners(ip))):
+                    result.add(ip)
+            return result
+
         first_hops = physical_exits(source_leaf, source_route)
         if first_hops == set():
             add_warning('source_port_unresolved',
-                        'No active LLDP neighbor matches the routed exit on the source.')
+                        'No active LLDP neighbor matches the routed physical exit on the source.')
             data_quality['complete'] = False
-            if get_lldp_neighbors(source_leaf):
+            if get_lldp_neighbors(source_leaf) and not routed_vteps(source_leaf, source_route, src_vrf):
                 emit_trace_error('The selected source exit has no active LLDP attachment.',
                                  egress_resolved=False)
 
@@ -3076,40 +3126,34 @@ try:
         def segment_routes(start, end, route, vrf):
             """Keep the first-hop constraint paired with its own transit lookup."""
             allowed = physical_exits(start, route)
-            if allowed is None:
-                # Overlay egress, including to a border or from an ingress
-                # border. Each VTEP has its own FIB path in the default VRF.
-                members = route.get('ecmp_nexthops') or [route]
-                vteps = set()
-                for member in members:
-                    ip = member.get('ip') or member.get('nexthop')
-                    interface = member.get('interface') or route.get('interface') or ''
-                    if ip and (interface.endswith('_l3') or interface.startswith(('vxlan', 'vni'))
-                               or (vrf != 'default' and loopback_owners(ip))):
-                        vteps.add(ip)
-                if vteps:
-                    matching = vteps.intersection(all_data[end].get('loopbacks') or [])
-                    for ip in sorted(vteps):
-                        owners = loopback_owners(ip)
-                        if owners and ip not in matching:
-                            if not matching:
-                                add_warning('vtep_mismatch', 'The selected VTEP does not own the endpoint.',
-                                            device=start, destination=end)
-                            continue
-                        underlay, _ = find_best_route(ip, all_data[start].get('routes', {}), 'default')
-                        exits = physical_exits(start, underlay) if route_is_usable(underlay) else None
-                        if not owners:
-                            data_quality['complete'] = False
-                            add_warning('vtep_owner_unknown', 'No scanned switch owns the routed VTEP.',
-                                        device=start, target=ip)
-                        if not exits:
-                            add_warning('vtep_route_unresolved', 'No active underlay exit reaches the VTEP.',
-                                        device=start, target=ip)
-                            continue
-                        if owners:
-                            yield exits, ip, 'default'
-                    return
-            yield allowed, dest_ip, vrf
+            vteps = routed_vteps(start, route, vrf)
+            if allowed or not vteps:
+                yield allowed, dest_ip, vrf
+            # Overlay members use the underlay FIB even in a mixed ECMP group.
+            matching = vteps.intersection(all_data[end].get('loopbacks') or [])
+            for ip in sorted(vteps):
+                owners = loopback_owners(ip)
+                if owners and ip not in matching:
+                    # Separate border candidates are each traced
+                    # below. A resolved destination leaf, however,
+                    # must own every advertised delivery VTEP.
+                    if not matching or end == dest_leaf:
+                        data_quality['complete'] = False
+                        add_warning('vtep_mismatch', 'The selected VTEP does not own the endpoint.',
+                                    device=start, destination=end, target=ip, owners=owners)
+                    continue
+                underlay, _ = find_best_route(ip, all_data[start].get('routes', {}), 'default')
+                exits = physical_exits(start, underlay) if route_is_usable(underlay) else None
+                if not owners:
+                    data_quality['complete'] = False
+                    add_warning('vtep_owner_unknown', 'No scanned switch owns the routed VTEP.',
+                                device=start, target=ip)
+                if not exits:
+                    add_warning('vtep_route_unresolved', 'No active underlay exit reaches the VTEP.',
+                                device=start, target=ip)
+                    continue
+                if owners:
+                    yield exits, ip, 'default'
 
         def segment_paths(start, end, route, vrf, allow_partial=False):
             """Return only branches allowed by the FIB in the forwarding direction."""
@@ -3121,13 +3165,26 @@ try:
                     continue
                 layers = find_on_path_layers(start, end, allowed)
                 if layers:
-                    layers = filter_transit(layers, start, end, target, table)
-                    if layers:
-                        yield layers
+                    # The topology prefers shared spines. If the FIB rules
+                    # all of them out, other first hops can still reach the
+                    # destination through a core. Never re-add a rejected hop.
+                    shared = set(layers[0]['devices']) if len(layers) == 1 else set()
+                    viable = filter_transit(layers, start, end, target, table)
+                    if not viable and shared:
+                        remaining = (allowed if allowed is not None else get_lldp_neighbors(start)) - shared
+                        if remaining:
+                            longer = find_on_path_layers(start, end, remaining)
+                            viable = filter_transit(longer, start, end, target, table)
+                    if viable:
+                        yield viable
                 elif allow_partial:
+                    data_quality['complete'] = False
                     add_warning('topology_path_incomplete',
                                 'No active LLDP transit path was found for one or more routed segments.')
-                    yield []
+                    # Never let an unverified, zero-length placeholder
+                    # outrank a confirmed overlay path in shortest_layers.
+                    if not get_lldp_neighbors(start) or allowed is None:
+                        yield []
 
         def shortest_layers(paths):
             # The UI represents equal-depth parallel branches as one column
@@ -3166,6 +3223,22 @@ try:
                 )
             return shown, merged
 
+        def external_exit(border, member):
+            # A border default may be overridden by a more specific
+            # route back into the fabric, including an EVPN next hop.
+            gateway = member.get('ip') or member.get('nexthop')
+            owners = loopback_owners(gateway) if gateway else []
+            if source_leaf in owners or border in owners or (dest_is_external and owners):
+                return False
+            if not dest_is_external:
+                # The receiving VRF has an independent ingress check.
+                return True
+            adjacent = physical_exits(border, member)
+            if adjacent is None:
+                # The gateway may sit on an SVI, outside the LLDP graph.
+                return True
+            return any(map_to_fabric_name(peer) not in all_data for peer in adjacent)
+
         def egress_candidates(borders):
             # A source FIB can select just one of the inferred exits. A
             # missing LLDP attachment must not redirect us to its sibling.
@@ -3189,7 +3262,9 @@ try:
             rejected = set()
             for border in borders:
                 route, _ = find_best_route(dest_ip, all_data[border].get('routes', {}), src_vrf)
-                if route and not route_is_usable(route):
+                if not route_is_usable(route) or not any(
+                        external_exit(border, hop)
+                        for hop in route.get('ecmp_nexthops') or [route]):
                     rejected.add(border)
             if rejected:
                 add_warning('border_route_rejected',
@@ -3439,6 +3514,7 @@ trace_path() {
     local source="$3"
     
     python3 - "$dest_ip" "$vrf" "$source" <<'PYTHON'
+from datetime import datetime, timezone
 import json
 import os
 import ipaddress
@@ -3492,44 +3568,62 @@ def find_best_route(ip, routes, vrf):
     return (best, -rank[0]) if best else (None, -1)
 
 
-def scan_scope():
-    # A missing device list is a legacy scan. An explicitly empty one
-    # excludes every leftover JSON file in the directory.
+def matches_summary(data, device):
+    """Check optional scan metadata while accepting older summaries."""
+    collection = data.get('_collection') or {}
+    if not isinstance(collection, dict):
+        return False
+    if (device.get('address') and collection.get('address')
+            and device['address'] != collection['address']):
+        return False
+    if device.get('last_success') and device['last_success'] != collection.get('last_success'):
+        return False
+    for table in ('arp', 'mac', 'vtep', 'lldp'):
+        rows = data.get(table, [])
+        count = device.get(table + '_count')
+        if count is not None and (not isinstance(rows, list) or len(rows) != count):
+            return False
+    return True
+
+def load_all_data():
+    """Read the generation and all its device statuses in one snapshot."""
     try:
         with open(os.path.join(tables_dir, "summary.json"), encoding="utf-8") as fh:
             summary = json.load(fh)
     except FileNotFoundError:
-        return None
+        summary = {}
     if not isinstance(summary, dict) or not isinstance(summary.get('devices', []), list):
         raise ValueError('Invalid Fabric Scan summary')
-    if 'devices' in summary:
-        return {row['hostname'] for row in summary['devices'] if isinstance(row, dict) and row.get('hostname')}
-    return None
-
-def load_all_data():
-    """Load all fabric table data."""
-    all_data = {}
-    
-    if not os.path.exists(tables_dir):
-        return all_data
-    
-    scope = scan_scope()
+    expected = {row['hostname']: row for row in summary.get('devices', [])
+                if isinstance(row, dict) and row.get('hostname')}
+    all_data, problems = {}, {}
     for filename in sorted(os.listdir(tables_dir)):
         if not filename.endswith('.json') or filename == 'summary.json':
             continue
-        if scope is not None and filename[:-5] not in scope:
+        hostname = filename[:-5]
+        if 'devices' in summary and hostname not in expected:
             continue
-        
-        hostname = os.path.splitext(filename)[0]
-        filepath = os.path.join(tables_dir, filename)
-        
         try:
-            with open(filepath) as f:
-                all_data[hostname] = json.load(f)
-        except:
-            pass
-    
-    return all_data
+            with open(os.path.join(tables_dir, filename)) as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                raise ValueError('Invalid device data')
+        except (OSError, ValueError):
+            problems[hostname] = 'unavailable'
+            continue
+        all_data[hostname] = data
+        device = expected.get(hostname, {})
+        if not matches_summary(data, device):
+            problems[hostname] = 'mismatched'
+            continue
+        for record in (device, data.get('_collection') or {}):
+            if record.get('status', 'current') != 'current':
+                problems[hostname] = record.get('status') or 'unavailable'
+                break
+    for hostname in expected.keys() - all_data.keys():
+        problems[hostname] = 'unavailable'
+    return all_data, summary, problems
+
 
 def find_device_by_nexthop(nexthop_ip, all_data, exclude_devices, vrf):
     """Find which device has the nexthop IP as its interface.
@@ -3547,23 +3641,24 @@ def find_device_by_nexthop(nexthop_ip, all_data, exclude_devices, vrf):
         return owners[0] if len(owners) == 1 and owners[0] not in exclude_devices else None
     scan_vrfs = [vrf] if vrf == 'default' else [vrf, 'default']
     for scan_vrf in scan_vrfs:
+        exact, candidates = set(), set()
         for hostname, data in all_data.items():
-            if hostname in exclude_devices:
-                continue
-
-            # Check routes - connected routes show interface IPs
             for route in data.get('routes', {}).get(scan_vrf, []):
-                prefix = route.get('prefix', '')
-                protocol = route.get('protocol', '')
-
-                # Connected/kernel routes indicate local IPs
-                if protocol in ['kernel', 'connected', 'local']:
-                    if prefix and '/' in prefix:
-                        # Check if nexthop is in this connected network. A
-                        # kernel default route matches every address and is
-                        # not a connected network.
-                        if prefix_match(nexthop_ip, prefix) > 0:
-                            return hostname
+                if (route.get('protocol') not in ('kernel', 'connected', 'local')
+                        or route.get('nexthop') not in (None, '', '-', 'connected')):
+                    continue
+                length = prefix_match(nexthop_ip, route.get('prefix', ''))
+                if length <= 0:
+                    continue
+                if length == 32 or route.get('src') == nexthop_ip:
+                    exact.add(hostname)
+                elif hostname not in exclude_devices:
+                    candidates.add(hostname)
+        # A shared SVI subnet does not identify the gateway. A matching
+        # host route or interface address is stronger than subnet evidence.
+        eligible = exact or candidates
+        if eligible:
+            return next(iter(eligible)) if len(eligible) == 1 and not eligible & exclude_devices else None
 
     return None
 
@@ -3595,7 +3690,7 @@ try:
     for _ in range(3):
         try:
             before = os.stat(tables_dir)
-            all_data = load_all_data()
+            all_data, summary, problems = load_all_data()
             after = os.stat(tables_dir)
         except FileNotFoundError:
             continue
@@ -3613,6 +3708,22 @@ try:
         print(json.dumps({"error": f"Source device '{source_device}' not found in cached data."}))
         exit()
     
+    warnings = []
+    stamp = summary.get('timestamp')
+    out_of_date = False
+    if stamp:
+        try:
+            instant = datetime.fromisoformat(stamp.replace('Z', '+00:00')).astimezone(timezone.utc)
+            age = (datetime.now(timezone.utc) - instant).total_seconds()
+            limit = max(60, int(os.environ.get('TRACEPATH_CACHE_MAX_AGE_SECONDS', '300')))
+            out_of_date = age < -60 or age > limit
+        except (TypeError, ValueError, AttributeError):
+            out_of_date = True
+    if out_of_date:
+        warnings.append({'code': 'stale_snapshot', 'message': 'The scan timestamp is outside the freshness window.'})
+    if problems or summary.get('complete') is False:
+        warnings.append({'code': 'partial_snapshot', 'message': 'Device snapshots are incomplete or stale.',
+                         'devices': sorted(problems)})
     path = []
     visited = set()
     current_device = source_device
@@ -3630,6 +3741,12 @@ try:
         if not device_data:
             break
         
+        # Do not continue through, or claim delivery from, an unverified hop.
+        if current_device in problems or out_of_date:
+            path.append(dict(device=current_device, vrf=vrf, prefix='unverified', nexthop='',
+                             interface='', protocol='', snapshot_status=problems.get(current_device, 'stale')))
+            break
+
         # A more specific negative route also overrides a connected subnet.
         routes = device_data.get('routes', {})
         best_route, prefix_len = find_best_route(dest_ip, routes, vrf)
@@ -3709,6 +3826,9 @@ try:
             "error": f"No route from {source_device} to {dest_ip} in VRF {vrf}"
         }
     
+    result['warnings'] = warnings
+    result['data_quality'] = {'complete': not warnings, 'timestamp': stamp,
+                              'status_counts': summary.get('status_counts', {})}
     print(json.dumps(result))
 
 except Exception as e:
@@ -3736,6 +3856,11 @@ summary_file = os.path.join(tables_dir, "summary.json")
 table_type = sys.argv[1]
 search = sys.argv[2].lower()
 related_ip = sys.argv[3] if len(sys.argv) > 3 else ''
+# Convert only complete, unambiguous MAC queries. Preserve the existing
+# substring semantics for partial addresses, hostnames and ports.
+if re.fullmatch(r'[0-9a-f]{12}|(?:[0-9a-f]{2}-){5}[0-9a-f]{2}|(?:[0-9a-f]{4}\.){2}[0-9a-f]{4}', search):
+    compact = search.replace('.', '').replace('-', '')
+    search = ':'.join(compact[i:i+2] for i in range(0, 12, 2))
 exact_mac = table_type == 'mac' and re.fullmatch(r'(?:[\da-f]{2}:){5}[\da-f]{2}', search)
 
 # Detect if search is a full IP (4 octets) → use exact match on IP/ip fields
@@ -3749,6 +3874,9 @@ def matches_summary(data, device):
     """Check optional scan metadata while accepting older summaries."""
     collection = data.get('_collection') or {}
     if not isinstance(collection, dict):
+        return False
+    if (device.get('address') and collection.get('address')
+            and device['address'] != collection['address']):
         return False
     if device.get('last_success') and device['last_success'] != collection.get('last_success'):
         return False
@@ -3804,8 +3932,9 @@ def read_snapshot():
                 data = json.load(f)
             if not isinstance(data, dict):
                 raise ValueError("snapshot is not a JSON object")
-            if not matches_summary(data, summary_devices.get(hostname, {})):
-                warnings.append(f"{filename}: timestamp or table counts differ from Fabric Scan summary")
+            mismatch = not matches_summary(data, summary_devices.get(hostname, {}))
+            if mismatch:
+                warnings.append(f"{filename}: timestamp or table counts differ from Fabric Scan summary, or device address changed")
             processed_device_count += 1
 
             collection = data.get('_collection', {})
@@ -3825,7 +3954,12 @@ def read_snapshot():
             skipped_entries = 0
             # Use this same scan's ARP observation before applying the
             # global row limit. The browser cannot rank an omitted SVI.
-            if exact_mac and isinstance(data.get('arp'), list):
+            snapshot_status = 'mismatched' if mismatch else ''
+            for metadata in (collection, summary_devices.get(hostname)):
+                if isinstance(metadata, dict) and metadata.get('status') in ('stale', 'unavailable'):
+                    snapshot_status = metadata['status']
+                    break
+            if exact_mac and not snapshot_status and isinstance(data.get('arp'), list):
                 for arp in data['arp']:
                     if (not isinstance(arp, dict) or str(arp.get('mac')).lower() != search
                             or (related_ip and arp.get('ip') != related_ip)
@@ -3866,10 +4000,8 @@ def read_snapshot():
                         continue
                 # Rank stale rows behind current ones for MAC and ARP
                 # before truncation, even if only the summary marked them.
-                for metadata in (collection, summary_devices.get(hostname)):
-                    if isinstance(metadata, dict) and metadata.get('status') in ('stale', 'unavailable'):
-                        entry['snapshot_status'] = metadata['status']
-                        break
+                if snapshot_status:
+                    entry['snapshot_status'] = snapshot_status
                 
                 entries.append(entry)
             if skipped_entries:
@@ -3942,7 +4074,8 @@ try:
     # device order also keeps a truncated view the same between requests
     # (os.listdir order is arbitrary).
     entries.sort(key=lambda entry: (
-        str(entry.get('interface') or '').startswith('vxlan'),
+        bool(entry.get('remote') or entry.get('remote_vtep') or
+             str(entry.get('interface') or '').startswith('vxlan')),
         bool(entry.get('snapshot_status')),
         bool(entry.get('extern_learn')),
         entry.get('state') in ('NOARP', 'STALE', 'FAILED', 'INCOMPLETE'),

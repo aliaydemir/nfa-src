@@ -1443,7 +1443,8 @@
                 // address whose four octets are all within 0..255.
                 const isFullIp = isValidIpv4(searchTerm);
                 const isIpLike = /^\d+(?:\.\d*){1,3}$/.test(searchTerm);
-                const isSubnetSearch = isIpLike && !isFullIp;
+                const dottedMac = /^(?:[0-9a-f]{4}\.){2}[0-9a-f]{4}$/i.test(searchTerm);
+                const isSubnetSearch = isIpLike && !isFullIp && !dottedMac;
                 
                 [macData, arpData] = await Promise.all([
                     apiFetchJson('search-api.sh?action=search-cached-mac&search=' + encodeURIComponent(searchTerm)),
@@ -1464,8 +1465,9 @@
                 };
                 if (changed(macData) || changed(arpData)) return retrySearch();
                 
-                // Filter interfaces - vxlan from MAC, VRR from ARP
+                // Use collector evidence first. Older scans only have the interface name.
                 const filterMac = (entries) => entries.filter(e => {
+                    if (e.remote || e.remote_vtep) return false;
                     if (!e.interface) return true;
                     if (e.interface.startsWith('vxlan')) return false;  // Filter vxlan (remote learned)
                     return true;
@@ -1647,8 +1649,8 @@
                         if (data.success && Array.isArray(data.entries)) {
                             // Get devices that have this bond
                             const bondDevices = new Map();
-                            data.entries.forEach(e => {
-                                if (e.interface === bondName && !e.interface.startsWith('vxlan')) {
+                            filterMac(data.entries).forEach(e => {
+                                if (e.interface === bondName && !e.snapshot_status) {
                                     if (!bondDevices.has(e.device)) {
                                         bondDevices.set(e.device, { ports: e.bond_ports || [], vlan: e.vlan });
                                     }

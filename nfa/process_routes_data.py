@@ -166,6 +166,8 @@ def _matches_summary(snapshot, host, devices):
     if not row or row.get("status", "current") != "current" or row.get("collection_error"):
         return False
     collection = snapshot["_collection"]
+    if row.get("address") and row["address"] != collection.get("address"):
+        return False
     if "last_success" in row and row["last_success"] != collection.get("last_success"):
         return False
     for table in ("arp", "mac", "vtep", "lldp"):
@@ -216,6 +218,11 @@ class RoutesAnalyzer:
         self.managed_devices = load_managed_devices(script_dir)
         self.events = load_state(self.events_path, "events")["events"]
         self.new_events = 0
+        self._pending_shards = []
+        self._recorded_samples = {
+            (e.get("host"), e.get("vrf"), e.get("kind"), e.get("sample_time"))
+            for e in self.events if "sample_time" in e
+        }
         self.rows = []
         self.device_status = {}
         self.scan_available = os.path.isdir(self.tables_dir)
@@ -265,7 +272,13 @@ class RoutesAnalyzer:
                 if isinstance(snapshot.get("_collection"), dict) else {}
             status = str(collection.get("status") or "unavailable")
             sample_time = self._sample_epoch(collection.get("last_success"))
-            fresh = (not self.scan_stale and status == "current"
+            routes = snapshot.get("routes")
+            valid_routes = isinstance(routes, dict) and all(
+                isinstance(entries, list) and all(
+                    isinstance(record, dict) and isinstance(record.get("prefix"), str)
+                    and record["prefix"].strip() for record in entries)
+                for entries in routes.values())
+            fresh = (valid_routes and not self.scan_stale and status == "current"
                      and sample_time is not None
                      and _matches_summary(snapshot, host, devices)
                      and -1 < self.now - sample_time <= _scan_max_age_seconds())
@@ -273,8 +286,7 @@ class RoutesAnalyzer:
                 status = "stale"
             self.device_status[host] = status
 
-            routes = snapshot.get("routes")
-            routes = routes if isinstance(routes, dict) else {}
+            routes = routes if valid_routes else {}
             arp_by_vrf = {}
             arp_entries = snapshot.get("arp")
             if isinstance(arp_entries, list):
@@ -288,12 +300,18 @@ class RoutesAnalyzer:
             if any(not isinstance(record.get("timestamp"), (int, float))
                    or not isinstance(record.get("vrfs"), dict) for record in history):
                 raise ValueError(f"Invalid route history in {shard_path}")
+            address = collection.get("address")
+            if fresh and history and history[-1].get("address") != address:
+                # The inventory may have reassigned a hostname. Start the
+                # new endpoint from its own baseline.
+                history = []
             previous = history[-1] if history else None
             new_sample = fresh and (previous is None or
                                     sample_time > previous["timestamp"])
             previous_vrfs = previous.get("vrfs") \
                 if previous and isinstance(previous.get("vrfs"), dict) else {}
 
+            before_events = len(self.events)
             current_vrfs = {}
             for vrf in sorted(routes, key=str.casefold):
                 entries = routes.get(vrf)
@@ -322,7 +340,7 @@ class RoutesAnalyzer:
                     severity = "critical"
                     note = "route count dropped %d → %d" % (
                         prev_total, metrics["total"])
-                    self._record_event(host, vrf, "route-drop",
+                    self._record_event(host, sample_time, vrf, "route-drop",
                                        prev_total, metrics["total"])
                 # A table below the floor (a border VRF, a spine) can still
                 # lose everything it learned: connected routes stay, so the
@@ -333,7 +351,7 @@ class RoutesAnalyzer:
                     severity = "critical"
                     note = "all BGP routes lost (%d → 0, total %d → %d)" % (
                         prev_bgp, prev_total, metrics["total"])
-                    self._record_event(host, vrf, "route-drop",
+                    self._record_event(host, sample_time, vrf, "route-drop",
                                        prev_total, metrics["total"])
                 self.rows.append({
                     "host": host, "vrf": vrf, "status": status,
@@ -352,7 +370,7 @@ class RoutesAnalyzer:
                         if isinstance(prev_metrics, dict) else 0
                     if prev_total <= 0:
                         continue
-                    self._record_event(host, vrf, "vrf-disappeared",
+                    self._record_event(host, sample_time, vrf, "vrf-disappeared",
                                        prev_total, 0)
                     self.rows.append({
                         "host": host, "vrf": vrf, "status": status,
@@ -367,8 +385,13 @@ class RoutesAnalyzer:
             # identical samples would blind drop detection and fill the
             # shard with no information.
             if new_sample:
-                history.append({"timestamp": sample_time, "vrfs": current_vrfs})
-                self._write_shard(shard_path, host, history)
+                history.append({"timestamp": sample_time, "vrfs": current_vrfs, "address": address})
+                # Only a drop needs to wait for the durable event log. Keep
+                # normal scans streaming one device at a time.
+                if len(self.events) != before_events:
+                    self._pending_shards.append((shard_path, host, history))
+                else:
+                    self._write_shard(shard_path, host, history)
 
         self._prune_events()
 
@@ -396,10 +419,14 @@ class RoutesAnalyzer:
             "static": 0, "other": 0, "ecmp": 0, "max_width": 0, "arp": 0,
         }
 
-    def _record_event(self, host, vrf, kind, prev, current):
+    def _record_event(self, host, sample_time, vrf, kind, prev, current):
+        # If a shard write failed after the event was committed, a retry of
+        # that sample must not generate a second notification.
+        if (host, vrf, kind, sample_time) in self._recorded_samples:
+            return
         self.events.append({
             "ts": self.now, "host": host, "vrf": vrf, "kind": kind,
-            "prev": prev, "current": current,
+            "prev": prev, "current": current, "sample_time": sample_time,
         })
         self.new_events += 1
 
@@ -470,6 +497,9 @@ class RoutesAnalyzer:
         _atomic_write(self.events_path, json.dumps(
             {"version": 1, "last_update": self.now, "events": self.events},
             separators=(",", ":")) + "\n")
+        for path, host, history in self._pending_shards:
+            self._write_shard(path, host, history)
+        self._pending_shards.clear()
         # Timeline sidecar (best-effort; publish_events never raises).
         analysis_events.publish_events(self.result_dir, "routes", [
             {

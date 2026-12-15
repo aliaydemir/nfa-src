@@ -24,6 +24,15 @@ SETUP_SAFETY_HELPER=/usr/local/libexec/nfa-setup-safety.py
 # container of this image, and nfa/test_docker_app_layout.py counts a change
 # here as a change to the image.
 NFA_INPLACE_DIR="${NFA_INPLACE_DIR:-/var/lib/nfa-inplace}"
+# A rollback copy exists before the first live file changes. Its presence
+# requires a usable recovery program, even if the state file was lost.
+if [ -z "${NFA_INPLACE_BOOTED:-}" ] && [ -z "${NFA_VRF_REEXEC:-}" ] \
+        && { [ -e "$NFA_INPLACE_DIR/previous/complete" ] \
+            || grep -qs '"state"[[:space:]]*:[[:space:]]*"applying"' "$NFA_INPLACE_DIR/state.json"; } \
+        && { [ ! -f "$NFA_INPLACE_DIR/tool.py" ] || [ ! -f "$NFA_INPLACE_DIR/state.json" ]; }; then
+    echo "ERROR: incomplete update recovery files; keeping the rollback copy" >&2
+    exit 1
+fi
 if [ -z "${NFA_INPLACE_BOOTED:-}" ] && [ -z "${NFA_VRF_REEXEC:-}" ] \
         && [ -f "$NFA_INPLACE_DIR/tool.py" ] && [ -f "$NFA_INPLACE_DIR/state.json" ]; then
     inplace_rc=0
@@ -31,7 +40,8 @@ if [ -z "${NFA_INPLACE_BOOTED:-}" ] && [ -z "${NFA_VRF_REEXEC:-}" ] \
     export NFA_INPLACE_BOOTED=1
     if [ "$inplace_rc" -eq 10 ]; then
         exec /bin/bash "$0" "$@"
-    elif [ "$inplace_rc" -ne 0 ] && grep -qs '"state": "applying"' "$NFA_INPLACE_DIR/state.json"; then
+    elif [ "$inplace_rc" -ne 0 ] && { [ -e "$NFA_INPLACE_DIR/previous/complete" ] \
+            || grep -qs '"state"[[:space:]]*:[[:space:]]*"applying"' "$NFA_INPLACE_DIR/state.json"; }; then
         # The program was ended while it replaced files. Nothing is started
         # on half of a release: the next start goes on where this one stopped.
         echo "ERROR: putting the release in place was cut short; this start ends so that the next one finishes it" >&2

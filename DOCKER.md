@@ -1197,6 +1197,14 @@ volume.
 
 ## Updating
 
+**Moving to 0.1.69 from an earlier image requires a host update.** Load the
+new image and recreate the container with its existing volumes. Image level 2
+adds an early startup check for interrupted file replacement. If the recovery
+program or update state is missing while the rollback copy is present, startup
+stops to protect that copy. Keep the recovery directory intact. Inspect the
+container log before attempting a restart.
+
+
 A container comes to a newer NFA in one of two ways:
 
 - **From inside the container.** **Setup → Update NFA** puts the files of the

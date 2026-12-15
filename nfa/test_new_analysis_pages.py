@@ -23,6 +23,17 @@ import process_fabric_check_data as fabric_check
 import process_routes_data as routes
 
 
+def failed_write(module, target):
+    write = module._atomic_write
+
+    def replace(path, text):
+        if str(path).endswith(target):
+            raise OSError(errno.ENOSPC, target)
+        return write(path, text)
+
+    return patch.object(module, "_atomic_write", replace)
+
+
 def fail_reads(suffix, times):
     remaining = times
 
@@ -56,6 +67,43 @@ class ExportSchemaTests(unittest.TestCase):
 
 
 class ConfigDriftAnalyzerTests(unittest.TestCase):
+    def test_interrupted_checkpoint_reuses_the_original_diff(self):
+        for target in ("config_drift_history.json", "config_drift_state.json"):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
+                config = Path(tmp) / "configs/Leaf1.txt"
+                config.parent.mkdir()
+                config.write_text("nv set interface swp1 link mtu 9216\n")
+                self._run(tmp, 1000)
+                config.write_text("nv set interface swp1 link mtu 1500\n")
+                with failed_write(config_drift, target), self.assertRaises(OSError):
+                    self._run(tmp, 1010)
+                result = self._run(tmp, 1020)
+                self.assertEqual([(e["added"], e["removed"]) for e in result.events], [(1, 1)])
+                self.assertIn("9216", str(result.events[0]["diff"]))
+
+    def test_unavailable_baseline_and_clock_correction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            configs = Path(tmp) / "configs"
+            configs.mkdir()
+            for host in ("Leaf1", "Leaf2"):
+                (configs / (host + ".txt")).write_text("before\n")
+            first = self._run(tmp, 1000)
+            Path(first._baseline_path("Leaf1")).unlink()
+            (configs / "Leaf1.txt").write_text("after\n")
+            first_change = self._run(tmp, 2000)
+            self.assertIsNone(first_change.events[0]["added"])
+            self.assertIn("unavailable", first_change.events[0]["summary"])
+            summary = Path(tmp) / "monitor-results/summary/config-drift-summary.json"
+            def batch():
+                return json.loads(summary.read_text())["latest_event_id"]
+            original = batch()
+            (configs / "Leaf2.txt").write_text("after\n")
+            self._run(tmp, 1400)
+            corrected = batch()
+            self.assertNotEqual(original, corrected)
+            self._run(tmp, 3000)
+            self.assertEqual(batch(), corrected)
+
     def test_read_errors_preserve_drift_history_and_baselines(self):
         for name in ("config_drift_state.json", "config_drift_history.json"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
@@ -157,6 +205,38 @@ class ConfigDriftAnalyzerTests(unittest.TestCase):
 
 
 class RoutesAnalyzerTests(unittest.TestCase):
+    def test_route_drop_survives_failed_publication(self):
+        for name in ("routes_events.json", "routes-analysis.html", "routes-history/Leaf1.json"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                self._snapshot(tmp, "Leaf1", 100, epoch=1000)
+                self._run(tmp, 1000)
+                self._snapshot(tmp, "Leaf1", 12, epoch=1100)
+                with failed_write(routes, name), self.assertRaises(OSError):
+                    self._run(tmp, 1100)
+                result = self._run(tmp, 1200)
+                self.assertEqual([(e["prev"], e["current"]) for e in result.events], [(100, 12)])
+
+    def test_address_change_and_malformed_snapshot_cannot_report_vrf_loss(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._snapshot(tmp, "Leaf1", 100, epoch=1000)
+            path = Path(tmp) / "monitor-results/fabric-tables/Leaf1.json"
+            def save(address, entries):
+                data = json.loads(path.read_text())
+                data["_collection"]["address"] = address
+                data["routes"] = entries
+                path.write_text(json.dumps(data))
+            save("192.0.2.1", json.loads(path.read_text())["routes"])
+            self._run(tmp, 1000)
+            for entries in (None, {"default": None}, {"default": [None]}):
+                self._snapshot(tmp, "Leaf1", 12, epoch=1100)
+                save("192.0.2.1", entries)
+                analyzer = self._run(tmp, 1100)
+                self.assertEqual(analyzer.device_status["Leaf1"], "stale")
+                self.assertFalse(analyzer.events)
+            self._snapshot(tmp, "Leaf1", 12, epoch=1200)
+            save("192.0.2.2", json.loads(path.read_text())["routes"])
+            self.assertFalse(self._run(tmp, 1200).events)
+
     def test_read_errors_preserve_drops_and_vrf_losses(self):
         for name in ("routes-history/Leaf1.json", "routes_events.json"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:

@@ -206,7 +206,7 @@ API_NAMES = (
     'DEFAULT_DHCP_LEASE_TIME', 'DHCP_CONF_PREAMBLE',
     'ip_range_to_list', 'get_dhcp_hosts_path', 'parse_dhcp_hosts',
     'generate_dhcp_hosts', 'dhcp_hosts_bindings_unlocked',
-    'is_valid_provision_hostname', 'normalize_inventory_bindings',
+    'is_valid_provision_hostname', 'normalize_identity_serial', 'normalize_inventory_bindings',
     'inventory_revision',
     '_mask_dhcp_comments', '_iter_dhcp_blocks', '_dhcp_block_keyword',
     '_read_dhcp_pool_name_marker', '_read_dhcp_subnet_block', 'parse_dhcp_pools',
@@ -438,7 +438,8 @@ class LegacyConfigReadingTests(ApiFixture):
     """The shape every installation written before multi-pool support has."""
 
     def test_the_legacy_shared_network_wrapper_is_read_as_one_pool(self):
-        pools, error = self.api["parse_dhcp_pools"](LEGACY_WRAPPED_CONF)
+        pools, error = self.api["parse_dhcp_pools"](LEGACY_WRAPPED_CONF.replace(
+            '/etc/dhcp/dhcpd.hosts', str(self.hosts)))
         self.assertEqual(error, "")
         self.assertEqual(len(pools), 1, "a wrapped subnet must not disappear")
         self.assertEqual(pools[0]["subnet"], "192.168.100.0")
@@ -451,7 +452,8 @@ class LegacyConfigReadingTests(ApiFixture):
 
     def test_a_wrapped_config_never_saves_itself_away(self):
         """The regression this whole class exists for: no pools, no subnet."""
-        self.conf.write_text(LEGACY_WRAPPED_CONF, encoding="utf-8")
+        self.conf.write_text(LEGACY_WRAPPED_CONF.replace(
+            '/etc/dhcp/dhcpd.hosts', str(self.hosts)), encoding="utf-8")
         pools, error = self.api["read_dhcp_pools_from_live_config"]()
         self.assertEqual(error, "")
         payload = self.save_config([
@@ -505,7 +507,8 @@ class LegacyConfigReadingTests(ApiFixture):
         self.assertEqual(self.conf.read_text(encoding="utf-8"), before)
 
     def test_the_class_and_option_space_declarations_are_not_pools(self):
-        pools, error = self.api["parse_dhcp_pools"](LEGACY_WRAPPED_CONF)
+        pools, error = self.api["parse_dhcp_pools"](LEGACY_WRAPPED_CONF.replace(
+            '/etc/dhcp/dhcpd.hosts', str(self.hosts)))
         self.assertEqual(error, "")
         self.assertEqual([pool["subnet"] for pool in pools], ["192.168.100.0"])
 
@@ -531,7 +534,8 @@ class LegacyConfigReadingTests(ApiFixture):
 
     def test_the_pre_existing_dhcp_test_fixtures_still_parse(self):
         for fixture in (STAGING_FIXTURE, CONFIG_VALIDATION_FIXTURE):
-            pools, error = self.api["parse_dhcp_pools"](fixture)
+            pools, error = self.api["parse_dhcp_pools"](fixture.replace(
+                '/etc/dhcp/dhcpd.hosts', str(self.hosts)))
             self.assertEqual(error, "", fixture)
             self.assertEqual(len(pools), 1, fixture)
 
@@ -1020,6 +1024,81 @@ class FlatReservationFileTests(ApiFixture):
 
 
 class DhcpConfigSaveTests(ApiFixture):
+    def test_revision_and_save_preserve_other_service_settings(self):
+        exec(extract_source('action_get_dhcp_config'), self.api)
+        self.conf.write_text(self.render(self.primary()))
+        original = 'INTERFACESv4="ifa"\nINTERFACESv6=""\n'
+        self.isc_default.write_text(original)
+        with self.assertRaises(Emitted) as event:
+            self.api['action_get_dhcp_config']()
+        token = event.exception.payload['revision']
+        for change in (original + 'OPTIONS="-q"\n', original.replace('""', '"ifb"'),
+                       original.replace('ifa', 'ifa ifb')):
+            with self.subTest(change=change):
+                self.isc_default.write_text(change)
+                reply = self.save_config([self.primary()], revision=token)
+                self.assertFalse(reply['success'], reply)
+                self.assertIn('Reload', reply['error'])
+                self.assertEqual(self.isc_default.read_text(), change)
+                accepted = self.save_config([self.primary()])
+                self.assertEqual(accepted['success'], 'ifa ifb' not in change)
+                self.assertEqual(self.isc_default.read_text(), change)
+
+    def test_derived_subnet_values_must_round_trip(self):
+        for before, custom in (('345600', '211111'),
+                               ('"http://192.168.100.200/"', '"http://192.168.100.77/onie/"')):
+            conf = self.render(self.primary()).replace(before, custom)
+            self.conf.write_text(conf)
+            result = self.save_config([self.primary(name='renamed')])
+            self.assertFalse(result['success'], result)
+            self.assertEqual(self.conf.read_text(), conf)
+            self.assertFalse(self.calls['transactions'])
+
+    def test_provision_url_port_is_checked_in_native_mode_too(self):
+        for end in (':abc/ztp', ':65536/ztp', ':0/ztp', ':/ztp', '/bad path'):
+            with self.subTest(end=end):
+                result = self.save_config([self.primary(provision_url='http://192.168.100.200' + end)])
+                self.assertFalse(result['success'], result)
+                self.assertFalse(self.calls['transactions'])
+        self.assertTrue(self.save_config([self.primary(provision_url='http://192.168.100.200:9080/ztp')])['success'])
+
+    def test_discovery_default_is_distinct_from_an_explicit_range(self):
+        exec(extract_source('action_get_dhcp_config'), self.api)
+        self.conf.write_text(self.render(self.primary()))
+        for configured in ('', '192.168.100.10-192.168.100.249'):
+            self.api['read_nfa_conf_values'] = lambda **kw: ({'DISCOVERY_RANGE': configured}, 'v1')
+            with self.assertRaises(Emitted) as event:
+                self.api['action_get_dhcp_config']()
+            self.assertEqual(event.exception.payload['configured_discovery_range'], configured)
+            self.assertEqual(event.exception.payload['discovery_range'], '192.168.100.10-192.168.100.249')
+
+    def test_global_rules_and_foreign_reservation_includes_survive_save_attempts(self):
+        extra = self.root / 'external' / 'dhcpd.hosts'
+        extra.parent.mkdir()
+        extra.write_text('host extra { hardware ethernet aa:bb:cc:dd:ee:01; fixed-address 192.168.100.40; }')
+        include = f'include "{extra}";\n'
+        for rule in ('deny unknown-clients;', extra.read_text(),
+                     'class "external" { match if known; }', 'external', 'nested', 'nested-json'):
+            with self.subTest(rule=rule):
+                conf = self.render(self.primary())
+                hosts = ''
+                self.inventory.write_text('{}')
+                if rule == 'external':
+                    conf = conf.replace(str(self.hosts), str(extra))
+                elif rule.startswith('nested'):
+                    hosts = include
+                    if rule.endswith('json'):
+                        self.write_inventory([])
+                else:
+                    conf += rule + '\n'
+                self.conf.write_text(conf)
+                self.hosts.write_text(hosts)
+                result = self.save_config([self.primary(name='renamed')])
+                self.assertFalse(result['success'], result)
+                self.assertEqual(self.conf.read_text(), conf)
+                self.assertEqual(self.hosts.read_text(), hosts)
+                self.assertFalse(self.calls['transactions'])
+
     def test_custom_subnet_rules_block_lossy_save_and_ambiguous_reservations(self):
         dynamic = 'range 192.168.100.210 192.168.100.249;'
         for rule in ('pool { deny unknown-clients; ' + dynamic + ' }',
@@ -1404,7 +1483,7 @@ class ListenInterfaceKeyTests(ApiFixture):
 
     def test_the_reported_configuration_uses_the_same_reader(self):
         source = extract_source("action_get_dhcp_config")
-        self.assertIn("read_isc_dhcp_interface()", source)
+        self.assertIn("read_isc_dhcp_interface(with_content=True)", source)
 
     def test_the_docker_entrypoint_writes_and_reads_the_same_key(self):
         self.assertIn('INTERFACESv4="{interface}"', ENTRYPOINT)
@@ -1567,7 +1646,8 @@ class DefaultTemplateTests(ApiFixture):
             capture_output=True, text=True, timeout=60,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        return output.read_text(encoding="utf-8")
+        # Point the container's absolute include at the managed fixture.
+        return output.read_text(encoding="utf-8").replace('/etc/dhcp/dhcpd.hosts', str(self.hosts))
 
     def test_both_default_templates_render_one_unwrapped_pool(self):
         for label, conf in (("installer", self.render_installer_template()),

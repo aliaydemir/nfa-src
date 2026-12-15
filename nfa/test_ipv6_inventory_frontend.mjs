@@ -366,6 +366,96 @@ test('discovery export retains the saved management address for a dual-stack ide
     assert.equal(h.requests[0].payload.restart_dhcp, false);
 });
 
+test('a bulk DHCP change affects eligible rows in the current filter only', () => {
+    const h = harness(['leaf1', 'leaf2'].map((hostname,i) => ({
+        hostname, ip: '192.0.2.' + (i + 1), mac: 'aa:bb:cc:dd:ee:0' + i, dhcp:true,
+    })));
+    h.element('bindingSearch').value = 'leaf1';
+    h.context.toggleAllDhcp(false);
+    assert.deepEqual(h.state().map(b => b.dhcp), [false, true]);
+    h.element('bindingSearch').value = '';
+    h.context.renderBindings();
+    assert.equal(h.element('dhcpSelectAll').indeterminate, true);
+    h.element('bindingSearch').value = 'no-matches';
+    h.context.renderBindings();
+    assert.equal(h.element('dhcpSelectAll').disabled, true);
+    h.context.toggleAllDhcp(false);
+    assert.deepEqual(h.state().map(b => b.dhcp), [false, true]);
+});
+
+test('the automatic discovery range remains a hint when only the interval changes', async () => {
+    for (const configured of ['', '192.168.100.10-192.168.100.249']) {
+        const h = harness();
+        let payload;
+        h.context.apiCall = async (action, data) => {
+            if (action === 'save-post-provision') payload = data;
+            return {success:true, settings_revision:'r1', discovery_range:'192.168.100.10-192.168.100.249',
+                    configured_discovery_range:configured};
+        };
+        await h.context.loadDiscoverySettings();
+        if (!configured) assert.match(h.element('discoveryRange').placeholder, /192.168.100.10/);
+        h.element('scanInterval').value = '900';
+        await h.context.saveDiscoverySettings();
+        assert.equal(payload.scan_interval, 900);
+        assert.equal(payload.discovery_range, configured);
+    }
+});
+
+test('Inventory derives Base Config from current, matching hardware for both scan and cache', async () => {
+    const row = {hostname:'leaf', ip:'192.0.2.1', mac:'aa:bb:cc:dd:ee:11', base_config:true};
+    const h = harness([row]);
+    h.context.loadGeneratedConfigs = () => {};
+    const entry = {hostname:row.hostname, ip:row.ip, discovered_mac:row.mac,
+                   identity_verified:true, device_type:'provisioned', mac_status:'match', serial:'SN11'};
+    const badge = () => h.element('bindingsBody').innerHTML.includes('>Yes<');
+    for (const placeholder of ['N/A', 'NA', 'Not Specified', '-']) {
+        assert.equal(h.context.sameDiscoveredDevice({...row, serial:placeholder}, entry, true), true);
+    }
+    assert.equal(h.context.sameDiscoveredDevice({...row, serial:'sn11'}, entry), false);
+    h.context.applyDiscoveryResult({entries:[{...entry, post_provision:'failed'}]}, false);
+    assert.equal(badge(), false);
+    h.context.apiCall = async () => ({success:true, entries:[{...entry,post_provision:'deployed'}]});
+    await h.context.loadDiscoveryCache();
+    assert.equal(badge(), true);
+    h.context.apiCall = async () => ({success:true, entries:[]});
+    await h.context.loadDiscoveryCache();
+    assert.equal(badge(), false);
+});
+
+test('empty Discovery results clear export candidates, failed refreshes keep visible data', async () => {
+    const h = harness();
+    h.setDiscovered([{hostname:'leaf', ip:'192.0.2.1', device_type:'provisioned'}]);
+    h.context.apiCall = async () => ({success:false});
+    await h.context.loadDiscoveryCache();
+    assert.equal(h.run('allDiscovered.length'), 1);
+    h.context.apiCall = async () => ({success:true, entries:[]});
+    await h.context.loadDiscoveryCache();
+    assert.equal(h.run('allDiscovered.length'), 0);
+    assert.match(h.element('discoveredBody').innerHTML, /No scan data/);
+    await h.context.exportDiscoveredToDevicesYaml();
+    assert.equal(h.confirmations.length, 0);
+});
+
+test('a completed scan supersedes pending cache responses and open export confirmations', async () => {
+    const h = harness();
+    const old = [{hostname:'old', ip:'192.0.2.1', device_type:'provisioned'}];
+    h.setDiscovered(old);
+    await h.context.exportDiscoveredToDevicesYaml();
+    let finish;
+    h.context.apiCall = async action => {
+        assert.equal(action, 'discovery-cache');
+        return new Promise(resolve => { finish = resolve; });
+    };
+    h.context.loadGeneratedConfigs = () => {};
+    const refresh = h.context.loadDiscoveryCache();
+    h.context.applyDiscoveryResult({entries:[{hostname:'new',ip:'192.0.2.2',device_type:'provisioned'}]}, false);
+    finish({success:true, entries:old});
+    await refresh;
+    await h.confirmations[0].callback();
+    assert.equal(h.run('allDiscovered[0].hostname'), 'new');
+    assert.match(h.events.at(-1).message, /Discovery results changed/);
+});
+
 test('export rejects different hardware even at the same management address', async () => {
     for (const hostname of ['leaf', 'other']) {
         const h = harness([{ hostname: 'leaf', ip: '192.0.2.1', mac: 'aa:bb:cc:dd:ee:01', serial: 'SN1' }]);

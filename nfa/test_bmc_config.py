@@ -46,6 +46,14 @@ class BMCConfigTests(unittest.TestCase):
         self.assertNotIn("username", payload["switches"][0])
         self.assertFalse(self.bmc.exists())
 
+    def test_dns_root_dot_uses_inventory_spelling_for_the_same_switch(self):
+        self.save([mapping()])
+        self.devices.write_text(DEVICES.replace("OOB-01", "OOB-01."))
+        self.assertEqual(self.get()["orphaned_switches"], [])
+        self.assertEqual(self.save([mapping()])["mappings"][0]["switch"], "OOB-01.")
+        with self.assertRaises(bmc_config.BMCValidationError):
+            self.save([mapping(), mapping(switch="oob-01.", expected_mac="02:00:00:00:00:02")])
+
     def test_mac_forms_and_case_canonicalization(self):
         for value in ("02:AB:CD:EF:12:34", "02-ab-cd-ef-12-34", "02ab.cdef.1234", "02abcdef1234"):
             with self.subTest(value=value):

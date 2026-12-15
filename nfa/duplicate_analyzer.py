@@ -39,6 +39,7 @@ Copyright (c) 2024 LLDPq Project - MIT License
 
 import hashlib
 import os
+import ipaddress
 import re
 import json
 import html
@@ -162,6 +163,16 @@ LLDP_EVIDENCE_MAX_AHEAD_SEC = 2 * 3600
 _SWITCH_PORT_RE = re.compile(r'^(?:swp\d|Ethernet\d+$)')
 
 
+def _ip_key(value):
+    """FRR, Zebra and persisted state may spell the same IPv6 differently."""
+    if ":" in value:
+        try:
+            return str(ipaddress.IPv6Address(value))
+        except ValueError:
+            pass
+    return value
+
+
 def _is_switch_port(port):
     """True when an LLDP-advertised port name belongs to a bridge/router."""
     port = str(port or "")
@@ -279,6 +290,10 @@ class DuplicateAnalyzer:
         self.vtep2host = {}            # vtep ip -> host
         # Event age must be measured against a real clock.  Using the newest
         # line in the log as "now" made an entirely old log look current.
+        try:
+            self._max_age = max(float(os.environ.get("DUP_DATA_MAX_AGE_MINUTES", "30")), 0) * 60
+        except ValueError:
+            self._max_age = 30 * 60
         self.analysis_now = datetime.now(timezone.utc)
         self.collection_meta = {}      # host -> collector timestamp/source status
         self.coverage = {
@@ -292,7 +307,10 @@ class DuplicateAnalyzer:
         # Cross-cycle memory of each duplicate IP's owner ports + MACs (fast flappers rarely have
         # BOTH ends captured in one snapshot). Keyed "vlan|ip" -> {ports:{host:port}, macs:[], ts}.
         self.ip_state_file = os.path.join(self.dup_dir, "dup_ip_state.json")
-        self.prev_ip_state = self._load_state(self.ip_state_file)
+        self.prev_ip_state = {}
+        for key, entry in self._load_state(self.ip_state_file).items():
+            scope, sep, ip = key.rpartition("|")
+            self.prev_ip_state[scope + sep + _ip_key(ip)] = entry
         self.new_ip_state = {}
 
     # ------------------------------------------------------------------ state
@@ -335,6 +353,14 @@ class DuplicateAnalyzer:
         for host, files in hosts.items():
             if "_dup.txt" in files:
                 text = self._read(files["_dup.txt"])
+                ch = canonical(host)
+                self._parse_collection_meta(ch, text)
+                timestamp = self.collection_meta[ch]["timestamp"]
+                if timestamp is not None and not (
+                        -300 <= (self.analysis_now - timestamp).total_seconds() <= self._max_age):
+                    # Retain the failed coverage record. Do not mix the old
+                    # FRR, VLAN map, FDB or neighbor rows into live owners.
+                    continue
                 dup_texts[host] = text
                 self._parse_vni_map(self._split_sections(text).get("VNI MAP", []), canonical(host))
         for host, files in hosts.items():
@@ -343,6 +369,8 @@ class DuplicateAnalyzer:
                 "timestamp": None, "sources": {}, "samples": {},
             })
             if "_dup.txt" in files:
+                if host not in dup_texts:
+                    continue
                 self._parse_dup(ch, dup_texts[host])
             if "_fdb.txt" in files:
                 fdb_read_ok, fdb_text = self._read_with_status(
@@ -483,10 +511,7 @@ class DuplicateAnalyzer:
         else:
             snapshot_problem = "SNAPSHOT_UNAVAILABLE"
 
-        try:
-            max_age = max(float(os.environ.get("DUP_DATA_MAX_AGE_MINUTES", "30")), 0) * 60
-        except ValueError:
-            max_age = 30 * 60
+        max_age = self._max_age
 
         current = set()
         mac_current = set()
@@ -693,7 +718,7 @@ class DuplicateAnalyzer:
             parts = line.split()
             if len(parts) < 3:
                 continue
-            neighbor = parts[0]
+            neighbor = _ip_key(parts[0])
             if not (IPV4_RE.fullmatch(neighbor) or ":" in neighbor):
                 continue
             mac = next((token.lower() for token in parts[1:] if MAC_RE.fullmatch(token)), None)
@@ -790,7 +815,7 @@ class DuplicateAnalyzer:
             if self._recency(ts) is None:
                 continue
             vni = m.group("vni")
-            ip = m.group("ip")
+            ip = _ip_key(m.group("ip"))
             mac = m.group("mac").lower()
             vtep = m.group("vtep")
             ev = self.log_events.setdefault((vni, ip), {"count": 0, "latest": None, "macs": set(), "vteps": set()})
@@ -848,7 +873,7 @@ class DuplicateAnalyzer:
             if not vni or "Neighbor" in line or line.strip().startswith("Flags:") or not line.strip():
                 continue
             parts = line.split()
-            neighbor = parts[0]
+            neighbor = _ip_key(parts[0])
             if neighbor.lower().startswith("fe80"):   # link-local: not a meaningful duplicate IP
                 continue
             if not (IPV4_RE.fullmatch(neighbor) or ":" in neighbor):
@@ -1027,7 +1052,9 @@ class DuplicateAnalyzer:
     def _historical_macs(cls, rec):
         """MACs held only as history -- seen with this address inside the
         retained window, not bound to it in the collection being rendered."""
-        return (cls._evidence_macs(rec) - set(rec["macs"])
+        # Legacy VLAN-only history is informational. It cannot locate a
+        # port or become part of this VNI's persistent evidence.
+        return ((cls._evidence_macs(rec) | rec.get("unscoped_history", set())) - set(rec["macs"])
                 - cls._stale_binding_macs(rec))
 
     # --------------------------------------------------------------- finalize
@@ -1804,7 +1831,8 @@ class DuplicateAnalyzer:
         # when this run only caught one side.
         now_ts = time.time()
         for rec in self.ip_dups.values():
-            key = "%s|%s" % (self._record_domain(rec), rec["ip"])
+            domain = self._record_domain(rec)
+            key = "%s|%s" % (domain, rec["ip"])
             ports = {}
             # Sorted: when a switch holds two of the address's MACs on two
             # ports, the one remembered must not depend on set order.
@@ -1813,7 +1841,18 @@ class DuplicateAnalyzer:
                     h, pt = p.split(":", 1)
                     ports[h] = pt
             prev = self.prev_ip_state.get(key, {})
-            if prev.get("vni", rec["vni"]) != rec["vni"]:
+            # Old keys may identify the VNI directly, either explicitly or
+            # as a numeric fallback outside the VLAN range. An ordinary
+            # VLAN number alone cannot prove continuity after a remap.
+            previous_vni = prev.get("vni")
+            if prev and "vni" not in prev:
+                if domain.startswith("vni:"):
+                    previous_vni = domain[4:]
+                elif domain == rec["vni"] and domain.isdecimal() and int(domain) > 4095:
+                    previous_vni = domain
+                else:
+                    rec["unscoped_history"] = set(self._remembered_macs(prev, now_ts))
+            if previous_vni != rec["vni"]:
                 prev = {}
             # Each remembered MAC carries its own last-seen stamp and expires on
             # its own. Re-saving the merged set under one stamp instead made the
@@ -2441,6 +2480,8 @@ class DuplicateAnalyzer:
                 if historical:
                     detail += ("; %d other MAC(s) held it in the last %dh"
                                % (len(historical), IP_EVIDENCE_TTL_SEC // 3600))
+                    if r.get("unscoped_history"):
+                        detail += " (includes legacy VLAN history with unknown VNI)"
                 if r["severity"] != "CRITICAL":
                     detail += "; quiesced / latched"
                 note = ("Endpoint mobility &mdash; EVPN DAD, a single MAC "

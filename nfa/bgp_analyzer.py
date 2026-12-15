@@ -1278,6 +1278,7 @@ class BGPAnalyzer:
         previous_stats: Optional[Dict[str, Any]] = None,
         bgp_json_data: Optional[str] = None,
         bgp_neighbors_data: Optional[str] = None,
+        collection_id: Optional[str] = None,
     ):
         """Update BGP statistics for a device"""
         neighbors = self.parse_bgp_output(bgp_data)
@@ -1317,6 +1318,7 @@ class BGPAnalyzer:
         }
         confirmed = (
             "inventory" in compared_sessions and isinstance(previous_stats, dict)
+            and (collection_id is None or previous_stats.get("collection_id") != collection_id)
             and previous_stats.get("data_status", "current") == "current"
             and previous_stats.get("compared_sessions", {}).get("inventory")
             == compared_sessions["inventory"])
@@ -1359,6 +1361,11 @@ class BGPAnalyzer:
             previous_neighbors[key] = item
         unresolved = []
         retired = 0
+        # A skipped notification cycle must not turn removal into recovery.
+        # Keep the identities until they return or a new fault supersedes them.
+        removals = {tuple(peer) for peer in previous_stats.get("removed_sessions", [])
+                    if isinstance(peer, (list, tuple)) and len(peer) == 2}
+        removals.difference_update(observed)
         for key, old in previous_neighbors.items():
             if coerce_bgp_state(old.get("state")) == BGPState.ESTABLISHED:
                 continue
@@ -1366,6 +1373,7 @@ class BGPAnalyzer:
             if current is None:
                 if confirmed_removal:
                     retired += 1
+                    removals.add(key)
                     continue
             elif (current.state != BGPState.ESTABLISHED or
                   (not bgp_json_data or family_states.get(key) == "established")):
@@ -1471,10 +1479,13 @@ class BGPAnalyzer:
             # A never-established peer cannot confirm its own recovery, but
             # must not block another peer whose counters were compared.
             "compared_sessions": compared_sessions,
+            "collection_id": collection_id,
             "inventory_confirmed": confirmed,
             "neighbor_inventory_complete": inventory_complete,
             "unresolved_neighbors": unresolved,
             "retired_down_neighbors": retired,
+            "removed_sessions": ([] if critical_neighbors or warning_neighbors or unresolved
+                                 else sorted(removals)),
             "flap_only_warnings": flap_only_warnings,
             "neighbors": neighbor_dicts,
             "total_neighbors": len(neighbors),

@@ -173,7 +173,15 @@ class ConfigDriftAnalyzer:
         self.devices_missing = []
         self.device_rows = []
         self.configs_dir_available = os.path.isdir(self.configs_dir)
-        self._pending_baselines = []
+        self._baseline_updates = []
+        self._last_transition = {}
+        self._sequence = 0
+        for event in self.events:
+            seq = int(event.get("sequence") or 0)
+            self._sequence = max(self._sequence, seq)
+            host = event.get("host")
+            if seq > self._last_transition.get(host, {}).get("sequence", 0):
+                self._last_transition[host] = event
 
     # ------------------------------------------------------------------
     # Analysis
@@ -228,29 +236,44 @@ class ConfigDriftAnalyzer:
                 hosts_state[host] = entry
                 self.baselines_created += 1
             elif entry.get("sha256") != digest:
-                previous = self._read_baseline(host)
-                added, removed, excerpt, truncated = _diff_stats(
-                    previous.splitlines(), content.splitlines())
-                self.events.append({
-                    "ts": self.now,
-                    "host": host,
-                    "type": "modified",
-                    "added": added,
-                    "removed": removed,
-                    "collected_at": collected_at,
-                    "summary": _first_change_summary(excerpt),
-                    "diff": excerpt,
-                    "diff_truncated": truncated,
-                })
-                self.new_events += 1
+                # The event ledger commits first. If the process stopped
+                # before the checkpoint, reuse the exact original diff.
+                transition = hashlib.sha256(json.dumps([
+                    host, entry.get("sha256"), digest, entry.get("first_seen_at"),
+                    entry.get("sequence"),
+                ]).encode()).hexdigest()
+                event = self._last_transition.get(host, {})
+                if event.get("transition") != transition:
+                    previous = self._read_baseline(host)
+                    if (previous is not None
+                            and hashlib.sha256(previous.encode("utf-8")).hexdigest() == entry.get("sha256")):
+                        added, removed, excerpt, truncated = _diff_stats(
+                            previous.splitlines(), content.splitlines())
+                        summary = _first_change_summary(excerpt)
+                    else:
+                        added = removed = None
+                        excerpt, truncated = [], False
+                        summary = "Configuration changed. Previous baseline unavailable or inconsistent."
+                    self._sequence += 1
+                    event = {
+                        "ts": self.now, "host": host, "type": "modified",
+                        "sequence": self._sequence, "transition": transition,
+                        "added": added, "removed": removed,
+                        "collected_at": collected_at,
+                        "summary": summary,
+                        "diff": excerpt, "diff_truncated": truncated,
+                    }
+                    self.events.append(event)
+                    self.new_events += 1
                 entry.update({
                     "sha256": digest,
                     "collected_at": collected_at,
                     "lines": line_count,
                     "size": stat_result.st_size,
-                    "last_changed_at": self.now,
+                    "sequence": event["sequence"],
+                    "last_changed_at": event["ts"],
                 })
-                self._pending_baselines.append((host, content))
+                self._baseline_updates.append((host, content))
             else:
                 entry["collected_at"] = collected_at
             self._append_device_row(host, entry, status="current",
@@ -288,7 +311,7 @@ class ConfigDriftAnalyzer:
                       errors="replace") as handle:
                 return handle.read()
         except FileNotFoundError:
-            return ""
+            return None
 
     def _write_baseline(self, host, content):
         _atomic_write(self._baseline_path(host), content)
@@ -336,11 +359,13 @@ class ConfigDriftAnalyzer:
     def save_state(self):
         os.makedirs(self.baseline_dir, exist_ok=True)
         self.state["last_update"] = self.now
-        _atomic_write(self.state_path,
-                      json.dumps(self.state, separators=(",", ":")) + "\n")
         _atomic_write(self.history_path, json.dumps(
             {"version": 1, "last_update": self.now, "events": self.events},
             separators=(",", ":")) + "\n")
+        for host, content in self._baseline_updates:
+            self._write_baseline(host, content)
+        _atomic_write(self.state_path,
+                      json.dumps(self.state, separators=(",", ":")) + "\n")
         # Timeline sidecar (best-effort; publish_events never raises).
         analysis_events.publish_events(self.result_dir, "config-drift", [
             {
@@ -349,9 +374,9 @@ class ConfigDriftAnalyzer:
                 "device": event.get("host"),
                 "object": "config",
                 "kind": "config-modified",
-                "detail": "+%s/−%s lines — %s" % (
-                    event.get("added"), event.get("removed"),
-                    event.get("summary")),
+                "detail": (event.get("summary") if event.get("added") is None else
+                           "+%s/−%s lines — %s" % (event.get("added"), event.get("removed"),
+                                                   event.get("summary"))),
             }
             for event in self.events
             if event.get("type") == "modified"
@@ -456,16 +481,16 @@ class ConfigDriftAnalyzer:
             event_html.append(
                 "<tr data-devices='%s' data-age='%d'>"
                 "<td data-sort='%d'>%s</td><td>%s</td>"
-                "<td data-sort='%d'><span class='added'>+%s</span></td>"
-                "<td data-sort='%d'><span class='removed'>&minus;%s</span></td>"
+                "<td data-sort='%d'><span class='added'>%s</span></td>"
+                "<td data-sort='%d'><span class='removed'>%s</span></td>"
                 "<td>%s</td><td>%s</td></tr>" % (
                     html.escape(host.lower(), quote=True), age,
                     ts, html.escape(_iso(ts)),
                     html.escape(host),
                     int(event.get("added") or 0),
-                    "{:,}".format(int(event.get("added") or 0)),
+                    "—" if event.get("added") is None else "+{:,}".format(int(event["added"])),
                     int(event.get("removed") or 0),
-                    "{:,}".format(int(event.get("removed") or 0)),
+                    "—" if event.get("removed") is None else "&minus;{:,}".format(int(event["removed"])),
                     "<span class='mono'>%s</span>" %
                     html.escape(str(event.get("summary") or "")),
                     detail,
@@ -859,12 +884,6 @@ def main():
     analyzer.analyze()
     output_file = os.path.join(RESULT_DIR, OUTPUT_HTML)
     analyzer.export_html(output_file)
-    # Baselines land before the state (same order as the first-sighting
-    # path): a crash between the two can only produce one duplicate
-    # empty-diff event on the next run, never a silently stale baseline
-    # that misattributes the following diff.
-    for host, content in analyzer._pending_baselines:
-        analyzer._write_baseline(host, content)
     analyzer.save_state()
 
     counts = analyzer.summary_counts()

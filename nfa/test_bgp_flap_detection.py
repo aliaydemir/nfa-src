@@ -345,6 +345,24 @@ class BgpFlapDetectionTests(unittest.TestCase):
         self.assertEqual(["default|swp9"],
                          list(self.analyzer.flap_baselines["tor-a"]))
 
+    def test_retirement_requires_distinct_samples_and_survives_skipped_alert(self):
+        def poll(generation, text, doc):
+            self.analyzer.update_bgp_stats(
+                "leaf", text + "Total number of neighbors 1\n",
+                bgp_json_data=doc, collection_id=generation)
+            return self.analyzer.current_bgp_stats["leaf"]
+
+        poll("a", DOWN_SUMMARY, summary_json(state="Active"))
+        other = ESTABLISHED_SUMMARY.replace("swp1", "swp2"), summary_json(peer="swp2")
+        for _ in range(2):
+            self.assertTrue(poll("b", *other)["unresolved_neighbors"])
+        self.assertEqual(poll("c", *other)["retired_down_neighbors"], 1)
+        saved = poll("d", *other)
+        self.assertTrue(saved["removed_sessions"])
+        self.assertEqual(saved["retired_down_neighbors"], 0)
+        restored = poll("e", ESTABLISHED_SUMMARY, summary_json())
+        self.assertFalse(restored["removed_sessions"])
+
     def test_missing_down_neighbor_is_not_a_recovery(self):
         def poll(text, doc):
             self.analyzer.cycle_events.clear()

@@ -26,13 +26,43 @@
             // Follow the selected leaves upwards, including missing expected
             // cables. Never descend from a shared core into another rail.
             const upstream = lay.nodes.map(() => []);
+            const transit = lay.nodes.map(() => []);
             const add = (i, j) => {
                 const from = lay.nodes[i], to = lay.nodes[j];
                 if (from.block !== to.block || from.endpoint || to.endpoint || facets.railOf.has(to.name)) return;
                 // In a flat inferred layout a leaf and its spine can share a tier.
                 if (from.tier > to.tier || facets.railOf.has(from.name)) upstream[i].push(j);
             };
-            for (const { a, b } of lay.edges) { add(a, b); add(b, a); }
+            for (const { a, b, state } of lay.edges) {
+                add(a, b); add(b, a);
+                const x = lay.nodes[a], y = lay.nodes[b];
+                if (state === 'unexpected' || x.block !== y.block || x.endpoint || y.endpoint ||
+                    (facets.railOf.has(x.name) && !keep.has(a)) ||
+                    (facets.railOf.has(y.name) && !keep.has(b))) continue;
+                transit[a].push(b);
+                transit[b].push(a);
+            }
+            // A shorter, unrelated rail can flatten a core and spine into
+            // the same drawing tier. Also keep the paths where searches
+            // from distinct selected leaves meet. No other rail's leaves
+            // or dangling access branches participate in these searches.
+            if (keep.size > 1) {
+                const queue = [...keep], owner = new Map(queue.map(i => [i, i]));
+                const parent = new Map();
+                const retain = i => {
+                    while (!keep.has(i)) { keep.add(i); i = parent.get(i); }
+                };
+                for (const i of queue) for (const j of transit[i]) {
+                    if (!owner.has(j)) {
+                        owner.set(j, owner.get(i));
+                        parent.set(j, i);
+                        queue.push(j);
+                    } else if (owner.get(i) !== owner.get(j)) {
+                        retain(i);
+                        retain(j);
+                    }
+                }
+            }
             // Set iteration also visits newly added upstream switches once.
             for (const i of keep) for (const j of upstream[i]) keep.add(j);
         }

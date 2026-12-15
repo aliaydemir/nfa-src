@@ -11,9 +11,9 @@ import os
 from pathlib import Path
 
 try:
-    from .bmc_config import BMCValidationError, PORT_PATTERN, access_port, get_config, normalize_mac, port_state
+    from .bmc_config import BMCValidationError, PORT_PATTERN, access_port, get_config, normalize_mac, port_state, switch_key
 except ImportError:
-    from bmc_config import BMCValidationError, PORT_PATTERN, access_port, get_config, normalize_mac, port_state
+    from bmc_config import BMCValidationError, PORT_PATTERN, access_port, get_config, normalize_mac, port_state, switch_key
 
 
 STATUSES = ("MATCH", "MISMATCH", "WRONG_PORT", "NOT_SEEN", "PORT_DOWN", "UNKNOWN", "STALE", "DISABLED")
@@ -51,7 +51,7 @@ def _load_observation(directory_fd, hostname, now, max_age):
             payload = json.load(handle)
         if not isinstance(payload, dict):
             return observation
-        if payload.get("hostname", hostname).casefold() != hostname.casefold():
+        if switch_key(payload.get("hostname", hostname)) != switch_key(hostname):
             return observation
         collection = payload.get("_collection")
         if isinstance(collection, dict):
@@ -147,9 +147,9 @@ def get_results(devices_path, bmc_path, tables_dir, *, now=None, max_age_seconds
     config = get_config(devices_path, bmc_path)
     now = datetime.now(timezone.utc).timestamp() if now is None else float(now)
     max_age = max(1, float(max_age_seconds))
-    names = {switch["hostname"].casefold(): switch["hostname"] for switch in config["switches"]}
-    addresses = {switch["hostname"].casefold(): switch["address"] for switch in config["switches"]}
-    enabled_ports = {(row["switch"].casefold(), row["port"])
+    names = {switch_key(switch["hostname"]): switch["hostname"] for switch in config["switches"]}
+    addresses = {switch_key(switch["hostname"]): switch["address"] for switch in config["switches"]}
+    enabled_ports = {(switch_key(row["switch"]), row["port"])
                      for row in config["mappings"] if row["enabled"]}
     observations = {}
     by_port = defaultdict(list)
@@ -186,7 +186,7 @@ def get_results(devices_path, bmc_path, tables_dir, *, now=None, max_age_seconds
     rows = []
     counts = {status: 0 for status in STATUSES}
     for mapping in config["mappings"]:
-        switch = mapping["switch"].casefold()
+        switch = switch_key(mapping["switch"])
         observation = observations.get(switch)
         candidates = by_port.get((switch, mapping["port"]), [])
         entries = [entry for entry in candidates if mapping["vlan"] is None or entry["vlan"] == mapping["vlan"]]

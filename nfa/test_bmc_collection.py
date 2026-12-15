@@ -1,12 +1,14 @@
 """BMC source isolation, FDB semantics, history and fabric publication tests."""
 
 import json
+from datetime import datetime, timedelta
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import yaml
@@ -38,6 +40,27 @@ def raw(fdb=None, links=None, route_error=False):
 
 
 class BmcObservationTests(unittest.TestCase):
+    def test_created_timestamp_prevents_copied_lldp_from_appearing_current(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "lldp.json"
+            for delta in (-3600, 0, 3600):
+                created = datetime.now() + timedelta(seconds=delta)
+                path.write_text(json.dumps({"created": created.strftime("%Y-%m-%d %H-%M-%S"),
+                                            "neighbors": {}}))
+                self.assertEqual(switch_uplinks(path, {"oob1"}), None if delta else {})
+            path.write_text(json.dumps({"neighbors": {}}))
+            self.assertEqual(switch_uplinks(path, {"oob1"}), {})
+
+    def test_remote_port_from_unilateral_lldp_is_also_an_uplink(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "lldp.json"
+            path.write_text(json.dumps({"neighbors": {"spine1": {"swp3": {
+                "device": "OOB1", "port": "swp1"}}}}))
+            self.assertEqual(switch_uplinks(path, {"spine1", "oob1.site"}),
+                             {"spine1": {"swp3"}, "oob1.site": {"swp1"}})
+            self.assertEqual(switch_uplinks(path, {"spine1", "oob1.site", "oob1.lab"}),
+                             {"spine1": {"swp3"}})
+
     def test_incomplete_or_disputed_lldp_switch_cannot_be_a_direct_bmc(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "lldp.json"
@@ -220,6 +243,16 @@ class BmcFabricIntegrationTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         output = self.root / "monitor-results/fabric-tables"
         return json.loads((output / "oob1.json").read_text()), json.loads((output / "summary.json").read_text())
+
+    def test_future_last_success_does_not_skip_scan(self):
+        self.scan()
+        self.snapshot.write_text(raw(fdb=""))
+        self.env.update(FABRIC_SCAN_MIN_INTERVAL_SECONDS="300", NFA_FABRIC_SCAN_FORCE="0")
+        stamp = self.root / "monitor-results/.fabric-scan-last-success"
+        stamp.write_text(str(int(time.time()) - 10))
+        self.assertTrue(self.scan()[0]["bmc"]["macs"])
+        stamp.write_text(str(int(time.time()) + 86400))
+        self.assertFalse(self.scan()[0]["bmc"]["macs"])
 
     def test_real_scan_keeps_fresh_bmc_when_routes_fail_then_marks_transport_unknown(self):
         first, summary = self.scan()

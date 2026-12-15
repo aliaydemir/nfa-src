@@ -28,6 +28,11 @@ NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.()-]{0,252}")
 MAPPING_FIELDS = {"switch", "port", "expected_mac", "hostname", "vlan", "bmc_ip", "enabled"}
 
 
+def switch_key(hostname: str) -> str:
+    """Compare DNS names as inventory does, retaining file names as supplied."""
+    return hostname.rstrip(".").casefold()
+
+
 class BMCConfigError(Exception):
     """A configuration error safe to display in the BMC editor."""
 
@@ -141,7 +146,7 @@ def validate_document(value):
         row["enabled"] = raw.get("enabled", True)
         if type(row["enabled"]) is not bool:
             raise BMCValidationError(f"Mapping {index}: enabled must be true or false")
-        key = (row["switch"].casefold(), row["port"])
+        key = (switch_key(row["switch"]), row["port"])
         if key in ports:
             raise BMCValidationError(f"Duplicate switch/port mapping: {row['switch']} {row['port']}")
         ports.add(key)
@@ -192,12 +197,14 @@ def _revision(devices_raw, bmc_raw):
 def _payload(devices_raw, bmc_raw):
     switches = _switches(devices_raw)
     document = validate_document(_load(bmc_raw, "bmc.yaml"))
-    known = {switch["hostname"].casefold() for switch in switches}
+    known = {switch_key(switch["hostname"]): switch["hostname"] for switch in switches}
+    for row in document["mappings"]:
+        row["switch"] = known.get(switch_key(row["switch"]), row["switch"])
     return {"success": True, "revision": _revision(devices_raw, bmc_raw),
             "switches": switches, "mappings": [{key: row[key] for key in MAPPING_FIELDS}
                                                 for row in document["mappings"]],
             "orphaned_switches": sorted({row["switch"] for row in document["mappings"]
-                                         if row["switch"].casefold() not in known})}
+                                         if switch_key(row["switch"]) not in known})}
 
 
 def get_config(devices_path, bmc_path):
@@ -281,13 +288,13 @@ def save_config(devices_path, bmc_path, mappings, expected_revision, *, file_gro
             raise BMCConflictError(revision)
         existing = validate_document(_load(bmc_raw, "bmc.yaml"))
         document = validate_document({**existing, "mappings": mappings})
-        known = {switch["hostname"].casefold(): switch["hostname"] for switch in _switches(devices_raw)}
-        previous = {(row["switch"].casefold(), row["port"]): row for row in existing["mappings"]}
+        known = {switch_key(switch["hostname"]): switch["hostname"] for switch in _switches(devices_raw)}
+        previous = {(switch_key(row["switch"]), row["port"]): row for row in existing["mappings"]}
         for index, row in enumerate(document["mappings"]):
-            canonical = known.get(row["switch"].casefold())
+            canonical = known.get(switch_key(row["switch"]))
             if canonical is None:
                 raise BMCValidationError(f"Unknown switch hostname: {row['switch']}")
-            old = previous.get((row["switch"].casefold(), row["port"]), {})
+            old = previous.get((switch_key(row["switch"]), row["port"]), {})
             document["mappings"][index] = {**old, **row, "switch": canonical}
         content = yaml.safe_dump(document, sort_keys=False, allow_unicode=True).encode("utf-8")
         validate_document(_load(content, "bmc.yaml"))

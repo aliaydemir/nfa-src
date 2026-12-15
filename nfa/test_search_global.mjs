@@ -106,6 +106,20 @@ test('the secondary MAC lookup keeps partial results and reports its own limits'
     }
 });
 
+test('remote tunnel MACs and mismatched ARP evidence do not identify a local port', async () => {
+    const arp = [{ device: 'leaf1', mac, ip, interface: 'vlan20' }];
+    const locations = [{ device: 'leaf1', mac, interface: 'swp22', vlan: '20' },
+        { device: 'leaf2', mac, interface: 'vx20', remote: true },
+        { device: 'leaf2', mac, interface: 'vni20', remote_vtep: '10.0.0.2' }];
+    const text = await search(ip, { arp, locations });
+    assert.match(text, /swp22/);
+    assert.doesNotMatch(text, /vx20|vni20/);
+    arp[0].snapshot_status = 'mismatched';
+    const stale = await search(ip, { arp, locations });
+    assert.match(stale, /leaf1 \(mismatched\)/);
+    assert.doesNotMatch(stale, /swp22|Cross Reference/);
+});
+
 test('current MAC observations precede stale SVI matches at the display limit', async () => {
     const arp = [{ device: 'leaf1', mac, ip, interface: 'vlan20' }];
     const locations = Array.from({ length: 60 }, (_, i) =>

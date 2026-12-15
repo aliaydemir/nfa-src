@@ -59,15 +59,19 @@ class LldpqMarkerTests(ApiFixture):
         return self.real_run(['bash', '-c', checks], capture_output=True,
                              text=True, check=True).stdout
 
-    def scan(self):
+    def scan(self, *, arp='', ssh=True):
         self.real_run = subprocess.run
 
         def fake_run(command, **kwargs):
             self.commands.append(command)
+            if command[:2] == ['ip', 'neigh'] and arp:
+                return subprocess.CompletedProcess(command, 0, arp, '')
             if command[0] == 'ping' or command[:2] == ['ip', 'neigh'] \
                     or command[:3] == ['ip', '-6', 'neigh']:
                 return subprocess.CompletedProcess(command, 1, '', '')
             if 'ssh' in command:
+                if not ssh:
+                    return subprocess.CompletedProcess(command, 255, '', 'connection timed out')
                 reply = ('NFA_OK\nNFA_SERIAL=SERIAL1\nNFA_MGMT_MAC=aa:bb:cc:dd:ee:10\n'
                          'NFA_HOSTNAME=leaf-01\n')
                 if 'NFA_OK' in command[-1]:
@@ -100,6 +104,52 @@ class LldpqMarkerTests(ApiFixture):
         self.api['_deploy_to_device'].assert_not_called()
         self.assertFalse(self.ztp_disable_commands())
         self.assertFalse(any('nv set system hostname' in cmd[-1] for cmd in self.commands))
+
+    def test_ipv4_ssh_mac_wins_over_cached_arp_for_identity_and_display(self):
+        stored = 'aa:bb:cc:dd:ee:10'
+        stale = 'aa:bb:cc:dd:ee:11'
+        binding = self.api['load_canonical_inventory_bindings']()[0]
+        self.api['load_canonical_inventory_bindings'] = lambda: [binding]
+        for name in ('normalize_identity_serial', 'evaluate_device_identity'):
+            exec(extract_source(name), self.api)
+        for expected, neighbor, status in ((stored, stale, 'match'), (stale, stale, 'mismatch')):
+            binding['mac'] = expected
+            entry = self.scan(arp=f'{SWITCH} dev eth0 lladdr {neighbor} REACHABLE\n')
+            self.assertEqual(entry['neighbor_mac'], neighbor)
+            self.assertEqual(entry['discovered_mac'], stored)
+            self.assertEqual(entry['mac_status'], status)
+            self.assertEqual(entry['identity_verified'], status == 'match')
+        self.api['_deploy_to_device'].assert_called_once()
+
+    def test_cached_ipv4_neighbors_do_not_imply_reachability(self):
+        for state in ('STALE', 'PERMANENT', 'NOARP', 'DELAY', 'PROBE', 'REACHABLE'):
+            entry = self.scan(arp=f'{SWITCH} dev eth0 lladdr aa:bb:cc:dd:ee:10 {state}\n', ssh=False)
+            self.assertEqual(entry['signals']['arp'], state == 'REACHABLE')
+            self.assertEqual(entry['identity_verified'], state == 'REACHABLE')
+            self.assertEqual(entry['device_type'] == 'unreachable', state != 'REACHABLE')
+        self.api['_deploy_to_device'].assert_not_called()
+
+    def test_automation_revoked_in_device_queue_blocks_remaining_actions(self):
+        @contextlib.contextmanager
+        def lock(device):
+            self.settings.write_text(f'DISCOVERY_RANGE={SWITCH}\nAUTO_BASE_CONFIG=false\n')
+            yield device
+        self.api['canonical_device_mutation'] = lock
+        entry = self.scan()
+        self.assertTrue(entry['settings_changed'])
+        self.assertEqual(entry['post_provision_actions']['base_config'], 'blocked')
+        self.api['_deploy_to_device'].assert_not_called()
+        self.assertFalse(self.ztp_disable_commands())
+
+    def test_policy_change_while_deploying_blocks_ztp_disable(self):
+        def install(*args):
+            self.settings.write_text(f'DISCOVERY_RANGE={SWITCH}\nAUTO_ZTP_DISABLE=false\n')
+            return {'success': True}
+        self.api['_deploy_to_device'].side_effect = install
+        entry = self.scan()
+        self.assertEqual(entry['post_provision_actions']['base_config'], 'success')
+        self.assertEqual(entry['post_provision_actions']['ztp_disable'], 'blocked')
+        self.assertFalse(self.ztp_disable_commands())
 
     def test_unprovisioned_switch_still_gets_base_config_and_ztp_disable(self):
         entry = self.scan()

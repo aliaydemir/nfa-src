@@ -832,6 +832,36 @@ class CutShortTest(Container):
         self.assertEqual(self.boot().returncode, 10)
         self.assertEqual(self.version(), self.RUNNING)
 
+    def test_pending_directory_error_disarms_future_boot(self):
+        real = self.program.sync_directory
+        def fail_pending(path):
+            if (Path(path) == self.state and (self.state / "state.json").exists()
+                    and self.read_state()["state"] == "pending"):
+                raise OSError("directory sync failed")
+            real(path)
+        with mock.patch.dict(os.environ, PATH=str(self.stubs) + os.pathsep + os.environ["PATH"]), \
+                mock.patch.object(self.program, "sync_directory", fail_pending), \
+                self.assertRaisesRegex(self.program.Refused, "Could not commit preparation"):
+            self.program.stage(self.deployment, str(self.release), str(self.log), JOB)
+        self.assertEqual(self.read_state()["state"], "failed")
+        self.assertFalse((self.state / "pending/complete").exists())
+        self.assertEqual(self.boot().returncode, 0)
+        self.assertEqual(self.version(), self.RUNNING)
+
+    def test_cleanup_retries_transient_directory_error(self):
+        self.assertEqual(self.stage().returncode, 0)
+        self.assertEqual(self.boot().returncode, 10)
+        real = self.program.shutil.rmtree
+        attempts = []
+        def remove(path, **kwargs):
+            attempts.append(path)
+            if len(attempts) == 1:
+                raise OSError("single unlink failure")
+            return real(path, **kwargs)
+        with mock.patch.object(self.program.shutil, "rmtree", remove):
+            self.assertEqual(self.program.started(self.deployment), 0)
+        self.assertFalse(self.program.stages_left(self.deployment))
+
     def test_committed_pending_does_not_report_failure_on_status_read_error(self):
         write = self.deployment.write_status
         seen = []
@@ -1424,6 +1454,19 @@ class StartScriptTest(unittest.TestCase):
         self.assertEqual(self.hook().stdout, 'CONTINUED args= booted=no\n')
         self.assertFalse(self.calls.exists())
 
+    def test_rollback_copy_blocks_start_with_lost_recovery_metadata(self):
+        (self.state / "previous").mkdir()
+        (self.state / "previous/complete").touch()
+        for missing in ("tool.py", "state.json", None):
+            self.waiting(3)
+            if missing:
+                (self.state / missing).unlink()
+            else:
+                (self.state / "state.json").write_text('{"state": ')
+            result = self.hook()
+            self.assertEqual(result.returncode, 1)
+            self.assertNotIn("CONTINUED", result.stdout)
+
     def test_files_that_were_put_in_place_are_started_as_the_new_script(self):
         self.waiting(10)
         result = self.hook('first', 'second')
@@ -1872,7 +1915,8 @@ class SameAsTheImageTest(unittest.TestCase):
         # leaves data and a report behind.
         container = base / 'container'
         layout(self.release(base, 'older', '0.0.1'), container)
-        for name, text in (('image-level', '1\n'), ('image-version', '0.0.1\n')):
+        for name, text in (('image-level', (ROOT / 'docker/IMAGE_LEVEL').read_text()),
+                           ('image-version', '0.0.1\n')):
             path = container / 'usr/local/share/nfa' / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)

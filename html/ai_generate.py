@@ -809,6 +809,22 @@ def _host_range(pattern):
     return names
 
 
+class InventoryRoles(dict):
+    """Keep the short-key lookup API without treating aliases as exact names."""
+
+    def __init__(self, listed):
+        super().__init__((name, next(iter(groups))) for name, groups in listed.items()
+                         if len(groups) == 1)
+        self.explicit = set(self)
+        shortened = {}
+        for name in listed:
+            if "." in name:
+                shortened.setdefault(name.split(".", 1)[0], []).append(name)
+        for short, names in shortened.items():
+            if short not in listed and len(names) == 1 and names[0] in self:
+                self[short] = self[names[0]]
+
+
 def ansible_inventory_roles(text):
     """{device key: group} of the hosts of an Ansible INI inventory.
 
@@ -844,10 +860,12 @@ def ansible_inventory_roles(text):
             continue
         name = re.sub(r":\d+$", "", words[0])
         for host in _host_range(name) or ():
-            for key in ai_p2p._device_keys(_host_key(host)):
-                if key:
-                    listed.setdefault(key, set()).add(group)
-    return dict((key, next(iter(groups))) for key, groups in listed.items() if len(groups) == 1)
+            # Only explicit memberships can make an exact name ambiguous.
+            # Short names derived from FQDNs are considered at lookup time.
+            key = _host_key(host)
+            if key:
+                listed.setdefault(key, set()).add(group)
+    return InventoryRoles(listed)
 
 
 def _inventory_group(names, roles, shortened, named):
@@ -860,12 +878,14 @@ def _inventory_group(names, roles, shortened, named):
     design: those are two names.
     """
     for name in names:
-        if name in roles and ("." in name or name not in shortened):
+        if name in getattr(roles, 'explicit', roles):
             return roles[name]
     for name in names:
         short = name.split(".", 1)[0]
+        if len(named.get(short, ())) != 1:
+            continue
         # leaf-01.east of the inventory is not the leaf-01.west of the design.
-        if short in roles and len(named.get(short, ())) == 1 and not ("." in name and short in shortened):
+        if short in roles and not ("." in name and short in shortened):
             return roles[short]
     return None
 

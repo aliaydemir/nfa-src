@@ -764,7 +764,9 @@ class NFAAlerts:
 
     def _check_hardware_metrics(self, device, hardware_data, thresholds, bypass=None):
         cpu_cores = {}
-        cpu, asic = self._extract_hardware_temperatures(hardware_data, cpu_cores=cpu_cores)
+        partial = set()
+        cpu, asic = self._extract_hardware_temperatures(
+            hardware_data, cpu_cores=cpu_cores, partial=partial)
         send_recovery = self.config.get('frequency', {}).get('send_recovery', True)
         samples = [
             ("cpu_temp", cpu, "CPU", "Temperature", "°C"),
@@ -777,6 +779,9 @@ class NFAAlerts:
                 continue
             _, warning, critical = metric_thresholds(thresholds, key)
             state = "CRITICAL" if value >= critical else "WARNING" if value >= warning else "OK"
+            if (key in partial and self._state_severity_rank(state)
+                    < self._state_severity_rank(self.get_alert_state(device, key))):
+                continue
             if key == "cpu_temp" and self._slack_enabled():
                 # A valid cooler sibling does not prove that the hot sensor
                 # was rechecked. Keep its ID until a positive reading returns.
@@ -784,7 +789,13 @@ class NFAAlerts:
                 prior = self.get_alert_state(device, "cpu_fault_cores")
                 missing = set()
                 if open_state in {"CRITICAL", "WARNING"} and prior not in {"", "UNKNOWN"}:
-                    missing = set(prior.split(",")) - cpu_cores.keys()
+                    observed = cpu_cores.keys() - partial
+                    # A pre-upgrade incident only knew the core number.
+                    # New incidents store the adapter as well. Seeing a
+                    # still-hot sibling keeps the scoped incident active.
+                    observed.update(name.rsplit("/", 1)[1] for name in cpu_cores
+                                    if "/" in name and name not in partial)
+                    missing = set(prior.split(",")) - observed
                 hot = {core for core, temp in cpu_cores.items() if temp >= warning}
                 recorded = ",".join(sorted(missing | hot))
                 if (recorded or prior != "UNKNOWN") and recorded != prior:
@@ -1364,6 +1375,12 @@ class NFAAlerts:
         impaired = set(ports) - healthy - degraded
         # A degraded port stays on record until it is seen healthy again.
         unresolved = (was_degraded or set()) - healthy - degraded
+        if recovery and alert_type == "optical_health" and unresolved:
+            if unresolved & getattr(self, "_optical_pending", {}).get(device, set()):
+                return True
+            # A confirmed retirement ends an incident silently. Only a
+            # measurement from the affected port may announce recovery.
+            return self.record_state_without_delivery(device, alert_type, state)
         if ports and name.partition("+")[0] in ("WARNINGS", "CRITICAL"):
             state = name + ":" + json.dumps(
                 [sorted(degraded | unresolved), sorted(impaired)],
@@ -3495,7 +3512,9 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                     return "unknown"
                 if warning_neighbors > 0 or down > 0:
                     return "warning"
-                if device_bgp.get("retired_down_neighbors"):
+                if (device_bgp.get("retired_down_neighbors") or
+                        (device_bgp.get("removed_sessions") and
+                         self.get_alert_state(device, "bgp_neighbors") in {"WARNING", "CRITICAL"})):
                     return "retired"
                 # A zero count alone cannot prove that every peer is back.
                 if data_status == "current" and all_established:
@@ -3883,6 +3902,10 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 port_health[port_name.partition(":")[2]] = (
                     str(stats.get("health_status", "unknown")).lower()
                 )
+            self.__dict__.setdefault("_optical_pending", {})[device] = {
+                port.partition(":")[2] for port in optical_data.get("pending_metrics", {})
+                if port.startswith(device + ":")
+            }
             health_values = list(port_health.values())
             if not health_values:
                 return "not_applicable"

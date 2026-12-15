@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from test_fabric_scan_tables import RAW, scan
@@ -215,6 +215,162 @@ builtins.open = opening
 
 
 class TracepathResolutionTests(unittest.TestCase):
+    def test_longer_routed_branch_survives_failed_shared_spine(self):
+        links = [link for link in LINKS if not (link[0] == "leaf-03" or
+                 link[:2] == ("leaf-02", "swp52"))]
+        # Reuse the third leaf as another transit switch in the remote pod.
+        links.extend([("leaf-02", "swp53", "leaf-03", "swp2"),
+                      ("leaf-03", "swp31", "sspine-01", "swp8")])
+        with Fabric() as f:
+            (Path(f.env["WEB_ROOT"]) / "lldp_results.ini").write_text(lldp_text(links))
+            f.set_exits("leaf-03", "leaf-02", "swp2")
+            f.set_exits("sspine-01", "leaf-02", "swp8")
+            f.set_exits("spine-02", "leaf-02", "swp31")
+            args = ("10.1.1.10", "10.1.2.10", "red")
+            self.assertEqual(hop_devices(f.trace(*args))[2], "spine-01")
+            for name in ("spine-01", "spine-02"):
+                node = f.read(name)
+                node["routes"]["default"] = [dict(prefix="10.0.0.2/32", type="blackhole")]
+                f.write(name, node)
+                result = f.trace(*args)
+                if name == "spine-01":
+                    self.assertEqual(hop_devices(result)[2:5], ["spine-02", "sspine-01", "leaf-03"])
+                else:
+                    self.assertNotIn("path", result)
+
+    def test_mixed_ecmp_reports_invalid_member_and_keeps_good_overlay(self):
+        target = "10.1.2.10"
+        with Fabric() as f:
+            src = f.read("leaf-01")
+            for ip, port, warning in [("10.0.0.3", "vlan4001_l3", "vtep_mismatch"),
+                                      ("10.77.0.2", "swp88", "source_port_unresolved"),
+                                      ("10.77.0.2", "swp1", "topology_path_incomplete")]:
+                with self.subTest(port=port):
+                    route = dict(ecmp("10.0.0.2", ip), prefix=target + "/32")
+                    route["ecmp_nexthops"][1]["interface"] = port
+                    src["routes"]["red"].append(route)
+                    f.write("leaf-01", src)
+                    src["routes"]["red"].pop()
+                    result = f.trace("10.1.1.10", target, "red")
+                    self.assertIn(warning, warning_codes(result))
+                    self.assertFalse(result["data_quality"]["complete"])
+                    self.assertEqual(hop_devices(result)[2], ["spine-01", "spine-02"])
+
+    def test_hostname_trace_does_not_guess_on_shared_subnets_or_stale_tables(self):
+        with Fabric() as f:
+            dst, gw = "10.1.2.10", "192.0.2.2"
+            args = ("trace_path", dst, "red", "leaf-01")
+            src = f.read("leaf-01")
+            src["routes"]["red"].append(dict(prefix=dst + "/32", nexthop=gw, interface="swp41"))
+            f.write("leaf-01", src)
+            for host in ("border-01", "leaf-02"):
+                node = f.read(host)
+                node["routes"]["red"].append(dict(prefix="192.0.2.0/24", protocol="kernel"))
+                f.write(host, node)
+            self.assertEqual(hop_devices(f.run(*args)), ["leaf-01"])
+            leaf = f.read("leaf-02")
+            for route in [dict(prefix=gw + "/32", protocol="kernel"),
+                          scan("===ROUTES===\nVRF:red\n192.0.2.0/24 dev swp42 proto kernel "
+                               "scope link src 192.0.2.2\n")["routes"]["red"][0]]:
+                leaf["routes"]["red"][-1] = route
+                f.write("leaf-02", leaf)
+                result = f.run(*args)
+                self.assertEqual(hop_devices(result), ["leaf-01", "leaf-02"])
+                self.assertTrue(result["path"][-1]["is_destination"])
+            summary = f.read("summary")
+            summary["devices"] = [dict(hostname=h, status="stale" if h == "leaf-02" else "current")
+                                  for h in SWITCHES]
+            f.write("summary", summary)
+            result = f.run(*args)
+            self.assertIn("partial_snapshot", warning_codes(result))
+            self.assertFalse(result["data_quality"]["complete"])
+            self.assertEqual(result["path"][-1]["snapshot_status"], "stale")
+            self.assertFalse(result["path"][-1].get("is_destination"))
+
+    def test_future_timestamps_are_not_fresh_observations(self):
+        with Fabric() as f:
+            stamp = datetime.now() + timedelta(days=1)
+            f.write("summary", dict(f.read("summary"), timestamp=stamp.isoformat()))
+            text = "Created on " + stamp.strftime("%Y-%m-%d %H-%M-%S") + "\n" + lldp_text().split("\n", 1)[1]
+            (Path(f.env["WEB_ROOT"]) / "lldp_results.ini").write_text(text)
+            result = f.trace("10.1.1.10", "10.1.2.10", "red")
+            self.assertIn("future_snapshot", warning_codes(result))
+            self.assertIn("future_lldp_snapshot", warning_codes(result))
+            self.assertFalse(result["data_quality"]["complete"])
+
+    def test_remote_fdb_pair_and_alternate_mac_formats_in_cached_search(self):
+        with Fabric() as f:
+            mac = "02:00:aa:00:12:34"
+            data = f.read("leaf-02")
+            data["arp"][0]["mac"] = mac
+            data["mac"] = scan(f"===MAC===\n{mac} dev vni20 vlan 20 extern_learn master br_default\n"
+                               f"{mac} dev vni20 dst 10.0.0.2 self extern_learn\n"
+                               f"{mac} dev swp22 vlan 20 master br_default\n")["mac"]
+            f.write("leaf-02", data)
+            for query in (mac, mac.upper(), "0200.aa00.1234", mac.replace(":", "-"), "0200aa001234"):
+                with self.subTest(query=query):
+                    result = f.run("search_cached_tables", "mac", query)["entries"]
+                    self.assertEqual(result[0]["interface"], "swp22")
+                    self.assertFalse(result[0].get("remote"))
+                    self.assertEqual([e["remote"] for e in result[1:]], [True, True])
+                    self.assertEqual(f.run("search_cached_tables", "arp", query)["returned_total"], 1)
+
+    def test_missing_transit_prefix_prunes_only_that_spine(self):
+        with Fabric() as f:
+            for name in ("spine-01", "spine-02"):
+                node = f.read(name)
+                routes = node["routes"]["default"]
+                routes[:] = [r for r in routes if r["prefix"] != "10.0.0.2/32"]
+                f.write(name, node)
+                result = f.trace("10.1.1.10", "10.1.2.10", "red")
+                self.assertIn("transit_route_rejected", warning_codes(result))
+                if name == "spine-01":
+                    self.assertEqual(hop_devices(result)[2], "spine-02")
+                else:
+                    self.assertNotIn("path", result)
+
+    def test_transit_gateway_must_match_the_selected_switch(self):
+        with Fabric() as f:
+            for name in ("spine-01", "spine-02"):
+                node = f.read(name)
+                node["routes"]["default"] = [dict(prefix="10.0.0.2/32", interface="swp2",
+                                                  nexthop="10.0.0.3")]
+                f.write(name, node)
+            result = f.trace("10.1.1.10", "10.1.2.10", "red")
+            self.assertIn("transit_route_rejected", warning_codes(result))
+            self.assertNotIn("path", result)
+
+    def test_border_cannot_use_return_vtep_or_uplink_as_external_exit(self):
+        with Fabric() as f:
+            target = "198.51.100.10"
+            for border, via, interface in [("border-01", "10.0.0.1", "vlan4001_l3"),
+                                           ("border-02", "10.0.0.21", "swp5")]:
+                node = f.read(border)
+                node["routes"]["red"].append(dict(prefix=target + "/32", protocol="bgp",
+                                                    nexthop=via, interface=interface))
+                f.write(border, node)
+                result = f.trace("10.1.1.10", target, "red")
+                self.assertIn("border_route_rejected", warning_codes(result))
+                if border == "border-01":
+                    self.assertEqual(hop_devices(result)[4], "border-02")
+                else:
+                    self.assertFalse(result["egress_resolved"])
+                    self.assertNotIn("path", result)
+
+    def test_negative_neighbors_without_mac_survive_scan_and_block_local_delivery(self):
+        with Fabric() as f:
+            target = "10.1.2.10"
+            for state in ("INCOMPLETE", "FAILED"):
+                data = f.read("leaf-02")
+                data["arp"] = scan(f"===ARP===\n{target} dev vlan20 {state}\n"
+                                   "===VRFMAP===\nred 1003\n===IFACEVRF===\nvlan20 red\n")["arp"]
+                f.write("leaf-02", data)
+                entry, = f.run("search_cached_tables", "arp", target)["entries"]
+                self.assertEqual((entry["state"], entry["mac"]), (state, ""))
+                self.assertFalse(f.run("trace_path", target, "red", "leaf-02")["path"][-1]
+                                 .get("is_destination"))
+                self.assertNotIn("path", f.trace("10.1.1.10", target, "red"))
+
     def test_explicit_egress_constrains_lldp_even_when_unresolved_or_bonded(self):
         target = "10.1.2.10"
         with Fabric() as f:
@@ -678,9 +834,13 @@ class TracepathResolutionTests(unittest.TestCase):
                 f.write(name, data)
             f.write("summary", summary)
             original = f.read("leaf-02")
-            for variant in ("control", "timestamp", "arp", "mac"):
+            for variant in ("control", "timestamp", "arp", "mac", "address"):
                 with self.subTest(variant=variant):
                     data = json.loads(json.dumps(original))
+                    if variant == "address":
+                        summary["devices"][1]["address"] = "192.0.2.1"
+                        data["_collection"]["address"] = "192.0.2.2"
+                        f.write("summary", summary)
                     if variant == "timestamp":
                         data["_collection"]["last_success"] = "2024-01-01T00:00:00+00:00"
                     if variant == "mac":
@@ -693,6 +853,9 @@ class TracepathResolutionTests(unittest.TestCase):
                         self.assertEqual(f.run(fn, *args)["complete"], variant == "control")
                     result = f.trace("10.1.1.10", target, "red")
                     self.assertEqual(result["data_quality"]["complete"], variant == "control")
+                    if variant in ("mac", "timestamp", "address"):
+                        entry, = f.run("search_cached_tables", "arp", target)["entries"]
+                        self.assertEqual(entry["snapshot_status"], "mismatched")
                     if variant == "arp":
                         self.assertFalse(result["egress_resolved"])
                         self.assertNotIn("path", result)

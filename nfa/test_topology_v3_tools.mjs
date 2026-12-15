@@ -112,6 +112,30 @@ test('a conflicting shortcut on rail 1 cannot hide a valid path or a missing cab
     }
 });
 
+test('a shallower rail cannot hide a transit core from a deeper rail', () => {
+    for (const extra of [true, false]) {
+        const g = graph();
+        const core = g.add('ew-p1-core-1', 1);
+        for (const id of [1, 2, 3]) {
+            const leaf = g.add('ew-p1-leaf-su' + id + '-r' + (id === 1 ? 1 : 2), 4);
+            g.link(g.add('gpu-' + id, 5, 'server'), leaf);
+            if (id === 1) g.link(leaf, core);
+            else {
+                const spine = g.add('ew-p1-spine-' + id, 2);
+                g.link(spine, core);
+                const mid = extra ? g.add('ew-p1-mid-' + id, 3) : spine;
+                if (extra) g.link(spine, mid);
+                g.link(mid, leaf);
+            }
+        }
+        const model = { ...g.draw().model, inferLayers: true };
+        const view = T.view(V.layout(model), V.facets(model), 'planes', '2', true);
+        assert.ok(view.at.has(core));
+        assert.ok(!view.at.has('gpu-1'));
+        assert.equal(trace(model, view, 'gpu-2', 'gpu-3', { verified: true }).result.hops, extra ? 8 : 6);
+    }
+});
+
 test('a rail retains its own upstream faults without crossing a shared core to an unrelated spine', () => {
     for (const shared of [false, true]) {
         const g = graph();

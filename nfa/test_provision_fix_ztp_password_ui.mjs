@@ -71,6 +71,47 @@ function harness(content) {
     };
 }
 
+test('ONIE rollback remains available after the upgrade worker fails to launch', async () => {
+    const h = harness(savedScript(HASHED_LINE));
+    const job = {id:'job', complete:true, devices:[], alias_rollback_failed:true};
+    h.context.renderUpgradeTable = () => {};
+    h.context.attachUpgradeJob(job);
+    const cancel = h.element('btnCancelUpgrade');
+    assert.equal(cancel.style.display, '');
+    assert.equal(cancel.textContent, 'Retry ONIE rollback');
+    assert.equal(h.element('btnStartUpgrade').disabled, true);
+    h.replyWith({success:true, job:{...job, alias_rollback_failed:false}});
+    await h.context.cancelUpgradeJob();
+    assert.equal(h.requests.at(-1).action, 'upgrade-cancel');
+    assert.equal(h.events.at(-1).kind, 'success');
+    assert.equal(cancel.style.display, 'none');
+    assert.equal(h.element('btnStartUpgrade').disabled, false);
+});
+
+test('image upload shows the ZTP effect before sending bytes and reports the new selection', async () => {
+    const active = 'cumulus-linux-5.16.0-mlx-amd64.bin';
+    for (const name of [active, active.replace('-mlx-', '-mlnx-')]) {
+        const h = harness(savedScript(HASHED_LINE));
+        let sent = 0;
+        Object.assign(h.context, {
+            apiCall: async () => ({success:true, active_image:sent ? name : active, images:[]}),
+            fetch: async () => { sent++; return {json:async () => ({success:true})}; },
+            FormData: class {append() {}},
+            syncZtpImageBinding: async () => {},
+        });
+        const input = {files:[{name, size:1000}], value:name};
+        await h.context.uploadImage(input);
+        assert.equal(input.value, '');
+        assert.equal(sent, 0);
+        const confirm = h.confirmations[0];
+        assert.ok(confirm.message.includes(name) && confirm.message.includes(active));
+        assert.match(confirm.message, /immediately/);
+        await confirm.callback();
+        assert.equal(sent, 1);
+        assert.ok(h.events.at(-1).message.includes(active + ' → ' + name));
+    }
+});
+
 test('saved first-match v3 lookup offers a migration without editing the script', () => {
     const current = savedScript(HASHED_LINE);
     const old = current.replace(/^function find_config_url\(\)\s*\{[\s\S]*?^\}/m,

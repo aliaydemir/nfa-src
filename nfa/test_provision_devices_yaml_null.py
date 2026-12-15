@@ -80,7 +80,7 @@ class Emitted(BaseException):
 
 # In dependency order.
 API_NAMES = (
-    'is_valid_provision_hostname', 'normalize_inventory_bindings',
+    'is_valid_provision_hostname', 'normalize_identity_serial', 'normalize_inventory_bindings',
     'render_inventory_devices_yaml', 'sync_bindings_to_devices_yaml',
     'action_list_devices', 'action_update_role', 'action_rebuild_devices_yaml',
 )

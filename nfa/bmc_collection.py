@@ -18,10 +18,10 @@ import time
 import yaml
 
 try:
-    from .bmc_config import BMCValidationError, access_port, port_state, validate_document
+    from .bmc_config import BMCValidationError, access_port, port_state, switch_key, validate_document
     from .parse_devices import UniqueKeyLoader
 except ImportError:
-    from bmc_config import BMCValidationError, access_port, port_state, validate_document
+    from bmc_config import BMCValidationError, access_port, port_state, switch_key, validate_document
     from parse_devices import UniqueKeyLoader
 
 
@@ -208,9 +208,22 @@ def switch_uplinks(lldp: Path, switches: set[str]) -> dict[str, set[str]] | None
         return None
     if not isinstance(payload, dict) or not isinstance(payload.get("neighbors"), dict):
         return None
+    # Older standalone copies lacked a creation timestamp. For newer
+    # reports, copying an old file must not refresh its evidence. LLDP
+    # records local time, which can occur twice when clocks go back.
+    if "created" in payload:
+        try:
+            wall_time = datetime.strptime(payload["created"], "%Y-%m-%d %H-%M-%S")
+            created = min((wall_time.replace(fold=fold).timestamp() for fold in (0, 1)),
+                          key=lambda value: abs(value - modified))
+        except (ValueError, TypeError, OSError, OverflowError):
+            return None
+        if not 0 <= time.time() - created <= 900:
+            return None
 
     # A short advertisement can exclude candidate uplinks but cannot
     # prove a direct host connection. Never join distinct full names.
+    switches = {switch_key(name) for name in switches}
     by_short = {}
     for switch in switches:
         by_short.setdefault(switch.split(".")[0], set()).add(switch)
@@ -218,10 +231,12 @@ def switch_uplinks(lldp: Path, switches: set[str]) -> dict[str, set[str]] | None
     def candidates(name):
         if not isinstance(name, str):
             return set()
-        key = name.casefold().rstrip(".")
+        key = switch_key(name)
+        if key in switches:
+            return {key}
         if "." not in key:
             return by_short.get(key, set())
-        return {key, key.split(".")[0]} & switches
+        return {key.split(".")[0]} & switches
 
     uplinks = {}
     for field in ("neighbors", "ambiguous_neighbors", "incomplete_neighbors"):
@@ -235,21 +250,32 @@ def switch_uplinks(lldp: Path, switches: set[str]) -> dict[str, set[str]] | None
                 peers = peers if isinstance(peers, list) else [peers]
                 if not peers or not all(isinstance(peer, dict) for peer in peers):
                     return None
-                if any(candidates(peer.get("device")) for peer in peers):
-                    for switch in candidates(device):
+                local = candidates(device)
+                for peer in peers:
+                    remote = candidates(peer.get("device"))
+                    if not local or not remote:
+                        continue
+                    for switch in local:
                         uplinks.setdefault(switch, set()).add(port)
+                    # A one-sided advertisement can also identify the
+                    # opposite uplink. Do not assign a short ambiguous name
+                    # or a placeholder port to an unrelated switch.
+                    other = peer.get("port")
+                    if (len(remote) == 1 and isinstance(other, str) and
+                            other.strip().casefold() not in ("", "unknown", "-", "n/a")):
+                        uplinks.setdefault(next(iter(remote)), set()).add(other.strip())
     return uplinks
 
 
 def merge_snapshots(inventory: Path, raw_dir: Path, staged_dir: Path,
                     previous_dir: Path, config: Path, lldp: Path) -> None:
     rows = [line.split("\t", 2) for line in inventory.read_text().splitlines() if line]
-    known_switches = {row[2].casefold() for row in rows}
+    known_switches = {switch_key(row[2]) for row in rows}
     try:
         content = yaml.load(config.read_text(encoding="utf-8"), Loader=UniqueKeyLoader)
         configured = {}
         for row in validate_document(content)["mappings"]:
-            configured.setdefault(row["switch"].casefold(), []).append(row)
+            configured.setdefault(switch_key(row["switch"]), []).append(row)
     except (OSError, ValueError, TypeError, BMCValidationError, yaml.YAMLError):
         # A failed read cannot establish that the operator removed any
         # mappings. Freeze last_seen until a valid configuration is available.
@@ -282,8 +308,8 @@ def merge_snapshots(inventory: Path, raw_dir: Path, staged_dir: Path,
                 and old_collection["address"] != address):
             previous = {}
         data["bmc"] = observe(raw, previous if isinstance(previous, dict) else {},
-                              configured.get(hostname.casefold(), []) if configured is not None else None,
-                              checked_at=checked_at, uplinks=(uplinks or {}).get(hostname.casefold()),
+                              configured.get(switch_key(hostname), []) if configured is not None else None,
+                              checked_at=checked_at, uplinks=(uplinks or {}).get(switch_key(hostname)),
                               uplinks_known=uplinks is not None)
         destination.write_text(json.dumps(data), encoding="utf-8")
 

@@ -118,7 +118,8 @@ def get_collection_problem(filepath, hostname, assets_file, asset_statuses):
     except OSError:
         return "collection_missing"
 
-    if time.time() - file_mtime > max_data_age_seconds():
+    age = time.time() - file_mtime
+    if age < -300 or age > max_data_age_seconds():
         return "collection_stale"
 
     # This generation's explicit per-device outcome manifest is
@@ -293,6 +294,8 @@ def process_bgp_data_files(data_dir="monitor-results/bgp-data"):
                 previous_current_stats.get(hostname),
                 bgp_json_data=bgp_json_data,
                 bgp_neighbors_data=bgp_neighbors_data,
+                collection_id=(os.environ.get("NFA_PIPELINE_ID")
+                               or str(os.stat(filepath).st_mtime_ns)),
             )
             bgp_analyzer.current_bgp_stats[hostname].update({
                 "data_status": "current",

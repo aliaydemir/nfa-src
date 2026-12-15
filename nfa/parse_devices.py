@@ -244,7 +244,7 @@ def get_all_devices(config):
     
     return result
 
-def inventory_ssh_users(config, bindings, previous=(), *, plan_missing_mac=True):
+def inventory_ssh_users(config, bindings, previous=(), *, plan_missing_mac=True, moves=None):
     """Keep disabled accounts outside the collector's active devices map.
 
     The private projection in devices.yaml is never supplied by a CSV row.
@@ -272,13 +272,16 @@ def inventory_ssh_users(config, bindings, previous=(), *, plan_missing_mac=True)
     inactive, restored = {}, {}
     for row in bindings:
         name = key(row)
+        # A rename is resolved against the locked inventory by the caller.
+        # Never take an old hostname or a username directly from the form.
+        source = key((moves or {}).get(row.get('hostname'), row))
         current = identity(row)
         planned = (row.get('commented') or row.get('inv_status') == 'planned'
                    or not row.get('ip') or
                    (plan_missing_mac and row.get('dhcp', True) and 'mac' not in current))
-        record = stored.get(name, {})
-        if planned and name in users and name in old:
-            record = dict(identity(old[name]), username=str(users[name]))
+        record = stored.get(source, {})
+        if planned and source in users and source in old:
+            record = dict(identity(old[source]), username=str(users[source]))
         if not isinstance(record, dict) or not record.get('username'):
             continue
         saved = identity(record)
@@ -287,7 +290,7 @@ def inventory_ssh_users(config, bindings, previous=(), *, plan_missing_mac=True)
             continue
         if planned:
             inactive[name] = dict(saved, username=str(record['username']))
-        elif common and name not in users:
+        elif common and source not in users:
             restored[name] = str(record['username'])
     return inactive, restored
 

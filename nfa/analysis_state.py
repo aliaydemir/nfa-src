@@ -9,6 +9,11 @@ def latest_event_id(events, now):
     recent = [event for event in events if now - int(event.get("ts") or 0) <= 86400]
     if not recent:
         return ""
+    # Config events are appended in observation order. A wall clock
+    # adjustment cannot make an earlier delivery the newest one.
+    sequence = max(int(event.get("sequence") or 0) for event in recent)
+    if sequence:
+        recent = [event for event in recent if event.get("sequence") == sequence]
     latest = max(int(event.get("ts") or 0) for event in recent)
     batch = sorted(json.dumps(event, sort_keys=True) for event in recent
                    if int(event.get("ts") or 0) == latest)

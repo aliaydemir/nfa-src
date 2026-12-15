@@ -755,12 +755,56 @@ class DuplicateIpOwnerTests(ReviewFixture):
         self.assertEqual("oob-sw-01:swp49 oob-sw-02:swp49", exported["local_ports"])
         self.assertEqual(0, analyzer.summary()["ip_gateway_expected"])
 
+    def test_legacy_history_needs_an_unambiguous_network(self):
+        for network, scope, keep in [
+                ("20", "20", False), ("1021", "20", False),
+                ("1021", "vni:1021", True), ("100008", "100008", True)]:
+            with self.subTest(vni=network, scope=scope):
+                analyzer = DuplicateAnalyzer(str(self.dup_dir.parent))
+                if scope == "20":
+                    analyzer.vni_to_vlan[network] = "20"
+                elif scope.startswith("vni:"):
+                    analyzer.vni_to_vlan[network] = "20"
+                    analyzer._vlan_vnis["20"] = {"1020", "1021"}
+                analyzer._parse_arp_dup("leaf-02", [
+                    f"VNI {network} #ARP (IPv4 and IPv6, local and remote) 1",
+                    f"{self.HOST_IP} local active {self.B} 5/4"])
+                key = f"{scope}|{self.HOST_IP}"
+                now = time.time()
+                analyzer.prev_ip_state = {key: {
+                    "ts": now, "ports": {"leaf-01": "swp1"}, "macs": {self.A: now}}}
+                analyzer._finalize()
+                record = analyzer.ip_dups[network, self.HOST_IP]
+                self.assertEqual("leaf-01:swp1" in record["ports"], keep)
+                self.assertEqual(self.A in analyzer.new_ip_state[key]["macs"], keep)
+
+    def test_equivalent_ipv6_claims(self):
+        for i, ip, address in [(1, "2001:db8::1", self.A),
+                               (2, "2001:0DB8:0000:0000:0000:0000:0000:0001", self.B)]:
+            host = f"leaf-0{i}"
+            self.switch(host, fdb(address, f"swp{i}"))
+            self.arp_sections[host] = [
+                "VNI 1020 #ARP (IPv4 and IPv6, local and remote) 1",
+                f"{ip} local active {address} 20/19"]
+        analyzer = self.analyze()
+        self.assertEqual(set(analyzer.ip_dups), {("1020", "2001:db8::1")})
+        self.assertEqual(analyzer.ip_dups["1020", "2001:db8::1"]["macs"], {self.A, self.B})
+
     def test_link_to_a_switch_with_a_stale_collection_proves_nothing(self):
         # The same gateway pair, but the aggregation switches' collections are
         # three hours old: their FDBs cannot show the MACs are their own.
         self.gateway_pair_over_an_access_switch(
             [fdb(self.SVI_1, "swp49"), fdb(self.SVI_2, "swp50")])
 
+        analyzer = self.analyze_with_stale(["oob-agg-01", "oob-agg-02"])
+        # The second claimant exists only in stale neighbor tables.
+        self.assertEqual(self.ip_rows(analyzer), [])
+        self.assertEqual(0, analyzer.summary()["ip_gateway_expected"])
+
+        # Independent current evidence does establish a conflict, but the
+        # stale aggregation switches still cannot explain it as a gateway.
+        self.switch("oob-leaf-02", fdb(self.SVI_2, "swp9"))
+        self.neighbors["oob-leaf-02"] = [neigh(self.GATEWAY_IP, self.SVI_2)]
         analyzer = self.analyze_with_stale(["oob-agg-01", "oob-agg-02"])
         _row, exported = self.one_ip_row(analyzer)
 

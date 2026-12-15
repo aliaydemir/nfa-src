@@ -801,6 +801,16 @@ class DeviceRoleSourceTests(unittest.TestCase):
         self.assertEqual(result["skipped"], ["rk1-a.pwr.example"])
         self.assertIn("192.0.2.1: rk1-a.east.example @east_leaf\n", result["yaml"])
 
+    def test_an_explicit_short_name_does_not_inherit_the_full_names_group(self):
+        roles = ai_generate.ansible_inventory_roles(
+            "[east_leaf]\nleaf-01\n[west_leaf]\nleaf-01.west.example\n")
+        design = {"fabric": [dict(self.TWO_SITES["fabric"][0], hostname="leaf-01"),
+                             self.TWO_SITES["fabric"][1]]}
+        result = ai_generate.ipam_to_devices_yaml(design, roles=roles)
+        self.assertIn("leaf-01 @east_leaf\n", result["yaml"])
+        self.assertIn("leaf-01.west.example @west_leaf\n", result["yaml"])
+        self.assertEqual(result["roles"]["from_inventory"], 2)
+
     def test_the_full_names_decide_where_the_inventory_lists_them(self):
         roles = ai_generate.ansible_inventory_roles(
             "[east_leaf]\nleaf-01.east.example\n[west_leaf]\nleaf-01.west.example\n")

@@ -1037,7 +1037,7 @@
 <div class="tab-content" id="tab-bindings">
     <div class="toolbar">
         <div class="toolbar-left">
-            <input type="search" class="search-filter" id="bindingSearch" placeholder="Filter by hostname, MAC, IP, serial, or role..." oninput="filterBindings()" autocomplete="off" readonly onfocus="this.removeAttribute('readonly'); this.value='';">
+            <input type="search" class="search-filter" id="bindingSearch" placeholder="Filter by hostname, MAC, IP, serial, or role..." oninput="filterBindings()" autocomplete="off" readonly onfocus="this.removeAttribute('readonly');">
             <span id="bindingCount" style="font-size: 12px; color: #888;"></span>
         </div>
         <div class="toolbar-right">
@@ -1078,7 +1078,7 @@
                     <th class="sortable" onclick="sortBindings('serial')">Serial <span class="sort-arrow" id="bsort-serial"></span></th>
                     <th class="sortable" onclick="sortBindings('role')">Role <span class="sort-arrow" id="bsort-role"></span></th>
                     <th class="sortable" onclick="sortBindings('inv_status')">Status <span class="sort-arrow" id="bsort-inv_status"></span></th>
-                    <th style="width:50px; text-align:center;" title="DHCP binding required"><input type="checkbox" id="dhcpSelectAll" onchange="toggleAllDhcp(this.checked)" checked style="cursor:pointer;"> DHCP</th>
+                    <th style="width:50px; text-align:center;" title="Change DHCP for visible IPv4 bindings with a MAC"><input type="checkbox" id="dhcpSelectAll" aria-label="Change DHCP for visible IPv4 bindings with a MAC" onchange="toggleAllDhcp(this.checked)" disabled style="cursor:pointer;"> DHCP</th>
                     <th style="width:50px; text-align:center;">Live</th>
                     <th style="width:70px; text-align:center;" title="Base Config deployed">Base</th>
                     <th style="width:50px; text-align:center;" title="Generated config available in generated_config_folder/">Config</th>
@@ -1241,7 +1241,7 @@
     <!-- OS Image Upload Section -->
     <div style="margin-bottom: 20px; padding: 15px; background: #1e1e1e; border-radius: 6px; border: 1px solid #3c3c3c;">
         <div class="section-title" style="font-size: 14px; margin-bottom: 5px;">OS Image</div>
-        <div class="section-desc" style="margin-bottom: 10px;">Cumulus Linux images served via HTTP. Uploading an image does not make it active until you choose <strong>Use for ZTP</strong>.</div>
+        <div class="section-desc" style="margin-bottom: 10px;">Cumulus Linux images served via HTTP. Uploading the only image for the selected release can activate it immediately. Replacing the active filename changes what switches download. Choose <strong>Use for ZTP</strong> to select a different image.</div>
         <div id="activeZtpTarget" style="margin-bottom: 8px; font-size: 12px; color: #888;">Active ZTP Target: checking...</div>
         <div id="imageList" style="margin-bottom: 10px;"><span style="color:#888;">Checking...</span></div>
         <div style="display: flex; gap: 10px; align-items: center;">
@@ -1564,6 +1564,7 @@ let bindingsModified = false;
 let inventoryRevision = '';
 let inventoryLoaded = false;
 let allDiscovered = [];
+let discoveryCacheRequest = 0;
 let deviceList = [];
 let knownRoles = []; // populated from devices.yaml via list-roles API
 let pendingRemovals = []; // hostnames to remove from devices.yaml on save
@@ -2692,7 +2693,11 @@ async function loadDiscoverySettings() {
     const data = await apiCall('get-dhcp-config');
     if (request !== discoverySettingsRequest) return;
     if (data.success && data.settings_revision) {
-        document.getElementById('discoveryRange').value = data.discovery_range || '';
+        const range = document.getElementById('discoveryRange');
+        range.value = data.configured_discovery_range ?? data.discovery_range ?? '';
+        if (!range.value && data.discovery_range) {
+            range.placeholder = 'Automatic: ' + data.discovery_range;
+        }
         document.getElementById('autoBaseConfig').checked = data.auto_base_config !== false;
         document.getElementById('autoZtpDisable').checked = data.auto_ztp_disable !== false;
         document.getElementById('autoSetHostname').checked = data.auto_set_hostname !== false;
@@ -2797,6 +2802,11 @@ function closeBulkImport() {
     document.getElementById('bulkImportModal').style.display = 'none';
 }
 
+function inventorySerial(value) {
+    const serial = String(value || '').trim();
+    return /^(?:-|na|n\/a|not specified|none)$/i.test(serial) ? '' : serial;
+}
+
 function parseBulkText(text) {
     // Do not trim the complete payload: a trailing tab/comma represents an
     // explicitly provided empty final column.
@@ -2871,7 +2881,7 @@ function parseBulkText(text) {
         };
         let mac = clean(parts[1]) || '';
         let ip = clean(parts[2]) || '';
-        let serial = clean(parts[3]) || '';
+        let serial = inventorySerial(parts[3]);
         let role = clean(parts[4]) || '';
 
         // Smart fallback for 2-column lines: detect MAC vs IP
@@ -3048,9 +3058,9 @@ function sortBindings(col) {
     renderBindings();
 }
 
-function renderBindings() {
+function visibleBindings() {
     const filter = document.getElementById('bindingSearch').value.toLowerCase();
-    const filtered = allBindings.filter(b =>
+    return allBindings.filter(b =>
         b.hostname.toLowerCase().includes(filter) ||
         b.mac.toLowerCase().includes(filter) ||
         b.ip.toLowerCase().includes(filter) || (filter && NFAIP.key(b.ip) === NFAIP.key(filter)) ||
@@ -3058,6 +3068,20 @@ function renderBindings() {
         (b.role || '').toLowerCase().includes(filter) ||
         (b.inv_status || '').toLowerCase().includes(filter)
     );
+}
+
+function editableDhcpBinding(b) {
+    return !NFAIP.isIPv6(b.ip) && b.mac && b.mac !== '-' && !b.mac.includes('x');
+}
+
+function renderBindings() {
+    const filtered = visibleBindings();
+    const editable = filtered.filter(editableDhcpBinding);
+    const selected = editable.filter(b => b.dhcp !== false).length;
+    const selectAll = document.getElementById('dhcpSelectAll');
+    selectAll.disabled = !editable.length;
+    selectAll.checked = selected > 0 && selected === editable.length;
+    selectAll.indeterminate = selected > 0 && selected < editable.length;
 
     // Sort
     filtered.sort((a, b) => {
@@ -3186,7 +3210,10 @@ function renderBindings() {
 
         // Base Config badge
         let baseHtml;
-        if (b.base_config && (!disc.ip || sameDiscoveredDevice(b, disc, true))) {
+        const baseConfigured = disc.ip
+            ? sameDiscoveredDevice(b, disc, true) && ['already', 'deployed'].includes(disc.post_provision)
+            : b.base_config;
+        if (baseConfigured) {
             baseHtml = '<span style="display:inline-block;padding:2px 6px;border-radius:3px;font-size:10px;background:rgba(76,175,80,0.15);color:#81c784;">Yes</span>';
         } else {
             baseHtml = '<span style="color:#555;font-size:11px;">-</span>';
@@ -3272,15 +3299,14 @@ function toggleDhcp(hostname, checked) {
         bindingsModified = true;
         document.getElementById('btnSaveBindings').style.display = '';
         document.getElementById('btnDiscardBindings').style.display = '';
+        renderBindings();
     }
 }
 
 function toggleAllDhcp(checked) {
-    allBindings.forEach(b => {
-        const hasValidMac = b.mac && b.mac !== '-' && !b.mac.includes('x');
-        if (NFAIP.isIPv6(b.ip)) b.dhcp = false;
-        else if (hasValidMac) b.dhcp = checked;
-    });
+    const editable = visibleBindings().filter(editableDhcpBinding);
+    if (!editable.length) return;
+    editable.forEach(b => { b.dhcp = checked; });
     bindingsModified = true;
     document.getElementById('btnSaveBindings').style.display = '';
     document.getElementById('btnDiscardBindings').style.display = '';
@@ -3579,7 +3605,7 @@ function saveBinding() {
     const hostname = document.getElementById('modalHostname').value.trim();
     let mac = document.getElementById('modalMAC').value.trim().toLowerCase();
     let ip = document.getElementById('modalIP').value.trim();
-    const serial = document.getElementById('modalSerial').value.trim();
+    const serial = inventorySerial(document.getElementById('modalSerial').value);
     const role = document.getElementById('modalRole').value.trim().toLowerCase();
     const origHostname = document.getElementById('modalOrigHostname').value;
 
@@ -3754,25 +3780,22 @@ function formatMAC(input) {
 
 // ===================== TAB 2: DISCOVERED =====================
 async function loadDiscoveryCache() {
+    const request = ++discoveryCacheRequest;
     const data = await apiCall('discovery-cache');
-    if (data.success && data.entries && data.entries.length > 0) {
-        allDiscovered = data.entries;
-        renderDiscoveredStats();
-        renderDiscovered();
-        updateDiscoveryInfo(data.age_seconds || 0);
+    if (request !== discoveryCacheRequest) return;
+    if (data.success && Array.isArray(data.entries)) {
+        applyDiscoveryResult(data, false, true);
     } else if (!data.success && allDiscovered.length > 0) {
         // A refresh that failed (a save holds the inventory lock, the network
         // dropped) says nothing about the devices: keep the rows on screen.
     } else {
-        // Opening the page is read-only. The server-side scheduler or the Scan
-        // button creates a persisted discovery job.
-        document.getElementById('discoveredBody').innerHTML = '<tr><td colspan="9" style="text-align:center;padding:20px;color:#666;">No scan data yet. Click Scan or wait...</td></tr>';
+        document.getElementById('discoveredBody').innerHTML = '<tr><td colspan="9">Could not load discovery data. Retry the scan.</td></tr>';
     }
 
     // Re-attach to a server-side job after reload without starting a new scan.
     if (!_scanInProgress) {
         const active = await apiCall('discovery-active');
-        if (active.success && active.job && !active.job.complete) {
+        if (request === discoveryCacheRequest && !_scanInProgress && active.success && active.job && !active.job.complete) {
             trackDiscoveryJob(active.job.id, false);
         }
     }
@@ -3798,12 +3821,22 @@ function resetDiscoveryButton() {
     btn.innerHTML = '<svg viewBox="0 0 24 24" style="width:14px;height:14px;"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/></svg> Scan';
 }
 
-function applyDiscoveryResult(data, interactive) {
+function applyDiscoveryResult(data, interactive, fromCache = false) {
+    // A completed scan supersedes all cache requests started before it.
+    if (!fromCache) ++discoveryCacheRequest;
     allDiscovered = data.entries || [];
+    // The initial Inventory response may carry a badge from an older
+    // cache. After refresh, derive it only from this scan, including gaps.
+    for (const binding of allBindings) binding.base_config = false;
     renderDiscoveredStats();
     renderDiscovered();
-    loadGeneratedConfigs(false);
-    updateDiscoveryInfo(0);
+    if (!fromCache) loadGeneratedConfigs(false);
+    if (fromCache && !allDiscovered.length) {
+        document.getElementById('discoveredInfo').textContent = '';
+        document.getElementById('discoveredBody').innerHTML = '<tr><td colspan="9" style="text-align:center;padding:20px;color:#666;">No scan data yet. Click Scan or wait...</td></tr>';
+    } else {
+        updateDiscoveryInfo(data.age_seconds || 0);
+    }
     if (allBindings.length > 0) renderBindings();
     if (!interactive) return;
     const prov = allDiscovered.filter(d => d.device_type === 'provisioned').length;
@@ -3939,7 +3972,8 @@ async function exportDiscoveredToDevicesYaml() {
         return;
     }
     // Get provisioned devices from discovery
-    const provisioned = (allDiscovered || []).filter(d => d.device_type === 'provisioned' && d.hostname);
+    const discoverySnapshot = allDiscovered;
+    const provisioned = discoverySnapshot.filter(d => d.device_type === 'provisioned' && d.hostname);
     if (provisioned.length === 0) {
         showToast('No provisioned devices found. Run a scan first.', 'error');
         return;
@@ -3960,6 +3994,10 @@ async function exportDiscoveredToDevicesYaml() {
 
     const revision = inventoryRevision;
     showConfirmModal('Export to devices.yaml', msg, async () => {
+        if (discoverySnapshot !== allDiscovered) {
+            showToast('Discovery results changed. Review them before exporting again.', 'error');
+            return;
+        }
         if (bindingsModified || !inventoryLoaded || revision !== inventoryRevision) {
             showToast('Inventory changed. Review it before exporting again.', 'error');
             return;
@@ -4049,6 +4087,7 @@ async function runSubnetScan() {
 }
 
 function renderPostProvisionBadge(device) {
+    if (device.base_marker_invalid) return '<span class="badge badge-error" title="Base Config completion could not be verified. Check the switch and deploy Base Config explicitly.">Verify</span>';
     if (device.automation_disabled) return '<span class="badge" title="Automatic provisioning disabled in Inventory">Disabled</span>';
     if (NFAIP.isIPv6(device.ip)) return '<span class="badge badge-info" style="font-size:10px;" title="Discovery does not deploy configuration to IPv6 devices automatically; use Base Config explicitly.">Manual</span>';
     const actionLabels = {
@@ -4208,7 +4247,9 @@ function renderDiscovered() {
 
         return `<tr>
             <td><strong>${escHtml(d.hostname || '-')}</strong></td>
-            <td style="font-family:monospace;font-size:12px;">${dmacHtml}</td>
+            <td style="font-family:monospace;font-size:12px;">${dmacHtml}${d.neighbor_mac && d.neighbor_mac !== dmac
+                ? '<br><small title="Cached neighbor observation">' +
+                  (d.ip_version === 6 ? 'NDP ' : 'ARP ') + escHtml(d.neighbor_mac) + '</small>' : ''}</td>
             <td style="font-family:monospace;font-size:12px;" title="${escHtml(d.source || '')}">${escHtml(d.ip || '-')}</td>
             <td style="font-family:monospace;font-size:11px;color:#aaa;">${escHtml(d.serial || '-')}</td>
             <td>${roleHtml}</td>
@@ -4294,9 +4335,8 @@ function sameDiscoveredDevice(binding, device, verifyIdentity = false) {
     // Keep one management address per device when a dual-stack switch is seen
     // at both addresses. Never replace the operator's saved address on export.
     const knownMac = value => /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(value || '') ? value.toLowerCase() : '';
-    const knownSerial = value => value && value !== '-' ? String(value).trim().toLowerCase() : '';
     const savedMac = knownMac(binding.mac), liveMac = knownMac(device.discovered_mac);
-    const savedSerial = knownSerial(binding.serial), liveSerial = knownSerial(device.serial);
+    const savedSerial = inventorySerial(binding.serial), liveSerial = inventorySerial(device.serial);
     // Factory hostnames are not unique. Contradictory physical identities must
     // surface as a conflict instead of silently dropping a discovered device.
     if ((savedMac && liveMac && savedMac !== liveMac) || (savedSerial && liveSerial && savedSerial !== liveSerial)) return false;
@@ -4305,7 +4345,7 @@ function sameDiscoveredDevice(binding, device, verifyIdentity = false) {
     if (verifyIdentity === 'manual' && !savedMac && !savedSerial) return device.mac_status !== 'mismatch';
     if (verifyIdentity) {
         return device.identity_verified === true && device.mac_status !== 'mismatch' &&
-            !!((savedMac && savedMac === liveMac) || (savedSerial && binding.serial === device.serial));
+            !!((savedMac && savedMac === liveMac) || (savedSerial && savedSerial === liveSerial));
     }
     if (binding.ip && device.ip && NFAIP.key(binding.ip) === NFAIP.key(device.ip)) return true;
     return !!((savedMac && savedMac === liveMac) || (savedSerial && savedSerial === liveSerial) ||
@@ -4989,7 +5029,24 @@ async function syncZtpImageBinding() {
 async function uploadImage(input) {
     const file = input.files[0];
     if (!file) return;
-    
+    input.value = '';
+    const listing = await apiCall('list-os-images');
+    if (!listing.success) {
+        showToast('Cannot check the current ZTP target. Reload before uploading.', 'error');
+        return;
+    }
+    const current = listing.active_image || '';
+    const replacing = current === file.name;
+    const impact = replacing
+        ? 'This filename is selected for ZTP. Uploading will serve the new file at the active URL immediately.'
+        : 'If this is the only matching image for the saved ZTP release, it can become active immediately.';
+    showConfirmModal('Upload OS Image',
+        'Upload <strong>' + escHtml(file.name) + '</strong>?<br>' +
+        'Current ZTP selection &nbsp; <code>' + escHtml(current || 'none') + '</code><br>' + impact,
+        () => uploadConfirmedImage(file, current), 'Upload');
+}
+
+async function uploadConfirmedImage(file, previous) {
     const progress = document.getElementById('uploadProgress');
     progress.textContent = `Uploading ${file.name} (${(file.size / 1048576).toFixed(0)} MB)...`;
     
@@ -5003,8 +5060,16 @@ async function uploadImage(input) {
         });
         const data = await resp.json();
         if (data.success) {
-            showToast(`Image "${file.name}" uploaded successfully`, 'success');
-            loadOSImages();
+            const latest = await apiCall('list-os-images');
+            if (latest.success) {
+                renderOSImages(latest.images || [], latest.target, latest.active_image);
+                const current = latest.active_image || '';
+                const used = current === file.name;
+                const change = used && previous === current ? ' (new file at the same URL)' : '';
+                showToast(`Uploaded ${file.name}. ZTP selection ${previous || 'none'} → ${current || 'none'}${change}`, 'success');
+            } else {
+                showToast('Image uploaded. Reload to verify the current ZTP selection.', 'error');
+            }
             await syncZtpImageBinding();
         } else {
             showToast('Upload failed: ' + (data.error || 'Unknown'), 'error');
@@ -5013,7 +5078,6 @@ async function uploadImage(input) {
         showToast('Upload failed: ' + e.message, 'error');
     }
     progress.textContent = '';
-    input.value = '';
 }
 
 function deleteOSImage(name) {
@@ -5892,11 +5956,9 @@ function attachUpgradeJob(job, announce = false) {
         }
         image.value = option.value;
     }
-    document.getElementById('btnStartUpgrade').disabled = !job.complete;
-    document.getElementById('btnCancelUpgrade').style.display = job.complete ? 'none' : '';
     renderUpgradeJob(job);
     if (!job.complete) pollUpgradeStatus();
-    if (announce) showToast('An upgrade job is already active; attached to the existing job.', 'info');
+    if (announce && !job.complete) showToast('An upgrade job is already active. Showing its progress.', 'info');
 }
 
 function selectedUpgradeDevices() {
@@ -6062,7 +6124,7 @@ function startUpgradeJob() {
             document.getElementById('btnStartUpgrade').disabled = true;
             const data = await apiCall('upgrade-start', payload);
             if (!data.success) {
-                if (data.error_code === 'upgrade_active' && data.job) {
+                if (['upgrade_active', 'upgrade_rollback_required'].includes(data.error_code) && data.job) {
                     attachUpgradeJob(data.job, true);
                     return;
                 }
@@ -6076,7 +6138,7 @@ function startUpgradeJob() {
     );
 }
 
-function renderUpgradeJob(job) {
+function renderUpgradeJob(job, restored = false) {
     const byIp = new Map((job.devices || []).map(d => [d.ip, d]));
     upgradeDevices = upgradeDevices.map(d => sameDeployTarget(d, byIp.get(d.ip))
         ? Object.assign({}, d, byIp.get(d.ip)) : d);
@@ -6089,12 +6151,27 @@ function renderUpgradeJob(job) {
     const counts = `${done} done, ${failed} failed, ${blocked} blocked, ${cancelled} cancelled`;
     const detail = job.worker_error ? ' — ' + (job.complete ? '' : 'worker retrying: ') + job.worker_error : '';
     document.getElementById('upgradeStatusText').textContent = `Job ${job.id.slice(0, 8)}: ${counts}, ${active} active` + detail;
+    const rollback = !!job.alias_rollback_failed;
+    document.getElementById('btnStartUpgrade').disabled = !job.complete || rollback;
+    const cancelBtn = document.getElementById('btnCancelUpgrade');
+    cancelBtn.value = rollback ? 'rollback' : 'cancel';
+    cancelBtn.textContent = rollback ? 'Retry ONIE rollback' : 'Cancel Queue';
+    cancelBtn.style.display = job.complete && !rollback ? 'none' : '';
     if (job.complete) {
         upgradePollGeneration++;
         clearTimeout(upgradePollTimer);
         upgradePollTimer = null;
-        document.getElementById('btnStartUpgrade').disabled = false;
-        document.getElementById('btnCancelUpgrade').style.display = 'none';
+        if (rollback) {
+            document.getElementById('upgradeStatusText').textContent +=
+                ' — ONIE aliases need recovery. Resolve any file conflicts and retry rollback.';
+            showToast('ONIE rollback incomplete. New upgrades are paused.', 'error');
+            return;
+        }
+        if (restored) {
+            document.getElementById('upgradeStatusText').textContent += ' — ONIE aliases restored.';
+            showToast('ONIE aliases restored.', 'success');
+            return;
+        }
         const successful = done > 0 && done === job.devices.length && !job.worker_error;
         showToast(`Upgrade complete: ${counts}`, successful ? 'success' : 'error');
     }
@@ -6138,10 +6215,15 @@ async function pollUpgradeStatus() {
 
 async function cancelUpgradeJob() {
     if (!upgradeJobId) return;
-    const data = await apiCall('upgrade-cancel', { job_id: upgradeJobId });
+    const jobId = upgradeJobId;
+    const rollback = document.getElementById('btnCancelUpgrade').value === 'rollback';
+    const data = await apiCall('upgrade-cancel', { job_id: jobId });
+    if (jobId !== upgradeJobId) return;
     if (data.success) {
-        renderUpgradeJob(data.job);
-        showToast('Queued devices cancelled', 'info');
+        renderUpgradeJob(data.job, rollback);
+        if (!rollback) showToast('Queued devices cancelled', 'info');
+    } else {
+        showToast(data.error || 'Could not update the upgrade job.', 'error');
     }
 }
 

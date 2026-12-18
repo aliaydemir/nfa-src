@@ -662,18 +662,35 @@ local models).
 
 ## [02g] switch lifecycle and Analysis Scope
 
-Administrators classify switches from **Provision → Handover** as either
-`commissioning` or `handed_over`. This classification changes monitoring
-views only: collection remains fabric-wide and `devices.yaml` is not modified.
+Admins and operators can open **Analysis Scope** below their name in the
+sidebar. Combine a fabric, a compute plane and a handover status. For example,
+**Compute (EW) → EW-P2 → Commissioning** shows only switches in the second
+compute plane that are still being commissioned.
 
-Every authenticated user has an **Analysis Scope** selector with **All
-Switches**, **Commissioning**, and **Handed Over** choices. The selection is
-stored per browser tab. The Fabric dashboard always remains global. Scope
-filtering applies to LLDP, BGP, Duplicate, Link Flap, Optical, BER, PFC/ECN,
-EVPN-MH, Hardware, Logs, Assets, and Transceiver views; it does not narrow
-collection.
-For LLDP, the current Results and Matrix pages follow the selected scope.
-LLDP Problems and Archive remain global.
+* **Fabric** lists the groups in the current inventory, including NS, OOB
+  and Border where present. NFA reads switch roles first, then checks topology
+  groups and recognizable hostname prefixes. Unresolved switches remain
+  available under **Unclassified**.
+* **Compute plane** appears when the compute fabric has known planes.
+  **All planes** includes switches without a plane assignment. Switching
+  fabrics clears the plane selection.
+* **Handover status** shows counts within the chosen fabric and plane.
+  **All statuses** includes **Commissioning** and **Handed Over**.
+  Zero matches give an empty report.
+
+The preview shows matching switches against the full inventory. **Apply
+scope** saves the selection for this browser tab. **Cancel** discards changes.
+Choose **Reset filters** then **Apply scope** to return to all switches.
+Admins can follow **Manage Handover** to open **Provision → Handover**
+with the preview filters. Following the link leaves the applied scope,
+device selections and lifecycle states unchanged.
+
+Scope filtering applies to LLDP Results and Matrix, BMC results, BGP,
+Duplicate, Link Flap, Optical, BER, PFC/ECN, EVPN-MH, Hardware, Logs,
+Assets, Transceiver and Predictive views. LLDP uses the switch reporting
+each port. A neighbor can appear in that record even when the neighbor
+is outside the scope. Fabric, LLDP Problems, Archive and the passwordless
+Cable Check view remain global. Collection still runs across the fabric.
 On the Transceiver view the scoped **Total Modules** figure counts each
 physical module once and the port figure beside it counts the visible rows.
 On the BER view the scoped **Not Graded** figure counts the ports of the
@@ -687,10 +704,9 @@ The former Commissioning/Handed Over monitoring overview has been retired;
 **Provision → Handover** remains the admin-only workspace for viewing and
 changing lifecycle classification.
 
-Scoped CSV exports contain only matching switches. Global top-N anomaly
+Scoped CSV exports contain only matching records. Global top-N anomaly
 samples are hidden in scoped mode when a reliable scoped count cannot be
-derived. If the selected scope cannot be verified, report data is hidden
-rather than displayed unscoped.
+derived. If the selected scope cannot be verified, the report shows an error.
 
 ## [02h] interactive Console (admin only)
 
@@ -3783,8 +3799,11 @@ turned off are exempt.
 
 ### Handover Tab
 
-Handover provides searchable and filterable lifecycle tracking with bulk
-hostname selection. Administrators can preview and confirm moves in either
+Handover supports searching and filtering by fabric, compute plane, lifecycle
+and role. **Select All Filtered** selects matching switches. Earlier selections
+remain selected across filter changes. Check the count outside the filters
+or use **Clear Selection** before a new batch.
+Administrators can preview and confirm moves in either
 direction between Commissioning and Handed Over. The table records who
 changed the state, when it changed, and an optional note.
 

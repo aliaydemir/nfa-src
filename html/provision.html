@@ -8,6 +8,7 @@
     <script src="/css/theme.js"></script>
     <script src="/css/auth.js"></script>
     <script src="/css/ip-address.js?v=20261021-1"></script>
+    <script src="css/analysis-scope.js?v=20261218-1"></script>
     <style>
         /* Prevent browser autofill from changing input background */
         input:-webkit-autofill,
@@ -180,9 +181,20 @@
             border-color: #76b900;
         }
 
+        #tab-handover .toolbar-left {
+            flex: 1 1 100%;
+            flex-wrap: wrap;
+        }
+
+        #tab-handover .toolbar-left select {
+            min-width: 130px;
+            max-width: min(230px, 100%);
+        }
+
         #tab-handover .toolbar-right {
             flex-wrap: wrap;
             justify-content: flex-end;
+            margin-left: auto;
         }
 
         /* Toolbar */
@@ -1103,9 +1115,9 @@
     </div>
 
     <div class="stats-row" id="handoverStats">
-        <div class="stat-card" style="border-left-color:#888; cursor:pointer;" onclick="setTrackingStateFilter('all')">
+        <div class="stat-card" style="border-left-color:#888; cursor:pointer;" onclick="setTrackingStateFilter('all')" title="Show all states">
             <div class="stat-value" id="trackingStatTotal">-</div>
-            <div class="stat-label">All Switches</div>
+            <div class="stat-label">All Statuses</div>
         </div>
         <div class="stat-card" style="border-left-color:#76b900; cursor:pointer;" onclick="setTrackingStateFilter('commissioning')">
             <div class="stat-value" id="trackingStatCommissioning">-</div>
@@ -1131,19 +1143,25 @@
 
     <div class="toolbar">
         <div class="toolbar-left">
-            <input type="search" class="search-filter" id="trackingSearch" placeholder="Filter by hostname, IP, or role..." oninput="renderTracking()" autocomplete="off" readonly onfocus="this.removeAttribute('readonly');">
-            <select class="form-input" id="trackingStateFilter" onchange="renderTracking()" style="width:170px;">
+            <input type="search" class="search-filter" id="trackingSearch" aria-label="Filter by hostname, IP, or role" placeholder="Filter by hostname, IP, or role..." oninput="renderTracking()" autocomplete="off" readonly onfocus="this.removeAttribute('readonly');">
+            <select class="form-input" id="trackingFabricFilter" aria-label="Fabric" onchange="changeTrackingFabric()">
+                <option value="all">All fabrics</option>
+            </select>
+            <select class="form-input" id="trackingPlaneFilter" aria-label="Compute plane" onchange="renderTracking()" hidden>
+                <option value="all">All planes</option>
+            </select>
+            <select class="form-input" id="trackingStateFilter" aria-label="Handover status" onchange="renderTracking()">
                 <option value="all">All states</option>
                 <option value="commissioning">Commissioning</option>
                 <option value="handed_over">Handed Over</option>
             </select>
-            <select class="form-input" id="trackingRoleFilter" onchange="renderTracking()" style="width:170px;">
+            <select class="form-input" id="trackingRoleFilter" aria-label="Role" onchange="renderTracking()">
                 <option value="all">All roles</option>
             </select>
-            <span id="trackingListInfo" style="font-size:12px; color:#888;"></span>
+            <span id="trackingListInfo" aria-live="polite" style="font-size:12px; color:#aaa;"></span>
         </div>
         <div class="toolbar-right">
-            <button class="btn btn-secondary" onclick="selectAllTrackingFiltered(true)" id="btnTrackingSelectFiltered">Select All Filtered</button>
+            <button class="btn btn-secondary" onclick="selectAllTrackingFiltered(true)" id="btnTrackingSelectFiltered" disabled>Select All Filtered</button>
             <button class="btn btn-secondary" onclick="loadTracking(true)" id="btnTrackingRefresh">
                 <svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.958 7.958 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
                 Refresh
@@ -1157,9 +1175,11 @@
         <table class="data-table" id="handoverTable">
             <thead>
                 <tr>
-                    <th style="width:42px; text-align:center;"><input type="checkbox" id="handoverSelectAll" onchange="selectAllTrackingFiltered(this.checked)" aria-label="Select all filtered switches"></th>
+                    <th style="width:42px; text-align:center;"><input type="checkbox" id="handoverSelectAll" onchange="selectAllTrackingFiltered(this.checked)" aria-label="Select all filtered switches" disabled></th>
                     <th class="sortable asc" data-tracking-sort="hostname" aria-sort="ascending" onclick="sortTracking('hostname')">Hostname <span class="sort-arrow" id="tsort-hostname"></span></th>
                     <th class="sortable" data-tracking-sort="ip" aria-sort="none" onclick="sortTracking('ip')">IP Address <span class="sort-arrow" id="tsort-ip"></span></th>
+                    <th class="sortable" data-tracking-sort="fabric" aria-sort="none" onclick="sortTracking('fabric')">Fabric <span class="sort-arrow" id="tsort-fabric"></span></th>
+                    <th class="sortable" data-tracking-sort="plane" aria-sort="none" onclick="sortTracking('plane')">Plane <span class="sort-arrow" id="tsort-plane"></span></th>
                     <th class="sortable" data-tracking-sort="role" aria-sort="none" onclick="sortTracking('role')">Role <span class="sort-arrow" id="tsort-role"></span></th>
                     <th class="sortable" data-tracking-sort="state" aria-sort="none" onclick="sortTracking('state')">State <span class="sort-arrow" id="tsort-state"></span></th>
                     <th class="sortable" data-tracking-sort="changed_at" aria-sort="none" onclick="sortTracking('changed_at')">Changed At <span class="sort-arrow" id="tsort-changed_at"></span></th>
@@ -1167,7 +1187,7 @@
                 </tr>
             </thead>
             <tbody id="handoverBody">
-                <tr><td colspan="7" class="loading">Open this tab to load switch tracking...</td></tr>
+                <tr><td colspan="9" class="loading">Open this tab to load switch tracking...</td></tr>
             </tbody>
         </table>
     </div>
@@ -1577,9 +1597,11 @@ let trackingPendingState = '';
 let trackingPendingHostnames = [];
 let trackingSortCol = 'hostname';
 let trackingSortAsc = true;
+let provisionAdmin = null;
+let queuedHandoverScope = null;
 
 const TRACKING_SORT_COLUMNS = new Set([
-    'hostname', 'ip', 'role', 'state', 'changed_at', 'changed_by'
+    'hostname', 'ip', 'fabric', 'plane', 'role', 'state', 'changed_at', 'changed_by'
 ]);
 
 const BASE_CONFIG_FILES = [
@@ -1604,8 +1626,9 @@ window.addEventListener('beforeunload', (e) => {
 // ===================== INIT =====================
 document.addEventListener('DOMContentLoaded', async () => {
     const isAuth = await NFAAuth.check();
+    provisionAdmin = isAuth && NFAAuth.isAdmin();
     if (!isAuth) return;
-    if (!NFAAuth.isAdmin()) {
+    if (!provisionAdmin) {
         document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;color:#888;">Access denied. Admin only.</div>';
         return;
     }
@@ -1622,10 +1645,18 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     // Keep search fields readonly until user focuses (prevents autofill flash)
-    const clearSearchInputs = () => document.querySelectorAll('input.search-filter, input[type="search"]').forEach(el => { el.value = ''; });
+    const clearSearchInputs = () => document.querySelectorAll('input.search-filter, input[type="search"]').forEach(el => {
+        if (el.readOnly) el.value = '';
+    });
     clearSearchInputs();
     setTimeout(clearSearchInputs, 200);
     setTimeout(clearSearchInputs, 800);
+
+    const params = new URLSearchParams(window.location.search);
+    if (queuedHandoverScope || params.get('tab') === 'handover') {
+        window.openHandoverScope(queuedHandoverScope || Object.fromEntries(params));
+        queuedHandoverScope = null;
+    }
 
     // Load initial data
     loadDiscoverySettings();
@@ -1679,6 +1710,53 @@ function setDiscoveredFilter(status) {
 }
 
 // ===================== TAB 2: HANDOVER TRACKING =====================
+// The shell can reuse this frame while another Provision tab has unsaved edits.
+// Navigation only sets filters. Existing device selections are left untouched.
+window.openHandoverScope = function(scope = {}) {
+    if (provisionAdmin === null) {
+        queuedHandoverScope = scope;
+        return true;
+    }
+    if (!provisionAdmin || !NFAAuth.isAdmin()) return false;
+    if (window.NFAAnalysisScope) refreshTrackingScopeFilters(window.NFAAnalysisScope.normalize(scope));
+    document.getElementById('trackingSearch').value = '';
+    document.getElementById('trackingRoleFilter').value = 'all';
+    document.querySelector('.tab-btn[data-tab="handover"]').click();
+    return true;
+};
+
+function trackingScope() {
+    return {
+        fabric: document.getElementById('trackingFabricFilter').value || 'all',
+        plane: document.getElementById('trackingPlaneFilter').value || 'all',
+        state: document.getElementById('trackingStateFilter').value || 'all',
+    };
+}
+
+function refreshTrackingScopeFilters(scope = trackingScope()) {
+    const api = window.NFAAnalysisScope;
+    const fabric = document.getElementById('trackingFabricFilter');
+    const plane = document.getElementById('trackingPlaneFilter');
+    function options(select, label, values, selected, format = value => value) {
+        // Keep a requested group through initial load or an inventory change.
+        // An absent group must yield zero rows, never expand a bulk operation.
+        const available = new Set(values);
+        if (selected !== 'all') available.add(selected);
+        select.replaceChildren(new Option(label, 'all'));
+        for (const value of available) select.add(new Option(format(value), value));
+        select.value = selected;
+    }
+    options(fabric, 'All fabrics', api.fabrics(trackingDevices), scope.fabric, api.fabricLabel);
+    options(plane, 'All planes', api.planes(trackingDevices, scope.fabric), scope.plane);
+    plane.hidden = scope.fabric !== 'EW' && scope.plane === 'all';
+    document.getElementById('trackingStateFilter').value = scope.state;
+}
+
+function changeTrackingFabric() {
+    refreshTrackingScopeFilters({ ...trackingScope(), plane: 'all' });
+    renderTracking();
+}
+
 function normalizeTrackingState(state) {
     const value = String(state || '').trim().toLowerCase().replace(/[ -]+/g, '_');
     return value === 'handed_over' ? 'handed_over' : 'commissioning';
@@ -1690,7 +1768,7 @@ function trackingMetadataMap(data) {
     return switches;
 }
 
-function applyTrackingPayload(data, fallbackDevices = []) {
+async function applyTrackingPayload(data, fallbackDevices = []) {
     const source = Array.isArray(data.devices) ? data.devices : (Array.isArray(fallbackDevices) ? fallbackDevices : []);
     const hasHandedOverList = Array.isArray(data.handed_over_switches);
     const handedOver = new Set((hasHandedOverList ? data.handed_over_switches : []).map(value => String(value)));
@@ -1716,11 +1794,18 @@ function applyTrackingPayload(data, fallbackDevices = []) {
         });
     });
 
-    trackingDevices = Array.from(unique.values()).sort((a, b) =>
+    const devices = Array.from(unique.values()).sort((a, b) =>
         a.hostname.localeCompare(b.hostname, undefined, { numeric: true, sensitivity: 'base' })
     );
+    try {
+        trackingDevices = await window.NFAAnalysisScope.enrich(devices);
+    } catch {
+        trackingDevices = devices;
+        showToast('Unable to load fabric and plane details. Refresh to retry.', 'error');
+    }
     trackingRevision = data.revision !== undefined ? String(data.revision || '') : trackingRevision;
     trackingLoaded = true;
+    trackingBusy = false;
 
     const currentNames = new Set(trackingDevices.map(device => device.hostname));
     trackingSelected = new Set(Array.from(trackingSelected).filter(hostname => currentNames.has(hostname)));
@@ -1740,12 +1825,17 @@ function applyTrackingPayload(data, fallbackDevices = []) {
         warning.style.display = 'none';
     }
 
+    refreshTrackingScopeFilters();
     refreshTrackingRoleFilter();
     renderTracking();
 }
 
 async function loadTracking(force = false) {
     if (trackingBusy) return;
+    if (!window.NFAAnalysisScope) {
+        document.getElementById('handoverBody').innerHTML = '<tr><td colspan="9" class="loading">Handover filters could not load. Reload the page to retry.</td></tr>';
+        return;
+    }
     if (!force && trackingLoaded) {
         renderTracking();
         return;
@@ -1753,10 +1843,10 @@ async function loadTracking(force = false) {
 
     trackingBusy = true;
     updateTrackingControls();
-    document.getElementById('handoverBody').innerHTML = '<tr><td colspan="7" class="loading">Loading switch tracking...</td></tr>';
+    document.getElementById('handoverBody').innerHTML = '<tr><td colspan="9" class="loading">Loading switch tracking...</td></tr>';
     const data = await apiCall('get-tracking');
     if (!data.success) {
-        document.getElementById('handoverBody').innerHTML = `<tr><td colspan="7" style="color:#f44336;padding:20px;">Error: ${escHtml(String(data.error || 'Unable to load tracking'))}</td></tr>`;
+        document.getElementById('handoverBody').innerHTML = `<tr><td colspan="9" style="color:#f44336;padding:20px;">Error: ${escHtml(String(data.error || 'Unable to load tracking'))}</td></tr>`;
         showToast('Tracking load failed: ' + (data.error || 'Unknown error'), 'error');
         trackingBusy = false;
         updateTrackingControls();
@@ -1769,9 +1859,7 @@ async function loadTracking(force = false) {
         if (devicesData.success && Array.isArray(devicesData.devices)) fallbackDevices = devicesData.devices;
     }
     trackingSelected.clear();
-    applyTrackingPayload(data, fallbackDevices);
-    trackingBusy = false;
-    updateTrackingControls();
+    await applyTrackingPayload(data, fallbackDevices);
 }
 
 function refreshTrackingRoleFilter() {
@@ -1786,12 +1874,11 @@ function refreshTrackingRoleFilter() {
     select.value = roles.includes(current) ? current : 'all';
 }
 
-function filteredTrackingDevices() {
+function filteredTrackingDevices(scope = trackingScope()) {
     const search = (document.getElementById('trackingSearch').value || '').trim().toLowerCase();
-    const state = document.getElementById('trackingStateFilter').value || 'all';
     const role = document.getElementById('trackingRoleFilter').value || 'all';
     return trackingDevices.filter(device => {
-        if (state !== 'all' && device.state !== state) return false;
+        if (!window.NFAAnalysisScope.matches(device, scope)) return false;
         if (role !== 'all' && device.role !== role) return false;
         return !search || device.hostname.toLowerCase().includes(search) ||
             device.ip.toLowerCase().includes(search) || device.role.toLowerCase().includes(search);
@@ -1865,24 +1952,29 @@ function formatTrackingDate(value) {
 
 function renderTracking() {
     if (!trackingLoaded) return;
-    const filtered = filteredTrackingDevices();
-    const commissioning = trackingDevices.filter(device => device.state === 'commissioning').length;
-    const handedOver = trackingDevices.length - commissioning;
-    document.getElementById('trackingStatTotal').textContent = trackingDevices.length;
+    // Each clickable card shows the size of the group it would open.
+    const scope = trackingScope();
+    const group = filteredTrackingDevices({ ...scope, state: 'all' });
+    const filtered = scope.state === 'all' ? group : group.filter(device => device.state === scope.state);
+    const commissioning = group.filter(device => device.state === 'commissioning').length;
+    const handedOver = group.length - commissioning;
+    document.getElementById('trackingStatTotal').textContent = group.length;
     document.getElementById('trackingStatCommissioning').textContent = commissioning;
     document.getElementById('trackingStatHandedOver').textContent = handedOver;
     document.getElementById('trackingStatSelected').textContent = trackingSelected.size;
-    document.getElementById('trackingListInfo').textContent = `${filtered.length} of ${trackingDevices.length} switches`;
 
     const selectAll = document.getElementById('handoverSelectAll');
     const selectedFiltered = filtered.filter(device => trackingSelected.has(device.hostname)).length;
+    const hidden = trackingSelected.size - selectedFiltered;
+    document.getElementById('trackingListInfo').textContent = `${filtered.length} of ${trackingDevices.length} switches` +
+        (hidden ? ` · ${hidden} selected outside these filters` : '');
     selectAll.checked = filtered.length > 0 && selectedFiltered === filtered.length;
     selectAll.indeterminate = selectedFiltered > 0 && selectedFiltered < filtered.length;
     selectAll.disabled = trackingBusy || filtered.length === 0;
 
     if (filtered.length === 0) {
-        document.getElementById('handoverBody').innerHTML = `<tr><td colspan="7" style="text-align:center; padding:40px; color:#666;">${trackingDevices.length === 0 ? 'No switches found in devices.yaml.' : 'No switches match the current filters.'}</td></tr>`;
-        updateTrackingControls();
+        document.getElementById('handoverBody').innerHTML = `<tr><td colspan="9" style="text-align:center; padding:40px; color:#888;">${trackingDevices.length === 0 ? 'No switches found in devices.yaml.' : 'No switches match the current filters.'}</td></tr>`;
+        updateTrackingControls(filtered);
         return;
     }
 
@@ -1895,16 +1987,18 @@ function renderTracking() {
             <td style="text-align:center;"><input type="checkbox" ${selected ? 'checked' : ''} onchange="toggleTrackingSelection('${escAttr(device.hostname)}', this.checked)" aria-label="Select ${escHtml(device.hostname)}"></td>
             <td><strong>${escHtml(device.hostname)}</strong></td>
             <td style="font-family:'Cascadia Code','Consolas',monospace; font-size:12px;">${escHtml(device.ip) || '-'}</td>
+            <td>${escHtml(device.fabric) || '-'}</td>
+            <td>${escHtml(device.plane) || '-'}</td>
             <td>${escHtml(device.role) || '-'}</td>
             <td>${stateBadge}</td>
             <td style="color:#888; white-space:nowrap;">${formatTrackingDate(device.changed_at)}</td>
             <td>${escHtml(device.changed_by) || '-'}</td>
         </tr>`;
     }).join('');
-    updateTrackingControls();
+    updateTrackingControls(filtered);
 }
 
-function updateTrackingControls() {
+function updateTrackingControls(filtered = filteredTrackingDevices()) {
     const selectedDevices = trackingDevices.filter(device => trackingSelected.has(device.hostname));
     const toHandedOver = selectedDevices.some(device => device.state !== 'handed_over');
     const toCommissioning = selectedDevices.some(device => device.state === 'handed_over');
@@ -1913,7 +2007,7 @@ function updateTrackingControls() {
     const handover = document.getElementById('btnMoveToHandedOver');
     const commissioning = document.getElementById('btnMoveToCommissioning');
     if (refresh) refresh.disabled = trackingBusy;
-    if (selectFiltered) selectFiltered.disabled = trackingBusy || filteredTrackingDevices().length === 0;
+    if (selectFiltered) selectFiltered.disabled = trackingBusy || filtered.length === 0;
     if (handover) handover.disabled = trackingBusy || !toHandedOver;
     if (commissioning) commissioning.disabled = trackingBusy || !toCommissioning;
 }
@@ -1986,7 +2080,10 @@ function previewTrackingMove(targetState) {
     );
     const handedOver = state === 'handed_over';
     document.getElementById('trackingPreviewTitle').textContent = handedOver ? 'Move to Handed Over' : 'Move Back to Commissioning';
-    document.getElementById('trackingPreviewSummary').innerHTML = `<strong>${actionable.length}</strong> switch${actionable.length === 1 ? '' : 'es'} will move to <strong>${handedOver ? 'Handed Over' : 'Commissioning'}</strong>.`;
+    const visible = new Set(filteredTrackingDevices().map(device => device.hostname));
+    const hidden = actionable.filter(device => !visible.has(device.hostname)).length;
+    document.getElementById('trackingPreviewSummary').innerHTML = `<strong>${actionable.length}</strong> switch${actionable.length === 1 ? '' : 'es'} will move to <strong>${handedOver ? 'Handed Over' : 'Commissioning'}</strong>.` +
+        (hidden ? ` <strong style="color:#ffb74d;">${hidden} outside the current filters.</strong>` : '');
     document.getElementById('trackingPreviewList').textContent = trackingPendingHostnames.join('\n');
     const confirm = document.getElementById('btnConfirmTrackingMove');
     confirm.textContent = handedOver ? 'Confirm Handover' : 'Confirm Move Back';
@@ -2025,18 +2122,21 @@ async function saveTrackingMove() {
         ),
     });
 
-    trackingBusy = false;
     if (data.success) {
         document.getElementById('trackingPreviewModal').style.display = 'none';
         trackingPendingState = '';
         trackingPendingHostnames = [];
         trackingSelected.clear();
         document.getElementById('trackingPasteHostnames').value = '';
-        applyTrackingPayload(data, trackingDevices);
+        try {
+            if (window.parent !== window) window.parent.dispatchEvent(new Event('nfa-handover-changed'));
+        } catch { /* Cross-origin parents cannot receive same-origin events. */ }
+        await applyTrackingPayload(data, trackingDevices);
         showToast(data.message || `${changedHostnames.length} switch${changedHostnames.length === 1 ? '' : 'es'} updated`, 'success');
         return;
     }
 
+    trackingBusy = false;
     if (data.error_code === 'tracking_conflict' || data.conflict) {
         document.getElementById('trackingPreviewModal').style.display = 'none';
         trackingPendingState = '';

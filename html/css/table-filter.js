@@ -158,6 +158,8 @@
         var rows = dataRows(table);
         var seen = new Map();
         for (var i = 0; i < rows.length; i++) {
+            // Keep in-scope options available even when unchecked or offscreen.
+            if (rows[i].classList.contains('nfa-lifecycle-hidden')) continue;
             var value = cellValue(rows[i], col);
             var cell = rows[i].cells[col];
             // Opt in to a display label without changing the selection key.

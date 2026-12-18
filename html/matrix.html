@@ -7,6 +7,7 @@
     <link rel="icon" href="/png/nfa-mark.svg">
     <script src="/css/theme.js"></script>
     <script src="/css/auth.js"></script>
+    <script src="/css/analysis-scope.js?v=20261218-1"></script>
     <link rel="stylesheet" href="/cabling-matrix.css?v=2">
 </head>
 <body>
@@ -49,7 +50,7 @@
         const lower = v => String(v || '').trim().toLowerCase();
         const showName = name => aliasedLabel(name,deviceAliasLc);
         const showPort = port => aliasedLabel(port,portAliasLc);
-        let matrix, scan = '', scoped = [], busy = false;
+        let matrix, scan = '', scoped = [], busy = false, ready = false;
         let devices = [], card = '', focus = null;
         const localNames = new Set();
         const grades = {SUCCESS:'SUCCESS',FAILED:'FAILED',WARNING:'WARNING',NO_INFO:'NO INFO'};
@@ -96,16 +97,11 @@
             } catch (_) { /* Only enrichments may fail independently. */ }
             return fallback;
         }
-        async function scopedNames(signal) {
-            // Cable Check, like its Cable tab, has no lifecycle selector or
-            // permission for the tracking API.
-            if (cable) return null;
-            const scope = sessionStorage.getItem('nfa_tracking_view');
-            if (!['commissioning','handed_over'].includes(scope)) return null;
-            const result = await read('/tracking-api.sh?action=status',null,signal);
-            if (!result?.success || !Array.isArray(result.devices))
-                throw new Error('Analysis Scope could not be verified. Refresh to retry.');
-            return new Set(result.devices.filter(d=>d?.state===scope && d.hostname).map(d=>lower(d.hostname)));
+        async function reportScope(signal) {
+            // Cable Check has no scope and cannot access the tracking API.
+            if (cable || NFAAuth.isCable()) return {names:null};
+            if (!window.NFAAnalysisScope) throw new Error('Analysis Scope is unavailable. Refresh to retry.');
+            return window.NFAAnalysisScope.selection(signal);
         }
         async function fetchPlan(signal) {
             const active = await read('/monitor-results/active-p2p.json',null,signal);
@@ -116,6 +112,8 @@
         async function load() {
             if (busy) return;
             busy = true;
+            ready = false;
+            scoped = [];
             reload.disabled = alias.disabled = exportButton.disabled = search.disabled = true;
             status.hidden = true;
             $('cm-panel').hidden = true;
@@ -126,11 +124,11 @@
             const timeout = setTimeout(()=>controller.abort(),30000);
             try {
                 if (!await NFAAuth.checkWithRetry()) throw new Error('Cannot confirm the session. Sign in or reopen Cable Check.');
-                const [result, names, aliases, plan, locations] = await Promise.all([
+                const [result, {scope, names}, aliases, plan, locations] = await Promise.all([
                     fetch('/lldp_results.ini',{cache:'no-store',signal}).then(async r=>{
                         if (!r.ok) throw new Error('No published report. Run LLDP Check from '+(cable?'Cable.':'Results.'));
                         return {text:await r.text(),modified:r.headers.get('Last-Modified')};
-                    }), scopedNames(signal), read('/display-aliases.json',{},signal), fetchPlan(signal),
+                    }), reportScope(signal), read('/display-aliases.json',{},signal), fetchPlan(signal),
                     read('/inventory-api.sh?action=device-locations',null,signal)
                 ]);
                 allConnections = parseLLDPReportData(result.text);
@@ -152,10 +150,11 @@
                 const stamp = Number.isFinite(time) ? new Date(time) :
                     parseReportTimestamp(result.text.match(/^Created on (.*)$/m)?.[1]);
                 $('cm-updated').textContent = 'LLDP · '+(stamp ? stamp.toLocaleString() : 'Time unavailable');
+                if (names) $('cm-updated').textContent += ' · '+window.NFAAnalysisScope.label(scope);
                 updateAliases();
                 $('cm-panel').hidden = false;
                 if (!matrix) matrix = NFACablingMatrix.init({
-                    report:()=>allConnections, scan:()=>scan, rows:selectedRows, device:showName, port:showPort, focus,
+                    report:()=>scoped, scan:()=>scan, rows:selectedRows, device:showName, port:showPort, focus,
                     design(c) {
                         const d = activeP2pDesignFor(c);
                         return d && devicesMatch(d.peer_device,c.expectedDevice) &&
@@ -163,11 +162,14 @@
                     },
                     rack:name=>Object.hasOwn(deviceLocations,lower(name)) ? deviceLocations[lower(name)].rack : '',
                     open(c) { openWiringPage('results',{devices:[c.localDevice],card:'',focus:[c.localDevice,c.localPort]}); },
-                    cable, onDraw:n=>{exportButton.disabled = !n;}
+                    cable, onDraw:n=>{exportButton.disabled = !ready || !n;}
                 });
+                ready = true;
                 matrix.refresh();
                 alias.disabled = search.disabled = false;
             } catch (error) {
+                ready = false;
+                exportButton.disabled = true;
                 $('cm-panel').hidden = true;
                 $('cm-updated').textContent = 'LLDP unavailable';
                 status.hidden = false;
@@ -175,6 +177,8 @@
             } finally {
                 clearTimeout(timeout);
                 busy = reload.disabled = false;
+                document.documentElement.dataset.nfaScopeReady = '1';
+                document.dispatchEvent(new CustomEvent('nfa-scope-ready'));
             }
         }
         search.oninput = ()=>matrix.refresh();
@@ -194,6 +198,7 @@
         });
         reload.onclick = load;
         exportButton.onclick = ()=>{
+            if (!ready || exportButton.disabled) return;
             const csv = buildLLDPCSV(matrix.exportRows());
             const url = URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
             const link = document.createElement('a');

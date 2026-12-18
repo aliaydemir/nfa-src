@@ -278,7 +278,7 @@
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
                 Run Analysis
             </button>
-            <button class="btn btn-primary" onclick="downloadCSV()">
+            <button class="btn btn-primary" id="download-csv" onclick="downloadCSV()" disabled>
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M14,2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V8L14,2M18,20H6V4H13V9H18V20Z"/></svg>
                 Download CSV
             </button>
@@ -367,6 +367,7 @@
     let mixedFwModels = [];
     let fwByModel = {};
     let currentFiltered = [];
+    let selectedSwitches = null, inventoryLoaded = false, inventoryUpdated = null;
 
     // Data older than this is flagged as stale in the coverage banner.
     const STALE_AFTER_MS = 24 * 60 * 60 * 1000;
@@ -400,7 +401,12 @@
     // carries a firmware version speaks for it.
     function summarizeModules(rows) {
         const modules = new Map();
+        const models = new Set(), devices = new Set();
         for (const m of rows) {
+            if (m.part_number) {
+                models.add(m.part_number);
+                devices.add(m.device);
+            }
             const key = moduleKey(m), seen = modules.get(key);
             if (!seen || (m.fw_version && !seen.fw_version)) modules.set(key, m);
         }
@@ -417,6 +423,9 @@
         return {
             total_modules: modules.size,
             total_ports: rows.length,
+            unique_models: models.size,
+            devices_with_modules: devices.size,
+            mixed_fw_models: Object.keys(fwVersions).filter(model => Object.keys(fwVersions[model]).length > 1),
             fw_versions: fwVersions,
             status_counts: statusCounts
         };
@@ -424,18 +433,39 @@
 
     document.addEventListener('DOMContentLoaded', loadData);
 
+    // The inventory and the shell's scope may arrive in either order. Use
+    // the same physical-module accounting for filters, cards and the banner.
+    function nfaScopeTransceivers(names) {
+        selectedSwitches = names;
+        if (inventoryLoaded) displayInventory();
+    }
+
+    function displayInventory() {
+        if (selectedSwitches) {
+            allModules = allModules.filter(m => selectedSwitches.has(String(m.device).trim().toLowerCase()));
+            summary = summarizeModules(allModules);
+        } else if (summary.total_ports == null) {
+            // Older inventories counted each port as a separate module.
+            Object.assign(summary, summarizeModules(allModules));
+        }
+        mixedFwModels = summary.mixed_fw_models || [];
+        fwByModel = summary.fw_versions || {};
+        updateSummary();
+        renderBanner(inventoryUpdated);
+        populateFilters();
+        renderTable();
+    }
+
     async function loadData() {
+        document.getElementById('download-csv').disabled = true;
         try {
             const resp = await fetch('/monitor-results/transceiver_inventory.json');
             const data = await resp.json();
 
             allModules = data.modules || [];
             summary = data.summary || {};
-            // An inventory written before modules were counted once per cage
-            // has per-port totals and no port count: take both from its rows.
-            if (summary.total_ports == null) Object.assign(summary, summarizeModules(allModules));
-            mixedFwModels = summary.mixed_fw_models || [];
-            fwByModel = summary.fw_versions || {};
+            inventoryUpdated = data.last_update;
+            inventoryLoaded = true;
 
             // last_update is aware UTC ("+00:00") from current collectors, but
             // may still be a naive local string from a pre-upgrade inventory;
@@ -445,11 +475,10 @@
                 ? 'Last Updated: ' + new Date(data.last_update).toLocaleString('sv-SE').replace('T', ' ')
                 : '';
 
-            updateSummary();
-            renderBanner(data.last_update);
-            populateFilters();
-            renderTable();
+            displayInventory();
         } catch (e) {
+            inventoryLoaded = false;
+            allModules = currentFiltered = [];
             showBanner('warn', 'Collection unavailable — could not load the transceiver inventory. '
                 + 'The data shown may be missing or out of date.');
             // Stale chunks from a previous render must not append after this message
@@ -623,6 +652,8 @@
         const tbody = document.getElementById('module-table');
         cancelPendingRenderChunks();
         let filtered = getFilteredModules();
+        const download = document.getElementById('download-csv');
+        download.disabled = !filtered.length || filtered.length > RENDER_CHUNK_SIZE;
 
         filtered.sort((a, b) => {
             if (sortField === 'port') {
@@ -641,7 +672,8 @@
             const hasData = allModules.length > 0;
             const msg = hasData
                 ? 'No transceivers match your filters.'
-                : 'No transceiver modules were found in the current collection.';
+                : selectedSwitches ? 'No transceivers match the selected Analysis Scope.'
+                    : 'No transceiver modules were found in the current collection.';
             tbody.innerHTML = `<tr><td colspan="9"><div class="no-data"><h3>No Modules Found</h3><p>${esc(msg)}</p></div></td></tr>`;
             return;
         }
@@ -684,6 +716,7 @@
                     filtered.slice(next, end).map((m, i) => rowHtml(m, next + i)).join(''));
                 next = end;
                 if (next < filtered.length) renderChunkRaf = requestAnimationFrame(renderNextChunk);
+                else download.disabled = false;
             };
             renderChunkRaf = requestAnimationFrame(renderNextChunk);
         }
@@ -750,6 +783,14 @@
         renderTable();
     }
 
+    function transceiverFields(m) {
+        return [m.device, m.port, m.identifier, m.vendor, m.part_number, m.serial, m.vendor_rev, m.fw_version, m.cable_byte130];
+    }
+
+    function nfaTransceiverFields(row) {
+        return transceiverFields(currentFiltered[Number(row.dataset.idx)]);
+    }
+
     function downloadCSV() {
         const filtered = getFilteredModules();
 
@@ -772,7 +813,7 @@
         const skipped = (counts.skipped_model || 0) + (counts.skipped_unknown || 0);
         const headers = ['Device','Port','Identifier','Vendor','Part Number','Serial Number','Rev','FW Version','Cable-Byte130'];
         const csvField = v => `"${String(v == null ? '' : v).replace(/"/g,'""')}"`;
-        const rows = filtered.map(m => [m.device, m.port, m.identifier, m.vendor, m.part_number, m.serial, m.vendor_rev, m.fw_version, m.cable_byte130].map(csvField).join(','));
+        const rows = filtered.map(m => transceiverFields(m).map(csvField).join(','));
 
         // Summary comments go BEFORE the header row (leading '#' lines) so a
         // spreadsheet or parser that skips them still reads a clean header.
@@ -832,6 +873,6 @@
 </script>
 <script src="/p2p-alias.js"></script>
 <script src="/css/analysis-guard.js"></script>
-<script src="/css/table-filter.js?v=20260821-tf-6"></script>
+<script src="/css/table-filter.js?v=20261218-tf-7"></script>
 </body>
 </html>

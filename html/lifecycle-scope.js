@@ -2,26 +2,37 @@
  * lifecycle-scope.js -- apply the outer-shell Analysis Scope to report pages.
  *
  * Collection remains fabric-wide. This module partitions the already-generated,
- * same-origin report DOM by switch lifecycle. Scope lives in sessionStorage, so
+ * same-origin report DOM by fabric, plane and lifecycle. Scope lives in sessionStorage, so
  * it is private to the current browser tab and cannot affect other users/tabs.
  */
 (function () {
     'use strict';
 
     if (window.NFALifecycleScope) return;
+    if (!supportedPath() || window.NFAAuth?.inCableCheck?.() || window.NFAAuth?.isCable?.() ||
+            window.parent?.location?.pathname === '/cable.html') return;
 
+    // The shell injects this file into generated reports. Older shells only
+    // expose the lifecycle value in sessionStorage.
+    var analysis = window.NFAAnalysisScope || window.parent?.NFAAnalysisScope;
     var STORAGE_KEY = 'nfa_tracking_view';
     var VALID_SCOPES = new Set(['all', 'commissioning', 'handed_over']);
     var HIDDEN_CLASS = 'nfa-lifecycle-hidden';
     var GLOBAL_CLASS = 'nfa-lifecycle-global-only';
     var state = {
         scope: 'all', devices: [], byName: new Map(), selected: new Set(),
-        observer: null, timer: null, applying: false
+        observer: null, timer: null, applying: false, pending: true, failed: false
     };
 
     function currentScope() {
-        var value = 'all';
-        try { value = sessionStorage.getItem(STORAGE_KEY) || 'all'; } catch (_) {}
+        if (analysis) {
+            var scope = analysis.read();
+            return analysis.active(scope) ? scope : 'all';
+        }
+        if (window.parent && sessionStorage.getItem('nfa_analysis_scope')) {
+            throw new Error('The Analysis Scope module is unavailable.');
+        }
+        var value = sessionStorage.getItem(STORAGE_KEY) || 'all';
         return VALID_SCOPES.has(value) ? value : 'all';
     }
 
@@ -92,37 +103,26 @@
         });
     }
 
-    function hostsForRow(row, table) {
+    var identityKeys = ['devices', 'device', 'deviceKey', 'canonicalDevice', 'parentDeviceKey'];
+    function hostsForRow(row, table, column) {
         var hosts = new Set();
-        ['devices', 'device', 'deviceKey', 'canonicalDevice', 'parentDeviceKey'].forEach(function (key) {
-            if (row.dataset && row.dataset[key]) addKnownNames(row.dataset[key], hosts);
-        });
-        if (hosts.size) return hosts;
-        var index = deviceColumn(table);
+        // An unknown canonical name must never fall back to a display alias
+        // that happens to be the name of a switch in scope.
+        for (var key of identityKeys) {
+            if (row.dataset && row.dataset[key]) {
+                addKnownNames(row.dataset[key], hosts);
+                return hosts;
+            }
+        }
+        var index = column == null ? deviceColumn(table) : column;
         if (index >= 0 && row.cells && row.cells[index]) addKnownNames(canonicalText(row.cells[index]), hosts);
         return hosts;
     }
 
-    function rowHasIdentity(row, table) {
-        var keys = ['devices', 'device', 'deviceKey', 'canonicalDevice', 'parentDeviceKey'];
-        if (keys.some(function (key) { return row.dataset && row.dataset[key]; })) return true;
-        var index = deviceColumn(table);
-        return index >= 0 && row.cells && row.cells[index] && canonicalText(row.cells[index]).trim() !== '';
-    }
-
-    function hostsInElement(element) {
-        var hosts = new Set();
-        if (!element) return hosts;
-        ['devices', 'device', 'deviceKey', 'canonicalDevice', 'parentDeviceKey'].forEach(function (key) {
-            if (element.dataset && element.dataset[key]) addKnownNames(element.dataset[key], hosts);
-        });
-        var text = canonicalText(element);
-        state.devices.forEach(function (device) {
-            var escaped = device.hostname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            var pattern = new RegExp('(^|[^A-Za-z0-9_.()-])' + escaped + '($|[^A-Za-z0-9_.()-])', 'i');
-            if (pattern.test(text)) hosts.add(device.hostname);
-        });
-        return hosts;
+    function rowHasIdentity(row, index) {
+        if (identityKeys.some(function (key) { return row.dataset && row.dataset[key]; })) return true;
+        return index >= 0 && row.cells && row.cells[index] && !(row.cells[index].colSpan > 1) &&
+            canonicalText(row.cells[index]).trim() !== '';
     }
 
     function isSelected(hosts) {
@@ -139,14 +139,17 @@
             var explicit = table.querySelector('tbody tr[data-device], tbody tr[data-devices], ' +
                 'tbody tr[data-device-key], tbody tr[data-canonical-device], tbody tr[data-parent-device-key]');
             if (column < 0 && !explicit) return;
-            table.querySelectorAll('tbody tr').forEach(function (row) {
-                var hosts = hostsForRow(row, table);
-                var identified = rowHasIdentity(row, table);
+            table.querySelectorAll(':scope > tbody > tr').forEach(function (row) {
+                var hosts = hostsForRow(row, table, column);
+                var identified = rowHasIdentity(row, column);
                 // A stale/unknown hostname must not leak into a named scope.
                 // Rows without a device identity (for example empty-state and
                 // threshold rows) are presentation, not monitoring records.
                 row.classList.toggle(HIDDEN_CLASS, identified && (hosts.size === 0 || !isSelected(hosts)));
-                if (identified) row.setAttribute('data-lifecycle-scoped-row', '1');
+                var classified = identified ? '1' : '0';
+                if (row.getAttribute('data-lifecycle-scoped-row') !== classified) {
+                    row.setAttribute('data-lifecycle-scoped-row', classified);
+                }
             });
         });
     }
@@ -162,12 +165,18 @@
         });
         document.querySelectorAll('select option').forEach(function (option) {
             if (!option.value) return;
-            var hosts = new Set();
-            addKnownNames(option.value, hosts);
-            if (!hosts.size) addKnownNames(option.textContent, hosts);
             var select = option.closest('select');
             var isDeviceSelector = select && /device/i.test((select.id || '') + ' ' + (select.name || ''));
+            var hosts = new Set();
+            addKnownNames(option.value, hosts);
+            if (!hosts.size && !isDeviceSelector) addKnownNames(option.textContent, hosts);
             var excluded = (hosts.size > 0 && !isSelected(hosts)) || (isDeviceSelector && hosts.size === 0);
+            // Select2 still lists disabled and hidden options. This frame has a
+            // fixed scope until the shell reloads it.
+            if (excluded && isDeviceSelector && select.classList.contains('select2-hidden-accessible')) {
+                option.remove();
+                return;
+            }
             if (excluded && !option.hasAttribute('data-lifecycle-option')) {
                 option.setAttribute('data-lifecycle-option', '1');
                 option.setAttribute('data-lifecycle-hidden-original', option.hidden ? '1' : '0');
@@ -234,7 +243,9 @@
     function uniqueDevices(rows) {
         var values = new Set();
         rows.forEach(function (row) {
-            hostsForRow(row, row.closest('table')).forEach(function (host) { values.add(host.toLowerCase()); });
+            hostsForRow(row, row.closest('table')).forEach(function (host) {
+                if (state.selected.has(host.toLowerCase())) values.add(host.toLowerCase());
+            });
         });
         return values.size;
     }
@@ -293,10 +304,12 @@
         metric('#established-neighbors', established);
         metric('#down-neighbors', problems);
         metric('#health-ratio', rows.length ? (100 * established / rows.length).toFixed(1) + '%' : 'N/A');
-        // EVPN and collection-coverage totals cannot be reconstructed from the
-        // neighbor rows. Hide fabric-wide EVPN cards and mark coverage unknown
-        // rather than presenting global numbers under a scoped selector.
-        document.querySelectorAll('#evpn').forEach(function (section) { section.classList.add(GLOBAL_CLASS); });
+        // A session may span several address families. Its flap history, EVPN
+        // and collection coverage cannot be reconstructed from neighbor rows.
+        document.querySelectorAll('#evpn, #total-neighbors-card .metric-sub').forEach(function (section) {
+            section.classList.add(GLOBAL_CLASS);
+        });
+        metric('#bgp-flaps-24h', '—');
         metric('#stale-devices', '—');
         metric('#unknown-devices', '—');
     }
@@ -374,9 +387,16 @@
         metric('#devices-card .metric', uniqueDevices(rows));
         metric('#ports-card .metric', rows.length);
         metric('#exact-card .metric', flag('exact') + '/' + rows.length);
-        metric('#ecn-card .metric', flag('ecnActive'));
-        metric('#rx-card .metric', flag('rxActive'));
-        metric('#tx-card .metric', flag('txActive'));
+        // data-sort is empty for an unavailable delta, and "0" for a
+        // measured but quiet port. PFC requires both pause counters.
+        function measured(row, index) {
+            return row.dataset.attention === '0' && !!row.cells[index]?.dataset.sort;
+        }
+        var ecn = rows.filter(function (row) { return measured(row, 4); }).length;
+        var pfc = rows.filter(function (row) { return measured(row, 7) && measured(row, 9); }).length;
+        metric('#ecn-card .metric', ecn ? flag('ecnActive') + '/' + ecn : '—');
+        metric('#rx-card .metric', pfc ? flag('rxActive') + '/' + pfc : '—');
+        metric('#tx-card .metric', pfc ? flag('txActive') + '/' + pfc : '—');
         metric('#loss-card .metric', flag('lossActive'));
         metric('#attention-card .metric', flag('attention'));
     }
@@ -395,7 +415,9 @@
     }
 
     function updateDuplicate() {
-        var ipRows = scopedRows('#ipt > tbody > tr');
+        var ipRows = scopedRows('#ipt > tbody > tr').filter(function (row) {
+            return row.dataset.kind !== 'gateway';
+        });
         var macRows = scopedRows('#mact > tbody > tr');
         var apipaRows = scopedRows('#apt > tbody > tr');
         var vlans = new Set();
@@ -407,16 +429,23 @@
             var match = (row.cells[2]?.textContent || '').match(/\bvlan\s+(\S+)/i);
             if (match) vlans.add(match[1]);
         });
+        var confirmed = ipRows.filter(function (row) { return row.dataset.kind === 'confirmed'; });
         var values = {
-            'active ip duplicates': ipRows.filter(function (row) { return row.dataset.sev === '0'; }).length,
-            'quiesced ip duplicates': ipRows.filter(function (row) { return row.dataset.sev !== '0'; }).length,
+            'active ip duplicates': confirmed.filter(function (row) { return row.dataset.sev === '0'; }).length,
+            'quiesced ip duplicates': confirmed.filter(function (row) { return row.dataset.sev === '1'; }).length,
+            'claimed now by 2+ macs': ipRows.filter(function (row) { return Number(row.dataset.macCount) >= 2; }).length,
+            'single claimant (mobility)': ipRows.filter(function (row) { return Number(row.dataset.macCount) < 2; }).length,
             'confirmed mac conflicts': macRows.filter(function (row) { return row.dataset.kind === 'confirmed'; }).length,
+            'mac seen on several switches': macRows.filter(function (row) { return row.dataset.kind === 'fdb-observed'; }).length,
             'mac dad findings': macRows.filter(function (row) { return row.dataset.kind === 'dad'; }).length,
             'active mac mobility': macRows.filter(function (row) {
                 return row.dataset.kind === 'mobility' && row.dataset.mobilityActive === 'true';
             }).length,
             'mac mobility signals': macRows.filter(function (row) { return row.dataset.kind === 'mobility'; }).length,
-            'apipa (dhcp failed)': apipaRows.length,
+            // Rows contain sightings per switch and VLAN, without the IPs
+            // needed to count unique endpoints across the selected switches.
+            'apipa (dhcp failed)': apipaRows.length ? '—' : 0,
+            'dup-detect off (evpn-mh)': '—',
             'vlans with findings': vlans.size
         };
         document.querySelectorAll('.summary-card').forEach(function (card) {
@@ -425,9 +454,14 @@
             if (Object.prototype.hasOwnProperty.call(values, label)) metricElement(target, values[label]);
             else if (label === 'dup-detect disabled') metricElement(target, '—');
         });
+        ['ipt', 'apt'].forEach(function (id) {
+            var header = document.getElementById(id)?.closest('.dashboard-section')?.querySelector('.section-header');
+            if (header) metricElement(header, header.textContent.split(' — ')[0]);
+        });
     }
 
     function updateTransceiver() {
+        if (typeof window.nfaScopeTransceivers === 'function') return;
         var rows = scopedRows('#module-table > tr');
         var models = new Set(), devices = new Set(), firmware = new Map(), modules = new Set();
         rows.forEach(function (row) {
@@ -552,13 +586,15 @@
             return getComputedStyle(row).display !== 'none';
         });
         var lines = [header].concat(rows.map(function (row) {
+            if (typeof window.nfaTransceiverFields === 'function') return window.nfaTransceiverFields(row);
             return Array.from(row.cells).map(function (cell) { return canonicalText(cell).trim(); });
         })).map(function (row) { return row.map(csvEscape).join(','); });
         var blob = new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });
         var url = URL.createObjectURL(blob);
         var link = document.createElement('a');
         link.href = url;
-        link.download = 'transceiver_inventory_' + state.scope + '.csv';
+        var suffix = analysis ? analysis.label(state.scope).replace(/[^a-z0-9_-]+/gi, '_') : state.scope;
+        link.download = 'transceiver_inventory_' + suffix + '.csv';
         document.body.appendChild(link);
         link.click();
         link.remove();
@@ -566,13 +602,23 @@
     }
 
     function prepareScopedCSV(event) {
-        if (state.scope === 'all' || !isDownloadControl(event.target)) return;
+        if (!isDownloadControl(event.target)) return;
+        if (state.pending || state.failed) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            return;
+        }
+        if (state.scope === 'all') return;
         var table = scopedTableForPath();
-        if (!table) return;
         // The observer's 40ms debounce may not have classified rows rendered
         // just before this click (chunked renderers); run the same classify
         // pass synchronously so the snapshot below is complete.
         applyNow();
+        if (!table || state.failed) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            return;
+        }
         var path = location.pathname.toLowerCase();
         if (path.endsWith('/transceiver.html')) {
             event.preventDefault();
@@ -601,23 +647,23 @@
     }
 
     function failClosed(error) {
+        state.failed = true;
         document.body.classList.add('nfa-lifecycle-failed');
         if (!document.getElementById('nfa-lifecycle-error')) {
             var warning = document.createElement('div');
             warning.id = 'nfa-lifecycle-error';
             warning.setAttribute('role', 'alert');
-            warning.textContent = 'Analysis Scope could not be verified. Report data is hidden to prevent an unfiltered view. Refresh the page or choose All Switches.';
+            warning.textContent = 'Analysis Scope could not be verified. Report data is hidden. Refresh the page or reset the scope.';
             document.body.insertBefore(warning, document.body.firstChild);
         }
         console.warn('NFA lifecycle scope was not applied:', error);
     }
 
     function applyNow() {
-        if (state.applying) return;
+        if (state.applying || state.failed) return;
         state.applying = true;
         if (state.observer) state.observer.disconnect();
         try {
-            state.scope = currentScope();
             if (state.scope === 'all') {
                 clearScope();
                 restoreMetrics();
@@ -626,9 +672,11 @@
             filterTables();
             filterCardsAndOptions();
             updateSummaries();
+        } catch (error) {
+            failClosed(error);
         } finally {
             state.applying = false;
-            if (state.observer && document.body) {
+            if (!state.failed && state.observer && document.body) {
                 state.observer.observe(document.body, { childList: true, subtree: true });
             }
         }
@@ -639,38 +687,69 @@
         state.timer = setTimeout(applyNow, 40);
     }
 
+    async function legacyDevices() {
+        var response = await fetch('/tracking-api.sh?action=status&_=' + Date.now(), {
+            cache: 'no-store', headers: { Accept: 'application/json' }
+        });
+        var payload = await response.json();
+        if (!response.ok || payload.success !== true || !Array.isArray(payload.devices)) {
+            throw new Error(payload.error || 'tracking response is invalid');
+        }
+        return payload.devices;
+    }
+
     async function load() {
-        if (!supportedPath()) return;
-        state.scope = currentScope();
-        if (state.scope === 'all') return applyNow();
         try {
-            var response = await fetch('/tracking-api.sh?action=status&_=' + Date.now(), {
-                cache: 'no-store', headers: { Accept: 'application/json' }
-            });
-            var payload = await response.json();
-            if (!response.ok || payload.success !== true || !Array.isArray(payload.devices)) {
-                throw new Error(payload.error || 'tracking response is invalid');
-            }
-            state.devices = payload.devices.filter(function (device) { return device && device.hostname; });
+            // Keep the predicate and the device list from the same load.
+            // Changing the scope in the shell reloads this report.
+            state.scope = currentScope();
+            if (state.scope === 'all') return applyNow();
+            document.body.classList.add('nfa-lifecycle-pending');
+            document.body.classList.add('nfa-lifecycle-active');
+            var devices = analysis ? await analysis.load() : await legacyDevices();
+            state.devices = devices.filter(function (device) { return device && device.hostname; });
             state.byName = new Map(state.devices.map(function (device) {
-                return [String(device.hostname).toLowerCase(), String(device.hostname)];
+                var name = String(device.hostname).trim();
+                return [name.toLowerCase(), name];
             }));
             state.selected = new Set(state.devices.filter(function (device) {
-                return device.state === state.scope;
-            }).map(function (device) { return String(device.hostname).toLowerCase(); }));
-            document.body.classList.remove('nfa-lifecycle-failed');
-            document.getElementById('nfa-lifecycle-error')?.remove();
+                return analysis ? analysis.matches(device, state.scope) : device.state === state.scope;
+            }).map(function (device) { return String(device.hostname).trim().toLowerCase(); }));
+            window.nfaScopeTransceivers?.(state.selected);
+            if (!state.selected.size) {
+                var empty = document.createElement('div');
+                empty.id = 'nfa-lifecycle-empty';
+                empty.role = 'status';
+                empty.textContent = 'No switches match the selected Analysis Scope.';
+                document.body.insertBefore(empty, document.body.firstChild);
+            }
             applyNow();
+            if (state.failed) return;
             state.observer = new MutationObserver(scheduleApply);
             state.observer.observe(document.body, { childList: true, subtree: true });
         } catch (error) {
             failClosed(error);
+        } finally {
+            state.pending = false;
+            document.body.classList.remove('nfa-lifecycle-pending');
+            if (document.documentElement) {
+                document.documentElement.dataset.nfaScopeReady = '1';
+                document.dispatchEvent(new CustomEvent('nfa-scope-ready'));
+            }
         }
     }
 
     var style = document.createElement('style');
     style.textContent =
         '.' + HIDDEN_CLASS + ',.' + GLOBAL_CLASS + '{display:none!important}' +
+        '.nfa-lifecycle-pending{visibility:hidden!important}' +
+        // Keep new rows from flashing during progressive rendering. Existing
+        // rows stay visible while the observer batches hundreds of inserts.
+        '.nfa-lifecycle-active :is(#ber-table,#optical-table,#flap-table,#ports,#hardware-table,' +
+        '#bgp-table,#evpn-mh-table,#mlag-table,#log-table,#assets-table,#predictive-table,#apt,#ipt,#mact)' +
+        '>tbody>tr:not([data-lifecycle-scoped-row]),' +
+        '.nfa-lifecycle-active #module-table>tr:not([data-lifecycle-scoped-row]){visibility:hidden}' +
+        '#nfa-lifecycle-empty{margin:14px;padding:12px 14px;border-left:4px solid #76b900}' +
         '#nfa-lifecycle-error{margin:14px;padding:12px 14px;color:#ffcc80;background:#332b20;' +
         'border:1px solid #8a5b19;border-left:4px solid #ff9800;border-radius:4px;font:13px/1.45 sans-serif}' +
         '.nfa-lifecycle-failed>*:not(#nfa-lifecycle-error):not(script):not(style),' +

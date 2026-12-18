@@ -125,7 +125,7 @@ process.stdout.write(JSON.stringify(shown));
 
     def test_the_script_is_loaded_under_a_new_version(self):
         index = (SCRIPT_DIR.parent / "html" / "index.html").read_text(encoding="utf-8")
-        self.assertEqual(re.findall(r"lifecycle-scope\.js\?v=([0-9-]+)", index), ["20261214-1"])
+        self.assertEqual(re.findall(r"lifecycle-scope\.js\?v=([0-9-]+)", index), ["20261218-1"])
 
 
 if __name__ == "__main__":

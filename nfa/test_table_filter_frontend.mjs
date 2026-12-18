@@ -82,6 +82,24 @@ test('alias labels sort and search visibly while checkbox values retain canonica
     assert.deepEqual(list.boxes.map(box => box.value), ['switch-z']);
 });
 
+test('column choices respect Analysis Scope while keeping locally filtered and offscreen values', () => {
+    const h = harness([
+        {value:'leaf-a', label:'RACK 1'}, {value:'leaf-b', label:'RACK 1'}, {value:'leaf-c'}
+    ]);
+    h.rows[0].classList.add('nfa-lifecycle-hidden');
+    h.rows[1].classList.add('rw-hidden');
+    const popup = h.open(), list = popup.querySelector('.tf-list');
+    assert.deepEqual(list.boxes.map(box => box.value), ['leaf-c', 'leaf-b']);
+    assert.doesNotMatch(list.innerHTML, /leaf-a|RACK 1 \(/);
+    popup.querySelector('.tf-clear').dispatch('click');
+    h.close();
+    assert.deepEqual(h.open().querySelector('.tf-list').boxes.map(b => [b.value, b.checked]),
+        [['leaf-c', false], ['leaf-b', false]]);
+    h.close();
+    h.rows.forEach(row => row.classList.add('nfa-lifecycle-hidden'));
+    assert.match(h.open().querySelector('.tf-list').innerHTML, /\(no values\)/);
+});
+
 test('a selected canonical row survives alias toggling and tbody replacement', () => {
     const h = harness([{value:'switch-a',label:'RACK A'}, {value:'switch-b',label:'RACK B'}]);
     let popup = h.open(), list = popup.querySelector('.tf-list');

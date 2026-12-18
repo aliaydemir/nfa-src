@@ -3360,7 +3360,7 @@ function tableCSV(tid){
   var t=document.getElementById(tid); if(!t||!t.tHead||!t.tBodies.length) return [];
   var rows=[Array.prototype.slice.call(t.tHead.rows[0].cells).map(function(c){ return (c.innerText||'').trim().replace(/\\s+/g,' '); })];
   Array.prototype.slice.call(t.tBodies[0].rows).forEach(function(r){
-    if(r.style.display==='none' || r.querySelector('.empty')) return;
+    if(r.style.display==='none' || r.classList.contains('tf-hidden') || r.querySelector('.empty')) return;
     if(r.classList.contains('stale-row') && !document.body.classList.contains('show-aged')) return;
     if(r.classList.contains('expected-row') && !document.body.classList.contains('show-expected')) return;
     rows.push(Array.prototype.slice.call(r.cells).map(function(c){ return (c.innerText||'').trim().replace(/\\s+/g,' '); }));
@@ -3397,7 +3397,7 @@ document.addEventListener('DOMContentLoaded', function(){
 });
 </script>
 <script src="/p2p-alias.js"></script>
-<script src="/css/table-filter.js?v=20260821-tf-6"></script>
+<script src="/css/table-filter.js?v=20261218-tf-7"></script>
 <script src="/css/analysis-guard.js?v=20260731-analysis-3"></script>
 </body>
 </html>"""

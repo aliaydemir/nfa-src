@@ -76,7 +76,7 @@
         get('bmc-run').disabled = true;
         // Older auth.js bundles expose only a global lexical const.
         const auth = typeof NFAAuth !== 'undefined' ? NFAAuth : root.NFAAuth;
-        if (!auth || !await auth.checkWithRetry()) {
+        if (!auth || !await auth.checkWithRetry() || auth.isCable?.() || auth.inCableCheck?.()) {
             get('bmc-loading').hidden = true;
             showError(auth ? auth.lastCheckMessage() : 'Authentication is unavailable.');
             return;
@@ -87,9 +87,7 @@
         let aliases = aliasMaps(), p2pNamesOn = true, alive = true, aliasChannel = null;
         const aliasGate = requestGate();
         try { p2pNamesOn = root.localStorage.getItem('nfa_port_alias_on') !== 'false'; } catch (_) {}
-        let scope = 'all', scopeHosts = null;
-        try { scope = root.sessionStorage.getItem('nfa_tracking_view') || 'all'; } catch (_) {}
-        if (!['all','commissioning','handed_over'].includes(scope)) scope = 'all';
+        let scopeLabel = '';
         const create = (tag, className, content) => {
             const element = doc.createElement(tag);
             if (className) element.className = className;
@@ -107,8 +105,8 @@
             get('filter-text').textContent = 'Showing ' + visible.length + (status ? ' ' + statusLabels[status] : '') + ' Ports' + (selectedDevices.length ? ' for ' + selectedDevices.join(', ') : '') + (funnelActive ? ' with column filters' : '');
             get('clearSearchBtn').hidden = !selectedDevices.length;
             empty.hidden = !!visible.length || !!pendingRender;
-            empty.textContent = rows.length ? 'No connections match these filters.' : scope !== 'all' ? 'No BMC mappings in the selected switch scope.' : 'No BMC mappings configured. ' + (admin ? 'Use Edit Mappings to add rows or import CSV.' : 'Ask an administrator to configure BMC mappings.');
-            get('bmc-count').textContent = visible.length + ' of ' + rows.length + ' mapping(s)' + (pendingRender ? ' · Loading rows…' : '') + (scope !== 'all' ? ' · Scope: ' + scope.replace(/_/g,' ') : '');
+            empty.textContent = rows.length ? 'No connections match these filters.' : scopeLabel ? 'No BMC mappings in the selected switch scope.' : 'No BMC mappings configured. ' + (admin ? 'Use Edit Mappings to add rows or import CSV.' : 'Ask an administrator to configure BMC mappings.');
+            get('bmc-count').textContent = visible.length + ' of ' + rows.length + ' mapping(s)' + (pendingRender ? ' · Loading rows…' : '') + (scopeLabel ? ' · ' + scopeLabel : '');
             get('bmc-export').disabled = !visible.length || !!pendingRender;
             get('bmc-export').setAttribute('aria-busy',String(!!pendingRender));
         }
@@ -236,21 +234,35 @@
         updateP2pToggleUI();
         async function loadResults() {
             const token = gate.next(); get('bmc-refresh').disabled = true; showError('');
+            get('bmc-export').disabled = true;
+            loaded = false;
             try {
-                if (scope !== 'all') {
-                    const data = await apiRequest('status',undefined,'/tracking-api.sh');
-                    if (!Array.isArray(data.devices)) throw new Error('Switch scope is unavailable.');
-                    if (!gate.current(token)) return;
-                    scopeHosts = new Set(data.devices.filter(item => item.state === scope).map(item => text(item.hostname).toLowerCase()));
-                }
+                if (!root.NFAAnalysisScope) throw new Error('Analysis Scope is unavailable. Refresh to retry.');
+                const {scope, names} = await root.NFAAnalysisScope.selection();
+                if (!gate.current(token)) return;
                 const data = await apiRequest('results'); if (!gate.current(token)) return;
                 if (!Array.isArray(data.rows)) throw new Error('The BMC result response is invalid.');
-                rows = data.rows.filter(row => !scopeHosts || scopeHosts.has(text(row.switch).toLowerCase())); loaded = true;
+                // Scope the reporting switch before building cards, device
+                // options, sorted rows and CSV. A host can have many mappings.
+                scopeLabel = names ? root.NFAAnalysisScope.label(scope) : '';
+                rows = names ? data.rows.filter(row => names.has(text(row.switch).trim().toLowerCase())) : data.rows;
+                loaded = true;
                 syncDeviceOptions();
                 get('bmc-updated').textContent = 'Last Updated: ' + timestamp(data.observed_at || data.generated_at);
                 get('bmc-updated').title = 'Last comparison: ' + timestamp(data.generated_at) + '\nObservations: ' + timestamp(data.observed_at);
                 render();
-            } catch (error) { if (gate.current(token)) showError(error.message + (loaded ? ' The displayed results are from the previous refresh.' : '')); }
+            } catch (error) {
+                if (!gate.current(token)) return;
+                // A previous snapshot cannot stand in for a failed scope check.
+                rows = []; loaded = false;
+                syncDeviceOptions();
+                render();
+                get('bmc-export').disabled = true;
+                get('bmc-updated').textContent = 'BMC observations unavailable';
+                get('bmc-updated').title = get('bmc-count').textContent = '';
+                get('filter-info').hidden = empty.hidden = true;
+                showError(error.message);
+            }
             finally { if (gate.current(token)) { get('bmc-loading').hidden = true; get('bmc-refresh').disabled = false; } }
         }
         function clearDevices() {
@@ -277,6 +289,7 @@
         get('bmc-refresh').addEventListener('click',loadResults);
         get('bmc-edit').addEventListener('click',() => openEditor());
         get('bmc-export').addEventListener('click',() => {
+            if (!loaded) return;
             flushRows();
             download('bmc-results.csv',toCSV(exportRows(displayedRows(table),aliases,p2pNamesOn),['switch','port','expected_mac','active_macs','hostname','status']));
         });

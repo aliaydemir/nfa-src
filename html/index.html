@@ -8,6 +8,9 @@
     <link rel="stylesheet" type="text/css" href="/css/main_styles.css">
     <script src="/css/theme.js"></script>
     <script src="/css/auth.js"></script>
+    <link rel="stylesheet" href="/css/analysis-scope.css?v=20261218-1">
+    <script src="/css/analysis-scope.js?v=20261218-1"></script>
+    <script src="/css/analysis-scope-dialog.js?v=20261218-1"></script>
     <style>
         body {
             margin: 0;
@@ -502,119 +505,6 @@
             display: block !important;
         }
 
-        .tracking-view-trigger {
-            width: 100%;
-            min-height: 38px;
-            margin: 8px 0 16px;
-            padding: 7px 10px;
-            display: flex;
-            align-items: center;
-            gap: 9px;
-            color: #d4d4d4;
-            background: rgba(0, 0, 0, 0.13);
-            border: 1px solid rgba(255, 255, 255, 0.10);
-            border-radius: 6px;
-            cursor: pointer;
-            text-align: left;
-        }
-
-        .tracking-view-trigger:hover,
-        .tracking-view-trigger:focus-visible {
-            border-color: #76b900;
-            background: #30342c;
-            outline: none;
-        }
-
-        .tracking-view-trigger svg {
-            width: 17px;
-            height: 17px;
-            flex: 0 0 auto;
-            fill: #76b900;
-        }
-
-        .tracking-trigger-copy { min-width: 0; flex: 1; }
-        .tracking-trigger-title { display: block; font-size: 11px; font-weight: 600; }
-        .tracking-trigger-current {
-            display: block;
-            margin-top: 1px;
-            overflow: hidden;
-            color: #909090;
-            font-size: 9px;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-
-        .tracking-modal-overlay {
-            position: fixed;
-            inset: 0;
-            z-index: 10050;
-            display: none;
-            align-items: center;
-            justify-content: center;
-            padding: 20px;
-            background: rgba(0, 0, 0, 0.72);
-        }
-
-        .tracking-modal {
-            width: min(520px, 100%);
-            overflow: hidden;
-            color: #d4d4d4;
-            background: #252526;
-            border: 1px solid #474747;
-            border-radius: 8px;
-            box-shadow: 0 18px 55px rgba(0, 0, 0, 0.55);
-        }
-
-        .tracking-modal-header {
-            display: flex;
-            align-items: flex-start;
-            justify-content: space-between;
-            gap: 16px;
-            padding: 18px 20px 14px;
-            border-bottom: 1px solid #3b3b3b;
-        }
-        .tracking-modal-header h2 { margin: 0; color: #f0f0f0; font-size: 18px; }
-        .tracking-modal-header p { margin: 5px 0 0; color: #8c8c8c; font-size: 11px; line-height: 1.45; }
-        .tracking-modal-close {
-            padding: 0;
-            color: #999;
-            background: transparent;
-            border: 0;
-            cursor: pointer;
-            font-size: 24px;
-            line-height: 1;
-        }
-        .tracking-modal-options { display: grid; gap: 9px; padding: 16px 20px 20px; }
-        .tracking-modal-option {
-            display: grid;
-            grid-template-columns: 20px 1fr 20px;
-            align-items: center;
-            gap: 11px;
-            padding: 12px 13px;
-            color: #d7d7d7;
-            background: #202020;
-            border: 1px solid #3f3f3f;
-            border-radius: 6px;
-            cursor: pointer;
-            text-align: left;
-        }
-        .tracking-modal-option:hover { border-color: #6b8f28; background: #292d25; }
-        .tracking-modal-option.selected { border-color: #76b900; background: #2a341c; }
-        .tracking-option-dot { width: 10px; height: 10px; border: 2px solid #777; border-radius: 50%; }
-        .tracking-modal-option.selected .tracking-option-dot { border-color: #76b900; background: #76b900; }
-        .tracking-option-title { display: block; font-size: 13px; font-weight: 600; }
-        .tracking-option-desc { display: block; margin-top: 3px; color: #888; font-size: 10px; line-height: 1.35; }
-        .tracking-option-check { color: #76b900; font-size: 16px; opacity: 0; }
-        .tracking-modal-option.selected .tracking-option-check { opacity: 1; }
-
-        #sidebar.collapsed .tracking-view-trigger {
-            width: 48px;
-            margin-left: auto;
-            margin-right: auto;
-            justify-content: center;
-        }
-        #sidebar.collapsed .tracking-trigger-copy { display: none; }
-
         /* Mobile: sidebar becomes an off-canvas overlay, iframe takes full width */
         .mobile-menu-btn { display: none; }
         #mobile-overlay { display: none; }
@@ -708,6 +598,15 @@
         
         <!-- User Menu -->
         <div id="user-menu-container"></div>
+        <button type="button" class="tracking-view-trigger" id="tracking-view-button" aria-haspopup="dialog" aria-controls="tracking-view-modal" hidden>
+            <svg class="scope-icon" aria-hidden="true" viewBox="0 0 24 24">
+                <path id="scope-funnel" d="M3 5h18l-7 8v6l-4 2v-8z"/>
+            </svg>
+            <span class="tracking-trigger-copy">
+                <strong>Analysis Scope <span id="tracking-view-total"></span></strong>
+                <span id="tracking-view-current"></span>
+            </span>
+        </button>
 
         <!-- Group 1: Main Dashboard -->
         <div class="menu-group group-main">
@@ -954,6 +853,44 @@
         <button type="button" class="disk-warn-collapse" id="disk-warning-collapse" onclick="toggleDiskWarningBar()" title="Collapse">&minus;</button>
     </div>
 
+    <dialog id="tracking-view-modal" aria-labelledby="tracking-modal-title" aria-describedby="scope-intro">
+        <header>
+            <div class="scope-row">
+                <h2 id="tracking-modal-title" tabindex="-1">
+                    <svg class="scope-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#scope-funnel"/></svg>Analysis Scope
+                </h2>
+                <button id="scope-close" type="button" aria-label="Close">×</button>
+            </div>
+            <p id="scope-intro">Filter analysis reports in this tab. The Fabric dashboard always shows all switches.</p>
+        </header>
+        <div id="scope-filters">
+            <div>
+                <div class="scope-row">Fabric</div>
+                <div id="scope-fabric" class="scope-choices" role="group" aria-label="Fabric"></div>
+            </div>
+            <div id="scope-planes" hidden>
+                <div class="scope-row">Compute plane</div>
+                <div id="scope-plane" class="scope-choices" role="group" aria-label="Compute plane"></div>
+            </div>
+            <div>
+                <div class="scope-row">Handover status
+                    <a id="scope-manage" target="content-iframe" hidden>Manage Handover
+                        <svg class="scope-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg>
+                    </a>
+                </div>
+                <div id="scope-state" class="scope-choices" role="group" aria-label="Handover status"></div>
+            </div>
+        </div>
+        <div class="scope-summary" role="status">
+            <strong id="scope-count"></strong><span id="scope-unit">switches</span><span id="scope-explain"></span>
+        </div>
+        <footer>
+            <button id="scope-reset" type="button">Reset filters</button>
+            <button id="scope-cancel" type="button">Cancel</button>
+            <button id="scope-apply" type="button">Apply scope</button>
+        </footer>
+    </dialog>
+    <div id="scope-progress" role="status" hidden></div>
     <iframe id="content-iframe" name="content-iframe" src="start.html"></iframe>
     
     <script>
@@ -1032,8 +969,6 @@
             });
         });
 
-        const TRACKING_VIEW_STORAGE_KEY = 'nfa_tracking_view';
-        const TRACKING_VIEWS = new Set(['all', 'commissioning', 'handed_over']);
         const LIFECYCLE_SCOPED_REPORTS = new Set([
             '/lldp.html', '/matrix.html', '/bmc.html', '/bgp-analysis.html', '/evpn-mh-analysis.html', '/duplicate-analysis.html',
             '/link-flap-analysis.html', '/optical-analysis.html', '/ber-analysis.html',
@@ -1041,132 +976,87 @@
             '/assets.html', '/transceiver.html', '/predictive.html'
         ]);
 
-        function storedTrackingView() {
+        const SELF_SCOPED_REPORTS = new Set(['/lldp.html', '/matrix.html', '/bmc.html']);
+
+        // Named-target navigation changes the frame location, not its src.
+        function scopedReportPath() {
             try {
-                const value = sessionStorage.getItem(TRACKING_VIEW_STORAGE_KEY);
-                return TRACKING_VIEWS.has(value) ? value : 'all';
-            } catch (e) {
-                return 'all';
-            }
+                const path = document.getElementById('content-iframe').contentWindow.location.pathname.toLowerCase();
+                return Array.from(LIFECYCLE_SCOPED_REPORTS).find(suffix => path.endsWith(suffix));
+            } catch (_) { return null; }
         }
 
-        function rememberTrackingView(value) {
-            if (!TRACKING_VIEWS.has(value)) value = 'all';
-            try { sessionStorage.setItem(TRACKING_VIEW_STORAGE_KEY, value); } catch (e) {}
-            const labels = {
-                all: 'All Switches', commissioning: 'Commissioning', handed_over: 'Handed Over'
-            };
-            const current = document.getElementById('tracking-view-current');
-            if (current) current.textContent = labels[value];
-            document.querySelectorAll('.tracking-modal-option').forEach(option => {
-                const selected = option.dataset.trackingView === value;
-                option.classList.toggle('selected', selected);
-                option.setAttribute('aria-checked', selected ? 'true' : 'false');
-            });
-            return value;
+        let scopeReadyTimer;
+        function showScopeProgress(message = '') {
+            const progress = document.getElementById('scope-progress');
+            clearTimeout(scopeReadyTimer);
+            progress.textContent = message;
+            progress.hidden = !message;
+            document.getElementById('content-iframe').style.visibility = message ? 'hidden' : '';
         }
 
         function installLifecycleScope() {
             const iframe = document.getElementById('content-iframe');
-            try {
-                const doc = iframe.contentDocument;
-                if (!doc || !doc.head || doc.getElementById('nfa-lifecycle-scope-script')) return;
-                const script = doc.createElement('script');
-                script.id = 'nfa-lifecycle-scope-script';
-                script.src = '/lifecycle-scope.js?v=20261214-1';
-                doc.head.appendChild(script);
-            } catch (e) {
-                // Optional cross-origin pages cannot inherit the NFA scope.
-            }
-        }
-
-        function currentIframeUsesLifecycleScope() {
-            const iframe = document.getElementById('content-iframe');
-            let pathname = '';
-            try {
-                // Named-target navigation updates the frame's live Location but
-                // does not update its original src attribute.
-                pathname = iframe.contentWindow.location.pathname;
-            } catch (e) {
-                try {
-                    pathname = new URL(iframe.getAttribute('src') || '', window.location.href).pathname;
-                } catch (_) {
-                    return false;
+            const doc = iframe.contentDocument;
+            const path = scopedReportPath();
+            showScopeProgress();
+            if (!doc || !doc.head) return;
+            // On navigation, cover the next document before it paints full
+            // totals. An unscoped page is revealed on load without a lookup.
+            iframe.contentWindow.addEventListener('pagehide', () => {
+                if (window.NFAAnalysisScope?.active(NFAAnalysisScope.read())) {
+                    showScopeProgress('Loading…');
                 }
+            }, {once: true});
+            if (!path) return;
+            if (!window.NFAAnalysisScope) {
+                showScopeProgress('Analysis Scope could not load. Refresh NFA to retry.');
+                return;
             }
-            pathname = pathname.toLowerCase();
-            return Array.from(LIFECYCLE_SCOPED_REPORTS).some(path => pathname.endsWith(path));
+            if (!NFAAnalysisScope.active(NFAAnalysisScope.read())) return;
+            if (doc.documentElement.dataset.nfaScopeReady === '1') return;
+            showScopeProgress('Applying analysis scope…');
+            const finish = (message = '') => {
+                if (iframe.contentDocument === doc) showScopeProgress(message);
+            };
+            doc.addEventListener('nfa-scope-ready', () => finish(), {once: true});
+            const failed = () => finish('Could not apply Analysis Scope. Reopen the report to retry or reset the filters.');
+            scopeReadyTimer = setTimeout(failed, 30000);
+            if (SELF_SCOPED_REPORTS.has(path) || doc.getElementById('nfa-lifecycle-scope-script')) return;
+            const script = doc.createElement('script');
+            script.id = 'nfa-lifecycle-scope-script';
+            script.src = '/lifecycle-scope.js?v=20261218-1';
+            script.onerror = failed;
+            doc.head.appendChild(script);
         }
 
-        function applyTrackingView(value, refreshCurrentReport = true) {
-            const previous = storedTrackingView();
-            value = rememberTrackingView(value);
-            // Fabric is always the global dashboard. Scope is a per-tab report
-            // filter, so changing it only refreshes an analysis page that can
-            // actually apply the lifecycle predicate.
-            if (refreshCurrentReport && previous !== value && currentIframeUsesLifecycleScope()) {
-                const iframe = document.getElementById('content-iframe');
-                let currentUrl = iframe.getAttribute('src');
-                try {
-                    currentUrl = iframe.contentWindow.location.href;
-                    iframe.contentWindow.location.reload();
-                } catch (e) {
-                    iframe.src = currentUrl;
-                }
+        function applyTrackingView(scope) {
+            const previous = NFAAnalysisScope.read();
+            const current = NFAAnalysisScope.save(scope);
+            const changed = Object.keys(current).some(key => current[key] !== previous[key]);
+            // Only reports consume this setting. Never reload an open editor
+            // or replace the Fabric dashboard with a partial view.
+            if (scopedReportPath() && (changed || !document.getElementById('scope-progress').hidden)) {
+                showScopeProgress('Loading…');
+                document.getElementById('content-iframe').contentWindow.location.reload();
             }
         }
 
-        function closeTrackingViewModal() {
-            const overlay = document.getElementById('tracking-view-modal');
-            if (overlay) overlay.style.display = 'none';
-        }
-
-        function openTrackingViewModal() {
-            rememberTrackingView(storedTrackingView());
-            const overlay = document.getElementById('tracking-view-modal');
-            if (!overlay) return;
-            overlay.style.display = 'flex';
-            overlay.querySelector('.tracking-modal-option.selected')?.focus();
-        }
-
-        function selectTrackingView(value) {
-            closeTrackingViewModal();
-            applyTrackingView(value);
-        }
-
-        function addTrackingViewControl() {
-            const container = document.getElementById('user-menu-container');
-            if (!container || document.getElementById('tracking-view-button')) return;
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.id = 'tracking-view-button';
-            button.className = 'tracking-view-trigger';
-            button.title = 'Choose the switch lifecycle scope used by analysis reports';
-            button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v4H4V5m0 5h16v4H4v-4m0 5h16v4H4v-4Z"/></svg><span class="tracking-trigger-copy"><span class="tracking-trigger-title">Analysis Scope</span><span class="tracking-trigger-current" id="tracking-view-current"></span></span>';
-            button.addEventListener('click', openTrackingViewModal);
-            container.appendChild(button);
-
-            if (!document.getElementById('tracking-view-modal')) {
-                const overlay = document.createElement('div');
-                overlay.id = 'tracking-view-modal';
-                overlay.className = 'tracking-modal-overlay';
-                overlay.setAttribute('role', 'dialog');
-                overlay.setAttribute('aria-modal', 'true');
-                overlay.setAttribute('aria-labelledby', 'tracking-modal-title');
-                overlay.innerHTML = '<div class="tracking-modal"><div class="tracking-modal-header"><div><h2 id="tracking-modal-title">Analysis Scope</h2><p>Choose the switch group shown by analysis reports in this browser tab. Fabric always shows all switches.</p></div><button type="button" class="tracking-modal-close" aria-label="Close">×</button></div><div class="tracking-modal-options"><button type="button" class="tracking-modal-option" role="radio" data-tracking-view="all"><span class="tracking-option-dot"></span><span><span class="tracking-option-title">All Switches</span><span class="tracking-option-desc">Show the complete managed inventory in analysis reports.</span></span><span class="tracking-option-check">✓</span></button><button type="button" class="tracking-modal-option" role="radio" data-tracking-view="commissioning"><span class="tracking-option-dot"></span><span><span class="tracking-option-title">Commissioning</span><span class="tracking-option-desc">Show only switches still being commissioned.</span></span><span class="tracking-option-check">✓</span></button><button type="button" class="tracking-modal-option" role="radio" data-tracking-view="handed_over"><span class="tracking-option-dot"></span><span><span class="tracking-option-title">Handed Over</span><span class="tracking-option-desc">Show only switches already handed over to operations.</span></span><span class="tracking-option-check">✓</span></button></div></div>';
-                overlay.addEventListener('click', event => {
-                    if (event.target === overlay) closeTrackingViewModal();
-                });
-                overlay.querySelector('.tracking-modal-close').addEventListener('click', closeTrackingViewModal);
-                overlay.querySelectorAll('.tracking-modal-option').forEach(option => {
-                    option.addEventListener('click', () => selectTrackingView(option.dataset.trackingView));
-                });
-                document.body.appendChild(overlay);
+        function openScopeHandover(scope, url) {
+            if (!NFAAuth.isAdmin()) return;
+            const frame = document.getElementById('content-iframe');
+            const entry = document.querySelector('#sidebar a[href="provision.html"]');
+            if (!entry) return;
+            const child = frame.contentWindow;
+            if (frame.contentDocument && child.location.pathname.endsWith('/provision.html') && child.openHandoverScope) {
+                child.openHandoverScope(scope);
+            } else {
+                frame.src = url;
             }
-            rememberTrackingView(storedTrackingView());
+            document.querySelectorAll('.menu-item').forEach(item => item.classList.toggle('active', item === entry));
+            if (document.getElementById('sidebar').classList.contains('mobile-open')) toggleMobileSidebar();
         }
-        
-        // Initialize authentication
+
         async function initAuth() {
             const isAuth = await NFAAuth.checkWithRetry();
             if (!isAuth) {
@@ -1188,7 +1078,7 @@
             
             // Add user menu
             document.getElementById('user-menu-container').innerHTML = NFAAuth.createUserMenu();
-            addTrackingViewControl();
+            if (typeof addTrackingViewControl === "function") addTrackingViewControl();
             
             // Add modals (for admin)
             if (NFAAuth.isAdmin()) {
@@ -1227,10 +1117,6 @@
             // Both roles see a filling disk; the endpoint needs the session, so
             // this can only start once auth is confirmed.
             startDiskMonitor();
-
-            // The selection is per browser tab. It filters supported reports;
-            // the Fabric dashboard remains the full-fabric source of truth.
-            applyTrackingView(storedTrackingView(), false);
         }
         
         // Run auth check
@@ -1249,6 +1135,9 @@
         // Set initial active state
         document.querySelector('a[href="start.html"]').classList.add('active');
         document.getElementById('content-iframe').addEventListener('load', installLifecycleScope);
+        window.addEventListener('pageshow', event => {
+            if (event.persisted) installLifecycleScope();
+        });
         
         // Version and update check
         const GITHUB_VERSION_URL = 'https://raw.githubusercontent.com/aliaydemir/nfa-src/main/VERSION';

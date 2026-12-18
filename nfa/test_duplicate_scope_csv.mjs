@@ -9,14 +9,18 @@ const exporter = read('nfa/duplicate_analyzer.py');
 
 // The report's click handler builds all three sections after the scope's
 // capture listener has prepared them, before that listener restores styles.
-test('Duplicate CSV excludes handed-over findings from every commissioning section', () => {
-    const makeRow = (name, excluded) => ({
+test('Duplicate CSV intersects the commissioning scope with column filters in every section', () => {
+    const makeRow = (name, hiddenClass) => ({
         cells: [{ innerText: name }], style: { display: '' }, hidden: false,
-        classList: { contains: key => excluded && key === 'nfa-lifecycle-hidden' },
+        classList: { contains: key => key === hiddenClass },
         querySelector: () => null,
     });
     const tables = Object.fromEntries(['ipt', 'mact', 'apt'].map(id => {
-        const rows = [makeRow('commissioning-leaf', false), makeRow('handed-over-leaf', true)];
+        const rows = [
+            makeRow('commissioning-leaf'),
+            makeRow('handed-over-leaf', 'nfa-lifecycle-hidden'),
+            makeRow('filtered-commissioning-leaf', 'tf-hidden'),
+        ];
         return [id, {
             tHead: { rows: [{ cells: [{ innerText: 'Switch' }] }] }, tBodies: [{ rows }],
             querySelectorAll: () => rows.filter(row => row.classList.contains('nfa-lifecycle-hidden')),

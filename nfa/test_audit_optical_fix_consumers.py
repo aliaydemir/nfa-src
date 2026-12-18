@@ -54,7 +54,7 @@ from lldp_report import parse_lldp_report  # noqa: E402
 from optical_analyzer import OpticalAnalyzer, SIDECAR_ONLY_STAT_KEYS  # noqa: E402
 
 
-LLDP_HTML = (ROOT / "html" / "lldp.html").read_text(encoding="utf-8")
+WIRING_REPORT = (ROOT / "html" / "wiring-report.js").read_text(encoding="utf-8")
 
 
 def sr4(rx=fx.SR4_RX, tx=fx.SR4_TX, bias=fx.SR4_BIAS, **kwargs):
@@ -327,14 +327,14 @@ class CsvGuardTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node.js runs the page script")
     def test_the_default_guard_is_the_guard_of_the_lldp_page(self):
-        start = LLDP_HTML.index(
+        start = WIRING_REPORT.index(
             "function spreadsheetSafeValue(value, blankMissing = false)")
-        end = LLDP_HTML.index("function canonicalConnectionRow(connection)")
+        end = WIRING_REPORT.index("function canonicalConnectionRow(connection)")
         script = (
             "const displayValue = v => v == null || ['', 'none', 'n/a']"
             ".includes(String(v).trim().toLowerCase()) ? 'N/A' "
             ": String(v).trim();\n"
-            + LLDP_HTML[start:end]
+            + WIRING_REPORT[start:end]
             + "\nconst cells = JSON.parse(require('fs').readFileSync(0, "
               "'utf8'));\n"
               "process.stdout.write(JSON.stringify(cells.map(c => "
@@ -370,13 +370,7 @@ class CsvGuardTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node.js runs the page script")
     def test_the_headless_lldp_csv_is_the_page_download_byte_for_byte(self):
-        def block(start, end):
-            return LLDP_HTML.split(start, 1)[1].split(end, 1)[0]
-        functions = "function connectionLocationValues(connection)" + block(
-            "function connectionLocationValues(connection)",
-            "async function loadDeviceLocations()")
-        functions += "const CSV_HEADERS" + block(
-            "const CSV_HEADERS", "function renderedConnectionsInTableOrder()")
+        functions = WIRING_REPORT[WIRING_REPORT.index("function connectionLocationValues(connection)"):]
         report = parse_lldp_report(self.LLDP_REPORT)
         records = [
             dict(localDevice=row.local_device, localPort=row.local_port,

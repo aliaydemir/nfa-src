@@ -47,6 +47,7 @@ EXPORT_CGIS = tuple(
 )
 NGINX_SITE = ROOT / "etc/nginx/sites-available/nfa"
 LLDP_HTML = (ROOT / "html/lldp.html").read_text(encoding="utf-8")
+WIRING_REPORT = (ROOT / "html/wiring-report.js").read_text(encoding="utf-8")
 LLDP_EXPORT_API = (ROOT / "html/lldp-export-api.sh").read_text(encoding="utf-8")
 
 # Domains that existed when the export feature landed (legacy_v6 boundary).
@@ -679,9 +680,10 @@ c1 Pass c3 c4 c5 c6 UP
 
 class LLDPBrowserP2PExportContractTests(unittest.TestCase):
     def test_browser_and_headless_csv_headers_are_equal(self):
+        _require('<script src="/wiring-report.js"></script>')
         match = re.search(
             r"const CSV_HEADERS = Object\.freeze\(\[(.*?)\]\);",
-            LLDP_HTML,
+            WIRING_REPORT,
             re.DOTALL,
         )
         self.assertIsNotNone(match)
@@ -690,14 +692,14 @@ class LLDPBrowserP2PExportContractTests(unittest.TestCase):
 
     def test_csv_metadata_join_is_independent_of_display_toggle(self):
         canonical = _source_between(
-            LLDP_HTML,
+            WIRING_REPORT,
             "function canonicalConnectionRow(connection)",
             "function buildLLDPCSV(connections)",
         )
         join = _source_between(
-            LLDP_HTML,
+            WIRING_REPORT,
             "function activeP2pDesignFor(conn)",
-            "function kvRow(label, value, cls)",
+            "function validTimestampParts(",
         )
         self.assertIn("activeP2pDesignFor(connection)", canonical)
         self.assertIn(
@@ -726,9 +728,9 @@ class LLDPBrowserP2PExportContractTests(unittest.TestCase):
         chained = _source_between(
             boot, "loadDisplayAliases().then(() => {", "});"
         )
-        self.assertIn("loadP2pDesign();", chained)
-        self.assertIn("loadLLDPData();", chained)
-        self.assertNotIn("loadP2pDesign();", boot.split("loadDisplayAliases")[0])
+        for loader in ("loadP2pDesign()", "loadLLDPData()", "loadDeviceLocations()"):
+            self.assertIn(loader, chained)
+            self.assertNotIn(loader, boot.split("loadDisplayAliases")[0])
 
     def test_failed_design_load_reenables_download(self):
         button = re.search(
@@ -795,7 +797,7 @@ class AliasedColumnContractTests(unittest.TestCase):
         """{column index: JS alias map} from canonicalConnectionRow's array."""
         array = _source_between(
             _source_between(
-                LLDP_HTML,
+                WIRING_REPORT,
                 "function canonicalConnectionRow(connection)",
                 "function buildLLDPCSV(connections)",
             ),
@@ -828,8 +830,8 @@ class AliasedColumnContractTests(unittest.TestCase):
         # each display-aliases.json section to that map, case-folded.
         _require("portAliasMap = (d.interfaces && typeof d.interfaces === 'object')")
         _require("deviceAliasMap = (d.devices && typeof d.devices === 'object')")
-        _require("portAliasLc[k.toLowerCase()] = portAliasMap[k]")
-        _require("deviceAliasLc[k.toLowerCase()] = deviceAliasMap[k]")
+        _require("portAliasLc[k.toLowerCase()] = portAliasMap[k]", WIRING_REPORT, "wiring-report.js")
+        _require("deviceAliasLc[k.toLowerCase()] = deviceAliasMap[k]", WIRING_REPORT, "wiring-report.js")
         self.assertEqual(
             set(BROWSER_ALIAS_MAPS.values()),
             set(lldp_export.ALIAS_NAMESPACES),
@@ -838,17 +840,13 @@ class AliasedColumnContractTests(unittest.TestCase):
     def test_a_label_cannot_bypass_the_browser_formula_guard(self):
         # An alias is operator-supplied text, so every exported cell has to
         # keep going through csvField/spreadsheetSafeValue.
-        builder = _source_between(
-            LLDP_HTML,
-            "function buildLLDPCSV(connections)",
-            "function renderedConnectionsInTableOrder()",
-        )
+        builder = WIRING_REPORT.split("function buildLLDPCSV(connections)", 1)[1]
         self.assertIn(
             ".map((value, index) => csvField(value, optionalColumns.has(index)))",
             builder,
         )
         guard = _source_between(
-            LLDP_HTML,
+            WIRING_REPORT,
             "function spreadsheetSafeValue(value, blankMissing = false)",
             "function canonicalConnectionRow(connection)",
         )

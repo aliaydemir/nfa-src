@@ -672,8 +672,8 @@ stored per browser tab. The Fabric dashboard always remains global. Scope
 filtering applies to LLDP, BGP, Duplicate, Link Flap, Optical, BER, PFC/ECN,
 EVPN-MH, Hardware, Logs, Assets, and Transceiver views; it does not narrow
 collection.
-For LLDP, only the current `lldp.html` report is scoped; LLDP Problems and
-Archive remain global.
+For LLDP, the current Results and Matrix pages follow the selected scope.
+LLDP Problems and Archive remain global.
 On the Transceiver view the scoped **Total Modules** figure counts each
 physical module once and the port figure beside it counts the visible rows.
 On the BER view the scoped **Not Graded** figure counts the ports of the
@@ -1421,6 +1421,47 @@ The **Wiring** pages compare the cabling LLDP reports with `topology.dot`:
 - **Fabric-Check** and **BMC** are described under **fabric check** in
   [analysis coverage](#02-analysis-coverage) and under
   [BMC connections](#02k-bmc-connections).
+
+### Cabling Matrix
+
+Select **Wiring → Matrix** (`/matrix.html`) or **Cable Check → Matrix**.
+The table and summary count local ports. The matrix pairs reciprocal LLDP
+records by both expected device and port identities and displays a separate
+mark for every parallel cable. The detail panel shows each reporting end.
+A blank grid position has no record in the current selection. The matrix
+covers the same links as the LLDP report, which excludes management links
+on `eth0`. OOB fabric switch links are included.
+
+**All** includes compute, front-end, OOB, edge and unclassified links.
+Fabric labels use topology groups and device naming conventions. Compute
+grids show a server per row and a column for each leaf by plane and rail.
+Other grids compare device pairs. Use the role filter to see storage and
+edge connections within a fabric. Open **View in Matrix** in a Results detail row to carry the selected
+device and status filters and focus that link. **View in Results** returns
+to the reporting port. Matrix applies Analysis Scope before grouping the
+links. The CSV export keeps one record per reporting port for the filtered
+links, including those on later grid pages.
+
+**Cabling health** distinguishes device and port mismatches, a down link,
+missing LLDP, an unreachable collector target and unresolved observations.
+Reachability requires a topology from the same LLDP scan. Select a cell and
+then a group to highlight shared paths. Group counts refer to visible links.
+A cluster suggests where to inspect the cabling. Check labels and patch
+positions before drawing conclusions about hardware.
+
+For physical groups, add optional `Compute Tray ID`, `Shuffle Box ID`,
+`Cassette ID` and `Shuffle Port` columns to the P2P workbook, or use
+`compute_tray_id`, `shuffle_box_id`, `cassette_id` and `shuffle_port` per
+JSON record. Repeat the values on every applicable cable row. Use a unique
+box ID per fabric and a unique tray ID per rack (per fabric if racks are
+absent). A cassette belongs to a specific box. Upload and activate the
+updated design in Inventory. Plans without those fields still work.
+Only a matched design with a resolved port can supply physical groups.
+
+**Link quality** uses separate BER, pre/post-FEC and link flap reports
+for the visible local ports. Incomplete or stale evidence leaves a link
+unrated unless there is a confirmed warning or critical reading. **Refresh
+quality** reads the latest reports without running another collection.
 
 ## [02p] Fabric dashboard
 
@@ -3187,14 +3228,14 @@ operator / operator   # limited access
 - **role-based access**: admin vs operator privileges
 - **password management**: admin can change all passwords via UI
 - **user management**: admin can create/delete operator users
-- **cable check**: four views for cabling work without a login (see
+- **cable check**: five views for cabling work without a login (see
   [cable check](#cable-check))
 
 ### roles:
 
 | Capability | Admin | Operator | Cable Check |
 |---|:---:|:---:|:---:|
-| View LLDP, Link Flap, BER and Hardware | ✓ | ✓ | ✓ |
+| View LLDP, Matrix, Link Flap, BER and Hardware | ✓ | ✓ | ✓ |
 | Run the shared LLDP check | ✓ | ✓ | ✓ |
 | View Fabric, the other analyses, Assets, Configs, Logs, Search, Tracepath, Telemetry, and Topology | ✓ | ✓ | — |
 | Select Analysis Scope | ✓ | ✓ | — |
@@ -3212,8 +3253,8 @@ security boundary.
 ### cable check:
 
 Under **Sign In** the login page has a second button, **Cable Check**. It
-opens one page, `/cable.html`, without a user name or password: four tabs,
-**Cable** (the LLDP page), **Flap**, **BER** and **Hardware**, each showing
+opens one page, `/cable.html`, without a user name or password. The five tabs are
+**Cable**, **Matrix**, **Flap**, **BER** and **Hardware**, each showing
 that page of NFA as an operator sees it, and no menu. It is there for the
 people who do the cabling: they see whether a cable is where the topology
 expects it and whether its link is clean, and with **Run LLDP Check** they
@@ -3221,7 +3262,7 @@ check again after a change.
 
 Anyone who can reach the login page of an NFA can use it. What that opens:
 
-- the four views with their filters, the P2P names and **Download CSV**;
+- the five views with their filters, the P2P names and **Download CSV**.
 - **Run LLDP Check**, which makes NFA ask every switch for its LLDP
   neighbors. One check runs at a time and a later request replaces one that
   still waits;

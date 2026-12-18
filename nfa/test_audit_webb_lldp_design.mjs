@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 
+const shared = fs.readFileSync(new URL('../html/wiring-report.js', import.meta.url), 'utf8');
 const html = fs.readFileSync(new URL('../html/lldp.html', import.meta.url), 'utf8');
 function between(start, end) {
     const from = html.indexOf(start);
@@ -29,17 +30,14 @@ function page({ deviceAliases = {} } = {}) {
         const LLDP_STATUS_PRIORITY = {};
         let portAliasLc = {}, portAliasRevLc = {};
         let deviceAliasLc = {}, deviceAliasRevLc = {};
-        const determineLLDPStatus = () => ({ status: 'SUCCESS' });
         const updateSummaryCards = () => {}, setupSummaryCardEvents = () => {},
             renderConnectionsTable = () => {}, populateDeviceList = () => {},
             initDeviceSearch = () => {}, applyCurrentFilters = () => {},
             updateCsvExportAvailability = () => {};
-    ` + between('function normalizedValue(value)', 'function sameHostname(left, right)')
+    ` + shared
       + between("let p2pDesignStatus = 'loading';", 'function setP2pDesignStatus(status)')
-      + between('function deviceKeysJs(name)', 'function loadP2pDesign()')
       + between('function designStatusFor(conn)', 'function kvRow(label, value, cls)')
-      + between('function parseLLDPReportData(data)', 'function showFallbackContent(error)')
-      + between('function validTimestampParts(', 'function parseLastModifiedHeader(value)')
+      + between('function parseAndDisplayLLDPData(data)', 'function showFallbackContent(error)')
       + `
         globalThis.page = {
             aliases(map) {

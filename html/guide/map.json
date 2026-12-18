@@ -8,7 +8,7 @@
         { "title": "First steps in the web UI", "text": "Setup leads through the inventory, the SSH keys, the topology and the first run.", "to": "readme/03b-guided-web-setup-setup-page" },
         { "title": "First steps in a container", "text": "What to set up once the container has started.", "to": "docker/first-time-setup" },
         { "title": "Sign in, users and roles", "text": "The first sign-in, admin and operator, changing passwords.", "to": "readme/10-authentication" },
-        { "title": "Cable Check without a login", "text": "The four views for cabling work behind the second button of the login page, and how to switch it off.", "to": "readme/cable-check" },
+        { "title": "Cable Check without a login", "text": "Open the Cable, Matrix, Flap, BER and Hardware tabs from the login page or turn off Cable Check.", "to": "readme/cable-check" },
         { "title": "Let NFA reach the switches", "text": "Give the switches the SSH key of NFA, from the web UI or the command line.", "to": "readme/08-ssh-setup" },
         { "title": "Describe the fabric", "text": "devices.yaml, topology.dot and the other files NFA reads.", "to": "readme/03-configuration-files" }
       ]
@@ -23,7 +23,7 @@
         { "title": "Look into one switch", "text": "Device details, the command runner, packet capture and cl-support.", "to": "readme/02c-device-details--command-runner" },
         { "title": "Alerts in Slack", "text": "State changes and scheduled health summaries.", "to": "readme/11-alerts--notifications" },
         { "title": "See what is about to fail", "text": "Predictive health: ports and hardware at risk in the next 24 to 72 hours.", "to": "readme/02m-predictive-health" },
-        { "title": "Read the wiring pages", "text": "LLDP Results, Problems and Archive against the expected cabling.", "to": "readme/02o-lldp-results-problems-and-archive" },
+        { "title": "Read the wiring pages", "text": "LLDP Results, Cabling Matrix, Problems and Archive against the expected cabling.", "to": "readme/02o-lldp-results-problems-and-archive" },
         { "title": "Ask-AI", "text": "Questions about the fabric, answered from what NFA collected.", "to": "readme/02f-ask-ai-admin-only" },
         { "title": "NetAgent", "text": "The AI agent add-on: what it is, how to install it, how to run it in a container.", "to": "readme/02l-netagent-ai-agent-add-on" },
         { "title": "Streaming telemetry", "text": "The optional real-time dashboard and how to switch it on.", "to": "readme/12-streaming-telemetry" }
@@ -76,6 +76,7 @@
     "/console.html": "readme/02h-interactive-console-admin-only",
     "/commands.html": "readme/02i-fleet-commands-admin-only",
     "/lldp.html": "readme/02o-lldp-results-problems-and-archive",
+    "/matrix.html": { "to": "readme/02o-lldp-results-problems-and-archive", "find": "Cabling Matrix" },
     "/bmc.html": "readme/02k-bmc-connections",
     "/lldp-problem.html": { "to": "readme/02o-lldp-results-problems-and-archive", "find": "Problems" },
     "/monitor-results/fabric-check-analysis.html": { "to": "readme/02-analysis-coverage", "find": "fabric check" },

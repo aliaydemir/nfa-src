@@ -15,7 +15,7 @@ REMEMBER_TIMEOUT=604800  # 7 days in seconds
 
 # Cable Check: the button under Sign In opens a session without a password
 # for people who do cabling work. It belongs to no account: its role is one
-# no account has, and auth-guard.sh accepts that role only for the four Cable
+# no account has, and auth-guard.sh accepts that role only for the Cable
 # Check views and what they load. Everybody who asks gets the same session,
 # so that asking again and again leaves no more than a few files behind: it
 # lasts 12 hours, and a new one is opened once less than 8 hours are left, so

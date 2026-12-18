@@ -56,7 +56,7 @@ const NFAAuth = {
             ) ? data.nfa_hostname : 'nfa';
             try { localStorage.setItem('nfa_role', data.role || ''); } catch (e) {}
             // A Cable Check session (the login page opens it without a
-            // password) has the four views of /cable.html and nothing else.
+            // password) has the views of /cable.html and nothing else.
             // Any other page leads there. The server refuses the data of the
             // other pages to that session; this only spares it an empty page.
             if (this.isCable() && !this.inCableCheck()) {

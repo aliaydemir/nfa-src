@@ -23,7 +23,7 @@ NFA_GUARD_CONFIG_LOCK="/etc/nfa.conf.lock"
 # who do cabling work (auth-api.sh, action=cable). Its role is "cable", which
 # no account has. require_auth and require_admin refuse that role, so every
 # API and every gated file is closed to it unless it is named in this file:
-# require_auth_or_cable for the APIs the four Cable Check views call, and the
+# require_auth_or_cable for the APIs the Cable Check views call, and the
 # list in _guard_cable_may_read for the session gate. The session counts only
 # while CABLE_CHECK in /etc/nfa.conf is not switched off.
 NFA_GUARD_CABLE_ROLE="cable"
@@ -118,7 +118,7 @@ _guard_cable_check_enabled() {
 }
 
 # What a Cable Check session may read behind the session gate: the three
-# reports that stand next to the LLDP page, and the files the four pages
+# reports that stand next to the LLDP page, and the files the pages
 # load. The request is matched as the client sent it, before nginx decodes
 # and normalises it: an encoded or dotted path that nginx would resolve to
 # one of these names is not in the list.

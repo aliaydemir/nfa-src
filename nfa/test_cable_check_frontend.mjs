@@ -2,7 +2,7 @@
 //
 // The login page has a second button under Sign In. It opens a session
 // without a user name (auth-api.sh, action=cable) and leads to /cable.html:
-// four tabs over the LLDP page and the Link Flap, BER and Hardware reports,
+// five tabs for LLDP, Cabling Matrix, Link Flap, BER and Hardware,
 // and no menu. What that session may reach is the server's business and is
 // tested in test_cable_check.py; here the real page scripts run in node:vm:
 // the button, the page with the tabs, and where a Cable Check session is led
@@ -26,6 +26,7 @@ const storageOf = stored => {
 
 const VIEWS = {
     cable: '/lldp.html',
+    matrix: '/matrix.html',
     flap: '/monitor-results/link-flap-analysis.html',
     ber: '/monitor-results/ber-analysis.html',
     hardware: '/monitor-results/hardware-analysis.html',
@@ -145,7 +146,7 @@ test('a Cable Check session is no login: its holder stays on the login page', as
     }
 });
 
-test('the button opens a session and leads to the page with the four views', async () => {
+test('the button opens a session and leads to the page with the five views', async () => {
     const p = await clicked({ cable: { success: true, role: 'cable' }, after: { authenticated: true, role: 'cable' } });
     assert.deepEqual(p.requests.slice(1), [
         { url: '/auth-api?action=cable', method: 'POST', cache: undefined },
@@ -185,7 +186,7 @@ test('a session whose cookie the browser did not keep goes nowhere and says why'
     assert.equal(unknown.location.href, '/cable.html');
 });
 
-// ── the page with the four tabs ─────────────────────────────────────────────
+// ── the page with the five tabs ─────────────────────────────────────────────
 
 const page = read('html/cable.html');
 
@@ -234,17 +235,17 @@ function cablePage({ check = { authenticated: true, role: 'cable' }, hash = '', 
     return { window, frame, frameEvents, events, loads, left, leave, message, requests, storage, current };
 }
 
-test('the page is four tabs, in this order, and nothing else of NFA', () => {
+test('the page is five tabs, in this order, and nothing else of NFA', () => {
     const tabs = [...page.matchAll(/<a class="cable-tab" href="#([a-z]+)" data-view="([a-z]+)" title="[^"]+">([^<]+)<\/a>/g)]
         .map(match => [match[1], match[2], match[3]]);
-    assert.deepEqual(tabs, [['cable', 'cable', 'Cable'], ['flap', 'flap', 'Flap'], ['ber', 'ber', 'BER'], ['hardware', 'hardware', 'Hardware']]);
-    // The four views are pages of the application, shown as they are
+    assert.deepEqual(tabs, [['cable', 'cable', 'Cable'], ['matrix', 'matrix', 'Matrix'], ['flap', 'flap', 'Flap'], ['ber', 'ber', 'BER'], ['hardware', 'hardware', 'Hardware']]);
+    // The five views are pages of the application, shown as they are
     const views = Object.fromEntries([...lastScript(page).matchAll(/^\s+([a-z]+): '(\/[^']+)',?$/gm)].map(match => [match[1], match[2]]));
     assert.deepEqual(views, VIEWS);
     for (const address of Object.values(VIEWS)) assert.ok(fs.existsSync(new URL('../html' + address, import.meta.url)) || address.startsWith('/monitor-results/'));
     // No menu: besides the tabs the page links to the login page only
     const links = [...page.matchAll(/href="([^"]+)"/g)].map(match => match[1]);
-    assert.deepEqual(links, ['/png/nfa-mark.svg', '#cable', '#flap', '#ber', '#hardware', '/login.html']);
+    assert.deepEqual(links, ['/png/nfa-mark.svg', '#cable', '#matrix', '#flap', '#ber', '#hardware', '/login.html']);
     // and it loads what every page of NFA loads, from this NFA
     assert.deepEqual([...page.matchAll(/<script src="([^"]+)"/g)].map(match => match[1]), ['/css/theme.js']);
     assert.doesNotMatch(page, /https?:\/\//);
@@ -268,7 +269,7 @@ test('a tab shows its view and the address keeps it', async () => {
     await settle();
     assert.deepEqual(p.loads, [VIEWS.ber]);
     assert.deepEqual(p.current(), ['ber']);
-    for (const view of ['hardware', 'flap', 'cable']) {
+    for (const view of ['hardware', 'flap', 'matrix', 'cable']) {
         p.window.location.hash = '#' + view;
         p.events.hashchange();
         assert.equal(p.loads.at(-1), VIEWS[view]);
@@ -278,6 +279,13 @@ test('a tab shows its view and the address keeps it', async () => {
     const count = p.loads.length;
     p.events.hashchange();
     assert.equal(p.loads.length, count);
+});
+
+test('a Matrix bookmark opens the dedicated page directly', async () => {
+    const p = cablePage({ hash: '#matrix' });
+    await settle();
+    assert.deepEqual(p.loads, ['/matrix.html']);
+    assert.deepEqual(p.current(), ['matrix']);
 });
 
 test('an address that names no view shows the Cable view', async () => {
@@ -337,10 +345,10 @@ test('signed in with an account the page leads back to NFA', async () => {
 
 // auth.js as a page loads it. `top` is the address of the window that holds
 // the page: the page itself, the shell, or the Cable Check page.
-function authPage({ answer, top, framed = true }) {
+function authPage({ answer, top, framed = true, path = VIEWS.cable }) {
     const topWindow = { location: { pathname: top, href: top } };
     topWindow.top = topWindow;
-    const window = framed ? { top: topWindow, location: { pathname: '/lldp.html', href: '/lldp.html' } } : topWindow;
+    const window = framed ? { top: topWindow, location: { pathname: path, href: path } } : topWindow;
     const requests = [];
     const storage = storageOf();
     const context = vm.createContext({
@@ -361,7 +369,7 @@ function authPage({ answer, top, framed = true }) {
 const session = role => ({ authenticated: true, username: role === 'cable' ? 'cable-check@guest' : role, role, nfa_hostname: 'lab' });
 
 test('a Cable Check session that opens another page is led to its own page', async () => {
-    for (const [top, framed] of [['/', false], ['/index.html', true], ['/lldp.html', false], ['/assets.html', false], ['/cable.html.bak', false], ['/x/cable.html', true]]) {
+    for (const [top, framed] of [['/', false], ['/index.html', true], ['/lldp.html', false], ['/matrix.html', false], ['/assets.html', false], ['/cable.html.bak', false], ['/x/cable.html', true]]) {
         const p = authPage({ answer: session('cable'), top, framed });
         assert.equal(await p.auth.checkWithRetry(), false, top);
         assert.equal(p.topWindow.location.href, '/cable.html', top);
@@ -374,12 +382,14 @@ test('a Cable Check session that opens another page is led to its own page', asy
     }
 });
 
-test('inside the Cable Check page its four pages are shown', async () => {
-    const p = authPage({ answer: session('cable'), top: '/cable.html' });
-    assert.equal(await p.auth.check(), true);
-    assert.equal(p.topWindow.location.href, '/cable.html');
-    assert.equal(p.auth.isAdmin(), false);
-    assert.equal(p.storage.values.get('nfa_role'), 'cable');
+test('inside Cable Check all its pages are shown', async () => {
+    for (const path of Object.values(VIEWS)) {
+        const p = authPage({ answer: session('cable'), top: '/cable.html', path });
+        assert.equal(await p.auth.check(), true, path);
+        assert.equal(p.topWindow.location.href, '/cable.html');
+        assert.equal(p.auth.isAdmin(), false);
+        assert.equal(p.storage.values.get('nfa_role'), 'cable');
+    }
 });
 
 test('accounts are led nowhere, and no session still leads to the login page', async () => {

@@ -705,6 +705,7 @@ def main():
                 [sys.executable, generate_topology_script, input_folder,
                  staged_topology, '--topology-file', topology_snapshot_path, '--inventory-stdin'],
                 input=inventory_data, check=True,
+                env=dict(os.environ, NFA_LLDP_SCAN_ID=scan_id),
                 cwd=script_dir,
                 timeout=600,
             )

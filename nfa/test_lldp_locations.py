@@ -5,7 +5,7 @@ import subprocess
 import unittest
 
 from test_export_artifacts import (
-    GOLDEN_INI, GOLDEN_ALIASES, LLDP_HTML, _csv_rows,
+    GOLDEN_INI, GOLDEN_ALIASES, WIRING_REPORT, _csv_rows,
 )
 import test_export_artifacts as export_tests
 import device_locations
@@ -71,11 +71,7 @@ class LocationExportTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('node'), 'Node.js required for browser parity')
     def test_browser_csv_bytes_match_headless_for_each_source_and_alias_mode(self):
-        def block(start, end):
-            return LLDP_HTML.split(start, 1)[1].split(end, 1)[0]
-        functions = 'function connectionLocationValues(connection)' + block(
-            'function connectionLocationValues(connection)', 'async function loadDeviceLocations()')
-        functions += 'const CSV_HEADERS' + block('const CSV_HEADERS', 'function renderedConnectionsInTableOrder()')
+        functions = WIRING_REPORT[WIRING_REPORT.index("function connectionLocationValues(connection)"):]
         for design in (None, P2P):
             for aliases in (None, GOLDEN_ALIASES):
                 with self.subTest(p2p=bool(design), aliases=bool(aliases)):

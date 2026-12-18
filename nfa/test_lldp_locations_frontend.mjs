@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 
+const shared = fs.readFileSync(new URL('../html/wiring-report.js', import.meta.url), 'utf8');
 const html = fs.readFileSync(new URL('../html/lldp.html', import.meta.url), 'utf8');
 const between = (start, end) => html.slice(html.indexOf(start), html.indexOf(end, html.indexOf(start)));
 function harness() {
@@ -19,8 +20,8 @@ function harness() {
         allConnections: [{}], applyCurrentFilters: () => renders++,
         fetch: () => new Promise(resolve => requests.push(resolve)),
     });
-    vm.runInContext(between('function updateCsvExportAvailability()', 'function escHtml(v)') +
-        between('function connectionLocationValues(connection)', 'function designStatusFor(conn)'), context);
+    vm.runInContext(shared + between('function updateCsvExportAvailability()', 'function escHtml(v)') +
+        between('async function loadDeviceLocations()', 'function designStatusFor(conn)'), context);
     return { context, elements, requests, renders: () => renders };
 }
 const response = (locations = {}, conflicts = []) => ({ ok: true, json: async () => ({success:true,locations,conflicts}) });

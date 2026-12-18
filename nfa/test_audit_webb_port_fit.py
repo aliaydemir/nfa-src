@@ -2,7 +2,7 @@
 """Per-port breakout fitting of three-part 'X/Y/Z' design ports.
 
 One table of cases runs through html/ai_p2p.resolve_port_map and through its
-browser mirror resolvePortMapJs in html/lldp.html: the width of a split is
+browser mirror resolvePortMapJs in html/wiring-report.js: the width of a split is
 decided per port (own rows, then the live interface inventory, then the
 device-wide value), so a switch that mixes 2x/4x/8x splits gets the sub-port
 names that exist, and an unsplit port written X/1/1 stays swpX when the
@@ -28,7 +28,7 @@ import ai_generate  # noqa: E402
 import ai_p2p  # noqa: E402
 import test_inventory_api as inventory_tests  # noqa: E402  (CGI heredoc harness)
 
-LLDP_HTML = (ROOT / "html" / "lldp.html").read_text(encoding="utf-8")
+WIRING_REPORT = (ROOT / "html" / "wiring-report.js").read_text(encoding="utf-8")
 
 
 def _rows(device, ports, peer="peer"):
@@ -242,16 +242,8 @@ def _python_guessed(rows, live):
     return sorted("%s|%s" % key for key in ai_p2p._guessed_ports(fits))
 
 
-def _source_between(start, end):
-    begin = LLDP_HTML.index(start)
-    return LLDP_HTML[begin:LLDP_HTML.index(end, begin)]
-
-
 def _browser_maps(cases):
-    script = (
-        _source_between("function cleanPortValue(port)", "function portAliasesJs(port)")
-        + _source_between("const BREAKOUT_STEPS", "function livePortInventoryJs(connections)")
-        + """
+    script = (WIRING_REPORT + """
 const cases = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 process.stdout.write(JSON.stringify(cases.map(c => {
     const resolved = resolvePortMapJs(c.records, c.live);
@@ -380,12 +372,8 @@ def _browser_joins(cases):
     script = ("""
 let allConnections = [];
 let portAliasLc = {}, portAliasRevLc = {}, deviceAliasLc = {}, deviceAliasRevLc = {};
-const updateCsvExportAvailability = () => {};
-""" + _source_between("function normalizedValue(value)", "function sameHostname(left, right)")
-        + _source_between("let p2pDesignStatus = 'loading';", "function setP2pDesignStatus(status)")
-        + _source_between("function deviceKeysJs(name)", "function loadP2pDesign()")
-        + _source_between("function activeP2pDesignFor(conn)", "function kvRow(label, value, cls)")
-        + """
+let p2pDesignStatus = 'loading', p2pIndex = new Map(), p2pDesign = null;
+""" + WIRING_REPORT + """
 const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 process.stdout.write(JSON.stringify(input.cases.map(c => {
     // The report rows a switch contributes: every port it lists.

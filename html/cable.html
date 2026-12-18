@@ -26,7 +26,7 @@
             overflow: hidden;
         }
 
-        /* Cable Check: the four views of cabling work and nothing else. No
+        /* Cable Check: the five views of cabling work and nothing else. No
            menu: the bar is the whole way around. */
         .cable-bar {
             flex: none;
@@ -141,6 +141,11 @@
                 padding: 0 10px;
             }
         }
+
+        @media (max-width: 480px) {
+            .cable-tabs { gap: 2px; }
+            .cable-tab { padding: 0 6px; font-size: 13px; }
+        }
     </style>
 </head>
 <body>
@@ -151,6 +156,7 @@
         </div>
         <nav class="cable-tabs" aria-label="Cable Check views">
             <a class="cable-tab" href="#cable" data-view="cable" title="LLDP: every cable against the topology">Cable</a>
+            <a class="cable-tab" href="#matrix" data-view="matrix" title="Cabling Matrix by fabric and device">Matrix</a>
             <a class="cable-tab" href="#flap" data-view="flap" title="Link Flap Analysis">Flap</a>
             <a class="cable-tab" href="#ber" data-view="ber" title="BER Analysis">BER</a>
             <a class="cable-tab" href="#hardware" data-view="hardware" title="Hardware Analysis">Hardware</a>
@@ -162,13 +168,12 @@
     <iframe id="cable-view" name="cable-view" title="Cable Check view"></iframe>
 
     <script>
-        // Cable Check. The four pages are the ones of the application, shown
-        // as they are: the LLDP page first, then the Link Flap, BER and
-        // Hardware reports. The address keeps the view (#flap), so a reload
-        // and a link come back to it.
+        // Each tab opens its NFA page. Keeping the view in the address
+        // restores it on reload and lets other technicians link to it.
         (function () {
             var VIEWS = {
                 cable: '/lldp.html',
+                matrix: '/matrix.html',
                 flap: '/monitor-results/link-flap-analysis.html',
                 ber: '/monitor-results/ber-analysis.html',
                 hardware: '/monitor-results/hardware-analysis.html'

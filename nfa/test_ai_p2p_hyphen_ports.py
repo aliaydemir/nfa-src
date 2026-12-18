@@ -33,7 +33,7 @@ import ai_generate  # noqa: E402
 import ai_p2p  # noqa: E402
 from test_ai_p2p import build_xlsx  # noqa: E402
 
-LLDP_HTML = (SCRIPT_DIR.parent / "html" / "lldp.html").read_text(encoding="utf-8")
+WIRING_REPORT = (SCRIPT_DIR.parent / "html" / "wiring-report.js").read_text(encoding="utf-8")
 
 # [near, near port, far, far port]; the row number of a record is its place
 # in this list + 2, as in a sheet with one header row.
@@ -237,11 +237,6 @@ class WorkbookTests(unittest.TestCase):
                 self.assertEqual(entry["peer_device"], peer)
 
 
-def source_between(start, end):
-    begin = LLDP_HTML.index(start)
-    return LLDP_HTML[begin:LLDP_HTML.index(end, begin)]
-
-
 def node(script, payload):
     result = subprocess.run(["node", "-e", script], input=json.dumps(payload).encode(),
                             capture_output=True, check=True)
@@ -254,7 +249,7 @@ class LldpPageTests(unittest.TestCase):
 
     def test_the_page_gives_a_port_the_same_aliases(self):
         script = ("let portAliasLc = {}, portAliasRevLc = {};\n"
-                  + source_between("function cleanPortValue(port)", "function devicesMatch(a, b)")
+                  + WIRING_REPORT
                   + """
 const ports = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 process.stdout.write(JSON.stringify(ports.map(port => Array.from(portAliasesJs(port)).sort())));
@@ -269,12 +264,8 @@ process.stdout.write(JSON.stringify(ports.map(port => Array.from(portAliasesJs(p
         script = ("""
 let allConnections = [];
 let portAliasLc = {}, portAliasRevLc = {}, deviceAliasLc = {}, deviceAliasRevLc = {};
-const updateCsvExportAvailability = () => {};
-""" + source_between("function normalizedValue(value)", "function sameHostname(left, right)")
-            + source_between("let p2pDesignStatus = 'loading';", "function setP2pDesignStatus(status)")
-            + source_between("function deviceKeysJs(name)", "function loadP2pDesign()")
-            + source_between("function activeP2pDesignFor(conn)", "function kvRow(label, value, cls)")
-            + """
+let p2pDesignStatus = 'loading', p2pIndex = new Map(), p2pDesign = null;
+""" + WIRING_REPORT + """
 const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 process.stdout.write(JSON.stringify(input.cases.map(c => {
     allConnections = Object.keys(c.live || {}).flatMap(device => c.live[device].map(port => (

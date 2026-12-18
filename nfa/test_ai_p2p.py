@@ -366,6 +366,78 @@ class ParseWorkbookTest(unittest.TestCase):
         )
 
 
+class CablePathTest(unittest.TestCase):
+    columns = ["Source Name", "Source Port", "Dest Name", "Dest Port"]
+    link = ["gpu-01", "eth1", "ew-p1-leaf-01", "swp1"]
+    route = {"compute_tray_id": "T01", "shuffle_box_id": "B02", "cassette_id": "04", "shuffle_port": "A1"}
+
+    def parse(self, sheets):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "route.xlsx"
+            build_xlsx(path, sheets)
+            return ai_p2p.parse_workbook(path)
+
+    def test_workbook_and_json_keep_physical_path_on_both_ends(self):
+        rows = [
+            self.columns + ["Compute Tray ID", "shuffle_box_id", "Cassette-ID", "Shuffle Box Port"],
+            self.link + list(self.route.values()),
+            ["gpu-02", "eth1", "ew-p1-leaf-01", "swp2", "", "TBD", "N/A", "unknown"],
+        ]
+        design = self.parse([("Cables", rows)])
+        for result in (design, ai_p2p.load_connections(json.dumps(design))):
+            self.assertEqual(result["total_connections"], 2)
+            self.assertFalse(set(self.route).intersection(result["connections"][1]))
+            index = ai_p2p.build_port_index(result)
+            for name, port in (self.link[:2], self.link[2:]):
+                entry = ai_p2p.lookup_by_device_port(index, name, port)
+                self.assertEqual({k: entry[k] for k in self.route}, self.route)
+
+    def test_passive_ports_are_never_endpoint_ports(self):
+        for group in ([], [["Source", None, None, None, "Dest", None, None, "Path"]]):
+            rows = group + [
+                ["Tray Name", "Name", "Shuffle Port", "Port", "Name", "Cassette Port", "Port",
+                 "Compute Tray", "Shuffle Box", "Cassette"],
+                ["ignored", "gpu-01", "A1", "eth1", "ew-p1-leaf-01", "P7", "swp1", "T01", "B02", "04"],
+            ]
+            record, = self.parse([("Cables", rows)])["connections"]
+            self.assertEqual([record[k] for k in ("source_name", "source_port", "dest_name", "dest_port")], self.link)
+            self.assertEqual({k: record[k] for k in self.route}, self.route)
+        self.assertEqual(ai_p2p.sniff_header([["Name", "Port", "Name", "Shuffle Port"]]), (-1, {}))
+
+    def test_duplicate_or_auxiliary_columns_do_not_define_shared_groups(self):
+        cols = self.columns + ["Tray Name", "Tray Port", "Shuffle Box ID", "Shuffle Box ID2"]
+        data = self.link + ["T1", "X", "B1", "B2"]
+        record, = self.parse([("Cables", [cols, data])])["connections"]
+        self.assertFalse(set(self.route).intersection(record))
+
+    def test_json_ignores_invalid_labels_and_conflicting_routes(self):
+        row = dict(source_name="gpu-01", source_port="eth1", dest_name="leaf-01", dest_port="swp1")
+        bad = dict(row, compute_tray_id=0, shuffle_box_id=[], cassette_id=False, shuffle_port={})
+        record, = ai_p2p.load_connections([bad])["connections"]
+        self.assertEqual(record["compute_tray_id"], "0")
+        self.assertEqual(set(self.route).intersection(record), {"compute_tray_id"})
+        first = dict(row, **self.route)
+        data = ai_p2p.load_connections([first, dict(first, cassette_id="05")])
+        self.assertTrue(any("conflicting physical paths" in warning for warning in data["warnings"]))
+        for record in data["connections"]:
+            self.assertFalse(set(self.route).intersection(record))
+        self.assertEqual(first["cassette_id"], "04")
+
+    def test_master_only_path_survives_dedup_but_conflicting_paths_are_omitted(self):
+        master = [self.columns + list(self.route), self.link + list(self.route.values())]
+        detail = [self.columns.copy(), self.link[2:] + self.link[:2]]
+        result = self.parse([("Master", master), ("Cables", detail)])
+        record, = result["connections"]
+        self.assertEqual(record["sheet_name"], "Cables")
+        self.assertEqual({k: record[k] for k in self.route}, self.route)
+        detail[0].append("Shuffle Box ID")
+        detail[1].append("B07")
+        result = self.parse([("Master", master), ("Cables", detail)])
+        record, = result["connections"]
+        self.assertFalse(set(self.route).intersection(record))
+        self.assertTrue(any("conflicting physical paths" in warning for warning in result["warnings"]))
+
+
 class ArtifactJsonIngestionTest(unittest.TestCase):
     ARTIFACT = {
         "format": "generic",

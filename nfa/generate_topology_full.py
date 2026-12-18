@@ -651,6 +651,10 @@ def generate_topology_file(output_filename, directory, assets_file_path, devices
 
     # Add timestamp
     topology_data["timestamp"] = datetime.now().strftime("%Y-%m-%d %H:%M")
+    # Only the validator staging this graph can tie reachability to a Wiring scan.
+    scan_id = os.environ.get("NFA_LLDP_SCAN_ID", "")
+    if os.environ.get("NFA_LLDP_STAGE_ONLY") == "1" and re.fullmatch(r"[0-9a-f]{32}", scan_id):
+        topology_data["lldpScanId"] = scan_id
 
     output_dir = os.path.dirname(os.path.abspath(output_filename))
     temp_path = None

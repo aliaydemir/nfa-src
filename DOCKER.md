@@ -507,7 +507,7 @@ below for that workflow. See Docker's
 > port in the control-plane ACL and never add a rule for 2033.
 > Prefer `docker exec` for shell access. The web defaults are `admin/admin` and `operator/operator`; change
 > both immediately from **User Management**. The login page also offers
-> **Cable Check**: the LLDP, Link Flap, BER and Hardware views and the LLDP
+> **Cable Check**: the LLDP, Matrix, Link Flap, BER and Hardware views and the LLDP
 > check, without a login, to anyone who reaches the page; where that is not
 > wanted, switch it off under **Setup → Run NFA → Cable Check** (see
 > [cable check](README.md#cable-check)). Do not submit login or switch

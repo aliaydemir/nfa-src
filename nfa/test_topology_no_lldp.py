@@ -1,6 +1,8 @@
 """Exercise the live LLDP captures used by both topology layouts."""
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,6 +24,49 @@ def neighbor(device, port="swp1"):
 
 
 class TestNoLLDPTopology(unittest.TestCase):
+    def test_staged_graph_and_report_share_the_validators_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stage = root / "lldp-results" / "run"
+            stage.mkdir(parents=True)
+            for script in ("lldp-validate.py", *GENERATORS):
+                shutil.copyfile(SOURCE / script, root / script)
+            (root / "devices.yaml").write_text("devices: {192.0.2.1: leaf-a, 192.0.2.2: leaf-b}\n")
+            (root / "topology.dot").write_text('graph { "leaf-a":"swp1" -- "leaf-b":"swp1"; }\n')
+            (stage / "leaf-a_lldp_result.ini").write_text(capture("UP"))
+            (stage / "leaf-b_lldp_result.ini").write_text(
+                capture("UNKNOWN", marker="__NFA_LLDP_UNAVAILABLE__"))
+            env = dict(os.environ, PYTHONPATH=str(SOURCE), NFA_LLDP_STAGE_ONLY="1",
+                       NFA_LLDP_INPUT_DIR=str(stage), NFA_LLDP_SCAN_ID="0" * 32)
+            for mode in ("minimal", "full"):
+                with self.subTest(mode=mode):
+                    (root / "topology_config.yaml").write_text(f"topology: {mode}\n")
+                    result = subprocess.run([sys.executable, "lldp-validate.py"], cwd=root,
+                                            env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                    graph = json.loads((stage / "topology.js").read_text().split(" = ", 1)[1].rstrip(";"))
+                    scan = graph["lldpScanId"]
+                    self.assertRegex(scan, r"^[0-9a-f]{32}\Z")
+                    self.assertEqual((stage / "lldp_results.ini").read_text().splitlines()[1],
+                                     f"# NFA LLDP scan: {scan}")
+                    self.assertEqual(json.loads((stage / "lldp_neighbors.json").read_text())["scan_id"], scan)
+                    self.assertEqual([n["name"] for n in graph["nodes"] if n.get("unreachable")], ["leaf-b"])
+
+    def test_no_unverified_scan_id_in_standalone_or_malformed_handoff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "devices.yaml").write_text("endpoint_hosts: []\n")
+            (root / "topology.dot").write_text("graph {}\n")
+            output = root / "topology.js"
+            for script in GENERATORS:
+                for staged, marker in (("0", "d" * 32), ("1", "A" * 32), ("1", "a" * 31)):
+                    with self.subTest(generator=script, marker=marker):
+                        env = dict(os.environ, NFA_LLDP_STAGE_ONLY=staged, NFA_LLDP_SCAN_ID=marker)
+                        result = subprocess.run([sys.executable, str(SOURCE / script), str(root), str(output)],
+                                                cwd=root, env=env, capture_output=True, text=True)
+                        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                        self.assertNotIn("lldpScanId", json.loads(output.read_text().split(" = ", 1)[1].rstrip(";")))
+
     def test_expected_cables_are_classified_once_in_both_generators(self):
         cases = {
             "empty": (("UP",), ("UP",), "no_lldp"),

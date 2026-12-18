@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Cabling Matrix · NFA</title>
+    <link rel="icon" href="/png/nfa-mark.svg">
+    <script src="/css/theme.js"></script>
+    <script src="/css/auth.js"></script>
+    <link rel="stylesheet" href="/cabling-matrix.css?v=2">
+</head>
+<body>
+    <header class="cm-head">
+        <div>
+            <h1>Cabling Matrix</h1>
+            <div id="cm-updated" class="cm-sub">Loading LLDP report…</div>
+        </div>
+        <div class="cm-actions">
+            <input type="search" id="cm-search" placeholder="Search device or port…" aria-label="Search device or port" disabled>
+            <button id="cm-alias" type="button" aria-pressed="false" disabled>P2P</button>
+            <button id="cm-refresh" type="button" title="Read the latest published reports">Refresh</button>
+            <button id="cm-export" type="button" disabled>Download CSV</button>
+        </div>
+    </header>
+    <main>
+        <div id="cm-status" role="status" hidden></div>
+        <div id="cm-selection" hidden></div>
+        <div id="cm-panel"></div>
+    </main>
+    <script src="/topology/v2-layout.js"></script>
+    <script src="/topology/v3-layout.js"></script>
+    <script src="/wiring-report.js"></script>
+    <script src="/cabling-quality.js"></script>
+    <script src="/cabling-matrix.js"></script>
+    <script>
+    'use strict';
+    // Same LLDP, P2P port resolution and CSV contract as Results, with no
+    // dependency on the table, editor, or its chunked DOM renderer.
+    let allConnections = [], p2pDesign = null, p2pIndex = new Map(), p2pDesignStatus = 'loading';
+    let deviceLocations = Object.create(null);
+    let deviceAliasMap = {}, portAliasMap = {}, deviceAliasLc = {}, portAliasLc = {};
+    let deviceAliasRevLc = {}, portAliasRevLc = {};
+    let p2pNamesOn = localStorage.getItem('nfa_port_alias_on') !== 'false';
+
+    (function() {
+        const $ = id => document.getElementById(id);
+        const search = $('cm-search'), status = $('cm-status'), exportButton = $('cm-export');
+        const alias = $('cm-alias'), reload = $('cm-refresh');
+        const lower = v => String(v || '').trim().toLowerCase();
+        const showName = name => aliasedLabel(name,deviceAliasLc);
+        const showPort = port => aliasedLabel(port,portAliasLc);
+        let matrix, scan = '', scoped = [], busy = false;
+        let devices = [], card = '', focus = null;
+        const localNames = new Set();
+        const grades = {SUCCESS:'SUCCESS',FAILED:'FAILED',WARNING:'WARNING',NO_INFO:'NO INFO'};
+        const cable = NFAAuth.inCableCheck();
+        const selection = takeWiringSelection('matrix');
+        if (selection) {
+            devices = selection.devices;
+            card = Object.hasOwn(grades,selection.card) ? selection.card : '';
+            focus = selection.focus;
+        }
+        function selectedRows() {
+            const selected = new Set(devices);
+            const query = lower(search.value);
+            return scoped.filter(c=>{
+                if (card && determineLLDPStatus(c).status !== grades[card]) return false;
+                if (selected.size && !selected.has(c.localDevice) &&
+                    ![c.expectedDevice,c.actualDevice].some(d=>!localNames.has(d) && selected.has(d))) return false;
+                if (!query) return true;
+                return [c.localDevice,c.expectedDevice,c.actualDevice].some(n=>n && (lower(n).includes(query) || lower(showName(n)).includes(query))) ||
+                    [c.localPort,c.expectedPort,c.actualPort].some(p=>p && (lower(p).includes(query) || lower(showPort(p)).includes(query)));
+            });
+        }
+        function renderSelection() {
+            const bar = $('cm-selection');
+            bar.hidden = !devices.length && !card;
+            bar.replaceChildren();
+            if (bar.hidden) return;
+            const label = document.createElement('span');
+            label.textContent = 'Results filter · '+[grades[card],...devices.map(showName)].filter(Boolean).join(' · ');
+            const clear = document.createElement('button');
+            clear.textContent = 'Clear';
+            clear.onclick = ()=>{devices=[]; card=''; renderSelection(); matrix.refresh();};
+            bar.append(label,clear);
+        }
+        function updateAliases() {
+            alias.textContent = 'P2P: '+(p2pNamesOn?'On':'Off');
+            alias.setAttribute('aria-pressed',String(p2pNamesOn));
+            renderSelection();
+        }
+        async function read(path, fallback, signal) {
+            try {
+                const response = await fetch(path,{cache:'no-store',signal});
+                if (response.ok) return await response.json();
+            } catch (_) { /* Only enrichments may fail independently. */ }
+            return fallback;
+        }
+        async function scopedNames(signal) {
+            // Cable Check, like its Cable tab, has no lifecycle selector or
+            // permission for the tracking API.
+            if (cable) return null;
+            const scope = sessionStorage.getItem('nfa_tracking_view');
+            if (!['commissioning','handed_over'].includes(scope)) return null;
+            const result = await read('/tracking-api.sh?action=status',null,signal);
+            if (!result?.success || !Array.isArray(result.devices))
+                throw new Error('Analysis Scope could not be verified. Refresh to retry.');
+            return new Set(result.devices.filter(d=>d?.state===scope && d.hostname).map(d=>lower(d.hostname)));
+        }
+        async function fetchPlan(signal) {
+            const active = await read('/monitor-results/active-p2p.json',null,signal);
+            if (active) return active;
+            const result = await read('/inventory-api.sh?action=active-design&kind=p2p',null,signal);
+            return result?.success ? result.design : null;
+        }
+        async function load() {
+            if (busy) return;
+            busy = true;
+            reload.disabled = alias.disabled = exportButton.disabled = search.disabled = true;
+            status.hidden = true;
+            $('cm-panel').hidden = true;
+            $('cm-selection').hidden = true;
+            $('cm-updated').textContent = 'Loading LLDP report…';
+            const controller = new AbortController();
+            const signal = controller.signal;
+            const timeout = setTimeout(()=>controller.abort(),30000);
+            try {
+                if (!await NFAAuth.checkWithRetry()) throw new Error('Cannot confirm the session. Sign in or reopen Cable Check.');
+                const [result, names, aliases, plan, locations] = await Promise.all([
+                    fetch('/lldp_results.ini',{cache:'no-store',signal}).then(async r=>{
+                        if (!r.ok) throw new Error('No published report. Run LLDP Check from '+(cable?'Cable.':'Results.'));
+                        return {text:await r.text(),modified:r.headers.get('Last-Modified')};
+                    }), scopedNames(signal), read('/display-aliases.json',{},signal), fetchPlan(signal),
+                    read('/inventory-api.sh?action=device-locations',null,signal)
+                ]);
+                allConnections = parseLLDPReportData(result.text);
+                scan = result.text.match(/^# NFA LLDP scan: ([0-9a-f]{32})\s*$/m)?.[1] || '';
+                scoped = names ? allConnections.filter(c=>names.has(lower(c.localDevice))) : allConnections;
+                localNames.clear();
+                for (const c of allConnections) localNames.add(c.localDevice);
+                deviceAliasMap = aliases?.devices || {};
+                portAliasMap = aliases?.interfaces || {};
+                rebuildAliasLc();
+                deviceLocations = locations?.success && locations.locations || Object.create(null);
+                p2pDesignStatus = 'absent';
+                p2pIndex = new Map();
+                if (plan) {
+                    try { buildP2pIndex(plan); p2pDesignStatus = 'ready'; }
+                    catch (_) { status.textContent = 'P2P design unreadable. Showing LLDP only.'; status.hidden = false; }
+                }
+                const time = Date.parse(result.modified);
+                const stamp = Number.isFinite(time) ? new Date(time) :
+                    parseReportTimestamp(result.text.match(/^Created on (.*)$/m)?.[1]);
+                $('cm-updated').textContent = 'LLDP · '+(stamp ? stamp.toLocaleString() : 'Time unavailable');
+                updateAliases();
+                $('cm-panel').hidden = false;
+                if (!matrix) matrix = NFACablingMatrix.init({
+                    report:()=>allConnections, scan:()=>scan, rows:selectedRows, device:showName, port:showPort, focus,
+                    design(c) {
+                        const d = activeP2pDesignFor(c);
+                        return d && devicesMatch(d.peer_device,c.expectedDevice) &&
+                            portsMatch(d.peer_port_os || d.peer_port,c.expectedPort) ? d : null;
+                    },
+                    rack:name=>Object.hasOwn(deviceLocations,lower(name)) ? deviceLocations[lower(name)].rack : '',
+                    open(c) { openWiringPage('results',{devices:[c.localDevice],card:'',focus:[c.localDevice,c.localPort]}); },
+                    cable, onDraw:n=>{exportButton.disabled = !n;}
+                });
+                matrix.refresh();
+                alias.disabled = search.disabled = false;
+            } catch (error) {
+                $('cm-panel').hidden = true;
+                $('cm-updated').textContent = 'LLDP unavailable';
+                status.hidden = false;
+                status.textContent = error.message || 'Cannot load cabling data.';
+            } finally {
+                clearTimeout(timeout);
+                busy = reload.disabled = false;
+            }
+        }
+        search.oninput = ()=>matrix.refresh();
+        alias.onclick = ()=>{
+            p2pNamesOn = !p2pNamesOn;
+            localStorage.setItem('nfa_port_alias_on',String(p2pNamesOn));
+            updateAliases();
+            matrix.refresh();
+        };
+        window.addEventListener('storage',e=>{
+            if (e.key==='nfa_aliases_revision') load();
+            if (e.key==='nfa_port_alias_on' && matrix) {
+                p2pNamesOn = e.newValue !== 'false';
+                updateAliases();
+                matrix.refresh();
+            }
+        });
+        reload.onclick = load;
+        exportButton.onclick = ()=>{
+            const csv = buildLLDPCSV(matrix.exportRows());
+            const url = URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = 'NFA-Matrix-'+new Date().toISOString().slice(0,10)+'.csv';
+            link.click();
+            setTimeout(()=>URL.revokeObjectURL(url),1000);
+        };
+        load();
+    }());
+    </script>
+</body>
+</html>

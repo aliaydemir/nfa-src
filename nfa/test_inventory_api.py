@@ -422,6 +422,26 @@ fcntl.flock = observed_flock
         self.assertIn("leaf01", issues[0]["message"])
         self.assertIn("leaf02", issues[0]["message"])
 
+    def test_active_p2p_keeps_cabling_matrix_path_in_both_wiring_feeds(self):
+        path = {"compute_tray_id": "T1", "shuffle_box_id": "SB-01", "cassette_id": "02", "shuffle_port": "A4"}
+        row = dict(path, source_name="leaf01", source_port="swp1", dest_name="gpu01", dest_port="eth1")
+        body = self.root / "upload.json"
+        body.write_text(json.dumps({
+            "kind": "p2p", "filename": "cables.json",
+            "content_b64": base64.b64encode(json.dumps([row]).encode()).decode(),
+        }))
+        upload = self.run_api("upload", POST_DATA_FILE=body)
+        self.assertTrue(upload.get("success"), upload)
+        activated = self.run_api("activate", KIND="p2p", QS_VERSION=upload["version"])
+        self.assertTrue(activated.get("published"), activated)
+        published = self.web_root / "monitor-results" / "active-p2p.json"
+        direct = json.loads(published.read_text())
+        fallback = self.run_api("active-design", KIND="p2p")
+        self.assertTrue(fallback.get("success"), fallback)
+        for design in (direct, fallback["design"]):
+            record, = design["connections"]
+            self.assertEqual({k: record[k] for k in path}, path)
+
     def test_upload_warns_on_equivalent_ipv6_fabric_address(self):
         ansible_dir = self.root / "ansible"
         profiles = ansible_dir / "inventory" / "group_vars" / "all" / "vlan_profiles.yaml"

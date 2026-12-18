@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Cable Check: the login page's entry without a password.
 
-People who do cabling work need four views (the LLDP page, and the Link
-Flap, BER and Hardware reports) and nothing else of NFA. The button under
+People who do cabling work need five views (LLDP, Cabling Matrix, Link
+Flap, BER and Hardware) and nothing else of NFA. The button under
 Sign In opens a session for them without a user name: role "cable", which no
 account has. Whoever can reach the login page can open one, so what that
 session reaches is the contract, and it is checked from the server's side:
@@ -11,7 +11,7 @@ session reaches is the contract, and it is checked from the server's side:
   - every CGI the site file routes to is run with such a session, and all
     but the two the views call refuse it;
   - the session gate (auth-guard.sh run directly, as the auth_request
-    subrequest runs it) lets it read the files the four pages load and no
+    subrequest runs it) lets it read the files the five pages load and no
     other file, however the path is spelled;
   - CABLE_CHECK=false in /etc/nfa.conf closes the entry and the sessions that
     are open, and survives an update, a backup and the Setup page;
@@ -55,8 +55,11 @@ TOKEN = "ab" * 32
 CABLE_USER = "cable-check@guest"
 CABLE_COOKIE = f"nfa_session={TOKEN}"
 
-# What a Cable Check session may read behind the session gate: the three
-# reports and what the four pages load.
+# Matrix and Results share LLDP data. The extra page adds only static assets.
+MATRIX_FILES = ("matrix.html", "wiring-report.js", "cabling-matrix.js",
+                "cabling-matrix.css", "cabling-quality.js")
+
+# What a Cable Check session may read behind the session gate.
 CABLE_FILES = (
     "/monitor-results/link-flap-analysis.html",
     "/monitor-results/ber-analysis.html",
@@ -589,7 +592,7 @@ class CableGateTests(StateDirectory):
         environment = {} if uri is None else {"NFA_GATE_URI": uri}
         return self.run_script(self.guard, cookie, **environment)
 
-    def test_a_cable_session_reads_the_files_of_its_four_views(self):
+    def test_a_cable_session_reads_the_files_of_its_five_views(self):
         self.session()
         for uri in CABLE_FILES + (
                 "/monitor-results/ber-history/Spine_01.rack(2).json",
@@ -647,14 +650,15 @@ class SiteFileTests(SiteFile):
         for uri in CABLE_FILES:
             with self.subTest(uri=uri):
                 self.assertTrue(self.gated(uri))
-        # The page with the tabs and the LLDP page are pages like the others:
-        # static, with nothing in them, and never admin-gated.
-        for uri in ("/cable.html", "/lldp.html", "/lldp_results.ini", "/display-aliases.json"):
+        # The shell, LLDP and Matrix pages and their assets are static.
+        for uri in ("/cable.html", "/lldp.html", "/lldp_results.ini", "/display-aliases.json",
+                    *("/" + name for name in MATRIX_FILES)):
             with self.subTest(uri=uri):
                 chain = self.chain(uri)
                 self.assertFalse(self.gated(uri))
                 self.assertIsNone(directive(chain, "fastcgi_pass"))
-        self.assertTrue((HTML_DIR / "cable.html").is_file())
+        for name in ("cable.html", "lldp.html", *MATRIX_FILES):
+            self.assertTrue((HTML_DIR / name).is_file(), name)
 
     def test_opening_a_cable_session_is_not_counted_as_a_login_attempt(self):
         # It needs no limit: everybody gets the same session (see above).
@@ -831,10 +835,10 @@ class ReadmeTests(unittest.TestCase):
         self.assertEqual(header, "| Capability | Admin | Operator | Cable Check |")
         rows = {line.split("|")[1].strip(): [cell.strip() for cell in line.split("|")[2:5]]
                 for line in table.splitlines()[2:]}
-        self.assertEqual(rows["View LLDP, Link Flap, BER and Hardware"], ["✓", "✓", "✓"])
+        self.assertEqual(rows["View LLDP, Matrix, Link Flap, BER and Hardware"], ["✓", "✓", "✓"])
         self.assertEqual(rows["Run the shared LLDP check"], ["✓", "✓", "✓"])
         for capability, cells in rows.items():
-            if capability not in ("View LLDP, Link Flap, BER and Hardware", "Run the shared LLDP check"):
+            if capability not in ("View LLDP, Matrix, Link Flap, BER and Hardware", "Run the shared LLDP check"):
                 self.assertEqual(cells[2], "—", capability)
 
 
@@ -867,7 +871,7 @@ class LiveCableCheckTests(unittest.TestCase):
         (web / "hstr/Problems-1.ini").write_text("[problems]\n")
         (web / "index.html").write_text("<html>index</html>\n")
         (web / "lldp_results.ini").write_text("Created on 2026-12-08 09-30-00\n")
-        for name in ("login.html", "cable.html", "lldp.html"):
+        for name in ("login.html", "cable.html", "lldp.html", *MATRIX_FILES):
             shutil.copy(HTML_DIR / name, web / name)
         for name in ("trigger-lldp.sh", "trigger-monitor.sh", "setup-api.sh", "disk-status.sh",
                      "search-api.sh", "admin-page.sh", "setup.html"):
@@ -932,9 +936,10 @@ class LiveCableCheckTests(unittest.TestCase):
         self.assertEqual((status, json.loads(body)), (200, {"success": True, "role": "cable"}))
         return headers["Set-Cookie"].split(";", 1)[0]
 
-    def test_the_four_views_and_nothing_else(self):
+    def test_the_five_views_and_nothing_else(self):
         # Without a session: the pages are pages, their data is not there.
-        for path in ("/login.html", "/cable.html", "/lldp.html", "/lldp_results.ini"):
+        for path in ("/login.html", "/cable.html", "/lldp.html", "/lldp_results.ini",
+                     *("/" + name for name in MATRIX_FILES)):
             self.assertEqual(self.request(path)[0], 200, path)
         for path in CABLE_FILES[:5] + ("/monitor-results/ber-history/leaf-01.json",):
             self.assertEqual(self.request(path)[0], 401, path)

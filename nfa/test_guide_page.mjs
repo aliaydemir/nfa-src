@@ -294,6 +294,18 @@ test('every page of the menu has its part of the guide', () => {
     assert.notDeepEqual(map.pages['/monitor-results/evpn-mh-analysis.html?view=mlag'], map.pages['/monitor-results/evpn-mh-analysis.html']);
 });
 
+test('Wiring opens Matrix after Results and its help goes to the matrix section', () => {
+    const index = file('html/index.html');
+    const wiring = index.split('<div class="group-title">WIRING</div>')[1].split('</div>')[0];
+    const entries = Array.from(wiring.matchAll(/<a href="([^"]+)"[^>]*>[\s\S]*?<\/a>/g));
+    assert.deepEqual(entries.slice(0, 3).map(match => match[1]), ['lldp.html', 'matrix.html', 'bmc.html']);
+    assert.match(entries[1][0], /target="content-iframe"/);
+    assert.match(entries[1][0], /class="menu-item"/);
+    assert.match(entries[1][0], /class="menu-text">Matrix<\/span>/);
+    assert.match(index, /const LIFECYCLE_SCOPED_REPORTS = new Set\(\[[^\]]*'\/matrix\.html'/);
+    assert.deepEqual(map.pages['/matrix.html'], { to: map.pages['/lldp.html'], find: 'Cabling Matrix' });
+});
+
 test('the search finds the heading that says it first', () => {
     const first = query => E.search(books, query, 40).blocks[0];
     assert.equal(first('tracepath').chapter, chapter(readme, '02d'));

@@ -16,7 +16,8 @@ Canonical record shape (flat, one record per cable):
     {source_rack, source_ru, source_name, source_port, source_transceiver,
      dest_rack, dest_ru, dest_name, dest_port, dest_transceiver,
      connection_type, sheet_name, network_type, row_number,
-     cable_length?, cable_type?, cable_part?, seq?, bundle_id?, unresolved?}
+     cable_length?, cable_type?, cable_part?, seq?, bundle_id?,
+     compute_tray_id?, shuffle_box_id?, cassette_id?, shuffle_port?, unresolved?}
 
 Top-level:
     {format, source_file, generated_at, total_connections,
@@ -49,7 +50,8 @@ BASE_FIELDS = (
     "source_rack", "source_ru", "source_name", "source_port", "source_transceiver",
     "dest_rack", "dest_ru", "dest_name", "dest_port", "dest_transceiver",
 )
-OPTIONAL_FIELDS = ("cable_length", "cable_type", "cable_part", "seq", "bundle_id")
+PATH_FIELDS = ("compute_tray_id", "shuffle_box_id", "cassette_id", "shuffle_port")
+OPTIONAL_FIELDS = ("cable_length", "cable_type", "cable_part", "seq", "bundle_id") + PATH_FIELDS
 
 _PLACEHOLDER_NAMES = {"", "tbd", "tba", "n/a", "na", "none", "null", "-", "--", "?", "x", "xx"}
 _PLACEHOLDER_MARKERS = ("customer", "tbd", "to be determined", "future", "not used", "spare port")
@@ -256,6 +258,15 @@ _FLAT_PATTERNS = (
 _NAME_TOKENS = {"name", "hostname", "nae", "device name", "host name"}
 _RACK_TOKENS = {"rack", "rack name", "rack id"}
 _RU_TOKENS = {"u", "ru", "u#", "ru#", "rack u", "unit", "u pos", "u position"}
+# Cable-level labels can occur before, between or after the two endpoint
+# blocks. Keep generic Tray Name / Tray Port helper columns out of this map.
+_PATH_HEADERS = {key.replace("_", ""): key for key in PATH_FIELDS}
+_PATH_HEADERS.update({
+    "computetray": "compute_tray_id",
+    "shufflebox": "shuffle_box_id",
+    "cassette": "cassette_id",
+    "shuffleboxport": "shuffle_port",
+})
 # Superset of _NAME_TOKENS used only for re-header row detection inside
 # _parse_sheet. Kept separate so column-mapping code stays unaffected.
 _REHEADER_TOKENS = _NAME_TOKENS | {
@@ -267,6 +278,9 @@ _REHEADER_TOKENS = _NAME_TOKENS | {
 
 
 def _is_port_header(norm):
+    # A passive component's port must not displace either LLDP endpoint.
+    if norm.startswith(("shuffle ", "shufflebox ", "cassette ")):
+        return False
     if norm in ("hca", "port", "ports", "hca port", "bf port", "physical port",
                 "switch port", "port a", "port b"):
         return True
@@ -459,6 +473,13 @@ def _map_header_row(values, prev_values):
         _map_paired_header(values),
     ):
         if _is_complete(col_map):
+            # Multiple columns for one role cannot identify a unique group.
+            paths = {}
+            for idx, raw in enumerate(values):
+                key = _PATH_HEADERS.get(_squash_header(raw))
+                if key:
+                    paths[key] = idx if key not in paths else None
+            col_map.update((key, idx) for key, idx in paths.items() if idx is not None)
             return col_map
     return {}
 
@@ -589,6 +610,14 @@ def _cell(values, col_map, key):
     return _clean_value(values[idx])
 
 
+def _set_optional(record, key, value):
+    # Never create a shared physical group from missing or placeholder IDs.
+    if key in PATH_FIELDS and (_is_placeholder_name(value) or value.lower() in {"unknown", "tbc"}):
+        return
+    if value:
+        record[key] = value
+
+
 def _parse_sheet(sheet_name, rows, section):
     """Parse one data sheet. Returns (records, warnings) or (None, None) if not a data tab."""
     header_idx, col_map = sniff_header(rows)
@@ -639,9 +668,8 @@ def _parse_sheet(sheet_name, rows, section):
         record["network_type"] = ntype
         record["row_number"] = row_number
         for key in OPTIONAL_FIELDS:
-            value = _cell(values, col_map, key)
-            if value:
-                record[key] = value
+            if key in col_map:
+                _set_optional(record, key, _cell(values, col_map, key))
         # Bundle IDs live in merged cells: forward-fill across contiguous rows
         if "bundle_id" in col_map:
             if record.get("bundle_id"):
@@ -697,14 +725,38 @@ def _reconcile_network(rows, warnings):
         row["connection_type"] = connection
 
 
+def _reconcile_path(rows, warnings):
+    """Keep an explicit route even if only a repeated master sheet has it."""
+    if len(rows) < 2 or any(row.get("unresolved") for row in rows):
+        return
+    path = {}
+    for key in PATH_FIELDS:
+        labels = {str(row[key]) for row in rows if row.get(key)}
+        if len(labels) > 1:
+            # Never combine the port of one route with another box.
+            first = rows[0]
+            warnings.append("conflicting physical paths for %s %s to %s %s, path omitted"
+                            % (first.get("source_name", ""), first.get("source_port", ""),
+                               first.get("dest_name", ""), first.get("dest_port", "")))
+            for row in rows:
+                for field in PATH_FIELDS:
+                    row.pop(field, None)
+            return
+        if labels:
+            path[key] = labels.pop()
+    for row in rows:
+        row.update(path)
+
+
 def _reconciled_records(records, warnings, *, device_key=None):
-    """Resolve duplicate networks in JSON, including previously stored designs.
+    """Resolve duplicate networks and routes in JSON, including stored designs.
 
     Keep the rows for duplicate diagnostics. Only conflicting copies need
     changing, and reading a design must never rewrite the caller's records.
     """
     records = list(records)
-    if len({r.get("network_type") or "eth" for r in records}) < 2:
+    if (len({r.get("network_type") or "eth" for r in records}) < 2
+            and not any(key in r for r in records for key in PATH_FIELDS)):
         return records
     device_key = device_key or cable_device_key(records)
     groups = {}
@@ -721,6 +773,7 @@ def _reconciled_records(records, warnings, *, device_key=None):
             row["connection_type"] = row.get("connection_type") or "general"
             rows.append(row)
         _reconcile_network(rows, warnings)
+        _reconcile_path(rows, warnings)
     return records
 
 
@@ -764,6 +817,7 @@ def _repeating_sheets(sheets, warnings):
     for cable, rows in copies.items():
         listed[cable] = len({row["sheet_name"] for row in rows})
         _reconcile_network(rows, warnings)
+        _reconcile_path(rows, warnings)
     repeating = set()
     for name in sorted(keys, key=order.get):
         cables = keys[name]
@@ -847,9 +901,10 @@ def _normalize_record(raw, default_ctype=""):
     if raw.get("row_number") is not None:
         record["row_number"] = raw["row_number"]
     for key in OPTIONAL_FIELDS:
-        value = _clean_value(raw.get(key, ""))
-        if value:
-            record[key] = value
+        if key in PATH_FIELDS and isinstance(raw.get(key), (dict, list, bool)):
+            continue
+        if key in raw:
+            _set_optional(record, key, _clean_value(raw[key]))
     if raw.get("unresolved") or any(
         _is_placeholder_name(record[key])
         for key in ("source_name", "dest_name", "source_port", "dest_port")

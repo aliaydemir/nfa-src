@@ -115,7 +115,7 @@ function pageFilter() {
     });
     for (const script of scripts) vm.runInContext(script, context);
     context.stubRows = portRows.map(row => ({
-        port: port(row), style: {},
+        port: port(row), style: {}, classList: { contains: () => false },
         dataset: { status: row['data-status'], ...(row['data-idle'] ? { idle: row['data-idle'] } : {}) },
     }));
     vm.runInContext('allRows = stubRows;', context);

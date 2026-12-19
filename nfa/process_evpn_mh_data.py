@@ -937,22 +937,30 @@ function side(item,role){{
 function selectedSides(row){{
   const list=MH_DETAILS[row.dataset.esi]||[];
   const selected=document.getElementById('deviceSearch').value;
-  if(selected&&list.length>1&&list[1].hostname===selected)return [list[1],list[0]];
-  return [list[0]||{{}},list[1]||{{}}];
+  const scoped=window.nfaEvpnDevices;
+  const first=list.find(peer=>peer.hostname===selected)
+      ||list.find(peer=>scoped?.has(peer.hostname.toLowerCase()))||list[0]||{{}};
+  const rest=list.filter(peer=>peer!==first);
+  return [first,...(rest.length?rest:[{{}}])];
 }}
 function setCell(cell,value,namespace){{
   if(!cell)return; cell.textContent=value||'—';
+  // The previous orientation may have been aliased as a single peer.
+  for(const key of ['p2pApplied','p2pOrigAuto','p2pCsvAuto','csvValue','p2pNamespace','p2pKey','p2pOrig']) delete cell.dataset[key];
   if(namespace){{cell.dataset.p2pNamespace=namespace;cell.dataset.p2pKey=value||'';cell.dataset.p2pOrig=value||'';}}
 }}
 function orientRow(row){{
-  const [a,b]=selectedSides(row);
+  const sides=selectedSides(row), a=sides[0], peers=sides.slice(1);
+  const others=key=>peers.map(peer=>peer[key]||'—').join(', ');
+  const single=peers.length===1;
   setCell(row.querySelector('.cell-device'),a.hostname,'devices');
-  setCell(row.querySelector('.cell-peer'),b.hostname,'devices');
+  setCell(row.querySelector('.cell-peer'),others('hostname'),single?'devices':'');
   setCell(row.querySelector('.cell-local-bond'),a.bond,'interfaces');
-  setCell(row.querySelector('.cell-peer-bond'),b.bond,'interfaces');
-  setCell(row.querySelector('.cell-df'),`${{a.df?'DF '+a.df_preference:(a.non_df?'non-DF '+a.df_preference:'—')}} / ${{b.df?'DF '+b.df_preference:(b.non_df?'non-DF '+b.df_preference:'—')}}`);
+  setCell(row.querySelector('.cell-peer-bond'),others('bond'),single?'interfaces':'');
+  const df=item=>item.df?'DF '+item.df_preference:(item.non_df?'non-DF '+item.df_preference:'—');
+  setCell(row.querySelector('.cell-df'),sides.map(df).join(' / '));
   const lacp=item=>(item.lacp||'—')+(item.lacp_rate?' ('+item.lacp_rate+')':'');
-  setCell(row.querySelector('.cell-lacp'),`${{lacp(a)}} / ${{lacp(b)}}`);
+  setCell(row.querySelector('.cell-lacp'),sides.map(lacp).join(' / '));
 }}
 function visibleByLifecycle(row){{return !row.classList.contains('nfa-lifecycle-hidden');}}
 function filterRows(){{
@@ -1001,6 +1009,19 @@ function applyQuery(){{
   const sel=document.getElementById('deviceSearch');
   if(device&&Array.from(sel.options).some(o=>o.value===device))sel.value=device;
 }}
+window.nfaScopeEvpn=function(devices){{
+  window.nfaEvpnDevices=devices;
+  const select=document.getElementById('deviceSearch');
+  if(select.value&&!devices.has(select.value.toLowerCase())){{
+    select.value='';
+    syncQuery();
+    const note=document.createElement('div');
+    note.setAttribute('role','status');
+    note.textContent='The previous device filter was cleared because it is outside the selected scope.';
+    select.parentElement.appendChild(note);
+  }}
+  filterRows();
+}};
 function onDeviceChange(){{filterRows();syncQuery();}}
 function setStatus(value){{statusFilter=value;flagFilter='';filterRows();syncQuery();}}
 function setFlag(name){{statusFilter='';flagFilter=name;filterRows();syncQuery();}}
@@ -1033,10 +1054,10 @@ function toggleDetails(row){{
   const next=row.nextElementSibling;
   if(next&&next.classList.contains('detail-row')){{next.remove();return;}}
   document.querySelectorAll('tr.detail-row').forEach(r=>r.remove());
-  const [a,b]=selectedSides(row);const bypass=a.bypass_active||b.bypass_active;
+  const sides=selectedSides(row), bypass=sides.some(peer=>peer.bypass_active);
   const detail=document.createElement('tr');detail.className='detail-row';
-  detail.innerHTML=`<td colspan="10"><div class="detail-panel"><div class="detail-title">${{esc(a.hostname||'Device')}} ↔ ${{esc(b.hostname||'Peer')}} — ESI ${{esc(row.dataset.esi)}}</div>
-    <div class="compare-grid">${{side(a,'DEVICE')}}${{side(b,'PEER')}}</div>
+  detail.innerHTML=`<td colspan="10"><div class="detail-panel"><div class="detail-title">${{sides.map(peer=>esc(peer.hostname||'Peer')).join(' ↔ ')}} — ESI ${{esc(row.dataset.esi)}}</div>
+    <div class="compare-grid">${{sides.map((peer,index)=>side(peer,index?'PEER':'DEVICE')).join('')}}</div>
     <div class="detail-note">${{bypass?'LACP bypass is active. Type-1/Type-4 advertisements and DF filtering are intentionally withdrawn — dual DF is expected, not a conflict.':esc(row.dataset.reason||row.dataset.status)}}</div></div></td>`;
   row.after(detail);
   sizeDetailPanel();

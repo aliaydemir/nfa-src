@@ -372,10 +372,21 @@ def validate_topology_dot(content: str, topology_parser_path: str = None) -> Non
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as target:
             target.write(content)
+        # For large inputs Graphviz's syntax-only tool avoids the cost
+        # of canonical output. Keep NFA's semantic pass and the time limit.
+        nop = os.path.join(os.path.dirname(dot), "nop")
+        parse_only = os.path.isfile(nop) and os.access(nop, os.X_OK)
+        # Graphviz 16 misparses very long single-line comments. Shorten
+        # plain comment payloads only for the additional syntax check.
+        compact = re.sub(r'(?m)^[ \t]*(?:#|//)[^"\\*/\r\n]{65536,}(?=\r?$)', '# comment', content)
+        via_stdin = compact != content
+        args = [nop, "-p"] if parse_only else [dot, "-Tcanon"]
+        if not via_stdin:
+            args.append(candidate)
+        if not parse_only:
+            args.extend(["-o", os.devnull])
         result = subprocess.run(
-            # Canonical DOT validates Graphviz syntax without computing a
-            # layout, whose cost grows sharply for large topology graphs.
-            [dot, "-Tcanon", candidate, "-o", os.devnull],
+            args, input=compact if via_stdin else None,
             capture_output=True,
             text=True,
             timeout=15,

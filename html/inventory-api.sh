@@ -304,24 +304,25 @@ def list_versions(kind):
             'version': name,
             'filename': wrapper.get('filename', ''),
             'ts': wrapper.get('ts', 0),
+            'sequence': wrapper.get('sequence', 0),
             'sha': wrapper.get('sha', ''),
             'summary': wrapper.get('summary', {}),
             'active': (name == active),
         })
-    out.sort(key=lambda item: item.get('ts', 0), reverse=True)
+    # The filename makes ties in legacy, second-resolution records stable.
+    out.sort(key=lambda item: (item['ts'], item['sequence'], item['version']), reverse=True)
     return out
 
 
-def prune_versions(kind):
+def prune_versions(kind, previous, version):
     """Keep the newest INVENTORY_KEEP versions; never delete the active one.
 
     This IS the single silent prior backup: a wrong upload stays recoverable
     because the previous versions are retained (no version-diff UI, per spec)."""
     directory = kind_dir(kind)
-    active = (load_json(active_pointer_path(kind)) or {}).get('active', '')
-    versions = [v for v in list_versions(kind)]
-    for stale in versions[INVENTORY_KEEP:]:
-        if stale['version'] == active:
+    older = [v for v in previous if v['version'] != version]
+    for stale in older[INVENTORY_KEEP - 1:]:
+        if stale['active']:
             continue
         try:
             os.unlink(os.path.join(directory, stale['version']))
@@ -340,23 +341,40 @@ def publication_lock():
         os.close(fd)
 
 
+@contextmanager
+def activation_lock():
+    # Setup restore shares this lock even when it uses a different web root.
+    # Always take the publication lock first when both locks are needed.
+    ensure_dir(INVENTORY_DIR)
+    with open(os.path.join(INVENTORY_DIR, '.activation.lock'), 'a') as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            fail('Inventory is being updated. Refresh and retry.')
+        yield
+
+
 def store_version(kind, filename, data, raw_bytes):
     directory = kind_dir(kind)
     ensure_dir(directory)
     sha = hashlib.sha256(raw_bytes).hexdigest()[:8]
-    ts = int(time.time())
-    version = '%d-%s.json' % (ts, sha)
     wrapper = {
         'kind': kind,
         'filename': filename,
-        'ts': ts,
         'sha': sha,
         'summary': summarize(kind, data),
         'data': data,
     }
-    with publication_lock():
+    with publication_lock(), activation_lock():
+        # Allocate the order under the same lock as pruning so equal clock
+        # ticks cannot randomly evict a newer upload. Keep legacy version IDs.
+        previous = list_versions(kind)
+        ts = int(time.time())
+        version = '%d-%s.json' % (ts, sha)
+        wrapper.update(ts=ts, sequence=1 + max(
+            (v['sequence'] for v in previous if v['ts'] == ts), default=0))
         atomic_write(os.path.join(directory, version), json.dumps(wrapper, ensure_ascii=False))
-        prune_versions(kind)
+        prune_versions(kind, previous, version)
     return version, wrapper['summary']
 
 
@@ -622,6 +640,25 @@ def publish_active(kind, wrapper):
         return False, err or (result or {}).get('error') or 'publish failed'
 
 
+def refresh_active_copy(kind, wrapper, version, *, activating=False):
+    """Keep the web copy current or remove it so clients can use the API."""
+    wrapper['version'] = version
+    published, error = publish_active(kind, wrapper)
+    if not published:
+        target = os.path.join(MR_DIR, 'active-%s.json' % kind)
+        copy = load_json(target)
+        if not isinstance(copy, dict) or copy.get('_active_version') != version:
+            try:
+                os.unlink(target)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                error = '%s. Could not remove stale published design.' % error
+                if activating and kind == 'p2p':
+                    raise OSError(error) from exc
+    return published, error
+
+
 # --------------------------------------------------------------------------
 # Confirm-token gate for artifact apply
 # --------------------------------------------------------------------------
@@ -771,13 +808,13 @@ def action_list():
     republished = {}
     for kind in ('p2p', 'ipam', 'locations'):
         target = os.path.join(MR_DIR, 'active-%s.json' % kind)
-        if os.path.exists(target):
-            continue
         wrapper, version = load_version(kind, '')
         if not wrapper:
             continue
-        wrapper['version'] = version
-        okp, perr = publish_active(kind, wrapper)
+        copy = load_json(target)
+        if isinstance(copy, dict) and copy.get('_active_version') == version:
+            continue
+        okp, perr = refresh_active_copy(kind, wrapper, version)
         republished[kind] = True if okp else (perr or 'publish failed')
     ok(versions={kind: list_versions(kind) for kind in _KIND_DIRS},
        keep=INVENTORY_KEEP, republished=republished)
@@ -790,10 +827,13 @@ def action_active_design():
     wrapper, version = load_version(kind, '')
     if not wrapper:
         fail('no active %s design' % kind)
-    wrapper['version'] = version
-    # Serve the design straight from the version store so consumers never
-    # depend on the published static copy; republish it while we are here.
-    published, perr = publish_active(kind, wrapper)
+    # Results and Matrix read the version store on each refresh. Avoid a
+    # write per reader when the static cabling copy is already current.
+    copy = load_json(os.path.join(MR_DIR, 'active-p2p.json')) if kind == 'p2p' else None
+    if isinstance(copy, dict) and copy.get('_active_version') == version:
+        published, perr = True, None
+    else:
+        published, perr = refresh_active_copy(kind, wrapper, version)
     payload = dict(wrapper.get('data') or {})
     payload['_active_version'] = version
     payload['_source_file'] = wrapper.get('filename', '')
@@ -812,9 +852,7 @@ def action_activate():
         fail("kind must be 'p2p', 'ipam' or 'locations'")
     # Serialize P2P and location activation so neither can race past the
     # other's conflict check between preview and publishing.
-    ensure_dir(INVENTORY_DIR)
-    with open(os.path.join(INVENTORY_DIR, '.activation.lock'), 'a') as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    with activation_lock():
         activate_version(kind, version, payload)
 
 
@@ -836,7 +874,6 @@ def activate_version(kind, version, payload):
             # Cabling activation keeps its existing behavior. Conflicted
             # rack metadata is reported and omitted by the location join.
             activation_conflicts = result['conflicts']
-    wrapper['version'] = version
     pointer = active_pointer_path(kind)
     prior = load_json(pointer)
     if prior is not None:
@@ -846,7 +883,17 @@ def activate_version(kind, version, payload):
         except OSError:
             pass
     atomic_write(pointer, json.dumps({'active': version, 'ts': int(time.time())}))
-    published, perr = publish_active(kind, wrapper)
+    try:
+        published, perr = refresh_active_copy(kind, wrapper, version, activating=True)
+    except OSError as exc:
+        # Static consumers (including Ask-AI and the export CGI) cannot
+        # resolve a split between the pointer and an undeletable old copy.
+        # Restore the old choice under both locks before replying.
+        if prior is None:
+            os.unlink(pointer)
+        else:
+            atomic_write(pointer, json.dumps(prior, ensure_ascii=False))
+        fail('P2P activation cancelled. %s Repair publication permissions and retry.' % exc)
     ok(kind=kind, version=version, published=published,
        publish_error=perr, summary=wrapper.get('summary', {}), conflicts=activation_conflicts,
        warnings=([c['message'] for c in activation_conflicts]))
@@ -863,17 +910,18 @@ def action_delete():
         fail("kind must be 'p2p', 'ipam' or 'locations'")
     if not version or not _VERSION_RE.match(str(version)):
         fail('invalid version id')
-    directory = kind_dir(kind)
-    active = (load_json(active_pointer_path(kind)) or {}).get('active', '')
-    if version == active:
-        fail('cannot delete the active version; activate another version first')
-    path = os.path.join(directory, version)
-    if not os.path.exists(path):
-        fail('version not found')
-    try:
-        os.unlink(path)
-    except OSError as exc:
-        fail('delete failed: %s' % exc)
+    with activation_lock():
+        directory = kind_dir(kind)
+        active = (load_json(active_pointer_path(kind)) or {}).get('active', '')
+        if version == active:
+            fail('cannot delete the active version; activate another version first')
+        path = os.path.join(directory, version)
+        if not os.path.exists(path):
+            fail('version not found')
+        try:
+            os.unlink(path)
+        except OSError as exc:
+            fail('delete failed: %s' % exc)
     ok(kind=kind, version=version, versions=list_versions(kind))
 
 

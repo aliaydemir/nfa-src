@@ -1123,7 +1123,7 @@ class LogAnalyzer:
                 
                 if (severityCell > 0) {
                     row.style.display = '';
-                    visibleCount++;
+                    if (!row.classList.contains('nfa-lifecycle-hidden') && !row.classList.contains('tf-hidden')) visibleCount++;
                 } else {
                     row.style.display = 'none';
                 }
@@ -1366,7 +1366,7 @@ class LogAnalyzer:
                     }
                 }
                 row.style.display = matched ? '' : 'none';
-                if (matched) matchCount++;
+                if (matched && !row.classList.contains('nfa-lifecycle-hidden') && !row.classList.contains('tf-hidden')) matchCount++;
             });
 
             filterText.textContent = `Showing ${matchCount} device(s) with log text matching "${rawText.trim()}"`;

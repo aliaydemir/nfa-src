@@ -2538,11 +2538,11 @@ class DuplicateAnalyzer:
                 "note": _export_note(note),
             })
             ip_html.append(
-                "<tr data-sev='%d' data-kind='%s' data-mac-count='%d' data-devices='%s'%s><td data-sort='%d'>%s</td><td>%s</td><td class='mono'>%s</td><td class='mono'>%s</td>"
+                "<tr data-sev='%d' data-kind='%s' data-mac-count='%d' data-devices='%s' data-vlan='%s'%s><td data-sort='%d'>%s</td><td>%s</td><td class='mono'>%s</td><td class='mono'>%s</td>"
                 "<td class='mono' data-sort='%d'>%d</td>"
                 "<td class='mono'>%s</td><td class='mono'>%s</td><td class='mono' data-sort='%d'>%s</td><td data-sort='%d'>%s</td><td data-sort='%d'>%s</td><td>%s</td></tr>" % (
                     sev_rank.get(r["severity"], 3), kind, mac_count,
-                    html.escape(" ".join(sorted(devs))), rowcls,
+                    html.escape(" ".join(sorted(devs))), html.escape(r["vlan"]), rowcls,
                     sev_rank.get(r["severity"], 3), self._sev_badge(r["severity"]), vlanvni,
                     html.escape(r["ip"]), macs,
                     mac_count, mac_count,
@@ -2661,11 +2661,11 @@ class DuplicateAnalyzer:
                 "note": export_note or None,
             })
             mac_html.append(
-                "<tr data-sev='%d' data-kind='%s' data-mobility-active='%s' data-devices='%s'%s><td data-sort='%d'>%s</td><td>%s</td><td class='mono'>%s</td><td class='mono'>%s</td>"
+                "<tr data-sev='%d' data-kind='%s' data-mobility-active='%s' data-devices='%s' data-vlan='%s'%s><td data-sort='%d'>%s</td><td>%s</td><td class='mono'>%s</td><td class='mono'>%s</td>"
                 "<td class='mono'>%s</td><td class='mono' data-sort='%d'>%s</td><td>%s</td></tr>" % (
                     sev_rank.get(r["severity"], 3), kind,
                     str(bool(r.get("sequence_active"))).lower(),
-                    html.escape(" ".join(sorted(devs))), rowcls,
+                    html.escape(" ".join(sorted(devs))), html.escape(r["vlan"]), rowcls,
                     sev_rank.get(r["severity"], 3), self._sev_badge(r["severity"]), vlanvni,
                     html.escape(r["mac"]), local, vteps,
                     r["seq"] or 0, self._seq_cell(r["seq"], r.get("delta"), r.get("sequence_active", False)), note_html))
@@ -2691,8 +2691,8 @@ class DuplicateAnalyzer:
                 "hosts": canonical(host),
                 "count": cnt,
             })
-            apipa_html.append("<tr data-devices='%s'><td data-sort='%d'>%s</td><td class='mono'>%s</td><td>vlan %s</td><td class='mono'>%d</td></tr>" % (
-                html.escape(host), rank, self._sev_badge(sev), html.escape(host), html.escape(vlan), cnt))
+            apipa_html.append("<tr data-devices='%s' data-vlan='%s'><td data-sort='%d'>%s</td><td class='mono'>%s</td><td>vlan %s</td><td class='mono'>%d</td></tr>" % (
+                html.escape(host), html.escape(vlan), rank, self._sev_badge(sev), html.escape(host), html.escape(vlan), cnt))
         if not apipa_html:
             apipa_html.append(_empty_row(4, "No APIPA (169.254/16) addresses"))
 

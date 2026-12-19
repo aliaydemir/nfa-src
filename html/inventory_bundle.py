@@ -54,22 +54,37 @@ def _version_in_use(directory):
     return version if isinstance(version, str) and _VERSION_RE.match(version) else ""
 
 
-def collect_active(inventory_dir):
-    """[(kind, bytes)] of the design in use of every kind that has one."""
+def collect_active(inventory_dir, *, warnings=None):
+    """Return active designs. Only an absent pointer means no design was chosen."""
     designs = []
     for kind in KINDS:
         directory = os.path.join(inventory_dir, kind)
-        version = _version_in_use(directory)
-        if not version:
-            continue
         try:
-            with open(os.path.join(directory, version), "rb") as handle:
+            try:
+                pointer = os.lstat(os.path.join(directory, "active.json"))
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(pointer.st_mode):
+                raise ValueError("invalid pointer")
+            version = _version_in_use(directory)
+            if not version:
+                raise ValueError("invalid pointer")
+            path = os.path.join(directory, version)
+            if not stat.S_ISREG(os.lstat(path).st_mode):
+                raise ValueError("invalid version")
+            with open(path, "rb") as handle:
                 content = handle.read(MAX_DESIGN_BYTES + 1)
+            if len(content) > MAX_DESIGN_BYTES:
+                raise ValueError("oversize version")
             wrapper = json.loads(content.decode("utf-8"))
-        except (OSError, ValueError):
-            continue
-        if (len(content) > MAX_DESIGN_BYTES or not isinstance(wrapper, dict)
-                or not isinstance(wrapper.get("data"), dict)):
+            if (not isinstance(wrapper, dict) or wrapper.get("kind") != kind
+                    or not isinstance(wrapper.get("data"), dict)):
+                raise ValueError("invalid design")
+        except (OSError, ValueError) as exc:
+            message = "%s was left out of the bundle. Check the active design in Inventory." % LABELS[kind]
+            if warnings is None:
+                raise ValueError(message) from exc
+            warnings.append(message)
             continue
         designs.append((kind, content))
     return designs
@@ -216,16 +231,16 @@ def restore(raw, inventory_dir, validate_locations, now=None, resolve_locations=
                 directory = os.path.join(inventory_dir, kind)
                 _directory(inventory_dir)
                 _directory(directory)
-                # The design this host already holds stays the one version it is.
-                version = _held_version(directory, design, stored, {sha, recorded} - {""})
-                if not version:
-                    version = "%d-%s.json" % (now, sha)
-                    design.update(ts=now, sha=sha)
-                    _write(os.path.join(directory, version), json.dumps(design, ensure_ascii=False))
-                conflicts = []
-                # The lock the Inventory page takes to change the design in use.
+                # Keep the chosen version safe from deletion and pruning until
+                # the pointer has been installed.
                 with open(os.path.join(inventory_dir, ".activation.lock"), "a") as lock:
                     fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                    version = _held_version(directory, design, stored, {sha, recorded} - {""})
+                    if not version:
+                        version = "%d-%s.json" % (now, sha)
+                        design.update(ts=now, sha=sha)
+                        _write(os.path.join(directory, version), json.dumps(design, ensure_ascii=False))
+                    conflicts = []
                     in_use = _version_in_use(directory)
                     if not in_use:
                         if kind == "locations":

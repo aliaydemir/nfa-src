@@ -183,6 +183,20 @@ class PfcEcnDashboardContractTests(unittest.TestCase):
         self.assertEqual(card_metric(report, "rx-card"), "&mdash;")
         self.assertEqual(card_metric(report, "tx-card"), "&mdash;")
 
+    def test_independent_pause_counter_coverage(self):
+        for rx, tx in [(1, None), (None, 1)]:
+            with self.subTest(rx=rx, tx=tx):
+                prev = {"timestamp": 5, "counters": dict.fromkeys(analyzer.COUNTER_PATHS, 0)}
+                records = [
+                    analyzer.build_port_record("ew-p1-leaf", f"swp{i}", {
+                        "ecn_marked_frames": 3, "rx_pause_frames": r, "tx_pause_frames": t,
+                    }, prev, 65)
+                    for i, (r, t) in enumerate([(int(bool(rx)), int(bool(tx))), (rx, tx)], 1)
+                ]
+                report = analyzer.render_report(records)
+                self.assertEqual(card_metric(report, "rx-card"), "2/2" if rx else "0/1")
+                self.assertEqual(card_metric(report, "tx-card"), "2/2" if tx else "0/1")
+
     def test_measured_families_render_active_over_ready_counts(self):
         current = dict(BASE_COUNTERS)
         current.update({

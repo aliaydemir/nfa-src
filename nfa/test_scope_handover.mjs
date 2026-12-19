@@ -56,9 +56,11 @@ function harness({search = link, admin = true} = {}) {
         'loadGeneratedConfigs', 'loadDeviceList', 'loadKnownRoles', 'checkDHCPStatus', 'showToast']) {
         ctx[fn] = () => {};
     }
+    let handedOver = ['leaf-3'];
     ctx.apiCall = async (action, payload) => {
         requests.push({action, payload});
-        return {success: true, devices, revision: 'rev', handed_over_switches: payload?.handed_over_switches || ['leaf-3']};
+        if (action === 'save-tracking') handedOver = payload.handed_over_switches;
+        return {success: true, devices, revision: 'rev', handed_over_switches: handedOver};
     };
     const names = () => Array.from(ctx.filteredTrackingDevices(), d => d.hostname);
     return {ctx, el, requests, events, names, open: ctx.window.openHandoverScope,
@@ -123,13 +125,14 @@ test('frame navigation preserves edits and existing selections, including while 
     h.el('ztpEditor').value = 'local changes';
     vm.runInContext('bindingsModified = true;', h.ctx);
     assert.ok(h.open({fabric: 'EW', plane: 'EW-P9'}));
+    await settle();
     assert.deepEqual(h.names(), []);
     assert.equal(h.el('btnTrackingSelectFiltered').disabled, true);
     assert.match(h.el('trackingListInfo').textContent, /1 selected outside/);
     assert.equal(h.el('trackingPasteHostnames').value, 'leaf-1');
     assert.equal(h.el('ztpEditor').value, 'local changes');
     assert.equal(vm.runInContext('bindingsModified', h.ctx), true);
-    assert.equal(h.requests.length, 1);
+    assert.deepEqual(h.requests.map(r => r.action), ['get-tracking','get-tracking']);
 });
 
 test('fabric, plane, status, role and search compose for Select All Filtered and explicit confirmation', async () => {
@@ -142,16 +145,18 @@ test('fabric, plane, status, role and search compose for Select All Filtered and
     h.el('trackingSearch').value = '192.0.2.2';
     h.ctx.selectAllTrackingFiltered(true);
     h.open({fabric: 'NS'});
+    await settle();
     h.ctx.previewTrackingMove('handed_over');
     assert.match(h.el('trackingPreviewSummary').innerHTML, /1 outside/);
     assert.equal(h.el('trackingPreviewList').textContent, 'leaf-2');
-    assert.equal(h.requests.length, 1);
+    assert.deepEqual(h.requests.map(r => r.action), ['get-tracking','get-tracking']);
     await h.ctx.saveTrackingMove();
-    assert.equal(h.requests[1].action, 'save-tracking');
-    assert.deepEqual(Array.from(h.requests[1].payload.handed_over_switches), ['leaf-2', 'leaf-3']);
+    assert.equal(h.requests[2].action, 'save-tracking');
+    assert.deepEqual(Array.from(h.requests[2].payload.handed_over_switches), ['leaf-2', 'leaf-3']);
     assert.deepEqual(h.events, ['nfa-handover-changed']);
     assert.deepEqual(h.names(), ['other']);
     h.open({fabric: 'EW', plane: 'EW-P2', state: 'handed_over'});
+    await settle();
     assert.deepEqual(h.names(), ['leaf-2', 'leaf-3']);
     h.el('trackingFabricFilter').value = 'NS';
     h.ctx.changeTrackingFabric();
@@ -160,4 +165,77 @@ test('fabric, plane, status, role and search compose for Select All Filtered and
     assert.deepEqual(h.names(), []);
     h.ctx.setTrackingStateFilter('all');
     assert.deepEqual(h.names(), ['other']);
+});
+
+test('Manage Handover refreshes an existing table after another admin moves a switch', async () => {
+    const h = harness();
+    await h.init();
+    assert.deepEqual(h.names(), ['leaf-2', 'spine-2']);
+    h.ctx.apiCall = async () => ({success:true, devices, revision:'rev2', handed_over_switches:['leaf-2', 'leaf-3']});
+    h.open({fabric:'EW', plane:'EW-P2', state:'commissioning'});
+    await settle();
+    assert.deepEqual(h.names(), ['spine-2']);
+    assert.equal(vm.runInContext('trackingRevision', h.ctx), 'rev2');
+});
+
+test('failed Handover refresh leaves old rows and selections unavailable until a valid response', async () => {
+    const h = harness();
+    await h.init();
+    h.ctx.selectAllTrackingFiltered(true);
+    const original = h.ctx.apiCall;
+    for (const failed of [{success:false, error:'Temporary failure'}, null,
+                           {success:true, devices}, {success:true, revision:'stale'}]) {
+        h.ctx.apiCall = async () => failed;
+        await h.ctx.loadTracking(true);
+        h.ctx.selectAllTrackingFiltered(true);
+        h.ctx.toggleTrackingSelection('leaf-2', true);
+        h.ctx.previewTrackingMove('handed_over');
+        assert.match(h.el('handoverBody').innerHTML, /Error/);
+        assert.deepEqual(h.names(), []);
+        for (const key of ['btnTrackingSelectFiltered','handoverSelectAll','btnTrackingPaste',
+                           'btnMoveToHandedOver','btnMoveToCommissioning']) {
+            assert.equal(h.el(key).disabled, true, key);
+        }
+        assert.equal(h.el('btnTrackingRefresh').disabled, false);
+        assert.equal(h.el('trackingStatTotal').textContent, '—');
+        assert.equal(vm.runInContext('trackingSelected.size', h.ctx), 0);
+    }
+    h.ctx.apiCall = original;
+    await h.ctx.loadTracking(true);
+    assert.equal(h.el('btnTrackingSelectFiltered').disabled, false);
+    assert.deepEqual(h.names(), ['leaf-2', 'spine-2']);
+});
+
+test('opening another scope invalidates the old preview and requires explicit confirmation', async () => {
+    const h = harness();
+    await h.init();
+    h.ctx.toggleTrackingSelection('leaf-2', true);
+    h.ctx.previewTrackingMove('handed_over');
+    assert.equal(h.el('trackingPreviewModal').style.display, 'flex');
+    h.open({fabric:'NS'});
+    await settle();
+    assert.deepEqual(h.names(), ['other']);
+    assert.equal(h.el('trackingPreviewModal').style.display, 'none');
+    assert.equal(h.el('btnConfirmTrackingMove').disabled, true);
+    assert.equal(h.el('trackingPreviewList').textContent, '');
+    await h.ctx.saveTrackingMove();
+    assert.deepEqual(h.requests.map(r => r.action), ['get-tracking','get-tracking']);
+    h.ctx.previewTrackingMove('handed_over');
+    assert.equal(h.el('btnConfirmTrackingMove').disabled, false);
+    assert.equal(h.el('trackingPreviewList').textContent, 'leaf-2');
+    assert.match(h.el('trackingPreviewSummary').innerHTML, /1 outside/);
+});
+
+test('a new shell preview wins over a slow in-flight Handover read', async () => {
+    const h = harness();
+    let release;
+    h.ctx.apiCall = async () => new Promise(resolve => { release = resolve; });
+    await h.init();
+    h.ctx.apiCall = async () => ({success:true, devices, revision:'new', handed_over_switches:['leaf-2','leaf-3']});
+    h.open({fabric:'EW', plane:'EW-P2', state:'commissioning'}, {refresh:true});
+    await settle();
+    release({success:true, devices, revision:'old', handed_over_switches:['leaf-3']});
+    await settle();
+    assert.deepEqual(h.names(), ['spine-2']);
+    assert.equal(vm.runInContext('trackingRevision', h.ctx), 'new');
 });

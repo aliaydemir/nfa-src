@@ -1000,6 +1000,12 @@ def summarize_records(
             (row["deltas"].get("ecn_marked_frames") or 0) > 0
             for row in analyzed_records
         ),
+        "pfc_rx_ready_ports": sum(
+            row["deltas"].get("rx_pause_frames") is not None for row in analyzed_records
+        ),
+        "pfc_tx_ready_ports": sum(
+            row["deltas"].get("tx_pause_frames") is not None for row in analyzed_records
+        ),
         "pfc_rx_active_ports": sum(
             (row["deltas"].get("rx_pause_frames") or 0) > 0
             for row in analyzed_records
@@ -1063,8 +1069,10 @@ def render_report(
     # zero ready ports was never measured, and "0" would be a healthy-looking
     # lie, so it gets the same unavailable em-dash the row cells use.
     ecn_card_metric = f"{ecn_active:,}/{ecn_ready:,}" if ecn_ready else "&mdash;"
-    rx_card_metric = f"{rx_active:,}/{pfc_ready:,}" if pfc_ready else "&mdash;"
-    tx_card_metric = f"{tx_active:,}/{pfc_ready:,}" if pfc_ready else "&mdash;"
+    rx_ready = metrics["pfc_rx_ready_ports"]
+    tx_ready = metrics["pfc_tx_ready_ports"]
+    rx_card_metric = f"{rx_active:,}/{rx_ready:,}" if rx_ready else "&mdash;"
+    tx_card_metric = f"{tx_active:,}/{tx_ready:,}" if tx_ready else "&mdash;"
     device_coverage = (
         f"{current_hosts}/{expected_hosts}"
         if expected_hosts is not None and current_hosts is not None
@@ -2243,6 +2251,8 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
             "ready_ports": metrics["ready_ports"],
             "ecn_ready_ports": metrics["ecn_ready_ports"],
             "pfc_ready_ports": metrics["pfc_ready_ports"],
+            "pfc_rx_ready_ports": metrics["pfc_rx_ready_ports"],
+            "pfc_tx_ready_ports": metrics["pfc_tx_ready_ports"],
             "ecn_active_ports": metrics["ecn_active_ports"],
             "pfc_rx_active_ports": metrics["pfc_rx_active_ports"],
             "pfc_tx_active_ports": metrics["pfc_tx_active_ports"],

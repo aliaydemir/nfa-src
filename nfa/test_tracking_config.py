@@ -157,6 +157,25 @@ class TrackingConfigTest(unittest.TestCase):
         with self.assertRaisesRegex(TrackingValidationError, "duplicate hostname"):
             self.save(revision, ["LEAF-01", "LEAF-01"])
 
+    def test_tracking_backup_and_runtime_reject_duplicate_dns_identities(self):
+        content = b"switches:\n  leaf-01: {state: handed_over}\n  LEAF-01.: {state: commissioning}\n"
+        self.tracking.write_bytes(content)
+        with self.assertRaisesRegex(TrackingValidationError, "duplicate hostname"):
+            self.payload()
+        with self.assertRaisesRegex(backup_import.BackupImportError, "duplicate hostname"):
+            backup_import.validate_config_for_bundle("tracking.yaml", content, nfa_dir=str(self.root))
+        with self.assertRaisesRegex(backup_import.BackupImportError, "duplicate hostname"):
+            self.parse_bundle_files({"tracking.yaml": content})
+
+    def test_tracking_save_enforces_backup_byte_limit_before_replacing_the_file(self):
+        self.assertEqual(tracking_config.MAX_TRACKING_BYTES, backup_import.MAX_TRACKING_BYTES)
+        self.save(self.payload()["revision"], ["LEAF-01"])
+        original = self.tracking.read_bytes()
+        with mock.patch.object(tracking_config, "MAX_TRACKING_BYTES", len(original)):
+            with self.assertRaisesRegex(TrackingValidationError, "backup limit"):
+                self.save(self.payload()["revision"], ["LEAF-01", "LEAF-02"], note="é" * 500)
+        self.assertEqual(self.tracking.read_bytes(), original)
+
     def test_handover_survives_case_and_final_dot_changes_without_duplicate_history(self):
         self.save(self.payload()['revision'], ['LEAF-01'], note='kept')
         for spelling in ('leaf-01.', 'leaf-01', 'LEAF-01'):

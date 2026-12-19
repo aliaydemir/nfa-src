@@ -1994,7 +1994,8 @@ The Setup and Results topology editors support `topology.dot` files up to
 10 MiB of UTF-8 content. The packaged Nginx configuration allows for JSON
 escaping overhead. Oversized requests show an explicit error and keep the
 editor contents. Validation checks wiring and DOT syntax without computing a
-graph layout. Other managed configuration files retain their 2 MiB limit.
+graph layout. Handover history in `tracking.yaml` also supports 10 MiB.
+Other managed configuration files retain their 2 MiB limit.
 
 ### SSH key distribution (step 2)
 
@@ -2073,9 +2074,11 @@ complete runtime or bare-metal backup.
 - LLDPq Setup bundles can be imported on an NFA host. Restore reads `prefs/lldpq.conf` and maps the LLDPq dashboard name and monitor schedule to their NFA settings.
 - **Transactional restore:** every included file is validated and staged before activation. Restore is all-or-rollback; native systemd recovery and Docker startup recovery consume retained rollback authority after an interruption.
 - **Optical margin:** a restored `notifications.yaml` is held to the same range as the Setup form: `thresholds.network.optical_power_margin` must be between 0 and 30 (dB), otherwise the restore is refused.
-- **Size limits:** `topology.dot` supports 10 MiB; other individual configuration
-  files support 2 MiB. The compressed bundle and its total expanded contents
-  each support up to 32 MiB.
+- **Backup size limits** apply during export and restore. `topology.dot` and
+  `tracking.yaml` each support 10 MiB. Other configuration files support
+  2 MiB each. The expanded configuration, preferences and SSH keys together
+  can use up to 32 MiB. Each active Inventory design can use up to 64 MiB.
+  The complete compressed bundle, including designs, must fit in 32 MiB.
 - After a successful restore, run step 8 (**Run NFA**) to refresh derived data with the restored configuration.
 
 ### Maintenance (step 10)

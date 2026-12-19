@@ -170,7 +170,7 @@ def parse_transceiver_fw(filepath):
             for part in parts[1:]:
                 part = part.strip()
                 fw_match = re.search(r'FW Version\s*:\s*(.+)', part)
-                if fw_match:
+                if fw_match and fw_match.group(1).strip().lower() not in ('n/a', 'unknown', '-'):
                     fw_versions[iface] = fw_match.group(1).strip()
                     continue
 
@@ -185,6 +185,24 @@ def parse_transceiver_fw(filepath):
         status = 'ok'
 
     return fw_versions, cable_byte130, status, detail
+
+
+def _firmware_time(stamp):
+    """Display a collection stamp in the existing status-detail CSV column."""
+    try:
+        return datetime.fromtimestamp(stamp, timezone.utc).isoformat() if stamp else 'unknown'
+    except (ValueError, OSError, TypeError, OverflowError):
+        return 'unknown'
+
+
+def _module_readings(readings, vendor_info):
+    """Index breakout readings by physical module, without crossing serials."""
+    by_module = {}
+    for iface, reading in readings.items():
+        match = re.fullmatch(r'(swp\d+)s\d+', iface)
+        if match and iface in vendor_info:
+            by_module.setdefault((match.group(1), vendor_info[iface]['serial']), reading)
+    return by_module
 
 
 def process_transceiver_data(optical_dir='monitor-results/optical-data',
@@ -244,38 +262,36 @@ def process_transceiver_data(optical_dir='monitor-results/optical-data',
         host_outcome = collection_outcomes.get(hostname)
         if not isinstance(host_outcome, dict):
             host_outcome = None
+        fw_by_module = _module_readings(fw_info, vendor_info)
+        byte_by_module = _module_readings(cable_byte130_info, vendor_info)
 
         for iface, info in vendor_info.items():
-            port_num_match = re.match(r'swp(\d+)', iface)
-            port_num = port_num_match.group(1) if port_num_match else iface.replace('swp', '')
-            fw = fw_info.get(iface, '')
-            if not fw:
-                for fw_iface, fw_val in fw_info.items():
-                    fw_port = re.match(r'swp(\d+)', fw_iface)
-                    if fw_port and fw_port.group(1) == port_num:
-                        fw = fw_val
-                        break
+            match = re.fullmatch(r'(swp\d+)(?:s\d+)?', iface)
+            cage = match.group(1) if match else iface
+            identity = (cage, info['serial'])
+            fw = fw_info.get(iface) or fw_info.get(cage) or fw_by_module.get(identity, '')
+            cable_byte130 = (cable_byte130_info.get(iface) or cable_byte130_info.get(cage)
+                             or byte_by_module.get(identity, ''))
 
-            cable_byte130 = cable_byte130_info.get(iface, '')
-            if not cable_byte130:
-                for byte_iface, byte_val in cable_byte130_info.items():
-                    byte_port = re.match(r'swp(\d+)', byte_iface)
-                    if byte_port and byte_port.group(1) == port_num:
-                        cable_byte130 = byte_val
-                        break
-
-            module_status = 'ok'
-            module_detail = ''
-            if not fw:
-                if fw_status in ('skipped_model', 'skipped_unknown', 'no_data', 'failed', 'unreachable'):
-                    module_status = fw_status
-                    module_detail = fw_detail
+            module_status, module_detail = fw_status, fw_detail
+            if host_outcome and host_outcome.get('status') == 'failed':
+                # A failed attempt leaves the last good raw file in place.
+                # Preserve its version as evidence, never as a fresh reading.
+                module_status = 'failed'
+                module_detail = 'Scan failed at ' + _firmware_time(host_outcome.get('attempted_at'))
+                if fw:
+                    module_detail += '; cached firmware from ' + _firmware_time(
+                        host_outcome.get('last_success_at'))
+            elif not fw and module_status == 'ok':
+                # A successful host scan can return a different cage's
+                # version, or only a cable byte for this one.
+                module_status = 'no_data'
+                module_detail = 'No firmware version returned for this module'
 
             # ethtool -m answers every breakout sibling of a cage with the
             # same module, so the row names the module it belongs to: device
             # and cage (swp<N>), plus the serial when one is printed.  Two
             # serials in one cage are two modules.
-            cage = f'swp{port_num}' if port_num_match else iface
             module_key = '/'.join(
                 part for part in (hostname, cage, info['serial']) if part)
 
@@ -297,7 +313,8 @@ def process_transceiver_data(optical_dir='monitor-results/optical-data',
             if host_outcome is not None:
                 # Additive stamps so consumers can flag stale FW rows.
                 module['fw_collection_status'] = host_outcome.get('status')
-                module['fw_collected_at'] = host_outcome.get('last_success_at')
+                module['fw_attempted_at'] = host_outcome.get('attempted_at')
+                module['fw_collected_at'] = host_outcome.get('last_success_at') if fw else None
             all_modules.append(module)
 
     # Build summary
@@ -321,7 +338,7 @@ def process_transceiver_data(optical_dir='monitor-results/optical-data',
 
     for m in physical_modules.values():
         pn = m['part_number']
-        if pn and m['fw_version']:
+        if pn and m['fw_version'] and m['fw_status'] == 'ok':
             fw = m['fw_version']
             if pn not in fw_by_model:
                 fw_by_model[pn] = {}

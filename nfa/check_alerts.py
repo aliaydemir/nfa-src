@@ -1223,6 +1223,7 @@ class NFAAlerts:
             # A port that kept flapping through the day is a warning
             # whatever its last hour was, as on the Flap page.
             day_warnings = self.get_device_flap_day_warnings(device) or {}
+            affected_ports = []
             for interface, flap_count in sorted(flap_counts.items()):
                 if flap_critical > 0 and flap_count >= flap_critical:
                     critical_flap_interfaces.append(f"{interface}: {flap_count:g}")
@@ -1231,6 +1232,9 @@ class NFAAlerts:
                 elif interface in day_warnings:
                     high_flap_interfaces.append(
                         f"{interface}: {day_warnings[interface]} in 24 hours")
+                else:
+                    continue
+                affected_ports.append(interface)
             
             if critical_flap_interfaces:
                 current_state = "CRITICAL"
@@ -1240,11 +1244,12 @@ class NFAAlerts:
                 current_state = "OK"
             
             send_recovery = self.config.get('frequency', {}).get('send_recovery', True)
-            if current_state == "OK" and not self._flap_device_coverage_current(device):
-                # A fresh history file can contain only retained events from
-                # unreadable ports. Their expiry cannot prove recovery.
+            if not self._accept_flap_observation(device, current_state, affected_ports):
+                # Retained events age out even when the port has not been
+                # measured. This cannot prove a downgrade or recovery.
                 pass
-            elif current_state == "OK" and not send_recovery:
+            elif current_state == "OK" and (
+                    not send_recovery or self._flap_incident_retired(device, flap_counts)):
                 self.record_state_without_delivery(device, "link_flaps", current_state)
             elif self.should_send_alert(device, "link_flaps", current_state):
                 if current_state == "CRITICAL":
@@ -1292,6 +1297,9 @@ class NFAAlerts:
         normalized = str(status or "unknown").lower()
         if normalized == "not_applicable":
             return True
+        if alert_type == "optical_health" and normalized == "retired":
+            # The last optic was replaced. No healthy reading was observed.
+            return self.record_state_without_delivery(device, alert_type, "OK")
         ports = ports or {}
         # The persistent conditions; the gap takes "also " or "still " when
         # the condition is reported next to a degradation.
@@ -1375,13 +1383,26 @@ class NFAAlerts:
         impaired = set(ports) - healthy - degraded
         # A degraded port stays on record until it is seen healthy again.
         unresolved = (was_degraded or set()) - healthy - degraded
+        pending = set()
+        if alert_type == "optical_health":
+            # An unreadable measurement can change the device grade to
+            # WARNING_UNKNOWN or DOWN. Keep the affected identity across
+            # that transition, including for pre-upgrade bare states.
+            pending = getattr(self, "_optical_pending", {}).get(device, set())
+            unresolved.update(pending - degraded)
         if recovery and alert_type == "optical_health" and unresolved:
-            if unresolved & getattr(self, "_optical_pending", {}).get(device, set()):
+            if pending:
+                if not was_degraded:
+                    # A pre-upgrade bare WARNING_UNKNOWN lost this identity.
+                    # Restore it so a subsequent retirement is silent too.
+                    return self.record_state_without_delivery(
+                        device, alert_type, previous_name + ":" + json.dumps(
+                            [sorted(pending), []], separators=(",", ":")))
                 return True
             # A confirmed retirement ends an incident silently. Only a
             # measurement from the affected port may announce recovery.
             return self.record_state_without_delivery(device, alert_type, state)
-        if ports and name.partition("+")[0] in ("WARNINGS", "CRITICAL"):
+        if pending or (ports and name.partition("+")[0] in ("WARNINGS", "CRITICAL")):
             state = name + ":" + json.dumps(
                 [sorted(degraded | unresolved), sorted(impaired)],
                 separators=(",", ":"),
@@ -1460,6 +1481,48 @@ class NFAAlerts:
             ))
         return all(result is not False for result in results)
 
+    def _flap_incident_ports(self, device):
+        marker = self._alert_marker_file(device, "link_flaps", "ports")
+        try:
+            affected = json.loads(marker.read_text())
+            if not isinstance(affected, list) or not all(isinstance(i, str) for i in affected):
+                raise ValueError("invalid flap incident port list")
+            return set(affected)
+        except FileNotFoundError:
+            return set()
+        except (OSError, ValueError, TypeError) as exc:
+            print(f"    ⚠️ Could not verify flap incident ports: {exc}")
+            self.had_error = True
+            return None
+
+    def _accept_flap_observation(self, device, state, affected):
+        """Partial observations may extend an incident, never reduce it."""
+        if state == "OK":
+            return self._flap_device_coverage_current(device)
+        if not self._slack_enabled():
+            return True
+        unavailable = getattr(self, "_flap_unavailable_devices", None)
+        if unavailable is None or device in unavailable:
+            previous = self._state_severity_rank(self.get_alert_state(device, "link_flaps"))
+            if previous > self._state_severity_rank(state):
+                return False
+            if previous:
+                ports = self._flap_incident_ports(device)
+                if ports is None:
+                    return True  # still allow delivery of a new critical fault
+                affected = sorted(ports.union(affected))
+        self._atomic_write_state(
+            self._alert_marker_file(device, "link_flaps", "ports"), json.dumps(affected))
+        return True
+
+    def _flap_incident_retired(self, device, current):
+        """Only report recovery for previously flapping ports still measured."""
+        if not self._slack_enabled() or not self._state_severity_rank(
+                self.get_alert_state(device, "link_flaps")):
+            return False
+        affected = self._flap_incident_ports(device)
+        return affected is None or bool(affected - current.keys())
+
     def _load_flap_history(self):
         """Parse flap_history.json once per run and index its ports by device.
 
@@ -1521,6 +1584,15 @@ class NFAAlerts:
                         and 0 < current <= expected):
                     unavailable = set(unavailable)
                     if len(unavailable) == expected - current:
+                        # Do not clear a port incident when its last event
+                        # ages out while a short inventory awaits confirmation.
+                        unavailable.update(
+                            port.partition(":")[0]
+                            for port in payload.get("absent_since", {})
+                        )
+                        # A repeated snapshot can lose in-window events
+                        # solely through the passage of time.
+                        unavailable.update(coverage.get("replayed_devices", ()))
                         self._flap_unavailable_devices = unavailable
             except (TypeError, ValueError, KeyError, OverflowError):
                 pass
@@ -3908,6 +3980,10 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             }
             health_values = list(port_health.values())
             if not health_values:
+                if (optical_data.get("optics_retired") is True
+                        and not current_stats and not optical_data.get("history")
+                        and not optical_data.get("pending_metrics")):
+                    return "retired"
                 return "not_applicable"
             # Remembered for the alert step, which has to tell a degradation
             # that cleared from a degrading port that went down, unreadable

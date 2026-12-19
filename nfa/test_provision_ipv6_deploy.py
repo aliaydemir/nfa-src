@@ -1072,6 +1072,34 @@ function find_config_url(){""" + lookup + '\n}\nfind_config_url leaf-v4 startup.
         self.assertEqual(job['devices'][0]['status'], 'waiting_reboot')
         self.assertFalse(job['devices'][0].get('launch_uncertain'))
 
+    def test_scan_approval_matches_the_reviewed_settings_and_effective_range(self):
+        settings = self.root / 'nfa.conf'
+        launch = mock.Mock()
+        self.api.update(NFA_CONF_FILE=str(settings), launch_discovery_worker=launch)
+        settings.write_text('DISCOVERY_RANGE=192.0.2.11\nAUTO_BASE_CONFIG=false\n')
+        def view():
+            values, revision = self.api['read_nfa_conf_values'](with_revision=True)
+            return dict(apply_post_provision=True, settings_revision=revision,
+                        discovery_range=values.get('DISCOVERY_RANGE') or '192.0.2.11')
+        old = view()
+        settings.write_text('DISCOVERY_RANGE=192.0.2.77\nAUTO_BASE_CONFIG=true\n')
+        for approval in (old, {}, dict(old, discovery_range='192.0.2.77'),
+                         dict(view(), discovery_range='192.0.2.11')):
+            reply = self.action('action_discovery_start', approval)
+            self.assertEqual(reply['error_code'], 'revision_conflict')
+        settings.write_text('AUTO_BASE_CONFIG=true\n')
+        self.api.update(DISCOVERY_RANGE='', default_discovery_range=lambda: '192.0.2.77')
+        self.assertEqual(self.action('action_discovery_start', view())['error_code'], 'revision_conflict')
+        launch.assert_not_called()
+        current = dict(view(), discovery_range='192.0.2.77')
+        self.assertFalse(self.action('action_discovery_start', current)['reused'])
+        self.assertTrue(self.action('action_discovery_start', current)['reused'])
+        self.assertEqual(self.action('action_discovery_start', old)['error_code'], 'revision_conflict')
+        settings.write_text('AUTO_BASE_CONFIG=false\n')
+        new = dict(view(), discovery_range='192.0.2.77')
+        self.assertEqual(self.action('action_discovery_start', new)['error_code'], 'discovery_busy')
+        launch.assert_called_once()
+
     def test_manual_scan_recovery_and_policy_change_do_not_grant_writes(self):
         settings = self.root / 'nfa.conf'
         self.api.update(NFA_CONF_FILE=str(settings), launch_discovery_worker=mock.Mock())

@@ -142,6 +142,8 @@ def parse_optical_diagnostics_file(filepath):
 
 
 def describe_optical_collection_failure(reason, interface=None):
+    if reason == 'OPTICAL_PENDING_PORT':
+        return f'{interface} has an unresolved optical fault and no confirmed optical reading'
     if reason == 'OPTICAL_LINK_INVENTORY':
         return 'Physical interface inventory was unavailable'
     if reason == 'OPTICAL_BUDGET':
@@ -290,6 +292,8 @@ def _classify_optical_file(filepath, hostname):
     breakout_lanes, parsed_blocks = _plan_breakout_cages(
         analyzer, port_data, failed_interfaces, hostname
     )
+    copper_ports = set()
+    empty_cage_seen = False
 
     for interface, optical_data in port_data.items():
         port_name = f"{hostname}:{interface}"
@@ -327,6 +331,8 @@ def _classify_optical_file(filepath, hostname):
                     re.search(r'^\s*Interface\s+state\s*:\s*down\b',
                               optical_data,
                               re.IGNORECASE | re.MULTILINE)):
+                if re.fullmatch(r'swp\d+(?:s\d+)?', interface):
+                    empty_cage_seen = True
                 if _has_optical_history(analyzer, port_name):
                     state_op(port_name, 'unplugged', optical_data[:500])
             elif _has_optical_history(analyzer, port_name):
@@ -356,6 +362,7 @@ def _classify_optical_file(filepath, hostname):
         if parsed is None:
             parsed = analyzer.parse_optical_data(optical_data)
         if parsed is None:
+            copper_ports.add(port_name)
             continue
 
         # Check for unplugged ports - add as "unplugged" status for troubleshooting
@@ -441,14 +448,29 @@ def _classify_optical_file(filepath, hostname):
     # ports still appear in the file.  An incomplete collection (budget,
     # timeout, inventory failure) must not prune anything.
     missing_faults = set()
-    if not file_failures and analyzer.optical_history:
+    confirmed_removal = False
+    # A different, empty cage is still a positive inventory observation.
+    # A header alone, unknown diagnostics or an unreadable module is not.
+    has_evidence = copper_ports or empty_cage_seen or any(
+        row.get("health_status") not in (None, "unknown")
+        for row in analyzer.current_optical_stats.values()
+    )
+    if (not file_failures and analyzer.optical_history
+            and (not analyzer.pending_metrics or has_evidence)):
         live = {f"{hostname}:{iface}" for iface in port_data
                 if not _is_subinterface(iface)}
+        # A DAC replacing an optic retains the interface name. Only the
+        # parser's positive copper identification retires the old module;
+        # an empty block or unreadable DOM keeps the port under observation.
+        live.difference_update(copper_ports)
         # Hold a missing faulty port through one independent complete poll.
         # A retry of the same raw file cannot confirm a retirement.
         missing_faults = analyzer.pending_metrics.keys() - live
-        if shard and source_mtime is not None and source_mtime != shard.get("source_mtime"):
-            missing_faults.difference_update(shard.get("missing_faults", []))
+        if (shard and source_mtime is not None and shard.get("source_mtime") is not None
+                and source_mtime != shard["source_mtime"]):
+            previous = shard.get("missing_faults", [])
+            confirmed_removal = not missing_faults.isdisjoint(previous)
+            missing_faults.difference_update(previous)
         live.update(missing_faults)
         analyzer.optical_history = {
             port: entries
@@ -472,8 +494,21 @@ def _classify_optical_file(filepath, hostname):
             analyzer.optical_history or analyzer.current_optical_stats
             or shard is not None):
         shard_error = analyzer.write_history_shard(
-            hostname, source_mtime=source_mtime, missing_faults=missing_faults
+            hostname, source_mtime=source_mtime, missing_faults=missing_faults,
+            optics_retired=bool((copper_ports or confirmed_removal) and not file_failures
+                                and not analyzer.optical_history
+                                and not analyzer.current_optical_stats),
         )
+
+    # Keep the last fault visible as unverified in the report and summary.
+    # Never persist these presentation rows as new readings: the alert
+    # checker needs the distinction between an absent and an unreadable port.
+    # An empty block or a failed poll also leaves a fault unverified, but
+    # cannot count towards the two complete polls required for retirement.
+    unverified = ((analyzer.pending_metrics.keys() & analyzer.optical_history.keys())
+                  - analyzer.current_optical_stats.keys())
+    for port_name in sorted(unverified):
+        file_failures.append(("OPTICAL_PENDING_PORT", port_name.partition(":")[2]))
 
     return ops, file_failures, shard_error
 
@@ -677,6 +712,10 @@ def process_optical_data_files(data_dir="monitor-results/optical-data"):
                 describe_optical_collection_failure(reason, interface)
                 for reason, interface in file_failures
             ]
+            for reason, interface in file_failures:
+                if reason == "OPTICAL_PENDING_PORT":
+                    record_optical_state(
+                        optical_analyzer, f"{hostname}:{interface}", hostname, "unknown")
         if shard_error:
             shard_errors.append(shard_error)
         total_processed += 1

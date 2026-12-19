@@ -132,7 +132,11 @@ write_transceiver_marker() {
     local target="$TRANSCEIVER_DIR/${hostname}_transceiver.txt"
     local tmp_target="$TRANSCEIVER_DIR/.${hostname}_transceiver.txt.tmp"
     # Stage next to the target, then rename so a torn file is never published.
-    printf '# %s\n' "$reason" > "$tmp_target" && mv -f "$tmp_target" "$target" || rm -f "$tmp_target"
+    printf '# %s\n' "$reason" > "$tmp_target" && mv -f "$tmp_target" "$target" || {
+        rm -f "$tmp_target"
+        write_status "$hostname" "failed" "marker_write"
+        return 1
+    }
 }
 
 is_unknown_model() {
@@ -307,13 +311,13 @@ REMOTE_SCRIPT
     case "$first_line" in
         __NFA_SKIPPED_MODEL__\|*)
             detail=${first_line#__NFA_SKIPPED_MODEL__|}
-            write_transceiver_marker "$hostname" "skipped model ${detail:-unknown}"
+            write_transceiver_marker "$hostname" "skipped model ${detail:-unknown}" || return 1
             write_status "$hostname" "skipped_model" "$detail"
             echo "  $hostname: skipped model ${detail:-unknown}"
             return
             ;;
         __NFA_SKIPPED_UNKNOWN_MODEL__\|*)
-            write_transceiver_marker "$hostname" "skipped unknown model"
+            write_transceiver_marker "$hostname" "skipped unknown model" || return 1
             write_status "$hostname" "skipped_unknown_model" "unknown"
             echo "  $hostname: skipped unknown model"
             return
@@ -322,11 +326,15 @@ REMOTE_SCRIPT
 
     if [ -n "$output" ]; then
         # Stage next to the target, then rename so a torn file is never published.
-        printf '%s\n' "$output" > "$tmp_outfile" && mv -f "$tmp_outfile" "$outfile" || rm -f "$tmp_outfile"
+        printf '%s\n' "$output" > "$tmp_outfile" && mv -f "$tmp_outfile" "$outfile" || {
+            rm -f "$tmp_outfile"
+            write_status "$hostname" "failed" "firmware_write"
+            return 1
+        }
         write_status "$hostname" "ok" "$(printf '%s\n' "$output" | wc -l | xargs)"
         echo "  $hostname: $(echo "$output" | wc -l) modules"
     else
-        write_transceiver_marker "$hostname" "no firmware data"
+        write_transceiver_marker "$hostname" "no firmware data" || return 1
         write_status "$hostname" "no_modules" ""
         echo "  $hostname: no firmware data"
     fi
@@ -486,7 +494,7 @@ for device in "${!devices[@]}"; do
         model=""
     fi
     if model_matches_skip "$model"; then
-        write_transceiver_marker "$hostname" "skipped model $model"
+        write_transceiver_marker "$hostname" "skipped model $model" || continue
         write_status "$hostname" "skipped_model" "$model"
         echo "  $hostname: skipped model $model"
         continue
@@ -504,7 +512,8 @@ done
 wait || true
 
 if ! write_collection_status_json; then
-    echo "WARN: Could not write $TRANSCEIVER_DIR/collection-status.json" >&2
+    echo "ERROR: Could not persist firmware scan outcomes. Keeping the previous inventory." >&2
+    exit 1
 fi
 
 ok_count=$(count_status "ok")

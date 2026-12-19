@@ -279,15 +279,53 @@ def source_files(src, mounted):
     folders = list(VOLUMES.values()) + [WEB_REPORTS]
     files = EXTRA_FILES + ([] if CONFIG in mounted else CONFIG_FILES)
     probe = r'''
-import glob, json, os, re, subprocess, sys
+import fcntl, glob, json, os, re, stat, subprocess, sys, time
+from contextlib import ExitStack
+from pathlib import Path
 dirs, files = json.loads(sys.argv[1])
 def check(ok, message):
     if not ok:
         sys.exit(message)
-check(not os.path.lexists('/var/lib/nfa-inplace/pending')
-      and not glob.glob('/home/nfa/.nfa-state/*.active')
-      and not os.path.lexists('/home/nfa/.nfa-state/.backup-import-recovery/manifest.json'),
-      'Finish the pending update, setup job or restore first')
+for recovery in ('/home/nfa/nfa/system-config/.backup-import-recovery',
+                 '/home/nfa/.nfa-state/.backup-import-recovery'):
+    # Even a missing or unreadable manifest inside the live recovery
+    # directory blocks startup. Retired and temporary siblings are inert.
+    check(not os.path.lexists(recovery), 'Finish restore recovery before updating: ' + recovery)
+check(not os.path.lexists('/var/lib/nfa-inplace/pending'), 'Finish the pending update first')
+
+def stale_reservation(marker):
+    # Mirror Setup's 120-second launch grace. A PID, a held launch lock,
+    # unexpected metadata or a nonstandard job must still block the update.
+    # This probe also serves --check, so leave cleanup to Setup's log view.
+    if marker.stem not in ('run', 'update', 'netagent'):
+        return False
+    try:
+        with ExitStack() as stack:
+            lock = marker.with_suffix('.start.lock')
+            if os.path.lexists(lock):
+                if not stat.S_ISREG(lock.lstat().st_mode):
+                    return False
+                handle = stack.enter_context(lock.open('rb'))
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            meta = marker.lstat()
+            if (not stat.S_ISDIR(meta.st_mode) or os.path.lexists(marker.with_suffix('.pid'))
+                    or set(os.listdir(marker)) != {'job_id', 'created'}):
+                return False
+            for item in (marker / 'job_id', marker / 'created'):
+                info = item.lstat()
+                if not stat.S_ISREG(info.st_mode) or info.st_size > 64:
+                    return False
+            created = int((marker / 'created').read_text())
+            return (created > 0 and time.time() - max(created, meta.st_mtime) >= 120
+                    and bool(re.fullmatch('[a-f0-9]{32}', (marker / 'job_id').read_text().strip())))
+    except (OSError, ValueError):
+        return False
+
+for marker in Path('/home/nfa/.nfa-state').glob('*.active'):
+    check(stale_reservation(marker),
+          'Check ' + marker.name + ' in Setup. Wait for the job to finish or reopen its log '
+          'after two minutes to clear an interrupted launch, then retry.')
+    print('Expired reservation ' + marker.name + '. Reopen its log in Setup to clear it.', file=sys.stderr)
 for line in subprocess.check_output(['ps', '-eo', 'pid=,args='], text=True).splitlines():
     pid, _, cmd = line.strip().partition(' ')
     if pid != str(os.getpid()) and not re.search(r'sh -c .*sleep 30 .*fabric-scan', cmd):
@@ -557,13 +595,24 @@ def apply(options, source, paths, mounted, current, release, ids, tags, archive)
     try:
         if before.get(target) not in ids:
             docker('load', '--input', str(archive), timeout=1800)
-        image = installed().get(target)
+        loaded = installed()
+        image = loaded.get(target)
         require(image in ids, 'Loaded image does not match the verified archive')
+        # A rollback keeps the verified version tag cached but restores latest.
+        # On retry, reconcile only the tags supplied by this archive.
+        if 'nfa:latest' in tags and loaded.get('nfa:latest') != image:
+            docker('image', 'tag', image, 'nfa:latest')
         replace(options, source, paths, mounted, current, release, image, backup)
     except BaseException:
         latest = before.get('nfa:latest')
-        if 'nfa:latest' in tags and latest and latest not in ids and installed().get('nfa:latest') in ids:
-            docker('image', 'tag', latest, 'nfa:latest')
+        if 'nfa:latest' in tags and latest not in ids:
+            after = installed()
+            if after.get('nfa:latest') in ids:
+                if latest:
+                    docker('image', 'tag', latest, 'nfa:latest')
+                elif after.get(target) == after['nfa:latest']:
+                    # Only undo the added alias. The release tag must remain.
+                    docker('image', 'rm', 'nfa:latest')
         raise
 
 

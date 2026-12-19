@@ -830,6 +830,7 @@
 
             async function loadData() {
                 var metaEl = document.getElementById('meta-line');
+                var request = loadData.current = {};
                 try {
                     var resp = await fetch('/monitor-results/export/predictive.json?_=' + Date.now(), {
                         cache: 'no-store',
@@ -839,6 +840,9 @@
                     var ct = resp.headers.get('content-type') || '';
                     if (ct.indexOf('text/html') !== -1) throw new Error('Authentication required');
                     var data = await resp.json();
+                    if (loadData.current !== request) return;
+                    if (!data || !Array.isArray(data.rows) || !data.counts) throw new Error('Invalid predictive report');
+                    window.nfaPredictive = {devices: data.by_device, partial: data.truncated};
                     var c = data.counts || {};
                     var bf = data.by_family || {};
                     var physCount = ((bf.physical && bf.physical.critical) || 0) + ((bf.physical && bf.physical.warning) || 0);
@@ -856,6 +860,8 @@
                     document.getElementById('kpi-scored').textContent = String(c.total_scored || 0);
 
                     metaEl.textContent = 'Last Updated: ' + (data.generated_at || '--') + ' (' + (data.elapsed_ms || 0) + ' ms)';
+                    if (data.truncated) metaEl.textContent += ' · Partial results. Showing only the first ' +
+                        data.rows.length + ' detail rows across all switches. Some devices may have no visible rows.';
                     var modelLabel = 'Model: ' + (data.model_mode || '--') + ' v' + (data.model_version || '--');
                     document.getElementById('footer-model').textContent = modelLabel;
                     document.getElementById('summary-model-pill').textContent = modelLabel;
@@ -867,6 +873,8 @@
                     loadFailed = false;
                     buildTableRows();
                 } catch (err) {
+                    if (loadData.current !== request) return;
+                    window.nfaPredictive = {unavailable: true};
                     loadFailed = true;
                     document.querySelectorAll('.metric[id^="kpi-"]').forEach(function (el) {
                         el.textContent = '\u2014';

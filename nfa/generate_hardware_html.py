@@ -2012,28 +2012,30 @@ def generate_hardware_html(collection_unavailable=False):
                 card.classList.remove('active');
             });
             
+            const scoped = allRows.filter(row => !row.classList.contains('nfa-lifecycle-hidden'));
+            const visibleRows = rows => rows.filter(row => !row.classList.contains('tf-hidden'));
             let filteredRows = allRows;
             let filterText = '';
             
             if (filterType === 'EXCELLENT') {
-                filteredRows = allRows.filter(row => row.dataset.status === 'excellent');
-                filterText = 'Showing ' + filteredRows.length + ' Excellent Devices';
+                filteredRows = scoped.filter(row => row.dataset.status === 'excellent');
+                filterText = 'Showing ' + visibleRows(filteredRows).length + ' Excellent Devices';
                 document.getElementById('excellent-card').classList.add('active');
             } else if (filterType === 'GOOD') {
-                filteredRows = allRows.filter(row => row.dataset.status === 'good');
-                filterText = 'Showing ' + filteredRows.length + ' Good Devices';
+                filteredRows = scoped.filter(row => row.dataset.status === 'good');
+                filterText = 'Showing ' + visibleRows(filteredRows).length + ' Good Devices';
                 document.getElementById('good-card').classList.add('active');
             } else if (filterType === 'WARNING') {
-                filteredRows = allRows.filter(row => row.dataset.status === 'warning');
-                filterText = 'Showing ' + filteredRows.length + ' Warning Devices';
+                filteredRows = scoped.filter(row => row.dataset.status === 'warning');
+                filterText = 'Showing ' + visibleRows(filteredRows).length + ' Warning Devices';
                 document.getElementById('warning-card').classList.add('active');
             } else if (filterType === 'CRITICAL') {
-                filteredRows = allRows.filter(row => row.dataset.status === 'critical');
-                filterText = 'Showing ' + filteredRows.length + ' Critical Devices';
+                filteredRows = scoped.filter(row => row.dataset.status === 'critical');
+                filterText = 'Showing ' + visibleRows(filteredRows).length + ' Critical Devices';
                 document.getElementById('critical-card').classList.add('active');
             } else if (filterType === 'UNKNOWN') {
-                filteredRows = allRows.filter(row => row.dataset.status === 'unknown');
-                filterText = 'Showing ' + filteredRows.length + ' Unknown Devices';
+                filteredRows = scoped.filter(row => row.dataset.status === 'unknown');
+                filterText = 'Showing ' + visibleRows(filteredRows).length + ' Unknown Devices';
                 document.getElementById('unknown-card').classList.add('active');
             } else if (filterType === 'TOTAL') {
                 filteredRows = allRows;
@@ -2138,7 +2140,7 @@ def generate_hardware_html(collection_unavailable=False):
                 const rowDeviceName = row.cells[0]?.textContent?.trim();
                 if (rowDeviceName === deviceName) {
                     row.style.display = '';
-                    matchCount++;
+                    if (!row.classList.contains('nfa-lifecycle-hidden') && !row.classList.contains('tf-hidden')) matchCount++;
                 } else {
                     row.style.display = 'none';
                 }

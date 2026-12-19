@@ -959,3 +959,135 @@ test('ZTP mapping load failure, incomplete edits and stale writes preserve rows'
     assert.equal(h.element('serialSave').disabled, true);
     assert.equal(h.run('serialMappings[0].hostname'), 'leaf-a');
 });
+
+test('Scan uses only reviewed discovery settings, including an automatic DHCP range', async () => {
+    const h = harness();
+    const requests = [];
+    h.context.apiCall = async (action, payload) => {
+        if (action === 'get-dhcp-config') return {success:true, settings_revision:'A',
+            configured_discovery_range:'', discovery_range:'192.0.2.11', auto_base_config:false};
+        if (action === 'save-post-provision') return {success:true, settings_revision:'B', discovery_range:'192.0.2.77'};
+        requests.push(payload);
+        return {success:false, error:'blocked'};
+    };
+    await h.context.runSubnetScan();
+    await h.context.loadDiscoverySettings();
+    h.element('autoBaseConfig').checked = true;
+    await h.context.runSubnetScan();
+    h.element('autoBaseConfig').checked = false;
+    h.element('discoveryRange').value = '192.0.2.13';
+    await h.context.runSubnetScan();
+    assert.equal(requests.length, 0);
+    h.element('discoveryRange').value = '';
+    await h.context.runSubnetScan();
+    assert.equal(requests[0].settings_revision, 'A');
+    assert.equal(requests[0].discovery_range, '192.0.2.11');
+    await h.context.saveDiscoverySettings();
+    await h.context.runSubnetScan();
+    assert.equal(requests[1].settings_revision, 'B');
+    assert.equal(requests[1].discovery_range, '192.0.2.77');
+});
+
+test('changing OS image clears an unknown target and invalidates even a late Precheck', async () => {
+    const h = harness();
+    const image = h.element('upgradeImage');
+    image.value = 'cumulus-linux-5.16.1-mlx.bin';
+    h.element('ztpImageServer').value = '192.0.2.10';
+    h.context.onUpgradeImageChange();
+    assert.equal(h.element('upgradeTargetVersion').value, '5.16.1');
+    const device = {ip:'192.0.2.11', hostname:'leaf', expected_mac:'aa:bb:cc:dd:ee:ff', reachable:true,
+        precheck_ok:true, precheck_revision:'old', checks:['OK']};
+    h.run('upgradeDevices = [' + JSON.stringify(device) + ']');
+    h.context.selectedUpgradeDevices = () => h.run('upgradeDevices');
+    h.context.startUpgradeJob();
+    assert.match(h.confirmations[0].message, /Target version: <code>5\.16\.1/);
+    let finish;
+    h.context.apiCall = () => new Promise(resolve => { finish = resolve; });
+    const pending = h.context.runUpgradePrecheck();
+    image.value = 'maintenance-5.17.0.bin';
+    h.context.onUpgradeImageChange();
+    finish({success:true, results:[device]});
+    await pending;
+    assert.equal(h.element('upgradeTargetVersion').value, '');
+    assert.equal(h.context.getUpgradePayload([device]), null);
+    assert.equal(h.run('upgradeDevices[0].precheck_revision'), undefined);
+    assert.equal(h.run('upgradeDevices[0].checks'), undefined);
+    assert.equal(h.element('upgradeStatusText').textContent, '');
+    h.element('upgradeTargetVersion').value = '5.17.0';
+    h.context.startUpgradeJob();
+    assert.equal(h.confirmations.length, 1);
+    assert.match(h.events.at(-1).message, /Run Precheck/);
+});
+
+test('repeating Precheck revokes the previous approval while waiting and after failure', async () => {
+    const h = harness();
+    h.element('upgradeImage').value = 'cumulus-linux-5.16.1-mlx.bin';
+    h.element('ztpImageServer').value = '192.0.2.10';
+    h.context.onUpgradeImageChange();
+    const device = {ip:'192.0.2.11', hostname:'leaf', expected_mac:'aa:bb:cc:dd:ee:ff', reachable:true};
+    const approved = {...device, precheck_ok:true, precheck_revision:'first', checks:['OK']};
+    const other = {...approved, ip:'192.0.2.12', hostname:'leaf2', expected_mac:'aa:bb:cc:dd:ee:00'};
+    h.run('upgradeDevices = ' + JSON.stringify([device, other]));
+    h.context.upgradeSetSel(device.ip, true);
+    h.context.document.querySelectorAll = selector =>
+        selector === '.upgrade-dev-cb:checked' ? [{dataset:{index:'0'}}] : [];
+    for (const failure of [
+        {success:true, results:[{...device, precheck_ok:false, precheck_revision:'', checks:['Image unreachable']}]},
+        {success:false, error:'Request timed out'},
+    ]) {
+        h.context.apiCall = async () => ({success:true, results:[approved]});
+        await h.context.runUpgradePrecheck();
+        h.context.startUpgradeJob();
+        const previous = h.confirmations.pop();
+        assert.ok(previous);
+        let finish;
+        h.context.apiCall = () => new Promise(resolve => { finish = resolve; });
+        const pending = h.context.runUpgradePrecheck();
+        h.context.startUpgradeJob();
+        assert.equal(h.confirmations.length, 0, 'Start during a repeat check used the old approval');
+        finish(failure);
+        await pending;
+        assert.doesNotMatch(h.element('upgradeStatusText').textContent, /^Prechecking/);
+        assert.equal(h.run('upgradeDevices[1].precheck_revision'), 'first');
+        h.context.apiCall = async () => assert.fail('stale confirmation posted an upgrade');
+        await previous.callback();
+        h.context.startUpgradeJob();
+        assert.equal(h.confirmations.length, 0);
+    }
+});
+
+test('restored upgrade reflects the running batch and both false options, unlocking on completion', async () => {
+    const h = harness();
+    h.context.pollUpgradeStatus = () => {};
+    const job = {id:'queue', complete:false, batch_size:8, stop_on_failure:false, base_config_after:false,
+        image_name:'sample.bin', server_ip:'192.0.2.10', target_version:'5.17.0', devices:[]};
+    h.element('upgradeImage').options = [{value:job.image_name}];
+    h.element('upgradeBatchSize').value = '1';
+    h.element('upgradeStopOnFailure').checked = true;
+    h.element('upgradeBaseAfter').checked = true;
+    h.context.apiCall = async () => ({success:true, job});
+    await h.context.recoverActiveUpgradeJob();
+    assert.equal(h.element('upgradeBatchSize').value, '8');
+    assert.equal(h.element('upgradeStopOnFailure').checked, false);
+    assert.equal(h.element('upgradeBaseAfter').checked, false);
+    const controls = ['upgradeBatchSize','upgradeStopOnFailure','upgradeBaseAfter','upgradeImage',
+        'upgradeTargetVersion','upgradeServerIP','btnUpgradePrecheck'];
+    for (const id of controls) assert.equal(h.element(id).disabled, true, id);
+    h.context.renderUpgradeJob({...job, complete:true});
+    for (const id of controls) assert.equal(h.element(id).disabled, false, id);
+});
+
+test('Refresh unlocks upgrade controls after a missed job completion only on a confirmed empty job list', async () => {
+    const h = harness();
+    h.context.pollUpgradeStatus = () => {};
+    h.context.attachUpgradeJob({id:'previous', complete:false, devices:[]});
+    h.context.apiCall = async () => ({success:false, error:'offline'});
+    await h.context.recoverActiveUpgradeJob();
+    assert.equal(h.element('upgradeStopOnFailure').disabled, true);
+    h.context.apiCall = async () => ({success:true, job:null});
+    await h.context.recoverActiveUpgradeJob();
+    assert.equal(h.element('upgradeStopOnFailure').disabled, false);
+    assert.equal(h.element('btnCancelUpgrade').style.display, 'none');
+    assert.equal(h.element('btnStartUpgrade').disabled, false);
+    assert.equal(h.run('upgradeJobId'), null);
+});

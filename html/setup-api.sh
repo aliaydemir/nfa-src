@@ -3150,7 +3150,7 @@ if action == 'backup-export':
                 if web_root not in sys.path:
                     sys.path.insert(0, web_root)
                 import inventory_bundle
-                designs = inventory_bundle.collect_active(INVENTORY_STATE_DIR)
+                designs = inventory_bundle.collect_active(INVENTORY_STATE_DIR, warnings=left_out)
             except Exception as exc:
                 designs = []
                 left_out.append('The Inventory designs were left out of the bundle: ' + str(exc)[:200])
@@ -3211,6 +3211,12 @@ if action == 'backup-export':
                     tar, 'prefs/nfa.conf', pdata, mode=0o600
                 )
                 added.append('prefs/nfa.conf')
+        # Count the complete gzip stream, including Inventory designs and the trailer.
+        if buf.tell() > backup_tools.MAX_BUNDLE_BYTES:
+            limit_mib = backup_tools.MAX_BUNDLE_BYTES / (1024 * 1024)
+            raise RuntimeError(
+                f'The compressed backup exceeds the {limit_mib:g} MiB restore limit. '
+                'Reduce the size of the included files and try again.')
     except Exception as e:
         print(json.dumps({'success': False, 'error': 'Bundle failed: ' + str(e)}))
         sys.exit(0)

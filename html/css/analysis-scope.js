@@ -3,7 +3,7 @@
 (function () {
     'use strict';
 
-    if (window.NFAAnalysisScope) return;
+    if (typeof window !== 'undefined' && window.NFAAnalysisScope) return;
 
     const KEY = 'nfa_analysis_scope';
     const LEGACY = 'nfa_tracking_view';
@@ -96,18 +96,35 @@
         return {};
     }
 
+    function classifyHost(value) {
+        const name = text(value).split('.')[0];
+        const explicit = classify(name);
+        if (explicit.fabric) return explicit;
+        // Match site-prefixed plane names, never infer a plane from a bare pod.
+        const match = name.match(/[-_]((?:ew|compute|east[-_]?west|back[-_]?end|be|bk)[-_](?:p|plane)[-_]?\d+|ew\d+)(?:[-_]|$)/i);
+        return match ? classify(match[1]) : {};
+    }
+
     function topologyGroup(group) {
         const [block, pod = ''] = group.split('/').map(text);
         // A standalone P1 can be a pod. It is a plane in EW/P1, where
         // the fabric is explicit. Never promote rail labels to fabrics.
         if (/^(?:p|pod|r|rail)[-_. ]*\d+$/i.test(block)) return {};
+        const numeric = block.match(/^(?:ew|east[-_ ]?west|compute|back[-_ ]?end|be|bk)[-_ ]+(\d+)$/i);
+        if (numeric) return {fabric: 'EW', plane: 'EW-P' + numeric[1]};
         const known = classify(block);
         if (known.plane || (known.fabric && known.fabric !== 'EW')) return known;
         // Generated groups include "be/be-p1". User-defined groups also
         // support "EW/P1", "Compute/Plane B" and "EW-P1/Rail 7".
         const part = known.fabric ? pod.replace(compute, '') : block;
+        if (known.fabric === 'EW' && /^\d+$/.test(pod)) return {fabric: 'EW', plane: 'EW-P' + pod};
         const id = part.match(/^(?:p[-_ ]*(\d+)|plane[-_ ]*([a-z\d]+))$/i);
         if (id) return {fabric: 'EW', plane: 'EW-P' + (id[1] || id[2]).toUpperCase()};
+        // An explicit EW pod takes precedence over a plane in the name.
+        // Rail labels leave the plane unspecified, as in the v3 layout.
+        if (known.fabric === 'EW' && pod && !/^(?:rail|r)[-_. ]*\d+$/i.test(pod)) {
+            return {fabric: 'EW', plane: ''};
+        }
         return {fabric: known.fabric || (block !== 'all' ? block : '')};
     }
 
@@ -144,9 +161,9 @@
         for (const device of unresolved) {
             const key = hostKey(device.hostname);
             const group = groups.get(key);
-            const name = classify(key.split('.')[0]);
+            const name = classifyHost(key);
             device.fabric ||= group?.fabric || name.fabric || 'Unclassified';
-            if (device.fabric === 'EW') device.plane = group?.plane || name.plane || '';
+            if (device.fabric === 'EW') device.plane = group?.plane ?? name.plane ?? '';
         }
         return rows;
     }
@@ -171,7 +188,10 @@
         return {scope, names};
     }
 
-    window.NFAAnalysisScope = {
+    const api = {
+        classifyHost, topologyGroup,
         read, save, normalize, active, matches, fabrics, planes, fabricLabel, label, load, enrich, selection
     };
+    if (typeof module === 'object' && module.exports) module.exports = api;
+    if (typeof window !== 'undefined') window.NFAAnalysisScope = api;
 }());

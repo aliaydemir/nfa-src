@@ -106,6 +106,7 @@ async function page(data) {
     await context.loadData();
     await settle();
     return {
+        context, element,
         text: id => String(element(id).textContent),
         banner: () => element('coverage-banner').innerHTML,
         rows: () => tableRows(element('module-table').innerHTML),
@@ -132,6 +133,61 @@ function tableRows(html) {
 
 const mixedPorts = rows => rows.filter(row => /mixed/.test(row.firmware)).map(row => row.port);
 const splitPorts = ['swp3s0', 'swp3s1', 'swp3s2', 'swp3s3'];
+
+test('an older refresh cannot replace a newer result or its error', async () => {
+    const view = await page(inventory);
+    const queue = [];
+    view.context.fetch = () => new Promise(resolve => queue.push(resolve));
+    const first = view.context.loadData(), second = view.context.loadData();
+    queue[1]({ok:true, json:async()=>inventory});
+    await second;
+    queue[0]({ok:true, json:async()=>({modules: []})});
+    await first;
+    assert.equal(view.text('total-modules'), '5');
+    const third = view.context.loadData(), fourth = view.context.loadData();
+    queue[3]({ok:false, status:503, json:async()=>({modules: []})});
+    await fourth;
+    queue[2]({ok:true, json:async()=>inventory});
+    await third;
+    assert.equal(view.text('total-modules'), '—');
+    assert.match(view.banner(), /unavailable/);
+});
+
+test('network failure and malformed inventory cannot leave healthy cards or a working export', async () => {
+    const view = await page(inventory);
+    for (const fetch of [
+        async()=>{ throw new Error('offline'); },
+        async()=>({ok:true, json:async()=>({modules:[{}]})}),
+        async()=>({ok:true, json:async()=>({})}),
+    ]) {
+        view.context.fetch = fetch;
+        await view.context.loadData();
+        view.context.renderTable();
+        assert.match(view.element('module-table').innerHTML, /Inventory unavailable/);
+        for (const id of ['total-modules','total-ports','unique-models','devices-count','mixed-fw']) {
+            assert.equal(view.text(id), '—');
+        }
+        assert.equal(view.element('download-csv').disabled, true);
+        assert.equal(view.csv(), undefined);
+    }
+    view.context.fetch = async()=>({ok:true, json:async()=>({modules:[]})});
+    await view.context.loadData();
+    assert.equal(view.text('total-modules'), '0');
+    assert.equal(view.banner(), '');
+});
+
+test('All Switches CSV respects a column filter together with the search', async () => {
+    const view = await page(inventory);
+    assert.equal(view.search('swp3').length, 4);
+    const rows = view.rows().map(({attributes}) => ({
+        dataset:{idx:attributes['data-idx']}, style:{},
+        classList:{contains:cls=>cls === 'tf-hidden' && attributes['data-idx'] !== '2'},
+    }));
+    view.context.document.querySelectorAll = () => rows;
+    const exported = view.csv().split('\n').filter(line=>line.startsWith('"leaf'));
+    assert.equal(exported.length, 1);
+    assert.match(exported[0], /"leaf1","swp3s2"/);
+});
 
 test('the firmware majority is taken per module: one split module does not outvote three', async () => {
     assert.deepEqual(inventory.summary.fw_versions, { 'PN-EXAMPLE-DR4': { '4.0.0': 1, '4.0.1': 3 } });
@@ -222,6 +278,7 @@ async function scopedCards(rows, selected) {
         removeAttribute(name) { delete attributes[name]; },
     });
     const table = {
+        hasAttribute: () => false,
         tHead: { rows: [{ cells: ['Device', 'Port', 'Identifier', 'Vendor', 'Part Number',
             'Serial Number', 'Rev', 'FW Version', 'Cable-Byte130'].map(label => node(label + ' ▲')) }] },
         querySelector: () => null,
@@ -298,6 +355,28 @@ const oldRow = (port, serial, fields = {}) => ({
 const oldInventory = rows => ({ last_update: '2026-01-01T00:00:00+00:00', modules: rows,
     summary: { total_modules: rows.length, unique_models: 1, devices_with_modules: 1,
         mixed_fw_models: [], fw_versions: {}, status_counts: {} } });
+
+test('failed host scan and missing module are visible even for pre-upgrade inventory', async () => {
+    const data = oldInventory([
+        oldRow('swp1', 'SN-1', {fw_collection_status:'failed', fw_version:'1.2.3',
+            fw_collected_at:1700000000}),
+        oldRow('swp2', 'SN-2'),
+        oldRow('swp3', 'SN-3', {fw_version:'4.5.6'}),
+    ]);
+    data.last_update = new Date().toISOString();
+    data.summary.total_ports = 3;
+    data.summary.status_counts = {ok:3};
+    const view = await page(data);
+    assert.match(view.banner(), /1 failed/);
+    assert.match(view.banner(), /1 no-data/);
+    assert.match(view.rows()[0].firmware, /1\.2\.3.*stale/);
+    assert.equal(view.rows()[1].firmware, 'no data');
+    assert.equal(view.text('mixed-fw'), '0');
+    assert.match(view.csv(), /"failed".*"2023-11-14T22:13:20.000Z"/);
+    assert.match(view.csv(), /"no_data"/);
+    assert.equal(view.context.nfaTransceiverCSVHeaders().length,
+        view.context.nfaTransceiverFields({dataset:{idx:0}}).length);
+});
 
 test('a serial with markup stays text inside the data-module attribute', async () => {
     // The key holds what the module itself reports as its serial number.

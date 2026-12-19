@@ -8,9 +8,9 @@
     <link rel="stylesheet" type="text/css" href="/css/main_styles.css">
     <script src="/css/theme.js"></script>
     <script src="/css/auth.js"></script>
-    <link rel="stylesheet" href="/css/analysis-scope.css?v=20261218-1">
-    <script src="/css/analysis-scope.js?v=20261218-1"></script>
-    <script src="/css/analysis-scope-dialog.js?v=20261218-1"></script>
+    <link rel="stylesheet" href="/css/analysis-scope.css?v=20261219-1">
+    <script src="/css/analysis-scope.js?v=20261219-1"></script>
+    <script src="/css/analysis-scope-dialog.js?v=20261219-1"></script>
     <style>
         body {
             margin: 0;
@@ -1025,18 +1025,18 @@
             if (SELF_SCOPED_REPORTS.has(path) || doc.getElementById('nfa-lifecycle-scope-script')) return;
             const script = doc.createElement('script');
             script.id = 'nfa-lifecycle-scope-script';
-            script.src = '/lifecycle-scope.js?v=20261218-1';
+            script.src = '/lifecycle-scope.js?v=20261219-1';
             script.onerror = failed;
             doc.head.appendChild(script);
         }
 
         function applyTrackingView(scope) {
-            const previous = NFAAnalysisScope.read();
+            const wasFiltered = NFAAnalysisScope.active(NFAAnalysisScope.read());
             const current = NFAAnalysisScope.save(scope);
-            const changed = Object.keys(current).some(key => current[key] !== previous[key]);
-            // Only reports consume this setting. Never reload an open editor
-            // or replace the Fabric dashboard with a partial view.
-            if (scopedReportPath() && (changed || !document.getElementById('scope-progress').hidden)) {
+            // Explicit Apply rechecks membership even if the filters and count
+            // are unchanged. Another operator can have handed over devices.
+            if (scopedReportPath() && (wasFiltered || NFAAnalysisScope.active(current)
+                    || !document.getElementById('scope-progress').hidden)) {
                 showScopeProgress('Loading…');
                 document.getElementById('content-iframe').contentWindow.location.reload();
             }
@@ -1049,7 +1049,7 @@
             if (!entry) return;
             const child = frame.contentWindow;
             if (frame.contentDocument && child.location.pathname.endsWith('/provision.html') && child.openHandoverScope) {
-                child.openHandoverScope(scope);
+                child.openHandoverScope(scope, {refresh: true});
             } else {
                 frame.src = url;
             }

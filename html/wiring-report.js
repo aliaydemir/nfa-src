@@ -485,6 +485,28 @@ function makeP2pEntry(rec, loc, peer, resolvedMap) {
         unresolved: !!rec.unresolved
     };
 }
+// A failed publication can leave a readable older copy. The version store
+// is authoritative for both signed-in users and the Cable Check portal.
+async function fetchActiveP2pDesign(signal) {
+    const options = {cache:'no-store', signal};
+    try {
+        if (globalThis.location?.protocol !== 'file:') {
+            const response = await fetch('/inventory-api.sh?action=active-design&kind=p2p', options);
+            if (response.ok) {
+                const result = await response.json();
+                return result?.success ? result.design : null;
+            }
+            // Only static deployments without a CGI endpoint can rely on
+            // the file alone. An access or backend error proves nothing.
+            if (![404, 405, 501].includes(response.status)) return null;
+        }
+        const copy = await fetch('/monitor-results/active-p2p.json', options);
+        return copy.ok ? await copy.json() : null;
+    } catch (_) {
+        return null;
+    }
+}
+
 function buildP2pIndex(design) {
     p2pDesign = design;
     p2pIndex = new Map();

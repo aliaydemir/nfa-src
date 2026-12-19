@@ -153,3 +153,15 @@ test('a scope change cannot reload or navigate away from an open report editor',
         assert.deepEqual(h.visits, ['reload']);
     }
 });
+
+test('applying the same active scope rechecks report membership, even at equal counts', async () => {
+    const h = await mount({pathname:'/monitor-results/bgp-analysis.html'});
+    h.api.save({fabric:'EW', plane:'EW-P2', state:'commissioning'});
+    const incoming = devices.map(d => ({ ...d, hostname:'other-' + d.hostname }));
+    h.ctx.fetch = async () => ({ok:true, json:async () => ({success:true, devices:incoming})});
+    h.open();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.el('scope-count').textContent, '1 / 3');
+    h.click('scope-apply');
+    assert.deepEqual(h.visits, ['reload']);
+});

@@ -682,21 +682,39 @@ class SetupSafetyWriteTests(unittest.TestCase):
 
 
 class SetupSafetyTopologyValidationTests(unittest.TestCase):
-    def test_graphviz_validation_uses_canonical_parse_without_layout(self):
+    def test_graphviz_long_comments_keep_crlf_and_do_not_hide_bad_edges(self):
+        payload = 'graph {\r\n// ' + 'x' * (2**21) + '\r\na:p--b:p;\r\n}\r\n'
+        SAFETY.validate_topology_dot(payload)
+        with self.assertRaises(SAFETY.SetupSafetyError):
+            SAFETY.validate_topology_dot(payload.replace('b:p;', ';'))
+
+    def test_graphviz_prefers_syntax_only_tool_even_for_short_names(self):
+        with tempfile.TemporaryDirectory() as tools:
+            parser = Path(tools) / "nop"
+            parser.touch(mode=0o700)
+            with (
+                mock.patch.object(SAFETY.shutil, "which", return_value=str(Path(tools) / "dot")),
+                mock.patch.object(SAFETY.subprocess, "run") as run,
+            ):
+                run.return_value = subprocess.CompletedProcess([], 0, "", "")
+                SAFETY.validate_topology_dot('graph {\na:p--b:p;\n}\n')
+                self.assertEqual(run.call_args.args[0][:2], [str(parser), "-p"])
+
+    def test_graphviz_validation_falls_back_to_canonical_parse_without_layout(self):
         with (
-            mock.patch.object(SAFETY.shutil, "which", return_value="/usr/bin/dot"),
+            mock.patch.object(SAFETY.shutil, "which", return_value="/fixture/bin/dot"),
             mock.patch.object(SAFETY.subprocess, "run") as run,
         ):
             run.return_value = subprocess.CompletedProcess([], 0, "", "")
             SAFETY.validate_topology_dot('graph {\n"leaf":"swp1" -- "server":"eth0";\n}\n')
         args = run.call_args.args[0]
-        self.assertEqual(args[:2], ["/usr/bin/dot", "-Tcanon"])
+        self.assertEqual(args[:2], ["/fixture/bin/dot", "-Tcanon"])
         self.assertEqual(args[3:], ["-o", os.devnull])
         self.assertFalse(Path(args[2]).exists())
 
     def test_graphviz_still_rejects_invalid_syntax_and_cleans_candidate(self):
         with (
-            mock.patch.object(SAFETY.shutil, "which", return_value="/usr/bin/dot"),
+            mock.patch.object(SAFETY.shutil, "which", return_value="/fixture/bin/dot"),
             mock.patch.object(SAFETY.subprocess, "run") as run,
         ):
             run.return_value = subprocess.CompletedProcess([], 1, "", "syntax error near '='")

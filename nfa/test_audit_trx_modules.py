@@ -104,6 +104,39 @@ class InventoryCase(unittest.TestCase):
 
 
 class ModuleCountTests(InventoryCase):
+    def test_last_success_and_failed_attempt_remain_distinct_in_export(self):
+        self.host("leaf1", block("swp1", "SN-1"), firmware(swp1="1.2.3"))
+        self.host("leaf2", block("swp1", "SN-2"), firmware(swp1="4.5.6"))
+        status = self.root / "transceiver-data" / "collection-status.json"
+        status.write_text(json.dumps({
+            "leaf1": {"status": "failed", "attempted_at": 1700259200,
+                      "last_success_at": 1700000000},
+        }))
+        rows, summary = self.run_inventory()
+        self.assertEqual(summary["status_counts"], {"failed": 1, "ok": 1})
+        self.assertEqual(summary["fw_versions"], {PART: {"4.5.6": 1}})
+        self.assertEqual(rows[0]["fw_attempted_at"] - rows[0]["fw_collected_at"], 3 * 86400)
+        with open(self.root / "transceiver-export.csv", newline="") as exported:
+            cached = next(csv.DictReader(exported))
+        self.assertEqual(cached["fw_version"], "1.2.3")
+        self.assertEqual(cached["fw_status"], "failed")
+        self.assertIn("cached firmware from 2023-11-14", cached["fw_status_detail"])
+
+    def test_successful_host_scan_requires_a_version_on_each_module(self):
+        self.host("leaf1", block("swp1", "SN-1") + block("swp2", "SN-2")
+                  + block("swp3", "SN-3"), firmware(swp1="4.5.6", swp3="N/A"))
+        status = self.root / "transceiver-data" / "collection-status.json"
+        status.write_text(json.dumps({
+            "leaf1": {"status": "ok", "attempted_at": 1700259200,
+                      "last_success_at": 1700259200},
+        }))
+        rows, summary = self.run_inventory()
+        self.assertEqual(summary["status_counts"], {"ok": 1, "no_data": 2})
+        for row in rows[1:]:
+            self.assertEqual(row["fw_version"], "")
+            self.assertIsNone(row["fw_collected_at"])
+            self.assertEqual(row["fw_status"], "no_data")
+
     def test_breakout_siblings_are_one_module(self):
         self.four_modules_on_fifteen_ports()
         rows, summary = self.run_inventory()
@@ -191,6 +224,15 @@ class ModuleCountTests(InventoryCase):
 
 
 class ModuleIdentityTests(InventoryCase):
+    def test_subport_specific_reading_cannot_confirm_a_different_module(self):
+        self.host("leaf1",
+                  block("swp3s0", "SN-A") + block("swp3s1", "SN-B"),
+                  "swp3s0|FW Version : 1.2.3|Cable-Byte130: 0x40\n")
+        rows, summary = self.run_inventory()
+        self.assertEqual(summary["status_counts"], {"ok": 1, "no_data": 1})
+        self.assertEqual(rows[1]["fw_version"], "")
+        self.assertEqual(rows[1]["cable_byte130"], "")
+
     def test_two_serials_in_one_cage_are_two_modules(self):
         self.host(
             "leaf1",

@@ -7,7 +7,7 @@
     <link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
     <script src="/css/theme.js"></script>
     <script src="/css/auth.js"></script>
-    <script src="/css/analysis-scope.js?v=20261218-1"></script>
+    <script src="/css/analysis-scope.js?v=20261219-1"></script>
     <link rel="stylesheet" type="text/css" href="/css/select2.min.css">
     <link rel="stylesheet" type="text/css" href="/css/table-filter.css?v=20260716-tf-3">
     <link rel="stylesheet" type="text/css" href="/css/codemirror.min.css">
@@ -565,7 +565,7 @@
     <script src="/css/jquery-3.5.1.min.js"></script>
     <script src="/css/select2.min.js"></script>
     <script src="/css/job-poll.js?v=20260920-1"></script>
-    <script src="/wiring-report.js"></script>
+    <script src="/wiring-report.js?v=20261219-1"></script>
 
     <script>
         let totalConnections = 0;
@@ -618,6 +618,8 @@
         function setAliasedCell(cell, raw, mapLc) {
             const v = displayValue(raw);
             cell.textContent = aliasedLabel(v, mapLc);
+            cell.dataset.filter = v;
+            cell.dataset.filterLabel = cell.textContent;
             const a = aliasForValue(v, mapLc);
             if (p2pNamesOn && a) cell.title = v; else cell.removeAttribute('title');
         }
@@ -989,11 +991,12 @@
         }
 
         // ===== Active P2P design join (expandable wiring detail) =====
-        // The active design JSON is published under monitor-results and fetched
-        // once on page load. The device:port join is entirely client-side — no
+        // Both wiring pages use the same active design loader.
+        // The device:port join is entirely client-side — no
         // per-row API call — and every panel degrades gracefully when the design
         // file (or the transceiver inventory) is absent.
         let p2pDesignStatus = 'loading';   // 'loading' | 'ready' | 'absent'
+        let p2pDesignGeneration = 0;
         let scopeHosts = null, scopedConnections = [];
         let p2pIndex = new Map();          // deviceKey | portAlias -> design side entry
         let p2pDesign = null;              // design behind p2pIndex, re-fitted to each new report
@@ -1033,28 +1036,20 @@
             });
         }
 
-        function loadP2pDesign() {
+        async function loadP2pDesign() {
+            const generation = ++p2pDesignGeneration;
             setP2pDesignStatus('loading');
-            return fetch('/monitor-results/active-p2p.json', { cache: 'no-store' })
-                .then(r => r.ok ? r.json() : Promise.reject(new Error('status ' + r.status)))
-                .then(d => { buildP2pIndex(d); setP2pDesignStatus('ready'); })
-                .catch(() =>
-                    // The static copy is missing when the publish step failed at
-                    // activation time; the API serves the same active design from
-                    // the version store and self-heals the copy for next time.
-                    fetch('/inventory-api.sh?action=active-design&kind=p2p', { cache: 'no-store' })
-                        .then(r => r.ok ? r.json() : Promise.reject(new Error('status ' + r.status)))
-                        .then(j => {
-                            if (j && j.success && j.design) {
-                                buildP2pIndex(j.design); setP2pDesignStatus('ready');
-                            } else {
-                                setP2pDesignStatus('absent'); p2pIndex = new Map();
-                            }
-                        })
-                        .catch(() => { setP2pDesignStatus('absent'); p2pIndex = new Map(); }))
-                // A detail panel opened while the design was still loading must
-                // settle to the real status, not stay on the loading badge.
-                .then(() => refreshOpenLldpDetails());
+            const design = await fetchActiveP2pDesign();
+            if (generation !== p2pDesignGeneration) return;
+            try {
+                buildP2pIndex(design);
+                setP2pDesignStatus(design ? 'ready' : 'absent');
+            } catch (_) {
+                p2pDesign = null;
+                p2pIndex = new Map();
+                setP2pDesignStatus('absent');
+            }
+            refreshOpenLldpDetails();
         }
         function loadTransceiverInventory() {
             return fetch('/monitor-results/transceiver_inventory.json', { cache: 'no-store' })
@@ -1987,10 +1982,14 @@
                 width: 'auto',          // grow with content (CSS clamps min/max width)
                 dropdownAutoWidth: true,
                 closeOnSelect: false,   // keep dropdown open so 2-3-4 devices can be added in a row
-                matcher: function(params, data) {
+                matcher: function matchDevice(params, data) {
                     // Custom matcher for case-insensitive search
                     if ($.trim(params.term) === '') {
                         return data;
+                    }
+                    if (Array.isArray(data.children)) {
+                        const children = data.children.map(child => matchDevice(params, child)).filter(Boolean);
+                        return children.length ? {...data, children} : null;
                     }
                     if (typeof data.text === 'undefined') {
                         return null;
@@ -2005,7 +2004,7 @@
             });
             
             // Re-apply the filter whenever the set of selected devices changes (select / unselect / clear)
-            $('#deviceSearch').off('change').on('change', function() {
+            $('#deviceSearch').off('change.nfaDevice').on('change.nfaDevice', function() {
                 if (_suppressDeviceChange) return;
                 applyDeviceFilter($(this).val() || []);
             });

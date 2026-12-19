@@ -7,7 +7,7 @@
     <link rel="icon" href="/png/nfa-mark.svg">
     <script src="/css/theme.js"></script>
     <script src="/css/auth.js"></script>
-    <script src="/css/analysis-scope.js?v=20261218-1"></script>
+    <script src="/css/analysis-scope.js?v=20261219-1"></script>
     <link rel="stylesheet" href="/cabling-matrix.css?v=2">
 </head>
 <body>
@@ -30,7 +30,7 @@
     </main>
     <script src="/topology/v2-layout.js"></script>
     <script src="/topology/v3-layout.js"></script>
-    <script src="/wiring-report.js"></script>
+    <script src="/wiring-report.js?v=20261219-1"></script>
     <script src="/cabling-quality.js"></script>
     <script src="/cabling-matrix.js"></script>
     <script>
@@ -103,12 +103,6 @@
             if (!window.NFAAnalysisScope) throw new Error('Analysis Scope is unavailable. Refresh to retry.');
             return window.NFAAnalysisScope.selection(signal);
         }
-        async function fetchPlan(signal) {
-            const active = await read('/monitor-results/active-p2p.json',null,signal);
-            if (active) return active;
-            const result = await read('/inventory-api.sh?action=active-design&kind=p2p',null,signal);
-            return result?.success ? result.design : null;
-        }
         async function load() {
             if (busy) return;
             busy = true;
@@ -128,7 +122,7 @@
                     fetch('/lldp_results.ini',{cache:'no-store',signal}).then(async r=>{
                         if (!r.ok) throw new Error('No published report. Run LLDP Check from '+(cable?'Cable.':'Results.'));
                         return {text:await r.text(),modified:r.headers.get('Last-Modified')};
-                    }), reportScope(signal), read('/display-aliases.json',{},signal), fetchPlan(signal),
+                    }), reportScope(signal), read('/display-aliases.json',{},signal), fetchActiveP2pDesign(signal),
                     read('/inventory-api.sh?action=device-locations',null,signal)
                 ]);
                 allConnections = parseLLDPReportData(result.text);

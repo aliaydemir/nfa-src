@@ -7,6 +7,7 @@ mirroring the extract-heredoc pattern of test_nfa_config_write.py.
 """
 
 import base64
+import fcntl
 import json
 import os
 import select
@@ -176,6 +177,74 @@ class InventoryApiTests(unittest.TestCase):
                     stage_active_designs(directory.parent, stage)
                 self.assertFalse((stage / "active-ipam.json").exists())
 
+    def test_list_repairs_unreadable_and_superseded_design_copies(self):
+        version = "1700000002-bbbbbbbb.json"
+        self.seed_version("p2p", version, {"connections": [{"dest_port": "swp2"}]})
+        self.set_active("p2p", version)
+        copy = self.web_root / "monitor-results" / "active-p2p.json"
+        copy.parent.mkdir()
+        for stale in ('{"_active_version":"1700000001-aaaaaaaa.json"}', '{'):
+            copy.write_text(stale)
+            self.assertEqual(self.run_api("list")["republished"], {"p2p": True})
+            data = json.loads(copy.read_text())
+            self.assertEqual(data["_active_version"], version)
+            self.assertEqual(data["connections"][0]["dest_port"], "swp2")
+            self.assertEqual(self.run_api("list")["republished"], {})
+
+    def test_read_only_p2p_copy_blocks_activation_until_publication_can_succeed(self):
+        old, new = "1700000001-aaaaaaaa.json", "1700000002-bbbbbbbb.json"
+        for version, port in ((old, "swp1"), (new, "swp2")):
+            self.seed_version("p2p", version, {"connections": [{
+                "source_name": "leaf", "source_port": "swp1",
+                "dest_name": "spine", "dest_port": port,
+            }]})
+        self.assertTrue(self.run_api("activate", KIND="p2p", QS_VERSION=old)["published"])
+        copy = self.web_root / "monitor-results" / "active-p2p.json"
+        pointer = self.state_dir / "inventory" / "p2p" / "active.json"
+        prior = json.loads(pointer.read_text())
+        # A read-only mount blocks both the atomic replace and unlink.
+        # Root can ignore mode bits in CI, so simulate the same two errors.
+        copy.parent.chmod(0o555)
+        try:
+            if os.access(copy.parent, os.W_OK):
+                self.script.write_text(textwrap.dedent("""\
+                    import os
+                    replace, unlink = os.replace, os.unlink
+                    def readonly(fn, path, *args):
+                        if os.path.basename(path) == 'active-p2p.json':
+                            raise PermissionError()
+                        return fn(*args, path)
+                    os.replace = lambda src, dst: readonly(replace, dst, src)
+                    os.unlink = lambda path: readonly(unlink, path)
+                    """) + self.block)
+            options = {"KIND": "p2p", "SETUP_SAFETY": ROOT / "html" / "missing-helper"}
+            result = self.run_api("activate", QS_VERSION=new, **options)
+            self.assertFalse(result["success"], result)
+            self.assertIn("Could not remove stale published design", result["error"])
+            self.assertEqual(json.loads(pointer.read_text()), prior)
+            self.assertEqual(self.run_api("list")["republished"], {})
+            api = self.run_api("active-design", **options)
+            self.assertEqual(api["version"], old)
+            self.assertEqual(api["design"]["connections"], json.loads(copy.read_text())["connections"])
+        finally:
+            copy.parent.chmod(0o755)
+            self.script.write_text(self.block)
+        self.assertTrue(self.run_api("activate", KIND="p2p", QS_VERSION=new)["published"])
+        self.assertEqual(json.loads(copy.read_text())["connections"][0]["dest_port"], "swp2")
+
+    def test_retention_orders_same_second_uploads_and_keeps_active_version(self):
+        self.script.write_text(self.block.replace("ts = int(time.time())", "ts = 1700000001"))
+        body = self.root / "body.json"
+        versions = []
+        for index in range(17):
+            body.write_text(json.dumps({"kind": "p2p", "filename": "test.json",
+                                        "data": {"connections": [], "plan": index}}))
+            versions.append(self.run_api("upload", POST_DATA_FILE=body)["version"])
+            if not index:
+                self.set_active("p2p", versions[0])
+        current = self.run_api("list")["versions"]["p2p"]
+        self.assertEqual([v["version"] for v in current], versions[:-11:-1] + [versions[0]])
+
     @unittest.skipUnless(shutil.which("flock"), "monitor uses the flock utility")
     def test_activation_during_report_swap_publishes_to_the_new_web_tree(self):
         old = "1700000001-aaaaaaaa.json"
@@ -245,6 +314,18 @@ fcntl.flock = observed_flock
         self.assertEqual(published["fabric"], [{"hostname": "leaf02"}])
 
     # ---- delete ----------------------------------------------------------
+
+    def test_delete_cannot_remove_a_version_between_restore_lookup_and_activation(self):
+        version = "1700000000-cccccccc.json"
+        path = self.seed_version("p2p", version, {"connections": []})
+        with (self.state_dir / "inventory" / ".activation.lock").open("a") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            result = self.run_api("delete", KIND="p2p", QS_VERSION=version)
+            self.assertFalse(result["success"])
+            self.assertIn("retry", result["error"])
+            self.set_active("p2p", version)
+        self.assertFalse(self.run_api("delete", KIND="p2p", QS_VERSION=version)["success"])
+        self.assertTrue(path.is_file())
 
     def test_delete_removes_non_active_version(self):
         active = "1700000001-aaaaaaaa.json"

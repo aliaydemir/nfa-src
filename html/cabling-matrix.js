@@ -3,9 +3,9 @@
  */
 (function (root, build) {
     'use strict';
-    if (typeof module === 'object' && module.exports) module.exports = build();
-    else root.NFACablingMatrix = build();
-})(typeof self !== 'undefined' ? self : this, function () {
+    if (typeof module === 'object' && module.exports) module.exports = build(() => require('./css/analysis-scope.js'));
+    else root.NFACablingMatrix = build(() => root.NFAAnalysisScope);
+})(typeof self !== 'undefined' ? self : this, function (scope) {
     'use strict';
 
     const collator = new Intl.Collator('en', {numeric: true, sensitivity: 'base'});
@@ -69,12 +69,12 @@
         else if (has(/(?:^|[-_])tor\d*(?:[-_]|$)/)) role = 'ToR';
         else if (n.endpoint || has(/(?:^|[-_])(?:cpu|srv|server|host)\d*(?:[-_]|$)/)) role = 'Host';
         const label = n.block || short;
-        const plane = n.plane || (!n.block && short.match(/(?:^|[-_])((?:ew|compute|east[-_]?west|backend)[-_](?:p|plane)[-_]?\d+)(?:[-_]|$)/i)?.[1]?.toUpperCase()) || '';
+        const plane = n.plane || (!n.block && scope().classifyHost(short).plane) || '';
         const rail = n.rail || (plane && role === 'Leaf' && short.match(/(?:^|[-_])(?:leaf|rail|r)[-_]?0*(\d+)$/)?.[1]) || '';
         let fabric = '';
         if (/^(?:oobm?|mgmt|management)(?:[-_ ]|$)/i.test(label)) fabric = 'OOB';
         else if (/^(?:ns|north[-_ ]?south|frontend)(?:[-_ ]|$)/i.test(label)) fabric = 'NS';
-        else if (plane || /^(?:ew|east[-_ ]?west|compute|backend|bk)(?:[-_ ]|$)/i.test(label)) fabric = 'EW';
+        else if (plane || /^(?:ew|east[-_ ]?west|compute|back[-_ ]?end|be|bk)(?:[-_ ]|$)/i.test(label)) fabric = 'EW';
         else if (n.block) fabric = n.block;
         return {name,role,plane,rail,fabric};
     }
@@ -496,7 +496,7 @@
 
         // Keep the number of DOM nodes bounded even for a sparse fabric.
         // Pages select actual names rather than creating a dense global NxN.
-        function grid(parent,s) {
+        function grid(parent,s,paging) {
             const canvas = el(parent,'section','cm-card cm-plot');
             const head = el(canvas,'div','cm-line');
             el(head,'h3','',s.label);
@@ -504,7 +504,7 @@
             el(head,'span',problemCount?'cm-warning-text':'cm-sub',s.links.length+' links'+(problemCount?' · '+problemCount+' issues':''));
             const view = page.get(s.id) || {row:0,col:0};
             page.set(s.id,view);
-            const pick = s.links.find(l=>l.id===selected);
+            const pick = !paging && s.links.find(l=>l.id===selected);
             function axis(names,k,size) {
                 const start = pick ? names.indexOf(pick[k]) : view[k];
                 view[k] = Math.floor(Math.max(0,start)/size)*size;
@@ -513,10 +513,11 @@
                     const nav = el(head,'div','cm-pager');
                     const seek = d=>{
                         view[k] += d*size;
-                        const subset = names.slice(view[k],view[k]+size);
-                        const l = s.links.find(x=>subset.includes(x[k]));
+                        // Navigate each axis independently, including sparse intersections.
+                        const l = s.links.find(x => s.rowNames.slice(view.row,view.row+32).includes(x.row)
+                            && s.colNames.slice(view.col,view.col+16).includes(x.col));
                         if (l) choose(l);
-                        draw();
+                        draw(s.id);
                     };
                     button(nav,'','‹',()=>seek(-1)).disabled = view[k]===0;
                     el(nav,'span','',(k==='row'?'Rows ':'Columns ')+(view[k]+1)+'–'+Math.min(view[k]+size,names.length)+' of '+names.length);
@@ -591,7 +592,7 @@
         }
 
 
-        function draw() {
+        function draw(pagedSection) {
             frames = [];
             visible = links.filter(l=>Object.keys(filters).every(f=>matches(l,f,filters[f])));
             panel.replaceChildren();
@@ -634,7 +635,7 @@
                 el(pager,'span','','Groups '+(offset+1)+'–'+Math.min(offset+8,list.length)+' of '+list.length);
                 button(pager,'','›',()=>go(offset+8)).disabled = offset+8>=list.length;
             }
-            for (const s of list.slice(offset,offset+8)) grid(plots,s);
+            for (const s of list.slice(offset,offset+8)) grid(plots,s,s.id===pagedSection);
             const side = el(body,'aside','cm-card cm-detail');
             side.id = 'cm-side';
             side.setAttribute('aria-label','Link details');

@@ -12,9 +12,9 @@
  * Nothing is left out: every device and every link of the model is placed.
  */
 (function (root, factory) {
-    if (typeof module === 'object' && module.exports) module.exports = factory(require('./v2-layout.js'));
-    else root.TopologyV3Layout = factory(root.TopologyV2Layout);
-})(typeof self !== 'undefined' ? self : this, function (L) {
+    if (typeof module === 'object' && module.exports) module.exports = factory(require('./v2-layout.js'), () => require('../css/analysis-scope.js'));
+    else root.TopologyV3Layout = factory(root.TopologyV2Layout, () => root.NFAAnalysisScope);
+})(typeof self !== 'undefined' ? self : this, function (L, scope) {
     'use strict';
 
     const TAU = Math.PI * 2;
@@ -60,21 +60,23 @@
 
     // Explicit topology_config groups precede naming conventions. An arbitrary
     // "p01" prefix is often a pod behind shared super spines, not a plane.
-    const compute = /^(?:ew|east[-_ ]?west|compute|backend|bk)$/i;
     const railGroup = /^(?:rail|r)[-_. ]*(\d+)$/i;
     // DNS labels such as r12 or core describe the site, not the switch.
     const shortName = (n) => n.name.split('.', 1)[0];
     const planeOfSwitch = (n) => {
         const { block, pod } = n;
-        if (block) {
-            if (/^(?:p\d+|(?:.*[-_ ])?plane[-_ ]*[a-z\d]+|(?:ew|east[-_ ]?west|compute|backend|bk)[-_ ]+p?\d+)$/i.test(block)) return block;
-            if (pod && (/^plane[-_ ]*[a-z\d]+$/i.test(pod) || (compute.test(block) && /^p?\d+$/i.test(pod)))) return block + '/' + pod;
-            // EW/Rail 7 gives the rail only. Still read the plane from
-            // the switch name, while preserving unrelated explicit pods.
-            if (!compute.test(block) || (pod && !railGroup.test(pod))) return '';
+        // Preserve custom plane captions while sharing numeric plane keys
+        // with Analysis Scope and Matrix.
+        const group = scope().topologyGroup(block + '/' + pod);
+        if (group.plane) {
+            if (/[-_ ]\d+$/.test(block) && !/plane[-_ ]/i.test(block)) return block;
+            if (/^plane[-_ ]*[a-z]/i.test(pod)) return block + '/' + pod;
+            if (/^plane[-_ ]*[a-z]/i.test(block)) return block;
+            return group.plane;
         }
-        const match = shortName(n).match(/(?:^|[-_])((?:ew|east[-_]?west|compute|backend)[-_](?:p|plane)[-_]?\d+)(?:[-_]|$)/i);
-        return match ? match[1].toUpperCase() : '';
+        if (group.fabric && group.fabric !== 'EW') return '';
+        if (pod && !railGroup.test(pod)) return '';
+        return scope().classifyHost(shortName(n)).plane || '';
     };
 
     // Use the leaf number within its plane. A rail suffix (e.g. leaf-su001-r2)

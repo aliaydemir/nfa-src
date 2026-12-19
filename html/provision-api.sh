@@ -3759,7 +3759,7 @@ def launch_discovery_worker(job_id):
     return proc.pid
 
 
-def start_discovery_job(trigger='manual', apply_post_provision=True):
+def start_discovery_job(trigger='manual', apply_post_provision=True, *, approval=None):
     with discovery_coordinator_lock():
         active = list_discovery_jobs(unfinished_only=True)
         if active:
@@ -3768,6 +3768,26 @@ def start_discovery_job(trigger='manual', apply_post_provision=True):
                 result_json({'success': False, 'error_code': 'discovery_busy',
                              'error': 'A scan with different automatic actions is running. '
                                       'Wait for it to finish and start your scan again.'})
+        if apply_post_provision:
+            # Check what the operator saw before either launching or joining
+            # a job. The implicit range can change independently of nfa.conf.
+            try:
+                settings, revision = read_nfa_conf_values(with_revision=True)
+            except (OSError, UnicodeError) as exc:
+                error_json(f'Cannot verify discovery settings: {exc}')
+            effective = settings.get('DISCOVERY_RANGE', DISCOVERY_RANGE) or default_discovery_range()
+            if approval is not None and (
+                not revision or not effective or
+                approval.get('settings_revision') != revision or
+                approval.get('discovery_range') != effective
+            ):
+                result_json({'success': False, 'error_code': 'revision_conflict',
+                             'error': 'Reload and review the saved discovery range and automatic actions before scanning.'})
+            if active and (current.get('settings_revision') != revision or
+                           current.get('discovery_range') != effective):
+                result_json({'success': False, 'error_code': 'discovery_busy',
+                             'error': 'A scan with different settings is running. Wait for it to finish.'})
+        if active:
             return current, True
         now = int(time.time())
         job = {
@@ -3781,15 +3801,7 @@ def start_discovery_job(trigger='manual', apply_post_provision=True):
             'worker_heartbeat': now,
         }
         if apply_post_provision:
-            # Bind manual approval to the actual range, including the
-            # implicit subnet derived from dhcpd.conf.
-            try:
-                settings, revision = read_nfa_conf_values(with_revision=True)
-            except (OSError, UnicodeError) as exc:
-                error_json(f'Cannot verify discovery settings: {exc}')
-            job.update(settings_revision=revision, discovery_range=(
-                settings.get('DISCOVERY_RANGE', DISCOVERY_RANGE) or default_discovery_range()
-            ))
+            job.update(settings_revision=revision, discovery_range=effective)
         with discovery_job_lock(job['id']):
             save_discovery_job(job)
         try:
@@ -3879,6 +3891,7 @@ def run_discovery_worker(job_id):
 
 
 def action_discovery_start():
+    data = {}
     apply_actions = True
     if POST_DATA:
         try:
@@ -3888,7 +3901,7 @@ def action_discovery_start():
             error_json('Invalid JSON data')
         if not isinstance(apply_actions, bool):
             error_json('apply_post_provision must be true or false')
-    job, reused = start_discovery_job('manual', apply_actions)
+    job, reused = start_discovery_job('manual', apply_actions, approval=data)
     result_json({'success': True, 'job': job, 'reused': reused})
 
 
@@ -4092,7 +4105,8 @@ def action_save_post_provision():
             'error': f'Settings were not saved: {exc}',
         })
 
-    result_json({"success": True, "message": "Settings saved", "settings_revision": revision})
+    result_json({"success": True, "message": "Settings saved", "settings_revision": revision,
+                 "discovery_range": discovery_range or default_discovery_range()})
 
 # ======================== ZTP SCRIPT ========================
 

@@ -42,7 +42,7 @@ class PageTests(unittest.TestCase):
         self.assertIsNone(re.search(r"""(?:src|href|action)\s*=\s*["']//""", page))
         self.assertEqual(
             re.findall(r"""<script[^>]*\ssrc\s*=\s*["']([^"']+)["']""", page),
-            ["/css/auth.js", "v2-layout.js", "v2-details.js", "v3-layout.js", "v3-tools.js", "v3-traffic.js"],
+            ["/css/auth.js", "v2-layout.js", "v2-details.js", "/css/analysis-scope.js?v=20261219-1", "v3-layout.js", "v3-tools.js", "v3-traffic.js"],
         )
         self.assertEqual(re.findall(r"""<link\b[^>]*\shref\s*=\s*["']([^"']+)["']""", page), ["/png/nfa-mark.svg"])
         self.assertIsNone(re.search(r"<(?:img|iframe|audio|video|source|object|embed)\b", page, re.I))
@@ -135,8 +135,8 @@ class PageTests(unittest.TestCase):
     def test_the_model_and_the_structure_are_topology_v2s(self):
         self.assertIn("S.model = L.buildModel(S.data);", self.page)
         self.assertIn("S.base = V.layout(S.model, { showEndpoints: S.prefs.endpoints });", self.page)
-        self.assertIn("factory(require('./v2-layout.js'))", self.layout)
-        self.assertIn("factory(root.TopologyV2Layout)", self.layout)
+        self.assertIn("factory(require('./v2-layout.js'), () => require('../css/analysis-scope.js'))", self.layout)
+        self.assertIn("factory(root.TopologyV2Layout, () => root.NFAAnalysisScope)", self.layout)
         # Resolve tiers from the full graph before applying visibility.
         self.assertIn("L.structure(grouped)", self.layout)
         self.assertIn("opt.showEndpoints !== false", self.layout)

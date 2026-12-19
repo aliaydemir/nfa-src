@@ -3376,20 +3376,22 @@ class BGPAnalyzer:
                 card.classList.remove('active');
             });
             
+            const scoped = allRows.filter(row => !row.classList.contains('nfa-lifecycle-hidden'));
+            const visibleRows = rows => rows.filter(row => !row.classList.contains('tf-hidden'));
             let filteredRows = allRows;
             let filterText = '';
             
             if (filterType === 'ESTABLISHED') {
-                filteredRows = allRows.filter(row => row.dataset.state === 'established');
-                filterText = `Showing ${filteredRows.length} Established Neighbors`;
+                filteredRows = scoped.filter(row => row.dataset.state === 'established');
+                filterText = `Showing ${visibleRows(filteredRows).length} Established Neighbors`;
                 document.getElementById('established-card').classList.add('active');
             } else if (filterType === 'DOWN') {
-                filteredRows = allRows.filter(row => 
+                filteredRows = scoped.filter(row =>
                     row.dataset.state !== 'established' || 
                     row.dataset.health === 'critical' || 
                     row.dataset.health === 'warning'
                 );
-                filterText = `Showing ${filteredRows.length} Down/Problem Neighbors`;
+                filterText = `Showing ${visibleRows(filteredRows).length} Down/Problem Neighbors`;
                 document.getElementById('down-card').classList.add('active');
             } else if (filterType === 'TOTAL') {
                 filteredRows = allRows;
@@ -3495,7 +3497,7 @@ class BGPAnalyzer:
                 const rowDeviceName = row.cells[0]?.textContent?.trim();
                 if (rowDeviceName === deviceName) {
                     row.style.display = '';
-                    matchCount++;
+                    if (!row.classList.contains('nfa-lifecycle-hidden') && !row.classList.contains('tf-hidden')) matchCount++;
                 } else {
                     row.style.display = 'none';
                 }
@@ -3537,7 +3539,7 @@ class BGPAnalyzer:
                 if (row.dataset.deviceKey === deviceKey) {
                     if (matchCount === 0) displayName = row.cells[0]?.textContent?.trim() || deviceKey;
                     row.style.display = '';
-                    matchCount++;
+                    if (!row.classList.contains('nfa-lifecycle-hidden') && !row.classList.contains('tf-hidden')) matchCount++;
                 } else {
                     row.style.display = 'none';
                 }
@@ -3844,6 +3846,8 @@ class BGPAnalyzer:
                 const rows = tbody.querySelectorAll('tr');
                 
                 // Add summary stats as comments
+                const scopeLabel = window.NFALifecycleScope?.label?.() || 'All Switches';
+                let exportedRows = 0;
                 csvContent += `# BGP Analysis Summary Report\\n`;
                 csvContent += `# Generated: ${now.toLocaleString()}\\n`;
                 csvContent += `# Total Devices: ${document.getElementById('total-devices').textContent}\\n`;
@@ -3853,12 +3857,10 @@ class BGPAnalyzer:
                 csvContent += `# Stale Collections: ${document.getElementById('stale-devices').textContent}\\n`;
                 csvContent += `# Unknown Collections: ${document.getElementById('unknown-devices').textContent}\\n`;
                 csvContent += `# Health Ratio: ${document.getElementById('health-ratio').textContent}\\n`;
-                // The summary totals above are full-fabric; the rows below reflect
-                // only what is currently visible, so annotate when a filter is on.
                 // table-filter.js column funnels hide rows with the tf-hidden
                 // class instead of the display style.
                 const columnFilterActive = tbody.querySelector('tr.tf-hidden') !== null;
-                const filterActive = columnFilterActive ||
+                const filterActive = scopeLabel !== 'All Switches' || columnFilterActive ||
                     document.getElementById('filter-info').style.display === 'block';
                 csvContent += `# Rows exported: ${filterActive ? 'filtered/visible subset only' : 'all neighbors'}\\n`;
                 csvContent += `#\\n`;
@@ -3897,12 +3899,15 @@ class BGPAnalyzer:
                                 return field;
                             });
                             
+                            exportedRows++;
                             csvContent += escapedData.join(',') + '\\n';
                         }
                     }
                 });
                 
                 // Create and trigger download
+                csvContent = '# Analysis Scope: ' + scopeLabel.replace(/[\\r\\n]+/g, ' ') +
+                    '\\n# Exported rows: ' + exportedRows + '\\n' + csvContent;
                 const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
                 const link = document.createElement('a');
                 link.href = URL.createObjectURL(blob);

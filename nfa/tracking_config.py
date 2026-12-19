@@ -33,6 +33,7 @@ VALID_STATES = frozenset((DEFAULT_STATE, "handed_over"))
 MAX_SWITCHES = 10000
 MAX_NOTE_LENGTH = 1000
 MAX_IDENTITY_LENGTH = 253
+MAX_TRACKING_BYTES = 10 * 1024 * 1024  # Keep in sync with standalone backup_import.
 
 
 class TrackingConfigError(Exception):
@@ -436,7 +437,12 @@ def _serialize_tracking(switches: Mapping[str, Mapping[str, str]]) -> str:
         sort_keys=False,
     )
     # Verify the exact bytes before they can replace the live configuration.
-    _parse_tracking(content.encode("utf-8"))
+    raw = content.encode("utf-8")
+    if len(raw) > MAX_TRACKING_BYTES:
+        raise TrackingValidationError(
+            "tracking.yaml would exceed the 10 MiB backup limit. Shorten the handover notes."
+        )
+    _parse_tracking(raw)
     return content
 
 

@@ -396,6 +396,17 @@
         return [m.device, cage ? cage[0] : m.port, m.serial].filter(Boolean).join('/');
     }
 
+    function firmwareStatus(m) {
+        if (m.fw_collection_status === 'failed') return 'failed';
+        if (!m.fw_version && (!m.fw_status || m.fw_status === 'ok')) return 'no_data';
+        return m.fw_status || 'ok';
+    }
+
+    function firmwareTime(epoch) {
+        const when = new Date(Number(epoch) * 1000);
+        return epoch && Number.isFinite(when.getTime()) ? when.toISOString() : '';
+    }
+
     // Module totals of the rows, each physical module counted once (the rules
     // of process_transceiver_data.py); of a module's rows the first one that
     // carries a firmware version speaks for it.
@@ -413,11 +424,11 @@
         // Keys are module-supplied strings: no inherited names to collide with.
         const fwVersions = Object.create(null), statusCounts = Object.create(null);
         for (const m of modules.values()) {
-            if (m.part_number && m.fw_version) {
+            const status = firmwareStatus(m);
+            if (status === 'ok' && m.part_number && m.fw_version) {
                 const versions = fwVersions[m.part_number] || (fwVersions[m.part_number] = Object.create(null));
                 versions[m.fw_version] = (versions[m.fw_version] || 0) + 1;
             }
-            const status = m.fw_status || 'ok';
             statusCounts[status] = (statusCounts[status] || 0) + 1;
         }
         return {
@@ -443,11 +454,9 @@
     function displayInventory() {
         if (selectedSwitches) {
             allModules = allModules.filter(m => selectedSwitches.has(String(m.device).trim().toLowerCase()));
-            summary = summarizeModules(allModules);
-        } else if (summary.total_ports == null) {
-            // Older inventories counted each port as a separate module.
-            Object.assign(summary, summarizeModules(allModules));
         }
+        // Old inventories may include cached versions in successful totals.
+        summary = summarizeModules(allModules);
         mixedFwModels = summary.mixed_fw_models || [];
         fwByModel = summary.fw_versions || {};
         updateSummary();
@@ -456,13 +465,21 @@
         renderTable();
     }
 
+    let inventoryRequest = 0;
     async function loadData() {
+        const request = ++inventoryRequest;
         document.getElementById('download-csv').disabled = true;
         try {
-            const resp = await fetch('/monitor-results/transceiver_inventory.json');
+            const resp = await fetch('/monitor-results/transceiver_inventory.json', {cache: 'no-store'});
+            if (resp.ok === false) throw new Error('HTTP ' + resp.status);
             const data = await resp.json();
+            if (request !== inventoryRequest) return;
+            if (!Array.isArray(data?.modules) || data.modules.some(
+                m => typeof m?.device !== 'string' || typeof m.port !== 'string')) {
+                throw new Error('Invalid transceiver inventory');
+            }
 
-            allModules = data.modules || [];
+            allModules = data.modules;
             summary = data.summary || {};
             inventoryUpdated = data.last_update;
             inventoryLoaded = true;
@@ -477,14 +494,24 @@
 
             displayInventory();
         } catch (e) {
+            if (request !== inventoryRequest) return;
             inventoryLoaded = false;
+            inventoryUpdated = null;
             allModules = currentFiltered = [];
-            showBanner('warn', 'Collection unavailable — could not load the transceiver inventory. '
-                + 'The data shown may be missing or out of date.');
-            // Stale chunks from a previous render must not append after this message
+            summary = {};
+            mixedFwModels = [];
+            fwByModel = {};
+            showBanner('warn', 'Collection unavailable — could not load the transceiver inventory.');
             cancelPendingRenderChunks();
+            document.getElementById('download-csv').disabled = true;
+            document.getElementById('last-updated').textContent = '';
+            for (const id of ['total-modules', 'total-ports', 'unique-models', 'devices-count', 'mixed-fw']) {
+                document.getElementById(id).textContent = '—';
+            }
+            populateFilters();
             document.getElementById('module-table').innerHTML =
-                '<tr><td colspan="9"><div class="no-data"><svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/></svg><h3>No Data Yet</h3><p>No transceiver inventory has been collected yet. It is not part of the scheduled monitor run: an administrator starts the scan with Run Analysis on this page.</p></div></td></tr>';
+                '<tr><td colspan="9"><div class="no-data"><h3>Inventory unavailable</h3>' +
+                '<p>Try Refresh. If this is the first collection, an administrator starts the scan with Run Analysis on this page.</p></div></td></tr>';
         }
     }
 
@@ -526,8 +553,10 @@
             const bits = [];
             if (counts.failed) bits.push(counts.failed + ' failed');
             if (counts.unreachable) bits.push(counts.unreachable + ' unreachable');
+            const cached = allModules.some(m => firmwareStatus(m) === 'failed' && m.fw_version);
             parts.push('<strong>Partial coverage</strong> — ' + esc(bits.join(', '))
-                + ' (these modules have no firmware data).');
+                + (cached ? '. Cached firmware versions are marked stale.'
+                    : ' (these modules have no firmware data).'));
         }
 
         if (!parts.length && !skipped && !noData) {
@@ -632,6 +661,7 @@
     let renderDebounceTimer = null;
     function debouncedRenderTable() {
         clearTimeout(renderDebounceTimer);
+        document.getElementById('download-csv').disabled = true;
         renderDebounceTimer = setTimeout(renderTable, 200);
     }
 
@@ -649,6 +679,7 @@
     }
 
     function renderTable() {
+        if (!inventoryLoaded) return;
         const tbody = document.getElementById('module-table');
         cancelPendingRenderChunks();
         let filtered = getFilteredModules();
@@ -673,7 +704,7 @@
             const msg = hasData
                 ? 'No transceivers match your filters.'
                 : selectedSwitches ? 'No transceivers match the selected Analysis Scope.'
-                    : 'No transceiver modules were found in the current collection.';
+                    : 'No transceiver modules were found. An administrator starts the scan with Run Analysis on this page.';
             tbody.innerHTML = `<tr><td colspan="9"><div class="no-data"><h3>No Modules Found</h3><p>${esc(msg)}</p></div></td></tr>`;
             return;
         }
@@ -681,15 +712,21 @@
         const rowHtml = (m, i) => {
             const isMixed = mixedFwModels.includes(m.part_number);
             const majorityFw = isMixed ? getMajorityFw(m.part_number) : null;
-            const isMinority = isMixed && m.fw_version && m.fw_version !== majorityFw;
+            const status = firmwareStatus(m);
+            const isMinority = status === 'ok' && isMixed && m.fw_version && m.fw_version !== majorityFw;
 
             const fwClass = isMinority ? 'fw-mixed' : '';
             let fwDisplay;
             if (m.fw_version) {
                 fwDisplay = esc(m.fw_version);
+                if (status === 'failed') {
+                    const when = firmwareTime(m.fw_collected_at) || 'unknown';
+                    fwDisplay += ' <span class="badge badge-red" title="Last successful scan: '
+                        + esc(when) + '">stale · scan failed</span>';
+                }
                 if (isMinority) fwDisplay += ' <span class="badge badge-yellow">mixed</span>';
             } else {
-                fwDisplay = renderStatusBadge(m.fw_status, m.fw_status_detail);
+                fwDisplay = renderStatusBadge(status, m.fw_status_detail);
             }
 
             return `<tr class="module-row" data-idx="${i}" data-module="${esc(moduleKey(m))}" onclick="toggleModuleDetails(this)">
@@ -736,7 +773,7 @@
             `<div class="detail-kv"><span class="k">${esc(k)}</span>` +
             `<span class="v${mono ? ' mono' : ''}">${esc(v || '-')}</span></div>`;
 
-        let fwStatus = m.fw_status || 'ok';
+        let fwStatus = firmwareStatus(m);
         if (m.fw_status_detail) fwStatus += ' (' + m.fw_status_detail + ')';
 
         const panel =
@@ -750,6 +787,8 @@
             kv('Serial', m.serial, true) +
             kv('Vendor Rev', m.vendor_rev) +
             kv('FW Version', m.fw_version) +
+            kv('Last scan attempt', firmwareTime(m.fw_attempted_at)) +
+            kv('FW collected', firmwareTime(m.fw_collected_at)) +
             kv('FW Status', fwStatus) +
             kv('Cable-Byte130', m.cable_byte130, true) +
             '</div></div>';
@@ -771,7 +810,7 @@
             case 'skipped_unknown':
                 return '<span class="badge badge-gray" title="Skipped: unknown model">skipped (unknown)</span>';
             case 'no_data':
-                return '<span style="color:#555">-</span>';
+                return '<span class="badge badge-gray">no data</span>';
             default:
                 return '<span style="color:#555">-</span>';
         }
@@ -783,8 +822,14 @@
         renderTable();
     }
 
+    function nfaTransceiverCSVHeaders() {
+        return ['Device','Port','Identifier','Vendor','Part Number','Serial Number','Rev','FW Version','Cable-Byte130',
+            'FW Status','FW Status Detail','Last Scan Attempt','FW Collected'];
+    }
+
     function transceiverFields(m) {
-        return [m.device, m.port, m.identifier, m.vendor, m.part_number, m.serial, m.vendor_rev, m.fw_version, m.cable_byte130];
+        return [m.device, m.port, m.identifier, m.vendor, m.part_number, m.serial, m.vendor_rev, m.fw_version, m.cable_byte130,
+            firmwareStatus(m), m.fw_status_detail, firmwareTime(m.fw_attempted_at), firmwareTime(m.fw_collected_at)];
     }
 
     function nfaTransceiverFields(row) {
@@ -792,7 +837,16 @@
     }
 
     function downloadCSV() {
-        const filtered = getFilteredModules();
+        if (document.getElementById('download-csv').disabled) return;
+        // The top controls produce currentFiltered in display order. The
+        // column filters then mark rows by index, without changing that list.
+        const hidden = new Set();
+        for (const row of document.querySelectorAll('#module-table > tr.module-row')) {
+            if (row.hidden || row.style.display === 'none' || row.classList.contains('tf-hidden')) {
+                hidden.add(Number(row.dataset.idx));
+            }
+        }
+        const filtered = currentFiltered.filter((_, i) => !hidden.has(i));
 
         // Describe any active filter so a filtered export is never mistaken
         // for the full fabric (the summary counts below are always full-fabric).
@@ -807,12 +861,16 @@
         if (idType) filterBits.push('identifier=' + idType);
         if (fw) filterBits.push('fw_version=' + fw);
         if (search) filterBits.push('search=' + search);
+        if (hidden.size) filterBits.push('column filters');
 
         const now = new Date();
         const counts = summary.status_counts || {};
         const skipped = (counts.skipped_model || 0) + (counts.skipped_unknown || 0);
-        const headers = ['Device','Port','Identifier','Vendor','Part Number','Serial Number','Rev','FW Version','Cable-Byte130'];
-        const csvField = v => `"${String(v == null ? '' : v).replace(/"/g,'""')}"`;
+        const headers = nfaTransceiverCSVHeaders();
+        const csvField = v => {
+            const text = String(v ?? '').replace(/\r?\n/g, ' ').trim();
+            return '"' + (/^[=+\-@]/.test(text) ? "'" : '') + text.replace(/"/g,'""') + '"';
+        };
         const rows = filtered.map(m => transceiverFields(m).map(csvField).join(','));
 
         // Summary comments go BEFORE the header row (leading '#' lines) so a

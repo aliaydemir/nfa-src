@@ -46,11 +46,14 @@ class EmptyBundleError(BackupImportError):
 # standalone for privileged recovery, so it must not import the web application.
 MAX_CONFIG_BYTES = 2 * 1024 * 1024
 MAX_TOPOLOGY_BYTES = 10 * 1024 * 1024
+MAX_TRACKING_BYTES = 10 * 1024 * 1024  # Also enforced by tracking_config before saving.
 MAX_BUNDLE_BYTES = 32 * 1024 * 1024
 MAX_EXPANDED_BUNDLE_BYTES = 32 * 1024 * 1024
 
 
 def _config_size_limit(name):
+    if name == "tracking.yaml":
+        return MAX_TRACKING_BYTES
     return MAX_TOPOLOGY_BYTES if name == "topology.dot" else MAX_CONFIG_BYTES
 
 
@@ -152,7 +155,8 @@ def validate_tracking_config(value):
             or ".." in hostname
         ):
             raise BackupImportError("tracking.yaml contains an invalid hostname")
-        identity = hostname.casefold()
+        # Match tracking_config._host_key in this standalone recovery helper.
+        identity = hostname.removesuffix(".").casefold()
         if identity in folded:
             raise BackupImportError(
                 f"tracking.yaml contains a duplicate hostname: {hostname}"
@@ -1863,10 +1867,21 @@ def _validate_project_topology_dot(text, staged_path):
     dot = shutil.which("dot")
     if dot:
         try:
+            # For large inputs Graphviz's syntax-only tool avoids the cost
+            # of canonical output. Keep NFA's semantic pass and the time limit.
+            nop = os.path.join(os.path.dirname(dot), "nop")
+            parse_only = os.path.isfile(nop) and os.access(nop, os.X_OK)
+            # Graphviz 16 misparses very long single-line comments. Shorten
+            # plain comment payloads only for the additional syntax check.
+            compact = re.sub(r'(?m)^[ \t]*(?:#|//)[^"\\*/\r\n]{65536,}(?=\r?$)', '# comment', text)
+            via_stdin = compact != text
+            args = [nop, "-p"] if parse_only else [dot, "-Tcanon"]
+            if not via_stdin:
+                args.append(staged_path)
+            if not parse_only:
+                args.extend(["-o", os.devnull])
             checked = subprocess.run(
-                # Syntax validation needs no graph layout; layout of large
-                # topologies can exceed the timeout despite valid DOT input.
-                [dot, "-Tcanon", staged_path, "-o", os.devnull],
+                args, input=compact if via_stdin else None,
                 capture_output=True,
                 text=True,
                 timeout=15,
@@ -2459,9 +2474,8 @@ def _parse_bundle(raw, allowed, key_names, pref_keys, validate_cron, nfa_dir):
                 if member.size < 0 or member.size > _config_size_limit(name):
                     raise BackupImportError(f"Backup entry is too large: {name}")
                 total_size += member.size
-                # Seven managed configs include a 10 MiB topology. Allow their
-                # aggregate plus preferences and keys without raising the
-                # individual limits for unrelated configuration files.
+                # Keep the aggregate limit independent of larger per-file
+                # allowances for topology and handover history.
                 if total_size > MAX_EXPANDED_BUNDLE_BYTES:
                     raise BackupImportError("Expanded backup bundle is too large")
                 extracted = archive.extractfile(member)

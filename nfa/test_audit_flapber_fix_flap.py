@@ -22,8 +22,11 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import sys
+import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 
@@ -68,7 +71,7 @@ class ShortListingTests(FlapSiteTestCase):
         self.cycle({A: [f"{port}:{count}" for port, count in counters.items()]})
         self.assert_flap_state_is_intact(total_transitions=(64, 28))
 
-    def assert_flap_state_is_intact(self, total_transitions):
+    def assert_flap_state_is_intact(self, total_transitions, coverage="current"):
         rows = self.export_rows()
         self.assertEqual(len(rows), 8)
         for port, status, flaps, total in (
@@ -87,7 +90,7 @@ class ShortListingTests(FlapSiteTestCase):
              summary["warning_ports"], summary["stable_ports"]),
             (8, 1, 1, 6),
         )
-        self.assertEqual(summary["collection_status"], "current")
+        self.assertEqual(summary["collection_status"], coverage)
 
     def test_one_short_listing_keeps_every_port_and_its_status(self):
         self.flapping()
@@ -100,7 +103,7 @@ class ShortListingTests(FlapSiteTestCase):
         )
         self.assertNotIn("no longer present", output)
         self.assertEqual(sorted(self.history()["absent_since"]), MISSING)
-        self.assert_flap_state_is_intact(total_transitions=(64, 28))
+        self.assert_flap_state_is_intact(total_transitions=(64, 28), coverage="partial")
         self.assert_reported_ports({f"{A}:{port}" for port in PORTS})
 
         # All eight are back, with restarted counters.
@@ -169,6 +172,92 @@ class ShortListingTests(FlapSiteTestCase):
 
         self.cycle({A: [f"{port}:1" for port in PORTS]})
         self.assertEqual(self.immediate_flap_alert(), ("CRITICAL", []))
+
+    def reprocess(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(process_flap_data.process_carrier_transition_files(self.flap_dir))
+
+    def test_replay_does_not_retire_ports_or_erase_their_flaps(self):
+        port = f"{A}:swp1"
+        self.write_history({port: (100, 21, False)})
+        self.cycle({A: ["swp2:7"]})
+        first = self.history()
+        self.assertEqual(self.immediate_flap_alert()[0], "CRITICAL")
+        with patch("time.time", return_value=time.time() + 5):
+            self.reprocess()
+            self.assertEqual(self.immediate_flap_alert(), ("CRITICAL", []))
+        for key in ("prev_sample_time", "absent_since", "flapping_hist"):
+            self.assertEqual(self.history()[key], first[key])
+        self.cycle({A: ["swp1:140", "swp2:7"]})
+        self.assertEqual(self.export_rows()[port]["flaps_1h"], 41)
+
+    def test_replay_does_not_replace_an_interval_rate(self):
+        port = f"{A}:swp1"
+        self.write_history({port: (100, 0, False)}, now=time.time() - 3600)
+        self.cycle({A: ["swp1:124"]})
+        first = self.history()
+        self.assertEqual(self.immediate_flap_alert()[0], "WARNING")
+        with patch("time.time", return_value=time.time() + 5):
+            self.reprocess()
+            self.assertEqual(self.immediate_flap_alert(), ("WARNING", []))
+        self.assertEqual(self.history()["prev_sample_time"], first["prev_sample_time"])
+        self.assertEqual(self.export_rows()[port]["status"], "warning")
+
+    def test_expired_events_need_a_new_counter_before_issuing_recovery(self):
+        start = time.time()
+        self.write_history({f"{A}:swp1": (100, 12, False)}, now=start - 2600)
+        complete = {A: ["swp1:100", "swp2:7"]}
+        self.cycle(complete)
+        self.assertEqual(self.immediate_flap_alert()[0], "WARNING")
+        with patch("time.time", return_value=start + 900):
+            self.reprocess()
+            self.assertEqual(self.summary()["collection_status"], "partial")
+            self.assertEqual(self.immediate_flap_alert(), ("WARNING", []))
+            self.cycle({A: ["swp2:7"]})
+            self.assertEqual(self.summary()["collection_status"], "partial")
+            self.assertEqual(self.immediate_flap_alert(), ("WARNING", []))
+            self.cycle(complete)
+            self.assertEqual(self.summary()["collection_status"], "current")
+            self.assertEqual(self.immediate_flap_alert(), ("OK", [(
+                "RECOVERED", "Link Flaps Stabilized", "All interfaces stable",
+            )]))
+
+    def test_a_replay_or_missing_counter_cannot_downgrade_a_critical_incident(self):
+        start = time.time()
+        self.write_history({f"{A}:swp1": (100, 24, False)}, now=start - 2600)
+        complete = {A: ["swp1:100", "swp2:7"]}
+        self.cycle(complete)
+        self.assertEqual(self.immediate_flap_alert()[0], "CRITICAL")
+        with patch("time.time", return_value=start + 400):
+            self.reprocess()
+            self.assertEqual(self.export_rows()[f"{A}:swp1"]["status"], "warning")
+            self.assertEqual(self.immediate_flap_alert(), ("CRITICAL", []))
+            self.cycle({A: ["swp2:7"]})
+            self.assertEqual(self.immediate_flap_alert(), ("CRITICAL", []))
+            self.cycle(complete)
+            state, messages = self.immediate_flap_alert()
+            self.assertEqual(state, "WARNING")
+            self.assertEqual([item[0] for item in messages], ["WARNING"])
+
+    def test_partial_poll_can_escalate_without_losing_an_unmeasured_port(self):
+        start = time.time()
+        self.write_history({f"{A}:swp1": (100, 12, False)}, now=start - 2600)
+        self.cycle({A: ["swp1:100", "swp2:7"]})
+        self.assertEqual(self.immediate_flap_alert()[0], "WARNING")
+        marker = self.root / "alert-states" / f"{A}_link_flaps.ports"
+        with patch("time.time", return_value=start + 900):
+            self.cycle({A: ["swp2:55"]})
+            state, messages = self.immediate_flap_alert()
+            self.assertEqual(state, "CRITICAL")
+            self.assertEqual([item[0] for item in messages], ["CRITICAL"])
+            self.assertEqual(json.loads(marker.read_text()), ["swp1", "swp2"])
+
+    def test_a_confirmed_retirement_ends_an_incident_silently(self):
+        self.flapping()
+        self.assertEqual(self.immediate_flap_alert()[0], "CRITICAL")
+        for _ in range(2):
+            self.cycle({A: SHORT_LISTING})
+        self.assertEqual(self.immediate_flap_alert(), ("OK", []))
 
     def test_port_listed_again_starts_the_count_over(self):
         self.cycle({A: ["swp1:2", "swp6:14"]})

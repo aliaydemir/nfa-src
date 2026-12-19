@@ -113,6 +113,30 @@ class PredictiveAnalyzerTests(unittest.TestCase):
                 _write_json(optical, fresh)
                 self.assertEqual(run(current_collection=True)["counts"]["actionable"], 1)
 
+    def test_summary_by_device_survives_detail_limit(self):
+        from types import SimpleNamespace
+
+        def example(plane):
+            device = f"ew-p{plane}-leaf"
+            return SimpleNamespace(
+                device=device, port="swp1", entity_key=device + ":swp1", family="physical",
+                domains=["ber"], severity="CRITICAL" if plane == 1 else "WARNING",
+                risk_score=90 if plane == 1 else 45, horizon_hours=10, confidence=.9,
+                peer_zscore=5, role_classification="leaf", top_reasons=[],
+                recommended_action="", slope_metrics={}, tier_scores={},
+            )
+
+        model = SimpleNamespace(predict_features=lambda *_: [example(1), example(2)])
+        with tempfile.TemporaryDirectory() as root, patch.object(
+            predictive_analyzer, "_load_model", return_value=(model, "v", "synthetic")
+        ):
+            result = predictive_analyzer.analyze_monitor_results(root, max_rows=1)
+            export = json.loads(Path(result["export_path"]).read_text())
+            self.assertTrue(export["truncated"])
+            self.assertEqual([r["device"] for r in export["rows"]], ["ew-p1-leaf"])
+            self.assertEqual(export["by_device"]["ew-p2-leaf"]["warning"], 1)
+            self.assertEqual(export["by_device"]["ew-p2-leaf"]["physical"], 1)
+
     def test_bundled_model_valid_and_zero_leak(self):
         model_path = SCRIPT_DIR / "predictive_model.json"
         self.assertTrue(model_path.is_file(), "predictive_model.json must exist")

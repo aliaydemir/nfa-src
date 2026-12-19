@@ -680,7 +680,7 @@ c1 Pass c3 c4 c5 c6 UP
 
 class LLDPBrowserP2PExportContractTests(unittest.TestCase):
     def test_browser_and_headless_csv_headers_are_equal(self):
-        _require('<script src="/wiring-report.js"></script>')
+        self.assertRegex(LLDP_HTML, r'<script src="/wiring-report\.js(?:\?v=[\w.-]+)?"></script>')
         match = re.search(
             r"const CSV_HEADERS = Object\.freeze\(\[(.*?)\]\);",
             WIRING_REPORT,
@@ -754,8 +754,9 @@ class LLDPBrowserP2PExportContractTests(unittest.TestCase):
         self.assertIn("disabled", button)
         self.assertIn("button.disabled = loading", setter)
         self.assertIn("setP2pDesignStatus('loading')", loader)
-        self.assertGreaterEqual(loader.count("setP2pDesignStatus('ready')"), 2)
-        self.assertGreaterEqual(loader.count("setP2pDesignStatus('absent')"), 2)
+        self.assertIn("await fetchActiveP2pDesign()", loader)
+        self.assertIn("setP2pDesignStatus(design ? 'ready' : 'absent')", loader)
+        self.assertIn("setP2pDesignStatus('absent')", loader)
         self.assertIn("if (p2pDesignStatus === 'loading') return;", download)
 
     def test_installed_cgi_loads_active_design_best_effort(self):

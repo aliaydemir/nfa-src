@@ -135,6 +135,8 @@
 
     function filterTables() {
         document.querySelectorAll('table').forEach(function (table) {
+            // Retry targets belong to the job, even if the report scope changes.
+            if (table.hasAttribute?.('data-nfa-job-results')) return;
             var column = deviceColumn(table);
             var explicit = table.querySelector('tbody tr[data-device], tbody tr[data-devices], ' +
                 'tbody tr[data-device-key], tbody tr[data-canonical-device], tbody tr[data-parent-device-key]');
@@ -292,18 +294,19 @@
 
     function updateBGP() {
         var rows = scopedRows('#bgp-data > tr');
-        var established = 0, problems = 0;
+        var established = 0, problems = 0, healthy = 0;
         rows.forEach(function (row) {
             var stateText = textAt(row, 3);
             var health = textAt(row, 9);
             if (stateText === 'established') established++;
+            if (health === 'healthy') healthy++;
             if (health === 'critical' || health === 'warning') problems++;
         });
         metric('#total-devices', uniqueDevices(rows));
         metric('#total-neighbors', rows.length);
         metric('#established-neighbors', established);
         metric('#down-neighbors', problems);
-        metric('#health-ratio', rows.length ? (100 * established / rows.length).toFixed(1) + '%' : 'N/A');
+        metric('#health-ratio', rows.length ? (100 * healthy / rows.length).toFixed(1) + '%' : 'N/A');
         // A session may span several address families. Its flap history, EVPN
         // and collection coverage cannot be reconstructed from neighbor rows.
         document.querySelectorAll('#evpn, #total-neighbors-card .metric-sub').forEach(function (section) {
@@ -388,15 +391,16 @@
         metric('#ports-card .metric', rows.length);
         metric('#exact-card .metric', flag('exact') + '/' + rows.length);
         // data-sort is empty for an unavailable delta, and "0" for a
-        // measured but quiet port. PFC requires both pause counters.
+        // measured but quiet port. Each PFC direction can be measured independently.
         function measured(row, index) {
             return row.dataset.attention === '0' && !!row.cells[index]?.dataset.sort;
         }
         var ecn = rows.filter(function (row) { return measured(row, 4); }).length;
-        var pfc = rows.filter(function (row) { return measured(row, 7) && measured(row, 9); }).length;
+        var rx = rows.filter(function (row) { return measured(row, 7); }).length;
+        var tx = rows.filter(function (row) { return measured(row, 9); }).length;
         metric('#ecn-card .metric', ecn ? flag('ecnActive') + '/' + ecn : '—');
-        metric('#rx-card .metric', pfc ? flag('rxActive') + '/' + pfc : '—');
-        metric('#tx-card .metric', pfc ? flag('txActive') + '/' + pfc : '—');
+        metric('#rx-card .metric', rx ? flag('rxActive') + '/' + rx : '—');
+        metric('#tx-card .metric', tx ? flag('txActive') + '/' + tx : '—');
         metric('#loss-card .metric', flag('lossActive'));
         metric('#attention-card .metric', flag('attention'));
     }
@@ -421,14 +425,17 @@
         var macRows = scopedRows('#mact > tbody > tr');
         var apipaRows = scopedRows('#apt > tbody > tr');
         var vlans = new Set();
-        ipRows.concat(macRows).forEach(function (row) {
-            var match = (row.cells[1]?.textContent || '').match(/\bvlan\s+(\S+)/i);
+        function trackVlan(row, column) {
+            if (row.dataset.vlan) {
+                vlans.add(row.dataset.vlan);
+                return;
+            }
+            // Reports retained from previous releases have no structural key.
+            var match = (row.cells[column]?.textContent || '').match(/\bvlan\s+(\d+)/i);
             if (match) vlans.add(match[1]);
-        });
-        apipaRows.forEach(function (row) {
-            var match = (row.cells[2]?.textContent || '').match(/\bvlan\s+(\S+)/i);
-            if (match) vlans.add(match[1]);
-        });
+        }
+        ipRows.concat(macRows).forEach(function (row) { trackVlan(row, 1); });
+        apipaRows.forEach(function (row) { trackVlan(row, 2); });
         var confirmed = ipRows.filter(function (row) { return row.dataset.kind === 'confirmed'; });
         var values = {
             'active ip duplicates': confirmed.filter(function (row) { return row.dataset.sev === '0'; }).length,
@@ -487,6 +494,31 @@
     }
 
     function updatePredictive() {
+        var report = window.nfaPredictive;
+        if (report && (report.unavailable || (report.partial && !report.devices))) {
+            document.querySelectorAll('.metric[id^="kpi-"]').forEach(function (el) {
+                el.textContent = '—';
+            });
+            return;
+        }
+        if (report && report.devices) {
+            var totals = {critical: 0, warning: 0, early: 0, physical: 0, congestion: 0, hardware_control: 0, scored: 0};
+            var affected = new Set();
+            Object.keys(report.devices).forEach(function (name) {
+                var hosts = new Set();
+                addKnownNames(name, hosts);
+                if (!hosts.size || !isSelected(hosts)) return;
+                var data = report.devices[name];
+                Object.keys(totals).forEach(function (key) { totals[key] += data[key] || 0; });
+                if (data.critical || data.warning) affected.add(hosts.values().next().value);
+            });
+            Object.keys(totals).forEach(function (key) {
+                metric('#kpi-' + (key === 'hardware_control' ? 'hardware' : key), totals[key]);
+            });
+            metric('#kpi-actionable', totals.critical + totals.warning);
+            metric('#kpi-devices', affected.size);
+            return;
+        }
         var rows = scopedRows('#predictive-table > tbody > tr:not(.empty-row)');
         function count(pred) { return rows.filter(pred).length; }
         metric('#kpi-actionable', rows.length);
@@ -579,11 +611,14 @@
 
     function downloadTransceiverScope(table) {
         if (!table) return;
-        var header = Array.from(table.querySelectorAll('thead th')).map(function (cell) {
-            return normalize(cell.textContent).replace(/\b[a-z]/g, function (letter) { return letter.toUpperCase(); });
-        });
+        var header = typeof window.nfaTransceiverCSVHeaders === 'function'
+            ? window.nfaTransceiverCSVHeaders()
+            : Array.from(table.querySelectorAll('thead th')).map(function (cell) {
+                return normalize(cell.textContent).replace(/\b[a-z]/g, function (letter) { return letter.toUpperCase(); });
+            });
         var rows = scopedRows('#module-table > tr').filter(function (row) {
-            return getComputedStyle(row).display !== 'none';
+            return !row.hidden && !row.classList.contains('tf-hidden') &&
+                !row.classList.contains('detail-row') && getComputedStyle(row).display !== 'none';
         });
         var lines = [header].concat(rows.map(function (row) {
             if (typeof window.nfaTransceiverFields === 'function') return window.nfaTransceiverFields(row);
@@ -716,6 +751,7 @@
                 return analysis ? analysis.matches(device, state.scope) : device.state === state.scope;
             }).map(function (device) { return String(device.hostname).trim().toLowerCase(); }));
             window.nfaScopeTransceivers?.(state.selected);
+            window.nfaScopeEvpn?.(state.selected);
             if (!state.selected.size) {
                 var empty = document.createElement('div');
                 empty.id = 'nfa-lifecycle-empty';
@@ -757,6 +793,7 @@
         'display:none!important}';
     document.head.appendChild(style);
     document.addEventListener('click', prepareScopedCSV, true);
-    window.NFALifecycleScope = { apply: scheduleApply, applyNow: applyNow, currentScope: currentScope };
+    window.NFALifecycleScope = { apply: scheduleApply, applyNow: applyNow, currentScope: currentScope,
+        label: function () { return state.scope === 'all' ? 'All Switches' : analysis ? analysis.label(state.scope) : state.scope; } };
     load();
 }());

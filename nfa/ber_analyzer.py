@@ -2603,29 +2603,31 @@ class BERAnalyzer:
                 card.classList.remove('active');
             });
             
+            const scoped = allRows.filter(row => !row.classList.contains('nfa-lifecycle-hidden'));
+            const visibleRows = rows => rows.filter(row => !row.classList.contains('tf-hidden'));
             let filteredRows = allRows;
             let filterText = '';
             
             if (filterType === 'EXCELLENT') {
-                filteredRows = allRows.filter(row => row.dataset.status === 'excellent');
-                filterText = 'Showing ' + filteredRows.length + ' Excellent Ports';
+                filteredRows = scoped.filter(row => row.dataset.status === 'excellent');
+                filterText = 'Showing ' + visibleRows(filteredRows).length + ' Excellent Ports';
                 document.getElementById('excellent-card').classList.add('active');
             } else if (filterType === 'GOOD') {
-                filteredRows = allRows.filter(row => row.dataset.status === 'good');
-                filterText = 'Showing ' + filteredRows.length + ' Good Ports';
+                filteredRows = scoped.filter(row => row.dataset.status === 'good');
+                filterText = 'Showing ' + visibleRows(filteredRows).length + ' Good Ports';
                 document.getElementById('good-card').classList.add('active');
             } else if (filterType === 'WARNING') {
-                filteredRows = allRows.filter(row => row.dataset.status === 'warning');
-                filterText = 'Showing ' + filteredRows.length + ' Warning Ports';
+                filteredRows = scoped.filter(row => row.dataset.status === 'warning');
+                filterText = 'Showing ' + visibleRows(filteredRows).length + ' Warning Ports';
                 document.getElementById('warning-card').classList.add('active');
             } else if (filterType === 'CRITICAL') {
-                filteredRows = allRows.filter(row => row.dataset.status === 'critical');
-                filterText = 'Showing ' + filteredRows.length + ' Critical Ports';
+                filteredRows = scoped.filter(row => row.dataset.status === 'critical');
+                filterText = 'Showing ' + visibleRows(filteredRows).length + ' Critical Ports';
                 document.getElementById('critical-card').classList.add('active');
             } else if (filterType === 'UNKNOWN') {
-                filteredRows = allRows.filter(row => row.dataset.status === 'unknown');
-                const idleRows = filteredRows.filter(row => row.dataset.idle === '1').length;
-                filterText = 'Showing ' + filteredRows.length + ' Ports Not Graded (' + (filteredRows.length - idleRows) + ' awaiting sample, ' + idleRows + ' idle)';
+                filteredRows = scoped.filter(row => row.dataset.status === 'unknown');
+                const idleRows = visibleRows(filteredRows).filter(row => row.dataset.idle === '1').length;
+                filterText = 'Showing ' + visibleRows(filteredRows).length + ' Ports Not Graded (' + (visibleRows(filteredRows).length - idleRows) + ' awaiting sample, ' + idleRows + ' idle)';
                 document.getElementById('unknown-card').classList.add('active');
             } else if (filterType === 'TOTAL') {
                 filteredRows = allRows;
@@ -2729,7 +2731,7 @@ class BERAnalyzer:
                 if (row.dataset.deviceKey === deviceKey) {
                     if (matchCount === 0) displayName = row.cells[0]?.textContent?.trim() || deviceKey;
                     row.style.display = '';
-                    matchCount++;
+                    if (!row.classList.contains('nfa-lifecycle-hidden') && !row.classList.contains('tf-hidden')) matchCount++;
                 } else {
                     row.style.display = 'none';
                 }
@@ -2776,7 +2778,7 @@ class BERAnalyzer:
                 if (row.dataset.deviceKey === deviceKey) {
                     if (matchCount === 0) displayName = row.cells[0]?.textContent?.trim() || deviceKey;
                     row.style.display = '';
-                    matchCount++;
+                    if (!row.classList.contains('nfa-lifecycle-hidden') && !row.classList.contains('tf-hidden')) matchCount++;
                 } else {
                     row.style.display = 'none';
                 }
@@ -3147,10 +3149,12 @@ class BERAnalyzer:
                 const rows = tbody.querySelectorAll('tr.ber-row');
 
                 // Detect an active filter so the exported subset is clearly labelled.
-                const filterActive = deviceSearchActive || (currentFilter !== 'ALL' && currentFilter !== 'TOTAL');
+                const filterActive = Array.from(rows).some(row => row.classList.contains('tf-hidden')) || deviceSearchActive || (currentFilter !== 'ALL' && currentFilter !== 'TOTAL');
 
                 // Comment/summary block goes BEFORE the header row so standard CSV
                 // parsers (which only skip leading comment lines) read it correctly.
+                const scopeLabel = window.NFALifecycleScope?.label?.() || 'All Switches';
+                let exportedRows = 0;
                 let csvContent = `# Link Error / BER Analysis Summary Report\\n`;
                 csvContent += `# Generated: ${now.toLocaleString()}\\n`;
                 csvContent += `# Total Ports: ${document.getElementById('total-ports').textContent}\\n`;
@@ -3160,7 +3164,7 @@ class BERAnalyzer:
                 csvContent += `# Critical: ${document.getElementById('critical-ports').textContent}\\n`;
                 csvContent += `# Not Graded (awaiting sample or idle): ${document.getElementById('unknown-ports').textContent}\\n`;
                 if (filterActive) {
-                    csvContent += `# NOTE: a filter is active - only the currently visible rows are exported; the counts above reflect the full fabric.\\n`;
+                    csvContent += `# NOTE: Only visible rows are exported. Summary counts cover the selected scope.\\n`;
                 }
                 csvContent += `#\\n`;
                 csvContent += headers.join(',') + '\\n';
@@ -3180,10 +3184,13 @@ class BERAnalyzer:
                         }
                         return field;
                     });
+                    exportedRows++;
                     csvContent += escapedData.join(',') + '\\n';
                 });
                 
                 // Create and trigger download
+                csvContent = '# Analysis Scope: ' + scopeLabel.replace(/[\\r\\n]+/g, ' ') +
+                    '\\n# Exported rows: ' + exportedRows + '\\n' + csvContent;
                 const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
                 const link = document.createElement('a');
                 link.href = URL.createObjectURL(blob);

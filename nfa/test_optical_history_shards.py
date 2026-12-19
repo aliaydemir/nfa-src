@@ -263,6 +263,24 @@ class OpticalShardAnalyzerRunTests(unittest.TestCase):
         ):
             return optical.process_optical_data_files(str(self.data_dir))
 
+    def test_missing_fault_is_unknown_in_the_summary_until_confirmed_removed(self):
+        other = LEAF1_FILE.replace("swp1", "swp2")
+        both = LEAF1_FILE.replace("31.50", "90.50") + other.partition("\n")[2]
+        path = self.result_dir / "summary" / "optical-summary.json"
+        for content, status, critical, unknown in (
+                (both, "complete", 1, 0),
+                (other, "partial", 0, 1),
+                (other, "complete", 0, 0)):
+            self.assertTrue(self._run({"leaf1": "OK"}, {"leaf1": content}))
+            summary = json.loads(path.read_text())
+            self.assertEqual(summary["collection_status"], status)
+            self.assertEqual(summary["critical"], critical)
+            self.assertEqual(summary["unknown"], unknown)
+            if unknown:
+                self.assertEqual(summary["coverage_current"], 0)
+                shard = self.result_dir / "optical-history" / "leaf1.json"
+                self.assertNotIn("leaf1:swp1", json.loads(shard.read_text())["current"])
+
     def test_monolith_migrates_and_retires(self):
         now = time.time()
         monolith = self.result_dir / "optical_history.json"

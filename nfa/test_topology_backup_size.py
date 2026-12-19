@@ -22,7 +22,9 @@ REPO = Path(__file__).resolve().parent.parent
 def topology_bytes(size):
     prefix = b'graph {\n"leaf":"swp1" -- "server":"eth0";\n# '
     suffix = b'\n}\n'
-    return prefix + b'x' * (size - len(prefix) - len(suffix)) + suffix
+    # Exercise the byte limit independently of individual line length.
+    lines, tail = divmod(size - len(prefix) - len(suffix), 1024)
+    return prefix + (b'x' * 1021 + b'\n# ') * lines + b'x' * tail + suffix
 
 
 def bundle_bytes(files):
@@ -41,6 +43,15 @@ def parse_bundle(files):
 
 
 class TopologyBackupSizeTest(unittest.TestCase):
+    def test_long_plain_comment_survives_graphviz_validation(self):
+        for mark, newline in ((b"# ", b"\n"), (b"# ", b"\r\n"), (b"#", b"\n"), (b"// ", b"\n")):
+            with self.subTest(mark=mark, newline=newline):
+                document = newline.join((b'graph {', b'"leaf":"swp1" -- "server":"eth0";',
+                                         mark + b'x' * (2**21), b'}', b''))
+                self.assertTrue(backup_import.validate_config_for_bundle(
+                    "topology.dot", document, nfa_dir=str(REPO / "nfa"),
+                ))
+
     def test_one_byte_over_topology_limit_fails_collection_export_and_import(self):
         content = topology_bytes(backup_import.MAX_TOPOLOGY_BYTES + 1)
         with tempfile.TemporaryDirectory() as root:
@@ -54,31 +65,37 @@ class TopologyBackupSizeTest(unittest.TestCase):
             parse_bundle({"topology.dot": content})
 
     def test_other_config_files_keep_two_mib_limit(self):
+        self._check_size("notifications.yaml", b"{}\n# ", backup_import.MAX_CONFIG_BYTES)
+
+    def test_tracking_has_its_own_export_and_import_size_limit(self):
         prefix = b'version: 1\ndefault_state: commissioning\nswitches: {}\n# '
-        for size in (backup_import.MAX_CONFIG_BYTES, backup_import.MAX_CONFIG_BYTES + 1):
+        self._check_size("tracking.yaml", prefix, backup_import.MAX_TRACKING_BYTES)
+
+    def _check_size(self, name, prefix, limit):
+        for size in (limit, limit + 1):
             content = prefix + b'x' * (size - len(prefix))
             with self.subTest(size=size), tempfile.TemporaryDirectory() as root:
-                target = Path(root) / "tracking.yaml"
+                target = Path(root) / name
                 target.write_bytes(content)
-                if size == backup_import.MAX_CONFIG_BYTES:
+                if size == limit:
                     self.assertEqual(
-                        backup_import.collect_managed_config_files([("tracking.yaml", root)], (root,)),
-                        [("tracking.yaml", content)],
+                        backup_import.collect_managed_config_files([(name, root)], (root,)),
+                        [(name, content)],
                     )
                     self.assertTrue(backup_import.validate_config_for_bundle(
-                        "tracking.yaml", content, nfa_dir=str(REPO / "nfa"),
+                        name, content, nfa_dir=str(REPO / "nfa"),
                     ))
-                    entries, _ = parse_bundle({"tracking.yaml": content})
+                    entries, _ = parse_bundle({name: content})
                     self.assertEqual(entries[0]["content"], content)
                 else:
                     with self.assertRaisesRegex(backup_import.BackupImportError, "too large"):
-                        backup_import.collect_managed_config_files([("tracking.yaml", root)], (root,))
+                        backup_import.collect_managed_config_files([(name, root)], (root,))
                     with self.assertRaisesRegex(backup_import.BackupImportError, "too large"):
                         backup_import.validate_config_for_bundle(
-                            "tracking.yaml", content, nfa_dir=str(REPO / "nfa"),
+                            name, content, nfa_dir=str(REPO / "nfa"),
                         )
                     with self.assertRaisesRegex(backup_import.BackupImportError, "too large"):
-                        parse_bundle({"tracking.yaml": content})
+                        parse_bundle({name: content})
 
     def test_graphviz_checks_syntax_without_laying_out_the_graph(self):
         valid = 'graph {\n"leaf":"swp1" -- "server":"eth0";\n}\n'

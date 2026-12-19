@@ -71,6 +71,9 @@ KEEP = frozenset((
     'var/www/html/generated_config_folder',
     'var/www/html/provision-uploads',
 ))
+# A standalone Assets refresh can be newer than the last full collection.
+# Preserve its two reports across both applying and rolling back a release.
+ASSET_REPORTS = frozenset(('home/nfa/nfa/assets.ini', 'var/www/html/assets.ini'))
 # Older daemons recorded completed requests in the service tree. The requests
 # themselves survive its replacement. Keep these records for the new daemon's
 # legacy lookup, including a request completed just before the restart.
@@ -342,6 +345,14 @@ class Deployment:
 
     # ── what is left alone ──
     def left_alone(self, relative, *paths):
+        # A standalone Assets job publishes device identities together with
+        # its report. Do not retain a cache detached from that report.
+        if (relative == 'var/www/html/device-cache.json'
+                and stat.S_ISREG(entry_mode(self.live('var/www/html/assets.ini')) or 0)
+                and stat.S_ISREG(entry_mode(self.live(relative)) or 0)):
+            return True
+        if relative in ASSET_REPORTS and stat.S_ISREG(entry_mode(self.live(relative)) or 0):
+            return True
         return (relative in KEEP or relative in LEGACY_TRIGGER_MARKS
                 or any(is_mounted(path, self.mounts) for path in paths))
 

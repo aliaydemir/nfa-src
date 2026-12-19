@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import time
+import zlib
 from datetime import datetime
 import analysis_events
 import export_artifacts
@@ -106,6 +107,8 @@ def process_carrier_transition_files(data_dir="monitor-results/flap-data"):
                     return False
 
         active_hosts = set(statuses)
+        for host in flap_analyzer.source_samples.keys() - active_hosts:
+            del flap_analyzer.source_samples[host]
         for attribute in _PORT_STATE_MAPS:
             values = getattr(flap_analyzer, attribute, {})
             for port_name in list(values):
@@ -160,12 +163,14 @@ def process_carrier_transition_files(data_dir="monitor-results/flap-data"):
     processed_devices = 0
     category_failed_hosts = set()
     processed_hosts = set()
+    replayed_hosts = set()
     for filename in current_files:
         hostname = filename.removesuffix("_carrier_transitions.txt")
         filepath = os.path.join(data_dir, filename)
 
         try:
             with open(filepath, "r", encoding="utf-8", errors="replace") as f:
+                mtime_ns = os.fstat(f.fileno()).st_mtime_ns
                 content = f.read().strip()
         except OSError as exc:
             print(f"Error processing {filepath}: {exc}")
@@ -177,6 +182,15 @@ def process_carrier_transition_files(data_dir="monitor-results/flap-data"):
             category_failed_hosts.add(hostname)
             continue
 
+        # A retry can run well after collection, or alongside fresh data
+        # for other devices. Rebuild coverage but never advance counters or
+        # confirm port retirement twice from the same observation. Include
+        # the content for filesystems with coarse timestamps.
+        sample = [mtime_ns, zlib.crc32(content.encode("utf-8"))]
+        replay = flap_analyzer.source_samples.get(hostname) == sample
+        if replay:
+            replayed_hosts.add(hostname)
+        flap_analyzer.source_samples[hostname] = sample
         processed_interfaces = 0
         # Ports this file names, and whether it can be trusted as the host's
         # whole inventory (no collection-error marker, no malformed row).
@@ -238,9 +252,10 @@ def process_carrier_transition_files(data_dir="monitor-results/flap-data"):
                 category_failed_hosts.add(hostname)
                 file_complete = False
                 continue
-            flap_analyzer.update_carrier_transitions(
-                f"{hostname}:{interface}", transitions
-            )
+            if not replay:
+                flap_analyzer.update_carrier_transitions(
+                    f"{hostname}:{interface}", transitions
+                )
             present_interfaces.add(interface)
             processed_interfaces += 1
         # A port this file names is not absent, whatever an earlier listing
@@ -266,11 +281,11 @@ def process_carrier_transition_files(data_dir="monitor-results/flap-data"):
             for port_name, port_interface in persisted_ports.get(hostname, ()):
                 if port_interface in present_interfaces:
                     continue
-                if (port_name in flap_analyzer.absent_since
+                if ((not replay and port_name in flap_analyzer.absent_since)
                         or _is_subinterface(port_interface)):
                     removed_ports.append(port_name)
                 else:
-                    flap_analyzer.absent_since[port_name] = time.time()
+                    flap_analyzer.absent_since.setdefault(port_name, time.time())
                     unconfirmed_ports += 1
             for port_name in removed_ports:
                 for values in port_state_maps:
@@ -306,6 +321,8 @@ def process_carrier_transition_files(data_dir="monitor-results/flap-data"):
     current_hosts = processed_hosts - category_failed_hosts
     expected_hosts = set(statuses) if snapshot_valid else current_hosts
     flap_analyzer.set_collection_coverage(expected_hosts, current_hosts)
+    if replayed_hosts:
+        flap_analyzer.collection_coverage["replayed_devices"] = sorted(replayed_hosts)
     
     # Check for flapping
     if flap_analyzer.check_flapping():
@@ -368,7 +385,8 @@ def process_carrier_transition_files(data_dir="monitor-results/flap-data"):
     current_devices = int(coverage.get("current_devices", 0) or 0)
     if all_devices_unavailable or (expected_devices and current_devices == 0):
         collection_status = "unavailable"
-    elif expected_devices and current_devices < expected_devices:
+    elif replayed_hosts or coverage.get("unconfirmed_ports") or (
+            expected_devices and current_devices < expected_devices):
         collection_status = "partial"
     else:
         collection_status = "current"

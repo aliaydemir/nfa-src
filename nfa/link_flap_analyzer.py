@@ -178,6 +178,8 @@ class LinkFlapAnalyzer:
         # port -> time of the first complete carrier listing that did not
         # name it. The port keeps its state until a second one confirms.
         self.absent_since = {}
+        # Per-device raw observation last merged into all port baselines.
+        self.source_samples = {}
         self.flapping_counters = {}  # port -> {period: count}
         self.cycle_events = []  # flaps detected THIS run (Timeline sidecar)
         # The instant this run saved the history with (its ``last_update``).
@@ -263,6 +265,8 @@ class LinkFlapAnalyzer:
                 self.prev_sample_time = dict(data.get("prev_sample_time", {}))
                 self.pending_transition_start = dict(data.get("pending_transition_start", {}))
                 self.absent_since = dict(data.get("absent_since", {}))
+                if isinstance(data.get("source_samples"), dict):
+                    self.source_samples = data["source_samples"]
                 # Restore the per-port cumulative counter. Every report surface
                 # (total_ports, table, summary, anomalies) is keyed off it, so a
                 # port that fails collection this cycle -- exactly what a hard
@@ -296,6 +300,7 @@ class LinkFlapAnalyzer:
                 "prev_sample_time": self.prev_sample_time,
                 "pending_transition_start": self.pending_transition_start,
                 "absent_since": self.absent_since,
+                "source_samples": self.source_samples,
                 "carrier_transitions_stats": self.carrier_transitions_stats,
                 "collection_coverage": self.collection_coverage,
                 "last_update": saved_at
@@ -817,6 +822,10 @@ class LinkFlapAnalyzer:
             "current_devices": len(current),
             "unavailable_devices": sorted(expected - current),
         }
+        if self.absent_since:
+            # A successful device read can still omit a previously seen
+            # port. Surface that separately from unavailable devices.
+            self.collection_coverage["unconfirmed_ports"] = len(self.absent_since)
 
     def get_export_rows(self) -> List[Dict[str, Any]]:
         """Flat per-port rows (export_artifacts "flap" schema) built from the
@@ -874,9 +883,11 @@ class LinkFlapAnalyzer:
         coverage = summary.get("collection_coverage", {})
         expected_devices = int(coverage.get("expected_devices", 0) or 0)
         current_devices = int(coverage.get("current_devices", 0) or 0)
+        unconfirmed_ports = coverage.get("unconfirmed_ports", 0)
+        replayed_devices = coverage.get("replayed_devices", [])
         if expected_devices and current_devices == 0:
             coverage_status = "unavailable"
-        elif expected_devices and current_devices < expected_devices:
+        elif replayed_devices or unconfirmed_ports or (expected_devices and current_devices < expected_devices):
             coverage_status = "partial"
         else:
             coverage_status = "current"
@@ -905,6 +916,13 @@ class LinkFlapAnalyzer:
                     if extra > 0:
                         shown += f" (+{extra} more)"
                     banner_msg += f" Missing: {shown}."
+                if unconfirmed_ports:
+                    banner_msg += (
+                        f" {unconfirmed_ports} previously listed port(s) await a "
+                        "second sample to confirm removal."
+                    )
+                if replayed_devices:
+                    banner_msg += f" Reused earlier readings for {len(replayed_devices)} device(s)."
             coverage_banner = f'<div class="coverage-banner">{banner_msg}</div>'
 
         html_content = f"""
@@ -1657,16 +1675,18 @@ class LinkFlapAnalyzer:
                 card.classList.remove('active');
             });
             
+            const scoped = allRows.filter(row => !row.classList.contains('nfa-lifecycle-hidden'));
+            const visibleRows = rows => rows.filter(row => !row.classList.contains('tf-hidden'));
             let filteredRows = allRows;
             let filterText = '';
             
             if (filterType === 'STABLE') {
-                filteredRows = allRows.filter(row => row.dataset.status === 'ok');
-                filterText = 'Showing ' + filteredRows.length + ' Stable Ports';
+                filteredRows = scoped.filter(row => row.dataset.status === 'ok');
+                filterText = 'Showing ' + visibleRows(filteredRows).length + ' Stable Ports';
                 document.getElementById('stable-card').classList.add('active');
             } else if (filterType === 'PROBLEMATIC') {
-                filteredRows = allRows.filter(row => row.dataset.status === 'problematic');
-                filterText = 'Showing ' + filteredRows.length + ' Problematic Ports';
+                filteredRows = scoped.filter(row => row.dataset.status === 'problematic');
+                filterText = 'Showing ' + visibleRows(filteredRows).length + ' Problematic Ports';
                 document.getElementById('problematic-card').classList.add('active');
             } else if (filterType === 'TOTAL') {
                 filteredRows = allRows;
@@ -1778,7 +1798,7 @@ class LinkFlapAnalyzer:
                 if (row.dataset.deviceKey === deviceKey) {
                     if (matchCount === 0) displayName = row.cells[0]?.textContent?.trim() || deviceKey;
                     row.style.display = '';
-                    matchCount++;
+                    if (!row.classList.contains('nfa-lifecycle-hidden') && !row.classList.contains('tf-hidden')) matchCount++;
                 } else {
                     row.style.display = 'none';
                 }
@@ -1824,7 +1844,7 @@ class LinkFlapAnalyzer:
                 if (row.dataset.deviceKey === deviceKey) {
                     if (matchCount === 0) displayName = row.cells[0]?.textContent?.trim() || deviceKey;
                     row.style.display = '';
-                    matchCount++;
+                    if (!row.classList.contains('nfa-lifecycle-hidden') && !row.classList.contains('tf-hidden')) matchCount++;
                 } else {
                     row.style.display = 'none';
                 }

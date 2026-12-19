@@ -1,5 +1,6 @@
 """Host update guardrails without a daemon. See docker/test-host-update.sh for real migrations."""
 
+import fcntl
 import hashlib
 import io
 import json
@@ -137,6 +138,61 @@ def test_another_writer_is_a_blocker(updater):
         updater['check_writers']('old', {'/home/nfa/.ssh': 'keys'})
 
 
+@pytest.fixture
+def source_probe(updater, tmp_path, monkeypatch, capsys):
+    """Run the real container preflight against a private tree."""
+    for identity in ('etc/nfa-users.conf', 'home/nfa/nfa/devices.yaml', 'etc/nfa.conf'):
+        path = tmp_path / identity
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    def probe(*args):
+        assert args[:5] == ('exec', 'src', 'python3', '-I', '-c')
+        code = args[5]
+        for prefix in ('/home/', '/etc/', '/var/'):
+            code = code.replace("'" + prefix, "'" + str(tmp_path) + prefix)
+        with monkeypatch.context() as patch:
+            patch.setattr('sys.argv', ['-c', '[[],[]]'])
+            patch.setattr('subprocess.check_output', Mock(return_value=''))
+            exec(code, {})
+        return capsys.readouterr().out
+
+    updater['docker'] = probe
+    return lambda: updater['source_files']('src', {})
+
+
+@pytest.mark.parametrize('parent', ['home/nfa/nfa/system-config', 'home/nfa/.nfa-state'])
+def test_restore_directory_blocks_update_even_with_broken_manifest(source_probe, tmp_path, parent):
+    recovery = tmp_path / parent / '.backup-import-recovery'
+    recovery.mkdir(parents=True)
+    with pytest.raises(SystemExit, match='restore recovery'):
+        source_probe()
+    (recovery / 'manifest.json').write_text('{}')
+    with pytest.raises(SystemExit, match='restore recovery'):
+        source_probe()
+    recovery.rename(recovery.with_name(recovery.name + '.committed-123'))
+    assert source_probe() == []
+
+
+def test_only_expired_unclaimed_reservations_pass_the_read_only_probe(source_probe, tmp_path):
+    marker = tmp_path / 'home/nfa/.nfa-state/run.active'
+    marker.mkdir(parents=True)
+    (marker / 'job_id').write_text('a' * 32)
+    (marker / 'created').write_text('1000')
+    with pytest.raises(SystemExit, match='run.active'):
+        source_probe()
+    os.utime(marker, (1000, 1000))
+    assert source_probe() == []
+    assert marker.is_dir()
+    with marker.with_suffix('.start.lock').open('a') as reservation:
+        fcntl.flock(reservation, fcntl.LOCK_EX)
+        with pytest.raises(SystemExit, match='run.active'):
+            source_probe()
+    marker.with_suffix('.pid').write_text(str(os.getpid()))
+    with pytest.raises(SystemExit, match='run.active'):
+        source_probe()
+
+
 @pytest.mark.parametrize('answer,expected', [(b'\n', False), (b'no\n', False), (b'y\n', True)])
 def test_interactive_confirmation_on_nonseekable_terminal(updater, answer, expected):
     master, slave = pty.openpty()
@@ -205,3 +261,33 @@ def test_failed_update_restores_previous_latest_tag(updater, tmp_path):
         updater['apply'](options, container(), [], {}, '0.1.50', '0.1.69', {identity},
                          ['nfa:0.1.69', 'nfa:latest'], archive)
     updater['docker'].assert_called_with('image', 'tag', 'old', 'nfa:latest')
+
+
+@pytest.mark.parametrize('has_latest', [True, False])
+@pytest.mark.parametrize('existing', [True, False])
+def test_retry_reconciles_only_tags_in_the_verified_archive(updater, tmp_path, has_latest, existing):
+    options = SimpleNamespace(backup_dir=tmp_path, container='nfa')
+    version = 'nfa:0.1.72'
+    tags = [version, 'nfa:latest'] if has_latest else [version]
+    initial = {'nfa:latest': 'old'} if existing else {}
+    installed = initial.copy()
+
+    def docker(*args, **kwargs):
+        if args[0] == 'load':
+            assert version not in installed
+            installed.update(dict.fromkeys(tags, 'new'))
+        elif args == ('image', 'rm', 'nfa:latest'):
+            assert installed[version] == installed.pop('nfa:latest')
+        else:
+            assert args[:2] == ('image', 'tag')
+            installed[args[3]] = args[2]
+
+    updater['installed'] = lambda: installed.copy()
+    updater['docker'] = docker
+    updater['replace'] = Mock(side_effect=[RuntimeError('temporary failure'), None])
+    args = (options, container(), [], {}, '0.1.71', '0.1.72', {'new'}, tags, tmp_path / 'image')
+    with pytest.raises(RuntimeError, match='temporary failure'):
+        updater['apply'](*args)
+    assert installed == {**initial, version: 'new'}
+    updater['apply'](*args)
+    assert installed.get('nfa:latest') == ('new' if has_latest else initial.get('nfa:latest'))

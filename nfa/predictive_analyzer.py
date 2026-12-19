@@ -481,6 +481,8 @@ def analyze_monitor_results(
     affected_devices: set[str] = set()
     rows: list[dict[str, Any]] = []
 
+    # Preserve device totals independently of the global detail-row limit.
+    by_device: dict[str, dict[str, int]] = {}
     for sig in signals:
         family_totals[sig.family] = family_totals.get(sig.family, 0) + 1
         sev_key = sig.severity.lower()
@@ -495,6 +497,18 @@ def analyze_monitor_results(
         if early:
             early_warning_count += 1
             fam_bucket["early_warning"] += 1
+
+        if sig.device:
+            totals = by_device.setdefault(sig.device, {
+                "scored": 0, "critical": 0, "warning": 0, "early": 0,
+                "physical": 0, "congestion": 0, "hardware_control": 0,
+            })
+            totals["scored"] += 1
+            totals["early"] += int(early)
+            if sev_key in ("critical", "warning"):
+                totals[sev_key] += 1
+                if sig.family in ALL_FAMILIES:
+                    totals[sig.family] = totals.get(sig.family, 0) + 1
 
         is_actionable = sig.severity in ("CRITICAL", "WARNING") or sig.risk_score >= min_risk
         if sig.severity in ("CRITICAL", "WARNING") and sig.device:
@@ -542,6 +556,7 @@ def analyze_monitor_results(
         "model_mode": model_mode,
         "elapsed_ms": elapsed_ms,
         "truncated": truncated,
+        "by_device": by_device,
         "counts": counts,
         "by_family": {
             fam: {

@@ -507,7 +507,8 @@ class OpticalAnalyzer:
             return f"{host}: {type(exc).__name__}: {exc}"
 
     def write_history_shard(self, host: str,
-                            source_mtime: Optional[float] = None, missing_faults=()
+                            source_mtime: Optional[float] = None, missing_faults=(),
+                            optics_retired=False
                             ) -> Optional[str]:
         """Persist one device's shard from the in-memory state.
 
@@ -523,6 +524,8 @@ class OpticalAnalyzer:
         payload = self._host_bucket(host)
         if missing_faults:
             payload["missing_faults"] = sorted(missing_faults)
+        if optics_retired:
+            payload["optics_retired"] = True
         if source_mtime is not None:
             payload["source_mtime"] = source_mtime
         return self._write_history_shard(host, payload)
@@ -644,9 +647,11 @@ class OpticalAnalyzer:
                 return None
             except (OSError, UnicodeError, json.JSONDecodeError) as exc:
                 return f"{host}: {type(exc).__name__}: {exc}"
-            if not isinstance(shard, dict) or not shard.get("current"):
+            if not isinstance(shard, dict) or not (shard.get("current") or
+                                                   shard.get("optics_retired")):
                 return None
             shard["current"] = {}
+            shard.pop("optics_retired", None)
             shard["updated_at"] = time.time()
             try:
                 _atomic_write(
@@ -3873,36 +3878,38 @@ class OpticalAnalyzer:
                 card.classList.remove('active');
             });
 
+            const scoped = allRows.filter(row => !row.classList.contains('nfa-lifecycle-hidden'));
+            const visibleRows = rows => rows.filter(row => !row.classList.contains('tf-hidden'));
             let filteredRows = allRows;
             let filterText = '';
 
             if (filterType === 'EXCELLENT') {
-                filteredRows = allRows.filter(row => row.dataset.health === 'excellent');
-                filterText = `Showing ${filteredRows.length} Excellent Ports`;
+                filteredRows = scoped.filter(row => row.dataset.health === 'excellent');
+                filterText = `Showing ${visibleRows(filteredRows).length} Excellent Ports`;
                 document.getElementById('excellent-card').classList.add('active');
             } else if (filterType === 'GOOD') {
-                filteredRows = allRows.filter(row => row.dataset.health === 'good');
-                filterText = `Showing ${filteredRows.length} Good Ports`;
+                filteredRows = scoped.filter(row => row.dataset.health === 'good');
+                filterText = `Showing ${visibleRows(filteredRows).length} Good Ports`;
                 document.getElementById('good-card').classList.add('active');
             } else if (filterType === 'WARNING') {
-                filteredRows = allRows.filter(row => row.dataset.health === 'warning');
-                filterText = `Showing ${filteredRows.length} Warning Ports`;
+                filteredRows = scoped.filter(row => row.dataset.health === 'warning');
+                filterText = `Showing ${visibleRows(filteredRows).length} Warning Ports`;
                 document.getElementById('warning-card').classList.add('active');
             } else if (filterType === 'CRITICAL') {
-                filteredRows = allRows.filter(row => row.dataset.health === 'critical');
-                filterText = `Showing ${filteredRows.length} Critical Ports`;
+                filteredRows = scoped.filter(row => row.dataset.health === 'critical');
+                filterText = `Showing ${visibleRows(filteredRows).length} Critical Ports`;
                 document.getElementById('critical-card').classList.add('active');
             } else if (filterType === 'DOWN') {
-                filteredRows = allRows.filter(row => row.dataset.health === 'down');
-                filterText = `Showing ${filteredRows.length} Down Ports`;
+                filteredRows = scoped.filter(row => row.dataset.health === 'down');
+                filterText = `Showing ${visibleRows(filteredRows).length} Down Ports`;
                 document.getElementById('down-card').classList.add('active');
             } else if (filterType === 'UNPLUGGED') {
-                filteredRows = allRows.filter(row => row.dataset.health === 'unplugged');
-                filterText = `Showing ${filteredRows.length} Unplugged Ports`;
+                filteredRows = scoped.filter(row => row.dataset.health === 'unplugged');
+                filterText = `Showing ${visibleRows(filteredRows).length} Unplugged Ports`;
                 document.getElementById('unplugged-card').classList.add('active');
             } else if (filterType === 'UNKNOWN') {
-                filteredRows = allRows.filter(row => row.dataset.health === 'unknown');
-                filterText = `Showing ${filteredRows.length} Unknown Ports`;
+                filteredRows = scoped.filter(row => row.dataset.health === 'unknown');
+                filterText = `Showing ${visibleRows(filteredRows).length} Unknown Ports`;
                 document.getElementById('unknown-card').classList.add('active');
             } else if (filterType === 'TOTAL') {
                 filteredRows = allRows;
@@ -4006,7 +4013,7 @@ class OpticalAnalyzer:
                 if (row.dataset.deviceKey === deviceKey) {
                     if (matchCount === 0) displayName = row.cells[0]?.textContent?.trim() || deviceKey;
                     row.style.display = '';
-                    matchCount++;
+                    if (!row.classList.contains('nfa-lifecycle-hidden') && !row.classList.contains('tf-hidden')) matchCount++;
                 } else {
                     row.style.display = 'none';
                 }
@@ -4267,6 +4274,8 @@ class OpticalAnalyzer:
 
                 // Summary comments come BEFORE the header row so a spreadsheet or
                 // parser that skips leading '#' lines reads a clean header.
+                const scopeLabel = window.NFALifecycleScope?.label?.() || 'All Switches';
+                let exportedRows = 0;
                 let csvContent = '';
                 csvContent += `# Optical Diagnostics Summary Report\\n`;
                 csvContent += `# Generated: ${now.toLocaleString()}\\n`;
@@ -4282,10 +4291,10 @@ class OpticalAnalyzer:
                 // Note when the export reflects an active filter so the totals
                 // above cannot be mistaken for the exported (filtered) rows.
                 const filterInfo = document.getElementById('filter-info');
-                const filtered = filterInfo && filterInfo.style.display !== 'none';
+                const filtered = Array.from(rows).some(row => row.classList.contains('tf-hidden')) || (filterInfo && filterInfo.style.display !== 'none');
                 if (filtered) {
                     const filterText = document.getElementById('filter-text').textContent.trim();
-                    csvContent += `# NOTE: Rows below reflect the active filter (${filterText}); summary counts above are for the full fabric.\\n`;
+                    csvContent += `# NOTE: Rows below reflect the active filter (${filterText}); summary counts above cover the selected scope.\\n`;
                 }
                 csvContent += `#\\n`;
                 csvContent += headers.join(',') + '\\n';
@@ -4314,12 +4323,15 @@ class OpticalAnalyzer:
                                 return field;
                             });
 
+                            exportedRows++;
                             csvContent += escapedData.join(',') + '\\n';
                         }
                     }
                 });
 
                 // Create and trigger download
+                csvContent = '# Analysis Scope: ' + scopeLabel.replace(/[\\r\\n]+/g, ' ') +
+                    '\\n# Exported rows: ' + exportedRows + '\\n' + csvContent;
                 const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
                 const link = document.createElement('a');
                 link.href = URL.createObjectURL(blob);

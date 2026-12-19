@@ -457,6 +457,19 @@ class BootTest(Container):
         self.assertEqual((self.root / 'srv/shared/keep.txt').read_text(), 'outside the trees\n')
         self.assertFalse((self.root / 'var/www/html/shared').exists())
 
+    def test_standalone_assets_refresh_survives_update_and_rollback(self):
+        previous = self.put('home/nfa/nfa/monitor-results/.pipeline-inputs/assets.ini', 'old\n')
+        identities = self.put('var/www/html/device-cache.json', '{"leaf-01":{"mac":"02:00:00:00:00:11"}}\n')
+        reports = [self.put(path, 'new\n')
+                   for path in ('home/nfa/nfa/assets.ini', 'var/www/html/assets.ini')]
+        for operation in ('update', 'rollback'):
+            with self.subTest(operation=operation):
+                self.assertEqual(self.boot().returncode, 10)
+                self.assertEqual(previous.read_text(), 'old\n')
+                self.assertEqual(json.loads(identities.read_text())['leaf-01']['mac'], '02:00:00:00:00:11')
+                for path in reports:
+                    self.assertEqual(path.read_text(), 'new\n')
+
     def test_completed_requests_of_an_older_daemon_survive_update_and_rollback(self):
         marks = [self.put(f'home/nfa/nfa/.last_{name}_trigger_check', '1796540000.555\n')
                  for name in ('monitor', 'configs', 'transceiver')]

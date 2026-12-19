@@ -6,6 +6,7 @@ and puts it in use only where the host has none. The transaction that
 restores the configuration files does not know these entries and skips them.
 """
 
+import base64
 import io
 import json
 import os
@@ -15,6 +16,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT = SCRIPT_DIR.parent
@@ -87,13 +89,19 @@ class ExportTests(InventoryCase):
         self.assertEqual([kind for kind, _content in collected], ["p2p"])
         self.assertEqual(json.loads(collected[0][1])["data"], P2P)
 
-    def test_a_pointer_or_version_that_cannot_be_used_is_left_out(self):
+    def test_a_pointer_or_version_that_cannot_be_used_is_reported(self):
         self.put("p2p", "200-bbbbbbbb.json", {"kind": "p2p", "data": "not a design"}, in_use=True)
         (self.state / "ipam").mkdir(parents=True)
         (self.state / "ipam" / "active.json").write_text('{"active": "../../etc/passwd"}')
         (self.state / "locations").mkdir()
         (self.state / "locations" / "active.json").write_text("not json")
-        self.assertEqual(inventory_bundle.collect_active(str(self.state)), [])
+        with self.assertRaisesRegex(ValueError, "P2P cabling"):
+            inventory_bundle.collect_active(str(self.state))
+        warnings = []
+        self.assertEqual(inventory_bundle.collect_active(str(self.state), warnings=warnings), [])
+        self.assertEqual(len(warnings), 3)
+        for label in inventory_bundle.LABELS.values():
+            self.assertIn(label, " ".join(warnings))
         self.assertEqual(inventory_bundle.collect_active(str(self.state / "missing")), [])
 
 
@@ -298,7 +306,7 @@ class BundleStaysRestorableTests(unittest.TestCase):
         self.assertEqual(preferences, {"MONITOR_MAX_PARALLEL": "250"})
 
     def test_setup_exports_and_restores_through_this_module(self):
-        self.assertIn("designs = inventory_bundle.collect_active(INVENTORY_STATE_DIR)", SETUP_API)
+        self.assertIn("designs = inventory_bundle.collect_active(INVENTORY_STATE_DIR, warnings=left_out)", SETUP_API)
         # A design that cannot be read is named in the reply; the bundle is still made.
         self.assertIn("left_out.append('The Inventory designs were left out of the bundle: '",
                       SETUP_API)
@@ -317,6 +325,38 @@ class SetupRoundTripTests(backup_fixture.BMCSetupBackupRoundTripTest):
 
     # The fixture's own test runs in its own file.
     test_setup_export_then_restore_preserves_bmc_mappings_and_managed_link = None
+
+    def test_missing_active_version_warns_and_preserves_the_other_design(self):
+        for kind in ("p2p", "ipam"):
+            versions = self.inventory_state / kind
+            versions.mkdir(parents=True)
+            (versions / "active.json").write_text(json.dumps({"active": "100-aaaaaaaa.json"}))
+        (versions / "100-aaaaaaaa.json").write_text(json.dumps(wrapper("ipam", {"fabric": []})))
+        result = self.call_setup("backup-export", {"include_key": False})
+        self.assertTrue(result["success"], result)
+        self.assertEqual(result["files"], ["inventory/ipam.json"])
+        self.assertIn("P2P cabling", " ".join(result["warnings"]))
+
+    def test_export_enforces_restore_limit_on_the_complete_compressed_bundle(self):
+        (self.application / "tracking.yaml").write_text("switches: {}\n")
+        versions = self.inventory_state / "p2p"
+        versions.mkdir(parents=True)
+        (versions / "active.json").write_text(json.dumps({"active": "100-aaaaaaaa.json"}))
+        (versions / "100-aaaaaaaa.json").write_text(json.dumps(wrapper("p2p", P2P)))
+        original = self.call_setup("backup-export", {"include_key": False})
+        self.assertEqual(original["files"], ["tracking.yaml", "inventory/p2p.json"])
+        size = len(base64.b64decode(original["data"]))
+        # Exercise both sides of the actual gzip boundary without a 32 MiB fixture.
+        with patch.object(backup_import, "MAX_BUNDLE_BYTES", size):
+            exported = self.call_setup("backup-export", {"include_key": False})
+            self.assertTrue(exported["success"], exported)
+            restored = self.call_setup("backup-import", {"data": exported["data"]})
+            self.assertTrue(restored["success"], restored)
+        with patch.object(backup_import, "MAX_BUNDLE_BYTES", size - 1):
+            refused = self.call_setup("backup-export", {"include_key": False})
+            self.assertFalse(refused["success"], refused)
+            self.assertIn("restore limit", refused["error"])
+            self.assertNotIn("data", refused)
 
     def test_design_in_use_is_exported_and_restored_with_the_configuration(self):
         (self.application / "tracking.yaml").write_text(
@@ -369,7 +409,6 @@ class SetupRoundTripTests(backup_fixture.BMCSetupBackupRoundTripTest):
                     path.unlink()
 
     def test_an_archive_that_holds_nothing_is_still_refused(self):
-        import base64
         for members in ({}, {"README.txt": b"nothing of a backup\n"},
                         {"inventory/p2p.json": b"not a design"}):
             with self.subTest(members=sorted(members)):

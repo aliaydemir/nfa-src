@@ -255,6 +255,138 @@ class NothingElseGotWorseTests(OpticalStateTestCase):
                 self.assertEqual((state, deliveries), ("DOWN", [LINK_DOWN]))
 
 
+class PendingMeasurementTests(OpticalStateTestCase):
+    def run_optical_collection(self, content):
+        from test_optical_history_shards import OpticalShardAnalyzerRunTests
+
+        worker = OpticalShardAnalyzerRunTests()
+        worker.result_dir = self.results
+        worker.data_dir = self.results / "optical-data"
+        worker.data_dir.mkdir(exist_ok=True)
+        files = {HOST: content} if content is not None else {}
+        self.assertTrue(worker._run({HOST: "OK"}, files))
+        return self.immediate()
+
+    def test_a_dac_replacing_a_hot_optic_retires_the_fault_without_recovery(self):
+        from test_optical_history_shards import LEAF1_FILE
+
+        port = f"{HOST}:swp1"
+        other = LEAF1_FILE.replace("swp1", "swp2").partition("\n")[2]
+        hot = LEAF1_FILE.replace("31.50", "90.50")
+        copper = (LEAF1_FILE.partition("Interface state: up")[0] +
+                  "Interface state: up\nPassive copper cable, no diagnostics available here today\n")
+
+        for first, grade, unknown, summary_grade in (
+                (hot, "CRITICAL", 0, "CRITICAL"),
+                (copper, "CRITICAL", 1, "WARNING"),
+                (None, "CRITICAL", 1, None),  # same sample cannot confirm retirement
+                (copper, "OK", 0, "INFO")):
+            alerts = self.run_optical_collection(first + other if first else None)
+            shard = json.loads((self.results / "optical-history" / f"{HOST}.json").read_text())
+            self.assertEqual(port in shard.get("pending_metrics", {}), grade == "CRITICAL")
+            self.assertEqual(port in shard["history"], grade == "CRITICAL")
+            self.assertEqual(alerts.get_alert_state(HOST, "optical_health").partition(":")[0], grade)
+            self.assertEqual([row[0] for row in alerts.delivered],
+                             ["CRITICAL"] if first == hot else [])
+            summary = json.loads((self.results / "summary" / "optical-summary.json").read_text())
+            self.assertEqual(summary["unknown"], unknown)
+            self.assertEqual(summary["collection_status"], "partial" if unknown else "complete")
+            self.assertEqual([row[0] for row in self.summary(real=("optical",))],
+                             [summary_grade] if summary_grade else [])
+
+    def test_last_optic_requires_positive_copper_evidence_before_retirement(self):
+        from test_optical_history_shards import LEAF1_FILE
+
+        hot = LEAF1_FILE.replace("31.50", "90.50")
+        empty = LEAF1_FILE.partition("Interface state: up")[0]
+        copper = empty + "Interface state: up\nPassive copper cable\n"
+        self.assertEqual(self.run_optical_collection(hot).delivered[0][0], "CRITICAL")
+        for content in (empty, empty, copper + "__NFA_COLLECTION_ERROR__:OPTICAL_LINK_INVENTORY\n",
+                        copper, None):
+            alerts = self.run_optical_collection(content)
+            self.assertTrue(alerts.get_alert_state(HOST, "optical_health").startswith("CRITICAL"))
+            self.assertEqual(alerts.delivered, [])
+            summary = json.loads((self.results / "summary" / "optical-summary.json").read_text())
+            self.assertEqual(summary["unknown"], 1)
+            self.assertEqual(summary["collection_status"], "partial")
+        alerts = self.run_optical_collection(copper)
+        self.assertEqual(alerts.get_alert_state(HOST, "optical_health"), "OK")
+        self.assertEqual(alerts.delivered, [])
+        # An unrefreshed shard is never evidence of a current replacement.
+        from optical_analyzer import OpticalAnalyzer
+        analyzer = OpticalAnalyzer(str(self.results), load_history=False)
+        self.assertTrue(analyzer.clear_stale_shard_current(set()))
+        self.assertEqual(self.checker().get_device_optical_status(HOST), "not_applicable")
+
+    def test_last_missing_fault_rearms_after_two_confirmed_empty_cage_inventories(self):
+        from test_optical_history_shards import LEAF1_FILE
+
+        hot = LEAF1_FILE.replace("31.50", "90.50")
+        other = "=== OPTICAL DIAGNOSTICS ===\n--- Interface: swp2\n"
+        down = other + "Interface state: down\nNo transceiver data available\n"
+        for content, grade, unknown, delivered in (
+                (hot, "CRITICAL", 0, ["CRITICAL"]),
+                (down, "CRITICAL", 1, []),
+                (None, "CRITICAL", 1, []),  # reread the same file
+                (down, "OK", 0, []),
+                (hot, "CRITICAL", 0, ["CRITICAL"])):
+            alerts = self.run_optical_collection(content)
+            self.assertEqual(alerts.get_alert_state(HOST, "optical_health").partition(":")[0], grade)
+            self.assertEqual([row[0] for row in alerts.delivered], delivered)
+            summary = json.loads((self.results / "summary" / "optical-summary.json").read_text())
+            self.assertEqual(summary["unknown"], unknown)
+            self.assertEqual(summary["collection_status"], "partial" if unknown else "complete")
+
+    def test_inconclusive_inventory_does_not_confirm_or_start_last_optic_retirement(self):
+        from test_optical_history_shards import LEAF1_FILE
+
+        hot = LEAF1_FILE.replace("31.50", "90.50")
+        header = "=== OPTICAL DIAGNOSTICS ===\n"
+        other = header + "--- Interface: swp2\n"
+        down = other + "Interface state: down\nNo transceiver data available\n"
+        self.run_optical_collection(hot)
+        for incomplete in (header, other, other + "unrecognized module data\n",
+                           other + "Interface state: up\nNo module data available\n",
+                           down + "__NFA_COLLECTION_ERROR__:OPTICAL_LINK_INVENTORY\n"):
+            for content in (down, incomplete, incomplete):
+                alerts = self.run_optical_collection(content)
+                self.assertTrue(alerts.get_alert_state(HOST, "optical_health").startswith("CRITICAL"))
+                self.assertEqual(alerts.delivered, [])
+                shard = json.loads((self.results / "optical-history" / f"{HOST}.json").read_text())
+                self.assertIn(f"{HOST}:swp1", shard["pending_metrics"])
+                self.assertFalse(shard.get("optics_retired"))
+                if content == incomplete:
+                    self.assertFalse(shard.get("missing_faults"))
+
+    def pending(self, **ports):
+        self.publish(swp2="excellent", **ports)
+        shard = self.results / "optical-history" / f"{HOST}.json"
+        payload = json.loads(shard.read_text())
+        payload["pending_metrics"] = {f"{HOST}:swp1": ["temperature"]}
+        if "swp1" not in ports:
+            payload["missing_faults"] = [f"{HOST}:swp1"]
+        shard.write_text(json.dumps(payload))
+        alerts = self.immediate()
+        self.assert_never_green(alerts.delivered)
+
+    def test_unknown_then_missing_cannot_recover_before_retirement(self):
+        self.pending(swp1="critical")
+        self.pending(swp1="unknown")
+        self.assertEqual(self.recorded_ports()[0], ["swp1"])
+        self.pending()
+        self.assertEqual(self.recorded_ports()[0], ["swp1"])
+        self.assertEqual(self.run_once(swp2="excellent"), ("OK", []))
+
+    def test_legacy_unknown_state_recovers_only_after_a_real_measurement(self):
+        self.checker().set_alert_state(HOST, "optical_health", "WARNING_UNKNOWN")
+        self.pending()
+        self.assertEqual(self.recorded_ports()[0], ["swp1"])
+        state, deliveries = self.run_once(swp1="excellent", swp2="excellent")
+        self.assertEqual(state, "OK")
+        self.assertEqual([row[0] for row in deliveries], ["RECOVERED"])
+        self.assertEqual(self.run_once(swp1="excellent", swp2="excellent"), ("OK", []))
+
+
 class UnpluggedAndUnreadableTests(OpticalStateTestCase):
     """A warning next to an unplugged or unreadable port behaves as it does
     next to a link-down one."""

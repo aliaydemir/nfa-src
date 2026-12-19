@@ -8,7 +8,7 @@
     <script src="/css/theme.js"></script>
     <script src="/css/auth.js"></script>
     <script src="/css/ip-address.js?v=20261021-1"></script>
-    <script src="css/analysis-scope.js?v=20261218-1"></script>
+    <script src="css/analysis-scope.js?v=20261219-1"></script>
     <style>
         /* Prevent browser autofill from changing input background */
         input:-webkit-autofill,
@@ -1136,7 +1136,7 @@
     <div class="handover-bulk-panel">
         <textarea id="trackingPasteHostnames" spellcheck="false" aria-label="Paste switch hostnames" placeholder="Paste switch hostnames (one per line, or separated by spaces/commas)"></textarea>
         <div style="display:flex; flex-direction:column; gap:6px; justify-content:center;">
-            <button class="btn btn-secondary btn-sm" onclick="selectPastedTrackingHostnames()">Select Hostnames</button>
+            <button class="btn btn-secondary btn-sm" id="btnTrackingPaste" disabled onclick="selectPastedTrackingHostnames()">Select Hostnames</button>
             <button class="btn btn-secondary btn-sm" onclick="clearTrackingSelection()">Clear Selection</button>
         </div>
     </div>
@@ -1377,7 +1377,7 @@
         </div>
         <div>
             <label style="font-size:11px;color:#888;display:block;margin-bottom:4px;">TARGET VERSION</label>
-            <input type="text" class="form-input" id="upgradeTargetVersion" oninput="renderUpgradeTable()" autocomplete="off" style="width:100%;" placeholder="e.g. 5.16.1">
+            <input type="text" class="form-input" id="upgradeTargetVersion" oninput="invalidateUpgradePrecheck()" autocomplete="off" style="width:100%;" placeholder="e.g. 5.16.1">
         </div>
         <div>
             <label style="font-size:11px;color:#888;display:block;margin-bottom:4px;">IMAGE SERVER IP</label>
@@ -1394,11 +1394,11 @@
         <button class="btn btn-secondary btn-sm" onclick="loadUpgradeCandidates()">Refresh Candidates</button>
         <button class="btn btn-secondary btn-sm" onclick="upgradeSelectAll(true)">Select All Candidates</button>
         <button class="btn btn-secondary btn-sm" onclick="upgradeSelectAll(false)">None</button>
-        <button class="btn btn-primary btn-sm" onclick="runUpgradePrecheck()">Precheck Selected</button>
+        <button class="btn btn-primary btn-sm" id="btnUpgradePrecheck" onclick="runUpgradePrecheck()">Precheck Selected</button>
         <button class="btn btn-warning btn-sm" onclick="startUpgradeJob()" id="btnStartUpgrade">Start Upgrade</button>
         <button class="btn btn-danger btn-sm" onclick="cancelUpgradeJob()" id="btnCancelUpgrade" style="display:none;">Cancel Queue</button>
         <label style="font-size:12px;color:#888;display:flex;gap:6px;align-items:center;">
-            <input type="checkbox" id="upgradeBaseAfter" checked style="accent-color:#76b900;"> Deploy Base Config after version verifies
+            <input type="checkbox" id="upgradeBaseAfter" onchange="invalidateUpgradePrecheck()" checked style="accent-color:#76b900;"> Deploy Base Config after version verifies
         </label>
         <label style="font-size:12px;color:#888;display:flex;gap:6px;align-items:center;">
             <input type="checkbox" id="upgradeStopOnFailure" checked style="accent-color:#76b900;"> Stop queue on first failure
@@ -1592,6 +1592,7 @@ let trackingDevices = [];
 let trackingRevision = '';
 let trackingLoaded = false;
 let trackingBusy = false;
+let trackingReadGeneration = 0;
 let trackingSelected = new Set();
 let trackingPendingState = '';
 let trackingPendingHostnames = [];
@@ -1712,15 +1713,22 @@ function setDiscoveredFilter(status) {
 // ===================== TAB 2: HANDOVER TRACKING =====================
 // The shell can reuse this frame while another Provision tab has unsaved edits.
 // Navigation only sets filters. Existing device selections are left untouched.
-window.openHandoverScope = function(scope = {}) {
+window.openHandoverScope = function(scope = {}, {refresh = false} = {}) {
     if (provisionAdmin === null) {
         queuedHandoverScope = scope;
         return true;
     }
     if (!provisionAdmin || !NFAAuth.isAdmin()) return false;
+    if (trackingBusy && trackingPendingState) {
+        showToast('Wait for the current handover to finish.', 'info');
+        return false;
+    }
     if (window.NFAAnalysisScope) refreshTrackingScopeFilters(window.NFAAnalysisScope.normalize(scope));
     document.getElementById('trackingSearch').value = '';
     document.getElementById('trackingRoleFilter').value = 'all';
+    // A new Manage Handover request can follow changes made by another
+    // operator. Refresh only tracking, retaining unrelated drafts and picks.
+    if (trackingLoaded || (refresh && trackingBusy)) loadTracking(true, true);
     document.querySelector('.tab-btn[data-tab="handover"]').click();
     return true;
 };
@@ -1768,7 +1776,7 @@ function trackingMetadataMap(data) {
     return switches;
 }
 
-async function applyTrackingPayload(data, fallbackDevices = []) {
+async function applyTrackingPayload(data, fallbackDevices = [], generation = trackingReadGeneration) {
     const source = Array.isArray(data.devices) ? data.devices : (Array.isArray(fallbackDevices) ? fallbackDevices : []);
     const hasHandedOverList = Array.isArray(data.handed_over_switches);
     const handedOver = new Set((hasHandedOverList ? data.handed_over_switches : []).map(value => String(value)));
@@ -1797,18 +1805,26 @@ async function applyTrackingPayload(data, fallbackDevices = []) {
     const devices = Array.from(unique.values()).sort((a, b) =>
         a.hostname.localeCompare(b.hostname, undefined, { numeric: true, sensitivity: 'base' })
     );
+    let enriched;
     try {
-        trackingDevices = await window.NFAAnalysisScope.enrich(devices);
+        enriched = await window.NFAAnalysisScope.enrich(devices);
     } catch {
-        trackingDevices = devices;
+        if (generation !== trackingReadGeneration) return;
+        enriched = devices;
         showToast('Unable to load fabric and plane details. Refresh to retry.', 'error');
     }
+    if (generation !== trackingReadGeneration) return;
+    trackingDevices = enriched;
     trackingRevision = data.revision !== undefined ? String(data.revision || '') : trackingRevision;
     trackingLoaded = true;
     trackingBusy = false;
 
     const currentNames = new Set(trackingDevices.map(device => device.hostname));
+    const previousSize = trackingSelected.size;
     trackingSelected = new Set(Array.from(trackingSelected).filter(hostname => currentNames.has(hostname)));
+    if (previousSize !== trackingSelected.size) {
+        showToast('Some selected switches left the inventory. Review the updated selection.', 'info');
+    }
 
     const orphaned = Array.isArray(data.orphaned_switches) ? data.orphaned_switches : [];
     const orphanedNames = orphaned.map(item =>
@@ -1830,8 +1846,9 @@ async function applyTrackingPayload(data, fallbackDevices = []) {
     renderTracking();
 }
 
-async function loadTracking(force = false) {
-    if (trackingBusy) return;
+async function loadTracking(force = false, preserveSelection = false) {
+    // A shell preview can supersede an older read, never an in-flight save.
+    if (trackingBusy && (!preserveSelection || trackingLoaded)) return;
     if (!window.NFAAnalysisScope) {
         document.getElementById('handoverBody').innerHTML = '<tr><td colspan="9" class="loading">Handover filters could not load. Reload the page to retry.</td></tr>';
         return;
@@ -1841,25 +1858,32 @@ async function loadTracking(force = false) {
         return;
     }
 
+    const generation = ++trackingReadGeneration;
+    closeTrackingPreview();
+    trackingLoaded = false;
+    trackingRevision = '';
+    trackingDevices = [];
+    if (!preserveSelection) trackingSelected.clear();
     trackingBusy = true;
+    for (const id of ['trackingStatTotal', 'trackingStatCommissioning', 'trackingStatHandedOver', 'trackingStatSelected']) {
+        document.getElementById(id).textContent = '—';
+    }
+    document.getElementById('trackingListInfo').textContent = '';
+    document.getElementById('trackingWarning').style.display = 'none';
     updateTrackingControls();
     document.getElementById('handoverBody').innerHTML = '<tr><td colspan="9" class="loading">Loading switch tracking...</td></tr>';
     const data = await apiCall('get-tracking');
-    if (!data.success) {
-        document.getElementById('handoverBody').innerHTML = `<tr><td colspan="9" style="color:#f44336;padding:20px;">Error: ${escHtml(String(data.error || 'Unable to load tracking'))}</td></tr>`;
-        showToast('Tracking load failed: ' + (data.error || 'Unknown error'), 'error');
+    if (generation !== trackingReadGeneration) return;
+    if (!data?.success || !data.revision || !Array.isArray(data.devices)) {
+        const message = data?.error || 'Unable to load tracking';
+        document.getElementById('handoverBody').innerHTML = `<tr><td colspan="9" style="color:#f44336;padding:20px;">Error: ${escHtml(String(message))}</td></tr>`;
+        showToast('Tracking load failed: ' + message, 'error');
         trackingBusy = false;
         updateTrackingControls();
         return;
     }
 
-    let fallbackDevices = deviceList;
-    if (!Array.isArray(data.devices) && fallbackDevices.length === 0) {
-        const devicesData = await apiCall('list-devices');
-        if (devicesData.success && Array.isArray(devicesData.devices)) fallbackDevices = devicesData.devices;
-    }
-    trackingSelected.clear();
-    await applyTrackingPayload(data, fallbackDevices);
+    await applyTrackingPayload(data, [], generation);
 }
 
 function refreshTrackingRoleFilter() {
@@ -1952,6 +1976,7 @@ function formatTrackingDate(value) {
 
 function renderTracking() {
     if (!trackingLoaded) return;
+    if (trackingPendingState && !trackingBusy) closeTrackingPreview();
     // Each clickable card shows the size of the group it would open.
     const scope = trackingScope();
     const group = filteredTrackingDevices({ ...scope, state: 'all' });
@@ -1970,8 +1995,6 @@ function renderTracking() {
         (hidden ? ` · ${hidden} selected outside these filters` : '');
     selectAll.checked = filtered.length > 0 && selectedFiltered === filtered.length;
     selectAll.indeterminate = selectedFiltered > 0 && selectedFiltered < filtered.length;
-    selectAll.disabled = trackingBusy || filtered.length === 0;
-
     if (filtered.length === 0) {
         document.getElementById('handoverBody').innerHTML = `<tr><td colspan="9" style="text-align:center; padding:40px; color:#888;">${trackingDevices.length === 0 ? 'No switches found in devices.yaml.' : 'No switches match the current filters.'}</td></tr>`;
         updateTrackingControls(filtered);
@@ -1999,6 +2022,7 @@ function renderTracking() {
 }
 
 function updateTrackingControls(filtered = filteredTrackingDevices()) {
+    const disabled = !trackingLoaded || trackingBusy;
     const selectedDevices = trackingDevices.filter(device => trackingSelected.has(device.hostname));
     const toHandedOver = selectedDevices.some(device => device.state !== 'handed_over');
     const toCommissioning = selectedDevices.some(device => device.state === 'handed_over');
@@ -2007,9 +2031,13 @@ function updateTrackingControls(filtered = filteredTrackingDevices()) {
     const handover = document.getElementById('btnMoveToHandedOver');
     const commissioning = document.getElementById('btnMoveToCommissioning');
     if (refresh) refresh.disabled = trackingBusy;
-    if (selectFiltered) selectFiltered.disabled = trackingBusy || filtered.length === 0;
-    if (handover) handover.disabled = trackingBusy || !toHandedOver;
-    if (commissioning) commissioning.disabled = trackingBusy || !toCommissioning;
+    if (selectFiltered) selectFiltered.disabled = disabled || filtered.length === 0;
+    if (handover) handover.disabled = disabled || !toHandedOver;
+    if (commissioning) commissioning.disabled = disabled || !toCommissioning;
+    document.getElementById('btnTrackingPaste').disabled = disabled;
+    const selectAll = document.getElementById('handoverSelectAll');
+    selectAll.disabled = disabled || !filtered.length;
+    if (!trackingLoaded) selectAll.checked = selectAll.indeterminate = false;
 }
 
 function setTrackingStateFilter(state) {
@@ -2018,12 +2046,14 @@ function setTrackingStateFilter(state) {
 }
 
 function toggleTrackingSelection(hostname, checked) {
+    if (!trackingLoaded || trackingBusy) return;
     if (checked) trackingSelected.add(hostname);
     else trackingSelected.delete(hostname);
     renderTracking();
 }
 
 function selectAllTrackingFiltered(checked) {
+    if (!trackingLoaded || trackingBusy) return;
     filteredTrackingDevices().forEach(device => {
         if (checked) trackingSelected.add(device.hostname);
         else trackingSelected.delete(device.hostname);
@@ -2037,6 +2067,7 @@ function clearTrackingSelection() {
 }
 
 function selectPastedTrackingHostnames() {
+    if (!trackingLoaded || trackingBusy) return;
     const input = document.getElementById('trackingPasteHostnames');
     const tokens = Array.from(new Set((input.value || '').split(/[\s,;]+/).map(value => value.trim()).filter(Boolean)));
     if (tokens.length === 0) {
@@ -2065,6 +2096,7 @@ function selectPastedTrackingHostnames() {
 }
 
 function previewTrackingMove(targetState) {
+    if (!trackingLoaded || trackingBusy) return;
     const state = normalizeTrackingState(targetState);
     const actionable = trackingDevices.filter(device =>
         trackingSelected.has(device.hostname) && device.state !== state
@@ -2094,12 +2126,15 @@ function previewTrackingMove(targetState) {
 function closeTrackingPreview() {
     if (trackingBusy) return;
     document.getElementById('trackingPreviewModal').style.display = 'none';
+    document.getElementById('trackingPreviewList').textContent = '';
+    document.getElementById('trackingPreviewSummary').textContent = '';
+    document.getElementById('btnConfirmTrackingMove').disabled = true;
     trackingPendingState = '';
     trackingPendingHostnames = [];
 }
 
 async function saveTrackingMove() {
-    if (trackingBusy || !trackingPendingState || trackingPendingHostnames.length === 0) return;
+    if (!trackingLoaded || trackingBusy || !trackingPendingState || trackingPendingHostnames.length === 0) return;
     const targetState = trackingPendingState;
     const changedHostnames = trackingPendingHostnames.slice();
     const handedOver = new Set(
@@ -2739,6 +2774,24 @@ function checkPrivateRange(rangeStr) {
 let discoverySettingsRevision = '';
 let discoverySettingsRequest = 0;
 let discoverySaving = false;
+let savedDiscovery = null;
+
+function discoveryForm() {
+    return {
+        discovery_range: document.getElementById('discoveryRange').value.trim(),
+        auto_base_config: document.getElementById('autoBaseConfig').checked,
+        auto_ztp_disable: document.getElementById('autoZtpDisable').checked,
+        auto_set_hostname: document.getElementById('autoSetHostname').checked,
+        scan_interval: parseInt(document.getElementById('scanInterval').value, 10) || 0,
+    };
+}
+
+function rememberDiscovery(form, effective) {
+    savedDiscovery = {form, effective: form.discovery_range || effective || ''};
+    const field = document.getElementById('discoveryRange');
+    field.placeholder = !form.discovery_range && effective ? 'Automatic: ' + effective :
+        '192.168.100.10-192.168.100.249,2001:db8::10-2001:db8::20';
+}
 
 async function saveDiscoverySettings() {
     const rangeVal = document.getElementById('discoveryRange').value.trim();
@@ -2757,14 +2810,12 @@ async function _doSaveDiscoverySettings(rangeVal) {
         showToast('Wait for discovery settings to load or reload the page.', 'error');
         return;
     }
-    const settings = {
-        settings_revision: discoverySettingsRevision,
-        discovery_range: rangeVal,
-        auto_base_config: document.getElementById('autoBaseConfig').checked,
-        auto_ztp_disable: document.getElementById('autoZtpDisable').checked,
-        auto_set_hostname: document.getElementById('autoSetHostname').checked,
-        scan_interval: parseInt(document.getElementById('scanInterval').value) || 0,
-    };
+    const form = discoveryForm();
+    if (form.discovery_range !== rangeVal) {
+        showToast('Discovery range changed. Review and save again.', 'error');
+        return;
+    }
+    const settings = {settings_revision: discoverySettingsRevision, ...form};
     discoverySaving = true;
     const save = document.getElementById('discoverySave');
     save.disabled = true;
@@ -2772,6 +2823,7 @@ async function _doSaveDiscoverySettings(rangeVal) {
     discoverySaving = false;
     if (data.success) {
         discoverySettingsRevision = data.settings_revision || '';
+        rememberDiscovery(form, data.discovery_range);
         showToast('Discovery settings saved', 'success');
     } else {
         if (data.error_code === 'revision_conflict') discoverySettingsRevision = '';
@@ -2795,9 +2847,6 @@ async function loadDiscoverySettings() {
     if (data.success && data.settings_revision) {
         const range = document.getElementById('discoveryRange');
         range.value = data.configured_discovery_range ?? data.discovery_range ?? '';
-        if (!range.value && data.discovery_range) {
-            range.placeholder = 'Automatic: ' + data.discovery_range;
-        }
         document.getElementById('autoBaseConfig').checked = data.auto_base_config !== false;
         document.getElementById('autoZtpDisable').checked = data.auto_ztp_disable !== false;
         document.getElementById('autoSetHostname').checked = data.auto_set_hostname !== false;
@@ -2819,6 +2868,7 @@ async function loadDiscoverySettings() {
         intervalSelect.value = interval;
         applyScanInterval();
         discoverySettingsRevision = data.settings_revision;
+        rememberDiscovery(discoveryForm(), data.discovery_range);
         save.disabled = false;
         status.textContent = '';
     } else {
@@ -4168,13 +4218,30 @@ async function exportDiscoveredToDevicesYaml() {
 
 async function runSubnetScan() {
     if (_scanInProgress) { showToast('Scan already in progress...', 'info'); return; }
+    if (!discoverySettingsRevision || discoverySaving || !savedDiscovery) {
+        showToast('Wait for discovery settings to load or reload the page.', 'error');
+        return;
+    }
+    const form = discoveryForm();
+    if (Object.keys(form).some(key => form[key] !== savedDiscovery.form[key])) {
+        showToast('Save or discard your discovery changes before scanning.', 'error');
+        return;
+    }
+    if (!savedDiscovery.effective) {
+        showToast('Set and save a discovery range before scanning.', 'error');
+        return;
+    }
     _scanInProgress = true;
     const btn = document.getElementById('btnScan');
     btn.disabled = true;
     btn.textContent = 'Scanning...';
     document.getElementById('discoveredBody').innerHTML = '<tr><td colspan="9" class="loading">Scanning targets: ping + SSH probe...</td></tr>';
     
-    const data = await apiCall('discovery-start', { apply_post_provision: true });
+    const data = await apiCall('discovery-start', {
+        apply_post_provision: true,
+        settings_revision: discoverySettingsRevision,
+        discovery_range: savedDiscovery.effective,
+    });
     if (data.success && data.job) {
         trackDiscoveryJob(data.job.id, true);
         return;
@@ -5874,6 +5941,7 @@ let upgradePollErrors = 0;
 const UPGRADE_POLL_MAX_ERRORS = 4;
 let upgradeDetectedServerIP = '';
 let upgradeServerEdited = false;
+let upgradePrecheckGeneration = 0;
 
 function rowIdFromIp(ip) {
     const address = NFAIP.parse(String(ip || ''), false);
@@ -5940,6 +6008,7 @@ function renderUpgradeServerInfo() {
 function onUpgradeServerInput() {
     upgradeServerEdited = true;
     renderUpgradeServerInfo();
+    invalidateUpgradePrecheck();
 }
 
 function renderUpgradeImages() {
@@ -5947,6 +6016,7 @@ function renderUpgradeImages() {
     if (!sel) return;
     if (!upgradeImages.length) {
         sel.innerHTML = '<option value="">No images uploaded</option>';
+        onUpgradeImageChange();
         return;
     }
     sel.innerHTML = upgradeImages.map(img => {
@@ -5958,10 +6028,26 @@ function renderUpgradeImages() {
 
 function onUpgradeImageChange() {
     const sel = document.getElementById('upgradeImage');
-    if (!sel || !sel.value) return;
-    const version = sel.selectedOptions[0].dataset.version || imageVersionFromName(sel.value);
-    if (version) document.getElementById('upgradeTargetVersion').value = version;
+    if (!sel) return;
+    const version = sel.selectedOptions?.[0]?.dataset.version || imageVersionFromName(sel.value);
+    document.getElementById('upgradeTargetVersion').value = version;
     syncUpgradeServerIPFromZTP();
+    invalidateUpgradePrecheck();
+}
+
+function invalidateUpgradePrecheck(devices = upgradeDevices) {
+    upgradePrecheckGeneration++;
+    for (const device of devices) {
+        if ('precheck_ok' in device || 'precheck_revision' in device) {
+            delete device.precheck_ok;
+            delete device.precheck_revision;
+            delete device.checks;
+            delete device.management_recovery;
+        }
+    }
+    if (/^Precheck/.test(document.getElementById('upgradeStatusText').textContent)) {
+        document.getElementById('upgradeStatusText').textContent = '';
+    }
     renderUpgradeTable();
 }
 
@@ -6022,20 +6108,58 @@ async function loadUpgradeCandidates() {
     upgradeImages = data.images || [];
     retainDeploySelections(upgradeSelected, upgradeDevices, data.devices || []);
     upgradeDevices = data.devices || [];
-    renderUpgradeImages();
-    renderUpgradeTable();
+    if (_lastUpgradeJob && (!_lastUpgradeJob.complete || _lastUpgradeJob.alias_rollback_failed)) {
+        renderUpgradeTable(_lastUpgradeJob);
+    } else {
+        renderUpgradeImages();
+    }
     await recoverActiveUpgradeJob();
 }
 
 async function recoverActiveUpgradeJob() {
+    const generation = upgradePollGeneration;
     const data = await apiCall('upgrade-active');
-    if (!data.success || !data.job) return;
-    attachUpgradeJob(data.job);
+    if (!data.success || generation !== upgradePollGeneration) return;
+    if (data.job) {
+        attachUpgradeJob(data.job);
+    } else if (data.job === null && _lastUpgradeJob &&
+               (!_lastUpgradeJob.complete || _lastUpgradeJob.alias_rollback_failed)) {
+        // The job may have finished after repeated poll failures. Refresh
+        // unlocks the form only when the server confirms no active job.
+        upgradePollGeneration++;
+        clearTimeout(upgradePollTimer);
+        upgradePollTimer = null;
+        upgradeJobId = null;
+        syncUpgradeJobControls({complete:true});
+        document.getElementById('btnStartUpgrade').disabled = false;
+        document.getElementById('btnCancelUpgrade').style.display = 'none';
+        document.getElementById('upgradeStatusText').textContent = 'No active upgrade. Review the refreshed candidates.';
+        renderUpgradeImages();
+    }
 }
 
 function attachUpgradeJob(job, announce = false) {
     if (!job || !job.id) return;
     upgradeJobId = job.id;
+    upgradePrecheckGeneration++;
+    renderUpgradeJob(job);
+    if (!job.complete) pollUpgradeStatus();
+    if (announce && !job.complete) showToast('An upgrade job is already active. Showing its progress.', 'info');
+}
+
+function syncUpgradeJobControls(job) {
+    const locked = !job.complete || !!job.alias_rollback_failed;
+    for (const id of ['upgradeBatchSize', 'upgradeStopOnFailure', 'upgradeBaseAfter',
+                      'upgradeImage', 'upgradeTargetVersion', 'upgradeServerIP', 'btnUpgradePrecheck']) {
+        document.getElementById(id).disabled = locked;
+    }
+    if (job.batch_size != null) document.getElementById('upgradeBatchSize').value = String(job.batch_size);
+    if (typeof job.stop_on_failure === 'boolean') {
+        document.getElementById('upgradeStopOnFailure').checked = job.stop_on_failure;
+    }
+    if (typeof job.base_config_after === 'boolean') {
+        document.getElementById('upgradeBaseAfter').checked = job.base_config_after;
+    }
     const target = document.getElementById('upgradeTargetVersion');
     const server = document.getElementById('upgradeServerIP');
     const image = document.getElementById('upgradeImage');
@@ -6051,14 +6175,11 @@ function attachUpgradeJob(job, announce = false) {
             option = document.createElement('option');
             option.value = job.image_name;
             option.textContent = job.image_name;
-            option.dataset.version = job.target_version || '';
+            option.dataset.version = imageVersionFromName(job.image_name);
             image.appendChild(option);
         }
         image.value = option.value;
     }
-    renderUpgradeJob(job);
-    if (!job.complete) pollUpgradeStatus();
-    if (announce && !job.complete) showToast('An upgrade job is already active. Showing its progress.', 'info');
 }
 
 function selectedUpgradeDevices() {
@@ -6172,14 +6293,23 @@ async function runUpgradePrecheck() {
     const devices = selectedUpgradeDevices();
     const payload = getUpgradePayload(devices);
     if (!payload) return;
+    // Revoke each selected device's old approval before waiting for its
+    // replacement. A failed request must leave these devices unapproved.
+    invalidateUpgradePrecheck(devices);
+    const generation = upgradePrecheckGeneration;
     document.getElementById('upgradeStatusText').textContent = `Prechecking ${devices.length} device(s)...`;
     const data = await apiCall('upgrade-precheck', payload);
-    if (!data.success) { showToast('Precheck failed: ' + (data.error || ''), 'error'); return; }
-    const byIp = new Map((data.results || []).map(r => [r.ip, r]));
+    if (generation !== upgradePrecheckGeneration) return;
+    if (!data?.success || !Array.isArray(data.results)) {
+        document.getElementById('upgradeStatusText').textContent = 'Precheck failed';
+        showToast('Precheck failed: ' + (data?.error || 'No results returned'), 'error');
+        return;
+    }
+    const byIp = new Map(data.results.map(r => [r.ip, r]));
     upgradeDevices = upgradeDevices.map(d => sameDeployTarget(d, byIp.get(d.ip))
         ? Object.assign({}, d, byIp.get(d.ip)) : d);
     renderUpgradeTable();
-    const ok = (data.results || []).filter(r => r.precheck_ok).length;
+    const ok = data.results.filter(r => r.precheck_ok).length;
     document.getElementById('upgradeStatusText').textContent = `Precheck: ${ok}/${data.results.length} OK`;
     showToast(`Precheck: ${ok}/${data.results.length} OK`, ok === data.results.length ? 'success' : 'error');
 }
@@ -6212,15 +6342,21 @@ function startUpgradeJob() {
         showToast('Run Precheck successfully for all selected devices first.', 'error');
         return;
     }
+    const generation = upgradePrecheckGeneration;
     showConfirmModal('Start OS Upgrade',
         `Start upgrade for <strong>${devices.length}</strong> device(s)?<br>` +
         '<div style="max-height:160px;overflow:auto;margin:8px 0">' +
         devices.map(d => [d.hostname, d.ip, d.expected_mac, d.expected_serial]
             .filter(Boolean).map(escHtml).join(' · ')).join('<br>') + '</div>' +
         `Image: <code>${escHtml(payload.image_name)}</code><br>` +
+        `Target version: <code>${escHtml(payload.target_version)}</code><br>` +
         `The installer restores the saved NVUE startup configuration and will reboot upgraded devices. ` +
         `IPv6 recovery checks must pass before installation.`,
         async () => {
+            if (generation !== upgradePrecheckGeneration) {
+                showToast('Upgrade settings changed. Run Precheck again.', 'error');
+                return;
+            }
             document.getElementById('btnStartUpgrade').disabled = true;
             const data = await apiCall('upgrade-start', payload);
             if (!data.success) {
@@ -6239,6 +6375,7 @@ function startUpgradeJob() {
 }
 
 function renderUpgradeJob(job, restored = false) {
+    syncUpgradeJobControls(job);
     const byIp = new Map((job.devices || []).map(d => [d.ip, d]));
     upgradeDevices = upgradeDevices.map(d => sameDeployTarget(d, byIp.get(d.ip))
         ? Object.assign({}, d, byIp.get(d.ip)) : d);

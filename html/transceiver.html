@@ -361,6 +361,7 @@
 
 <script>
     let allModules = [];
+    let inventoryRows = [], opticalFailures = [], opticalMissing = [];
     let summary = {};
     let sortField = 'device';
     let sortAsc = true;
@@ -452,11 +453,13 @@
     }
 
     function displayInventory() {
-        if (selectedSwitches) {
-            allModules = allModules.filter(m => selectedSwitches.has(String(m.device).trim().toLowerCase()));
-        }
+        const included = name => !selectedSwitches ||
+            selectedSwitches.has(String(name).trim().toLowerCase().replace(/\.$/, ''));
+        allModules = inventoryRows.filter(m => included(m.device));
         // Old inventories may include cached versions in successful totals.
         summary = summarizeModules(allModules);
+        summary.parseFailed = opticalFailures.filter(included);
+        summary.missing = opticalMissing.filter(included);
         mixedFwModels = summary.mixed_fw_models || [];
         fwByModel = summary.fw_versions || {};
         updateSummary();
@@ -479,8 +482,9 @@
                 throw new Error('Invalid transceiver inventory');
             }
 
-            allModules = data.modules;
-            summary = data.summary || {};
+            inventoryRows = data.modules;
+            opticalFailures = Array.isArray(data.parse_failed) ? data.parse_failed : [];
+            opticalMissing = Array.isArray(data.missing_optical) ? data.missing_optical : [];
             inventoryUpdated = data.last_update;
             inventoryLoaded = true;
 
@@ -497,7 +501,7 @@
             if (request !== inventoryRequest) return;
             inventoryLoaded = false;
             inventoryUpdated = null;
-            allModules = currentFiltered = [];
+            inventoryRows = allModules = currentFiltered = [];
             summary = {};
             mixedFwModels = [];
             fwByModel = {};
@@ -559,6 +563,15 @@
                     : ' (these modules have no firmware data).'));
         }
 
+        const optical = (summary.parseFailed?.length || 0) + (summary.missing?.length || 0);
+        if (optical) {
+            const describe = names => names.length + ' (' + esc(names.slice(0, 5).join(', '))
+                + (names.length > 5 ? ', …' : '') + ')';
+            const details = [];
+            if (summary.parseFailed.length) details.push('Unreadable files on ' + describe(summary.parseFailed));
+            if (summary.missing.length) details.push('Missing files on ' + describe(summary.missing));
+            parts.push('<strong>Incomplete optical inventory.</strong> ' + details.join('. ') + '.');
+        }
         if (!parts.length && !skipped && !noData) {
             hideBanner();
             return;
@@ -570,12 +583,18 @@
         if (noData) badges.push('<span class="cov-badge">' + noData + ' no-data</span>');
         if (problem) badges.push('<span class="cov-badge">' + problem + ' failed/unreachable</span>');
 
-        const kind = (stale || problem) ? 'warn' : 'info';
+        const kind = (stale || problem || optical) ? 'warn' : 'info';
         const msg = parts.length ? parts.join(' ') : 'Firmware scan coverage:';
         showBanner(kind, '<span>' + msg + '</span>' + badges.join(' '));
     }
 
     function updateSummary() {
+        if (!summary.total_modules && (summary.parseFailed?.length || summary.missing?.length)) {
+            for (const id of ['total-modules', 'total-ports', 'unique-models', 'devices-count', 'mixed-fw']) {
+                document.getElementById(id).textContent = '—';
+            }
+            return;
+        }
         document.getElementById('total-modules').textContent = summary.total_modules || 0;
         document.getElementById('total-ports').textContent = summary.total_ports || 0;
         document.getElementById('unique-models').textContent = summary.unique_models || 0;
@@ -701,6 +720,10 @@
 
         if (filtered.length === 0) {
             const hasData = allModules.length > 0;
+            if (!hasData && (summary.parseFailed?.length || summary.missing?.length)) {
+                tbody.innerHTML = '<tr><td colspan="9"><div class="no-data"><h3>Optical data unavailable</h3><p>Check the optical collection and retry.</p></div></td></tr>';
+                return;
+            }
             const msg = hasData
                 ? 'No transceivers match your filters.'
                 : selectedSwitches ? 'No transceivers match the selected Analysis Scope.'

@@ -243,15 +243,15 @@ const domeOf = (lay, label) => lay.blocks.findIndex((b) => b.label === label);
 test('networks that share no layer are a dome each, with or without the servers that tie them together', () => {
     for (const showEndpoints of [true, false]) {
         const { lay } = place(V.example('networks'), { showEndpoints });
-        assert.deepEqual(lay.blocks.map((b) => b.label).sort(), ['bk 1', 'bk 2', 'ft', 'mg']);
+        assert.deepEqual(lay.blocks.map((b) => b.label).sort(), ['EW-P1', 'EW-P2', 'ft', 'mg']);
         assert.deepEqual(roles(lay, domeOf(lay, 'mg')), ['mgb', 'mgc', 'mgl', 'mgs']);
         assert.deepEqual(roles(lay, domeOf(lay, 'ft')), ['ftb', 'ftl', 'fts']);
-        for (const plane of ['bk 1', 'bk 2']) {
+        for (const plane of ['EW-P1', 'EW-P2']) {
             const mine = lay.nodes.filter((n) => n.block === domeOf(lay, plane) && !n.endpoint);
             assert.deepEqual(roles(lay, domeOf(lay, plane)), ['bkl', 'bks']);
             assert.equal(mine.length, 152);
             // A plane is the switches that are cabled to each other: leaves 1-120 with spines 1-32.
-            const low = plane === 'bk 1';
+            const low = plane === 'EW-P1';
             assert.ok(mine.every((n) => (Number(n.short.match(/\d+$/)[0]) <= (n.short.startsWith('bkl') ? 120 : 32)) === low), plane);
         }
         // The border switches above both networks go with the layers next to their own.
@@ -293,7 +293,7 @@ test('a wide, thinly cabled network is a tent, not a plate: its few upper switch
         assert.ok(Math.min(...order[k].map(far)) > Math.max(...order[k - 1].map(far)));
     }
     // A layer that fills its ring stands where it stood: the spines of a plane at 0.36 of its rim.
-    const plane = domeOf(lay, 'bk 1'), spines = lay.nodes.filter((n) => n.block === plane && n.short.startsWith('bks') && n.line === 0);
+    const plane = domeOf(lay, 'EW-P1'), spines = lay.nodes.filter((n) => n.block === plane && n.short.startsWith('bks') && n.line === 0);
     const leaves = lay.nodes.filter((n) => n.block === plane && n.short.startsWith('bkl') && n.line === 0);
     const ratio = Math.hypot(spines[0].x - lay.blocks[plane].cx, spines[0].z - lay.blocks[plane].cz) / Math.hypot(leaves[0].x - lay.blocks[plane].cx, leaves[0].z - lay.blocks[plane].cz);
     assert.ok(Math.abs(ratio - V.GEO.top) < 1e-9, 'ratio ' + ratio);
@@ -338,7 +338,7 @@ test('shared compute racks scale to hundreds of servers, while service hosts sta
     assert.equal(lay.marks.length, 1);
     assert.equal(lay.marks[0].count, 960);
     assert.equal(gpu.parent, '');
-    assert.deepEqual(gpu.planes, ['bk 1', 'bk 2']);
+    assert.deepEqual(gpu.planes, ['EW-P1', 'EW-P2']);
     assert.ok(lay.nodes[lay.at.get('dc1-a-nd-svc1')].parent);
     const mine = lay.edges.filter((e) => e.a === lay.at.get(gpu.name) || e.b === lay.at.get(gpu.name));
     assert.equal(mine.length, 12);

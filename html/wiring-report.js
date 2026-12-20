@@ -489,22 +489,35 @@ function makeP2pEntry(rec, loc, peer, resolvedMap) {
 // is authoritative for both signed-in users and the Cable Check portal.
 async function fetchActiveP2pDesign(signal) {
     const options = {cache:'no-store', signal};
-    try {
-        if (globalThis.location?.protocol !== 'file:') {
-            const response = await fetch('/inventory-api.sh?action=active-design&kind=p2p', options);
-            if (response.ok) {
-                const result = await response.json();
-                return result?.success ? result.design : null;
-            }
-            // Only static deployments without a CGI endpoint can rely on
-            // the file alone. An access or backend error proves nothing.
-            if (![404, 405, 501].includes(response.status)) return null;
+    const checked = design => {
+        if (design === null || Array.isArray(design) || Array.isArray(design?.connections)) return design;
+        throw new Error('Invalid P2P design');
+    };
+    if (globalThis.location?.protocol !== 'file:') {
+        const response = await fetch('/inventory-api.sh?action=active-design&kind=p2p', options);
+        if (response.ok) {
+            const result = await response.json();
+            if (result?.success === true) return checked(result.design);
+            if (result?.error === 'no active p2p design') return null;
+            throw new Error('P2P design unavailable');
         }
-        const copy = await fetch('/monitor-results/active-p2p.json', options);
-        return copy.ok ? await copy.json() : null;
-    } catch (_) {
-        return null;
+        // Only static deployments without a CGI endpoint can rely on
+        // the file alone. An access or backend error proves nothing.
+        if (![404, 405, 501].includes(response.status)) throw new Error('P2P design unavailable');
     }
+    const copy = await fetch('/monitor-results/active-p2p.json', options);
+    if (copy.status === 404) return null;
+    if (!copy.ok) throw new Error('P2P design unavailable');
+    return checked(await copy.json());
+}
+
+// A stalled optional lookup must not hold the LLDP report or CSV open.
+// The timer covers the response body too, including the static fallback.
+async function timedReportLookup(lookup) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    try { return await lookup(controller.signal); }
+    finally { clearTimeout(timeout); }
 }
 
 function buildP2pIndex(design) {

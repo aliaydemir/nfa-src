@@ -240,6 +240,7 @@ def process_transceiver_data(optical_dir='monitor-results/optical-data',
         pass
 
     all_modules = []
+    missing = set(inventory if inventory is not None else collection_outcomes)
     parse_failed = []
     skipped_hosts = []
 
@@ -251,6 +252,7 @@ def process_transceiver_data(optical_dir='monitor-results/optical-data',
         if inventory is not None and hostname not in inventory:
             skipped_hosts.append(hostname)
             continue
+        missing.discard(hostname)
         optical_path = os.path.join(optical_dir, filename)
         transceiver_path = os.path.join(transceiver_dir, f'{hostname}_transceiver.txt')
 
@@ -361,6 +363,7 @@ def process_transceiver_data(optical_dir='monitor-results/optical-data',
         'last_update': datetime.now(timezone.utc).isoformat(),
         'modules': all_modules,
         'parse_failed': parse_failed,
+        'missing_optical': sorted(missing),
         'summary': {
             'total_modules': len(physical_modules),
             'total_ports': len(all_modules),
@@ -369,7 +372,8 @@ def process_transceiver_data(optical_dir='monitor-results/optical-data',
             'fw_versions': fw_by_model,
             'mixed_fw_models': mixed_fw_models,
             'status_counts': status_counts,
-            'parse_failed_count': len(parse_failed)
+            'parse_failed_count': len(parse_failed),
+            'missing_optical_count': len(missing)
         }
     }
 
@@ -405,7 +409,8 @@ def process_transceiver_data(optical_dir='monitor-results/optical-data',
         for m in all_modules
     ]
     export_artifacts.write_export(
-        output_dir, 'transceiver', export_rows, result['summary'], None,
+        output_dir, 'transceiver', export_rows, result['summary'],
+        'partial' if missing or parse_failed else None,
         subdir=None, basename='transceiver-export')
 
     print(f"Transceiver inventory: {len(physical_modules)} modules on "

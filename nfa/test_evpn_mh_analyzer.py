@@ -200,6 +200,18 @@ class EvpnMhAnalyzerTests(unittest.TestCase):
         self.assertEqual(rows[0]["status"], "critical")
         self.assertIn("2 active PEs are DF", rows[0]["reason"])
 
+    def test_third_pe_cannot_mask_or_fabricate_dual_df(self):
+        for second_df in (True, False):
+            with self.subTest(second_df=second_df):
+                row, = correlate_snapshots({
+                    "leaf-06": snapshot("leaf-06", df=True),
+                    "leaf-07": snapshot("leaf-07", df=second_df),
+                    "leaf-08": snapshot("leaf-08", df=not second_df, oper=False),
+                })
+                self.assertEqual(row["status"], "critical" if second_df else "inactive")
+                self.assertEqual("2 active PEs are DF" in row["reason"], second_df)
+                self.assertIn("bonds inactive", row["reason"])
+
     def test_active_remote_dual_df_without_bypass_is_critical(self):
         rows = correlate_snapshots({
             "tan-leaf-06": snapshot("tan-leaf-06", df=True),
@@ -247,6 +259,18 @@ class EvpnMhAnalyzerTests(unittest.TestCase):
         self.assertNotIn("VNI membership mismatch", rows[0]["reason"])
         self.assertNotIn("BGP ES record missing", rows[0]["reason"])
         self.assertIn("partial BGP collection", rows[0]["reason"])
+
+    def test_partial_third_peer_does_not_mask_two_valid_vni_sets(self):
+        peers = {name: snapshot(name, df=name == "leaf-06")
+                 for name in ("leaf-06", "leaf-07", "leaf-08")}
+        peers["leaf-08"]["errors"] = ["EVPN_MH_BGP_ES_EVI"]
+        peers["leaf-08"]["bgp_es_evi"] = {}
+        self.assertEqual(correlate_snapshots(peers)[0]["status"], "partial_data")
+        next(iter(peers["leaf-07"]["bgp_es_evi"].values()))[0]["vni"] = 200216
+        row, = correlate_snapshots(peers)
+        self.assertEqual(row["status"], "warning")
+        self.assertIn("VNI membership mismatch", row["reason"])
+        self.assertIn("partial BGP collection", row["reason"])
 
     def test_runtime_member_and_ifalias_fallback(self):
         left = snapshot("tan-leaf-06", df=True)

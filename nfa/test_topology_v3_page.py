@@ -42,7 +42,7 @@ class PageTests(unittest.TestCase):
         self.assertIsNone(re.search(r"""(?:src|href|action)\s*=\s*["']//""", page))
         self.assertEqual(
             re.findall(r"""<script[^>]*\ssrc\s*=\s*["']([^"']+)["']""", page),
-            ["/css/auth.js", "v2-layout.js", "v2-details.js", "/css/analysis-scope.js?v=20261219-1", "v3-layout.js", "v3-tools.js", "v3-traffic.js"],
+            ["/css/auth.js", "v2-layout.js", "v2-details.js", "/css/analysis-scope.js?v=20261220-1", "v3-layout.js?v=20261220-1", "v3-tools.js", "v3-traffic.js"],
         )
         self.assertEqual(re.findall(r"""<link\b[^>]*\shref\s*=\s*["']([^"']+)["']""", page), ["/png/nfa-mark.svg"])
         self.assertIsNone(re.search(r"<(?:img|iframe|audio|video|source|object|embed)\b", page, re.I))

@@ -4161,9 +4161,11 @@ A project whose playbooks do not print these boxes can still run Generate,
 Diff and Deploy from the page and read the raw log, but the page reports no
 per-device result: a deploy leaves every pending mark as it is, Diff opens no
 result window and Fabric Scan changes no mark. The nightly
-`fabric-scan-cron.sh` needs only the `SWITCHES WITH CHANGES` heading and the
-`<host>: <n> changes` lines to mark a device; it reads the two `⚠ <host>`
-lists to keep the earlier mark of a device it could not check.
+`fabric-scan-cron.sh` validates the diff summary before publishing. It requires
+a positive `TOTAL`, a `With changes` count, matching device lists and a
+`PLAY RECAP`. A missing or inconsistent summary leaves the previous cache
+intact. The scan keeps earlier pending marks for unchecked devices unless a
+later successful deploy cleared them.
 
 ### Fabric Migration
 

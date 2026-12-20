@@ -23,11 +23,11 @@ test('Results and Matrix prefer active P2P in Cable Check and retain static-only
     const design = port => ({connections:[{source_name:'leaf', source_port:'swp1',
         dest_name:'spine', dest_port:port}]});
     const connection = link('leaf', 'swp1', 'spine', 'swp2');
-    const context = vm.createContext({location:{protocol:'https:'}, allConnections:[connection],
+    const context = vm.createContext({AbortController, setTimeout, clearTimeout, location:{protocol:'https:'}, allConnections:[connection],
         deviceAliasLc:{}, deviceAliasRevLc:{}, portAliasLc:{}, portAliasRevLc:{},
         document:{getElementById:()=>null}, refreshOpenLldpDetails(){}, NFAAuth:{isCable:()=>true}});
     vm.runInContext(read('wiring-report.js') +
-        part(lldp, "let p2pDesignStatus = 'loading';", 'function loadTransceiverInventory()'), context);
+        part(lldp, "let p2pDesignStatus = 'loading';", 'async function loadTransceiverInventory()'), context);
     assert.match(read('matrix.html'), /fetchActiveP2pDesign\(signal\)/);
     for (const [status, payload, expected] of [
         [200, {success:true, published:false, design:design('swp2')}, 'swp2'],
@@ -42,6 +42,12 @@ test('Results and Matrix prefer active P2P in Cable Check and retain static-only
         };
         await context.loadP2pDesign();
         assert.equal(context.activeP2pDesignFor(connection)?.peer_port || null, expected, 'Results');
+        if (status === 403 || status === 500) {
+            assert.equal(vm.runInContext('p2pDesignStatus', context), 'unavailable');
+            await assert.rejects(context.fetchActiveP2pDesign(), /unavailable/);
+            continue;
+        }
+        assert.equal(vm.runInContext('p2pDesignStatus', context), expected ? 'ready' : 'absent');
         const plan = await context.fetchActiveP2pDesign();
         assert.equal(plan?.connections[0].dest_port || null, expected, 'Matrix');
     }
@@ -68,6 +74,8 @@ test('Scope, topology and Matrix agree on generated groups and site-prefixed pla
         ['be-p1-leaf-01', 'be/be-p1', 'leaf', 'EW-P1'],
         ['be-p2-leaf-01', 'be/be-p2', 'leaf', 'EW-P2'],
         ['leaf-b', 'EW/2', 'leaf', 'EW-P2'],
+        ['leaf-c', 'EW 2', 'leaf', 'EW-P2'],
+        ['leaf-d', 'BK 2', 'leaf', 'EW-P2'],
         ['dc-01-ew-p2-leaf-01', '', 'leaf', 'EW-P2'],
         ['ew2-leaf-01', '', 'ew2_leaf', 'EW-P2'],
         ['ew-p2-leaf-02', '', 'compute_p2_leaf', 'EW-P2'],
@@ -126,6 +134,7 @@ function renderMatrix(rows) {
     }
     return {
         cells: () => nodes('cm-cell'),
+        open: () => nodes('cm-open'),
         page(axis, step) {
             const pager = nodes('cm-pager').find(p => p.children[1].textContent.startsWith(axis));
             const button = pager.children[step > 0 ? 2 : 0];
@@ -134,6 +143,32 @@ function renderMatrix(rows) {
         }
     };
 }
+
+test('an empty intersection has no stale link or Results action', () => {
+    const rows = Array.from({length:33}, (_,i) => {
+        const j = (i % 16) + 1;
+        return link('ns-leaf-'+(i+1),'swp'+j,'ns-spine-'+(i === 32 ? 17 : j),'swp'+(i+1));
+    });
+    const view = renderMatrix(rows);
+    assert.equal(view.open().length, 1);
+    view.page('Rows',1);
+    assert.equal(view.cells().length, 0);
+    assert.equal(view.open().length, 0);
+    view.page('Columns',1);
+    assert.equal(view.cells().length, 1);
+    assert.equal(view.open().length, 1);
+});
+
+test('NS aliases work with and without explicit topology groups', () => {
+    for (const prefix of ['fe', 'converged', 'front-end', 'north-south']) {
+        for (const group of [prefix, '']) {
+            const name = prefix+'-leaf-01';
+            const nodes = Matrix.topology({nodes:[{name, group, icon:'switch', managed:true}]},'',Layout,V3);
+            const [cable] = Matrix.buildLinks([link(name,'swp1','gpu-01','eth1')], {nodes});
+            assert.equal(cable.fabric, 'NS');
+        }
+    }
+});
 
 test('33×17 LLDP matrix reaches leaf 33 and spine 17 in both paging orders', () => {
     const rows = [];

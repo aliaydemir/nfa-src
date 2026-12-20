@@ -92,6 +92,50 @@ class PfcEcnHistoryShardTests(unittest.TestCase):
         state = json.loads(shard.read_text(encoding="utf-8"))
         self.assertEqual(len(state["history"]["leaf1:swp1"]), 2)
 
+    def test_change_of_priority_starts_a_separate_sample_window(self):
+        result = self._result_tree(["leaf1"])
+        raw = result / "pfc-ecn-data/leaf1_pfc_ecn.txt"
+        qos = {}
+        for group, field in analyzer.COUNTER_PATHS.values():
+            for priority, value in (("3", 0), ("4", 3000)):
+                qos.setdefault(group, {}).setdefault(priority, {})[field] = value
+        raw.write_text(RAW_PORT.replace("ERROR:124", "OK:0").replace(
+            "PFC/ECN command timed out", json.dumps({"qos": qos})))
+        start = time.time() - 300
+        for i, (priority, signal) in enumerate([("3", "first_sample"),
+                                                 ("4", "first_sample"), ("4", "quiet")]):
+            os.environ["PFC_ECN_PRIORITY"] = priority
+            stamp = start + 60 * i
+            os.utime(raw, (stamp, stamp))
+            self.assertTrue(self._run(result, {"leaf1": "OK"}))
+            row, = json.loads((result / "export/pfc-ecn.json").read_text())["rows"]
+            self.assertEqual(row["signal"], signal)
+        shard = json.loads((result / "pfc-ecn-history/leaf1.json").read_text())
+        self.assertEqual(shard["priority"], "4")
+        self.assertEqual(len(shard["history"]["leaf1:swp1"]), 2)
+
+    def test_untagged_counters_require_a_matching_previous_report(self):
+        for old in ("4", None, "3"):
+            with self.subTest(previous=old):
+                result = self._result_tree(["leaf1"])
+                raw = result / "pfc-ecn-data/leaf1_pfc_ecn.txt"
+                qos = {}
+                for group, field in analyzer.COUNTER_PATHS.values():
+                    qos.setdefault(group, {}).setdefault("3", {})[field] = 100
+                raw.write_text(RAW_PORT.replace("ERROR:124", "OK:0").replace(
+                    "PFC/ECN command timed out", json.dumps({"qos": qos})))
+                os.environ["PFC_ECN_PRIORITY"] = "3"
+                if old:
+                    (result / "pfc-ecn-analysis.html").write_text(
+                        f'<th title="Cumulative TC{old} ECN-marked frames">ECN Total</th>')
+                prev = {"timestamp": time.time() - 300, "counters": {
+                    key: 0 for key in analyzer.COUNTER_PATHS}}
+                (result / "pfc_ecn_baseline.json").write_text(
+                    json.dumps({"ports": {"leaf1:swp1": prev}}))
+                self.assertTrue(self._run(result, {"leaf1": "OK"}))
+                row, = json.loads((result / "export/pfc-ecn.json").read_text())["rows"]
+                self.assertEqual(row["signal"], "loss" if old == "3" else "first_sample")
+
     def test_rerun_without_new_collection_does_not_double_append(self):
         result_dir = self._result_tree(["leaf1"])
         self.assertTrue(self._run(result_dir, {"leaf1": "OK"}))
@@ -110,6 +154,8 @@ class PfcEcnHistoryShardTests(unittest.TestCase):
             "signal": "none",
             "deltas": {},
         }
+        (result_dir / "pfc-ecn-analysis.html").write_text(
+            '<th title="Cumulative TC3 ECN-marked frames">ECN Total</th>')
         (result_dir / "pfc_ecn_history.json").write_text(
             json.dumps({
                 "version": 1,
@@ -153,6 +199,7 @@ class PfcEcnHistoryShardTests(unittest.TestCase):
         (shard_dir / "leaf1.json").write_text(
             json.dumps({
                 "version": 1,
+                "priority": "3",
                 "host": "leaf1",
                 "history": {
                     "leaf1:swp1": [
@@ -184,7 +231,7 @@ class PfcEcnHistoryShardTests(unittest.TestCase):
                 "missing:swp1", "inventory_error:swp1", "retired:swp1",
             )
         }
-        (result_dir / "pfc_ecn_baseline.json").write_text(json.dumps({"ports": original}))
+        (result_dir / "pfc_ecn_baseline.json").write_text(json.dumps({"priority": "3", "ports": original}))
         (result_dir / "pfc-ecn-data" / "inventory_error_pfc_ecn.txt").write_text(
             "__NFA_PFC_ECN_INVENTORY_STATUS__:ERROR:0\n")
         self.assertTrue(self._run(result_dir, {

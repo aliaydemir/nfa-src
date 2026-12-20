@@ -141,6 +141,27 @@ class PfcEcnDashboardContractTests(unittest.TestCase):
         self.assertEqual(summary["data-discard-ready-ports"], "0")
         self.assertEqual(summary["data-discard-active-ports"], "0")
 
+    def test_mismatched_counter_windows_do_not_produce_an_ecn_percentage(self):
+        prev = {"timestamp": 1120, "counters": dict(BASE_COUNTERS,
+                tx_frames=2000, ecn_marked_frames=0),
+                "counter_timestamps": {"ecn_marked_frames": 1000}}
+        record = analyzer.build_port_record("leaf1", "swp1", dict(
+            BASE_COUNTERS, tx_frames=2010, ecn_marked_frames=150), prev, 1240)
+        self.assertIsNone(record["ecn_share_percent"])
+        self.assertEqual(record["rates"]["ecn_marked_frames"], 150 / 240)
+
+    def test_missing_wred_does_not_hide_confirmed_buffer_discard(self):
+        current = dict(BASE_COUNTERS, wred_discards=None,
+                       tx_uc_buffer_discards=BASE_COUNTERS["tx_uc_buffer_discards"] + 200)
+        record = analyzer.build_port_record("leaf1", "swp1", current,
+            {"timestamp": 1000, "counters": BASE_COUNTERS}, 1010)
+        self.assertIsNone(record["loss_delta"])
+        self.assertEqual(record["signal"], "loss")
+        page = analyzer.render_report([record], expected_hosts=1, current_hosts=1)
+        self.assertEqual(summary_metadata(page)["data-discard-active-ports"], "1")
+        self.assertIn('data-loss-active="1"', page)
+        self.assertIn("≥200", page)
+
     def test_ecn_only_fleet_never_claims_healthy_pfc_zeros(self):
         # A fleet whose ports expose ECN counters but no PFC pause counters
         # never measured PFC; the summary must say "unavailable", not "0".

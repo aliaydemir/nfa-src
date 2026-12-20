@@ -78,7 +78,7 @@ test('Results and Matrix share the same report, physical design index and CSV fo
 test('scope honors exact inventory parentheses before trimming display punctuation', () => {
     const scope = fs.readFileSync(new URL('../html/lifecycle-scope.js', import.meta.url), 'utf8');
     const byName = new Map(['leaf-a(1)', 'leaf-a(1', 'leaf-b'].map(name => [name, name]));
-    const add = vm.runInNewContext(scope.slice(scope.indexOf('function addKnownNames('),
+    const add = vm.runInNewContext(scope.slice(scope.indexOf('function hostKey('),
         scope.indexOf('function hostsForRow(')) + '\naddKnownNames', {state: {byName}});
     for (const value of ['leaf-a(1)', 'LEAF-A(1):swp1', '(leaf-b)']) {
         const names = new Set();

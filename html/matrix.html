@@ -7,7 +7,7 @@
     <link rel="icon" href="/png/nfa-mark.svg">
     <script src="/css/theme.js"></script>
     <script src="/css/auth.js"></script>
-    <script src="/css/analysis-scope.js?v=20261219-1"></script>
+    <script src="/css/analysis-scope.js?v=20261220-1"></script>
     <link rel="stylesheet" href="/cabling-matrix.css?v=2">
 </head>
 <body>
@@ -29,10 +29,10 @@
         <div id="cm-panel"></div>
     </main>
     <script src="/topology/v2-layout.js"></script>
-    <script src="/topology/v3-layout.js"></script>
-    <script src="/wiring-report.js?v=20261219-1"></script>
+    <script src="/topology/v3-layout.js?v=20261220-1"></script>
+    <script src="/wiring-report.js?v=20261220-1"></script>
     <script src="/cabling-quality.js"></script>
-    <script src="/cabling-matrix.js"></script>
+    <script src="/cabling-matrix.js?v=20261220-1"></script>
     <script>
     'use strict';
     // Same LLDP, P2P port resolution and CSV contract as Results, with no
@@ -118,16 +118,17 @@
             const timeout = setTimeout(()=>controller.abort(),30000);
             try {
                 if (!await NFAAuth.checkWithRetry()) throw new Error('Cannot confirm the session. Sign in or reopen Cable Check.');
+                let designUnavailable = false;
                 const [result, {scope, names}, aliases, plan, locations] = await Promise.all([
                     fetch('/lldp_results.ini',{cache:'no-store',signal}).then(async r=>{
                         if (!r.ok) throw new Error('No published report. Run LLDP Check from '+(cable?'Cable.':'Results.'));
                         return {text:await r.text(),modified:r.headers.get('Last-Modified')};
-                    }), reportScope(signal), read('/display-aliases.json',{},signal), fetchActiveP2pDesign(signal),
+                    }), reportScope(signal), read('/display-aliases.json',{},signal), fetchActiveP2pDesign(signal).catch(() => { designUnavailable = true; return null; }),
                     read('/inventory-api.sh?action=device-locations',null,signal)
                 ]);
                 allConnections = parseLLDPReportData(result.text);
                 scan = result.text.match(/^# NFA LLDP scan: ([0-9a-f]{32})\s*$/m)?.[1] || '';
-                scoped = names ? allConnections.filter(c=>names.has(lower(c.localDevice))) : allConnections;
+                scoped = names ? allConnections.filter(c=>names.has(lower(c.localDevice).replace(/\.$/, ''))) : allConnections;
                 localNames.clear();
                 for (const c of allConnections) localNames.add(c.localDevice);
                 deviceAliasMap = aliases?.devices || {};
@@ -136,6 +137,10 @@
                 deviceLocations = locations?.success && locations.locations || Object.create(null);
                 p2pDesignStatus = 'absent';
                 p2pIndex = new Map();
+                if (designUnavailable) {
+                    status.textContent = 'P2P design unavailable. Showing LLDP only. Refresh to retry.';
+                    status.hidden = false;
+                }
                 if (plan) {
                     try { buildP2pIndex(plan); p2pDesignStatus = 'ready'; }
                     catch (_) { status.textContent = 'P2P design unreadable. Showing LLDP only.'; status.hidden = false; }

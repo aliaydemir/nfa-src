@@ -754,9 +754,9 @@ class LLDPBrowserP2PExportContractTests(unittest.TestCase):
         self.assertIn("disabled", button)
         self.assertIn("button.disabled = loading", setter)
         self.assertIn("setP2pDesignStatus('loading')", loader)
-        self.assertIn("await fetchActiveP2pDesign()", loader)
+        self.assertIn("await timedReportLookup(fetchActiveP2pDesign)", loader)
         self.assertIn("setP2pDesignStatus(design ? 'ready' : 'absent')", loader)
-        self.assertIn("setP2pDesignStatus('absent')", loader)
+        self.assertIn("setP2pDesignStatus('unavailable')", loader)
         self.assertIn("if (p2pDesignStatus === 'loading') return;", download)
 
     def test_installed_cgi_loads_active_design_best_effort(self):

@@ -129,35 +129,41 @@
     }
 
     const hostKey = name => text(name).toLowerCase().replace(/\.$/, '');
-    async function topologyGroups(signal) {
+    async function topologyGroups(signal, required) {
         const groups = new Map();
         try {
             const response = await fetch('/topology/topology.js', {cache: 'no-store', signal});
-            if (!response.ok) return groups;
+            if (!response.ok) throw new Error('Topology unavailable');
             // generate_topology.py wraps a JSON object in a single assignment.
             const source = await response.text();
             const data = JSON.parse(source.replace(/^\s*var\s+topologyData\s*=\s*/, '').replace(/;\s*$/, ''));
-            if (Array.isArray(data?.nodes)) {
-                for (const node of data.nodes) {
-                    if (node?.managed !== false && text(node?.group)) {
-                        groups.set(hostKey(node.name), topologyGroup(node.group));
-                    }
+            if (!Array.isArray(data?.nodes)) throw new Error("Invalid topology");
+            for (const node of data.nodes) {
+                if (node?.managed !== false && text(node?.group)) {
+                    groups.set(hostKey(node.name), topologyGroup(node.group));
                 }
             }
         } catch (error) {
             if (signal?.aborted || error.name === 'AbortError') throw error;
+            if (required) throw new Error('Analysis Scope could not be verified. Topology unavailable. Refresh to retry.');
             // Topology is optional on new or partially configured systems.
         }
         return groups;
     }
 
-    async function enrich(devices, signal) {
+    async function enrich(devices, signal, scope) {
         const rows = devices.map(device => ({
             ...device, fabric: '', plane: '', ...classify(text(device.role))
         }));
         const unresolved = rows.filter(d => !d.fabric || (d.fabric === 'EW' && !d.plane));
         if (!unresolved.length) return rows;
-        const groups = await topologyGroups(signal);
+        // A failed lookup must not turn unknown membership into an empty report.
+        const filter = normalize(scope);
+        const required = unresolved.some(d =>
+            (filter.state === 'all' || d.state === filter.state) &&
+            ((!d.fabric && filter.fabric !== 'all') ||
+             (filter.plane !== 'all' && ['all', 'EW'].includes(filter.fabric))));
+        const groups = await topologyGroups(signal, required);
         for (const device of unresolved) {
             const key = hostKey(device.hostname);
             const group = groups.get(key);
@@ -168,7 +174,7 @@
         return rows;
     }
 
-    async function load(signal) {
+    async function load(signal, scope) {
         const response = await fetch('/tracking-api.sh?action=status', {
             cache: 'no-store', headers: {Accept: 'application/json'}, signal
         });
@@ -177,19 +183,19 @@
                 || data.devices.some(d => !text(d?.hostname))) {
             throw new Error(data?.error || 'Analysis Scope could not be verified. Refresh to retry.');
         }
-        return enrich(data.devices, signal);
+        return enrich(data.devices, signal, scope);
     }
 
     async function selection(signal) {
         const scope = read();
         if (!active(scope)) return {scope, names: null};
-        const devices = await load(signal);
-        const names = new Set(devices.filter(d => matches(d, scope)).map(d => d.hostname.toLowerCase()));
+        const devices = await load(signal, scope);
+        const names = new Set(devices.filter(d => matches(d, scope)).map(d => hostKey(d.hostname)));
         return {scope, names};
     }
 
     const api = {
-        classifyHost, topologyGroup,
+        classifyHost, topologyGroup, hostKey,
         read, save, normalize, active, matches, fabrics, planes, fabricLabel, label, load, enrich, selection
     };
     if (typeof module === 'object' && module.exports) module.exports = api;

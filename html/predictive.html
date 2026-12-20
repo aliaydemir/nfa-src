@@ -484,8 +484,16 @@
                     return !tr.classList.contains('nfa-lifecycle-hidden');
                 });
                 var visibleTrs = scopedTrs.filter(isRowVisible);
-                document.getElementById('footer-count').textContent =
-                    'Showing ' + visibleTrs.length + ' of ' + scopedTrs.length + ' actionable signals';
+                var report = window.nfaPredictive;
+                var total = document.getElementById('kpi-actionable').textContent;
+                var text = 'Showing ' + visibleTrs.length + ' of ' + scopedTrs.length + ' actionable signals';
+                if (report?.unavailable) text = 'Predictive data unavailable';
+                else if (report?.partial) {
+                    text = 'Showing ' + visibleTrs.length + ' of ' + scopedTrs.length +
+                        ' loaded rows · ' + total + ' actionable in scope · Partial results';
+                }
+                var footer = document.getElementById('footer-count');
+                if (footer.textContent !== text) footer.textContent = text;
             }
 
             function updateFilterBanner() {
@@ -842,7 +850,7 @@
                     var data = await resp.json();
                     if (loadData.current !== request) return;
                     if (!data || !Array.isArray(data.rows) || !data.counts) throw new Error('Invalid predictive report');
-                    window.nfaPredictive = {devices: data.by_device, partial: data.truncated};
+                    window.nfaPredictive = {devices: data.by_device, partial: data.truncated, updateVisibleCount};
                     var c = data.counts || {};
                     var bf = data.by_family || {};
                     var physCount = ((bf.physical && bf.physical.critical) || 0) + ((bf.physical && bf.physical.warning) || 0);

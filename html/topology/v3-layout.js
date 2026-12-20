@@ -69,7 +69,6 @@
         // with Analysis Scope and Matrix.
         const group = scope().topologyGroup(block + '/' + pod);
         if (group.plane) {
-            if (/[-_ ]\d+$/.test(block) && !/plane[-_ ]/i.test(block)) return block;
             if (/^plane[-_ ]*[a-z]/i.test(pod)) return block + '/' + pod;
             if (/^plane[-_ ]*[a-z]/i.test(block)) return block;
             return group.plane;
@@ -124,7 +123,8 @@
         planeOf.forEach((plane, name) => {
             const n = nodes.get(name);
             nodes.set(name, Object.assign({}, n, {
-                block: plane, pod: plane === n.block || railGroup.test(n.pod) ? n.pod : '',
+                block: plane, pod: plane === n.block || railGroup.test(n.pod)
+                    || scope().topologyGroup(n.block).plane === plane ? n.pod : '',
                 railLeaf: railOf.has(name),
             }));
         });

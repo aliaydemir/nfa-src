@@ -1030,19 +1030,18 @@ class BERAnalyzer:
                 return errors / (byte_count * 8)
             avg_bits_per_packet = 12000  # 1500 bytes conservative estimate
             return (errors / (packet_count * avg_bits_per_packet)
-                    if packet_count > 0 else 0.0)
+                    if packet_count > 0 else None)
 
-        error_density = (
-            max(
-                directional_density(
-                    delta_rx_errors, delta_rx_bytes, delta_rx_packets
-                ),
-                directional_density(
-                    delta_tx_errors, delta_tx_bytes, delta_tx_packets
-                ),
-            )
-            if total_delta_errors > 0 else 0.0
+        densities = (
+            directional_density(delta_rx_errors, delta_rx_bytes, delta_rx_packets),
+            directional_density(delta_tx_errors, delta_tx_bytes, delta_tx_packets),
         )
+        error_density = max((v for v in densities if v is not None), default=0.0)
+        # Errors without any observed bits in that direction have no
+        # denominator. A busy, healthy reverse direction cannot clear them.
+        # Retain independently measured warning/critical evidence.
+        if None in densities and error_density < self.config["frame_density_warning_threshold"]:
+            error_density = None
 
         if total_delta_packets < self.config["min_packets_for_analysis"]:
             # Retain the prior baseline so several low-traffic intervals can
@@ -1093,8 +1092,10 @@ class BERAnalyzer:
             directional_density(tx_errors, tx_bytes, tx_packets),
         )
     
-    def get_ber_grade(self, ber_value: float) -> BERGrade:
+    def get_ber_grade(self, ber_value: Optional[float]) -> BERGrade:
         """Determine interface error-density grade (compatibility name)."""
+        if ber_value is None:
+            return BERGrade.UNKNOWN
         if ber_value == 0.0:
             return BERGrade.EXCELLENT
         elif ber_value < self.config["frame_density_warning_threshold"]:
@@ -1185,6 +1186,7 @@ class BERAnalyzer:
         analyzed_history = [
             entry for entry in history
             if entry.get('sample_status', 'analyzed') == 'analyzed'
+            and isinstance(entry.get('ber_value'), (float, int))
         ]
         recent_values = [
             entry['ber_value']
@@ -1301,6 +1303,8 @@ class BERAnalyzer:
     def _analyze_port(self, port_name: str,
                       stats: Dict[str, Any]) -> Dict[str, Any]:
         """Combine frame-density, PHY BER and symbol-delta evidence once."""
+        if "collection_id" in stats and "calculated_grades" in stats:
+            return self._port_summary(port_name, stats)
         device, _, interface = port_name.partition(':')
         if not interface:
             interface = device
@@ -1460,6 +1464,11 @@ class BERAnalyzer:
         status = (max(grades, key=self._grade_priority)
                   if grades else BERGrade.UNKNOWN.value)
 
+        if frame_density is None and error_delta:
+            reasons.append("Interface errors without measurable traffic in the affected direction")
+            if status in (BERGrade.EXCELLENT.value, BERGrade.GOOD.value):
+                status = BERGrade.UNKNOWN.value
+
         # An ungraded sample without a single packet, error or drop belongs
         # to an unused or down port.  It keeps its row under its own sample
         # state, but it is not waiting for traffic to complete a sample.
@@ -1510,8 +1519,18 @@ class BERAnalyzer:
             'symbol_error_delta': symbol_delta,
             'effective_grade': status,
             'severity_reasons': reasons,
+            'calculated_grades': [frame_grade, raw_grade, effective_grade, symbol_grade],
         })
+        return self._port_summary(port_name, stats)
 
+    @staticmethod
+    def _port_summary(port_name, stats):
+        """Build the report row without sampling PHY counters a second time."""
+        frame_density = stats.get("ber_value", 0)
+        raw_ber = stats["raw_ber"]
+        effective_ber = stats["effective_ber"]
+        symbol_errors = stats["symbol_errors"]
+        frame_grade, raw_grade, effective_grade, symbol_grade = stats["calculated_grades"]
         return {
             "port": port_name,
             "ber_value": frame_density,
@@ -1522,11 +1541,11 @@ class BERAnalyzer:
             "effective_ber": effective_ber if isinstance(effective_ber, (int, float)) else None,
             "effective_grade": effective_grade,
             "symbol_errors": symbol_errors if isinstance(symbol_errors, int) else None,
-            "symbol_error_delta": symbol_delta,
+            "symbol_error_delta": stats["symbol_error_delta"],
             "symbol_grade": symbol_grade,
-            "status": status,
-            "severity_reasons": reasons,
-            "sample_status": sample_status,
+            "status": stats["effective_grade"],
+            "severity_reasons": stats["severity_reasons"],
+            "sample_status": stats.get("sample_status", "analyzed"),
             "sample_duration_seconds": stats.get('sample_duration_seconds', 0),
             "delta_packets": stats.get('delta_packets', 0),
             "delta_rx_errors": stats.get('delta_rx_errors', 0),
@@ -2188,7 +2207,9 @@ class BERAnalyzer:
             idle_attr = ' data-idle="1"' if is_idle else ''
             delta_packets = port_info.get('delta_packets', 0)
             sample_target = self.config['min_packets_for_analysis']
-            if (sample_status == 'insufficient_traffic'
+            if ber_value is None:
+                ber_display = "N/A"
+            elif (sample_status == 'insufficient_traffic'
                     and isinstance(ber_value, (int, float))
                     and delta_packets > 0):
                 observed = f"{ber_value:.2e}" if ber_value > 0 else "0"

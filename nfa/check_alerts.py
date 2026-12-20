@@ -470,6 +470,12 @@ class NFAAlerts:
                     self._alert_marker_file(device, alert_type, "peers"),
                     json.dumps(scope, sort_keys=True)):
                 return False
+        if alert_type == "link_flaps" and device in getattr(self, "_flap_incidents", {}):
+            # Only a successful webhook changes the set of notified ports.
+            if not self._atomic_write_state(
+                    self._alert_marker_file(device, alert_type, "ports"),
+                    json.dumps(sorted(self._flap_incidents[device]))):
+                return False
         timestamp_saved = self._write_marker_time(device, alert_type, "timestamp")
         attempt_cleared = self._clear_alert_attempt(device, alert_type)
         return timestamp_saved and attempt_cleared
@@ -550,6 +556,13 @@ class NFAAlerts:
 
         # Only alert on state changes
         if current_state == last_state:
+            if alert_type == "link_flaps" and current_state != "OK":
+                previous = self._flap_incident_ports(device)
+                if previous and getattr(self, "_flap_incidents", {}).get(device, set()) - previous:
+                    # A new critical port is an escalation of its own. Keep
+                    # warning throttling and webhook retry backoff intact.
+                    baseline = "OK" if current_state == "CRITICAL" else last_state
+                    return self._delivery_due(device, alert_type, current_state, baseline)
             # A new peer can enter an incident that is still open for a
             # different, unmeasured peer. Retry failed deliveries as usual.
             scope = self._bgp_incidents.get((device, alert_type))
@@ -1224,9 +1237,11 @@ class NFAAlerts:
             # whatever its last hour was, as on the Flap page.
             day_warnings = self.get_device_flap_day_warnings(device) or {}
             affected_ports = []
+            critical_ports = []
             for interface, flap_count in sorted(flap_counts.items()):
                 if flap_critical > 0 and flap_count >= flap_critical:
                     critical_flap_interfaces.append(f"{interface}: {flap_count:g}")
+                    critical_ports.append(interface)
                 elif flap_warning > 0 and flap_count >= flap_warning:
                     high_flap_interfaces.append(f"{interface}: {flap_count:g}")
                 elif interface in day_warnings:
@@ -1244,7 +1259,8 @@ class NFAAlerts:
                 current_state = "OK"
             
             send_recovery = self.config.get('frequency', {}).get('send_recovery', True)
-            if not self._accept_flap_observation(device, current_state, affected_ports):
+            if not self._accept_flap_observation(
+                    device, current_state, critical_ports or affected_ports, flap_counts):
                 # Retained events age out even when the port has not been
                 # measured. This cannot prove a downgrade or recovery.
                 pass
@@ -1297,6 +1313,16 @@ class NFAAlerts:
         normalized = str(status or "unknown").lower()
         if normalized == "not_applicable":
             return True
+        if alert_type == "optical_health":
+            retired = getattr(self, "_optical_retirements", {}).get(device)
+            if retired and self._read_marker_time(device, alert_type, "retired") != retired:
+                # Never combine a new module's fault with a retired incident,
+                # even if this checker skipped all empty inventories.
+                if not self.record_state_without_delivery(device, alert_type, "OK"):
+                    return False
+                marker = self._alert_marker_file(device, alert_type, "retired")
+                if not self._atomic_write_state(marker, retired):
+                    return False
         if alert_type == "optical_health" and normalized == "retired":
             # The last optic was replaced. No healthy reading was observed.
             return self.record_state_without_delivery(device, alert_type, "OK")
@@ -1495,8 +1521,9 @@ class NFAAlerts:
             self.had_error = True
             return None
 
-    def _accept_flap_observation(self, device, state, affected):
-        """Partial observations may extend an incident, never reduce it."""
+    def _accept_flap_observation(self, device, state, affected, current):
+        """Stage this observation independently of the last delivered incident."""
+        self.__dict__.setdefault("_flap_incidents", {})[device] = set(affected)
         if state == "OK":
             return self._flap_device_coverage_current(device)
         if not self._slack_enabled():
@@ -1510,9 +1537,17 @@ class NFAAlerts:
                 ports = self._flap_incident_ports(device)
                 if ports is None:
                     return True  # still allow delivery of a new critical fault
-                affected = sorted(ports.union(affected))
-        self._atomic_write_state(
-            self._alert_marker_file(device, "link_flaps", "ports"), json.dumps(affected))
+                self._flap_incidents[device].update(ports)
+        else:
+            ports = self._flap_incident_ports(device)
+            if ports and ports.isdisjoint(current):
+                # All previously notified ports have left the inventory.
+                # Close silently before considering a different incident.
+                if self._state_severity_rank(self.get_alert_state(device, "link_flaps")):
+                    if not self.record_state_without_delivery(device, "link_flaps", "OK"):
+                        return False
+                if state == "WARNING":
+                    return self._delivery_due(device, "link_flaps", state, "WARNING")
         return True
 
     def _flap_incident_retired(self, device, current):
@@ -2152,6 +2187,9 @@ class NFAAlerts:
         the delivery window. Without matching evidence require full coverage.
         """
         stats = (self._bgp_current_stats or {}).get(device, {})
+        if stats.get("replayed") and not any(affected.values()):
+            # Expiration of an old event alone cannot confirm recovery.
+            return False, set()
         complete = stats.get(metric + "_compared") is not False
         compared = stats.get("compared_sessions", {}).get(metric)
         if not isinstance(compared, list):
@@ -2650,6 +2688,10 @@ class NFAAlerts:
             warning_issues.append(
                 f"BGP: {bgp_stats['warnings']} warning-state neighbors"
             )
+        if bgp_stats.get("unresolved", 0):
+            warning_issues.append(
+                f"BGP: {bgp_stats['unresolved']} unresolved neighbors missing from this collection"
+            )
         if bgp_stats.get('stale', 0) > 0:
             warning_issues.append(f"BGP: {bgp_stats['stale']} device collections stale")
         if bgp_stats.get('unknown', 0) > 0:
@@ -2813,6 +2855,8 @@ class NFAAlerts:
             lldp_stats['warnings'], lldp_stats['no_info'],
             duplicate_signature,
         )))
+        if bgp_stats.get("unresolved", 0):
+            summary_signature += f"_bgp_unresolved_{bgp_stats['unresolved']}"
         if lldp_empty:
             summary_signature += "_lldp_empty"
         elif lldp_stats.get("issue_signature"):
@@ -3974,9 +4018,16 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 port_health[port_name.partition(":")[2]] = (
                     str(stats.get("health_status", "unknown")).lower()
                 )
+            retired = optical_data.get("optics_retired_at")
+            self.__dict__.setdefault("_optical_retirements", {})[device] = (
+                retired if isinstance(retired, (float, int)) and math.isfinite(retired) else None
+            )
+            pending = set(optical_data.get("pending_metrics", {}))
+            conditions = optical_data.get("pending_conditions")
+            if isinstance(conditions, list):
+                pending.update(p for p in conditions if isinstance(p, str) and p not in current_stats)
             self.__dict__.setdefault("_optical_pending", {})[device] = {
-                port.partition(":")[2] for port in optical_data.get("pending_metrics", {})
-                if port.startswith(device + ":")
+                port.partition(":")[2] for port in pending if port.startswith(device + ":")
             }
             health_values = list(port_health.values())
             if not health_values:
@@ -4216,6 +4267,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 
                 stats = {
                     "established": established,
+                    "unresolved": self.extract_attribute_int(content, "data-unresolved-neighbors") or 0,
                     "down": down,
                     "warnings": warnings,
                     "critical": critical,

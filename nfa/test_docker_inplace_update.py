@@ -470,6 +470,14 @@ class BootTest(Container):
                 for path in reports:
                     self.assertEqual(path.read_text(), 'new\n')
 
+    def test_fabric_scan_pending_marks_survive_update_and_rollback(self):
+        previous = {'timestamp': 1700000000000, 'pendingDevices': ['tor1']}
+        cache = self.put('var/www/html/fabric-scan-cache.json', json.dumps(previous))
+        for operation in ('update', 'rollback'):
+            with self.subTest(operation=operation):
+                self.assertEqual(self.boot().returncode, 10)
+                self.assertEqual(json.loads(cache.read_text()), previous)
+
     def test_completed_requests_of_an_older_daemon_survive_update_and_rollback(self):
         marks = [self.put(f'home/nfa/nfa/.last_{name}_trigger_check', '1796540000.555\n')
                  for name in ('monitor', 'configs', 'transceiver')]

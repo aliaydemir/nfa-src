@@ -2439,6 +2439,36 @@ def _validate_portable_preference(key, candidate, validate_cron):
     return shlex.quote(value)
 
 
+def export_preferences(lines, pref_keys, validate_cron, warnings):
+    """Keep the effective assignment, and only export restorable values."""
+    effective = {}
+    for line in lines:
+        key, sep, raw = line.partition("=")
+        if not sep or key not in pref_keys:
+            continue
+        # Match bin/nfa-config. An invalid quote does not supersede an
+        # earlier valid assignment. Legacy unquoted cron values are common.
+        raw = raw.strip()
+        try:
+            tokens = shlex.split(raw)
+        except ValueError:
+            warnings.append(f"Ignored invalid quoting for {key} in nfa.conf.")
+            continue
+        effective[key] = tokens[0] if len(tokens) == 1 else raw
+    result = []
+    for key, value in effective.items():
+        try:
+            candidate = shlex.quote(value)
+            if _portable_scalar(candidate, key) != value:
+                raise BackupImportError("Unrepresentable portable value")
+            validated = _validate_portable_preference(key, candidate, validate_cron)
+        except (ValueError, BackupImportError):
+            warnings.append(f"{key} was left out because restore would reject its value.")
+            continue
+        result.append(f"{key}={validated}")
+    return result
+
+
 def _parse_bundle(raw, allowed, key_names, pref_keys, validate_cron, nfa_dir):
     entries = []
     pref_values = {}

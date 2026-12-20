@@ -198,9 +198,18 @@ class InventoryApiTests(unittest.TestCase):
                 "source_name": "leaf", "source_port": "swp1",
                 "dest_name": "spine", "dest_port": port,
             }]})
-        self.assertTrue(self.run_api("activate", KIND="p2p", QS_VERSION=old)["published"])
-        copy = self.web_root / "monitor-results" / "active-p2p.json"
-        pointer = self.state_dir / "inventory" / "p2p" / "active.json"
+        self.check_read_only_activation("p2p", old, new, "connections", "dest_port", "swp2")
+
+    def test_read_only_ipam_copy_keeps_ask_ai_and_inventory_on_the_same_address(self):
+        old, new = "1700000001-aaaaaaaa.json", "1700000002-bbbbbbbb.json"
+        for version, ip in ((old, "192.0.2.1"), (new, "192.0.2.2")):
+            self.seed_version("ipam", version, {"fabric": [{"hostname": "leaf-01", "mgmt_ip": ip}]})
+        self.check_read_only_activation("ipam", old, new, "fabric", "mgmt_ip", "192.0.2.2")
+
+    def check_read_only_activation(self, kind, old, new, section, key, value):
+        self.assertTrue(self.run_api("activate", KIND=kind, QS_VERSION=old)["published"])
+        copy = self.web_root / "monitor-results" / f"active-{kind}.json"
+        pointer = self.state_dir / "inventory" / kind / "active.json"
         prior = json.loads(pointer.read_text())
         # A read-only mount blocks both the atomic replace and unlink.
         # Root can ignore mode bits in CI, so simulate the same two errors.
@@ -211,13 +220,13 @@ class InventoryApiTests(unittest.TestCase):
                     import os
                     replace, unlink = os.replace, os.unlink
                     def readonly(fn, path, *args):
-                        if os.path.basename(path) == 'active-p2p.json':
+                        if os.path.basename(path) in ('active-p2p.json', 'active-ipam.json'):
                             raise PermissionError()
                         return fn(*args, path)
                     os.replace = lambda src, dst: readonly(replace, dst, src)
                     os.unlink = lambda path: readonly(unlink, path)
                     """) + self.block)
-            options = {"KIND": "p2p", "SETUP_SAFETY": ROOT / "html" / "missing-helper"}
+            options = {"KIND": kind, "SETUP_SAFETY": ROOT / "html" / "missing-helper"}
             result = self.run_api("activate", QS_VERSION=new, **options)
             self.assertFalse(result["success"], result)
             self.assertIn("Could not remove stale published design", result["error"])
@@ -225,12 +234,36 @@ class InventoryApiTests(unittest.TestCase):
             self.assertEqual(self.run_api("list")["republished"], {})
             api = self.run_api("active-design", **options)
             self.assertEqual(api["version"], old)
-            self.assertEqual(api["design"]["connections"], json.loads(copy.read_text())["connections"])
+            self.assertEqual(api["design"][section], json.loads(copy.read_text())[section])
         finally:
             copy.parent.chmod(0o755)
             self.script.write_text(self.block)
-        self.assertTrue(self.run_api("activate", KIND="p2p", QS_VERSION=new)["published"])
-        self.assertEqual(json.loads(copy.read_text())["connections"][0]["dest_port"], "swp2")
+        self.assertTrue(self.run_api("activate", KIND=kind, QS_VERSION=new)["published"])
+        self.assertEqual(json.loads(copy.read_text())[section][0][key], value)
+
+    def test_same_second_reupload_keeps_the_active_source_filename(self):
+        self.script.write_text(self.block.replace("ts = int(time.time())", "ts = 1700000001"))
+        body = self.root / "body.json"
+
+        def upload(filename):
+            content = base64.b64encode(b'{"connections": []}').decode()
+            body.write_text(json.dumps({"kind": "p2p", "filename": filename, "content_b64": content}))
+            return self.run_api("upload", POST_DATA_FILE=body)["version"]
+
+        first = upload("1.json")
+        self.assertTrue(self.run_api("activate", KIND="p2p", QS_VERSION=first)["published"])
+        second = upload("second.json")
+        self.assertNotEqual(first, second)
+        listed = self.run_api("list")
+        self.assertEqual(listed["republished"], {})
+        newest, active = listed["versions"]["p2p"]
+        self.assertEqual([newest["version"], active["version"]], [second, first])
+        self.assertEqual(newest["sha"], active["sha"])
+        self.assertEqual(newest["filename"], "second.json")
+        self.assertTrue(active["active"])
+        self.assertEqual(active["filename"], "1.json")
+        published = json.loads((self.web_root / "monitor-results" / "active-p2p.json").read_text())
+        self.assertEqual(published["_source_file"], "1.json")
 
     def test_retention_orders_same_second_uploads_and_keeps_active_version(self):
         self.script.write_text(self.block.replace("ts = int(time.time())", "ts = 1700000001"))

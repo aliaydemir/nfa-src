@@ -62,6 +62,7 @@ function harness(content) {
     vm.runInContext('ztpLoaded = true; ztpRevision = "original";', context);
     // What loadZTPScript does once the script arrived.
     element('ztpEditor').value = content;
+    element('ztpEditor').ztpSaved = content;
     context.parseQuickSettings(content);
     return {
         context, element, events, requests, confirmations,
@@ -447,4 +448,40 @@ test('saving DHCP pools after changing Discover preserves saved and in-progress 
     assert.deepEqual(Object.keys(saved).sort(), ['interface', 'pools']);
     assert.equal(stored.discovery_range, '10.0.0.22');
     assert.equal(stored.auto_base_config, false);
+});
+
+test('Use for ZTP keeps a manually saved host and leaves unrelated Quick Settings drafts untouched', async () => {
+    const h = harness(savedScript(HASHED_LINE));
+    const saved = h.editor().replace('192.0.2.250', '192.0.2.77');
+    h.element('ztpEditor').value = saved;
+    h.replyWith({success:true, content:saved});
+    await h.context.saveZTPScript();
+    assert.equal(h.element('ztpImageServer').value, '192.0.2.77');
+    h.element('ztpImageServer').value = '192.0.2.10';
+    h.element('ztpSSHKey').value = 'ssh-ed25519 AAABBB test';
+    h.type('pending');
+    const name = 'cumulus-linux-5.16.1-mlx-amd64.bin';
+    const updated = h.context.ztpSetting(saved, 'CUMULUS_TARGET_RELEASE').update('5.16.1');
+    h.replyWith({success:true, content:updated});
+    await h.context.useImageForZTP(name);
+    await h.confirmations.at(-1).callback();
+    assert.equal(h.requests[1].payload.content, updated);
+    assert.equal(h.requests[1].payload.image_name, name);
+    assert.equal(h.element('ztpTargetOS').value, '5.16.1');
+    assert.equal(h.element('ztpImageServer').value, '192.0.2.10');
+    assert.equal(h.element('ztpPassword').value, 'pending');
+});
+
+test('Use for ZTP rejects dirty scripts and restores the saved version on failure', async () => {
+    const saved = savedScript(HASHED_LINE), h = harness(saved);
+    const name = 'cumulus-linux-5.16.1-mlx-amd64.bin';
+    h.element('ztpEditor').value += '# draft\n';
+    await h.context.useImageForZTP(name);
+    assert.equal(h.confirmations.length, 0);
+    h.element('ztpEditor').value = saved;
+    await h.context.useImageForZTP(name);
+    h.replyWith({success:false, error:'Image unreachable'});
+    await h.confirmations.at(-1).callback();
+    assert.equal(h.editor(), saved);
+    assert.equal(h.element('ztpTargetOS').value, '5.16.0');
 });

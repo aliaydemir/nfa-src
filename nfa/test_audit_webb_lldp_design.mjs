@@ -24,7 +24,7 @@ function page({ deviceAliases = {} } = {}) {
     const element = { innerHTML: '', style: {}, insertRow: () => ({}) };
     const context = vm.createContext({ document: { getElementById: () => element } });
     vm.runInContext(`
-        let allConnections = [];
+        let allConnections = [], selectedDevices = [], currentFilter = 'ALL';
         let totalConnections = 0, successConnections = 0, failedConnections = 0,
             warningConnections = 0, noInfoConnections = 0;
         const LLDP_STATUS_PRIORITY = {};

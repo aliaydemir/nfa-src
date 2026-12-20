@@ -245,7 +245,7 @@
                 // Scope the reporting switch before building cards, device
                 // options, sorted rows and CSV. A host can have many mappings.
                 scopeLabel = names ? root.NFAAnalysisScope.label(scope) : '';
-                rows = names ? data.rows.filter(row => names.has(text(row.switch).trim().toLowerCase())) : data.rows;
+                rows = names ? data.rows.filter(row => names.has(text(row.switch).trim().toLowerCase().replace(/\.$/, ''))) : data.rows;
                 loaded = true;
                 syncDeviceOptions();
                 get('bmc-updated').textContent = 'Last Updated: ' + timestamp(data.observed_at || data.generated_at);

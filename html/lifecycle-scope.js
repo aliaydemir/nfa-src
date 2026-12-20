@@ -83,6 +83,10 @@
         return -1;
     }
 
+    function hostKey(value) {
+        return String(value || '').trim().toLowerCase().replace(/\.$/, '');
+    }
+
     function addKnownNames(value, output) {
         value = String(value || '').trim();
         if (!value) return;
@@ -94,10 +98,10 @@
             if (colon > 0) candidate = candidate.slice(0, colon);
             // Parentheses are legal in the inventory itself. Only strip
             // punctuation from display text when the literal lookup fails.
-            var known = state.byName.get(candidate.toLowerCase());
+            var known = state.byName.get(hostKey(candidate));
             if (!known) {
                 candidate = candidate.replace(/^['"(]+|['"),]+$/g, '');
-                known = state.byName.get(candidate.toLowerCase());
+                known = state.byName.get(hostKey(candidate));
             }
             if (known) output.add(known);
         });
@@ -128,7 +132,7 @@
     function isSelected(hosts) {
         if (state.scope === 'all' || !hosts.size) return true;
         for (var hostname of hosts) {
-            if (state.selected.has(hostname.toLowerCase())) return true;
+            if (state.selected.has(hostKey(hostname))) return true;
         }
         return false;
     }
@@ -246,7 +250,7 @@
         var values = new Set();
         rows.forEach(function (row) {
             hostsForRow(row, row.closest('table')).forEach(function (host) {
-                if (state.selected.has(host.toLowerCase())) values.add(host.toLowerCase());
+                if (state.selected.has(hostKey(host))) values.add(hostKey(host));
             });
         });
         return values.size;
@@ -497,8 +501,9 @@
         var report = window.nfaPredictive;
         if (report && (report.unavailable || (report.partial && !report.devices))) {
             document.querySelectorAll('.metric[id^="kpi-"]').forEach(function (el) {
-                el.textContent = '—';
+                if (el.textContent !== '—') el.textContent = '—';
             });
+            report.updateVisibleCount?.();
             return;
         }
         if (report && report.devices) {
@@ -517,6 +522,7 @@
             });
             metric('#kpi-actionable', totals.critical + totals.warning);
             metric('#kpi-devices', affected.size);
+            report.updateVisibleCount?.();
             return;
         }
         var rows = scopedRows('#predictive-table > tbody > tr:not(.empty-row)');
@@ -741,15 +747,15 @@
             if (state.scope === 'all') return applyNow();
             document.body.classList.add('nfa-lifecycle-pending');
             document.body.classList.add('nfa-lifecycle-active');
-            var devices = analysis ? await analysis.load() : await legacyDevices();
+            var devices = analysis ? await analysis.load(undefined, state.scope) : await legacyDevices();
             state.devices = devices.filter(function (device) { return device && device.hostname; });
             state.byName = new Map(state.devices.map(function (device) {
                 var name = String(device.hostname).trim();
-                return [name.toLowerCase(), name];
+                return [hostKey(name), name];
             }));
             state.selected = new Set(state.devices.filter(function (device) {
                 return analysis ? analysis.matches(device, state.scope) : device.state === state.scope;
-            }).map(function (device) { return String(device.hostname).trim().toLowerCase(); }));
+            }).map(function (device) { return hostKey(device.hostname); }));
             window.nfaScopeTransceivers?.(state.selected);
             window.nfaScopeEvpn?.(state.selected);
             if (!state.selected.size) {

@@ -130,6 +130,18 @@ class RestoreTests(InventoryCase):
         self.assertEqual(self.in_use("p2p"), "100-aaaaaaaa.json")
         self.assertEqual(len(self.versions("p2p")), 2)
 
+    def test_restore_joins_the_upload_sequence_and_respects_retention(self):
+        for sequence in range(1, 11):
+            old = dict(wrapper("p2p", {"connections": [], "index": sequence}), sequence=sequence)
+            self.put("p2p", f"100-{sequence:08x}.json", old, in_use=sequence == 1)
+        with patch.dict(os.environ, {"INVENTORY_KEEP": "10"}):
+            self.restore({"inventory/p2p.json": wrapper("p2p", P2P, "restored.json")}, now=100)
+            self.restore({"inventory/p2p.json": wrapper("p2p", {"connections": []}, "next.json")}, now=100)
+        listed = inventory_bundle.list_versions(str(self.state / "p2p"))
+        self.assertEqual([v["sequence"] for v in listed], list(range(12, 2, -1)) + [1])
+        self.assertEqual(listed[1]["filename"], "restored.json")
+        self.assertTrue(listed[-1]["active"])
+
     def test_the_same_design_restored_again_stays_one_version(self):
         members = {"inventory/p2p.json": wrapper("p2p", P2P)}
         self.restore(members, now=2000)
@@ -282,6 +294,15 @@ class RestoreOntoTheSameHostTests(InventoryCase):
         self.assertEqual(self.versions("ipam"), ["100-5ca1ab1e.json", "200-5ca1ab1e.json"])
         self.assertEqual(self.in_use("ipam"), "200-5ca1ab1e.json")
 
+    def test_restore_matches_an_active_reupload_with_a_distinct_version_suffix(self):
+        stored = dict(wrapper("ipam", {"subnets": []}), sha="5ca1ab1e")
+        self.put("ipam", "100-5ca1ab1e.json", stored)
+        self.put("ipam", "100-00abcdef.json", dict(stored, filename="second.json"), in_use=True)
+        notes = self.restore({"inventory/ipam.json": stored})
+        self.assertEqual(notes, ["IP allocation is already the design in use"])
+        self.assertEqual(self.in_use("ipam"), "100-00abcdef.json")
+        self.assertEqual(len(self.versions("ipam")), 2)
+
     def test_a_design_whose_data_changed_is_another_version(self):
         stored = dict(wrapper("ipam", {"subnets": [{"name": "loopbacks", "cidr": "10.0.0.0/24"}]}),
                       sha="5ca1ab1e", ts=100)
@@ -325,6 +346,21 @@ class SetupRoundTripTests(backup_fixture.BMCSetupBackupRoundTripTest):
 
     # The fixture's own test runs in its own file.
     test_setup_export_then_restore_preserves_bmc_mappings_and_managed_link = None
+
+    def test_invalid_locations_are_skipped_without_promising_an_empty_backup(self):
+        versions = self.inventory_state / "locations"
+        versions.mkdir(parents=True)
+        (versions / "active.json").write_text(json.dumps({"active": "100-aaaaaaaa.json"}))
+        data = wrapper("locations", {"locations": []})  # missing the required format
+        (versions / "100-aaaaaaaa.json").write_text(json.dumps(data))
+        empty = self.call_setup("backup-export", {"include_key": False})
+        self.assertFalse(empty["success"], empty)
+        self.assertIn("Rack / Unit Mapping was left out", empty["error"])
+        (self.application / "tracking.yaml").write_text("switches: {}\n")
+        result = self.call_setup("backup-export", {"include_key": False})
+        self.assertTrue(result["success"], result)
+        self.assertEqual(result["files"], ["tracking.yaml"])
+        self.assertIn("Rack / Unit Mapping was left out", " ".join(result["warnings"]))
 
     def test_missing_active_version_warns_and_preserves_the_other_design(self):
         for kind in ("p2p", "ipam"):

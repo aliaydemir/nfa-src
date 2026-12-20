@@ -111,6 +111,18 @@ class FabricScanCronUncheckedTests(unittest.TestCase):
                       "kept 1 earlier pending mark(s)", result.stderr)
         self.assertIn("1 earlier pending mark(s) not kept: deployed after the previous scan", result.stderr)
 
+    def test_incomplete_or_simultaneous_restore_prevents_clearing_pending(self):
+        self.deploy_result("20231115-080000", "tor1", finished_utc="2023-11-15T08:00:40Z")
+        restore = self.deploy_result("20231115-090000", "tor1", playbook="restore", status="restored",
+                                     finished_utc="2023-11-15T08:00:40Z")
+        for content in (restore.read_text(), '{"playbook": "restore",', '{"finished_utc": "unknown"}'):
+            with self.subTest(content=content):
+                self.previous_cache(["tor1"])
+                restore.write_text(content)
+                result = self.run_cron(diff_output(unreachable=["tor1"], in_sync=3))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.pending(), ["tor1"])
+
     def test_mark_stays_when_no_applied_deploy_is_newer_than_it(self):
         cases = {
             "deployed before the scan": [("20231114-090000", dict(finished_utc="2023-11-14T09:00:40Z"))],
@@ -189,6 +201,32 @@ class FabricScanCronUncheckedTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.pending(), ["leaf1"])
 
+    def test_ini_hosts_need_no_host_vars_file(self):
+        for name in ("hosts", "inventory.ini"):
+            with self.subTest(name):
+                inventory = self.root / "repo" / "inventory" / name
+                inventory.write_text("[leaf]\nleaf1 ansible_host=192.0.2.1\n[spine]\n"
+                                     "spine1:2222 ansible_host=192.0.2.2\nspine2\n"
+                                     "[fabric:children]\nspine\n[spine:vars]\nansible_user=me\n")
+                self.previous_cache(["spine2"])
+                result = self.run_cron(diff_output(changed=["leaf1", "spine1"], unreachable=["spine2"]))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.pending(), ["leaf1", "spine1", "spine2"])
+
+    def test_expanded_ini_ranges_keep_changes_and_unchecked_hosts(self):
+        inventory = self.root / "repo" / "inventory" / "inventory.ini"
+        for pattern, changed, unchecked in (
+            ("leaf[1:3]", "leaf1", "leaf2"),
+            ("spine[01:03]:2222", "spine01", "spine02"),
+            ("[a:c]-leaf", "a-leaf", "b-leaf"),
+        ):
+            with self.subTest(pattern=pattern):
+                inventory.write_text(f"[leaf]\n{pattern}\n[tor]\ntor1\n")
+                self.previous_cache([unchecked, "tor1"])
+                result = self.run_cron(diff_output(changed=[changed], unreachable=[unchecked], in_sync=2))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.pending(), [changed, unchecked])
+
     def test_name_outside_the_inventory_is_ignored(self):
         self.previous_cache(["ghost", "tor1"])
         result = self.run_cron(diff_output(unreachable=["ghost", "tor1"], in_sync=3))
@@ -201,6 +239,39 @@ class FabricScanCronUncheckedTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.pending(), [])
         self.assertNotIn("could not be checked", result.stderr)
+
+    def test_zero_exit_is_not_enough_to_publish_a_scan(self):
+        valid = diff_output(changed=["leaf1"], unreachable=["tor1"], in_sync=2)
+        for output in ("skipping: no hosts matched" + RECAP, diff_output(),
+                       valid.split(RECAP)[0], valid.replace("✗ leaf1:", "✗ ??:"),
+                       valid.replace("⚠ tor1", ""), valid.replace("TOTAL:   4", "TOTAL:   5"),
+                       diff_output(changed=["leaf1", "leaf1"])):
+            with self.subTest(output=output):
+                self.previous_cache(["tor1"])
+                before = self.cache.read_bytes()
+                result = self.run_cron(output)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.cache.read_bytes(), before)
+                self.assertIn("keeping existing cache", result.stderr)
+
+    def test_partial_write_and_failed_publication_leave_cache_intact(self):
+        self.previous_cache(["tor1"])
+        before = self.cache.read_bytes()
+        for tool, script in (("tee", 'printf "{" > "$1"; exit 1'),
+                             ("tee", 'printf "{" > "$1"; exit 0'),
+                             ("chown", "exit 1"), ("chmod", "exit 1"), ("mv", "exit 1")):
+            with self.subTest(tool=tool, script=script):
+                command = self.tools / tool
+                command.write_text("#!/bin/bash\n" + script + "\n")
+                command.chmod(0o755)
+                try:
+                    result = self.run_cron(diff_output(changed=["leaf1"], in_sync=3))
+                finally:
+                    command.unlink()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("cannot publish", result.stderr)
+                self.assertEqual(self.cache.read_bytes(), before)
+                self.assertFalse(list(self.web.glob("fabric-scan-cache.json.tmp.*")))
 
     def test_failed_playbook_keeps_the_old_cache(self):
         self.previous_cache(["leaf2"])

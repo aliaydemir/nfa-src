@@ -587,10 +587,16 @@ def installed():
     return {'nfa:' + tag: identity for tag, identity in (line.split() for line in lines.splitlines())}
 
 
-def apply(options, source, paths, mounted, current, release, ids, tags, archive):
+def check_release_tag(release, ids):
     before = installed()
     target = 'nfa:' + release
     require(target not in before or before[target] in ids, 'A different local image has tag ' + target)
+    return before, target
+
+
+def apply(options, source, paths, mounted, current, release, ids, tags, archive):
+    # A separate --check cannot guarantee the tag is unchanged at apply time.
+    before, target = check_release_tag(release, ids)
     backup = Path(tempfile.mkdtemp(prefix=options.container + '-update-', dir=options.backup_dir))
     try:
         if before.get(target) not in ids:
@@ -671,7 +677,9 @@ def main():
     paths = source_files(source['Id'], mounted)
     if options.check:
         if options.archive:
-            print('Verified local image:', verify_archive(options.archive, arch, minimum)[0])
+            release, ids, _ = verify_archive(options.archive, arch, minimum)
+            check_release_tag(release, ids)
+            print('Verified local image:', release)
         print('Inspection complete. No changes made.')
         return
     options.backup_dir.mkdir(parents=True, mode=0o700, exist_ok=True)

@@ -177,3 +177,32 @@ test('a filtered report fails closed when tracking cannot be verified or the cal
     api.save(scope);
     await assert.rejects(api.selection(controller.signal), {name: 'AbortError'});
 });
+
+test('unavailable topology is not a verified empty plane or fabric', async () => {
+    const rows = [device('leaf-01', 'leaf')];
+    let reply = {ok: false, status: 503};
+    const api = tab(async url => url === topology ? reply : json({success: true, devices: rows}));
+    api.save(scope);
+    await assert.rejects(api.selection(), /Topology unavailable/);
+    reply = script('var topologyData = {};');
+    await assert.rejects(api.selection(), /Topology unavailable/);
+    reply = script('var topologyData = {"nodes":[]};');
+    assert.equal((await api.selection()).names.size, 0);
+    reply = {ok: false};
+    api.save({state:'commissioning'});
+    assert.deepEqual([...(await api.selection()).names], ['leaf-01']);
+    rows[0].role = 'compute_leaf';
+    api.save({fabric:'EW'});
+    assert.deepEqual([...(await api.selection()).names], ['leaf-01']);
+});
+
+test('scope identity normalizes DNS root dots without merging different domains', async () => {
+    const api = tab(async () => json({success: true, devices: [
+        device('Leaf-01.A.Example.', 'compute_p2_leaf'),
+        device('Leaf-01.B.Example', 'compute_p1_leaf')
+    ]}));
+    api.save(scope);
+    const {names} = await api.selection();
+    assert.ok(names.has(api.hostKey('leaf-01.a.example')));
+    assert.ok(!names.has(api.hostKey('leaf-01.b.example.')));
+});

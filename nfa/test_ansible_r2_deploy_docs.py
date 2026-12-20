@@ -15,7 +15,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 PAGE = (ROOT / "html" / "fabric-deploy.html").read_text(encoding="utf-8")
-CRON = (ROOT / "nfa" / "fabric-scan-cron.sh").read_text(encoding="utf-8")
+PARSER = (ROOT / "nfa" / "fabric_scan.py").read_text(encoding="utf-8")
 HEADING = "Playbook output NFA reads"
 
 
@@ -62,12 +62,11 @@ class PlaybookOutputGuideTests(unittest.TestCase):
 
     def test_what_the_nightly_scan_needs(self):
         text = flat(section())
-        self.assertIn("The nightly `fabric-scan-cron.sh` needs only the `SWITCHES WITH CHANGES` heading and the "
-                      "`<host>: <n> changes` lines to mark a device", text)
-        self.assertIn('"$line" == *"SWITCHES WITH CHANGES"*', CRON)
-        self.assertIn(r"([A-Za-z0-9_.-]+):[[:space:]]*[0-9]+[[:space:]]+change", CRON)
-        # The two lists it reads to keep an earlier mark.
-        self.assertIn('"$line" == *"UNREACHABLE SWITCHES"* || "$line" == *"SWITCHES WITHOUT DIFF RESULT"*', CRON)
+        self.assertIn("The nightly `fabric-scan-cron.sh` validates the diff summary before publishing.", text)
+        self.assertIn("a positive `TOTAL`, a `With changes` count, matching device lists and a `PLAY RECAP`", text)
+        for name in ("CONFIG DIFF SUMMARY", "SWITCHES WITH CHANGES", "UNREACHABLE SWITCHES",
+                     "SWITCHES WITHOUT DIFF RESULT", "TOTAL", "With changes", "PLAY RECAP"):
+            self.assertIn(f'"{name}"', PARSER)
 
 
 if __name__ == "__main__":

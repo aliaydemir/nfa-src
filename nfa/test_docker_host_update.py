@@ -231,6 +231,40 @@ def test_online_downloads_are_arch_specific_and_redispatch_only_over_https(updat
     assert fetch.call_count == 2
 
 
+@pytest.mark.parametrize('tag', ['absent', 'config', 'manifest', 'other'])
+def test_read_only_check_verifies_local_tag_before_apply(updater, tmp_path, monkeypatch, tag):
+    archive, config, manifest = image_archive(tmp_path)
+    source = container()
+    source['State']['Health'] = {'Status': 'healthy'}
+    source['Image'] = 'old'
+    local = {'config': config, 'manifest': manifest, 'other': 'other-image'}
+    tags = {} if tag == 'absent' else {'nfa:0.1.69': local[tag]}
+
+    def docker(*args, **kwargs):
+        if args[:2] == ('image', 'inspect'):
+            return json.dumps([{'Config': source['Config']}])
+        if args[0] == 'exec':
+            return ''
+        raise AssertionError(args)
+
+    updater.update(docker=docker, architecture=lambda: 'amd64', inspect=lambda _: source,
+                   running_version=lambda _: '0.1.68', source_files=lambda *args: [],
+                   installed=lambda: tags, replace=Mock())
+    monkeypatch.setenv('DOCKER_HOST', 'unix:///mock')
+    monkeypatch.delenv('DOCKER_CONTEXT', raising=False)
+    monkeypatch.setattr(os, 'geteuid', lambda: 0)
+    monkeypatch.setattr(updater['sys'], 'platform', 'linux')
+    monkeypatch.setattr(updater['sys'], 'argv', ['-', '--check', '--archive', str(archive)])
+    if tag == 'other':
+        with pytest.raises(RuntimeError, match='A different local image has tag nfa:0.1.69'):
+            updater['main']()
+        with pytest.raises(RuntimeError, match='A different local image has tag nfa:0.1.69'):
+            updater['apply'](SimpleNamespace(), source, [], {}, '0.1.68', '0.1.69', {config, manifest}, [], archive)
+    else:
+        updater['main']()
+    updater['replace'].assert_not_called()
+
+
 @pytest.mark.parametrize('correct', [True, False])
 def test_load_before_replacement_and_verify_the_loaded_identity(updater, tmp_path, correct):
     archive, identity, manifest = image_archive(tmp_path)

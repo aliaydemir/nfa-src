@@ -239,3 +239,22 @@ test('a new shell preview wins over a slow in-flight Handover read', async () =>
     assert.deepEqual(h.names(), ['spine-2']);
     assert.equal(vm.runInContext('trackingRevision', h.ctx), 'new');
 });
+
+test('Handover uses full DNS names ignoring case and one final dot but keeps inventory spelling', async () => {
+    const h = harness();
+    await h.init();
+    await h.ctx.applyTrackingPayload({
+        devices:[{hostname:'leaf-01.'}, {hostname:'leaf-02'}, {hostname:'leaf.a.test.'}, {hostname:'leaf.b.test'}],
+        handed_over_switches:['LEAF.A.TEST'],
+        switches:{'Leaf.A.Test':{changed_by:'operator'}},
+    });
+    h.el('trackingPasteHostnames').value = 'LEAF-01 leaf-02. LEAF.A.TEST leaf.a.test. leaf.b.test..';
+    h.ctx.selectPastedTrackingHostnames();
+    assert.deepEqual(Array.from(vm.runInContext('trackingSelected', h.ctx)), ['leaf-01.', 'leaf-02', 'leaf.a.test.']);
+    const devices = vm.runInContext('trackingDevices', h.ctx);
+    const device = devices.find(d => d.hostname === 'leaf.a.test.');
+    assert.equal(device.state, 'handed_over');
+    assert.equal(device.changed_by, 'operator');
+    assert.equal(devices.find(d => d.hostname === 'leaf.b.test').state, 'commissioning');
+    assert.equal(h.requests.some(r => r.action === 'save-tracking'), false);
+});

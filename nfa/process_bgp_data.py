@@ -287,15 +287,16 @@ def process_bgp_data_files(data_dir="monitor-results/bgp-data"):
                 )
                 continue
             
-            # Update BGP analyzer
+            # The collection time stays fixed when a report is rebuilt.
+            captured_ns = os.stat(filepath).st_mtime_ns
             bgp_analyzer.update_bgp_stats(
                 hostname,
                 bgp_data,
                 previous_current_stats.get(hostname),
                 bgp_json_data=bgp_json_data,
                 bgp_neighbors_data=bgp_neighbors_data,
-                collection_id=(os.environ.get("NFA_PIPELINE_ID")
-                               or str(os.stat(filepath).st_mtime_ns)),
+                collection_id=os.environ.get("NFA_PIPELINE_ID") or str(captured_ns),
+                captured_ns=captured_ns,
             )
             bgp_analyzer.current_bgp_stats[hostname].update({
                 "data_status": "current",
@@ -405,11 +406,12 @@ def process_bgp_data_files(data_dir="monitor-results/bgp-data"):
     print(f"  Established: {summary['established_neighbors']}")
     print(f"  Down/Problem: {summary['down_neighbors']}")
     health_ratio = summary['health_ratio']
-    print(
-        f"  Health ratio: {health_ratio:.1f}%"
-        if health_ratio is not None else
-        "  Health ratio: N/A (no current neighbors)"
-    )
+    if summary["unresolved_neighbors"]:
+        print(f"  Health ratio: N/A ({summary['unresolved_neighbors']} unresolved neighbors)")
+    elif health_ratio is None:
+        print("  Health ratio: N/A (no current neighbors)")
+    else:
+        print(f"  Health ratio: {health_ratio:.1f}%")
     print(f"  Anomalies detected: {len(anomalies)}")
     
     print(f"\n EVPN Summary:")

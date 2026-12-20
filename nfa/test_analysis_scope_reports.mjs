@@ -134,6 +134,7 @@ async function results(settings) {
         allConnections:[], pendingConnectionsRender:null, LLDP_STATUS_PRIORITY:{},
         currentFilter:'ALL', rowConnectionMap, flushPendingConnectionsRender(){},
         deviceAliasLc:{}, portAliasLc:{}, p2pNamesOn:true,
+        selectedDevices:[], currentFilter:'ALL',
         updateSummaryCards(){}, setupSummaryCardEvents(){}, populateDeviceList(){}, initDeviceSearch(){},
         renderConnectionsTable(rows) {
             f.rows = rows;

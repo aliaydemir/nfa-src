@@ -341,6 +341,17 @@ def configured_priority() -> str:
     return DEFAULT_LOSSLESS_PRIORITY
 
 
+def _legacy_priority(report: Path) -> Optional[str]:
+    """Pre-0.1.74 state omitted the priority. Only reuse a known traffic class."""
+    try:
+        with report.open("rb") as stream:
+            header = stream.read(65536)
+    except OSError:
+        return None
+    match = re.search(rb'title="Cumulative TC([0-7]) ECN-marked frames"', header)
+    return match[1].decode("ascii") if match else None
+
+
 def _find_group(value: Any, key: str) -> Optional[Any]:
     """Recursively locate the first NVUE object holding ``key`` and return it.
 
@@ -523,6 +534,10 @@ def build_port_record(
     else:
         sample_status = "analyzed"
 
+    def same_window(a: str, b: str) -> bool:
+        return (counter_timestamps.get(a, previous_timestamp)
+                == counter_timestamps.get(b, previous_timestamp))
+
     discard_values = [
         deltas.get("tx_uc_buffer_discards"), deltas.get("wred_discards")
     ]
@@ -531,13 +546,17 @@ def build_port_record(
     # partial sum as zero would hide an unavailable constituent counter.
     loss_delta = (
         sum(discard_values) if all(value is not None for value in discard_values)
+        and same_window("tx_uc_buffer_discards", "wred_discards")
         else None
     )
+    # Keep an observed positive lower bound even without an exact total.
+    loss_minimum = max(value or 0 for value in discard_values)
     ecn_delta = deltas.get("ecn_marked_frames")
     tx_delta = deltas.get("tx_frames")
     ecn_share = (
         ecn_delta / tx_delta * 100.0
         if ecn_delta is not None and tx_delta is not None and tx_delta > 0
+        and same_window("ecn_marked_frames", "tx_frames")
         else None
     )
     pfc_active = any(
@@ -547,7 +566,7 @@ def build_port_record(
     ecn_active = (ecn_delta or 0) > 0
     if sample_status != "analyzed":
         signal = sample_status
-    elif (loss_delta or 0) > 0:
+    elif loss_minimum > 0:
         signal = "loss"
     elif ecn_active and pfc_active:
         signal = "combined"
@@ -576,6 +595,7 @@ def build_port_record(
         "reset_counters": reset_counters,
         "ecn_share_percent": ecn_share,
         "loss_delta": loss_delta,
+        "loss_minimum": loss_minimum or None,
     }
 
 
@@ -816,6 +836,8 @@ def _process_history_shard(
     cutoff: float,
     now: float,
     source_mtime: Optional[float] = None,
+    priority: str = DEFAULT_LOSSLESS_PRIORITY,
+    legacy_priority: Optional[str] = None,
 ) -> Tuple[str, Optional[str]]:
     """Merge, prune and persist one device's 24h history shard.
 
@@ -839,6 +861,8 @@ def _process_history_shard(
             histories: Dict[str, Any] = dict(legacy_seed)
         else:
             state = _read_state(shard, {"version": 1, "history": {}})
+            if state.get("priority", legacy_priority) != priority:
+                state = {}
             # A shard whose recorded source_mtime matches this run's raw file
             # was already fully merged (a broken-pool retry or a re-analysis
             # without new collection); rewriting it would append the same
@@ -881,6 +905,7 @@ def _process_history_shard(
             "version": 1,
             "updated_at": _iso(now),
             "host": hostname,
+            "priority": priority,
             "history": histories,
         }
         if source_mtime is not None:
@@ -1015,10 +1040,12 @@ def summarize_records(
             for row in analyzed_records
         ),
         "discard_ready_ports": sum(
-            row.get("loss_delta") is not None for row in analyzed_records
+            row.get("loss_delta") is not None or bool(row.get("loss_minimum"))
+            for row in analyzed_records
         ),
         "discard_active_ports": sum(
-            (row.get("loss_delta") or 0) > 0 for row in analyzed_records
+            (row.get("loss_delta") or row.get("loss_minimum") or 0) > 0
+            for row in analyzed_records
         ),
         "collection_status": collection_status,
         "coverage_status": coverage_status,
@@ -1152,6 +1179,11 @@ def render_report(
             f"{hostname} {interface} {status_key} {status_label}".lower(), quote=True
         )
         sort = lambda value: "" if value is None else str(value)
+        loss_sort = row.get("loss_delta")
+        loss_display = _fmt_delta(loss_sort)
+        if loss_sort is None and row.get("loss_minimum"):
+            loss_sort = row["loss_minimum"]
+            loss_display = f"≥{loss_sort:,}"
         ecn_delta_display = _fmt_delta(deltas.get("ecn_marked_frames"))
         ecn_rate_display = _fmt_rate(rates.get("ecn_marked_frames"))
         rx_delta_display = _fmt_delta(deltas.get("rx_pause_frames"))
@@ -1166,7 +1198,7 @@ def render_report(
             "ecn_active": row_analyzed and (deltas.get("ecn_marked_frames") or 0) > 0,
             "rx_active": row_analyzed and (deltas.get("rx_pause_frames") or 0) > 0,
             "tx_active": row_analyzed and (deltas.get("tx_pause_frames") or 0) > 0,
-            "loss_active": row_analyzed and (row.get("loss_delta") or 0) > 0,
+            "loss_active": row_analyzed and (row.get("loss_delta") or row.get("loss_minimum") or 0) > 0,
             "attention": not row_analyzed,
         }
         flag_attrs = " ".join(
@@ -1186,7 +1218,7 @@ def render_report(
 <td data-sort="{sort(counters.get('tx_pause_frames'))}">{_fmt_total(counters.get('tx_pause_frames'))}</td>
 <td data-sort="{sort(deltas.get('tx_pause_frames'))}" data-csv-value="{tx_delta_display} / {tx_rate_display}">{tx_delta_display}<small>{tx_rate_display}</small></td>
 <td data-sort="{sort(deltas.get('tx_frames'))}">{_fmt_delta(deltas.get('tx_frames'))}</td>
-<td data-sort="{sort(row.get('loss_delta'))}">{_fmt_delta(row.get('loss_delta'))}</td>
+<td data-sort="{sort(loss_sort)}">{loss_display}</td>
 <td data-sort="{row['timestamp']}" data-csv-value="{html.escape(sample_time, quote=True)} / {html.escape(sample_window, quote=True)} window" title="{html.escape(str(row['timestamp_iso']), quote=True)}">{html.escape(sample_time)}<small>{html.escape(sample_window)} window</small></td>
 </tr>''')
 
@@ -1987,7 +2019,13 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
     history_dir = result_dir / HISTORY_DIR_NAME
     report_path = result_dir / "pfc-ecn-analysis.html"
     baseline_state = _read_state(baseline_path, {"version": 1, "ports": {}})
+    lossless_priority = configured_priority()
+    # Never infer the priority of an old, untagged shard from a newer
+    # report once a tagged baseline exists. Its host may have skipped a scan.
+    legacy_priority = _legacy_priority(report_path) if "priority" not in baseline_state else None
     baselines = baseline_state.get("ports", {})
+    if baseline_state.get("priority", legacy_priority) != lossless_priority:
+        baselines = {}
     if not isinstance(baselines, dict):
         baselines = {}
     # One-time migration source: history now lives in per-device shards under
@@ -1997,7 +2035,8 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
     if legacy_history_path.exists():
         legacy_state = _read_state(legacy_history_path, {"version": 1, "history": {}})
         legacy_histories = legacy_state.get("history", {})
-        if not isinstance(legacy_histories, dict):
+        if (not isinstance(legacy_histories, dict)
+                or legacy_state.get("priority", legacy_priority) != lossless_priority):
             legacy_histories = {}
     if authoritative:
         baselines = {
@@ -2018,7 +2057,6 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
         baseline_keys_by_host.setdefault(key.split(":", 1)[0], []).append(key)
 
     records: List[Dict[str, Any]] = []
-    lossless_priority = configured_priority()
     # Priorities seen on ports that returned nothing for the configured one.
     # This is what separates "wrong priority configured" from "no counters".
     unmatched_priorities: Set[str] = set()
@@ -2154,7 +2192,7 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
                         executor.submit(
                             _process_history_shard,
                             str(history_dir), host, new_slims, seed, cutoff, now,
-                            mtime,
+                            mtime, lossless_priority, legacy_priority,
                         )
                         for host, new_slims, seed, mtime in shard_tasks
                     ]
@@ -2168,7 +2206,8 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
         if not shard_results:
             shard_results = [
                 _process_history_shard(
-                    str(history_dir), host, new_slims, seed, cutoff, now, mtime
+                    str(history_dir), host, new_slims, seed, cutoff, now,
+                    mtime, lossless_priority, legacy_priority,
                 )
                 for host, new_slims, seed, mtime in shard_tasks
             ]
@@ -2210,7 +2249,8 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
                 except OSError:
                     pass
 
-    baseline_output = {"version": 1, "updated_at": _iso(now), "ports": baselines}
+    baseline_output = {"version": 1, "updated_at": _iso(now), "ports": baselines,
+                       "priority": lossless_priority}
     finish_phase("history_prune")
     report = render_report(
         records,
@@ -2280,6 +2320,7 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
             "tx_pause_delta": deltas.get("tx_pause_frames"),
             "tx_pause_rate": rates.get("tx_pause_frames"),
             "loss_delta": row.get("loss_delta"),
+            "loss_minimum": row.get("loss_minimum"),
             "sample_status": status,
             "timestamp": row["timestamp"],
             "sample_duration_seconds": row.get("sample_duration_seconds"),

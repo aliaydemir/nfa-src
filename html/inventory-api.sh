@@ -142,11 +142,6 @@ QS_MGMT = os.environ.get('QS_MGMT', '')
 QS_ROLES = os.environ.get('QS_ROLES', '')
 POST_DATA_FILE = os.environ.get('POST_DATA_FILE', '')
 
-try:
-    INVENTORY_KEEP = max(1, int(os.environ.get('INVENTORY_KEEP', '10')))
-except ValueError:
-    INVENTORY_KEEP = 10
-
 INVENTORY_DIR = os.path.join(AI_STATE_DIR, 'inventory')
 MR_DIR = os.path.join(WEB_ROOT, 'monitor-results')
 
@@ -160,6 +155,9 @@ if _HERE not in sys.path:
 import ai_generate  # noqa: E402
 import ai_p2p       # noqa: E402
 import device_locations  # noqa: E402
+import inventory_bundle  # noqa: E402
+
+INVENTORY_KEEP = inventory_bundle.version_limit()
 
 
 def fail(msg, **extra):
@@ -289,45 +287,7 @@ def active_pointer_path(kind):
 
 
 def list_versions(kind):
-    directory = kind_dir(kind)
-    active = (load_json(active_pointer_path(kind)) or {}).get('active', '')
-    out = []
-    try:
-        names = os.listdir(directory)
-    except OSError:
-        names = []
-    for name in names:
-        if not _VERSION_RE.match(name):
-            continue
-        wrapper = load_json(os.path.join(directory, name)) or {}
-        out.append({
-            'version': name,
-            'filename': wrapper.get('filename', ''),
-            'ts': wrapper.get('ts', 0),
-            'sequence': wrapper.get('sequence', 0),
-            'sha': wrapper.get('sha', ''),
-            'summary': wrapper.get('summary', {}),
-            'active': (name == active),
-        })
-    # The filename makes ties in legacy, second-resolution records stable.
-    out.sort(key=lambda item: (item['ts'], item['sequence'], item['version']), reverse=True)
-    return out
-
-
-def prune_versions(kind, previous, version):
-    """Keep the newest INVENTORY_KEEP versions; never delete the active one.
-
-    This IS the single silent prior backup: a wrong upload stays recoverable
-    because the previous versions are retained (no version-diff UI, per spec)."""
-    directory = kind_dir(kind)
-    older = [v for v in previous if v['version'] != version]
-    for stale in older[INVENTORY_KEEP - 1:]:
-        if stale['active']:
-            continue
-        try:
-            os.unlink(os.path.join(directory, stale['version']))
-        except OSError:
-            pass
+    return inventory_bundle.list_versions(kind_dir(kind))
 
 
 @contextmanager
@@ -366,15 +326,8 @@ def store_version(kind, filename, data, raw_bytes):
         'data': data,
     }
     with publication_lock(), activation_lock():
-        # Allocate the order under the same lock as pruning so equal clock
-        # ticks cannot randomly evict a newer upload. Keep legacy version IDs.
-        previous = list_versions(kind)
         ts = int(time.time())
-        version = '%d-%s.json' % (ts, sha)
-        wrapper.update(ts=ts, sequence=1 + max(
-            (v['sequence'] for v in previous if v['ts'] == ts), default=0))
-        atomic_write(os.path.join(directory, version), json.dumps(wrapper, ensure_ascii=False))
-        prune_versions(kind, previous, version)
+        version = inventory_bundle.write_version(directory, wrapper, ts, INVENTORY_KEEP)
     return version, wrapper['summary']
 
 
@@ -654,7 +607,7 @@ def refresh_active_copy(kind, wrapper, version, *, activating=False):
                 pass
             except OSError as exc:
                 error = '%s. Could not remove stale published design.' % error
-                if activating and kind == 'p2p':
+                if activating and kind in ('p2p', 'ipam'):
                     raise OSError(error) from exc
     return published, error
 
@@ -893,7 +846,7 @@ def activate_version(kind, version, payload):
             os.unlink(pointer)
         else:
             atomic_write(pointer, json.dumps(prior, ensure_ascii=False))
-        fail('P2P activation cancelled. %s Repair publication permissions and retry.' % exc)
+        fail('%s activation cancelled. %s Repair publication permissions and retry.' % (kind.upper(), exc))
     ok(kind=kind, version=version, published=published,
        publish_error=perr, summary=wrapper.get('summary', {}), conflicts=activation_conflicts,
        warnings=([c['message'] for c in activation_conflicts]))

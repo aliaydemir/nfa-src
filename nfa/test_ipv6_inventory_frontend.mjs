@@ -366,6 +366,45 @@ test('discovery export retains the saved management address for a dual-stack ide
     assert.equal(h.requests[0].payload.restart_dhcp, false);
 });
 
+test('Discover sorts without changing the dual-stack export plan or DHCP decision', async () => {
+    const dev = {hostname:'leaf-01', device_type:'provisioned', serial:'LAB1234', discovered_mac:'02:00:00:00:00:01'};
+    const v4 = '192.0.2.11', v6 = '2001:db8::1';
+    for (const saved of [v4, v6, null]) {
+        for (const descending of [false, true]) {
+            const h = harness();
+            const monitored = saved ? [{hostname:'LEAF-01', ip:saved}] : [];
+            h.run(`monitoredSnapshot.devices = ${JSON.stringify(monitored)}`);
+            const devices = [v6, v4].map(ip => ({...dev, ip}));
+            h.setDiscovered(devices);
+            h.element('discoveredFilter').value = 'all';
+            h.element('sort-ip').closest = () => ({classList:{add(){}}});
+            h.context.renderDiscovered();
+            if (descending) h.context.sortDiscovered('ip');
+            h.context.downloadDiscoveredCSV();
+            assert.deepEqual(JSON.parse(h.run('JSON.stringify(allDiscovered)')), devices);
+            await h.context.exportDiscoveredToDevicesYaml();
+            const modal = h.confirmations[0];
+            assert.match(modal.message, /Export 1 provisioned device/);
+            assert.match(modal.message, /<strong>1<\/strong> will be added/);
+            assert.ok(modal.message.includes('leaf-01 → ' + (saved || v4)));
+            await modal.callback();
+            const rows = h.requests[0].payload.bindings;
+            assert.equal(rows.length, 1);
+            assert.equal(rows[0].ip, saved || v4);
+            assert.equal(rows[0].dhcp, saved !== v6);
+        }
+    }
+});
+
+test('Discover cannot silently switch to a different address when the monitored one is absent', async () => {
+    const h = harness();
+    h.run("monitoredSnapshot.devices = [{hostname:'leaf',ip:'192.0.2.11'}]");
+    h.setDiscovered([{hostname:'leaf', ip:'2001:db8::1', device_type:'provisioned'}]);
+    await h.context.exportDiscoveredToDevicesYaml();
+    assert.equal(h.confirmations.length, 0);
+    assert.match(h.events.at(-1).message, /monitored at 192\.0\.2\.11/);
+});
+
 test('a bulk DHCP change affects eligible rows in the current filter only', () => {
     const h = harness(['leaf1', 'leaf2'].map((hostname,i) => ({
         hostname, ip: '192.0.2.' + (i + 1), mac: 'aa:bb:cc:dd:ee:0' + i, dhcp:true,
@@ -1090,4 +1129,174 @@ test('Refresh unlocks upgrade controls after a missed job completion only on a c
     assert.equal(h.element('btnCancelUpgrade').style.display, 'none');
     assert.equal(h.element('btnStartUpgrade').disabled, false);
     assert.equal(h.run('upgradeJobId'), null);
+    assert.equal(h.run('_lastUpgradeJob'), null);
+});
+
+function upgradeHarness() {
+    const h = harness();
+    const row = {ip:'192.0.2.11', hostname:'leaf-01', expected_mac:'02:00:00:00:00:01',
+        current_version:'5.14.0', reachable:true, startup_config:true};
+    h.run(`ztpLoaded = true; upgradeDevices = [${JSON.stringify(row)}]; upgradeSelected.add('192.0.2.11')`);
+    h.element('ztpImageServer').value = '192.0.2.77';
+    h.element('upgradeImage').value = 'cumulus-linux-5.15.1-mlx.bin';
+    h.context.onUpgradeImageChange();
+    h.context.TextDecoder = TextDecoder;
+    h.context.document.querySelectorAll = sel => sel === '.upgrade-dev-cb:checked' ? [{dataset:{index:'0'}}] : [];
+    h.context.apiCall = async action => {
+        if (action === 'upgrade-active') return {success:true, job:null};
+        assert.equal(action, 'upgrade-precheck');
+        return {success:true, results:[{...row, precheck_ok:true, precheck_revision:'rev-1', checks:['OK']}]};
+    };
+    h.candidates = version => new Response(JSON.stringify({
+        success:true, done:true, devices:[{...row, current_version:version}],
+        images:[{name:h.element('upgradeImage').value, version:'5.15.1'}],
+    }) + '\n');
+    h.row = row;
+    return h;
+}
+
+test('a partial upgrade scan revokes Precheck and sorting cannot revive stale rows or confirmations', async () => {
+    const h = upgradeHarness();
+    await h.context.runUpgradePrecheck();
+    h.context.startUpgradeJob();
+    const previous = h.confirmations.pop();
+    assert.ok(previous);
+    h.context.fetch = async () => new Response('');
+    const scan = h.context.loadUpgradeCandidates();
+    assert.equal(h.element('btnStartUpgrade').disabled, true);
+    assert.equal(h.run('upgradeDevices[0].precheck_revision'), undefined);
+    await previous.callback();
+    await scan;
+    h.element('usort-hostname').closest = () => ({classList:{add(){}}});
+    h.context.sortUpgrade('hostname');
+    assert.match(h.element('upgradeBody').innerHTML, /Stream ended/);
+    h.context.startUpgradeJob();
+    assert.equal(h.confirmations.length, 0);
+    assert.equal(h.element('btnUpgradePrecheck').disabled, true);
+    h.context.fetch = async () => h.candidates('5.14.0');
+    await h.context.loadUpgradeCandidates();
+    assert.equal(h.element('btnUpgradePrecheck').disabled, false);
+    h.context.startUpgradeJob();
+    assert.equal(h.confirmations.length, 0);
+    await h.context.runUpgradePrecheck();
+    h.context.startUpgradeJob();
+    assert.equal(h.confirmations.length, 1);
+});
+
+test('only the newest Upgrade scan can publish progress, errors, results and recovered jobs', async () => {
+    const h = upgradeHarness();
+    const pending = [];
+    h.context.fetch = () => new Promise(resolve => pending.push(resolve));
+    const oldResult = h.context.loadUpgradeCandidates();
+    const oldProgress = h.context.loadUpgradeCandidates();
+    const oldError = h.context.loadUpgradeCandidates();
+    const latest = h.context.loadUpgradeCandidates();
+    pending[3](h.candidates('5.15.1'));
+    await latest;
+    const current = h.element('upgradeBody').innerHTML;
+    pending[2](new Response(''));
+    pending[1](new Response('{"device":"stale"}\n'));
+    pending[0](h.candidates('5.14.0'));
+    await Promise.all([oldResult, oldProgress, oldError]);
+    assert.equal(h.element('upgradeBody').innerHTML, current);
+    assert.equal(h.run('upgradeDevices[0].current_version'), '5.15.1');
+
+    let finish;
+    const waiting = new Promise(resolve => {
+        h.context.apiCall = () => new Promise(done => { finish = done; resolve(); });
+    });
+    h.context.fetch = async () => h.candidates('5.14.0');
+    const lateJob = h.context.loadUpgradeCandidates();
+    await waiting;
+    h.context.apiCall = async () => ({success:true, job:null});
+    h.context.fetch = async () => h.candidates('5.15.1');
+    await h.context.loadUpgradeCandidates();
+    finish({success:true, job:{id:'stale', complete:true, devices:[]}});
+    await lateJob;
+    assert.equal(h.run('upgradeJobId'), null);
+    assert.equal(h.run('upgradeDevices[0].current_version'), '5.15.1');
+});
+
+test('changing targets clears old job details while retaining the verified running version', async () => {
+    const h = upgradeHarness();
+    await h.context.runUpgradePrecheck();
+    h.context.attachUpgradeJob({id:'old', complete:true,
+        devices:[{...h.row, status:'failed', error:'Verify reboot', message:'Previous target'}]});
+    assert.match(h.element('upgradeBody').innerHTML, /Verify reboot/);
+    assert.equal(h.run('upgradeDevices[0].precheck_revision'), undefined);
+    h.element('upgradeImage').value = 'cumulus-linux-5.16.1-mlx.bin';
+    h.context.onUpgradeImageChange();
+    assert.equal(h.element('upgradeStatusText').textContent, '');
+    await h.context.runUpgradePrecheck();
+    assert.equal(h.element('upgradeStatusText').textContent, 'Precheck: 1/1 OK');
+    assert.doesNotMatch(h.element('upgradeBody').innerHTML, /failed|Verify reboot|Previous target/);
+    assert.match(h.element('upgradeBody').innerHTML, /candidate[\s\S]*OK/);
+    h.context.attachUpgradeJob({id:'new', complete:true,
+        devices:[{...h.row, status:'done', current_version:'5.16.1'}]});
+    h.context.onUpgradeImageChange();
+    assert.match(h.element('upgradeBody').innerHTML, /already/);
+    assert.equal(h.run('upgradeDevices[0].current_version'), '5.16.1');
+});
+
+test('unmatched Upgrade job devices stay visible separately and cannot be selected', () => {
+    const h = upgradeHarness();
+    const old = {...h.row, expected_mac:'02:00:00:00:00:02', hostname:'old-leaf', status:'failed',
+        error:'Verify reboot <after switch replacement>'};
+    const job = {id:'old', complete:true, devices:[old]};
+    h.context.renderUpgradeJob(job);
+    const panel = h.element('unmatchedUpgradeTargets');
+    assert.equal(panel.hidden, false);
+    assert.match(panel.innerHTML, /old-leaf[\s\S]*192\.0\.2\.11[\s\S]*failed[\s\S]*Verify reboot &lt;after/);
+    assert.doesNotMatch(panel.innerHTML, /onclick|checkbox|<after/);
+    assert.doesNotMatch(h.element('upgradeBody').innerHTML, /old-leaf|failed|Verify reboot/);
+    assert.match(h.element('upgradeBody').innerHTML, /candidate/);
+    h.run('upgradeDevices = []');
+    h.context.renderUpgradeJob(job);
+    assert.match(panel.innerHTML, /Verify reboot/);
+    h.context.onUpgradeImageChange();
+    assert.equal(panel.hidden, true);
+    assert.equal(panel.innerHTML, '');
+});
+
+test('serial bulk import keeps malformed lines and distinguishes conflicts from duplicate pairs', () => {
+    const h = harness();
+    const input = h.element('bulkSerialText');
+    input.value = 'LAB10001 leaf-01\nLAB10002\nLAB10003 leaf-03';
+    h.context.importBulkSerialMapping();
+    assert.equal(h.run('serialMappings.length'), 2);
+    assert.equal(input.value, 'LAB10002');
+    assert.match(h.element('bulkSerialErrors').textContent, /Line 2/);
+    assert.equal(h.events.at(-1).kind, 'error');
+    assert.notEqual(h.element('bulkSerialArea').style.display, 'none');
+    input.value = [
+        '# import', 'SERIAL HOSTNAME', 'LAB10002 leaf-02', 'lab10001 LEAF-01.',
+        'LAB10001 new', 'LAB10004 LEAF-02.', 'LAB10002 leaf-01', 'NA leaf-04',
+        'LAB10005 bad/name', 'LAB10006 leaf-06 extra',
+    ].join('\n');
+    h.context.importBulkSerialMapping();
+    assert.equal(h.run('serialMappings.length'), 3);
+    assert.equal(input.value.split('\n').length, 6);
+    assert.match(h.events.at(-1).message, /1 duplicate/);
+    const errors = h.element('bulkSerialErrors').textContent;
+    assert.match(errors, /Line 5 .*serial conflict\nLine 6 .*hostname conflict\nLine 7 .*serial conflict, hostname conflict/);
+    assert.match(errors, /Line 8 .*invalid serial\nLine 9 .*invalid hostname\nLine 10 .*expected/);
+    input.value = 'LAB10004 leaf-04';
+    h.context.importBulkSerialMapping();
+    assert.equal(h.run('serialMappings.length'), 4);
+    assert.equal(h.element('bulkSerialErrors').textContent, '');
+    assert.equal(input.value, '');
+    assert.equal(h.requests.length, 0);
+});
+
+test('Discover flags ambiguous hardware before export, including identity conflicts across saved names', async () => {
+    const h = harness([
+        {hostname:'first', ip:'192.0.2.1', mac:'02:00:00:00:00:01'},
+        {hostname:'second', ip:'192.0.2.2', serial:'LAB1234'},
+    ]);
+    h.setDiscovered([{hostname:'third', ip:'2001:db8::2', device_type:'provisioned',
+        serial:'LAB1234', discovered_mac:'02:00:00:00:00:01'}]);
+    await h.context.exportDiscoveredToDevicesYaml();
+    assert.match(h.events.at(-1).message, /Multiple Inventory entries/);
+    assert.equal(h.confirmations.length, 0);
+    assert.equal(h.requests.length, 0);
 });

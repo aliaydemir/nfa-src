@@ -10,6 +10,7 @@ Licensed under MIT License - see LICENSE file for details
 import os
 import sys
 import time
+import zlib
 from datetime import datetime
 import export_artifacts
 from ber_analyzer import BERAnalyzer
@@ -81,7 +82,8 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
     # prior generation's current snapshot.  History/baseline remain useful,
     # but current evidence must start empty on every generation so a marker or
     # missing host can never republish an old port as current.
-    ber_analyzer.current_ber_stats.clear()
+    previous_stats = ber_analyzer.current_ber_stats
+    ber_analyzer.current_ber_stats = {}
     
     print("Processing link error analysis data")
     print(
@@ -186,6 +188,9 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
             try:
                 with open(filepath, "r") as f:
                     content = f.read().strip()
+                    mtime_ns = os.fstat(f.fileno()).st_mtime_ns
+                # Include contents for collectors with coarse file timestamps.
+                collection_id = f"{mtime_ns}:{zlib.crc32(content.encode())}"
                 
                 if not content:
                     print(f"⚠️  Empty file: {filename}")
@@ -235,6 +240,17 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
                     
                     port_name = f"{hostname}:{interface_name}"
                     
+                    # Rebuilding reports cannot turn this collection into its
+                    # own baseline. Only a fresh capture can establish idle.
+                    prior = previous_stats.pop(port_name, None)
+                    if (isinstance(prior, dict) and prior.get("collection_id") == collection_id
+                            and "calculated_grades" in prior
+                            and interface_name in ber_analyzer.baseline_data.get(hostname, {})):
+                        ber_analyzer.current_ber_stats[port_name] = prior
+                        processed_interfaces += 1
+                        total_interfaces_processed += 1
+                        continue
+
                     # Calculate delta-based BER
                     (ber_value, is_baseline, delta_errors, delta_bytes,
                      delta_packets) = ber_analyzer.calculate_delta_ber(
@@ -245,6 +261,7 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
                     if is_baseline:
                         # Create baseline record for web display
                         baseline_record = {
+                            'collection_id': collection_id,
                             'timestamp': time.time(),
                             'ber_value': 0.0,
                             'grade': 'unknown',
@@ -283,6 +300,7 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
                     total_packets = stats.get('rx_packets', 0) + stats.get('tx_packets', 0)
                     if delta_packets < ber_analyzer.config['min_packets_for_analysis']:
                         ber_analyzer.current_ber_stats[port_name] = {
+                            'collection_id': collection_id,
                             'timestamp': time.time(),
                             # Preserve the observed value for display and for
                             # immediate evaluation when an error is already
@@ -319,6 +337,7 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
                     grade = ber_analyzer.get_ber_grade(ber_value)
                     
                     ber_record = {
+                        'collection_id': collection_id,
                         'timestamp': current_time,
                         'ber_value': ber_value,
                         'grade': grade.value,
@@ -438,8 +457,9 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
             ber_value = port_info['ber_value']
             rx_errors = port_info['rx_errors']
             tx_errors = port_info['tx_errors']
+            density = f"{ber_value:.2e}" if ber_value is not None else "N/A"
             print(
-                f"    {port}: ErrorDensity={ber_value:.2e}, "
+                f"    {port}: ErrorDensity={density}, "
                 f"RX_Errors={rx_errors}, TX_Errors={tx_errors}"
             )
     

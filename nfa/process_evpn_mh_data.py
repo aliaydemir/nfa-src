@@ -459,11 +459,15 @@ def correlate_snapshots(
         all_remote = len(attachments) >= 2 and all(
             item["remote"] for item in attachments
         )
-        df_count = sum(bool(item["df"]) for item in attachments)
-        dual_df_conflict = (
-            len(attachments) >= 2 and all_oper and all_remote
-            and df_count >= 2 and not bypass_active
+        # Two operational remote PEs claiming DF suffice to prove a conflict.
+        # An unrelated inactive attachment cannot undo that evidence, and
+        # its own stale DF flag must not contribute to the count.
+        df_count = sum(
+            1 for item in attachments
+            if item["oper_up"] and item["remote"] and item["df"]
+            and not item["bypass_active"]
         )
+        dual_df_conflict = df_count >= 2
         no_df_conflict = (
             len(attachments) >= 2 and all_oper and all_remote
             and df_count == 0 and not bypass_active
@@ -472,19 +476,12 @@ def correlate_snapshots(
             item["lacp"] not in {"Synced", "Bypass", "Static"} for item in attachments
             if item["oper_up"]
         )
-        vni_sets = {tuple(item["vnis"]) for item in attachments}
-        # A peer whose BGP sub-collection failed contributes an empty BGP
-        # view; comparing against it fabricates mismatches, so these two
-        # checks are suppressed for the ESes involving that host.
-        bgp_view_partial = any(item["bgp_partial"] for item in attachments)
-        vni_mismatch = not bgp_view_partial and len(vni_sets) > 1
-        bgp_missing = not bgp_view_partial and any(
-            not item["bgp_present"] for item in attachments
-        )
-        suppressed_bgp_checks = bgp_view_partial and (
-            len(vni_sets) > 1
-            or any(not item["bgp_present"] for item in attachments)
-        )
+        # Only missing views are unknown. A third PE cannot invalidate a
+        # disagreement already observed on two successfully collected PEs.
+        bgp_views = [item for item in attachments if not item["bgp_partial"]]
+        vni_mismatch = len({tuple(item["vnis"]) for item in bgp_views}) > 1
+        bgp_missing = any(not item["bgp_present"] for item in bgp_views)
+        suppressed_bgp_checks = len(bgp_views) != len(attachments)
 
         if inconsistent or dual_df_conflict or no_df_conflict:
             status = "critical"
@@ -527,7 +524,7 @@ def correlate_snapshots(
             reasons.append("BGP ES record missing")
         if suppressed_bgp_checks:
             reasons.append(
-                "partial BGP collection on a peer; VNI/BGP checks skipped"
+                "partial BGP collection on a peer; VNI/BGP checks skipped for that peer"
             )
         if not reasons:
             reasons.append("operational and synchronized")
@@ -939,7 +936,7 @@ function selectedSides(row){{
   const selected=document.getElementById('deviceSearch').value;
   const scoped=window.nfaEvpnDevices;
   const first=list.find(peer=>peer.hostname===selected)
-      ||list.find(peer=>scoped?.has(peer.hostname.toLowerCase()))||list[0]||{{}};
+      ||list.find(peer=>scoped?.has(peer.hostname.toLowerCase().replace(/[.]$/, '')))||list[0]||{{}};
   const rest=list.filter(peer=>peer!==first);
   return [first,...(rest.length?rest:[{{}}])];
 }}
@@ -1012,7 +1009,7 @@ function applyQuery(){{
 window.nfaScopeEvpn=function(devices){{
   window.nfaEvpnDevices=devices;
   const select=document.getElementById('deviceSearch');
-  if(select.value&&!devices.has(select.value.toLowerCase())){{
+  if(select.value&&!devices.has(select.value.toLowerCase().replace(/[.]$/, ''))){{
     select.value='';
     syncQuery();
     const note=document.createElement('div');

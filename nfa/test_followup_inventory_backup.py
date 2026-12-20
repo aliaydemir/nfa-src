@@ -70,6 +70,24 @@ class EmptyInventoryBackupTest(backup_fixture.BMCSetupBackupRoundTripTest):
     def export(self):
         return self.call_setup('backup-export', {'include_key': False})
 
+    def test_export_uses_only_the_last_effective_preference(self):
+        lines = ['MONITOR_MAX_PARALLEL=40', 'MONITOR_MAX_PARALLEL="80"',
+                 'MONITOR_MAX_PARALLEL="90', ' MONITOR_MAX_PARALLEL=15',
+                 'NFA_CRON=*/5 * * * *', 'SKIP_OPTICAL=invalid', 'AI_API_KEY=secret']
+        keys = {'MONITOR_MAX_PARALLEL', 'NFA_CRON', 'SKIP_OPTICAL'}
+        warnings = []
+
+        def check(value):
+            return value == '*/5 * * * *'
+
+        prefs = backup_import.export_preferences(lines, keys, check, warnings)
+        self.assertEqual(prefs, ['MONITOR_MAX_PARALLEL=80', "NFA_CRON='*/5 * * * *'"])
+        self.assertEqual(len(warnings), 2)
+        content = bundle({'prefs/nfa.conf': '\n'.join(prefs)})
+        _, restored = backup_import._parse_bundle(
+            base64.b64decode(content), {}, set(), keys, check, str(self.application))
+        self.assertEqual(restored['MONITOR_MAX_PARALLEL'], '80')
+
     def test_export_leaves_an_empty_inventory_out_and_says_so(self):
         self.inventory.write_text(EMPTY)
         self.tracking.write_text(TRACKING)

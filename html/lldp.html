@@ -7,7 +7,7 @@
     <link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
     <script src="/css/theme.js"></script>
     <script src="/css/auth.js"></script>
-    <script src="/css/analysis-scope.js?v=20261219-1"></script>
+    <script src="/css/analysis-scope.js?v=20261220-1"></script>
     <link rel="stylesheet" type="text/css" href="/css/select2.min.css">
     <link rel="stylesheet" type="text/css" href="/css/table-filter.css?v=20260716-tf-3">
     <link rel="stylesheet" type="text/css" href="/css/codemirror.min.css">
@@ -506,6 +506,8 @@
             LLDP Connection Status
         </div>
         <div class="section-content" style="padding: 0; overflow-x: auto;">
+            <div id="alias-notice" role="status" style="display: none; padding: 12px 16px; color: #ff9800;"></div>
+            <div id="design-notice" role="status" style="display: none; padding: 12px 16px; color: #ff9800;"></div>
             <div id="location-notice" role="status" style="display: none; padding: 12px 16px; color: #ff9800;"></div>
             <div id="filter-info" class="filter-info" role="status" aria-live="polite" aria-atomic="true" style="margin: 16px;">
                 <span id="filter-text"></span>
@@ -565,7 +567,7 @@
     <script src="/css/jquery-3.5.1.min.js"></script>
     <script src="/css/select2.min.js"></script>
     <script src="/css/job-poll.js?v=20260920-1"></script>
-    <script src="/wiring-report.js?v=20261219-1"></script>
+    <script src="/wiring-report.js?v=20261220-1"></script>
 
     <script>
         let totalConnections = 0;
@@ -625,10 +627,16 @@
         }
         function loadDisplayAliases() {
             const seq = ++aliasDisplayLoadSeq;
-            return fetch('display-aliases.json', { cache: 'no-store' })
-                .then(r => r.ok ? r.json() : {})
+            const notice = document.getElementById('alias-notice');
+            return timedReportLookup(async signal => {
+                const response = await fetch('display-aliases.json', { cache: 'no-store', signal });
+                if (response.status === 404) return {};
+                if (!response.ok) throw new Error('Aliases unavailable');
+                return response.json();
+            })
                 .then(d => {
                     if (seq !== aliasDisplayLoadSeq) return;
+                    notice.style.display = 'none';
                     d = (d && typeof d === 'object') ? d : {};
                     portAliasMap = (d.interfaces && typeof d.interfaces === 'object') ? d.interfaces : {};
                     deviceAliasMap = (d.devices && typeof d.devices === 'object') ? d.devices : {};
@@ -637,6 +645,8 @@
                 .catch(() => {
                     if (seq !== aliasDisplayLoadSeq) return;
                     portAliasMap = {}; deviceAliasMap = {}; rebuildAliasLc();
+                    notice.textContent = 'Display aliases unavailable. Results and CSV use original names. Reload to retry.';
+                    notice.style.display = 'block';
                 });
         }
         function updateP2pToggleUI() {
@@ -867,12 +877,12 @@
             });
         }
 
-        function updateSummaryCards() {
-            document.getElementById('total-connections').textContent = totalConnections;
-            document.getElementById('success-connections').textContent = successConnections;
-            document.getElementById('failed-connections').textContent = failedConnections;
-            document.getElementById('warning-connections').textContent = warningConnections;
-            document.getElementById('no-info-connections').textContent = noInfoConnections;
+        function updateSummaryCards(available = true) {
+            document.getElementById('total-connections').textContent = available ? totalConnections : '—';
+            document.getElementById('success-connections').textContent = available ? successConnections : '—';
+            document.getElementById('failed-connections').textContent = available ? failedConnections : '—';
+            document.getElementById('warning-connections').textContent = available ? warningConnections : '—';
+            document.getElementById('no-info-connections').textContent = available ? noInfoConnections : '—';
         }
         
         const STATUS_FILTERS = Object.freeze({
@@ -995,7 +1005,7 @@
         // The device:port join is entirely client-side — no
         // per-row API call — and every panel degrades gracefully when the design
         // file (or the transceiver inventory) is absent.
-        let p2pDesignStatus = 'loading';   // 'loading' | 'ready' | 'absent'
+        let p2pDesignStatus = 'loading';   // 'loading' | 'ready' | 'absent' | 'unavailable'
         let p2pDesignGeneration = 0;
         let scopeHosts = null, scopedConnections = [];
         let p2pIndex = new Map();          // deviceKey | portAlias -> design side entry
@@ -1008,6 +1018,12 @@
 
         function setP2pDesignStatus(status) {
             p2pDesignStatus = status;
+            const notice = document.getElementById('design-notice');
+            if (notice) {
+                notice.textContent = status === 'unavailable'
+                    ? 'P2P design unavailable. LLDP results are shown without design comparisons. Design columns in the CSV are blank. Expand a port to retry.' : '';
+                notice.style.display = notice.textContent ? 'block' : 'none';
+            }
             updateCsvExportAvailability();
         }
 
@@ -1039,24 +1055,37 @@
         async function loadP2pDesign() {
             const generation = ++p2pDesignGeneration;
             setP2pDesignStatus('loading');
-            const design = await fetchActiveP2pDesign();
-            if (generation !== p2pDesignGeneration) return;
             try {
+                const design = await timedReportLookup(fetchActiveP2pDesign);
+                if (generation !== p2pDesignGeneration) return;
                 buildP2pIndex(design);
                 setP2pDesignStatus(design ? 'ready' : 'absent');
             } catch (_) {
+                if (generation !== p2pDesignGeneration) return;
                 p2pDesign = null;
                 p2pIndex = new Map();
-                setP2pDesignStatus('absent');
+                setP2pDesignStatus('unavailable');
             }
             refreshOpenLldpDetails();
         }
-        function loadTransceiverInventory() {
-            return fetch('/monitor-results/transceiver_inventory.json', { cache: 'no-store' })
-                .then(r => r.ok ? r.json() : Promise.reject(new Error('status ' + r.status)))
-                .then(d => { buildXcvrIndex((d && d.modules) || []); xcvrInvStatus = 'ready'; })
-                .catch(() => { xcvrInvStatus = 'absent'; xcvrIndex = new Map(); })
-                .then(() => refreshOpenLldpDetails());
+        let xcvrGeneration = 0;
+        async function loadTransceiverInventory() {
+            const generation = ++xcvrGeneration;
+            try {
+                const d = await timedReportLookup(async signal => {
+                    const r = await fetch('/monitor-results/transceiver_inventory.json', { cache: 'no-store', signal });
+                    if (!r.ok) throw new Error('status ' + r.status);
+                    return r.json();
+                });
+                if (generation !== xcvrGeneration) return;
+                buildXcvrIndex(d?.modules || []);
+                xcvrInvStatus = 'ready';
+            } catch (_) {
+                if (generation !== xcvrGeneration) return;
+                xcvrInvStatus = 'absent';
+                xcvrIndex = new Map();
+            }
+            refreshOpenLldpDetails();
         }
 
         async function loadDeviceLocations() {
@@ -1065,9 +1094,11 @@
             updateCsvExportAvailability();
             let notice = '';
             try {
-                const response = await fetch('/inventory-api.sh?action=device-locations', { cache: 'no-store' });
-                if (!response.ok) throw new Error('status ' + response.status);
-                const result = await response.json();
+                const result = await timedReportLookup(async signal => {
+                    const response = await fetch('/inventory-api.sh?action=device-locations', { cache: 'no-store', signal });
+                    if (!response.ok) throw new Error('status ' + response.status);
+                    return response.json();
+                });
                 if (!result.success || !result.locations || typeof result.locations !== 'object') {
                     throw new Error('Invalid location response');
                 }
@@ -1094,6 +1125,10 @@
             if (p2pDesignStatus === 'loading') {
                 return { code: 'loading', label: 'Loading...', badge: 'badge-gray',
                     reason: 'Design data is still loading.', design: null };
+            }
+            if (p2pDesignStatus === 'unavailable') {
+                return { code: 'design-unavailable', label: 'Design Unavailable', badge: 'badge-orange',
+                    reason: 'P2P design could not be loaded. Reopen the port to retry.', design: null };
             }
             if (p2pDesignStatus !== 'ready') {
                 return { code: 'no-active-design', label: 'No Active Design', badge: 'badge-gray',
@@ -1231,7 +1266,7 @@
             row.after(detail);
             // A tab opened before the design was activated cached the 404: retry
             // once per expand and refresh the still-open panel when it lands.
-            if (p2pDesignStatus === 'absent') {
+            if (p2pDesignStatus === 'absent' || p2pDesignStatus === 'unavailable') {
                 loadP2pDesign().then(() => {
                     if (detail.isConnected) detail.innerHTML = lldpDetailHtml(conn);
                 });
@@ -1353,7 +1388,7 @@
             // Only matching local switches feed the controls, rows and CSV.
             allConnections = parseLLDPReportData(data);
             const connections = scopeHosts
-                ? allConnections.filter(c => scopeHosts.has(normalizedValue(c.localDevice).toLowerCase()))
+                ? allConnections.filter(c => scopeHosts.has(normalizedValue(c.localDevice).toLowerCase().replace(/\.$/, '')))
                 : allConnections;
             scopedConnections = connections;
 
@@ -1392,7 +1427,8 @@
             
             // The renderer chunks the complete set and gates export until the
             // last chunk. A separate preview batch could be exported alone.
-            renderConnectionsTable(connections);
+            if (connections.length && (selectedDevices.length || currentFilter !== 'ALL')) applyCurrentFilters();
+            else renderConnectionsTable(connections);
             if (!connections.length) {
                 const cell = tbody.insertRow().insertCell();
                 cell.colSpan = 15;
@@ -1422,13 +1458,13 @@
             if (errorText) errorText.textContent = text;
             errorBox.style.display = 'block';
 
-            // Reset summary cards to 0 when no data available
+            // Unknown coverage must not look like a successful scan with no faults.
             totalConnections = 0;
             successConnections = 0;
             failedConnections = 0;
             warningConnections = 0;
             noInfoConnections = 0;
-            updateSummaryCards();
+            updateSummaryCards(false);
             setLastUpdated(null, null);
         }
 
@@ -1656,18 +1692,16 @@
                         autoHideLLDPNotification();
                         return;
                     }
-                    // populateDeviceList() cleared the Select2 selection; restore
-                    // the devices that still exist in the new report.  Reading the
-                    // rebuilt options covers hosts as well as switches.
-                    const available = new Set(
-                        Array.from(document.querySelectorAll('#deviceSearch option'),
-                                   option => option.value)
-                    );
-                    const kept = preservedDevices.filter(device => available.has(device));
-                    selectedDevices = kept;
-                    deviceSearchActive = kept.length > 0;
+                    // Keep a disappeared selection explicit. Removing the last
+                    // filter here would silently export every other device.
+                    const select = document.getElementById('deviceSearch');
+                    const available = new Set(Array.from(select.options, option => option.value));
+                    const missing = preservedDevices.filter(device => !available.has(device));
+                    for (const name of missing) select.add(new Option(name + ' (not in report)', name));
+                    selectedDevices = preservedDevices;
+                    deviceSearchActive = selectedDevices.length > 0;
                     _suppressDeviceChange = true;
-                    $('#deviceSearch').val(kept.length ? kept : null).trigger('change');
+                    $('#deviceSearch').val(deviceSearchActive ? selectedDevices : null).trigger('change');
                     _suppressDeviceChange = false;
                     document.getElementById('clearSearchBtn').style.display =
                         deviceSearchActive ? 'inline-block' : 'none';
@@ -1675,7 +1709,9 @@
                     applyCurrentFilters();
                     setLLDPButton('idle', true);
                     updateLLDPNotification('success', '✅ LLDP Check Complete',
-                        'The new report is loaded.', 'Your filters and sorting were preserved.');
+                        'The new report is loaded.', missing.length
+                            ? 'Some selected devices are missing. Clear the device filter to show other devices.'
+                            : 'Your filters and sorting were preserved.');
                     autoHideLLDPNotification();
                 });
         }

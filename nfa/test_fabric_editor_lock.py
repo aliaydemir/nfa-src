@@ -110,7 +110,8 @@ class FabricEditorLockTests(unittest.TestCase):
         playbook = tools / 'ansible-playbook'
         playbook.write_text('#!/bin/bash\n' +
                            'touch "$CRON_MARKER"\n' +
-                           'printf "SWITCHES WITH CHANGES\\nleaf.1: 2 changes\\nPLAY RECAP\\n"\n')
+                           'printf "║ CONFIG DIFF SUMMARY: ║\\nTOTAL: 1\\nWith changes: 1\\n'
+                           '║ SWITCHES WITH CHANGES: ║\\nleaf.1: 2 changes\\nPLAY RECAP\\n"\n')
         playbook.chmod(0o755)
         hosts = self.root / 'repo/inventory/host_vars'
         hosts.mkdir(parents=True)

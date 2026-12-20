@@ -330,6 +330,18 @@ class ManagementInventoryTests(ApiFixture):
             self.assertEqual(rows[0]['inv_status'], 'active' if active else 'planned')
             self.assertEqual(self.api['render_inventory_devices_yaml'](rows)[1], active)
 
+    def test_export_preview_receives_management_targets_at_the_inventory_revision(self):
+        self.write_inventory([])
+        self.devices.write_text('devices:\n  192.0.2.11: leaf-01 @leaf\n'
+                                '  "2001:db8::2": {hostname: leaf-02, username: custom}\n')
+        with self.assertRaises(Emitted) as response:
+            self.api['action_list_bindings']()
+        self.assertEqual(response.exception.payload['monitored'], [
+            {'ip': '192.0.2.11', 'hostname': 'leaf-01'},
+            {'ip': '2001:db8::2', 'hostname': 'leaf-02'},
+        ])
+        self.assertEqual(response.exception.payload['revision'], self.api['inventory_revision']())
+
     def test_static_ipv4_without_a_mac_stays_monitored_before_first_scan(self):
         self.write_inventory([binding('192.0.2.1', 'leaf-v4', inv_status='planned')])
         self.api['DISCOVERY_CACHE_FILE'] = str(self.web_root / 'no-discovery.json')

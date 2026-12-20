@@ -73,7 +73,7 @@
         const rail = n.rail || (plane && role === 'Leaf' && short.match(/(?:^|[-_])(?:leaf|rail|r)[-_]?0*(\d+)$/)?.[1]) || '';
         let fabric = '';
         if (/^(?:oobm?|mgmt|management)(?:[-_ ]|$)/i.test(label)) fabric = 'OOB';
-        else if (/^(?:ns|north[-_ ]?south|frontend)(?:[-_ ]|$)/i.test(label)) fabric = 'NS';
+        else if (scope().classifyHost(label).fabric === 'NS') fabric = 'NS';
         else if (plane || /^(?:ew|east[-_ ]?west|compute|back[-_ ]?end|be|bk)(?:[-_ ]|$)/i.test(label)) fabric = 'EW';
         else if (n.block) fabric = n.block;
         return {name,role,plane,rail,fabric};
@@ -640,7 +640,16 @@
             side.id = 'cm-side';
             side.setAttribute('aria-label','Link details');
             side.setAttribute('aria-live','polite');
-            mark();
+            if (frames.some(([,link]) => link.id === selected)) {
+                mark();
+            } else {
+                selected = outlined = null;
+                expanded = false;
+                el(side,'p','cm-note','No link in this page. Change rows or columns to inspect a connection.');
+                for (const grid of panel.querySelectorAll('.cm-grid')) {
+                    grid.querySelector('.cm-cell')?.setAttribute('tabindex','0');
+                }
+            }
             el(panel,'p','cm-sub cm-foot','One mark per cable. Blank positions have no visible record. Select a mark or use the arrow keys to inspect each end.');
         }
 

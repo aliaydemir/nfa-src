@@ -16,6 +16,7 @@ function harness() {
     const context = vm.createContext({
         document: { getElementById: id => elements[id] },
         p2pDesignStatus: 'ready', deviceLocationsStatus: 'loading', deviceLocations: {},
+        AbortController, setTimeout, clearTimeout,
         deviceLocationsGeneration: 0, pendingConnectionsRender: null,
         allConnections: [{}], applyCurrentFilters: () => renders++,
         fetch: () => new Promise(resolve => requests.push(resolve)),

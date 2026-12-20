@@ -22,10 +22,13 @@ import io
 import json
 import os
 import re
+import secrets
 import stat
 import tarfile
 import tempfile
 import time
+
+import device_locations
 
 KINDS = ("p2p", "ipam", "locations")
 LABELS = {"p2p": "P2P cabling", "ipam": "IP allocation", "locations": "Rack / Unit Mapping"}
@@ -54,6 +57,66 @@ def _version_in_use(directory):
     return version if isinstance(version, str) and _VERSION_RE.match(version) else ""
 
 
+def version_limit():
+    try:
+        return max(1, int(os.environ.get("INVENTORY_KEEP", "10")))
+    except ValueError:
+        return 10
+
+
+def list_versions(directory):
+    """Sort legacy versions and equal-second uploads and restores together."""
+    active = _version_in_use(directory)
+    try:
+        names = os.listdir(directory)
+    except FileNotFoundError:
+        return []
+    versions = []
+    for name in names:
+        if not _VERSION_RE.fullmatch(name):
+            continue
+        try:
+            wrapper = _load(os.path.join(directory, name))
+        except (OSError, ValueError):
+            wrapper = {}
+        if not isinstance(wrapper, dict):
+            wrapper = {}
+        versions.append({
+            "version": name,
+            "filename": wrapper.get("filename", ""),
+            "ts": wrapper.get("ts", 0),
+            "sequence": wrapper.get("sequence", 0),
+            "sha": wrapper.get("sha", ""),
+            "summary": wrapper.get("summary", {}),
+            "active": (name == active),
+        })
+    versions.sort(key=lambda v: (v["ts"], v["sequence"], v["version"]), reverse=True)
+    return versions
+
+
+def write_version(directory, wrapper, ts, keep):
+    """Allocate, write and prune while the caller holds .activation.lock."""
+    previous = list_versions(directory)
+    version = "%d-%s.json" % (ts, wrapper["sha"])
+    # Two uploads may share both the second and the workbook bytes. Preserve
+    # the full history and the active source filename. The wrapper keeps the
+    # workbook digest even when we need a different suffix for a unique ID.
+    reserved = {v["version"] for v in previous}
+    reserved.add(_version_in_use(directory))
+    while version in reserved:
+        version = "%d-%s.json" % (ts, secrets.token_hex(4))
+    wrapper.update(ts=ts, sequence=1 + max(
+        (v["sequence"] for v in previous if v["ts"] == ts), default=0))
+    _write(os.path.join(directory, version), json.dumps(wrapper, ensure_ascii=False))
+    for stale in previous[keep - 1:]:
+        if not stale["active"]:
+            try:
+                os.unlink(os.path.join(directory, stale["version"]))
+            except OSError:
+                pass
+    return version
+
+
 def collect_active(inventory_dir, *, warnings=None):
     """Return active designs. Only an absent pointer means no design was chosen."""
     designs = []
@@ -76,10 +139,8 @@ def collect_active(inventory_dir, *, warnings=None):
                 content = handle.read(MAX_DESIGN_BYTES + 1)
             if len(content) > MAX_DESIGN_BYTES:
                 raise ValueError("oversize version")
-            wrapper = json.loads(content.decode("utf-8"))
-            if (not isinstance(wrapper, dict) or wrapper.get("kind") != kind
-                    or not isinstance(wrapper.get("data"), dict)):
-                raise ValueError("invalid design")
+            # A design offered for backup must pass the same checks on restore.
+            _checked_design(json.loads(content.decode("utf-8")), kind, device_locations.validate_design)
         except (OSError, ValueError) as exc:
             message = "%s was left out of the bundle. Check the active design in Inventory." % LABELS[kind]
             if warnings is None:
@@ -134,6 +195,10 @@ def _design(archive, kind, validate_locations):
     if not member.isfile() or member.size > MAX_DESIGN_BYTES:
         raise ValueError("the bundle entry is not a regular file of a usable size")
     wrapper = json.loads(archive.extractfile(member).read().decode("utf-8"))
+    return _checked_design(wrapper, kind, validate_locations)
+
+
+def _checked_design(wrapper, kind, validate_locations):
     if not isinstance(wrapper, dict) or wrapper.get("kind") != kind:
         raise ValueError("the bundle entry is not a %s design" % kind)
     data = wrapper.get("data")
@@ -160,18 +225,18 @@ def _held_version(directory, design, stored, ids):
     a bundle carries the design as it was stored, not the workbook: the name
     the design had where it comes from is tried too, and the data decides.
     """
-    # The version in use first: the same workbook uploaded twice is two
-    # versions of one name ending, and the restore is about the one in use.
+    # Prefer the active version when the same workbook was uploaded twice.
     in_use = _version_in_use(directory)
     names = sorted(os.listdir(directory))
     for name in ([in_use] if in_use in names else []) + [name for name in names if name != in_use]:
-        if not _VERSION_RE.match(name) or name[-13:-5] not in ids:
+        if not _VERSION_RE.fullmatch(name):
             continue
         try:
             held = _load(os.path.join(directory, name))
         except (OSError, ValueError):
             continue
-        if isinstance(held, dict) and held.get("data") in (stored, design["data"]):
+        if (isinstance(held, dict) and (name[-13:-5] in ids or str(held.get("sha")) in ids)
+                and held.get("data") in (stored, design["data"])):
             return name
     return ""
 
@@ -217,7 +282,6 @@ def restore(raw, inventory_dir, validate_locations, now=None, resolve_locations=
     Inventory page does before it puts one in use.
     """
     notes = []
-    now = int(time.time() if now is None else now)
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
         for kind in KINDS:
             label = LABELS[kind]
@@ -235,11 +299,11 @@ def restore(raw, inventory_dir, validate_locations, now=None, resolve_locations=
                 # the pointer has been installed.
                 with open(os.path.join(inventory_dir, ".activation.lock"), "a") as lock:
                     fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                    ts = int(time.time() if now is None else now)
                     version = _held_version(directory, design, stored, {sha, recorded} - {""})
                     if not version:
-                        version = "%d-%s.json" % (now, sha)
-                        design.update(ts=now, sha=sha)
-                        _write(os.path.join(directory, version), json.dumps(design, ensure_ascii=False))
+                        design["sha"] = sha
+                        version = write_version(directory, design, ts, version_limit())
                     conflicts = []
                     in_use = _version_in_use(directory)
                     if not in_use:
@@ -253,7 +317,7 @@ def restore(raw, inventory_dir, validate_locations, now=None, resolve_locations=
                                 _data_in_use(os.path.join(inventory_dir, "locations")))
                         if not (conflicts and kind == "locations"):
                             _write(os.path.join(directory, "active.json"),
-                                   json.dumps({"active": version, "ts": now}))
+                                   json.dumps({"active": version, "ts": ts}))
                 if not in_use and conflicts and kind == "locations":
                     notes.append("%s restored as a version and not put in use, because it places "
                                  "devices elsewhere than the P2P cabling in use (%s); resolve that "

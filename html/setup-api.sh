@@ -3200,9 +3200,9 @@ if action == 'backup-export':
                 conf_lines = open('/etc/nfa.conf').read().splitlines()
             except Exception:
                 conf_lines = []
-            pref_lines = [s.strip() for s in conf_lines
-                          if s.strip() and not s.strip().startswith('#') and '=' in s
-                          and s.split('=', 1)[0].strip() in PREF_KEYS]
+            pref_lines = backup_tools.export_preferences(
+                conf_lines, PREF_KEYS, valid_cron_schedule, left_out
+            )
             if pref_lines:
                 pdata = ('# NFA portable preferences — schedules / parallelism / toggles.\n'
                          '# No host paths, no secrets. Re-applied by key on restore.\n'

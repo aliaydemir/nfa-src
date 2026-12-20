@@ -104,6 +104,21 @@ class InventoryCase(unittest.TestCase):
 
 
 class ModuleCountTests(InventoryCase):
+    def test_unreadable_missing_and_successfully_empty_are_distinct(self):
+        self.host("empty", "")
+        (self.root / "optical-data/bad_optical.txt").write_bytes(b"\xff")
+        (self.root / "transceiver-data/collection-status.json").write_text(
+            json.dumps({host: {"status": "ok"} for host in ["empty", "bad", "missing"]}))
+        rows, summary = self.run_inventory()
+        inv = json.loads((self.root / "transceiver_inventory.json").read_text())
+        self.assertEqual(rows, [])
+        self.assertEqual(inv["parse_failed"], ["bad"])
+        self.assertEqual(inv["missing_optical"], ["missing"])
+        self.assertEqual(summary["missing_optical_count"], 1)
+        export = json.loads((self.root / "transceiver-export.json").read_text())
+        self.assertEqual(export["collection_status"], "partial")
+
+
     def test_last_success_and_failed_attempt_remain_distinct_in_export(self):
         self.host("leaf1", block("swp1", "SN-1"), firmware(swp1="1.2.3"))
         self.host("leaf2", block("swp1", "SN-2"), firmware(swp1="4.5.6"))

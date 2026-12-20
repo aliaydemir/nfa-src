@@ -8,7 +8,7 @@
     <script src="/css/theme.js"></script>
     <script src="/css/auth.js"></script>
     <script src="/css/ip-address.js?v=20261021-1"></script>
-    <script src="css/analysis-scope.js?v=20261219-1"></script>
+    <script src="css/analysis-scope.js?v=20261220-1"></script>
     <style>
         /* Prevent browser autofill from changing input background */
         input:-webkit-autofill,
@@ -1314,7 +1314,8 @@
 <span style="color:#666;">ABC123XYZ001   leaf-01</span>
 <span style="color:#666;">ABC123XYZ002   leaf-02</span>
 <span style="color:#666;">ABC123XYZ003   spine-01</span></div>
-            <div class="section-desc" style="margin-bottom: 8px;">Paste one mapping per line: <strong>SERIAL  HOSTNAME</strong> (space or tab separated). Header line and <code style="color:#76b900;">#</code> comments are skipped. Duplicates ignored.</div>
+            <div class="section-desc" style="margin-bottom: 8px;">Paste one mapping per line: <strong>SERIAL  HOSTNAME</strong> (space or tab separated). Header line and <code style="color:#76b900;">#</code> comments are skipped. Exact duplicates are ignored. Conflicting or invalid lines stay here for correction.</div>
+            <div id="bulkSerialErrors" role="alert" style="color:#ff9800;white-space:pre-wrap;max-height:120px;overflow:auto;"></div>
             <textarea id="bulkSerialText" spellcheck="false" placeholder="SERIAL  HOSTNAME&#10;SERIAL  HOSTNAME&#10;..." style="width:100%; height:120px; padding:10px; background:#1a1a1a; color:#76b900; border:1px solid #555; border-radius:4px; font-family:'Cascadia Code','Consolas',monospace; font-size:12px; resize:vertical; box-sizing:border-box;"></textarea>
             <div style="margin-top: 8px; display: flex; gap: 8px;">
                 <button class="btn btn-primary btn-sm" onclick="importBulkSerialMapping()">Import</button>
@@ -1406,6 +1407,7 @@
         <span id="upgradeStatusText" style="font-size:12px;color:#888;margin-left:auto;"></span>
     </div>
 
+    <div id="unmatchedUpgradeTargets" hidden style="margin-bottom:12px;"></div>
     <div class="table-wrapper" style="max-height: calc(100vh - 330px);">
         <table class="data-table" id="upgradeTable">
             <thead>
@@ -1583,6 +1585,7 @@ let allBindings = [];
 let bindingsModified = false;
 let inventoryRevision = '';
 let inventoryLoaded = false;
+let monitoredSnapshot = {revision: '', devices: []};
 let allDiscovered = [];
 let discoveryCacheRequest = 0;
 let deviceList = [];
@@ -1779,17 +1782,18 @@ function trackingMetadataMap(data) {
 async function applyTrackingPayload(data, fallbackDevices = [], generation = trackingReadGeneration) {
     const source = Array.isArray(data.devices) ? data.devices : (Array.isArray(fallbackDevices) ? fallbackDevices : []);
     const hasHandedOverList = Array.isArray(data.handed_over_switches);
-    const handedOver = new Set((hasHandedOverList ? data.handed_over_switches : []).map(value => String(value)));
-    const metadata = trackingMetadataMap(data);
+    const {hostKey} = window.NFAAnalysisScope;
+    const handedOver = new Set((hasHandedOverList ? data.handed_over_switches : []).map(hostKey));
+    const metadata = new Map(Object.entries(trackingMetadataMap(data)).map(([name, entry]) => [hostKey(name), entry]));
     const unique = new Map();
 
     source.forEach(raw => {
         if (!raw || typeof raw !== 'object') return;
         const hostname = String(raw.hostname || raw.name || '').trim();
         if (!hostname || unique.has(hostname)) return;
-        const extra = metadata[hostname] && typeof metadata[hostname] === 'object' ? metadata[hostname] : {};
+        const extra = metadata.get(hostKey(hostname)) || {};
         const state = hasHandedOverList
-            ? (handedOver.has(hostname) ? 'handed_over' : data.default_state)
+            ? (handedOver.has(hostKey(hostname)) ? 'handed_over' : data.default_state)
             : (raw.state || extra.state || data.default_state);
         unique.set(hostname, {
             hostname,
@@ -2074,11 +2078,12 @@ function selectPastedTrackingHostnames() {
         showToast('Paste at least one switch hostname', 'info');
         return;
     }
-    const canonical = new Map(trackingDevices.map(device => [device.hostname.toLowerCase(), device.hostname]));
+    const {hostKey} = window.NFAAnalysisScope;
+    const canonical = new Map(trackingDevices.map(device => [hostKey(device.hostname), device.hostname]));
     const unknown = [];
     let added = 0;
     tokens.forEach(token => {
-        const hostname = canonical.get(token.toLowerCase());
+        const hostname = canonical.get(hostKey(token));
         if (!hostname) unknown.push(token);
         else if (!trackingSelected.has(hostname)) {
             trackingSelected.add(hostname);
@@ -3179,6 +3184,7 @@ async function loadBindings(discard = false) {
         allBindings = data.bindings || [];
         pendingRemovals = [];
         inventoryRevision = data.revision || '';
+        monitoredSnapshot = {revision: inventoryRevision, devices: data.monitored || []};
         inventoryLoaded = true;
         bindingsModified = false;
         document.getElementById('btnSaveBindings').style.display = 'none'; document.getElementById('btnDiscardBindings').style.display = 'none';
@@ -4117,7 +4123,7 @@ async function exportDiscoveredToDevicesYaml() {
         showToast('Save or discard the current Inventory changes before exporting.', 'error');
         return;
     }
-    if (!inventoryLoaded && !(await loadBindings())) {
+    if ((!inventoryLoaded || monitoredSnapshot.revision !== inventoryRevision) && !(await loadBindings())) {
         showToast('Inventory could not be loaded; export was cancelled.', 'error');
         return;
     }
@@ -4128,18 +4134,21 @@ async function exportDiscoveredToDevicesYaml() {
         showToast('No provisioned devices found. Run a scan first.', 'error');
         return;
     }
-    const conflict = discoveredIdentityConflict(allBindings, provisioned);
-    if (conflict) { showToast(conflict, 'error'); return; }
+    const plan = planDiscoveryExport(allBindings, provisioned, monitoredSnapshot.devices);
+    if (plan.error) { showToast(plan.error, 'error'); return; }
+    const {candidateBindings, inInv, added, choices} = plan;
+    const originalCount = allBindings.length;
 
-    const inInv = provisioned.filter(d => allBindings.some(b => sameDiscoveredDevice(b, d))).length;
-    const notInInv = provisioned.length - inInv;
-
-    let msg = `Export ${provisioned.length} provisioned devices to devices.yaml?<br><br>`;
+    const total = inInv + added;
+    let msg = `Export ${total} provisioned device${total === 1 ? '' : 's'} to devices.yaml?<br><br>`;
     msg += `<strong>${inInv}</strong> already in inventory<br>`;
-    if (notInInv > 0) msg += `<strong>${notInInv}</strong> will be added to inventory<br>`;
-    // devices.yaml is rebuilt from the whole inventory, not from these devices alone.
-    const writtenTotal = allBindings.filter(b => b.hostname && b.ip).length + notInInv;
-    msg += `<strong>${writtenTotal}</strong> inventory entries will be in devices.yaml afterwards<br>`;
+    if (added > 0) msg += `<strong>${added}</strong> will be added to inventory<br>`;
+    const writtenTotal = candidateBindings.filter(b => b.hostname && b.ip).length;
+    msg += `<strong>${writtenTotal}</strong> inventory ${writtenTotal === 1 ? 'entry' : 'entries'} will be in devices.yaml afterwards<br>`;
+    if (choices.length) {
+        msg += '<br>Multiple addresses found. Check the selected management address before exporting.' +
+            '<div style="max-height:180px;overflow:auto;">' + choices.map(escHtml).join('<br>') + '</div>';
+    }
     msg += `<br><span style="color:#888;font-size:12px;">Adds missing devices to inventory, saves, then rebuilds devices.yaml (grouped by role, sorted by IP).</span>`;
 
     const revision = inventoryRevision;
@@ -4152,30 +4161,7 @@ async function exportDiscoveredToDevicesYaml() {
             showToast('Inventory changed. Review it before exporting again.', 'error');
             return;
         }
-        const conflict = discoveredIdentityConflict(allBindings, provisioned);
-        if (conflict) { showToast(conflict, 'error'); return; }
-        // Build a detached candidate. Failed validation/conflict must not
-        // leave unsaved rows in the live UI state.
-        const candidateBindings = allBindings.map(binding => ({ ...binding }));
-        const originalCount = candidateBindings.length;
-        let added = 0;
-        for (const d of provisioned) {
-            if (!candidateBindings.some(b => sameDiscoveredDevice(b, d))) {
-                candidateBindings.push({
-                    hostname: d.hostname,
-                    mac: d.discovered_mac || '-',
-                    ip: NFAIP.key(d.ip),
-                    serial: d.serial || '',
-                    role: d.role || '',
-                    inv_status: 'active',
-                    dhcp: !NFAIP.isIPv6(d.ip) && !!(d.discovered_mac),
-                });
-                added++;
-            }
-        }
-
-        // save-bindings stages and commits all three canonical files under
-        // one inventory transaction when sync_devices is enabled.
+        // Submit the exact detached candidate reviewed in the confirmation.
         const saveData = await apiCall('save-bindings', {
             bindings: candidateBindings,
             sync_devices: false,
@@ -4340,7 +4326,7 @@ function renderDiscovered() {
     const filter = document.getElementById('discoveredSearch').value.toLowerCase();
     const typeFilter = document.getElementById('discoveredFilter').value;
 
-    let filtered = allDiscovered;
+    let filtered = allDiscovered.slice();
     if (typeFilter !== 'all') {
         if (typeFilter === 'reachable') filtered = filtered.filter(d => d.device_type && d.device_type !== 'unreachable');
         else if (typeFilter === 'has_binding') filtered = filtered.filter(d => d.has_binding);
@@ -4453,7 +4439,7 @@ function downloadDiscoveredCSV() {
     const searchFilter = document.getElementById('discoveredSearch').value.toLowerCase();
     const typeFilter = document.getElementById('discoveredFilter').value;
 
-    let filtered = allDiscovered;
+    let filtered = allDiscovered.slice();
     if (typeFilter !== 'all') {
         if (typeFilter === 'reachable') filtered = filtered.filter(d => d.device_type && d.device_type !== 'unreachable');
         else if (typeFilter === 'has_binding') filtered = filtered.filter(d => d.has_binding);
@@ -4501,8 +4487,7 @@ function downloadDiscoveredCSV() {
 function sameDiscoveredDevice(binding, device, verifyIdentity = false) {
     // Keep one management address per device when a dual-stack switch is seen
     // at both addresses. Never replace the operator's saved address on export.
-    const knownMac = value => /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(value || '') ? value.toLowerCase() : '';
-    const savedMac = knownMac(binding.mac), liveMac = knownMac(device.discovered_mac);
+    const savedMac = discoveryMac(binding.mac), liveMac = discoveryMac(device.discovered_mac);
     const savedSerial = inventorySerial(binding.serial), liveSerial = inventorySerial(device.serial);
     // Factory hostnames are not unique. Contradictory physical identities must
     // surface as a conflict instead of silently dropping a discovered device.
@@ -4516,27 +4501,71 @@ function sameDiscoveredDevice(binding, device, verifyIdentity = false) {
     }
     if (binding.ip && device.ip && NFAIP.key(binding.ip) === NFAIP.key(device.ip)) return true;
     return !!((savedMac && savedMac === liveMac) || (savedSerial && savedSerial === liveSerial) ||
-        (binding.hostname && device.hostname && binding.hostname.toLowerCase() === device.hostname.toLowerCase()));
+        (binding.hostname && device.hostname && discoveryHostKey(binding.hostname) === discoveryHostKey(device.hostname)));
 }
 
-function discoveredIdentityConflict(bindings, discovered) {
-    const candidates = bindings.map(binding => ({ ...binding }));
-    for (const device of discovered) {
-        const addressed = candidates.find(binding => binding.ip && device.ip &&
-            NFAIP.key(binding.ip) === NFAIP.key(device.ip));
-        if (addressed && !sameDiscoveredDevice(addressed, device)) {
-            return `Cannot export "${device.hostname}". Inventory and discovery have conflicting MAC or serial identities at ${device.ip}. Check the binding and scan again.`;
-        }
-        const named = candidates.find(binding => binding.hostname && device.hostname &&
-            binding.hostname.toLowerCase() === device.hostname.toLowerCase());
-        if (named && !sameDiscoveredDevice(named, device)) {
-            return `Cannot export "${device.hostname}": ${named.ip} and ${device.ip} have conflicting MAC or serial identities. Assign distinct hostnames before exporting.`;
-        }
-        if (!candidates.some(binding => sameDiscoveredDevice(binding, device))) {
-            candidates.push({ hostname: device.hostname, ip: device.ip, mac: device.discovered_mac, serial: device.serial });
-        }
+function discoveryMac(value) {
+    return /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(value || '') ? value.toLowerCase() : '';
+}
+
+function discoveryHostKey(name) {
+    return String(name || '').trim().toLowerCase().replace(/\.$/, '');
+}
+
+function planDiscoveryExport(bindings, discovered, monitored) {
+    const hostKey = discoveryHostKey;
+    const monitoredIPs = new Map(monitored.map(d => [hostKey(d.hostname), NFAIP.key(d.ip)]));
+    const saved = d => monitoredIPs.get(hostKey(d.hostname)) === NFAIP.key(d.ip);
+    // Saved Inventory wins. For new bindings prefer the current devices.yaml
+    // address, then IPv4 before IPv6. Presentation order must never decide.
+    const ordered = discovered.slice().sort((a,b) => Number(saved(b)) - Number(saved(a)) || NFAIP.compare(a.ip,b.ip));
+    const candidateBindings = bindings.map(b => ({...b}));
+    const seen = new Set(), choices = [];
+    const byIp = new Map(), byHost = new Map(), byMac = new Map(), bySerial = new Map();
+    function index(binding) {
+        const mac = discoveryMac(binding.mac), serial = inventorySerial(binding.serial);
+        if (binding.ip) byIp.set(NFAIP.key(binding.ip), binding);
+        if (binding.hostname) byHost.set(hostKey(binding.hostname), binding);
+        if (mac) byMac.set(mac, binding);
+        if (serial) bySerial.set(serial, binding);
     }
-    return '';
+    candidateBindings.forEach(index);
+    for (const device of ordered) {
+        const ip = NFAIP.key(device.ip);
+        const matches = new Set([
+            byIp.get(ip), byHost.get(hostKey(device.hostname)),
+            byMac.get(discoveryMac(device.discovered_mac)), bySerial.get(inventorySerial(device.serial)),
+        ]);
+        matches.delete(undefined);
+        if (matches.size > 1) {
+            return {error: `Multiple Inventory entries match ${device.hostname} (${ip}). Resolve them in Inventory before exporting.`};
+        }
+        if (matches.size) {
+            const [selected] = matches;
+            if (!sameDiscoveredDevice(selected, device)) {
+                return {error: `Cannot export "${device.hostname}". ${selected.ip} and ${ip} have conflicting MAC or serial identities. Assign distinct hostnames and check the bindings before exporting.`};
+            }
+            if (NFAIP.key(selected.ip) !== ip) {
+                choices.push(`${selected.hostname} → ${selected.ip} (DHCP ${selected.dhcp ? 'on' : 'off'}), skipping ${ip}`);
+            }
+            seen.add(selected);
+            continue;
+        }
+        const monitoredIP = monitoredIPs.get(hostKey(device.hostname));
+        if (monitoredIP && monitoredIP !== ip) {
+            return {error: `${device.hostname} is monitored at ${monitoredIP}. Review ${ip} in Inventory before exporting.`};
+        }
+        const binding = {
+            hostname: device.hostname, mac: device.discovered_mac || '-', ip,
+            serial: device.serial || '', role: device.role || '', inv_status: 'active',
+            dhcp: !NFAIP.isIPv6(ip) && !!device.discovered_mac,
+        };
+        candidateBindings.push(binding);
+        index(binding);
+        seen.add(binding);
+    }
+    const added = candidateBindings.length - bindings.length;
+    return {candidateBindings, inInv: seen.size - added, added, choices};
 }
 
 function filterDiscovered() { renderDiscovered(); }
@@ -4747,40 +4776,68 @@ function toggleBulkSerialMapping() {
 }
 
 function importBulkSerialMapping() {
-    const text = document.getElementById('bulkSerialText').value.trim();
-    if (!text) { showToast('Nothing to import', 'error'); return; }
+    const input = document.getElementById('bulkSerialText');
+    const errors = document.getElementById('bulkSerialErrors');
+    errors.textContent = '';
+    if (!input.value.trim()) { showToast('Nothing to import', 'error'); return; }
 
-    const existing = new Set(serialMappings.map(m => m.serial.toUpperCase()));
-    let added = 0, skipped = 0;
-
-    text.split('\n').forEach(line => {
-        line = line.trim();
+    // Match normalize_serial_mappings on the server, including one-to-one identity.
+    const hostKey = name => name.trim().replace(/\.+$/, '').toLowerCase();
+    const bySerial = new Map(), byHost = new Map();
+    function remember({serial, hostname}) {
+        const key = inventorySerial(serial).toLowerCase(), host = hostKey(hostname);
+        if (key) bySerial.set(key, host);
+        if (host) byHost.set(host, key);
+    }
+    serialMappings.forEach(remember);
+    const rejected = [], issues = [];
+    let added = 0, duplicates = 0, first = true;
+    input.value.split(/\r?\n/).forEach((raw, index) => {
+        const line = raw.trim();
         if (!line || line.startsWith('#')) return;
-        // Split by whitespace (space or tab)
+        const header = first && /^serial\s+hostname$/i.test(line);
+        first = false;
+        if (header) return;
         const parts = line.split(/\s+/);
-        if (parts.length >= 2) {
-            const serial = parts[0].trim();
-            const hostname = parts[1].trim();
-            if (serial && hostname && !existing.has(serial.toUpperCase())) {
-                serialMappings.push({ serial, hostname });
-                existing.add(serial.toUpperCase());
-                added++;
-            } else {
-                skipped++;
-            }
+        const serial = inventorySerial(parts[0]), hostname = parts[1] || '';
+        const key = serial.toLowerCase(), host = hostKey(hostname);
+        const reasons = [];
+        if (parts.length !== 2) reasons.push('expected SERIAL and HOSTNAME');
+        else {
+            if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(serial)) reasons.push('invalid serial');
+            if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,252}$/.test(hostname)) reasons.push('invalid hostname');
+            if (bySerial.has(key) && bySerial.get(key) !== host) reasons.push('serial conflict');
+            if (byHost.has(host) && byHost.get(host) !== key) reasons.push('hostname conflict');
         }
+        if (!reasons.length && bySerial.get(key) === host && byHost.get(host) === key) {
+            duplicates++;
+            return;
+        }
+        if (serialMappings.length >= 10000) reasons.push('10,000 mapping limit reached');
+        if (reasons.length) {
+            rejected.push(raw);
+            issues.push(`Line ${index + 1} — ${reasons.join(', ')}`);
+            return;
+        }
+        const mapping = {serial, hostname};
+        serialMappings.push(mapping);
+        remember(mapping);
+        added++;
     });
 
-    renderSerialMapping();
-    document.getElementById('bulkSerialText').value = '';
-    toggleBulkSerialMapping();
-
-    if (added > 0) {
+    if (added) {
+        renderSerialMapping();
         document.getElementById('serialMappingStatus').textContent = 'Unsaved changes — click Save';
         document.getElementById('serialMappingStatus').style.color = '#ff8c00';
-        showToast(`Imported ${added} mapping(s)${skipped ? `, ${skipped} skipped (duplicate)` : ''}`, 'success');
+    }
+    input.value = rejected.join('\n');
+    const summary = `Staged ${added} mapping(s)${duplicates ? `, ${duplicates} duplicate(s) skipped` : ''}`;
+    if (issues.length) {
+        errors.textContent = `${issues.length} line(s) need correction (original line numbers)\n${issues.join('\n')}`;
+        showToast(`${summary}. ${issues[0]}`, 'error');
     } else {
-        showToast('No new mappings to import (all duplicates or empty)', 'info');
+        document.getElementById('bulkSerialArea').style.display = 'none';
+        showToast(summary, added ? 'success' : 'info');
     }
 }
 
@@ -4960,33 +5017,44 @@ async function useImageForZTP(name) {
     if (!ztpLoaded) await loadZTPScript();
     if (!ztpLoaded) return;
     const editor = document.getElementById('ztpEditor');
-    const original = editor.value;
-    if (!ztpPlaceholder(original) && !ztpSetting(original, 'CUMULUS_TARGET_RELEASE')) {
+    const original = editor.value, revision = ztpRevision;
+    if (!revision || original !== editor.ztpSaved) {
+        showToast('Save or reload your ZTP script before choosing an image.', 'error');
+        return;
+    }
+    const target = ztpSetting(original, 'CUMULUS_TARGET_RELEASE');
+    if (!ztpPlaceholder(original) && !target) {
         showToast('Custom ZTP script preserved. Review it in the editor before choosing an image.', 'error');
         return;
     }
-    const upgradeLegacyTemplate = ztpTemplateNeedsUpgrade(editor.value);
-    const migrationNotice = upgradeLegacyTemplate
-        ? '<br><br><span style="color:#ff9800;">The saved script is legacy and will be replaced with the hardened v3 template after confirmation.</span>'
-        : '';
+    const regenerate = ztpPlaceholder(original) || ztpTemplateNeedsUpgrade(original);
+    const migrationNotice = regenerate
+        ? '<br><br><span style="color:#ff9800;">The empty or legacy script will be replaced by the v3 template using the current Quick Settings, including server, password and SSH key.</span>'
+        : '<br><br>Only the saved script’s release and image will change. Other Quick Settings edits stay unsaved.';
     const servedNotice = ztpImagesUnserved.has(name)
         ? '<br><br><span style="color:#ff9800;">This image is stored but not reachable over HTTP. Saving will retry publishing its web-root link; the selection can be saved once the image is reachable.</span>'
         : '';
     showConfirmModal('Use Image for ZTP',
         `Set ZTP target version to <strong>${escHtml(version)}</strong> and save <code>cumulus-ztp.sh</code>?<br><br>Image: <code>${escHtml(name)}</code>${servedNotice}${migrationNotice}`,
         async () => {
-            if (editor.value !== original) {
+            if (!ztpLoaded || editor.value !== original || ztpRevision !== revision) {
                 showToast('Script changed. Review it and select the image again.', 'error');
                 return;
             }
-            document.getElementById('ztpTargetOS').value = version;
-            applyQuickSettings(async () => {
-                const ok = await saveZTPScript(name);
-                if (ok) {
-                    showToast(`ZTP now uses ${name}`, 'success');
-                    loadOSImages();
-                }
-            }, upgradeLegacyTemplate);
+            if (regenerate) {
+                document.getElementById('ztpTargetOS').value = version;
+                if (!applyQuickSettings(null, true)) return;
+            } else {
+                // Image selection must never replay the entire Quick Settings form.
+                editor.value = target.update(version);
+            }
+            const submitted = editor.value;
+            if (await saveZTPScript(name)) {
+                showToast(`ZTP now uses ${name}`, 'success');
+                loadOSImages();
+            } else if (!regenerate && editor.value === submitted && ztpRevision === revision) {
+                editor.value = original;
+            }
         },
         'Use for ZTP'
     );
@@ -5309,17 +5377,22 @@ function ztpSetting(content, name) {
     return {value: raw, update: next => content.slice(0, start) + next + content.slice(end)};
 }
 
-function parseQuickSettings(content) {
-    const osMatch = ztpSetting(content, 'CUMULUS_TARGET_RELEASE');
-    const ipMatch = ztpSetting(content, 'IMAGE_SERVER_HOSTNAME');
-    // Don't overwrite SSH key from script — loadSSHKey() handles that from actual key file
+function syncSavedZtpSettings(content, reset = false) {
+    for (const [id, setting] of [['ztpTargetOS', 'CUMULUS_TARGET_RELEASE'], ['ztpImageServer', 'IMAGE_SERVER_HOSTNAME']]) {
+        const field = document.getElementById(id);
+        const saved = ztpSetting(content, setting)?.value || '';
+        // Keep a pending form edit separate from manually saved script changes.
+        if (reset || field.value === field.dataset.saved) field.value = saved;
+        field.dataset.saved = saved;
+    }
+    syncUpgradeServerIPFromZTP();
+}
 
-    document.getElementById('ztpTargetOS').value = osMatch?.value || '';
+function parseQuickSettings(content) {
+    syncSavedZtpSettings(content, true);
     // The stored password is never read back into the field: blank keeps it.
     document.getElementById('ztpPassword').value = '';
     renderZtpPasswordState(content);
-    document.getElementById('ztpImageServer').value = ipMatch?.value || '';
-    syncUpgradeServerIPFromZTP();
 }
 
 function escapeBashSingleQuote(s) {
@@ -5896,6 +5969,7 @@ async function saveZTPScript(selectedImage) {
         if (typeof data.content === 'string') {
             document.getElementById('ztpEditor').value = data.content;
             document.getElementById('ztpEditor').ztpSaved = document.getElementById('ztpEditor').value;
+            syncSavedZtpSettings(data.content);
             if (document.getElementById('ztpPassword').value.trim() !== typed) {
                 renderZtpPasswordState(data.content);
                 showToast('Script saved. Your latest password edit is still unsaved.', 'info');
@@ -5928,6 +6002,8 @@ function retainDeploySelections(selected, previous, current) {
 }
 
 let upgradeDevices = [];
+let upgradeCandidatesBlocked = false;
+let upgradeScanGeneration = 0;
 let upgradeSelected = new Set();
 function upgradeSetSel(ip, checked) {
     if (!ip) return;
@@ -6035,7 +6111,7 @@ function onUpgradeImageChange() {
     invalidateUpgradePrecheck();
 }
 
-function invalidateUpgradePrecheck(devices = upgradeDevices) {
+function revokeUpgradeApprovals(devices) {
     upgradePrecheckGeneration++;
     for (const device of devices) {
         if ('precheck_ok' in device || 'precheck_revision' in device) {
@@ -6045,10 +6121,16 @@ function invalidateUpgradePrecheck(devices = upgradeDevices) {
             delete device.management_recovery;
         }
     }
-    if (/^Precheck/.test(document.getElementById('upgradeStatusText').textContent)) {
-        document.getElementById('upgradeStatusText').textContent = '';
+}
+
+function invalidateUpgradePrecheck(devices = upgradeDevices) {
+    revokeUpgradeApprovals(devices);
+    const status = document.getElementById('upgradeStatusText');
+    const active = _lastUpgradeJob && (!_lastUpgradeJob.complete || _lastUpgradeJob.alias_rollback_failed);
+    if (/^Precheck/.test(status.textContent) || (!active && /^Job /.test(status.textContent))) {
+        status.textContent = '';
     }
-    renderUpgradeTable();
+    if (!upgradeCandidatesBlocked) renderUpgradeTable(active ? _lastUpgradeJob : null);
 }
 
 function syncUpgradeServerIPFromZTP() {
@@ -6062,9 +6144,17 @@ function syncUpgradeServerIPFromZTP() {
 }
 
 async function loadUpgradeCandidates() {
+    const scan = ++upgradeScanGeneration;
+    // Retain identities only for reconciling the selection after a successful scan.
+    // A partial stream must leave the old rows and all their approvals unavailable.
+    upgradeCandidatesBlocked = true;
+    invalidateUpgradePrecheck();
+    document.getElementById('btnUpgradePrecheck').disabled = true;
+    document.getElementById('btnStartUpgrade').disabled = true;
     const body = document.getElementById('upgradeBody');
     body.innerHTML = '<tr><td colspan="9" class="loading">Loading candidates...</td></tr>';
     if (!ztpLoaded) await loadZTPScript();
+    if (scan !== upgradeScanGeneration) return;
     syncUpgradeServerIPFromZTP();
     // upgrade-candidates streams NDJSON: one progress line per device, then a
     // final line carrying the full payload with done:true.
@@ -6087,6 +6177,10 @@ async function loadUpgradeCandidates() {
         };
         for (;;) {
             const { done, value } = await reader.read();
+            if (scan !== upgradeScanGeneration) {
+                await reader.cancel();
+                return;
+            }
             if (done) break;
             buf += decoder.decode(value, { stream: true });
             const lines = buf.split('\n');
@@ -6099,7 +6193,8 @@ async function loadUpgradeCandidates() {
     } catch (e) {
         data = { success: false, error: e.message };
     }
-    if (!data.success) {
+    if (scan !== upgradeScanGeneration) return;
+    if (!data.success || !Array.isArray(data.devices)) {
         body.innerHTML = `<tr><td colspan="9" style="color:#f44336;text-align:center;padding:20px;">${escHtml(data.error || 'Failed to load')}</td></tr>`;
         return;
     }
@@ -6108,18 +6203,21 @@ async function loadUpgradeCandidates() {
     upgradeImages = data.images || [];
     retainDeploySelections(upgradeSelected, upgradeDevices, data.devices || []);
     upgradeDevices = data.devices || [];
+    upgradeCandidatesBlocked = false;
     if (_lastUpgradeJob && (!_lastUpgradeJob.complete || _lastUpgradeJob.alias_rollback_failed)) {
         renderUpgradeTable(_lastUpgradeJob);
     } else {
+        document.getElementById('btnUpgradePrecheck').disabled = false;
+        document.getElementById('btnStartUpgrade').disabled = false;
         renderUpgradeImages();
     }
-    await recoverActiveUpgradeJob();
+    await recoverActiveUpgradeJob(scan);
 }
 
-async function recoverActiveUpgradeJob() {
+async function recoverActiveUpgradeJob(scan = upgradeScanGeneration) {
     const generation = upgradePollGeneration;
     const data = await apiCall('upgrade-active');
-    if (!data.success || generation !== upgradePollGeneration) return;
+    if (!data.success || generation !== upgradePollGeneration || scan !== upgradeScanGeneration) return;
     if (data.job) {
         attachUpgradeJob(data.job);
     } else if (data.job === null && _lastUpgradeJob &&
@@ -6130,6 +6228,7 @@ async function recoverActiveUpgradeJob() {
         clearTimeout(upgradePollTimer);
         upgradePollTimer = null;
         upgradeJobId = null;
+        _lastUpgradeJob = null;
         syncUpgradeJobControls({complete:true});
         document.getElementById('btnStartUpgrade').disabled = false;
         document.getElementById('btnCancelUpgrade').style.display = 'none';
@@ -6141,7 +6240,7 @@ async function recoverActiveUpgradeJob() {
 function attachUpgradeJob(job, announce = false) {
     if (!job || !job.id) return;
     upgradeJobId = job.id;
-    upgradePrecheckGeneration++;
+    revokeUpgradeApprovals(upgradeDevices);
     renderUpgradeJob(job);
     if (!job.complete) pollUpgradeStatus();
     if (announce && !job.complete) showToast('An upgrade job is already active. Showing its progress.', 'info');
@@ -6153,6 +6252,7 @@ function syncUpgradeJobControls(job) {
                       'upgradeImage', 'upgradeTargetVersion', 'upgradeServerIP', 'btnUpgradePrecheck']) {
         document.getElementById(id).disabled = locked;
     }
+    if (upgradeCandidatesBlocked) document.getElementById('btnUpgradePrecheck').disabled = true;
     if (job.batch_size != null) document.getElementById('upgradeBatchSize').value = String(job.batch_size);
     if (typeof job.stop_on_failure === 'boolean') {
         document.getElementById('upgradeStopOnFailure').checked = job.stop_on_failure;
@@ -6239,8 +6339,33 @@ function sortUpgrade(col) {
 
 let _lastUpgradeJob = null;
 
+function renderUnmatchedUpgradeTargets(job) {
+    const panel = document.getElementById('unmatchedUpgradeTargets');
+    panel.hidden = true;
+    panel.innerHTML = '';
+    if (!job?.devices?.length) return;
+    const byIp = new Map(upgradeDevices.map(device => [device.ip, device]));
+    const missing = job.devices.filter(device => !sameDeployTarget(device, byIp.get(device.ip)));
+    if (!missing.length) return;
+    panel.hidden = false;
+    const rows = missing.map(device => `<tr>
+        <td>${escHtml(device.hostname || '-')}</td>
+        <td>${escHtml(device.ip || '-')}</td>
+        <td>${escHtml([device.expected_mac, device.expected_serial].filter(Boolean).join(' · ') || '-')}</td>
+        <td>${escHtml(device.status || '-')}</td>
+        <td>${escHtml(device.error || device.message || '-')}</td>
+    </tr>`).join('');
+    panel.innerHTML = `<div class="section-desc">Job ${escHtml(job.id)} · ${missing.length} target(s) outside the current candidate list (read-only)</div>
+        <div class="table-wrapper" style="max-height:180px;"><table class="data-table">
+            <thead><tr><th>Hostname</th><th>IP</th><th>Expected MAC / serial</th><th>Status</th><th>Details</th></tr></thead>
+            <tbody>${rows}</tbody>
+        </table></div>`;
+}
+
 function renderUpgradeTable(job = null) {
     _lastUpgradeJob = job;
+    renderUnmatchedUpgradeTargets(job);
+    if (upgradeCandidatesBlocked) return;
     const body = document.getElementById('upgradeBody');
     const target = document.getElementById('upgradeTargetVersion').value.trim();
     const jobByIp = new Map((job && job.devices ? job.devices : []).map(d => [d.ip, d]));
@@ -6315,6 +6440,10 @@ async function runUpgradePrecheck() {
 }
 
 function getUpgradePayload(devices) {
+    if (upgradeCandidatesBlocked) {
+        showToast('Refresh the upgrade candidates successfully before continuing.', 'error');
+        return null;
+    }
     const imageName = document.getElementById('upgradeImage').value;
     const targetVersion = document.getElementById('upgradeTargetVersion').value.trim();
     const serverValue = document.getElementById('upgradeServerIP').value.trim();
@@ -6376,9 +6505,13 @@ function startUpgradeJob() {
 
 function renderUpgradeJob(job, restored = false) {
     syncUpgradeJobControls(job);
-    const byIp = new Map((job.devices || []).map(d => [d.ip, d]));
-    upgradeDevices = upgradeDevices.map(d => sameDeployTarget(d, byIp.get(d.ip))
-        ? Object.assign({}, d, byIp.get(d.ip)) : d);
+    // Job status, messages and errors are an overlay, never candidate data.
+    // Retain only the verified version after a successful upgrade.
+    const completed = new Map(job.devices.filter(d => d.status === 'done' && d.current_version).map(d => [d.ip, d]));
+    for (const candidate of upgradeDevices) {
+        const device = completed.get(candidate.ip);
+        if (sameDeployTarget(candidate, device)) candidate.current_version = device.current_version;
+    }
     renderUpgradeTable(job);
     const done = job.devices.filter(d => d.status === 'done').length;
     const failed = job.devices.filter(d => d.status === 'failed').length;
@@ -6389,7 +6522,7 @@ function renderUpgradeJob(job, restored = false) {
     const detail = job.worker_error ? ' — ' + (job.complete ? '' : 'worker retrying: ') + job.worker_error : '';
     document.getElementById('upgradeStatusText').textContent = `Job ${job.id.slice(0, 8)}: ${counts}, ${active} active` + detail;
     const rollback = !!job.alias_rollback_failed;
-    document.getElementById('btnStartUpgrade').disabled = !job.complete || rollback;
+    document.getElementById('btnStartUpgrade').disabled = upgradeCandidatesBlocked || !job.complete || rollback;
     const cancelBtn = document.getElementById('btnCancelUpgrade');
     cancelBtn.value = rollback ? 'rollback' : 'cancel';
     cancelBtn.textContent = rollback ? 'Retry ONIE rollback' : 'Cancel Queue';

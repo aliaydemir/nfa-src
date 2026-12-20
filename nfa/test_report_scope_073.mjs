@@ -213,6 +213,9 @@ test('Predictive keeps scoped totals beyond the row limit and keeps errors unava
     const html = read('html/predictive.html');
     lists['.metric[id^="kpi-"]'] = ['warning','critical','devices','scored'].map(id=>get('kpi-' + id));
     ctx.buildTableRows = () => {};
+    ctx.isRowVisible = () => true;
+    get('risk-tbody').querySelectorAll = () => [];
+    vm.runInContext(between(html, 'function updateVisibleCount()', 'function updateFilterBanner()'), ctx);
     const pending = [];
     ctx.fetch = () => new Promise(resolve => pending.push(resolve));
     vm.runInContext(between(html, 'async function loadData()', '// Summary card click filtering'), ctx);
@@ -231,6 +234,7 @@ test('Predictive keeps scoped totals beyond the row limit and keeps errors unava
     assert.equal(get('kpi-devices').textContent, '1');
     assert.equal(get('kpi-scored').textContent, '1');
     assert.match(get('meta-line').textContent, /partial results/i);
+    assert.match(get('footer-count').textContent, /0 of 0 loaded rows .* 1 actionable in scope/);
 
     const legacy = ctx.loadData();
     pending[2](response({truncated:true, counts:{warning:1}, rows:[]}));

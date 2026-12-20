@@ -92,7 +92,7 @@ EXPORT_SCHEMAS: dict[str, tuple[str, ...]] = {
     "pfc-ecn": (
         "device", "interface", "status", "signal", "ecn_marked_delta",
         "ecn_marked_rate", "rx_pause_delta", "rx_pause_rate",
-        "tx_pause_delta", "tx_pause_rate", "loss_delta", "sample_status",
+        "tx_pause_delta", "tx_pause_rate", "loss_delta", "loss_minimum", "sample_status",
         "timestamp", "sample_duration_seconds", "ecn_share_percent",
     ),
     "hardware": (

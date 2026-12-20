@@ -9,7 +9,7 @@
     <script src="/css/theme.js"></script>
     <script src="/css/auth.js"></script>
     <link rel="stylesheet" href="/css/analysis-scope.css?v=20261219-1">
-    <script src="/css/analysis-scope.js?v=20261219-1"></script>
+    <script src="/css/analysis-scope.js?v=20261220-1"></script>
     <script src="/css/analysis-scope-dialog.js?v=20261219-1"></script>
     <style>
         body {
@@ -1025,7 +1025,7 @@
             if (SELF_SCOPED_REPORTS.has(path) || doc.getElementById('nfa-lifecycle-scope-script')) return;
             const script = doc.createElement('script');
             script.id = 'nfa-lifecycle-scope-script';
-            script.src = '/lifecycle-scope.js?v=20261219-1';
+            script.src = '/lifecycle-scope.js?v=20261220-1';
             script.onerror = failed;
             doc.head.appendChild(script);
         }

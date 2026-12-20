@@ -157,6 +157,8 @@ class BGPNeighbor:
     # The session runs with the timers it was established with: the
     # configured ones apply after its next reset (see mark_pending_timers).
     timers_pending: bool = False
+    # Non-flap reasons behind the neighbor alert at the time of collection.
+    neighbor_issues: Optional[List[str]] = None
 
 @dataclass
 class EVPNStats:
@@ -1279,10 +1281,21 @@ class BGPAnalyzer:
         bgp_json_data: Optional[str] = None,
         bgp_neighbors_data: Optional[str] = None,
         collection_id: Optional[str] = None,
+        captured_ns: Optional[int] = None,
     ):
         """Update BGP statistics for a device"""
+        if previous_stats is None:
+            previous_stats = self.current_bgp_stats.get(hostname, {})
+        prior = previous_stats.get("last_known_stats") or previous_stats
+        if ((collection_id is not None and prior.get("collection_id") == collection_id)
+                or (captured_ns is not None and prior.get("captured_ns") == captured_ns)):
+            # Reprocessing a snapshot cannot advance counter baselines,
+            # estimate a flap from uptime, or confirm a neighbor retirement.
+            self.current_bgp_stats[hostname] = {**prior, "replayed": True}
+            return
+
         neighbors = self.parse_bgp_output(bgp_data)
-        current_time = time.time()
+        current_time = time.time() if captured_ns is None else captured_ns / 1e9
 
         # Timers and last reset of each session, from the neighbor detail of
         # the same generation. None (old raw file / failed command): the
@@ -1305,8 +1318,6 @@ class BGPAnalyzer:
             },
         )
 
-        if previous_stats is None:
-            previous_stats = self.current_bgp_stats.get(hostname, {})
         # A session disappearing from one command can be a missed read.
         # Require a matching, complete inventory on two consecutive polls
         # before retiring an incident for a session outside that inventory.
@@ -1367,12 +1378,26 @@ class BGPAnalyzer:
                     if isinstance(peer, (list, tuple)) and len(peer) == 2}
         removals.difference_update(observed)
         for key, old in previous_neighbors.items():
-            if coerce_bgp_state(old.get("state")) == BGPState.ESTABLISHED:
-                continue
+            established = coerce_bgp_state(old.get("state")) == BGPState.ESTABLISHED
+            if established:
+                # Established peers can still be unhealthy. Preserve the
+                # exact address family's queue/policy warning over gaps.
+                reasons = old.get("neighbor_issues")
+                if "neighbor_issues" not in old and previous_stats.get("warning_neighbors"):
+                    # Before this field was persisted, only raw counters were saved.
+                    try:
+                        reasons = [issue for issue in self.established_neighbor_issues(
+                            BGPNeighbor(**old)) if issue != "session_flaps"]
+                    except (TypeError, ValueError):
+                        reasons = []
+                if not reasons:
+                    continue
+                old = {**old, "neighbor_issues": reasons}
             current = observed.get(key)
             if current is None:
                 if confirmed_removal:
-                    retired += 1
+                    if not established:
+                        retired += 1
                     removals.add(key)
                     continue
             elif (current.state != BGPState.ESTABLISHED or
@@ -1450,6 +1475,11 @@ class BGPAnalyzer:
                 neighbor.vrf, neighbor.neighbor_name, neighbor.interface))
             neighbor_dict = neighbor.__dict__.copy()
             neighbor_dict['state'] = get_enum_value(neighbor.state)
+            if neighbor.state == BGPState.ESTABLISHED:
+                neighbor_dict["neighbor_issues"] = [
+                    issue for issue in self.established_neighbor_issues(neighbor)
+                    if issue != "session_flaps"
+                ]
             neighbor_dicts.append(neighbor_dict)
 
         neighbor_health = [self.assess_neighbor_health(neighbor) for neighbor in neighbors]
@@ -1480,6 +1510,7 @@ class BGPAnalyzer:
             # must not block another peer whose counters were compared.
             "compared_sessions": compared_sessions,
             "collection_id": collection_id,
+            "captured_ns": captured_ns,
             "inventory_confirmed": confirmed,
             "neighbor_inventory_complete": inventory_complete,
             "unresolved_neighbors": unresolved,
@@ -1521,8 +1552,12 @@ class BGPAnalyzer:
         previous_entry = self.bgp_history[hostname][-1] \
             if self.bgp_history[hostname] else None
         if isinstance(previous_entry, dict):
+            def unmeasured_down(rows):
+                return sum(coerce_bgp_state(row.get("state")) != BGPState.ESTABLISHED
+                           for row in rows)
+
             try:
-                previous_down = int(previous_entry.get("down_count") or 0) + len(previous_unresolved)
+                previous_down = int(previous_entry.get("down_count") or 0) + unmeasured_down(previous_unresolved)
             except (TypeError, ValueError):
                 previous_down = 0
             if retired:
@@ -1532,7 +1567,7 @@ class BGPAnalyzer:
                     "detail": f"{retired} down neighbors removed from inventory",
                 })
                 previous_down = max(0, previous_down - retired)
-            current_down = history_entry["down_count"] + len(unresolved)
+            current_down = history_entry["down_count"] + unmeasured_down(unresolved)
             if current_down > previous_down:
                 self.cycle_events.append({
                     "ts": int(time.time()),
@@ -1768,6 +1803,8 @@ class BGPAnalyzer:
         total_neighbors = sum(stats["total_neighbors"] for stats in self.current_bgp_stats.values())
         total_established = sum(stats["established_neighbors"] for stats in self.current_bgp_stats.values())
         total_down = sum(stats["down_neighbors"] for stats in self.current_bgp_stats.values())
+        unresolved = sum(len(stats.get("unresolved_neighbors") or [])
+                         for stats in self.current_bgp_stats.values())
         total_warning = sum(
             int(stats.get("warning_neighbors", 0) or 0)
             for stats in self.current_bgp_stats.values()
@@ -1825,6 +1862,7 @@ class BGPAnalyzer:
                         "uptime": neighbor.uptime
                     })
         
+        measured_ratio = healthy_neighbors / total_neighbors * 100 if total_neighbors else None
         return {
             "total_devices": total_devices,
             "total_neighbors": total_neighbors,
@@ -1836,10 +1874,9 @@ class BGPAnalyzer:
             "unknown_devices": unknown_devices,
             "flaps_24h": total_flaps_24h,
             "problem_neighbors": problem_neighbors,
-            "health_ratio": (
-                healthy_neighbors / total_neighbors * 100
-                if total_neighbors > 0 else None
-            ),
+            "unresolved_neighbors": unresolved,
+            "measured_health_ratio": measured_ratio,
+            "health_ratio": None if unresolved else measured_ratio,
             "collection_coverage": dict(self.collection_coverage),
             "timestamp": datetime.now(timezone.utc).isoformat()
         }
@@ -2140,6 +2177,19 @@ class BGPAnalyzer:
                     if missing_detail else ""
                 )
                 + "</div>"
+            )
+        bgp_coverage_status = coverage_status
+        unresolved = summary["unresolved_neighbors"]
+        if unresolved:
+            if coverage_status == "current":
+                bgp_coverage_status = "partial"
+            ratio = summary["measured_health_ratio"]
+            measured = (f"{ratio:.1f}% of measured neighbors are healthy."
+                        if ratio is not None else "No neighbors were measured.")
+            coverage_banner += (
+                '<div class="coverage-banner" id="unresolved-neighbors">'
+                f"Unresolved BGP neighbors: {unresolved}. {measured} "
+                "Overall health is unknown until the missing neighbors are verified.</div>"
             )
         timers_banner = ""
         if timers_pending_total:
@@ -2507,7 +2557,8 @@ class BGPAnalyzer:
     </style>
 </head>
 <body>
-    <div data-analysis-summary="bgp" data-collection-status="{coverage_status}"
+    <div data-analysis-summary="bgp" data-collection-status="{bgp_coverage_status}"
+         data-unresolved-neighbors="{unresolved}"
          data-expected-devices="{expected_devices}"
          data-current-bgp-devices="{current_bgp_devices}"
          data-current-evpn-devices="{current_evpn_devices}"
@@ -4015,9 +4066,12 @@ class BGPAnalyzer:
         bgp_summary_payload = {
             "domain": "bgp",
             "generated_at": generated_at,
-            "collection_status": coverage_status,
+            "collection_status": bgp_coverage_status,
             "coverage_expected": expected_devices,
             "coverage_current": current_bgp_devices,
+            "unresolved_neighbors": unresolved,
+            "measured_health_percent": (round(summary["measured_health_ratio"], 1)
+                                        if summary["measured_health_ratio"] is not None else None),
             "total_devices": summary["total_devices"],
             "total_neighbors": summary["total_neighbors"],
             "established_neighbors": summary["established_neighbors"],
@@ -4074,7 +4128,7 @@ class BGPAnalyzer:
             "bgp",
             export_rows,
             export_counts,
-            coverage_status,
+            bgp_coverage_status,
             generated_at=generated_at,
             extra={"evpn": evpn_summary_payload},
         )

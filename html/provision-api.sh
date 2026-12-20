@@ -1792,8 +1792,10 @@ def action_list_bindings():
     except (OSError, ValueError) as exc:
         error_json(f'Could not load inventory. Reload before editing. {exc}')
     
-    # Enrich with role from devices.yaml and serial from discovery cache
+    # Include the monitored addresses under the same lock and revision.
+    # Discover can encounter both addresses of a switch missing from Inventory.
     roles = {}
+    monitored = []
     try:
         devices_file = os.path.join(NFA_DIR, 'devices.yaml')
         if os.path.exists(devices_file):
@@ -1806,10 +1808,13 @@ def action_list_bindings():
                 if isinstance(info, str):
                     import re as _re
                     m = _re.match(r'^(.+?)\s+@([A-Za-z0-9_.-]+)$', info.strip())
+                    monitored.append({'ip': str(ip), 'hostname': m.group(1).strip() if m else info.strip()})
                     if m:
                         roles[m.group(1).strip()] = m.group(2).lower()
                 elif isinstance(info, dict):
                     h = info.get('hostname', '')
+                    if h:
+                        monitored.append({'ip': str(ip), 'hostname': h})
                     r = info.get('role', '')
                     if h and r:
                         roles[h] = r.lower()
@@ -1874,7 +1879,7 @@ def action_list_bindings():
         b['base_config'] = verified and disc.get('post_provision') in ('already', 'deployed')
     
     result_json({"success": True, "bindings": bindings, "source": source,
-                 "revision": inventory_revision()})
+                 "monitored": monitored, "revision": inventory_revision()})
 
 
 def render_inventory_devices_yaml(bindings, *, plan_missing_mac=True, previous=()):

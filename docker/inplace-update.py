@@ -351,6 +351,13 @@ class Deployment:
                 and stat.S_ISREG(entry_mode(self.live('var/www/html/assets.ini')) or 0)
                 and stat.S_ISREG(entry_mode(self.live(relative)) or 0)):
             return True
+        # A scheduled diff needs the last pending marks for unchecked hosts.
+        # Skip the empty release placeholder too, so rollback preserves absence.
+        # The entrypoint creates the cache if missing on a successful start.
+        if relative == 'var/www/html/fabric-scan-cache.json':
+            mode = entry_mode(self.live(relative))
+            if mode is None or stat.S_ISREG(mode):
+                return True
         if relative in ASSET_REPORTS and stat.S_ISREG(entry_mode(self.live(relative)) or 0):
             return True
         return (relative in KEEP or relative in LEGACY_TRIGGER_MARKS

@@ -330,10 +330,10 @@ def process_transceiver_data(optical_dir='monitor-results/optical-data',
     # carries a firmware version speaks for it.
     physical_modules = {}
     for m in all_modules:
+        devices_with_modules.add(m['device'])
         pn = m['part_number']
         if pn:
             unique_models.add(pn)
-            devices_with_modules.add(m['device'])
         seen = physical_modules.get(m['module'])
         if seen is None or (m['fw_version'] and not seen['fw_version']):
             physical_modules[m['module']] = m

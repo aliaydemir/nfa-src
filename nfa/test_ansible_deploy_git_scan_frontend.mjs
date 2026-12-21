@@ -112,9 +112,7 @@ test('the page carries the git failure banner and says what Pending means', () =
     assert.ok(source.includes('<div class="summary-note">Pending = devices that differed in the last Fabric Scan, ' +
         'plus devices with uncommitted host_vars. Changes that were committed but not deployed, and group_vars changes, ' +
         'only show up after a Fabric Scan.</div>'));
-    // The Synchronized card counts by marks, so it says what that includes.
-    assert.ok(source.includes('<div class="summary-note">Synchronized = all devices without a pending mark, ' +
-        'including devices the last scan could not check (unreachable or no diff result).</div>'));
+    assert.ok(source.includes('Synchronized counts devices checked in the last Fabric Scan with no pending changes.'));
     // The banner that asks for a Fabric Scan keeps its wording.
     assert.ok(source.includes('Run <strong>Fabric Scan</strong> for accurate detection'));
 });

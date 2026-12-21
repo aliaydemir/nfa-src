@@ -99,3 +99,11 @@ test('a current manifest and confirmed absence of a stale marker are required fo
         assert.deepEqual(port(q).details, []);
     }
 });
+
+test('a DNS root dot cannot hide a critical port or collapse different domains and lanes', async()=>{
+    const q = await load({ber:report('ber',{...good,device:'LEAF.B.LAB.',status:'critical'})});
+    assert.equal(q.lookup('leaf.b.lab','swp3s0').state,'critical');
+    assert.equal(q.lookup('leaf.a.lab','swp3s0').state,'unknown');
+    assert.equal(q.lookup('leaf.b.lab','swp3s1').state,'unknown');
+    assert.equal(port(await load({flap:report('flap',{...stable,device:'leaf-01.'})})).state,'ok');
+});

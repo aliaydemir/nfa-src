@@ -36,6 +36,27 @@ class BerEvidenceTests(AlertSiteTestCase):
         self.collect_ber({"swp1": (BUSY, BUSY, 200000, 0)})
         self.assertEqual(self.immediate().delivered[0][0], "RECOVERED")
 
+    def test_gap_cannot_make_the_same_file_a_new_idle_capture(self):
+        history = self.shard()["history"]
+        data = self.results / "ber-data"
+        assets = self.root / "assets.ini"
+        self.checker()._alert_marker_file(HOST, "ber_health", "timestamp").write_text(
+            str(time.time() - 31 * 60))
+        for status in ("UNREACHABLE", "OK"):
+            assets.write_text(time.strftime("Created on %Y-%m-%d %H-%M-%S\n") +
+                              "DEVICE-NAME IP ETH0-MAC SERIAL MODEL RELEASE UPTIME STATUS LAST-SEEN\n"
+                              f"{HOST} 192.0.2.4 aa S1 M1 R1 2d {status} now\n")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(process_ber_data.process_ber_data_files(str(data)))
+            checker = self.immediate(min_interval=30)
+            self.assertFalse(checker.delivered)
+            self.assertEqual(checker.get_alert_state(HOST, "ber_health"), "CRITICAL")
+            self.assertFalse(self.shard()["current"])
+            self.assertEqual(self.shard()["history"], history)
+        self.collect_ber({"swp1": (2 * BUSY, 2 * BUSY, 200000, 0)})
+        self.assertEqual(self.immediate(min_interval=30).delivered[0][0], "RECOVERED")
+        self.assertFalse(self.immediate().delivered)
+
     def test_rx_errors_without_packets_cannot_be_cleared_by_clean_tx(self):
         self.collect_ber({"swp1": (BUSY, 2 * BUSY, 400000, 0)})
         row = self.shard()["current"][f"{HOST}:swp1"]
@@ -46,6 +67,24 @@ class BerEvidenceTests(AlertSiteTestCase):
         self.assertEqual(self.checker().get_alert_state(HOST, "ber_health"), "CRITICAL")
         self.collect_ber({"swp1": (2 * BUSY, 3 * BUSY, 400000, 0)})
         self.assertEqual(self.immediate().delivered[0][0], "RECOVERED")
+
+    def test_malformed_faulty_port_leaves_visible_partial_coverage(self):
+        from test_audit_beralert_alerts import proc_net_dev
+
+        self.collect_ber({"swp1": (2 * BUSY, 2 * BUSY, 400000, 0),
+                          "swp2": (BUSY, BUSY, 0, 0)})
+        data = self.results / "ber-data"
+        raw = proc_net_dev({"swp2": (2 * BUSY, 2 * BUSY, 0, 0)})
+        (data / f"{HOST}_interface_errors.txt").write_text(
+            raw + " swp1: 10000 10 invalid 0 0 0 0 0 10000 10 0 0 0 0 0 0\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(process_ber_data.process_ber_data_files(str(data)))
+        report = json.loads((self.results / "summary/ber-summary.json").read_text())
+        self.assertEqual(report["collection_status"], "partial")
+        self.assertEqual(report["unreadable_ports"], 1)
+        self.assertEqual(report["excellent"], 1)
+        self.assertEqual(self.summary(real=("ber",))[0][0], "WARNING")
+        self.assertEqual(self.immediate().get_alert_state(HOST, "ber_health"), "CRITICAL")
 
     def test_tx_errors_without_packets_cannot_be_cleared_by_clean_rx(self):
         self.collect_ber({"swp1": (2 * BUSY, BUSY, 200000, 200000)})
@@ -69,6 +108,24 @@ class OpticalEvidenceTests(AlertSiteTestCase):
         if notify:
             return self.immediate()
 
+    def test_changed_temperature_at_same_file_time_updates_summary_and_alarm(self):
+        from test_optical_history_shards import LEAF1_FILE
+
+        self.collect(LEAF1_FILE)
+        raw = self.worker.data_dir / f"{HOST}_optical.txt"
+        stamp = raw.stat().st_mtime_ns
+        raw.write_text(LEAF1_FILE.replace("31.50", "90.50"))
+        os.utime(raw, ns=(stamp, stamp))
+        for attempt in range(2):
+            self.assertTrue(self.worker._run({HOST: "OK"}, {}))
+            alert = self.immediate()
+            self.assertEqual([d[0] for d in alert.delivered], [] if attempt else ["CRITICAL"])
+            report = json.loads((self.results / "summary/optical-summary.json").read_text())
+            shard = json.loads((self.results / "optical-history" / f"{HOST}.json").read_text())
+            self.assertEqual(report["critical"], 1)
+            self.assertEqual(shard["current"][f"{HOST}:swp1"]["temperature_c"], 90.5)
+            self.assertEqual(len(shard["history"][f"{HOST}:swp1"]), 2)
+
     def test_unplugged_port_survives_a_missing_inventory_and_replay(self):
         from test_optical_history_shards import LEAF1_FILE
 
@@ -87,6 +144,31 @@ class OpticalEvidenceTests(AlertSiteTestCase):
         self.assertEqual(checker.get_alert_state(HOST, "optical_health"), "UNPLUGGED")
         self.assertFalse(checker.delivered)
         self.assertEqual(self.collect(both).delivered[0][0], "RECOVERED")
+
+    def test_first_timeout_needs_same_port_evidence(self):
+        from test_optical_history_shards import LEAF1_FILE
+
+        sibling = LEAF1_FILE.replace("swp1", "swp2")
+        self.assertEqual(self.collect(sibling + "--- Interface: swp1\n"
+            "__NFA_COLLECTION_ERROR__:OPTICAL_TIMEOUT:swp1\n").delivered[0][0], "WARNING")
+        self.assertFalse(self.collect(sibling).delivered)
+        summary = json.loads((self.results / "summary/optical-summary.json").read_text())
+        self.assertEqual((summary["collection_status"], summary["unknown"]), ("partial", 1))
+        self.assertEqual(self.collect(sibling + LEAF1_FILE.partition("\n")[2]).delivered[0][0],
+                         "RECOVERED")
+
+    def test_missing_device_does_not_count_as_a_missing_module_inventory(self):
+        from test_optical_history_shards import LEAF1_FILE
+
+        sibling = LEAF1_FILE.replace("swp1", "swp2")
+        self.collect(LEAF1_FILE + sibling.partition("\n")[2])
+        (self.worker.data_dir / f"{HOST}_optical.txt").unlink()
+        self.assertFalse(self.collect(None).delivered)
+        self.assertFalse(self.collect(sibling).delivered)
+        checker = self.collect(sibling + "--- Interface: swp1\nInterface state: down\n"
+                               "No transceiver data available\n")
+        self.assertEqual(checker.get_alert_state(HOST, "optical_health"), "UNPLUGGED")
+        self.assertEqual(checker.delivered[0][0], "WARNING")
 
     def test_a_healthy_module_missing_once_is_still_expected(self):
         from test_optical_history_shards import LEAF1_FILE
@@ -214,12 +296,69 @@ class BgpEvidenceTests(AlertSiteTestCase):
         self.stats = self.history["current_bgp_stats"][HOST]
         return checker
 
+    def test_reused_timestamp_cannot_hide_a_changed_session(self):
+        from test_bgp_flap_detection import DOWN_SUMMARY, summary_json
+
+        self.capture("swp1", dropped=0)
+        stamp = self.raw.stat().st_mtime_ns
+        self.raw.write_text(
+            DOWN_SUMMARY.replace("never", "00:50:00") +
+            "Total number of neighbors 1\n===BGP_JSON_START===\n" +
+            summary_json(state="Active", dropped=20) + "\n===BGP_JSON_END===\n")
+        os.utime(self.raw, ns=(stamp, stamp))
+        checker = self.run_analysis()
+        self.assertEqual([d[0] for d in checker.delivered], ["CRITICAL"])
+        self.assertEqual(self.stats["critical_neighbors"], 1)
+        self.assertFalse(self.stats["flaps_compared"])
+        self.assertFalse(self.run_analysis().delivered)
+        self.assertTrue(self.stats["replayed"])
+        self.assertFalse(self.capture("swp1", captured=stamp / 1e9 - 0.1).delivered)
+        self.assertEqual(self.stats["collection_error"], "collection_out_of_order")
+        self.assertEqual(self.stats["last_known_stats"]["critical_neighbors"], 1)
+        self.assertEqual(self.capture("swp1", captured=stamp / 1e9 + 1).delivered[0][0],
+                         "RECOVERED")
+
     def test_a_missing_established_peer_cannot_clear_its_queue_warning(self):
         self.assertEqual(self.capture("swp1", queued=True).delivered[0][0], "WARNING")
         self.assertFalse(self.capture("swp2").delivered)
         self.assertEqual(self.stats["unresolved_neighbors"][0]["neighbor_issues"], ["high_queue"])
         self.assertFalse(self.capture("swp1", queued=True).delivered)
         self.assertEqual(self.capture("swp1").delivered[0][0], "RECOVERED")
+
+    def test_text_and_json_disagreement_after_a_healthy_poll_is_unresolved(self):
+        from test_bgp_flap_detection import DOWN_SUMMARY, ESTABLISHED_SUMMARY, summary_json
+
+        for text, state in ((ESTABLISHED_SUMMARY, "Active"), (DOWN_SUMMARY, "Established")):
+            self.capture("swp1")
+            self.raw.write_text(text + "Total number of neighbors 1\n===BGP_JSON_START===\n"
+                                + summary_json(state=state) + "\n===BGP_JSON_END===\n")
+            self.assertFalse(self.run_analysis().delivered)
+            report = json.loads((self.results / "summary/bgp-summary.json").read_text())
+            self.assertEqual(report["collection_status"], "partial")
+            self.assertEqual(report["unresolved_neighbors"], 1)
+            self.assertIsNone(report["health_percent"])
+            self.assertFalse(self.capture("swp1").delivered)
+            self.assertFalse(self.stats["unresolved_neighbors"])
+
+    def test_bgp_timeline_does_not_treat_a_conflict_as_a_recovery_and_outage(self):
+        from test_bgp_flap_detection import DOWN_SUMMARY, ESTABLISHED_SUMMARY, summary_json
+        with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1] / "html"), *sys.path]):
+            import ai_insights
+
+        def events():
+            now = time.time()
+            return ai_insights._extract_bgp(
+                self.results / "bgp_history.json", now - 1800, now, 1800)[0]
+
+        down = DOWN_SUMMARY.replace("never", "00:50:00")
+        for text in (down, ESTABLISHED_SUMMARY, down):
+            self.raw.write_text(text + "Total number of neighbors 1\n===BGP_JSON_START===\n"
+                                + summary_json(state="Active") + "\n===BGP_JSON_END===\n")
+            self.run_analysis()
+            self.assertEqual(events(), [])
+        self.assertEqual(self.capture("swp1").delivered[0][0], "RECOVERED")
+        recovery, = events()
+        self.assertIn("down 1→0", recovery["summary"])
 
     def test_bgp_health_stays_partial_when_a_failed_neighbor_is_unmeasured(self):
         self.capture("swp1", down=True)

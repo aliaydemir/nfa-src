@@ -119,6 +119,16 @@ def write_version(directory, wrapper, ts, keep):
 
 def collect_active(inventory_dir, *, warnings=None):
     """Return active designs. Only an absent pointer means no design was chosen."""
+    if not os.path.isdir(inventory_dir):
+        return []
+    # An activation can still roll the pointer back until publication
+    # completes. Never export the transient choice, even in a mixed bundle.
+    with open(os.path.join(inventory_dir, ".activation.lock"), "a") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return _collect_locked(inventory_dir, warnings)
+
+
+def _collect_locked(inventory_dir, warnings):
     designs = []
     for kind in KINDS:
         directory = os.path.join(inventory_dir, kind)
@@ -209,6 +219,23 @@ def _checked_design(wrapper, kind, validate_locations):
     stored = data
     if kind == "locations":
         data = validate_locations(data, filename)
+    elif kind == "p2p":
+        import ai_p2p
+        # The reader tolerates broken rows by dropping them. A backup must
+        # preserve the complete stored design, including unresolved rows.
+        if isinstance(data.get("connections"), list):
+            groups = [data["connections"]]
+        elif isinstance(data.get("connections_by_type"), dict):
+            groups = data["connections_by_type"].values()
+        else:
+            raise ValueError("invalid P2P connection list")
+        if any(not isinstance(group, list) or
+               any(not isinstance(row, dict) for row in group) for group in groups):
+            raise ValueError("invalid P2P connection record")
+        try:
+            ai_p2p.load_connections(data)
+        except (TypeError, AttributeError, KeyError) as exc:
+            raise ValueError("invalid P2P data") from exc
     summary = wrapper.get("summary")
     recorded = wrapper.get("sha")
     # Beside the design: what the bundle held before it was checked, and the
@@ -235,7 +262,8 @@ def _held_version(directory, design, stored, ids):
             held = _load(os.path.join(directory, name))
         except (OSError, ValueError):
             continue
-        if (isinstance(held, dict) and (name[-13:-5] in ids or str(held.get("sha")) in ids)
+        if (isinstance(held, dict) and held.get("kind") == design["kind"]
+                and (name[-13:-5] in ids or str(held.get("sha")) in ids)
                 and held.get("data") in (stored, design["data"])):
             return name
     return ""
@@ -306,6 +334,16 @@ def restore(raw, inventory_dir, validate_locations, now=None, resolve_locations=
                         version = write_version(directory, design, ts, version_limit())
                     conflicts = []
                     in_use = _version_in_use(directory)
+                    broken = False
+                    if in_use:
+                        try:
+                            active_path = os.path.join(directory, in_use)
+                            if not stat.S_ISREG(os.lstat(active_path).st_mode):
+                                raise ValueError("invalid version")
+                            _checked_design(_load(active_path), kind, validate_locations)
+                        except (FileNotFoundError, ValueError):
+                            in_use = ""
+                            broken = True
                     if not in_use:
                         if kind == "locations":
                             conflicts = _conflicts(
@@ -330,6 +368,8 @@ def restore(raw, inventory_dir, validate_locations, now=None, resolve_locations=
                                  "devices elsewhere (%s)" % (label, _listed(conflicts)))
                 elif not in_use:
                     notes.append("%s restored and in use" % label)
+                    if broken:
+                        notes[-1] += " (replaced an unusable active version)"
                 elif in_use == version:
                     notes.append("%s is already the design in use" % label)
                 else:

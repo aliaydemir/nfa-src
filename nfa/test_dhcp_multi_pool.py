@@ -437,6 +437,16 @@ class ApiFixture(unittest.TestCase):
 class LegacyConfigReadingTests(ApiFixture):
     """The shape every installation written before multi-pool support has."""
 
+    def test_rename_preserves_custom_option_72_without_restarting_dhcp(self):
+        before = self.render(self.primary()).replace(
+            'option www-server 192.168.100.200;', 'option www-server 192.168.100.77;')
+        self.conf.write_text(before)
+        result = self.save_config([self.primary(name='Renamed')])
+        self.assertFalse(result['success'])
+        self.assertIn('www-server', result['error'])
+        self.assertEqual(self.conf.read_text(), before)
+        self.assertFalse(self.calls['restarts'])
+
     def test_the_legacy_shared_network_wrapper_is_read_as_one_pool(self):
         pools, error = self.api["parse_dhcp_pools"](LEGACY_WRAPPED_CONF.replace(
             '/etc/dhcp/dhcpd.hosts', str(self.hosts)))

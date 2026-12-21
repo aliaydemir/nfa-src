@@ -470,6 +470,15 @@ class BootTest(Container):
                 for path in reports:
                     self.assertEqual(path.read_text(), 'new\n')
 
+    def test_completed_run_log_stays_with_its_job_id(self):
+        record = self.put('home/nfa/.nfa-state/run.last-job', JOB + '\n')
+        done = '__NFA_JOB__:' + JOB + '\nDone.\n__NFA_DONE__:0\n'
+        log = self.put('home/nfa/nfa/.run.log', done)
+        self.assertEqual(self.boot().returncode, 10)
+        self.assertEqual(self.tool('started').returncode, 0)
+        self.assertEqual(log.read_text(), done)
+        self.assertEqual(record.read_text().strip(), JOB)
+
     def test_fabric_scan_pending_marks_survive_update_and_rollback(self):
         previous = {'timestamp': 1700000000000, 'pendingDevices': ['tor1']}
         cache = self.put('var/www/html/fabric-scan-cache.json', json.dumps(previous))

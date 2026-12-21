@@ -358,6 +358,9 @@ class Deployment:
             mode = entry_mode(self.live(relative))
             if mode is None or stat.S_ISREG(mode):
                 return True
+        # Setup tracks the last manual run across an in-place restart.
+        if relative == 'home/nfa/nfa/.run.log' and stat.S_ISREG(entry_mode(self.live(relative)) or 0):
+            return True
         if relative in ASSET_REPORTS and stat.S_ISREG(entry_mode(self.live(relative)) or 0):
             return True
         return (relative in KEEP or relative in LEGACY_TRIGGER_MARKS

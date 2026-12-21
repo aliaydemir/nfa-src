@@ -362,21 +362,18 @@ def build_attachment(
     lacp, bypass_active, member_details = _lacp_state(
         members, links, _mapping(snapshot.get("bypass")), bond, bond_up, bond_mode
     )
-    bgp_item = _mapping(_mapping(snapshot.get("bgp_esi")).get(esi))
-    evi_rows = _mapping(snapshot.get("bgp_es_evi")).get(esi, [])
+    # The ES record and VNI memberships come from separate commands. A
+    # failed one leaves only its own data unknown, even on the same peer.
+    errors = [str(error) for error in snapshot.get("errors") or []]
+    esi_partial = any(error == "EVPN_MH_BGP_ESI" or error.startswith("BGP_ESI_JSON:")
+                      for error in errors)
+    evi_partial = "EVPN_MH_BGP_ES_EVI" in errors
+    bgp_item = {} if esi_partial else _mapping(_mapping(snapshot.get("bgp_esi")).get(esi))
+    evi_rows = [] if evi_partial else _mapping(snapshot.get("bgp_es_evi")).get(esi, [])
     vnis = sorted({
         int(row["vni"]) for row in evi_rows
         if isinstance(row, Mapping) and isinstance(row.get("vni"), int)
     })
-    # A failed BGP sub-collection leaves this host's bgp_esi/bgp_es_evi
-    # views empty; correlating peers against them would fabricate
-    # vni_mismatch/bgp_missing warnings for healthy shared ESes.
-    errors = [str(error) for error in snapshot.get("errors") or []]
-    bgp_partial = any(
-        error in ("EVPN_MH_BGP_ESI", "EVPN_MH_BGP_ES_EVI")
-        or error.startswith("BGP_ESI_JSON:")
-        for error in errors
-    )
     inconsistent = (
         int(bgp_item.get("inconsistent-vni-count") or 0) > 0
         or any("I" in str(row.get("flags", "")) for row in evi_rows)
@@ -423,7 +420,9 @@ def build_attachment(
         "num_ports": ad_info.get("num_ports", ""),
         "inconsistent": inconsistent,
         "bgp_present": bool(bgp_item),
-        "bgp_partial": bgp_partial,
+        "bgp_partial": esi_partial or evi_partial,
+        "bgp_esi_partial": esi_partial,
+        "bgp_evi_partial": evi_partial,
         "originator_ip": str(bgp_item.get("originator-ip", "")),
         "rd": str(bgp_item.get("rd", "")),
         "collection_partial": bool(snapshot.get("errors")),
@@ -434,13 +433,28 @@ def correlate_snapshots(
     snapshots: Mapping[str, Mapping[str, Any]]
 ) -> List[Dict[str, Any]]:
     grouped: Dict[str, List[Dict[str, Any]]] = {}
-    for hostname, snapshot in snapshots.items():
-        esi_map = _mapping(snapshot.get("esi"))
-        for esi_value, operational_value in esi_map.items():
+    conflicts: Dict[str, List[str]] = {}
+    for hostname, source in snapshots.items():
+        # JSON object keys retain the collector's hex casing. Normalize
+        # once per device so matching an ES never requires a linear lookup
+        # per attachment. A second spelling is not a second PE.
+        snapshot = dict(source)
+        for section in ("esi", "bgp_esi", "bgp_es_evi"):
+            canonical: Dict[str, Any] = {}
+            for key, value in _mapping(source.get(section)).items():
+                esi = str(key).lower()
+                if esi in canonical and canonical[esi] != value:
+                    conflicts.setdefault(esi, []).append(f"{hostname} {section}")
+                    # Keep a local attachment visible if a remote-only
+                    # entry for this segment came first.
+                    if section != "esi" or _mapping(canonical[esi]).get("local-interface"):
+                        continue
+                canonical[esi] = value
+            snapshot[section] = canonical
+        for esi, operational_value in snapshot["esi"].items():
             operational = _mapping(operational_value)
             if not operational.get("local-interface"):
                 continue
-            esi = str(esi_value).lower()
             grouped.setdefault(esi, []).append(
                 build_attachment(hostname, esi, operational, snapshot)
             )
@@ -462,15 +476,17 @@ def correlate_snapshots(
         # Two operational remote PEs claiming DF suffice to prove a conflict.
         # An unrelated inactive attachment cannot undo that evidence, and
         # its own stale DF flag must not contribute to the count.
+        active = [item for item in attachments if item["oper_up"]]
         df_count = sum(
-            1 for item in attachments
-            if item["oper_up"] and item["remote"] and item["df"]
-            and not item["bypass_active"]
+            1 for item in active
+            if item["remote"] and item["df"] and not item["bypass_active"]
         )
         dual_df_conflict = df_count >= 2
+        # A stale DF flag on a down bond cannot satisfy the election.
+        # Require positive non-DF evidence for each active member.
         no_df_conflict = (
-            len(attachments) >= 2 and all_oper and all_remote
-            and df_count == 0 and not bypass_active
+            len(active) >= 2 and df_count == 0 and not bypass_active
+            and all(item["remote"] and item["non_df"] for item in active)
         )
         lacp_degraded = any(
             item["lacp"] not in {"Synced", "Bypass", "Static"} for item in attachments
@@ -478,10 +494,11 @@ def correlate_snapshots(
         )
         # Only missing views are unknown. A third PE cannot invalidate a
         # disagreement already observed on two successfully collected PEs.
-        bgp_views = [item for item in attachments if not item["bgp_partial"]]
-        vni_mismatch = len({tuple(item["vnis"]) for item in bgp_views}) > 1
-        bgp_missing = any(not item["bgp_present"] for item in bgp_views)
-        suppressed_bgp_checks = len(bgp_views) != len(attachments)
+        vni_mismatch = len({tuple(item["vnis"]) for item in attachments
+                            if not item["bgp_evi_partial"]}) > 1
+        bgp_missing = any(not item["bgp_present"] for item in attachments
+                          if not item["bgp_esi_partial"])
+        suppressed_bgp_checks = any(item["bgp_partial"] for item in attachments)
 
         if inconsistent or dual_df_conflict or no_df_conflict:
             status = "critical"
@@ -489,7 +506,8 @@ def correlate_snapshots(
             status = "bypass"
         elif not all_oper:
             status = "inactive"
-        elif orphan or not all_remote or lacp_degraded or vni_mismatch or bgp_missing:
+        elif (orphan or not all_remote or lacp_degraded or vni_mismatch or bgp_missing
+              or esi in conflicts):
             status = "warning"
         elif suppressed_bgp_checks:
             # Informational, not a warning: the coverage banner already
@@ -499,6 +517,8 @@ def correlate_snapshots(
             status = "healthy"
 
         reasons: List[str] = []
+        if esi in conflicts:
+            reasons.append("conflicting ESI records on " + ", ".join(sorted(set(conflicts[esi]))))
         if inconsistent:
             reasons.append("BGP reports inconsistent VNI state")
         if dual_df_conflict:
@@ -524,7 +544,7 @@ def correlate_snapshots(
             reasons.append("BGP ES record missing")
         if suppressed_bgp_checks:
             reasons.append(
-                "partial BGP collection on a peer; VNI/BGP checks skipped for that peer"
+                "partial BGP collection on a peer (only unavailable views skipped)"
             )
         if not reasons:
             reasons.append("operational and synchronized")

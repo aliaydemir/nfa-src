@@ -1799,28 +1799,15 @@ def action_list_bindings():
     try:
         devices_file = os.path.join(NFA_DIR, 'devices.yaml')
         if os.path.exists(devices_file):
-            import yaml
-            with open(devices_file, 'r') as f:
-                ddata = yaml.safe_load(f) or {}
-            for ip, info in ddata.get('devices', ddata).items():
-                if ip in ('defaults', 'endpoint_hosts'):
-                    continue
-                if isinstance(info, str):
-                    import re as _re
-                    m = _re.match(r'^(.+?)\s+@([A-Za-z0-9_.-]+)$', info.strip())
-                    monitored.append({'ip': str(ip), 'hostname': m.group(1).strip() if m else info.strip()})
-                    if m:
-                        roles[m.group(1).strip()] = m.group(2).lower()
-                elif isinstance(info, dict):
-                    h = info.get('hostname', '')
-                    if h:
-                        monitored.append({'ip': str(ip), 'hostname': h})
-                    r = info.get('role', '')
-                    if h and r:
-                        roles[h] = r.lower()
-    except Exception:
-        pass
-    
+            from parse_devices import load_provision_devices
+            _, rows = load_provision_devices(devices_file)
+            for ip, _, hostname, role in rows:
+                monitored.append({'ip': ip, 'hostname': hostname})
+                if role:
+                    roles[hostname] = role
+    except (OSError, ValueError) as exc:
+        error_json(f'Could not load monitored devices: {exc}')
+
     # Load discovery cache for serial numbers
     disc_cache = {}
     try:
@@ -1904,8 +1891,7 @@ def render_inventory_devices_yaml(bindings, *, plan_missing_mac=True, previous=(
         existing_endpoints = existing.get('endpoint_hosts', [])
         if isinstance(existing_endpoints, list):
             endpoint_hosts = existing_endpoints
-        # Rebuild and Discover export project the same inventory. Keep
-        # device-specific SSH settings by name, never by a recycled address.
+        # Keep device-specific SSH settings by name, never by a recycled address.
         for key, row in (existing.get('devices', existing) or {}).items():
             if key in ('defaults', 'endpoint_hosts') or not isinstance(row, dict):
                 continue
@@ -2048,6 +2034,9 @@ def _action_save_bindings_locked():
             dhcp_changed = change_dhcp
         do_restart = do_restart and change_dhcp
         written = len(bindings) - skipped
+        # Static management addresses are monitored without a reservation.
+        planned = sum(row['inv_status'] == 'planned' for row in bindings)
+        active = len(bindings) - planned
         inv_data = {'bindings': bindings, 'timestamp': time.time()}
         inv_content = json.dumps(inv_data, indent=2) + '\n'
         # Round-trip before entering the transaction.
@@ -2192,15 +2181,15 @@ def _action_save_bindings_locked():
 
     result_json({
         "success": True,
-        "message": (f"{len(bindings)} inventory entries saved. {written} DHCP reservations. {devices_msg}"
-                    if has_ipv6 else f"{written} active bindings saved ({skipped} planned). {devices_msg}"),
+        "message": (f"Inventory saved ({active} active, {planned} planned). "
+                    f"{written} DHCP reservation{'s' if written != 1 else ''}. {devices_msg}").strip(),
         "dhcp_restart": restart_ok,
         "dhcp_changed": dhcp_changed,
         "dhcp_message": restart_msg,
         "written": written,
         "skipped": skipped,
-        "active": rebuilt_active,
-        "planned": rebuilt_planned,
+        "active": rebuilt_active if rebuild_devices else active,
+        "planned": rebuilt_planned if rebuild_devices else planned,
         "revision": new_revision,
         "rollback_performed": rollback_performed,
     })
@@ -2860,57 +2849,19 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
     devices_ssh_by_host = {}
     default_ssh_user = 'cumulus'
     ssh_user_re = re.compile(r'^[A-Za-z_][A-Za-z0-9_.-]{0,31}$')
-    try:
-        devices_path = os.path.join(NFA_DIR, 'devices.yaml')
-        if os.path.exists(devices_path):
-            import yaml
-            with open(devices_path, 'r') as f:
-                data = yaml.safe_load(f) or {}
-            if isinstance(data, dict):
-                defaults_cfg = data.get('defaults')
-                if isinstance(defaults_cfg, dict):
-                    cand_default = str(defaults_cfg.get('username', '') or '').strip()
-                    if ssh_user_re.fullmatch(cand_default):
-                        default_ssh_user = cand_default
-            devices_section = data.get('devices', data) if isinstance(data, dict) else {}
-            if isinstance(devices_section, dict):
-                for host_ip, info in devices_section.items():
-                    if host_ip in ('defaults', 'endpoint_hosts'):
-                        continue
-                    if isinstance(info, dict):
-                        hostname = info.get('hostname', str(host_ip))
-                        cand_user = str(info.get('username', '') or '').strip()
-                        dev_user = cand_user if ssh_user_re.fullmatch(cand_user) else default_ssh_user
-                        try:
-                            norm_ip = normalize_address(str(info.get('ip') or host_ip))
-                            devices_yaml[norm_ip] = hostname
-                            devices_ssh_by_ip[norm_ip] = dev_user
-                        except ValueError:
-                            pass
-                        if hostname:
-                            devices_ssh_by_host[str(hostname).strip().lower()] = dev_user
-                        role = info.get('role', '')
-                        if role:
-                            devices_roles[hostname] = role.lower()
-                    elif isinstance(info, str):
-                        raw = info.strip()
-                        # Role characters as in parse_devices.py ('-', '.' valid)
-                        m = re.match(r'^(.+?)\s+@([A-Za-z0-9_.-]+)$', raw)
-                        if m:
-                            hostname = m.group(1).strip()
-                            devices_roles[hostname] = m.group(2).lower()
-                        else:
-                            hostname = raw
-                        try:
-                            norm_ip = normalize_address(str(host_ip))
-                            devices_yaml[norm_ip] = hostname
-                            devices_ssh_by_ip[norm_ip] = default_ssh_user
-                        except ValueError:
-                            pass
-                        if hostname:
-                            devices_ssh_by_host[str(hostname).strip().lower()] = default_ssh_user
-    except Exception:
-        pass
+    devices_path = os.path.join(NFA_DIR, 'devices.yaml')
+    if os.path.exists(devices_path):
+        from parse_devices import load_provision_devices
+        default, rows = load_provision_devices(devices_path)
+        if ssh_user_re.fullmatch(default):
+            default_ssh_user = default
+        for ip, user, hostname, role in rows:
+            dev_user = user if ssh_user_re.fullmatch(user) else default_ssh_user
+            devices_yaml[ip] = hostname
+            devices_ssh_by_ip[ip] = dev_user
+            devices_ssh_by_host[hostname.lower()] = dev_user
+            if role:
+                devices_roles[hostname] = role
 
     def resolve_scan_ssh_user(ip='', hostname='', explicit=''):
         exp = str(explicit or '').strip()
@@ -5661,6 +5612,21 @@ def _action_save_dhcp_config_locked():
             live_pools, live_pools_error = read_live_dhcp_pools()
             if live_pools_error:
                 raise ValueError(live_pools_error)
+            # The editor derives option 72 from the URL. It has no control
+            # for a separate ONIE server, so never silently overwrite one.
+            by_network = {pool['network']: pool for pool in pools}
+            for live in live_pools:
+                address = live.get('server_ip')
+                if not address:
+                    continue
+                host = urlparse(live['provision_url']).hostname
+                candidate = by_network.get(live['network'])
+                if (not host or (re.fullmatch(r'[\d.]+', host) and host != address)
+                        or (candidate and candidate['provision_url'] == live['provision_url']
+                            and str(candidate['server_ip']) != address)):
+                    raise ValueError(
+                        f'Custom www-server (option 72) {address} on {live["network"]}. '
+                        'Edit dhcpd.conf by hand to preserve the ONIE server.')
 
             # Regenerate the reservations here too, so a file still carrying the
             # legacy `group { }` header converges on the flat shape whichever save
@@ -5917,61 +5883,18 @@ def selection_identities():
 
 def action_list_devices():
     """List devices from devices.yaml for base config deploy target selection."""
-    from addressing import normalize_address
+    from parse_devices import load_provision_devices
     devices_file = os.path.join(NFA_DIR, 'devices.yaml')
-    
     if not os.path.exists(devices_file):
         error_json(f"devices.yaml not found at {devices_file}")
-    
     try:
-        import yaml
-        with open(devices_file, 'r') as f:
-            data = yaml.safe_load(f) or {}
-    except Exception as e:
-        error_json(str(e))
-
-    defaults = data.get('defaults', {})
-    default_username = defaults.get('username', 'cumulus')
-
-    # Legacy flat files keep the map at top level; a rebuilt all-planned
-    # file carries devices: null. Normalize both to a dict.
-    raw_section = data.get('devices', data)
-    devices_section = raw_section if isinstance(raw_section, dict) else {}
-    devices = []
-    
+        _, rows = load_provision_devices(devices_file)
+    except (OSError, ValueError) as exc:
+        error_json(str(exc))
     identities = selection_identities()
-    groups = {}  # role -> [devices]
-    
-    for ip, info in devices_section.items():
-        if ip in ('defaults', 'endpoint_hosts'):
-            continue
-        
-        role = 'ungrouped'
-        if isinstance(info, dict):
-            hostname = info.get('hostname', str(ip))
-            username = info.get('username', default_username)
-            raw_role = info.get('role')
-            if raw_role is not None and raw_role is not False:
-                role = str(raw_role).strip().lower() or 'ungrouped'
-        elif isinstance(info, str):
-            # Format: "hostname @role" or just "hostname"
-            raw = info.strip()
-            if '@' in raw:
-                parts = raw.split('@')
-                hostname = parts[0].strip()
-                # Roles are case-insensitive: parse_devices.py lower-cases them.
-                role = parts[1].strip().lower()
-            else:
-                hostname = raw
-            username = default_username
-        else:
-            hostname = str(info) if info else str(ip)
-            username = default_username
-        
-        try:
-            ip = normalize_address(str(ip), allow_hostname=True)
-        except ValueError as exc:
-            error_json(f'Invalid devices.yaml management address: {exc}')
+    groups = {}
+    for ip, username, hostname, role in rows:
+        role = role or 'ungrouped'
         dev = {'ip': ip, 'hostname': hostname, 'username': username, 'role': role}
         dev.update(identities.get((ip, str(hostname).removesuffix('.').lower()),
                                   {'expected_mac': '', 'expected_serial': ''}))
@@ -6849,41 +6772,17 @@ def get_device_version(device):
         return result
 
 def action_upgrade_candidates():
-    from addressing import normalize_address
-    devices = []
-    identities = selection_identities()
-    # Reuse devices.yaml parsing logic from list-devices without emitting JSON.
+    from parse_devices import load_provision_devices
     devices_file = os.path.join(NFA_DIR, 'devices.yaml')
     if not os.path.exists(devices_file):
         error_json(f"devices.yaml not found at {devices_file}")
     try:
-        import yaml
-        with open(devices_file, 'r') as f:
-            raw = yaml.safe_load(f) or {}
-        defaults = raw.get('defaults', {})
-        default_username = defaults.get('username', 'cumulus')
-        section = raw.get('devices', raw) or {}
-        for ip, info in section.items():
-            if ip in ('defaults', 'endpoint_hosts'):
-                continue
-            role = 'ungrouped'
-            if isinstance(info, dict):
-                hostname = info.get('hostname', str(ip))
-                username = info.get('username', default_username)
-                role = info.get('role', 'ungrouped')
-            elif isinstance(info, str):
-                parts = info.strip().split('@')
-                hostname = parts[0].strip()
-                # Roles are case-insensitive: parse_devices.py lower-cases them.
-                role = parts[1].strip().lower() if len(parts) > 1 else 'ungrouped'
-                username = default_username
-            else:
-                hostname = str(info) if info else str(ip)
-                username = default_username
-            ip = normalize_address(str(ip), allow_hostname=True)
-            devices.append({'ip': ip, 'hostname': hostname, 'username': username, 'role': role})
-    except Exception as e:
-        error_json(str(e))
+        _, rows = load_provision_devices(devices_file)
+    except (OSError, ValueError) as exc:
+        error_json(str(exc))
+    identities = selection_identities()
+    devices = [{'ip': ip, 'hostname': hostname, 'username': username, 'role': role or 'ungrouped'}
+               for ip, username, hostname, role in rows]
 
     candidates = []
     with ThreadPoolExecutor(max_workers=20) as executor:
@@ -9981,11 +9880,27 @@ def action_save_serial_mapping():
             # The switch downloads an exact URL. Use the existing spelling
             # only when it uniquely identifies a file, regardless of case.
             index = generated_config_index()
-            inventory_names = generated_inventory_names()
+            inventory = _load_canonical_inventory_bindings_unlocked(include_monitored=True)
+            inventory_names = {r['hostname'].rstrip('.').lower(): r['hostname'] for r in inventory}
+            # A mapping can precede Inventory. When both endpoints are known,
+            # neither one may silently select another switch's startup file.
+            known = [r for r in inventory if r['serial'] and not r.get('commented')]
+            by_serial = {r['serial'].casefold(): r for r in known}
+            by_host = {r['hostname'].rstrip('.').lower(): r for r in known}
             lines = ["# Serial → Hostname mapping for ZTP config resolution",
                      "# Format: SERIAL_NUMBER  HOSTNAME", ""]
             for row in mappings:
                 key = row['hostname'].rstrip('.').lower()
+                serial = row['serial'].casefold()
+                expected = by_serial.get(serial) or by_host.get(key)
+                if expected and (expected['serial'].casefold() != serial
+                                 or expected['hostname'].rstrip('.').lower() != key):
+                    result_json({
+                        'success': False, 'error_code': 'identity_conflict',
+                        'error': (f"{row['serial']} → {row['hostname']} conflicts with Inventory "
+                                  f"({expected['serial']} → {expected['hostname']}). "
+                                  "Correct the mapping or update Inventory first."),
+                    })
                 matches = index.get(key, set())
                 if len(matches) > 1:
                     result_json({'success': False, 'error_code': 'config_conflict',
@@ -10864,6 +10779,8 @@ def _action_deploy_status(expected_kind):
         job_id = data.get('job_id', '')
         with deploy_job_lock(job_id):
             job = load_deploy_job(job_id)
+    except FileNotFoundError as exc:
+        result_json({'success': False, 'error_code': 'job_not_found', 'error': str(exc)})
     except Exception as exc:
         error_json(str(exc))
     if job.get('kind') != expected_kind:
@@ -10873,7 +10790,7 @@ def _action_deploy_status(expected_kind):
                         int(job.get('worker_started_at', 0) or 0))
         if time.time() - heartbeat > 180:
             try:
-                recover_deploy_worker(job_id)
+                recover_deploy_worker(job_id, allow_restart=data.get('observe_only') is not True)
                 with deploy_job_lock(job_id):
                     job = load_deploy_job(job_id)
             except Exception as exc:
@@ -10883,16 +10800,16 @@ def _action_deploy_status(expected_kind):
 
 def _action_deploy_active(expected_kind):
     # Page load may retire abandoned approvals, but never start work.
-    active, expired = None, []
+    active, expired = [], []
     for job in list_deploy_jobs(kind=expected_kind, unfinished_only=True):
         if time.time() - job.get('worker_heartbeat', 0) >= 3600:
             closed = recover_deploy_worker(job['id'], allow_restart=False)
             if closed:
                 expired.append({'id': job['id'], 'total': job.get('total', 0)})
                 continue
-        if active is None:
-            active = public_deploy_job(job)
-    result_json({'success': True, 'job': active, 'expired': expired})
+        active.append(public_deploy_job(job))
+    result_json({'success': True, 'job': active[0] if active else None,
+                 'jobs': active, 'expired': expired})
 
 
 def action_base_deploy_start():

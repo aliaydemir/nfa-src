@@ -421,3 +421,13 @@ test('of a module\'s rows the first one with a firmware version speaks for it', 
     // model, two modules to one: the rows on 4.0.2 are the odd ones.
     assert.deepEqual(mixedPorts(view.rows()), ['swp3s3', 'swp6']);
 });
+
+test('device totals include a module with no part number, without inventing a model', async () => {
+    const view = await page({modules: [{device:'leaf-a',port:'swp1',vendor:'ACME',part_number:'',
+        serial:'SN-1',fw_version:'1.0',fw_status:'ok'}]});
+    assert.equal(view.rows().length, 1);
+    assert.equal(view.text('total-modules'), '1');
+    assert.equal(view.text('total-ports'), '1');
+    assert.equal(view.text('devices-count'), '1');
+    assert.equal(view.text('unique-models'), '0');
+});

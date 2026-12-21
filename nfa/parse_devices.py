@@ -244,6 +244,23 @@ def get_all_devices(config):
     
     return result
 
+def load_provision_devices(path):
+    """Apply collector normalization to Provision's nested and legacy flat maps."""
+    try:
+        config = load_devices_yaml(path)
+        if 'devices' not in config:
+            config['devices'] = {
+                key: value for key, value in config.items()
+                if key not in ('defaults', 'endpoint_hosts', 'inactive_ssh_users')
+            }
+        rows = get_all_devices(config)
+    except SystemExit as exc:
+        # The parser also runs as a CLI. Its errors must abort the CGI action
+        # cleanly rather than leaving a partially populated target list.
+        raise ValueError('Invalid devices.yaml. Check inventory and collector logs.') from exc
+    return str(config.get('defaults', {}).get('username', 'cumulus')).strip(), rows
+
+
 def inventory_ssh_users(config, bindings, previous=(), *, plan_missing_mac=True, moves=None):
     """Keep disabled accounts outside the collector's active devices map.
 

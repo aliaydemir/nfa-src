@@ -66,6 +66,16 @@ test('pfcTrail projects slim shard records into panel fields', () => {
   assert.equal(sample.dur, 594.2);
 });
 
+test('pfcTrail distinguishes a lower bound from an exact discard count', () => {
+  const { trail } = createTrailHarness();
+  const [partial, complete] = trail([
+    { loss_delta: null, loss_minimum: 200 },
+    { loss_delta: 210, loss_minimum: 200 },
+  ]);
+  assert.equal(partial.loss, '≥200');
+  assert.equal(complete.loss, 210);
+});
+
 test('pfcTrail keeps the legacy timestamp_iso fallback for pre-slim records', () => {
   const { trail } = createTrailHarness();
   const [sample] = trail([{

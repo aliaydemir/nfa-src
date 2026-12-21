@@ -44,6 +44,7 @@ function scanPage() {
         fragment('        function rebuildModifiedDevices()', '        // Cache configuration') +
         fragment('        // Show the "git status unavailable" banner', '        async function loadDevices()') +
         fragment('        function updateSummaryCards()', '        // Device search/filter functionality') + `
+        checkedDevices = new Set(Object.values(devices).flat().map(d => d.hostname));
         globalThis.marks = () => JSON.stringify([...modifiedDevices].sort());
         globalThis.setScanMarks = hosts => { scanModifiedDevices = new Set(hosts); rebuildModifiedDevices(); };`, context);
     return { context, elements, replies, calls, marks: () => JSON.parse(context.marks()) };
@@ -173,7 +174,7 @@ test('a long list of unmatched names is cut after ten', () => {
 test('the page carries the two notes under the captions of the cards', () => {
     assert.ok(source.includes(NO_REPO_NOTE));
     assert.ok(source.includes(UNLISTED_NOTE));
-    const captions = source.indexOf('<div class="summary-note">Synchronized = all devices without a pending mark');
+    const captions = source.indexOf('<div class="summary-note">Synchronized counts devices checked');
     assert.ok(captions >= 0 && captions < source.indexOf(UNLISTED_NOTE) && source.indexOf(UNLISTED_NOTE) < source.indexOf(NO_REPO_NOTE));
     assert.ok(source.indexOf(NO_REPO_NOTE) < source.indexOf('<!-- Group Vars Warning Banner -->'));
 });
@@ -198,7 +199,7 @@ function listPage(listDevicesReply, scanMarks, gitReply) {
     });
     vm.runInContext(`let devices = {}, totalDeviceCount = 0, deviceListError = '';
         let scanModifiedDevices = new Set(${JSON.stringify(scanMarks)}), gitModifiedDevices = new Set(), modifiedDevices = new Set();
-        async function applyScanCache() { rebuildModifiedDevices(); return scanModifiedDevices.size > 0; }` +
+        async function applyScanCache() { checkedDevices = new Set(Object.values(devices).flat().map(d => d.hostname)); rebuildModifiedDevices(); return scanModifiedDevices.size > 0; }` +
         fragment('        function rebuildModifiedDevices()', '        // Cache configuration') +
         fragment('        async function loadDevices()', '        // Cache management functions') +
         fragment('        function updateSummaryCards()', '        // Device search/filter functionality') +

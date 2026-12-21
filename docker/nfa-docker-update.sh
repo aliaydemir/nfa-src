@@ -329,7 +329,7 @@ for marker in Path('/home/nfa/.nfa-state').glob('*.active'):
 for line in subprocess.check_output(['ps', '-eo', 'pid=,args='], text=True).splitlines():
     pid, _, cmd = line.strip().partition(' ')
     if pid != str(os.getpid()) and not re.search(r'sh -c .*sleep 30 .*fabric-scan', cmd):
-        check(not re.search(r'(?:^|[ /])(?:monitor\.sh|check-lldp\.sh|get-configs\.sh|get-conf|ansible-playbook|collect-transceiver-fw\.sh|nfa-provision-runner|provision-worker|upgrade-worker|--(?:upgrade|discovery|deploy)-worker|assets\.sh|fabric-scan\.sh|inventory-api\.sh|setup-api\.sh|nfa-provision-scheduler)(?: |$)', cmd),
+        check(not re.search(r'(?:^|[ /])(?:monitor\.sh|check_alerts\.py|/usr/local/bin/nfa|check-lldp\.sh|get-configs\.sh|get-conf|ansible-playbook|collect-transceiver-fw\.sh|nfa-provision-runner|provision-worker|upgrade-worker|--(?:upgrade|discovery|deploy)-worker|assets\.sh|fabric-scan\.sh|inventory-api\.sh|setup-api\.sh|nfa-provision-scheduler)(?: |$)', cmd),
               'NFA work is active. Wait for jobs to finish and retry')
 for ext in ('bin', 'img', 'iso'):
     for path in glob.glob('/var/www/html/*.' + ext):

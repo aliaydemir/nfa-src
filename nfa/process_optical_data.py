@@ -6,6 +6,7 @@ Copyright (c) 2024 LLDPq Project
 Licensed under MIT License - see LICENSE file for details
 """
 
+import hashlib
 import json
 import os
 import re
@@ -125,14 +126,17 @@ def _is_subinterface(interface):
     return '.' in interface
 
 
-def read_optical_diagnostics_file(filepath):
+def read_optical_diagnostics_file(filepath, *, with_source=False):
     """Read one optical file once and return ports plus collection failures."""
     # A read failure cannot retire ports. Let persistent errors abort publication.
-    content = read_input(filepath)
-    return (
+    content, info = read_input(filepath, with_stat=True)
+    readings = (
         _parse_optical_diagnostics_content(content),
         parse_optical_collection_errors(content),
     )
+    if with_source:
+        return (*readings, info, hashlib.sha256(content.encode()).hexdigest())
+    return readings
 
 
 def parse_optical_diagnostics_file(filepath):
@@ -248,7 +252,8 @@ def _classify_optical_file(filepath, hostname):
     device's prior readings), writes the shard back, and returns the ops the
     parent still needs for its fabric-wide current snapshot.
     """
-    port_data, file_failures = read_optical_diagnostics_file(filepath)
+    port_data, file_failures, source, fingerprint = read_optical_diagnostics_file(
+        filepath, with_source=True)
     failed_interfaces = {
         interface for _reason, interface in file_failures if interface
     }
@@ -272,10 +277,10 @@ def _classify_optical_file(filepath, hostname):
             not any(not _is_subinterface(p) and p.startswith("swp") for p in port_data)
             and any(p.startswith(f"{hostname}:swp") for p in analyzer.optical_history)):
         file_failures.append(("OPTICAL_LINK_INVENTORY", None))
-    try:
-        source_mtime = os.path.getmtime(filepath)
-    except OSError:
-        source_mtime = None
+    # A new capture can preserve the previous timestamp. A retry must
+    # match both the timestamp and the content before skipping its write.
+    source_id = f"{source.st_mtime_ns}:{fingerprint}"
+    already_merged = (shard or {}).get("source_id") == source_id
     ops = []
 
     def state_op(port_name, health, snippet, note=None):
@@ -474,9 +479,13 @@ def _classify_optical_file(filepath, hostname):
                 conditions.discard(port)
         if snapshot is stale_current:
             prior_faults.update(conditions)
-    conditions.intersection_update(analyzer.optical_history)
+    # A first-poll timeout has no DOM history. Retain its identity until
+    # the port is measured or two complete inventories confirm removal.
     pending_ports = conditions | analyzer.pending_metrics.keys()
-    if (not file_failures and analyzer.optical_history
+    last_healthy = set((shard or {}).get("last_healthy_ports") or ())
+    last_healthy.update(port for port, row in stale_current.items()
+                        if isinstance(row, dict) and row.get("health_status") in ("excellent", "good"))
+    if (not file_failures and (analyzer.optical_history or pending_ports)
             and (not pending_ports or has_evidence)):
         live = {f"{hostname}:{iface}" for iface in port_data
                 if not _is_subinterface(iface)}
@@ -487,44 +496,38 @@ def _classify_optical_file(filepath, hostname):
         # Hold a missing faulty port through one independent complete poll.
         # A retry of the same raw file cannot confirm a retirement.
         missing_faults = pending_ports - live
-        if (shard and source_mtime is not None and shard.get("source_mtime") is not None
-                and source_mtime != shard["source_mtime"]):
+        if shard and not already_merged and shard.get("source_mtime") != source.st_mtime:
             previous = shard.get("missing_faults", [])
             confirmed_removal = not missing_faults.isdisjoint(previous)
             missing_faults.difference_update(previous)
         live.update(missing_faults)
+        conditions.intersection_update(live)
         # A previously healthy module may be missing for a single scan
         # before it reappears as an empty cage. Preserve its identity too.
-        live.update(port for port, row in stale_current.items()
-                    if isinstance(row, dict) and row.get("health_status") in ("excellent", "good")
-                    and port not in copper_ports)
+        live.update(last_healthy - copper_ports)
+        last_healthy.clear()
         analyzer.optical_history = {
             port: entries
             for port, entries in analyzer.optical_history.items()
             if port in live
         }
+    pending_ports = conditions | (analyzer.pending_metrics.keys() & analyzer.optical_history.keys())
 
     # Persist this device's shard from the worker.  A device that never had
     # optical state (all-DAC racks) gets no file, so the shard directory
     # stays proportional to optical devices, not fleet size.  A shard whose
-    # recorded source_mtime matches this file was already fully merged (a
+    # recorded source_id matches this file was already fully merged (a
     # broken-pool retry or a re-analysis without new collection); rewriting
     # it would append this file's samples to the history a second time.
     shard_error = None
-    already_merged = (
-        shard is not None
-        and source_mtime is not None
-        and shard.get("source_mtime") == source_mtime
-    )
     if not already_merged and (
             analyzer.optical_history or analyzer.current_optical_stats
             or shard is not None):
         # Keep the most recent confirmed change of inventory even if the
         # alert checker misses every empty poll before new optics arrive.
         retired_at = (shard or {}).get("optics_retired_at")
-        empty = not analyzer.optical_history and not analyzer.current_optical_stats
-        continuing = prior_faults & pending_ports
-        if confirmed_removal and continuing.isdisjoint(analyzer.optical_history):
+        empty = not (analyzer.optical_history or analyzer.current_optical_stats or pending_ports)
+        if confirmed_removal and prior_faults.isdisjoint(pending_ports):
             # A healthy sibling cannot stand in for the removed module, even
             # if the checker never saw the first incomplete inventory.
             retired_at = time.time()
@@ -532,8 +535,8 @@ def _classify_optical_file(filepath, hostname):
                 not retired_at or (shard or {}).get("history")):
             retired_at = time.time()
         shard_error = analyzer.write_history_shard(
-            hostname, source_mtime=source_mtime, missing_faults=missing_faults,
-            pending_conditions=conditions.intersection(analyzer.optical_history),
+            hostname, source_mtime=source.st_mtime, source_id=source_id, missing_faults=missing_faults,
+            pending_conditions=conditions, last_healthy_ports=last_healthy,
             optics_retired=bool(empty and retired_at), optics_retired_at=retired_at,
         )
 
@@ -542,8 +545,7 @@ def _classify_optical_file(filepath, hostname):
     # checker needs the distinction between an absent and an unreadable port.
     # An empty block or a failed poll also leaves a fault unverified, but
     # cannot count towards the two complete polls required for retirement.
-    unverified = ((pending_ports & analyzer.optical_history.keys())
-                  - analyzer.current_optical_stats.keys())
+    unverified = pending_ports - analyzer.current_optical_stats.keys()
     for port_name in sorted(unverified):
         file_failures.append(("OPTICAL_PENDING_PORT", port_name.partition(":")[2]))
 

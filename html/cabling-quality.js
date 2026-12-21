@@ -13,7 +13,7 @@
     });
     function portKey(device, port) {
         if (typeof device !== 'string' || typeof port !== 'string') return null;
-        device = device.trim().toLowerCase();
+        device = device.trim().toLowerCase().replace(/\.$/, '');
         port = port.trim();
         if (!device || !port || device.includes('\0') || port.includes('\0')) return null;
         return device + '\0' + port;

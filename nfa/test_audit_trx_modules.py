@@ -104,6 +104,16 @@ class InventoryCase(unittest.TestCase):
 
 
 class ModuleCountTests(InventoryCase):
+    def test_module_with_no_part_number_still_counts_its_device(self):
+        self.host("leaf-a", block("swp1", "SN-1", ""), firmware(swp1="1.0"))
+        rows, summary = self.run_inventory()
+        self.assertEqual(rows[0]["vendor"], "ACME")
+        self.assertEqual(summary["total_modules"], 1)
+        self.assertEqual(summary["total_ports"], 1)
+        self.assertEqual(summary["devices_with_modules"], 1)
+        self.assertEqual(summary["unique_models"], 0)
+        self.assertEqual(summary["fw_versions"], {})
+
     def test_unreadable_missing_and_successfully_empty_are_distinct(self):
         self.host("empty", "")
         (self.root / "optical-data/bad_optical.txt").write_bytes(b"\xff")

@@ -296,6 +296,27 @@ class DeploymentTests(unittest.TestCase):
             self.assertEqual(by_name['leaf-v6'], '2001:db8::10')
             self.assertEqual(by_name['leaf-dns'], 'switch.example.test')
 
+    def test_numeric_yaml_fields_are_normalized_for_every_target_list(self):
+        (self.collector / 'devices.yaml').write_text(
+            'devices:\n  192.0.2.9: {hostname: 123, role: 42}\n'
+            '  192.0.2.10: {hostname: leaf-01, username: ops, role: leaf}\n')
+        for action in ('action_list_bindings', 'action_list_devices', 'action_upgrade_candidates'):
+            result = self.action(action, {})
+            self.assertTrue(result['success'], result)
+            rows = result['monitored'] if action == 'action_list_bindings' else result['devices']
+            self.assertEqual([row['hostname'] for row in rows], ['123', 'leaf-01'])
+            if action != 'action_list_bindings':
+                self.assertEqual(rows[0]['role'], '42')
+                self.assertEqual(rows[1]['username'], 'ops')
+
+    def test_invalid_monitored_yaml_does_not_return_a_partial_list(self):
+        (self.collector / 'devices.yaml').write_text(
+            'devices:\n  192.0.2.9: leaf-00\n  192.0.2.10: {role: leaf}\n')
+        result = self.action('action_list_bindings', {})
+        self.assertFalse(result['success'])
+        self.assertIn('devices.yaml', result['error'])
+        self.assertNotIn('monitored', result)
+
     def test_empty_inventory_upgrade_candidates_remains_valid(self):
         (self.collector / 'devices.yaml').write_text('devices:\n')
         result = self.action('action_upgrade_candidates', {})
@@ -379,7 +400,7 @@ class DeploymentTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.api['require_selected_identity'](item)
 
-    def test_serial_mapping_rejects_stale_auto_fill_only(self):
+    def test_serial_mapping_rejects_stale_auto_fill_and_live_conflicts(self):
         current = self.action('action_get_serial_mapping', {})
         body = dict(revision=current['revision'], inventory_revision=self.api['inventory_revision'](),
                     mappings=[dict(serial='SN11', hostname='leaf-v4')])
@@ -387,7 +408,24 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(self.action('action_save_serial_mapping', body)['error_code'], 'revision_conflict')
         self.assertEqual(self.action('action_get_serial_mapping', {})['mappings'], [])
         del body['inventory_revision']
+        self.assertEqual(self.action('action_save_serial_mapping', body)['error_code'], 'identity_conflict')
+        body['mappings'][0]['serial'] = 'SN99'
         self.assertTrue(self.action('action_save_serial_mapping', body)['success'])
+
+    def test_serial_mapping_rejects_swapped_assignments_even_with_both_configs(self):
+        devices = [dict(row, serial=f'LAB1000{i}') for i, row in enumerate(self.devices[:2], 1)]
+        self.inventory.write_text(json.dumps({'bindings': devices}))
+        current = self.action('action_get_serial_mapping', {})
+        rows = [dict(serial=d['serial'], hostname=d['hostname']) for d in devices]
+        body = dict(revision=current['revision'], inventory_revision=self.api['inventory_revision']())
+        for mappings in ([dict(row, hostname=rows[1-i]['hostname']) for i, row in enumerate(rows)],
+                         [dict(serial='lab10001', hostname='new-switch')]):
+            result = self.action('action_save_serial_mapping', dict(body, mappings=mappings))
+            self.assertEqual(result['error_code'], 'identity_conflict')
+            self.assertIn('leaf-v6', result['error'])
+            self.assertEqual(self.action('action_get_serial_mapping', {})['revision'], current['revision'])
+        rows.append(dict(serial='LAB10003', hostname='not-yet-in-inventory'))
+        self.assertEqual(self.action('action_save_serial_mapping', dict(body, mappings=rows))['mappings'], rows)
 
     def test_serial_mapping_requires_current_read_and_atomic_publication(self):
         def read():
@@ -643,6 +681,24 @@ function find_config_url(){""" + lookup + '\n}\nfind_config_url leaf-v4 startup.
         self.assertTrue(run().stdout.strip().endswith('leaf-v4.yml'))
         other.unlink()
         self.assertEqual(run().returncode, 1)
+
+    def test_active_deployments_reconnect_without_relaunching_workers(self):
+        launcher = self.api['launch_deploy_worker'] = mock.Mock(return_value=1)
+        ids = []
+        for device in self.devices[:2]:
+            job = self.action('action_config_deploy_start', device)['job']
+            ids.append(job['id'])
+            job = self.api['load_deploy_job'](job['id'])
+            job['worker_started_at'] = job['worker_heartbeat'] = int(time.time()) - 240
+            self.api['save_deploy_job'](job)
+        launcher.reset_mock()
+        active = self.action('action_config_deploy_active', {})
+        self.assertEqual({job['id'] for job in active['jobs']}, set(ids))
+        for job in active['jobs']:
+            self.assertNotIn('config_snapshots_b64', job)
+            result = self.action('action_config_deploy_status', {'job_id': job['id'], 'observe_only': True})
+            self.assertFalse(result['job']['complete'])
+        launcher.assert_not_called()
 
     def test_corrupt_snapshot_and_unlaunchable_worker_reach_terminal_state(self):
         for malformed in (False, True):

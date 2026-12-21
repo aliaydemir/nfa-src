@@ -724,7 +724,7 @@
         </div>
     </div>
     <div class="summary-note">Pending = devices that differed in the last Fabric Scan, plus devices with uncommitted host_vars. Changes that were committed but not deployed, and group_vars changes, only show up after a Fabric Scan.</div>
-    <div class="summary-note">Synchronized = all devices without a pending mark, including devices the last scan could not check (unreachable or no diff result).</div>
+    <div class="summary-note">Synchronized counts devices checked in the last Fabric Scan with no pending changes. A dash means the scan coverage is unknown.</div>
     <div class="summary-note" id="unlisted-marks-note" style="display: none;"></div>
     <div id="git-no-repo-note" class="summary-note" style="display: none;">This project is not a git repository, so uncommitted host_vars are not detected: Pending shows only what the last Fabric Scan found.</div>
     
@@ -915,6 +915,9 @@
             if (listed.size === 0) return [];
             return [...modifiedDevices].filter(hostname => !listed.has(hostname)).sort();
         }
+
+        // A missing coverage list in an old cache proves no device synchronized.
+        let checkedDevices = null;
 
         // Cache configuration
         const CACHE_KEY = 'fabricDeploy_scanCache';
@@ -1182,6 +1185,7 @@
             const cache = {
                 timestamp: Date.now(),
                 pendingDevices: Array.from(pendingDevices),
+                checkedDevices: checkedDevices === null ? null : [...checkedDevices],
                 totalDevices: totalDeviceCount,
                 // Tells a Fabric Scan result from the record an earlier page
                 // version leaves in the same key (see loadScanMarks)
@@ -1263,10 +1267,26 @@
             if (marksTime <= newerThan) return null;
 
             scanModifiedDevices = new Set(cache.pendingDevices);
+            checkedDevices = Array.isArray(cache.checkedDevices) ? new Set(cache.checkedDevices) : null;
             scanMarksTime = marksTime;
             // A deploy outranks the scan for the hosts it applied only when
             // the scan is older than that deploy; a later scan is the newer truth.
             const deployCleared = loadDeployCleared();
+            if (checkedDevices && local?.source === 'fabric-scan' && Array.isArray(local.pendingDevices) &&
+                    local.timestamp < scanTime) {
+                // Cron cannot see marks from the browser. Only retire one when
+                // the server actually checked that device or a deploy cleared it.
+                const kept = local.pendingDevices.filter(host =>
+                    !checkedDevices.has(host) && !(deployCleared[host] > local.timestamp));
+                kept.forEach(host => scanModifiedDevices.add(host));
+                if (kept.length !== local.pendingDevices.length) {
+                    try {
+                        localStorage.setItem(CACHE_KEY, JSON.stringify({ ...local, pendingDevices: kept }));
+                    } catch (e) {
+                        console.warn('Failed to retire old scan marks:', e);
+                    }
+                }
+            }
             let pruned = false;
             for (const [host, when] of Object.entries(deployCleared)) {
                 if (when > scanTime) {
@@ -1351,7 +1371,9 @@
         function updateSummaryCards() {
             const unlisted = unlistedMarks();
             const pendingCount = modifiedDevices.size - unlisted.length;
-            const syncedCount = totalDeviceCount - pendingCount;
+            const listed = new Set(Object.values(devices).flat().map(row => row.hostname || row));
+            const syncedCount = checkedDevices === null ? '-' :
+                [...checkedDevices].filter(host => listed.has(host) && !modifiedDevices.has(host)).length;
             
             document.getElementById('pending-changes').textContent = pendingCount;
             // No count from a list that failed to load
@@ -1792,18 +1814,24 @@
             let section = null;
             for (let i = start + 1; i < lines.length; i++) {
                 const line = lines[i];
-                if (/^(PLAY|TASK|TASKS|PLAYBOOK) .*\*{3}/.test(line)) break;
+                if (/^(PLAY|TASK|TASKS|PLAYBOOK) .*\*{3}/.test(line.trim())) break;
                 const nextTitle = boxTitle(line);
                 if (nextTitle !== null) {
+                    if (nextTitle === title || Object.hasOwn(summary.sections, nextTitle)) return null;
                     section = nextTitle;
                     summary.sections[section] = [];
                     continue;
                 }
                 if (section === null) {
                     const countMatch = line.match(/^\s*(?:[✓✗⚠]\s*)?([A-Za-z][A-Za-z ]*?):\s*(\d+)\b/);
-                    if (countMatch) summary.counts[countMatch[1]] = parseInt(countMatch[2], 10);
+                    if (countMatch) {
+                        if (Object.hasOwn(summary.counts, countMatch[1])) return null;
+                        summary.counts[countMatch[1]] = Number(countMatch[2]);
+                    }
                 } else {
-                    const hostMatch = line.match(/^\s*[✓✗⚠]\s+([A-Za-z0-9_.-]+?)(?::|\s|$)/);
+                    const hostMatch = section === 'SWITCHES WITH CHANGES'
+                        ? line.match(/^\s*(?:✗\s+)?([A-Za-z0-9_.-]+):\s*\d+\s+changes?\b/i)
+                        : line.match(/^\s*[✓✗⚠]\s+([A-Za-z0-9_.-]+?)(?::|\s|$)/);
                     if (hostMatch) summary.sections[section].push(hostMatch[1]);
                 }
             }
@@ -1829,8 +1857,7 @@
         // TOTAL is then smaller than the number sent or, when no play matched
         // at all, the summary falls back to the whole group and lists hosts
         // that were never sent.
-        function parseDiffOutcome(output, sent = null) {
-            const block = parseRunSummary(output, 'CONFIG DIFF SUMMARY');
+        function parseDiffOutcome(output, sent = null, block = parseRunSummary(output, 'CONFIG DIFF SUMMARY')) {
             if (!block || !('With changes' in block.counts)) return null;
             let unreachable = block.sections['UNREACHABLE SWITCHES'] || [];
             let noResult = block.sections['SWITCHES WITHOUT DIFF RESULT'] || [];
@@ -1868,6 +1895,45 @@
                 uncheckedCount: unreachableCount + noResultCount + notTargetedCount,
                 namesComplete
             };
+        }
+
+        // Both web actions must validate the same rows that will become pending marks.
+        function validatedDiff(output, sent) {
+            const block = parseRunSummary(output, 'CONFIG DIFF SUMMARY');
+            const outcome = parseDiffOutcome(output, sent, block);
+            if (!outcome) return null;
+            const counts = block.counts;
+            const changed = block.sections['SWITCHES WITH CHANGES'] || [];
+            const unreachable = block.sections['UNREACHABLE SWITCHES'] || [];
+            const missing = block.sections['SWITCHES WITHOUT DIFF RESULT'] || [];
+            const rows = [...changed, ...unreachable, ...missing];
+            const recap = parseRecapHosts(output);
+            recap.delete('localhost');
+            // No matching play can produce a fallback list of unreachable
+            // hosts outside the request. It proves nothing about a sent host.
+            const requested = new Set(sent);
+            const foreign = new Set([...unreachable, ...missing].filter(host => !requested.has(host)));
+            const valid = counts.TOTAL > 0 && Number.isSafeInteger(counts.TOTAL) &&
+                counts.TOTAL - foreign.size <= requested.size &&
+                (!recap.size || (recap.size === counts.TOTAL && rows.every(host => recap.has(host)) &&
+                    [...recap].every(host => requested.has(host) || foreign.has(host)))) &&
+                counts.TOTAL >= rows.length &&
+                (counts['No changes'] === undefined || counts.TOTAL === counts['No changes'] + rows.length) &&
+                changed.length === outcome.changes &&
+                unreachable.length === (counts.Unreachable || 0) &&
+                missing.length === (counts['No diff result'] || 0) &&
+                new Set(rows).size === rows.length &&
+                changed.every(host => requested.has(host)) &&
+                /^\s*PLAY RECAP\s/m.test(parseAnsiOutput(output));
+            if (!valid) {
+                appendOutput('Incomplete or contradictory diff summary. Pending marks were left unchanged.', 'error');
+                if (scanModifiedDevices.size) {
+                    appendOutput(`Earlier pending mark kept on: ${[...scanModifiedDevices].join(', ')}`, 'warning');
+                }
+                appendFormattedOutput(output);
+                return { invalid: true };
+            }
+            return { outcome, changed };
         }
 
         function describeUnchecked(outcome) {
@@ -2370,7 +2436,9 @@
                     const output = result.output || '';
 
                     // Check for changes and for devices the run could not check
-                    const outcome = parseDiffOutcome(output, selected);
+                    const diff = validatedDiff(output, selected);
+                    if (diff?.invalid) { showLoading(false); return; }
+                    const outcome = diff?.outcome;
                     if (!outcome) {
                         appendOutput('The diff finished but printed no summary, so nothing can be said about these devices.', 'warning');
                         appendOutput(SUMMARY_CONTRACT_HINT, 'warning');
@@ -2431,9 +2499,9 @@
 
                 if (result.success) {
                     const output = result.output || '';
-                    const cleanedOutput = parseAnsiOutput(output);
-
-                    const outcome = parseDiffOutcome(output, Array.from(allDevices));
+                    const diff = validatedDiff(output, Array.from(allDevices));
+                    if (diff?.invalid) { showLoading(false); return; }
+                    const outcome = diff?.outcome;
                     if (!outcome) {
                         appendOutput('The scan finished but the diff printed no summary. Pending marks were left unchanged.', 'error');
                         appendOutput(SUMMARY_CONTRACT_HINT, 'warning');
@@ -2442,41 +2510,7 @@
                         return;
                     }
                     
-                    // Parse "SWITCHES WITH CHANGES:" section
-                    // Format: ✗ hostname: X changes (+Y -Z)
-                    const pendingDevices = new Set();
-                    const lines = cleanedOutput.split('\n');
-                    
-                    let inChangesSection = false;
-                    for (const line of lines) {
-                        // Detect start of changes section
-                        if (line.includes('SWITCHES WITH CHANGES')) {
-                            inChangesSection = true;
-                            continue;
-                        }
-                        
-                        // End of section (empty line or new section starts)
-                        if (inChangesSection && (line.includes('PLAY RECAP') || line.includes('TASKS RECAP') || line.includes('PLAYBOOK RECAP'))) {
-                            inChangesSection = false;
-                        }
-                        
-                        // Parse device lines in changes section
-                        // Match: "✗ HOSTNAME: N change(s)" or "HOSTNAME: N changes"
-                        // Generic pattern: any alphanumeric hostname followed by ": N change"
-                        if (inChangesSection) {
-                            const match = line.match(/([A-Za-z0-9_.-]+):\s*\d+\s+change/i);
-                            if (match) {
-                                const hostname = match[1];
-                                // Skip common non-device names
-                                if (hostname && hostname !== 'localhost' && !hostname.match(/^(ok|changed|unreachable|failed|skipped|rescued|ignored)$/i)) {
-                                    pendingDevices.add(hostname);
-                                    console.log('Found pending device:', hostname);
-                                }
-                            }
-                        }
-                    }
-                    
-                    console.log('Total pending devices found:', pendingDevices.size, Array.from(pendingDevices));
+                    const pendingDevices = new Set(diff.changed);
 
                     // Another scan may have finished since this tab took its
                     // marks (the nightly run): its marks are earlier marks too.
@@ -2497,6 +2531,8 @@
                     keptMarks.forEach(h => pendingDevices.add(h));
                     
                     // Update the scan-derived set with real diff results and re-union
+                    checkedDevices = outcome.namesComplete
+                        ? new Set([...allDevices].filter(host => !unchecked.has(host))) : null;
                     scanModifiedDevices = pendingDevices;
                     rebuildModifiedDevices();
                     

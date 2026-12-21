@@ -1793,11 +1793,17 @@ class BERAnalyzer:
                 missing = max(0, expected_hosts - current_hosts)
                 coverage_banner = (
                     '<div class="coverage-banner">Partial collection: '
-                    f'interface counters returned for {current_hosts} of '
-                    f'{expected_hosts} expected devices ({missing} missing or '
-                    'stale). Ports for uncollected devices are not shown; the '
-                    'status below may be incomplete.</div>'
+                    f'complete interface counters for {current_hosts} of '
+                    f'{expected_hosts} expected devices ({missing} missing, stale '
+                    'or incomplete). Only successfully read ports are shown.</div>'
                 )
+                unreadable = getattr(self, "unreadable_ports", ())
+                if unreadable:
+                    examples = html.escape(", ".join(unreadable[:10]))
+                    coverage_banner += (
+                        f'<div class="coverage-banner">Unreadable ports ({len(unreadable)}): '
+                        f'{examples}{" …" if len(unreadable) > 10 else ""}</div>'
+                    )
 
         # Ungraded ports are either still awaiting a complete traffic sample
         # or idle (unused/down).  The idle count is also published as a

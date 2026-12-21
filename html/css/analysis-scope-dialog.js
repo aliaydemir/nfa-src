@@ -12,12 +12,14 @@ function addTrackingViewControl() {
     let draft;
     let pending;
     let editorWarning = false;
-    const count = scope => devices.filter(d => api.matches(d, scope)).length;
+    const count = scope => devices && api.canVerify(devices, scope)
+        ? devices.filter(d => api.matches(d, scope)).length : null;
 
     function updateTrigger() {
         const scope = api.read();
         const label = api.label(scope);
-        const total = devices ? count(scope) + '/' + devices.length : '';
+        const matches = count(scope);
+        const total = matches === null ? '' : matches + '/' + devices.length;
         get('tracking-view-current').textContent = label;
         get('tracking-view-total').textContent = total;
         trigger.classList.toggle('is-filtered', api.active(scope));
@@ -37,7 +39,7 @@ function addTrackingViewControl() {
             button.setAttribute('aria-pressed', String(draft[field] === value));
             if (devices) {
                 const badge = document.createElement('b');
-                badge.textContent = count(trial(value));
+                badge.textContent = count(trial(value)) ?? '—';
                 button.append(badge);
             }
             button.addEventListener('click', () => {
@@ -64,16 +66,18 @@ function addTrackingViewControl() {
             manage.hidden = true;
             manage.removeAttribute('href');
         }
-        const total = devices && count(draft);
-        get('scope-count').textContent = devices ? total + ' / ' + devices.length : '';
-        get('scope-unit').hidden = !devices;
+        const total = count(draft);
+        get('scope-count').textContent = total === null ? '' : total + ' / ' + devices.length;
+        get('scope-unit').hidden = total === null;
         get('scope-explain').textContent = editorWarning
             ? 'Close the report editor before changing scope or opening Handover.'
+            : devices && total === null
+            ? 'Topology unavailable. Reopen to retry or change the filters.'
             : devices
             ? (total ? api.label(draft) : 'No matching switches. Change a filter to see results.')
             : (pending ? 'Loading switches…' : 'Switch counts unavailable. Reopen to retry or reset the filters.');
         // Never trap a user in a saved scope if inventory is unavailable.
-        get('scope-apply').disabled = !devices && api.active(draft);
+        get('scope-apply').disabled = total === null && api.active(draft);
     }
 
     async function refresh() {
@@ -132,7 +136,7 @@ function addTrackingViewControl() {
         render();
     };
     get('scope-apply').onclick = () => {
-        if (reportEditorOpen()) return;
+        if (get('scope-apply').disabled || reportEditorOpen()) return;
         try {
             applyTrackingView(draft);
         } catch (_) {

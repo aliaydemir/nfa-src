@@ -200,3 +200,14 @@ test('guessed, conflicting or absent designs cannot create tray or shuffle box g
     assert.ok(!all.some(g => ['Shuffle box', 'Compute tray'].includes(g.kind)));
     assert.match(hint(all[0]), /all visible links/i);
 });
+
+test('a DNS root dot preserves topology, reachability and the domain of the switch', () => {
+    const nodes = topology({lldpScanId:scan,nodes:[
+        {name:'leaf.b.lab',group:'EW-P2/Rail 7',icon:'switch',unreachable:true}
+    ]},scan,Layout,V3);
+    const [same,other] = buildLinks(['LEAF.B.LAB.','leaf.a.lab'].map(localDevice=>({
+        ...cable,...silent,localDevice
+    })),{nodes});
+    assert.deepEqual([same.state,same.plane,same.rail],['unreachable','EW-P2','7']);
+    assert.equal(other.state,'silent');
+});

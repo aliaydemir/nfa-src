@@ -534,8 +534,11 @@ def _collect_pfc_ecn(mr_dir, now=None):
         device, port = _split_port_key(key)
         detail = "PFC/ECN signal %s" % signal
         loss = _integer(record.get("loss_delta"))
+        lower_bound = loss is None
+        if lower_bound:
+            loss = _integer(record.get("loss_minimum"))
         if loss:
-            detail += "; discard counter delta %d" % loss
+            detail += "; discard counter delta %s%d" % ("at least " if lower_bound else "", loss)
         share = _number(record.get("ecn_share_percent"))
         if share is not None:
             detail += "; ECN marking share %.2f%%" % share

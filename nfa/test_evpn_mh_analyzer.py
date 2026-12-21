@@ -212,6 +212,24 @@ class EvpnMhAnalyzerTests(unittest.TestCase):
                 self.assertEqual("2 active PEs are DF" in row["reason"], second_df)
                 self.assertIn("bonds inactive", row["reason"])
 
+    def test_inactive_third_peer_cannot_hide_missing_df(self):
+        for stale_df in (True, False):
+            with self.subTest(stale_df=stale_df):
+                peers = {
+                    "leaf-06": snapshot("leaf-06", df=False),
+                    "leaf-07": snapshot("leaf-07", df=False),
+                    "leaf-08": snapshot("leaf-08", df=stale_df, oper=False),
+                }
+                row, = correlate_snapshots(peers)
+                self.assertEqual(row["status"], "critical")
+                self.assertIn("no active PE is DF", row["reason"])
+                self.assertIn("bonds inactive", row["reason"])
+                # No proof if an active PE did not report its role.
+                active = next(iter(peers["leaf-07"]["esi"].values()))
+                del active["flags"]["non-designated-forward"]
+                row, = correlate_snapshots(peers)
+                self.assertNotIn("no active PE is DF", row["reason"])
+
     def test_active_remote_dual_df_without_bypass_is_critical(self):
         rows = correlate_snapshots({
             "tan-leaf-06": snapshot("tan-leaf-06", df=True),
@@ -247,6 +265,28 @@ class EvpnMhAnalyzerTests(unittest.TestCase):
         self.assertEqual(rows[0]["status"], "healthy")
         self.assertEqual(len(rows[0]["attachments"]), 2)
 
+    def test_esi_matching_is_case_insensitive_in_each_view(self):
+        for section in ("esi", "bgp_esi", "bgp_es_evi"):
+            right = snapshot("leaf2", df=False)
+            right[section] = {k.upper(): v for k, v in right[section].items()}
+            peers = {"leaf1": snapshot("leaf1", df=True), "leaf2": right}
+            row, = correlate_snapshots(peers)
+            self.assertEqual(row["status"], "healthy", section)
+            self.assertTrue(all(item["bgp_present"] for item in row["attachments"]))
+
+    def test_esi_aliases_are_deduplicated_and_conflicting_records_reported(self):
+        peers = {"leaf1": snapshot("leaf1", df=True), "leaf2": snapshot("leaf2", df=False)}
+        right = peers["leaf2"]
+        key, = right["esi"]
+        right["esi"][key.upper()] = dict(right["esi"][key])
+        row, = correlate_snapshots(peers)
+        self.assertEqual(len(row["attachments"]), 2)
+        self.assertEqual(row["status"], "healthy")
+        right["bgp_esi"][key.upper()] = {"rd": "different"}
+        row, = correlate_snapshots(peers)
+        self.assertEqual(row["status"], "warning")
+        self.assertIn("conflicting ESI records on leaf2 bgp_esi", row["reason"])
+
     def test_partial_bgp_collection_does_not_fabricate_warnings(self):
         left = snapshot("tan-leaf-06", df=True)
         right = snapshot("tan-leaf-08", df=False)
@@ -259,6 +299,24 @@ class EvpnMhAnalyzerTests(unittest.TestCase):
         self.assertNotIn("VNI membership mismatch", rows[0]["reason"])
         self.assertNotIn("BGP ES record missing", rows[0]["reason"])
         self.assertIn("partial BGP collection", rows[0]["reason"])
+
+    def test_partial_bgp_keeps_independent_esi_and_evi_checks(self):
+        left = snapshot("leaf1", df=True)
+        for error in ("EVPN_MH_BGP_ESI", "BGP_ESI_JSON: invalid"):
+            right = snapshot("leaf2", df=False)
+            right.update(errors=[error], bgp_esi={})
+            next(iter(right["bgp_es_evi"].values()))[0]["vni"] = 200216
+            row, = correlate_snapshots({"leaf1": left, "leaf2": right})
+            self.assertEqual(row["status"], "warning")
+            self.assertIn("VNI membership mismatch", row["reason"])
+            self.assertNotIn("BGP ES record missing", row["reason"])
+
+        right = snapshot("leaf2", df=False)
+        right.update(errors=["EVPN_MH_BGP_ES_EVI"], bgp_es_evi={}, bgp_esi={})
+        row, = correlate_snapshots({"leaf1": left, "leaf2": right})
+        self.assertEqual(row["status"], "warning")
+        self.assertIn("BGP ES record missing", row["reason"])
+        self.assertNotIn("VNI membership mismatch", row["reason"])
 
     def test_partial_third_peer_does_not_mask_two_valid_vni_sets(self):
         peers = {name: snapshot(name, df=name == "leaf-06")

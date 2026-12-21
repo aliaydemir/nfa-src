@@ -342,6 +342,17 @@ class ManagementInventoryTests(ApiFixture):
         ])
         self.assertEqual(response.exception.payload['revision'], self.api['inventory_revision']())
 
+    def test_static_ipv4_counts_as_active_but_not_a_reservation(self):
+        self.conf.write_text(self.render(self.primary()))
+        self.hosts.write_text('')
+        self.write_inventory([])
+        saved = self.save_bindings([binding('192.168.100.22', 'leaf-static')], sync_devices=True)
+        self.assertTrue(saved['success'], saved)
+        self.assertEqual((saved['active'], saved['planned'], saved['written']), (1, 0, 0))
+        self.assertIn('1 active, 0 planned', saved['message'])
+        self.assertIn('0 DHCP reservations', saved['message'])
+        self.assertIn('192.168.100.22', yaml.safe_load(self.devices.read_text())['devices'])
+
     def test_static_ipv4_without_a_mac_stays_monitored_before_first_scan(self):
         self.write_inventory([binding('192.0.2.1', 'leaf-v4', inv_status='planned')])
         self.api['DISCOVERY_CACHE_FILE'] = str(self.web_root / 'no-discovery.json')

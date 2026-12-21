@@ -11,7 +11,7 @@
     const collator = new Intl.Collator('en', {numeric: true, sensitivity: 'base'});
     const compare = (a, b) => collator.compare(a, b) || a.localeCompare(b);
     const clean = v => /^(?:none|n\/a|tbd|unknown|[-?]+)$/i.test(String(v ?? '').trim()) ? '' : String(v ?? '').trim();
-    const key = value => String(value ?? '').trim().toLowerCase();
+    const key = value => String(value ?? '').trim().toLowerCase().replace(/\.$/, '');
     const tuple = (...fields) => JSON.stringify(fields);
     const portKey = (n,p) => tuple(key(n), clean(p));
     const add = (m,k,v) => { if (!m.has(k)) m.set(k, []); m.get(k).push(v); };
@@ -143,8 +143,17 @@
             const main = obs[0];
             const d = obs.find(o=>o.design)?.design;
             Object.assign(link, describe(main.c,nodes,d), physical(obs));
-            const rack = n => clean(rackFor?.(n)) || single(obs.map(o=>key(o.c.localDevice) === key(n) ? clean(o.design?.local_rack) : clean(o.design?.peer_rack)));
+            const rack = n => {
+                const resolved = rackFor?.(n);
+                if (resolved === null) {
+                    (link.locationConflicts ??= []).push(n);
+                    return '';
+                }
+                return clean(resolved) || single(obs.map(o=>key(o.c.localDevice) === key(n) ? clean(o.design?.local_rack) : clean(o.design?.peer_rack)));
+            };
             link.rack = rack(link.row);
+            // Tray IDs are only comparable within the row endpoint's rack.
+            if (link.locationConflicts) link.compute_tray_id = '';
             link.peerRack = rack(link.col);
             link.swap = false;
         }
@@ -444,6 +453,8 @@
                 ['Shuffle box',link.shuffle_box_id],['Cassette',link.cassette_id],['Shuffle port',link.shuffle_port],['Bundle',link.bundle_id]];
             if (path.some(x=>x[1])) fields(side,path);
             if (link.conflict) el(side,'p','cm-note','Conflicting path labels. Check the active design.');
+            if (link.locationConflicts) el(side,'p','cm-note','Conflicting rack or unit for ' +
+                link.locationConflicts.map(showDevice).join(', ') + '. Check the active locations and cabling plan.');
             if (link.other) el(side,'p','cm-insight','Possible swap with '+pair(link.other.localDevice,link.other.localPort)+'. Compare both port labels.');
             if (layer==='quality') {
                 el(side,'p','cm-note','Quality reflects monitored local ports. A missing measurement or an incomplete sample cannot confirm a healthy link.');

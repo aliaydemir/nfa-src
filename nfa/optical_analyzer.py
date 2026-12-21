@@ -508,11 +508,12 @@ class OpticalAnalyzer:
 
     def write_history_shard(self, host: str,
                             source_mtime: Optional[float] = None, missing_faults=(),
-                            optics_retired=False, pending_conditions=(), optics_retired_at=None
+                            optics_retired=False, pending_conditions=(), optics_retired_at=None,
+                            source_id=None, last_healthy_ports=()
                             ) -> Optional[str]:
         """Persist one device's shard from the in-memory state.
 
-        ``source_mtime`` records which collection file produced this write;
+        ``source_id`` records which collection file produced this write;
         the parse worker uses it to recognize an already-merged file and skip
         the duplicate history append (pool-retry and re-analysis cases).
 
@@ -532,6 +533,10 @@ class OpticalAnalyzer:
             payload["optics_retired_at"] = optics_retired_at
         if source_mtime is not None:
             payload["source_mtime"] = source_mtime
+        if source_id is not None:
+            payload["source_id"] = source_id
+        if last_healthy_ports:
+            payload["last_healthy_ports"] = sorted(last_healthy_ports)
         return self._write_history_shard(host, payload)
 
     def save_optical_history(self):
@@ -654,6 +659,14 @@ class OpticalAnalyzer:
             if not isinstance(shard, dict) or not (shard.get("current") or
                                                    shard.get("optics_retired")):
                 return None
+            # An absent device supplies no inventory evidence. Keep only
+            # the identities needed by the next complete collection.
+            remembered = set(shard.get("last_healthy_ports") or ())
+            for port, row in (shard.get("current") or {}).items():
+                if isinstance(row, dict) and row.get("health_status") in ("excellent", "good"):
+                    remembered.add(port)
+            if remembered:
+                shard["last_healthy_ports"] = sorted(remembered)
             shard["current"] = {}
             shard.pop("optics_retired", None)
             shard["updated_at"] = time.time()

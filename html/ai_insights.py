@@ -1231,6 +1231,13 @@ def _extract_bgp(path: Path, start: float, now: float, max_age: int) -> Tuple[Li
             series_ends.append(samples[-1][0])
         previous: Optional[Mapping[str, Any]] = None
         for stamp, current in samples:
+            # BGP totals exclude unverified peers. Comparing them with a
+            # full snapshot would invent a recovery and a second outage.
+            # Carry the last complete comparison point across this gap.
+            if _integer(current.get("unresolved_neighbors")):
+                if stamp >= start:
+                    incomplete_series = True
+                continue
             if previous is not None and stamp >= start:
                 changes = []
                 old_new: Dict[str, Tuple[int, int]] = {}
@@ -1786,8 +1793,12 @@ def _extract_congestion(path: Path, start: float, now: float, max_age: int, dead
             if signal not in {"loss", "combined", "pfc", "ecn"}:
                 previous_signal = signal
                 continue
-            # Emit onset/state transitions, not every repeated polling sample.
+            # Repeated positive discard deltas are fresh evidence of loss,
+            # even when only one of the discard counters was available.
             loss = _integer(current.get("loss_delta"))
+            lower_bound = loss is None
+            if lower_bound:
+                loss = _integer(current.get("loss_minimum"))
             if not previous_signal and not loss:
                 previous_signal = signal
                 continue
@@ -1798,7 +1809,7 @@ def _extract_congestion(path: Path, start: float, now: float, max_age: int, dead
                 subject or "port", previous_signal or "unknown", signal
             )
             if loss:
-                detail += "; discard counter delta %d" % loss
+                detail += "; discard counter delta %s%d" % ("at least " if lower_bound else "", loss)
             events.add(_event(
                 timestamp=stamp,
                 category="pfc_ecn",

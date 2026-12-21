@@ -837,6 +837,7 @@
     </div>
 </div>
 
+<div id="activeDeployments" role="status" style="color:#ffb74d" hidden></div>
 <div id="expiredDeployments" role="status" style="color:#ffb74d" hidden></div>
 <!-- Tab Navigation -->
 <div class="tab-nav">
@@ -1252,7 +1253,7 @@
             </div>
             <div>
                 <label style="font-size: 11px; color: #888; display: block; margin-bottom: 4px;">IMAGE SERVER IP</label>
-                <input type="text" class="form-input input-ip" id="ztpImageServer" oninput="syncUpgradeServerIPFromZTP()" autocomplete="off" style="width: 100%;" placeholder="e.g. 192.168.100.200">
+                <input type="text" class="form-input input-ip" id="ztpImageServer" autocomplete="off" style="width: 100%;" placeholder="e.g. 192.168.100.200">
             </div>
         </div>
         <button class="btn btn-secondary btn-sm" style="margin-top: 10px;" onclick="applyQuickSettings()">Apply to Script</button>
@@ -1588,6 +1589,7 @@ let inventoryLoaded = false;
 let monitoredSnapshot = {revision: '', devices: []};
 let allDiscovered = [];
 let discoveryCacheRequest = 0;
+let discoveryResultsRange = '';
 let deviceList = [];
 let knownRoles = []; // populated from devices.yaml via list-roles API
 let pendingRemovals = []; // hostnames to remove from devices.yaml on save
@@ -2892,6 +2894,8 @@ async function rebuildDevicesYaml() {
         showToast('Inventory has not loaded yet; reload before rebuilding.', 'error');
         return;
     }
+    if (monitoredSnapshot.revision !== inventoryRevision && !(await loadBindings())) return;
+    const revision = inventoryRevision;
     // Saving refreshes monitoring eligibility, including changes to the MAC.
     const written = allBindings.filter(b => b.hostname && b.ip);
     const active = written.filter(b => b.inv_status !== 'planned');
@@ -2902,10 +2906,22 @@ async function rebuildDevicesYaml() {
     msg += `<strong>${active.length}</strong> active entries (written normally)<br>`;
     msg += `<strong>${planned.length}</strong> planned entries (commented with #)<br>`;
     if (noRole.length > 0) msg += `<span style="color:#ff9800;"><strong>${noRole.length}</strong> of them have no role (written under "ungrouped")</span><br>`;
+    const targets = new Map(active.map(row => [discoveryHostKey(row.hostname), NFAIP.key(row.ip)]));
+    const changes = [];
+    for (const device of monitoredSnapshot.devices) {
+        const target = targets.get(discoveryHostKey(device.hostname));
+        if (!target || target !== NFAIP.key(device.ip)) {
+            changes.push(`${device.hostname} · ${device.ip} → ${target || 'removed from monitoring'}`);
+        }
+    }
+    if (changes.length) {
+        msg += '<br><strong>Rebuild will change monitored addresses</strong>' +
+            '<div style="max-height:180px;overflow:auto;">' + changes.map(escHtml).join('<br>') + '</div>';
+    }
     msg += `<br><span style="color:#888;font-size:12px;">Grouped by role, sorted by IP within each group.</span>`;
 
     showConfirmModal('Rebuild devices.yaml', msg, async () => {
-        if (bindingsModified) {
+        if (bindingsModified || !inventoryLoaded || inventoryRevision !== revision) {
             showToast('Inventory changed. Save or discard changes before rebuilding devices.yaml.', 'error');
             return;
         }
@@ -3936,6 +3952,7 @@ function formatMAC(input) {
 
 // ===================== TAB 2: DISCOVERED =====================
 async function loadDiscoveryCache() {
+    if (_scanInProgress) return;
     const request = ++discoveryCacheRequest;
     const data = await apiCall('discovery-cache');
     if (request !== discoveryCacheRequest) return;
@@ -3981,6 +3998,7 @@ function applyDiscoveryResult(data, interactive, fromCache = false) {
     // A completed scan supersedes all cache requests started before it.
     if (!fromCache) ++discoveryCacheRequest;
     allDiscovered = data.entries || [];
+    discoveryResultsRange = data.discovery_range || '';
     // The initial Inventory response may carry a badge from an older
     // cache. After refresh, derive it only from this scan, including gaps.
     for (const binding of allBindings) binding.base_config = false;
@@ -4119,6 +4137,12 @@ function renderDiscoveredStats() {
 }
 
 async function exportDiscoveredToDevicesYaml() {
+    const ready = () => !_scanInProgress && (!discoveryResultsRange ||
+        discoveryResultsRange === savedDiscovery?.effective);
+    if (!ready()) {
+        showToast('Wait for a successful scan of the saved range before exporting.', 'error');
+        return;
+    }
     if (bindingsModified) {
         showToast('Save or discard the current Inventory changes before exporting.', 'error');
         return;
@@ -4128,6 +4152,7 @@ async function exportDiscoveredToDevicesYaml() {
         return;
     }
     // Get provisioned devices from discovery
+    if (!ready()) return;
     const discoverySnapshot = allDiscovered;
     const provisioned = discoverySnapshot.filter(d => d.device_type === 'provisioned' && d.hostname);
     if (provisioned.length === 0) {
@@ -4136,24 +4161,24 @@ async function exportDiscoveredToDevicesYaml() {
     }
     const plan = planDiscoveryExport(allBindings, provisioned, monitoredSnapshot.devices);
     if (plan.error) { showToast(plan.error, 'error'); return; }
-    const {candidateBindings, inInv, added, choices} = plan;
+    const {candidateBindings, selected, inInv, added, choices} = plan;
     const originalCount = allBindings.length;
 
     const total = inInv + added;
     let msg = `Export ${total} provisioned device${total === 1 ? '' : 's'} to devices.yaml?<br><br>`;
     msg += `<strong>${inInv}</strong> already in inventory<br>`;
     if (added > 0) msg += `<strong>${added}</strong> will be added to inventory<br>`;
-    const writtenTotal = candidateBindings.filter(b => b.hostname && b.ip).length;
-    msg += `<strong>${writtenTotal}</strong> inventory ${writtenTotal === 1 ? 'entry' : 'entries'} will be in devices.yaml afterwards<br>`;
+    msg += '<div style="max-height:180px;overflow:auto;">' + selected
+        .map(b => escHtml(`${b.hostname} · ${b.ip} (DHCP ${b.dhcp ? 'on' : 'off'})`)).join('<br>') + '</div>';
     if (choices.length) {
         msg += '<br>Multiple addresses found. Check the selected management address before exporting.' +
             '<div style="max-height:180px;overflow:auto;">' + choices.map(escHtml).join('<br>') + '</div>';
     }
-    msg += `<br><span style="color:#888;font-size:12px;">Adds missing devices to inventory, saves, then rebuilds devices.yaml (grouped by role, sorted by IP).</span>`;
+    msg += '<br>Inventory changes are merged into devices.yaml. Other monitored devices stay in place.';
 
     const revision = inventoryRevision;
     showConfirmModal('Export to devices.yaml', msg, async () => {
-        if (discoverySnapshot !== allDiscovered) {
+        if (!ready() || discoverySnapshot !== allDiscovered) {
             showToast('Discovery results changed. Review them before exporting again.', 'error');
             return;
         }
@@ -4164,8 +4189,7 @@ async function exportDiscoveredToDevicesYaml() {
         // Submit the exact detached candidate reviewed in the confirmation.
         const saveData = await apiCall('save-bindings', {
             bindings: candidateBindings,
-            sync_devices: false,
-            rebuild_devices: true,
+            sync_devices: true,
             remove_devices: [],
             restart_dhcp: false,
             revision: inventoryRevision
@@ -4218,6 +4242,13 @@ async function runSubnetScan() {
         return;
     }
     _scanInProgress = true;
+    // The progress/error row replaces the table. Invalidate its old export
+    // snapshot and any in-flight cache refresh at the same time.
+    ++discoveryCacheRequest;
+    allDiscovered = [];
+    discoveryResultsRange = '';
+    renderDiscoveredStats();
+    document.getElementById('discoveredInfo').textContent = '';
     const btn = document.getElementById('btnScan');
     btn.disabled = true;
     btn.textContent = 'Scanning...';
@@ -4565,7 +4596,7 @@ function planDiscoveryExport(bindings, discovered, monitored) {
         seen.add(binding);
     }
     const added = candidateBindings.length - bindings.length;
-    return {candidateBindings, inInv: seen.size - added, added, choices};
+    return {candidateBindings, selected: [...seen], inInv: seen.size - added, added, choices};
 }
 
 function filterDiscovered() { renderDiscovered(); }
@@ -4575,6 +4606,20 @@ async function checkExpiredDeployments() {
     for (const [kind, label] of [['base', 'Base Config'], ['config', 'NVUE']]) {
         const reply = await apiCall(kind + '-deploy-active');
         for (const job of (reply?.expired || [])) expired.push(label + ' ' + job.id.slice(0, 8));
+        for (const job of (reply?.jobs || [reply?.job])) {
+            if (!job?.id || job.complete || deploymentWatches.has(job.id)) continue;
+            // Observing an earlier approval must never launch a worker on page load.
+            pollDeployJob(kind + '-deploy-status', job, null, true).then(data => {
+                const failed = data.results?.filter(row => !row.success).length;
+                const outcome = data.unknown ? 'outcome unknown. Verify the device before retrying.' :
+                    !data.success ? data.error : failed ? `${failed} failed` : 'completed';
+                const message = `${label} ${job.id.slice(0,8)} · ${outcome}`;
+                if (kind === 'base' && !baseDeploymentBusy()) {
+                    document.getElementById('deployStatusText').textContent = message;
+                }
+                showToast(message, data.success && !failed ? 'success' : 'error');
+            });
+        }
     }
     if (expired.length) {
         const notice = document.getElementById('expiredDeployments');
@@ -4583,40 +4628,72 @@ async function checkExpiredDeployments() {
     }
 }
 
-async function pollDeployJob(statusAction, jobId, onProgress) {
-    let pollFailures = 0;
-    while (true) {
-        await new Promise(resolve => setTimeout(resolve, 1500));
-        let poll;
-        try {
-            poll = await apiCall(statusAction, { job_id: jobId });
-        } catch (err) {
-            pollFailures++;
-            if (pollFailures >= 5) {
-                return { success: false, error: err && err.message ? err.message : 'Lost connection while polling deploy status' };
+const deploymentWatches = new Map();
+
+function baseDeploymentBusy() {
+    return [...deploymentWatches.values()].some(w => w.base);
+}
+
+function configDeploymentBusy(ip) {
+    for (const w of deploymentWatches.values()) {
+        if (w.base || (w.devices?.length && !w.devices.some(d => NFAIP.key(d.ip) === NFAIP.key(ip)))) continue;
+        showToast(`NVUE job ${w.id.slice(0,8)} has no final result yet. Wait before re-deploying.`, 'error');
+        return true;
+    }
+    return false;
+}
+
+function renderDeploymentWatches() {
+    const notice = document.getElementById('activeDeployments');
+    notice.textContent = [...deploymentWatches.values()].map(w => w.message).join(' · ');
+    notice.hidden = !deploymentWatches.size;
+}
+
+async function pollDeployJob(statusAction, started, onProgress, observeOnly = false) {
+    const {id, devices} = started;
+    const base = statusAction === 'base-deploy-status';
+    const label = base ? 'Base Config' : 'NVUE';
+    const watch = {id, devices, base};
+    deploymentWatches.set(id, watch);
+    const button = document.getElementById('btnDeploy');
+    if (base) button.disabled = true;
+    function status(message) {
+        watch.message = `${label} ${id.slice(0,8)} · ${message}`;
+        if (base) document.getElementById('deployStatusText').textContent = watch.message;
+        renderDeploymentWatches();
+    }
+    status('Checking deployment status…');
+    let failures = 0;
+    try {
+        while (true) {
+            await new Promise(resolve => setTimeout(resolve, failures >= 5 ? 10000 : 1500));
+            const poll = await apiCall(statusAction, {job_id:id, observe_only:observeOnly});
+            if (!poll?.success || poll.job?.id !== id) {
+                if (poll?.error_code === 'job_not_found') return {success:false, unknown:true};
+                if (++failures === 5) {
+                    status('Outcome unknown. Retrying status. Do not resubmit.');
+                    showToast(watch.message, 'info');
+                }
+                continue;
             }
-            continue;
-        }
-        if (!poll || !poll.success || !poll.job) {
-            pollFailures++;
-            if (pollFailures >= 5) {
-                return { success: false, error: (poll && poll.error) || 'Failed to read deploy status' };
+            failures = 0;
+            const job = poll.job;
+            status(`${job.completed || 0}/${job.total || 0} finished`);
+            if (onProgress) onProgress(job);
+            if (job.complete) {
+                if (job.status === 'failed') return {success:false, error:job.error || 'Deploy worker failed', job};
+                return {success:true, results:job.results || [], job};
             }
-            continue;
         }
-        pollFailures = 0;
-        const job = poll.job;
-        if (typeof onProgress === 'function') onProgress(job);
-        if (job.complete) {
-            if (job.status === 'failed') {
-                return { success: false, error: job.error || 'Deploy worker failed', job };
-            }
-            return { success: true, results: job.results || [], summary: job.summary || {}, job };
-        }
+    } finally {
+        deploymentWatches.delete(id);
+        renderDeploymentWatches();
+        if (base) button.disabled = baseDeploymentBusy();
     }
 }
 
 async function deployGeneratedConfig(hostname, ip, expected_mac, expected_serial) {
+    if (configDeploymentBusy(ip)) return;
     const preview = await apiCall('list-generated-configs', { hostname });
     if (!preview.success || !preview.filename || !preview.config_sha256) {
         showToast(preview.error || 'Could not confirm the saved config.', 'error');
@@ -4629,6 +4706,7 @@ async function deployGeneratedConfig(hostname, ip, expected_mac, expected_serial
         `<code style="font-size:11px;color:#76b900;">nv config replace + apply + save</code><br><br>` +
         `<span style="color:#ff9800;">The switch configuration will be fully replaced.</span>`,
         async () => {
+            if (configDeploymentBusy(ip)) return;
             showToast(`Re-deploying config to ${hostname}...`, 'info');
             const started = await apiCall('config-deploy-start', {
                 hostname, ip, expected_mac, expected_serial, config_sha256: preview.config_sha256
@@ -4641,7 +4719,11 @@ async function deployGeneratedConfig(hostname, ip, expected_mac, expected_serial
                 ? (started.job.status === 'failed'
                     ? { success: false, error: started.job.error || 'Deploy failed' }
                     : { success: true, results: started.job.results || [] })
-                : await pollDeployJob('config-deploy-status', started.job.id);
+                : await pollDeployJob('config-deploy-status', started.job);
+            if (data.unknown) {
+                showToast('NVUE outcome unknown. Verify the running config before retrying.', 'error');
+                return;
+            }
             if (data.success && data.results) {
                 const r = data.results[0];
                 if (r && r.success) {
@@ -4856,16 +4938,31 @@ async function autoFillFromInventory() {
         return;
     }
     if (serialSaving || serialRevision === null) return;
-    const existing = new Set(serialMappings.map(m => m.serial.toUpperCase()));
-    let added = 0;
-    allBindings.forEach(b => {
-        if (!b.commented && b.serial && b.hostname && !existing.has(b.serial.toUpperCase())) {
-            serialMappings.push({ serial: b.serial, hostname: b.hostname });
-            serialInventoryRevision = inventoryRevision;
-            existing.add(b.serial.toUpperCase());
-            added++;
+    const hostKey = name => name.trim().replace(/\.+$/, '').toLowerCase();
+    const inventory = allBindings.filter(b => !b.commented && inventorySerial(b.serial) && b.hostname);
+    const bySerial = new Map(inventory.map(b => [inventorySerial(b.serial).toLowerCase(), b]));
+    const byName = new Map(inventory.map(b => [hostKey(b.hostname), b]));
+    const existing = new Set(), conflicts = [];
+    for (const row of serialMappings) {
+        const serial = inventorySerial(row.serial).toLowerCase(), name = hostKey(row.hostname);
+        const expected = bySerial.get(serial) || byName.get(name);
+        if (expected && (serial !== inventorySerial(expected.serial).toLowerCase() ||
+                         name !== hostKey(expected.hostname))) {
+            conflicts.push(`${row.serial} → ${row.hostname} (Inventory ${expected.serial} → ${expected.hostname})`);
         }
-    });
+        existing.add(serial);
+    }
+    if (conflicts.length) {
+        const status = document.getElementById('serialMappingStatus');
+        status.textContent = conflicts.join(' · ');
+        status.style.color = '#ff9800';
+        showToast(`Resolve ${conflicts.length} mapping conflict(s) before Auto-fill. ${conflicts[0]}`, 'error');
+        return;
+    }
+    const additions = inventory.filter(b => !existing.has(inventorySerial(b.serial).toLowerCase()));
+    const added = additions.length;
+    for (const b of additions) serialMappings.push({serial: inventorySerial(b.serial), hostname: b.hostname});
+    if (added) serialInventoryRevision = inventoryRevision;
     renderSerialMapping();
     if (added > 0) {
         showToast(`Added ${added} mapping(s) from Inventory`, 'success');
@@ -6008,6 +6105,7 @@ let upgradeSelected = new Set();
 function upgradeSetSel(ip, checked) {
     if (!ip) return;
     if (checked) upgradeSelected.add(ip); else upgradeSelected.delete(ip);
+    syncUpgradeSelectAll();
 }
 let upgradeImages = [];
 let upgradeJobId = null;
@@ -6138,7 +6236,12 @@ function syncUpgradeServerIPFromZTP() {
     const target = document.getElementById('upgradeServerIP');
     if (!target) return;
     if (!upgradeServerEdited) {
-        target.value = upgradeImageServerRef(source ? source.value : '') || upgradeImageServerRef(upgradeDetectedServerIP);
+        // Quick Settings may contain an unapplied draft.
+        const server = upgradeImageServerRef(source?.dataset.saved || '') || upgradeImageServerRef(upgradeDetectedServerIP);
+        if (target.value !== server) {
+            target.value = server;
+            invalidateUpgradePrecheck();
+        }
     }
     renderUpgradeServerInfo();
 }
@@ -6153,6 +6256,7 @@ async function loadUpgradeCandidates() {
     document.getElementById('btnStartUpgrade').disabled = true;
     const body = document.getElementById('upgradeBody');
     body.innerHTML = '<tr><td colspan="9" class="loading">Loading candidates...</td></tr>';
+    syncUpgradeSelectAll();
     if (!ztpLoaded) await loadZTPScript();
     if (scan !== upgradeScanGeneration) return;
     syncUpgradeServerIPFromZTP();
@@ -6289,12 +6393,24 @@ function selectedUpgradeDevices() {
     }).filter(Boolean);
 }
 
-function upgradeSelectAll(checked) {
-    document.querySelectorAll('.upgrade-dev-cb').forEach(cb => {
-        if (!cb.disabled) { cb.checked = checked; upgradeSetSel(cb.dataset.ip, checked); }
-    });
+function syncUpgradeSelectAll() {
     const all = document.getElementById('upgradeSelectAllBox');
-    if (all) all.checked = checked;
+    if (!all) return;
+    const eligible = Array.from(document.querySelectorAll('.upgrade-dev-cb')).filter(cb => !cb.disabled);
+    const selected = eligible.filter(cb => cb.checked).length;
+    all.disabled = !eligible.length;
+    all.checked = selected > 0 && selected === eligible.length;
+    all.indeterminate = selected > 0 && selected < eligible.length;
+}
+
+function upgradeSelectAll(checked) {
+    // None also forgets devices temporarily disabled by the target version.
+    if (!checked) upgradeSelected.clear();
+    document.querySelectorAll('.upgrade-dev-cb').forEach(cb => {
+        cb.checked = checked && !cb.disabled;
+        if (cb.checked) upgradeSelected.add(cb.dataset.ip);
+    });
+    syncUpgradeSelectAll();
 }
 
 function toggleUpgradeRow(index) {
@@ -6371,6 +6487,7 @@ function renderUpgradeTable(job = null) {
     const jobByIp = new Map((job && job.devices ? job.devices : []).map(d => [d.ip, d]));
     if (!upgradeDevices.length) {
         body.innerHTML = '<tr><td colspan="9" style="text-align:center;color:#666;padding:20px;">No devices found</td></tr>';
+        syncUpgradeSelectAll();
         return;
     }
     const indexMap = new Map(upgradeDevices.map((d, i) => [d.ip, i]));
@@ -6412,6 +6529,7 @@ function renderUpgradeTable(job = null) {
             <td style="color:#888;">${escHtml(detail)}</td>
         </tr>`;
     }).join('');
+    syncUpgradeSelectAll();
 }
 
 async function runUpgradePrecheck() {
@@ -6478,6 +6596,7 @@ function startUpgradeJob() {
         devices.map(d => [d.hostname, d.ip, d.expected_mac, d.expected_serial]
             .filter(Boolean).map(escHtml).join(' · ')).join('<br>') + '</div>' +
         `Image: <code>${escHtml(payload.image_name)}</code><br>` +
+        `Image server: <code>${escHtml(payload.server_ip)}</code><br>` +
         `Target version: <code>${escHtml(payload.target_version)}</code><br>` +
         `The installer restores the saved NVUE startup configuration and will reboot upgraded devices. ` +
         `IPv6 recovery checks must pass before installation.`,
@@ -6699,6 +6818,10 @@ function bcUpdateCounts() {
 function bcFilterDevices() { renderBCDeviceList(); }
 
 async function deployBaseConfig() {
+    if (baseDeploymentBusy()) {
+        showToast('Wait for the current Base Config job before submitting another.', 'error');
+        return;
+    }
     const selectedDevices = Array.from(document.querySelectorAll('.bc-dev-cb:checked')).map(cb => ({
         ip: cb.dataset.ip,
         hostname: cb.dataset.hostname,
@@ -6771,7 +6894,7 @@ async function deployBaseConfig() {
             ? { success: false, error: started.job.error || 'Deploy worker failed' }
             : { success: true, results: started.job.results || [] };
     } else {
-        data = await pollDeployJob('base-deploy-status', started.job.id, (job) => {
+        data = await pollDeployJob('base-deploy-status', started.job, (job) => {
             renderDeployRows(job.results);
             const done = Number(job.completed || (job.results ? job.results.length : 0));
             const total = Number(job.total || selectedDevices.length);
@@ -6779,7 +6902,9 @@ async function deployBaseConfig() {
         });
     }
 
-    if (data.success && data.results) {
+    if (data.unknown) {
+        document.getElementById('deployStatusText').textContent = 'Outcome unknown. Verify the devices before retrying.';
+    } else if (data.success && data.results) {
         const { okCount, failCount } = renderDeployRows(data.results);
         document.getElementById('deployStatusText').textContent = `Done: ${okCount} OK, ${failCount} failed`;
         showToast(`Deploy: ${okCount} OK, ${failCount} failed`, failCount > 0 ? 'error' : 'success');
@@ -6787,7 +6912,7 @@ async function deployBaseConfig() {
         showToast('Deploy failed: ' + (data.error || ''), 'error');
         document.getElementById('deployStatusText').textContent = 'Failed';
     }
-    btn.disabled = false;
+    btn.disabled = baseDeploymentBusy();
 }
 
 // ===================== UTILS =====================

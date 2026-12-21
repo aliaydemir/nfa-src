@@ -1015,6 +1015,7 @@
         let deviceLocationsGeneration = 0;
         let xcvrInvStatus = 'loading';     // 'loading' | 'ready' | 'absent'
         let xcvrIndex = new Map();         // deviceKey | portAlias -> transceiver module
+        let xcvrModules = [];
 
         function setP2pDesignStatus(status) {
             p2pDesignStatus = status;
@@ -1045,7 +1046,17 @@
 
         function buildXcvrIndex(modules) {
             xcvrIndex = new Map();
-            (modules || []).forEach(mod => {
+            xcvrModules = modules;
+            // Either source can report both a short hostname and an FQDN
+            // as independent switches. Keep such entries distinct.
+            const host = name => String(name || '').trim().toLowerCase().replace(/\.$/, '');
+            const live = new Set(allConnections.map(c => host(c.localDevice)));
+            const key = p2pDeviceKeyFnJs(live, modules.map(m => host(m?.device)));
+            xcvrIndex.deviceKey = name => {
+                const full = host(name);
+                return live.has(full) && live.has(full.split('.')[0]) ? full : key(full);
+            };
+            modules.forEach(mod => {
                 if (mod && typeof mod === 'object') {
                     indexByDevicePort(xcvrIndex, mod.device, mod.port, mod);
                 }
@@ -1084,6 +1095,7 @@
                 if (generation !== xcvrGeneration) return;
                 xcvrInvStatus = 'absent';
                 xcvrIndex = new Map();
+                xcvrModules = [];
             }
             refreshOpenLldpDetails();
         }
@@ -1146,6 +1158,10 @@
             const expectedPort = d.peer_port_os && d.peer_port_os !== displayValue(d.peer_port)
                 ? `${displayValue(d.peer_port)} (${d.peer_port_os})` : displayValue(d.peer_port);
             const expected = `${displayValue(d.peer_device)}:${expectedPort}`;
+            if (conn.ambiguity) {
+                return { code: 'ambiguous', label: 'Ambiguous LLDP', badge: 'badge-orange',
+                    reason: `${conn.ambiguity}. Cannot verify the design peer ${expected}.`, design: d };
+            }
             if (isMissingValue(conn.actualDevice) && isMissingValue(conn.actualPort)) {
                 return { code: 'mismatch', label: 'Mismatch', badge: 'badge-red',
                     reason: `No live neighbor discovered; design expects ${expected}.`, design: d };
@@ -1207,7 +1223,7 @@
         }
         function actualCardHtml(conn) {
             const st = determineLLDPStatus(conn);
-            const xcvr = lookupByDevicePort(xcvrIndex, conn.localDevice, conn.localPort);
+            const xcvr = xcvrInvStatus === 'ready' && lookupByDevicePort(xcvrIndex, conn.localDevice, conn.localPort);
             let xcvrText;
             if (xcvr) {
                 xcvrText = [xcvr.vendor, xcvr.part_number].filter(Boolean).join(' ')
@@ -1403,6 +1419,7 @@
             // The design join fits breakout sub-ports to the live ports of the
             // report, so a new report re-fits the design that is already loaded.
             if (p2pDesignStatus === 'ready') buildP2pIndex(p2pDesign);
+            if (xcvrInvStatus === 'ready') buildXcvrIndex(xcvrModules);
 
             // Count by status
             totalConnections = 0;
@@ -1513,21 +1530,27 @@
         }
 
         const lldpSession = NFAAuth.checkWithRetry();
+        // A reconnected job can finish while the opening report is in flight.
+        // Only the newest request may publish data, errors or readiness.
+        let lldpReportGeneration = 0;
         async function loadLLDPData() {
+            const generation = ++lldpReportGeneration;
             const button = document.getElementById('download-csv');
             button.dataset.reportPending = '1';
             updateCsvExportAvailability();
             try {
                 if (!await lldpSession) throw new Error(NFAAuth.lastCheckMessage());
+                if (generation !== lldpReportGeneration) return;
                 const cable = NFAAuth.inCableCheck() || NFAAuth.isCable();
                 if (!cable && !window.NFAAnalysisScope) throw new Error('Analysis Scope is unavailable. Refresh to retry.');
                 const [response, {names}] = await Promise.all([
-                    fetch('lldp_results.ini'),
+                    fetch('lldp_results.ini', {cache: 'no-store'}),
                     cable ? {names:null} : window.NFAAnalysisScope.selection()
                 ]);
                 if (!response.ok) throw new Error(`Data file not found. Status: ${response.status}`);
                 const lastModified = response.headers?.get?.('Last-Modified') || '';
                 const data = await response.text();
+                if (generation !== lldpReportGeneration) return;
                 const firstLine = data.split(/\r?\n/).find(line => line.trim())?.trim() || '';
                 const timestampStr = firstLine.startsWith('Created on ')
                     ? firstLine.slice('Created on '.length)
@@ -1541,16 +1564,17 @@
                 delete button.dataset.reportPending;
                 updateCsvExportAvailability();
             } catch (error) {
+                if (generation !== lldpReportGeneration) return;
                 pendingConnectionsRender = null;
                 allConnections = scopedConnections = [];
                 document.getElementById('lldp-data').replaceChildren();
                 document.getElementById('filter-info').style.display = 'none';
                 populateDeviceList();
                 showFallbackContent(error);
-            } finally {
-                document.documentElement.dataset.nfaScopeReady = '1';
-                document.dispatchEvent(new CustomEvent('nfa-scope-ready'));
             }
+            document.documentElement.dataset.nfaScopeReady = '1';
+            document.dispatchEvent(new CustomEvent('nfa-scope-ready'));
+            return generation;
         }
 
         // Generic table sorting functionality
@@ -1679,7 +1703,8 @@
             setP2pDesignStatus('loading');
             xcvrInvStatus = 'loading';
             return Promise.all([loadLLDPData(), loadP2pDesign(), loadTransceiverInventory(), loadDeviceLocations()])
-                .then(() => {
+                .then(([generation]) => {
+                    if (generation !== lldpReportGeneration) return;
                     if (document.getElementById('error').style.display === 'block') {
                         // The job itself succeeded; only the report fetch
                         // failed. Retry must re-fetch the published report,
@@ -1954,8 +1979,6 @@
             lldpJob.submit();
         }
 
-        window.addEventListener('DOMContentLoaded', () => lldpJob.retrackStored());
-
         function renderedConnectionsInTableOrder() {
             flushPendingConnectionsRender();
             // The funnel observer marks tf-hidden asynchronously; re-apply
@@ -2148,14 +2171,21 @@
             // enrich the expandable detail panel and degrade gracefully if absent.
             loadDisplayAliases().then(() => {
                 const selection = takeWiringSelection('results');
-                Promise.all([loadLLDPData(), loadP2pDesign(), loadDeviceLocations()]).then(() => {
-                    if (!selection || !scopedConnections.length) return;
+                // Install the Matrix filter before a resumed job can replace
+                // the opening request and capture an unfiltered selection.
+                if (selection) {
                     currentFilter = Object.hasOwn(STATUS_FILTERS, selection.card) ? selection.card : 'ALL';
+                    selectedDevices = selection.devices;
+                    deviceSearchActive = selectedDevices.length > 0;
+                }
+                Promise.all([loadLLDPData(), loadP2pDesign(), loadDeviceLocations()]).then(([generation]) => {
+                    if (generation !== lldpReportGeneration) return;
+                    if (!selection || !scopedConnections.length) return;
                     updateSummaryCardSelection();
                     _suppressDeviceChange = true;
-                    $('#deviceSearch').val(selection.devices).trigger('change');
+                    $('#deviceSearch').val(selectedDevices).trigger('change');
                     _suppressDeviceChange = false;
-                    applyDeviceFilter(selection.devices);
+                    applyDeviceFilter(selectedDevices);
                     if (!selection.focus) return;
                     const [name,port] = selection.focus;
                     flushPendingConnectionsRender();
@@ -2169,6 +2199,8 @@
                     }
                 });
                 loadTransceiverInventory();
+                // Start the opening read before resuming a completed job.
+                lldpJob.retrackStored();
             });
             initTableSorting();
         });

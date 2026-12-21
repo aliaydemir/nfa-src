@@ -165,6 +165,15 @@ class AdminRecoveryTests(unittest.TestCase):
 
 
 class OperatorUpdateTests(unittest.TestCase):
+    def test_native_update_keeps_last_valid_runtime_flags(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config"
+            path.write_text('SKIP_ALERTS=tr"ue"\nSKIP_ALERTS = false\nSKIP_ALERTS="bad\n'
+                            'SKIP_MONITOR=false\n  SKIP_MONITOR=true\n')
+            result = installer_helper('load_nfa_config "$1" && echo "$SKIP_ALERTS $SKIP_MONITOR"', str(path))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "true false")
+
     def test_native_update_round_trips_ai_settings_through_runtime_reader(self):
         parse_config = runpy.run_path(str(ROOT / "bin/nfa-config"))["parse_config"]
         save = INSTALL[INSTALL.index("    _SAVE_AI_PROVIDER="):INSTALL.index("    # Save Ansible dir")]

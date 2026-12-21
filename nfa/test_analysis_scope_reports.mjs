@@ -152,6 +152,7 @@ async function results(settings) {
         between(html,'const lldpSession =','// Generic table sorting functionality') +
         between(html,'function renderedConnectionsInTableOrder()','// ===== Device Search Functions =====') +
         "p2pDesignStatus = 'absent'; deviceLocationsStatus = 'ready';",ctx);
+    if (settings.deferLoad) return f;
     await ctx.loadLLDPData();
     assert.equal(get('download-csv').disabled,!!settings.failed);
     ctx.downloadCSV();
@@ -235,4 +236,132 @@ test('transceiver scope works before or after the inventory and prevents truncat
         assert.doesNotMatch(get('module-table').innerHTML,/LEAF-C/);
         assert.equal(ctx.nfaTransceiverFields({dataset:{idx:'500'}})[0],'LEAF-A');
     }
+});
+
+test('late opening LLDP success or failure cannot replace a completed check or reopen CSV', async () => {
+    for (const staleError of [false, true]) {
+        const f = await results({deferLoad:true}), {ctx,get} = f;
+        let settleOld, count = 0;
+        const real = ctx.fetch;
+        const header = '=== leaf-a ===\nPort Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status\n';
+        const old = 'Created on 2026-12-20 01-00-00\n' + header + 'swp1 Pass gpu-old eth1 gpu-old eth1 UP\n';
+        const fresh = 'Created on 2026-12-20 01-01-00\n' + header + 'swp1 Fail gpu-old eth1 None None DOWN\n';
+        const times = [];
+        ctx.setLastUpdated = value => times.push(value);
+        ctx.fetch = async url => {
+            if (!url.endsWith('lldp_results.ini')) return real(url);
+            const opening = ++count === 1;
+            return {ok:true, text:() => opening ? new Promise((resolve,reject) => {
+                settleOld = () => staleError ? reject(new Error('timeout')) : resolve(old);
+            }) : Promise.resolve(fresh)};
+        };
+        const pending = ctx.loadLLDPData();
+        await settle();
+        await ctx.loadLLDPData();
+        settleOld();
+        await pending;
+        ctx.downloadCSV();
+        assert.equal(f.error,undefined);
+        assert.equal(get('download-csv').disabled,false);
+        assert.equal(f.rows.length,1);
+        assert.match(f.exports[0],/,DOWN,.*FAILED/);
+        assert.doesNotMatch(f.exports[0],/SUCCESS/);
+        assert.deepEqual(times,['2026-12-20 01-01-00']);
+        assert.deepEqual(f.events,['nfa-scope-ready']);
+    }
+});
+
+test('a resumed LLDP check inherits the Matrix filter before the opening request completes', async () => {
+    const {ctx} = frame({cable:true});
+    const selection = {devices:['leaf-a'],card:'FAILED'};
+    let onLoad, snapshot;
+    Object.assign(ctx, {
+        addEventListener:(_event,fn)=>{onLoad=fn;},
+        takeWiringSelection:()=>selection, STATUS_FILTERS:{FAILED:{}},
+        selectedDevices:[], currentFilter:'ALL', deviceSearchActive:false,
+        updateP2pToggleUI(){}, initTableSorting(){}, loadDisplayAliases:async()=>{},
+        loadLLDPData:()=>new Promise(()=>{}), loadP2pDesign(){}, loadDeviceLocations(){}, loadTransceiverInventory(){},
+        lldpJob:{retrackStored(){snapshot={devices:ctx.selectedDevices,card:ctx.currentFilter};}}
+    });
+    vm.runInContext(between(read('lldp.html'),"window.addEventListener('load', function()", '// ===== Topology Editor Functions'),ctx);
+    onLoad();
+    await settle();
+    assert.deepEqual(snapshot,selection);
+    assert.equal(ctx.deviceSearchActive,true);
+});
+
+test('conflicting rack mapping overrides P2P fallback in Matrix tray groups',async()=>{
+    const {ctx,get} = frame({cable:true});
+    const matrix = createRequire(import.meta.url)('../html/cabling-matrix.js');
+    const connections = [1,2].map(i=>({source_name:'leaf-a',source_port:'swp'+i,dest_name:'gpu-0'+i,
+        dest_port:'eth1',dest_rack:'R1',dest_ru:String(i),compute_tray_id:'TRAY1'}));
+    const text = 'Created on 2026-01-01 00-00-00\n=== leaf-a ===\nPort Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status\n' +
+        connections.map(c=>c.source_port+' Fail '+c.dest_name+' eth1 '+c.dest_name+' eth2 UP\n').join('');
+    let conflicts = [{hostname:'GPU-01'}], links;
+    ctx.fetch = async path=>({ok:true,headers:{get:()=>''},text:async()=>text,json:async()=>
+        path.includes('active-design') ? {success:true,design:{connections}} :
+        path.includes('device-locations') ? {success:true,locations:{},conflicts} : {}});
+    ctx.NFACablingMatrix = {init:api=>({refresh() {
+        links = matrix.buildLinks(api.rows(),{rackFor:api.rack,designFor:api.design});
+    }})};
+    vm.runInContext(read('wiring-report.js') + between(read('matrix.html'),"'use strict';",'</script>'),ctx);
+    await settle();
+    const trays = () => matrix.groups(links).filter(g=>g.kind==='Compute tray');
+    assert.ok(links,get('cm-status').textContent);
+    assert.equal(links[0].rack,'');
+    assert.deepEqual(links[0].locationConflicts,['gpu-01']);
+    assert.deepEqual(trays().map(g=>[g.label,g.wrong]),[['R1 / TRAY1',1]]);
+    conflicts = [];
+    await get('cm-refresh').onclick();
+    assert.deepEqual(trays().map(g=>[g.label,g.wrong]),[['R1 / TRAY1',2]]);
+});
+
+test('BMC preserves a missing host until explicitly cleared and never exports unrelated mappings', async()=>{
+    const {ctx,get,exports} = frame();
+    const shared = createRequire(import.meta.url)('../html/css/bmc.js');
+    get('bmc-table').parentElement = {after(){}};
+    get('bmc-table').tBodies = [get('bmc-rows')];
+    let rows = [0,1].map(i=>({switch:'leaf-a',port:'swp'+(i+1),hostname:'server-'+i,status:'MATCH'}));
+    vm.runInContext(read('css/bmc-results.js'),ctx);
+    await ctx.NFABMCResults.initResults({...shared, apiRequest:async()=>({rows}),download:(_,csv)=>exports.push(csv)});
+    const picker = get('deviceSearch');
+    picker.selectedOptions = [{value:'server-0'}];
+    picker.change();
+    get('bmc-export').click();
+    assert.match(exports[0],/server-0/);
+    rows = rows.slice(1);
+    await get('bmc-refresh').click();
+    const selected = picker.children.flatMap(group=>group.children).filter(option=>option.selected);
+    assert.deepEqual(selected.map(o=>o.value),['server-0']);
+    assert.match(selected[0].text,/not in report/);
+    assert.equal(get('bmc-rows').rows.length,0);
+    assert.equal(get('bmc-export').disabled,true);
+    get('bmc-export').click();
+    assert.equal(exports.length,1);
+    get('clearSearchBtn').click();
+    get('bmc-export').click();
+    assert.match(exports[1],/server-1/);
+});
+
+test('BMC readiness and export work while optional aliases are pending', async()=>{
+    const {ctx,get,exports} = frame();
+    const shared = createRequire(import.meta.url)('../html/css/bmc.js');
+    get('bmc-table').parentElement = {after(){}};
+    get('bmc-table').tBodies = [get('bmc-rows')];
+    const rows = [{switch:'leaf-a',port:'swp1',hostname:'server-0',status:'MATCH'}];
+    const real = ctx.fetch;
+    let finishAliases, ready = false;
+    ctx.fetch = path => path === '/display-aliases.json' ? new Promise(resolve=>{finishAliases=resolve;}) : real(path);
+    vm.runInContext(read('css/bmc-results.js'),ctx);
+    const init = ctx.NFABMCResults.initResults({...shared,apiRequest:async()=>({rows}),download:(_,csv)=>exports.push(csv)})
+        .then(()=>{ready=true;});
+    await settle();
+    assert.equal(ready,true);
+    get('bmc-export').click();
+    assert.match(exports[0],/server-0/);
+    finishAliases({ok:true,json:async()=>({devices:{'server-0':'Host-A'}})});
+    await init;
+    await settle();
+    get('bmc-export').click();
+    assert.match(exports[1],/Host-A/);
 });

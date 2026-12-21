@@ -421,7 +421,7 @@ test('a mark of the earlier version\'s record is weighed against a deploy by the
     const rescanned = await open(nightly, laterScan, { leaf2: NOW - HOUR });
     assert.deepEqual(rescanned.marks().scan, ['leaf1', 'leaf2']);
     assert.equal(rescanned.elements['pending-changes'].textContent, 2);
-    assert.equal(rescanned.elements['synced-devices'].textContent, 1);
+    assert.equal(rescanned.elements['synced-devices'].textContent, '-');
     assert.equal(rescanned.elements['last-updated'].textContent, 'Last scan: 7h 0m ago');
     // The deploy is still newer than the server scan, so its record stays.
     assert.deepEqual(rescanned.stored(DEPLOY_CLEARED), { leaf2: NOW - HOUR });
@@ -431,7 +431,7 @@ test('a mark of the earlier version\'s record is weighed against a deploy by the
         { timestamp: NOW - HOUR, pendingDevices: ['leaf1'], totalDevices: 3 }, { leaf1: NOW - 3 * HOUR });
     assert.deepEqual(again.marks().scan, ['leaf1']);
     assert.equal(again.elements['pending-changes'].textContent, 1);
-    assert.equal(again.elements['synced-devices'].textContent, 2);
+    assert.equal(again.elements['synced-devices'].textContent, '-');
 
     // A deploy after the record clears its mark.
     const deployedLater = await open(nightly, laterScan, { leaf2: NOW - HOUR / 6 });
@@ -497,11 +497,64 @@ test('a Fabric Scan of this page is stored with its source and still outranks an
     assert.deepEqual(page.marks().scan, ['leaf1']);
     page.context.runAnsibleJob = async () => ({ success: true, output: diffLog({ inSync: 3, ran: hosts }) });
     await page.context.scanFabric();
-    assert.deepEqual(page.stored(SCAN_CACHE), { timestamp: NOW, pendingDevices: [], totalDevices: 3, source: 'fabric-scan' });
+    assert.deepEqual(page.stored(SCAN_CACHE), { timestamp: NOW, pendingDevices: [], checkedDevices: hosts, totalDevices: 3, source: 'fabric-scan' });
     assert.deepEqual(page.marks().scan, []);
 
     const reloaded = loadPage({ serverCache, store: page.store, now: NOW + 60 * 1000 });
     assert.equal(await reloaded.context.applyScanCache(), true);
     assert.deepEqual(reloaded.marks().scan, []);
     assert.equal(reloaded.elements['last-updated'].textContent, 'Last scan: 1m ago');
+});
+
+test('a newer nightly scan only retires browser marks it checked or a deploy cleared', async () => {
+    const store = {
+        [SCAN_CACHE]: JSON.stringify({source:'fabric-scan', timestamp:NOW-2*HOUR, pendingDevices:['leaf1','leaf2','leaf3']}),
+        [DEPLOY_CLEARED]: JSON.stringify({leaf3:NOW-1.5*HOUR})
+    };
+    const serverCache = {timestamp:NOW-HOUR, checkedDevices:['leaf1'], pendingDevices:[]};
+    const page = loadPage({store, serverCache});
+    page.context.setDevices(['leaf1','leaf2','leaf3']);
+    await page.context.applyScanCache();
+    page.context.updateSummaryCards();
+    assert.deepEqual(page.marks().scan, ['leaf2']);
+    assert.equal(page.elements['synced-devices'].textContent, 1);
+    const later = loadPage({store, serverCache:{timestamp:NOW,checkedDevices:[],pendingDevices:[]}});
+    await later.context.applyScanCache();
+    assert.deepEqual(later.marks().scan, ['leaf2']);
+});
+
+test('inconsistent web scans cannot clear marks, and changed is a valid hostname', async () => {
+    const hosts = ['leaf1','changed'];
+    const valid = diffLog({inSync: 1, changed:['changed'], ran:hosts});
+    for (const log of [valid.replace('✗ changed: 3 changes (+2 -1)', ''),
+                        valid.replace(/^ *TOTAL:.*$/m, ''), valid.split('PLAY RECAP')[0],
+                        valid.replace(/With changes:\s+1/, 'With changes: 2'),
+                        diffLog({inSync:3}),
+                        diffLog({inSync:2, ran:['leaf1']}),
+                        diffLog({inSync:2, ran:['leaf1', 'other']}),
+                        diffLog({inSync:1, changed:['changed'], ran:['leaf1', 'other']}),
+                        diffLog({changed:['changed'], unreachable:['changed'], ran:hosts})]) {
+        const page = await runScan(log, hosts, ['leaf1']);
+        assert.deepEqual(page.marks().scan, ['leaf1']);
+        assert.equal(page.stored(SCAN_CACHE), undefined);
+        assert.ok(!page.bodyText().includes('All Devices Synchronized'));
+    }
+    const page = await runScan(valid, hosts, ['leaf1']);
+    assert.deepEqual(page.marks().scan, ['changed']);
+    assert.equal(page.elements['pending-changes'].textContent, 1);
+});
+
+test('unchecked devices are excluded from synchronized even after a reload', async () => {
+    const hosts = ['leaf1', 'leaf2'];
+    for (const output of [diffLog({inSync:1, unreachable:['leaf2'], ran:hosts}),
+                          diffLog({inSync:1, noResult:['leaf2'], ran:hosts}),
+                          diffLog({inSync:1, ran:['leaf1']})]) {
+        const page = await runScan(output, hosts, []);
+        assert.equal(page.elements['synced-devices'].textContent, 1);
+        const reopened = loadPage({ store: page.store });
+        reopened.context.setDevices([...hosts, 'new-switch']);
+        await reopened.context.applyScanCache();
+        reopened.context.updateSummaryCards();
+        assert.equal(reopened.elements['synced-devices'].textContent, 1);
+    }
 });

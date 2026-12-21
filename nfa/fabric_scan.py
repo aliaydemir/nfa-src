@@ -90,10 +90,13 @@ def parse_summary(output):
     for label, hosts in rows.items():
         if counts.get(label, 0) != len(hosts) or len(set(hosts)) != len(hosts):
             raise ValueError(f"device list does not match {label} count")
-    in_sync = total - sum(map(len, rows.values()))
+    listed = [name for group in rows.values() for name in group]
+    if len(set(listed)) != len(listed):
+        raise ValueError("same device in multiple diff sections")
+    in_sync = total - len(listed)
     if in_sync < 0 or counts.get("No changes", in_sync) != in_sync:
         raise ValueError("inconsistent diff totals")
-    return rows["With changes"], rows["Unreachable"] + rows["No diff result"]
+    return rows["With changes"], rows["Unreachable"] + rows["No diff result"], total
 
 
 def applied_since_previous_scan(host, scanned):
@@ -105,8 +108,12 @@ def applied_since_previous_scan(host, scanned):
                 result = json.loads((run / f"{host}-result.json").read_text(encoding="utf-8"))
             except (FileNotFoundError, NotADirectoryError):
                 continue
+            if not isinstance(result, dict) or result.get("host") != host:
+                return False
             finished = datetime.strptime(result["finished_utc"], "%Y-%m-%dT%H:%M:%SZ")
             finished = finished.replace(tzinfo=timezone.utc).timestamp() * 1000
+            if finished > time.time() * 1000:
+                return False
             success = result.get("playbook") == "deploy" and result.get("status") == "applied"
             if finished > newest:
                 newest, applied = finished, success
@@ -120,18 +127,38 @@ def applied_since_previous_scan(host, scanned):
 
 
 def pending_devices(output, cache):
-    changed, unchecked = parse_summary(output)
+    changed, unchecked, total = parse_summary(output)
+    summary_hosts = set(changed + unchecked)
     hosts = inventory_hosts(Path("inventory"))
     pending = [host for host in changed if not hosts or host in hosts]
     unchecked = [host for host in unchecked if not hosts or host in hosts]
-    if not unchecked:
-        return pending
+    # A host that the playbook never targeted is also unchecked. Use the
+    # recap only if it accounts for the declared set. Old callbacks may
+    # have just the recap heading and a full inventory summary.
+    recap = re.sub(r"\x1b\[[0-9;]*m", "", output).rpartition("PLAY RECAP")[2]
+    targets = set(re.findall(r"^\s*([A-Za-z0-9_.-]+)\s*:\s*ok=\d+", recap, re.M))
+    targets.discard("localhost")
+    if not targets and hosts and total == len(hosts):
+        targets = hosts
+    complete = len(targets) == total and summary_hosts <= targets
+    checked = (targets - set(unchecked)) if complete else set(pending)
+    if hosts:
+        checked &= hosts
+    if hosts and checked == hosts:
+        return pending, sorted(checked)
     try:
         previous = json.loads(cache.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         previous = {}
     if not isinstance(previous, dict) or not isinstance(previous.get("pendingDevices"), list):
         previous = {}
+    # With an ambiguous recap keep earlier marks, but never use arbitrary
+    # cache strings as host file names.
+    omitted = {host for host in previous.get("pendingDevices", [])
+               if isinstance(host, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", host)
+               and (not hosts or host in hosts) and host not in checked}
+    not_targeted = omitted - set(unchecked)
+    unchecked += sorted(not_targeted)
     scanned = previous.get("timestamp")
     kept = deployed = 0
     for host in unchecked:
@@ -142,17 +169,21 @@ def pending_devices(output, cache):
             continue
         pending.append(host)
         kept += 1
-    print(f"fabric-scan-cron: {len(unchecked)} device(s) could not be checked (unreachable or no diff result)"
-          f"; kept {kept} earlier pending mark(s)", file=sys.stderr)
+    if not complete:
+        print("fabric-scan-cron: incomplete target recap, only named changes confirmed", file=sys.stderr)
+    if unchecked:
+        reasons = "unreachable, no diff result or not targeted" if not_targeted else "unreachable or no diff result"
+        print(f"fabric-scan-cron: {len(unchecked)} device(s) could not be checked ({reasons})"
+              f"; kept {kept} earlier pending mark(s)", file=sys.stderr)
     if deployed:
         print(f"fabric-scan-cron: {deployed} earlier pending mark(s) not kept: deployed after the previous scan",
               file=sys.stderr)
-    return pending
+    return pending, sorted(checked)
 
 
 if __name__ == "__main__":
     try:
-        pending = pending_devices(sys.stdin.buffer.read().decode("utf-8"), Path(sys.argv[1]))
+        pending, checked = pending_devices(sys.stdin.buffer.read().decode("utf-8"), Path(sys.argv[1]))
     except (OSError, ValueError) as exc:
         sys.exit(f"fabric-scan-cron: {exc}, keeping existing cache")
-    print(json.dumps({"timestamp": int(time.time() * 1000), "pendingDevices": pending}))
+    print(json.dumps({"timestamp": int(time.time() * 1000), "pendingDevices": pending, "checkedDevices": checked}))

@@ -1138,15 +1138,22 @@ fi
     return None, f'Could not reserve the {kind} job slot: ' + (result.stderr or '').strip()[:160]
 
 def release_background_job(state_dir, kind, expected_job_id=None):
-    if not expected_job_id:
+    if expected_job_id is None:
         return
     active = os.path.join(state_dir, kind + '.active')
     pid_path = os.path.join(state_dir, kind + '.pid')
     subprocess.run(
          ['sudo', '-n', '-u', nfa_user, '/usr/bin/bash', '-c',
          'exec 9>"${1%.active}.start.lock" || exit 1; flock -x 9 || exit 1; '
+         # A launcher may have stopped between mkdir and writing job_id.
+         # Recheck under the launch lock and use only rmdir for this case.
+         'if [ -z "$3" ]; then '
+         '  [ -d "$1" ] && [ ! -L "$1" ] && [ ! -e "$2" ] && [ ! -L "$2" ] || exit 0; '
+         '  mt=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null) || exit 0; '
+         '  [[ "$mt" =~ ^[0-9]+$ ]] && (( $(date +%s) - mt >= 120 )) || exit 0; '
+         '  rmdir "$1" 2>/dev/null || true; exit 0; fi; '
          'current=$(cat "$1/job_id" 2>/dev/null || true); '
-         'if [ -z "$current" ] || [ "$current" = "$3" ]; then '
+         'if [ "$current" = "$3" ]; then '
          'rm -f "$1/job_id" "$1/created" "$2" 2>/dev/null; rmdir "$1" 2>/dev/null || true; fi',
          '--', active, pid_path, expected_job_id or ''],
         capture_output=True, text=True, timeout=10,
@@ -1217,8 +1224,8 @@ def background_job_status(state_dir, kind, raw_done, log_job_id):
     )
     if job_id and done and (active_exists or pid_recorded):
         release_background_job(state_dir, kind, job_id)
-    elif job_id and decision['stale_reservation']:
-        release_background_job(state_dir, kind, job_id)
+    elif decision['stale_reservation'] and (job_id or not pid_text):
+        release_background_job(state_dir, kind, job_id or '')
     return {'running': decision['running'], 'pid_recorded': pid_recorded,
             'job_id': job_id or None,
             'stale_reservation': decision['stale_reservation'], 'done': done}
@@ -3151,6 +3158,8 @@ if action == 'backup-export':
                     sys.path.insert(0, web_root)
                 import inventory_bundle
                 designs = inventory_bundle.collect_active(INVENTORY_STATE_DIR, warnings=left_out)
+            except BlockingIOError:
+                raise RuntimeError('Inventory activation is in progress. Retry the backup when it finishes.')
             except Exception as exc:
                 designs = []
                 left_out.append('The Inventory designs were left out of the bundle: ' + str(exc)[:200])

@@ -415,10 +415,8 @@
         const modules = new Map();
         const models = new Set(), devices = new Set();
         for (const m of rows) {
-            if (m.part_number) {
-                models.add(m.part_number);
-                devices.add(m.device);
-            }
+            if (m.device) devices.add(m.device);
+            if (m.part_number) models.add(m.part_number);
             const key = moduleKey(m), seen = modules.get(key);
             if (!seen || (m.fw_version && !seen.fw_version)) modules.set(key, m);
         }

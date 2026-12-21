@@ -94,6 +94,13 @@ class LldpqMarkerTests(ApiFixture):
         return [command for command in self.commands
                 if 'ssh' in command and 'sudo ztp -d' in command[-1]]
 
+    def test_numeric_role_keeps_the_next_device_ssh_user(self):
+        (self.nfa_dir / 'devices.yaml').write_text(
+            'devices:\n  192.0.2.9: {hostname: leaf-00, role: 42}\n'
+            '  192.0.2.10: {hostname: leaf-01, username: ops, role: leaf}\n')
+        self.scan()
+        self.assertEqual([cmd[-2] for cmd in self.commands if 'ssh' in cmd][0], 'ops@' + SWITCH)
+
     def test_discovery_settings_read_error_preserves_read_only_scan(self):
         self.api['DISCOVERY_RANGE'] = SWITCH
         read = self.api['read_nfa_conf_values']

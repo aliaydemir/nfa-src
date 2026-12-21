@@ -344,6 +344,43 @@ class RoutesAnalyzerTests(unittest.TestCase):
             # Sorting must drop open detail panels before re-appending rows.
             self.assertIn("removeDetailRows();\n  var rows", page)
 
+    def test_lost_bgp_routes_explain_critical_event_even_if_total_rises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "monitor-results"
+            self._snapshot(tmp, "Leaf1", 12, epoch=1000)
+            self._run(tmp, 1000)
+            self._snapshot(tmp, "Leaf1", 15, epoch=1300)
+            table = root / "fabric-tables/Leaf1.json"
+            snapshot = json.loads(table.read_text())
+            for entry in snapshot["routes"]["default"]:
+                entry["protocol"] = "static"
+            table.write_text(json.dumps(snapshot))
+            for now in (1300, 1400):
+                result = self._run(tmp, now)
+                event, = result.events
+                self.assertEqual((event["prev"], event["current"]), (12, 15))
+                self.assertEqual((event["prev_bgp"], event["current_bgp"]), (12, 0))
+                timeline, = json.loads((root / "events/routes.json").read_text())["events"]
+                self.assertEqual(timeline["detail"], "BGP routes 12 → 0 (total 12 → 15)")
+                self.assertIn("BGP routes lost (12 → 0)", (root / "routes-analysis.html").read_text())
+
+    def test_reanalysis_keeps_drop_and_disappeared_vrf_without_new_events(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._snapshot(tmp, "Leaf1", 100, vrfs=("default", "red"), epoch=1000)
+            self._run(tmp, 1000)
+            self._snapshot(tmp, "Leaf1", 23, epoch=1300)
+            original = self._run(tmp, 1300)
+            history = Path(tmp) / "monitor-results/routes-history/Leaf1.json"
+            saved = history.read_bytes()
+            self.assertEqual([(r["vrf"], r["routes_delta"]) for r in original.export_rows()],
+                             [("default", -77), ("red", -100)])
+            self.assertEqual(original.new_events, 2)
+            replay = self._run(tmp, 1400)
+            self.assertEqual(replay.export_rows(), original.export_rows())
+            self.assertEqual(replay.events, original.events)
+            self.assertEqual(replay.new_events, 0)
+            self.assertEqual(history.read_bytes(), saved)
+
     def test_stale_scan_does_not_rerecord_events(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = 2_000_000_000

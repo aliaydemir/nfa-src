@@ -110,6 +110,7 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
     total_interfaces_processed = 0
     hosts_with_interfaces = set()
     category_failed_hosts = set()
+    unreadable_ports = set()
     # hostname -> physical ports of a completely collected counter file
     complete_host_ports = {}
     
@@ -228,8 +229,18 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
                     name for name in interfaces
                     if ber_analyzer.is_physical_port(name)
                 }
-                if physical_ports and proc_net_dev_is_complete(content, interfaces):
+                complete = proc_net_dev_is_complete(content, interfaces)
+                if physical_ports and complete:
                     complete_host_ports[hostname] = physical_ports
+                elif not complete:
+                    # Good siblings remain available, but they cannot stand
+                    # in for an unreadable interface in coverage or alerts.
+                    category_failed_hosts.add(hostname)
+                    for line in content.splitlines()[2:]:
+                        name, sep, _ = line.partition(":")
+                        name = name.strip()
+                        if sep and name not in interfaces and ber_analyzer.is_physical_port(name):
+                            unreadable_ports.add(f"{hostname}:{name}")
                 
                 # Process each interface with delta-based calculation
                 processed_interfaces = 0
@@ -243,12 +254,21 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
                     # Rebuilding reports cannot turn this collection into its
                     # own baseline. Only a fresh capture can establish idle.
                     prior = previous_stats.pop(port_name, None)
+                    baseline = ber_analyzer.baseline_data.get(hostname, {}).get(interface_name)
                     if (isinstance(prior, dict) and prior.get("collection_id") == collection_id
                             and "calculated_grades" in prior
-                            and interface_name in ber_analyzer.baseline_data.get(hostname, {})):
+                            and baseline is not None):
+                        baseline["collection_id"] = collection_id
                         ber_analyzer.current_ber_stats[port_name] = prior
                         processed_interfaces += 1
                         total_interfaces_processed += 1
+                        continue
+                    # A missed poll clears the shard's current rows, but the
+                    # baseline still knows which capture last supplied them.
+                    # Don't restore old evidence as current after that gap.
+                    if baseline and baseline.get("collection_id") == collection_id:
+                        category_failed_hosts.add(hostname)
+                        complete_host_ports.pop(hostname, None)
                         continue
 
                     # Calculate delta-based BER
@@ -257,6 +277,7 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
                         hostname, interface_name, stats
                     )
                     delta_details = ber_analyzer._last_delta_details.get(port_name, {})
+                    ber_analyzer.baseline_data[hostname][interface_name]["collection_id"] = collection_id
                     
                     if is_baseline:
                         # Create baseline record for web display
@@ -475,9 +496,12 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
     
     # Export web report
     output_file = os.path.join(result_dir, "ber-analysis.html")
-    if snapshot_valid:
-        ber_analyzer.coverage_expected_hosts = len(statuses)
-        ber_analyzer.coverage_current_hosts = len(hosts_with_interfaces)
+    if snapshot_valid or category_failed_hosts:
+        ber_analyzer.coverage_expected_hosts = (
+            len(statuses) if snapshot_valid else len(hosts_with_interfaces | category_failed_hosts)
+        )
+        ber_analyzer.coverage_current_hosts = len(hosts_with_interfaces - category_failed_hosts)
+    ber_analyzer.unreadable_ports = sorted(unreadable_ports)
     ber_analyzer.export_ber_data_for_web(
         output_file, summary=summary, anomalies=anomalies
     )
@@ -510,6 +534,7 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
         "warning": len(summary["warning_ports"]),
         "critical": len(summary["critical_ports"]),
         "unknown": len(summary["unknown_ports"]),
+        "unreadable_ports": len(unreadable_ports),
         # Subset of "unknown": unused or down ports that are not awaiting
         # a traffic sample.
         "idle": idle_ports,

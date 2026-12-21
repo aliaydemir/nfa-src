@@ -173,7 +173,8 @@ class FabricScanCronUncheckedTests(unittest.TestCase):
                 self.assertIn("2 device(s) could not be checked (unreachable or no diff result); "
                               "kept 2 earlier pending mark(s)", result.stderr)
                 cache = json.loads(self.cache.read_text())
-                self.assertEqual(sorted(cache), ["pendingDevices", "timestamp"])
+                self.assertEqual(sorted(cache), ["checkedDevices", "pendingDevices", "timestamp"])
+                self.assertEqual(cache["checkedDevices"], ["leaf1", "leaf2"])
                 self.assertGreater(cache["timestamp"], 1700000000000)
 
     def test_unreachable_device_without_an_earlier_mark_is_not_added(self):
@@ -195,11 +196,30 @@ class FabricScanCronUncheckedTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.pending(), ["leaf1"])
 
-    def test_device_both_changed_and_listed_as_unchecked_is_written_once(self):
-        self.previous_cache(["leaf1"])
-        result = self.run_cron(diff_output(changed=["leaf1"], unreachable=["leaf1"]))
+    def test_contradictory_sections_leave_the_entire_previous_cache_untouched(self):
+        self.previous_cache(["tor1"])
+        before = self.cache.read_bytes()
+        result = self.run_cron(diff_output(changed=["leaf2"], unreachable=["leaf2"], in_sync=1))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.cache.read_bytes(), before)
+
+    def test_untargeted_hosts_keep_marks_and_stay_out_of_checked_devices(self):
+        (self.root / "repo/inventory/inventory.ini").write_text("[leaf]\nleaf1\nleaf2\n[tor]\ntor1\n")
+        self.previous_cache(["tor1", "leaf1"])
+        result = self.run_cron(diff_output(in_sync=2) +
+                               "leaf1 : ok=12 changed=0\nleaf2 : ok=12 changed=0\nlocalhost : ok=2\n")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.pending(), ["leaf1"])
+        self.assertEqual(self.pending(), ["tor1"])
+        self.assertEqual(json.loads(self.cache.read_text())["checkedDevices"], ["leaf1", "leaf2"])
+
+    def test_wrong_host_or_future_deploy_cannot_clear_unchecked_host(self):
+        path = self.deploy_result("20231115-080000", "tor1")
+        for host, stamp in (("leaf1", "2023-11-15T08:00:40Z"), ("tor1", "2099-12-25T13:47:40Z")):
+            path.write_text(json.dumps(dict(host=host, finished_utc=stamp, status="applied", playbook="deploy")))
+            self.previous_cache(["tor1"])
+            result = self.run_cron(diff_output(unreachable=["tor1"], in_sync=3))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.pending(), ["tor1"])
 
     def test_ini_hosts_need_no_host_vars_file(self):
         for name in ("hosts", "inventory.ini"):
@@ -223,15 +243,34 @@ class FabricScanCronUncheckedTests(unittest.TestCase):
             with self.subTest(pattern=pattern):
                 inventory.write_text(f"[leaf]\n{pattern}\n[tor]\ntor1\n")
                 self.previous_cache([unchecked, "tor1"])
-                result = self.run_cron(diff_output(changed=[changed], unreachable=[unchecked], in_sync=2))
+                third = {"leaf1": "leaf3", "spine01": "spine03", "a-leaf": "c-leaf"}[changed]
+                recap = "".join(f"{host} : ok=1\n" for host in [changed, unchecked, third, "tor1"])
+                result = self.run_cron(diff_output(changed=[changed], unreachable=[unchecked], in_sync=2) + recap)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.pending(), [changed, unchecked])
+
+    def test_range_without_named_recap_does_not_clear_an_earlier_mark(self):
+        (self.root / "repo/inventory/inventory.ini").write_text("[leaf]\nleaf[1:3]\n[tor]\ntor1\n")
+        self.previous_cache(["tor1"])
+        result = self.run_cron(diff_output(changed=["leaf2"], in_sync=2))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.pending(), ["leaf2", "tor1"])
+        self.assertEqual(json.loads(self.cache.read_text())["checkedDevices"], ["leaf2"])
 
     def test_name_outside_the_inventory_is_ignored(self):
         self.previous_cache(["ghost", "tor1"])
         result = self.run_cron(diff_output(unreachable=["ghost", "tor1"], in_sync=3))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.pending(), ["tor1"])
+
+    def test_recap_cannot_claim_clean_hosts_if_it_omits_the_only_change(self):
+        (self.root / "repo/inventory/inventory.ini").write_text("[leaf]\nleaf1\nleaf2\n")
+        self.previous_cache(["leaf2"])
+        result = self.run_cron(diff_output(changed=["tor1"], in_sync=1) +
+                               "leaf1 : ok=12 changed=0\nleaf2 : ok=12 changed=0\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.pending(), ["leaf2"])
+        self.assertEqual(json.loads(self.cache.read_text())["checkedDevices"], [])
 
     def test_fully_checked_scan_clears_every_earlier_mark_silently(self):
         self.previous_cache(["leaf2", "tor1"])

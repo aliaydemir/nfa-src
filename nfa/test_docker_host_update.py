@@ -153,7 +153,7 @@ def source_probe(updater, tmp_path, monkeypatch, capsys):
             code = code.replace("'" + prefix, "'" + str(tmp_path) + prefix)
         with monkeypatch.context() as patch:
             patch.setattr('sys.argv', ['-c', '[[],[]]'])
-            patch.setattr('subprocess.check_output', Mock(return_value=''))
+            patch.setattr('subprocess.check_output', Mock(return_value=getattr(probe, 'ps', '')))
             exec(code, {})
         return capsys.readouterr().out
 
@@ -325,3 +325,64 @@ def test_retry_reconciles_only_tags_in_the_verified_archive(updater, tmp_path, h
     assert installed == {**initial, version: 'new'}
     updater['apply'](*args)
     assert installed.get('nfa:latest') == ('new' if has_latest else initial.get('nfa:latest'))
+
+
+@pytest.mark.parametrize('command', [
+    '/bin/bash /usr/local/bin/nfa', 'python3 ./check_alerts.py',
+    'python3 ./check_alerts.py --assets-only',
+])
+def test_update_refuses_scheduled_alert_stage(updater, source_probe, command):
+    updater['docker'].ps = '99 ' + command
+    with pytest.raises(SystemExit, match='NFA work is active'):
+        source_probe()
+
+
+def test_reopen_log_clears_only_old_empty_unclaimed_reservation(tmp_path, source_probe):
+    import ast
+    import re
+    import shutil
+    import subprocess
+    import time
+
+    if not shutil.which("flock"):
+        pytest.skip("launch lock requires flock")
+    source = (ROOT / 'html/setup-api.sh').read_text().split("python3 << 'PYTHON'\n", 1)[1].rsplit('\nPYTHON', 1)[0]
+    safety = (ROOT / 'html/setup_safety.py').read_text()
+    state = tmp_path / 'home/nfa/.nfa-state'
+    marker = state / 'update.active'
+    marker.mkdir(parents=True)
+
+    def run(args, **kw):
+        # Use the real script as the fixture owner, without sudo.
+        return subprocess.run(['bash', *args[5:]], **kw)
+    namespace = dict(os=os, time=time, re=re, nfa_user='nfa', subprocess=SimpleNamespace(run=run),
+                     _read_service_file=lambda path: Path(path).read_text() if Path(path).is_file() else '',
+                     load_setup_safety=lambda: SimpleNamespace(**namespace))
+    for body in (source, safety):
+        for node in ast.parse(body).body:
+            if isinstance(node, ast.FunctionDef) and node.name in (
+                    "background_job_status", "release_background_job", "completion_belongs_to_job",
+                    "classify_background_job"):
+                exec(compile(ast.Module(body=[node], type_ignores=[]), 'fixture', 'exec'), namespace)
+
+    def reopen():
+        return namespace['background_job_status'](str(state), 'update', False, None)
+    reopen()
+    assert marker.is_dir()
+    os.utime(marker, (1000, 1000))
+    with pytest.raises(SystemExit, match='update.active'):
+        source_probe()
+    pid = state / 'update.pid'
+    pid.touch()
+    reopen()
+    assert marker.is_dir()
+    pid.unlink()
+    (marker / 'extra').touch()
+    os.utime(marker, (1000, 1000))
+    reopen()
+    assert marker.is_dir()
+    (marker / 'extra').unlink()
+    os.utime(marker, (1000, 1000))
+    reopen()
+    assert not marker.exists()
+    assert source_probe() == []

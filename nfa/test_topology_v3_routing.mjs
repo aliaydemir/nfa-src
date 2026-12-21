@@ -271,3 +271,46 @@ test('clear cancels both in-flight traces and late responses cannot overwrite th
     assert.match(output(), /placeholder-text/);
     assert.equal(fields.compareBtn.disabled, false);
 });
+
+test('Auto comparison reuses the resolved destination VRF on the return path', async () => {
+    for (const leak of [false,true]) {
+        const {context,fields,calls,output} = await start({
+            fragment:'', vrfs:['blue','red'], detect:ip=>ip.endsWith('.1') ? ['red'] : ['blue','red'],
+            trace(params) {
+                if (params.source_ip === '10.0.0.2') {
+                    if (!params.vrf) return {error:'Multiple VRFs'};
+                    return inferred(params);
+                }
+                const result = inferred({...params,dst_vrf:'red'});
+                if (leak) result.route_leak = {from_vrf:'blue',to_vrf:'red'};
+                return result;
+            }
+        });
+        enterIp(fields.sourceIp,'10.0.0.1');
+        enterIp(fields.destinationIp,'10.0.0.2');
+        await tick();
+        await context.tracePath(true);
+        assert.deepEqual(calls.map(q=>[q.vrf,q.dst_vrf]),[['red',''],[leak ? 'blue' : 'red','red']]);
+        assert.match(output(),/Return · Inferred/);
+        assert.equal(fields.dstVrfSelect.value,'');
+    }
+});
+
+test('swap, IP and VRF edits clear completed traces, including the old heading and tooltip', async () => {
+    for (const input of ['swap','sourceIp','destinationIp','srcVrfSelect','dstVrfSelect']) {
+        const {context,fields,output} = await start({detect:() => ['blue']});
+        await context.tracePath(input.endsWith('Select'));
+        assert.match(output(), /leaf-a/);
+        assert.ok(fields.resultsInfo.textContent);
+        if (input === 'swap') context.swapSrcDst();
+        else if (input.endsWith('Ip')) enterIp(fields[input], '10.0.0.3');
+        else {
+            fields[input].value = 'red';
+            fields[input].events.change();
+        }
+        await tick();
+        assert.match(output(), /placeholder-text/, input);
+        assert.equal(fields.resultsInfo.textContent, '', input);
+        assert.equal(fields.resultsInfo.title, undefined, input);
+    }
+});

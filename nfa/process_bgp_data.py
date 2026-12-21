@@ -12,6 +12,7 @@ import sys
 import copy
 import time
 from datetime import datetime, timezone
+from analysis_state import read_input
 from bgp_analyzer import BGPAnalyzer
 from collection_freshness import (
     asset_snapshot_is_authoritative,
@@ -76,15 +77,16 @@ def split_bgp_sections(bgp_data):
     return summary_text, json_text
 
 
-def parse_data_file(filepath):
-    """Parse data file"""
+def parse_data_file(filepath, *, with_timestamp=False):
+    """Read the capture and its timestamp from the same open file."""
     try:
-        with open(filepath, "r") as f:
-            content = f.read()
-        return content
+        if with_timestamp:
+            content, info = read_input(filepath, with_stat=True)
+            return content, info.st_mtime_ns
+        return read_input(filepath)
     except Exception as e:
         print(f"Error parsing {filepath}: {e}")
-        return ""
+        return ("", None) if with_timestamp else ""
 
 
 def parse_asset_statuses(assets_file):
@@ -108,13 +110,14 @@ def parse_asset_statuses(assets_file):
     return statuses
 
 
-def get_collection_problem(filepath, hostname, assets_file, asset_statuses):
+def get_collection_problem(filepath, hostname, assets_file, asset_statuses, *, captured_ns=None):
     """Return why a raw BGP file cannot represent the current collection.
 
     Same checks as collection_freshness.is_current_collection, kept in step
     with the shared helpers; only the reason codes are local."""
     try:
-        file_mtime = os.path.getmtime(filepath)
+        file_mtime = (os.path.getmtime(filepath) if captured_ns is None
+                      else captured_ns / 1e9)
     except OSError:
         return "collection_missing"
 
@@ -258,14 +261,18 @@ def process_bgp_data_files(data_dir="monitor-results/bgp-data"):
             
             # Parse BGP data file; the flap-detection JSON travels inside the
             # same section and is split back out before text-summary checks.
-            raw_bgp_data, bgp_neighbors_data = split_bgp_neighbor_details(
-                parse_data_file(filepath)
-            )
+            raw, captured_ns = parse_data_file(filepath, with_timestamp=True)
+            raw_bgp_data, bgp_neighbors_data = split_bgp_neighbor_details(raw)
             bgp_data, bgp_json_data = split_bgp_sections(raw_bgp_data)
 
             collection_problem = get_collection_problem(
-                filepath, hostname, assets_file, asset_statuses
+                filepath, hostname, assets_file, asset_statuses, captured_ns=captured_ns
             )
+            prior = previous_current_stats.get(hostname) or {}
+            last_capture = (prior.get("last_known_stats") or prior).get("captured_ns")
+            if (not collection_problem and captured_ns is not None
+                    and isinstance(last_capture, int) and captured_ns < last_capture):
+                collection_problem = "collection_out_of_order"
             if collection_problem:
                 mark_collection_unavailable(
                     bgp_analyzer, hostname,
@@ -287,8 +294,6 @@ def process_bgp_data_files(data_dir="monitor-results/bgp-data"):
                 )
                 continue
             
-            # The collection time stays fixed when a report is rebuilt.
-            captured_ns = os.stat(filepath).st_mtime_ns
             bgp_analyzer.update_bgp_stats(
                 hostname,
                 bgp_data,

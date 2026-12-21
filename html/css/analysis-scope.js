@@ -129,7 +129,7 @@
     }
 
     const hostKey = name => text(name).toLowerCase().replace(/\.$/, '');
-    async function topologyGroups(signal, required) {
+    async function topologyGroups(signal) {
         const groups = new Map();
         try {
             const response = await fetch('/topology/topology.js', {cache: 'no-store', signal});
@@ -145,10 +145,20 @@
             }
         } catch (error) {
             if (signal?.aborted || error.name === 'AbortError') throw error;
-            if (required) throw new Error('Analysis Scope could not be verified. Topology unavailable. Refresh to retry.');
-            // Topology is optional on new or partially configured systems.
+            return null;
         }
         return groups;
+    }
+
+    // Hostname clues keep the choices visible when topology is offline, but
+    // preview and reports must agree on which counts can actually be verified.
+    const unverified = new WeakMap();
+    function canVerify(devices, scope) {
+        const filter = normalize(scope);
+        return !devices.some(d => unverified.has(d) &&
+            (filter.state === 'all' || d.state === filter.state) &&
+            ((unverified.get(d) === 'fabric' && filter.fabric !== 'all') ||
+             (filter.plane !== 'all' && ['all', 'EW'].includes(filter.fabric))));
     }
 
     async function enrich(devices, signal, scope) {
@@ -157,16 +167,16 @@
         }));
         const unresolved = rows.filter(d => !d.fabric || (d.fabric === 'EW' && !d.plane));
         if (!unresolved.length) return rows;
-        // A failed lookup must not turn unknown membership into an empty report.
-        const filter = normalize(scope);
-        const required = unresolved.some(d =>
-            (filter.state === 'all' || d.state === filter.state) &&
-            ((!d.fabric && filter.fabric !== 'all') ||
-             (filter.plane !== 'all' && ['all', 'EW'].includes(filter.fabric))));
-        const groups = await topologyGroups(signal, required);
+        const groups = await topologyGroups(signal);
+        if (!groups) {
+            for (const d of unresolved) unverified.set(d, d.fabric ? 'plane' : 'fabric');
+            if (!canVerify(rows, scope)) {
+                throw new Error('Analysis Scope could not be verified. Topology unavailable. Refresh to retry.');
+            }
+        }
         for (const device of unresolved) {
             const key = hostKey(device.hostname);
-            const group = groups.get(key);
+            const group = groups?.get(key);
             const name = classifyHost(key);
             device.fabric ||= group?.fabric || name.fabric || 'Unclassified';
             if (device.fabric === 'EW') device.plane = group?.plane ?? name.plane ?? '';
@@ -195,7 +205,7 @@
     }
 
     const api = {
-        classifyHost, topologyGroup, hostKey,
+        classifyHost, topologyGroup, hostKey, canVerify,
         read, save, normalize, active, matches, fabrics, planes, fabricLabel, label, load, enrich, selection
     };
     if (typeof module === 'object' && module.exports) module.exports = api;

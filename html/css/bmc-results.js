@@ -185,13 +185,16 @@
         } else get('deviceSearch').addEventListener('change',() => { selectedDevices = Array.from(get('deviceSearch').selectedOptions).map(option => option.value); render(); });
         function syncDeviceOptions() {
             const options = deviceOptions(rows), available = new Set([...options.switches,...options.hosts]);
-            selectedDevices = selectedDevices.filter(device => available.has(device));
+            // A refresh must not broaden the operator's work list when a
+            // selected switch or host disappears from the report.
+            const missing = selectedDevices.filter(device => !available.has(device));
             const select = get('deviceSearch'); select.replaceChildren();
-            for (const [label,names] of [['Switches',options.switches],['Hosts',options.hosts]]) {
+            for (const [label,names] of [['Switches',options.switches],['Hosts',options.hosts],['Missing from report',missing]]) {
                 if (!names.length) continue;
                 const group = create('optgroup'); group.label = label;
                 names.forEach(name => {
-                    const option = new Option(name,name); option.selected = selectedDevices.includes(name);
+                    const option = new Option(available.has(name) ? name : name + ' (not in report)',name);
+                    option.selected = selectedDevices.includes(name);
                     const alias = aliases.devices.get(name.toLowerCase()); if (alias) option.dataset.alias = alias;
                     group.append(option);
                 }); select.append(group);
@@ -267,8 +270,7 @@
         }
         function clearDevices() {
             selectedDevices = [];
-            if (jq?.fn?.select2) jq(get('deviceSearch')).val(null).trigger('change.select2');
-            else Array.from(get('deviceSearch').options).forEach(option => { option.selected = false; });
+            syncDeviceOptions();
         }
         get('clearSearchBtn').addEventListener('click',() => { clearDevices(); render(); });
         get('bmc-clear').addEventListener('click',() => { status = ''; clearDevices(); root.TableFilter?.clearAll(table); render(); });
@@ -291,6 +293,7 @@
         get('bmc-export').addEventListener('click',() => {
             if (!loaded) return;
             flushRows();
+            if (get('bmc-export').disabled) return;
             download('bmc-results.csv',toCSV(exportRows(displayedRows(table),aliases,p2pNamesOn),['switch','port','expected_mac','active_macs','hostname','status']));
         });
         doc.addEventListener('bmc-mappings-saved',loadResults);
@@ -318,7 +321,10 @@
             root.removeEventListener('storage',aliasStorageChanged); root.removeEventListener('nfa-aliases-updated',refreshAliases); aliasChannel?.close();
         });
         root.TableFilter?.attach(table);
-        await Promise.all([loadResults(),refreshAliases()]);
+        // The shell can reveal the scoped report as soon as the mappings
+        // arrive. Optional aliases re-render the same rows independently.
+        void refreshAliases();
+        await loadResults();
     }
     return { initResults, filterDevices, sortRows, deviceOptions, displayedRows, valuesFor, aliasMaps, aliasLabel, exportRows, matchDevice };
 }));

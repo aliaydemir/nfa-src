@@ -308,8 +308,15 @@ class RoutesAnalyzer:
             previous = history[-1] if history else None
             new_sample = fresh and (previous is None or
                                     sample_time > previous["timestamp"])
-            previous_vrfs = previous.get("vrfs") \
-                if previous and isinstance(previous.get("vrfs"), dict) else {}
+            # Rebuild the last comparison on a replay, without appending
+            # history or emitting events again. Never compare stale or
+            # older scans against a newer baseline.
+            comparison = previous if new_sample else None
+            if (fresh and previous and sample_time == previous["timestamp"]
+                    and len(history) >= 2 and history[-2]["timestamp"] < sample_time
+                    and history[-2].get("address") == address):
+                comparison = history[-2]
+            previous_vrfs = comparison["vrfs"] if comparison else {}
 
             before_events = len(self.events)
             current_vrfs = {}
@@ -325,34 +332,27 @@ class RoutesAnalyzer:
                 prev_total = int(prev_metrics.get("total")) \
                     if prev_metrics and isinstance(
                         prev_metrics.get("total"), (int, float)) else None
-                delta = metrics["total"] - prev_total \
-                    if new_sample and prev_total is not None else None
+                delta = metrics["total"] - prev_total if prev_total is not None else None
                 note = "" if fresh else "collection unavailable or stale; history unchanged"
                 severity = "ok" if fresh else "warning"
-                # Anomaly detection only compares fresh snapshots: a stale
-                # scan freezes both sides, and re-comparing the frozen
-                # snapshot against the frozen pre-drop sample would re-record
-                # the same event on every run.
                 prev_bgp = prev_metrics.get("bgp") if prev_metrics else None
-                if (new_sample and prev_total is not None
-                        and prev_total >= DROP_MIN_ROUTES
-                        and metrics["total"] < prev_total * (1 - DROP_FRACTION)):
-                    severity = "critical"
-                    note = "route count dropped %d → %d" % (
-                        prev_total, metrics["total"])
-                    self._record_event(host, sample_time, vrf, "route-drop",
-                                       prev_total, metrics["total"])
-                # A table below the floor (a border VRF, a spine) can still
-                # lose everything it learned: connected routes stay, so the
-                # total never falls far enough for the fraction rule.
-                elif (new_sample and prev_total is not None
-                        and isinstance(prev_bgp, (int, float)) and prev_bgp >= 1
-                        and metrics["bgp"] == 0):
+                # Learned routes can disappear even while the total rises.
+                # Keep the more specific diagnosis if both rules apply.
+                lost_bgp = (prev_total is not None and isinstance(prev_bgp, (int, float))
+                            and prev_bgp >= 1 and metrics["bgp"] == 0)
+                if lost_bgp:
                     severity = "critical"
                     note = "all BGP routes lost (%d → 0, total %d → %d)" % (
                         prev_bgp, prev_total, metrics["total"])
+                elif (prev_total is not None and prev_total >= DROP_MIN_ROUTES
+                      and metrics["total"] < prev_total * (1 - DROP_FRACTION)):
+                    severity = "critical"
+                    note = "route count dropped %d → %d" % (
+                        prev_total, metrics["total"])
+                if new_sample and severity == "critical":
                     self._record_event(host, sample_time, vrf, "route-drop",
-                                       prev_total, metrics["total"])
+                                       prev_total, metrics["total"],
+                                       lost_bgp_count=prev_bgp if lost_bgp else None)
                 self.rows.append({
                     "host": host, "vrf": vrf, "status": status,
                     "severity": severity, "note": note, "delta": delta,
@@ -362,7 +362,7 @@ class RoutesAnalyzer:
             # A VRF that had routes in the previous sample but is absent now
             # (device still reporting) is a hard failure mode, not a zero row.
             # Gated on scan freshness like the drop check above.
-            if new_sample and isinstance(previous_vrfs, dict):
+            if previous_vrfs:
                 for vrf in sorted(set(previous_vrfs) - set(current_vrfs),
                                   key=str.casefold):
                     prev_metrics = previous_vrfs.get(vrf)
@@ -370,8 +370,9 @@ class RoutesAnalyzer:
                         if isinstance(prev_metrics, dict) else 0
                     if prev_total <= 0:
                         continue
-                    self._record_event(host, sample_time, vrf, "vrf-disappeared",
-                                       prev_total, 0)
+                    if new_sample:
+                        self._record_event(host, sample_time, vrf, "vrf-disappeared",
+                                           prev_total, 0)
                     self.rows.append({
                         "host": host, "vrf": vrf, "status": status,
                         "severity": "critical",
@@ -419,16 +420,26 @@ class RoutesAnalyzer:
             "static": 0, "other": 0, "ecmp": 0, "max_width": 0, "arp": 0,
         }
 
-    def _record_event(self, host, sample_time, vrf, kind, prev, current):
+    def _record_event(self, host, sample_time, vrf, kind, prev, current, lost_bgp_count=None):
         # If a shard write failed after the event was committed, a retry of
         # that sample must not generate a second notification.
         if (host, vrf, kind, sample_time) in self._recorded_samples:
             return
-        self.events.append({
+        event = {
             "ts": self.now, "host": host, "vrf": vrf, "kind": kind,
             "prev": prev, "current": current, "sample_time": sample_time,
-        })
+        }
+        if lost_bgp_count is not None:
+            event.update(prev_bgp=lost_bgp_count, current_bgp=0)
+        self.events.append(event)
         self.new_events += 1
+
+    @staticmethod
+    def _event_detail(event):
+        if event.get("prev_bgp") and event.get("current_bgp") == 0:
+            return "BGP routes %s → 0 (total %s → %s)" % (
+                event["prev_bgp"], event.get("prev"), event.get("current"))
+        return "routes %s → %s" % (event.get("prev"), event.get("current"))
 
     def _write_shard(self, shard_path, host, history):
         trimmed = [record for record in history
@@ -508,8 +519,7 @@ class RoutesAnalyzer:
                 "device": event.get("host"),
                 "object": event.get("vrf"),
                 "kind": event.get("kind"),
-                "detail": "routes %s → %s" % (
-                    event.get("prev"), event.get("current")),
+                "detail": self._event_detail(event),
             }
             for event in self.events
         ], now=self.now)
@@ -675,6 +685,8 @@ class RoutesAnalyzer:
             kind = str(event.get("kind") or "")
             label = {"route-drop": "Route count drop",
                      "vrf-disappeared": "VRF disappeared"}.get(kind, kind)
+            if event.get("prev_bgp") and event.get("current_bgp") == 0:
+                label = "BGP routes lost (%s → 0)" % event["prev_bgp"]
             event_html.append(
                 "<tr data-devices='%s'>"
                 # data-filter: the column funnel lists the time, not the

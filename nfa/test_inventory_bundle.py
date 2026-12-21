@@ -347,6 +347,42 @@ class SetupRoundTripTests(backup_fixture.BMCSetupBackupRoundTripTest):
     # The fixture's own test runs in its own file.
     test_setup_export_then_restore_preserves_bmc_mappings_and_managed_link = None
 
+    def test_backup_during_uncommitted_activation_must_retry(self):
+        import fcntl
+        self.inventory_state.mkdir()
+        (self.application / "tracking.yaml").write_text("switches: {}\n")
+        with (self.inventory_state / ".activation.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            response = self.call_setup("backup-export", {"include_key": False})
+            self.assertFalse(response["success"], response)
+            self.assertIn("Retry", response["error"])
+        self.assertTrue(self.call_setup("backup-export", {"include_key": False})["success"])
+
+    def test_p2p_must_be_usable_on_export_and_restore(self):
+        versions = self.inventory_state / "p2p"
+        versions.mkdir(parents=True)
+        (versions / "active.json").write_text(json.dumps({"active": "100-aaaaaaaa.json"}))
+        item = wrapper("p2p", {"connections": "broken"})
+        (versions / "100-aaaaaaaa.json").write_text(json.dumps(item))
+        exported = self.call_setup("backup-export", {"include_key": False})
+        self.assertFalse(exported["success"])
+        self.assertIn("P2P cabling", exported["error"])
+        raw = bundle({"inventory/p2p.json": item})
+        imported = self.call_setup("backup-import", {"data": base64.b64encode(raw).decode()})
+        self.assertFalse(imported["success"])
+
+    def test_restore_repairs_dangling_ipam_version(self):
+        versions = self.inventory_state / "ipam"
+        versions.mkdir(parents=True)
+        pointer = versions / "active.json"
+        pointer.write_text(json.dumps({"active": "100-aaaaaaaa.json"}))
+        raw = bundle({"inventory/ipam.json": wrapper("ipam", {"fabric": []})})
+        result = self.call_setup("backup-import", {"data": base64.b64encode(raw).decode()})
+        self.assertTrue(result["success"])
+        self.assertIn("replaced an unusable", result["inventory"][0])
+        active = versions / json.loads(pointer.read_text())["active"]
+        self.assertEqual(json.loads(active.read_text())["data"], {"fabric": []})
+
     def test_invalid_locations_are_skipped_without_promising_an_empty_backup(self):
         versions = self.inventory_state / "locations"
         versions.mkdir(parents=True)

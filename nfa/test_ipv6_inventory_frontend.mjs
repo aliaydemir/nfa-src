@@ -405,6 +405,27 @@ test('Discover cannot silently switch to a different address when the monitored 
     assert.match(h.events.at(-1).message, /monitored at 192\.0\.2\.11/);
 });
 
+test('Discover uses the conflict-checked merge, explicit Rebuild previews moves and removals', async () => {
+    const h = harness([{hostname:'leaf-01', ip:'192.168.100.11', dhcp:false}]);
+    h.run("monitoredSnapshot.devices = [{hostname:'leaf-01',ip:'192.168.100.31'},{hostname:'spine-01',ip:'192.168.100.21'}]");
+    h.setDiscovered([{hostname:'leaf-02', ip:'2001:db8::12', device_type:'provisioned'}]);
+    await h.context.exportDiscoveredToDevicesYaml();
+    const exportPlan = h.confirmations.pop();
+    assert.match(exportPlan.message, /leaf-02.*2001:db8::12/);
+    await exportPlan.callback();
+    const payload = h.requests.at(-1).payload;
+    assert.equal(payload.sync_devices, true);
+    assert.ok(!payload.rebuild_devices);
+    assert.equal(payload.remove_devices.length, 0);
+    await h.context.rebuildDevicesYaml();
+    const plan = h.confirmations.pop();
+    assert.match(plan.message, /leaf-01.*192\.168\.100\.31.*192\.168\.100\.11/);
+    assert.match(plan.message, /spine-01.*192\.168\.100\.21.*removed/);
+    h.run("inventoryRevision = 'changed'");
+    await plan.callback();
+    assert.equal(h.requests.length, 1);
+});
+
 test('a bulk DHCP change affects eligible rows in the current filter only', () => {
     const h = harness(['leaf1', 'leaf2'].map((hostname,i) => ({
         hostname, ip: '192.0.2.' + (i + 1), mac: 'aa:bb:cc:dd:ee:0' + i, dhcp:true,
@@ -473,6 +494,39 @@ test('empty Discovery results clear export candidates, failed refreshes keep vis
     assert.match(h.element('discoveredBody').innerHTML, /No scan data/);
     await h.context.exportDiscoveredToDevicesYaml();
     assert.equal(h.confirmations.length, 0);
+});
+
+test('a failed manual scan invalidates the old export and ignores a delayed cache from the old range', async () => {
+    const h = harness();
+    const old = [{hostname:'leaf-01',ip:'192.168.100.11',device_type:'provisioned'}];
+    h.setDiscovered(old);
+    await h.context.exportDiscoveredToDevicesYaml();
+    const stale = h.confirmations.pop();
+    let finishCache, finishStart;
+    h.context.apiCall = action => {
+        if (action === 'discovery-cache') return new Promise(resolve => {finishCache = resolve;});
+        if (action === 'discovery-start') return new Promise(resolve => {finishStart = resolve;});
+        assert.fail('Unexpected request ' + action);
+    };
+    const pending = h.context.loadDiscoveryCache();
+    h.run("discoverySettingsRevision='s';rememberDiscovery(discoveryForm(),'192.168.100.70')");
+    const scan = h.context.runSubnetScan();
+    await h.context.exportDiscoveredToDevicesYaml();
+    assert.equal(h.confirmations.length, 0);
+    finishStart({success:false,error:'Discovery settings changed'});
+    await scan;
+    finishCache({success:true,entries:old});
+    await pending;
+    await stale.callback();
+    await h.context.exportDiscoveredToDevicesYaml();
+    assert.match(h.element('discoveredBody').innerHTML, /Scan failed/);
+    assert.equal(h.confirmations.length, 0);
+    h.context.applyDiscoveryResult({entries:old,discovery_range:'192.168.100.11'},false,true);
+    await h.context.exportDiscoveredToDevicesYaml();
+    assert.equal(h.confirmations.length, 0);
+    h.context.applyDiscoveryResult({entries:[{...old[0],ip:'192.168.100.70'}],discovery_range:'192.168.100.70'},false,true);
+    await h.context.exportDiscoveredToDevicesYaml();
+    assert.match(h.confirmations.pop().message, /192\.168\.100\.70/);
 });
 
 test('a completed scan supersedes pending cache responses and open export confirmations', async () => {
@@ -835,9 +889,106 @@ test('Expired approvals are visible after reopening Provision without dispatchin
     assert.match(notice.textContent, /Base Config 12345678, NVUE 12345678/);
 });
 
+test('Base Config and NVUE retain the same jobs across five busy responses and page reload', async () => {
+    const device = {hostname:'leaf-01', ip:'192.168.100.11', mac:'02:00:00:00:00:11', serial:'LAB10001'};
+    for (const reload of [false, true]) {
+        const h = harness(), waits = [], starts = [], polls = [];
+        h.context.document.querySelectorAll = sel => sel === '.bc-dev-cb:checked' ? [{dataset:device}] : [];
+        h.context.setTimeout = (fn, delay) => delay === 10000 ? waits.push(fn) : fn();
+        let restored = false;
+        h.context.apiCall = async (action, payload) => {
+            if (action === 'list-generated-configs') return {success:true,filename:'leaf-01.yaml',config_sha256:'abc'};
+            const id = action.split('-')[0] + '-job-id';
+            const job = {id, complete:false, devices:[device], results:[]};
+            if (action.endsWith('-start')) starts.push(id);
+            if (action.endsWith('-status')) {
+                assert.equal(payload.job_id, id);
+                assert.equal(payload.observe_only, reload);
+                polls.push(id);
+                if (!restored) return {success:false, error_code:'inventory_busy', error:'Inventory temporarily busy'};
+                Object.assign(job, {complete:true, status:'success',results:[{...device, success:true}]});
+            }
+            return {success:true, job};
+        };
+        const pending = [];
+        if (reload) await h.context.checkExpiredDeployments();
+        else {
+            pending.push(h.context.deployBaseConfig());
+            await h.context.deployGeneratedConfig(device.hostname, device.ip);
+            pending.push(h.confirmations.pop().callback());
+        }
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(polls.length,10);
+        assert.equal(h.element('btnDeploy').disabled,true);
+        assert.match(h.element('deployStatusText').textContent,/Outcome unknown/);
+        assert.match(h.element('activeDeployments').textContent,/Base Config.*NVUE/);
+        await h.context.deployBaseConfig();
+        await h.context.deployGeneratedConfig(device.hostname, device.ip);
+        assert.equal(h.confirmations.length,0);
+        assert.deepEqual(starts, reload ? [] : ['base-job-id','config-job-id']);
+        restored = true;
+        waits.forEach(fn => fn());
+        await Promise.all(pending);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(polls.length,12);
+        assert.equal(h.element('btnDeploy').disabled,false);
+        assert.equal(h.element('activeDeployments').hidden,true);
+        assert.match(h.element('deployStatusText').textContent, /Done|completed/);
+        assert.ok(!h.events.some(event => event.message.includes('Deploy failed')));
+    }
+});
+
+test('Upgrade candidate refresh and confirmation ignore an unsaved ZTP server', async () => {
+    const h = upgradeHarness();
+    h.element('ztpImageServer').dataset.saved = '192.168.100.200';
+    h.element('ztpImageServer').value = '192.168.100.230';
+    h.context.fetch = async () => new Response(JSON.stringify({
+        ...await h.candidates('5.14.0').json(), server_ip:'192.168.100.200',
+    }) + '\n');
+    await h.context.loadUpgradeCandidates();
+    assert.equal(h.context.getUpgradePayload([h.row]).server_ip, '192.168.100.200');
+    await h.context.runUpgradePrecheck();
+    h.context.startUpgradeJob();
+    assert.match(h.confirmations.pop().message, /Image server: <code>192\.168\.100\.200/);
+    h.element('ztpImageServer').dataset.saved = '192.168.100.230';
+    h.context.syncUpgradeServerIPFromZTP();
+    assert.equal(h.element('upgradeServerIP').value, '192.168.100.230');
+    assert.equal(h.run('upgradeDevices[0].precheck_revision'), undefined);
+});
+
+test('Upgrade None clears even temporarily disabled selections and keeps the header in sync', () => {
+    const h = upgradeHarness(), all = h.element('upgradeSelectAllBox');
+    h.context.document.querySelectorAll = selector => {
+        const row = h.element('upgradeBody').innerHTML;
+        const cb = {dataset:{ip:h.row.ip, index:'0'}, checked:row.includes(' checked '), disabled:row.includes(' disabled ')};
+        return selector === '.upgrade-dev-cb' || (selector === '.upgrade-dev-cb:checked' && cb.checked) ? [cb] : [];
+    };
+    function select(version) {
+        h.element('upgradeImage').value = 'cumulus-linux-' + version + '-mlx.bin';
+        h.context.onUpgradeImageChange();
+        return h.context.selectedUpgradeDevices().length;
+    }
+    assert.equal(select('5.16.1'), 1);
+    assert.equal(all.checked, true);
+    assert.equal(select('5.14.0'), 0);
+    assert.equal(all.checked, false);
+    assert.equal(all.disabled, true);
+    h.context.upgradeSelectAll(false);
+    assert.equal(select('5.16.1'), 0);
+    assert.equal(all.disabled, false);
+    assert.equal(all.checked, false);
+    const first = {dataset:{ip:h.row.ip}, checked:true};
+    h.context.document.querySelectorAll = () => [first, {dataset:{ip:'192.0.2.15'}, checked:false}];
+    h.context.upgradeSetSel(h.row.ip, true);
+    assert.equal(all.indeterminate, true);
+    h.context.upgradeSelectAll(false);
+    assert.equal(all.indeterminate, false);
+    assert.equal(first.checked, false);
+});
+
 test('Upgrade server override survives refresh without modifying the saved ZTP input', () => {
     const h = harness();
-    h.element('ztpImageServer').value = '192.0.2.10';
+    h.element('ztpImageServer').value = h.element('ztpImageServer').dataset.saved = '192.0.2.10';
     h.context.syncUpgradeServerIPFromZTP();
     assert.equal(h.element('upgradeServerIP').value, '192.0.2.10');
     h.element('upgradeServerIP').value = '2001:db8::10';
@@ -852,7 +1003,7 @@ test('Upgrade server override survives refresh without modifying the saved ZTP i
 
 test('recovered upgrade job keeps its IPv6 server through later default refreshes', () => {
     const h = harness();
-    h.element('ztpImageServer').value = '192.0.2.10';
+    h.element('ztpImageServer').value = h.element('ztpImageServer').dataset.saved = '192.0.2.10';
     h.context.attachUpgradeJob({ id: 'existing-job', server_ip: '[2001:db8::10]:8080', complete: true, devices: [] });
     h.context.syncUpgradeServerIPFromZTP();
     assert.equal(h.element('upgradeServerIP').value, '[2001:db8::10]:8080');
@@ -924,6 +1075,24 @@ test('Serial Auto-fill ignores unsaved rows and carries the Inventory revision o
     };
     await h.context.saveSerialMapping();
     assert.equal(h.requests.length, 1);
+});
+
+test('Serial Auto-fill shows both swapped mappings and rejects a different serial for an assigned name', async () => {
+    const bindings = [{serial:'LAB10001',hostname:'leaf-01'}, {serial:'LAB10002',hostname:'leaf-02'}];
+    const h = harness(bindings);
+    h.run("serialRevision='s'; inventoryRevision='i'; serialMappings=[{serial:'LAB10001',hostname:'leaf-02'},{serial:'LAB10002',hostname:'leaf-01'}]");
+    await h.context.autoFillFromInventory();
+    assert.equal(h.events.at(-1).kind, 'error');
+    const message = h.element('serialMappingStatus').textContent;
+    assert.match(message, /LAB10001 → leaf-02 .*LAB10001 → leaf-01/);
+    assert.match(message, /LAB10002 → leaf-01 .*LAB10002 → leaf-02/);
+    h.run("serialMappings=[{serial:'OTHER',hostname:'Leaf-01.'}]");
+    await h.context.autoFillFromInventory();
+    assert.equal(h.events.at(-1).kind, 'error');
+    assert.equal(h.run('serialMappings.length'), 1);
+    h.run("serialMappings=[]");
+    await h.context.autoFillFromInventory();
+    assert.deepEqual(JSON.parse(h.run('JSON.stringify(serialMappings)')), bindings);
 });
 
 test('CSV round-trips disabled, planned rows without addresses', async () => {
@@ -1031,7 +1200,7 @@ test('changing OS image clears an unknown target and invalidates even a late Pre
     const h = harness();
     const image = h.element('upgradeImage');
     image.value = 'cumulus-linux-5.16.1-mlx.bin';
-    h.element('ztpImageServer').value = '192.0.2.10';
+    h.element('ztpImageServer').value = h.element('ztpImageServer').dataset.saved = '192.0.2.10';
     h.context.onUpgradeImageChange();
     assert.equal(h.element('upgradeTargetVersion').value, '5.16.1');
     const device = {ip:'192.0.2.11', hostname:'leaf', expected_mac:'aa:bb:cc:dd:ee:ff', reachable:true,
@@ -1061,7 +1230,7 @@ test('changing OS image clears an unknown target and invalidates even a late Pre
 test('repeating Precheck revokes the previous approval while waiting and after failure', async () => {
     const h = harness();
     h.element('upgradeImage').value = 'cumulus-linux-5.16.1-mlx.bin';
-    h.element('ztpImageServer').value = '192.0.2.10';
+    h.element('ztpImageServer').value = h.element('ztpImageServer').dataset.saved = '192.0.2.10';
     h.context.onUpgradeImageChange();
     const device = {ip:'192.0.2.11', hostname:'leaf', expected_mac:'aa:bb:cc:dd:ee:ff', reachable:true};
     const approved = {...device, precheck_ok:true, precheck_revision:'first', checks:['OK']};
@@ -1137,7 +1306,7 @@ function upgradeHarness() {
     const row = {ip:'192.0.2.11', hostname:'leaf-01', expected_mac:'02:00:00:00:00:01',
         current_version:'5.14.0', reachable:true, startup_config:true};
     h.run(`ztpLoaded = true; upgradeDevices = [${JSON.stringify(row)}]; upgradeSelected.add('192.0.2.11')`);
-    h.element('ztpImageServer').value = '192.0.2.77';
+    h.element('ztpImageServer').value = h.element('ztpImageServer').dataset.saved = '192.0.2.77';
     h.element('upgradeImage').value = 'cumulus-linux-5.15.1-mlx.bin';
     h.context.onUpgradeImageChange();
     h.context.TextDecoder = TextDecoder;

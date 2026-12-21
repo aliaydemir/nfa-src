@@ -36,7 +36,8 @@ function page({ deviceAliases = {} } = {}) {
             updateCsvExportAvailability = () => {};
     ` + shared
       + between("let p2pDesignStatus = 'loading';", 'function setP2pDesignStatus(status)')
-      + between('function designStatusFor(conn)', 'function kvRow(label, value, cls)')
+      + between('function escHtml(v)', 'async function loadP2pDesign()')
+      + between('function designStatusFor(conn)', 'function closeAllLldpDetails()')
       + between('function parseAndDisplayLLDPData(data)', 'function showFallbackContent(error)')
       + `
         globalThis.page = {
@@ -50,6 +51,8 @@ function page({ deviceAliases = {} } = {}) {
             design(records) { buildP2pIndex({ connections: records }); p2pDesignStatus = 'ready'; },
             // What loadLLDPData does with a fetched lldp_results.ini.
             report(text) { parseAndDisplayLLDPData(text); },
+            modules(list) { buildXcvrIndex(list); xcvrInvStatus = 'ready'; },
+            actual: actualCardHtml,
             rows: () => allConnections,
             status: conn => designStatusFor(conn),
             designFor: conn => activeP2pDesignFor(conn),
@@ -120,6 +123,19 @@ test('a neighbor on the wrong breakout leg is a Mismatch once the precise sub-po
     }
     assert.equal(p.status({ localDevice: 'SPINE-01', localPort: 'swp1s0',
         actualDevice: 'LEAF-01', actualPort: 'swp1s1' }).code, 'mismatch');
+});
+
+test('a design with several LLDP candidates is ambiguous even when one matches', () => {
+    const p = page();
+    p.design([cable('leaf.b.lab', 'swp1', 'spine', 'swp3')]);
+    p.report(reportText([['leaf.b.lab', 'swp1', 'Fail', 'spine', 'swp3', 'Ambiguous',
+        'local=spine:swp3,spine2:swp4', 'UP']]));
+    const [row] = p.rows();
+    const status = p.status(row);
+    assert.equal(status.code, 'ambiguous');
+    assert.match(status.reason, /spine:swp3, spine2:swp4.*Cannot verify.*spine:swp3/);
+    assert.doesNotMatch(status.reason, /No live neighbor/);
+    assert.match(p.status({...row, ambiguity: ''}).reason, /No live neighbor/);
 });
 
 test('a port without a resolved spelling keeps the tolerant notation match', () => {
@@ -433,3 +449,27 @@ test('a sparsely cabled wide port is fitted from the far ends the report itself 
     assert.equal(twin.designFor(find(twin, 'SPINE-02', 'swp1s0')).peer_port_guess, false);
 });
 
+
+test('installed transceiver uses a short name only for one unambiguous device', () => {
+    const modules = [{device:'leaf.a.lab',port:'swp1',vendor:'A',part_number:'Mod-A'},
+                     {device:'leaf.b.lab',port:'swp2',vendor:'B',part_number:'Mod-B'}];
+    const live = host => [host,'swp1','Pass','spine','swp3','spine','swp3','UP'];
+    for (const before of [true,false]) {
+        const p = page();
+        if (before) p.modules(modules);
+        p.report(reportText([live('leaf.b.lab'),live('leaf.a.lab')]));
+        if (!before) p.modules(modules);
+        assert.match(p.actual(p.rows()[0]),/Not reported/);
+        assert.match(p.actual(p.rows()[1]),/A Mod-A/);
+        p.modules([{...modules[0],device:'leaf'}]);
+        assert.match(p.actual(p.rows()[0]),/Not reported/);
+        p.report(reportText([live('leaf.b.lab')]));
+        assert.match(p.actual(p.rows()[0]),/A Mod-A/);
+        p.report(reportText([live('leaf.b.lab'),live('leaf')]));
+        assert.match(p.actual(p.rows()[0]),/Not reported/);
+        assert.match(p.actual(p.rows()[1]),/A Mod-A/);
+        p.modules([{...modules[0],device:'LEAF.B.LAB.'}]);
+        assert.match(p.actual(p.rows()[0]),/A Mod-A/);
+        assert.match(p.actual(p.rows()[1]),/Not reported/);
+    }
+});

@@ -340,7 +340,7 @@ declare -A NFA_AI_CONFIG_RECORDS=()
 # turn a configuration write into arbitrary code execution during install.
 load_nfa_config() {
     local config_file="${1:-/etc/nfa.conf}"
-    local line key raw value config_lock_fd="" config_snapshot=""
+    local line key value config_lock_fd="" config_snapshot=""
 
     NFA_AI_CONFIG_RECORDS=()
     [[ -f "$config_file" ]] || return 0
@@ -360,12 +360,13 @@ load_nfa_config() {
         # Remember exactly the configuration used to select this installation.
         ADMIN_UPDATE_CONFIG_DIGEST=$(sha256sum < "$config_file") || return 1
     fi
-    while IFS= read -r line || [[ -n "$line" ]]; do
-        [[ "$line" =~ ^[[:space:]]*$ ]] && continue
-        [[ "$line" =~ ^[[:space:]]*# ]] && continue
-        [[ "$line" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=(.*)$ ]] || continue
-        key="${BASH_REMATCH[1]}"
-        raw="${BASH_REMATCH[2]}"
+    # Use the release's runtime grammar. NUL-delimited fields keep quoted
+    # values as data and retain the original spelling of AI assignments.
+    local parser="${NFA_SRC_DIR:-$(cd "$(dirname -- "${BASH_SOURCE[0]:-./install.sh}")" && pwd)}/bin/nfa-config"
+    local read_ok=false
+    while IFS= read -r -d '' key; do
+        if [[ -z "$key" ]]; then read_ok=true; break; fi
+        IFS= read -r -d '' value && IFS= read -r -d '' line || break
 
         # Only variables that NFA itself writes/consumes are accepted.  This
         # also prevents assignment to shell internals such as PATH or BASH_ENV.
@@ -402,26 +403,35 @@ load_nfa_config() {
             NFA_AI_CONFIG_RECORDS[$key]+="$line"$'\n'
         fi
 
-        # Trim outer whitespace and the simple single/double quotes emitted by
-        # older installers.  No command, parameter or backslash expansion is
-        # performed: values such as $(command) remain literal data.
-        value="$raw"
-        value="${value#"${value%%[![:space:]]*}"}"
-        value="${value%"${value##*[![:space:]]}"}"
-        if [[ ${#value} -ge 2 ]]; then
-            if [[ "${value:0:1}" == '"' && "${value: -1}" == '"' ]] || \
-               [[ "${value:0:1}" == "'" && "${value: -1}" == "'" ]]; then
-                value="${value:1:${#value}-2}"
-            fi
-        fi
         printf -v "$key" '%s' "$value"
         NFA_CONFIG_LOADED_KEYS["$key"]=1
-    done < "$config_file"
+    done < <(python3 -I - "$parser" "$config_file" <<'PY_NFA_CONFIG'
+import runpy
+import sys
+from pathlib import Path
+
+runtime = runpy.run_path(sys.argv[1])
+for number, line in enumerate(Path(sys.argv[2]).read_text(encoding="utf-8").splitlines(), 1):
+    match = runtime["KEY_VALUE_RE"].fullmatch(line)
+    if not match or match[1] not in runtime["ALLOWED_KEYS"]:
+        continue
+    try:
+        value = runtime["decode_value"](match[2])
+    except ValueError:
+        print(f"Skipping invalid quoting in {match[1]} at line {number}", file=sys.stderr)
+        continue
+    if "\0" in line:
+        sys.exit("Invalid NUL in configuration")
+    print(match[1], value, line, sep="\0", end="\0")
+print(end="\0")
+PY_NFA_CONFIG
+    )
     if [[ -n "$config_lock_fd" ]]; then
         flock -u "$config_lock_fd" || true
         exec {config_lock_fd}>&-
     fi
     [[ -z "$config_snapshot" ]] || rm -f "$config_snapshot"
+    [[ "$read_ok" == true ]]
 }
 
 canonical_path() {

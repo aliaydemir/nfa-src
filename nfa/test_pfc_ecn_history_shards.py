@@ -12,7 +12,10 @@ from unittest import mock
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
+sys.path.insert(0, str(SCRIPT_DIR.parent / "html"))
 
+import ai_correlate
+import ai_insights
 import analysis_sidecar
 import process_pfc_ecn_data as analyzer
 import validate_analysis_json
@@ -145,6 +148,58 @@ class PfcEcnHistoryShardTests(unittest.TestCase):
         shard = result_dir / "pfc-ecn-history" / "leaf1.json"
         state = json.loads(shard.read_text(encoding="utf-8"))
         self.assertEqual(len(state["history"]["leaf1:swp1"]), 1)
+
+    def _collect_loss(self, partial=False):
+        os.environ["PFC_ECN_PRIORITY"] = "3"
+        result = self._result_tree(["leaf1"])
+        raw = result / "pfc-ecn-data/leaf1_pfc_ecn.txt"
+        start = time.time() - 620
+        for index in range(3):
+            qos = {}
+            for group, field in analyzer.COUNTER_PATHS.values():
+                if partial and field == "wred-discards":
+                    continue
+                value = 1000 + (index * 200 if field == "tx-uc-buffer-discards" else 0)
+                qos.setdefault(group, {}).setdefault("3", {})[field] = value
+            raw.write_text(RAW_PORT.replace("ERROR:124", "OK:0").replace(
+                "PFC/ECN command timed out", json.dumps({"qos": qos})))
+            stamp = start + index * 300
+            os.utime(raw, (stamp, stamp))
+            self.assertTrue(self._run(result, {"leaf1": "OK"}))
+        return result
+
+    def test_reanalysis_preserves_active_loss_without_counting_it_twice(self):
+        for partial in (False, True):
+            with self.subTest(partial=partial):
+                result = self._collect_loss(partial)
+                export = result / "export/pfc-ecn.json"
+                shard = result / "pfc-ecn-history/leaf1.json"
+                rows = json.loads(export.read_text())["rows"]
+                self.assertEqual(rows[0]["signal"], "loss")
+                self.assertEqual(rows[0]["loss_minimum"], 200)
+                history = shard.read_bytes()
+                for _ in range(2):
+                    self.assertTrue(self._run(result, {"leaf1": "OK"}))
+                    self.assertEqual(json.loads(export.read_text())["rows"], rows)
+                    self.assertEqual(shard.read_bytes(), history)
+                    summary = json.loads((result / "summary/pfc-ecn-summary.json").read_text())
+                    self.assertEqual(summary["ready_ports"], 1)
+                    self.assertEqual(summary["discard_active_ports"], 1)
+
+    def test_partial_discard_evidence_reaches_history_timeline_and_correlation(self):
+        result = self._collect_loss(partial=True)
+        directory = result / "pfc-ecn-history"
+        shard = json.loads((directory / "leaf1.json").read_text())
+        for record in shard["history"]["leaf1:swp1"][1:]:
+            self.assertIsNone(record["loss_delta"])
+            self.assertEqual(record["loss_minimum"], 200)
+        now = time.time()
+        events, _ = ai_insights._extract_congestion(directory, now - 900, now, 1200)
+        self.assertEqual([event["severity"] for event in events], ["warning", "warning"])
+        for event in events:
+            self.assertIn("at least 200", event["summary"])
+        anomaly, = ai_correlate._collect_pfc_ecn(str(result), now=now)
+        self.assertIn("at least 200", anomaly["detail"])
 
     def test_legacy_monolith_migrates_into_shards(self):
         result_dir = self._result_tree(["leaf1"])

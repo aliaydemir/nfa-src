@@ -1287,8 +1287,14 @@ class BGPAnalyzer:
         if previous_stats is None:
             previous_stats = self.current_bgp_stats.get(hostname, {})
         prior = previous_stats.get("last_known_stats") or previous_stats
-        if ((collection_id is not None and prior.get("collection_id") == collection_id)
-                or (captured_ns is not None and prior.get("captured_ns") == captured_ns)):
+        # Two captures can have the same file time on a coarse filesystem.
+        # Compare their contents before substituting the prior session state.
+        fingerprint = hashlib.sha256("\0".join((
+            bgp_data, bgp_json_data or "", bgp_neighbors_data or ""
+        )).encode()).hexdigest()
+        same_time = captured_ns is not None and prior.get("captured_ns") == captured_ns
+        same_run = collection_id is not None and prior.get("collection_id") == collection_id
+        if (same_time or same_run) and prior.get("fingerprint") == fingerprint:
             # Reprocessing a snapshot cannot advance counter baselines,
             # estimate a flap from uptime, or confirm a neighbor retirement.
             self.current_bgp_stats[hostname] = {**prior, "replayed": True}
@@ -1308,15 +1314,23 @@ class BGPAnalyzer:
         family_states = {}
         sessions = {self.flap_peer_key(n.vrf, n.neighbor_name, n.interface)
                     for n in neighbors}
-        cycle_flap_count = self.update_bgp_flap_stats(
-            hostname, bgp_json_data, now=current_time, comparisons=comparisons,
-            text_sessions=sessions,
-            family_states=family_states,
-            reset_reasons={
-                key: detail["last_reset"] for key, detail in neighbor_details.items()
-                if detail.get("last_reset")
-            },
-        )
+        if same_time or same_run:
+            # A revised capture can prove a state change, but cannot form
+            # another independent interval for counters or peer retirement.
+            cycle_flap_count = 0
+            if bgp_json_data and self.parse_bgp_summary_json(
+                    bgp_json_data, family_states=family_states) is None:
+                family_states.clear()
+        else:
+            cycle_flap_count = self.update_bgp_flap_stats(
+                hostname, bgp_json_data, now=current_time, comparisons=comparisons,
+                text_sessions=sessions,
+                family_states=family_states,
+                reset_reasons={
+                    key: detail["last_reset"] for key, detail in neighbor_details.items()
+                    if detail.get("last_reset")
+                },
+            )
 
         # A session disappearing from one command can be a missed read.
         # Require a matching, complete inventory on two consecutive polls
@@ -1349,8 +1363,22 @@ class BGPAnalyzer:
             return (self.flap_peer_key(vrf, peer, interface),
                     re.sub(r"\s+", "", family or "unknown").lower())
 
-        observed = {identity(n.vrf, n.neighbor_name, n.interface, n.address_family): n
-                    for n in neighbors}
+        # Text and JSON are separate commands. A transition between them
+        # cannot prove either outage or recovery for that address family.
+        def neighbor_key(n):
+            return identity(n.vrf, n.neighbor_name, n.interface, n.address_family)
+
+        observed = {neighbor_key(n): n for n in neighbors}
+        conflicts = {
+            key: n for key, n in observed.items()
+            if key in family_states and
+            (n.state == BGPState.ESTABLISHED) != (family_states[key] == "established")
+        }
+        if conflicts:
+            neighbors = [n for n in neighbors if neighbor_key(n) not in conflicts]
+            for key in conflicts:
+                del observed[key]
+            confirmed = False
         inventory_complete = ("inventory" in compared_sessions
                               and observed.keys() == family_states.keys())
         previous_neighbors = {}
@@ -1367,6 +1395,8 @@ class BGPAnalyzer:
                              previous_stats.get("neighbor_inventory_complete") and
                              previous_neighbors.keys() == observed.keys())
         for item in previous_unresolved:
+            if item.get("conflict_only"):
+                continue
             key = identity(item.get("vrf"), item.get("neighbor_name"),
                            item.get("interface"), item.get("address_family"))
             previous_neighbors[key] = item
@@ -1404,6 +1434,18 @@ class BGPAnalyzer:
                   (not bgp_json_data or family_states.get(key) == "established")):
                 continue
             unresolved.append(old)
+        # Preserve the original down_since or queue warning if there was
+        # one. Otherwise record the unverified identity for coverage only.
+        unresolved_keys = {identity(item.get("vrf"), item.get("neighbor_name"),
+                                    item.get("interface"), item.get("address_family"))
+                           for item in unresolved}
+        for key, n in conflicts.items():
+            if key not in unresolved_keys:
+                unresolved.append({
+                    "vrf": n.vrf, "neighbor_name": n.neighbor_name,
+                    "interface": n.interface, "address_family": n.address_family,
+                    "state": "unknown", "conflict_only": True,
+                })
         
         # Set hostname for all neighbors
         for neighbor in neighbors:
@@ -1511,6 +1553,7 @@ class BGPAnalyzer:
             "compared_sessions": compared_sessions,
             "collection_id": collection_id,
             "captured_ns": captured_ns,
+            "fingerprint": fingerprint,
             "inventory_confirmed": confirmed,
             "neighbor_inventory_complete": inventory_complete,
             "unresolved_neighbors": unresolved,
@@ -1544,6 +1587,10 @@ class BGPAnalyzer:
             "critical_neighbors": critical_neighbors,
             "flap_count": int(cycle_flap_count),
         }
+        if unresolved:
+            # Counters above cover only measured peers. Trend consumers
+            # need to distinguish incomplete totals from an actual drop.
+            history_entry["unresolved_neighbors"] = len(unresolved)
 
         # Timeline sidecar: device-level down-count transitions between the
         # previous and current cycle. History keeps counters only (the full
@@ -1554,7 +1601,7 @@ class BGPAnalyzer:
         if isinstance(previous_entry, dict):
             def unmeasured_down(rows):
                 return sum(coerce_bgp_state(row.get("state")) != BGPState.ESTABLISHED
-                           for row in rows)
+                           for row in rows if not row.get("conflict_only"))
 
             try:
                 previous_down = int(previous_entry.get("down_count") or 0) + unmeasured_down(previous_unresolved)
@@ -2189,7 +2236,7 @@ class BGPAnalyzer:
             coverage_banner += (
                 '<div class="coverage-banner" id="unresolved-neighbors">'
                 f"Unresolved BGP neighbors: {unresolved}. {measured} "
-                "Overall health is unknown until the missing neighbors are verified.</div>"
+                "Overall health is unknown until missing or conflicting neighbor states are verified.</div>"
             )
         timers_banner = ""
         if timers_pending_total:

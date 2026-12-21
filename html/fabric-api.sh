@@ -2091,6 +2091,48 @@ devices_yaml = os.environ.get('DEVICES_YAML', '')
 source = None
 devices = {}
 
+def hostnames(word):
+    """Expand INI host ranges without loading project plugins or running plays."""
+    import string
+
+    if '[' not in word:
+        return [re.sub(r'^([^:]+):[0-9]+$', r'\1', word)]
+    word = re.sub(r':[0-9]+$', '', word)
+    names = ['']
+    while '[' in word:
+        prefix, _, rest = word.partition('[')
+        limits, end, word = rest.partition(']')
+        match = re.fullmatch(r'(\d*|[A-Za-z]):(\d+|[A-Za-z])(?::([+-]?\d+))?', limits)
+        if not end or not match:
+            raise ValueError("Invalid host range")
+        first, last, stride = match.groups()
+        start = first or '0'
+        step = int(stride or '1')
+        if not step:
+            raise ValueError("Host range step cannot be zero")
+        if start.isdecimal() and last.isdecimal():
+            lo, hi = int(start), int(last)
+            width = len(start) if start.startswith('0') else 1
+            if width > 1 and len(last) != width:
+                raise ValueError("Inconsistent host range padding")
+            # Ansible uses the exclusive stop end + 1 even for negative steps.
+            values = range(lo, hi + 1, step)
+            def render(value):
+                return str(value).zfill(width)
+        elif start.isalpha() and last.isalpha():
+            lo, hi = string.ascii_letters.index(start), string.ascii_letters.index(last)
+            if lo > hi:
+                raise ValueError("Invalid alphabetic host range")
+            values = string.ascii_letters[lo:hi + 1:step]
+            render = str
+        else:
+            raise ValueError("Inconsistent host range")
+        if not values or len(values) * len(names) > 65536:
+            raise ValueError("Invalid or oversized host range")
+        names = [name + prefix + render(n) for name in names for n in values]
+    return [name + word for name in names]
+
+
 # --- Try Ansible inventory first ---
 if hosts_file and os.path.isfile(hosts_file):
     source = 'ansible'
@@ -2102,34 +2144,25 @@ if hosts_file and os.path.isfile(hosts_file):
                 line = line.strip()
                 if not line or line.startswith('#'):
                     continue
-                if line.startswith('[') and ':' in line:
-                    current_group = None
+                section = re.fullmatch(r'\[([^:\]]+)(?::(vars|children))?\](?:\s*[#;].*)?', line)
+                if section:
+                    current_group = None if section[2] or section[1] in skip_groups else section[1]
+                    if current_group:
+                        devices.setdefault(current_group, {})
                     continue
-                if line.startswith('[') and line.endswith(']'):
-                    current_group = line[1:-1]
-                    if ':children' in current_group or current_group in skip_groups:
-                        current_group = None
-                    else:
-                        if current_group not in devices:
-                            devices[current_group] = []
-                    continue
-                if current_group:
-                    # Any non-section, non-comment line under a host group is a
-                    # host; bare hostnames (vars in host_vars/group_vars) count.
+                if current_group and not line.startswith(';'):
                     parts = line.split()
-                    # leaf1:2222 is the host leaf1 with the SSH port 2222, as
-                    # Ansible reads it
-                    hostname = re.sub(r'^([^:\[\]]+):[0-9]+$', r'\1', parts[0])
                     ip = None
                     for part in parts[1:]:
                         if part.startswith('ansible_host='):
                             ip = part.split('=')[1]
                             break
-                    devices[current_group].append({
-                        'hostname': hostname,
-                        'ip': ip
-                    })
-        devices = {k: v for k, v in devices.items() if v}
+                    for hostname in hostnames(parts[0]):
+                        devices[current_group][hostname] = {'hostname': hostname, 'ip': ip}
+        devices = {k: list(v.values()) for k, v in devices.items() if v}
+    except (ValueError, OverflowError) as exc:
+        print(json.dumps({'success': False, 'error': f'Cannot expand Ansible inventory: {exc}'}))
+        sys.exit(0)
     except Exception as e:
         devices = {}
         source = None

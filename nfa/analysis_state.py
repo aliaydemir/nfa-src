@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 
 
 def latest_event_id(events, now):
@@ -20,16 +21,21 @@ def latest_event_id(events, now):
     return hashlib.sha256("\n".join(batch).encode()).hexdigest()
 
 
-def read_input(path, *, optional=False):
+def read_input(path, *, optional=False, with_stat=False):
     """Retry a failed read once before aborting the analyzer transaction.
 
     An optional file missing on first access is a fresh start. Losing a
     previously observed file during a retry never proves an empty history.
+    Return metadata from the same open file when requested so a concurrent
+    replacement cannot attach a different capture time to these contents.
     """
     for attempt in range(2):
         try:
             with open(path, encoding="utf-8") as handle:
-                return handle.read()
+                content = handle.read()
+                if with_stat:
+                    return content, os.fstat(handle.fileno())
+                return content
         except FileNotFoundError:
             if attempt or not optional:
                 raise

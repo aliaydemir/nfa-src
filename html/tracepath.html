@@ -716,10 +716,7 @@
 
         // Swap source and destination (IP + VRF)
         function swapSrcDst() {
-            if (traceController) {
-                cancelTraceRequest();
-                resetResultsDisplay();
-            }
+            invalidateTrace();
             const srcIp = document.getElementById('sourceIp');
             const dstIp = document.getElementById('destinationIp');
             const srcVrf = document.getElementById('srcVrfSelect');
@@ -964,7 +961,7 @@
             if (explicitSrcVrfIp === this.value.trim()) return;
             explicitSrcVrfIp = null;
             warnUnverifiedSource();
-            cancelActiveTraceForChangedInput();
+            invalidateTrace();
             cancelSrcVrfDetection();
             // Never carry a detected VRF from the previous source address.
             setVrfOptions(document.getElementById('srcVrfSelect'), [], '');
@@ -980,7 +977,7 @@
         
         // Source VRF changed manually → sync dest VRF
         document.getElementById('srcVrfSelect').addEventListener('change', function() {
-            cancelActiveTraceForChangedInput();
+            invalidateTrace();
             cancelSrcVrfDetection();
             explicitSrcVrfIp = document.getElementById('srcVrfSelect').value
                 ? document.getElementById('sourceIp').value.trim() : null;
@@ -990,7 +987,7 @@
         // Destination VRF changed manually → a pending detection must not
         // override the explicit choice.
         document.getElementById('dstVrfSelect').addEventListener('change', function() {
-            cancelActiveTraceForChangedInput();
+            invalidateTrace();
             cancelDstVrfDetection();
             explicitDstVrfIp = document.getElementById('destinationIp').value.trim();
         });
@@ -1132,6 +1129,23 @@
             return parseJsonResponse(response);
         }
 
+        // A forward Auto lookup can resolve an overlapping address by the
+        // source VRF. Use that endpoint on return, not a fresh ambiguous lookup.
+        function comparisonVrfs(data, src, dst, srcVrf, dstVrf) {
+            const path = data?.path;
+            if (data?.error || data?.source_ip !== src || data.destination !== dst ||
+                !Array.isArray(path) || path[0]?.role !== 'endpoint_src' || path[0].device !== src ||
+                path.at(-1)?.role !== 'endpoint_dst' || path.at(-1).device !== dst) {
+                return [srcVrf,dstVrf];
+            }
+            const first = path[1], last = path.at(-2);
+            if (!srcVrf && ['source','source+destination'].includes(first?.role))
+                srcVrf = toText(first.vrf);
+            if (!dstVrf && ['destination','source+destination'].includes(last?.role))
+                dstVrf = toText(data.route_leak?.from_vrf || last.vrf);
+            return [srcVrf,dstVrf];
+        }
+
         // Compare groups of possible switches, never individual packet trajectories.
         function directionResult(reply, src, dst, srcVrf, dstVrf, timedOut) {
             const data = reply.value || {};
@@ -1271,10 +1285,16 @@
             try {
                 const forward = fetchPath(sourceIp, destIp, srcVrf, dstVrf, controller.signal);
                 if (compare) {
-                    const reverse = fetchPath(destIp, sourceIp, dstVrf, srcVrf, controller.signal);
+                    let from = srcVrf, to = dstVrf;
+                    if (!from || !to) {
+                        const [reply] = await Promise.allSettled([forward]);
+                        if (requestId !== traceRequestId) return;
+                        [from,to] = comparisonVrfs(reply.value, sourceIp, destIp, from, to);
+                    }
+                    const reverse = fetchPath(destIp, sourceIp, to, from, controller.signal);
                     const replies = await Promise.allSettled([forward, reverse]);
                     if (requestId !== traceRequestId) return;
-                    renderComparison(replies, sourceIp, destIp, srcVrf, dstVrf, didTimeout);
+                    renderComparison(replies, sourceIp, destIp, from, to, didTimeout);
                     return;
                 }
                 const data = await forward;
@@ -1578,9 +1598,8 @@
             setTraceButtonLoading(false);
         }
 
-        function cancelActiveTraceForChangedInput() {
-            if (!traceController) return;
-            cancelTraceRequest();
+        function invalidateTrace() {
+            if (traceController) cancelTraceRequest();
             resetResultsDisplay();
         }
 
@@ -1597,7 +1616,7 @@
         document.getElementById('destinationIp').addEventListener('input', function() {
             if (explicitDstVrfIp === this.value.trim()) return;
             explicitDstVrfIp = null;
-            cancelActiveTraceForChangedInput();
+            invalidateTrace();
             cancelDstVrfDetection();
             // Never carry a detected VRF from the previous destination address.
             syncDstVrf({ preferredVrf: '', preservePrevious: false });

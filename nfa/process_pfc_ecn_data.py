@@ -633,13 +633,25 @@ def _advance_baseline(
         if value is not None:
             merged_counters[name] = value
             merged_timestamps[name] = timestamp
-    return {
+    result = {
         "hostname": hostname,
         "interface": interface,
         "timestamp": timestamp,
         "counters": merged_counters,
         "counter_timestamps": merged_timestamps,
     }
+    # Retain just the input window for this sample. Re-running the same
+    # collection must calculate the same deltas, including independent
+    # family windows. Do not carry a chain of older baselines.
+    if (isinstance(previous, Mapping) and isinstance(previous_timestamp, (int, float))
+            and previous_timestamp < timestamp and isinstance(previous_counters, Mapping)):
+        prior = {"timestamp": previous_timestamp, "counters": previous_counters}
+        exceptions = {key: stamp for key, stamp in previous_timestamps.items()
+                      if stamp != previous_timestamp}
+        if exceptions:
+            prior["counter_timestamps"] = exceptions
+        result["prior"] = prior
+    return result
 
 
 def _history_record(record: Mapping[str, Any]) -> Dict[str, Any]:
@@ -674,6 +686,8 @@ def _history_record(record: Mapping[str, Any]) -> Dict[str, Any]:
         ),
         "loss_delta": record.get("loss_delta"),
     }
+    if slim["loss_delta"] is None and record.get("loss_minimum"):
+        slim["loss_minimum"] = record["loss_minimum"]
     rates = record.get("rates")
     if isinstance(rates, Mapping) and isinstance(duration, (int, float)) and duration > 0:
         exceptions = {}
@@ -1788,7 +1802,7 @@ function pfcTrail(samples) {{
       ecn: deltas.ecn_marked_frames,
       rx: deltas.rx_pause_frames,
       tx: deltas.tx_pause_frames,
-      loss: entry.loss_delta,
+      loss: entry.loss_delta ?? (entry.loss_minimum > 0 ? '≥' + entry.loss_minimum : null),
       share: entry.ecn_share_percent,
       dur: entry.sample_duration_seconds
     }});
@@ -2114,6 +2128,10 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
         for interface, entry in sorted(physical_ports.items()):
             key = f"{hostname}:{interface}"
             previous_baseline = baselines.get(key)
+            if (isinstance(previous_baseline, Mapping)
+                    and previous_baseline.get("timestamp") == timestamp
+                    and isinstance(previous_baseline.get("prior"), Mapping)):
+                previous_baseline = previous_baseline.get("prior")
             if entry.get("status") == "ok":
                 payload = entry.get("payload", {})
                 counters = extract_counters(payload, lossless_priority)

@@ -849,6 +849,30 @@ class InheritedVrfReferenceTest(_Inventory):
 
 
 class ListDevicesTest(_Inventory):
+    def test_expanded_ini_hosts_can_be_selected_for_diff(self):
+        ini = self.inventory / "inventory.ini"
+        ini.write_text("[leaf]\nleaf[1:3]\nleaf2\nspine[01:03:2]:2222\n[a:c]-leaf\n")
+        result = run_action(_body("list_devices() {", QUOTED), None, self.ansible_dir,
+                            INVENTORY_FILE=str(ini), DEVICES_YAML="")
+        self.assertTrue(result.get("success"), result)
+        self.assertEqual([d["hostname"] for d in result["devices"]["leaf"]],
+                         ["leaf1", "leaf2", "leaf3", "spine01", "spine03", "a-leaf", "b-leaf", "c-leaf"])
+
+
+    def test_range_padding_and_step_match_ansible_inventory(self):
+        ini = self.inventory / "inventory.ini"
+        ini.write_text("[leaf]\nleaf[5:1:-1]\n")
+        result = run_action(_body("list_devices() {", QUOTED), None, self.ansible_dir,
+                            INVENTORY_FILE=str(ini), DEVICES_YAML="")
+        self.assertEqual([row["hostname"] for row in result["devices"]["leaf"]],
+                         ["leaf5", "leaf4", "leaf3"])
+        for pattern in ("leaf[01:3]", "leaf[1:3:0]", "leaf[0:65536]"):
+            ini.write_text(f"[leaf]\n{pattern}\n")
+            result = run_action(_body("list_devices() {", QUOTED), None, self.ansible_dir,
+                                INVENTORY_FILE=str(ini), DEVICES_YAML="")
+            self.assertFalse(result.get("success"), result)
+            self.assertIn("Cannot expand", result["error"])
+
     def test_a_host_entry_with_a_port_is_listed_under_the_host_name(self):
         # ansible-inventory: leaf1:2222 is the host leaf1 with ansible_port
         # 2222. Listed with the port, the device could not be opened: its

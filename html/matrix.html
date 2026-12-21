@@ -31,8 +31,8 @@
     <script src="/topology/v2-layout.js"></script>
     <script src="/topology/v3-layout.js?v=20261220-1"></script>
     <script src="/wiring-report.js?v=20261220-1"></script>
-    <script src="/cabling-quality.js"></script>
-    <script src="/cabling-matrix.js?v=20261220-1"></script>
+    <script src="/cabling-quality.js?v=20261220-2"></script>
+    <script src="/cabling-matrix.js?v=20261220-2"></script>
     <script>
     'use strict';
     // Same LLDP, P2P port resolution and CSV contract as Results, with no
@@ -48,6 +48,8 @@
         const search = $('cm-search'), status = $('cm-status'), exportButton = $('cm-export');
         const alias = $('cm-alias'), reload = $('cm-refresh');
         const lower = v => String(v || '').trim().toLowerCase();
+        const locationKey = v => lower(v).replace(/\.$/, '');
+        const locationConflicts = new Set();
         const showName = name => aliasedLabel(name,deviceAliasLc);
         const showPort = port => aliasedLabel(port,portAliasLc);
         let matrix, scan = '', scoped = [], busy = false, ready = false;
@@ -135,6 +137,10 @@
                 portAliasMap = aliases?.interfaces || {};
                 rebuildAliasLc();
                 deviceLocations = locations?.success && locations.locations || Object.create(null);
+                locationConflicts.clear();
+                for (const conflict of locations?.conflicts || []) {
+                    if (conflict?.hostname) locationConflicts.add(locationKey(conflict.hostname));
+                }
                 p2pDesignStatus = 'absent';
                 p2pIndex = new Map();
                 if (designUnavailable) {
@@ -159,7 +165,9 @@
                         return d && devicesMatch(d.peer_device,c.expectedDevice) &&
                             portsMatch(d.peer_port_os || d.peer_port,c.expectedPort) ? d : null;
                     },
-                    rack:name=>Object.hasOwn(deviceLocations,lower(name)) ? deviceLocations[lower(name)].rack : '',
+                    // An unresolved conflict forbids the usual design fallback.
+                    rack:name=>locationConflicts.has(locationKey(name)) ? null :
+                        Object.hasOwn(deviceLocations,lower(name)) ? deviceLocations[lower(name)].rack : '',
                     open(c) { openWiringPage('results',{devices:[c.localDevice],card:'',focus:[c.localDevice,c.localPort]}); },
                     cable, onDraw:n=>{exportButton.disabled = !ready || !n;}
                 });

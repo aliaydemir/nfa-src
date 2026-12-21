@@ -127,6 +127,37 @@ test('an inventory failure leaves Reset available without silently broadening a 
     assert.equal(h.api.active(h.api.read()),false);
 });
 
+test('offline topology with hostname-only clues hides unverified counts and blocks only affected scopes', async () => {
+    const h = await mount({pathname:'/bmc.html'});
+    const rows = [{hostname:'ew-p1-leaf-01',role:'leaf',state:'commissioning'}, devices[1]];
+    let online = false;
+    h.ctx.fetch = async url => url.startsWith('/tracking-api')
+        ? {ok:true, json:async () => ({success:true, devices:rows})}
+        : {ok:online, text:async () => '{"nodes":[]}'};
+    h.api.save({fabric:'EW',plane:'EW-P1'});
+    h.open();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.el('tracking-view-total').textContent, '');
+    assert.equal(h.el('scope-count').textContent, '');
+    assert.equal(h.el('scope-plane').querySelector().children[0].textContent, '—');
+    assert.match(h.el('scope-explain').textContent, /Topology unavailable/);
+    assert.equal(h.el('scope-apply').disabled, true);
+    h.click('scope-apply');
+    assert.deepEqual(h.visits, []);
+    await assert.rejects(h.api.selection(), /Topology unavailable/);
+    h.choose('state', 'Handed Over');
+    assert.equal(h.el('scope-count').textContent, '1 / 2');
+    assert.equal(h.el('scope-apply').disabled, false);
+    h.click('scope-reset');
+    assert.equal(h.el('scope-count').textContent, '2 / 2');
+    h.click('scope-cancel');
+    online = true;
+    h.open();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.el('tracking-view-total').textContent, '2/2');
+    assert.equal(h.el('scope-apply').disabled, false);
+});
+
 test('a scope change cannot reload or navigate away from an open report editor', async () => {
     for (const [path, editor] of [['bmc', null], ['lldp', 'portAliasModal'], ['lldp', 'topologyEditorModal'],
                                     ['assets', 'devicesEditorModal'], ['assets', 'sshSetupModal']]) {

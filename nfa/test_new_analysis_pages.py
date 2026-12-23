@@ -205,6 +205,33 @@ class ConfigDriftAnalyzerTests(unittest.TestCase):
 
 
 class RoutesAnalyzerTests(unittest.TestCase):
+    def test_route_correction_replaces_the_point_and_event_without_replaying_a_drop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._snapshot(tmp, "Leaf1", 100, epoch=1000)
+            self._run(tmp, 1000)
+            self._snapshot(tmp, "Leaf1", 100, epoch=1200)
+            self._run(tmp, 1200)
+            self._snapshot(tmp, "Leaf1", 15, epoch=1200)
+            corrected = self._run(tmp, 1201)
+            self.assertEqual(corrected.rows[0]["delta"], -85)
+            self.assertEqual(corrected.new_events, 1)
+            shard = Path(tmp) / "monitor-results/routes-history/Leaf1.json"
+            self.assertEqual([p["vrfs"]["default"]["total"]
+                              for p in json.loads(shard.read_text())["history"]], [100, 15])
+            self._snapshot(tmp, "Leaf1", 17, epoch=1200)
+            again = self._run(tmp, 1202)
+            self.assertEqual([(e["ts"], e["prev"], e["current"]) for e in again.events],
+                             [(1201, 100, 17)])
+            self.assertEqual(again.new_events, 0)
+            self._snapshot(tmp, "Leaf1", 100, epoch=1100)
+            previous = shard.read_bytes()
+            stale = self._run(tmp, 1250)
+            self.assertEqual(stale.device_status["Leaf1"], "stale")
+            self.assertEqual(stale.rows[0]["severity"], "warning")
+            self.assertEqual(shard.read_bytes(), previous)
+            self._snapshot(tmp, "Leaf1", 100, epoch=1200)
+            self.assertFalse(self._run(tmp, 1260).events)
+
     def test_route_drop_survives_failed_publication(self):
         for name in ("routes_events.json", "routes-analysis.html", "routes-history/Leaf1.json"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:

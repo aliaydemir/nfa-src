@@ -736,11 +736,27 @@ def _parse_existing_devices(text):
         records = {}
     if not isinstance(records, dict):
         raise ValueError('devices.yaml devices must contain a mapping')
+    # ruamel keeps comments and quoting for the writer. For identity use
+    # the collector's YAML 1.1 semantics (e.g. unquoted 0123 is 83).
+    semantic = {}
+    if any(isinstance(v, dict) for v in records.values()):
+        try:
+            import yaml as pyyaml
+        except ImportError:
+            pass  # limited reader for rack preview without PyYAML
+        else:
+            try:
+                parsed = pyyaml.safe_load(text)
+            except pyyaml.YAMLError as exc:
+                raise ValueError("The collector could not read the current devices.yaml") from exc
+            semantic = parsed.get("devices", parsed)
     devices = []
     for address, value in records.items():
         if isinstance(value, dict):
-            host = str(value.get('hostname') or '').strip()
-            role = str(value.get('role') or '').lower()
+            entry = semantic.get(address, value)
+            hostname, role = entry.get("hostname"), entry.get("role")
+            host = "" if hostname is None else str(hostname).strip()
+            role = "" if role is None or role is False else str(role).strip().lower()
         elif isinstance(value, str):
             host, role = _split_host_role(value)
         else:
@@ -841,10 +857,10 @@ def ansible_inventory_roles(text):
         line = line.strip()
         if not line or line[0] in "#;":
             continue
-        if line[0] == "[":
-            header = re.match(r"^\[([^\]:]+)(?::(\w+))?\]", line)
+        header = re.fullmatch(r"\[([^\]:]+)(?::(\w+))?\](?:\s*[#;].*)?", line)
+        if header:
             group = None
-            if header and not header.group(2) and header.group(1) not in ("all", "ungrouped") \
+            if not header.group(2) and header.group(1) not in ("all", "ungrouped") \
                     and re.fullmatch(r"[A-Za-z0-9_.-]+", header.group(1)):
                 group = header.group(1)
             continue

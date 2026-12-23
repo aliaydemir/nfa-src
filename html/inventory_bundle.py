@@ -208,6 +208,21 @@ def _design(archive, kind, validate_locations):
     return _checked_design(wrapper, kind, validate_locations)
 
 
+def validate_ipam_structure(data):
+    """Reject unreadable record collections before publishing or backing up."""
+    fields = ("fabric", "hosts", "subnets", "l3_links")
+    if not isinstance(data, dict) or (data.get("format") != "ipam" and not any(k in data for k in fields)):
+        raise ValueError("IPAM JSON must be a parsed ai_ipam design")
+    for name in fields:
+        rows = data.get(name, [])
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError(f"IPAM {name} must be a list of records")
+    for host in data.get("hosts", []):
+        assignments = host.get("assignments", [])
+        if not isinstance(assignments, list) or not all(isinstance(row, dict) for row in assignments):
+            raise ValueError("IPAM host assignments must be a list of records")
+
+
 def _checked_design(wrapper, kind, validate_locations):
     if not isinstance(wrapper, dict) or wrapper.get("kind") != kind:
         raise ValueError("the bundle entry is not a %s design" % kind)
@@ -217,7 +232,9 @@ def _checked_design(wrapper, kind, validate_locations):
     filename = str(wrapper.get("filename") or kind + ".json")
     filename = "".join(c for c in filename if c.isprintable())[:255] or kind + ".json"
     stored = data
-    if kind == "locations":
+    if kind == "ipam":
+        validate_ipam_structure(data)
+    elif kind == "locations":
         data = validate_locations(data, filename)
     elif kind == "p2p":
         import ai_p2p
@@ -287,8 +304,8 @@ def _conflicts(resolve_locations, p2p, locations, only_of=None):
     found = resolve_locations(p2p, locations).get("conflicts", [])
     if only_of is not None:
         rows = only_of.get("locations", [])
-        names = {str(row.get("hostname", "")).lower() for row in rows if isinstance(row, dict)}
-        found = [conflict for conflict in found if str(conflict.get("hostname", "")).lower() in names]
+        names = {device_locations.hostname_key(row.get("hostname")) for row in rows if isinstance(row, dict)}
+        found = [conflict for conflict in found if device_locations.hostname_key(conflict.get("hostname")) in names]
     return [str(conflict.get("message", conflict.get("hostname", ""))) for conflict in found]
 
 

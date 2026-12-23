@@ -201,6 +201,20 @@ test('guessed, conflicting or absent designs cannot create tray or shuffle box g
     assert.match(hint(all[0]), /all visible links/i);
 });
 
+test('unknown racks scope tray labels to one device and cannot corroborate shared paths', () => {
+    const links = buildLinks([1,2].map(i => row('ew-p1-leaf-0'+i, 'swp1', 'gpu-0'+i, 'eth1', {
+        ...fail, actualPort:'eth2', design:{compute_tray_id:'T1', shuffle_box_id:'S'+i}
+    })), {designFor});
+    const trays = groups(links).filter(g=>g.kind==='Compute tray');
+    assert.deepEqual(trays.map(g=>[g.label,g.wrong]), [['gpu-01 / T1',1],['gpu-02 / T1',1]]);
+    for (const group of trays) assert.doesNotMatch(hint(group), /NIC order/);
+    links[1].shuffle_box_id = links[0].shuffle_box_id;
+    links[1].compute_tray_id = 'T2';
+    const box = groups(links).find(g=>g.kind==='Shuffle box');
+    assert.equal(box.paths.size, 0);
+    assert.doesNotMatch(hint(box), /several trays/i);
+});
+
 test('a DNS root dot preserves topology, reachability and the domain of the switch', () => {
     const nodes = topology({lldpScanId:scan,nodes:[
         {name:'leaf.b.lab',group:'EW-P2/Rail 7',icon:'switch',unreachable:true}

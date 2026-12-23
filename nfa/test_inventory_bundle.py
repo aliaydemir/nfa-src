@@ -106,6 +106,19 @@ class ExportTests(InventoryCase):
 
 
 class RestoreTests(InventoryCase):
+    def test_malformed_ipam_is_neither_exported_nor_restored_as_active(self):
+        bad = wrapper("ipam", {"format":"ipam", "fabric":"corrupt"})
+        self.put("ipam", "100-aaaaaaaa.json", bad, in_use=True)
+        warnings = []
+        self.assertEqual(inventory_bundle.collect_active(str(self.state), warnings=warnings), [])
+        self.assertIn("left out", warnings[0])
+        notes = self.restore({"inventory/ipam.json":bad})
+        self.assertIn("fabric", " ".join(notes))
+        good = wrapper("ipam", {"fabric":[{"hostname":"leaf1"}]})
+        self.assertIn("replaced an unusable", " ".join(self.restore({"inventory/ipam.json":good})))
+        self.assertNotEqual(self.in_use("ipam"), "100-aaaaaaaa.json")
+
+
     def test_a_host_without_designs_gets_them_in_use(self):
         notes = self.restore({"inventory/p2p.json": wrapper("p2p", P2P, "P2P v1.xlsx"),
                               "inventory/locations.json": wrapper("locations", LOCATIONS, "racks.csv")})

@@ -426,6 +426,9 @@ async function loadVersions() {
             renderVersions('p2p', (data.versions || {}).p2p || []);
             renderVersions('ipam', (data.versions || {}).ipam || []);
             renderVersions('locations', (data.versions || {}).locations || []);
+            for (const [kind, message] of Object.entries(data.version_errors || {})) {
+                setStatus('st-' + kind, message, 'err');
+            }
         } else {
             setStatus('st-p2p', data.error || 'Failed to load versions', 'err');
         }

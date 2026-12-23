@@ -831,8 +831,8 @@ class AliasedColumnContractTests(unittest.TestCase):
         # each display-aliases.json section to that map, case-folded.
         _require("portAliasMap = (d.interfaces && typeof d.interfaces === 'object')")
         _require("deviceAliasMap = (d.devices && typeof d.devices === 'object')")
-        _require("portAliasLc[k.toLowerCase()] = portAliasMap[k]", WIRING_REPORT, "wiring-report.js")
-        _require("deviceAliasLc[k.toLowerCase()] = deviceAliasMap[k]", WIRING_REPORT, "wiring-report.js")
+        _require("[portAliasLc, portAliasRevLc] = maps(portAliasMap, writtenPortJs)", WIRING_REPORT, "wiring-report.js")
+        _require("[deviceAliasLc, deviceAliasRevLc] = maps(deviceAliasMap, deviceNameJs)", WIRING_REPORT, "wiring-report.js")
         self.assertEqual(
             set(BROWSER_ALIAS_MAPS.values()),
             set(lldp_export.ALIAS_NAMESPACES),

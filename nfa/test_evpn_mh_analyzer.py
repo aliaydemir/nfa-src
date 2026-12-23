@@ -128,6 +128,62 @@ def snapshot(host, *, df, remote=True, oper=True, bypass=False):
 
 
 class EvpnMhAnalyzerTests(unittest.TestCase):
+    def test_uncertain_and_contradictory_df_are_not_a_healthy_election(self):
+        peers = {"a": snapshot("a", df=False), "b": snapshot("b", df=True)}
+        flags = next(iter(peers["b"]["esi"].values()))["flags"]
+        del flags["designated-forward"]
+        row, = correlate_snapshots(peers)
+        self.assertEqual(row["status"], "partial_data")
+        self.assertIn("missing DF role", row["reason"])
+        flags.update({"designated-forward": "on", "non-designated-forward": "on"})
+        row, = correlate_snapshots(peers)
+        self.assertEqual(row["status"], "warning")
+        self.assertIn("conflicting DF", row["reason"])
+
+    def test_explicit_inactive_segment_and_not_ready_peer(self):
+        peers = {"a": snapshot("a", df=False), "b": snapshot("b", df=True)}
+        flags = next(iter(peers["b"]["esi"].values()))["flags"]
+        flags["oper-up"] = "off"
+        row, = correlate_snapshots(peers)
+        self.assertEqual(row["status"], "inactive")
+        self.assertIn("kernel bond is UP", row["reason"])
+        del flags["oper-up"]
+        flags["ready-for-bgp"] = False
+        row, = correlate_snapshots(peers)
+        self.assertEqual(row["status"], "warning")
+        self.assertIn("ready-for-bgp", row["reason"])
+        del flags["ready-for-bgp"]
+        self.assertEqual(correlate_snapshots(peers)[0]["status"], "healthy")
+
+    def test_evi_count_must_match_both_membership_lists(self):
+        for count, clear in ((1, True), (0, False)):
+            peers = {"a": snapshot("a", df=False), "b": snapshot("b", df=True)}
+            for device in peers.values():
+                next(iter(device["esi"].values()))["vni-count"] = count
+                if clear:
+                    device["bgp_es_evi"].clear()
+            row, = correlate_snapshots(peers)
+            self.assertEqual(row["status"], "partial_data")
+            self.assertIn("EVI memberships", row["reason"])
+
+    def test_malformed_fields_do_not_abort_other_attachments(self):
+        peers = {"a": snapshot("a", df=False), "b": snapshot("b", df=True)}
+        second = peers["b"]
+        next(iter(second["esi"].values())).update({"vni-count": "N/A", "mac-count": []})
+        next(iter(second["bgp_esi"].values()))["inconsistent-vni-count"] = "N/A"
+        next(iter(second["interfaces"].values()))["evpn"]["multihoming"]["segment"]["df-preference"] = -1
+        row, = correlate_snapshots(peers)
+        self.assertEqual(row["status"], "partial_data")
+        self.assertEqual(len(row["attachments"][1]["incomplete"]), 4)
+        self.assertEqual(row["attachments"][0]["vni_count"], 1)
+
+    def test_empty_capture_is_not_a_successfully_reported_zero(self):
+        header = "=== EVPN MH ESI JSON ===\n"
+        for body in ("", header, "=== EVPN MH GLOBAL JSON ===\n{}\n",
+                     header + "{}\n__NFA_EVPN_MH_LOCAL_ESI__:2\n"):
+            self.assertTrue(parse_snapshot(body)["errors"])
+        self.assertEqual(parse_snapshot(header + "{}\n__NFA_EVPN_MH_LOCAL_ESI__:0\n")["errors"], [])
+
     def test_bypass_dual_df_is_not_a_conflict(self):
         rows = correlate_snapshots({
             "tan-leaf-06": snapshot("tan-leaf-06", df=True, remote=False, bypass=True),

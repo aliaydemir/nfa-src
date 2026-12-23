@@ -558,3 +558,75 @@ test('unchecked devices are excluded from synchronized even after a reload', asy
         assert.equal(reopened.elements['synced-devices'].textContent, 1);
     }
 });
+
+test('a failed cron read cannot convert a confirmed difference to synchronized', async () => {
+    const hosts = ['leaf1', 'leaf2'];
+    for (const pendingDevices of [hosts, ['leaf2']]) {
+        const store = { [SCAN_CACHE]: JSON.stringify({ source: 'fabric-scan', timestamp: NOW-2*HOUR,
+            pendingDevices, checkedDevices: hosts }) };
+        const page = loadPage({store, serverCache: {timestamp: NOW-HOUR, pendingDevices:['leaf1'], checkedDevices:['leaf1']}});
+        await page.context.applyScanCache();
+        assert.deepEqual(page.marks().scan, hosts);
+        const offline = loadPage({store});
+        offline.context.setDevices(hosts);
+        await offline.context.applyScanCache();
+        offline.context.updateSummaryCards();
+        assert.deepEqual(offline.marks().scan, hosts);
+        assert.equal(offline.elements['synced-devices'].textContent, 0);
+        assert.deepEqual(offline.stored(SCAN_CACHE).checkedDevices, ['leaf1']);
+    }
+});
+
+test('a second summary in a later task invalidates the entire scan', async () => {
+    const hosts = ['leaf1', 'leaf2'];
+    const clean = diffLog({inSync:2, ran:hosts});
+    const dirty = diffLog({inSync:1, changed:['leaf2'], ran:hosts});
+    for (const stats of [{ok:0,skipped:8}, {failed:1}, {unreachable:1}]) {
+        const page = await runScan(clean.replace(recap('leaf2'), recap('leaf2',stats)), hosts, ['leaf2']);
+        assert.deepEqual(page.marks().scan, ['leaf2']);
+        assert.equal(page.stored(SCAN_CACHE), undefined);
+    }
+    for (const [first, second] of [[clean, dirty], [dirty, clean]]) {
+        const page = await runScan(first.split(RECAP)[0] + second, hosts, ['leaf2']);
+        assert.deepEqual(page.marks().scan, ['leaf2']);
+        assert.equal(page.stored(SCAN_CACHE), undefined);
+    }
+});
+
+test('contradictory totals, invalid names and all-skipped recaps never clear deploy marks', () => {
+    const hosts = ['leaf1', 'leaf2'];
+    const lines = hosts.map(h => recap(h));
+    const clean = deployLog({deployed:2}, lines);
+    for (const output of [
+        clean.replace(/TOTAL:\s+2/, 'TOTAL: 1'), deployLog({deployed:3}, lines),
+        deployLog({deployed:1, unreachable:['other']}, lines),
+        deployLog({deployed:0, unreachable:['leaf2','leaf2']}, lines),
+        deployLog({deployed:2}, [...lines, recap('other')]),
+        deployLog({deployed:2}, [...lines, recap('leaf2',{ok:0,changed:0,skipped:8})]),
+        deployLog({deployed:2}, [recap('leaf1'), recap('leaf2',{ok:0,changed:0,skipped:8})])
+    ]) {
+        const page = loadPage();
+        page.context.setDevices(hosts);
+        page.context.setMarks(hosts);
+        page.context.finalizeDeploy({success:true, done:true, exit_code:0}, hosts, output);
+        assert.deepEqual(page.marks().scan, hosts);
+        assert.equal(page.stored(DEPLOY_CLEARED), undefined);
+    }
+});
+
+test('JSON gateway failures are retried without forgetting an active deployment', async () => {
+    for (const status of [502, 503]) {
+        const key = 'fabricDeploy_activeJob';
+        const job = { job_id: 'deploy-123', hosts: ['leaf1'], started: NOW };
+        const page = loadPage({store: {[key]:JSON.stringify(job)}});
+        let attempts=0;
+        page.context.setTimeout = cb => cb();
+        page.context.fetch = async () => {
+            attempts++;
+            return {status, json: async () => ({success:false,error:'Temporarily unavailable'})};
+        };
+        await page.context.pollDeployStatus(job.job_id,job.hosts,NOW);
+        assert.ok(attempts > 1);
+        assert.deepEqual(page.stored(key), job);
+    }
+});

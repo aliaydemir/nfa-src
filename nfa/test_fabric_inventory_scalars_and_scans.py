@@ -849,6 +849,22 @@ class InheritedVrfReferenceTest(_Inventory):
 
 
 class ListDevicesTest(_Inventory):
+    def test_extended_yaml_matches_collector_scalar_conversion(self):
+        path = self.inventory / "devices.yaml"
+        path.write_text("devices:\n  192.0.2.1: {hostname: 0, role: 42}\n  192.0.2.2: leaf2 @leaf\n")
+        result = run_action(_body("list_devices() {", QUOTED), None, self.ansible_dir,
+                            INVENTORY_FILE="", DEVICES_YAML=str(path))
+        self.assertEqual(result["devices"]["42"], [{"hostname":"0", "ip":"192.0.2.1"}])
+        self.assertEqual(result["devices"]["leaf"][0]["hostname"], "leaf2")
+
+    def test_ini_quoted_hostnames_and_ranges_are_decoded_before_expansion(self):
+        ini = self.inventory / "inventory.ini"
+        ini.write_text('[leaf]\n"leaf1":2222 ansible_host="192.0.2.1"\n"leaf[2:3]" # other devices\n')
+        result = run_action(_body("list_devices() {", QUOTED), None, self.ansible_dir,
+                            INVENTORY_FILE=str(ini), DEVICES_YAML="")
+        self.assertEqual([row["hostname"] for row in result["devices"]["leaf"]], ["leaf1","leaf2","leaf3"])
+        self.assertEqual(result["devices"]["leaf"][0]["ip"], "192.0.2.1")
+
     def test_expanded_ini_hosts_can_be_selected_for_diff(self):
         ini = self.inventory / "inventory.ini"
         ini.write_text("[leaf]\nleaf[1:3]\nleaf2\nspine[01:03:2]:2222\n[a:c]-leaf\n")

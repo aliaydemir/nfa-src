@@ -340,6 +340,29 @@ class BgpEvidenceTests(AlertSiteTestCase):
             self.assertFalse(self.capture("swp1").delivered)
             self.assertFalse(self.stats["unresolved_neighbors"])
 
+    def test_new_peer_in_one_summary_cannot_clear_an_existing_alarm(self):
+        from test_bgp_flap_detection import ESTABLISHED_SUMMARY, summary_json
+
+        self.capture("swp1", down=True)
+        for peer, family in (("swp2", "ipv4Unicast"), ("swp1", "ipv6Unicast")):
+            data = json.loads(summary_json())
+            extra = json.loads(summary_json(peer=peer, state="Active"))["default"]["ipv4Unicast"]
+            if family in data["default"]:
+                data["default"][family]["peers"].update(extra["peers"])
+                data["default"][family]["totalPeers"] = 2
+            else:
+                data["default"][family] = extra
+            self.raw.write_text(ESTABLISHED_SUMMARY + "Total number of neighbors 1\n"
+                                "===BGP_JSON_START===\n" + json.dumps(data) + "\n===BGP_JSON_END===\n")
+            self.assertFalse(self.run_analysis().delivered)
+            unresolved, = self.stats["unresolved_neighbors"]
+            self.assertEqual(unresolved["neighbor_name"], peer)
+            self.assertEqual(unresolved["address_family"], family.lower())
+            report = json.loads((self.results / "summary/bgp-summary.json").read_text())
+            self.assertEqual(report["collection_status"], "partial")
+            self.assertIsNone(report["health_percent"])
+        self.assertEqual(self.capture("swp1").delivered[0][0], "RECOVERED")
+
     def test_bgp_timeline_does_not_treat_a_conflict_as_a_recovery_and_outage(self):
         from test_bgp_flap_detection import DOWN_SUMMARY, ESTABLISHED_SUMMARY, summary_json
         with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1] / "html"), *sys.path]):

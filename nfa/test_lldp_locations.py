@@ -51,11 +51,20 @@ class LocationExportTests(unittest.TestCase):
         self.assertEqual(location_values(next(r for r in self.rows(p2p_design=P2P)[1:] if r[3] == 'swp1')),
                          ['C1', '6-7', 'C2', '12-13', 'C2', '12-13'])
 
+    def test_preserved_grouped_backup_keeps_rack_and_sheet_cells(self):
+        grouped = {'connections_by_type': {'EW': P2P['connections']}}
+        self.assertEqual(self.rows(p2p_design=grouped), self.rows(p2p_design=P2P))
+        self.assertNotIn('connections', grouped)
+
     def test_display_aliases_never_change_location_join(self):
         raw = self.rows(location_design=LOCATIONS)
         aliased = self.rows(location_design=LOCATIONS, aliases=GOLDEN_ALIASES)
         self.assertNotEqual(raw[1][0], aliased[1][0])
         self.assertEqual([location_values(r) for r in raw], [location_values(r) for r in aliased])
+
+    def test_dns_root_dot_preserves_the_display_alias_and_the_device_location(self):
+        rows = self.rows(location_design=LOCATIONS, aliases={'devices': {'LEAF-01.': 'ALIAS'}})
+        self.assertEqual(rows[1][0:3], ['ALIAS', 'C1', '6-7'])
 
     def test_conflicts_do_not_choose_an_arbitrary_location(self):
         conflicting = {"locations": [{"hostname": "leaf-01", "rack": "X1", "unit": "9"}]}
@@ -68,6 +77,21 @@ class LocationExportTests(unittest.TestCase):
         for malformed in ([], ['invalid'], 'invalid', {'locations': None}):
             with self.subTest(malformed=malformed):
                 self.assertEqual(self.rows(location_design=malformed), self.rows())
+
+    def test_dns_root_dot_is_ignored_without_merging_domains(self):
+        simple = device_locations.validate_design({
+            "format": device_locations.FORMAT,
+            "locations": [{"hostname": "LEAF-01.", "rack": "R2", "unit": "9"}],
+        })
+        self.assertEqual(self.rows(location_design=simple)[1][1:3], ['R2', '9'])
+        self.assertEqual(self.rows(p2p_design=P2P, location_design=simple)[1][1:3], ['', ''])
+        a = {"hostname": "gpu-01.lab", "rack": "R1", "unit": "1"}
+        b = {"hostname": "GPU-01.LAB.", "rack": "R2", "unit": "1"}
+        with self.assertRaisesRegex(ValueError, 'conflicting locations'):
+            device_locations.validate_design(dict(simple, locations=[a, b]))
+        b['hostname'] = 'gpu-01.other.'
+        resolved = device_locations.resolve_locations(None, dict(locations=[a,b]))
+        self.assertEqual(sorted(resolved['locations']), ['gpu-01.lab','gpu-01.other'])
 
     @unittest.skipUnless(shutil.which('node'), 'Node.js required for browser parity')
     def test_browser_csv_bytes_match_headless_for_each_source_and_alias_mode(self):

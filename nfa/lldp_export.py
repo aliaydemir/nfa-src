@@ -86,7 +86,7 @@ def _same_hostname(left: Any, right: Any) -> bool:
     return (
         not _missing(left)
         and not _missing(right)
-        and _normalized(left).lower() == _normalized(right).lower()
+        and device_locations.hostname_key(left) == device_locations.hostname_key(right)
     )
 
 
@@ -228,6 +228,12 @@ def _optional_csv_field(value: Any) -> str:
     return export_artifacts.csv_field(text) if text else ""
 
 
+def _alias_key(value: str, namespace: str) -> str:
+    if namespace == "devices":
+        return device_locations.hostname_key(value)
+    return ai_p2p._written_port(value)
+
+
 def alias_maps(aliases: Any) -> dict[str, dict[str, str]]:
     """{namespace: {lower(real name): label}} from display-aliases.json.
 
@@ -242,14 +248,14 @@ def alias_maps(aliases: Any) -> dict[str, dict[str, str]]:
         section = sections.get(namespace)
         entries = section.items() if isinstance(section, Mapping) else ()
         maps[namespace] = {
-            name.lower(): label
+            _alias_key(name, namespace): label
             for name, label in entries
             if isinstance(name, str) and name and isinstance(label, str)
         }
     return maps
 
 
-def _aliased(value: Any, alias_lc: Mapping[str, str]) -> Any:
+def _aliased(value: Any, alias_lc: Mapping[str, str], namespace: str) -> Any:
     """aliasedLabel (html/lldp.html:637) for a request that opted in.
 
     An empty map returns the cell untouched, so the unaliased export stays
@@ -258,7 +264,7 @@ def _aliased(value: Any, alias_lc: Mapping[str, str]) -> Any:
     """
     if not alias_lc:
         return value
-    return alias_lc.get(export_artifacts.display_value(value).lower()) or value
+    return alias_lc.get(_alias_key(export_artifacts.display_value(value), namespace)) or value
 
 
 def build_csv(
@@ -293,7 +299,7 @@ def build_csv(
         )
         location_cells = []
         for hostname in (row.local_device, row.expected_device, row.actual_device):
-            location = locations.get(_normalized(hostname).lower(), {})
+            location = locations.get(device_locations.hostname_key(hostname), {})
             location_cells.extend((location.get("rack", ""), location.get("unit", "")))
         cells = [
             row.local_device, *location_cells[0:2], row.local_port, row.port_status,
@@ -302,7 +308,7 @@ def build_csv(
             status, health, *p2p_cells,
         ]
         for index, namespace in ALIASED_CSV_COLUMNS.items():
-            cells[index] = _aliased(cells[index], maps[namespace])
+            cells[index] = _aliased(cells[index], maps[namespace], namespace)
         lines.append(",".join(
             _optional_csv_field(cell) if index in OPTIONAL_CSV_COLUMNS
             else export_artifacts.csv_field(cell)

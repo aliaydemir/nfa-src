@@ -200,6 +200,43 @@ class InventoryApiTests(unittest.TestCase):
             }]})
         self.check_read_only_activation("p2p", old, new, "connections", "dest_port", "swp2")
 
+    def test_grouped_cabling_is_readable_in_both_active_copies(self):
+        name = "1700000001-aaaaaaaa.json"
+        design = {"connections_by_type":{"EW":[{"source_name":"leaf1","source_port":"swp1",
+                                                "dest_name":"spine1","dest_port":"swp2"}]}}
+        original = self.seed_version("p2p", name, design)
+        self.set_active("p2p", name)
+        payload = self.run_api("active-design", KIND="p2p")["design"]
+        public = json.loads((self.web_root / "monitor-results/active-p2p.json").read_text())
+        self.assertEqual(payload["connections"][0]["dest_name"], "spine1")
+        self.assertEqual(public["connections"], payload["connections"])
+        self.assertEqual(json.loads(original.read_text())["data"], design)
+
+    def test_bad_ipam_pointer_does_not_hide_valid_versions_or_stop_recovery(self):
+        version = "1700000001-aaaaaaaa.json"
+        self.seed_version("ipam", version, {"fabric":[]})
+        self.seed_version("p2p", version, {"connections":[]})
+        self.set_active("p2p", version)
+        self.set_active("ipam", "old-broken.json")
+        result = self.run_api("list")
+        self.assertTrue(result["success"])
+        self.assertEqual(set(result["version_errors"]), {"ipam"})
+        for kind in ("p2p","ipam"):
+            self.assertEqual(len(result["versions"][kind]), 1)
+        self.assertTrue(self.run_api("activate", KIND="ipam", QS_VERSION=version)["success"])
+        self.assertFalse(self.run_api("list")["version_errors"])
+
+    def test_invalid_ipam_version_cannot_replace_the_active_design(self):
+        prior, current = "1700000001-aaaaaaaa.json", "1700000002-bbbbbbbb.json"
+        self.seed_version("ipam", prior, {"fabric":[]})
+        self.set_active("ipam", prior)
+        for field, bad in (("fabric","corrupt"), ("subnets",[None]), ("hosts",[{"assignments":{}}])):
+            self.seed_version("ipam", current, {field:bad})
+            result = self.run_api("activate", KIND="ipam", QS_VERSION=current)
+            self.assertFalse(result["success"])
+            self.assertIn("IPAM", result["error"])
+            self.assertEqual(self.run_api("active-design", KIND="ipam")["version"], prior)
+
     def test_read_only_ipam_copy_keeps_ask_ai_and_inventory_on_the_same_address(self):
         old, new = "1700000001-aaaaaaaa.json", "1700000002-bbbbbbbb.json"
         for version, ip in ((old, "192.0.2.1"), (new, "192.0.2.2")):

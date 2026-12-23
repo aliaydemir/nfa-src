@@ -146,6 +146,8 @@ def parse_optical_diagnostics_file(filepath):
 
 
 def describe_optical_collection_failure(reason, interface=None):
+    if reason == 'OPTICAL_CAPTURE_TIME':
+        return 'Capture is older than the last sample or dated in the future. Previous faults retained.'
     if reason == 'OPTICAL_PENDING_PORT':
         return f'{interface} has an unresolved optical fault and no confirmed optical reading'
     if reason == 'OPTICAL_LINK_INVENTORY':
@@ -266,6 +268,22 @@ def _classify_optical_file(filepath, hostname):
     analyzer.optical_history, stale_current, shard = (
         analyzer.load_history_shard(hostname)
     )
+    # The collector timestamps its files locally. Allow two seconds for
+    # timestamp rounding, never a future sample that could block later polls.
+    latest = time.time() + 2
+    prior = (shard or {}).get("source_mtime")
+    older = isinstance(prior, (int, float)) and source.st_mtime < prior <= latest
+    if source.st_mtime == prior:
+        # Floats may collapse distinct nanosecond captures into the same time.
+        saved_ns = str(shard.get("source_id")).partition(":")[0]
+        older = saved_ns.isdecimal() and source.st_mtime_ns < int(saved_ns)
+    if source.st_mtime > latest or older:
+        # Do not mutate the shard, counter history or two-poll retirement
+        # state. Keep prior faults visible with incomplete coverage.
+        faults = [('update', name, row, None) for name, row in stale_current.items()
+                  if isinstance(row, dict) and row.get('health_status') in
+                  ('critical', 'warning', 'down', 'unplugged', 'unknown')]
+        return faults, [('OPTICAL_CAPTURE_TIME', None)], None
     analyzer.pending_metrics = analyzer.pending_from_shard(shard, stale_current)
     # The current poll can add a new fault while confirming the removal
     # of the last port in the previous incident. Keep their identities apart.

@@ -83,6 +83,21 @@ class ManagementInventoryTests(ApiFixture):
         self.assertFalse(self.api['evaluate_device_identity'](
             dict(row, serial='sn11'), row['mac'], 'SN11')[0])
 
+    def test_inventory_reassignment_checks_both_ztp_mapping_endpoints_before_commit(self):
+        rows = [binding(f'192.168.100.{i}', f'leaf-{i}', serial=f'LAB1000{i}') for i in (1, 2)]
+        mapping = Path(self.api['SERIAL_MAPPING_FILE'])
+        mapping.write_text('lab10001 LEAF-1\nLAB10002 leaf-2\n')
+        self.assertTrue(self.save_bindings(rows, sync_devices=True)['success'])
+        revision = self.api['inventory_revision']()
+        for changed in ([dict(r, serial=rows[1-i]['serial']) for i, r in enumerate(rows)],
+                        [dict(rows[0], serial='NEW')], [dict(rows[0], hostname='other')]):
+            result = self.save_bindings(changed, sync_devices=True, revision=revision)
+            self.assertEqual(result['error_code'], 'identity_conflict')
+            self.assertIn('ZTP mapping', result['error'])
+            self.assertEqual(self.api['inventory_revision'](), revision)
+        mapping.write_text('')
+        self.assertTrue(self.save_bindings(changed, revision=revision)['success'])
+
     def test_missing_bindings_is_not_an_empty_inventory(self):
         self.write_inventory([binding()])
         before = self.inventory.read_bytes()
@@ -94,6 +109,22 @@ class ManagementInventoryTests(ApiFixture):
             self.assertFalse(response.exception.payload['success'])
             self.assertEqual(self.inventory.read_bytes(), before)
             self.assertFalse(self.calls['transactions'])
+
+    def test_role_change_cannot_restore_a_device_removed_by_ipam(self):
+        row = binding('192.168.100.11', 'leaf-1')
+        self.write_inventory([row])
+        self.devices.write_text('devices:\n  192.168.100.2: core-1 @spine\n')
+        revision = self.api['inventory_revision']()
+        changed = dict(row, role='spine')
+        result = self.save_bindings([changed], sync_devices=True, revision=revision)
+        self.assertFalse(result['success'])
+        self.assertIn('IPAM', result['error'])
+        self.api['POST_DATA'] = json.dumps(changed)
+        with self.assertRaises(Emitted) as response:
+            self.api['action_update_role']()
+        self.assertIn('IPAM', response.exception.payload['error'])
+        self.assertEqual(self.api['inventory_revision'](), revision)
+        self.assertFalse(self.calls['transactions'])
 
     def test_unrelated_save_cannot_reverse_an_ipam_change(self):
         rows = [binding(), binding('2001:db8::11', 'other')]
@@ -426,6 +457,7 @@ class ManagementInventoryTests(ApiFixture):
         active = binding('2001:db8::11', 'leaf-a')
         disabled = binding('192.0.2.11', 'leaf-b', commented=True)
         self.write_inventory([active, disabled])
+        self.devices.write_text(self.api["render_inventory_devices_yaml"]([active])[0])
         self.api['DISCOVERY_CACHE_FILE'] = str(self.web_root / 'no-discovery.json')
         with self.assertRaises(Emitted) as emitted:
             self.api['action_list_bindings']()

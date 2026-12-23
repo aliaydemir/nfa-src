@@ -2777,24 +2777,32 @@
                 return m ? m[1] : null;
             };
             const start = lines.findIndex(line => boxTitle(line) === title);
-            if (start < 0) return null;
+            // A later TASK still belongs to this job. Never combine its
+            // recap with the first of several ambiguous summary boxes.
+            if (start < 0 || lines.some((line, i) => i > start && boxTitle(line) === title)) return null;
 
             const summary = { counts: {}, sections: {} };
             let section = null;
             for (let i = start + 1; i < lines.length; i++) {
                 const line = lines[i];
-                if (/^(PLAY|TASK|TASKS|PLAYBOOK) .*\*{3}/.test(line)) break;
+                if (/^(PLAY|TASK|TASKS|PLAYBOOK) .*\*{3}/.test(line.trim())) break;
                 const nextTitle = boxTitle(line);
                 if (nextTitle !== null) {
+                    if (nextTitle === title || Object.hasOwn(summary.sections, nextTitle)) return null;
                     section = nextTitle;
                     summary.sections[section] = [];
                     continue;
                 }
                 if (section === null) {
                     const countMatch = line.match(/^\s*(?:[✓✗⚠]\s*)?([A-Za-z][A-Za-z ]*?):\s*(\d+)\b/);
-                    if (countMatch) summary.counts[countMatch[1]] = parseInt(countMatch[2], 10);
+                    if (countMatch) {
+                        if (Object.hasOwn(summary.counts, countMatch[1])) return null;
+                        summary.counts[countMatch[1]] = Number(countMatch[2]);
+                    }
                 } else {
-                    const hostMatch = line.match(/^\s*[✓✗⚠]\s+([A-Za-z0-9_.-]+?)(?::|\s|$)/);
+                    const hostMatch = section === 'SWITCHES WITH CHANGES'
+                        ? line.match(/^\s*(?:✗\s+)?([A-Za-z0-9_.-]+):\s*\d+\s+changes?\b/i)
+                        : line.match(/^\s*[✓✗⚠]\s+([A-Za-z0-9_.-]+?)(?::|\s|$)/);
                     if (hostMatch) summary.sections[section].push(hostMatch[1]);
                 }
             }
@@ -2803,13 +2811,23 @@
 
         // What a diff run reports besides "with changes": the hosts it could
         // not check. Returns null when the run printed no CONFIG DIFF SUMMARY.
-        function parseDiffOutcome(output) {
+        function parseDiffOutcome(output, host) {
             const block = parseRunSummary(output, 'CONFIG DIFF SUMMARY');
             if (!block || !('With changes' in block.counts)) return null;
             const unreachable = block.sections['UNREACHABLE SWITCHES'] || [];
             const noResult = block.sections['SWITCHES WITHOUT DIFF RESULT'] || [];
             const unreachableCount = block.counts['Unreachable'] || 0;
             const noResultCount = block.counts['No diff result'] || 0;
+            if (host) {
+                // A single-device run must account for this exact switch.
+                const changed = block.sections['SWITCHES WITH CHANGES'] || [];
+                const rows = [...changed, ...unreachable, ...noResult];
+                const unchanged = block.counts['No changes'] ?? (1 - rows.length);
+                if (block.counts.TOTAL !== 1 || rows.length > 1 || rows.length + unchanged !== 1 ||
+                    changed.length !== block.counts['With changes'] || unreachable.length !== unreachableCount ||
+                    noResult.length !== noResultCount || rows.some(name => name !== host)) return null;
+                if (!unreachableCount && !noResultCount && !parseRecapCleanHosts(output, new Set([host])).has(host)) return null;
+            }
             return {
                 changes: block.counts['With changes'],
                 unreachable,
@@ -2825,8 +2843,9 @@
 
         // Parse the ansible PLAY RECAP and return the set of hosts that finished
         // with failed=0 AND unreachable=0.
-        function parseRecapCleanHosts(output) {
+        function parseRecapCleanHosts(output, requested) {
             const clean = new Set();
+            const seen = new Set();
             const cleaned = String(output || '').replace(/\x1b\[[0-9;]*m/g, '');
             let inRecap = false;
             for (const line of cleaned.split('\n')) {
@@ -2835,10 +2854,14 @@
                 const m = line.match(/^\s*(\S+)\s*:\s*(.*(?:ok=|changed=|failed=).*)$/);
                 if (!m) continue;
                 const host = m[1];
+                // Ansible emits one recap row per target, plus the controller.
+                if (requested && host === 'localhost') continue;
+                if ((requested && !requested.has(host)) || seen.has(host)) return new Set();
+                seen.add(host);
                 const stats = m[2];
                 const failedMatch = stats.match(/failed=(\d+)/);
                 const unreachableMatch = stats.match(/unreachable=(\d+)/);
-                if (failedMatch && unreachableMatch &&
+                if (/\bok=[1-9]\d*\b/.test(stats) && failedMatch && unreachableMatch &&
                     parseInt(failedMatch[1], 10) === 0 && parseInt(unreachableMatch[1], 10) === 0) {
                     clean.add(host);
                 }
@@ -2857,14 +2880,21 @@
             if (!block || !('Deployed' in block.counts)) return none;
             const failedNames = block.sections['FAILED SWITCHES'] || [];
             const unreachableNames = block.sections['UNREACHABLE SWITCHES'] || [];
-            if (failedNames.length !== (block.counts['Failed'] || 0) ||
+            const excluded = [...failedNames, ...unreachableNames];
+            const requested = new Set(selected);
+            if (block.counts.TOTAL !== block.counts.Deployed + excluded.length ||
+                block.counts.TOTAL > requested.size || requested.size !== selected.length ||
+                new Set(excluded).size !== excluded.length || excluded.some(host => !requested.has(host)) ||
+                failedNames.length !== (block.counts['Failed'] || 0) ||
                 unreachableNames.length !== (block.counts['Unreachable'] || 0)) {
                 return none;
             }
-            const cleanHosts = parseRecapCleanHosts(output);
+            const cleanHosts = parseRecapCleanHosts(output, requested);
             const applied = selected.filter(h =>
                 cleanHosts.has(h) && !failedNames.includes(h) && !unreachableNames.includes(h));
-            if (applied.length > block.counts['Deployed']) return none;
+            if (applied.length !== block.counts['Deployed']) {
+                return { ...none, incompleteRecap: applied.length < block.counts['Deployed'] };
+            }
             const failed = selected.filter(h => failedNames.includes(h));
             const unreachable = selected.filter(h => unreachableNames.includes(h));
             const noResult = selected.filter(h =>
@@ -2877,7 +2907,7 @@
         // so "Synchronized" is said only when the summary of the run itself
         // counts the device as compared.
         function showDiffResult(output, host) {
-            const outcome = parseDiffOutcome(output);
+            const outcome = parseDiffOutcome(output, host);
             if (!outcome) {
                 showOutputModal(`Diff Finished - ${host}`, `The diff finished but printed no summary this page can read, so it does not say whether ${host} is synchronized. Check the log below.\n\n${output}`, 'warning');
             } else if (outcome.unreachableCount > 0) {
@@ -2895,7 +2925,7 @@
         // reports the device as applied.
         function showDeployResult(output, host) {
             const outcome = parseDeployOutcome(output, [host]);
-            if (!outcome.summary) {
+            if (!outcome.summary && !outcome.incompleteRecap) {
                 showOutputModal(`Deploy Finished - ${host}`, `The run ended with exit code 0 but printed no deploy summary this page can read, so it does not say whether ${host} was deployed. Check the log below, then run Diff.\n\n${output}`, 'warning');
             } else if (outcome.applied.includes(host)) {
                 showOutputModal(`Deploy Complete - ${host}`, output, 'success');

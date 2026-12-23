@@ -129,6 +129,7 @@ def applied_since_previous_scan(host, scanned):
 def pending_devices(output, cache):
     changed, unchecked, total = parse_summary(output)
     summary_hosts = set(changed + unchecked)
+    reported_unchecked = set(unchecked)
     hosts = inventory_hosts(Path("inventory"))
     pending = [host for host in changed if not hosts or host in hosts]
     unchecked = [host for host in unchecked if not hosts or host in hosts]
@@ -136,7 +137,16 @@ def pending_devices(output, cache):
     # recap only if it accounts for the declared set. Old callbacks may
     # have just the recap heading and a full inventory summary.
     recap = re.sub(r"\x1b\[[0-9;]*m", "", output).rpartition("PLAY RECAP")[2]
-    targets = set(re.findall(r"^\s*([A-Za-z0-9_.-]+)\s*:\s*ok=\d+", recap, re.M))
+    targets = set()
+    for line in recap.splitlines():
+        match = re.match(r"^\s*([A-Za-z0-9_.-]+)\s*:\s*ok=(\d+)\b", line)
+        if not match:
+            continue
+        name = match[1]
+        targets.add(name)
+        if name != "localhost" and name not in reported_unchecked and (
+                int(match[2]) == 0 or re.search(r"\b(?:failed|unreachable)=[1-9]\d*\b", line)):
+            raise ValueError(f"diff summary contradicts recap for {name}")
     targets.discard("localhost")
     if not targets and hosts and total == len(hosts):
         targets = hosts

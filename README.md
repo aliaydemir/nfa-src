@@ -4204,7 +4204,9 @@ that the same Deploy run applied. The deploy playbook exits 0 when it skips an
 unreachable switch, so NFA reads the per-host result the playbook records:
 `backups/<run>/<host>-result.json` with `host`, `playbook: deploy`,
 `status: applied` and a `finished_utc` (UTC, `YYYY-MM-DDTHH:MM:SSZ`) that is
-not older than the start of the run. A switch without such a result is named
+within the time window of the run. The result directory must be new for this
+deploy. NFA records existing directory names before starting Ansible to exclude
+receipts from earlier jobs, even in the same second. A switch without such a result is named
 on a `NOT DEPLOYED` line of the job log, its ports are not bounced and the job
 ends with exit code 3. If the run recorded no result for any selected switch,
 NFA cannot tell an unreachable fabric from a project whose deploy playbook does

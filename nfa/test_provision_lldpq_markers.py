@@ -101,6 +101,20 @@ class LldpqMarkerTests(ApiFixture):
         self.scan()
         self.assertEqual([cmd[-2] for cmd in self.commands if 'ssh' in cmd][0], 'ops@' + SWITCH)
 
+    def test_discovery_keeps_collector_accounts_and_never_substitutes_an_invalid_account(self):
+        path = self.nfa_dir / 'devices.yaml'
+        for user in ('ops+tag', 'ops@lab', r'DOMAIN\user'):
+            self.commands.clear()
+            path.write_text('devices:\n  192.0.2.10: {hostname: leaf-01, username: "' +
+                            user.replace('\\', '\\\\') + '"}\n')
+            self.scan()
+            self.assertEqual([cmd[-2] for cmd in self.commands if 'ssh' in cmd][0], user + '@' + SWITCH)
+        self.commands.clear()
+        path.write_text('devices:\n  192.0.2.10: {hostname: leaf-01, username: "invalid user"}\n')
+        with self.assertRaisesRegex(ValueError, 'devices.yaml'):
+            self.scan()
+        self.assertFalse(self.commands)
+
     def test_discovery_settings_read_error_preserves_read_only_scan(self):
         self.api['DISCOVERY_RANGE'] = SWITCH
         read = self.api['read_nfa_conf_values']

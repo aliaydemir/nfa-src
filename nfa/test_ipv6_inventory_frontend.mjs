@@ -1469,3 +1469,130 @@ test('Discover flags ambiguous hardware before export, including identity confli
     assert.equal(h.confirmations.length, 0);
     assert.equal(h.requests.length, 0);
 });
+
+test('lost deployment start replies only lead to read-only status queries for the same request', async () => {
+    const h = harness(), waits = [], ids = new Map();
+    const device = {hostname:'leaf-01', ip:'192.168.100.11', mac:'02:00:00:00:00:11', serial:'LAB10001'};
+    h.context.document.querySelectorAll = sel => sel === '.bc-dev-cb:checked' ? [{dataset:device}] : [];
+    h.context.setTimeout = fn => waits.push(fn);
+    let starts = 0, finished = false;
+    h.context.apiCall = async (action, payload) => {
+        if (action === 'list-generated-configs') return {success:true,filename:'leaf-01.yaml',config_sha256:'abc'};
+        const kind = action.split('-')[0];
+        if (action.endsWith('-start')) {
+            starts++;
+            assert.match(payload.request_id, /^[a-f0-9-]{36}$/);
+            ids.set(kind, payload.request_id);
+            return {success:false,uncertain:true,error:'response lost'};
+        }
+        assert.equal(action, kind + '-deploy-status');
+        assert.equal(payload.job_id, ids.get(kind));
+        assert.equal(payload.observe_only, true);
+        if (!finished) return {success:false,error_code:'job_not_found'};
+        return {success:true,job:{id:payload.job_id, complete:true,results:[{...device,success:true}]}};
+    };
+    await h.context.deployBaseConfig();
+    await h.context.deployGeneratedConfig(device.hostname,device.ip);
+    const approval = h.confirmations.pop();
+    await approval.callback();
+    assert.equal(h.element('btnDeploy').disabled, true);
+    assert.match(h.element('activeDeployments').textContent, /unconfirmed/);
+    for (const resume of waits.splice(0)) resume();
+    await new Promise(resolve => setImmediate(resolve));
+    await h.context.deployBaseConfig();
+    await approval.callback();
+    assert.equal(starts,2);
+    assert.equal(waits.length,2);
+    finished = true;
+    for (const resume of waits.splice(0)) resume();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.element('btnDeploy').disabled, false);
+    assert.equal(h.element('activeDeployments').hidden, true);
+    assert.match(h.element('deployStatusText').textContent, /completed/);
+});
+
+test('Discover offers a separate DHCP restart only when Export changes reservations', async () => {
+    for (const changed of [false, true]) {
+        const h = harness(), actions = [];
+        h.setDiscovered([{hostname:'leaf-01',ip:'192.168.100.11',discovered_mac:'02:00:00:00:00:11',device_type:'provisioned'}]);
+        h.context.apiCall = async (action, payload) => {
+            assert.equal(action, 'save-bindings');
+            assert.equal(payload.restart_dhcp, false);
+            return {success:true,dhcp_changed:changed};
+        };
+        h.context._dhcpServiceAction = action => actions.push(action);
+        await h.context.exportDiscoveredToDevicesYaml();
+        await h.confirmations.shift().callback();
+        assert.deepEqual(actions, []);
+        assert.equal(h.confirmations.length, changed ? 1 : 0);
+        if (changed) {
+            assert.equal(h.confirmations[0].title, 'Restart DHCP?');
+            await h.confirmations[0].callback();
+            assert.deepEqual(actions, ['restart']);
+        }
+    }
+});
+
+test('changing DHCP updates automatic scan scope but keeps manual ranges and unsaved options', async () => {
+    for (const manual of ['', '192.168.100.77']) {
+        const h = harness(), scans = [];
+        const pool = {name:'Pool',subnet:'192.168.100.0',netmask:'255.255.254.0',gateway:'192.168.100.1'};
+        Object.assign(h.context, {
+            dhcpPoolCards:()=>[pool],dhcpPoolField:(card,k)=>card[k] || '',
+            beginDhcpServiceOperation:()=>true,finishDhcpServiceOperation:async()=>{},
+        });
+        const changed = '192.168.100.0/23';
+        h.context.apiCall = async (action, payload) => {
+            if (action === 'get-dhcp-config') return {success:true,settings_revision:'r1',
+                configured_discovery_range:manual,discovery_range:manual || '192.168.100.10-192.168.100.249'};
+            if (action === 'save-dhcp-config') return {success:true,automatic_discovery_range:changed};
+            assert.equal(action,'discovery-start');
+            scans.push(payload.discovery_range);
+            return {success:false,error:'fixture'};
+        };
+        await h.context.loadDiscoverySettings();
+        h.element('autoBaseConfig').checked = false;
+        await h.context.saveDHCPConfig();
+        assert.equal(h.element('autoBaseConfig').checked,false);
+        assert.equal(h.element('discoveryRange').value,manual);
+        if (!manual) assert.equal(h.element('discoveryRange').placeholder,'Automatic: ' + changed);
+        await h.context.runSubnetScan();
+        assert.deepEqual(scans,[]);
+        h.element('autoBaseConfig').checked = true;
+        await h.context.runSubnetScan();
+        assert.deepEqual(scans,[manual || changed]);
+    }
+});
+
+test('lost reply stays tracked if status is initially missing and the active list is late', async () => {
+    const h = harness(), waits = [];
+    let phase = 'unavailable', starts = 0, id;
+    h.context.setTimeout = cb => waits.push(cb);
+    h.context.apiCall = async (action, payload) => {
+        if (action === 'base-deploy-start') {
+            starts++;
+            id = payload.request_id;
+            return {success:false, uncertain:true};
+        }
+        if (action === 'base-deploy-active') {
+            return phase === 'unavailable' ? {success:false} : {success:true, jobs:[{id}]};
+        }
+        assert.equal(action, 'base-deploy-status');
+        assert.equal(payload.observe_only, true);
+        return phase === 'done'
+            ? {success:true,job:{id,complete:true,results:[]}}
+            : {success:false,error_code:'job_not_found'};
+    };
+    await h.context.submitDeployment('base-deploy-start',{devices:[{ip:'192.168.100.8'}]});
+    for (let i = 0; i < 6; ++i) {
+        if (i === 5) phase = 'active';
+        waits.shift()();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(h.element('btnDeploy').disabled, true);
+    }
+    phase = 'done';
+    waits.shift()();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.element('btnDeploy').disabled, false);
+    assert.equal(starts,1);
+});

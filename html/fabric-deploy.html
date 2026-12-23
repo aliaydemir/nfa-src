@@ -1273,18 +1273,23 @@
             // the scan is older than that deploy; a later scan is the newer truth.
             const deployCleared = loadDeployCleared();
             if (checkedDevices && local?.source === 'fabric-scan' && Array.isArray(local.pendingDevices) &&
-                    local.timestamp < scanTime) {
+                    local.timestamp <= scanTime && cache !== local) {
                 // Cron cannot see marks from the browser. Only retire one when
                 // the server actually checked that device or a deploy cleared it.
                 const kept = local.pendingDevices.filter(host =>
                     !checkedDevices.has(host) && !(deployCleared[host] > local.timestamp));
                 kept.forEach(host => scanModifiedDevices.add(host));
-                if (kept.length !== local.pendingDevices.length) {
-                    try {
-                        localStorage.setItem(CACHE_KEY, JSON.stringify({ ...local, pendingDevices: kept }));
-                    } catch (e) {
-                        console.warn('Failed to retire old scan marks:', e);
-                    }
+            }
+            // Save the complete observation, including server-side differences.
+            // Pruning the old local list alone makes a later offline read label
+            // those differences as synchronized using the old checkedDevices.
+            if (checkedDevices && cache !== local && !legacy) {
+                try {
+                    localStorage.setItem(CACHE_KEY, JSON.stringify({
+                        ...cache, source: 'fabric-scan', pendingDevices: [...scanModifiedDevices]
+                    }));
+                } catch (e) {
+                    console.warn('Failed to save the latest scan:', e);
                 }
             }
             let pruned = false;
@@ -1808,7 +1813,9 @@
                 return m ? m[1] : null;
             };
             const start = lines.findIndex(line => boxTitle(line) === title);
-            if (start < 0) return null;
+            // A later TASK still belongs to this job. Never combine its
+            // recap with the first of several ambiguous summary boxes.
+            if (start < 0 || lines.some((line, i) => i > start && boxTitle(line) === title)) return null;
 
             const summary = { counts: {}, sections: {} };
             let section = null;
@@ -1839,13 +1846,17 @@
         }
 
         // Hosts that have a PLAY RECAP line: some play of the run targeted them.
-        function parseRecapHosts(output) {
+        function parseRecapHosts(output, incomplete = new Set()) {
             const hosts = new Set();
             let inRecap = false;
             for (const line of parseAnsiOutput(output || '').split('\n')) {
                 if (line.includes('PLAY RECAP')) { inRecap = true; continue; }
-                const m = inRecap && line.match(/^\s*(\S+)\s*:\s*ok=\d+/);
-                if (m) hosts.add(m[1]);
+                const m = inRecap && line.match(/^\s*(\S+)\s*:\s*ok=(\d+)\b/);
+                if (!m) continue;
+                hosts.add(m[1]);
+                if (Number(m[2]) === 0 || /\b(?:failed|unreachable)=[1-9]\d*\b/.test(line)) {
+                    incomplete.add(m[1]);
+                }
             }
             return hosts;
         }
@@ -1907,14 +1918,18 @@
             const unreachable = block.sections['UNREACHABLE SWITCHES'] || [];
             const missing = block.sections['SWITCHES WITHOUT DIFF RESULT'] || [];
             const rows = [...changed, ...unreachable, ...missing];
-            const recap = parseRecapHosts(output);
+            const incomplete = new Set();
+            const recap = parseRecapHosts(output, incomplete);
             recap.delete('localhost');
+            incomplete.delete('localhost');
+            const unchecked = new Set([...unreachable, ...missing]);
             // No matching play can produce a fallback list of unreachable
             // hosts outside the request. It proves nothing about a sent host.
             const requested = new Set(sent);
             const foreign = new Set([...unreachable, ...missing].filter(host => !requested.has(host)));
             const valid = counts.TOTAL > 0 && Number.isSafeInteger(counts.TOTAL) &&
                 counts.TOTAL - foreign.size <= requested.size &&
+                [...incomplete].every(host => unchecked.has(host)) &&
                 (!recap.size || (recap.size === counts.TOTAL && rows.every(host => recap.has(host)) &&
                     [...recap].every(host => requested.has(host) || foreign.has(host)))) &&
                 counts.TOTAL >= rows.length &&
@@ -2203,6 +2218,9 @@
                 let resp, data;
                 try {
                     resp = await fetch(`/ansible-api?action=deploy-status&job=${encodeURIComponent(jobId)}&offset=${offset}`);
+                    if (resp.status >= 500 || resp.status === 408 || resp.status === 429) {
+                        throw new Error('Temporary HTTP error ' + resp.status);
+                    }
                     data = await resp.json();
                     pollErrors = 0;
                 } catch (e) {
@@ -2632,8 +2650,9 @@
 
         // Parse the ansible PLAY RECAP and return the set of hosts that finished
         // with failed=0 AND unreachable=0 (the only ones safe to clear).
-        function parseRecapCleanHosts(output) {
+        function parseRecapCleanHosts(output, requested) {
             const clean = new Set();
+            const seen = new Set();
             const cleaned = parseAnsiOutput(output || '');
             let inRecap = false;
             for (const line of cleaned.split('\n')) {
@@ -2642,10 +2661,14 @@
                 const m = line.match(/^\s*(\S+)\s*:\s*(.*(?:ok=|changed=|failed=).*)$/);
                 if (!m) continue;
                 const host = m[1];
+                // Ansible emits one recap row per target, plus the controller.
+                if (requested && host === 'localhost') continue;
+                if ((requested && !requested.has(host)) || seen.has(host)) return new Set();
+                seen.add(host);
                 const stats = m[2];
                 const failedMatch = stats.match(/failed=(\d+)/);
                 const unreachableMatch = stats.match(/unreachable=(\d+)/);
-                if (failedMatch && unreachableMatch &&
+                if (/\bok=[1-9]\d*\b/.test(stats) && failedMatch && unreachableMatch &&
                     parseInt(failedMatch[1], 10) === 0 && parseInt(unreachableMatch[1], 10) === 0) {
                     clean.add(host);
                 }
@@ -2664,14 +2687,19 @@
             if (!block || !('Deployed' in block.counts)) return none;
             const failedNames = block.sections['FAILED SWITCHES'] || [];
             const unreachableNames = block.sections['UNREACHABLE SWITCHES'] || [];
-            if (failedNames.length !== (block.counts['Failed'] || 0) ||
+            const excluded = [...failedNames, ...unreachableNames];
+            const requested = new Set(selected);
+            if (block.counts.TOTAL !== block.counts.Deployed + excluded.length ||
+                block.counts.TOTAL > requested.size || requested.size !== selected.length ||
+                new Set(excluded).size !== excluded.length || excluded.some(host => !requested.has(host)) ||
+                failedNames.length !== (block.counts['Failed'] || 0) ||
                 unreachableNames.length !== (block.counts['Unreachable'] || 0)) {
                 return none;
             }
-            const cleanHosts = parseRecapCleanHosts(output);
+            const cleanHosts = parseRecapCleanHosts(output, requested);
             const applied = selected.filter(h =>
                 cleanHosts.has(h) && !failedNames.includes(h) && !unreachableNames.includes(h));
-            if (applied.length > block.counts['Deployed']) return none;
+            if (applied.length !== block.counts['Deployed']) return none;
             const failed = selected.filter(h => failedNames.includes(h));
             const unreachable = selected.filter(h => unreachableNames.includes(h));
             const noResult = selected.filter(h =>
@@ -2753,6 +2781,9 @@
                 let resp, data;
                 try {
                     resp = await fetch(`/ansible-api?action=deploy-status&job=${encodeURIComponent(jobId)}&offset=${offset}`);
+                    if (resp.status >= 500 || resp.status === 408 || resp.status === 429) {
+                        throw new Error('Temporary HTTP error ' + resp.status);
+                    }
                     data = await resp.json();
                     pollErrors = 0;
                 } catch (e) {

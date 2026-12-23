@@ -9,6 +9,7 @@ persisted current snapshot of devices without a current collection.
 """
 
 import json
+import os
 import sys
 import tempfile
 import time
@@ -128,6 +129,24 @@ class OpticalShardWorkerTests(unittest.TestCase):
             (self.root / "optical-history" / "leaf1.json").read_text(), first,
             "an already-merged file must not rewrite the shard",
         )
+
+    def test_older_and_future_samples_cannot_clear_an_overheat(self):
+        self._classify("leaf1", LEAF1_FILE.replace("31.50", "90.50"))
+        sample = self.root / "optical-data" / "leaf1_optical.txt"
+        stamp = sample.stat().st_mtime_ns
+        shard = self.root / "optical-history" / "leaf1.json"
+        before = shard.read_bytes()
+        sample.write_text(LEAF1_FILE)
+        for offset in (-1, -300_000_000_000, 86400_000_000_000):
+            os.utime(sample, ns=(stamp + offset,) * 2)
+            ops, errors, _ = optical._classify_optical_file(str(sample), "leaf1")
+            self.assertEqual(errors, [("OPTICAL_CAPTURE_TIME", None)])
+            self.assertEqual(ops[0][2]["health_status"], "critical")
+            self.assertEqual(shard.read_bytes(), before)
+        os.utime(sample, ns=(stamp + 1,) * 2)
+        ops, errors, _ = optical._classify_optical_file(str(sample), "leaf1")
+        self.assertFalse(errors)
+        self.assertEqual(ops[0][2]["temperature_c"], 31.5)
 
     def test_shard_current_carries_no_raw_data(self):
         self._classify("leaf1", LEAF1_FILE)

@@ -219,7 +219,7 @@ API_NAMES = (
     '_binding_address', '_describe_bindings', 'dhcp_server_addresses', 'validate_bindings_against_pools',
     'validate_removed_pools', 'validate_pool_protected_addresses',
     'render_dhcp_conf', 'dhcp_config_revision', 'default_discovery_range', '_action_save_dhcp_config_locked',
-    '_action_save_bindings_locked',
+    'read_serial_mapping', 'check_serial_inventory', '_action_save_bindings_locked',
 )
 
 
@@ -337,6 +337,7 @@ class ApiFixture(unittest.TestCase):
             "DHCP_HOSTS_ALT": str(self.conf_dir / "dhcpd.host"),
             "ISC_DHCP_DEFAULT_FILE": str(self.isc_default),
             "INVENTORY_FILE": str(self.inventory),
+            "SERIAL_MAPPING_FILE": str(self.web_root / "serial-mapping.txt"),
             "INVENTORY_LOCK_FILE": str(self.web_root / ".inventory.lock"),
             "NFA_DIR": str(self.nfa_dir),
             "POST_DATA": "",
@@ -437,6 +438,14 @@ class ApiFixture(unittest.TestCase):
 class LegacyConfigReadingTests(ApiFixture):
     """The shape every installation written before multi-pool support has."""
 
+    def test_dhcp_save_returns_the_effective_automatic_discovery_range(self):
+        for mask, expected in [('255.255.254.0', '192.168.100.0/23'),
+                               ('255.255.255.0', '192.168.100.10-192.168.100.249')]:
+            reply = self.save_config([self.primary(netmask=mask)])
+            self.assertTrue(reply['success'], reply)
+            self.assertEqual(reply['automatic_discovery_range'], expected)
+            self.assertEqual(expected, self.api['default_discovery_range'](self.conf.read_text()))
+
     def test_rename_preserves_custom_option_72_without_restarting_dhcp(self):
         before = self.render(self.primary()).replace(
             'option www-server 192.168.100.200;', 'option www-server 192.168.100.77;')
@@ -446,6 +455,22 @@ class LegacyConfigReadingTests(ApiFixture):
         self.assertIn('www-server', result['error'])
         self.assertEqual(self.conf.read_text(), before)
         self.assertFalse(self.calls['restarts'])
+
+    @mock.patch.object(socket, 'gethostbyname', return_value='192.168.100.200')
+    def test_dns_provision_path_edit_cannot_overwrite_custom_option_72(self, resolve):
+        pool = self.primary(provision_url='http://ztp.lab/cumulus-ztp.sh')
+        normal = self.render(pool)
+        before = normal.replace('option www-server 192.168.100.200;', 'option www-server 192.168.100.77;')
+        self.conf.write_text(before)
+        changed_path = 'http://ztp.lab/new-ztp.sh'
+        for url in (changed_path, 'http://192.168.100.200/new-ztp.sh', ''):
+            result = self.save_config([self.primary(provision_url=url)])
+            self.assertFalse(result['success'])
+            self.assertIn('www-server', result['error'])
+            self.assertEqual(self.conf.read_text(), before)
+            self.assertFalse(self.calls['restarts'])
+        self.conf.write_text(normal)
+        self.assertTrue(self.save_config([self.primary(provision_url=changed_path)])['success'])
 
     def test_the_legacy_shared_network_wrapper_is_read_as_one_pool(self):
         pools, error = self.api["parse_dhcp_pools"](LEGACY_WRAPPED_CONF.replace(
@@ -1374,6 +1399,23 @@ class DhcpConfigSaveTests(ApiFixture):
 
 
 class InventorySaveBindingTests(ApiFixture):
+    def test_static_ipv4_does_not_rewrite_an_unrelated_reservation(self):
+        old = dict(hostname='leaf-1', ip='192.168.100.11', mac='02:00:00:00:00:11', dhcp=True)
+        self.write_inventory([old])
+        original = self.api['generate_dhcp_hosts']([old])[0].replace('}', ' option routers 192.168.100.9; }')
+        self.hosts.write_text(original)
+        rows = [old, dict(hostname='leaf-2', ip='192.168.100.12', dhcp=False)]
+        saved = self.save_bindings(rows, restart_dhcp=True)
+        self.assertTrue(saved['success'], saved)
+        self.assertFalse(saved['dhcp_changed'])
+        self.assertIsNone(saved['dhcp_restart'])
+        self.assertFalse(self.calls['restarts'])
+        self.assertEqual(self.hosts.read_text(), original)
+        # A planned address still has to pass the current pool checks.
+        planned = dict(hostname='leaf-3', ip='192.168.100.215', mac='-')
+        self.assertIn('dynamic range', self.save_bindings(rows + [planned])['error'])
+        self.assertEqual(self.hosts.read_text(), original)
+
     def test_ipv6_monitoring_does_not_skip_checks_on_new_planned_ipv4_claims(self):
         self.conf.write_text(self.render(self.primary()))
         v6 = dict(hostname='leaf2', ip='2001:db8::11', dhcp=False)

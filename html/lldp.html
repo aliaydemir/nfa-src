@@ -567,7 +567,7 @@
     <script src="/css/jquery-3.5.1.min.js"></script>
     <script src="/css/select2.min.js"></script>
     <script src="/css/job-poll.js?v=20260920-1"></script>
-    <script src="/wiring-report.js?v=20261220-1"></script>
+    <script src="/wiring-report.js?v=20261221-1"></script>
 
     <script>
         let totalConnections = 0;
@@ -1051,6 +1051,7 @@
             // as independent switches. Keep such entries distinct.
             const host = name => String(name || '').trim().toLowerCase().replace(/\.$/, '');
             const live = new Set(allConnections.map(c => host(c.localDevice)));
+            xcvrIndex.realNames = new Set([...live, ...modules.map(m => host(m?.device))]);
             const key = p2pDeviceKeyFnJs(live, modules.map(m => host(m?.device)));
             xcvrIndex.deviceKey = name => {
                 const full = host(name);
@@ -1147,6 +1148,10 @@
                     reason: 'No active design uploaded.', design: null };
             }
             const d = activeP2pDesignFor(conn);
+            if (d?.conflict) {
+                return { code: 'design-conflict', label: 'Design Conflict', badge: 'badge-orange',
+                    reason: 'A design port has multiple peers. Resolve the duplicate rows in Inventory.', design: null };
+            }
             if (!d) {
                 return { code: 'design-unresolved', label: 'Design Unresolved', badge: 'badge-orange',
                     reason: 'No design record matches this device:port.', design: null };
@@ -1199,7 +1204,7 @@
         function designCardHtml(status) {
             const d = status.design;
             if (!d) {
-                const msg = status.code === 'loading'
+                const msg = status.code === 'design-conflict' ? status.reason : status.code === 'loading'
                     ? 'Design data is still loading.'
                     : status.code === 'no-active-design'
                         ? 'No active design uploaded.'

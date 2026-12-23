@@ -297,8 +297,8 @@ test('conflicting rack mapping overrides P2P fallback in Matrix tray groups',asy
         dest_port:'eth1',dest_rack:'R1',dest_ru:String(i),compute_tray_id:'TRAY1'}));
     const text = 'Created on 2026-01-01 00-00-00\n=== leaf-a ===\nPort Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status\n' +
         connections.map(c=>c.source_port+' Fail '+c.dest_name+' eth1 '+c.dest_name+' eth2 UP\n').join('');
-    let conflicts = [{hostname:'GPU-01'}], links;
-    ctx.fetch = async path=>({ok:true,headers:{get:()=>''},text:async()=>text,json:async()=>
+    let conflicts = [{hostname:'GPU-01'}], links, outage = false;
+    ctx.fetch = async path=>({ok:!(outage && path.includes('device-locations')),headers:{get:()=>''},text:async()=>text,json:async()=>
         path.includes('active-design') ? {success:true,design:{connections}} :
         path.includes('device-locations') ? {success:true,locations:{},conflicts} : {}});
     ctx.NFACablingMatrix = {init:api=>({refresh() {
@@ -311,6 +311,17 @@ test('conflicting rack mapping overrides P2P fallback in Matrix tray groups',asy
     assert.equal(links[0].rack,'');
     assert.deepEqual(links[0].locationConflicts,['gpu-01']);
     assert.deepEqual(trays().map(g=>[g.label,g.wrong]),[['R1 / TRAY1',1]]);
+    outage = true;
+    await get('cm-refresh').onclick();
+    assert.equal(links.length,2);
+    assert.deepEqual(trays(),[]);
+    assert.equal(links[0].rack,'');
+    assert.equal(get('cm-status').hidden,false);
+    assert.match(get('cm-status').textContent,/locations unavailable/i);
+    outage = false;
+    await get('cm-refresh').onclick();
+    assert.deepEqual(trays().map(g=>[g.label,g.wrong]),[['R1 / TRAY1',1]]);
+    assert.equal(get('cm-status').hidden,true);
     conflicts = [];
     await get('cm-refresh').onclick();
     assert.deepEqual(trays().map(g=>[g.label,g.wrong]),[['R1 / TRAY1',2]]);

@@ -30,9 +30,9 @@
     </main>
     <script src="/topology/v2-layout.js"></script>
     <script src="/topology/v3-layout.js?v=20261220-1"></script>
-    <script src="/wiring-report.js?v=20261220-1"></script>
+    <script src="/wiring-report.js?v=20261221-1"></script>
     <script src="/cabling-quality.js?v=20261220-2"></script>
-    <script src="/cabling-matrix.js?v=20261220-2"></script>
+    <script src="/cabling-matrix.js?v=20261221-1"></script>
     <script>
     'use strict';
     // Same LLDP, P2P port resolution and CSV contract as Results, with no
@@ -136,21 +136,24 @@
                 deviceAliasMap = aliases?.devices || {};
                 portAliasMap = aliases?.interfaces || {};
                 rebuildAliasLc();
-                deviceLocations = locations?.success && locations.locations || Object.create(null);
+                const locationsReady = locations?.success === true && locations.locations &&
+                    typeof locations.locations === 'object' && !Array.isArray(locations.locations) &&
+                    Array.isArray(locations.conflicts) && locations.conflicts.every(c=>locationKey(c?.hostname));
+                deviceLocations = locationsReady ? locations.locations : null;
                 locationConflicts.clear();
-                for (const conflict of locations?.conflicts || []) {
-                    if (conflict?.hostname) locationConflicts.add(locationKey(conflict.hostname));
-                }
+                if (locationsReady) for (const conflict of locations.conflicts)
+                    locationConflicts.add(locationKey(conflict.hostname));
                 p2pDesignStatus = 'absent';
                 p2pIndex = new Map();
-                if (designUnavailable) {
-                    status.textContent = 'P2P design unavailable. Showing LLDP only. Refresh to retry.';
-                    status.hidden = false;
-                }
+                const notices = [];
+                if (designUnavailable) notices.push('P2P design unavailable. Showing LLDP only. Refresh to retry.');
                 if (plan) {
                     try { buildP2pIndex(plan); p2pDesignStatus = 'ready'; }
-                    catch (_) { status.textContent = 'P2P design unreadable. Showing LLDP only.'; status.hidden = false; }
+                    catch (_) { notices.push('P2P design unreadable. Showing LLDP only.'); }
                 }
+                if (!locationsReady) notices.push('Locations unavailable. Rack and tray information is hidden. Refresh to retry.');
+                status.textContent = notices.join(' ');
+                status.hidden = !notices.length;
                 const time = Date.parse(result.modified);
                 const stamp = Number.isFinite(time) ? new Date(time) :
                     parseReportTimestamp(result.text.match(/^Created on (.*)$/m)?.[1]);
@@ -162,12 +165,14 @@
                     report:()=>scoped, scan:()=>scan, rows:selectedRows, device:showName, port:showPort, focus,
                     design(c) {
                         const d = activeP2pDesignFor(c);
+                        if (d?.conflict) return d;
                         return d && devicesMatch(d.peer_device,c.expectedDevice) &&
                             portsMatch(d.peer_port_os || d.peer_port,c.expectedPort) ? d : null;
                     },
-                    // An unresolved conflict forbids the usual design fallback.
-                    rack:name=>locationConflicts.has(locationKey(name)) ? null :
-                        Object.hasOwn(deviceLocations,lower(name)) ? deviceLocations[lower(name)].rack : '',
+                    // Only an empty response for a verified device permits
+                    // the P2P fallback. An outage is distinct from a conflict.
+                    rack:name=>deviceLocations === null ? false : locationConflicts.has(locationKey(name)) ? null :
+                        Object.hasOwn(deviceLocations,locationKey(name)) ? deviceLocations[locationKey(name)].rack : '',
                     open(c) { openWiringPage('results',{devices:[c.localDevice],card:'',focus:[c.localDevice,c.localPort]}); },
                     cable, onDraw:n=>{exportButton.disabled = !ready || !n;}
                 });

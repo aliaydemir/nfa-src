@@ -196,6 +196,25 @@ class PairTest(unittest.TestCase):
         degraded = device(peerlink=(3, bonding_file(partner=7)), bond1=(2, bonding_file()))
         self.assertEqual(self.grade(first=degraded), ("warning", ["peerlink of border-01 is degraded"]))
 
+    def test_kernel_bond_failure_overrules_clagd_up(self):
+        for condition, body in (("Down", bonding_file(mii="down", member_mii="down")),
+                                ("No members", bonding_file(members=()))):
+            row, = pair(first=device(peerlink=(2, bonding_file()), bond1=(2, body)))
+            self.assertEqual(row["severity"], "warning")
+            self.assertEqual(row["interfaces"][0]["severity"], "warning")
+            self.assertIn(condition + " (clagd reports up)", row["reasons"][0])
+
+    def test_unilateral_id_cannot_steal_another_switches_peer(self):
+        sides = {"a": device(clag(our="aa", peer="bb")),
+                 "b": device(clag("secondary", our="bb", peer="cc"))}
+        bad, = mlag_analysis.correlate(sides)
+        self.assertEqual(bad["severity"], "critical")
+        self.assertIn("peer ID cc does not match a ID aa", bad["reasons"][0])
+        sides["c"] = device(clag(our="cc", peer="bb"))
+        stray, correct = mlag_analysis.correlate(sides)
+        self.assertEqual((stray["key"], stray["severity"]), ("a|", "warning"))
+        self.assertEqual((correct["key"], correct["severity"]), ("c|b", "healthy"))
+
     def test_pair_that_lost_its_peer_is_still_one_row(self):
         # Neither switch names the other any more; they share the system MAC
         rows = mlag_analysis.correlate({
@@ -213,9 +232,11 @@ class PairTest(unittest.TestCase):
                          ("warning", ["the peer switch is not in the collection"], 1))
 
     def test_interface_on_one_switch_only(self):
-        level, why = self.grade(second=device(clag("secondary", our="48:b0:2d:00:02:5c", peer="48:b0:2d:00:00:04",
-                                                   interfaces={})))
-        self.assertEqual((level, why), ("warning", ["bond1: configured on one switch of the pair only"]))
+        row, = pair(second=device(clag("secondary", our="48:b0:2d:00:02:5c", peer="48:b0:2d:00:00:04",
+                                      interfaces={})))
+        self.assertEqual((row["severity"], row["reasons"]),
+                         ("warning", ["bond1: configured on one switch of the pair only"]))
+        self.assertEqual(row["dual"], 0)
 
     def test_bonds_of_one_mlag_id_are_one_interface_whatever_their_names(self):
         up = {"clagId": 17, "operstate": "up", "status": "dual"}
@@ -343,8 +364,8 @@ class CollectionFailureTest(unittest.TestCase):
                                                bond1=(2, bonding_file(members=(("swp1", 0),)))))
         return text.replace("__NFA_EVPN_MH_COVERAGE__:MLAG:OK", "__NFA_EVPN_MH_COVERAGE__:MLAG:" + marker)
 
-    def test_only_an_error_is_a_failure(self):
-        for marker, reason in (("OK", ""), ("ABSENT", ""),
+    def test_unreadable_success_is_a_failure_but_absence_is_not(self):
+        for marker, reason in (("ABSENT", ""),
                                ("ERROR", "MLAG state not collected (clagctl returned nothing)")):
             with self.subTest(marker=marker):
                 snapshot = evpn_mh.parse_snapshot(self.marked(marker))
@@ -353,6 +374,13 @@ class CollectionFailureTest(unittest.TestCase):
         answered = evpn_mh.parse_snapshot(self.marked(
             "OK", ['{"errorMsg": "Unable to communicate with clagd. Is it running?"}']))
         self.assertEqual(evpn_mh.mlag_coverage_failure(answered), "")
+        for body in ([], ['{"status":{'], ['{"status":{}}'], ['{"errorMsg":"unexpected"}']):
+            incomplete = evpn_mh.parse_snapshot(self.marked("OK", body))
+            self.assertIn("MLAG state unreadable", evpn_mh.mlag_coverage_failure(incomplete))
+            self.assertIn("bond1", incomplete["mlag"]["bonds"])
+        for body in (clag(), ['{"errorMsg": "clagd is not running"}']):
+            answered = evpn_mh.parse_snapshot(self.marked("OK", body))
+            self.assertEqual(evpn_mh.mlag_coverage_failure(answered), "")
         self.assertEqual(evpn_mh.mlag_coverage_failure({}), "")
 
     def test_the_report_names_the_switch_and_keeps_the_pairs_that_were_read(self):

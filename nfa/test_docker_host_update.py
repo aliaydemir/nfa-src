@@ -87,6 +87,7 @@ def test_check_paths_cover_entrypoint_and_not_the_atomic_publication(updater):
     assert set(updater['CONFIG_FILES']) == paths
     volumes = set(updater['VOLUMES'].values())
     assert len(volumes) == 21
+    assert '/home/nfa/nfa/.run.log' in updater['EXTRA_FILES']
     assert updater['STATE'] in volumes and updater['WEB_REPORTS'] not in volumes
 
 
@@ -386,3 +387,21 @@ def test_reopen_log_clears_only_old_empty_unclaimed_reservation(tmp_path, source
     reopen()
     assert not marker.exists()
     assert source_probe() == []
+
+    for metadata in ({"job_id":""}, {"created":"100"}, {"job_id":"", "created":"100"}):
+        marker.mkdir()
+        for key, value in metadata.items():
+            (marker / key).write_text(value)
+        os.utime(marker, (1000, 1000))
+        reopen()
+        assert not marker.exists()
+        assert source_probe() == []
+
+    marker.mkdir()
+    outside = tmp_path / "unrelated"
+    outside.touch()
+    (marker / "job_id").symlink_to(outside)
+    os.utime(marker, (1000, 1000))
+    reopen()
+    assert (marker / "job_id").is_symlink()
+    assert outside.exists()

@@ -564,10 +564,17 @@ def build_port_record(
         for name in ("rx_pause_frames", "tx_pause_frames")
     )
     ecn_active = (ecn_delta or 0) > 0
-    if sample_status != "analyzed":
-        signal = sample_status
-    elif loss_minimum > 0:
+    sample_issue = None
+    if loss_minimum > 0 and collection_status == "ok":
+        # A measured discard is independent of an unrelated ECN/PFC reset
+        # or gap. Count the loss as an analyzed interval while retaining
+        # the other families' missing or reset status in the report.
+        if sample_status != "analyzed":
+            sample_issue = sample_status
+            sample_status = "analyzed"
         signal = "loss"
+    elif sample_status != "analyzed":
+        signal = sample_status
     elif ecn_active and pfc_active:
         signal = "combined"
     elif pfc_active:
@@ -585,6 +592,7 @@ def build_port_record(
         "timestamp_iso": _iso(timestamp),
         "sample_duration_seconds": duration,
         "sample_status": sample_status,
+        **({"sample_issue": sample_issue} if sample_issue else {}),
         "signal": signal,
         "exact": exact,
         "ecn_ready": ecn_ready,
@@ -688,6 +696,8 @@ def _history_record(record: Mapping[str, Any]) -> Dict[str, Any]:
     }
     if slim["loss_delta"] is None and record.get("loss_minimum"):
         slim["loss_minimum"] = record["loss_minimum"]
+    if record.get("sample_issue"):
+        slim["sample_issue"] = record["sample_issue"]
     rates = record.get("rates")
     if isinstance(rates, Mapping) and isinstance(duration, (int, float)) and duration > 0:
         exceptions = {}
@@ -852,6 +862,7 @@ def _process_history_shard(
     source_mtime: Optional[float] = None,
     priority: str = DEFAULT_LOSSLESS_PRIORITY,
     legacy_priority: Optional[str] = None,
+    source_digest: Optional[str] = None,
 ) -> Tuple[str, Optional[str]]:
     """Merge, prune and persist one device's 24h history shard.
 
@@ -877,27 +888,22 @@ def _process_history_shard(
             state = _read_state(shard, {"version": 1, "history": {}})
             if state.get("priority", legacy_priority) != priority:
                 state = {}
-            # A shard whose recorded source_mtime matches this run's raw file
-            # was already fully merged (a broken-pool retry or a re-analysis
-            # without new collection); rewriting it would append the same
-            # samples a second time.  Absent field = pre-guard shard, always
-            # write.
+            # A retry is identical only if the file contents also match.
+            # A revised capture replaces the old point for every port,
+            # including a port omitted by the corrected inventory.
             if (source_mtime is not None
-                    and state.get("source_mtime") == source_mtime):
+                    and state.get("source_mtime") == source_mtime
+                    and state.get("source_digest") == source_digest):
                 return hostname, None
             histories = state.get("history", {})
             if not isinstance(histories, dict):
                 histories = {}
-        for key, slims in new_slims.items():
-            port_history = histories.setdefault(key, [])
-            if not isinstance(port_history, list):
-                port_history = histories[key] = []
-            port_history.extend(slims)
+        for key in new_slims:
+            histories.setdefault(key, [])
         for key in list(histories):
             values = histories[key]
             if not isinstance(values, list):
-                del histories[key]
-                continue
+                values = []
             pruned = [
                 # Migrate pre-slim records (recognizable by their embedded
                 # absolute counters) on the fly, so the file-size win applies
@@ -907,10 +913,13 @@ def _process_history_shard(
                 for value in values
                 if isinstance(value, Mapping)
                 and isinstance(value.get("timestamp"), (int, float))
+                and value["timestamp"] != source_mtime
                 and value["timestamp"] >= cutoff
-            ][-HISTORY_MAX_RECORDS_PER_PORT:]
+            ]
+            pruned.extend(value for value in new_slims.get(key, [])
+                          if value["timestamp"] >= cutoff)
             if pruned:
-                histories[key] = pruned
+                histories[key] = pruned[-HISTORY_MAX_RECORDS_PER_PORT:]
             else:
                 # A key that drains empty is a removed or renamed port;
                 # keeping it would grow shards forever.
@@ -924,6 +933,7 @@ def _process_history_shard(
         }
         if source_mtime is not None:
             payload["source_mtime"] = source_mtime
+            payload["source_digest"] = source_digest
         _atomic_json(shard, payload)
         return hostname, None
     except Exception as exc:
@@ -1010,9 +1020,10 @@ def summarize_records(
         collection_status = "unavailable"
         coverage_status = "unavailable"
     elif expected_hosts is not None and current_hosts is not None:
-        coverage_status = (
-            "complete" if current_hosts >= expected_hosts else "partial"
-        )
+        # An interval can prove discards yet lack the other signals. Do
+        # not publish their absent counters as a complete clean sample.
+        if current_hosts >= expected_hosts and not any(row.get("sample_issue") for row in analyzed_records):
+            coverage_status = "complete"
         collection_status = (
             "current" if coverage_status == "complete" else "partial"
         )
@@ -1105,7 +1116,7 @@ def render_report(
     tx_active = metrics["pfc_tx_active_ports"]
     discard_ready = metrics["discard_ready_ports"]
     loss_active = metrics["discard_active_ports"]
-    incomplete = total - ready
+    incomplete = total - ready + sum(bool(row.get("sample_issue")) for row in records)
     # Family cards show active/ready for the measured family; a family with
     # zero ready ports was never measured, and "0" would be a healthy-looking
     # lie, so it gets the same unavailable em-dash the row cells use.
@@ -1182,6 +1193,8 @@ def render_report(
             "collection_error": "Collection failed",
             "missing": "Data missing",
         }.get(status_key, status_key.replace("_", " ").title())
+        if row.get("sample_issue"):
+            status_label += " · " + row["sample_issue"].replace("_", " ")
         status_class = {
             "loss": "danger", "combined": "warn", "pfc": "warn", "ecn": "info",
             "quiet": "ok", "first_sample": "muted", "counter_reset": "muted",
@@ -1213,7 +1226,7 @@ def render_report(
             "rx_active": row_analyzed and (deltas.get("rx_pause_frames") or 0) > 0,
             "tx_active": row_analyzed and (deltas.get("tx_pause_frames") or 0) > 0,
             "loss_active": row_analyzed and (row.get("loss_delta") or row.get("loss_minimum") or 0) > 0,
-            "attention": not row_analyzed,
+            "attention": not row_analyzed or bool(row.get("sample_issue")),
         }
         flag_attrs = " ".join(
             f'data-{name.replace("_", "-")}="{int(value)}"'
@@ -2038,8 +2051,12 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
     # report once a tagged baseline exists. Its host may have skipped a scan.
     legacy_priority = _legacy_priority(report_path) if "priority" not in baseline_state else None
     baselines = baseline_state.get("ports", {})
+    accepted = baseline_state.get("source_mtimes", {})
+    if not isinstance(accepted, dict):
+        accepted = {}
     if baseline_state.get("priority", legacy_priority) != lossless_priority:
         baselines = {}
+        accepted = {}
     if not isinstance(baselines, dict):
         baselines = {}
     # One-time migration source: history now lives in per-device shards under
@@ -2053,6 +2070,7 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
                 or legacy_state.get("priority", legacy_priority) != lossless_priority):
             legacy_histories = {}
     if authoritative:
+        accepted = {host: stamp for host, stamp in accepted.items() if host in statuses}
         baselines = {
             key: value for key, value in baselines.items()
             if key.split(":", 1)[0] in statuses
@@ -2067,8 +2085,14 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
     # Build once: scanning every baseline for every host costs O(hosts *
     # total ports). Only this host's existing keys can be retired below.
     baseline_keys_by_host: Dict[str, List[str]] = {}
-    for key in baselines:
-        baseline_keys_by_host.setdefault(key.split(":", 1)[0], []).append(key)
+    for key, previous in baselines.items():
+        host = key.split(":", 1)[0]
+        baseline_keys_by_host.setdefault(host, []).append(key)
+        # Older baseline files carried only per-port capture times.
+        stamp = previous.get("timestamp") if isinstance(previous, Mapping) else None
+        if isinstance(stamp, (int, float)) and (
+                not isinstance(accepted.get(host), (int, float)) or stamp > accepted[host]):
+            accepted[host] = stamp
 
     records: List[Dict[str, Any]] = []
     # Priorities seen on ports that returned nothing for the configured one.
@@ -2077,6 +2101,7 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
     hosts_with_ports = set()
     new_history_by_host: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
     source_mtimes: Dict[str, float] = {}
+    source_digests: Dict[str, str] = {}
     for raw_file in sorted(current_files):
         hostname = raw_file.name.removesuffix("_pfc_ecn.txt")
         try:
@@ -2115,8 +2140,19 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
             coverage_failures[hostname] = "no physical port records"
             print(f"No physical PFC/ECN port records for {hostname}", file=sys.stderr)
             continue
+        # Reject an older inventory before it can remove ports, rebase
+        # counters or append to history. The report still shows the gap.
+        if isinstance(accepted.get(hostname), (int, float)) and timestamp < accepted[hostname]:
+            coverage_failures[hostname] = "counter snapshot predates the last accepted sample"
+            for interface in sorted(physical_ports):
+                records.append(build_port_record(
+                    hostname, interface, {key: None for key in COUNTER_PATHS},
+                    None, timestamp, "out_of_order"))
+            continue
         hosts_with_ports.add(hostname)
+        accepted[hostname] = timestamp
         source_mtimes[hostname] = timestamp
+        source_digests[hostname] = hashlib.sha256(raw_content.encode()).hexdigest()
         # A validated complete snapshot is the authority on which ports exist
         # on this host: baselines of removed or renamed ports (breakout
         # reconfiguration) must not persist forever.  Ports with failed
@@ -2129,9 +2165,14 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
             key = f"{hostname}:{interface}"
             previous_baseline = baselines.get(key)
             if (isinstance(previous_baseline, Mapping)
-                    and previous_baseline.get("timestamp") == timestamp
-                    and isinstance(previous_baseline.get("prior"), Mapping)):
+                    and previous_baseline.get("timestamp") == timestamp):
                 previous_baseline = previous_baseline.get("prior")
+                # A corrected read may now be missing. Do not seed the
+                # next interval from the superseded counter values.
+                if isinstance(previous_baseline, Mapping):
+                    baselines[key] = previous_baseline
+                else:
+                    baselines.pop(key)
             if entry.get("status") == "ok":
                 payload = entry.get("payload", {})
                 counters = extract_counters(payload, lossless_priority)
@@ -2210,7 +2251,7 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
                         executor.submit(
                             _process_history_shard,
                             str(history_dir), host, new_slims, seed, cutoff, now,
-                            mtime, lossless_priority, legacy_priority,
+                            mtime, lossless_priority, legacy_priority, source_digests.get(host),
                         )
                         for host, new_slims, seed, mtime in shard_tasks
                     ]
@@ -2225,7 +2266,7 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
             shard_results = [
                 _process_history_shard(
                     str(history_dir), host, new_slims, seed, cutoff, now,
-                    mtime, lossless_priority, legacy_priority,
+                    mtime, lossless_priority, legacy_priority, source_digests.get(host),
                 )
                 for host, new_slims, seed, mtime in shard_tasks
             ]
@@ -2268,7 +2309,7 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
                     pass
 
     baseline_output = {"version": 1, "updated_at": _iso(now), "ports": baselines,
-                       "priority": lossless_priority}
+                       "priority": lossless_priority, "source_mtimes": accepted}
     finish_phase("history_prune")
     report = render_report(
         records,
@@ -2339,7 +2380,7 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
             "tx_pause_rate": rates.get("tx_pause_frames"),
             "loss_delta": row.get("loss_delta"),
             "loss_minimum": row.get("loss_minimum"),
-            "sample_status": status,
+            "sample_status": row.get("sample_issue", status),
             "timestamp": row["timestamp"],
             "sample_duration_seconds": row.get("sample_duration_seconds"),
             "ecn_share_percent": row.get("ecn_share_percent"),

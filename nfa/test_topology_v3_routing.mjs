@@ -296,6 +296,57 @@ test('Auto comparison reuses the resolved destination VRF on the return path', a
     }
 });
 
+test('an explicit destination VRF correction replaces the stale return lookup exactly once', async () => {
+    for (const leak of [false, true]) {
+        const {context,fields,calls,output} = await start({trace(params) {
+            if (params.source_ip === '10.0.0.2') {
+                if (params.vrf !== 'red') return {error:'Not in green'};
+                return inferred(params);
+            }
+            const result = inferred({...params,dst_vrf:leak?'blue':'red'});
+            if (leak) result.route_leak = {from_vrf:'red', to_vrf:'blue'};
+            result.warnings = [{code:'destination_vrf_corrected',requested_vrf:'green',detected_vrf:'red'}];
+            return result;
+        }});
+        await context.tracePath(true);
+        assert.deepEqual(calls.map(q=>[q.vrf,q.dst_vrf]),[['blue','green'],['green','blue'],['red','blue']]);
+        assert.equal(fields.dstVrfSelect.value,'green');
+        assert.match(output(),/Destination VRF requested green, used red/);
+        assert.match(output(),/Return · Inferred/);
+        assert.doesNotMatch(output(),/Not in green/);
+    }
+});
+
+test('an uncorroborated VRF warning cannot redirect the comparison', async () => {
+    const {context,calls} = await start({trace(params) {
+        const result = inferred(params);
+        result.warnings = [{code:'destination_vrf_corrected',requested_vrf:'green',detected_vrf:'red'}];
+        return result;
+    }});
+    await context.tracePath(true);
+    assert.deepEqual(calls.map(q=>[q.vrf,q.dst_vrf]),[['blue','green'],['green','blue']]);
+});
+
+test('a stalled stale return lookup cannot consume the timeout for the corrected VRF', async () => {
+    let stale;
+    const {context,output} = await start({trace(params, signal) {
+        if (params.source_ip === '10.0.0.2') {
+            if (params.vrf === 'red') return inferred(params);
+            stale = signal;
+            return new Promise(resolve => signal.addEventListener('abort', () => resolve({error:'stale'})));
+        }
+        const result = inferred({...params,dst_vrf:'red'});
+        result.warnings = [{code:'destination_vrf_corrected', requested_vrf:'green', detected_vrf:'red'}];
+        return result;
+    }});
+    const running = context.tracePath(true);
+    await tick();
+    if (!stale.aborted) context.clearResults();
+    await running;
+    assert.ok(stale.aborted);
+    assert.match(output(), /Return · Inferred/);
+});
+
 test('swap, IP and VRF edits clear completed traces, including the old heading and tooltip', async () => {
     for (const input of ['swap','sourceIp','destinationIp','srcVrfSelect','dstVrfSelect']) {
         const {context,fields,output} = await start({detect:() => ['blue']});

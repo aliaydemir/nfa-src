@@ -33,6 +33,7 @@ test('canonical exact hostnames resolve independently; missing neighbors do not 
     h.context.deviceLocations = mapped;
     const get = connection => Array.from(h.context.connectionLocationValues(connection));
     assert.deepEqual(get({localDevice:' LEAF-01 ',expectedDevice:'missing',actualDevice:'actual'}), ['C1','6-7','','','C3','18']);
+    assert.deepEqual(get({localDevice:' LEAF-01. ',expectedDevice:'missing',actualDevice:'ACTUAL.'}), ['C1','6-7','','','C3','18']);
     assert.deepEqual(get({localDevice:'leaf-01.example',expectedDevice:'leaf-01'}), ['','','C1','6-7','','']);
     assert.deepEqual(get({localDevice:'constructor'}), ['','','','','','']);
 });

@@ -30,6 +30,23 @@ def _conn(src, sport, dst, dport, ctype="oob"):
 
 
 class PortAliasTests(unittest.TestCase):
+    def test_dns_root_dot_does_not_split_or_merge_fqdn_owners(self):
+        rows = [_conn('LEAF.LAB.', 'swp1', 'spine', 'swp3')]
+        index = ai_p2p.build_port_index(rows, {'leaf.lab': ['swp1']})
+        for name in ['leaf.lab', 'leaf.lab.', 'leaf']:
+            self.assertEqual(ai_p2p.lookup_by_device_port(index, name, 'swp1')['peer_device'], 'spine')
+        self.assertIsNone(ai_p2p.lookup_by_device_port(index, 'leaf.other', 'swp1'))
+
+    def test_conflicting_peer_rows_do_not_supply_csv_metadata_from_either_end(self):
+        a = _conn('leaf', 'swp1', 'spine', 'swp3')
+        b = _conn('leaf', '1/1', 'other', 'swp3')
+        for rows in ([a, b], [b, a]):
+            index = ai_p2p.build_port_index(rows)
+            for name, port in [('leaf', 'swp1'), ('spine', 'swp3'), ('other', 'swp3')]:
+                self.assertIsNone(ai_p2p.lookup_by_device_port(index, name, port))
+        index = ai_p2p.build_port_index([a, dict(a)])
+        self.assertEqual(ai_p2p.lookup_by_device_port(index, 'leaf', 'swp1')['peer_device'], 'spine')
+
     def test_two_part_breakout_roundtrip(self):
         self.assertIn("swp41s0", ai_p2p._port_aliases("41/1"))
         self.assertIn("41/1", ai_p2p._port_aliases("swp41s0"))
@@ -656,6 +673,20 @@ class DeviceRoleSourceTests(unittest.TestCase):
     def roles(self):
         import textwrap
         return ai_generate.ansible_inventory_roles(textwrap.dedent(self.INVENTORY))
+
+    def test_numeric_collector_hostname_keeps_extended_ssh_account(self):
+        import yaml
+        for source, name in [("0", "0"), ("0123", "83"), ('"0123"', "0123")]:
+            existing = f"devices:\n  192.0.2.1: {{hostname: {source}, role: leaf, username: ops}}\n"
+            design = {"fabric":[{"hostname":name, "role":"leaf", "mgmt_ip":"192.0.2.1"}]}
+            draft = ai_generate.ipam_to_devices_yaml(design, existing_yaml=existing)
+            device = yaml.safe_load(draft["yaml"])["devices"]["192.0.2.1"]
+            self.assertEqual((device['hostname'],device['username']), (name,"ops"))
+            self.assertFalse(any(draft["diff"].values()))
+
+    def test_leading_host_range_does_not_end_the_group(self):
+        roles = ai_generate.ansible_inventory_roles("[compute_p1_leaf] # east\n[a:c]-leaf\nleaf4")
+        self.assertEqual(roles, {name:"compute_p1_leaf" for name in ("a-leaf", "b-leaf", "c-leaf", "leaf4")})
 
     def test_the_group_that_lists_a_host_is_its_role(self):
         roles = self.roles()

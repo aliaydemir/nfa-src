@@ -106,6 +106,11 @@ def parse_inline_role(value):
         return match.group(1).strip(), match.group(2).lower()
     return value.strip(), None
 
+# SSH receives the principal as part of a destination argument. Accept
+# legacy domain and tagged accounts, but never an option-like destination.
+SSH_USERNAME_RE = re.compile(r'(?!-)[A-Za-z0-9_.@+\\-]+')
+
+
 def get_all_devices(config):
     """Parse all devices from config, returns list of (ip, username, hostname, role)"""
     defaults = config.get('defaults', {})
@@ -188,7 +193,7 @@ def get_all_devices(config):
         # Keep common legacy SSH principals such as DOMAIN\user and user+tag.
         # Values are transported as NUL-delimited data and passed as quoted
         # argv, so these characters no longer require generated-shell output.
-        if not re.fullmatch(r'[A-Za-z0-9_.@+\\-]+', fields['username']):
+        if not SSH_USERNAME_RE.fullmatch(fields['username']):
             print(
                 f"ERROR: Invalid SSH username for device {fields['address']!r}",
                 file=sys.stderr,
@@ -258,7 +263,10 @@ def load_provision_devices(path):
         # The parser also runs as a CLI. Its errors must abort the CGI action
         # cleanly rather than leaving a partially populated target list.
         raise ValueError('Invalid devices.yaml. Check inventory and collector logs.') from exc
-    return str(config.get('defaults', {}).get('username', 'cumulus')).strip(), rows
+    default = str(config.get('defaults', {}).get('username', 'cumulus')).strip()
+    if not SSH_USERNAME_RE.fullmatch(default):
+        raise ValueError('Invalid default SSH username in devices.yaml')
+    return default, rows
 
 
 def inventory_ssh_users(config, bindings, previous=(), *, plan_missing_mac=True, moves=None):

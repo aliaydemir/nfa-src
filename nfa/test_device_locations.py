@@ -212,6 +212,26 @@ class LocationApiTests(unittest.TestCase):
         self.assertFalse(activated['success'], activated)
         self.assertEqual(self.run_api('device-locations')['locations']['leaf01']['source'], 'p2p')
 
+    def test_restored_grouped_design_blocks_a_conflicting_dns_root_spelling(self):
+        import inventory_bundle
+        from test_inventory_bundle import bundle, wrapper
+
+        design = {'connections_by_type': {'EW': [cable(host='leaf01.lab')]}}
+        raw = bundle({'inventory/p2p.json': wrapper('p2p', design)})
+        inventory_bundle.restore(raw, str(self.state_dir / 'inventory'), locations.validate_design,
+                                 resolve_locations=locations.resolve_locations)
+        self.devices_file.write_text('devices:\n  192.0.2.1: leaf01.lab @leaf\n')
+        active = self.run_api('active-design', KIND='p2p')['design']
+        self.assertEqual(active['connections'][0]['source_name'], 'leaf01.lab')
+        self.assertEqual(self.run_api('device-locations')['locations']['leaf01.lab']['rack'], 'C1')
+        version = self.upload(b'Hostname,Rack,U-Pos\nLEAF01.LAB.,C9,2\n')
+        preview = self.run_api('preview-locations', QS_VERSION=version)
+        self.assertEqual(preview['counts']['matched'], 1)
+        self.assertFalse(preview['can_activate'])
+        self.assertTrue(preview['rows'][0]['conflict'])
+        result = self.post('activate', {'kind': 'locations', 'version': version, 'confirm': preview['token']})
+        self.assertFalse(result['success'])
+
     def test_p2p_activation_stays_available_and_reports_metadata_conflict(self):
         version = self.upload(b'Hostname,Rack,U-Pos\nleaf01,C9,2\n')
         preview = self.run_api('preview-locations', QS_VERSION=version)

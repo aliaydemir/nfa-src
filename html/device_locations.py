@@ -33,6 +33,11 @@ def _text(value):
     return '' if value is None else str(value).strip()
 
 
+def hostname_key(value):
+    """Treat the optional DNS root dot as spelling, retaining the full domain."""
+    return _text(value).lower().removesuffix('.')
+
+
 def normalize_unit(value):
     """A positive unit or inclusive ascending unit range, without guessing dates."""
     if value is _DATE_CELL:
@@ -55,7 +60,7 @@ def _record(hostname, rack, unit):
     if hostname is _DATE_CELL or rack is _DATE_CELL:
         raise ValueError('Hostname and Rack must be text, not Excel dates')
     hostname, rack = _text(hostname), _text(rack)
-    if hostname.lower() in _EMPTY or rack.lower() in _EMPTY:
+    if hostname_key(hostname) in _EMPTY or rack.lower() in _EMPTY:
         raise ValueError('Hostname, Rack and U-Pos are required')
     if any(c.isspace() for c in hostname) or any(ord(c) < 32 for c in rack):
         raise ValueError('Hostname cannot contain whitespace and Rack cannot contain control characters')
@@ -72,7 +77,7 @@ def _collect(records, warnings=None, filename=''):
             record = _record(row.get('hostname'), row.get('rack'), row.get('unit'))
         except ValueError as exc:
             raise ValueError('%s: %s' % (context, exc)) from exc
-        key = record['hostname'].lower()
+        key = hostname_key(record['hostname'])
         prior = by_host.get(key)
         if prior:
             if (prior['rack'].lower(), prior['unit']) != (record['rack'].lower(), record['unit']):
@@ -214,14 +219,21 @@ def resolve_locations(p2p_design, location_design):
             record = _record(hostname, rack, unit)
         except (ValueError, TypeError):
             return
-        key = record['hostname'].lower()
+        key = hostname_key(record['hostname'])
         record['source'] = source
         entries = candidates.setdefault(key, [])
         identity = (record['rack'].lower(), record['unit'])
         if not any((r['rack'].lower(), r['unit']) == identity for r in entries):
             entries.append(record)
 
-    connections = p2p_design.get('connections', []) if isinstance(p2p_design, dict) else []
+    connections = p2p_design.get('connections') if isinstance(p2p_design, dict) else p2p_design
+    if (not isinstance(connections, list) and isinstance(p2p_design, dict)
+            and isinstance(p2p_design.get('connections_by_type'), dict)):
+        # Restores preserve the original workbook JSON, including grouping.
+        try:
+            connections = ai_p2p.load_connections(p2p_design)['connections']
+        except (AttributeError, KeyError, TypeError, ValueError):
+            connections = []
     for conn in connections if isinstance(connections, list) else []:
         if not isinstance(conn, dict):
             continue

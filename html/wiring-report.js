@@ -17,7 +17,7 @@ function displayValue(value) {
 
 function sameHostname(left, right) {
     return !isMissingValue(left) && !isMissingValue(right) &&
-        normalizedValue(left).toLowerCase() === normalizedValue(right).toLowerCase();
+        deviceNameJs(left) === deviceNameJs(right);
 }
 
 // Build case-INSENSITIVE lookup maps. This decouples aliasing from the
@@ -25,21 +25,25 @@ function sameHostname(left, right) {
 // topology.dot spelling): an alias matches whether the cell shows MEL01-... or
 // mel01-... The original maps are kept intact for the admin modal.
 function rebuildAliasLc() {
-    portAliasLc = {}; deviceAliasLc = {}; deviceAliasRevLc = {}; portAliasRevLc = {};
-    Object.keys(portAliasMap).forEach(k => { if (k) portAliasLc[k.toLowerCase()] = portAliasMap[k]; });
-    Object.keys(deviceAliasMap).forEach(k => { if (k) deviceAliasLc[k.toLowerCase()] = deviceAliasMap[k]; });
-    Object.keys(deviceAliasMap).forEach(k => {
-        const label = deviceAliasMap[k];
-        if (k && label) deviceAliasRevLc[String(label).toLowerCase()] = k.toLowerCase();
-    });
-    Object.keys(portAliasMap).forEach(k => {
-        const label = portAliasMap[k];
-        if (k && label) portAliasRevLc[String(label).toLowerCase()] = k.toLowerCase();
-    });
+    const maps = (source, normalize) => {
+        const labels = Object.create(null), owners = Object.create(null);
+        for (const [real, value] of Object.entries(source)) {
+            const key = normalize(real), label = normalize(value);
+            if (!key || !label) continue;
+            labels[key] = value;
+            // Shared labels remain available for display, never for matching.
+            owners[label] = Object.hasOwn(owners, label) && owners[label] !== key ? null : key;
+        }
+        return [labels, owners];
+    };
+    [deviceAliasLc, deviceAliasRevLc] = maps(deviceAliasMap, deviceNameJs);
+    [portAliasLc, portAliasRevLc] = maps(portAliasMap, writtenPortJs);
 }
 function aliasForValue(value, mapLc) {
-    const canonical = displayValue(value);
-    return mapLc ? mapLc[canonical.toLowerCase()] : undefined;
+    if (!mapLc) return undefined;
+    const canonical = displayValue(value).toLowerCase();
+    const isPort = typeof portAliasLc !== 'undefined' && mapLc === portAliasLc;
+    return mapLc[isPort ? writtenPortJs(canonical) : deviceNameJs(canonical)];
 }
 function aliasedLabel(v, mapLc) {
     const canonical = displayValue(v);
@@ -155,8 +159,19 @@ function determineLLDPStatus(connection) {
 function deviceKeysJs(name) {
     return indexDeviceKeysJs(p2pIndex, name);
 }
+function deviceNameJs(name) {
+    return normalizedValue(name).toLowerCase().replace(/\.$/, '');
+}
+function deviceAliasKeys(key, realNames) {
+    const label = deviceNameJs(deviceAliasLc[key]);
+    const claimed = name => realNames?.has(name) || Object.hasOwn(deviceAliasLc, name);
+    const aliases = [];
+    if (label && !claimed(label) && deviceAliasRevLc[label] === key) aliases.push(label);
+    if (!claimed(key) && deviceAliasRevLc[key]) aliases.push(deviceAliasRevLc[key]);
+    return aliases;
+}
 function indexDeviceKeysJs(map, name) {
-    const low = String(name == null ? '' : name).trim().toLowerCase();
+    const low = deviceNameJs(name);
     if (!low) return new Set();
     const key = map && map.deviceKey ? map.deviceKey : s => s.split('.')[0];
     const keys = new Set([low]);
@@ -165,9 +180,7 @@ function indexDeviceKeysJs(map, name) {
     // hostnames (e.g. oob-leaf-01 vs OOB-01). Display aliases record that
     // mapping, so accept either spelling in both directions.
     Array.from(keys).forEach(k => {
-        const fwd = deviceAliasLc[k];
-        const mappedList = [fwd ? String(fwd).trim().toLowerCase() : '', deviceAliasRevLc[k] || ''];
-        mappedList.forEach(mapped => {
+        deviceAliasKeys(k, map?.realNames).forEach(mapped => {
             if (mapped && !keys.has(mapped)) {
                 keys.add(mapped);
                 keys.add(key(mapped));
@@ -232,10 +245,9 @@ function portAliasesJs(port) {
     // Display aliases can rename ports too (e.g. enP22p3s0f0np0 -> M1);
     // accept either spelling in both directions, like device names.
     Array.from(aliases).forEach(a => {
-        const fwd = portAliasLc[a];
-        [fwd ? String(fwd).trim().toLowerCase().replace(/\s+/g, '') : '',
-         (portAliasRevLc[a] || '').replace(/\s+/g, '')]
-            .forEach(mapped => { if (mapped) aliases.add(mapped); });
+        const label = writtenPortJs(portAliasLc[a]);
+        if (label && portAliasRevLc[label] === a) aliases.add(label);
+        if (portAliasRevLc[a]) aliases.add(portAliasRevLc[a]);
     });
     return aliases;
 }
@@ -286,10 +298,10 @@ function breakoutStepJs(count) {
 // (mirror of ai_p2p._breakout_device_key). A name is its lowercase
 // spelling. Its first label is usable only for a unique FQDN.
 function p2pDeviceKeyFnJs(names, liveNames = []) {
-    const live = new Set(liveNames.map(name => String(name || '').trim().toLowerCase()));
+    const live = new Set(liveNames.map(deviceNameJs));
     const claims = new Map();
     [...(names || []), ...live].forEach(name => {
-        const low = String(name == null ? '' : name).trim().toLowerCase();
+        const low = deviceNameJs(name);
         if (low.indexOf('.') > -1) {
             const short = low.split('.')[0];
             if (!claims.has(short)) claims.set(short, new Set());
@@ -298,7 +310,7 @@ function p2pDeviceKeyFnJs(names, liveNames = []) {
         }
     });
     return name => {
-        const low = String(name == null ? '' : name).trim().toLowerCase();
+        const low = deviceNameJs(name);
         if (low.indexOf('.') === -1) return low;
         const short = low.split('.')[0];
         const owners = claims.get(short);
@@ -401,7 +413,7 @@ function resolvePortMapJs(records, livePorts) {
 function resolvedKeyJs(map, dev, port) {
     const p = portTextJs(port);
     if (!p) return '';
-    const low = String(dev == null ? '' : dev).trim().toLowerCase();
+    const low = deviceNameJs(dev);
     const names = map.deviceKey ? [map.deviceKey(low)] : [low, low.split('.')[0]];
     for (const name of names) {
         if (name && map.has(name + '|' + p)) return name + '|' + p;
@@ -418,19 +430,17 @@ function resolvedOsPortJs(map, dev, port) {
 // not have), plus the far-end port every discovered neighbor names.
 // Keyed by the live name and by what display aliases call the device,
 // never by a synthetic short label shared across sites.
-function livePortInventoryJs(connections) {
+function livePortInventoryJs(connections, realNames) {
     const sets = new Map();
     const keyCache = new Map();
     const deviceKey = p2pDeviceKeyFnJs((connections || []).map(c => c.actualDevice),
         (connections || []).map(c => c.localDevice));
     const namesOf = device => {
-        const low = String(device).trim().toLowerCase();
+        const low = deviceNameJs(device);
         const names = new Set([low]);
         // An alias may be recorded under the short name of an FQDN host.
         [low, deviceKey(low)].forEach(key => {
-            const fwd = deviceAliasLc[key];
-            [fwd ? String(fwd).trim().toLowerCase() : '', deviceAliasRevLc[key] || '']
-                .forEach(mapped => { if (mapped) names.add(mapped); });
+            deviceAliasKeys(key, realNames).forEach(mapped => names.add(mapped));
         });
         return Array.from(names);
     };
@@ -445,7 +455,7 @@ function livePortInventoryJs(connections) {
     (connections || []).forEach(conn => {
         // Even an unavailable local switch has its own inventory
         // identity. Do not borrow another host's breakout evidence.
-        const local = String(conn.localDevice || '').trim().toLowerCase();
+        const local = deviceNameJs(conn.localDevice);
         if (local && !sets.has(local)) sets.set(local, new Set());
         const seen = !isMissingValue(conn.actualDevice) && !isMissingValue(conn.actualPort);
         // Port-Status is N/A for a port the switch did not list.
@@ -491,6 +501,19 @@ async function fetchActiveP2pDesign(signal) {
     const options = {cache:'no-store', signal};
     const checked = design => {
         if (design === null || Array.isArray(design) || Array.isArray(design?.connections)) return design;
+        // Older static copies may carry only the grouped workbook rows.
+        const groups = design?.connections_by_type;
+        if (groups && typeof groups === 'object' && !Array.isArray(groups)) {
+            const connections = [];
+            for (const [kind, rows] of Object.entries(groups)) {
+                if (!Array.isArray(rows)) throw new Error('Invalid P2P connection group');
+                for (const row of rows) {
+                    if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error('Invalid P2P row');
+                    connections.push({...row, connection_type:row.connection_type || kind || 'general'});
+                }
+            }
+            return {...design, connections};
+        }
         throw new Error('Invalid P2P design');
     };
     if (globalThis.location?.protocol !== 'file:') {
@@ -520,12 +543,23 @@ async function timedReportLookup(lookup) {
     finally { clearTimeout(timeout); }
 }
 
+// One key per written endpoint, like ai_p2p._port_key. Do not turn a
+// three-part spelling into a guessed lane when checking for duplicates.
+function designEndpointKey(device, port, deviceKey) {
+    const text = portTextJs(port);
+    const lane = text.match(/^swp(\d+)s(\d+)$/);
+    const whole = text.match(/^(?:swp)?(\d+)$/);
+    const key = lane ? lane[1] + '/' + (Number(lane[2]) + 1) : whole ? whole[1] + '/1' : text;
+    return JSON.stringify([deviceKey(device), key]);
+}
+
 function buildP2pIndex(design) {
     p2pDesign = design;
     p2pIndex = new Map();
     const records = design && Array.isArray(design.connections) ? design.connections
         : (Array.isArray(design) ? design : []);
-    const resolvedMap = resolvePortMapJs(records, livePortInventoryJs(allConnections));
+    p2pIndex.realNames = new Set(allConnections.map(c => deviceNameJs(c.localDevice)));
+    const resolvedMap = resolvePortMapJs(records, livePortInventoryJs(allConnections, p2pIndex.realNames));
     p2pIndex.deviceKey = resolvedMap.deviceKey;
     const entries = [];
     records.forEach(rec => {
@@ -536,6 +570,20 @@ function buildP2pIndex(design) {
             if (b) entries.push(b);
         }
     });
+    // A port assigned to different peers invalidates both directions of
+    // every affected path. Equal copies of the same cable stay usable.
+    const assigned = new Map(), conflicts = new Set();
+    const endpoint = (e, side) => designEndpointKey(e[side + '_device'], e[side + '_port'], p2pIndex.deviceKey);
+    for (const e of entries) {
+        const local = endpoint(e, 'local'), peer = endpoint(e, 'peer');
+        if (assigned.has(local) && assigned.get(local) !== peer) conflicts.add(local);
+        assigned.set(local, peer);
+    }
+    if (conflicts.size) {
+        for (const e of entries) {
+            if (conflicts.has(endpoint(e, 'local')) || conflicts.has(endpoint(e, 'peer'))) e.conflict = true;
+        }
+    }
     // The first writer of a device|port key wins, in the order of
     // ai_p2p.build_port_index (keep both in step):
     // 1. fitted OS spellings of three-part ports that rest on evidence;
@@ -574,7 +622,8 @@ function buildP2pIndex(design) {
 
 function activeP2pDesignFor(conn) {
     if (p2pDesignStatus !== 'ready') return null;
-    return lookupByDevicePort(p2pIndex, conn.localDevice, conn.localPort);
+    const entry = lookupByDevicePort(p2pIndex, conn.localDevice, conn.localPort);
+    return entry?.conflict ? {conflict:true, unresolved:true} : entry;
 }
 
 function validTimestampParts(year, month, day, hour, minute, second) {
@@ -702,8 +751,8 @@ function parseLLDPReportData(data) {
 function connectionLocationValues(connection) {
     return [connection.localDevice, connection.expectedDevice, connection.actualDevice]
         .flatMap(hostname => {
-            const key = String(hostname == null ? '' : hostname).trim().toLowerCase();
-            const location = Object.hasOwn(deviceLocations, key) ? deviceLocations[key] : null;
+            const key = String(hostname == null ? '' : hostname).trim().toLowerCase().replace(/\.$/, '');
+            const location = deviceLocations && Object.hasOwn(deviceLocations, key) ? deviceLocations[key] : null;
             return location ? [location.rack || '', location.unit || ''] : ['', ''];
         });
 }

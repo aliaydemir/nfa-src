@@ -976,8 +976,12 @@ def _records_of(conns):
     return conns or []
 
 
+def _device_name(name):
+    return str(name or "").strip().lower().removesuffix(".")
+
+
 def _device_keys(name):
-    low = str(name or "").strip().lower()
+    low = _device_name(name)
     keys = {low}
     if "." in low:
         keys.add(low.split(".", 1)[0])  # FQDN -> short name
@@ -1172,7 +1176,7 @@ def _breakout_device_key(names, live_names=()):
     """
     # Independent live entries override the design's spelling shortcuts.
     # A lone live short name may still identify a single FQDN in a workbook.
-    live = {str(name).strip().lower() for name in live_names}
+    live = {_device_name(name) for name in live_names}
     claims = {}
     for low in live:
         if "." in low:
@@ -1182,12 +1186,12 @@ def _breakout_device_key(names, live_names=()):
             if short in live:
                 owners.add(short)
     for name in names:
-        low = str(name or "").strip().lower()
+        low = _device_name(name)
         if "." in low:
             claims.setdefault(low.split(".", 1)[0], set()).add(low)
 
     def key(name):
-        low = str(name or "").strip().lower()
+        low = _device_name(name)
         if "." not in low:
             return low
         short = low.split(".", 1)[0]
@@ -1436,7 +1440,7 @@ def _entry_of(record, side, peer):
 
 def _ordered_device_keys(name):
     """_device_keys() in input-first order, matching the browser Set."""
-    low = str(name or "").strip().lower()
+    low = _device_name(name)
     if not low:
         return []
     keys = [low]
@@ -1493,6 +1497,24 @@ def build_port_index(conns, live_ports=None):
             ))
 
     index = _DevicePortMap(resolved.device_key)
+
+    # A duplicate assignment makes both ends unreliable for the CSV join.
+    # Only compare written endpoints here, never a guessed breakout fit.
+    def endpoint(name, port):
+        return index.device_key(name), _port_key(port)
+
+    assigned, conflicts = {}, set()
+    for name, port, _, _, entry in entries:
+        here = endpoint(name, port)
+        peer = endpoint(entry["peer_device"], entry["peer_port"])
+        if here in assigned and assigned[here] != peer:
+            conflicts.add(here)
+        assigned[here] = peer
+    if conflicts:
+        def usable(entry):
+            return (endpoint(entry["device"], entry["port"]) not in conflicts and
+                    endpoint(entry["peer_device"], entry["peer_port"]) not in conflicts)
+        entries = [row for row in entries if usable(row[-1])]
 
     def add(name, port, entry):
         device_key = index.device_key(name)

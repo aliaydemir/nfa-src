@@ -1335,58 +1335,23 @@ def inventory_shared_lock():
         lock.close()
 
 
-SSH_USERNAME_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_.-]{0,31}$')
-
-
 def _valid_ssh_username(value):
+    from parse_devices import SSH_USERNAME_RE
     text = str(value or '').strip()
-    return text if SSH_USERNAME_RE.fullmatch(text) else ''
+    if text and not SSH_USERNAME_RE.fullmatch(text):
+        raise ValueError('Invalid SSH username')
+    return text
 
 
 def _devices_yaml_ssh_users():
-    """Read default and per-device SSH usernames from devices.yaml."""
-    from addressing import normalize_address
-    default_user = 'cumulus'
-    by_ip = {}
-    by_hostname = {}
+    """Use the same validated account as the collector, including domain and tagged names."""
+    from parse_devices import load_provision_devices
     path = os.path.join(NFA_DIR, 'devices.yaml')
-    try:
-        import yaml
-        with open(path, 'r', encoding='utf-8') as handle:
-            raw = yaml.safe_load(handle) or {}
-    except Exception:
-        return default_user, by_ip, by_hostname
-    if not isinstance(raw, dict):
-        return default_user, by_ip, by_hostname
-    defaults = raw.get('defaults')
-    if isinstance(defaults, dict):
-        parsed_default = _valid_ssh_username(defaults.get('username', ''))
-        if parsed_default:
-            default_user = parsed_default
-    entries = raw.get('devices', raw)
-    if not isinstance(entries, dict):
-        return default_user, by_ip, by_hostname
-    for raw_ip, info in entries.items():
-        if raw_ip in ('defaults', 'endpoint_hosts'):
-            continue
-        if isinstance(info, dict):
-            hostname = str(info.get('hostname', '') or '').strip()
-            user = _valid_ssh_username(info.get('username', '')) or default_user
-        elif isinstance(info, str):
-            hostname = info.strip().split('@')[0].strip()
-            user = default_user
-        else:
-            hostname = str(info or '').strip()
-            user = default_user
-        ip_text = str(raw_ip).strip()
-        try:
-            ip_norm = normalize_address(ip_text)
-        except ValueError:
-            ip_norm = ip_text
-        if ip_norm:
-            by_ip[ip_norm] = user
-        if hostname:
-            by_hostname[hostname.removesuffix('.').lower()] = user
+    if not os.path.exists(path):
+        return 'cumulus', {}, {}
+    default_user, rows = load_provision_devices(path)
+    by_ip = {ip: user for ip, user, _, _ in rows}
+    by_hostname = {hostname.rstrip('.').lower(): user for _, user, hostname, _ in rows}
     return default_user, by_ip, by_hostname
 
 
@@ -2009,18 +1974,21 @@ def _action_save_bindings_locked():
             result_json({'success': False, 'error_code': 'inventory_conflict',
                          'error': 'Inventory changed on the server. Reload before saving.',
                          'revision': initial_revision})
+        try:
+            mappings = read_serial_mapping()['mappings']
+        except (OSError, ValueError) as exc:
+            error_json(f'Could not verify the ZTP serial mapping. Nothing was saved. {exc}')
+        check_serial_inventory(mappings, bindings)
         filepath = get_dhcp_hosts_path()
         content, skipped = generate_dhcp_hosts(bindings)
         try:
             previous_bindings, inventory_source = dhcp_hosts_bindings_unlocked(with_source=True)
         except (OSError, ValueError) as exc:
             error_json(f'Could not read the previous inventory. Nothing was saved. {exc}')
-        has_ipv6 = any(':' in str(row.get('ip', '')) for row in bindings + previous_bindings)
         previous_content, _ = generate_dhcp_hosts(previous_bindings)
         # Compare reservations independent of row order; preserve the live DHCP
         # file (including hand-maintained comments/options) for management edits.
-        monitor_only_change = has_ipv6 and sorted(content.splitlines()) == sorted(previous_content.splitlines())
-        change_dhcp = not monitor_only_change
+        change_dhcp = sorted(content.splitlines()) != sorted(previous_content.splitlines())
         # A planned IPv4 row can claim an address before a MAC is known.
         # Validate that claim even when there is no reservation file to write.
         def claims(rows):
@@ -2304,7 +2272,8 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True, *, mov
         if existing is None:
             # A legacy reservation may never have been monitored. It can
             # initialize a missing device but cannot move an unrelated one.
-            conflict = not legacy and active and ip == previous_ip and role == previous_role
+            # A role edit does not authorize re-adding a removed monitored address.
+            conflict = not legacy and active and ip == previous_ip
         elif not active:
             # A new or planned row never owned an independent device.
             conflict = (existing != ip_to_key.get(ip) or
@@ -2848,28 +2817,27 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
     devices_ssh_by_ip = {}
     devices_ssh_by_host = {}
     default_ssh_user = 'cumulus'
-    ssh_user_re = re.compile(r'^[A-Za-z_][A-Za-z0-9_.-]{0,31}$')
     devices_path = os.path.join(NFA_DIR, 'devices.yaml')
     if os.path.exists(devices_path):
         from parse_devices import load_provision_devices
-        default, rows = load_provision_devices(devices_path)
-        if ssh_user_re.fullmatch(default):
-            default_ssh_user = default
+        default_ssh_user, rows = load_provision_devices(devices_path)
         for ip, user, hostname, role in rows:
-            dev_user = user if ssh_user_re.fullmatch(user) else default_ssh_user
             devices_yaml[ip] = hostname
-            devices_ssh_by_ip[ip] = dev_user
-            devices_ssh_by_host[hostname.lower()] = dev_user
+            devices_ssh_by_ip[ip] = user
+            devices_ssh_by_host[hostname.rstrip('.').lower()] = user
             if role:
                 devices_roles[hostname] = role
 
     def resolve_scan_ssh_user(ip='', hostname='', explicit=''):
         exp = str(explicit or '').strip()
-        if ssh_user_re.fullmatch(exp):
+        if exp:
+            from parse_devices import SSH_USERNAME_RE
+            if not SSH_USERNAME_RE.fullmatch(exp):
+                raise ValueError('Invalid SSH username')
             return exp
         if ip and ip in devices_ssh_by_ip:
             return devices_ssh_by_ip[ip]
-        hkey = str(hostname or '').strip().lower()
+        hkey = str(hostname or '').strip().rstrip('.').lower()
         if hkey and hkey in devices_ssh_by_host:
             return devices_ssh_by_host[hkey]
         return default_ssh_user
@@ -5621,9 +5589,20 @@ def _action_save_dhcp_config_locked():
                     continue
                 host = urlparse(live['provision_url']).hostname
                 candidate = by_network.get(live['network'])
-                if (not host or (re.fullmatch(r'[\d.]+', host) and host != address)
-                        or (candidate and candidate['provision_url'] == live['provision_url']
-                            and str(candidate['server_ip']) != address)):
+                # The server belongs to the old URL's host, regardless of path.
+                # Reuse the resolution from validation for an unchanged host
+                # (including the configured address in Docker host mode).
+                expected = host
+                if candidate and urlparse(candidate['provision_url']).hostname == host:
+                    expected = str(candidate['server_ip'])
+                elif host and not re.fullmatch(r'[\d.]+', host):
+                    try:
+                        expected = socket.gethostbyname(host)
+                    except (OSError, UnicodeError) as exc:
+                        raise ValueError(
+                            f'Cannot verify the current www-server (option 72) for {host}. '
+                            'Check DNS or update dhcpd.conf by hand.') from exc
+                if expected != address:
                     raise ValueError(
                         f'Custom www-server (option 72) {address} on {live["network"]}. '
                         'Edit dhcpd.conf by hand to preserve the ONIE server.')
@@ -5743,6 +5722,7 @@ def _action_save_dhcp_config_locked():
         "success": True,
         "message": f"{len(pools)} pool(s) saved. DHCP: {msg}",
         "revision": dhcp_config_revision(conf, iface, isc_content),
+        "automatic_discovery_range": default_discovery_range(conf),
         "dhcp_restart": bool(was_running),
         "validated": True,
         "rollback_performed": rollback_performed,
@@ -6326,9 +6306,7 @@ def prepare_base_config_deploy(data, *, queued=False):
             raise ValueError(f'Duplicate deploy target: {ip}')
         seen_ips.add(ip)
         if raw_username:
-            if not SSH_USERNAME_RE.fullmatch(raw_username):
-                raise ValueError('Invalid SSH username')
-            username = raw_username
+            username = _valid_ssh_username(raw_username)
         else:
             username = resolve_device_ssh_username(
                 hostname=hostname, ip=ip, user_map=ssh_users
@@ -9832,6 +9810,25 @@ def read_serial_mapping():
             'revision': hashlib.sha256(raw).hexdigest()}
 
 
+def check_serial_inventory(mappings, inventory):
+    """Under the inventory lock, verify both directions before either file changes."""
+    known = [r for r in inventory if r['serial'] and not r.get('commented')]
+    by_serial = {r['serial'].casefold(): r for r in known}
+    by_host = {r['hostname'].rstrip('.').casefold(): r for r in known}
+    for row in mappings:
+        key = row['hostname'].rstrip('.').casefold()
+        serial = row['serial'].casefold()
+        expected = by_serial.get(serial) or by_host.get(key)
+        if expected and (expected['serial'].casefold() != serial
+                         or expected['hostname'].rstrip('.').casefold() != key):
+            result_json({
+                'success': False, 'error_code': 'identity_conflict',
+                'error': (f"ZTP mapping {row['serial']} → {row['hostname']} conflicts with Inventory "
+                          f"({expected['serial']} → {expected['hostname']}). "
+                          "Remove the conflicting ZTP mapping before reassigning the switch."),
+            })
+
+
 def serial_mapping_result():
     try:
         return read_serial_mapping()
@@ -9882,25 +9879,11 @@ def action_save_serial_mapping():
             index = generated_config_index()
             inventory = _load_canonical_inventory_bindings_unlocked(include_monitored=True)
             inventory_names = {r['hostname'].rstrip('.').lower(): r['hostname'] for r in inventory}
-            # A mapping can precede Inventory. When both endpoints are known,
-            # neither one may silently select another switch's startup file.
-            known = [r for r in inventory if r['serial'] and not r.get('commented')]
-            by_serial = {r['serial'].casefold(): r for r in known}
-            by_host = {r['hostname'].rstrip('.').lower(): r for r in known}
+            check_serial_inventory(mappings, inventory)
             lines = ["# Serial → Hostname mapping for ZTP config resolution",
                      "# Format: SERIAL_NUMBER  HOSTNAME", ""]
             for row in mappings:
                 key = row['hostname'].rstrip('.').lower()
-                serial = row['serial'].casefold()
-                expected = by_serial.get(serial) or by_host.get(key)
-                if expected and (expected['serial'].casefold() != serial
-                                 or expected['hostname'].rstrip('.').lower() != key):
-                    result_json({
-                        'success': False, 'error_code': 'identity_conflict',
-                        'error': (f"{row['serial']} → {row['hostname']} conflicts with Inventory "
-                                  f"({expected['serial']} → {expected['hostname']}). "
-                                  "Correct the mapping or update Inventory first."),
-                    })
                 matches = index.get(key, set())
                 if len(matches) > 1:
                     result_json({'success': False, 'error_code': 'config_conflict',
@@ -10294,7 +10277,11 @@ def prepare_generated_config_deploy(data, *, queued=False):
         for binding in inventory
         if binding.get('hostname') and binding.get('ip')
     }
-    ssh_users = _devices_yaml_ssh_users()
+    from parse_devices import SSH_USERNAME_RE
+    try:
+        ssh_users = _devices_yaml_ssh_users()
+    except ValueError as exc:
+        return None, None, {'success': False, 'error': str(exc)}
     canonical_devices = []
     seen_ips = set()
     for requested in devices:
@@ -10549,11 +10536,45 @@ def launch_deploy_worker(job_id):
     return proc.pid
 
 
-def start_deploy_job(kind, devices, *, files=None, disable_ztp=False, config_snapshots=None):
+def start_deploy_job(kind, devices, *, files=None, disable_ztp=False, config_snapshots=None,
+                     request_id=None):
+    # The caller can observe a lost start response using the same id, even
+    # when the job finished before the connection came back.
+    if request_id is not None and (not isinstance(request_id, str) or not re.fullmatch(
+            r'[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}', request_id)):
+        error_json('Invalid deployment request ID')
+
+    def approval(targets):
+        # The canonical targets include the pinned identity and content hash.
+        # A freshly assigned submission order is not part of that approval.
+        return [{k: v for k, v in dev.items() if k != 'deploy_order'} for dev in targets]
+
+    requested = approval(devices)
+
+    def same_request(saved):
+        return (saved.get('kind') == kind
+                and saved.get('files', []) == list(files or [])
+                and saved.get('disable_ztp', False) == bool(disable_ztp)
+                and approval(saved.get('devices', [])) == requested)
+
     with deploy_coordinator_lock():
+        if request_id:
+            try:
+                saved = load_deploy_job(request_id)
+            except FileNotFoundError:
+                pass
+            else:
+                if not same_request(saved):
+                    error_json('Deployment request ID already used for another approval')
+                return saved
+        # Older browsers and independent tabs can submit identical work
+        # under different IDs. Reconnect instead of spawning another worker.
+        for saved in list_deploy_jobs(kind=kind, unfinished_only=True):
+            if same_request(saved):
+                return saved
         now = int(time.time())
         job = {
-            'id': str(uuid.uuid4()),
+            'id': request_id or str(uuid.uuid4()),
             'kind': kind,
             'created_at': now,
             'status': 'queued',
@@ -10822,7 +10843,8 @@ def action_base_deploy_start():
     except ValueError as exc:
         error_json(str(exc))
     job = start_deploy_job(
-        'base_config', requested_devices, files=files, disable_ztp=disable_ztp
+        'base_config', requested_devices, files=files, disable_ztp=disable_ztp,
+        request_id=data.get('request_id'),
     )
     result_json({'success': True, 'job': public_deploy_job(job)})
 
@@ -10844,7 +10866,8 @@ def action_config_deploy_start():
     if err is not None:
         result_json(err)
     job = start_deploy_job(
-        'generated_config', canonical_devices, config_snapshots=config_snapshots
+        'generated_config', canonical_devices, config_snapshots=config_snapshots,
+        request_id=data.get('request_id'),
     )
     result_json({'success': True, 'job': public_deploy_job(job)})
 
@@ -10912,7 +10935,8 @@ def action_update_role():
             # not convert a stale role edit into an IP move or a rename.
             target = {'ip': ip, 'hostname': hostname, 'role': role, 'dhcp': False}
             content, _ = sync_bindings_to_devices_yaml(
-                [target], [], write=False, role_only=True)
+                [target], [], write=False, role_only=True,
+                previous=[selected] if selected and source == 'inventory' else None)
             from parse_devices import validate_inventory_candidate
             validate_inventory_candidate(content, NFA_DIR)
             if selected is not None and source == 'inventory':

@@ -2085,6 +2085,7 @@ import sys
 import json
 import os
 import re
+import shlex
 
 hosts_file = os.environ.get('INVENTORY_FILE', '')
 devices_yaml = os.environ.get('DEVICES_YAML', '')
@@ -2151,11 +2152,13 @@ if hosts_file and os.path.isfile(hosts_file):
                         devices.setdefault(current_group, {})
                     continue
                 if current_group and not line.startswith(';'):
-                    parts = line.split()
+                    parts = shlex.split(line, comments=True)
+                    if not parts:
+                        continue
                     ip = None
                     for part in parts[1:]:
                         if part.startswith('ansible_host='):
-                            ip = part.split('=')[1]
+                            ip = part.split('=', 1)[1]
                             break
                     for hostname in hostnames(parts[0]):
                         devices[current_group][hostname] = {'hostname': hostname, 'ip': ip}
@@ -2189,10 +2192,12 @@ if not devices and devices_yaml and os.path.isfile(devices_yaml):
                     else:
                         hostname = device_config.strip()
                 elif isinstance(device_config, dict):
-                    hostname = device_config.get('hostname', str(ip_addr))
-                    role = device_config.get('role', None)
-                    if role:
-                        role = role.lower()
+                    hostname = device_config.get('hostname')
+                    if hostname is None or not str(hostname).strip():
+                        raise ValueError(f'Missing hostname for {ip_addr}')
+                    hostname = str(hostname).strip()
+                    role = device_config.get('role')
+                    role = None if role is None or role is False else str(role).strip().lower()
                 else:
                     continue
                 group = role if role else 'all'

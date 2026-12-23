@@ -48,12 +48,13 @@ class InventoryMoveTests(ApiFixture):
                 'mac': f'aa:bb:cc:dd:ee:{index:02x}', 'role': 'leaf',
                 'dhcp': True}
 
-    def assert_saved(self, bindings, **extra):
+    def assert_saved(self, bindings, *, expect_dhcp_validation=True, **extra):
+        validated_before = len(self.calls['validated'])
         response = self.save_bindings(bindings, sync_devices=True,
                                       revision=self.api['inventory_revision'](),
                                       **extra)
         self.assertTrue(response['success'], response)
-        self.assertTrue(self.calls['validated'])
+        self.assertEqual(len(self.calls['validated']) > validated_before, expect_dhcp_validation)
         saved = json.loads(self.inventory.read_text())['bindings']
         self.assertEqual({b['hostname']: b['ip'] for b in saved},
                          {b['hostname']: b['ip'] for b in bindings})
@@ -195,7 +196,7 @@ class InventoryMoveTests(ApiFixture):
                 if disabled_first:
                     self.assert_saved([dict(row, commented=True)])
                 pending = dict(row, hostname='leaf3', renamed_from='leaf1', mac='-')
-                self.assert_saved([pending])
+                self.assert_saved([pending], expect_dhcp_validation=not disabled_first)
                 self.assertEqual(yaml.safe_load(self.devices_file.read_text())[
                     'inactive_ssh_users']['leaf3']['username'], 'admin1')
                 active = self.assert_saved([dict(row, hostname='leaf3')])
@@ -226,7 +227,10 @@ class InventoryMoveTests(ApiFixture):
             with self.subTest(role=role):
                 self.original(1)
                 row = self.binding(1, '10.0.0.1')
-                role_row = self.assert_saved([dict(row, role=role)])['10.0.0.1']
+                original = self.api['generate_dhcp_hosts']([row])[0]
+                self.hosts.write_text(original)
+                role_row = self.assert_saved([dict(row, role=role)], expect_dhcp_validation=False)['10.0.0.1']
+                self.assertEqual(self.hosts.read_text(), original)
                 self.assertEqual(role_row['role'], role)
 
     def test_new_binding_cannot_take_a_monitored_only_address(self):

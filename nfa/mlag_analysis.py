@@ -41,17 +41,22 @@ def _int(value: Any) -> Optional[int]:
         return None
 
 
-def parse_clag(lines: Sequence[str]) -> Optional[Dict[str, Any]]:
-    """The clagctl JSON of a device, or None when it runs no MLAG."""
+def parse_clag(lines: Sequence[str], *, require_response: bool = False) -> Optional[Dict[str, Any]]:
+    """A disabled daemon is valid. An unreadable response marked OK is not."""
     text = "\n".join(lines).strip()
-    if not text:
-        return None
     try:
         data = json.loads(text)
     except ValueError:
+        if require_response:
+            raise ValueError("empty or malformed clagctl JSON") from None
         return None
-    if not isinstance(data, dict) or not isinstance(data.get("status"), dict):
-        return None  # {"errorMsg": ...}: clagd is not running
+    if not _mapping(_mapping(data).get("status")):
+        disabled = str(_mapping(data).get("errorMsg", "")).strip().lower() in (
+            "clagd is not running", "unable to communicate with clagd. is it running?"
+        )
+        if require_response and not disabled:
+            raise ValueError("invalid clagctl status")
+        return None
     return {
         "status": dict(data["status"]),
         "interfaces": {
@@ -161,8 +166,14 @@ def _grade_bond(bond: Dict[str, Any]) -> None:
     )
 
 
-def parse_device(clag_lines: Sequence[str], bond_lines: Sequence[str]) -> Dict[str, Any]:
-    return {"clag": parse_clag(clag_lines), "bonds": parse_bonds(bond_lines)}
+def parse_device(clag_lines: Sequence[str], bond_lines: Sequence[str], *,
+                 require_response: bool = False) -> Dict[str, Any]:
+    device = {"clag": None, "bonds": parse_bonds(bond_lines)}
+    try:
+        device["clag"] = parse_clag(clag_lines, require_response=require_response)
+    except ValueError as exc:
+        device["error"] = str(exc)
+    return device
 
 
 def _truthy(value: Any) -> bool:
@@ -243,6 +254,11 @@ def _grade_interface(name: str, first: Mapping[str, Any], second: Optional[Mappi
     elif any(side["status"].lower() == "single" for side in present):
         raise_to("warning", "single connected")
     bonds = [side["bond"] for side in present if side["bond"]]
+    for side in present:
+        state = side["bond"].get("lacp")
+        if state in ("Down", "No members"):
+            detail = f" (clagd reports {side['operstate']})" if side["operstate"] else ""
+            raise_to("warning", f"kernel bond {side['name']} reports {state}{detail}")
     if any(bond.get("lacp") == "Degraded" for bond in bonds):
         raise_to("warning", "LACP not fully synchronized")
     rates = {_rate(side) for side in present if _rate(side)}
@@ -302,7 +318,16 @@ def correlate(devices: Mapping[str, Mapping[str, Any]]) -> List[Dict[str, Any]]:
             by_id.setdefault(side["id"], []).append(hostname)
     rows: List[Dict[str, Any]] = []
     seen = set()
-    for hostname in sorted(sides, key=str.lower):
+    def pair_order(name):
+        # Match reciprocal IDs before a stale reference can claim a peer
+        # from a real pair, regardless of hostname ordering.
+        side = sides[name]
+        candidates = by_id.get(side["peer_id"], [])
+        reciprocal = any(side["id"] and sides[other]["peer_id"] == side["id"]
+                         for other in candidates if other != name)
+        return not reciprocal, not candidates, name.lower()
+
+    for hostname in sorted(sides, key=pair_order):
         if hostname in seen:
             continue
         first = sides[hostname]
@@ -314,6 +339,7 @@ def correlate(devices: Mapping[str, Mapping[str, Any]]) -> List[Dict[str, Any]]:
                 name for name, side in sides.items()
                 if name != hostname and name not in seen and side["sys_mac"] == first["sys_mac"]
                 and side["peer_id"] in ("", first["id"])
+                and (not first["peer_id"] or not side["id"] or first["peer_id"] == side["id"])
             ]
         partner = partners[0] if len(partners) == 1 else None
         second = sides[partner] if partner else None
@@ -338,6 +364,10 @@ def correlate(devices: Mapping[str, Mapping[str, Any]]) -> List[Dict[str, Any]]:
             if first["peer_alive"]:
                 raise_to("warning", "the peer switch is not in the collection")
         else:
+            for side, peer in ((first, second), (second, first)):
+                if side["peer_id"] and peer["id"] and side["peer_id"] != peer["id"]:
+                    raise_to("critical", f"{side['hostname']} peer ID {side['peer_id']} "
+                             f"does not match {peer['hostname']} ID {peer['id']}")
             if first["role"] and first["role"] == second["role"]:
                 raise_to("critical", f"both switches are {first['role']}")
             if first["sys_mac"] and second["sys_mac"] and first["sys_mac"] != second["sys_mac"]:
@@ -374,8 +404,8 @@ def correlate(devices: Mapping[str, Mapping[str, Any]]) -> List[Dict[str, Any]]:
                 raise_to(level, f"{name}: {'; '.join(why)}")
         dual = sum(
             1 for item in interfaces
-            if all(side["status"].lower() == "dual" for side in item["sides"] if side["present"])
-            and any(side["present"] for side in item["sides"])
+            if all(side["present"] and side["status"].lower() == "dual"
+                   for side in item["sides"])
         )
         rows.append({
             "key": first["hostname"] + "|" + (second["hostname"] if second else ""),

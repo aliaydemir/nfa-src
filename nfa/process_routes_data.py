@@ -220,7 +220,7 @@ class RoutesAnalyzer:
         self.new_events = 0
         self._pending_shards = []
         self._recorded_samples = {
-            (e.get("host"), e.get("vrf"), e.get("kind"), e.get("sample_time"))
+            (e.get("host"), e.get("vrf"), e.get("kind"), e.get("sample_time")): e
             for e in self.events if "sample_time" in e
         }
         self.rows = []
@@ -301,10 +301,32 @@ class RoutesAnalyzer:
                    or not isinstance(record.get("vrfs"), dict) for record in history):
                 raise ValueError(f"Invalid route history in {shard_path}")
             address = collection.get("address")
+            if fresh and history and sample_time < history[-1]["timestamp"]:
+                fresh = False
+                status = self.device_status[host] = "stale"
             if fresh and history and history[-1].get("address") != address:
                 # The inventory may have reassigned a hostname. Start the
                 # new endpoint from its own baseline.
                 history = []
+            measurements = {
+                vrf: _vrf_metrics(routes[vrf], arp_by_vrf, vrf)
+                for vrf in sorted(routes, key=str.casefold)
+            }
+            current_vrfs = {
+                vrf: {"total": metrics["total"], "bgp": metrics["bgp"]}
+                for vrf, metrics in measurements.items()
+            }
+            # A corrected copy of the last scan replaces the sample and
+            # its corresponding events. Compare against the same prior
+            # interval, so the correction cannot create a second interval.
+            revised = (fresh and bool(history) and sample_time == history[-1]["timestamp"]
+                       and history[-1]["vrfs"] != current_vrfs)
+            if revised:
+                history.pop()
+                self.events = [
+                    e for e in self.events
+                    if e.get("host") != host or e.get("sample_time") != sample_time
+                ]
             previous = history[-1] if history else None
             new_sample = fresh and (previous is None or
                                     sample_time > previous["timestamp"])
@@ -319,14 +341,7 @@ class RoutesAnalyzer:
             previous_vrfs = comparison["vrfs"] if comparison else {}
 
             before_events = len(self.events)
-            current_vrfs = {}
-            for vrf in sorted(routes, key=str.casefold):
-                entries = routes.get(vrf)
-                if not isinstance(entries, list):
-                    continue
-                metrics = _vrf_metrics(entries, arp_by_vrf, vrf)
-                current_vrfs[vrf] = {"total": metrics["total"],
-                                     "bgp": metrics["bgp"]}
+            for vrf, metrics in measurements.items():
                 prev_metrics = previous_vrfs.get(vrf) \
                     if isinstance(previous_vrfs.get(vrf), dict) else None
                 prev_total = int(prev_metrics.get("total")) \
@@ -389,7 +404,7 @@ class RoutesAnalyzer:
                 history.append({"timestamp": sample_time, "vrfs": current_vrfs, "address": address})
                 # Only a drop needs to wait for the durable event log. Keep
                 # normal scans streaming one device at a time.
-                if len(self.events) != before_events:
+                if revised or len(self.events) != before_events:
                     self._pending_shards.append((shard_path, host, history))
                 else:
                     self._write_shard(shard_path, host, history)
@@ -423,16 +438,22 @@ class RoutesAnalyzer:
     def _record_event(self, host, sample_time, vrf, kind, prev, current, lost_bgp_count=None):
         # If a shard write failed after the event was committed, a retry of
         # that sample must not generate a second notification.
-        if (host, vrf, kind, sample_time) in self._recorded_samples:
-            return
+        old = self._recorded_samples.get((host, vrf, kind, sample_time))
         event = {
             "ts": self.now, "host": host, "vrf": vrf, "kind": kind,
             "prev": prev, "current": current, "sample_time": sample_time,
         }
         if lost_bgp_count is not None:
             event.update(prev_bgp=lost_bgp_count, current_bgp=0)
+        if old is not None:
+            # A corrected count may replace a drop of another magnitude.
+            # Keep its original publication time and notification identity.
+            event["ts"] = old.get("ts", self.now)
+            if old in self.events:
+                self.events.remove(old)
+        else:
+            self.new_events += 1
         self.events.append(event)
-        self.new_events += 1
 
     @staticmethod
     def _event_detail(event):

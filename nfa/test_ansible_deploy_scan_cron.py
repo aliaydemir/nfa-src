@@ -203,6 +203,14 @@ class FabricScanCronUncheckedTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.cache.read_bytes(), before)
 
+    def test_failed_or_entirely_skipped_recap_cannot_clear_a_mark(self):
+        self.previous_cache(["leaf1"])
+        before = self.cache.read_bytes()
+        for stats in ("ok=0 skipped=8", "ok=1 failed=1", "ok=3 unreachable=1"):
+            result = self.run_cron(diff_output(in_sync=1) + "leaf1 : " + stats + "\n")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.cache.read_bytes(), before)
+
     def test_untargeted_hosts_keep_marks_and_stay_out_of_checked_devices(self):
         (self.root / "repo/inventory/inventory.ini").write_text("[leaf]\nleaf1\nleaf2\n[tor]\ntor1\n")
         self.previous_cache(["tor1", "leaf1"])

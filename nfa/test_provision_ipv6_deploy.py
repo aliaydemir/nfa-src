@@ -682,6 +682,52 @@ function find_config_url(){""" + lookup + '\n}\nfind_config_url leaf-v4 startup.
         other.unlink()
         self.assertEqual(run().returncode, 1)
 
+    def test_lost_start_response_reuses_approval_and_identity_across_completion(self):
+        import uuid
+        for action in ('action_base_deploy_start', 'action_config_deploy_start'):
+            launcher = self.api['launch_deploy_worker'] = mock.Mock(return_value=1)
+            request = dict(devices=[self.devices[1]], files=['tmux.conf'], request_id=str(uuid.uuid4()))
+            first = self.action(action, request)['job']
+            self.assertEqual(first['id'], request['request_id'])
+            for again in (request, dict(request, request_id=None), dict(request, request_id=str(uuid.uuid4()))):
+                self.assertEqual(self.action(action, again)['job']['id'], first['id'])
+            wrong = dict(request, devices=[self.devices[0]])
+            self.assertFalse(self.action(action, wrong)['success'])
+            self.assertFalse(self.action(action, dict(request, request_id='bad-id'))['success'])
+            self.api['run_deploy_worker'](first['id'])
+            result = self.action(action, request)['job']
+            self.assertEqual(result['id'], first['id'])
+            self.assertTrue(result['complete'])
+            self.assertNotIn('config_snapshots_b64', result)
+            launcher.assert_called_once_with(first['id'])
+            fresh = self.action(action, dict(request, request_id=str(uuid.uuid4())))['job']
+            self.assertNotEqual(fresh['id'], first['id'])
+            self.assertEqual(launcher.call_count, 2)
+
+    def test_concurrent_deployment_submissions_share_one_job_and_one_worker(self):
+        import threading
+        import uuid
+        from concurrent.futures import ThreadPoolExecutor
+
+        launcher = self.api['launch_deploy_worker'] = mock.Mock(return_value=1)
+        devices, snapshots, error = self.api['prepare_generated_config_deploy'](self.devices[1], queued=True)
+        self.assertIsNone(error)
+        ready = threading.Barrier(4, timeout=10)
+        request_id = str(uuid.uuid4())
+
+        def submit(order):
+            ready.wait()
+            return self.api['start_deploy_job'](
+                'generated_config', [dict(devices[0], deploy_order=order)],
+                request_id=request_id if order % 2 else str(uuid.uuid4()),
+                config_snapshots=snapshots)['id']
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            ids = set(pool.map(submit, range(1, 5)))
+        self.assertEqual(len(ids), 1)
+        launcher.assert_called_once_with(next(iter(ids)))
+        self.assertEqual(len(self.api['list_deploy_jobs']()), 1)
+
     def test_active_deployments_reconnect_without_relaunching_workers(self):
         launcher = self.api['launch_deploy_worker'] = mock.Mock(return_value=1)
         ids = []

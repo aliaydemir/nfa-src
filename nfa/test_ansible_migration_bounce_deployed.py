@@ -88,6 +88,17 @@ class DeployedHostsTests(unittest.TestCase):
         self.assertEqual(playbook[1]['tasks'][0]['loop'], ['leaf1'])
         self.assertEqual(playbook[0]['tasks'][0]['async'], 240)
 
+    def test_old_run_cannot_authorize_bounce_after_clock_change_or_same_second(self):
+        self.result('old', 'leaf2', finished_utc=SINCE)
+        self.result('old-clock', 'leaf2', finished_utc='2026-11-30T10:00:08Z')
+        path = self.snapshot()
+        self.result('new', 'leaf1', finished_utc=SINCE)
+        self.result('future', 'leaf2', finished_utc='9999-01-01T00:00:00Z')
+        self.result('invalid', 'leaf2', finished_utc='2026-11-31T10:00:00Z')
+        self.assertEqual(self.narrowed(path)[0], 10)
+        self.assertEqual(json.loads(path.read_text())[0]['hosts'], ['leaf1'])
+        self.assertEqual(deployed_hosts(self.root, ['leaf1'], SINCE)[0], [])
+
     def test_the_latest_result_of_this_run_decides(self):
         self.result('run-2', 'leaf1')
         self.result('run-3', 'leaf1', status='failed', finished_utc='2026-11-30T10:00:09Z')
@@ -115,8 +126,11 @@ class DeployedHostsTests(unittest.TestCase):
                     'NOT DEPLOYED: leaf2 - ' + reason + '; ports not bounced: bond7']))
         for content in ('{not json', '["leaf2"]'):
             with self.subTest(content):
+                shutil.rmtree(self.root / 'backups')
+                path = self.snapshot()
+                self.result('run-2', 'leaf1')
                 (self.root / 'backups/run-2/leaf2-result.json').write_text(content)
-                self.assertEqual(self.narrowed(self.snapshot()), (10, [
+                self.assertEqual(self.narrowed(path), (10, [
                     'NOT DEPLOYED: leaf2 - ' + NO_RESULT + '; ports not bounced: bond7']))
 
     def test_no_host_applied_keeps_the_snapshot_and_bounces_nothing(self):
@@ -335,3 +349,23 @@ class ReadmeTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class DetachedJobLaunchTests(unittest.TestCase):
+    def test_orphan_log_is_not_an_ever_running_job(self):
+        with tempfile.TemporaryDirectory() as root:
+            log = Path(root) / 'deploy-100.log'
+            log.touch()
+            script = 'json_response() { echo "$1"; }\n' + shell_function(ANSIBLE, 'deploy_status')
+            def status():
+                return json.loads(subprocess.check_output(
+                    ['bash', '-c', script + '\ndeploy_status deploy-100 0'],
+                    env={**os.environ, 'DEPLOY_STATE_DIR':root, 'DEPLOY_LOCK':''}, text=True))
+            self.assertTrue(status()['running'])
+            old = time.time() - 36000
+            os.utime(log, (old, old))
+            self.assertTrue(status()['done'])
+            log.with_suffix('.pid').touch()
+            self.assertFalse(status()['success'])
+            log.with_suffix('.rc').write_text('0')
+            self.assertTrue(status()['success'])

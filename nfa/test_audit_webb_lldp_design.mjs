@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import Matrix from '../html/cabling-matrix.js';
 
 const shared = fs.readFileSync(new URL('../html/wiring-report.js', import.meta.url), 'utf8');
 const html = fs.readFileSync(new URL('../html/lldp.html', import.meta.url), 'utf8');
@@ -28,6 +29,7 @@ function page({ deviceAliases = {} } = {}) {
         let totalConnections = 0, successConnections = 0, failedConnections = 0,
             warningConnections = 0, noInfoConnections = 0;
         const LLDP_STATUS_PRIORITY = {};
+        let portAliasMap = {}, deviceAliasMap = {};
         let portAliasLc = {}, portAliasRevLc = {};
         let deviceAliasLc = {}, deviceAliasRevLc = {};
         const updateSummaryCards = () => {}, setupSummaryCardEvents = () => {},
@@ -42,10 +44,8 @@ function page({ deviceAliases = {} } = {}) {
       + `
         globalThis.page = {
             aliases(map) {
-                Object.keys(map).forEach(real => {
-                    deviceAliasLc[real.toLowerCase()] = map[real];
-                    deviceAliasRevLc[map[real].toLowerCase()] = real.toLowerCase();
-                });
+                deviceAliasMap = map;
+                rebuildAliasLc();
             },
             // What loadP2pDesign does with a fetched design.
             design(records) { buildP2pIndex({ connections: records }); p2pDesignStatus = 'ready'; },
@@ -136,6 +136,22 @@ test('a design with several LLDP candidates is ambiguous even when one matches',
     assert.match(status.reason, /spine:swp3, spine2:swp4.*Cannot verify.*spine:swp3/);
     assert.doesNotMatch(status.reason, /No live neighbor/);
     assert.match(p.status({...row, ambiguity: ''}).reason, /No live neighbor/);
+});
+
+test('conflicting P2P rows are ambiguous at both ends regardless of file order', () => {
+    const a = {...cable('leaf.b.lab', 'swp1', 'spine', 'swp3'), shuffle_box_id:'Box1'};
+    const b = {...cable('leaf.b.lab', 'swp1', 'other', 'swp3'), shuffle_box_id:'Box2'};
+    const p = page();
+    p.report(reportText([pass('leaf.b.lab', 'swp1', 'spine', 'swp3'), pass('spine', 'swp3', 'leaf.b.lab', 'swp1')]));
+    for (const rows of [[a,b], [b,a]]) {
+        p.design(rows);
+        for (const row of p.rows()) assert.equal(p.status(row).code, 'design-conflict');
+        const [link] = Matrix.buildLinks(p.rows(), {designFor:p.designFor});
+        assert.equal(link.conflict,true);
+        assert.ok(!link.shuffle_box_id);
+    }
+    p.design([a, {...a}]);
+    assert.equal(p.status(p.rows()[0]).code, 'match');
 });
 
 test('a port without a resolved spelling keeps the tolerant notation match', () => {
@@ -272,6 +288,26 @@ test('a design label reaches the live ports of its switch through the display al
     assert.equal(p.designFor(find(p, 'SPINE-02', 'swp1s0')).peer_port_os, 'swp1s1');
 });
 
+test('shared field labels cannot turn a wrong peer into a match or borrow optics', () => {
+    for (const deviceAliases of [
+        {'leaf.a.lab':'L01','leaf.b.lab':'l01','spine-a':'S01','spine-b':'s01'},
+        {'leaf.a.lab':'leaf.b.lab','spine-a':'spine-b'},
+    ]) {
+        const p = page({deviceAliases});
+        p.design([cable('leaf.b.lab', 'swp1', 'spine-a', 'swp3')]);
+        p.report(reportText([
+            ['leaf.b.lab', 'swp1', 'Fail', 'spine-a', 'swp3', 'spine-b', 'swp3', 'UP'],
+            pass('leaf.a.lab', 'swp1', 'spine-a', 'swp3'),
+            pass('spine-b', 'swp3', 'leaf.b.lab', 'swp1'),
+        ]));
+        p.modules([{device:'leaf.a.lab', port:'swp1', vendor:'A', part_number:'Mod-A'}]);
+        const conn = find(p, 'leaf.b.lab', 'swp1');
+        assert.equal(p.status(conn).code, 'mismatch');
+        assert.match(p.actual(conn), /Not reported/);
+        assert.match(p.actual(find(p, 'leaf.a.lab', 'swp1')), /A Mod-A/);
+    }
+});
+
 // Every row of a report against a design: [device:port, status code].
 const codes = p => Array.from(p.rows(), conn => [`${conn.localDevice}:${conn.localPort}`, p.status(conn).code]);
 const allMatch = (p, label) => p.rows().forEach(conn => {
@@ -318,6 +354,15 @@ test('a short name and an independently collected FQDN have distinct design rows
         p.report(reportText(report));
         assert.equal(p.designFor(find(p, 'leaf', 'swp1')).peer_device, 'b');
         assert.equal(p.designFor(find(p, 'leaf.east', 'swp1')).peer_device, 'c');
+    }
+});
+
+test('a DNS root dot changes neither the matched design endpoint nor its domain', () => {
+    const p = page();
+    p.report(reportText([pass('leaf.lab', 'swp1', 'spine.site', 'swp3')]));
+    for (const [dest, status] of [['spine.site','match'], ['SPINE.SITE.','match'], ['spine.other','mismatch']]) {
+        p.design([cable('LEAF.LAB.', 'swp1', dest, 'swp3')]);
+        assert.equal(p.status(p.rows()[0]).code, status);
     }
 });
 

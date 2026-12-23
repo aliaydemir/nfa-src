@@ -122,10 +122,26 @@ def parse_snapshot(content: str) -> Dict[str, Any]:
         except (json.JSONDecodeError, TypeError, ValueError) as exc:
             parsed[name] = {} if name != "links" else []
             parsed["errors"].append(f"{name.upper()}_JSON:{exc}")
+    # An explicit empty object is a valid zero. An empty file or a lost
+    # ESI body cannot contradict a positive local segment count. The
+    # collector counts matching lines, so a compact JSON line may hold
+    # more than one local record.
+    mlag_only = ("MLAG" in coverage and "ESI" not in coverage and not local_count
+                 and "=== EVPN MH" not in content)
+    if coverage.get("ESI") == "ERROR" and "EVPN_MH_ESI" not in errors:
+        errors.append("EVPN_MH_ESI")
+    if not mlag_only and not any(line.strip() for line in bodies["esi"]):
+        errors.append("ESI_JSON:missing ESI data")
+    elif not isinstance(parsed["esi"], Mapping) or local_count > sum(
+        bool(_mapping(value).get("local-interface")) for value in parsed["esi"].values()
+    ):
+        errors.append("ESI_JSON:incomplete local ESI data")
     parsed["es_evi"] = _parse_evi_lines(bodies["es_evi"])
     parsed["bgp_es_evi"] = _parse_evi_lines(bodies["bgp_es_evi"])
     parsed["bypass"] = _parse_bypass_lines(bodies["bypass"])
-    parsed["mlag"] = mlag_analysis.parse_device(bodies["mlag_clag"], bodies["mlag_bonds"])
+    parsed["mlag"] = mlag_analysis.parse_device(
+        bodies["mlag_clag"], bodies["mlag_bonds"], require_response=coverage.get("MLAG") == "OK"
+    )
     return parsed
 
 
@@ -162,8 +178,17 @@ def _parse_bypass_lines(lines: Iterable[str]) -> Dict[Tuple[str, str], int]:
     return result
 
 
+def _reported_flag(item: Mapping[str, Any], name: str) -> Optional[bool]:
+    value = _mapping(item.get("flags")).get(name)
+    if value in ("on", "yes", True):
+        return True
+    if value in ("off", "no", False):
+        return False
+    return None
+
+
 def _flag(item: Mapping[str, Any], name: str) -> bool:
-    return _mapping(item.get("flags")).get(name) in {"on", "yes", True}
+    return _reported_flag(item, name) is True
 
 
 def _link_map(value: Any) -> Dict[str, Mapping[str, Any]]:
@@ -356,9 +381,18 @@ def build_attachment(
         or ""
     ).lower()
     ad_info = _mapping(runtime.get("ad_info"))
-    bond_up = _flag(operational, "oper-up") or str(
-        bond_link.get("operstate", "")
-    ).upper() == "UP"
+    # The kernel bond can have carrier while the EVPN segment is inactive.
+    kernel_state = str(bond_link.get("operstate", "")).upper()
+    oper = _reported_flag(operational, "oper-up")
+    bond_up = kernel_state == "UP" if oper is None else oper
+    ready_bgp = _reported_flag(operational, "ready-for-bgp")
+    warnings = []
+    if oper is False and kernel_state == "UP":
+        warnings.append("EVPN oper-up off while kernel bond is UP")
+    elif oper is True and kernel_state == "DOWN":
+        warnings.append("EVPN oper-up on while kernel bond is DOWN")
+    if ready_bgp is False:
+        warnings.append("ready-for-bgp off")
     lacp, bypass_active, member_details = _lacp_state(
         members, links, _mapping(snapshot.get("bypass")), bond, bond_up, bond_mode
     )
@@ -374,8 +408,32 @@ def build_attachment(
         int(row["vni"]) for row in evi_rows
         if isinstance(row, Mapping) and isinstance(row.get("vni"), int)
     })
+    incomplete = []
+    df = _flag(operational, "designated-forward")
+    non_df = _flag(operational, "non-designated-forward")
+    if bond_up and _flag(operational, "remote") and not bypass_active:
+        if df and non_df:
+            warnings.append("conflicting DF and non-DF flags")
+        elif not (df or non_df):
+            incomplete.append("missing DF role")
+
+    def number(source, field):
+        if field not in source:
+            return None
+        value = str(source[field]).strip()
+        if value.isdecimal() and len(value) <= 20:
+            return int(value)
+        incomplete.append(f"invalid {field}")
+        return None
+
+    preference = number(segment if "df-preference" in segment else operational, "df-preference")
+    vni_count = number(operational, "vni-count")
+    mac_count = number(operational, "mac-count")
+    if not evi_partial and vni_count is not None and vni_count != len(vnis):
+        incomplete.append(f"reported {vni_count} VNIs but observed {len(vnis)} EVI memberships")
+        evi_partial = True
     inconsistent = (
-        int(bgp_item.get("inconsistent-vni-count") or 0) > 0
+        (number(bgp_item, "inconsistent-vni-count") or 0) > 0
         or any("I" in str(row.get("flags", "")) for row in evi_rows)
     )
     return {
@@ -385,19 +443,17 @@ def build_attachment(
             interface.get("description") or bond_link.get("ifalias") or ""
         ),
         "esi": esi,
-        "df_preference": int(
-            segment.get("df-preference", operational.get("df-preference", 0)) or 0
-        ),
-        "df": _flag(operational, "designated-forward"),
-        "non_df": _flag(operational, "non-designated-forward"),
+        "df_preference": preference,
+        "df": df,
+        "non_df": non_df,
         "oper_up": bond_up,
-        "ready_bgp": _flag(operational, "ready-for-bgp"),
+        "ready_bgp": ready_bgp,
         "remote": _flag(operational, "remote"),
         "remote_vteps": sorted(str(value) for value in _mapping(
             operational.get("remote-vtep")
         )),
-        "mac_count": int(operational.get("mac-count") or 0),
-        "vni_count": int(operational.get("vni-count") or 0),
+        "mac_count": mac_count,
+        "vni_count": vni_count,
         "vnis": vnis,
         "vlans": _bridge_vlans(interface) or _bridge_vlans(configured),
         "segment_mac": str(segment.get("mac-address", "")),
@@ -425,7 +481,9 @@ def build_attachment(
         "bgp_evi_partial": evi_partial,
         "originator_ip": str(bgp_item.get("originator-ip", "")),
         "rd": str(bgp_item.get("rd", "")),
-        "collection_partial": bool(snapshot.get("errors")),
+        "collection_partial": bool(snapshot.get("errors") or incomplete),
+        "incomplete": incomplete,
+        "warnings": warnings,
     }
 
 
@@ -479,14 +537,14 @@ def correlate_snapshots(
         active = [item for item in attachments if item["oper_up"]]
         df_count = sum(
             1 for item in active
-            if item["remote"] and item["df"] and not item["bypass_active"]
+            if item["remote"] and item["df"] and not item["non_df"] and not item["bypass_active"]
         )
         dual_df_conflict = df_count >= 2
         # A stale DF flag on a down bond cannot satisfy the election.
         # Require positive non-DF evidence for each active member.
         no_df_conflict = (
             len(active) >= 2 and df_count == 0 and not bypass_active
-            and all(item["remote"] and item["non_df"] for item in active)
+            and all(item["remote"] and item["non_df"] and not item["df"] for item in active)
         )
         lacp_degraded = any(
             item["lacp"] not in {"Synced", "Bypass", "Static"} for item in attachments
@@ -499,6 +557,10 @@ def correlate_snapshots(
         bgp_missing = any(not item["bgp_present"] for item in attachments
                           if not item["bgp_esi_partial"])
         suppressed_bgp_checks = any(item["bgp_partial"] for item in attachments)
+        warnings = [f"{item['hostname']} {reason}" for item in attachments
+                    for reason in item["warnings"]]
+        incomplete = [f"{item['hostname']} {reason}" for item in attachments
+                      for reason in item["incomplete"]]
 
         if inconsistent or dual_df_conflict or no_df_conflict:
             status = "critical"
@@ -507,16 +569,16 @@ def correlate_snapshots(
         elif not all_oper:
             status = "inactive"
         elif (orphan or not all_remote or lacp_degraded or vni_mismatch or bgp_missing
-              or esi in conflicts):
+              or esi in conflicts or warnings):
             status = "warning"
-        elif suppressed_bgp_checks:
+        elif suppressed_bgp_checks or incomplete:
             # Informational, not a warning: the coverage banner already
             # discloses the partial collection.
             status = "partial_data"
         else:
             status = "healthy"
 
-        reasons: List[str] = []
+        reasons = warnings + incomplete
         if esi in conflicts:
             reasons.append("conflicting ESI records on " + ", ".join(sorted(set(conflicts[esi]))))
         if inconsistent:
@@ -586,10 +648,14 @@ def _display_values(attachments: Sequence[Mapping[str, Any]]) -> Tuple[Mapping[s
 
 
 def _df_text(item: Mapping[str, Any]) -> str:
+    preference = item.get("df_preference")
+    suffix = f" {preference}" if preference is not None else ""
+    if item.get("df") and item.get("non_df"):
+        return "DF conflict"
     if item.get("df"):
-        return f"DF {item.get('df_preference', 0)}"
+        return "DF" + suffix
     if item.get("non_df"):
-        return f"non-DF {item.get('df_preference', 0)}"
+        return "non-DF" + suffix
     return "—"
 
 
@@ -974,7 +1040,8 @@ function orientRow(row){{
   setCell(row.querySelector('.cell-peer'),others('hostname'),single?'devices':'');
   setCell(row.querySelector('.cell-local-bond'),a.bond,'interfaces');
   setCell(row.querySelector('.cell-peer-bond'),others('bond'),single?'interfaces':'');
-  const df=item=>item.df?'DF '+item.df_preference:(item.non_df?'non-DF '+item.df_preference:'—');
+  const df=item=>item.df&&item.non_df?'DF conflict':item.df||item.non_df
+    ?(item.df?'DF':'non-DF')+(item.df_preference==null?'':' '+item.df_preference):'—';
   setCell(row.querySelector('.cell-df'),sides.map(df).join(' / '));
   const lacp=item=>(item.lacp||'—')+(item.lacp_rate?' ('+item.lacp_rate+')':'');
   setCell(row.querySelector('.cell-lacp'),sides.map(lacp).join(' / '));
@@ -1153,6 +1220,8 @@ def mlag_coverage_failure(snapshot: Mapping[str, Any]) -> str:
     """
     if _mapping(snapshot.get("coverage")).get("MLAG") == "ERROR":
         return "MLAG state not collected (clagctl returned nothing)"
+    if error := _mapping(snapshot.get("mlag")).get("error"):
+        return f"MLAG state unreadable ({error})"
     return ""
 
 
@@ -1236,6 +1305,11 @@ def process_evpn_mh_data_files(
         snapshots[hostname] = snapshot
 
     rows = correlate_snapshots(snapshots)
+    for row in rows:
+        for attachment in row["attachments"]:
+            host = attachment["hostname"]
+            if attachment["incomplete"] and host not in coverage_failures:
+                coverage_failures[host] = attachment["bond"] + " " + ", ".join(attachment["incomplete"])
     mlag_rows = mlag_analysis.correlate({
         hostname: snapshot.get("mlag") or {} for hostname, snapshot in snapshots.items()
     })

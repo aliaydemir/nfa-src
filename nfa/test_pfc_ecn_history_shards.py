@@ -201,6 +201,63 @@ class PfcEcnHistoryShardTests(unittest.TestCase):
         anomaly, = ai_correlate._collect_pfc_ecn(str(result), now=now)
         self.assertIn("at least 200", anomaly["detail"])
 
+    def _write_sample(self, result, stamp, discard, *, issue=None):
+        os.environ["PFC_ECN_PRIORITY"] = "3"
+        qos = {}
+        for group, field in analyzer.COUNTER_PATHS.values():
+            if issue == "missing" and "discard" not in field:
+                continue
+            value = discard if field == "tx-uc-buffer-discards" else 1000
+            if issue == "counter_reset" and field == "ecn-marked-frames":
+                value = 0
+            qos.setdefault(group, {}).setdefault("3", {})[field] = value
+        raw = result / "pfc-ecn-data/leaf1_pfc_ecn.txt"
+        raw.write_text(RAW_PORT.replace("ERROR:124", "OK:0").replace(
+            "PFC/ECN command timed out", json.dumps({"qos": qos})))
+        os.utime(raw, (stamp, stamp))
+        self.assertTrue(self._run(result, {"leaf1": "OK"}))
+        row, = json.loads((result / "export/pfc-ecn.json").read_text())["rows"]
+        return row
+
+    def test_valid_discard_survives_independent_counter_issue(self):
+        now = time.time()
+        for issue in ("missing", "counter_reset"):
+            result = self._result_tree(["leaf1"])
+            self._write_sample(result, now - 300, 1000)
+            row = self._write_sample(result, now - 60, 1200, issue=issue)
+            self.assertEqual((row["sample_status"], row["signal"], row["loss_delta"]),
+                             (issue, "loss", 200))
+            summary = json.loads((result / "summary/pfc-ecn-summary.json").read_text())
+            self.assertEqual(summary["discard_active_ports"], 1)
+            self.assertEqual(summary["interval_status"], "partial")
+            report = (result / "pfc-ecn-analysis.html").read_text()
+            self.assertIn("Discards · " + issue.replace("_", " "), report)
+            self.assertIn('data-attention="1"', report)
+            events, _ = ai_insights._extract_congestion(
+                result / "pfc-ecn-history", now - 900, now, 1200)
+            self.assertEqual([event["severity"] for event in events], ["warning"])
+            self.assertEqual(len(ai_correlate._collect_pfc_ecn(str(result), now=now)), 1)
+
+    def test_corrected_capture_replaces_quiet_point_and_older_file_is_ignored(self):
+        result = self._result_tree(["leaf1"])
+        start = time.time() - 660
+        self._write_sample(result, start, 1000)
+        self._write_sample(result, start + 360, 1000)
+        self._write_sample(result, start + 360, 1200)
+        shard = result / "pfc-ecn-history/leaf1.json"
+        corrected = shard.read_bytes()
+        history = json.loads(corrected)["history"]["leaf1:swp1"]
+        self.assertEqual([r["loss_delta"] for r in history], [None, 200])
+        self._write_sample(result, start + 360, 1200)
+        self.assertEqual(shard.read_bytes(), corrected)
+        gap = self._write_sample(result, start + 180, 1000)
+        self.assertEqual(gap["sample_status"], "collection_error")
+        self.assertEqual(shard.read_bytes(), corrected)
+        latest = self._write_sample(result, start + 540, 1200)
+        self.assertEqual(latest["loss_delta"], 0)
+        history = json.loads(shard.read_text())["history"]["leaf1:swp1"]
+        self.assertEqual([r["loss_delta"] for r in history], [None, 200, 0])
+
     def test_legacy_monolith_migrates_into_shards(self):
         result_dir = self._result_tree(["leaf1"])
         legacy_record = {

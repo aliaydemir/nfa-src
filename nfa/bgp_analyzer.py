@@ -1009,8 +1009,12 @@ class BGPAnalyzer:
             if family_states is not None:
                 family_states.clear()
             return 0
-        if comparisons is not None and text_sessions == peers.keys():
-            comparisons["inventory"] = text_sessions
+        if comparisons is not None:
+            # A valid, explicitly empty summary is distinct from a failed
+            # JSON command, even when neither provides a family state.
+            comparisons["json_sessions"] = peers.keys()
+            if text_sessions == peers.keys():
+                comparisons["inventory"] = text_sessions
         now = time.time() if now is None else now
         baselines = self.flap_baselines.setdefault(hostname, {})
         events = self.flap_events.setdefault(hostname, [])
@@ -1318,8 +1322,9 @@ class BGPAnalyzer:
             # A revised capture can prove a state change, but cannot form
             # another independent interval for counters or peer retirement.
             cycle_flap_count = 0
-            if bgp_json_data and self.parse_bgp_summary_json(
-                    bgp_json_data, family_states=family_states) is None:
+            json_valid = self.parse_bgp_summary_json(
+                bgp_json_data, family_states=family_states) is not None
+            if not json_valid:
                 family_states.clear()
         else:
             cycle_flap_count = self.update_bgp_flap_stats(
@@ -1331,6 +1336,8 @@ class BGPAnalyzer:
                     if detail.get("last_reset")
                 },
             )
+
+            json_valid = comparisons.pop("json_sessions", None) is not None
 
         # A session disappearing from one command can be a missed read.
         # Require a matching, complete inventory on two consecutive polls
@@ -1369,12 +1376,13 @@ class BGPAnalyzer:
             return identity(n.vrf, n.neighbor_name, n.interface, n.address_family)
 
         observed = {neighbor_key(n): n for n in neighbors}
+        missing = observed.keys() ^ family_states.keys() if json_valid else set()
         conflicts = {
             key: n for key, n in observed.items()
             if key in family_states and
             (n.state == BGPState.ESTABLISHED) != (family_states[key] == "established")
         }
-        if conflicts:
+        if conflicts or missing:
             neighbors = [n for n in neighbors if neighbor_key(n) not in conflicts]
             for key in conflicts:
                 del observed[key]
@@ -1439,13 +1447,18 @@ class BGPAnalyzer:
         unresolved_keys = {identity(item.get("vrf"), item.get("neighbor_name"),
                                     item.get("interface"), item.get("address_family"))
                            for item in unresolved}
-        for key, n in conflicts.items():
-            if key not in unresolved_keys:
-                unresolved.append({
-                    "vrf": n.vrf, "neighbor_name": n.neighbor_name,
-                    "interface": n.interface, "address_family": n.address_family,
-                    "state": "unknown", "conflict_only": True,
-                })
+        # A peer seen for the first time in just one command has no prior
+        # fault to carry over, but still prevents an all-clear.
+        for key in sorted((conflicts.keys() | missing) - unresolved_keys):
+            vrf, _, peer = key[0].partition("|")
+            n = conflicts.get(key) or observed.get(key)
+            unresolved.append({
+                "vrf": n.vrf if n else vrf,
+                "neighbor_name": n.neighbor_name if n else peer,
+                "interface": n.interface if n else None,
+                "address_family": n.address_family if n else key[1],
+                "state": "unknown", "conflict_only": True,
+            })
         
         # Set hostname for all neighbors
         for neighbor in neighbors:

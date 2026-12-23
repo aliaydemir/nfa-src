@@ -2206,9 +2206,13 @@ async function apiCall(action, data = null) {
             opts.body = JSON.stringify(data);
         }
         const resp = await fetch(`/provision-api.sh?action=${action}`, opts);
-        return await resp.json();
+        const reply = await resp.json();
+        if (resp.status >= 500 && action.endsWith('-deploy-start')) {
+            return {success:false, uncertain:true, error:reply?.error || 'Server error'};
+        }
+        return reply;
     } catch (e) {
-        return { success: false, error: e.message };
+        return { success: false, uncertain: true, error: e.message };
     }
 }
 
@@ -2757,6 +2761,12 @@ async function saveDHCPConfig() {
         const data = await apiCall('save-dhcp-config', config);
         if (data.success) {
             if (data.revision && _dhcpRevision === config.revision) _dhcpRevision = data.revision;
+            // Refresh the saved automatic scope, never the operator's draft.
+            // Even an empty scope matters when the new subnet is too large.
+            if (typeof data.automatic_discovery_range === 'string' && savedDiscovery &&
+                    !savedDiscovery.form.discovery_range) {
+                rememberDiscovery(savedDiscovery.form, data.automatic_discovery_range);
+            }
             showToast(data.message || 'DHCP config saved & server restarted', 'success');
         } else {
             showToast('Save failed: ' + (data.error || 'Unknown error'), 'error');
@@ -3923,10 +3933,7 @@ async function saveBindings() {
         if (bindingsModified) showToast('Saved. Later changes are still unsaved.', 'info');
         else showToast(data.message || 'Saved', 'success');
         loadKnownRoles();
-        // Ask if user wants to restart DHCP
-        if (data.dhcp_changed !== false) showConfirmModal('Restart DHCP?',
-            'Bindings saved successfully.<br><br>Restart DHCP server to apply changes?<br><span style="color:#888;font-size:12px;">Skip if DHCP is not running (e.g. Docker without DHCP).</span>',
-            () => _dhcpServiceAction('restart'), 'Restart', 'No');
+        if (data.dhcp_changed !== false) offerDhcpRestart();
     } else {
         showToast('Save failed: ' + (data.error || 'Unknown error'), 'error');
     }
@@ -4198,6 +4205,9 @@ async function exportDiscoveredToDevicesYaml() {
             showToast('Save failed: ' + (saveData.error || ''), 'error');
             return;
         }
+        // The server has already committed the reservation change, even if
+        // local edits made during the request require a separate reload.
+        if (saveData.dhcp_changed) offerDhcpRestart();
         if (inventoryRevision !== revision) {
             showToast('Export saved. Inventory also changed. Reload before editing again.', 'info');
             return;
@@ -4224,6 +4234,13 @@ async function exportDiscoveredToDevicesYaml() {
         // Refresh bindings if on inventory tab
         if (allBindings.length > 0) renderBindings();
     }, 'Export');
+}
+
+function offerDhcpRestart() {
+    showConfirmModal('Restart DHCP?',
+        'Reservations saved. Restart the DHCP server to apply them?<br><br>' +
+        'If you skip this step, a running DHCP server will continue using the previous reservations until restarted.',
+        () => _dhcpServiceAction('restart'), 'Restart', 'Skip');
 }
 
 async function runSubnetScan() {
@@ -4601,24 +4618,18 @@ function planDiscoveryExport(bindings, discovered, monitored) {
 
 function filterDiscovered() { renderDiscovered(); }
 
-async function checkExpiredDeployments() {
-    const expired = [];
+async function checkExpiredDeployments(probeKind = '') {
+    const expired = [], active = new Set();
     for (const [kind, label] of [['base', 'Base Config'], ['config', 'NVUE']]) {
+        if (probeKind && probeKind !== kind) continue;
         const reply = await apiCall(kind + '-deploy-active');
+        if (probeKind && !reply?.success) return null;
         for (const job of (reply?.expired || [])) expired.push(label + ' ' + job.id.slice(0, 8));
         for (const job of (reply?.jobs || [reply?.job])) {
-            if (!job?.id || job.complete || deploymentWatches.has(job.id)) continue;
-            // Observing an earlier approval must never launch a worker on page load.
-            pollDeployJob(kind + '-deploy-status', job, null, true).then(data => {
-                const failed = data.results?.filter(row => !row.success).length;
-                const outcome = data.unknown ? 'outcome unknown. Verify the device before retrying.' :
-                    !data.success ? data.error : failed ? `${failed} failed` : 'completed';
-                const message = `${label} ${job.id.slice(0,8)} · ${outcome}`;
-                if (kind === 'base' && !baseDeploymentBusy()) {
-                    document.getElementById('deployStatusText').textContent = message;
-                }
-                showToast(message, data.success && !failed ? 'success' : 'error');
-            });
+            if (!job?.id || job.complete) continue;
+            active.add(job.id);
+            if (deploymentWatches.has(job.id)) continue;
+            observeDeployment(kind, label, job);
         }
     }
     if (expired.length) {
@@ -4626,9 +4637,55 @@ async function checkExpiredDeployments() {
         notice.textContent = 'Deployments expired after one idle hour. Review the devices before resubmitting. ' + expired.join(', ');
         notice.hidden = false;
     }
+    return active;
 }
 
 const deploymentWatches = new Map();
+
+function observeDeployment(kind, label, job, uncertainStart = false) {
+    // Observing an earlier approval must never launch a worker on page load.
+    pollDeployJob(kind + '-deploy-status', job, null, true, uncertainStart).then(data => {
+        const failed = data.results?.filter(row => !row.success).length;
+        const outcome = data.unknown ? 'outcome unknown. Verify the device before retrying.' :
+            !data.success ? data.error : failed ? `${failed} failed` : 'completed';
+        const message = `${label} ${job.id.slice(0,8)} · ${outcome}`;
+        if (kind === 'base' && !baseDeploymentBusy()) {
+            document.getElementById('deployStatusText').textContent = message;
+        }
+        showToast(message, data.success && !failed ? 'success' : 'error');
+    });
+}
+
+function deploymentRequestId() {
+    // randomUUID is not available on plain HTTP lab pages.
+    if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+    const bytes = new Uint8Array(16);
+    if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+    else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+    return [hex.slice(0,8), hex.slice(8,12), hex.slice(12,16), hex.slice(16,20), hex.slice(20)].join('-');
+}
+
+async function submitDeployment(action, payload) {
+    const id = deploymentRequestId();
+    const base = action === 'base-deploy-start';
+    const devices = payload.devices || [payload];
+    const label = base ? 'Base Config' : 'NVUE';
+    deploymentWatches.set(id, {id, devices, base, message:label + ' · Submitting…'});
+    renderDeploymentWatches();
+    const started = await apiCall(action, {...payload, request_id:id});
+    deploymentWatches.delete(id);
+    renderDeploymentWatches();
+    if (started?.uncertain || (!started?.job?.id && started?.success !== false)) {
+        // Do not repeat a mutating request after a timeout or lost reply.
+        observeDeployment(base ? 'base' : 'config', label, {id, devices}, true);
+        showToast(label + ' start unconfirmed. Checking job status. Do not resubmit.', 'info');
+        return null;
+    }
+    return started;
+}
 
 function baseDeploymentBusy() {
     return [...deploymentWatches.values()].some(w => w.base);
@@ -4636,7 +4693,7 @@ function baseDeploymentBusy() {
 
 function configDeploymentBusy(ip) {
     for (const w of deploymentWatches.values()) {
-        if (w.base || (w.devices?.length && !w.devices.some(d => NFAIP.key(d.ip) === NFAIP.key(ip)))) continue;
+        if (w.base || (w.devices?.length && !w.devices.some(d => d.ip === ip || NFAIP.key(d.ip) === NFAIP.key(ip)))) continue;
         showToast(`NVUE job ${w.id.slice(0,8)} has no final result yet. Wait before re-deploying.`, 'error');
         return true;
     }
@@ -4649,7 +4706,7 @@ function renderDeploymentWatches() {
     notice.hidden = !deploymentWatches.size;
 }
 
-async function pollDeployJob(statusAction, started, onProgress, observeOnly = false) {
+async function pollDeployJob(statusAction, started, onProgress, observeOnly = false, uncertainStart = false) {
     const {id, devices} = started;
     const base = statusAction === 'base-deploy-status';
     const label = base ? 'Base Config' : 'NVUE';
@@ -4662,21 +4719,29 @@ async function pollDeployJob(statusAction, started, onProgress, observeOnly = fa
         if (base) document.getElementById('deployStatusText').textContent = watch.message;
         renderDeploymentWatches();
     }
-    status('Checking deployment status…');
-    let failures = 0;
+    status(uncertainStart ? 'Start unconfirmed. Checking status. Do not resubmit.' : 'Checking deployment status…');
+    let failures = 0, notFound = 0;
     try {
         while (true) {
             await new Promise(resolve => setTimeout(resolve, failures >= 5 ? 10000 : 1500));
             const poll = await apiCall(statusAction, {job_id:id, observe_only:observeOnly});
             if (!poll?.success || poll.job?.id !== id) {
-                if (poll?.error_code === 'job_not_found') return {success:false, unknown:true};
+                if (poll?.error_code === 'job_not_found') {
+                    if (!uncertainStart) return {success:false, unknown:true};
+                    // A delayed original POST can register just after a status read.
+                    // Require a successful active list before releasing this watch.
+                    if (++notFound >= 5) {
+                        const active = await checkExpiredDeployments(base ? 'base' : 'config');
+                        if (active && !active.has(id)) return {success:false, unknown:true};
+                    }
+                }
                 if (++failures === 5) {
                     status('Outcome unknown. Retrying status. Do not resubmit.');
                     showToast(watch.message, 'info');
                 }
                 continue;
             }
-            failures = 0;
+            failures = notFound = 0;
             const job = poll.job;
             status(`${job.completed || 0}/${job.total || 0} finished`);
             if (onProgress) onProgress(job);
@@ -4708,9 +4773,10 @@ async function deployGeneratedConfig(hostname, ip, expected_mac, expected_serial
         async () => {
             if (configDeploymentBusy(ip)) return;
             showToast(`Re-deploying config to ${hostname}...`, 'info');
-            const started = await apiCall('config-deploy-start', {
+            const started = await submitDeployment('config-deploy-start', {
                 hostname, ip, expected_mac, expected_serial, config_sha256: preview.config_sha256
             });
+            if (!started) return;
             if (!started.success || !started.job) {
                 showToast(`Deploy failed: ${started.error || 'Unknown error'}`, 'error');
                 return;
@@ -6880,11 +6946,12 @@ async function deployBaseConfig() {
     }
 
     // Start detached deploy worker so large fleets never hit the 180s CGI timeout.
-    const started = await apiCall('base-deploy-start', {
+    const started = await submitDeployment('base-deploy-start', {
         devices: selectedDevices,
         files: BASE_CONFIG_FILES.map(file => file.name),
         disable_ztp: disableZTP
     });
+    if (!started) return;
 
     let data;
     if (!started.success || !started.job) {

@@ -104,6 +104,7 @@
     }
 
     function physical(observations) {
+        if (observations.some(o=>o.designConflict)) return {conflict:true};
         const mapped = observations.filter(o=>o.design);
         const result = {};
         for (const field of ['compute_tray_id','shuffle_box_id','cassette_id','shuffle_port','bundle_id']) {
@@ -124,6 +125,7 @@
             const state = classify(c,nodes.get(key(c.localDevice))?.unreachable);
             const design = designFor?.(c);
             const o = {c,state,local,expected, quality:qualityFor?.(c.localDevice,c.localPort),
+                designConflict:!!design?.conflict,
                 design:design && !design.unresolved && !design.local_port_guess && !design.peer_port_guess ? design : null};
             // Collapse only inverse observations. Never coalesce duplicate local
             // rows or parallel cables between the same two switches.
@@ -145,6 +147,10 @@
             Object.assign(link, describe(main.c,nodes,d), physical(obs));
             const rack = n => {
                 const resolved = rackFor?.(n);
+                if (resolved === false) {
+                    link.locationsUnavailable = true;
+                    return '';
+                }
                 if (resolved === null) {
                     (link.locationConflicts ??= []).push(n);
                     return '';
@@ -153,7 +159,7 @@
             };
             link.rack = rack(link.row);
             // Tray IDs are only comparable within the row endpoint's rack.
-            if (link.locationConflicts) link.compute_tray_id = '';
+            if (link.locationConflicts || link.locationsUnavailable) link.compute_tray_id = '';
             link.peerRack = rack(link.col);
             link.swap = false;
         }
@@ -181,9 +187,12 @@
         for (const l of links) {
             const tray = l.compute_tray_id;
             const box = l.shuffle_box_id;
+            // Tray labels repeat across racks. An unknown rack only permits
+            // comparisons between the ports of the very same device.
+            const trayKey = tray && (l.rack ? tuple('rack', l.rack, tray) : tuple('device', key(l.row), tray));
             const keys = [
                 ['Shuffle box',box], ['Cassette',box && l.cassette_id ? tuple(box,l.cassette_id) : ''],
-                ['Compute tray',tray ? tuple(l.rack,tray) : ''], ['Bundle',l.bundle_id], ['Device',l.row], ['Peer',l.col],
+                ['Compute tray',trayKey], ['Bundle',l.bundle_id], ['Device',l.row], ['Peer',l.col],
                 ['Plane',l.plane], ['Rail',l.rail && tuple(l.plane,l.rail)]
             ];
             l.groups = [];
@@ -191,7 +200,7 @@
                 if (!value) continue;
                 const id = tuple(l.fabric,kind,value);
                 if (!map.has(id)) {
-                    const label = kind === 'Compute tray' ? [l.rack,tray].filter(Boolean).join(' / ')
+                    const label = kind === 'Compute tray' ? [l.rack || l.row,tray].join(' / ')
                         : kind === 'Cassette' ? box+' / '+l.cassette_id : kind === 'Rail' ? l.plane+' / '+l.rail : value;
                     map.set(id,{id, kind,label, links:[], wrong:0, paths:new Set()});
                 }
@@ -200,7 +209,7 @@
                 if (mismatch(l.state)) {
                     group.wrong++;
                     if (kind === 'Compute tray' && box) group.paths.add(box);
-                    if ((kind === 'Shuffle box' || kind === 'Cassette') && tray) group.paths.add(tuple(l.rack,tray));
+                    if ((kind === 'Shuffle box' || kind === 'Cassette') && tray && l.rack) group.paths.add(trayKey);
                 }
                 l.groups.push(group);
             }
@@ -222,7 +231,7 @@
             ? 'All visible links in this group match LLDP.'
             : 'No confirmed miswire here. Resolve missing or ambiguous observations first.';
         const intro = wrong.length+' of '+group.links.length+' visible links have a different device or port. ';
-        if ((group.kind==='Shuffle box' || group.kind==='Cassette') && count(l=>l.compute_tray_id && tuple(l.rack,l.compute_tray_id))>1)
+        if ((group.kind==='Shuffle box' || group.kind==='Cassette') && count(l=>l.rack && l.compute_tray_id && tuple(l.rack,l.compute_tray_id))>1)
             return intro+'Several trays share this path. Check patch positions and labels before suspecting the hardware.';
         if ((group.kind==='Compute tray' || group.kind==='Device') && count(l=>l.shuffle_box_id)>1)
             return intro+'The mismatches span several boxes. Check the NIC order and labels on this tray.';
@@ -452,7 +461,7 @@
             const path = [['Rack',link.rack],['Peer rack',link.peerRack],['Compute tray',link.compute_tray_id],
                 ['Shuffle box',link.shuffle_box_id],['Cassette',link.cassette_id],['Shuffle port',link.shuffle_port],['Bundle',link.bundle_id]];
             if (path.some(x=>x[1])) fields(side,path);
-            if (link.conflict) el(side,'p','cm-note','Conflicting path labels. Check the active design.');
+            if (link.conflict) el(side,'p','cm-note','Conflicting port assignments or path labels. Check the active design.');
             if (link.locationConflicts) el(side,'p','cm-note','Conflicting rack or unit for ' +
                 link.locationConflicts.map(showDevice).join(', ') + '. Check the active locations and cabling plan.');
             if (link.other) el(side,'p','cm-insight','Possible swap with '+pair(link.other.localDevice,link.other.localPort)+'. Compare both port labels.');

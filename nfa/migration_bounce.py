@@ -1,4 +1,5 @@
 """Prepare an immutable Ansible port-bounce job from a persisted migration."""
+from datetime import datetime, timezone
 import ipaddress
 import json
 from pathlib import Path
@@ -241,10 +242,14 @@ def prepare(root, plan_id, limit):
             if port not in ports:
                 ports.append(port)
         port_map[host] = ports
+    # The caller holds the same project lock until deployment and bounce
+    # finish. A timestamp alone cannot distinguish two runs in one second.
+    backups = root / "backups"
+    prior_runs = sorted(p.name for p in backups.iterdir()) if backups.exists() else []
     return [{
         "name": f"Restore ports after migration {plan_id}",
         "hosts": hosts, "gather_facts": False, "become": True,
-        "vars": {"nfa_bounce_ports": port_map},
+        "vars": {"nfa_bounce_ports": port_map, "nfa_prior_runs": prior_runs},
         "tasks": [{
             "name": "Bounce ports with remote ifup recovery",
             "ansible.builtin.shell": BOUNCE_SCRIPT,
@@ -270,7 +275,7 @@ def prepare(root, plan_id, limit):
     }]
 
 
-def deployed_hosts(root, hosts, since):
+def deployed_hosts(root, hosts, since, prior_runs=None):
     """Split hosts by the deploy result this run recorded for them.
 
     The deploy playbook writes backups/<run>/<host>-result.json for every host
@@ -279,10 +284,14 @@ def deployed_hosts(root, hosts, since):
     after `since` (UTC, YYYY-MM-DDTHH:MM:SSZ) has status "applied". Returns
     (applied, skipped) where skipped maps host -> reason.
     """
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    excluded = set(prior_runs or ())
     applied, skipped = [], {}
     for host in hosts:
         latest = None
         for path in (Path(root) / "backups").glob(f"*/{host}-result.json"):
+            if path.parent.name in excluded:
+                continue
             try:
                 result = json.loads(path.read_text())
             except (OSError, ValueError):
@@ -291,7 +300,15 @@ def deployed_hosts(root, hosts, since):
                     result.get("playbook") != "deploy":
                 continue
             finished = result.get("finished_utc")
-            if not isinstance(finished, str) or not UTC_STAMP.fullmatch(finished) or finished < since:
+            if not isinstance(finished, str) or not UTC_STAMP.fullmatch(finished) or not since <= finished <= now:
+                continue
+            # Older plans lack a snapshot. A receipt in their start second
+            # could still belong to the preceding job.
+            if prior_runs is None and finished == since:
+                continue
+            try:
+                datetime.strptime(finished, "%Y-%m-%dT%H:%M:%SZ")
+            except ValueError:
                 continue
             if latest is None or finished > latest["finished_utc"]:
                 latest = result
@@ -331,7 +348,8 @@ def restrict(playbook_path, root, since):
     playbook_path = Path(playbook_path)
     playbook = json.loads(playbook_path.read_text())
     ports = playbook[0]["vars"]["nfa_bounce_ports"]
-    applied, skipped = deployed_hosts(root, playbook[0]["hosts"], since)
+    applied, skipped = deployed_hosts(root, playbook[0]["hosts"], since,
+                                      playbook[0]["vars"].get("nfa_prior_runs"))
     unknown = _no_result_at_all(applied, skipped)
     if unknown:
         # "NOT DEPLOYED" would be a false statement here
@@ -356,7 +374,8 @@ def not_bounced(playbook_path, root, since):
         raise ValueError("Invalid deploy start time")
     playbook = json.loads(Path(playbook_path).read_text())
     ports = playbook[0]["vars"]["nfa_bounce_ports"]
-    applied, skipped = deployed_hosts(root, playbook[0]["hosts"], since)
+    applied, skipped = deployed_hosts(root, playbook[0]["hosts"], since,
+                                      playbook[0]["vars"].get("nfa_prior_runs"))
     unknown = _no_result_at_all(applied, skipped)
     if unknown:
         # Without any result "unreachable or skipped" is a guess: these

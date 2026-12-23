@@ -31,6 +31,7 @@ test('Results and Matrix prefer active P2P in Cable Check and retain static-only
     assert.match(read('matrix.html'), /fetchActiveP2pDesign\(signal\)/);
     for (const [status, payload, expected] of [
         [200, {success:true, published:false, design:design('swp2')}, 'swp2'],
+        [200, {success:true, design:{connections_by_type:{EW:design('swp2').connections}}}, 'swp2'],
         [200, {success:false, error:'no active p2p design'}, null],
         [403, null, null], [500, null, null], [404, null, 'swp1'],
     ]) {
@@ -67,6 +68,13 @@ test('Results and Matrix prefer active P2P in Cable Check and retain static-only
     };
     await context.loadP2pDesign();
     assert.equal(context.activeP2pDesignFor(connection).peer_port, 'swp1');
+    const grouped = {connections_by_type:{EW:design('swp2').connections}};
+    context.fetch = async () => ({ok:true,json:async()=>grouped});
+    await context.loadP2pDesign();
+    assert.equal(context.activeP2pDesignFor(connection).connection_type,'EW');
+    assert.equal(grouped.connections,undefined);
+    grouped.connections_by_type.bad = 'invalid';
+    await assert.rejects(context.fetchActiveP2pDesign(), /Invalid P2P/);
 });
 
 test('Scope, topology and Matrix agree on generated groups and site-prefixed plane names', async () => {

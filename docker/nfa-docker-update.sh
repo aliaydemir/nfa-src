@@ -48,6 +48,8 @@ CONFIG_FILES = [
 # The publisher renames the entire web reports tree. Never turn it into a mount.
 WEB_REPORTS = WEB + '/monitor-results'
 EXTRA_FILES = [
+    # The matching run.last-job is already on the state volume.
+    APP + '/.run.log',
     APP + '/assets.ini', WEB + '/assets.ini', WEB + '/device-cache.json',
     WEB + '/fabric-scan-cache.json', '/var/lib/nfa/config-provenance.json',
     WEB + '/lldp_results.ini', WEB + '/problems-lldp_results.ini', WEB + '/topology/topology.js',

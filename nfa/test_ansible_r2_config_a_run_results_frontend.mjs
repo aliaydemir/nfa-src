@@ -294,6 +294,28 @@ function pageFunction(source, name) {
     return source.slice(match.index, end + 1);
 }
 
+test('a single switch cannot be confirmed by a conflicting summary or an incomplete recap', async () => {
+    const clean = diffLog({ noChanges: 1 });
+    const applied = deployLog({ deployed: 1 });
+    const skipped = RECAP('ok=0 changed=0 unreachable=0 failed=0 skipped=8');
+    const extra = '\nother : ok=3 changed=0 unreachable=0 failed=0\n';
+    const conflict = '\n' + HOST + ' : ok=0 changed=0 unreachable=0 failed=0 skipped=8\n';
+    const nextTask = '\nTASK [second summary] *********************\n';
+    for (const output of [clean + extra, clean + conflict, clean + nextTask + diffLog({ changes: 1 }), clean.replace(RECAP(), skipped),
+        clean.replace('failed=0    skipped=0    rescued=0    ignored=1', 'failed=1'),
+        clean.replace('TOTAL:   1', 'TOTAL:   2'), clean.replace(HOST, 'other')]) {
+        const modal = await diff({ success: true, output });
+        assert.equal(modal.title, `Diff Finished - ${HOST}`);
+        assert.equal(modal.type, 'warning');
+    }
+    for (const output of [applied + extra, applied + conflict, applied + nextTask + deployLog({ failed: 1 }), applied.replace(RECAP(), skipped),
+        applied.replace('TOTAL:   1', 'TOTAL:   2'), deployLog({ failed: 1 }).replace(HOST, 'other')]) {
+        const modal = await deploy(done(output));
+        assert.equal(modal.title, `Deploy Finished - ${HOST}`);
+        assert.equal(modal.type, 'warning');
+    }
+});
+
 test('the summary of a run is read like Fabric Deploy reads it', () => {
     const parsers = (source, names) => {
         const context = vm.createContext({});
@@ -312,7 +334,12 @@ test('the summary of a run is read like Fabric Deploy reads it', () => {
         for (const key of ['changes', 'unreachableCount', 'noResultCount']) assert.equal(here[key], there[key], key);
     }
     const deployLogs = [deployLog({ deployed: 1 }), deployLog({ unreachable: 1 }), deployLog({ failed: 1 }),
-        deployLog({ unreachable: 1, names: false }), deployLog({ deployed: 1, recap: '' }), RECAP(), ''];
+        deployLog({ unreachable: 1, names: false }), deployLog({ deployed: 1, recap: '' }),
+        deployLog({ deployed: 1, recap: RECAP('ok=0 changed=0 unreachable=0 failed=0 skipped=8') }),
+        deployLog({ deployed: 1 }).replace('TOTAL:   1', 'TOTAL:   2'),
+        deployLog({ deployed: 1 }) + '\nother : ok=3 changed=0 unreachable=0 failed=0\n',
+        deployLog({ deployed: 1 }) + '\n' + HOST + ' : ok=0 changed=0 unreachable=0 failed=0 skipped=8\n',
+        deployLog({ failed: 1 }).replace(HOST, 'other'), RECAP(), ''];
     for (const log of deployLogs) {
         const [here, there] = [config.parseDeployOutcome(log, [HOST]), deployPage.parseDeployOutcome(log, [HOST])];
         for (const key of ['summary', 'applied', 'failed', 'unreachable']) {

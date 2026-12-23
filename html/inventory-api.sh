@@ -314,7 +314,16 @@ def activation_lock():
         yield
 
 
+def require_ipam_structure(data):
+    try:
+        inventory_bundle.validate_ipam_structure(data)
+    except ValueError as exc:
+        fail(str(exc))
+
+
 def store_version(kind, filename, data, raw_bytes):
+    if kind == 'ipam':
+        require_ipam_structure(data)
     directory = kind_dir(kind)
     ensure_dir(directory)
     sha = hashlib.sha256(raw_bytes).hexdigest()[:8]
@@ -541,9 +550,7 @@ def parse_design(kind, filename, filebytes):
             import ai_p2p as _p
             return _p.load_connections(text)
         obj = json.loads(text)
-        if not (isinstance(obj, dict) and (obj.get('format') == 'ipam'
-                or 'fabric' in obj or 'hosts' in obj or 'subnets' in obj)):
-            raise ValueError('IPAM JSON must be a parsed ai_ipam design')
+        inventory_bundle.validate_ipam_structure(obj)
         warn_on_fabric_owned_addresses(obj)
         return obj
     raise ValueError('unsupported file type %r (expected .xlsx/.xlsm/.json)' % suffix)
@@ -553,8 +560,16 @@ def parse_design(kind, filename, filebytes):
 # Publish active design into the web-served monitor-results directory
 # --------------------------------------------------------------------------
 
+def public_design(kind, wrapper):
+    data = dict(wrapper.get('data') or {})
+    # Keep the original grouped design in the immutable version and backup.
+    if kind == 'p2p' and not isinstance(data.get('connections'), list) and isinstance(data.get('connections_by_type'), dict):
+        data['connections'] = ai_p2p.load_connections(data)['connections']
+    return data
+
+
 def publish_active(kind, wrapper):
-    published = dict(wrapper.get('data') or {})
+    published = public_design(kind, wrapper)
     published['_active_version'] = wrapper.get('version') or wrapper.get('sha', '')
     pointer = load_json(active_pointer_path(kind)) or {}
     published['_activated_at'] = pointer.get('ts', wrapper.get('ts', 0))
@@ -641,7 +656,7 @@ def location_preview(wrapper, version):
             import yaml
         except ImportError:
             _, entries = ai_generate._parse_existing_devices(inventory)
-            known = {e['hostname'].strip().lower() for e in entries}
+            known = {device_locations.hostname_key(e['hostname']) for e in entries}
             inventory_available = bool(entries)
             warnings.append('YAML support is unavailable; inventory matching uses the limited devices.yaml reader')
         else:
@@ -652,23 +667,23 @@ def location_preview(wrapper, version):
                 for entry in config.get('devices', {}).values():
                     hostname = entry.get('hostname', '') if isinstance(entry, dict) else str(entry).split('@', 1)[0]
                     if hostname:
-                        known.add(str(hostname).strip().lower())
+                        known.add(device_locations.hostname_key(str(hostname)))
                 inventory_available = True
             except (yaml.YAMLError, ValueError, TypeError):
                 known.clear()
                 warnings.append('devices.yaml could not be parsed; inventory matches are unavailable until the inventory is corrected')
     else:
         warnings.append('devices.yaml could not be read; inventory matches are unavailable')
-    candidate_hosts = {row['hostname'].lower() for row in design['locations']}
+    candidate_hosts = {device_locations.hostname_key(row['hostname']) for row in design['locations']}
     candidate_conflicts = []
     for conflict in result['conflicts']:
-        if conflict['hostname'].lower() in candidate_hosts:
+        if device_locations.hostname_key(conflict['hostname']) in candidate_hosts:
             candidate_conflicts.append(conflict)
         else:
             warnings.append('Existing P2P issue outside this mapping: %s' % conflict['message'])
-    conflicts = {c['hostname'].lower() for c in candidate_conflicts}
-    rows = [dict(row, match='matched' if row['hostname'].lower() in known else 'unmatched',
-                 conflict=row['hostname'].lower() in conflicts) for row in design['locations']]
+    conflicts = {device_locations.hostname_key(c['hostname']) for c in candidate_conflicts}
+    rows = [dict(row, match='matched' if device_locations.hostname_key(row['hostname']) in known else 'unmatched',
+                 conflict=device_locations.hostname_key(row['hostname']) in conflicts) for row in design['locations']]
     matched = sum(row['match'] == 'matched' for row in rows)
     unmatched = len(rows) - matched
     if unmatched and inventory_available:
@@ -759,18 +774,36 @@ def action_list():
     # monitor-results) leaves the active pointer without its web-served copy.
     # Every Inventory page load repairs that quietly.
     republished = {}
+    errors = {}
     for kind in ('p2p', 'ipam', 'locations'):
         target = os.path.join(MR_DIR, 'active-%s.json' % kind)
-        wrapper, version = load_version(kind, '')
-        if not wrapper:
+        # A broken pointer must not prevent listing usable versions,
+        # including those from which the operator can recover this kind.
+        pointer = active_pointer_path(kind)
+        if not os.path.exists(pointer):
             continue
+        record = load_json(pointer)
+        version = record.get('active') if isinstance(record, dict) else None
+        if not isinstance(version, str) or not _VERSION_RE.fullmatch(version):
+            errors[kind] = 'Invalid active version. Select a valid design to restore it.'
+            continue
+        wrapper, version = load_version(kind, version)
+        if not isinstance(wrapper, dict) or not isinstance(wrapper.get('data'), dict):
+            errors[kind] = 'Active design unavailable. Select another version.'
+            continue
+        if kind == 'ipam':
+            try:
+                inventory_bundle.validate_ipam_structure(wrapper['data'])
+            except ValueError as exc:
+                errors[kind] = str(exc)
+                continue
         copy = load_json(target)
         if isinstance(copy, dict) and copy.get('_active_version') == version:
             continue
         okp, perr = refresh_active_copy(kind, wrapper, version)
         republished[kind] = True if okp else (perr or 'publish failed')
     ok(versions={kind: list_versions(kind) for kind in _KIND_DIRS},
-       keep=INVENTORY_KEEP, republished=republished)
+       keep=INVENTORY_KEEP, republished=republished, version_errors=errors)
 
 
 def action_active_design():
@@ -787,7 +820,7 @@ def action_active_design():
         published, perr = True, None
     else:
         published, perr = refresh_active_copy(kind, wrapper, version)
-    payload = dict(wrapper.get('data') or {})
+    payload = public_design(kind, wrapper)
     payload['_active_version'] = version
     payload['_source_file'] = wrapper.get('filename', '')
     ok(kind=kind, version=version, published=published, publish_error=perr,
@@ -814,7 +847,9 @@ def activate_version(kind, version, payload):
     if not wrapper:
         fail('version not found')
     activation_conflicts = []
-    if kind == 'locations':
+    if kind == 'ipam':
+        require_ipam_structure(wrapper.get('data'))
+    elif kind == 'locations':
         preview = location_preview(wrapper, version)
         if payload.get('confirm') != preview['token']:
             fail('confirm token missing or stale; preview the Rack / Unit Mapping again before applying')

@@ -1146,11 +1146,26 @@ def release_background_job(state_dir, kind, expected_job_id=None):
          ['sudo', '-n', '-u', nfa_user, '/usr/bin/bash', '-c',
          'exec 9>"${1%.active}.start.lock" || exit 1; flock -x 9 || exit 1; '
          # A launcher may have stopped between mkdir and writing job_id.
-         # Recheck under the launch lock and use only rmdir for this case.
+         # Under the launch lock accept only an empty directory or known
+         # partial writes from this launcher. Never follow a link or remove
+         # unknown entries, even after the grace period.
          'if [ -z "$3" ]; then '
          '  [ -d "$1" ] && [ ! -L "$1" ] && [ ! -e "$2" ] && [ ! -L "$2" ] || exit 0; '
          '  mt=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null) || exit 0; '
          '  [[ "$mt" =~ ^[0-9]+$ ]] && (( $(date +%s) - mt >= 120 )) || exit 0; '
+         '  shopt -s nullglob dotglob; '
+         '  for f in "$1"/*; do '
+         '    [ -f "$f" ] && [ ! -L "$f" ] || exit 0; '
+         '    case "${f##*/}" in '
+         '      job_id) [ ! -s "$f" ] || exit 0 ;; '
+         '      created) if [ -s "$f" ]; then '
+         '        ts=$(head -c 32 "$f") || exit 0; '
+         '        [[ "$ts" =~ ^[1-9][0-9]{0,10}$ ]] && (( $(date +%s) - ts >= 120 )) || exit 0; '
+         '      fi ;; '
+         '      *) exit 0 ;; '
+         '    esac; '
+         '  done; '
+         '  rm -f "$1/job_id" "$1/created" 2>/dev/null || exit 0; '
          '  rmdir "$1" 2>/dev/null || true; exit 0; fi; '
          'current=$(cat "$1/job_id" 2>/dev/null || true); '
          'if [ "$current" = "$3" ]; then '

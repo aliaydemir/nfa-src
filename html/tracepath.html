@@ -1096,6 +1096,9 @@
             return data.warnings.map(warning => {
                 if (typeof warning === 'string') return warning.trim();
                 if (!warning || typeof warning !== 'object') return '';
+                if (warning.code === 'destination_vrf_corrected' && warning.requested_vrf && warning.detected_vrf) {
+                    return `Destination VRF requested ${warning.requested_vrf}, used ${warning.detected_vrf}.`;
+                }
                 return toText(warning.message || warning.code).trim();
             }).filter(Boolean);
         }
@@ -1141,8 +1144,13 @@
             const first = path[1], last = path.at(-2);
             if (!srcVrf && ['source','source+destination'].includes(first?.role))
                 srcVrf = toText(first.vrf);
-            if (!dstVrf && ['destination','source+destination'].includes(last?.role))
-                dstVrf = toText(data.route_leak?.from_vrf || last.vrf);
+            if (['destination','source+destination'].includes(last?.role)) {
+                const resolved = toText(data.route_leak?.from_vrf || last.vrf);
+                const corrected = resolved && Array.isArray(data.warnings) && data.warnings.some(w =>
+                    w?.code === 'destination_vrf_corrected' &&
+                    w.requested_vrf === dstVrf && w.detected_vrf === resolved);
+                if (!dstVrf || corrected) dstVrf = resolved;
+            }
             return [srcVrf,dstVrf];
         }
 
@@ -1285,16 +1293,25 @@
             try {
                 const forward = fetchPath(sourceIp, destIp, srcVrf, dstVrf, controller.signal);
                 if (compare) {
-                    let from = srcVrf, to = dstVrf;
-                    if (!from || !to) {
-                        const [reply] = await Promise.allSettled([forward]);
-                        if (requestId !== traceRequestId) return;
-                        [from,to] = comparisonVrfs(reply.value, sourceIp, destIp, from, to);
+                    // Explicit VRFs normally permit parallel requests. If the
+                    // forward scan corrects a stale choice, discard the return
+                    // result for the wrong endpoint and retry once.
+                    let reverse, speculative;
+                    if (srcVrf && dstVrf) {
+                        speculative = new AbortController();
+                        controller.signal.addEventListener('abort', () => speculative.abort(), {once:true});
+                        reverse = Promise.allSettled([fetchPath(destIp, sourceIp, dstVrf, srcVrf, speculative.signal)]);
                     }
-                    const reverse = fetchPath(destIp, sourceIp, to, from, controller.signal);
-                    const replies = await Promise.allSettled([forward, reverse]);
+                    const [outbound] = await Promise.allSettled([forward]);
                     if (requestId !== traceRequestId) return;
-                    renderComparison(replies, sourceIp, destIp, from, to, didTimeout);
+                    const [from,to] = comparisonVrfs(outbound.value, sourceIp, destIp, srcVrf, dstVrf);
+                    if (!reverse || to !== dstVrf) {
+                        speculative?.abort();
+                        reverse = Promise.allSettled([fetchPath(destIp, sourceIp, to, from, controller.signal)]);
+                    }
+                    const [inbound] = await reverse;
+                    if (requestId !== traceRequestId) return;
+                    renderComparison([outbound, inbound], sourceIp, destIp, from, to, didTimeout);
                     return;
                 }
                 const data = await forward;

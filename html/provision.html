@@ -4642,9 +4642,9 @@ async function checkExpiredDeployments(probeKind = '') {
 
 const deploymentWatches = new Map();
 
-function observeDeployment(kind, label, job, uncertainStart = false) {
+function observeDeployment(kind, label, job, uncertainStart = false, onProgress = null) {
     // Observing an earlier approval must never launch a worker on page load.
-    pollDeployJob(kind + '-deploy-status', job, null, true, uncertainStart).then(data => {
+    pollDeployJob(kind + '-deploy-status', job, onProgress, true, uncertainStart).then(data => {
         const failed = data.results?.filter(row => !row.success).length;
         const outcome = data.unknown ? 'outcome unknown. Verify the device before retrying.' :
             !data.success ? data.error : failed ? `${failed} failed` : 'completed';
@@ -4668,7 +4668,7 @@ function deploymentRequestId() {
     return [hex.slice(0,8), hex.slice(8,12), hex.slice(12,16), hex.slice(16,20), hex.slice(20)].join('-');
 }
 
-async function submitDeployment(action, payload) {
+async function submitDeployment(action, payload, onProgress = null) {
     const id = deploymentRequestId();
     const base = action === 'base-deploy-start';
     const devices = payload.devices || [payload];
@@ -4680,7 +4680,7 @@ async function submitDeployment(action, payload) {
     renderDeploymentWatches();
     if (started?.uncertain || (!started?.job?.id && started?.success !== false)) {
         // Do not repeat a mutating request after a timeout or lost reply.
-        observeDeployment(base ? 'base' : 'config', label, {id, devices}, true);
+        observeDeployment(base ? 'base' : 'config', label, {id, devices}, true, onProgress);
         showToast(label + ' start unconfirmed. Checking job status. Do not resubmit.', 'info');
         return null;
     }
@@ -4725,7 +4725,11 @@ async function pollDeployJob(statusAction, started, onProgress, observeOnly = fa
         while (true) {
             await new Promise(resolve => setTimeout(resolve, failures >= 5 ? 10000 : 1500));
             const poll = await apiCall(statusAction, {job_id:id, observe_only:observeOnly});
-            if (!poll?.success || poll.job?.id !== id) {
+            // Only a lost start can leave the browser with a request ID
+            // other than the job ID. Require the server's verified binding.
+            const merged = uncertainStart && observeOnly && poll?.merged_request_id === id &&
+                typeof poll.job?.id === 'string' && poll.job.id.length > 0;
+            if (!poll?.success || (poll.job?.id !== id && !merged)) {
                 if (poll?.error_code === 'job_not_found') {
                     if (!uncertainStart) return {success:false, unknown:true};
                     // A delayed original POST can register just after a status read.
@@ -6945,12 +6949,19 @@ async function deployBaseConfig() {
         return { okCount, failCount };
     }
 
+    function showProgress(job) {
+        renderDeployRows(job.results);
+        const done = Number(job.completed || job.results?.length || 0);
+        const total = Number(job.total || selectedDevices.length);
+        document.getElementById('deployStatusText').textContent = `Deploying to ${total} devices (${done}/${total})...`;
+    }
+
     // Start detached deploy worker so large fleets never hit the 180s CGI timeout.
     const started = await submitDeployment('base-deploy-start', {
         devices: selectedDevices,
         files: BASE_CONFIG_FILES.map(file => file.name),
         disable_ztp: disableZTP
-    });
+    }, showProgress);
     if (!started) return;
 
     let data;
@@ -6961,12 +6972,7 @@ async function deployBaseConfig() {
             ? { success: false, error: started.job.error || 'Deploy worker failed' }
             : { success: true, results: started.job.results || [] };
     } else {
-        data = await pollDeployJob('base-deploy-status', started.job, (job) => {
-            renderDeployRows(job.results);
-            const done = Number(job.completed || (job.results ? job.results.length : 0));
-            const total = Number(job.total || selectedDevices.length);
-            document.getElementById('deployStatusText').textContent = `Deploying to ${total} devices (${done}/${total})...`;
-        });
+        data = await pollDeployJob('base-deploy-status', started.job, showProgress);
     }
 
     if (data.unknown) {

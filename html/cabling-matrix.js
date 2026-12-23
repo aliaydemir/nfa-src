@@ -17,6 +17,17 @@
     const add = (m,k,v) => { if (!m.has(k)) m.set(k, []); m.get(k).push(v); };
     const distinct = values => [...new Set(values.filter(Boolean))];
     const single = values => { const v = distinct(values); return v.length === 1 ? v[0] : ''; };
+    // Match device_locations.resolve_locations while displaying the first
+    // spelling from the source file. Rack identifiers are not DNS names.
+    const rackKey = rack => clean(rack).toLowerCase();
+    function rackNames(values) {
+        const names = new Map();
+        for (const name of values) {
+            const id = rackKey(name);
+            if (id && !names.has(id)) names.set(id, name);
+        }
+        return [...names.values()];
+    }
     const wiring = {
         device:['Wrong device','D'], port:['Wrong port','P'], down:['Link down','×'],
         unreachable:['Unreachable','?'], silent:['No LLDP','–'], unknown:['Unresolved','!'], ok:['Verified','•']
@@ -155,7 +166,7 @@
                     (link.locationConflicts ??= []).push(n);
                     return '';
                 }
-                return clean(resolved) || single(obs.map(o=>key(o.c.localDevice) === key(n) ? clean(o.design?.local_rack) : clean(o.design?.peer_rack)));
+                return clean(resolved) || single(rackNames(obs.map(o=>key(o.c.localDevice) === key(n) ? clean(o.design?.local_rack) : clean(o.design?.peer_rack))));
             };
             link.rack = rack(link.row);
             // Tray IDs are only comparable within the row endpoint's rack.
@@ -189,7 +200,7 @@
             const box = l.shuffle_box_id;
             // Tray labels repeat across racks. An unknown rack only permits
             // comparisons between the ports of the very same device.
-            const trayKey = tray && (l.rack ? tuple('rack', l.rack, tray) : tuple('device', key(l.row), tray));
+            const trayKey = tray && (l.rack ? tuple('rack', rackKey(l.rack), tray) : tuple('device', key(l.row), tray));
             const keys = [
                 ['Shuffle box',box], ['Cassette',box && l.cassette_id ? tuple(box,l.cassette_id) : ''],
                 ['Compute tray',trayKey], ['Bundle',l.bundle_id], ['Device',l.row], ['Peer',l.col],
@@ -231,7 +242,7 @@
             ? 'All visible links in this group match LLDP.'
             : 'No confirmed miswire here. Resolve missing or ambiguous observations first.';
         const intro = wrong.length+' of '+group.links.length+' visible links have a different device or port. ';
-        if ((group.kind==='Shuffle box' || group.kind==='Cassette') && count(l=>l.rack && l.compute_tray_id && tuple(l.rack,l.compute_tray_id))>1)
+        if ((group.kind==='Shuffle box' || group.kind==='Cassette') && count(l=>l.rack && l.compute_tray_id && tuple(rackKey(l.rack),l.compute_tray_id))>1)
             return intro+'Several trays share this path. Check patch positions and labels before suspecting the hardware.';
         if ((group.kind==='Compute tray' || group.kind==='Device') && count(l=>l.shuffle_box_id)>1)
             return intro+'The mismatches span several boxes. Check the NIC order and labels on this tray.';
@@ -302,7 +313,7 @@
         const issues = l => layer === 'wiring' ? l.state !== 'ok' : ['critical','warning'].includes(l.qState);
         const matches = (l,field,value) => !value || (field === 'state' ?
             value === 'issues' ? issues(l) : grade(l) === value :
-            field === 'rack' ? l.rack === value || l.peerRack === value : l[field] === value);
+            field === 'rack' ? rackKey(l.rack) === rackKey(value) || rackKey(l.peerRack) === rackKey(value) : l[field] === value);
         const reset = () => { for (const k in filters) filters[k]=''; page.clear(); };
         const change = (field,value) => {
             if (field === 'fabric') reset();
@@ -370,7 +381,10 @@
             timer = setTimeout(refresh,35);
         }
         function selectFilter(bar,field,label,values) {
-            const options = distinct(values).sort(compare);
+            const options = (field === 'rack' ? rackNames(values) : distinct(values)).sort(compare);
+            if (field === 'rack' && filters.rack) {
+                filters.rack = options.find(name => rackKey(name) === rackKey(filters.rack)) || filters.rack;
+            }
             if (!options.length && !filters[field]) return;
             const s = el(bar,'select','cm-select');
             s.setAttribute('aria-label',label);

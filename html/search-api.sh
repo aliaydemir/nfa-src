@@ -2741,8 +2741,12 @@ try:
 
     # ─── Resolve source and dest ───
 
+    resolved_endpoints = None
+
     def emit_trace_error(message, **details):
         response = {"error": message, **details}
+        if resolved_endpoints:
+            response['resolved_endpoints'] = resolved_endpoints
         if warnings:
             response['warnings'] = warnings
         response['data_quality'] = data_quality
@@ -2846,6 +2850,10 @@ try:
                 f"Destination IP {dest_ip} could not be resolved in VRF {dst_vrf}."
             )
         dest_leaf, dst_vrf = resolved_leaf, resolved_vrf or dst_vrf
+        # A later routing failure does not invalidate the endpoint lookup.
+        # Record it before route leaking can change the working VRF.
+        resolved_endpoints = dict(source_ip=source_ip, destination=dest_ip,
+                                  source_vrf=src_vrf, destination_vrf=dst_vrf)
     else:
         # An external address has no destination-side fabric VRF. Treat it as
         # an exit from the source VRF and never pass None as a topology node.

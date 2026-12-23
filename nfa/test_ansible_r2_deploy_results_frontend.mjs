@@ -630,3 +630,43 @@ test('JSON gateway failures are retried without forgetting an active deployment'
         assert.deepEqual(page.stored(key), job);
     }
 });
+
+test('a newer cron result can retire its own mark without dropping an independent browser mark', async () => {
+    const hosts = ['leaf1','leaf2'];
+    const p = loadPage({serverCache:{timestamp:NOW-HOUR,pendingDevices:['leaf2'],checkedDevices:hosts}});
+    p.context.setDevices(hosts);
+    await p.context.applyScanCache();
+    assert.deepEqual(p.marks().scan, ['leaf2']);
+    p.context.runAnsibleJob = async () => ({success:true, output:diffLog({inSync:1,unreachable:['leaf2'],ran:hosts})});
+    await p.context.scanFabric();
+    assert.deepEqual(p.marks().scan, ['leaf2']);
+    assert.deepEqual(p.stored(SCAN_CACHE).browserMarks, []);
+    p.server.cache = {timestamp:NOW+1,pendingDevices:[],checkedDevices:['leaf1']};
+    await p.context.applyScanCache();
+    assert.deepEqual(p.marks().scan, []);
+    const log = diffLog({inSync:2,ran:hosts}).split(recap('leaf2'))[0]+'leaf2 : ok=2 changed=0 unrea';
+    assert.deepEqual((await runScan(log,hosts,['leaf2'])).marks().scan, ['leaf2']);
+    const single=diffLog({inSync:1,ran:['leaf2']}).split(recap('leaf2'))[0]+'leaf2 : ok=';
+    assert.deepEqual((await runScan(single,['leaf2'],['leaf2'])).marks().scan, ['leaf2']);
+});
+
+test('late status replies and resumed jobs without start timestamps cannot supersede newer state', async () => {
+    const key='fabricDeploy_activeJob', hosts=['leaf1'];
+    const p=loadPage({serverCache:{timestamp:NOW-HOUR,pendingDevices:hosts,checkedDevices:hosts}});
+    p.context.setDevices(hosts);
+    await p.context.applyScanCache();
+    p.context.localStorage.setItem(key,JSON.stringify({job_id:'A',hosts}));
+    p.context.fetch=async()=>{
+        p.context.localStorage.setItem(key,JSON.stringify({job_id:'B',hosts}));
+        return {status:200,json:async()=>({success:true,done:true,exit_code:0,output:deployLog({deployed:1},[recap('leaf1')])})};
+    };
+    p.context.resumeDeployJob();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(p.stored(key).job_id,'B');
+    assert.deepEqual(p.marks().scan, hosts);
+    assert.equal(p.stored(DEPLOY_CLEARED),undefined);
+    const log=deployLog({deployed:1},[recap('leaf1')]).replace(/^.*TOTAL:.*$/m,'');
+    p.context.finalizeDeploy({success:true,done:true,exit_code:0},hosts,log,NOW);
+    assert.ok(p.output().some(line=>line.includes('missing TOTAL')));
+    assert.deepEqual(p.marks().scan, hosts);
+});

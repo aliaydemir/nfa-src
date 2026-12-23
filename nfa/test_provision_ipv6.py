@@ -249,6 +249,42 @@ class ManagementInventoryTests(ApiFixture):
         self.assertFalse(result['dhcp_changed'])
         self.assertEqual(self.hosts.read_text(), original)
 
+    def test_inventory_role_edit_repairs_missing_stale_and_grouped_dhcp(self):
+        self.conf.write_text(self.render(self.primary()))
+        row = binding('192.168.100.11', 'leaf-1', dhcp=True, mac='02:00:00:00:00:11')
+        current = self.api['generate_dhcp_hosts']([row])[0]
+        for live in (None, '', current.replace('.11;', '.12;'),
+                     'group {\n option www-server 192.168.100.99;\n' + current + '}\n',
+                     '# custom comment\n' + current):
+            with self.subTest(live=live):
+                self.write_inventory([row])
+                self.hosts.unlink(missing_ok=True)
+                if live is not None:
+                    self.hosts.write_text(live)
+                    if live.startswith('group'):
+                        self.inventory.unlink()
+                result = self.save_bindings([dict(row, role='spine')], restart_dhcp=False)
+                self.assertTrue(result['success'], result)
+                preserve = bool(live and live.startswith('# custom'))
+                self.assertEqual(result['dhcp_changed'], not preserve)
+                self.assertEqual(self.hosts.read_text(), live if preserve else current)
+
+    def test_flat_dhcp_hosts_clear_legacy_provisioning_but_keep_local_options(self):
+        self.conf.write_text(self.render(self.primary()))
+        row = binding('192.168.100.11', 'leaf-1', dhcp=True, mac='02:00:00:00:00:11')
+        self.write_inventory([row])
+        current = self.api['generate_dhcp_hosts']([row])[0]
+        local = '# option www-server 192.0.2.88;\noption domain-name "example.org";'
+        overrides = ('option www-server 192.0.2.99;option default-url "http://192.0.2.99/";'
+                     ' option cumulus-provision-url "http://192.0.2.99/ztp";')
+        self.hosts.write_text(current.replace('}', '\n' + local + overrides + '}'))
+        result = self.save_bindings([dict(row, role='spine')], restart_dhcp=False)
+        self.assertTrue(result['success'], result)
+        self.assertTrue(result['dhcp_changed'])
+        self.assertIn(local, self.hosts.read_text())
+        self.assertNotIn('192.0.2.99', self.hosts.read_text())
+        self.assertFalse(self.save_bindings([row], restart_dhcp=False)['dhcp_changed'])
+
     def test_ipv4_reservation_change_still_validates_and_restarts(self):
         self.conf.write_text('subnet 192.0.2.0 netmask 255.255.255.0 {\n'
                              ' option routers 192.0.2.1; range 192.0.2.200 192.0.2.220; }\n')

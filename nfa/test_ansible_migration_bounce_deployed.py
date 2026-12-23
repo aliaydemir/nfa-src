@@ -360,12 +360,15 @@ class DetachedJobLaunchTests(unittest.TestCase):
             def status():
                 return json.loads(subprocess.check_output(
                     ['bash', '-c', script + '\ndeploy_status deploy-100 0'],
-                    env={**os.environ, 'DEPLOY_STATE_DIR':root, 'DEPLOY_LOCK':''}, text=True))
+                    env={**os.environ, 'DEPLOY_STATE_DIR':root, 'DEPLOY_LOCK':root+'/project.lock'}, text=True))
             self.assertTrue(status()['running'])
             old = time.time() - 36000
             os.utime(log, (old, old))
             self.assertTrue(status()['done'])
             log.with_suffix('.pid').touch()
+            self.assertFalse(status()['success'])
+            log.with_suffix('.pid').write_text(str(os.getpid()))
+            self.assertTrue(status()['done'])
             self.assertFalse(status()['success'])
             log.with_suffix('.rc').write_text('0')
             self.assertTrue(status()['success'])

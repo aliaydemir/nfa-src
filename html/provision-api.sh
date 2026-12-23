@@ -1380,28 +1380,29 @@ def resolve_device_ssh_username(hostname='', ip='', explicit='', user_map=None):
 
 def _devices_yaml_targets():
     """(ip, hostname) for every device NFA monitors, from devices.yaml."""
-    targets = []
+    from parse_devices import get_all_devices, load_devices_yaml
     path = os.path.join(NFA_DIR, 'devices.yaml')
+    if not os.path.exists(path):
+        return []
     try:
-        import yaml
-        with open(path, 'r', encoding='utf-8') as handle:
-            raw = yaml.safe_load(handle) or {}
-        entries = raw.get('devices', raw)
-        if not isinstance(entries, dict):
-            return targets
-    except Exception:
-        return targets
-    for ip, info in entries.items():
-        if ip in ('defaults', 'endpoint_hosts'):
+        config = load_devices_yaml(path)
+    except (SystemExit, OSError, ValueError):
+        return []
+    entries = config.get('devices', config)
+    if not isinstance(entries, dict):
+        return []
+    # Supplementing the inventory is best-effort. Apply the collector's
+    # normalization per row so one invalid entry cannot hide valid devices.
+    targets = []
+    for ip, value in entries.items():
+        if ip in ('defaults', 'endpoint_hosts', 'inactive_ssh_users'):
             continue
-        if isinstance(info, dict):
-            hostname = str(info.get('hostname', '') or '').strip()
-        elif isinstance(info, str):
-            hostname = info.strip().split('@')[0].strip()
-        else:
-            hostname = str(info or '').strip()
-        if hostname:
-            targets.append((str(ip).strip(), hostname))
+        try:
+            rows = get_all_devices({'defaults': config.get('defaults', {}),
+                                    'devices': {ip: value}})
+        except SystemExit:
+            continue
+        targets.extend((ip, hostname) for ip, _, hostname, _ in rows)
     return targets
 
 
@@ -1549,9 +1550,10 @@ def canonicalize_inventory_target(device, bindings=None):
             hostname=binding['hostname'], ip=ip, explicit=explicit_user
         )
     else:
+        from parse_devices import SSH_USERNAME_RE
         resolved_user = (
             explicit_user
-            if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.-]{0,31}', explicit_user)
+            if SSH_USERNAME_RE.fullmatch(explicit_user)
             else 'cumulus'
         )
     canonical.update({
@@ -1979,6 +1981,19 @@ def _action_save_bindings_locked():
         except (OSError, ValueError) as exc:
             error_json(f'Could not verify the ZTP serial mapping. Nothing was saved. {exc}')
         check_serial_inventory(mappings, bindings)
+        # A case-insensitive match establishes device identity, but ZTP
+        # downloads a case-sensitive filename. Check the existing artifact
+        # before Inventory can make both spellings impossible to upload.
+        try:
+            config_index = generated_config_index()
+            names = {r['hostname'].rstrip('.').lower(): r['hostname']
+                     for r in bindings if not r.get('commented')}
+            mapped = {r['hostname'].rstrip('.').lower(): r['hostname'] for r in mappings}
+            for key in names.keys() & config_index.keys():
+                check_generated_config_name(min(config_index[key]), config_index, (mapped, names))
+        except (OSError, ValueError) as exc:
+            result_json({'success': False, 'error_code': 'config_conflict',
+                         'error': f'Inventory was not saved. {exc}'})
         filepath = get_dhcp_hosts_path()
         content, skipped = generate_dhcp_hosts(bindings)
         try:
@@ -1997,11 +2012,45 @@ def _action_save_bindings_locked():
         new_claims = claims(bindings) - claims(previous_bindings)
         try:
             with open(filepath, 'r') as current_hosts:
-                dhcp_changed = change_dhcp and current_hosts.read() != content
+                live_hosts = current_hosts.read()
         except FileNotFoundError:
-            dhcp_changed = change_dhcp
-        do_restart = do_restart and change_dhcp
+            live_hosts = ''
         written = len(bindings) - skipped
+        # An unchanged inventory does not prove that its projection survived
+        # on disk. Compare the live reservations as well. Leave comments and
+        # local options alone when they still describe the same bindings.
+        if (not change_dhcp and written and live_hosts != content
+                and os.path.exists(os.environ.get('DHCP_CONF_FILE', '/etc/dhcp/dhcpd.conf'))):
+            try:
+                reservations = parse_dhcp_hosts(filepath)
+                expected_names = {row['hostname'] for row in bindings}
+                if any(not row['commented'] and row['hostname'] not in expected_names
+                       for row in reservations):
+                    raise ValueError('Unmanaged DHCP reservations in the hosts file. '
+                                     'Reconcile them with Inventory first.')
+                actual, _ = generate_dhcp_hosts(reservations)
+                live_scan, _ = _mask_dhcp_comments(live_hosts)
+                grouped = re.search(r'(?:^|[;{}])\s*group\s*\{', live_scan, re.M | re.I)
+                change_dhcp = bool(grouped) or sorted(actual.splitlines()) != sorted(content.splitlines())
+                if not change_dhcp:
+                    # A legacy per-host URL overrides even a deliberately
+                    # non-provisioning pool. Drop only those statements if
+                    # all reservations already match, preserving local edits.
+                    overrides = re.compile(
+                        r'(?:\A|(?<=[;{}]))\s*(option\s+(?:www-server|default-url|'
+                        r'cumulus-provision-url|onie\.(?:installer_url|updater_url))\s+[^;{}]*;)',
+                        re.I)
+                    pieces, offset = [], 0
+                    for match in overrides.finditer(live_scan):
+                        pieces.append(live_hosts[offset:match.start(1)])
+                        offset = match.end(1)
+                    if pieces:
+                        content = ''.join(pieces) + live_hosts[offset:]
+                        change_dhcp = True
+            except (OSError, ValueError) as exc:
+                error_json(f'Could not verify live DHCP reservations. Nothing was saved. {exc}')
+        dhcp_changed = change_dhcp and live_hosts != content
+        do_restart = do_restart and change_dhcp
         # Static management addresses are monitored without a reservation.
         planned = sum(row['inv_status'] == 'planned' for row in bindings)
         active = len(bindings) - planned
@@ -6673,6 +6722,7 @@ def list_os_image_objects():
     return images
 
 def get_device_version(device):
+    from parse_devices import SSH_USERNAME_RE
     ip = device.get('ip', '')
     hostname = device.get('hostname', ip)
     username = device.get('username', 'cumulus')
@@ -6690,7 +6740,7 @@ def get_device_version(device):
         'upgrade_log': '',
         'error': '',
     }
-    if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.-]{0,31}', str(username or '')):
+    if not SSH_USERNAME_RE.fullmatch(str(username or '')):
         result['error'] = 'Invalid SSH username'
         return result
     try:
@@ -6940,6 +6990,7 @@ def upgrade_revision(inputs, device):
 
 
 def action_upgrade_precheck():
+    from parse_devices import SSH_USERNAME_RE
     from addressing import normalize_server_ref
     try:
         data = json.loads(POST_DATA)
@@ -6970,7 +7021,7 @@ def action_upgrade_precheck():
         if not isinstance(device, dict):
             error_json('Each upgrade device must be an object')
         username = str(device.get('username', 'cumulus')).strip()
-        if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.-]{0,31}', username):
+        if not SSH_USERNAME_RE.fullmatch(username):
             error_json('Invalid SSH username')
         try:
             if 'mac' in device or 'serial' in device:
@@ -7029,6 +7080,7 @@ def validate_upgrade_job_state(job, expected_id):
     runtime is activated; otherwise a direct status/worker call could bypass
     list_upgrade_jobs() and execute an unknown state-machine contract.
     """
+    from parse_devices import SSH_USERNAME_RE
     if not isinstance(job, dict) or job.get('id') != expected_id or \
             not isinstance(job.get('devices'), list) or not job['devices']:
         raise ValueError('job schema/id mismatch')
@@ -7144,8 +7196,7 @@ def validate_upgrade_job_state(job, expected_id):
         seen_ips.add(ip)
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,252}',
                             str(item.get('hostname', ''))) or \
-                not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.-]{0,31}',
-                                 str(item.get('username', ''))) or \
+                not SSH_USERNAME_RE.fullmatch(str(item.get('username', ''))) or \
                 item.get('target_version') != job['target_version']:
             raise ValueError('invalid upgrade device identity')
         raw_expected_mac = str(item.get('expected_mac', '') or '')
@@ -8609,6 +8660,7 @@ def prepare_upgrade_post_install_script(content, server_ip):
 
 
 def action_upgrade_start():
+    from parse_devices import SSH_USERNAME_RE
     from addressing import normalize_server_ref
     try:
         data = json.loads(POST_DATA)
@@ -8695,7 +8747,7 @@ def action_upgrade_start():
         if not isinstance(d, dict):
             error_json('Each upgrade device must be an object')
         username = str(d.get('username', 'cumulus')).strip()
-        if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.-]{0,31}', username):
+        if not SSH_USERNAME_RE.fullmatch(username):
             error_json('Invalid SSH username')
         try:
             require_selected_identity(d)
@@ -10393,6 +10445,7 @@ def action_deploy_generated_config():
 # ======================== ASYNC DEPLOY JOBS ========================
 
 DEPLOY_JOB_RETENTION = 20
+DEPLOY_RESULT_GRACE = 3600
 
 
 def deploy_jobs_dir():
@@ -10443,15 +10496,19 @@ def next_deploy_order():
         return value
 
 
-def claim_deploy_order(ip, kind, order):
-    """Called under the device lock, before the first remote operation."""
+def read_deploy_claim(ip, kind):
     key = hashlib.sha256(ip.encode()).hexdigest()
     path = os.path.join(ensure_deploy_jobs_dir(), f'.latest-{kind}-{key}')
     try:
         with open(path, encoding='ascii') as handle:
-            latest = int(handle.read())
+            return path, int(handle.read())
     except FileNotFoundError:
-        latest = 0
+        return path, 0
+
+
+def claim_deploy_order(ip, kind, order):
+    """Called under the device lock, before the first remote operation."""
+    path, latest = read_deploy_claim(ip, kind)
     if order < latest:
         raise ValueError('Deployment superseded by a newer request for this device')
     if kind == 'generated' and order == latest:
@@ -10481,6 +10538,7 @@ def public_deploy_job(job):
     """Strip internal snapshot payloads before returning a deploy job to the UI."""
     out = dict(job)
     out.pop('config_snapshots_b64', None)
+    out.pop('request_aliases', None)
     return out
 
 
@@ -10507,10 +10565,27 @@ def list_deploy_jobs(kind=None, unfinished_only=False):
     return jobs
 
 
+def resolve_deploy_request_id(request_id):
+    """An acknowledged duplicate must remain observable by its own ID."""
+    if not os.path.exists(deploy_job_path(request_id)):
+        for job in list_deploy_jobs():
+            if request_id in job.get('request_aliases', []):
+                return job['id']
+    return request_id
+
+
 def prune_deploy_jobs(max_keep=DEPLOY_JOB_RETENTION):
     directory = ensure_deploy_jobs_dir()
     completed = [j for j in list_deploy_jobs() if j.get('complete')]
+    # Keep the most recently *finished* jobs and allow a disconnected
+    # browser time to read any recent result, even during a burst of jobs.
+    def finished(job):
+        return int(job.get('completed_at') or job.get('created_at') or 0)
+    completed.sort(key=finished, reverse=True)
+    cutoff = time.time() - DEPLOY_RESULT_GRACE
     for old in completed[max_keep:]:
+        if max_keep and finished(old) >= cutoff:
+            continue
         job_id = old.get('id', '')
         if not re.fullmatch(r'[a-f0-9-]{36}', job_id):
             continue
@@ -10546,8 +10621,9 @@ def start_deploy_job(kind, devices, *, files=None, disable_ztp=False, config_sna
 
     def approval(targets):
         # The canonical targets include the pinned identity and content hash.
-        # A freshly assigned submission order is not part of that approval.
-        return [{k: v for k, v in dev.items() if k != 'deploy_order'} for dev in targets]
+        # A submission number and the order of selection are insignificant.
+        return [{k: v for k, v in dev.items() if k != 'deploy_order'}
+                for dev in sorted(targets, key=lambda d: d['ip'])]
 
     requested = approval(devices)
 
@@ -10560,17 +10636,40 @@ def start_deploy_job(kind, devices, *, files=None, disable_ztp=False, config_sna
     with deploy_coordinator_lock():
         if request_id:
             try:
-                saved = load_deploy_job(request_id)
+                saved = load_deploy_job(resolve_deploy_request_id(request_id))
             except FileNotFoundError:
                 pass
             else:
                 if not same_request(saved):
                     error_json('Deployment request ID already used for another approval')
                 return saved
-        # Older browsers and independent tabs can submit identical work
-        # under different IDs. Reconnect instead of spawning another worker.
-        for saved in list_deploy_jobs(kind=kind, unfinished_only=True):
-            if same_request(saved):
+        # Reconnect only if this is still the last approval for *every*
+        # target. A slow second switch can keep A open after the first has
+        # already received B. A new A then needs its own worker. The claims
+        # also cover synchronous writes and jobs pruned since A started.
+        jobs = list_deploy_jobs(kind=kind)
+        newest = {}
+        for job in jobs:
+            for dev in job.get('devices') or []:
+                if isinstance(dev, dict) and type(dev.get('deploy_order')) is int:
+                    ip = dev.get('ip')
+                    newest[ip] = max(newest.get(ip, 0), dev['deploy_order'])
+        claim_kind = 'base' if kind == 'base_config' else 'generated'
+        for saved in jobs:
+            if saved.get('complete') or not same_request(saved):
+                continue
+            if all(type(dev.get('deploy_order')) is int and dev['deploy_order'] > 0
+                   and dev['deploy_order'] == newest[dev['ip']]
+                   and dev['deploy_order'] >= read_deploy_claim(dev['ip'], claim_kind)[1]
+                   for dev in saved['devices']):
+                if request_id:
+                    # A worker may have appended results since list_deploy_jobs.
+                    # Reread under its lock and retain aliases for exactly as
+                    # long as the canonical job, including after completion.
+                    with deploy_job_lock(saved['id']):
+                        saved = load_deploy_job(saved['id'])
+                        saved.setdefault('request_aliases', []).append(request_id)
+                        save_deploy_job(saved)
                 return saved
         now = int(time.time())
         job = {
@@ -10797,7 +10896,8 @@ def recover_deploy_worker(job_id, *, allow_restart=True):
 def _action_deploy_status(expected_kind):
     try:
         data = json.loads(POST_DATA)
-        job_id = data.get('job_id', '')
+        request_id = data.get('job_id', '')
+        job_id = resolve_deploy_request_id(request_id)
         with deploy_job_lock(job_id):
             job = load_deploy_job(job_id)
     except FileNotFoundError as exc:
@@ -10816,7 +10916,12 @@ def _action_deploy_status(expected_kind):
                     job = load_deploy_job(job_id)
             except Exception as exc:
                 error_json(f'Could not recover deploy job: {exc}')
-    result_json({'success': True, 'job': public_deploy_job(job)})
+    response = {'success': True, 'job': public_deploy_job(job)}
+    # The browser may only know the ID it submitted if the start reply was
+    # lost. Confirm that one alias, without exposing other clients' IDs.
+    if request_id != job_id and request_id in job.get('request_aliases', []):
+        response['merged_request_id'] = request_id
+    result_json(response)
 
 
 def _action_deploy_active(expected_kind):

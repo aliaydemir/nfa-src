@@ -640,7 +640,10 @@
                     d = (d && typeof d === 'object') ? d : {};
                     portAliasMap = (d.interfaces && typeof d.interfaces === 'object') ? d.interfaces : {};
                     deviceAliasMap = (d.devices && typeof d.devices === 'object') ? d.devices : {};
-                    rebuildAliasLc();
+                    if (rebuildAliasLc()) {
+                        notice.textContent = 'Conflicting aliases were ignored. Review duplicate names in Setup.';
+                        notice.style.display = 'block';
+                    }
                 })
                 .catch(() => {
                     if (seq !== aliasDisplayLoadSeq) return;
@@ -678,11 +681,17 @@
         } catch (e) { /* storage events are the compatibility fallback */ }
 
         function refreshDisplayAliases() {
-            return loadDisplayAliases().then(() => {
-                updateP2pToggleUI();
-                updateDeviceOptionAliases();
-                filterTable();
-            });
+            return loadDisplayAliases().then(refreshAliasView);
+        }
+
+        function refreshAliasView() {
+            // Both indexes contain alias keys from the time of their build.
+            // Rejoin the original records before exposing the new labels.
+            if (p2pDesignStatus === 'ready') buildP2pIndex(p2pDesign);
+            if (xcvrInvStatus === 'ready') buildXcvrIndex(xcvrModules);
+            updateP2pToggleUI();
+            updateDeviceOptionAliases();
+            filterTable();
         }
 
         // ----- Display alias editor modal (admin) — devices + ports -----
@@ -710,9 +719,11 @@
                 if (seq !== aliasEditorLoadSeq || op !== aliasEditorOpSeq) return;
                 if (!data.success || typeof data.revision !== 'string') throw new Error(data.error || 'Could not load current aliases');
                 const aliases = data.aliases || {};
+                ++aliasDisplayLoadSeq;
                 deviceAliasMap = aliases.devices || {};
                 portAliasMap = aliases.interfaces || {};
                 rebuildAliasLc();
+                refreshAliasView();
                 if (aliasEditorEditVersion !== startedVersion) {
                     aliasEditorRevision = data.revision;
                     status.style.color = '#ffb74d';
@@ -848,14 +859,14 @@
                 }
                 if (d.success) {
                     const normalized = d.aliases || { interfaces: interfaces, devices: devices };
+                    ++aliasDisplayLoadSeq;
                     portAliasMap = normalized.interfaces || {};
                     deviceAliasMap = normalized.devices || {};
                     aliasEditorRevision = d.revision || aliasEditorRevision;
                     rebuildAliasLc();
-                    updateDeviceOptionAliases();
+                    document.getElementById('alias-notice').style.display = 'none';
+                    refreshAliasView();
                     status.style.color = '#76b900';
-                    updateP2pToggleUI();
-                    filterTable();
                     if (aliasEditorEditVersion === startedVersion) {
                         status.textContent = 'Saved';
                         setTimeout(() => { if (op === aliasEditorOpSeq) closePortAliasModal(); }, 600);
@@ -1057,6 +1068,7 @@
                 const full = host(name);
                 return live.has(full) && live.has(full.split('.')[0]) ? full : key(full);
             };
+            reservePortNames(xcvrIndex, allConnections, modules);
             modules.forEach(mod => {
                 if (mod && typeof mod === 'object') {
                     indexByDevicePort(xcvrIndex, mod.device, mod.port, mod);
@@ -1178,9 +1190,9 @@
             // and for a fitted name that is only a guess (peer_port_guess): a
             // correctly cabled port must not turn red on an unproven width.
             const peerPortOk = d.peer_port_os
-                ? portsMatch(d.peer_port_os, conn.actualPort)
-                    || (d.peer_port_guess && portsMatch(d.peer_port, conn.actualPort))
-                : portsMatch(d.peer_port, conn.actualPort);
+                ? portsMatch(d.peer_port_os, conn.actualPort, conn.actualDevice)
+                    || (d.peer_port_guess && portsMatch(d.peer_port, conn.actualPort, conn.actualDevice))
+                : portsMatch(d.peer_port, conn.actualPort, conn.actualDevice);
             if (devicesMatch(d.peer_device, conn.actualDevice) && peerPortOk) {
                 return { code: 'match', label: 'Match', badge: 'badge-green',
                     reason: 'Live neighbor matches the active design.', design: d };

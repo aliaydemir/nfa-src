@@ -1479,6 +1479,7 @@ def build_port_index(conns, live_ports=None):
     resolved, fits = _fit_breakout_ports(conns, live_ports)
     guessed = _guessed_ports(fits)
     entries = []
+    reservations = []
     for record in _records_of(conns):
         if not isinstance(record, dict):
             continue
@@ -1488,7 +1489,8 @@ def build_port_index(conns, live_ports=None):
             if not _ordered_device_keys(name) or not _port_aliases(port):
                 continue
             key = _resolved_key(resolved, name, port)
-            entries.append((
+            bucket = reservations if record.get("unresolved") else entries
+            bucket.append((
                 name,
                 port,
                 resolved[key] if key else "",
@@ -1499,8 +1501,12 @@ def build_port_index(conns, live_ports=None):
     index = _DevicePortMap(resolved.device_key)
 
     # A duplicate assignment makes both ends unreliable for the CSV join.
-    # Only compare written endpoints here, never a guessed breakout fit.
+    # A firmly fitted lane is the same endpoint as the written OS port.
+    # A guessed width cannot establish ownership of a particular lane.
     def endpoint(name, port):
+        key = _resolved_key(resolved, name, port)
+        if key and key not in guessed:
+            port = resolved[key]
         return index.device_key(name), _port_key(port)
 
     assigned, conflicts = {}, set()
@@ -1536,6 +1542,11 @@ def build_port_index(conns, live_ports=None):
         elif resolved_port:
             exact = _port_text(port)
             index.setdefault((index.device_key(name), exact), entry)
+    # Unresolved rows can describe a spare port but cannot claim an
+    # assigned one, even when a conflict suppressed its CSV metadata.
+    for name, port, fitted, _guess, entry in reservations:
+        if endpoint(name, port) not in assigned:
+            add(name, fitted or port, entry)
     return index
 
 

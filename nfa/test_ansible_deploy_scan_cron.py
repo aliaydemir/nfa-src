@@ -280,6 +280,16 @@ class FabricScanCronUncheckedTests(unittest.TestCase):
         self.assertEqual(self.pending(), ["leaf2"])
         self.assertEqual(json.loads(self.cache.read_text())["checkedDevices"], [])
 
+    def test_double_recap_or_truncated_host_cannot_clear_previous_cache(self):
+        clean = diff_output(in_sync=4)
+        for output in (clean + diff_output(changed=["leaf2"], in_sync=3),
+                       clean + diff_output(changed=["leaf2"], in_sync=3).split(RECAP)[0],
+                       clean + "leaf2 : ok=",
+                       clean + "leaf2 : ok=2 changed=0 unrea"):
+            self.previous_cache(["leaf2"])
+            self.assertNotEqual(self.run_cron(output).returncode, 0)
+            self.assertEqual(self.pending(), ["leaf2"])
+
     def test_fully_checked_scan_clears_every_earlier_mark_silently(self):
         self.previous_cache(["leaf2", "tor1"])
         result = self.run_cron(diff_output(in_sync=4))

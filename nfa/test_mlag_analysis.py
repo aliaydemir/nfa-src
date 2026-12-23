@@ -175,12 +175,33 @@ class PairTest(unittest.TestCase):
         self.assertEqual((level, why), ("warning", ["bond1: single connected"]))
         self.assertEqual(mlag_analysis.summary_counts(pair(first=device(clag(interfaces=single))))["single"], 1)
 
+    def test_uncertain_clag_status_cannot_be_healthy(self):
+        for entries in ([], None, {"bond1": {"clagId": 1}},
+                        {"bond1": {"clagId": 1, "status": "unknown"}}):
+            payload = json.loads("\n".join(clag()))
+            payload["clagIntfs"] = entries
+            first = device([json.dumps(payload)])
+            self.assertIn("clagIntfs", evpn_mh.mlag_coverage_failure({"mlag": first}))
+            row, = pair(first=first)
+            self.assertEqual((row["severity"], row["dual"]), ("warning", 0))
+
     def test_conflict_and_proto_down_are_critical(self):
         for field, text in (("conflicts", "conflict: native VLAN mismatch"), ("protoDownReason", "proto-down: vlan mismatch")):
             with self.subTest(field):
                 broken = {"bond1": {"clagId": 1, "operstate": "up", "peerIf": "bond1", "status": "dual",
                                     field: text.split(": ", 1)[1]}}
                 self.assertEqual(self.grade(first=device(clag(interfaces=broken))), ("critical", ["bond1: " + text]))
+
+    def test_static_and_lacp_on_one_mlag_are_not_compatible(self):
+        static = [line.replace("IEEE 802.3ad Dynamic link aggregation", "load balancing (xor)")
+                  for line in bonding_file() if not line.startswith("LACP rate:")]
+        first = device(peerlink=(2, bonding_file()), bond1=(2, static))
+        level, reasons = self.grade(first=first)
+        self.assertEqual(level, "warning")
+        self.assertIn("bond mode mismatch", str(reasons))
+        second = device(clag("secondary", our="48:b0:2d:00:02:5c", peer="48:b0:2d:00:00:04"),
+                        peerlink=(2, bonding_file()), bond1=(2, static))
+        self.assertEqual(self.grade(first=first, second=second), ("healthy", []))
 
     def test_lacp_rate_that_differs_between_the_switches_is_a_warning(self):
         fast = device(peerlink=(2, bonding_file(rate="fast", actor=63, partner=61)),
@@ -203,6 +224,16 @@ class PairTest(unittest.TestCase):
             self.assertEqual(row["severity"], "warning")
             self.assertEqual(row["interfaces"][0]["severity"], "warning")
             self.assertIn(condition + " (clagd reports up)", row["reasons"][0])
+
+    def test_missing_bond_records_are_coverage_gaps_not_peerlink_outages(self):
+        for body in ([], bonds(peerlink=(2, []), bond1=(2, bonding_file())),
+                     bonds(peerlink=(2, bonding_file())), bonds(bond1=(2, bonding_file()))):
+            first = mlag_analysis.parse_device(clag(), body, require_response=True)
+            reason = evpn_mh.mlag_coverage_failure({"mlag": first})
+            self.assertIn("bond data unavailable", reason)
+            level, reasons = self.grade(first=first)
+            self.assertEqual(level, "warning")
+            self.assertNotIn("is down", str(reasons))
 
     def test_unilateral_id_cannot_steal_another_switches_peer(self):
         sides = {"a": device(clag(our="aa", peer="bb")),
@@ -228,6 +259,7 @@ class PairTest(unittest.TestCase):
 
     def test_peer_outside_the_collection(self):
         rows = mlag_analysis.correlate({"border-01": device()})
+        self.assertEqual(rows[0]["dual"], 0)
         self.assertEqual((rows[0]["severity"], rows[0]["reasons"], len(rows[0]["sides"])),
                          ("warning", ["the peer switch is not in the collection"], 1))
 

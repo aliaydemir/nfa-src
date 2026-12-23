@@ -181,7 +181,7 @@ test('switches the deploy skipped are shown as errors and the job ends as failed
         showLoading() {}, sleep: async () => {}, encodeURIComponent,
     });
     vm.runInContext(fragment('    function stripAnsi(', '    async function ansibleApiCall('), context);
-    vm.runInContext(fragment('    async function pollDeployStatus(', '    function resumeDeployJob('), context);
+    vm.runInContext(fragment('    function showDeployCompletion(', '    function resumeDeployJob('), context);
     await context.pollDeployStatus('job-1');
     const cls = Object.fromEntries(lines.map(([text, c]) => [text.split(/[:(;]/)[0].trim(), c]));
     assert.equal(cls['ok'], 'ok');

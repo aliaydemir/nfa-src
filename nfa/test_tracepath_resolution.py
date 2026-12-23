@@ -1086,6 +1086,18 @@ class TracepathResolutionTests(unittest.TestCase):
                     self.assertFalse(result["egress_resolved"])
                     self.assertNotIn("path", result)
 
+    def test_blackhole_preserves_local_endpoint_vrfs_for_return_trace(self):
+        with Fabric() as f:
+            src, dst = "10.1.1.10", "10.1.2.10"
+            leaf = f.read("leaf-01")
+            leaf["routes"]["red"].append(dict(prefix=dst + "/32", type="blackhole"))
+            f.write("leaf-01", leaf)
+            result = f.trace(src, dst, "red", "blue")
+            self.assertIn("No usable route", result["error"])
+            self.assertIn("destination_vrf_corrected", warning_codes(result))
+            self.assertEqual(result["resolved_endpoints"], dict(source_ip=src, destination=dst,
+                                                               source_vrf="red", destination_vrf="red"))
+
     def test_auto_correct_destination_vrf_only_for_one_alternative(self):
         with Fabric() as f:
             target = "10.1.2.10"
@@ -1108,6 +1120,7 @@ class TracepathResolutionTests(unittest.TestCase):
                     self.assertEqual(result["dest_device"], "leaf-02")
                 else:
                     self.assertEqual(result["candidate_vrfs"], ["blue", "green"])
+                    self.assertNotIn("resolved_endpoints", result)
                     self.assertNotIn("path", result)
             explicit = f.trace("10.1.1.10", target, "red", "green")
             self.assertEqual(explicit["dest_device"], "leaf-03")

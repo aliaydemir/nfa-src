@@ -85,10 +85,11 @@ class PfcEcnHistoryShardTests(unittest.TestCase):
 
     def test_second_run_appends_to_existing_shard(self):
         result_dir = self._result_tree(["leaf1"])
+        raw_file = result_dir / "pfc-ecn-data" / "leaf1_pfc_ecn.txt"
+        later = time.time()
+        os.utime(raw_file, (later - 5, later - 5))
         self.assertTrue(self._run(result_dir, {"leaf1": "OK"}))
         # A fresh collection carries a newer raw-file mtime.
-        raw_file = result_dir / "pfc-ecn-data" / "leaf1_pfc_ecn.txt"
-        later = time.time() + 5
         os.utime(raw_file, (later, later))
         self.assertTrue(self._run(result_dir, {"leaf1": "OK"}))
         shard = result_dir / "pfc-ecn-history" / "leaf1.json"
@@ -237,6 +238,22 @@ class PfcEcnHistoryShardTests(unittest.TestCase):
                 result / "pfc-ecn-history", now - 900, now, 1200)
             self.assertEqual([event["severity"] for event in events], ["warning"])
             self.assertEqual(len(ai_correlate._collect_pfc_ecn(str(result), now=now)), 1)
+
+    def test_future_capture_and_legacy_future_baseline_cannot_block_loss(self):
+        result = self._result_tree(["leaf1"])
+        start = time.time() - 660
+        self._write_sample(result, start, 1000)
+        gap = self._write_sample(result, start + 86400, 1000)
+        self.assertEqual(gap["sample_status"], "collection_error")
+        self.assertEqual(self._write_sample(result, start + 180, 1200)["loss_delta"], 200)
+        path = result / "pfc_ecn_baseline.json"
+        state = json.loads(path.read_text())
+        port = state["ports"]["leaf1:swp1"]
+        state["source_mtimes"]["leaf1"] = start + 86400
+        state["ports"]["leaf1:swp1"] = analyzer._advance_baseline(
+            port, "leaf1", "swp1", {"tx_uc_buffer_discards": 9999}, start + 86400)
+        analyzer._atomic_json(path, state)
+        self.assertEqual(self._write_sample(result, start + 360, 1400)["loss_delta"], 200)
 
     def test_corrected_capture_replaces_quiet_point_and_older_file_is_ignored(self):
         result = self._result_tree(["leaf1"])

@@ -388,6 +388,18 @@ def test_reopen_log_clears_only_old_empty_unclaimed_reservation(tmp_path, source
     assert not marker.exists()
     assert source_probe() == []
 
+    for record in ("", "a"*32+" 99999999 900"):
+        marker.mkdir()
+        (marker / 'job_id').touch()
+        pid.write_text("b"*32+" "+str(os.getpid())+" 1")
+        os.utime(marker, (1000, 1000))
+        reopen()
+        assert marker.is_dir() and pid.exists()
+        pid.write_text(record)
+        reopen()
+        assert not marker.exists() and not pid.exists()
+        assert source_probe() == []
+
     for metadata in ({"job_id":""}, {"created":"100"}, {"job_id":"", "created":"100"}):
         marker.mkdir()
         for key, value in metadata.items():

@@ -1136,7 +1136,21 @@
         // source VRF. Use that endpoint on return, not a fresh ambiguous lookup.
         function comparisonVrfs(data, src, dst, srcVrf, dstVrf) {
             const path = data?.path;
-            if (data?.error || data?.source_ip !== src || data.destination !== dst ||
+            const corrected = resolved => resolved && Array.isArray(data?.warnings) && data.warnings.some(w =>
+                w?.code === 'destination_vrf_corrected' &&
+                w.requested_vrf === dstVrf && w.detected_vrf === resolved);
+            if (data?.error) {
+                const ends = data.resolved_endpoints;
+                if (ends?.source_ip === src && ends.destination === dst &&
+                        typeof ends.source_vrf === 'string' && ends.source_vrf &&
+                        typeof ends.destination_vrf === 'string' && ends.destination_vrf &&
+                        (!srcVrf || srcVrf === ends.source_vrf) && !data.candidate_vrfs &&
+                        (!dstVrf || dstVrf === ends.destination_vrf || corrected(ends.destination_vrf))) {
+                    return [ends.source_vrf, ends.destination_vrf];
+                }
+                return [srcVrf, dstVrf];
+            }
+            if (data?.source_ip !== src || data.destination !== dst ||
                 !Array.isArray(path) || path[0]?.role !== 'endpoint_src' || path[0].device !== src ||
                 path.at(-1)?.role !== 'endpoint_dst' || path.at(-1).device !== dst) {
                 return [srcVrf,dstVrf];
@@ -1146,10 +1160,7 @@
                 srcVrf = toText(first.vrf);
             if (['destination','source+destination'].includes(last?.role)) {
                 const resolved = toText(data.route_leak?.from_vrf || last.vrf);
-                const corrected = resolved && Array.isArray(data.warnings) && data.warnings.some(w =>
-                    w?.code === 'destination_vrf_corrected' &&
-                    w.requested_vrf === dstVrf && w.detected_vrf === resolved);
-                if (!dstVrf || corrected) dstVrf = resolved;
+                if (!dstVrf || corrected(resolved)) dstVrf = resolved;
             }
             return [srcVrf,dstVrf];
         }

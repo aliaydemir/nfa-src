@@ -358,6 +358,7 @@ def summarize(kind, data):
     if kind == 'locations':
         return {'total_locations': len(data.get('locations', []))}
     if kind == 'p2p':
+        data = public_design(kind, {'data': data})
         try:
             resolved = len(ai_p2p.expected_links(data))
         except Exception:
@@ -497,12 +498,14 @@ def warn_on_fabric_owned_addresses(design):
     collisions = []
     for host in design.get('hosts') or []:
         hostname = (host or {}).get('hostname') or '(unnamed)'
-        if switch_names and (ai_generate.ai_p2p._device_keys(hostname) & switch_names):
+        # The set already contains unambiguous short labels. Never shorten
+        # a second, different FQDN into one of those labels.
+        if switch_names and ai_generate.ai_p2p._device_name(hostname) in switch_names:
             continue
         for assignment in (host or {}).get('assignments') or []:
             addr = (assignment or {}).get('ip')
             try:
-                address_key = str(ipaddress.ip_address(str(addr).strip()))
+                address_key = str(ipaddress.ip_interface(str(addr).strip()).ip)
             except ValueError:
                 continue
             role = owned.get(address_key)
@@ -635,9 +638,33 @@ def content_token(text):
     return hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]
 
 
-def optional_active(kind):
-    wrapper, version = load_version(kind, '')
-    return (wrapper or {}).get('data') or {}, version
+def optional_active(kind, warnings=None):
+    # Only the absence of an active pointer means no mapping was configured.
+    # A missing active version could conceal a conflicting physical location.
+    def unavailable(message):
+        if warnings is None:
+            fail(message)
+        warnings.append(message)
+        return {}, ''
+
+    try:
+        with open(active_pointer_path(kind), encoding='utf-8') as fh:
+            pointer = json.load(fh)
+    except FileNotFoundError:
+        return {}, ''
+    except (OSError, ValueError):
+        return unavailable('Cannot read the active %s pointer' % kind)
+    version = pointer.get('active') if isinstance(pointer, dict) else None
+    if not isinstance(version, str) or not _VERSION_RE.fullmatch(version):
+        return unavailable('Invalid active %s pointer' % kind)
+    wrapper, version = load_version(kind, version)
+    if not isinstance(wrapper, dict) or not isinstance(wrapper.get('data'), dict):
+        return unavailable('Active %s version is unavailable. Select a readable version in Inventory.' % kind)
+    data = public_design(kind, wrapper)
+    rows = data.get('locations' if kind == 'locations' else 'connections')
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        return unavailable('Invalid active %s data' % kind)
+    return data, version
 
 
 def location_preview(wrapper, version):
@@ -847,6 +874,7 @@ def activate_version(kind, version, payload):
     if not wrapper:
         fail('version not found')
     activation_conflicts = []
+    activation_warnings = []
     if kind == 'ipam':
         require_ipam_structure(wrapper.get('data'))
     elif kind == 'locations':
@@ -856,9 +884,11 @@ def activate_version(kind, version, payload):
         if not preview['can_activate']:
             fail('Resolve Rack / Unit conflicts before applying the mapping', conflicts=preview['conflicts'])
     elif kind == 'p2p':
-        locations, _ = optional_active('locations')
+        # Keep P2P recoverable even when both active pointers are broken.
+        # The location endpoint stays unavailable until the mapping is fixed.
+        locations, _ = optional_active('locations', activation_warnings)
         if locations:
-            result = device_locations.resolve_locations(wrapper.get('data') or {}, locations)
+            result = device_locations.resolve_locations(public_design(kind, wrapper), locations)
             # Cabling activation keeps its existing behavior. Conflicted
             # rack metadata is reported and omitted by the location join.
             activation_conflicts = result['conflicts']
@@ -884,7 +914,7 @@ def activate_version(kind, version, payload):
         fail('%s activation cancelled. %s Repair publication permissions and retry.' % (kind.upper(), exc))
     ok(kind=kind, version=version, published=published,
        publish_error=perr, summary=wrapper.get('summary', {}), conflicts=activation_conflicts,
-       warnings=([c['message'] for c in activation_conflicts]))
+       warnings=activation_warnings + [c['message'] for c in activation_conflicts])
 
 
 def action_delete():
@@ -926,7 +956,7 @@ def action_validate():
     wrapper, version = load_version(kind, QS_VERSION)
     if not wrapper:
         fail('no %s design (upload and activate one first)' % kind)
-    data = wrapper.get('data') or {}
+    data = public_design(kind, wrapper) if kind == 'p2p' else wrapper.get('data') or {}
     if kind == 'locations':
         preview = location_preview(wrapper, version)
         ok(kind=kind, version=version, report={
@@ -948,6 +978,7 @@ def action_validate():
 
 
 def validate_ipam(data):
+    require_ipam_structure(data)
     issues = []
     seen = {}
     ip_owner = {}
@@ -1004,7 +1035,7 @@ def _load_active(kind):
     wrapper, version = load_version(kind, '')
     if not wrapper:
         fail('no active %s design (activate one first)' % kind)
-    return wrapper.get('data') or {}, version
+    return (public_design(kind, wrapper) if kind == 'p2p' else wrapper.get('data') or {}), version
 
 
 def _apply_request():
@@ -1171,6 +1202,8 @@ def action_generate_topology():
             switch_names=switch_names or None, live_ports=live_ports)
     except ValueError as exc:
         fail(str(exc))
+    if ' -- ' not in content:
+        fail('No links resolved for this topology scope. Check the P2P design and scope before applying.')
     _, revision = read_generation_base(TOPOLOGY_FILE)
     stats = {'edges': content.count(' -- '), 'source_version': version,
              'scope': scope, 'include_mgmt': include_mgmt,
@@ -1213,6 +1246,7 @@ def action_generate_devices():
     if wanted not in ('ansible', 'ipam'):
         fail('roles must be one of: ansible, ipam')
     data, version = _load_active('ipam')
+    require_ipam_structure(data)
     existing, revision = read_generation_base(DEVICES_FILE)
     groups, inventory, not_ini = _ansible_inventory_roles() if wanted == 'ansible' else ({}, '', '')
     try:
@@ -1232,7 +1266,7 @@ def action_generate_devices():
 def action_generate_topology_config():
     data, version = _load_active('ipam')
     p2p_wrapper, _ = load_version('p2p', '')
-    p2p_data = p2p_wrapper.get('data') if p2p_wrapper else None
+    p2p_data = public_design('p2p', p2p_wrapper) if p2p_wrapper else None
     # The patterns are for the names generate-topology writes: the live ones.
     content = ai_generate.ipam_to_topology_config_yaml(
         data, p2p=p2p_data, device_aliases=_design_inputs(p2p_data, include_ports=False)[0])

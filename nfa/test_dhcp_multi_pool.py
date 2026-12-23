@@ -219,7 +219,8 @@ API_NAMES = (
     '_binding_address', '_describe_bindings', 'dhcp_server_addresses', 'validate_bindings_against_pools',
     'validate_removed_pools', 'validate_pool_protected_addresses',
     'render_dhcp_conf', 'dhcp_config_revision', 'default_discovery_range', '_action_save_dhcp_config_locked',
-    'read_serial_mapping', 'check_serial_inventory', '_action_save_bindings_locked',
+    'read_serial_mapping', 'check_serial_inventory', 'valid_generated_config_name',
+    'generated_config_index', 'check_generated_config_name', '_action_save_bindings_locked',
 )
 
 
@@ -338,6 +339,7 @@ class ApiFixture(unittest.TestCase):
             "ISC_DHCP_DEFAULT_FILE": str(self.isc_default),
             "INVENTORY_FILE": str(self.inventory),
             "SERIAL_MAPPING_FILE": str(self.web_root / "serial-mapping.txt"),
+            "GENERATED_CONFIGS_DIR": str(self.web_root / "generated_config_folder"),
             "INVENTORY_LOCK_FILE": str(self.web_root / ".inventory.lock"),
             "NFA_DIR": str(self.nfa_dir),
             "POST_DATA": "",

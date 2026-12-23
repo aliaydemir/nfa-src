@@ -614,7 +614,14 @@ start_ansible_job() {
     # place (atomic rename) so a poll can never read a half-written rc.
     # An empty limit runs the playbook unrestricted (generate for all hosts).
     setsid bash -c '
-        echo "$$" > "$5" 2>/dev/null || exit 1
+        # Store process generation alongside the PID so a reused PID cannot
+        # keep an interrupted job alive. Legacy hosts can still use the lock.
+        started=""
+        if read -r proc_stat < "/proc/$$/stat" 2>/dev/null; then
+            read -ra fields <<< "${proc_stat##*) }"
+            started=${fields[19]:-}
+        fi
+        echo "$$ $started" > "$5" 2>/dev/null || exit 1
         cd "$1" || { echo "ERROR: cannot access ansible directory: $1" >> "$2"; echo 1 > "$3.tmp"; mv -f "$3.tmp" "$3"; exit 1; }
         deploy_started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
         if [ -n "$4" ]; then
@@ -788,15 +795,24 @@ deploy_status() {
     else
         # No rc yet: verify the recorded job process is still alive, otherwise a
         # crashed/OOM-killed/rebooted job would look "running" forever.
-        local pid=""
-        [ -f "$pid_file" ] && pid=$(tr -cd '0-9' < "$pid_file")
-        # A launcher can die after touching the log but before writing a
-        # PID. Leave a startup grace period and check the work lock before
-        # treating such a log as orphaned, including across a reboot.
-        if [ -z "$pid" ] && [ -n "$(find "$log_file" -mmin +2 -print 2>/dev/null)" ]; then
-            if [ -z "${DEPLOY_LOCK:-}" ] || (exec 8>>"$DEPLOY_LOCK" && flock -n 8); then
-                [ -f "$pid_file" ] && pid=$(tr -cd '0-9' < "$pid_file")
-                [ -n "$pid" ] || died=1
+        local pid="" started="" proc_stat=""
+        local -a fields
+        if [ -f "$pid_file" ]; then
+            read -r pid started < "$pid_file" || true
+            [[ "$pid" =~ ^[1-9][0-9]*$ ]] || pid=""
+        fi
+        if [[ -n "$pid" && "$started" =~ ^[0-9]+$ && -r "/proc/$pid/stat" ]]; then
+            if read -r proc_stat < "/proc/$pid/stat"; then
+                read -ra fields <<< "${proc_stat##*) }"
+                [ "${fields[19]:-}" = "$started" ] || died=1
+            fi
+        elif [ -n "$(find "$log_file" -mmin +2 -print 2>/dev/null)" ]; then
+            # The detached launcher owns the project lock until it exits.
+            # This also covers old single-field records after a reboot.
+            if [ -n "${DEPLOY_LOCK:-}" ]; then
+                if (exec 8>>"$DEPLOY_LOCK" && flock -n 8); then died=1; fi
+            elif [ -z "$pid" ]; then
+                died=1
             fi
         fi
         if [ "$died" -eq 1 ] || { [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; }; then

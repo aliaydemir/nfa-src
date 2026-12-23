@@ -3261,12 +3261,25 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         previous_state = self.get_alert_state("_fabric", "routes")
         previous = previous_state.split(":", 4)
         old_counts = ":".join(previous[:4])
-        old_batch = previous[4] if len(previous) == 5 else ""
-        if (batch and old_batch == batch and previous[0] == severity
-                and severity != "OK"):
-            # Coverage and window counts describe the report, not another
-            # incident. The previous ID is written only on successful delivery.
-            return True
+        old_batch, _, history = (previous[4] if len(previous) == 5 else "").partition(":")
+        if batch and previous[0] == severity and severity != "OK":
+            # A correction can withdraw the latest drop and expose a
+            # previously notified batch. Carry successful IDs in the same
+            # atomic state write, never on a throttled or failed attempt.
+            now = int(time.time())
+            delivered = {}
+            for entry in history.split(","):
+                stamp, _, ident = entry.partition("/")
+                if ident and stamp.isdecimal() and len(stamp) <= 12 and now - int(stamp) <= 86400:
+                    delivered[ident] = int(stamp)
+            if old_batch:
+                delivered[old_batch] = now
+            if batch in delivered or stats.get("legacy_event_id") in delivered:
+                return True
+            if delivered:
+                # Bounded by the analyzer's 2,000 retained route events.
+                state += ":" + ",".join(
+                    f"{stamp}/{ident}" for ident, stamp in list(delivered.items())[-2000:])
         if severity == "OK" and previous_state == "UNKNOWN":
             return self.record_state_without_delivery(
                 "_fabric", "routes", state

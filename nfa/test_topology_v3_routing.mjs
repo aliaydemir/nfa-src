@@ -317,6 +317,23 @@ test('an explicit destination VRF correction replaces the stale return lookup ex
     }
 });
 
+test('a failed forward route can still confirm the return endpoint VRF', async () => {
+    for (const valid of [true,false]) {
+        const {context,calls,output} = await start({trace(params) {
+            if (params.source_ip === '10.0.0.2')
+                return params.vrf === 'red' ? inferred(params) : {error:'wrong VRF'};
+            return {error:'No usable route',
+                resolved_endpoints: {source_ip:params.source_ip, destination:valid ? params.dest_ip : '10.0.0.3',
+                    source_vrf:'blue', destination_vrf:'red'},
+                warnings:[{code:'destination_vrf_corrected',requested_vrf:'green',detected_vrf:'red'}]};
+        }});
+        await context.tracePath(true);
+        assert.equal(calls.length,valid ? 3 : 2);
+        assert.match(output(),/Forward · Unavailable/);
+        assert.match(output(),valid ? /Return · Inferred/ : /Return · Unavailable/);
+    }
+});
+
 test('an uncorroborated VRF warning cannot redirect the comparison', async () => {
     const {context,calls} = await start({trace(params) {
         const result = inferred(params);

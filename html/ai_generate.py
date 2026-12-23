@@ -487,7 +487,7 @@ def validate_p2p(connections, live_ports=None, device_aliases=None, port_aliases
             match = re.fullmatch(r"(swp\d+)(?:s\d+)?", port)
             if match:
                 reported.setdefault((device_key(name), match.group(1)), set()).add(port)
-    port_owner = {}       # (device_key, os_port) -> (sheet_name, row_number)
+    port_owner = {}       # (device_key, os_port) -> (record ordinal, sheet, row)
     base_usage = {}       # (device_key, base_port) -> {"whole": [...], "split": [...]}
     edge_seen = {}        # frozenset endpoint keys -> first row_number
     unresolved = 0
@@ -498,7 +498,9 @@ def validate_p2p(connections, live_ports=None, device_aliases=None, port_aliases
     def physical_device(dev):
         return device_key((device_aliases or {}).get(dev.lower(), dev))
 
-    for record in records:
+    # JSON imports may omit spreadsheet coordinates or reuse them. They
+    # identify where to look, not whether two entries are the same record.
+    for ordinal, record in enumerate(records, 1):
         row = record.get("row_number", "?")
         sheet = record.get("sheet_name", "")
         if record.get("unresolved"):
@@ -554,17 +556,20 @@ def validate_p2p(connections, live_ports=None, device_aliases=None, port_aliases
                 continue  # 'tbd'/'x'/'-' pseudo-ports are not cabled endpoints
             dev_key = physical_device(dev)
             key = (dev_key, os_port)
-            if key in port_owner and port_owner[key] != (sheet, row):
-                first_sheet, first_row = port_owner[key]
+            if key in port_owner and port_owner[key][0] != ordinal:
+                first, first_sheet, first_row = port_owner[key]
+                locations = (_loc(first_sheet, first_row), _loc(sheet, row))
+                if locations[0] == locations[1]:
+                    locations = (f"record {first}", f"record {ordinal}")
                 issues.append({
                     "severity": "error",
                     "kind": "duplicate-port",
                     "message": "%s port %s (%s) used by %s and %s"
-                    % (dev, raw_port, os_port, _loc(first_sheet, first_row), _loc(sheet, row)),
+                    % (dev, raw_port, os_port, *locations),
                     "device": dev, "port": raw_port, "row": row,
                 })
             else:
-                port_owner.setdefault(key, (sheet, row))
+                port_owner.setdefault(key, (ordinal, sheet, row))
             # port(OS)/breakout mismatch bookkeeping: a whole swpN and any
             # swpNsM child cabled on the same device is a design inconsistency.
             m = _SWP_CAGE.fullmatch(os_port)

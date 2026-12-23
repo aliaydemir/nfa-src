@@ -78,7 +78,7 @@ class PfcEcnDashboardContractTests(unittest.TestCase):
         self.assertEqual(summary["data-discard-ready-ports"], "1")
         self.assertEqual(summary["data-discard-active-ports"], "1")
 
-    def test_unready_rows_do_not_publish_interval_activity(self):
+    def test_reset_preserves_independent_interval_activity(self):
         current = dict(BASE_COUNTERS)
         current.update({
             "ecn_marked_frames": 120,
@@ -89,23 +89,32 @@ class PfcEcnDashboardContractTests(unittest.TestCase):
             "leaf1", "swp1", current,
             {"timestamp": 1000, "counters": BASE_COUNTERS}, 1010,
         )
-        self.assertEqual(reset["sample_status"], "counter_reset")
+        self.assertEqual(reset["sample_issue"], "counter_reset")
 
         report = analyzer.render_report(
             [reset], expected_hosts=1, current_hosts=1
         )
         summary = summary_metadata(report)
-        self.assertEqual(summary["data-ready-ports"], "0")
-        self.assertEqual(summary["data-interval-status"], "unavailable")
-        self.assertEqual(summary["data-ecn-active-ports"], "0")
-        self.assertEqual(summary["data-pfc-rx-active-ports"], "0")
+        self.assertEqual(summary["data-ready-ports"], "1")
+        self.assertEqual(summary["data-interval-status"], "partial")
+        self.assertEqual(summary["data-ecn-active-ports"], "1")
+        self.assertEqual(summary["data-pfc-rx-active-ports"], "1")
         self.assertEqual(summary["data-pfc-tx-active-ports"], "0")
-        self.assertEqual(summary["data-discard-ready-ports"], "0")
+        self.assertEqual(summary["data-discard-ready-ports"], "1")
         self.assertEqual(summary["data-discard-active-ports"], "0")
-        self.assertIn('data-ecn-active="0"', report)
-        self.assertIn('data-rx-active="0"', report)
+        self.assertIn('data-ecn-active="1"', report)
+        self.assertIn('data-rx-active="1"', report)
         self.assertIn('data-tx-active="0"', report)
         self.assertIn('data-loss-active="0"', report)
+
+        current.update(ecn_marked_frames=1, tx_pause_frames=313)
+        record = analyzer.build_port_record(
+            "leaf1", "swp1", current, {"timestamp": 1000, "counters": BASE_COUNTERS}, 1010)
+        counts = analyzer.summarize_records([record], 1, 1)
+        self.assertEqual(counts["pfc_rx_active_ports"], 1)
+        self.assertEqual(counts["pfc_tx_active_ports"], 1)
+        self.assertEqual(counts["ecn_ready_ports"], 0)
+        self.assertEqual(counts["collection_status"], "partial")
 
     def test_partial_or_unknown_device_coverage_cannot_claim_complete_interval(self):
         record = analyzer.build_port_record(
@@ -294,7 +303,7 @@ class PfcEcnDashboardContractTests(unittest.TestCase):
             "leaf2", "swp2", reset_counters,
             {"timestamp": 1000, "counters": BASE_COUNTERS}, 1010,
         )
-        self.assertNotEqual(reset["sample_status"], "analyzed")
+        self.assertEqual(reset["sample_issue"], "counter_reset")
         report = analyzer.render_report(
             [quiet, reset], expected_hosts=2, current_hosts=2
         )
@@ -331,7 +340,7 @@ class PfcEcnDashboardContractTests(unittest.TestCase):
                 f"leaf{index}", "swp1", counters,
                 {"timestamp": 1000, "counters": BASE_COUNTERS}, 1010,
             )
-            self.assertNotEqual(record["sample_status"], "analyzed")
+            self.assertEqual(record["signal"], "counter_reset")
             records.append(record)
         report = analyzer.render_report(
             records,

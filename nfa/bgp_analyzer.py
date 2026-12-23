@@ -849,6 +849,7 @@ class BGPAnalyzer:
         if not isinstance(data, dict):
             return None
         peers_by_key = {}
+        complete = True
         saw_family = False
         for top_key, block in data.items():
             if not isinstance(block, dict):
@@ -869,13 +870,14 @@ class BGPAnalyzer:
                 declared = af_block.get("totalPeers")
                 if declared is not None and (
                         type(declared) is not int or declared != len(peers)):
-                    return None
+                    complete = False
                 if not peers and declared is None:
-                    return None
+                    complete = False
                 saw_family = True
                 for peer_name, peer in peers.items():
-                    if not isinstance(peer, dict) or not peer.get("state"):
-                        return None
+                    if not isinstance(peer, dict) or not str(peer.get("state") or "").strip():
+                        complete = False
+                        continue
                     record = self._flap_peer_record(peer)
                     key = self.flap_peer_key(vrf, str(peer_name))
                     if family_states is not None:
@@ -885,7 +887,9 @@ class BGPAnalyzer:
                         peers_by_key[key] = record
                     else:
                         self._merge_flap_peer_records(existing, record)
-        return peers_by_key if saw_family else None
+        # The readable rows still constrain neighbor health. Never use
+        # an incomplete inventory to advance counters or retire sessions.
+        return peers_by_key if saw_family and complete else None
 
     _TRAILING_COMMA = re.compile(r",(\s*[}\]])")
 
@@ -990,7 +994,8 @@ class BGPAnalyzer:
         return len(pending)
 
     def update_bgp_flap_stats(self, hostname, bgp_json_data, now=None, reset_reasons=None,
-                              comparisons=None, text_sessions=None, family_states=None):
+                              comparisons=None, text_sessions=None, family_states=None,
+                              sample_id=None):
         """Detect session flaps for one CURRENT host from the JSON summary.
 
         Counter path: delta of monotonic connectionsDropped against the
@@ -1006,8 +1011,6 @@ class BGPAnalyzer:
             return 0
         peers = self.parse_bgp_summary_json(bgp_json_data, family_states=family_states)
         if peers is None:
-            if family_states is not None:
-                family_states.clear()
             return 0
         if comparisons is not None:
             # A valid, explicitly empty summary is distinct from a failed
@@ -1091,6 +1094,7 @@ class BGPAnalyzer:
             if flaps > 0:
                 event = {
                     "ts": int(now),
+                    **({"sample_id": sample_id} if sample_id is not None else {}),
                     "vrf": vrf,
                     "neighbor": neighbor,
                     "count": int(flaps),
@@ -1116,6 +1120,7 @@ class BGPAnalyzer:
                 reason = (reset_reasons or {}).get(key)
                 self.cycle_events.append({
                     "ts": int(now),
+                    **({"sample_id": sample_id} if sample_id is not None else {}),
                     "severity": severity,
                     "device": hostname,
                     "object": neighbor,
@@ -1187,6 +1192,7 @@ class BGPAnalyzer:
                     if storm_severity is not None:
                         storms.append({
                             "ts": int(now),
+                            **({"sample_id": sample_id} if sample_id is not None else {}),
                             "vrf": vrf,
                             "neighbor": neighbor,
                             # The analyzer and notification reader grade
@@ -1198,6 +1204,7 @@ class BGPAnalyzer:
                         })
                         self.cycle_events.append({
                             "ts": int(now),
+                            **({"sample_id": sample_id} if sample_id is not None else {}),
                             "severity": storm_severity,
                             "device": hostname,
                             "object": neighbor,
@@ -1318,17 +1325,37 @@ class BGPAnalyzer:
         family_states = {}
         sessions = {self.flap_peer_key(n.vrf, n.neighbor_name, n.interface)
                     for n in neighbors}
-        if same_time or same_run:
-            # A revised capture can prove a state change, but cannot form
-            # another independent interval for counters or peer retirement.
-            cycle_flap_count = 0
+        revised = same_time or same_run
+        sample_id = captured_ns if captured_ns is not None else collection_id
+        # Keep just the input counters of the most recent identifiable poll
+        # in current stats. No neighbor data or chain in the 50-row history.
+        counter_input = None
+        if revised:
+            counter_input = prior.get("counter_input")
+            sample_id = prior.get("counter_sample_id", sample_id)
             json_valid = self.parse_bgp_summary_json(
                 bgp_json_data, family_states=family_states) is not None
-            if not json_valid:
-                family_states.clear()
+        elif sample_id is not None:
+            counter_input = self.flap_baselines.get(hostname, {}).copy()
+        if revised and (not isinstance(counter_input, dict) or not json_valid):
+            # Pre-upgrade state has no previous interval. An invalid read
+            # cannot retract a verified event or replace a counter.
+            history = self.bgp_history.get(hostname)
+            cycle_flap_count = history[-1].get("flap_count", 0) if history else 0
         else:
+            if revised:
+                self.flap_baselines[hostname] = counter_input.copy()
+                for events in (self.flap_events, self.update_storms):
+                    if hostname in events:
+                        events[hostname] = [event for event in events[hostname]
+                                            if event.get("sample_id") != sample_id]
+                self.cycle_events[:] = [
+                    event for event in self.cycle_events
+                    if event.get("device") != hostname or event.get("sample_id") != sample_id]
+                self.cycle_msg_rates.pop(hostname, None)
             cycle_flap_count = self.update_bgp_flap_stats(
                 hostname, bgp_json_data, now=current_time, comparisons=comparisons,
+                sample_id=sample_id,
                 text_sessions=sessions,
                 family_states=family_states,
                 reset_reasons={
@@ -1338,6 +1365,8 @@ class BGPAnalyzer:
             )
 
             json_valid = comparisons.pop("json_sessions", None) is not None
+            if revised:
+                comparisons.pop("inventory", None)
 
         # A session disappearing from one command can be a missed read.
         # Require a matching, complete inventory on two consecutive polls
@@ -1376,7 +1405,12 @@ class BGPAnalyzer:
             return identity(n.vrf, n.neighbor_name, n.interface, n.address_family)
 
         observed = {neighbor_key(n): n for n in neighbors}
-        missing = observed.keys() ^ family_states.keys() if json_valid else set()
+        missing = observed.keys() ^ family_states.keys() if bgp_json_data else set()
+        # Old collectors supply no JSON at all. When JSON was supplied but
+        # its totals or rows are inconsistent, even a matching peer list
+        # cannot certify an all-clear.
+        if bgp_json_data and not json_valid and not missing:
+            missing.update(observed)
         conflicts = {
             key: n for key, n in observed.items()
             if key in family_states and
@@ -1439,7 +1473,8 @@ class BGPAnalyzer:
                     removals.add(key)
                     continue
             elif (current.state != BGPState.ESTABLISHED or
-                  (not bgp_json_data or family_states.get(key) == "established")):
+                  (not bgp_json_data or
+                   (json_valid and family_states.get(key) == "established"))):
                 continue
             unresolved.append(old)
         # Preserve the original down_since or queue warning if there was
@@ -1567,6 +1602,8 @@ class BGPAnalyzer:
             "collection_id": collection_id,
             "captured_ns": captured_ns,
             "fingerprint": fingerprint,
+            "counter_input": counter_input,
+            "counter_sample_id": sample_id,
             "inventory_confirmed": confirmed,
             "neighbor_inventory_complete": inventory_complete,
             "unresolved_neighbors": unresolved,
@@ -1651,7 +1688,10 @@ class BGPAnalyzer:
                         history_entry["total_neighbors"]),
                 })
 
-        self.bgp_history[hostname].append(history_entry)
+        if revised and self.bgp_history[hostname]:
+            self.bgp_history[hostname][-1] = history_entry
+        else:
+            self.bgp_history[hostname].append(history_entry)
         
         # Keep only last 50 entries
         if len(self.bgp_history[hostname]) > 50:

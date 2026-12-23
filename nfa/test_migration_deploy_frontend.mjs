@@ -39,3 +39,28 @@ test('deploy posts the bounce plan together with the host list', async () => {
     assert.equal(calls[0][1].method, 'POST');
     assert.deepEqual(JSON.parse(calls[0][1].body), {host: 'leaf1', bounce_plan: 'plan-1'});
 });
+
+test('Migration retries a JSON 503, keeps the new job and warns on skipped targets', async () => {
+    const lines=[], stored=JSON.stringify({job_id:'new',plan:{id:'new-plan'}});
+    let calls=0;
+    const page=vm.createContext({
+        DEPLOY_JOB_KEY:'job',DEPLOY_POLL_INTERVAL:1,DEPLOY_POLL_MAX_ERRORS:3,
+        localStorage:{getItem:()=>stored,removeItem:()=>assert.fail('removed a newer job')},
+        sleep:async()=>{},termAppendAnsible(){},showLoading(){},
+        termAppend:(id,text,cls)=>lines.push([text,cls]),
+        fetch:async()=>++calls===1
+            ? {status:503,json:async()=>({success:false,error:'Unavailable'})}
+            : {status:200,json:async()=>({success:true,done:true,exit_code:0,
+                output:'║ DEPLOY SUMMARY: ║\nTOTAL: 1\n✓ Deployed: 0\n⚠ Unreachable: 1\nPLAY RECAP ***'})},
+    });
+    vm.runInContext(fragment('    function stripAnsi(', '    function termAppendAnsible(')+
+                    fragment('    function showDeployCompletion(', '    function resumeDeployJob('),page);
+    await page.pollDeployStatus('old');
+    assert.equal(calls,2);
+    assert.equal(lines.at(-1)[1],'warn');
+    assert.match(lines.at(-1)[0],/Deployed 0\/1.*Unreachable 1/);
+    page.showDeployCompletion({success:true,output:'║ DEPLOY SUMMARY: ║\nTOTAL: 2\n✓ Deployed: 2\n'});
+    assert.equal(lines.at(-1)[1],'ok');
+    page.showDeployCompletion({success:true,output:'║ DEPLOY SUMMARY: ║\nTOTAL: 1\n✓ Deployed: 1\nPLAY RECAP ***\nleaf1 : ok=2 failed=0 unreachable=1'});
+    assert.equal(lines.at(-1)[1],'warn');
+});

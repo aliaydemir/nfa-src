@@ -2092,77 +2092,20 @@ devices_yaml = os.environ.get('DEVICES_YAML', '')
 source = None
 devices = {}
 
-def hostnames(word):
-    """Expand INI host ranges without loading project plugins or running plays."""
-    import string
-
-    if '[' not in word:
-        return [re.sub(r'^([^:]+):[0-9]+$', r'\1', word)]
-    word = re.sub(r':[0-9]+$', '', word)
-    names = ['']
-    while '[' in word:
-        prefix, _, rest = word.partition('[')
-        limits, end, word = rest.partition(']')
-        match = re.fullmatch(r'(\d*|[A-Za-z]):(\d+|[A-Za-z])(?::([+-]?\d+))?', limits)
-        if not end or not match:
-            raise ValueError("Invalid host range")
-        first, last, stride = match.groups()
-        start = first or '0'
-        step = int(stride or '1')
-        if not step:
-            raise ValueError("Host range step cannot be zero")
-        if start.isdecimal() and last.isdecimal():
-            lo, hi = int(start), int(last)
-            width = len(start) if start.startswith('0') else 1
-            if width > 1 and len(last) != width:
-                raise ValueError("Inconsistent host range padding")
-            # Ansible uses the exclusive stop end + 1 even for negative steps.
-            values = range(lo, hi + 1, step)
-            def render(value):
-                return str(value).zfill(width)
-        elif start.isalpha() and last.isalpha():
-            lo, hi = string.ascii_letters.index(start), string.ascii_letters.index(last)
-            if lo > hi:
-                raise ValueError("Invalid alphabetic host range")
-            values = string.ascii_letters[lo:hi + 1:step]
-            render = str
-        else:
-            raise ValueError("Inconsistent host range")
-        if not values or len(values) * len(names) > 65536:
-            raise ValueError("Invalid or oversized host range")
-        names = [name + prefix + render(n) for name in names for n in values]
-    return [name + word for name in names]
-
+sys.path.insert(0, os.environ.get('NFA_DIR', ''))
+try:
+    from fabric_inventory import read_inventory
+except ModuleNotFoundError:
+    from nfa.fabric_inventory import read_inventory
 
 # --- Try Ansible inventory first ---
 if hosts_file and os.path.isfile(hosts_file):
     source = 'ansible'
-    current_group = None
     skip_groups = {'local', 'all', 'ungrouped'}
     try:
-        with open(hosts_file, 'r') as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith('#'):
-                    continue
-                section = re.fullmatch(r'\[([^:\]]+)(?::(vars|children))?\](?:\s*[#;].*)?', line)
-                if section:
-                    current_group = None if section[2] or section[1] in skip_groups else section[1]
-                    if current_group:
-                        devices.setdefault(current_group, {})
-                    continue
-                if current_group and not line.startswith(';'):
-                    parts = shlex.split(line, comments=True)
-                    if not parts:
-                        continue
-                    ip = None
-                    for part in parts[1:]:
-                        if part.startswith('ansible_host='):
-                            ip = part.split('=', 1)[1]
-                            break
-                    for hostname in hostnames(parts[0]):
-                        devices[current_group][hostname] = {'hostname': hostname, 'ip': ip}
-        devices = {k: list(v.values()) for k, v in devices.items() if v}
+        groups, _ = read_inventory(hosts_file)
+        devices = {group: [{'hostname': name, 'ip': address} for name, address in members.items()]
+                   for group, members in groups.items() if group not in skip_groups and members}
     except (ValueError, OverflowError) as exc:
         print(json.dumps({'success': False, 'error': f'Cannot expand Ansible inventory: {exc}'}))
         sys.exit(0)
@@ -2319,41 +2262,15 @@ try:
         host_vars_stream.name = host_vars_file
         config = yaml.load(host_vars_stream, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
     
-    # Find device info from hosts file
-    device_info = {'hostname': hostname, 'group': None, 'ip': None}
-    current_group = None
-    
-    with open(hosts_file, 'r') as f:
-        for line in f:
-            line = line.strip()
-            
-            if not line or line.startswith('#'):
-                continue
-            
-            if line.startswith('[') and line.endswith(']'):
-                current_group = line[1:-1]
-                if ':' in current_group:
-                    current_group = None
-                continue
-            
-            if current_group and line.split()[0] == hostname:
-                device_info['group'] = current_group
-                parts = line.split()
-                for part in parts[1:]:
-                    if part.startswith('ansible_host='):
-                        device_info['ip'] = part.split('=')[1]
-                        break
-                break
-    
-    # Check for group_vars VRFs if not in host_vars
-    if 'vrfs' not in config and device_info['group']:
-        group_vrfs_file = f"{ansible_dir}/inventory/group_vars/{device_info['group']}/vrfs.yaml"
-        if os.path.exists(group_vrfs_file):
-            with open(group_vrfs_file, 'r') as f:
-                group_config = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
-                if 'vrfs' in group_config:
-                    config['vrfs'] = group_config['vrfs']
-    
+    sys.path.insert(0, os.environ.get('NFA_DIR', ''))
+    try:
+        from migration_bounce import fabric_ports, load_bgp_profiles, inventory_info, with_group_vrfs
+    except ModuleNotFoundError:
+        from nfa.migration_bounce import fabric_ports, load_bgp_profiles, inventory_info, with_group_vrfs
+    groups, address = inventory_info(ansible_dir, hostname)
+    device_info = {'hostname': hostname, 'group': groups[0] if groups else None, 'ip': address}
+    config = with_group_vrfs(ansible_dir, hostname, config, groups)
+
     # Load port profiles for VLAN resolution
     port_profiles = {}
     if os.path.exists(port_profiles_file):
@@ -2365,20 +2282,11 @@ try:
     # members. Fabric Migration does not offer them; migrate-port-profiles
     # and the port bounce refuse them with the same helper. Informational
     # here: a problem with it must not fail the pages that only read config.
-    fabric_port_map = {}
     try:
-        sys.path.insert(0, os.environ.get('NFA_DIR', ''))
-        try:
-            from migration_bounce import fabric_ports, load_bgp_profiles
-        except ModuleNotFoundError:
-            from nfa.migration_bounce import fabric_ports, load_bgp_profiles
-        try:
-            fabric_bgp_profiles = load_bgp_profiles(ansible_dir)
-        except Exception:
-            fabric_bgp_profiles = {}  # host_vars peers and peerlink members still count
-        fabric_port_map = fabric_ports(config, fabric_bgp_profiles)
+        fabric_bgp_profiles = load_bgp_profiles(ansible_dir)
     except Exception:
-        fabric_port_map = {}
+        fabric_bgp_profiles = {}  # the migration writer independently refuses unreadable profiles
+    fabric_port_map = fabric_ports(config, fabric_bgp_profiles)
 
     # Load VLAN profiles for VRF and IP resolution
     vlan_to_vrf = {}
@@ -11876,52 +11784,22 @@ web_root = os.environ.get('WEB_ROOT', '/var/www/html')
 # Priority: devices.yaml (always available) -> Ansible inventory (optional)
 device_ip = None
 ssh_user = 'cumulus'
-
-nfa_dir = nfa_conf.get('NFA_DIR', os.path.expanduser('~/nfa'))
-import yaml
 _devices_yaml_error = None
-for devices_path in [f"{nfa_dir}/devices.yaml"]:
-    if os.path.exists(devices_path):
-        try:
-            with open(devices_path, 'r') as f:
-                ddata = yaml.safe_load(f) or {}
-            defaults = ddata.get('defaults', {})
-            default_user = defaults.get('username', 'cumulus')
-            for ip, info in ddata.get('devices', {}).items():
-                if isinstance(info, dict):
-                    hname = info.get('hostname', '')
-                    uname = info.get('username', default_user)
-                else:
-                    hname = str(info).split()[0] if info else ''
-                    uname = default_user
-                if hname == device:
-                    device_ip = str(ip)
-                    ssh_user = uname
-                    break
-        except (OSError, yaml.YAMLError, AttributeError) as _dexc:
-            # A corrupt/unreadable devices.yaml must not masquerade as
-            # 'device not found'; remember the real cause for the error below
-            _devices_yaml_error = str(_dexc)
+import sys
+sys.path.insert(0, os.environ.get('NFA_DIR', ''))
+try:
+    from fabric_inventory import command_target
+except ModuleNotFoundError:
+    from nfa.fabric_inventory import command_target
+try:
+    device_ip, ssh_user = command_target(nfa_conf, ansible_dir, device)
+except (OSError, ValueError) as exc:
+    _devices_yaml_error = str(exc)
 
-if not device_ip:
-    for inv_file in [f"{ansible_dir}/inventory/inventory.ini", f"{ansible_dir}/inventory/hosts"]:
-        if os.path.exists(inv_file):
-            try:
-                with open(inv_file, 'r') as f:
-                    for line in f:
-                        if line.strip().startswith(device + ' ') or line.strip().startswith(device + '\t'):
-                            match = re.search(r'ansible_host=(\S+)', line)
-                            if match:
-                                device_ip = match.group(1)
-                                break
-            except:
-                pass
-        if device_ip:
-            break
 
 if not device_ip:
     if _devices_yaml_error:
-        print(json.dumps({'success': False, 'error': f'devices.yaml could not be parsed: {_devices_yaml_error}'}))
+        print(json.dumps({'success': False, 'error': _devices_yaml_error}))
     else:
         print(json.dumps({'success': False, 'error': f'Device {device} not found in inventory or devices.yaml'}))
     exit()
@@ -12097,52 +11975,22 @@ nfa_user = nfa_conf.get('NFA_USER', os.environ.get('USER', 'root'))
 # Get device IP and username from devices.yaml -> Ansible inventory fallback
 device_ip = None
 ssh_user = 'cumulus'
-
-nfa_dir = nfa_conf.get('NFA_DIR', os.path.expanduser('~/nfa'))
-import yaml
 _devices_yaml_error = None
-for devices_path in [f"{nfa_dir}/devices.yaml"]:
-    if os.path.exists(devices_path):
-        try:
-            with open(devices_path, 'r') as f:
-                ddata = yaml.safe_load(f) or {}
-            defaults = ddata.get('defaults', {})
-            default_user = defaults.get('username', 'cumulus')
-            for ip, info in ddata.get('devices', {}).items():
-                if isinstance(info, dict):
-                    hname = info.get('hostname', '')
-                    uname = info.get('username', default_user)
-                else:
-                    hname = str(info).split()[0] if info else ''
-                    uname = default_user
-                if hname == device:
-                    device_ip = str(ip)
-                    ssh_user = uname
-                    break
-        except (OSError, yaml.YAMLError, AttributeError) as _dexc:
-            # A corrupt/unreadable devices.yaml must not masquerade as
-            # 'device not found'; remember the real cause for the error below
-            _devices_yaml_error = str(_dexc)
+import sys
+sys.path.insert(0, os.environ.get('NFA_DIR', ''))
+try:
+    from fabric_inventory import command_target
+except ModuleNotFoundError:
+    from nfa.fabric_inventory import command_target
+try:
+    device_ip, ssh_user = command_target(nfa_conf, ansible_dir, device)
+except (OSError, ValueError) as exc:
+    _devices_yaml_error = str(exc)
 
-if not device_ip:
-    for inv_file in [f"{ansible_dir}/inventory/inventory.ini", f"{ansible_dir}/inventory/hosts"]:
-        if os.path.exists(inv_file):
-            try:
-                with open(inv_file, 'r') as f:
-                    for line in f:
-                        if line.strip().startswith(device + ' ') or line.strip().startswith(device + '\t'):
-                            match = re.search(r'ansible_host=(\S+)', line)
-                            if match:
-                                device_ip = match.group(1)
-                                break
-            except:
-                pass
-        if device_ip:
-            break
 
 if not device_ip:
     if _devices_yaml_error:
-        print(json.dumps({'success': False, 'error': f'devices.yaml could not be parsed: {_devices_yaml_error}'}))
+        print(json.dumps({'success': False, 'error': _devices_yaml_error}))
     else:
         print(json.dumps({'success': False, 'error': f'Device {device} not found in devices.yaml or inventory'}))
     exit()
@@ -12266,51 +12114,20 @@ def read_nfa_conf():
 
 _devices_yaml_errors = []
 
-def get_device_info(device, ansible_dir, nfa_conf):
-    """Get device IP and SSH username from devices.yaml"""
-    import yaml
-    import re
-    
-    default_username = 'cumulus'
-    nfa_dir = nfa_conf.get('NFA_DIR', '')
-    
-    if nfa_dir:
-        devices_path = f"{nfa_dir}/devices.yaml"
-        if os.path.exists(devices_path):
-            try:
-                with open(devices_path, 'r') as f:
-                    data = yaml.safe_load(f) or {}
-                    defaults = data.get('defaults', {})
-                    default_username = defaults.get('username', 'cumulus')
-                    
-                    devices_dict = data.get('devices', {})
-                    for ip, device_info in devices_dict.items():
-                        if isinstance(device_info, dict):
-                            hostname = device_info.get('hostname', '')
-                            username = device_info.get('username', default_username)
-                        else:
-                            hostname = device_info.split()[0] if isinstance(device_info, str) else str(device_info)
-                            username = default_username
-                        
-                        if hostname == device:
-                            return {'ip': str(ip), 'username': username}
-            except (OSError, yaml.YAMLError, AttributeError) as _dexc:
-                # A corrupt/unreadable devices.yaml must not masquerade as
-                # 'device not found'; remember the real cause for the callers
-                _devices_yaml_errors.append(str(_dexc))
-    
-    # Fallback to inventory.ini
-    for inv_file in [f"{ansible_dir}/inventory/inventory.ini", f"{ansible_dir}/inventory/hosts"]:
-        if os.path.exists(inv_file):
-            with open(inv_file, 'r') as f:
-                for line in f:
-                    if line.strip().startswith(device + ' ') or line.strip().startswith(device + '\t'):
-                        match = re.search(r'ansible_host=(\S+)', line)
-                        if match:
-                            return {'ip': match.group(1), 'username': default_username}
+import sys
+sys.path.insert(0, os.environ.get('NFA_DIR', ''))
+try:
+    from fabric_inventory import command_target
+except ModuleNotFoundError:
+    from nfa.fabric_inventory import command_target
 
-    # Not found: never fall back to SSHing the raw client-supplied name
-    return None
+def get_device_info(device, ansible_dir, nfa_conf):
+    try:
+        address, user = command_target(nfa_conf, ansible_dir, device, use_default_for_ini=True)
+    except (OSError, ValueError) as exc:
+        _devices_yaml_errors.append(str(exc))
+        return None
+    return {'ip': address, 'username': user} if address else None
 
 def check_device(device, device_info, nfa_user):
     """Check if device supports telemetry export"""
@@ -12403,7 +12220,7 @@ with ThreadPoolExecutor(max_workers=max_workers) as executor:
         if device_info is None:
             # Device not found in devices.yaml/inventory - capability unknown
             if _devices_yaml_errors:
-                detail = f'devices.yaml could not be parsed: {_devices_yaml_errors[0]}'
+                detail = _devices_yaml_errors[0]
             else:
                 detail = 'Device not found in devices.yaml/inventory'
             emit({'device': device, 'status': 'error', 'detail': detail})
@@ -12461,59 +12278,20 @@ def read_nfa_conf():
 
 _devices_yaml_errors = []
 
-def get_device_info(device, ansible_dir, nfa_conf):
-    """Get device IP and SSH username from devices.yaml or inventory.ini"""
-    import yaml
-    
-    default_username = 'cumulus'
-    
-    # First try devices.yaml (preferred source)
-    nfa_dir = nfa_conf.get('NFA_DIR', '')
-    
-    devices_paths = []
-    if nfa_dir:
-        devices_paths.append(f"{nfa_dir}/devices.yaml")
-    
-    for path in devices_paths:
-        if os.path.exists(path):
-            try:
-                with open(path, 'r') as f:
-                    data = yaml.safe_load(f) or {}
-                    # Get default username
-                    defaults = data.get('defaults', {})
-                    default_username = defaults.get('username', 'cumulus')
-                    
-                    devices_dict = data.get('devices', {})
-                    for ip, device_info in devices_dict.items():
-                        if isinstance(device_info, dict):
-                            # Extended format: { hostname: ..., username: ..., role: ... }
-                            hostname = device_info.get('hostname', '')
-                            username = device_info.get('username', default_username)
-                        else:
-                            # Simple format: "hostname @role"
-                            hostname = device_info.split()[0] if isinstance(device_info, str) else str(device_info)
-                            username = default_username
-                        
-                        if hostname == device:
-                            return {'ip': str(ip), 'username': username}
-            except (OSError, yaml.YAMLError, AttributeError) as _dexc:
-                # A corrupt/unreadable devices.yaml must not masquerade as
-                # 'device not found'; remember the real cause for the callers
-                _devices_yaml_errors.append(str(_dexc))
-            break
-    
-    # Fallback to inventory.ini
-    for inv_file in [f"{ansible_dir}/inventory/inventory.ini", f"{ansible_dir}/inventory/hosts"]:
-        if os.path.exists(inv_file):
-            with open(inv_file, 'r') as f:
-                for line in f:
-                    if line.strip().startswith(device + ' ') or line.strip().startswith(device + '\t'):
-                        match = re.search(r'ansible_host=(\S+)', line)
-                        if match:
-                            return {'ip': match.group(1), 'username': default_username}
+import sys
+sys.path.insert(0, os.environ.get('NFA_DIR', ''))
+try:
+    from fabric_inventory import command_target
+except ModuleNotFoundError:
+    from nfa.fabric_inventory import command_target
 
-    # Not found: never fall back to SSHing the raw client-supplied name
-    return None
+def get_device_info(device, ansible_dir, nfa_conf):
+    try:
+        address, user = command_target(nfa_conf, ansible_dir, device, use_default_for_ini=True)
+    except (OSError, ValueError) as exc:
+        _devices_yaml_errors.append(str(exc))
+        return None
+    return {'ip': address, 'username': user} if address else None
 
 def run_on_device(device, device_info, combined_cmd, nfa_user):
     """Run commands on a single device"""
@@ -12626,7 +12404,7 @@ with ThreadPoolExecutor(max_workers=max_workers) as executor:
         device_info = get_device_info(device, ansible_dir, nfa_conf)
         if device_info is None:
             if _devices_yaml_errors:
-                result = {'device': device, 'success': False, 'error': f'devices.yaml could not be parsed: {_devices_yaml_errors[0]}'}
+                result = {'device': device, 'success': False, 'error': _devices_yaml_errors[0]}
             else:
                 result = {'device': device, 'success': False, 'error': 'Device not found in devices.yaml/inventory'}
             results.append(result)
@@ -13479,52 +13257,22 @@ nfa_user = nfa_conf.get('NFA_USER', os.environ.get('USER', 'root'))
 # Get device IP and username from devices.yaml -> Ansible inventory fallback
 device_ip = None
 ssh_user = 'cumulus'
-
-nfa_dir = nfa_conf.get('NFA_DIR', os.path.expanduser('~/nfa'))
-import yaml
 _devices_yaml_error = None
-for devices_path in [f"{nfa_dir}/devices.yaml"]:
-    if os.path.exists(devices_path):
-        try:
-            with open(devices_path, 'r') as f:
-                ddata = yaml.safe_load(f) or {}
-            defaults = ddata.get('defaults', {})
-            default_user = defaults.get('username', 'cumulus')
-            for ip, info in ddata.get('devices', {}).items():
-                if isinstance(info, dict):
-                    hname = info.get('hostname', '')
-                    uname = info.get('username', default_user)
-                else:
-                    hname = str(info).split()[0] if info else ''
-                    uname = default_user
-                if hname == device:
-                    device_ip = str(ip)
-                    ssh_user = uname
-                    break
-        except (OSError, yaml.YAMLError, AttributeError) as _dexc:
-            # A corrupt/unreadable devices.yaml must not masquerade as
-            # 'device not found'; remember the real cause for the error below
-            _devices_yaml_error = str(_dexc)
+import sys
+sys.path.insert(0, os.environ.get('NFA_DIR', ''))
+try:
+    from fabric_inventory import command_target
+except ModuleNotFoundError:
+    from nfa.fabric_inventory import command_target
+try:
+    device_ip, ssh_user = command_target(nfa_conf, ansible_dir, device)
+except (OSError, ValueError) as exc:
+    _devices_yaml_error = str(exc)
 
-if not device_ip:
-    for inv_file in [f"{ansible_dir}/inventory/inventory.ini", f"{ansible_dir}/inventory/hosts"]:
-        if os.path.exists(inv_file):
-            try:
-                with open(inv_file, 'r') as f:
-                    for line in f:
-                        if line.strip().startswith(device + ' ') or line.strip().startswith(device + '\t'):
-                            match = re.search(r'ansible_host=(\S+)', line)
-                            if match:
-                                device_ip = match.group(1)
-                                break
-            except:
-                pass
-        if device_ip:
-            break
 
 if not device_ip:
     if _devices_yaml_error:
-        print(json.dumps({'success': False, 'error': f'devices.yaml could not be parsed: {_devices_yaml_error}'}))
+        print(json.dumps({'success': False, 'error': _devices_yaml_error}))
     else:
         print(json.dumps({'success': False, 'error': f'Device {device} not found in devices.yaml or inventory'}))
     exit()
@@ -13716,51 +13464,22 @@ nfa_dir = nfa_conf.get('NFA_DIR', os.path.expanduser('~/nfa'))
 
 device_ip = None
 ssh_user = 'cumulus'
-
-import yaml
 _devices_yaml_error = None
-for devices_path in [f"{nfa_dir}/devices.yaml"]:
-    if os.path.exists(devices_path):
-        try:
-            with open(devices_path, 'r') as f:
-                ddata = yaml.safe_load(f) or {}
-            defaults = ddata.get('defaults', {})
-            default_user = defaults.get('username', 'cumulus')
-            for ip, info in ddata.get('devices', {}).items():
-                if isinstance(info, dict):
-                    hname = info.get('hostname', '')
-                    uname = info.get('username', default_user)
-                else:
-                    hname = str(info).split()[0] if info else ''
-                    uname = default_user
-                if hname == device:
-                    device_ip = str(ip)
-                    ssh_user = uname
-                    break
-        except (OSError, yaml.YAMLError, AttributeError) as _dexc:
-            # A corrupt/unreadable devices.yaml must not masquerade as
-            # 'device not found'; remember the real cause for the error below
-            _devices_yaml_error = str(_dexc)
+import sys
+sys.path.insert(0, os.environ.get('NFA_DIR', ''))
+try:
+    from fabric_inventory import command_target
+except ModuleNotFoundError:
+    from nfa.fabric_inventory import command_target
+try:
+    device_ip, ssh_user = command_target(nfa_conf, ansible_dir, device)
+except (OSError, ValueError) as exc:
+    _devices_yaml_error = str(exc)
 
-if not device_ip:
-    for inv_file in [f"{ansible_dir}/inventory/inventory.ini", f"{ansible_dir}/inventory/hosts"]:
-        if os.path.exists(inv_file):
-            try:
-                with open(inv_file, 'r') as f:
-                    for line in f:
-                        if line.strip().startswith(device + ' ') or line.strip().startswith(device + '\t'):
-                            match = re.search(r'ansible_host=(\S+)', line)
-                            if match:
-                                device_ip = match.group(1)
-                                break
-            except:
-                pass
-        if device_ip:
-            break
 
 if not device_ip:
     if _devices_yaml_error:
-        print(json.dumps({'success': False, 'error': f'devices.yaml could not be parsed: {_devices_yaml_error}'}))
+        print(json.dumps({'success': False, 'error': _devices_yaml_error}))
     else:
         print(json.dumps({'success': False, 'error': f'Device {device} not found'}))
     exit()
@@ -13972,52 +13691,22 @@ nfa_user = nfa_conf.get('NFA_USER', os.environ.get('USER', 'root'))
 
 device_ip = None
 ssh_user = 'cumulus'
-
-nfa_dir = nfa_conf.get('NFA_DIR', os.path.expanduser('~/nfa'))
-import yaml
 _devices_yaml_error = None
-for devices_path in [f"{nfa_dir}/devices.yaml"]:
-    if os.path.exists(devices_path):
-        try:
-            with open(devices_path, 'r') as f:
-                ddata = yaml.safe_load(f) or {}
-            defaults = ddata.get('defaults', {})
-            default_user = defaults.get('username', 'cumulus')
-            for ip, info in ddata.get('devices', {}).items():
-                if isinstance(info, dict):
-                    hname = info.get('hostname', '')
-                    uname = info.get('username', default_user)
-                else:
-                    hname = str(info).split()[0] if info else ''
-                    uname = default_user
-                if hname == device:
-                    device_ip = str(ip)
-                    ssh_user = uname
-                    break
-        except (OSError, yaml.YAMLError, AttributeError) as _dexc:
-            # A corrupt/unreadable devices.yaml must not masquerade as
-            # 'device not found'; remember the real cause for the error below
-            _devices_yaml_error = str(_dexc)
+import sys
+sys.path.insert(0, os.environ.get('NFA_DIR', ''))
+try:
+    from fabric_inventory import command_target
+except ModuleNotFoundError:
+    from nfa.fabric_inventory import command_target
+try:
+    device_ip, ssh_user = command_target(nfa_conf, ansible_dir, device)
+except (OSError, ValueError) as exc:
+    _devices_yaml_error = str(exc)
 
-if not device_ip:
-    for inv_file in [f"{ansible_dir}/inventory/inventory.ini", f"{ansible_dir}/inventory/hosts"]:
-        if os.path.exists(inv_file):
-            try:
-                with open(inv_file, 'r') as f:
-                    for line in f:
-                        if line.strip().startswith(device + ' ') or line.strip().startswith(device + '\t'):
-                            match = re.search(r'ansible_host=(\S+)', line)
-                            if match:
-                                device_ip = match.group(1)
-                                break
-            except:
-                pass
-        if device_ip:
-            break
 
 if not device_ip:
     if _devices_yaml_error:
-        print(json.dumps({'success': False, 'error': f'devices.yaml could not be parsed: {_devices_yaml_error}'}))
+        print(json.dumps({'success': False, 'error': _devices_yaml_error}))
     else:
         print(json.dumps({'success': False, 'error': f'Device {device} not found in devices.yaml or inventory'}))
     exit()
@@ -14173,51 +13862,22 @@ nfa_dir = nfa_conf.get('NFA_DIR', os.path.expanduser('~/nfa'))
 
 device_ip = None
 ssh_user = 'cumulus'
-
-import yaml
 _devices_yaml_error = None
-for devices_path in [f"{nfa_dir}/devices.yaml"]:
-    if os.path.exists(devices_path):
-        try:
-            with open(devices_path, 'r') as f:
-                ddata = yaml.safe_load(f) or {}
-            defaults = ddata.get('defaults', {})
-            default_user = defaults.get('username', 'cumulus')
-            for ip, info in ddata.get('devices', {}).items():
-                if isinstance(info, dict):
-                    hname = info.get('hostname', '')
-                    uname = info.get('username', default_user)
-                else:
-                    hname = str(info).split()[0] if info else ''
-                    uname = default_user
-                if hname == device:
-                    device_ip = str(ip)
-                    ssh_user = uname
-                    break
-        except (OSError, yaml.YAMLError, AttributeError) as _dexc:
-            # A corrupt/unreadable devices.yaml must not masquerade as
-            # 'device not found'; remember the real cause for the error below
-            _devices_yaml_error = str(_dexc)
+import sys
+sys.path.insert(0, os.environ.get('NFA_DIR', ''))
+try:
+    from fabric_inventory import command_target
+except ModuleNotFoundError:
+    from nfa.fabric_inventory import command_target
+try:
+    device_ip, ssh_user = command_target(nfa_conf, ansible_dir, device)
+except (OSError, ValueError) as exc:
+    _devices_yaml_error = str(exc)
 
-if not device_ip:
-    for inv_file in [f"{ansible_dir}/inventory/inventory.ini", f"{ansible_dir}/inventory/hosts"]:
-        if os.path.exists(inv_file):
-            try:
-                with open(inv_file, 'r') as f:
-                    for line in f:
-                        if line.strip().startswith(device + ' ') or line.strip().startswith(device + '\t'):
-                            match = re.search(r'ansible_host=(\S+)', line)
-                            if match:
-                                device_ip = match.group(1)
-                                break
-            except:
-                pass
-        if device_ip:
-            break
 
 if not device_ip:
     if _devices_yaml_error:
-        print(json.dumps({'success': False, 'error': f'devices.yaml could not be parsed: {_devices_yaml_error}'}))
+        print(json.dumps({'success': False, 'error': _devices_yaml_error}))
     else:
         print(json.dumps({'success': False, 'error': f'Device {device} not found'}))
     exit()
@@ -15183,54 +14843,22 @@ nfa_user = nfa_conf.get('NFA_USER', os.environ.get('USER', 'root'))
 # Priority: devices.yaml (always available) -> Ansible inventory (optional)
 device_ip = None
 ssh_user = 'cumulus'
-
-# Try devices.yaml first
-nfa_dir = nfa_conf.get('NFA_DIR', os.path.expanduser('~/nfa'))
-import yaml
 _devices_yaml_error = None
-for devices_path in [f"{nfa_dir}/devices.yaml"]:
-    if os.path.exists(devices_path):
-        try:
-            with open(devices_path, 'r') as f:
-                ddata = yaml.safe_load(f) or {}
-            defaults = ddata.get('defaults', {})
-            default_user = defaults.get('username', 'cumulus')
-            for ip, info in ddata.get('devices', {}).items():
-                if isinstance(info, dict):
-                    hname = info.get('hostname', '')
-                    uname = info.get('username', default_user)
-                else:
-                    hname = str(info).split()[0] if info else ''
-                    uname = default_user
-                if hname == device:
-                    device_ip = str(ip)
-                    ssh_user = uname
-                    break
-        except (OSError, yaml.YAMLError, AttributeError) as _dexc:
-            # A corrupt/unreadable devices.yaml must not masquerade as
-            # 'device not found'; remember the real cause for the error below
-            _devices_yaml_error = str(_dexc)
+import sys
+sys.path.insert(0, os.environ.get('NFA_DIR', ''))
+try:
+    from fabric_inventory import command_target
+except ModuleNotFoundError:
+    from nfa.fabric_inventory import command_target
+try:
+    device_ip, ssh_user = command_target(nfa_conf, ansible_dir, device)
+except (OSError, ValueError) as exc:
+    _devices_yaml_error = str(exc)
 
-# Fallback to Ansible inventory
-if not device_ip:
-    for inv_file in [f"{ansible_dir}/inventory/inventory.ini", f"{ansible_dir}/inventory/hosts"]:
-        if os.path.exists(inv_file):
-            try:
-                with open(inv_file, 'r') as f:
-                    for line in f:
-                        if line.strip().startswith(device + ' ') or line.strip().startswith(device + '\t'):
-                            match = re.search(r'ansible_host=(\S+)', line)
-                            if match:
-                                device_ip = match.group(1)
-                                break
-            except:
-                pass
-        if device_ip:
-            break
 
 if not device_ip:
     if _devices_yaml_error:
-        print(json.dumps({'success': False, 'error': f'devices.yaml could not be parsed: {_devices_yaml_error}'}))
+        print(json.dumps({'success': False, 'error': _devices_yaml_error}))
     else:
         print(json.dumps({'success': False, 'error': f'Device {device} not found in inventory or devices.yaml'}))
     exit()
@@ -15518,54 +15146,22 @@ nfa_user = nfa_conf.get('NFA_USER', os.environ.get('USER', 'root'))
 # Priority: devices.yaml (always available) -> Ansible inventory (optional)
 device_ip = None
 ssh_user = 'cumulus'
-
-# Try devices.yaml first
-nfa_dir = nfa_conf.get('NFA_DIR', os.path.expanduser('~/nfa'))
-import yaml
 _devices_yaml_error = None
-for devices_path in [f"{nfa_dir}/devices.yaml"]:
-    if os.path.exists(devices_path):
-        try:
-            with open(devices_path, 'r') as f:
-                ddata = yaml.safe_load(f) or {}
-            defaults = ddata.get('defaults', {})
-            default_user = defaults.get('username', 'cumulus')
-            for ip, info in ddata.get('devices', {}).items():
-                if isinstance(info, dict):
-                    hname = info.get('hostname', '')
-                    uname = info.get('username', default_user)
-                else:
-                    hname = str(info).split()[0] if info else ''
-                    uname = default_user
-                if hname == device:
-                    device_ip = str(ip)
-                    ssh_user = uname
-                    break
-        except (OSError, yaml.YAMLError, AttributeError) as _dexc:
-            # A corrupt/unreadable devices.yaml must not masquerade as
-            # 'device not found'; remember the real cause for the error below
-            _devices_yaml_error = str(_dexc)
+import sys
+sys.path.insert(0, os.environ.get('NFA_DIR', ''))
+try:
+    from fabric_inventory import command_target
+except ModuleNotFoundError:
+    from nfa.fabric_inventory import command_target
+try:
+    device_ip, ssh_user = command_target(nfa_conf, ansible_dir, device)
+except (OSError, ValueError) as exc:
+    _devices_yaml_error = str(exc)
 
-# Fallback to Ansible inventory
-if not device_ip:
-    for inv_file in [f"{ansible_dir}/inventory/inventory.ini", f"{ansible_dir}/inventory/hosts"]:
-        if os.path.exists(inv_file):
-            try:
-                with open(inv_file, 'r') as f:
-                    for line in f:
-                        if line.strip().startswith(device + ' ') or line.strip().startswith(device + '\t'):
-                            match = re.search(r'ansible_host=(\S+)', line)
-                            if match:
-                                device_ip = match.group(1)
-                                break
-            except:
-                pass
-        if device_ip:
-            break
 
 if not device_ip:
     if _devices_yaml_error:
-        print(json.dumps({'success': False, 'error': f'devices.yaml could not be parsed: {_devices_yaml_error}'}))
+        print(json.dumps({'success': False, 'error': _devices_yaml_error}))
     else:
         print(json.dumps({'success': False, 'error': f'Device {device} not found in inventory or devices.yaml'}))
     exit()

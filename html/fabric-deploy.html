@@ -1181,7 +1181,7 @@
         }
         
         // Cache management functions
-        function saveScanCache(pendingDevices) {
+        function saveScanCache(pendingDevices, changedDevices) {
             const cache = {
                 timestamp: Date.now(),
                 pendingDevices: Array.from(pendingDevices),
@@ -1191,6 +1191,13 @@
                 // version leaves in the same key (see loadScanMarks)
                 source: 'fabric-scan'
             };
+            // A manual scan may itself carry an unchecked server difference
+            // forward. Do not turn that difference into a local observation.
+            const previous = loadScanCache();
+            if (Array.isArray(previous?.browserMarks) && Array.isArray(changedDevices)) {
+                const local = new Set([...previous.browserMarks, ...changedDevices]);
+                cache.browserMarks = cache.pendingDevices.filter(host => local.has(host));
+            }
             scanMarksTime = cache.timestamp;
             try {
                 localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
@@ -1272,13 +1279,17 @@
             // A deploy outranks the scan for the hosts it applied only when
             // the scan is older than that deploy; a later scan is the newer truth.
             const deployCleared = loadDeployCleared();
+            let localOnly = [];
             if (checkedDevices && local?.source === 'fabric-scan' && Array.isArray(local.pendingDevices) &&
                     local.timestamp <= scanTime && cache !== local) {
                 // Cron cannot see marks from the browser. Only retire one when
                 // the server actually checked that device or a deploy cleared it.
-                const kept = local.pendingDevices.filter(host =>
+                // Replaying the server's own previous result here would resurrect
+                // marks the cron job retired after a confirmed deployment.
+                const browserMarks = Array.isArray(local.browserMarks) ? local.browserMarks : local.pendingDevices;
+                localOnly = browserMarks.filter(host => !scanModifiedDevices.has(host) &&
                     !checkedDevices.has(host) && !(deployCleared[host] > local.timestamp));
-                kept.forEach(host => scanModifiedDevices.add(host));
+                localOnly.forEach(host => scanModifiedDevices.add(host));
             }
             // Save the complete observation, including server-side differences.
             // Pruning the old local list alone makes a later offline read label
@@ -1286,7 +1297,7 @@
             if (checkedDevices && cache !== local && !legacy) {
                 try {
                     localStorage.setItem(CACHE_KEY, JSON.stringify({
-                        ...cache, source: 'fabric-scan', pendingDevices: [...scanModifiedDevices]
+                        ...cache, source: 'fabric-scan', browserMarks: localOnly, pendingDevices: [...scanModifiedDevices]
                     }));
                 } catch (e) {
                     console.warn('Failed to save the latest scan:', e);
@@ -1852,9 +1863,18 @@
             for (const line of parseAnsiOutput(output || '').split('\n')) {
                 if (line.includes('PLAY RECAP')) { inRecap = true; continue; }
                 const m = inRecap && line.match(/^\s*(\S+)\s*:\s*ok=(\d+)\b/);
-                if (!m) continue;
+                if (!m) {
+                    const partialHost = inRecap && line.match(/^\s*(\S+)\s*:\s*ok=/);
+                    if (partialHost) incomplete.add(partialHost[1]);
+                    continue;
+                }
                 hosts.add(m[1]);
-                if (Number(m[2]) === 0 || /\b(?:failed|unreachable)=[1-9]\d*\b/.test(line)) {
+                // Compact callbacks may omit both fields. A partial field or
+                // an incomplete pair is not evidence of a successful check.
+                const partial = /\b(?:failed|unreachable)=/.test(line) &&
+                    !(/\bfailed=\d+\b/.test(line) && /\bunreachable=\d+\b/.test(line));
+                if (partial || !/\b\w+=\d+\s*$/.test(line) || Number(m[2]) === 0 ||
+                        /\b(?:failed|unreachable)=[1-9]\d*\b/.test(line)) {
                     incomplete.add(m[1]);
                 }
             }
@@ -2555,7 +2575,7 @@
                     rebuildModifiedDevices();
                     
                     // Save to cache
-                    saveScanCache(pendingDevices);
+                    saveScanCache(pendingDevices, changedDevices);
                     showScanAge(Date.now());
                     
                     // Remove stale styling
@@ -2717,18 +2737,24 @@
         // the playbook's doing; an aborted run prints none either.
         function applyDeployOutcome(selected, output, startedAt = Date.now(), exitedClean = false) {
             const outcome = parseDeployOutcome(output, selected);
-            const scanIsNewer = scanMarksTime >= startedAt;
+            // null denotes a resumed legacy job whose start cannot be ordered
+            // against a scan. A new synchronous call still defaults to now.
+            const unknownStart = !Number.isFinite(startedAt);
+            const scanIsNewer = unknownStart || scanMarksTime >= startedAt;
             const stillMarked = scanIsNewer ? outcome.applied.filter(h => scanModifiedDevices.has(h)) : [];
             if (!scanIsNewer) {
                 for (const hostname of outcome.applied) {
                     scanModifiedDevices.delete(hostname);
                 }
             }
-            recordDeployCleared(outcome.applied, startedAt);
+            if (!unknownStart) recordDeployCleared(outcome.applied, startedAt);
 
             if (!outcome.summary) {
-                appendOutput('This run printed no deploy summary, so it does not say which devices were applied. Pending marks were left unchanged - run Fabric Scan to refresh them.', 'warning');
-                if (exitedClean && parseRunSummary(output, 'DEPLOY SUMMARY') === null) appendOutput(SUMMARY_CONTRACT_HINT, 'warning');
+                const summary = parseRunSummary(output, 'DEPLOY SUMMARY');
+                if (summary && !('TOTAL' in summary.counts)) {
+                    appendOutput('DEPLOY SUMMARY is missing TOTAL. Pending marks were kept. Include the total target count in the playbook.', 'warning');
+                } else appendOutput('This run printed no deploy summary, so it does not say which devices were applied. Pending marks were left unchanged - run Fabric Scan to refresh them.', 'warning');
+                if (exitedClean && summary === null) appendOutput(SUMMARY_CONTRACT_HINT, 'warning');
             } else if (outcome.applied.length < selected.length) {
                 appendOutput(`Applied: ${outcome.applied.length} of ${selected.length} device(s).`, 'warning');
                 if (outcome.unreachable.length > 0) {
@@ -2742,7 +2768,9 @@
                 }
                 appendOutput('Pending marks were kept for the devices that were not applied.', 'warning');
             }
-            if (stillMarked.length > 0) {
+            if (unknownStart && stillMarked.length > 0) {
+                appendOutput('The saved job has no start time. Pending marks were kept. Run Fabric Scan to verify.', 'warning');
+            } else if (stillMarked.length > 0) {
                 appendOutput(`Pending mark kept on: ${stillMarked.join(', ')} - a scan that finished after this deploy started reported a difference.`, 'warning');
             }
 
@@ -2777,6 +2805,12 @@
             let offset = 0;
             let fullLog = '';
             let pollErrors = 0;
+            const forgetJob = () => {
+                try {
+                    const current = JSON.parse(localStorage.getItem(DEPLOY_JOB_KEY));
+                    if (current?.job_id === jobId) localStorage.removeItem(DEPLOY_JOB_KEY);
+                } catch { /* Keep unrelated or unreadable state. */ }
+            };
             while (true) {
                 let resp, data;
                 try {
@@ -2811,7 +2845,7 @@
                 // Unknown/expired job (not running, not done, no success)
                 if (!data.success && !data.running && !data.done) {
                     appendOutput(data.error || 'Unknown or expired deploy job', 'error');
-                    localStorage.removeItem(DEPLOY_JOB_KEY);
+                    forgetJob();
                     showLoading(false);
                     return;
                 }
@@ -2824,7 +2858,7 @@
                 offset = (typeof data.total_len === 'number') ? data.total_len : offset + out.length;
 
                 if (data.done) {
-                    localStorage.removeItem(DEPLOY_JOB_KEY);
+                    forgetJob();
                     finalizeDeploy(data, selected, fullLog, startedAt);
                     return;
                 }
@@ -2848,7 +2882,7 @@
             clearOutput();
             appendOutput(`=== DEPLOY (resumed): job ${saved.job_id} ===`, 'warning');
             // Jobs saved before the start time was recorded carry none
-            pollDeployStatus(saved.job_id, selected, Number.isFinite(saved.started) ? saved.started : undefined);
+            pollDeployStatus(saved.job_id, selected, Number.isFinite(saved.started) ? saved.started : null);
         }
 
         async function runDeploy() {

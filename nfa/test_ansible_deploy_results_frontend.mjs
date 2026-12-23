@@ -638,15 +638,16 @@ test('a job resumed after a later scan does not hide what that scan found', asyn
     assert.deepEqual(older.marks().scan, []);
     assert.ok(!older.output().some(line => line.includes('Pending mark kept on')));
 
-    // A job saved without a start time is stamped when its result is read.
+    // A legacy job with no start time cannot be ordered against a newer scan.
     const legacy = loadPage({ serverCache, store: { [DEPLOY_JOB]: JSON.stringify({ job_id: 'deploy-1', hosts }) } });
     legacy.context.setDevices(hosts);
     await legacy.context.applyScanCache();
     legacy.server.deployStatus = done;
     legacy.context.resumeDeployJob();
     await settle();
-    assert.deepEqual(legacy.marks().scan, []);
-    assert.deepEqual(legacy.stored(DEPLOY_CLEARED), { leaf1: NOW, leaf2: NOW });
+    assert.deepEqual(legacy.marks().scan, ['leaf1']);
+    assert.equal(legacy.stored(DEPLOY_CLEARED), undefined);
+    assert.ok(legacy.output().some(line => line.includes('no start time')));
 });
 
 // ---- group header ----

@@ -27,6 +27,12 @@ SPEC.loader.exec_module(SAFETY)
 
 
 class SetupSafetyWriteTests(unittest.TestCase):
+    def test_dns_equivalent_alias_keys_can_be_edited_but_not_saved(self):
+        data = {'devices': {'leaf.lab':'L01', 'LEAF.LAB.':'L02'}}
+        with self.assertRaisesRegex(SAFETY.SetupSafetyError, 'collision'):
+            SAFETY.aliases_text(data)
+        self.assertEqual(SAFETY.normalize_aliases(data, editor_read=True)['devices'], data['devices'])
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)

@@ -210,6 +210,13 @@ class MonitoredIdentityTest(unittest.TestCase):
                                                  encoding="utf-8")
         self.assertEqual(self.load(), [])
 
+    def test_numeric_zero_has_the_same_identity_as_quoted_zero(self):
+        self.write_device_cache({'0': {'mac': 'AA:BB:CC:DD:EE:01'}})
+        for value in ('0', '"0"'):
+            self.write_devices({'192.168.100.39': '{hostname: ' + value + '}'})
+            row = self.canonicalize('0', '192.168.100.39')
+            self.assertEqual(row['expected_mac'], 'aa:bb:cc:dd:ee:01')
+
     def test_dict_style_devices_yaml_is_supported(self):
         (self.nfa / "devices.yaml").write_text(textwrap.dedent("""\
             devices:

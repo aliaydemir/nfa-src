@@ -4143,6 +4143,7 @@ inside one line: set `stdout_callback = debug` or
 a line of the form `║ <TITLE>: ║`.
 
 - `playbooks/deploy_switch_configs.yaml` prints `║ DEPLOY SUMMARY: ║`, then
+  `TOTAL: <n>` (all targets, including failures and unreachable switches),
   `Deployed: <n>` and, when not zero, `Failed: <n>` and `Unreachable: <n>`;
   then `║ FAILED SWITCHES: ║` with one `✗ <host>: <reason>` line per host and
   `║ UNREACHABLE SWITCHES: ║` with one `⚠ <host>` line per host. The listed
@@ -4189,11 +4190,12 @@ role renders as a BGP unnumbered neighbor (an interface-name peer in
 `group_vars/all/bgp_profiles.yaml`, or in a per-host peer-group override) or
 an `mlag.peerlink_members` entry. Such ports are not offered in Assign mode,
 the server refuses to set a profile on them (removing one stays possible) and
-refuses the port bounce for a plan that contains one. For a host without
-host-level `vrfs`, the VRFs are read from
-`inventory/group_vars/<group>/vrfs.yaml` of its inventory group; VRFs defined
-in any other group_vars file are not seen, and uplinks that only they declare
-are neither hidden nor refused. Plans are saved for
+refuses the port bounce for a plan that contains one. For each host, NFA checks
+`inventory/group_vars/<group>/vrfs.yaml` and `mlag.yaml` in its direct
+groups, their parents and `all`. The same names ending in `.yml` also work.
+Each host-level key overrides its group values. Conflicting inherited
+definitions block migration. Keep VRFs and MLAG in these named files.
+Definitions in other files can leave uplinks unprotected. Plans are saved for
 audit/rollback; rollback uses drift guards and reverses both migrations and
 first-time assignments. Selection patterns are stored server-side and shared
 by project administrators.

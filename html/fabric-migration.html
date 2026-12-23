@@ -243,6 +243,7 @@
         }
         .term .ok { color: #81c784; }
         .term .chg { color: #ffb74d; }
+        .term .warn { color: #ffb74d; }
         .term .err { color: #ef9a9a; }
         .term .hdr { color: #4fc3f7; }
 
@@ -2202,12 +2203,50 @@
         } finally { showLoading(false); }
     }
 
+    function showDeployCompletion(data) {
+        if (!data.success) {
+            termAppend('deploy-term', data.error || `Deploy finished (exit code ${data.exit_code}).`, 'err');
+            return;
+        }
+        // A successful playbook exit includes hosts skipped by reachability.
+        const lines = stripAnsi(data.output).split('\n');
+        const titles = lines.filter(line => /^\s*║\s*DEPLOY SUMMARY:\s*║\s*$/.test(line));
+        const counts = {};
+        if (titles.length === 1) {
+            for (const line of lines.slice(lines.indexOf(titles[0]) + 1)) {
+                if (/^\s*(?:║|PLAY RECAP)/.test(line)) break;
+                const m = line.match(/^\s*[✓✗⚠]?\s*(TOTAL|Deployed|Failed|Unreachable):\s*(\d+)\b/);
+                if (m) counts[m[1]] = m[1] in counts ? NaN : Number(m[2]);
+            }
+        }
+        const {TOTAL, Deployed, Failed = 0, Unreachable = 0} = counts;
+        const recap = lines.findIndex(line => /^\s*PLAY RECAP\b/.test(line));
+        const contradiction = recap >= 0 && !Failed && !Unreachable &&
+            lines.slice(recap + 1).some(line => /^\s*\S+\s*:\s*ok=/.test(line) &&
+                (!/\bok=[1-9]\d*\b/.test(line) || !/\bfailed=0\b/.test(line) || !/\bunreachable=0\b/.test(line)));
+        if (contradiction || !(TOTAL > 0) || Deployed + Failed + Unreachable !== TOTAL) {
+            termAppend('deploy-term', 'Deployment finished. Cannot verify device counts. Check the playbook summary.', 'warn');
+            return;
+        }
+        termAppend('deploy-term', `Deployed ${Deployed}/${TOTAL}. Failed ${Failed}. Unreachable ${Unreachable}.`,
+            Failed ? 'err' : Unreachable ? 'warn' : 'ok');
+    }
+
     async function pollDeployStatus(jobId) {
         let lastLen = 0, pollErrors = 0;
+        const forgetJob = () => {
+            try {
+                const current = JSON.parse(localStorage.getItem(DEPLOY_JOB_KEY));
+                if (current?.job_id === jobId) localStorage.removeItem(DEPLOY_JOB_KEY);
+            } catch { /* Keep unrelated or unreadable state. */ }
+        };
         while (true) {
             let resp, data;
             try {
                 resp = await fetch(`/ansible-api?action=deploy-status&job=${encodeURIComponent(jobId)}`);
+                if (resp.status >= 500 || resp.status === 408 || resp.status === 429) {
+                    throw new Error('Temporary HTTP error ' + resp.status);
+                }
                 data = await resp.json();
                 pollErrors = 0;
             } catch (e) {
@@ -2226,7 +2265,7 @@
             }
             if (!data.success && !data.running && !data.done) {
                 termAppend('deploy-term', data.error || 'Unknown or expired deploy job', 'err');
-                localStorage.removeItem(DEPLOY_JOB_KEY);
+                forgetJob();
                 showLoading(false);
                 return;
             }
@@ -2236,9 +2275,9 @@
                 lastLen = out.length;
             }
             if (data.done) {
-                localStorage.removeItem(DEPLOY_JOB_KEY);
+                forgetJob();
                 showLoading(false);
-                termAppend('deploy-term', `Deploy finished (exit code ${data.exit_code}).`, data.success ? 'ok' : 'err');
+                showDeployCompletion(data);
                 return;
             }
             await sleep(DEPLOY_POLL_INTERVAL);
@@ -2301,7 +2340,7 @@
             // synchronous fallback
             showLoading(false);
             termAppendAnsible('deploy-term', result.output || result.error || '');
-            termAppend('deploy-term', result.success ? 'Deployment completed.' : 'Deployment failed.', result.success ? 'ok' : 'err');
+            showDeployCompletion(result);
         } catch (e) {
             termAppend('deploy-term', 'Error: ' + e.message, 'err');
             showLoading(false);

@@ -109,10 +109,8 @@ class ReadmeTests(unittest.TestCase):
         readme = (Path(__file__).resolve().parents[1] / 'README.md').read_text()
         start = readme.index('\n### Fabric Migration\n')
         text = ' '.join(readme[start:readme.index('\n### ', start + 1)].split())
-        self.assertIn('For a host without host-level `vrfs`, the VRFs are read from '
-                      '`inventory/group_vars/<group>/vrfs.yaml` of its inventory group; VRFs defined in any other '
-                      'group_vars file are not seen, and uplinks that only they declare are neither hidden nor '
-                      'refused.', text)
+        self.assertIn('`inventory/group_vars/<group>/vrfs.yaml` and `mlag.yaml`', text)
+        self.assertIn('Definitions in other files can leave uplinks unprotected.', text)
 
 
 if __name__ == '__main__':

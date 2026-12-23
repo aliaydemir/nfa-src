@@ -754,11 +754,18 @@ class RoutesAnalyzer:
         )
         generated_at = int(time.time())
         summary_counts = self.summary_counts()
+        # Counts may be corrected without creating a new incident. Use the
+        # same immutable fields as _recorded_samples for notification IDs.
+        identities = [
+            {k: event.get(k) for k in ("host", "vrf", "kind", "sample_time", "ts")}
+            for event in self.events
+        ]
         _atomic_write(summary_path, json.dumps({
             "domain": "routes",
             "generated_at": generated_at,
             "collection_status": status,
-            "latest_event_id": latest_event_id(self.events, self.now),
+            "latest_event_id": latest_event_id(identities, self.now),
+            "legacy_event_id": latest_event_id(self.events, self.now),
             **summary_counts,
         }) + "\n")
 

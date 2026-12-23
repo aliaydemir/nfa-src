@@ -190,6 +190,20 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
                 with open(filepath, "r") as f:
                     content = f.read().strip()
                     mtime_ns = os.fstat(f.fileno()).st_mtime_ns
+                # The capture timestamp precedes the checksum in each
+                # persisted collection ID. Check it across the entire host
+                # before either pruning ports or advancing any counters.
+                latest = time.time_ns() + 2_000_000_000
+                baselines = ber_analyzer.baseline_data.get(hostname, {})
+                if mtime_ns > latest or any(
+                    mtime_ns < int(stamp) <= latest
+                    for row in baselines.values() if isinstance(row, dict)
+                    for stamp in [str(row.get("collection_id", "")).partition(":")[0]]
+                    if stamp.isdecimal()
+                ):
+                    print(f"⚠️  Out-of-order BER capture for {hostname}")
+                    category_failed_hosts.add(hostname)
+                    continue
                 # Include contents for collectors with coarse file timestamps.
                 collection_id = f"{mtime_ns}:{zlib.crc32(content.encode())}"
                 

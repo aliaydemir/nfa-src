@@ -8,6 +8,11 @@ import sys
 
 import yaml
 
+if __package__:
+    from .fabric_inventory import inventory_info
+else:
+    from fabric_inventory import inventory_info
+
 UTC_STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 NO_RESULT = "no deploy result recorded for this run (unreachable or skipped)"
 
@@ -122,57 +127,63 @@ def _untagged(loader, _suffix, node):
 _ProfilesLoader.add_multi_constructor("!", _untagged)
 
 
+def _group_value(root, group, stem, key):
+    if group in {".", ".."} or Path(group).name != group:
+        raise ValueError("Invalid inventory group name")
+    directory = Path(root) / "inventory" / "group_vars" / group
+    values = []
+    for suffix in (".yaml", ".yml"):
+        path = directory / (stem + suffix)
+        if path.is_file():
+            with path.open() as stream:
+                data = yaml.load(stream, Loader=_ProfilesLoader) or {}
+            if not isinstance(data, dict):
+                if key == "bgp_profiles":
+                    continue  # no named profile key
+                raise ValueError(f"Invalid group file {path}")
+            if key in data:
+                if not isinstance(data[key], dict):
+                    raise ValueError(f"Invalid {key} in {path}")
+                values.append(data[key])
+    if len(values) > 1 and values[0] != values[1]:
+        raise ValueError(f"Conflicting {stem} files in {directory}")
+    return values[0] if values else None
+
+
 def load_bgp_profiles(root):
-    """bgp_profiles of inventory/group_vars/all/bgp_profiles.yaml; {} without the file."""
-    path = Path(root) / "inventory" / "group_vars" / "all" / "bgp_profiles.yaml"
-    if not path.exists():
-        return {}
-    data = yaml.load(path.read_text(), Loader=_ProfilesLoader) or {}
-    profiles = data.get("bgp_profiles") if isinstance(data, dict) else None
-    return profiles if isinstance(profiles, dict) else {}
+    return _group_value(root, "all", "bgp_profiles", "bgp_profiles") or {}
 
 
 def inventory_group(root, host):
-    """The group get-device shows for a host: the first plain [group] section
-    of inventory/inventory.ini (else inventory/hosts) that lists it, or None."""
-    for name in ("inventory.ini", "hosts"):
-        path = Path(root) / "inventory" / name
-        if path.exists():
-            break
-    else:
-        return None
-    group = None
-    for line in path.read_text().splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("[") and line.endswith("]"):
-            group = None if ":" in line else line[1:-1]
-            continue
-        if group and line.split()[0] == host:
-            return group
-    return None
+    """Primary display group only. Protection considers every membership."""
+    groups, _ = inventory_info(root, host)
+    return groups[0] if groups else None
 
 
-def with_group_vrfs(root, host, config):
-    """config with the vrfs a host without host-level vrfs gets from its group.
+def with_group_vrfs(root, host, config, groups=None):
+    """Inherit VRFs and MLAG independently without writing either to host_vars.
 
-    Same source and rule as get-device: only when host_vars has no vrfs key,
-    the vrfs of inventory/group_vars/<group>/vrfs.yaml. A file that cannot be
-    parsed raises, so a caller refuses instead of taking the uplinks of that
-    host for ordinary ports. config itself is never changed.
+    Do not guess Ansible's variable precedence when several groups supply
+    competing values. A host-level key (even an empty mapping) wins outright.
     """
-    if not isinstance(config, dict) or "vrfs" in config:
+    if not isinstance(config, dict):
         return config
-    group = inventory_group(root, host)
-    path = Path(root) / "inventory" / "group_vars" / (group or "") / "vrfs.yaml"
-    if not group or not path.exists():
-        return config
-    data = yaml.load(path.read_text(), Loader=_ProfilesLoader) or {}
-    if not isinstance(data, dict) or "vrfs" not in data:
-        return config
-    merged = dict(config)
-    merged["vrfs"] = data["vrfs"]
+    if groups is None:
+        groups, _ = inventory_info(root, host)
+    merged = config
+    for key in ("vrfs", "mlag"):
+        if key in config:
+            continue
+        inherited = None
+        for group in dict.fromkeys([*groups, "all"]):
+            value = _group_value(root, group, key, key)
+            if value is None:
+                continue
+            if inherited is not None and value != inherited:
+                raise ValueError(f"Conflicting inherited {key} for {host}")
+            inherited = value
+        if inherited is not None:
+            merged = {**merged, key: inherited}
     return merged
 
 

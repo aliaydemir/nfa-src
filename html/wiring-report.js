@@ -25,19 +25,29 @@ function sameHostname(left, right) {
 // topology.dot spelling): an alias matches whether the cell shows MEL01-... or
 // mel01-... The original maps are kept intact for the admin modal.
 function rebuildAliasLc() {
+    let conflict = false;
     const maps = (source, normalize) => {
         const labels = Object.create(null), owners = Object.create(null);
         for (const [real, value] of Object.entries(source)) {
             const key = normalize(real), label = normalize(value);
             if (!key || !label) continue;
-            labels[key] = value;
+            // Older files may contain both a hostname and its DNS-root
+            // spelling. Do not let insertion order choose a winner.
+            if (Object.hasOwn(labels, key)) {
+                conflict = true;
+                labels[key] = null;
+            } else labels[key] = value;
             // Shared labels remain available for display, never for matching.
             owners[label] = Object.hasOwn(owners, label) && owners[label] !== key ? null : key;
+        }
+        for (const label of Object.keys(owners)) {
+            if (!labels[owners[label]]) owners[label] = null;
         }
         return [labels, owners];
     };
     [deviceAliasLc, deviceAliasRevLc] = maps(deviceAliasMap, deviceNameJs);
     [portAliasLc, portAliasRevLc] = maps(portAliasMap, writtenPortJs);
+    return conflict;
 }
 function aliasForValue(value, mapLc) {
     if (!mapLc) return undefined;
@@ -206,7 +216,7 @@ function portTextJs(port) {
     const p = writtenPortJs(port);
     return /^\d+(?:-\d+){1,2}$/.test(p) ? p.replace(/-/g, '/') : p;
 }
-function portAliasesJs(port) {
+function portAliasesJs(port, realPorts) {
     const p = portTextJs(port);
     const aliases = new Set();
     if (!p) return aliases;
@@ -246,8 +256,9 @@ function portAliasesJs(port) {
     // accept either spelling in both directions, like device names.
     Array.from(aliases).forEach(a => {
         const label = writtenPortJs(portAliasLc[a]);
-        if (label && portAliasRevLc[label] === a) aliases.add(label);
-        if (portAliasRevLc[a]) aliases.add(portAliasRevLc[a]);
+        const claimed = name => realPorts?.has(name) || Object.hasOwn(portAliasLc, name);
+        if (label && !claimed(label) && portAliasRevLc[label] === a) aliases.add(label);
+        if (!claimed(a) && portAliasRevLc[a]) aliases.add(portAliasRevLc[a]);
     });
     return aliases;
 }
@@ -257,22 +268,40 @@ function devicesMatch(a, b) {
     for (const k of deviceKeysJs(a)) if (kb.has(k)) return true;
     return false;
 }
-function portsMatch(a, b) {
+// A display label such as swp4 may also name a physical interface.
+// Reserve observed ports per device before indexing any display aliases.
+function reservePortNames(map, connections, modules = []) {
+    map.realPorts = new Map();
+    const add = (device, port) => {
+        if (isMissingValue(device) || isMissingValue(port)) return;
+        for (const key of indexDeviceKeysJs(map, device)) {
+            if (!map.realPorts.has(key)) map.realPorts.set(key, new Set());
+            map.realPorts.get(key).add(writtenPortJs(port));
+        }
+    };
+    for (const conn of connections) {
+        add(conn.localDevice, conn.localPort);
+        add(conn.actualDevice, conn.actualPort);
+    }
+    for (const mod of modules) add(mod?.device, mod?.port);
+}
+function portsMatch(a, b, device) {
     if (isMissingValue(a) || isMissingValue(b)) return false;
-    const pb = portAliasesJs(b);
-    for (const p of portAliasesJs(a)) if (pb.has(p)) return true;
+    const realPorts = p2pIndex.realPorts?.get(p2pIndex.deviceKey(device));
+    const pb = portAliasesJs(b, realPorts);
+    for (const p of portAliasesJs(a, realPorts)) if (pb.has(p)) return true;
     return false;
 }
 
 function indexByDevicePort(map, device, port, value) {
-    const pks = portAliasesJs(port);
+    const pks = portAliasesJs(port, map.realPorts?.get(map.deviceKey(device)));
     indexDeviceKeysJs(map, device).forEach(dk => pks.forEach(pk => {
         const key = dk + '|' + pk;
         if (!map.has(key)) map.set(key, value);
     }));
 }
 function lookupByDevicePort(map, device, port) {
-    const pks = portAliasesJs(port);
+    const pks = portAliasesJs(port, map.realPorts?.get(map.deviceKey(device)));
     for (const dk of indexDeviceKeysJs(map, device)) {
         for (const pk of pks) {
             const found = map.get(dk + '|' + pk);
@@ -558,22 +587,43 @@ function buildP2pIndex(design) {
     p2pIndex = new Map();
     const records = design && Array.isArray(design.connections) ? design.connections
         : (Array.isArray(design) ? design : []);
-    p2pIndex.realNames = new Set(allConnections.map(c => deviceNameJs(c.localDevice)));
+    // Hosts such as GPUs have no local LLDP section. Two distinct planned
+    // peers must also remain distinct when only one reports a neighbor.
+    const real = p2pIndex.realNames = new Set(), expected = new Set(), planned = new Set();
+    for (const conn of allConnections) {
+        real.add(deviceNameJs(conn.localDevice));
+        if (!isMissingValue(conn.actualDevice)) real.add(deviceNameJs(conn.actualDevice));
+        if (!isMissingValue(conn.expectedDevice)) expected.add(deviceNameJs(conn.expectedDevice));
+    }
+    for (const rec of records) {
+        planned.add(deviceNameJs(rec?.source_name));
+        planned.add(deviceNameJs(rec?.dest_name));
+    }
+    for (const [name, label] of Object.entries(deviceAliasLc)) {
+        const other = deviceNameJs(label);
+        if ((planned.has(name) && planned.has(other)) ||
+            (expected.has(name) && expected.has(other))) real.add(other);
+    }
     const resolvedMap = resolvePortMapJs(records, livePortInventoryJs(allConnections, p2pIndex.realNames));
     p2pIndex.deviceKey = resolvedMap.deviceKey;
-    const entries = [];
+    reservePortNames(p2pIndex, allConnections);
+    const entries = [], reservations = [];
     records.forEach(rec => {
         if (rec && typeof rec === 'object') {
             const a = makeP2pEntry(rec, 'source', 'dest', resolvedMap);
             const b = makeP2pEntry(rec, 'dest', 'source', resolvedMap);
-            if (a) entries.push(a);
-            if (b) entries.push(b);
+            const bucket = rec.unresolved || !a || !b ? reservations : entries;
+            if (a) bucket.push(a);
+            if (b) bucket.push(b);
         }
     });
     // A port assigned to different peers invalidates both directions of
     // every affected path. Equal copies of the same cable stay usable.
     const assigned = new Map(), conflicts = new Set();
-    const endpoint = (e, side) => designEndpointKey(e[side + '_device'], e[side + '_port'], p2pIndex.deviceKey);
+    const endpoint = (e, side) => {
+        const fitted = !e[side + '_port_guess'] && e[side + '_port_os'];
+        return designEndpointKey(e[side + '_device'], fitted || e[side + '_port'], p2pIndex.deviceKey);
+    };
     for (const e of entries) {
         const local = endpoint(e, 'local'), peer = endpoint(e, 'peer');
         if (assigned.has(local) && assigned.get(local) !== peer) conflicts.add(local);
@@ -618,6 +668,10 @@ function buildP2pIndex(design) {
             if (!p2pIndex.has(dk + '|' + exact)) p2pIndex.set(dk + '|' + exact, e);
         });
     });
+    // Keep TBD details available only where no cable owns the port.
+    for (const e of reservations) {
+        indexByDevicePort(p2pIndex, e.local_device, e.local_port_os || e.local_port, e);
+    }
 }
 
 function activeP2pDesignFor(conn) {

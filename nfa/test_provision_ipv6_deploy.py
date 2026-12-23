@@ -459,6 +459,22 @@ class DeploymentTests(unittest.TestCase):
         payload['filename'] = 'Leaf-99.yml'
         self.assertTrue(self.action('action_upload_generated_config', payload)['success'])
 
+    def test_existing_ztp_config_pins_inventory_spelling_before_save(self):
+        for name in ('Leaf-New', 'leaf-new.'):
+            self.inventory.write_text(json.dumps({'bindings': []}))
+            revision = self.action('action_get_serial_mapping', {})['revision']
+            self.assertTrue(self.action('action_save_serial_mapping', {
+                'revision': revision, 'mappings': [dict(serial='SERIAL999', hostname=name)]})['success'])
+            config = dict(filename=name + '.yaml', content='set: []')
+            self.assertTrue(self.action('action_upload_generated_config', config)['success'])
+            before = self.inventory.read_bytes()
+            row = dict(self.devices[1], hostname='leaf-new', serial='SERIAL999')
+            result = self.action('action_save_bindings', dict(bindings=[row], restart_dhcp=False))
+            self.assertEqual(result['error_code'], 'config_conflict')
+            self.assertEqual(before, self.inventory.read_bytes())
+            self.assertTrue(self.action('action_upload_generated_config', config)['success'])
+            (self.generated / config['filename']).unlink()
+
     def test_inventory_alone_pins_ztp_config_spelling(self):
         (self.generated / 'leaf-v4.yaml').unlink()
         for filename in ('LEAF-V4.yaml', 'leaf-v4..yaml'):
@@ -704,6 +720,66 @@ function find_config_url(){""" + lookup + '\n}\nfind_config_url leaf-v4 startup.
             self.assertNotEqual(fresh['id'], first['id'])
             self.assertEqual(launcher.call_count, 2)
 
+    def test_intervening_target_approval_prevents_reusing_first_batch(self):
+        self.api['launch_deploy_worker'] = mock.Mock(return_value=1)
+        for kind, path in [('base', self.base / 'tmux.conf'),
+                           ('config', self.generated / 'leaf-v4.yaml')]:
+            start = f'action_{kind}_deploy_start'
+            payload = dict(devices=self.devices[:2], files=['tmux.conf'])
+            original = path.read_bytes()
+            first = self.action(start, payload)['job']['id']
+            # A is still open on the other device. The overlapping B has
+            # completed and even its job record may already have been pruned.
+            path.write_bytes(original + b'\n# interim\n')
+            second = self.action(start, dict(payload, devices=[self.devices[1]]))['job']['id']
+            self.api['run_deploy_worker'](second)
+            self.assertEqual(self.api['load_deploy_job'](second)['ok'], 1)
+            self.api['prune_deploy_jobs'](0)
+            path.write_bytes(original)
+            third = self.action(start, payload)['job']['id']
+            self.assertNotEqual(first, third)
+            self.assertEqual(self.action(start, payload)['job']['id'], third)
+            self.api['run_deploy_worker'](third)
+            self.assertEqual(self.api['load_deploy_job'](third)['ok'], 2)
+
+    def test_coalesced_reverse_selection_honours_both_request_ids(self):
+        import uuid
+        for kind in ('base', 'config'):
+            launch = self.api['launch_deploy_worker'] = mock.Mock(return_value=1)
+            start = f'action_{kind}_deploy_start'
+            status = f'action_{kind}_deploy_status'
+            first = dict(devices=self.devices[:2], files=['tmux.conf'], request_id=str(uuid.uuid4()))
+            other = dict(first, devices=first['devices'][::-1], request_id=str(uuid.uuid4()))
+            job = self.action(start, first)['job']
+            self.assertEqual(self.action(start, other)['job']['id'], job['id'])
+            self.api['run_deploy_worker'](job['id'])
+            reply = self.action(status, dict(job_id=other['request_id'], observe_only=True))
+            self.assertEqual(reply['merged_request_id'], other['request_id'])
+            direct = self.action(status, dict(job_id=job['id'], observe_only=True))
+            self.assertNotIn('merged_request_id', direct)
+            read = reply['job']
+            self.assertNotIn('request_aliases', read)
+            self.assertEqual(read['id'], job['id'])
+            self.assertEqual(read['ok'], 2)
+            self.assertTrue(self.action(start, other)['job']['complete'])
+            self.assertFalse(self.action(start, dict(other, devices=[self.devices[0]]))['success'])
+            launch.assert_called_once_with(job['id'])
+
+    def test_pruning_preserves_long_running_results_and_recent_bursts(self):
+        import uuid
+        jobs = []
+        now = int(time.time())
+        for created, finished in [(now-9000, now-4000), (now-8000, now-5000), (now-10, now)]:
+            job = dict(id=str(uuid.uuid4()), complete=True, created_at=created, completed_at=finished)
+            self.api['save_deploy_job'](job)
+            jobs.append(job)
+        self.api['prune_deploy_jobs'](2)
+        self.assertEqual(self.api['list_deploy_jobs'](), [jobs[2], jobs[0]])
+        recent = dict(jobs[2], id=str(uuid.uuid4()), completed_at=now-1)
+        self.api['save_deploy_job'](recent)
+        self.api['prune_deploy_jobs'](1)
+        self.assertEqual({j['id'] for j in self.api['list_deploy_jobs']()}, {jobs[2]['id'], recent['id']})
+
     def test_concurrent_deployment_submissions_share_one_job_and_one_worker(self):
         import threading
         import uuid
@@ -905,6 +981,21 @@ function find_config_url(){""" + lookup + '\n}\nfind_config_url leaf-v4 startup.
         self.assertTrue(checked['precheck_ok'])
         self.assertEqual(checked['current_version'], self.remote_version)
         self.api['launch_upgrade_worker'].assert_not_called()
+
+    def test_upgrade_keeps_tagged_and_domain_ssh_names_through_job_reload(self):
+        for name in ('ops+lab', 'ops@domain'):
+            (self.collector / 'devices.yaml').write_text(
+                'devices:\n  2001:db8::10: {hostname: leaf-v6, username: ' + name + '}\n')
+            target = self.action('action_upgrade_candidates', {})['devices'][0]
+            self.assertTrue(target['reachable'], target)
+            self.assertEqual(target['username'], name)
+            self.checked_payload(devices=[target])
+        job = self.start_job(devices=[target])
+        persisted = self.api['load_upgrade_job'](job['id'])
+        self.assertEqual(persisted['devices'][0]['username'], 'ops@domain')
+        persisted['devices'][0]['username'] = '-option'
+        with self.assertRaisesRegex(ValueError, 'invalid upgrade device identity'):
+            self.api['validate_upgrade_job_state'](persisted, job['id'])
 
     def test_upgrade_precheck_rejects_ipv6_not_saved_in_nvue(self):
         raw = b'- set:\n    interface:\n      eth0:\n        ip:\n          vrf: mgmt\n'

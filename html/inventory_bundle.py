@@ -217,6 +217,15 @@ def validate_ipam_structure(data):
         rows = data.get(name, [])
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             raise ValueError(f"IPAM {name} must be a list of records")
+    # Identity must survive both role selection and devices.yaml generation.
+    # Otherwise a malformed input row can become a proposed switch removal.
+    for number, row in enumerate(data.get("fabric", []), 1):
+        for field in ("hostname", "device", "role", "mgmt_ip"):
+            value = row.get(field)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"IPAM fabric row {number}: {field} must be text")
+        if not (row.get("hostname") or row.get("device") or "").strip():
+            raise ValueError(f"IPAM fabric row {number}: missing hostname or device")
     for host in data.get("hosts", []):
         assignments = host.get("assignments", [])
         if not isinstance(assignments, list) or not all(isinstance(row, dict) for row in assignments):

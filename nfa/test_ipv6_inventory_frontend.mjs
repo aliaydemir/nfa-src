@@ -1511,6 +1511,55 @@ test('lost deployment start replies only lead to read-only status queries for th
     assert.match(h.element('deployStatusText').textContent, /completed/);
 });
 
+test('a recovered Base Config job renders final device errors after its start reply was lost', async () => {
+    const h = harness(), waits = [];
+    const device = {ip:'192.168.100.11',hostname:'leaf-01',mac:'02:00:00:00:00:11',serial:'LAB10001'};
+    h.context.document.querySelectorAll = sel => sel === '.bc-dev-cb:checked' ? [{dataset:device}] : [];
+    h.context.setTimeout = cb => waits.push(cb);
+    h.context.apiCall = async (action, payload) => {
+        if (action === 'base-deploy-start') return {success:false,uncertain:true};
+        assert.equal(action,'base-deploy-status');
+        assert.equal(payload.observe_only,true);
+        return {success:true,job:{id:payload.job_id,complete:true,
+            results:[{...device,success:false,error:'Identity changed'}]}};
+    };
+    await h.context.deployBaseConfig();
+    waits.shift()();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(h.element('deploy-192-168-100-11').innerHTML, /FAIL.*Identity changed/);
+    assert.match(h.element('deployStatusText').textContent, /1 failed/);
+    assert.equal(h.element('btnDeploy').disabled,false);
+});
+
+test('recovery accepts a shared deployment only after the server confirms the submitted ID', async () => {
+    const h = harness(), waits = [];
+    const device = {ip:'192.168.100.11',hostname:'leaf-01',mac:'02:00:00:00:00:11',serial:'LAB10001'};
+    h.context.document.querySelectorAll = sel => sel === '.bc-dev-cb:checked' ? [{dataset:device}] : [];
+    h.context.setTimeout = cb => waits.push(cb);
+    let requestId, alias;
+    h.context.apiCall = async (action, payload) => {
+        if (action === 'base-deploy-start') {
+            requestId = payload.request_id;
+            return {success:false, uncertain:true};
+        }
+        assert.equal(action,'base-deploy-status');
+        assert.equal(payload.job_id,requestId);
+        assert.equal(payload.observe_only,true);
+        return {success:true,merged_request_id:alias,job:{id:'shared',complete:true,
+            results:[{...device,success:false,error:'Identity changed'}]}};
+    };
+    await h.context.deployBaseConfig();
+    for (alias of [undefined,'different',requestId]) {
+        waits.shift()();
+        await new Promise(resolve => setImmediate(resolve));
+        const confirmed = alias === requestId;
+        assert.equal(h.element('btnDeploy').disabled,!confirmed);
+        assert.equal(h.element('activeDeployments').hidden,confirmed);
+        assert.equal(/FAIL.*Identity changed/.test(h.element('deploy-192-168-100-11').innerHTML),confirmed);
+    }
+    assert.equal(waits.length,0);
+});
+
 test('Discover offers a separate DHCP restart only when Export changes reservations', async () => {
     for (const changed of [false, true]) {
         const h = harness(), actions = [];

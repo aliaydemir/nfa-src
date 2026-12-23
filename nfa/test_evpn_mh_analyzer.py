@@ -128,6 +128,19 @@ def snapshot(host, *, df, remote=True, oper=True, bypass=False):
 
 
 class EvpnMhAnalyzerTests(unittest.TestCase):
+    def test_member_down_overrides_active_and_in_sync_flags(self):
+        for mode in ("lacp", "static"):
+            peers = {"a": snapshot("a", df=False), "b": snapshot("b", df=True)}
+            for device in peers.values():
+                next(iter(device["interfaces"].values()))["bond"]["mode"] = mode
+            self.assertEqual(correlate_snapshots(peers)[0]["status"], "healthy")
+            member = peers["b"]["links"][1]["linkinfo"]["info_slave_data"]
+            member["mii_status"] = "DOWN"
+            row, = correlate_snapshots(peers)
+            self.assertEqual(row["status"], "warning")
+            self.assertEqual(row["attachments"][1]["lacp"], "Degraded")
+            self.assertIn("physical link down", row["reason"])
+
     def test_uncertain_and_contradictory_df_are_not_a_healthy_election(self):
         peers = {"a": snapshot("a", df=False), "b": snapshot("b", df=True)}
         flags = next(iter(peers["b"]["esi"].values()))["flags"]
@@ -139,6 +152,18 @@ class EvpnMhAnalyzerTests(unittest.TestCase):
         row, = correlate_snapshots(peers)
         self.assertEqual(row["status"], "warning")
         self.assertIn("conflicting DF", row["reason"])
+
+    def test_null_member_fields_leave_other_attachments_visible(self):
+        for key in ("linkinfo", "info_slave_data", "ad_partner_oper_port_state_str",
+                    "ad_actor_oper_port_state_str", "mii_status"):
+            peers = {"a": snapshot("a", df=False), "b": snapshot("b", df=True)}
+            member = peers["b"]["links"][1]
+            for row in (member, member["linkinfo"], member["linkinfo"]["info_slave_data"]):
+                if key in row:
+                    row[key] = None
+            segment, = correlate_snapshots(peers)
+            self.assertEqual(segment["status"], "partial_data", key)
+            self.assertEqual([a["lacp"] for a in segment["attachments"]], ["Synced", "Unknown"])
 
     def test_explicit_inactive_segment_and_not_ready_peer(self):
         peers = {"a": snapshot("a", df=False), "b": snapshot("b", df=True)}
@@ -153,6 +178,20 @@ class EvpnMhAnalyzerTests(unittest.TestCase):
         self.assertEqual(row["status"], "warning")
         self.assertIn("ready-for-bgp", row["reason"])
         del flags["ready-for-bgp"]
+        self.assertEqual(correlate_snapshots(peers)[0]["status"], "healthy")
+
+    def test_local_and_advertised_es_evi_must_agree(self):
+        peers = {"a": snapshot("a", df=False), "b": snapshot("b", df=True)}
+        esi = next(iter(peers["b"]["esi"]))
+        local = {"vni": 200216, "flags": "L"}
+        peers["b"]["es_evi"] = {esi.upper(): [local]}
+        segment, = correlate_snapshots(peers)
+        self.assertEqual(segment["status"], "warning")
+        self.assertIn("local ES-EVI VNI membership mismatch", segment["reason"])
+        local["flags"] = "R"
+        self.assertEqual(correlate_snapshots(peers)[0]["status"], "healthy")
+        local["flags"] = "L"
+        local["vni"] = 200215
         self.assertEqual(correlate_snapshots(peers)[0]["status"], "healthy")
 
     def test_evi_count_must_match_both_membership_lists(self):

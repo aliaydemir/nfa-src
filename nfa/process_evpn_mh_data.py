@@ -294,22 +294,31 @@ def _lacp_state(
 ) -> Tuple[str, bool, List[Dict[str, Any]]]:
     details: List[Dict[str, Any]] = []
     active_bypass = False
-    all_synced = bool(members)
+    static = str(mode).lower() in {"static", "balance-xor", "xor"}
+
+    def flags(value):
+        if isinstance(value, list) and all(isinstance(flag, str) for flag in value):
+            return value
+        return None
+
     for member in members:
         runtime = _member_runtime(links.get(member, {}))
-        actor = [str(value) for value in runtime.get("ad_actor_oper_port_state_str", [])]
-        partner = [str(value) for value in runtime.get("ad_partner_oper_port_state_str", [])]
+        actor = flags(runtime.get("ad_actor_oper_port_state_str"))
+        partner = flags(runtime.get("ad_partner_oper_port_state_str"))
         member_bypass = bypass.get((bond, member), 0) == 1
         active_bypass = active_bypass or member_bypass
         required = {"in_sync", "collecting", "distributing"}
-        synced = required.issubset(set(actor)) and required.issubset(set(partner))
-        all_synced = all_synced and synced
+        mii = str(runtime.get("mii_status") or "").strip().upper()
+        missing_flags = not static and not member_bypass and (actor is None or partner is None)
+        synced = (mii == "UP" and required.issubset(actor or ())
+                  and required.issubset(partner or ()))
         details.append({
             "name": member,
             "state": str(runtime.get("state", "")),
-            "mii": str(runtime.get("mii_status", "")),
-            "actor": actor,
-            "partner": partner,
+            "mii": mii,
+            "actor": actor or [],
+            "partner": partner or [],
+            "missing_flags": missing_flags,
             "bypass": member_bypass,
             "synced": synced,
             # What the far end asked for: fast when it set the short timeout
@@ -317,25 +326,22 @@ def _lacp_state(
                 "" if not partner
                 else "fast" if any("short_timeout" in flag for flag in partner) else "slow"
             ),
-            "speed": links.get(member, {}).get("linkinfo", {}).get(
-                "info_slave_data", {}
-            ).get("speed", ""),
+            "speed": runtime.get("speed", ""),
         })
-    if str(mode).lower() in {"static", "balance-xor", "xor"}:
-        all_up = bool(details) and all(
-            item["mii"].upper() == "UP" or item["state"].upper() == "ACTIVE"
-            for item in details
-        )
-        return ("Static" if bond_up and all_up else "Degraded"), False, details
-    if active_bypass:
+    if active_bypass and not static:
         return "Bypass", True, details
     if not bond_up:
         return "Down", False, details
-    if all_synced:
-        return "Synced", False, details
     if not members:
         return "No members", False, details
-    return "Degraded", False, details
+    # A failed read on one member must not hide a measured fault on another.
+    if any(item["mii"] == "DOWN" or
+           (not static and item["mii"] == "UP" and
+            not item["missing_flags"] and not item["synced"]) for item in details):
+        return "Degraded", False, details
+    if any(item["mii"] != "UP" or item["missing_flags"] for item in details):
+        return "Unknown", False, details
+    return ("Static" if static else "Synced"), False, details
 
 
 def build_attachment(
@@ -409,6 +415,13 @@ def build_attachment(
         if isinstance(row, Mapping) and isinstance(row.get("vni"), int)
     })
     incomplete = []
+    for member in member_details:
+        if member["mii"] == "DOWN":
+            warnings.append(f'{member["name"]} physical link down')
+        elif member["mii"] != "UP":
+            incomplete.append(f'{member["name"]} physical state unavailable')
+        elif member["missing_flags"]:
+            incomplete.append(f'{member["name"]} LACP flags unavailable')
     df = _flag(operational, "designated-forward")
     non_df = _flag(operational, "non-designated-forward")
     if bond_up and _flag(operational, "remote") and not bypass_active:
@@ -432,6 +445,19 @@ def build_attachment(
     if not evi_partial and vni_count is not None and vni_count != len(vnis):
         incomplete.append(f"reported {vni_count} VNIs but observed {len(vnis)} EVI memberships")
         evi_partial = True
+    # Remote-only ES-EVI entries do not claim local bridge membership.
+    # Compare independently observed local sets only when both are present.
+    def local_vnis(rows):
+        return {row["vni"] for row in rows if isinstance(row, Mapping)
+                and isinstance(row.get("vni"), int) and "L" in str(row.get("flags", ""))}
+
+    if (not evi_partial and "EVPN_MH_ES_EVI" not in errors
+            and _mapping(snapshot.get("coverage")).get("ES_EVI") != "ERROR"):
+        local = local_vnis(_mapping(snapshot.get("es_evi")).get(esi, []))
+        advertised = local_vnis(evi_rows)
+        if local and advertised and local != advertised:
+            warnings.append(f"local ES-EVI VNI membership mismatch: {sorted(local)} "
+                            f"vs BGP {sorted(advertised)}")
     inconsistent = (
         (number(bgp_item, "inconsistent-vni-count") or 0) > 0
         or any("I" in str(row.get("flags", "")) for row in evi_rows)
@@ -497,7 +523,7 @@ def correlate_snapshots(
         # once per device so matching an ES never requires a linear lookup
         # per attachment. A second spelling is not a second PE.
         snapshot = dict(source)
-        for section in ("esi", "bgp_esi", "bgp_es_evi"):
+        for section in ("esi", "bgp_esi", "bgp_es_evi", "es_evi"):
             canonical: Dict[str, Any] = {}
             for key, value in _mapping(source.get(section)).items():
                 esi = str(key).lower()
@@ -547,7 +573,7 @@ def correlate_snapshots(
             and all(item["remote"] and item["non_df"] and not item["df"] for item in active)
         )
         lacp_degraded = any(
-            item["lacp"] not in {"Synced", "Bypass", "Static"} for item in attachments
+            item["lacp"] not in {"Synced", "Bypass", "Static", "Unknown"} for item in attachments
             if item["oper_up"]
         )
         # Only missing views are unknown. A third PE cannot invalidate a

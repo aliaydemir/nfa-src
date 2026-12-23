@@ -310,6 +310,30 @@ class EventIdentityTests(AlertSiteTestCase):
         self.assertEqual(poll(2, [2, 1]), [])
         self.assertEqual(poll(None, [1, 2])[0][0], "RECOVERED")
 
+    def test_corrected_or_withdrawn_route_drop_does_not_repeat_a_delivery(self):
+        from test_new_analysis_pages import RoutesAnalyzerTests
+        test = RoutesAnalyzerTests()
+        start = int(time.time()) - 600
+
+        def poll(offset, count, fail=False):
+            epoch = start + offset
+            test._snapshot(self.root, "Leaf1", count, epoch=epoch)
+            test._run(self.root, epoch)
+            alerts = self.checker()
+            if fail:
+                alerts.send_slack_message = lambda *args: False
+            self.assertEqual(alerts.check_routes_alerts(), not fail)
+            return [entry[0] for entry in alerts.delivered]
+
+        self.assertEqual(poll(0, 100), [])
+        self.assertEqual(poll(120, 10), ["CRITICAL"])
+        self.assertEqual(poll(120, 15), [])
+        self.assertEqual(poll(240, 100), [])
+        self.assertEqual(poll(360, 20, fail=True), ["CRITICAL"])
+        self.assertEqual(poll(360, 20), ["CRITICAL"])
+        self.assertEqual(poll(360, 100), [])
+        self.assertEqual(poll(480, 10), ["CRITICAL"])
+
     def test_new_route_drop_replaces_expired_drop_and_retries(self):
         from test_new_analysis_pages import RoutesAnalyzerTests
         test = RoutesAnalyzerTests()

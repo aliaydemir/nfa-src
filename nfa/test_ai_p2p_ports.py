@@ -47,6 +47,19 @@ class PortAliasTests(unittest.TestCase):
         index = ai_p2p.build_port_index([a, dict(a)])
         self.assertEqual(ai_p2p.lookup_by_device_port(index, 'leaf', 'swp1')['peer_device'], 'spine')
 
+    def test_firm_fitted_conflicts_and_unresolved_reservations_in_csv_index(self):
+        link = dict(_conn('leaf', 'swp3s1', 'spine1', 'swp1'), row_number=2)
+        clash = _conn('leaf', '3/1/2', 'spine2', 'swp2')
+        spare = dict(_conn('leaf', 'swp3s1', 'tbd', 'tbd'), unresolved=True)
+        for rows in ([spare, link], [link, spare], [clash, link], [link, clash]):
+            index = ai_p2p.build_port_index(rows, live_ports={'leaf': ['swp3s1']})
+            for name, port in [('leaf', 'swp3s1'), ('spine1', 'swp1')]:
+                match = ai_p2p.lookup_by_device_port(index, name, port)
+                if clash in rows:
+                    self.assertIsNone(match)
+                else:
+                    self.assertEqual(match['row_number'], 2)
+
     def test_two_part_breakout_roundtrip(self):
         self.assertIn("swp41s0", ai_p2p._port_aliases("41/1"))
         self.assertIn("41/1", ai_p2p._port_aliases("swp41s0"))
@@ -409,6 +422,15 @@ class ValidateP2PTests(unittest.TestCase):
 
     def _kinds(self, report):
         return [i["kind"] for i in report["issues"]]
+
+    def test_json_records_without_unique_spreadsheet_coordinates_are_distinct(self):
+        for meta in ({}, {"sheet_name": "Sheet", "row_number": 2}):
+            rows = [dict(meta, source_name="leaf", source_port="swp1",
+                         dest_name=peer, dest_port="swp12") for peer in ("spine1", "spine2")]
+            report = ai_generate.validate_p2p(ai_p2p.load_connections(rows))
+            self.assertEqual(report["counts"]["duplicate_ports"], 1)
+            issue = next(i for i in report["issues"] if i["kind"] == "duplicate-port")
+            self.assertIn("record 1 and record 2", issue["message"])
 
     def test_unresolved_and_placeholder_ports_produce_no_duplicate_port(self):
         conns = [

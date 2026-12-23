@@ -201,6 +201,20 @@ test('guessed, conflicting or absent designs cannot create tray or shuffle box g
     assert.match(hint(all[0]), /all visible links/i);
 });
 
+test('case changes do not multiply racks, trays or shared path evidence', () => {
+    for (const rack of ['R1','r1','R2']) {
+        const links = buildLinks([1,2].map(i => row('ew-p1-leaf-0'+i, 'swp1', 'gpu-0'+i, 'eth1', {
+            ...fail, actualPort:'eth2', design:{compute_tray_id:'T1', shuffle_box_id:'SB1'}
+        })), {designFor, rackFor:name=>name==='gpu-01' ? 'R1' : rack});
+        const all = groups(links), trays = all.filter(g=>g.kind==='Compute tray');
+        const box = all.find(g=>g.kind==='Shuffle box');
+        assert.equal(trays.length, rack==='R2' ? 2 : 1);
+        assert.equal(trays[0].label, 'R1 / T1');
+        assert.equal(box.paths.size, trays.length);
+        assert.equal(/several trays/i.test(hint(box)), rack==='R2');
+    }
+});
+
 test('unknown racks scope tray labels to one device and cannot corroborate shared paths', () => {
     const links = buildLinks([1,2].map(i => row('ew-p1-leaf-0'+i, 'swp1', 'gpu-0'+i, 'eth1', {
         ...fail, actualPort:'eth2', design:{compute_tray_id:'T1', shuffle_box_id:'S'+i}

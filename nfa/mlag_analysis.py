@@ -57,10 +57,14 @@ def parse_clag(lines: Sequence[str], *, require_response: bool = False) -> Optio
         if require_response and not disabled:
             raise ValueError("invalid clagctl status")
         return None
+    interfaces = data.get("clagIntfs")
     return {
         "status": dict(data["status"]),
+        "interfaces_complete": isinstance(interfaces, dict) and all(
+            isinstance(item, dict) and str(item.get("status")).lower() in {"dual", "single"}
+            for item in _mapping(interfaces).values()),
         "interfaces": {
-            str(name): dict(item) for name, item in _mapping(data.get("clagIntfs")).items()
+            str(name): dict(item) for name, item in _mapping(interfaces).items()
             if isinstance(item, dict)
         },
     }
@@ -137,10 +141,14 @@ def _grade_bond(bond: Dict[str, Any]) -> None:
             "" if partner is None or not lacp
             else "fast" if partner & _SHORT_TIMEOUT else "slow"
         )
-    if not members:
-        state = "No members"
-    elif bond["mii"].lower() != "up":
+    # A collector can print the @@BOND header even when reading the
+    # bonding file failed. No body is not evidence of a down peerlink.
+    if bond["mii"].lower() == "down":
         state = "Down"
+    elif bond["mii"].lower() != "up" or not bond["mode"]:
+        state = "Unavailable"
+    elif not members:
+        state = "No members"
     elif not lacp:
         state = "Static" if len(up) == len(members) else "Degraded"
     elif len(up) < len(members) or any(item["synced"] is False for item in members):
@@ -173,6 +181,21 @@ def parse_device(clag_lines: Sequence[str], bond_lines: Sequence[str], *,
         device["clag"] = parse_clag(clag_lines, require_response=require_response)
     except ValueError as exc:
         device["error"] = str(exc)
+    if device["clag"]:
+        clag = device["clag"]
+        gaps = []
+        if not clag["interfaces_complete"]:
+            gaps.append("incomplete clagIntfs or unknown interface status")
+        expected = set(clag["interfaces"])
+        peerlink = str(clag["status"].get("peerIf") or "").split(".")[0]
+        if peerlink:
+            expected.add(peerlink)
+        unavailable = sorted(name for name in expected
+                             if device["bonds"].get(name, {}).get("lacp") in (None, "Unavailable"))
+        if unavailable:
+            gaps.append("bond data unavailable for " + ", ".join(unavailable))
+        if gaps:
+            device["error"] = "; ".join(gaps)
     return device
 
 
@@ -189,6 +212,7 @@ def _side(hostname: str, device: Mapping[str, Any]) -> Dict[str, Any]:
     backup_ip = str(status.get("backupIp") or "")
     return {
         "hostname": hostname,
+        "collection_error": device.get("error"),
         "role": str(status.get("ourRole") or ""),
         "priority": status.get("ourPriority", ""),
         "id": str(status.get("ourId") or "").lower(),
@@ -247,6 +271,8 @@ def _grade_interface(name: str, first: Mapping[str, Any], second: Optional[Mappi
         if side["proto_down"]:
             raise_to("critical", f"proto-down: {side['proto_down']}")
     present = [side for side in sides if side["present"]]
+    if any(side["status"].lower() not in ("single", "dual") for side in present):
+        raise_to("warning", "MLAG interface status unavailable")
     if second is not None and len(present) == 1:
         raise_to("warning", "configured on one switch of the pair only")
     if any(side["operstate"].lower() not in ("", "up") for side in present):
@@ -261,6 +287,9 @@ def _grade_interface(name: str, first: Mapping[str, Any], second: Optional[Mappi
             raise_to("warning", f"kernel bond {side['name']} reports {state}{detail}")
     if any(bond.get("lacp") == "Degraded" for bond in bonds):
         raise_to("warning", "LACP not fully synchronized")
+    modes = {bond["mode"] == "802.3ad" for bond in bonds if bond.get("mode")}
+    if len(modes) > 1:
+        raise_to("warning", "bond mode mismatch (802.3ad and static)")
     rates = {_rate(side) for side in present if _rate(side)}
     if len(rates) > 1:
         raise_to("warning", "LACP rate differs between the two switches")
@@ -358,6 +387,8 @@ def correlate(devices: Mapping[str, Mapping[str, Any]]) -> List[Dict[str, Any]]:
 
         both = [side for side in (first, second) if side]
         for side in both:
+            if side["collection_error"]:
+                raise_to("warning", f"{side['hostname']}: {side['collection_error']}")
             if not side["peer_alive"]:
                 raise_to("critical", f"{side['hostname']} does not see its peer alive")
         if second is None:
@@ -404,8 +435,9 @@ def correlate(devices: Mapping[str, Mapping[str, Any]]) -> List[Dict[str, Any]]:
                 raise_to(level, f"{name}: {'; '.join(why)}")
         dual = sum(
             1 for item in interfaces
-            if all(side["present"] and side["status"].lower() == "dual"
-                   for side in item["sides"])
+            if len(item["sides"]) == 2
+            and all(side["present"] and side["status"].lower() == "dual"
+                    for side in item["sides"])
         )
         rows.append({
             "key": first["hostname"] + "|" + (second["hostname"] if second else ""),

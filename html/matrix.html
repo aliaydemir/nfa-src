@@ -135,7 +135,7 @@
                 for (const c of allConnections) localNames.add(c.localDevice);
                 deviceAliasMap = aliases?.devices || {};
                 portAliasMap = aliases?.interfaces || {};
-                rebuildAliasLc();
+                const aliasConflict = rebuildAliasLc();
                 const locationsReady = locations?.success === true && locations.locations &&
                     typeof locations.locations === 'object' && !Array.isArray(locations.locations) &&
                     Array.isArray(locations.conflicts) && locations.conflicts.every(c=>locationKey(c?.hostname));
@@ -146,6 +146,7 @@
                 p2pDesignStatus = 'absent';
                 p2pIndex = new Map();
                 const notices = [];
+                if (aliasConflict) notices.push('Conflicting aliases were ignored. Review duplicate names in Setup.');
                 if (designUnavailable) notices.push('P2P design unavailable. Showing LLDP only. Refresh to retry.');
                 if (plan) {
                     try { buildP2pIndex(plan); p2pDesignStatus = 'ready'; }
@@ -167,7 +168,7 @@
                         const d = activeP2pDesignFor(c);
                         if (d?.conflict) return d;
                         return d && devicesMatch(d.peer_device,c.expectedDevice) &&
-                            portsMatch(d.peer_port_os || d.peer_port,c.expectedPort) ? d : null;
+                            portsMatch(d.peer_port_os || d.peer_port,c.expectedPort,c.expectedDevice) ? d : null;
                     },
                     // Only an empty response for a verified device permits
                     // the P2P fallback. An outage is distinct from a conflict.

@@ -55,7 +55,11 @@ def parse_summary(output):
     rows = {name: [] for name in SECTIONS.values()}
     section = None
     summary = "CONFIG DIFF SUMMARY"
-    for line in re.sub(r"\x1b\[[0-9;]*m", "", output).splitlines():
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", output)
+    if (len(re.findall(r"^\s*PLAY RECAP\b", plain, re.MULTILINE)) > 1 or
+            len(re.findall(r"^\s*║\s*CONFIG DIFF SUMMARY:\s*║\s*$", plain, re.MULTILINE)) > 1):
+        raise ValueError("ambiguous diff summary")
+    for line in plain.splitlines():
         line = line.strip()
         title = re.fullmatch(r"║\s*(.+?):\s*║", line)
         if title:
@@ -141,9 +145,17 @@ def pending_devices(output, cache):
     for line in recap.splitlines():
         match = re.match(r"^\s*([A-Za-z0-9_.-]+)\s*:\s*ok=(\d+)\b", line)
         if not match:
+            if re.match(r"^\s*[A-Za-z0-9_.-]+\s*:\s*ok=", line):
+                raise ValueError("incomplete target recap")
             continue
         name = match[1]
         targets.add(name)
+        if name != "localhost":
+            # Old compact callbacks can omit both failure counters.
+            partial = re.search(r"\b(?:failed|unreachable)=", line) and not (
+                re.search(r"\bfailed=\d+\b", line) and re.search(r"\bunreachable=\d+\b", line))
+            if partial or not re.search(r"\b\w+=\d+\s*$", line):
+                raise ValueError(f"incomplete target recap for {name}")
         if name != "localhost" and name not in reported_unchecked and (
                 int(match[2]) == 0 or re.search(r"\b(?:failed|unreachable)=[1-9]\d*\b", line)):
             raise ValueError(f"diff summary contradicts recap for {name}")

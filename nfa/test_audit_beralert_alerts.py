@@ -252,6 +252,30 @@ class IdlePortImmediateTests(AlertSiteTestCase):
         # Shard era without an optical shard: the optical domain stays silent.
         (self.results / "optical-history").mkdir()
 
+    def test_old_or_future_capture_cannot_recover_ber_or_advance_baseline(self):
+        data = self.results / "ber-data"
+        data.mkdir()
+        raw = data / f"{HOST}_interface_errors.txt"
+        baseline = self.results / "ber_baseline.json"
+        now = int(time.time())
+
+        def sample(stamp, packets, errors):
+            raw.write_text(proc_net_dev({"swp1": (packets, packets, errors, 0)}))
+            os.utime(raw, (stamp, stamp))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(process_ber_data.process_ber_data_files(str(data)))
+            return self.immediate()
+
+        sample(now - 180, 0, 0)
+        self.assertEqual(sample(now - 90, BUSY, 200000).delivered[0][0], "CRITICAL")
+        saved = baseline.read_bytes()
+        for stamp in (now - 120, now + 86400):
+            alerts = sample(stamp, BUSY * 2, 200000)
+            self.assertFalse(alerts.delivered)
+            self.assertEqual(alerts.get_alert_state(HOST, "ber_health"), "CRITICAL")
+            self.assertEqual(baseline.read_bytes(), saved)
+        self.assertEqual(sample(now, BUSY * 2, 200000).delivered[0][0], "RECOVERED")
+
     def test_sibling_cannot_recover_an_unmeasured_faulty_port(self):
         def sample(packets, errors, cycle):
             self.collect_ber({

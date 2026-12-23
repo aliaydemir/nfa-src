@@ -2926,6 +2926,11 @@
         function showDeployResult(output, host) {
             const outcome = parseDeployOutcome(output, [host]);
             if (!outcome.summary && !outcome.incompleteRecap) {
+                const summary = parseRunSummary(output, 'DEPLOY SUMMARY');
+                if (summary && !('TOTAL' in summary.counts)) {
+                    showOutputModal(`Deploy Finished - ${host}`, `DEPLOY SUMMARY is missing TOTAL. Check the playbook target count and run Diff.\n\n${output}`, 'warning');
+                    return;
+                }
                 showOutputModal(`Deploy Finished - ${host}`, `The run ended with exit code 0 but printed no deploy summary this page can read, so it does not say whether ${host} was deployed. Check the log below, then run Diff.\n\n${output}`, 'warning');
             } else if (outcome.applied.includes(host)) {
                 showOutputModal(`Deploy Complete - ${host}`, output, 'success');
@@ -3184,6 +3189,9 @@
                 let resp, data;
                 try {
                     resp = await fetch(`/ansible-api?action=deploy-status&job=${encodeURIComponent(jobId)}`);
+                    if (resp.status >= 500 || resp.status === 408 || resp.status === 429) {
+                        throw new Error('Temporary HTTP error ' + resp.status);
+                    }
                     data = await resp.json();
                     pollErrors = 0;
                 } catch (e) {

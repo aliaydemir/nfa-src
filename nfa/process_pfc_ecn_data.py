@@ -565,6 +565,11 @@ def build_port_record(
     )
     ecn_active = (ecn_delta or 0) > 0
     sample_issue = None
+    if sample_status == "counter_reset" and (ecn_ready or pfc_ready):
+        # A reset only invalidates that counter. Keep independent evidence
+        # visible and flag the incomplete interval in every output.
+        sample_issue = sample_status
+        sample_status = "analyzed"
     if loss_minimum > 0 and collection_status == "ok":
         # A measured discard is independent of an unrelated ECN/PFC reset
         # or gap. Count the loss as an analyzed interval while retaining
@@ -582,7 +587,7 @@ def build_port_record(
     elif ecn_active:
         signal = "ecn"
     else:
-        signal = "quiet"
+        signal = sample_issue or "quiet"
 
     return {
         "hostname": hostname,
@@ -914,7 +919,7 @@ def _process_history_shard(
                 if isinstance(value, Mapping)
                 and isinstance(value.get("timestamp"), (int, float))
                 and value["timestamp"] != source_mtime
-                and value["timestamp"] >= cutoff
+                and cutoff <= value["timestamp"] <= cutoff + HISTORY_SECONDS + 2
             ]
             pruned.extend(value for value in new_slims.get(key, [])
                           if value["timestamp"] >= cutoff)
@@ -2084,12 +2089,25 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
 
     # Build once: scanning every baseline for every host costs O(hosts *
     # total ports). Only this host's existing keys can be retired below.
+    # A future capture must not block every subsequent poll. Repair files
+    # from older versions using the one preceding baseline when available.
+    latest = time.time() + 2
+    accepted = {host: stamp for host, stamp in accepted.items()
+                if isinstance(stamp, (int, float)) and stamp <= latest}
     baseline_keys_by_host: Dict[str, List[str]] = {}
-    for key, previous in baselines.items():
+    for key in list(baselines):
+        previous = baselines[key]
         host = key.split(":", 1)[0]
-        baseline_keys_by_host.setdefault(host, []).append(key)
         # Older baseline files carried only per-port capture times.
         stamp = previous.get("timestamp") if isinstance(previous, Mapping) else None
+        if isinstance(stamp, (int, float)) and stamp > latest:
+            prior = previous.get("prior")
+            stamp = prior.get("timestamp") if isinstance(prior, Mapping) else None
+            if not isinstance(stamp, (int, float)) or stamp > latest:
+                del baselines[key]
+                continue
+            baselines[key] = prior
+        baseline_keys_by_host.setdefault(host, []).append(key)
         if isinstance(stamp, (int, float)) and (
                 not isinstance(accepted.get(host), (int, float)) or stamp > accepted[host]):
             accepted[host] = stamp
@@ -2142,8 +2160,9 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
             continue
         # Reject an older inventory before it can remove ports, rebase
         # counters or append to history. The report still shows the gap.
-        if isinstance(accepted.get(hostname), (int, float)) and timestamp < accepted[hostname]:
-            coverage_failures[hostname] = "counter snapshot predates the last accepted sample"
+        if timestamp > latest or timestamp < accepted.get(hostname, 0):
+            coverage_failures[hostname] = ("counter snapshot is in the future" if timestamp > latest
+                                           else "counter snapshot predates the last accepted sample")
             for interface in sorted(physical_ports):
                 records.append(build_port_record(
                     hostname, interface, {key: None for key in COUNTER_PATHS},

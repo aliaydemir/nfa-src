@@ -21,7 +21,7 @@ function between(start, end) {
     return html.slice(from, to);
 }
 
-function page({ deviceAliases = {} } = {}) {
+function page({ deviceAliases = {}, portAliases = {} } = {}) {
     const element = { innerHTML: '', style: {}, insertRow: () => ({}) };
     const context = vm.createContext({ document: { getElementById: () => element } });
     vm.runInContext(`
@@ -34,17 +34,20 @@ function page({ deviceAliases = {} } = {}) {
         let deviceAliasLc = {}, deviceAliasRevLc = {};
         const updateSummaryCards = () => {}, setupSummaryCardEvents = () => {},
             renderConnectionsTable = () => {}, populateDeviceList = () => {},
+            updateP2pToggleUI = () => {}, updateDeviceOptionAliases = () => {}, filterTable = () => {},
             initDeviceSearch = () => {}, applyCurrentFilters = () => {},
             updateCsvExportAvailability = () => {};
     ` + shared
       + between("let p2pDesignStatus = 'loading';", 'function setP2pDesignStatus(status)')
+      + between('function refreshDisplayAliases()', 'function markAliasEditorDirty()')
       + between('function escHtml(v)', 'async function loadP2pDesign()')
       + between('function designStatusFor(conn)', 'function closeAllLldpDetails()')
       + between('function parseAndDisplayLLDPData(data)', 'function showFallbackContent(error)')
       + `
         globalThis.page = {
-            aliases(map) {
+            aliases(map, ports = {}) {
                 deviceAliasMap = map;
+                portAliasMap = ports;
                 rebuildAliasLc();
             },
             // What loadP2pDesign does with a fetched design.
@@ -52,13 +55,14 @@ function page({ deviceAliases = {} } = {}) {
             // What loadLLDPData does with a fetched lldp_results.ini.
             report(text) { parseAndDisplayLLDPData(text); },
             modules(list) { buildXcvrIndex(list); xcvrInvStatus = 'ready'; },
+            refresh: refreshAliasView,
             actual: actualCardHtml,
             rows: () => allConnections,
             status: conn => designStatusFor(conn),
             designFor: conn => activeP2pDesignFor(conn),
         };
     `, context);
-    context.page.aliases(deviceAliases);
+    context.page.aliases(deviceAliases, portAliases);
     return context.page;
 }
 
@@ -152,6 +156,24 @@ test('conflicting P2P rows are ambiguous at both ends regardless of file order',
     }
     p.design([a, {...a}]);
     assert.equal(p.status(p.rows()[0]).code, 'match');
+});
+
+test('a firm three-part lane shares ownership with its OS port but TBD never owns it', () => {
+    const p = page();
+    const link = cable('leaf','swp3s1','spine1','swp1');
+    const clash = cable('leaf','3/1/2','spine2','swp2');
+    const spare = {...cable('leaf','swp3s1','tbd','tbd'), unresolved:true};
+    p.report(reportText([pass('leaf','swp3s1','spine1','swp1'), pass('spine1','swp1','leaf','swp3s1')]));
+    for (const rows of [[spare,link], [link,spare]]) {
+        p.design(rows);
+        for (const row of p.rows()) assert.equal(p.status(row).code, 'match');
+    }
+    for (const rows of [[link,clash], [clash,link]]) {
+        p.design(rows);
+        for (const row of p.rows()) assert.equal(p.status(row).code, 'design-conflict');
+    }
+    p.design([spare]);
+    assert.equal(p.status(p.rows()[0]).design.unresolved, true);
 });
 
 test('a port without a resolved spelling keeps the tolerant notation match', () => {
@@ -306,6 +328,63 @@ test('shared field labels cannot turn a wrong peer into a match or borrow optics
         assert.match(p.actual(conn), /Not reported/);
         assert.match(p.actual(find(p, 'leaf.a.lab', 'swp1')), /A Mod-A/);
     }
+});
+
+test('a port alias cannot mask a crossed cable or shadow another transceiver on this device', () => {
+    const p = page({portAliases: {swp3: 'swp4'}});
+    p.design([cable('leaf','swp1','spine','swp3'), cable('leaf','swp2','spine','swp4'),
+              cable('other','swp4','host','eth0')]);
+    p.report(reportText([
+        ['leaf','swp1','Fail','spine','swp3','spine','swp4','UP'],
+        ['leaf','swp2','Fail','spine','swp4','spine','swp3','UP'],
+        ['spine','swp3','Fail','leaf','swp1','leaf','swp2','UP'],
+        ['spine','swp4','Fail','leaf','swp2','leaf','swp1','UP'],
+        pass('other','swp3','host','eth0'),
+    ]));
+    for (const row of p.rows()) {
+        assert.equal(p.status(row).code, row.localDevice === 'other' ? 'match' : 'mismatch');
+    }
+    const modules = [{device:'spine',port:'swp3',vendor:'X',part_number:'A'},
+        {device:'spine',port:'swp4',vendor:'Y',part_number:'B'}];
+    for (const order of [modules, [...modules].reverse()]) {
+        p.modules(order);
+        assert.match(p.actual(find(p,'spine','swp4')), /Y B/);
+    }
+});
+
+test('aliases cannot merge two GPUs seen only as neighbors', () => {
+    const p = page({deviceAliases: {'gpu-a':'gpu-b'}});
+    p.design([cable('leaf','swp1','gpu-a','eth0'), cable('leaf','swp2','gpu-b','eth0')]);
+    p.report(reportText([
+        ['leaf','swp1','Fail','gpu-a','eth0','gpu-b','eth0','UP'],
+        ['leaf','swp2','Fail','gpu-b','eth0','gpu-a','eth0','UP'],
+    ]));
+    for (const row of p.rows()) assert.equal(p.status(row).code, 'mismatch');
+});
+
+test('DNS duplicate alias keys cannot select a cable by row order', () => {
+    const p = page({deviceAliases:{'leaf.lab':'L01','leaf.lab.':'L02'}});
+    const plan = [cable('L01','swp1','spine','swp1'), cable('L02','swp1','spine','swp2')];
+    p.report(reportText([pass('leaf.lab','swp1','spine','swp1')]));
+    for (const rows of [plan, [...plan].reverse()]) {
+        p.design(rows);
+        assert.equal(p.status(p.rows()[0]).code, 'design-unresolved');
+    }
+});
+
+test('moving a field label discards the old design and optics joins without a reload', () => {
+    const p = page({deviceAliases: {'leaf-a':'L01'}});
+    p.design([cable('L01','swp1','spine','swp3')]);
+    p.report(reportText([pass('leaf-a','swp1','spine','swp3'), pass('leaf-b','swp1','spine','swp4')]));
+    p.modules([{device:'leaf-a', port:'swp1', vendor:'Vendor-A', part_number:'Module-A'}]);
+    const [a,b] = p.rows();
+    assert.equal(p.status(a).code,'match');
+    p.aliases({'leaf-b':'L01'});
+    p.refresh();
+    assert.equal(p.status(a).code, 'design-unresolved');
+    assert.equal(p.status(b).code, 'mismatch');
+    assert.match(p.actual(a), /Vendor-A Module-A/);
+    assert.doesNotMatch(p.actual(b), /Vendor-A Module-A/);
 });
 
 // Every row of a report against a design: [device:port, status code].

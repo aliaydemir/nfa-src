@@ -156,6 +156,14 @@ class FabricAddressCollisionTest(unittest.TestCase):
         self.assertIn("even_ip", warnings[0])
         self.assertIn("VLAN 7", warnings[0])
 
+    def test_different_fqdn_with_the_same_short_name_and_prefix(self):
+        design = {"fabric": [{"hostname":"r1.switch.lab", "role":"leaf"}],
+                  "hosts": [{"hostname":name, "assignments":[{"ip":"10.2.243.62/26"}]}
+                            for name in ("r1.switch.lab", "r1.compute.lab")]}
+        _, warnings = self.run_check(design, with_generator=True)
+        self.assertIn("r1.compute.lab", warnings[0])
+        self.assertNotIn("r1.switch.lab", warnings[0])
+
     def test_the_switches_own_rows_are_not_collisions(self):
         # The design lists each switch with its SVI and VRR addresses. On a
         # live design all 48 "collisions" were these rows, and a real one

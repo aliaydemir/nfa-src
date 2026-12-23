@@ -210,7 +210,42 @@ class InventoryApiTests(unittest.TestCase):
         public = json.loads((self.web_root / "monitor-results/active-p2p.json").read_text())
         self.assertEqual(payload["connections"][0]["dest_name"], "spine1")
         self.assertEqual(public["connections"], payload["connections"])
+        self.assertEqual(self.run_api("validate", KIND="p2p")["report"]["counts"]["total_records"], 1)
+        result = self.run_api("generate-topology", QS_SCOPE="full")
+        self.assertEqual(result["stats"]["edges"], 1)
+        self.assertIn('"leaf1":"swp1" -- "spine1":"swp2"', result["preview"])
         self.assertEqual(json.loads(original.read_text())["data"], design)
+
+    def test_empty_p2p_cannot_replace_an_existing_topology(self):
+        name = "1700000001-aaaaaaaa.json"
+        self.seed_version("p2p", name, {"connections_by_type": {"EW": []}})
+        self.set_active("p2p", name)
+        result = self.run_api("generate-topology", QS_SCOPE="full")
+        self.assertFalse(result["success"])
+        self.assertNotIn("token", result)
+
+    def test_missing_active_mapping_cannot_silently_resolve_a_location_conflict(self):
+        name = "1700000001-aaaaaaaa.json"
+        self.seed_version("p2p", name, {"connections": [
+            {"source_name": "leaf", "source_rack": "R1", "source_ru": "4"}]})
+        self.set_active("p2p", name)
+        self.assertEqual(self.run_api("device-locations")["locations"]["leaf"]["rack"], "R1")
+        mapping = self.seed_version("locations", name, {"locations": [
+            {"hostname": "leaf", "rack": "R2", "unit": "4"}]})
+        self.set_active("locations", name)
+        self.assertTrue(self.run_api("device-locations")["conflicts"])
+        mapping.unlink()
+        result = self.run_api("device-locations")
+        self.assertFalse(result["success"])
+        self.assertIn("locations", result["error"])
+        self.assertNotIn("locations", result)
+        (mapping.parent / "active.json").write_text("{")
+        self.assertFalse(self.run_api("device-locations")["success"])
+        self.set_active("p2p", "1700000002-bbbbbbbb.json")
+        recovered = self.run_api("activate", KIND="p2p", QS_VERSION=name)
+        self.assertTrue(recovered["success"])
+        self.assertIn("locations", recovered["warnings"][0])
+        self.assertFalse(self.run_api("device-locations")["success"])
 
     def test_bad_ipam_pointer_does_not_hide_valid_versions_or_stop_recovery(self):
         version = "1700000001-aaaaaaaa.json"

@@ -207,6 +207,28 @@ class BgpFlapDetectionTests(unittest.TestCase):
         self.assertIn("BGP session flap: tor-a vrf default swp1 (2 drops)",
                       timeline_event["detail"])
 
+    def test_same_capture_correction_replaces_delta_and_counter_baseline(self):
+        start = int(time.time()) - 4500
+
+        def poll(offset, count):
+            analyzer = BGPAnalyzer(self.tmp.name)
+            analyzer.update_bgp_stats(
+                "leaf", ESTABLISHED_SUMMARY, collection_id=str(offset),
+                captured_ns=(start + offset) * 10**9,
+                bgp_json_data=summary_json(dropped=count, established=count + 1))
+            analyzer.save_bgp_history()
+            return [entry["flap_count"] for entry in analyzer.bgp_history["leaf"]]
+
+        self.assertEqual(poll(0, 0), [0])
+        self.assertEqual(poll(600, 3), [0, 3])
+        self.assertEqual(poll(600, 3), [0, 3])
+        self.assertEqual(poll(600, 0), [0, 0])
+        self.assertEqual(poll(1200, 3), [0, 0, 3])
+        analyzer = BGPAnalyzer(self.tmp.name)
+        self.assertEqual(analyzer.neighbor_flap_stats(
+            "leaf", "default", "swp1", now=start + 4500, window_seconds=3600), (3, False))
+        self.assertEqual([e["ts"] for e in analyzer.flap_events["leaf"]], [start + 1200])
+
     def test_counter_delta_at_critical_threshold(self):
         self.analyzer.update_bgp_stats(
             "tor-a", ESTABLISHED_SUMMARY,
@@ -384,6 +406,24 @@ class BgpFlapDetectionTests(unittest.TestCase):
         self.assertEqual(poll(other, summary_json(peer="swp2")), [])
         self.assertEqual(poll(other, summary_json(peer="swp2")), ["bgp-neighbors-removed"])
         self.assertFalse(self.analyzer.current_bgp_stats["leaf"]["unresolved_neighbors"])
+
+    def test_inconsistent_json_keeps_readable_down_peer_and_blocks_recovery(self):
+        poll = self.analyzer.update_bgp_stats
+        poll("leaf", DOWN_SUMMARY, bgp_json_data=summary_json(state="Active"))
+        doc = json.loads(summary_json())
+        af = doc["default"]["ipv4Unicast"]
+        af["totalPeers"] = 3
+        extra = json.loads(summary_json(peer="swp2", state="Active"))
+        af["peers"].update(extra["default"]["ipv4Unicast"]["peers"])
+        poll("leaf", ESTABLISHED_SUMMARY, bgp_json_data=json.dumps(doc))
+        stats = self.analyzer.current_bgp_stats["leaf"]
+        self.assertFalse(stats["neighbor_inventory_complete"])
+        self.assertEqual({n["neighbor_name"] for n in stats["unresolved_neighbors"]},
+                         {"swp1", "swp2"})
+        self.assertFalse(self.analyzer.cycle_events)
+        poll("leaf", ESTABLISHED_SUMMARY, bgp_json_data=summary_json())
+        self.assertEqual([e["kind"] for e in self.analyzer.cycle_events],
+                         ["bgp-neighbors-recovered"])
 
     def test_inventory_confirmation_needs_two_matching_complete_polls(self):
         def poll(peer, json_peer, count=1):

@@ -477,7 +477,7 @@ def validate_topology_config(content: str) -> None:
             _layer(rule["layer"], prefix + ".layer")
 
 
-def normalize_aliases(value) -> dict[str, dict[str, str]]:
+def normalize_aliases(value, *, editor_read=False) -> dict[str, dict[str, str]]:
     if not isinstance(value, dict):
         raise SetupSafetyError("Aliases payload must be an object")
     unknown = set(value) - set(ALIAS_LIMITS)
@@ -507,6 +507,12 @@ def normalize_aliases(value) -> dict[str, dict[str, str]]:
             if any(ord(c) < 32 or ord(c) == 127 for c in key + alias):
                 raise SetupSafetyError(f"aliases.{section} contains unsupported control characters")
             folded = key.casefold()
+            # Keep both spellings visible when editing a legacy file, so
+            # the operator can remove the conflicting row before saving.
+            if section == 'devices' and not editor_read:
+                folded = folded.removesuffix('.')
+                if not folded:
+                    raise SetupSafetyError('aliases.devices contains an empty hostname')
             if folded in seen:
                 raise SetupSafetyError(
                     f"aliases.{section} contains a case-insensitive collision: "

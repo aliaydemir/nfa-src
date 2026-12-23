@@ -112,7 +112,7 @@ test('Scope, topology and Matrix agree on generated groups and site-prefixed pla
 
 // Render the actual pager and drive the registered button listeners. Track just
 // the DOM state needed for the matrix and the side panel, without a browser.
-function renderMatrix(rows) {
+function renderMatrix(rows, rack) {
     const ids = new Map();
     function element() {
         return {
@@ -122,7 +122,7 @@ function renderMatrix(rows) {
             replaceChildren() { this.children = []; },
             setAttribute(key, value) { this[key] = value; },
             addEventListener(key, fn) { this[key] = fn; },
-            add() {}, querySelectorAll() { return []; },
+            options:[], add(option) { this.options.push(option.value); }, querySelectorAll() { return []; },
         };
     }
     const panel = element();
@@ -130,9 +130,11 @@ function renderMatrix(rows) {
     const document = {createElement:element, getElementById:id => ids.get(id)};
     const self = {};
     vm.runInNewContext(read('css/analysis-scope.js'), {window:self});
-    vm.runInNewContext(read('cabling-matrix.js'), {self, document, Option:class {}});
+    vm.runInNewContext(read('cabling-matrix.js'), {self, document, Option:class {
+        constructor(label, value) { this.value = value; }
+    }});
     const matrix = self.NFACablingMatrix.init({
-        rows:() => rows, device:x => x, port:x => x, report:() => undefined, onDraw() {}
+        rows:() => rows, rack, device:x => x, port:x => x, report:() => undefined, onDraw() {}
     });
     matrix.refresh();
     function nodes(cls, parent=panel) {
@@ -141,6 +143,7 @@ function renderMatrix(rows) {
         ]);
     }
     return {
+        rackFilter: () => nodes('cm-select').find(el => el.dataset.field === 'rack'),
         cells: () => nodes('cm-cell'),
         open: () => nodes('cm-open'),
         page(axis, step) {
@@ -151,6 +154,17 @@ function renderMatrix(rows) {
         }
     };
 }
+
+test('matrix rack options and row filtering use the same case-insensitive identity', () => {
+    const racks = {'gpu-1':'R1', 'gpu-2':'r1', 'gpu-3':'R2'};
+    const view = renderMatrix([1,2,3].map(i => link('ew-p1-leaf-01','swp'+i,'gpu-'+i,'eth1')),
+                              name=>racks[name]);
+    const selector = view.rackFilter();
+    assert.deepEqual(selector.options, ['', 'R1', 'R2']);
+    selector.value = 'R1';
+    selector.change();
+    assert.equal(view.cells().length, 2);
+});
 
 test('an empty intersection has no stale link or Results action', () => {
     const rows = Array.from({length:33}, (_,i) => {

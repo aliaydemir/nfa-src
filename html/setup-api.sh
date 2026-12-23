@@ -1150,7 +1150,19 @@ def release_background_job(state_dir, kind, expected_job_id=None):
          # partial writes from this launcher. Never follow a link or remove
          # unknown entries, even after the grace period.
          'if [ -z "$3" ]; then '
-         '  [ -d "$1" ] && [ ! -L "$1" ] && [ ! -e "$2" ] && [ ! -L "$2" ] || exit 0; '
+         '  [ -d "$1" ] && [ ! -L "$1" ] && [ ! -L "$2" ] || exit 0; '
+         # Only a known interrupted job_id write permits an orphan PID.
+         # Recheck it under the launcher lock. Keep live and unknown records.
+         '  if [ -e "$2" ]; then '
+         '    [ -f "$1/job_id" ] && [ ! -s "$1/job_id" ] && [ -f "$2" ] || exit 0; '
+         '    [ "$(wc -c < "$2")" -le 96 ] || exit 0; '
+         '    if [ -s "$2" ]; then '
+         '      record=$(cat "$2") || exit 0; '
+         '      [[ "$record" =~ ^[a-f0-9]{32}[[:blank:]]+([1-9][0-9]{0,8})([[:blank:]]+[1-9][0-9]*)?$ ]] || exit 0; '
+         '      pid=${BASH_REMATCH[1]}; '
+         '      if [ -d "/proc/$pid" ] || kill -0 "$pid" 2>/dev/null; then exit 0; fi; '
+         '    fi; '
+         '  fi; '
          '  mt=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null) || exit 0; '
          '  [[ "$mt" =~ ^[0-9]+$ ]] && (( $(date +%s) - mt >= 120 )) || exit 0; '
          '  shopt -s nullglob dotglob; '
@@ -1165,7 +1177,7 @@ def release_background_job(state_dir, kind, expected_job_id=None):
          '      *) exit 0 ;; '
          '    esac; '
          '  done; '
-         '  rm -f "$1/job_id" "$1/created" 2>/dev/null || exit 0; '
+         '  rm -f "$2" "$1/job_id" "$1/created" 2>/dev/null || exit 0; '
          '  rmdir "$1" 2>/dev/null || true; exit 0; fi; '
          'current=$(cat "$1/job_id" 2>/dev/null || true); '
          'if [ "$current" = "$3" ]; then '
@@ -1239,7 +1251,7 @@ def background_job_status(state_dir, kind, raw_done, log_job_id):
     )
     if job_id and done and (active_exists or pid_recorded):
         release_background_job(state_dir, kind, job_id)
-    elif decision['stale_reservation'] and (job_id or not pid_text):
+    elif decision['stale_reservation'] and (job_id or not pid_text or (pid_job_id and not process_alive)):
         release_background_job(state_dir, kind, job_id or '')
     return {'running': decision['running'], 'pid_recorded': pid_recorded,
             'job_id': job_id or None,
@@ -1389,7 +1401,7 @@ if action == 'get-aliases':
             value = safety.parse_json_no_duplicate_keys(
                 snapshot.get('content', ''), 'display-aliases.json'
             )
-            aliases = safety.normalize_aliases(value)
+            aliases = safety.normalize_aliases(value, editor_read=True)
         else:
             aliases = {'interfaces': {}, 'devices': {}}
         revision = snapshot['revision']

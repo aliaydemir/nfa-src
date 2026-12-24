@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import signal
 import tarfile
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -22,7 +23,12 @@ def updater():
     payload = SCRIPT.read_text().split("<<'PY'\n", 1)[1].rsplit('\nPY\n', 1)[0]
     namespace = {'__name__': 'host_updater'}
     exec(compile(payload, str(SCRIPT), 'exec'), namespace)
-    return namespace
+    # An update that fails ignores these signals until it ends. In here every
+    # process that a later test starts would inherit that.
+    handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    yield namespace
+    for sig, handler in handlers.items():
+        signal.signal(sig, handler)
 
 
 def image_archive(directory, *, arch='amd64', tags=None, oci=True, bad_config=False):

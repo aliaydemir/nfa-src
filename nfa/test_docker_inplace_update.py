@@ -1751,6 +1751,7 @@ class RunnerTest(unittest.TestCase):
         for key, value in {
             '__TARBALL__': tarball or self.archive, '__DOWNLOAD__': download,
             '__CONTAINER__': container, '__INPLACE_TOOL__': self.program,
+            '__FABRIC_LOCK__': self.base / 'fabric-api.lock',
             '__LOG__': self.log, '__PID__': self.base / 'pid',
             '__ACTIVE__': self.base / 'update.active', '__BACKUP__': '', '__JOB__': JOB,
         }.items():
@@ -1793,6 +1794,43 @@ class RunnerTest(unittest.TestCase):
             'the release is put in place when it starts.\n__NFA_DONE__:1\n'), log)
         before = log[:log.index('ERROR: the container did not go down')]
         self.assertNotIn('__NFA_DONE__', before)
+
+    def hold_fabric_lock(self, seconds):
+        # As a detached playbook does: a process that inherited the lock.
+        lock = self.base / 'fabric-api.lock'
+        lock.touch()
+        job = subprocess.Popen(
+            ['bash', '-c', 'exec 9>>"$1"; flock 9; echo held; sleep "$2"; echo "playbook ended" >> "$3"',
+             '_', str(lock), str(seconds), str(self.calls)], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(job.stdout.close)
+        self.addCleanup(job.wait)
+        self.addCleanup(job.kill)
+        self.assertEqual(job.stdout.readline(), 'held\n')
+
+    def test_the_container_goes_down_only_after_a_running_playbook(self):
+        # The restart ends every process of the container, a deploy with them.
+        self.program.write_text(self.program.read_text().replace('exit 0\n', textwrap.dedent('''\
+            flock -n "%s" true || echo "new jobs are kept out" >> "$CALLS"
+            exit 0
+            ''' % (self.base / 'fabric-api.lock'))))
+        self.hold_fabric_lock(2)
+        result, log = self.run_job()
+        self.assertEqual(
+            [line.split(' --source')[0] for line in self.calls.read_text().splitlines()],
+            ['program stage', 'playbook ended', 'program restart', 'new jobs are kept out'], log)
+        self.assertIn('--- preparation finished (exit 0) ---\n'
+                      '--- waiting for a running deploy, diff, generate or device upgrade to finish ---\n'
+                      '--- starting the container again to put the release in place ---\n', log)
+
+    def test_a_playbook_that_does_not_end_keeps_the_container_up(self):
+        self.hold_fabric_lock(60)
+        result, log = self.run_job(NFA_UPDATE_LOCK_TIMEOUT='1')
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual([call.split()[1] for call in self.program_calls()], ['stage'])
+        self.assertTrue(log.endswith(
+            'ERROR: it is still running, so the container was not started again. The release is '
+            'prepared: restart the container on the host (docker restart) when the job has '
+            'finished.\n__NFA_DONE__:1\n'), log)
 
     def test_a_release_that_is_refused_ends_the_job_and_starts_nothing_again(self):
         result, log = self.run_job(STAGE_RC='3')

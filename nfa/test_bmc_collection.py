@@ -51,6 +51,17 @@ class BmcObservationTests(unittest.TestCase):
             path.write_text(json.dumps({"neighbors": {}}))
             self.assertEqual(switch_uplinks(path, {"oob1"}), {})
 
+    def test_lldp_stays_current_for_two_collection_periods(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "lldp.json"
+            for minutes, window, current in ((20, "", True), (31, "", False), (40, "60", True), (61, "60", False)):
+                with self.subTest(minutes=minutes, window=window), \
+                        patch.dict(os.environ, {"MONITOR_DATA_MAX_AGE_MINUTES": window}):
+                    collected = datetime.now() - timedelta(minutes=minutes)
+                    path.write_text(json.dumps({"created": collected.strftime("%Y-%m-%d %H-%M-%S"), "neighbors": {}}))
+                    os.utime(path, (collected.timestamp(), collected.timestamp()))
+                    self.assertEqual(switch_uplinks(path, {"oob1"}), {} if current else None)
+
     def test_remote_port_from_unilateral_lldp_is_also_an_uplink(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "lldp.json"

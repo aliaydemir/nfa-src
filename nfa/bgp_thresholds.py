@@ -1,4 +1,4 @@
-"""BGP per-session thresholds shared by the analyzer and Slack alerts."""
+"""BGP per-session and link-flap thresholds shared by the analyzers and Slack alerts."""
 
 import math
 
@@ -56,3 +56,17 @@ def grade(limits, metric, value):
         if limit > 0 and value >= limit:
             return severity
     return None
+
+
+def link_flap_limits(configured, warning=10, critical=20):
+    """Return the (warning, critical) flaps per hour; zero disables a grade.
+
+    Whole numbers, as the Flap page counts. An enabled critical limit under
+    the warning one is raised to it. Raises on a value that is no number.
+    """
+    values = []
+    for key, fallback in (("link_flaps_per_hour", warning), ("link_flaps_critical", critical)):
+        value = int(float(configured.get(key, fallback)))
+        values.append(value if value >= 0 else fallback)
+    warning, critical = values
+    return warning, max(critical, warning) if critical else 0

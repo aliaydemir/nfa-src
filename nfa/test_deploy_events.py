@@ -8,6 +8,8 @@ every switch; the results that changed a switch become config-deploy
 events, the page marks what a switch reports in the 20 minutes after.
 """
 
+import contextlib
+import io
 import json
 import os
 import sys
@@ -91,6 +93,30 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(deploy_events.collect(self.root, now=NOW), [])
         self.assertEqual(deploy_events.collect(self.root / "nowhere", now=NOW), [])
         self.assertEqual(deploy_events.collect(None, now=NOW), [])
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads every directory")
+    def test_a_run_that_cannot_be_read_is_named(self):
+        closed = self.run_dir("20261201-070000-x1", leaf_01=result("leaf-01"))
+        half = self.run_dir("20261201-080000-x2", leaf_02=result("leaf-02"), leaf_03=result("leaf-03"))
+        (half / "leaf-03-result.json").chmod(0)
+        closed.chmod(0)
+        self.addCleanup(closed.chmod, 0o700)
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            events = deploy_events.collect(self.root, now=NOW)
+        self.assertEqual([event["device"] for event in events], ["leaf-02"])
+        line, = said.getvalue().splitlines()
+        self.assertIn("deploy results not readable by this account", line)
+        self.assertIn("20261201-080000-x2", line)
+        self.assertIn("20261201-070000-x1", line)
+
+    def test_a_readable_project_says_nothing(self):
+        self.run_dir(leaf_01=result("leaf-01"), leaf_02="{not json")
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            deploy_events.collect(self.root, now=NOW)
+            deploy_events.collect(self.root / "nowhere", now=NOW)
+        self.assertEqual(said.getvalue(), "")
 
     def test_events_are_published_once(self):
         self.run_dir(leaf_01=result("leaf-01"), leaf_02=result("leaf-02", finished="2026-12-01T08:22:00Z"))

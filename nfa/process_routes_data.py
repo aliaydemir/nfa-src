@@ -52,6 +52,7 @@ OUTPUT_HTML = "routes-analysis.html"
 
 HISTORY_MAX_RECORDS = 288            # ~48h at the 10-minute monitor cadence
 EVENTS_RETENTION_SEC = 30 * 86400
+EVENTS_WINDOW_SEC = 86400
 EVENTS_MAX = 2000
 
 # A dead fabric-scan keeps its last tables on disk; beyond this scan age the
@@ -176,6 +177,15 @@ def _matches_summary(snapshot, host, devices):
         if count is not None and (not isinstance(rows, list) or len(rows) != count):
             return False
     return True
+
+
+def _moved(sample, address):
+    """Whether a sample was taken at another address than this one.
+
+    Releases up to 0.1.54 recorded none. That says nothing about a move.
+    """
+    recorded = sample.get("address")
+    return bool(recorded and address and recorded != address)
 
 
 def _vrf_metrics(route_entries, arp_by_vrf, vrf):
@@ -304,7 +314,7 @@ class RoutesAnalyzer:
             if fresh and history and sample_time < history[-1]["timestamp"]:
                 fresh = False
                 status = self.device_status[host] = "stale"
-            if fresh and history and history[-1].get("address") != address:
+            if fresh and history and _moved(history[-1], address):
                 # The inventory may have reassigned a hostname. Start the
                 # new endpoint from its own baseline.
                 history = []
@@ -336,7 +346,7 @@ class RoutesAnalyzer:
             comparison = previous if new_sample else None
             if (fresh and previous and sample_time == previous["timestamp"]
                     and len(history) >= 2 and history[-2]["timestamp"] < sample_time
-                    and history[-2].get("address") == address):
+                    and not _moved(history[-2], address)):
                 comparison = history[-2]
             previous_vrfs = comparison["vrfs"] if comparison else {}
 
@@ -501,10 +511,10 @@ class RoutesAnalyzer:
     def summary_counts(self):
         drops_24h = sum(1 for event in self.events
                         if event.get("kind") == "route-drop"
-                        and self.now - int(event.get("ts") or 0) <= 86400)
+                        and self.now - int(event.get("ts") or 0) <= EVENTS_WINDOW_SEC)
         vrf_loss_24h = sum(1 for event in self.events
                            if event.get("kind") == "vrf-disappeared"
-                           and self.now - int(event.get("ts") or 0) <= 86400)
+                           and self.now - int(event.get("ts") or 0) <= EVENTS_WINDOW_SEC)
         return {
             "devices_expected": len(self.device_status),
             "devices_reporting": sum(1 for status in
@@ -524,6 +534,18 @@ class RoutesAnalyzer:
             "events_recorded": len(self.events),
             "new_events": self.new_events,
         }
+
+    def unverified_hosts(self):
+        """Devices whose loss left the window while they are not collected.
+
+        Their alarm waits for one window more. Any other device that does not
+        answer says nothing about these routes.
+        """
+        return sorted({
+            event.get("host") for event in self.events
+            if EVENTS_WINDOW_SEC < self.now - int(event.get("ts") or 0) <= 2 * EVENTS_WINDOW_SEC
+            and self.device_status.get(event.get("host"), "current") != "current"
+        })
 
     def save_state(self):
         _atomic_write(self.events_path, json.dumps(
@@ -766,6 +788,7 @@ class RoutesAnalyzer:
             "collection_status": status,
             "latest_event_id": latest_event_id(identities, self.now),
             "legacy_event_id": latest_event_id(self.events, self.now),
+            "unverified_hosts": self.unverified_hosts(),
             **summary_counts,
         }) + "\n")
 

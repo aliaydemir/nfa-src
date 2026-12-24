@@ -998,20 +998,25 @@ def validate_ipam(data):
             issues.append({'severity': 'error', 'kind': 'invalid-mgmt-ip',
                            'message': '%s has an invalid mgmt_ip: %s' % (host, mgmt_ip)})
             continue
-        role = ai_generate._switch_role(record.get('role'), host)
+        # A sheet without a Role column ('') does not contradict one that has it.
+        role = ai_generate._design_role(record.get('role'))
+        if role:
+            role = ai_generate._switch_role(record.get('role'), host)
         if key in seen:
             previous_ip, previous_role = seen[key]
             if previous_ip != address_key:
                 issues.append({'severity': 'error', 'kind': 'conflicting-mgmt-ip',
                                'message': 'Conflicting management addresses for %s: %s and %s'
                                % (host, previous_ip, address_key)})
-            elif previous_role != role:
+            elif previous_role != role and '' not in (previous_role, role):
                 issues.append({'severity': 'error', 'kind': 'conflicting-role',
                                'message': 'Conflicting roles for %s: %s and %s'
                                % (host, previous_role, role)})
             else:
                 issues.append({'severity': 'warning', 'kind': 'duplicate-record',
                                'message': 'duplicate fabric record for %s' % host})
+                if not previous_role:
+                    seen[key] = previous_ip, role
         else:
             seen[key] = address_key, role
         owner = ip_owner.get(address_key)
@@ -1163,8 +1168,9 @@ def finish_generation(target, content, revision, save_args, **preview_fields):
         fail('configuration changed during apply; re-preview before applying', token=token)
     if not result or not result.get('success'):
         fail(error or (result or {}).get('error') or f'failed to save {name}')
+    warning = result.get('warning')
     ok(target=name, revision=result.get('revision'),
-       message=f'{name} saved (previous version backed up to .bak)')
+       message=f'{name} saved (previous version backed up to .bak)' + (f'. {warning}' if warning else ''))
 
 
 def action_generate_topology():

@@ -21,6 +21,8 @@ from enum import Enum
 from typing import Dict, List, Any, Optional, NamedTuple
 from dataclasses import dataclass, asdict
 
+from bgp_thresholds import link_flap_limits
+
 # At fabric scale a single synchronous <tbody> freezes the tab; only rows
 # that need eyes render inline, quiet rows hydrate in chunks after first
 # paint (process_pfc_ecn_data.py established the pattern and the sentinel
@@ -215,20 +217,15 @@ class LinkFlapAnalyzer:
                     with open(path, "r", encoding="utf-8") as handle:
                         config = yaml.safe_load(handle) or {}
                     network = config.get("thresholds", {}).get("network", {})
-                    warning = int(network.get(
-                        "link_flaps_per_hour",
+                    warning, critical = link_flap_limits(
+                        network,
                         self.thresholds["warning_flaps_per_hour"],
-                    ))
-                    critical = int(network.get(
-                        "link_flaps_critical",
                         self.thresholds["critical_flaps_per_hour"],
-                    ))
-                    if warning >= 0:
-                        self.thresholds["warning_flaps_per_hour"] = warning
-                    if critical >= 0:
-                        self.thresholds["critical_flaps_per_hour"] = critical
+                    )
+                    self.thresholds["warning_flaps_per_hour"] = warning
+                    self.thresholds["critical_flaps_per_hour"] = critical
                     break
-                except (OSError, TypeError, ValueError, AttributeError):
+                except (OSError, OverflowError, TypeError, ValueError, AttributeError):
                     continue
 
         for env_name, key in (
@@ -246,11 +243,18 @@ class LinkFlapAnalyzer:
                 continue
 
         # A critical boundary below warning would make the grading ambiguous.
-        self.thresholds["critical_flaps_per_hour"] = max(
-            self.thresholds["critical_flaps_per_hour"],
-            self.thresholds["warning_flaps_per_hour"],
-        )
+        # Zero is no boundary: it switches the critical grade off, as in the
+        # alerts.
+        if self.thresholds["critical_flaps_per_hour"]:
+            self.thresholds["critical_flaps_per_hour"] = max(
+                self.thresholds["critical_flaps_per_hour"],
+                self.thresholds["warning_flaps_per_hour"],
+            )
     
+    def _limit_text(self, key):
+        limit = self.thresholds[key]
+        return f"{limit}+ flaps/hour" if limit else "off"
+
     def load_flap_history(self):
         """Load historical flap data from file"""
         try:
@@ -2214,10 +2218,10 @@ class LinkFlapAnalyzer:
 
         html_content = html_content.replace(
             "__FLAP_WARNING_THRESHOLD__",
-            f'{self.thresholds["warning_flaps_per_hour"]}+ flaps/hour',
+            self._limit_text("warning_flaps_per_hour"),
         ).replace(
             "__FLAP_CRITICAL_THRESHOLD__",
-            f'{self.thresholds["critical_flaps_per_hour"]}+ flaps/hour',
+            self._limit_text("critical_flaps_per_hour"),
         ).replace(
             "__FLAP_DAILY_THRESHOLD__",
             f'{FLAPS_PER_DAY_WARNING}+ flaps/24 hours',

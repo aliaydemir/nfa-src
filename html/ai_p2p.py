@@ -535,11 +535,15 @@ _SHEET_CLASS_RULES = (
     ("inband", "eth", re.compile(r"IN[-_ ]?BAND|\bINB\b", re.IGNORECASE)),
 )
 
-_COMPUTE_SHEET_RE = re.compile(
+_NAMED_COMPUTE_SHEET_RE = re.compile(
     r"GB\d|DGX|HGX|\bGPU\b|CLEAF|CSPINE|\bCL\b|\bCS\b|CL\s*TO|RAIL\s*\d|COMPUTE|"
-    r"\bXDR\b|\bNDR\b|\bHDR\b|\bIB\b|IBLEAF|SU\d|LEAF|SPINE|\bHCA\b|\bUFM\b",
+    r"(?<![A-Z0-9])(?:IB|[XNH]DR)(?![A-Z])|IBLEAF|INFINI\s*BAND|\bHCA\b|\bUFM\b",
     re.IGNORECASE,
 )
+# These words fit the tab of any fabric. They classify a tab that stands
+# alone, but are no evidence against another sheet with the same cable.
+_COMPUTE_SHEET_RE = re.compile(
+    _NAMED_COMPUTE_SHEET_RE.pattern + r"|SU\d|LEAF|SPINE", re.IGNORECASE)
 
 _SECTION_RULES = (
     ("compute", "ib", re.compile(r"COMPUTE\s*FABRIC", re.IGNORECASE)),
@@ -703,26 +707,49 @@ def _cable_key(record, device_key):
     return (a, b) if a <= b else (b, a)
 
 
-def _reconcile_network(rows, warnings):
-    """Keep the same network for a cable regardless of which copy survives."""
+def _reconcile_network(rows, conflicts, compute_sheets=()):
+    """Keep the same network for a cable regardless of which copy survives.
+
+    `conflicts` collects the cables of each outcome for _conflict_warnings.
+    `compute_sheets` stand below the compute divider tab of their workbook.
+    """
     if len(rows) < 2 or len({row["network_type"] for row in rows}) == 1:
         return
+
+    def names_network(row):
+        sheet = row.get("sheet_name")
+        return row["connection_type"] != "general" and (
+            row["network_type"] != "ib" or not sheet or sheet in compute_sheets
+            or bool(_NAMED_COMPUTE_SHEET_RE.search(sheet)))
+
     sources = sorted("'%s' row %s (%s)" % (r.get("sheet_name") or "JSON", r.get("row_number", "?"), r["network_type"])
                      for r in rows)
     # A generic tab defaults to Ethernet. A named network provides better
     # evidence. Two named networks that disagree leave only the full scope.
-    explicit = [row for row in rows if row["connection_type"] != "general"]
-    if len({row["network_type"] for row in explicit}) == 1:
+    explicit = [row for row in rows if names_network(row)]
+    if not explicit:
+        network, connection = "eth", "general"
+        choice = "using eth. Name a tab with InfiniBand cables IB, NDR or XDR"
+    elif len({row["network_type"] for row in explicit}) == 1:
         network = explicit[0]["network_type"]
         connection = explicit[0]["connection_type"]
         choice = "using " + network
     else:
         network, connection = "unknown", "general"
         choice = "included in full scope only"
-    warnings.append("network type conflict for the same cable on %s, %s" % (" and ".join(sources), choice))
+    example, cables, sheets = conflicts.setdefault(choice, (" and ".join(sources), [], set()))
+    cables.append(rows)
+    sheets.update(r.get("sheet_name") or "JSON" for r in rows)
     for row in rows:
         row["network_type"] = network
         row["connection_type"] = connection
+
+
+def _conflict_warnings(conflicts):
+    """One warning per outcome: a master tab repeats every cable of its parts."""
+    return ["network type conflict for the same cable on %s%s, %s" % (
+        example, " (and %d more on %d sheets)" % (len(cables) - 1, len(sheets)) if len(cables) > 1 else "", choice)
+            for choice, (example, cables, sheets) in conflicts.items()]
 
 
 def _reconcile_path(rows, warnings):
@@ -763,6 +790,7 @@ def _reconciled_records(records, warnings, *, device_key=None):
     for i, record in enumerate(records):
         if not record.get("unresolved"):
             groups.setdefault(_cable_key(record, device_key), []).append(i)
+    conflicts = {}
     for indices in groups.values():
         if len(indices) < 2:
             continue
@@ -772,12 +800,13 @@ def _reconciled_records(records, warnings, *, device_key=None):
             row["network_type"] = row.get("network_type") or "eth"
             row["connection_type"] = row.get("connection_type") or "general"
             rows.append(row)
-        _reconcile_network(rows, warnings)
+        _reconcile_network(rows, conflicts)
         _reconcile_path(rows, warnings)
+    warnings.extend(_conflict_warnings(conflicts))
     return records
 
 
-def _repeating_sheets(sheets, warnings):
+def _repeating_sheets(sheets, warnings, compute_sheets=()):
     """Names of the sheets whose every cable is listed on other sheets.
 
     A workbook often carries a master or summary tab beside the tabs it was
@@ -813,11 +842,12 @@ def _repeating_sheets(sheets, warnings):
             cables.add(cable)
             copies.setdefault(cable, []).append(record)
         order[name] = (-len(cables), name not in summaries, -index)
-    listed = {}
+    listed, conflicts = {}, {}
     for cable, rows in copies.items():
         listed[cable] = len({row["sheet_name"] for row in rows})
-        _reconcile_network(rows, warnings)
+        _reconcile_network(rows, conflicts, compute_sheets)
         _reconcile_path(rows, warnings)
+    warnings.extend(_conflict_warnings(conflicts))
     repeating = set()
     for name in sorted(keys, key=order.get):
         cables = keys[name]
@@ -835,6 +865,7 @@ def parse_workbook(path):
     skipped = []
     unread = []
     section = None
+    compute_sheets = set()
     for sheet_name, rows in iter_workbook_sheets(path):
         records, sheet_warnings = _parse_sheet(sheet_name, rows, section)
         if records is None:
@@ -847,6 +878,8 @@ def parse_workbook(path):
                 unread.append((sheet_name, header))
             continue
         sheets.append((sheet_name, records, sheet_warnings))
+        if section and section[0] == "compute":
+            compute_sheets.add(sheet_name)
 
     connections = []
     warnings = []
@@ -857,7 +890,7 @@ def parse_workbook(path):
             "names a device and a port for each end of a cable, as Source/Dest Name and Port or as "
             "Name and Port twice" % len(skipped)
         )
-    repeating = _repeating_sheets(sheets, warnings)
+    repeating = _repeating_sheets(sheets, warnings, compute_sheets)
     for sheet_name, records, sheet_warnings in sheets:
         if sheet_name in repeating:
             skipped.append(sheet_name)

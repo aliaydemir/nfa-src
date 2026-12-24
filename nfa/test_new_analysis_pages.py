@@ -264,6 +264,40 @@ class RoutesAnalyzerTests(unittest.TestCase):
             save("192.0.2.2", json.loads(path.read_text())["routes"])
             self.assertFalse(self._run(tmp, 1200).events)
 
+    def test_history_of_a_release_without_addresses_is_kept(self):
+        # 0.1.54 recorded no address. The first scan after the upgrade threw
+        # its history away, and a loss of routes in between was not seen.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "monitor-results/fabric-tables/Leaf1.json"
+            shard = Path(tmp) / "monitor-results/routes-history/Leaf1.json"
+
+            def scan(count, epoch, address):
+                self._snapshot(tmp, "Leaf1", count, epoch=epoch)
+                data = json.loads(path.read_text())
+                data["_collection"]["address"] = address
+                path.write_text(json.dumps(data))
+                return self._run(tmp, epoch)
+
+            for epoch in (1000, 1300):
+                scan(100, epoch, None)
+            history = json.loads(shard.read_text())
+            for sample in history["history"]:
+                sample.pop("address")
+            shard.write_text(json.dumps(history))
+
+            after = scan(12, 1600, "192.0.2.1")
+            self.assertEqual([(e["kind"], e["prev"], e["current"]) for e in after.events],
+                             [("route-drop", 100, 12)])
+            self.assertEqual([p["timestamp"] for p in json.loads(shard.read_text())["history"]],
+                             [1000, 1300, 1600])
+            # The report of the same scan, built again, still shows the drop.
+            again = self._run(tmp, 1601)
+            self.assertEqual((again.rows[0]["delta"], again.rows[0]["severity"]), (-88, "critical"))
+            # From here on the address is known, and a move starts over.
+            moved = scan(3, 1900, "192.0.2.9")
+            self.assertEqual(len(moved.events), 1)
+            self.assertEqual([p["timestamp"] for p in json.loads(shard.read_text())["history"]], [1900])
+
     def test_read_errors_preserve_drops_and_vrf_losses(self):
         for name in ("routes-history/Leaf1.json", "routes_events.json"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:

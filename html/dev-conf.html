@@ -254,6 +254,18 @@
             color: #d4d4d4;
         }
         
+        .collect-result {
+            padding: 8px 20px;
+            border-bottom: 1px solid #404040;
+            font-size: 12px;
+            color: #b0b0b0;
+            overflow-wrap: anywhere;
+        }
+
+        .collect-result.success { color: #76b900; }
+        .collect-result.warning { color: #ff9800; }
+        .collect-result.error { color: #ff6b6b; }
+
         /* Content Area - same as fabric-config */
         .content-area {
             flex: 1;
@@ -464,6 +476,8 @@
                 </div>
             </div>
             
+            <div class="collect-result" id="collectResult" role="status" hidden></div>
+
             <div class="content-area" id="contentArea">
                 <div class="welcome-screen" id="welcomeScreen">
                     <svg viewBox="0 0 24 24" fill="currentColor">
@@ -1083,92 +1097,105 @@
             });
         }
         
-        // Newest file timestamp in the nginx autoindex listing (each <a> is
-        // followed by a text node like "  02-Aug-2026 09:33  12K").
-        function newestConfigsMtime(doc) {
-            const months = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 };
-            let newest = 0;
-            doc.querySelectorAll('a').forEach(a => {
-                if (a.getAttribute('href') === '../') return;
-                const text = (a.nextSibling && a.nextSibling.textContent) || '';
-                const m = text.match(/(\d{2})-([A-Za-z]{3})-(\d{4})\s+(\d{2}):(\d{2})/);
-                if (!m || !(m[2] in months)) return;
-                const t = new Date(+m[3], months[m[2]], +m[1], +m[4], +m[5]).getTime();
-                if (t > newest) newest = t;
-            });
-            return newest;
+        // How the collection this page asked for is going, under the buttons.
+        let collectRequest = '';
+
+        function showCollectResult(text, kind = '') {
+            const line = document.getElementById('collectResult');
+            line.textContent = text;
+            line.className = `collect-result ${kind}`.trim();
+            line.hidden = !text;
         }
 
-        async function fetchNewestConfigsMtime() {
-            const r = await fetch('/configs/');
-            const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
-            return newestConfigsMtime(doc);
+        function setCollecting(busy) {
+            const btn = document.getElementById('btn-collect');
+            btn.disabled = busy;
+            btn.style.opacity = busy ? '0.6' : '1';
+            document.getElementById('collect-text').textContent = busy ? 'Collecting...' : 'Collect Configs';
+        }
+
+        function collectMessage(data) {
+            const cause = (data.detail || 'The cause is in the nfa-trigger log').replace(/([^.])$/, '$1.');
+            switch (data.status) {
+                case 'running':
+                    return [`Collecting the configurations of all devices, attempt ${data.attempt} of ${data.attempts}...`];
+                case 'waiting':
+                    return [`Another collection is running. This one follows in ${data.retry_in} seconds.`];
+                case 'retrying':
+                    return [`Attempt ${data.attempt} of ${data.attempts}: ${cause} Next attempt in ${data.retry_in} seconds.`, 'warning'];
+                case 'success':
+                    return [`Collected from every device at ${new Date(data.updated_at * 1000).toLocaleTimeString()}.`, 'success'];
+                case 'failure':
+                    return [`Given up after ${data.attempts} attempts: ${cause}`, 'error'];
+                default:
+                    return ['Waiting for the nfa-trigger service to start the collection...'];
+            }
+        }
+
+        // Shows the state of one request until it ends, a newer click takes
+        // over, or nothing has changed for 15 minutes.
+        async function followCollection(request) {
+            collectRequest = request;
+            let shown = '', changed = Date.now();
+            while (collectRequest === request) {
+                let data = null;
+                try {
+                    const response = await fetch(`/trigger-configs?request=${encodeURIComponent(request)}`, { cache: 'no-store' });
+                    if (response.ok) data = await response.json();
+                } catch (e) { /* asked again below */ }
+                if (collectRequest !== request) return;
+                if (data) {
+                    showCollectResult(...collectMessage(data));
+                    const state = `${data.status} ${data.attempt}`;
+                    if (state !== shown) {
+                        shown = state;
+                        changed = Date.now();
+                        // A failed attempt has published what it could collect
+                        if (['success', 'failure', 'retrying'].includes(data.status)) listFiles();
+                    }
+                    // A click during the pause between two attempts starts at once
+                    setCollecting(!['success', 'failure', 'retrying'].includes(data.status));
+                    if (data.status === 'success' || data.status === 'failure') return;
+                }
+                if (Date.now() - changed > 15 * 60 * 1000) {
+                    showCollectResult('No answer from the nfa-trigger service for 15 minutes. It is busy with another analysis or not running.', 'error');
+                    setCollecting(false);
+                    return;
+                }
+                await new Promise(resolve => setTimeout(resolve, 5000));
+            }
         }
 
         async function collectConfigs() {
-            const btn = document.getElementById('btn-collect');
-            const text = document.getElementById('collect-text');
-
-            btn.disabled = true;
-            btn.style.opacity = '0.6';
-            text.textContent = 'Collecting...';
-
+            setCollecting(true);
+            showCollectResult('');
+            let message = '';
             try {
-                // Baseline BEFORE triggering: completion = server-side mtimes advancing
-                // past it. Comparing server times to server times is immune to browser
-                // clock skew and works on re-collection where the file count never grows.
-                let baselineMtime = 0;
-                try {
-                    baselineMtime = await fetchNewestConfigsMtime();
-                } catch (e) { /* empty/unreadable listing: any mtime counts as progress */ }
-
                 const response = await fetch('/trigger-configs', { method: 'POST' });
                 const data = await response.json();
-
                 if (data.status === 'started') {
-                    text.textContent = 'Collecting... (1-2 min)';
-
-                    // Poll for completion every 10 seconds
-                    let attempts = 0;
-                    let lastNewest = -1;
-                    const poll = setInterval(async () => {
-                        attempts++;
-                        const finishPoll = () => {
-                            clearInterval(poll);
-                            text.textContent = 'Collect Configs';
-                            btn.disabled = false;
-                            btn.style.opacity = '1';
-                            listFiles(); // Reload device list
-                        };
-                        try {
-                            const newest = await fetchNewestConfigsMtime();
-                            // Done when mtimes advanced past the baseline and stopped
-                            // moving between two polls; the attempt cap is the fallback.
-                            const settled = newest > baselineMtime && newest === lastNewest;
-                            lastNewest = newest;
-
-                            if (settled || attempts >= 18) finishPoll();
-                        } catch (e) {
-                            // Listing unreadable: keep polling, but still honor the
-                            // attempt cap so the button can never stay stuck disabled.
-                            if (attempts >= 18) finishPoll();
-                        }
-                    }, 10000);
-                } else {
-                    // Not started: 403 (non-admin) or trigger error -> re-enable and report
-                    text.textContent = 'Collect Configs';
-                    btn.disabled = false;
-                    btn.style.opacity = '1';
-                    const msg = data.error || data.message ||
-                        (response.status === 403 ? 'Not authorized (admin only)' : 'Failed to start config collection');
-                    alert(msg);
+                    followCollection(data.request);
+                    return;
                 }
+                message = data.error || data.message ||
+                    (response.status === 403 ? 'Not authorized (admin only)' : 'Failed to start config collection');
             } catch (e) {
-                text.textContent = 'Collect Configs';
-                btn.disabled = false;
-                btn.style.opacity = '1';
-                alert('Error: ' + e.message);
+                message = 'Error: ' + e.message;
             }
+            setCollecting(false);
+            showCollectResult(message, 'error');
+        }
+
+        // A collection goes on when its page is left: opened again, the page
+        // follows the one that is still running.
+        async function resumeCollection() {
+            try {
+                const response = await fetch('/trigger-configs', { cache: 'no-store' });
+                const data = await response.json();
+                if (['running', 'waiting', 'retrying'].includes(data.status) && data.age < 15 * 60 && !collectRequest) {
+                    followCollection(data.request);
+                }
+            } catch (e) { /* nothing to follow */ }
         }
 
         async function applyRoleAwareControls() {
@@ -1188,7 +1215,9 @@
                     b.style.cursor = 'not-allowed';
                     b.title = 'Admin only';
                 });
+                return;
             }
+            resumeCollection();
         }
 
         // Initialize

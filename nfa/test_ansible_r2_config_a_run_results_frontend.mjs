@@ -294,6 +294,20 @@ function pageFunction(source, name) {
     return source.slice(match.index, end + 1);
 }
 
+test('older summaries that count or list other devices still give the result of this one', async () => {
+    // TOTAL without the unreachable device on top of it.
+    let modal = await diff({ success: true, output: diffLog({ unreachable: 1 }).replace('TOTAL:   1', 'TOTAL:   0') });
+    assert.equal(modal.title, `Not Checked - ${HOST}`);
+    // The whole group: the devices this run was not sent to are listed as unreachable.
+    const group = (log, counted) => log.replace('TOTAL:   1', 'TOTAL:   3')
+        .replace(counted, `$&\n  ⚠ Unreachable:   2`)
+        .replace('PLAY RECAP', '║ UNREACHABLE SWITCHES:                      ║\n⚠ other-1\n⚠ other-2\n\nPLAY RECAP');
+    modal = await diff({ success: true, output: group(diffLog({ noChanges: 1 }), /With changes: +0/) });
+    assert.equal(modal.type, 'success');
+    modal = await deploy(done(group(deployLog({ deployed: 1 }), /Deployed: +1/)));
+    assert.equal(modal.title, `Deploy Complete - ${HOST}`);
+});
+
 test('a single switch cannot be confirmed by a conflicting summary or an incomplete recap', async () => {
     const clean = diffLog({ noChanges: 1 });
     const applied = deployLog({ deployed: 1 });

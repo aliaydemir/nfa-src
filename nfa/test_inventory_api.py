@@ -572,6 +572,22 @@ fcntl.flock = observed_flock
                 self.assertNotIn("token", result)
                 self.assertIn("Conflicting roles", result["error"])
 
+    def test_a_sheet_without_roles_is_only_a_duplicate_record(self):
+        version = "1700000003-eeeeeeee.json"
+        given = {"hostname": "leaf-01", "role": "compute_leaf", "mgmt_ip": "192.0.2.1"}
+        bare = {"hostname": "leaf-01", "mgmt_ip": "192.0.2.1", "asn": 65001}
+        for rows in ([given, bare], [bare, given]):
+            self.seed_version("ipam", version, {"fabric": rows})
+            self.set_active("ipam", version)
+            issues = self.run_api("validate", KIND="ipam")["report"]["issues"]
+            self.assertEqual([(i["severity"], i["kind"]) for i in issues], [("warning", "duplicate-record")])
+            result = self.run_api("generate-devices", QS_MODE="preview", QS_ROLES="ipam")
+            self.assertIn("leaf-01 @compute_leaf", result["preview"])
+        rows = [bare, given, dict(given, role="spine")]
+        self.seed_version("ipam", version, {"fabric": rows})
+        issues = self.run_api("validate", KIND="ipam")["report"]["issues"]
+        self.assertIn(("error", "conflicting-role"), [(i["severity"], i["kind"]) for i in issues])
+
     def test_validate_ipam_clean_design_has_no_issues(self):
         version = "1700000003-eeeeeeee.json"
         data = {

@@ -56,6 +56,26 @@ EXTRA_FILES = [
 ]
 EXTRA_FILES += [APP + '/.last_' + k + '_trigger_check' + suffix
                 for k in ('monitor', 'configs', 'transceiver') for suffix in ('', '.retry')]
+# Options of docker run that the new container would not get. Docker leaves
+# these fields empty unless the option was given, so they are refused before
+# anything is created. The rest is compared in check_candidate.
+UNSUPPORTED = {
+    'Annotations': 'annotation', 'BlkioDeviceReadBps': 'device-read-bps',
+    'BlkioDeviceReadIOps': 'device-read-iops', 'BlkioDeviceWriteBps': 'device-write-bps',
+    'BlkioDeviceWriteIOps': 'device-write-iops', 'BlkioWeight': 'blkio-weight',
+    'BlkioWeightDevice': 'blkio-weight-device', 'CapAdd': 'cap-add', 'CapDrop': 'cap-drop',
+    'CgroupParent': 'cgroup-parent', 'CpuPeriod': 'cpu-period', 'CpuQuota': 'cpu-quota',
+    'CpuRealtimePeriod': 'cpu-rt-period', 'CpuRealtimeRuntime': 'cpu-rt-runtime',
+    'CpuShares': 'cpu-shares', 'CpusetCpus': 'cpuset-cpus', 'CpusetMems': 'cpuset-mems',
+    'DeviceCgroupRules': 'device-cgroup-rule', 'DeviceRequests': 'gpus', 'Devices': 'device',
+    'Dns': 'dns', 'DnsOptions': 'dns-option', 'DnsSearch': 'dns-search', 'ExtraHosts': 'add-host',
+    'GroupAdd': 'group-add', 'Init': 'init', 'Links': 'link', 'Memory': 'memory',
+    'MemoryReservation': 'memory-reservation', 'MemorySwap': 'memory-swap', 'NanoCpus': 'cpus',
+    'OomKillDisable': 'oom-kill-disable', 'OomScoreAdj': 'oom-score-adj', 'PidMode': 'pid',
+    'PidsLimit': 'pids-limit', 'ReadonlyRootfs': 'read-only', 'StorageOpt': 'storage-opt',
+    'Sysctls': 'sysctl', 'Tmpfs': 'tmpfs', 'UTSMode': 'uts', 'Ulimits': 'ulimit',
+    'UsernsMode': 'userns', 'VolumeDriver': 'volume-driver',
+}
 
 
 def require(condition, message):
@@ -185,6 +205,19 @@ def restart_policy(host):
     return name
 
 
+def unsupported_options(cfg, host):
+    found = [option for key, option in UNSUPPORTED.items() if host.get(key)]
+    # The engine's own default is private or shareable.
+    if (host.get('IpcMode') or '').startswith(('host', 'container:')):
+        found.append('ipc')
+    # A privileged container gets a label entry without the option.
+    if any(not item.startswith('label') for item in host.get('SecurityOpt') or []):
+        found.append('security-opt')
+    found += [option for key, option in (('Tty', 'tty'), ('OpenStdin', 'interactive'),
+                                         ('Domainname', 'domainname')) if cfg.get(key)]
+    return ['--' + option for option in sorted(found)]
+
+
 def deployment(source):
     cfg, host = source['Config'], source['HostConfig']
     labels = cfg.get('Labels') or {}
@@ -195,6 +228,9 @@ def deployment(source):
     require(not host['AutoRemove'] and host['NetworkMode'] in ('bridge', 'default', 'host')
             and not host['PublishAllPorts'] and not host['VolumesFrom'],
             'Unsupported container lifecycle or network. Use the manual procedure in DOCKER.md')
+    found = unsupported_options(cfg, host)
+    require(not found, 'The container was created with docker run options that this update does not '
+            'carry over: ' + ', '.join(found) + '. Use the manual procedure in DOCKER.md')
     networks = source['NetworkSettings']['Networks']
     if source['State']['Running']:
         network = 'host' if host['NetworkMode'] == 'host' else 'bridge'
@@ -227,6 +263,15 @@ def create_args(source, base, mounts):
     args = ['--network', host['NetworkMode'], '--restart', restart_policy(host)]
     if host['Privileged']:
         args.append('--privileged')
+    # The engine records its own log and shared memory defaults as if they had
+    # been given, so an option cannot be told from a default: pass them all.
+    log = host.get('LogConfig') or {}
+    if log.get('Type'):
+        args += ['--log-driver', log['Type']]
+    for key, value in (log.get('Config') or {}).items():
+        args += ['--log-opt', key + '=' + value]
+    if host.get('ShmSize'):
+        args += ['--shm-size', str(host['ShmSize'])]
     if cfg['Hostname'] and cfg['Hostname'] != source['Id'][:12] and host['NetworkMode'] != 'host':
         args += ['--hostname', cfg['Hostname']]
     for port, bindings in (host['PortBindings'] or {}).items():
@@ -492,9 +537,9 @@ def check_candidate(source, new, mounts, image, overrides):
     require(new['Image'] == image and deployment(new) == mounts, 'Unexpected image or mount plan')
     ignored = {'Binds', 'Mounts', 'ConsoleSize', 'ContainerIDFile'}
     a, b = source['HostConfig'], new['HostConfig']
-    for k in set(a) | set(b):
-        if k not in ignored and (a.get(k) or None) != (b.get(k) or None):
-            raise RuntimeError('Cannot reproduce Docker setting ' + k + '. See DOCKER.md')
+    changed = [k for k in sorted(set(a) | set(b))
+               if k not in ignored and (a.get(k) or None) != (b.get(k) or None)]
+    require(not changed, 'Cannot reproduce Docker setting ' + ', '.join(changed) + '. See DOCKER.md')
     for k in ('Tty', 'OpenStdin', 'Domainname', 'WorkingDir'):
         require(source['Config'].get(k) == new['Config'].get(k), 'Custom ' + k + ' needs manual review')
     require(overrides.items() <= environment(new['Config']).items(), 'Environment mismatch')
@@ -520,9 +565,26 @@ def recover(options, source, candidate, retained, stamp, current):
     wait_ready(src, options.timeout, current)
 
 
+def discard(temp_name, stamp_label, stamp, backup):
+    # The source was never stopped: nothing here is needed for a recovery, and
+    # inspect.json holds the environment of the container. An interrupted
+    # docker command may still have done its work, so ask Docker what exists.
+    with suppress(Exception):
+        if docker('ps', '--all', '--quiet', '--filter', 'name=' + temp_name):
+            docker('rm', temp_name)
+    with suppress(Exception):
+        volumes = docker('volume', 'ls', '--quiet', '--filter', 'label=' + stamp_label + '=' + stamp)
+        if volumes:
+            docker('volume', 'rm', *volumes.splitlines())
+    for file in ('inspect.json', 'volumes.json'):
+        with suppress(OSError):
+            (backup / file).unlink()
+
+
 def replace(options, source, paths, mounted, current, release, image, backup):
     name, src = options.container, source['Id']
     stamp = time.strftime('%Y%m%d-%H%M%S', time.gmtime()) + '-' + secrets.token_hex(4)
+    stamp_label = 'io.nfa.host-update.id'
     retained = name + '-pre-update-' + stamp
     temp_name = name + '-candidate-' + stamp
     base = json.loads(docker('image', 'inspect', source['Image']))[0]['Config']
@@ -530,24 +592,23 @@ def replace(options, source, paths, mounted, current, release, image, backup):
              for key, path in VOLUMES.items() if path not in mounted}
     mounts = {**mounted, **{VOLUMES[k]: v for k, v in fresh.items()}}
     args, overrides = create_args(source, base, mounts)
-    (backup / 'inspect.json').write_text(json.dumps(source, indent=2))
-    (backup / 'volumes.json').write_text(json.dumps(mounts, indent=2))
-    print('Private backup directory:', backup)
-    print('Previous container will be retained as', retained)
-    for volume in fresh.values():
-        stamp_label = 'io.nfa.host-update.id'
-        docker('volume', 'create', '--label', 'io.nfa.host-update.container=' + name,
-               '--label', stamp_label + '=' + stamp, volume)
-        details = json.loads(docker('volume', 'inspect', volume))[0]
-        require(details['Labels'].get(stamp_label) == stamp, 'Unexpected existing volume ' + volume)
-    with tempfile.NamedTemporaryFile(mode='w', dir=backup) as env:
-        for key, value in overrides.items():
-            env.write(key + '=' + value + '\n')
-        env.flush()
-        candidate = docker('create', '--pull=never', '--name', temp_name,
-                           '--env-file', env.name, *args, image)
     stopping = False
     try:
+        (backup / 'inspect.json').write_text(json.dumps(source, indent=2))
+        (backup / 'volumes.json').write_text(json.dumps(mounts, indent=2))
+        print('Private backup directory:', backup)
+        print('Previous container will be retained as', retained)
+        for volume in fresh.values():
+            docker('volume', 'create', '--label', 'io.nfa.host-update.container=' + name,
+                   '--label', stamp_label + '=' + stamp, volume)
+            details = json.loads(docker('volume', 'inspect', volume))[0]
+            require(details['Labels'].get(stamp_label) == stamp, 'Unexpected existing volume ' + volume)
+        with tempfile.NamedTemporaryFile(mode='w', dir=backup) as env:
+            for key, value in overrides.items():
+                env.write(key + '=' + value + '\n')
+            env.flush()
+            candidate = docker('create', '--pull=never', '--name', temp_name,
+                               '--env-file', env.name, *args, image)
         check_candidate(source, inspect(candidate), mounts, image, overrides)
         again = inspect(name)
         require(again['Id'] == src and again['State']['StartedAt'] == source['State']['StartedAt']
@@ -573,12 +634,17 @@ def replace(options, source, paths, mounted, current, release, image, backup):
     except BaseException:
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, signal.SIG_IGN)
+        if not stopping:
+            discard(temp_name, stamp_label, stamp, backup)
+            with suppress(OSError):
+                print('The update ended before the container was stopped. It keeps running, and what',
+                      'the update had created was removed.', file=sys.stderr)
+            raise
         with suppress(OSError):
             print('Replacement failed. Recovery information:', backup, file=sys.stderr)
-        if stopping:
-            recover(options, source, candidate, retained, stamp, current)
-            with suppress(OSError):
-                print('Restored the original container. Shared volumes may have changed.', file=sys.stderr)
+        recover(options, source, candidate, retained, stamp, current)
+        with suppress(OSError):
+            print('Restored the original container. Shared volumes may have changed.', file=sys.stderr)
         with suppress(Exception):
             docker('update', '--restart=no', candidate)
         raise
@@ -612,6 +678,9 @@ def apply(options, source, paths, mounted, current, release, ids, tags, archive)
             docker('image', 'tag', image, 'nfa:latest')
         replace(options, source, paths, mounted, current, release, image, backup)
     except BaseException:
+        # Only an empty directory goes: a backup that was taken stays.
+        with suppress(OSError):
+            backup.rmdir()
         latest = before.get('nfa:latest')
         if 'nfa:latest' in tags and latest not in ids:
             after = installed()

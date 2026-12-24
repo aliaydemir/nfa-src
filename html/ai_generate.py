@@ -675,11 +675,16 @@ def _switch_role(role, hostname):
     canon = _map_switch_role(role, hostname)
     if canon is None:
         return None
+    return _design_role(role) or canon
+
+
+def _design_role(role):
+    """The Role cell as a devices.yaml tag, '' where the design gives none."""
     verbatim = re.sub(r"\s+", "_", str(role or "").strip())
     verbatim = re.sub(r"[^A-Za-z0-9_.-]", "", verbatim)
     # Lowercased so role sorting and devices.yaml diffs stay case-stable
     # (design 'Spine' must equal canon 'spine').
-    return verbatim.lower() or canon
+    return verbatim.lower()
 
 
 def _map_switch_role(role, hostname):
@@ -986,29 +991,38 @@ def ipam_to_devices_yaml(ipam, existing_yaml=None, roles=None):
             names.append(label)
         group = _inventory_group(names, roles, shortened, named) if roles else None
         effective = (group or role).lower()
-        if key in seen_hosts:
-            old_ip, old_role = seen_hosts[key]
-            if old_ip != mgmt_ip:
-                raise ValueError(f'Conflicting management addresses for {hostname}: '
-                                 f'{old_ip} and {mgmt_ip}')
-            if old_role != effective:
-                raise ValueError(f'Conflicting roles for {hostname}: {old_role} and {effective}')
+        given = bool(group or _design_role(record.get("role")))
         # A punctuation-stripped IPAM label must not silently merge two
-        # different rollout groups. Case alone has no meaning in a role.
-        source = group or str(record.get("role") or "").strip() or role
-        previous = role_sources.setdefault((group or role).casefold(), source)
-        if source.casefold() != previous.casefold():
-            raise ValueError(f'Conflicting role labels {previous!r} and {source!r} '
-                             f'produce the same role {group or role!r}')
+        # different rollout groups. Case has no meaning in a role, and a
+        # space is written as the underscore of an Ansible group.
+        if given:
+            source = re.sub(r"\s+", "_", str(group or record.get("role")).strip())
+            previous = role_sources.setdefault((group or role).casefold(), source)
+            if source.casefold() != previous.casefold():
+                raise ValueError(f'Conflicting role labels {previous!r} and {source!r} '
+                                 f'produce the same role {group or role!r}')
         if key in seen_hosts:
+            entry, role_given = seen_hosts[key]
+            if entry["ip"] != mgmt_ip:
+                raise ValueError(f'Conflicting management addresses for {hostname}: '
+                                 f'{entry["ip"]} and {mgmt_ip}')
+            # A sheet without a Role column only guesses it from the name.
+            if given and role_given and entry["role"] != effective:
+                raise ValueError(f'Conflicting roles for {hostname}: {entry["role"]} and {effective}')
+            if given and not role_given:
+                entry["role"] = effective
+                seen_hosts[key] = entry, True
             continue
-        seen_hosts[key] = mgmt_ip, effective
+        entry = {"ip": mgmt_ip, "hostname": hostname, "role": effective}
+        seen_hosts[key] = entry, given
         if group:
             from_inventory += 1
             if effective != role:
                 renamed.append({"hostname": hostname, "role": effective, "ipam": role})
-        entries.append({"ip": mgmt_ip, "hostname": hostname, "role": effective})
+        entries.append(entry)
 
+    # A second sheet can lack the role or address that the first one gives.
+    skipped = [name for name in skipped if _host_key(name) not in seen_hosts]
     entries.sort(key=lambda e: (_ROLE_SORT.get(e["role"], 8), _ip_sort_key(e["ip"])))
 
     draft_devices = CommentedMap()

@@ -140,8 +140,55 @@ class SetupSafetyWriteTests(unittest.TestCase):
         self.assertRegex(response["error"], r"topology\.dot:3:.*reused.*line 2")
         self.assertEqual(self.target.read_text(), original)
         dot.write_text('graph { "c":"swp1" -- "b.east":"swp1"; }\n')
-        self.assertTrue(save()["success"])
+        saved = save()
+        self.assertTrue(saved["success"])
+        self.assertNotIn("warning", saved)
         self.assertEqual(self.target.read_text(), candidate)
+
+    def test_a_plan_with_an_error_of_its_own_does_not_hold_up_the_inventory(self):
+        # Every save of devices.yaml was refused for as long as topology.dot
+        # was empty, had a brace too few or named a cable twice.
+        web = self.root / "web"
+        web.mkdir()
+        dot = web / "topology.dot"
+        cable = '"a":"swp1" -- "b":"swp1";\n'
+        good = json.dumps({"devices": {"192.0.2.1": "a", "192.0.2.2": "b"}})
+        candidate = json.dumps({"devices": {"192.0.2.1": "a", "192.0.2.2": "b", "192.0.2.3": "c"}})
+
+        def save(content):
+            argv = [str(HELPER_PATH), "save-devices", "--target", str(self.target),
+                    "--inventory-lock", str(web / ".inventory.lock"),
+                    "--web-root", str(web), "--managed-root", str(self.root),
+                    "--parser", str(ROOT / "nfa" / "parse_devices.py"),
+                    "--expected-revision", SAFETY.revision_text(self.target.read_text())]
+            with (mock.patch.object(sys, "argv", argv),
+                  mock.patch.object(sys, "stdin", mock.Mock(buffer=io.BytesIO(content.encode()))),
+                  mock.patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,
+                  mock.patch.object(SAFETY, "acquire_global_configuration_lock",
+                                    side_effect=lambda: os.open(os.devnull, os.O_RDONLY))):
+                SAFETY._main()
+            return json.loads(stdout.getvalue())
+
+        for plan, reason in (("", "cannot be empty"), ("graph {\n" + cable, "braces"),
+                             ("graph {\n" + cable + cable + "}\n", "duplicate topology edge")):
+            # An inventory that has to be repaired itself is saved as well.
+            for saved in (good, "devices: [\n"):
+                with self.subTest(plan=plan, saved=saved):
+                    dot.write_text(plan)
+                    self.target.write_text(saved)
+                    response = save(candidate)
+                    self.assertTrue(response["success"], response)
+                    self.assertIn(reason, response["warning"])
+                    self.assertTrue(response["warning"].startswith(
+                        "topology.dot has an error of its own and was not changed: "))
+                    self.assertEqual(self.target.read_text(), candidate)
+                    self.assertEqual(dot.read_text(), plan)
+        # What is wrong with the inventory itself is refused as before.
+        self.target.write_text(good)
+        response = save('{"devices": {}}')
+        self.assertFalse(response["success"])
+        self.assertIn("devices", response["error"])
+        self.assertEqual(self.target.read_text(), good)
 
     def test_nfa_dir_save_preserves_restrictive_mode(self):
         # devices.yaml (0o640) is not web-served and may hold secrets, so a save

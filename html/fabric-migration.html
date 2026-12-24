@@ -882,6 +882,7 @@
             let excluded = 0;
             const failed = [];
             const conflicts = [];  // get-device: <host>.yaml and <host>.yml both exist
+            const inherited = [];  // get-device: the groups of the device disagree
             for (const [h, data] of results) {
                 if (!data.success) { failed.push(h); continue; }
                 const hostRows = [];
@@ -939,6 +940,7 @@
                 }
                 deviceData[h] = data;
                 if (data.host_vars_warning) conflicts.push(String(data.host_vars_warning));
+                if (data.inherited_warning) inherited.push(String(data.inherited_warning));
                 if (data.port_profiles && Object.keys(data.port_profiles).length) portProfiles = data.port_profiles;
                 if (data.vlan_profiles && Object.keys(data.vlan_profiles).length) vlanProfilesData = data.vlan_profiles;
                 rows.push(...hostRows);
@@ -967,7 +969,8 @@
             if (conflicts.length) notes.push(conflicts.join('\n\n') +
                 '\n\nApply to host_vars skips ' + (conflicts.length === 1 ? 'this device' : 'these devices') +
                 ' until Ansible loads the file NFA edits.');
-            if (notes.length) showAlert(notes.join('\n\n'), failed.length ? 'Partial Load' : 'host_vars Warning');
+            notes.push(...inherited);
+            if (notes.length) showAlert(notes.join('\n\n'), failed.length ? 'Partial Load' : conflicts.length ? 'host_vars Warning' : 'group_vars Warning');
         } catch (e) {
             showAlert('Load Ports failed: ' + ((e && e.message) || e) +
                       (swapped ? '' : '. The port list was not changed.'), 'Load Failed');

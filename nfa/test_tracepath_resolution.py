@@ -538,6 +538,231 @@ class TracepathResolutionTests(unittest.TestCase):
             self.assertEqual(result["candidate_devices"], ["leaf-02", "leaf-03"])
             self.assertNotIn("path", result)
 
+    def attach_twice(self, f, mac="00:00:00:00:02:10"):
+        """The host behind leaf-02 is also attached to leaf-03 (EVPN multihoming)."""
+        first, second = f.read("leaf-02"), f.read("leaf-03")
+        second["routes"]["red"] = [r for r in second["routes"]["red"] if r["prefix"] != "10.1.2.0/24"]
+        second["routes"]["red"].append(first["routes"]["red"][0])
+        second["arp"].append(dict(first["arp"][0], mac=mac))
+        f.write("leaf-03", second)
+        source = f.read("leaf-01")
+        for route in source["routes"]["red"]:
+            if route["prefix"] == "10.1.2.0/24":
+                route.update(ecmp("10.0.0.2", "10.0.0.3"))
+        f.write("leaf-01", source)
+
+    def test_a_host_on_two_switches_is_traced_through_both(self):
+        both = ["leaf-02", "leaf-03"]
+        with Fabric() as f:
+            self.attach_twice(f)
+            result = f.trace("10.1.1.10", "10.1.2.10", "red")
+            self.assertEqual(hop_devices(result), [
+                "10.1.1.10", "leaf-01", ["spine-01", "spine-02"], both, "10.1.2.10"])
+            self.assertEqual(result["dest_device"], "leaf-02, leaf-03")
+            self.assertEqual((warning_codes(result), result["data_quality"]["complete"]), ([], True))
+            back = f.trace("10.1.2.10", "10.1.1.10", "red")
+            self.assertEqual(hop_devices(back), hop_devices(result)[::-1])
+            self.assertEqual((back["source_device"], warning_codes(back)), ("leaf-02, leaf-03", []))
+            out = f.trace("10.1.2.10", "8.8.8.8", "red")
+            self.assertEqual(hop_devices(out)[1], both)
+            self.assertEqual(hop_devices(out)[-3], ["border-01", "border-02"])
+            self.assertEqual(warning_codes(out), [])
+            # Two hosts on the same pair of switches never leave it.
+            for name in both:
+                data = f.read(name)
+                data["arp"].append(dict(data["arp"][0 if name == "leaf-02" else -1],
+                                        ip="10.1.2.11", mac="00:00:00:00:02:11"))
+                f.write(name, data)
+            local = f.trace("10.1.2.10", "10.1.2.11", "red")
+            self.assertEqual(hop_devices(local), ["10.1.2.10", both, "10.1.2.11"])
+            self.assertEqual((local["path"][1]["role"], local["path"][1]["nexthop"]),
+                             ("source+destination", "local switching"))
+
+    def test_only_the_switches_that_hold_the_mac_count_as_attached(self):
+        entry = {"mac": "00:00:00:00:02:10", "vlan": "20"}
+        for name, row in (
+                ("tunnel", dict(entry, interface="vxlan48", extern_learn=True, remote=True)),
+                # The MLAG peer of a host with one link learns it over the peerlink
+                ("peerlink", dict(entry, interface="peerlink"))):
+            with self.subTest(name), Fabric() as f:
+                self.attach_twice(f)
+                links = LINKS + [("leaf-02", "swp31", "leaf-03", "swp31")]
+                (Path(f.env["WEB_ROOT"]) / "lldp_results.ini").write_text(lldp_text(links))
+                for host, learned in (("leaf-02", dict(entry, interface="swp1")), ("leaf-03", row)):
+                    data = f.read(host)
+                    data["bonds"] = {"peerlink": ["swp31"]}
+                    data["mac"] = [learned, dict(learned, mac="00:00:00:00:09:09", interface="swp9")]
+                    f.write(host, data)
+                self.assertEqual(f.trace("10.1.2.10", "10.1.1.10", "red")["source_device"], "leaf-02")
+                # Learned on a port of its own as well, it is attached to both.
+                data = f.read("leaf-03")
+                data["mac"] = [dict(entry, interface="swp1")]
+                f.write("leaf-03", data)
+                self.assertEqual(f.trace("10.1.2.10", "10.1.1.10", "red")["source_device"],
+                                 "leaf-02, leaf-03")
+
+    def test_a_switch_of_the_host_without_a_route_is_named_not_shown(self):
+        with Fabric() as f:
+            self.attach_twice(f)
+            data = f.read("leaf-03")
+            data["routes"]["red"] = [r for r in data["routes"]["red"]
+                                     if r["prefix"] not in ("0.0.0.0/0", "10.1.1.0/24")]
+            f.write("leaf-03", data)
+            result = f.trace("10.1.2.10", "10.1.1.10", "red")
+            self.assertEqual(result["source_device"], "leaf-02")
+            warning, = result["warnings"]
+            self.assertEqual((warning["code"], warning["devices"]),
+                             ("source_attachment_unrouted", ["leaf-03"]))
+
+    def test_a_default_route_to_the_switch_of_the_host_is_a_path(self):
+        with Fabric() as f:
+            for name in ("border-01", "border-02"):
+                data = f.read(name)
+                data["routes"]["red"].append(dict(prefix="10.9.9.0/24", protocol="kernel",
+                                                  nexthop="", interface="vlan2000"))
+                data["arp"].append({"ip": "10.9.9.4", "mac": "00:00:00:00:09:04", "vrf": "red",
+                                    "interface": "vlan2000", "state": "REACHABLE"})
+                f.write(name, data)
+            result = f.trace("10.1.1.10", "10.9.9.4", "red")
+            self.assertEqual(hop_devices(result)[-2], ["border-01", "border-02"])
+            self.assertEqual(warning_codes(result), [])
+
+    def incomplete(self, f, name, stale):
+        """One switch keeps an old table, or has none at all."""
+        summary = f.read("summary")
+        summary.update(complete=False, devices=[
+            dict(hostname=h, status="current" if h != name else "stale" if stale else "unavailable")
+            for h in SWITCHES])
+        summary["status_counts"].update(current=len(SWITCHES) - 1, stale=int(stale),
+                                        unavailable=int(not stale))
+        f.write("summary", summary)
+        if stale:
+            data = f.read(name)
+            data["_collection"]["status"] = "stale"
+            f.write(name, data)
+        else:
+            (f.tables_dir / (name + ".json")).unlink()
+
+    def test_one_switch_without_current_data_does_not_hide_the_outside(self):
+        for stale, target, traced in (
+                (True, "8.8.8.8", True), (True, "10.200.0.5", True),
+                (False, "8.8.8.8", True),
+                # Could be a silent host of the switch that was not read.
+                (False, "10.200.0.5", False)):
+            with self.subTest(stale=stale, target=target), Fabric() as f:
+                self.incomplete(f, "leaf-03", stale)
+                result = f.trace("10.1.1.10", target, "red")
+                self.assertIn("partial_snapshot", warning_codes(result))
+                self.assertFalse(result["data_quality"]["complete"])
+                if traced:
+                    self.assertEqual(hop_devices(result)[-3], ["border-01", "border-02"])
+                    self.assertTrue(result["egress_resolved"])
+                else:
+                    self.assertIn("incomplete device data", result["error"])
+                    self.assertEqual(result["devices"], ["leaf-03"])
+        with Fabric() as f:
+            # A prefix that a current border announces is outside in any case.
+            self.incomplete(f, "leaf-03", False)
+            source = f.read("leaf-01")
+            source["routes"]["red"].append(dict(ecmp("10.0.0.31", "10.0.0.32"), prefix="10.200.0.0/16"))
+            f.write("leaf-01", source)
+            self.assertIn("path", f.trace("10.1.1.10", "10.200.0.5", "red"))
+            source["routes"]["red"][-1].update(ecmp("10.0.0.3"))
+            f.write("leaf-01", source)
+            self.assertIn("incomplete device data", f.trace("10.1.1.10", "10.200.0.5", "red")["error"])
+
+    def test_the_mlag_peer_is_the_next_hop_of_a_route_over_the_peerlink(self):
+        with Fabric() as f:
+            args = ("10.0.0.31", "10.0.0.32")
+            self.assertNotEqual(hop_devices(f.trace(*args)), ["10.0.0.31", "border-01", "border-02", "10.0.0.32"])
+            f.set_exits("border-01", "border-02", "peerlink.4094")
+            result = f.trace(*args)
+            self.assertEqual(hop_devices(result), ["10.0.0.31", "border-01", "border-02", "10.0.0.32"])
+            self.assertEqual(warning_codes(result), [])
+
+    def test_a_vrf_on_one_leaf_leaves_through_its_own_firewall_link(self):
+        with Fabric() as f:
+            data = f.read("leaf-03")
+            data["routes"]["dmz"] = [
+                dict(prefix="10.7.0.0/24", nexthop="", interface="vlan700", protocol="kernel"),
+                dict(prefix="0.0.0.0/0", nexthop="10.7.1.4", interface="vlan701", protocol="static")]
+            data["arp"].append({"ip": "10.7.0.10", "mac": "00:00:00:00:07:10", "vrf": "dmz",
+                                "interface": "vlan700", "state": "REACHABLE"})
+            f.write("leaf-03", data)
+            out = f.trace("10.7.0.10", "8.8.8.8", "dmz")
+            self.assertEqual(hop_devices(out), ["10.7.0.10", "leaf-03", "External Network", "8.8.8.8"])
+            self.assertTrue(out["egress_resolved"])
+            there = f.trace("10.7.0.10", "10.1.1.10", "dmz", "red")
+            self.assertEqual(hop_devices(there)[:4], [
+                "10.7.0.10", "leaf-03", "External Gateway", ["border-01", "border-02"]])
+            back = f.trace("10.1.1.10", "10.7.0.10", "red", "dmz")
+            self.assertEqual(hop_devices(back)[-3:], ["External Gateway", "leaf-03", "10.7.0.10"])
+            self.assertEqual((warning_codes(there), warning_codes(back)), ([], []))
+            # A next hop inside the fabric is no exit.
+            for nexthop in ("10.0.0.2", "10.0.0.77"):
+                with self.subTest(nexthop=nexthop):
+                    data["routes"]["dmz"][1].update(nexthop=nexthop, interface="vlan4002_l3")
+                    f.write("leaf-03", data)
+                    other = f.read("leaf-02")
+                    other["routes"]["red"][0]["src"] = "10.0.0.77"
+                    f.write("leaf-02", other)
+                    self.assertIn("No verified border",
+                                  f.trace("10.7.0.10", "10.1.1.10", "dmz", "red")["error"])
+                    self.assertIn("No verified ingress route",
+                                  f.trace("10.1.1.10", "10.7.0.10", "red", "dmz")["error"])
+
+    def test_a_vrf_on_two_leaves_and_two_borders_finds_its_exit(self):
+        """Two default routes against two others show no majority."""
+        with Fabric() as f:
+            data = f.read("leaf-03")
+            del data["routes"]["red"]
+            f.write("leaf-03", data)
+            result = f.trace("10.1.1.10", "8.8.8.8", "red")
+            self.assertEqual(hop_devices(result)[-3:], [["border-01", "border-02"], "External Network", "8.8.8.8"])
+            self.assertEqual((result["egress_resolved"], warning_codes(result)), (True, []))
+            border = f.read("border-01")
+            border["routes"]["red"][0] = dict(ecmp("10.0.0.32"), prefix="0.0.0.0/0")
+            f.write("border-01", border)
+            self.assertEqual(hop_devices(f.trace("10.1.1.10", "8.8.8.8", "red"))[-3], "border-02")
+
+    def test_data_of_the_last_scan_is_not_called_old(self):
+        def age(f, minutes):
+            stamp = datetime.now() - timedelta(minutes=minutes)
+            f.write("summary", dict(f.read("summary"), timestamp=stamp.isoformat()))
+            (Path(f.env["WEB_ROOT"]) / "lldp_results.ini").write_text(
+                "Created on " + stamp.strftime("%Y-%m-%d %H-%M-%S") + "\n" + lldp_text().split("\n", 1)[1])
+            hops = f.run("trace_path", "10.1.2.10", "red", "leaf-02")["path"]
+            return (warning_codes(f.trace("10.1.1.10", "10.1.2.10", "red")),
+                    bool(hops[-1].get("is_destination")))
+        old = ["stale_snapshot", "stale_lldp_snapshot"]
+        with Fabric() as f:
+            self.assertEqual(age(f, 25), ([], True))
+            self.assertEqual(age(f, 35), (old, False))
+            # An hourly scan and collection
+            f.env.update(self.age_limits(FABRIC_SCAN_MIN_INTERVAL_SECONDS="3600",
+                                         MONITOR_DATA_MAX_AGE_MINUTES="120"))
+            self.assertEqual(age(f, 110), ([], True))
+            self.assertEqual(age(f, 130), (old, False))
+
+    def age_limits(self, **conf):
+        block = API[API.index("# Tracepath calls its evidence old"):API.index("# Output JSON header")]
+        out = subprocess.run(["bash", "-c", block + "\nenv"], capture_output=True, text=True,
+                             env=dict(conf, PATH=os.environ["PATH"]), check=True).stdout
+        return {key: value for key, _, value in (line.partition("=") for line in out.splitlines())
+                if key.startswith("TRACEPATH_")}
+
+    def test_age_limits_follow_the_schedules(self):
+        for conf, scan_limit, lldp_limit in (
+                ({}, "1800", "1800"),
+                ({"FABRIC_SCAN_MIN_INTERVAL_SECONDS": "1800"}, "3600", "1800"),
+                ({"MONITOR_DATA_MAX_AGE_MINUTES": "60"}, "1800", "3600"),
+                ({"FABRIC_SCAN_MIN_INTERVAL_SECONDS": "x", "MONITOR_DATA_MAX_AGE_MINUTES": "-5"}, "1800", "1800"),
+                ({"FABRIC_SCAN_MIN_INTERVAL_SECONDS": "0900"}, "1800", "1800")):
+            with self.subTest(conf=conf):
+                self.assertEqual(self.age_limits(**conf), {
+                    "TRACEPATH_SCAN_MAX_AGE_SECONDS": scan_limit,
+                    "TRACEPATH_LLDP_MAX_AGE_SECONDS": lldp_limit})
+
     def test_scan_manifest_limits_every_trace_and_vrf_reader(self):
         with Fabric() as f:
             extra = f.read("leaf-02")

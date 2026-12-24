@@ -285,6 +285,11 @@ test('a host with two host_vars files gets a warning above the dashboard', async
     assert.match(content(p), banner);
     assert.match(content(p), /No Configuration/);
 
+    // groups that disagree have their own warning
+    p = await open(reply({ lo_ip: '10.0.0.1/32' }, { host_vars_warning: null, inherited_warning: warning }));
+    assert.match(content(p), banner);
+    assert.match(content(p), /Overview/);
+
     p = await open(reply({ lo_ip: '10.0.0.1/32' }, { host_vars_warning: null }));
     assert.doesNotMatch(content(p), /host-vars-warning/);
     p = await open(reply({}));

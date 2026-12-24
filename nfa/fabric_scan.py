@@ -89,12 +89,16 @@ def parse_summary(output):
         raise ValueError("missing diff summary or PLAY RECAP")
 
     total = counts.get("TOTAL", 0)
+    listed = [name for group in rows.values() for name in group]
+    # Older diff playbooks count only the compared hosts in TOTAL and list the
+    # unchecked ones on top of it.
+    if "No changes" in counts and total == counts["No changes"] + counts.get("With changes", 0):
+        total += len(rows["Unreachable"]) + len(rows["No diff result"])
     if not total or "With changes" not in counts:
         raise ValueError("missing diff counts or no hosts matched")
     for label, hosts in rows.items():
         if counts.get(label, 0) != len(hosts) or len(set(hosts)) != len(hosts):
             raise ValueError(f"device list does not match {label} count")
-    listed = [name for group in rows.values() for name in group]
     if len(set(listed)) != len(listed):
         raise ValueError("same device in multiple diff sections")
     in_sync = total - len(listed)

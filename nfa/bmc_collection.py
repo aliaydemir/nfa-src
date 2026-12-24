@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
 import time
@@ -191,8 +192,16 @@ def observe(raw: str, previous: dict, mappings: list[dict] | None, *,
     return result
 
 
+def lldp_max_age() -> int:
+    """Seconds an LLDP report stays current: the window of every other report,
+    two collection periods and at least 30 minutes."""
+    minutes = os.environ.get("MONITOR_DATA_MAX_AGE_MINUTES", "")
+    return int(minutes) * 60 if minutes.isdecimal() and int(minutes) else 1800
+
+
 def switch_uplinks(lldp: Path, switches: set[str]) -> dict[str, set[str]] | None:
     """Include incomplete and disputed switch observations as exclusion evidence."""
+    max_age = lldp_max_age()
     try:
         modified = lldp.stat().st_mtime
     except FileNotFoundError:
@@ -200,7 +209,7 @@ def switch_uplinks(lldp: Path, switches: set[str]) -> dict[str, set[str]] | None
         return {}
     except OSError:
         return None
-    if not 0 <= time.time() - modified <= 900:
+    if not 0 <= time.time() - modified <= max_age:
         return None
     try:
         payload = json.loads(lldp.read_text(encoding="utf-8"))
@@ -218,7 +227,7 @@ def switch_uplinks(lldp: Path, switches: set[str]) -> dict[str, set[str]] | None
                           key=lambda value: abs(value - modified))
         except (ValueError, TypeError, OSError, OverflowError):
             return None
-        if not 0 <= time.time() - created <= 900:
+        if not 0 <= time.time() - created <= max_age:
             return None
 
     # A short advertisement can exclude candidate uplinks but cannot

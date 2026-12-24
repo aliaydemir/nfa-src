@@ -593,6 +593,36 @@ class ProvisionBindingMacTests(unittest.TestCase):
         self.assertNotIn("mac_status = 'match' if disc_mac == binding_mac", PROVISION_API)
 
 
+class DashboardAdminShortcutTests(unittest.TestCase):
+    def test_the_card_style_does_not_show_an_admin_shortcut_to_an_operator(self):
+        # .summary-card sets display too and stands further down, so with one
+        # class each the operator saw Setup and Provision and got a 403.
+        page = (ROOT / "html/start.html").read_text(encoding="utf-8")
+        style = re.sub(r"(?s)/\*.*?\*/", "", page[page.index("<style>") + 7:page.index("</style>")])
+
+        def shown(body, card):
+            winner = ((-1, -1), 0, "block")
+            for order, (selectors, rules) in enumerate(re.findall(r"([^{}]+)\{([^{}]*)\}", style)):
+                display = re.search(r"(?:^|[;\s])display:\s*([a-z-]+)", rules)
+                for selector in selectors.split(","):
+                    parts = selector.split()
+                    if not display or not parts or re.search(r"[:#>\[@]", selector):
+                        continue
+                    classes = parts[-1].split(".")
+                    if classes[0] or not set(classes[1:]) <= card:
+                        continue
+                    above = [part.split(".") for part in parts[:-1]]
+                    if any(part[0] != "body" or not set(part[1:]) <= body for part in above):
+                        continue
+                    weight = (selector.count("."), sum(1 for part in above if part[0]))
+                    winner = max(winner, (weight, order, display.group(1)))
+            return winner[2]
+
+        self.assertEqual(shown(set(), {"summary-card"}), "block")
+        self.assertEqual(shown(set(), {"summary-card", "admin-only-tool"}), "none")
+        self.assertEqual(shown({"nfa-admin"}, {"summary-card", "admin-only-tool"}), "block")
+
+
 class DashboardSkippedAnalysisTests(unittest.TestCase):
     def test_a_disabled_pfc_analysis_is_not_printed_as_undefined(self):
         page = (ROOT / "html/start.html").read_text(encoding="utf-8")

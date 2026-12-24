@@ -1538,9 +1538,12 @@ def canonicalize_inventory_target(device, bindings=None):
         )
     requested_mac = normalize_identity_mac(device.get('expected_mac', ''))
     requested_serial = normalize_identity_serial(device.get('expected_serial', ''))
-    if 'expected_mac' in device and requested_mac != current_mac:
+    # A field that was blank at selection can be filled in while a job runs.
+    # Only a value that was there and differs now can mean another switch.
+    if requested_mac != current_mac and \
+            str(device.get('expected_mac') or '').strip() not in ('', '-'):
         raise ValueError('Inventory MAC changed after target selection')
-    if 'expected_serial' in device and requested_serial != current_serial:
+    if requested_serial and requested_serial != current_serial:
         raise ValueError('Inventory serial changed after target selection')
     canonical = dict(device)
     _resolver = globals().get('resolve_device_ssh_username')
@@ -1977,29 +1980,38 @@ def _action_save_bindings_locked():
                          'error': 'Inventory changed on the server. Reload before saving.',
                          'revision': initial_revision})
         try:
-            mappings = read_serial_mapping()['mappings']
-        except (OSError, ValueError) as exc:
-            error_json(f'Could not verify the ZTP serial mapping. Nothing was saved. {exc}')
-        check_serial_inventory(mappings, bindings)
-        # A case-insensitive match establishes device identity, but ZTP
-        # downloads a case-sensitive filename. Check the existing artifact
-        # before Inventory can make both spellings impossible to upload.
-        try:
-            config_index = generated_config_index()
-            names = {r['hostname'].rstrip('.').lower(): r['hostname']
-                     for r in bindings if not r.get('commented')}
-            mapped = {r['hostname'].rstrip('.').lower(): r['hostname'] for r in mappings}
-            for key in names.keys() & config_index.keys():
-                check_generated_config_name(min(config_index[key]), config_index, (mapped, names))
-        except (OSError, ValueError) as exc:
-            result_json({'success': False, 'error_code': 'config_conflict',
-                         'error': f'Inventory was not saved. {exc}'})
-        filepath = get_dhcp_hosts_path()
-        content, skipped = generate_dhcp_hosts(bindings)
-        try:
             previous_bindings, inventory_source = dhcp_hosts_bindings_unlocked(with_source=True)
         except (OSError, ValueError) as exc:
             error_json(f'Could not read the previous inventory. Nothing was saved. {exc}')
+        # A new name or serial number has to agree with the ZTP files. A row
+        # this save leaves alone does not: an older mapping or config file
+        # must not block every other change.
+        def identity(row):
+            return (normalize_identity_serial(row.get('serial')).casefold(), row.get('hostname'))
+        known = {identity(r) for r in previous_bindings if not r.get('commented')}
+        changed = [r for r in bindings if not r.get('commented') and identity(r) not in known]
+        if changed:
+            try:
+                mappings = read_serial_mapping()['mappings']
+            except (OSError, ValueError) as exc:
+                error_json(f'Could not verify the ZTP serial mapping. Nothing was saved. {exc}')
+            check_serial_inventory(mappings, changed)
+            # A case-insensitive match establishes device identity, but ZTP
+            # downloads a case-sensitive filename. Check the existing artifact
+            # before Inventory can make both spellings impossible to upload.
+            try:
+                config_index = generated_config_index()
+                known_names = {name for _, name in known}
+                names = {r['hostname'].rstrip('.').lower(): r['hostname']
+                         for r in changed if r['hostname'] not in known_names}
+                mapped = {r['hostname'].rstrip('.').lower(): r['hostname'] for r in mappings}
+                for key in names.keys() & config_index.keys():
+                    check_generated_config_name(min(config_index[key]), config_index, (mapped, names))
+            except (OSError, ValueError) as exc:
+                result_json({'success': False, 'error_code': 'config_conflict',
+                             'error': f'Inventory was not saved. {exc}'})
+        filepath = get_dhcp_hosts_path()
+        content, skipped = generate_dhcp_hosts(bindings)
         previous_content, _ = generate_dhcp_hosts(previous_bindings)
         # Compare reservations independent of row order; preserve the live DHCP
         # file (including hand-maintained comments/options) for management edits.
@@ -2093,7 +2105,8 @@ def _action_save_bindings_locked():
                         previous=previous_bindings, legacy=inventory_source == 'dhcpd.hosts',
                     )
                 except ValueError as exc:
-                    error_json(str(exc))
+                    result_json({'success': False, 'error': str(exc),
+                                 'differences': getattr(exc, 'differences', [])})
             else:
                 error_json('devices.yaml not found; inventory was not changed')
 
@@ -2305,6 +2318,12 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True, *, mov
     # projections still agree after a separate IPAM Apply. Resolve the old
     # row before deciding to retire, move, or update any monitored device.
     prior = {host_key(row.get('hostname')): row for row in previous or ()}
+    # Every disagreement is reported in one answer, not one per save:
+    # hostname -> (value in Inventory, value in devices.yaml)
+    differences = {}
+
+    def role_name(value):
+        return f'role {value}' if value else 'no role'
 
     def source_key(name, ip=None, role=None):
         move = (moves or {}).get(name)
@@ -2323,10 +2342,15 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True, *, mov
             # initialize a missing device but cannot move an unrelated one.
             # A role edit does not authorize re-adding a removed monitored address.
             conflict = not legacy and active and ip == previous_ip
+            values = previous_ip, ''
         elif not active:
             # A new or planned row never owned an independent device.
             conflict = (existing != ip_to_key.get(ip) or
                         monitored_roles.get(existing) not in ('', role))
+            if existing != ip_to_key.get(ip):
+                values = ip or 'not active', existing
+            else:
+                values = role_name(role), role_name(monitored_roles.get(existing))
         else:
             # Explicitly adopting an IPAM address or role resolves that field.
             valid_addresses = {ip_to_key.get(previous_ip)}
@@ -2338,11 +2362,13 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True, *, mov
             conflict = (existing not in valid_addresses or
                         (not legacy and not clear_role and
                          monitored_roles.get(existing) not in (previous_role, role)))
+            if existing not in valid_addresses:
+                values = previous_ip, existing
+            else:
+                values = role_name(previous_role), role_name(monitored_roles.get(existing))
         if conflict:
-            raise ValueError(
-                f'{name} differs between Inventory and devices.yaml. '
-                'Review IPAM changes, reconcile this binding or explicitly rebuild devices.yaml.'
-            )
+            differences[name] = values
+            return None
         return existing
     
     # Resolve every source before changing keys. Reading from the dictionary
@@ -2380,6 +2406,8 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True, *, mov
         role = b.get('role', '').strip().lower()
         if role_only:
             named = source_key(hostname)
+            if hostname in differences:
+                continue
             if named is not None:
                 current = normalize_address(str(named), allow_hostname=True)
                 if ip and current != ip:
@@ -2409,6 +2437,8 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True, *, mov
     target_ips = set()
     for hostname, ip, role in complete_bindings:
         existing_key = source_key(hostname, ip, role)
+        if hostname in differences:
+            continue
         if existing_key in removed_keys:
             existing_key = None
         # A same-IP rename must identify its previous inventory row via
@@ -2422,6 +2452,17 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True, *, mov
         else:
             added += 1
         changes.append((existing_key, hostname, ip, role))
+
+    if differences:
+        told = [f"{name}: {mine} in Inventory, {theirs or 'not'} in devices.yaml"
+                for name, (mine, theirs) in differences.items()]
+        error = ValueError(
+            f"{len(told)} device{' differs' if len(told) == 1 else 's differ'} between Inventory and "
+            f"devices.yaml. {'; '.join(told)}. Review IPAM changes, reconcile these bindings or "
+            'explicitly rebuild devices.yaml.')
+        error.differences = [{'hostname': name, 'inventory': mine, 'devices_yaml': str(theirs)}
+                             for name, (mine, theirs) in differences.items()]
+        raise error
 
     # Do not overwrite an unrelated monitored host that was neither moved
     # nor explicitly removed by this save.
@@ -6286,14 +6327,12 @@ def canonical_device_mutation(device, *, upgrade_operation=None):
             # installer can remain active on the switch. Only the matching
             # internal operation may finish that switch's own upgrade.
             for job in list_upgrade_jobs(strict=True):
-                if not upgrade_job_holds_provision_resources(job):
-                    continue
-                for target in job['devices']:
+                for target in job['devices'] if upgrade_job_is_open(job) else uncertain_upgrade_devices(job):
                     if upgrade_operation and target.get('operation_id') == upgrade_operation:
                         continue
-                    if any(canonical.get(k) and canonical[k] == target.get(k)
-                           for k in ('ip', 'expected_mac', 'expected_serial')):
-                        raise RuntimeError('Upgrade still reserves this device. Check Upgrade status before deploying.')
+                    if same_upgrade_target(target, canonical):
+                        raise RuntimeError('Upgrade still reserves this device. Check it in Provision > Upgrade '
+                                           'before deploying.')
             yield canonical
 
 
@@ -6599,14 +6638,9 @@ def publish_uploaded_image(stage, destination, filename, expected_size):
                 )
 
     with upgrade_coordinator_lock():
-        if any(
-            job.get('image_name') == filename
-            for job in list_upgrade_jobs(strict=True)
-            if upgrade_job_holds_provision_resources(job)
-        ):
-            raise RuntimeError(
-                'This image is in use by an active upgrade job and cannot be replaced'
-            )
+        used = image_in_use_error(filename)
+        if used:
+            raise RuntimeError(used + ' The image cannot be replaced.')
 
         if provision_root_link_state(filename) == 'foreign':
             raise RuntimeError(
@@ -7212,7 +7246,7 @@ def validate_upgrade_job_state(job, expected_id):
                 item.get('claimed_at') is None):
             raise ValueError('invalid active upgrade device state')
         for key in ('claimed_at', 'remote_prepared_at', 'launch_attempted_at',
-                    'started_at', 'last_check'):
+                    'started_at', 'last_check', 'released_at'):
             if item.get(key) is not None:
                 timestamp_int(item[key], key)
         if item['status'] in ('upgrading', 'waiting_reboot') and any(
@@ -7306,28 +7340,88 @@ def list_upgrade_jobs(unfinished_only=False, strict=False):
     return jobs
 
 
-def upgrade_job_holds_provision_resources(job, now=None):
-    """Keep uncertain remote installers isolated through the artifact grace."""
-    if job.get('alias_rollback_failed'):
-        return True
-    if not job.get('complete'):
-        return True
-    uncertain = any(
-        item.get('launch_attempted_at') and (
+def upgrade_job_is_open(job):
+    """A running job, or one whose ONIE aliases still need their rollback."""
+    return bool(not job.get('complete') or job.get('alias_rollback_failed'))
+
+
+def uncertain_upgrade_devices(job, now=None):
+    """Switches of a finished job whose installer may still be running.
+
+    Each stays reserved through the artifact grace, or until an administrator
+    has checked and released it.
+    """
+    completed_at = float(job.get('completed_at', 0) or 0)
+    if not job.get('complete') or (completed_at and
+            float(now or time.time()) - completed_at >= ZTP_ARTIFACT_GRACE_SECONDS):
+        return []
+    return [
+        item for item in job.get('devices', [])
+        if item.get('launch_attempted_at') and not item.get('released_at') and (
             item.get('launch_uncertain') or
+            # A verified version proves the installer finished, even when a
+            # later step such as Base Config ran into a timeout.
+            item.get('current_version') != job.get('target_version') and
             'timeout' in str(item.get('error', '')).lower()
         )
-        for item in job.get('devices', [])
-    )
-    if not uncertain:
-        return False
-    completed_at = float(job.get('completed_at', 0) or 0)
-    return not completed_at or \
-        float(now or time.time()) - completed_at < ZTP_ARTIFACT_GRACE_SECONDS
+    ]
 
 
-def reject_provision_source_change_during_upgrade():
-    """Keep mapping/config inputs stable for every device in one upgrade job."""
+def upgrade_job_holds_provision_resources(job, now=None):
+    """Keep uncertain remote installers isolated through the artifact grace."""
+    return upgrade_job_is_open(job) or bool(uncertain_upgrade_devices(job, now))
+
+
+def same_upgrade_target(target, device):
+    return any(device.get(key) and device[key] == target.get(key)
+               for key in ('ip', 'expected_mac', 'expected_serial'))
+
+
+def reserved_upgrade_devices(jobs=None):
+    """What the Upgrade tab lists for an administrator to check."""
+    rows = []
+    for job in list_upgrade_jobs(strict=True) if jobs is None else jobs:
+        completed_at = int(job.get('completed_at') or 0)
+        for item in uncertain_upgrade_devices(job):
+            rows.append({
+                'job_id': job['id'], 'hostname': item['hostname'], 'ip': item['ip'],
+                'target_version': job['target_version'], 'error': item.get('error', ''),
+                'until': completed_at + ZTP_ARTIFACT_GRACE_SECONDS if completed_at else 0,
+            })
+    return sorted(rows, key=lambda row: row['hostname'])
+
+
+def upgrade_reservation_error(items):
+    names = sorted({item['hostname'] for item in items})
+    more = f' and {len(names) - 5} more' if len(names) > 5 else ''
+    return (f'{", ".join(names[:5])}{more}: the last upgrade ended without a confirmed result, '
+            'so an installation may still be running. Check the switch, then release it in Provision > Upgrade.')
+
+
+def image_in_use_error(name):
+    """Why an OS image has to stay as it is."""
+    jobs = [job for job in list_upgrade_jobs(strict=True) if job.get('image_name') == name]
+    if any(upgrade_job_is_open(job) for job in jobs):
+        return 'This image is in use by an active upgrade job.'
+    reserved = [item for job in jobs for item in uncertain_upgrade_devices(job)]
+    return upgrade_reservation_error(reserved) if reserved else ''
+
+
+def reserved_source_error(jobs, changed):
+    """Why a mapping or config of these names and serials cannot change now."""
+    changed = {str(value or '').rstrip('.').casefold() for value in changed} - {''}
+    held = [item for job in jobs for item in uncertain_upgrade_devices(job)
+            if changed & {item['hostname'].rstrip('.').casefold(),
+                          str(item.get('expected_serial') or '').casefold()}]
+    return upgrade_reservation_error(held) if held else ''
+
+
+def reject_provision_source_change_during_upgrade(changed=()):
+    """Keep mapping/config inputs stable for every device in one upgrade job.
+
+    A running job locks all of them, a finished one only those of a switch
+    whose result is not known.
+    """
     try:
         jobs = list_upgrade_jobs(strict=True)
     except RuntimeError as exc:
@@ -7336,9 +7430,12 @@ def reject_provision_source_change_during_upgrade():
             'error_code': 'upgrade_state_invalid',
             'error': str(exc),
         })
-    active = [job for job in jobs if upgrade_job_holds_provision_resources(job)]
+    active = [job for job in jobs if upgrade_job_is_open(job)]
     if not active:
-        return
+        reserved = reserved_source_error(jobs, changed)
+        if reserved:
+            result_json({'success': False, 'error_code': 'upgrade_reserved', 'error': reserved})
+        return jobs
     newest = max(active, key=lambda item: int(item.get('created_at', 0)))
     result_json({
         'success': False,
@@ -7820,11 +7917,20 @@ def verify_upgrade_job_image(job):
 
 
 def observe_upgrade_target(dev):
-    """Keep the original inventory assignment pinned while probing a reboot."""
-    try:
+    """Probe the switch that the inventory assigns to this upgrade.
+
+    A rebooting switch keeps the probe waiting for its SSH timeout, and every
+    request of the page needs the inventory lock. Hold it only to read the
+    assignment, before the probe and again before its answer counts.
+    """
+    def assigned():
         with inventory_shared_lock():
-            bindings = _load_canonical_inventory_bindings_unlocked(include_monitored=True)
-            return get_device_version(canonicalize_inventory_target(dev, bindings))
+            return canonicalize_inventory_target(
+                dev, _load_canonical_inventory_bindings_unlocked(include_monitored=True))
+    try:
+        info = get_device_version(assigned())
+        assigned()
+        return info
     except Exception as exc:
         return {'identity_error': f'Cannot verify upgrade target: {exc}'[:300]}
 
@@ -8774,10 +8880,7 @@ def action_upgrade_start():
         except RuntimeError as exc:
             error_json(str(exc))
         gc_upgrade_ztp_artifacts(all_jobs)
-        active_jobs = [
-            job for job in all_jobs
-            if upgrade_job_holds_provision_resources(job)
-        ]
+        active_jobs = [job for job in all_jobs if upgrade_job_is_open(job)]
         if active_jobs:
             active = max(active_jobs, key=lambda item: int(item.get('created_at', 0)))
             result_json({
@@ -8786,6 +8889,12 @@ def action_upgrade_start():
                 'error': 'Another upgrade job is already active',
                 'job': active,
             })
+        reserved = [item for job in all_jobs for item in uncertain_upgrade_devices(job)
+                    if any(same_upgrade_target(item, device) for device in normalized_devices)]
+        if reserved:
+            result_json({'success': False, 'error_code': 'upgrade_reserved',
+                         'error': upgrade_reservation_error(reserved),
+                         'reserved': reserved_upgrade_devices(all_jobs)})
 
         try:
             inputs = upgrade_inputs(image_name, target_version, server_ip,
@@ -8906,24 +9015,45 @@ def action_upgrade_status():
         if time.time() - heartbeat > 45:
             with upgrade_coordinator_lock():
                 job = recover_provision_worker(job_id, upgrade=True)
-    result_json({'success': True, 'job': job})
+    result_json({'success': True, 'job': job,
+                 **({'reserved': reserved_upgrade_devices()} if job.get('complete') else {})})
 
 def action_upgrade_active():
     """Include terminal jobs that still need their ONIE rollback."""
     with upgrade_coordinator_lock():
         try:
-            candidates = [job for job in list_upgrade_jobs(strict=True)
-                          if not job.get('complete') or job.get('alias_rollback_failed')]
+            jobs = list_upgrade_jobs(strict=True)
         except RuntimeError as exc:
             error_json(str(exc))
+        candidates = [job for job in jobs if upgrade_job_is_open(job)]
+        reserved = reserved_upgrade_devices(jobs)
         if not candidates:
-            result_json({'success': True, 'job': None})
+            result_json({'success': True, 'job': None, 'reserved': reserved})
         job = max(candidates, key=lambda item: int(item.get('created_at', 0)))
         # Coordinator serialization prevents recovery from observing a job in
         # the middle of its alias/artifact initialization transaction.
         if not job.get('complete') and job.get('ready', True):
             job = recover_provision_worker(job['id'], upgrade=True)
-    result_json({'success': True, 'job': job})
+    result_json({'success': True, 'job': job, 'reserved': reserved})
+
+
+def action_upgrade_release():
+    """An administrator has checked a switch whose upgrade result is not known."""
+    try:
+        data = json.loads(POST_DATA)
+        job_id, ip = data['job_id'], str(data['ip'])
+    except (KeyError, TypeError, ValueError):
+        error_json('job_id and ip are required')
+    with upgrade_coordinator_lock():
+        with upgrade_job_lock(job_id):
+            job = load_upgrade_job(job_id)
+            for item in uncertain_upgrade_devices(job):
+                if item['ip'] == ip:
+                    item['released_at'] = int(time.time())
+                    save_upgrade_job(job)
+        # Repeating a release is harmless: the switch is simply not listed.
+        reserved = reserved_upgrade_devices()
+    result_json({'success': True, 'reserved': reserved})
 
 
 def resume_upgrade_workers():
@@ -9017,7 +9147,7 @@ def action_upgrade_cancel():
             result_json({'success': True, 'job': job})
         if job.get('ready', True) is False or job.get('alias_rollback_failed'):
             try:
-                if any(other['id'] != job_id and upgrade_job_holds_provision_resources(other)
+                if any(other['id'] != job_id and upgrade_job_is_open(other)
                        for other in list_upgrade_jobs(strict=True)):
                     raise RuntimeError('Another upgrade owns the ONIE aliases')
                 snapshot = deserialize_onie_alias_snapshot(
@@ -9769,14 +9899,11 @@ def action_delete_os_image():
             error_json(f"File not found: {name}")
 
         try:
-            active_image_jobs = [
-                job for job in list_upgrade_jobs(strict=True)
-                if upgrade_job_holds_provision_resources(job)
-            ]
+            used = image_in_use_error(name)
         except RuntimeError as exc:
             error_json(str(exc))
-        if any(job.get('image_name') == name for job in active_image_jobs):
-            error_json('This image is in use by an active upgrade job and cannot be deleted')
+        if used:
+            error_json(used + ' The image cannot be deleted.')
         if provision_root_link_state(name) == 'foreign':
             error_json('The web-root file conflicts with this upload. Resolve the conflict before deleting.')
 
@@ -9850,15 +9977,21 @@ def read_serial_mapping():
     except FileNotFoundError:
         raw = b''
     mappings = []
+    commented = []
     for number, line in enumerate(raw.decode('utf-8').splitlines(), 1):
         line = line.strip()
         if not line or line.startswith('#'):
             continue
         parts = line.split()
+        if len(parts) > 2 and parts[2].startswith('#'):
+            # The row is clear, but the ZTP script refuses the file over it.
+            # Load it, so that a save can write the file without the comment.
+            commented.append(number)
+            parts = parts[:2]
         if len(parts) != 2:
             raise ValueError(f'Invalid serial mapping on line {number}')
         mappings.append({'serial': parts[0], 'hostname': parts[1]})
-    return {'success': True, 'mappings': mappings,
+    return {'success': True, 'mappings': mappings, 'commented_lines': commented,
             'revision': hashlib.sha256(raw).hexdigest()}
 
 
@@ -9926,27 +10059,35 @@ def action_save_serial_mapping():
                     'success': False, 'error_code': 'revision_conflict',
                     'error': 'Serial mapping changed or was not loaded. Reload and review before saving.',
                 })
+            def identity(row):
+                return row['serial'], row['hostname'].rstrip('.').lower()
+            before, after = ({identity(row) for row in rows}
+                             for rows in (current['mappings'], mappings))
+            reject_provision_source_change_during_upgrade(
+                value for row in before ^ after for value in row)
             # The switch downloads an exact URL. Use the existing spelling
             # only when it uniquely identifies a file, regardless of case.
             index = generated_config_index()
             inventory = _load_canonical_inventory_bindings_unlocked(include_monitored=True)
             inventory_names = {r['hostname'].rstrip('.').lower(): r['hostname'] for r in inventory}
-            check_serial_inventory(mappings, inventory)
+            # A row that was already in the file stays as it is when it does
+            # not agree. It must not keep the other rows from being saved.
+            check_serial_inventory([row for row in mappings if identity(row) not in before], inventory)
             lines = ["# Serial → Hostname mapping for ZTP config resolution",
                      "# Format: SERIAL_NUMBER  HOSTNAME", ""]
             for row in mappings:
                 key = row['hostname'].rstrip('.').lower()
                 matches = index.get(key, set())
+                spelling = next(iter(matches)).rsplit('.', 1)[0] if matches else None
+                problem = None
                 if len(matches) > 1:
-                    result_json({'success': False, 'error_code': 'config_conflict',
-                                 'error': f'Multiple generated configs for {key}. Keep one file.'})
-                if matches:
-                    row['hostname'] = next(iter(matches)).rsplit('.', 1)[0]
-                    if key in inventory_names and row['hostname'] != inventory_names[key]:
-                        result_json({'success': False, 'error_code': 'config_conflict',
-                                     'error': f'Rename the generated config to match {inventory_names[key]}.'})
-                elif key in inventory_names:
-                    row['hostname'] = inventory_names[key]
+                    problem = f'Multiple generated configs for {key}. Keep one file.'
+                elif spelling and key in inventory_names and spelling != inventory_names[key]:
+                    problem = f'Rename the generated config to match {inventory_names[key]}.'
+                if problem and identity(row) not in before:
+                    result_json({'success': False, 'error_code': 'config_conflict', 'error': problem})
+                if not problem:
+                    row['hostname'] = spelling or inventory_names.get(key, row['hostname'])
                 lines.append(f"{row['serial']}  {row['hostname']}")
             content = '\n'.join(lines) + '\n'
             write_managed_text(SERIAL_MAPPING_FILE, content, 0o664)
@@ -10140,7 +10281,7 @@ def action_sync_generated_configs():
     copied = 0
     errors = []
     with upgrade_coordinator_lock(), inventory_shared_lock():
-        reject_provision_source_change_during_upgrade()
+        upgrade_jobs = reject_provision_source_change_during_upgrade()
         try:
             ensure_managed_directory(GENERATED_CONFIGS_DIR, 0o775)
         except Exception as exc:
@@ -10163,6 +10304,16 @@ def action_sync_generated_configs():
                     check_generated_config_name(f, index, mapped)
                     with open(src, 'r', encoding='utf-8', newline='') as handle:
                         content = handle.read()
+                    reserved = reserved_source_error(upgrade_jobs, [f.rsplit('.', 1)[0]])
+                    if reserved:
+                        try:
+                            with open(dst, 'r', encoding='utf-8', newline='') as handle:
+                                same = handle.read() == content
+                        except OSError:
+                            same = False
+                        if not same:
+                            raise ValueError(reserved)
+                        continue
                     write_generated_config(dst, content)
                     copied += 1
                 except Exception as e:
@@ -10199,7 +10350,7 @@ def action_upload_generated_config():
     dest = os.path.join(GENERATED_CONFIGS_DIR, filename)
 
     with upgrade_coordinator_lock(), inventory_shared_lock():
-        reject_provision_source_change_during_upgrade()
+        reject_provision_source_change_during_upgrade([filename.rsplit('.', 1)[0]])
         try:
             ensure_managed_directory(GENERATED_CONFIGS_DIR, 0o775)
         except Exception as exc:
@@ -11465,6 +11616,8 @@ elif ACTION == 'upgrade-active':
     action_upgrade_active()
 elif ACTION == 'upgrade-cancel':
     action_upgrade_cancel()
+elif ACTION == 'upgrade-release':
+    action_upgrade_release()
 elif ACTION == 'ping-scan':
     # Legacy: replaced by subnet-scan. Kept for backward compat.
     action_ping_scan()

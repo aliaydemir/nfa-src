@@ -61,6 +61,11 @@ except Exception:
 # its number in ten minutes, the pace NFA collects at unless told otherwise.
 SYMBOL_ERROR_RATE_SECONDS = 600.0
 
+# A PHY fault stays open while its reading is missing, because a gap proves
+# nothing. The wait has an end: a port whose fault was last measured a day ago
+# is graded by what is still being read.
+PENDING_PHY_MAX_SECONDS = 24 * 3600
+
 
 def symbol_errors_per_ten_minutes(delta, seconds):
     """The symbol errors counted between two readings, as a number per ten minutes.
@@ -160,6 +165,7 @@ class BERAnalyzer:
         self.config = self.DEFAULT_CONFIG.copy()
         self._raw_phy_ber_cache = {}  # hostname -> { interface: raw_ber_float }
         self._l1_extras_cache = {}  # hostname -> { interface: {effective_ber, symbol_errors} }
+        self._l1_uncollected = set()  # hosts whose capture says that l1-show does not run there
         self._last_delta_details = {}  # port -> directional deltas/sample window
         self.baseline_data = {}  # hostname -> { interface: {counters, timestamp} }
         self._pruned_history_hosts = set()  # hosts whose departed ports left the history
@@ -200,7 +206,8 @@ class BERAnalyzer:
                     self.config['phy_ber_warning_threshold'] = threshold
                     self.config['phy_ber_critical_threshold'] = threshold * 10.0
                 return
-            except (OSError, TypeError, ValueError, yaml.YAMLError):
+            except (AttributeError, OSError, TypeError, ValueError, yaml.YAMLError):
+                # AttributeError: a section that is empty or no mapping.
                 return
     
     def load_ber_history(self):
@@ -438,6 +445,11 @@ class BERAnalyzer:
         l1_path = f"{self.data_dir}/ber-data/{hostname}_l1_show.txt"
         l1 = read_input(l1_path, optional=True) or ""
         parse_content(l1)
+        # monitor.sh writes one of these lines instead of a reading when
+        # SKIP_L1 is set or the platform has no l1-show. A failed or missing
+        # capture is a gap and is not listed here.
+        if l1.strip() in ("l1-show skipped", "l1-show not available"):
+            self.__dict__.setdefault("_l1_uncollected", set()).add(hostname)
 
         # 2) Fallback to legacy detailed counters
         if not result:
@@ -556,6 +568,8 @@ class BERAnalyzer:
             slim["status"] = combined_status
         if record.get("pending_phy"):
             slim["pending_phy"] = record["pending_phy"]
+            if record.get("pending_phy_since"):
+                slim["pending_phy_since"] = record["pending_phy_since"]
         symbol_errors = record.get("symbol_errors")
         if isinstance(symbol_errors, int):
             slim["symbol_errors"] = symbol_errors
@@ -1300,6 +1314,15 @@ class BERAnalyzer:
                 faults.append("symbol errors")
         return faults
 
+    def _phy_reading_expected(self, device, last_fault, now) -> bool:
+        """Whether a PHY fault still waits for the reading that clears it."""
+        if device in getattr(self, "_l1_uncollected", ()):
+            return False
+        try:
+            return float(now) - float(last_fault) <= PENDING_PHY_MAX_SECONDS
+        except (TypeError, ValueError):
+            return True
+
     def _analyze_port(self, port_name: str,
                       stats: Dict[str, Any]) -> Dict[str, Any]:
         """Combine frame-density, PHY BER and symbol-delta evidence once."""
@@ -1488,23 +1511,34 @@ class BERAnalyzer:
 
         # A healthy frame counter cannot clear a PHY incident. Remember
         # only failed measurements until a comparable grade arrives, even
-        # across consecutive gaps or a new symbol-counter baseline.
+        # across consecutive gaps or a new symbol-counter baseline. The wait
+        # ends where l1-show no longer runs, and after a day without one.
         prior = next((entry for entry in reversed(self.ber_history.get(port_name, ()))
                       if entry is not stats and isinstance(entry, dict)), {})
         pending = prior.get("pending_phy")
         previous = (pending if isinstance(pending, list)
                     else self._legacy_phy_faults(port_name, prior))
+        since = prior.get("pending_phy_since")
+        if not isinstance(since, dict):
+            since = {}
+        measured_at = stats.get("timestamp")
         missing = []
         faults = []
+        fault_times = {}
         for label, grade in (("raw BER", raw_grade),
                              ("effective BER", effective_grade),
                              ("symbol errors", symbol_grade)):
             if grade in (BERGrade.WARNING.value, BERGrade.CRITICAL.value):
                 faults.append(label)
+                fault_times[label] = measured_at
             elif grade == BERGrade.UNKNOWN.value and label in previous:
-                missing.append(label)
+                last_fault = since.get(label, prior.get("timestamp"))
+                if self._phy_reading_expected(device, last_fault, measured_at):
+                    missing.append(label)
+                    fault_times[label] = last_fault
         if faults or missing:
             stats["pending_phy"] = faults + missing
+            stats["pending_phy_since"] = fault_times
         if missing and sample_status != 'idle':
             reasons.append("Awaiting PHY measurement: " + ", ".join(missing))
             if status in (BERGrade.EXCELLENT.value, BERGrade.GOOD.value):

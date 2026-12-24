@@ -1728,8 +1728,49 @@ def _topology_device_key_resolver(known_names):
     return resolve
 
 
-def _validate_project_topology_dot(text, staged_path):
+def _load_topology_support(nfa_dir, validation_dir):
+    """The installed topology parser and the device names it goes by.
+
+    The Topology editor tells leaf-01 from leaf-01.east only when the inventory
+    names both. A bundle is read with its own inventory, where it has one.
+    """
+    path = os.path.join(nfa_dir, "topology_edges.py")
+    if not os.path.isfile(path):
+        return None, ()
+    inventory = os.path.join(validation_dir, "devices.yaml")
+    if not os.path.isfile(inventory):
+        inventory = os.path.join(nfa_dir, "devices.yaml")
+    spec = importlib.util.spec_from_file_location("nfa_topology_backup", path)
+    module = importlib.util.module_from_spec(spec)
+    # Its dataclasses look their module up there on Python 3.11 and older.
+    sys.modules[spec.name] = module
+    sys.path.insert(0, nfa_dir)
+    try:
+        spec.loader.exec_module(module)
+        managed = module.managed_addresses(inventory) if os.path.isfile(inventory) else None
+    except RuntimeError:
+        # An inventory that cannot be read is refused by its own check.
+        managed = None
+    finally:
+        sys.path.pop(0)
+        sys.modules.pop(spec.name, None)
+    return module, tuple(managed or ())
+
+
+def _validate_project_topology_dot(text, staged_path, parser=None, managed=()):
     """Validate the same syntax and P2P semantics as the Setup editor."""
+    if parser is None:
+        _check_topology_dot(text)
+    else:
+        try:
+            parser.parse_topology_text(text, managed=managed)
+        except parser.TopologyError as exc:
+            raise BackupImportError(str(exc)) from exc
+    _check_topology_with_graphviz(text, staged_path)
+
+
+def _check_topology_dot(text):
+    """The editor's rules for an installation without the shared parser."""
     if not text.strip():
         raise BackupImportError("topology.dot cannot be empty")
     tokens = _topology_tokenize(text)
@@ -1862,8 +1903,10 @@ def _validate_project_topology_dot(text, staged_path):
             seen_endpoints[endpoint_key] = edge_line
         seen_edges[edge_key] = edge_line
 
+
+def _check_topology_with_graphviz(text, staged_path):
     # Graphviz is a useful second parser, but never replaces NFA's stricter
-    # edge grammar above: Graphviz also accepts directed and non-edge graphs.
+    # edge grammar: Graphviz also accepts directed and non-edge graphs.
     dot = shutil.which("dot")
     if dot:
         try:
@@ -2228,7 +2271,9 @@ def _validate_config(name, content, validation_dir, nfa_dir):
             detail = (parsed.stderr or "invalid inventory").strip()[:180]
             raise BackupImportError(f"devices.yaml is invalid: {detail}")
     elif name == "topology.dot":
-        _validate_project_topology_dot(text, staged)
+        _validate_project_topology_dot(
+            text, staged, *_load_topology_support(nfa_dir, validation_dir)
+        )
     elif name == "topology_config.yaml":
         _validate_topology_config(_load_yaml_mapping(text, name))
     elif name == "notifications.yaml":
@@ -2559,10 +2604,18 @@ def _parse_bundle(raw, allowed, key_names, pref_keys, validate_cron, nfa_dir):
                         }
                     )
                 else:
-                    _validate_config(name, content, validation_dir, nfa_dir)
+                    if name != "topology.dot":
+                        _validate_config(name, content, validation_dir, nfa_dir)
                     entries.append(
                         {"name": name, "content": content, "kind": "config"}
                     )
+
+        # Read with the inventory of the bundle, whatever their order in it.
+        for entry in entries:
+            if entry["name"] == "topology.dot":
+                _validate_config(
+                    entry["name"], entry["content"], validation_dir, nfa_dir
+                )
 
         private_names = [
             name for name in ("id_ed25519", "id_rsa")

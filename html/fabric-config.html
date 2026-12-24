@@ -1536,9 +1536,8 @@
             
             // Check if config is empty (no host_vars file)
             const hasConfig = config && Object.keys(config).length > 0;
-            const hostVarsWarning = data.host_vars_warning
-                ? `<div class="host-vars-warning" style="margin-bottom: 16px; padding: 10px 14px; border: 1px solid #b8860b; border-radius: 4px; background: rgba(184, 134, 11, 0.12); color: #e6c36a;"><strong>Warning:</strong> ${escapeHtml(data.host_vars_warning)}</div>`
-                : '';
+            const hostVarsWarning = [data.host_vars_warning, data.inherited_warning].filter(Boolean).map(warning =>
+                `<div class="host-vars-warning" style="margin-bottom: 16px; padding: 10px 14px; border: 1px solid #b8860b; border-radius: 4px; background: rgba(184, 134, 11, 0.12); color: #e6c36a;"><strong>Warning:</strong> ${escapeHtml(warning)}</div>`).join('');
             
             if (!hasConfig) {
                 document.getElementById('content-area').innerHTML = hostVarsWarning + `
@@ -2806,6 +2805,12 @@
                     if (hostMatch) summary.sections[section].push(hostMatch[1]);
                 }
             }
+            // Older diff playbooks count only the compared hosts in TOTAL and
+            // list the unchecked ones on top of it.
+            const counts = summary.counts;
+            if (counts.TOTAL === counts['No changes'] + counts['With changes']) {
+                counts.TOTAL += (counts.Unreachable || 0) + (counts['No diff result'] || 0);
+            }
             return summary;
         }
 
@@ -2814,18 +2819,25 @@
         function parseDiffOutcome(output, host) {
             const block = parseRunSummary(output, 'CONFIG DIFF SUMMARY');
             if (!block || !('With changes' in block.counts)) return null;
-            const unreachable = block.sections['UNREACHABLE SWITCHES'] || [];
-            const noResult = block.sections['SWITCHES WITHOUT DIFF RESULT'] || [];
-            const unreachableCount = block.counts['Unreachable'] || 0;
-            const noResultCount = block.counts['No diff result'] || 0;
+            let unreachable = block.sections['UNREACHABLE SWITCHES'] || [];
+            let noResult = block.sections['SWITCHES WITHOUT DIFF RESULT'] || [];
+            let unreachableCount = block.counts['Unreachable'] || 0;
+            let noResultCount = block.counts['No diff result'] || 0;
             if (host) {
-                // A single-device run must account for this exact switch.
+                // A single-device run must account for this exact switch. Some
+                // playbooks summarise their whole group and list the others,
+                // which the run was not sent to, as unreachable.
+                if (unreachable.length !== unreachableCount || noResult.length !== noResultCount) return null;
+                const others = [...unreachable, ...noResult].filter(name => name !== host).length;
+                unreachable = unreachable.filter(name => name === host);
+                noResult = noResult.filter(name => name === host);
+                unreachableCount = unreachable.length;
+                noResultCount = noResult.length;
                 const changed = block.sections['SWITCHES WITH CHANGES'] || [];
                 const rows = [...changed, ...unreachable, ...noResult];
                 const unchanged = block.counts['No changes'] ?? (1 - rows.length);
-                if (block.counts.TOTAL !== 1 || rows.length > 1 || rows.length + unchanged !== 1 ||
-                    changed.length !== block.counts['With changes'] || unreachable.length !== unreachableCount ||
-                    noResult.length !== noResultCount || rows.some(name => name !== host)) return null;
+                if (block.counts.TOTAL - others !== 1 || rows.length > 1 || rows.length + unchanged !== 1 ||
+                    changed.length !== block.counts['With changes'] || rows.some(name => name !== host)) return null;
                 if (!unreachableCount && !noResultCount && !parseRecapCleanHosts(output, new Set([host])).has(host)) return null;
             }
             return {
@@ -2882,9 +2894,12 @@
             const unreachableNames = block.sections['UNREACHABLE SWITCHES'] || [];
             const excluded = [...failedNames, ...unreachableNames];
             const requested = new Set(selected);
+            // Some playbooks summarise their whole group and list the devices
+            // the run was not sent to as unreachable.
+            const foreign = unreachableNames.filter(host => !requested.has(host)).length;
             if (block.counts.TOTAL !== block.counts.Deployed + excluded.length ||
-                block.counts.TOTAL > requested.size || requested.size !== selected.length ||
-                new Set(excluded).size !== excluded.length || excluded.some(host => !requested.has(host)) ||
+                block.counts.TOTAL - foreign > requested.size || requested.size !== selected.length ||
+                new Set(excluded).size !== excluded.length || failedNames.some(host => !requested.has(host)) ||
                 failedNames.length !== (block.counts['Failed'] || 0) ||
                 unreachableNames.length !== (block.counts['Unreachable'] || 0)) {
                 return none;

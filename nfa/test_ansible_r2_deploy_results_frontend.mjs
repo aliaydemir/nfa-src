@@ -363,6 +363,58 @@ test('a run that covers every device sent reports nothing as not targeted', asyn
     assert.equal(page.bodyText(), '✓ All Devices Synchronized Devices Checked: 3');
 });
 
+test('a TOTAL of only the compared devices, as older diff playbooks print it, is read the same way', async () => {
+    const all = ['leaf1', 'leaf2', 'tor1'];
+    const log = diffLog({ inSync: 1, changed: ['leaf2'], unreachable: ['tor1'], total: 2, ran: all });
+    const page = await runScan(log, all, ['leaf1', 'tor1']);
+    // leaf1 is in sync now, tor1 was not checked and keeps its mark.
+    assert.deepEqual(page.marks().scan, ['leaf2', 'tor1']);
+    assert.equal(page.elements['synced-devices'].textContent, 1);
+    assert.ok(page.output().includes('[warning] Not checked: 1 device(s) - unreachable: tor1'));
+
+    // More devices than the recap names stays a contradiction.
+    const wrong = await runScan(diffLog({ inSync: 2, changed: ['leaf2'], unreachable: ['tor1'], total: 3, ran: all }), all, ['leaf1']);
+    assert.deepEqual(wrong.marks().scan, ['leaf1']);
+    assert.equal(wrong.stored(SCAN_CACHE), undefined);
+});
+
+test('a summary of the whole group does not hide the result of the devices a run was sent to', async () => {
+    // Older playbooks list the devices outside the selection as unreachable; the recap names the selection only.
+    const others = ['leaf3', 'tor1'];
+    const page = await runDiff(diffLog({ inSync: 1, changed: ['leaf2'], unreachable: others, ran: ['leaf1', 'leaf2'] }), ['leaf1', 'leaf2']);
+    assert.ok(page.output().includes('[warning] Found changes on 1 device(s)'));
+    assert.ok(!page.output().some(line => line.startsWith('[warning] Not checked')));
+
+    const deploy = (deployed, unreachable, lines) => {
+        const run = loadPage();
+        run.context.setDevices(['leaf1', 'leaf2', ...others]);
+        run.context.setMarks(['leaf1', 'leaf2', 'tor1']);
+        run.context.finalizeDeploy({ success: true, done: true, exit_code: 0 }, ['leaf1', 'leaf2'], deployLog({ deployed, unreachable }, lines));
+        return run.marks().scan;
+    };
+    const both = [recap('leaf1'), recap('leaf2')];
+    assert.deepEqual(deploy(2, others, both), ['tor1']);
+    assert.deepEqual(deploy(1, ['leaf2', ...others], [recap('leaf1'), recap('leaf2', { ok: 2, ignored: 1 })]), ['leaf2', 'tor1']);
+    // Fewer deployed than the recap shows clean stays a contradiction.
+    assert.deepEqual(deploy(1, others, both), ['leaf1', 'leaf2', 'tor1']);
+});
+
+test('Validate sends the device list of a whole fabric in the request body', async () => {
+    const page = loadPage();
+    const selected = Array.from({ length: 600 }, (_, i) => `rack${String(i).padStart(3, '0')}-leaf01`);
+    const requests = [];
+    Object.assign(page.context, {
+        getSelectedDevices: () => selected, encodeURIComponent,
+        fetch: async (url, options = {}) => {
+            requests.push([options.method || 'GET', url, options.body]);
+            return { json: async () => ({ success: true, result: { valid: true, files: [], summary: { total_files: 600, valid_files: 600 } } }) };
+        },
+    });
+    await page.context.runValidate();
+    assert.deepEqual(requests, [['POST', '/edit-config?action=validate', 'devices=' + encodeURIComponent(selected.join(','))]]);
+    assert.equal(page.elements['validate-modal-title'].textContent, 'Validation Passed');
+});
+
 // ---- a scan cache written by an earlier page version ----
 test('a scan cache left by an earlier page version does not hide the server scan', async () => {
     const hosts = ['leaf1', 'leaf2', 'leaf3'];

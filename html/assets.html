@@ -1555,7 +1555,7 @@
                 closeDevicesEditorModal(true);
                 refreshAssets();
             } else {
-                status.textContent = '✓ Saved successfully!';
+                status.textContent = data.warning ? '✓ Saved. ' + data.warning : '✓ Saved successfully!';
                 setTimeout(() => {
                     status.style.color = '#888';
                 }, 3000);

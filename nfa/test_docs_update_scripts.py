@@ -24,6 +24,10 @@ Covered:
     names no retained container or image;
   * the clean-up after the migration removes the stopped pre-upgrade container
     and its volumes, never the live container;
+  * the clean-up after a host update removes the previous containers and no
+    volume; a failed attempt goes with the volumes made for it;
+  * the full removal finds every container and volume that the migration and
+    the host updater leave behind, and nothing of another application;
   * the follow-up blocks work in a new shell (the scripts are run from a file
     and their variables end with them), and the ACL commands use the rule ID
     the operator chose.
@@ -90,6 +94,9 @@ MIGRATION = block_with('NFA_MIGRATION_OPTIONS_CONFIRMED', 'set -Eeuo pipefail')
 MIGRATION_ROLLBACK = block_with('failed_container=')
 CLEANUP_LOOK = block_with('old_volumes=$(')
 CLEANUP_REMOVE = block_with('kept (still in use)')
+HOST_CLEANUP = block_with('nfa-pre-update-', 'while IFS= read -r name; do sudo docker rm')
+HOST_FAILED_CLEANUP = block_with('failed=nfa-failed-')
+FULL_REMOVAL = block_with('containers+=(nfa)')
 
 # The stand-ins answer from a state directory and record every docker call
 # (its first line: the readiness probe passes a multi-line script). The same
@@ -161,6 +168,8 @@ case "$1" in
             *'{{.State.Running}}'*)
                 if grep -qx -- "$last" "$state/stopped" 2>/dev/null; then echo false
                 else echo true; fi ;;
+            *'"bind"'*)
+                [ ! -e "$state/binds-of-$last" ] || cat "$state/binds-of-$last" ;;
             *'{{range .Mounts}}'*)
                 has "$last" || { echo "Error: No such object: $last" >&2; exit 1; }
                 [ ! -e "$state/volumes-of-$last" ] || cat "$state/volumes-of-$last" ;;
@@ -181,6 +190,7 @@ case "$1" in
         force=no
         [ "$1" != -f ] || { force=yes; shift; }
         for name in "$@"; do
+            has "$name" || { echo "Error: No such container: $name" >&2; exit 1; }
             if [ "$force" = no ] && grep -qx -- "$name" "$state/running" 2>/dev/null; then
                 echo "Error response from daemon: cannot remove container $name: container is running" >&2
                 exit 1
@@ -194,7 +204,17 @@ case "$1" in
             */) mkdir -p "$last" ;;
             *) [ -d "$last" ] || echo copied > "$last" ;;
         esac ;;
+    ps)
+        for argument in "$@"; do
+            case "$argument" in
+                name=*) grep -E -- "${argument#name=}" "$state/containers" ;;
+            esac
+        done ;;
     volume)
+        if [ "$2" = ls ]; then
+            [ ! -e "$state/$last" ] || cat "$state/$last"
+            exit 0
+        fi
         shift 2
         rc=0
         for name in "$@"; do
@@ -687,6 +707,93 @@ class RetainedCleanupTests(ScriptCase):
         section = DOCKER_DOC[DOCKER_DOC.index("### Legacy or direct `docker run` migration"):
                              DOCKER_DOC.index('## Building and checking an image')]
         self.assertIn('Do not use [Removing NFA completely]', section)
+
+
+class HostUpdateCleanupTests(ScriptCase):
+    ID = '20260708-120000-1a2b3c4d'
+    OLDER = 'nfa-pre-update-20260601-080000-00aa11bb'
+    OLD = f'nfa-pre-update-{ID}'
+    OTHERS = ('lab-nfa-pre-update-20260601-080000-ffee0011', 'nfa-exporter')
+
+    def names(self):
+        return sorted((self.state / 'containers').read_text().split())
+
+    def removed_volumes(self):
+        log = self.state / 'removed-volumes'
+        return sorted(log.read_text().split()) if log.exists() else []
+
+    def test_previous_containers_go_and_every_volume_stays(self):
+        (self.state / 'containers').write_text(
+            '\n'.join(('nfa', self.OLDER, self.OLD, *self.OTHERS)) + '\n')
+        result = self.run_script('set -u\n' + HOST_CLEANUP)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.names(), sorted(('nfa', *self.OTHERS)))
+        # The running container uses the same volumes.
+        self.assertEqual(self.called(r'^docker volume'), [])
+        self.assertEqual(self.called(r'(^| )-f( |$)|--force|--volumes| -v( |$)'), [])
+
+    def test_a_previous_container_that_runs_again_is_kept(self):
+        (self.state / 'containers').write_text(f'nfa\n{self.OLDER}\n{self.OLD}\n')
+        (self.state / 'running').write_text(f'nfa\n{self.OLDER}\n')
+        result = self.run_script('set -u\n' + HOST_CLEANUP)
+        self.assertIn('container is running', result.stderr)
+        self.assertEqual(self.names(), ['nfa', self.OLDER])
+
+    def test_failed_attempt_goes_with_the_volumes_made_for_it(self):
+        failed = f'nfa-failed-{self.ID}'
+        (self.state / f'label=io.nfa.host-update.id={self.ID}').write_text('nfa-new-ssh\nnfa-new-ai\n')
+        (self.state / 'containers').write_text(f'nfa\n{failed}\n')
+        result = self.run_script('set -u\n' + HOST_FAILED_CLEANUP)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.names(), ['nfa'])
+        self.assertEqual(self.removed_volumes(), ['nfa-new-ai', 'nfa-new-ssh'])
+
+    def test_volumes_stay_when_the_named_container_does_not_exist(self):
+        # A mistyped name, or the ID of the update that is in use.
+        (self.state / f'label=io.nfa.host-update.id={self.ID}').write_text('nfa-new-ssh\n')
+        (self.state / 'containers').write_text(f'nfa\n{self.OLD}\n')
+        result = self.run_script('set -u\n' + HOST_FAILED_CLEANUP)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('No such container', result.stderr)
+        self.assertEqual(self.names(), ['nfa', self.OLD])
+        self.assertEqual(self.removed_volumes(), [])
+
+    def test_full_removal_finds_everything_the_updates_left(self):
+        own = {'nfa': ['nfa-ssh', 'nfa-data'],
+               f'nfa-pre-upgrade-{STAMP}': ['nfa-first-ssh'],
+               self.OLD: ['nfa-ssh', 'nfa-data', 'nfa-old-state'],
+               f'nfa-failed-{self.ID}': ['nfa-failed-ssh'],
+               f'nfa-candidate-{self.ID}': ['nfa-candidate-ssh']}
+        (self.state / 'containers').write_text('\n'.join((*own, *self.OTHERS)) + '\n')
+        for name, volumes in own.items():
+            (self.state / f'volumes-of-{name}').write_text('\n'.join(volumes) + '\n')
+        for name in self.OTHERS:
+            (self.state / f'volumes-of-{name}').write_text(f'{name}-data\n')
+        (self.state / 'binds-of-nfa').write_text('/srv/nfa-images\n')
+        # An interrupted attempt: volumes without a container.
+        (self.state / 'label=io.nfa.host-update.container=nfa').write_text('nfa-orphan-ai\nnfa-ssh\n')
+        result = self.run_script(FULL_REMOVAL)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.names(), sorted(self.OTHERS))
+        self.assertEqual(self.removed_volumes(), sorted(
+            {volume for volumes in own.values() for volume in volumes} | {'nfa-orphan-ai'}))
+        self.assertEqual(result.stderr.splitlines(),
+                         ['Host bind-mount paths are NOT deleted automatically:', '  /srv/nfa-images'])
+
+    def test_full_removal_goes_on_after_a_volume_in_use(self):
+        (self.state / 'volumes-of-nfa').write_text('nfa-ansible\nnfa-data\nnfa-ssh\n')
+        result = self.run_script(FULL_REMOVAL, STUB_VOLUMES_IN_USE='nfa-ansible')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.removed_volumes(), ['nfa-data', 'nfa-ssh'])
+        self.assertIn('Not removed, a container outside this list uses it: nfa-ansible', result.stderr)
+
+    def test_updater_names_match_the_guide(self):
+        updater = (ROOT / 'docker/nfa-docker-update.sh').read_text()
+        for kept in ('pre-update', 'candidate', 'failed'):
+            self.assertIn(f"'-{kept}-' + stamp", updater)
+            self.assertRegex(FULL_REMOVAL, rf'(?m)^for kept in .*\b{kept}\b')
+        self.assertIn("stamp_label = 'io.nfa.host-update.id'", updater)
+        self.assertIn("'io.nfa.host-update.container=' + name", updater)
 
 
 class GuideTextTests(ScriptCase):

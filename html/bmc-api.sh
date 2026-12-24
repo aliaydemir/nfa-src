@@ -25,6 +25,7 @@ eval "$NFA_CONFIG_ASSIGNMENTS" || json_bootstrap_error
 unset NFA_CONFIG_ASSIGNMENTS
 WEB_ROOT="${WEB_ROOT:-$(cd "$(dirname "$0")" && pwd)}"
 export NFA_DIR WEB_ROOT
+export FABRIC_SCAN_MIN_INTERVAL_SECONDS="${FABRIC_SCAN_MIN_INTERVAL_SECONDS:-300}"
 
 python3 /dev/fd/3 "$ACTION" 3<<'PYTHON'
 from contextlib import contextmanager
@@ -97,7 +98,10 @@ try:
     if action == 'config':
         result = get_config(devices, config)
     elif action == 'results':
-        result = get_results(devices, config, root / 'monitor-results/fabric-tables')
+        # An observation is on schedule until two scans in a row were missed.
+        interval = os.environ['FABRIC_SCAN_MIN_INTERVAL_SECONDS']
+        max_age = max(900, 2 * int(interval) if interval.isdecimal() else 0)
+        result = get_results(devices, config, root / 'monitor-results/fabric-tables', max_age_seconds=max_age)
     else:
         content_type = os.environ.get('CONTENT_TYPE', '').split(';', 1)[0].strip().lower()
         if content_type != 'application/json':

@@ -73,6 +73,14 @@ class SetupSafetyError(ValueError):
     """A validation or durable-write failure suitable for an API response."""
 
 
+class TopologyPlanError(SetupSafetyError):
+    """The plan in topology.dot is refused."""
+
+    def __init__(self, detail):
+        super().__init__("Invalid topology semantics: " + detail)
+        self.detail = detail
+
+
 class RevisionConflict(SetupSafetyError):
     def __init__(self, current_revision: str):
         super().__init__("Configuration changed since it was loaded. Reload and try again.")
@@ -320,7 +328,25 @@ def _validate_topology_semantics(content, topology_parser_path, inventory=None):
         raise SetupSafetyError("Topology semantic validation timed out") from exc
     if semantic.returncode != 0:
         detail = (semantic.stderr or semantic.stdout or "invalid topology").strip()
-        raise SetupSafetyError("Invalid topology semantics: " + detail[:300])
+        raise TopologyPlanError(detail[:300])
+
+
+def _validate_devices_with_plan(content, parser_path, plan, saved_inventory):
+    """Refuse an inventory that would break the plan; return a warning, or "",
+    for a plan that is refused with the saved inventory as well. That one is
+    repaired in its own editor and must not hold up the inventory."""
+    try:
+        validate_devices(content, parser_path, topology=plan)
+    except TopologyPlanError as exc:
+        try:
+            _validate_topology_semantics(
+                plan, os.path.join(os.path.dirname(parser_path), "topology_edges.py"),
+                inventory=saved_inventory,
+            )
+        except TopologyPlanError:
+            return "topology.dot has an error of its own and was not changed: " + exc.detail
+        raise
+    return ""
 
 
 def validate_topology_dot(content: str, topology_parser_path: str = None) -> None:
@@ -1778,6 +1804,7 @@ def _main() -> int:
             }))
             return 0
         normalized = None
+        plan_warning = ""
         if args.command == "save-notifications":
             payload = parse_json_no_duplicate_keys(content, "notifications request JSON")
             write_info = {}
@@ -1804,7 +1831,8 @@ def _main() -> int:
             if os.path.lexists(topology):
                 roots = [root] + ([args.web_root] if args.web_root else [])
                 plan, _, _ = read_managed_text(topology, managed_roots=roots)
-            validate_devices(content, args.parser, topology=plan)
+            plan_warning = _validate_devices_with_plan(
+                content, args.parser, plan, args.target)
         elif args.command == "save-topology":
             validate_topology_dot(content, args.topology_parser)
         elif args.command == "save-topology-config":
@@ -1819,6 +1847,8 @@ def _main() -> int:
             result_info=write_info,
         )
         response = {"success": True, "revision": revision, **write_info}
+        if plan_warning:
+            response["warning"] = plan_warning
         if normalized is not None:
             response["aliases"] = normalized
         print(json.dumps(response, ensure_ascii=False))

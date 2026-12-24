@@ -133,6 +133,188 @@ def test_unsupported_options_are_not_silently_removed(updater, case):
         updater['deployment'](source)
 
 
+# What Docker records for a container that was given none of the options the
+# updater refuses: empty values and the defaults of the engine.
+ENGINE_DEFAULTS = {
+    'Binds': None, 'ContainerIDFile': '', 'LogConfig': {'Type': 'json-file', 'Config': {}},
+    'VolumeDriver': '', 'ConsoleSize': [0, 0], 'CapAdd': None, 'CapDrop': None, 'CgroupnsMode': 'private',
+    'Dns': [], 'DnsOptions': [], 'DnsSearch': [], 'ExtraHosts': None, 'GroupAdd': None, 'IpcMode': 'private',
+    'Cgroup': '', 'Links': None, 'OomScoreAdj': 0, 'PidMode': '', 'ReadonlyRootfs': False,
+    'SecurityOpt': ['label=disable'], 'UTSMode': '', 'UsernsMode': '', 'ShmSize': 67108864,
+    'Runtime': 'runc', 'Isolation': '', 'CpuShares': 0, 'Memory': 0, 'NanoCpus': 0, 'CgroupParent': '',
+    'BlkioWeight': 0, 'BlkioWeightDevice': [], 'CpuPeriod': 0, 'CpuQuota': 0, 'CpusetCpus': '',
+    'Devices': [], 'DeviceCgroupRules': None, 'DeviceRequests': None, 'MemoryReservation': 0,
+    'MemorySwap': 0, 'MemorySwappiness': None, 'OomKillDisable': None, 'PidsLimit': None, 'Ulimits': [],
+    'MaskedPaths': None, 'ReadonlyPaths': None,
+}
+
+
+def recorded_container():
+    source = container()
+    source['HostConfig'].update(json.loads(json.dumps(ENGINE_DEFAULTS)))
+    source['Config'].update({'Tty': False, 'OpenStdin': False, 'Domainname': '', 'WorkingDir': '/home/nfa'})
+    return source
+
+
+@pytest.mark.parametrize('given,named', [
+    ({'Memory': 2 ** 31, 'MemorySwap': 2 ** 32}, '--memory, --memory-swap'),
+    ({'CapAdd': ['NET_ADMIN'], 'Dns': ['192.0.2.53']}, '--cap-add, --dns'),
+    ({'IpcMode': 'host'}, '--ipc'),
+    ({'SecurityOpt': ['label=disable', 'seccomp=unconfined']}, '--security-opt'),
+    ({'Tty': True, 'OpenStdin': True}, '--interactive, --tty'),
+])
+def test_every_option_that_is_not_carried_over_is_named(updater, given, named):
+    source = recorded_container()
+    assert updater['deployment'](source) == {}
+    for key, value in given.items():
+        source['Config' if key in source['Config'] else 'HostConfig'][key] = value
+    with pytest.raises(RuntimeError, match=named + r'\. Use the manual procedure'):
+        updater['deployment'](source)
+
+
+def test_log_and_shared_memory_settings_are_carried_over(updater):
+    source = recorded_container()
+    source['HostConfig']['LogConfig'] = {'Type': 'local', 'Config': {'max-size': '10m', 'max-file': '3'}}
+    source['HostConfig']['ShmSize'] = 2 ** 27
+    args, _ = updater['create_args'](source, {'Labels': {}, 'Env': []}, updater['deployment'](source))
+    for option, value in (('--log-driver', 'local'), ('--log-opt', 'max-size=10m'),
+                          ('--log-opt', 'max-file=3'), ('--shm-size', '134217728')):
+        assert (option, value) in list(zip(args, args[1:]))
+
+
+class Engine:
+    """Containers and volumes of a Docker host, as far as an update sees them."""
+
+    def __init__(self, source, *, fail=None, candidate=None):
+        self.source, self.fail, self.changes = source, fail, candidate or {}
+        self.containers = {source['Id']: source}
+        self.volumes = {mount['Name']: {} for mount in source['Mounts']}
+        self.calls = []
+
+    def inspect(self, wanted):
+        return next(item for item in self.containers.values()
+                    if wanted in (item['Id'], item['Name'][1:]))
+
+    def __call__(self, *args, **kwargs):
+        self.calls.append(args)
+        command = ' '.join(args[:2] if args[0] in ('volume', 'image') else args[:1])
+        result = getattr(self, command.replace(' ', '_'))(args)
+        # A command may be cut off after Docker has carried it out.
+        if self.fail and self.fail(command, args, self):
+            raise InterruptedError('Interrupted by signal 2')
+        return result or ''
+
+    def image_inspect(self, args):
+        return json.dumps([{'Config': {'Labels': {'version': '0.1.50'}, 'Env': ['TZ=UTC']}}])
+
+    def image_ls(self, args):
+        return 'nfa:0.1.69 new'
+
+    def volume_create(self, args):
+        self.volumes[args[-1]] = dict(item.split('=', 1) for item in args if item.startswith('io.nfa.'))
+
+    def volume_inspect(self, args):
+        return json.dumps([{'Labels': self.volumes[args[-1]]}])
+
+    def volume_ls(self, args):
+        key, value = args[-1][len('label='):].split('=', 1)
+        return '\n'.join(name for name, labels in self.volumes.items() if labels.get(key) == value)
+
+    def volume_rm(self, args):
+        used = {mount['Name'] for item in self.containers.values() for mount in item['Mounts']}
+        assert not used & set(args[2:])
+        for name in args[2:]:
+            del self.volumes[name]
+
+    def create(self, args):
+        new = json.loads(json.dumps(self.source))
+        new.update({'Id': 'c' * 64, 'Name': '/' + args[args.index('--name') + 1], 'Image': args[-1],
+                    'State': {'Running': False, 'Status': 'created'}})
+        new['HostConfig'].update(self.changes)
+        mounts = [dict(part.split('=', 1) for part in args[i + 1].split(',') if '=' in part)
+                  for i, item in enumerate(args) if item == '--mount']
+        new['Mounts'] = [{'Destination': m['target'], 'Type': 'volume', 'RW': True, 'Driver': 'local',
+                          'Name': m['source']} for m in mounts]
+        self.containers[new['Id']] = new
+        return new['Id']
+
+    def ps(self, args):
+        name = args[-1].split('=', 1)[1]
+        if args[-1].startswith('volume='):
+            return self.source['Id']
+        return '\n'.join(item['Id'] for item in self.containers.values() if name in item['Name'])
+
+    def rm(self, args):
+        item = self.inspect(args[-1])
+        assert '-f' not in args and not item['State']['Running']
+        del self.containers[item['Id']]
+
+    def stop(self, args):
+        self.inspect(args[-1])['State'].update({'Running': False, 'Status': 'exited'})
+
+    def start(self, args):
+        self.inspect(args[-1])['State'].update({'Running': True, 'Status': 'running'})
+
+    def update(self, args):
+        pass
+
+
+def run_replacement(updater, tmp_path, engine, **replaced):
+    source = engine.source
+    source['State']['StartedAt'] = 'then'
+    source['Image'] = 'old'
+    source['Config']['Env'].append('NFA_AI_KEY=not-a-real-key')
+    updater.update({'docker': engine, 'inspect': engine.inspect, 'running_version': lambda _: '0.1.50',
+                    'source_files': lambda *args: [], 'wait_ready': Mock(),
+                    'installed': lambda: {'nfa:0.1.69': 'new'}, **replaced})
+    options = SimpleNamespace(backup_dir=tmp_path, container='nfa', timeout=60)
+    with pytest.raises((RuntimeError, InterruptedError)) as error:
+        updater['apply'](options, source, [], updater['deployment'](source), '0.1.50', '0.1.69',
+                         {'new'}, ['nfa:0.1.69'], tmp_path / 'image')
+    return str(error.value)
+
+
+@pytest.mark.parametrize('case', ['refused', 'volume', 'create', 'changed'])
+def test_attempt_that_ends_before_the_stop_leaves_nothing(updater, tmp_path, capsys, case):
+    source = recorded_container()
+    source['Mounts'] = [{'Destination': updater['VOLUMES']['ssh'], 'Type': 'volume', 'RW': True,
+                         'Driver': 'local', 'Name': 'nfa-ssh'}]
+    if case == 'refused':
+        # Two settings that follow the engine, changed since the container was made.
+        engine = Engine(source, candidate={'Runtime': 'nvidia', 'CgroupnsMode': 'host'})
+        expected = 'Cannot reproduce Docker setting CgroupnsMode, Runtime'
+    elif case == 'volume':
+        engine = Engine(source, fail=lambda command, args, state: command == 'volume create'
+                        and len(state.volumes) == 6)
+        expected = 'Interrupted'
+    elif case == 'create':
+        engine = Engine(source, fail=lambda command, args, state: command == 'create')
+        expected = 'Interrupted'
+    else:
+        engine = Engine(source)
+        expected = 'Data paths changed'
+    found = ['/etc/nfa.conf'] if case == 'changed' else []
+    assert expected in run_replacement(updater, tmp_path, engine, source_files=lambda *args: found)
+    assert list(engine.containers) == [source['Id']] and source['State']['Running']
+    assert list(engine.volumes) == ['nfa-ssh']
+    # inspect.json holds the environment of the container, keys included.
+    assert list(tmp_path.iterdir()) == []
+    assert not [call for call in engine.calls if call[0] in ('stop', 'start', 'rename', 'update')]
+    assert 'what the update had created was removed' in capsys.readouterr().err
+
+
+def test_attempt_that_fails_after_the_stop_keeps_the_recovery_data(updater, tmp_path, capsys):
+    engine = Engine(recorded_container())
+    error = run_replacement(updater, tmp_path, engine, snapshot=Mock(side_effect=RuntimeError('disk full')))
+    assert error == 'disk full'
+    # The original runs again, and the attempt can still be inspected.
+    assert engine.source['State']['Running'] and engine.source['Name'] == '/nfa'
+    assert len(engine.containers) == 2 and len(engine.volumes) == 21
+    backup, = tmp_path.iterdir()
+    assert {'inspect.json', 'volumes.json'} <= {item.name for item in backup.iterdir()}
+    assert 'Recovery information: ' + str(backup) in capsys.readouterr().err
+
+
 def test_another_writer_is_a_blocker(updater):
     updater['docker'] = Mock(return_value='old\nother')
     with pytest.raises(RuntimeError, match='Shared'):
@@ -264,6 +446,25 @@ def test_read_only_check_verifies_local_tag_before_apply(updater, tmp_path, monk
     else:
         updater['main']()
     updater['replace'].assert_not_called()
+
+
+@pytest.mark.parametrize('mode', ['--check', '--yes'])
+def test_unsupported_option_ends_the_run_before_any_change(updater, tmp_path, monkeypatch, mode):
+    source = recorded_container()
+    source['State']['Health'] = {'Status': 'healthy'}
+    source['HostConfig'].update({'Memory': 2 ** 31, 'Devices': [{'PathOnHost': '/dev/ttyUSB0'}]})
+    updater.update(docker=Mock(side_effect=AssertionError), architecture=lambda: 'amd64',
+                   inspect=lambda _: source, get_archive=Mock(side_effect=AssertionError))
+    monkeypatch.setenv('DOCKER_HOST', 'unix:///mock')
+    monkeypatch.delenv('DOCKER_CONTEXT', raising=False)
+    monkeypatch.setattr(os, 'geteuid', lambda: 0)
+    monkeypatch.setattr(os, 'open', Mock(return_value=99))
+    monkeypatch.setattr(fcntl, 'flock', Mock())
+    monkeypatch.setattr(updater['sys'], 'platform', 'linux')
+    monkeypatch.setattr(updater['sys'], 'argv', ['-', mode, '--backup-dir', str(tmp_path / 'backups')])
+    with pytest.raises(RuntimeError, match='--device, --memory'):
+        updater['main']()
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize('correct', [True, False])

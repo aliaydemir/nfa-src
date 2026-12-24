@@ -88,6 +88,13 @@ test('a device that failed to load and a device with two files share one alert',
     assert.deepEqual(alerts, [['Partial Load', 'Failed to load: leaf-02\n\n' + warning('leaf-01') + ONE]]);
 });
 
+test('a device whose groups disagree is named, without the sentence about its own file', async () => {
+    const text = 'Conflicting inherited vrfs for leaf-01.';
+    const {load, alerts} = page({'leaf-01': leaf({inherited_warning: text}), 'leaf-02': leaf()});
+    assert.deepEqual(await load('leaf-01', 'leaf-02'), ['leaf-01/swp1', 'leaf-02/swp1']);
+    assert.deepEqual(alerts, [['group_vars Warning', text]]);
+});
+
 test('a load without such a device shows no alert, and a failed one keeps its text', async () => {
     const quiet = page({'leaf-01': leaf(), 'leaf-02': leaf({host_vars_warning: undefined})});
     await quiet.load('leaf-01', 'leaf-02');

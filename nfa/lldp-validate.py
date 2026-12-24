@@ -398,9 +398,10 @@ def write_neighbors_sidecar(destination_path, device_neighbors, resolver, create
         raise
 
 
-def _candidate_ports(peers, side):
+def _candidate_ports(peers, side, limit=16):
     """Keep the seven-column report shape without picking a winning peer."""
-    return side + "=" + ",".join(f"{p.device}:{p.remote_port}" for p in peers)
+    more = [f"+{len(peers) - limit}-more"] if len(peers) > limit else []
+    return side + "=" + ",".join([f"{p.device}:{p.remote_port}" for p in peers[:limit]] + more)
 
 
 def check_connections(
@@ -469,6 +470,18 @@ def check_connections(
         for key, ports in grouped.items()
     }
     disputed = disputed_ports(advertisements, resolver)
+    # Two servers with one hostname are not collected themselves. Only the
+    # switch ports that hear the name can tell which cables to check.
+    claimants = {}
+    for key, ports in advertisements.items():
+        for port, peers in ports.items():
+            for name, remote_port in peers:
+                target = (resolver.key(name), port_key(remote_port))
+                if target in disputed:
+                    claimants.setdefault(target, []).append(
+                        LLDPNeighbor(remote_port, collected_by_key[key], port))
+    for places in claimants.values():
+        places.sort(key=lambda item: _neighbor_sort_key(item, resolver))
     # Index both ports, including a planned cable between ports on one switch.
     expected_by_device = {}
     for edge in edges:
@@ -524,7 +537,8 @@ def check_connections(
                     if remote in disputed or len(remote_peers) > 1:
                         status = 'Fail'
                         reason = 'Ambiguous LLDP neighbors on remote port'
-                        ambiguity = _candidate_ports(remote_peers, "remote")
+                        ambiguity = _candidate_ports(
+                            remote_peers if len(remote_peers) > 1 else claimants[remote], "remote")
                     else:
                         status = 'Pass'
                         reason = 'Expected LLDP neighbor selected'

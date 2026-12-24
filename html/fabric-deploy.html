@@ -1853,6 +1853,12 @@
                     if (hostMatch) summary.sections[section].push(hostMatch[1]);
                 }
             }
+            // Older diff playbooks count only the compared hosts in TOTAL and
+            // list the unchecked ones on top of it.
+            const counts = summary.counts;
+            if (counts.TOTAL === counts['No changes'] + counts['With changes']) {
+                counts.TOTAL += (counts.Unreachable || 0) + (counts['No diff result'] || 0);
+            }
             return summary;
         }
 
@@ -1943,14 +1949,16 @@
             recap.delete('localhost');
             incomplete.delete('localhost');
             const unchecked = new Set([...unreachable, ...missing]);
-            // No matching play can produce a fallback list of unreachable
-            // hosts outside the request. It proves nothing about a sent host.
+            // A summary of the whole group lists the hosts outside the request
+            // as unreachable. It proves nothing about a sent host, and no play
+            // targeted them, so the recap does not name them.
             const requested = new Set(sent);
             const foreign = new Set([...unreachable, ...missing].filter(host => !requested.has(host)));
+            const inRecap = counts.TOTAL - [...foreign].filter(host => !recap.has(host)).length;
             const valid = counts.TOTAL > 0 && Number.isSafeInteger(counts.TOTAL) &&
                 counts.TOTAL - foreign.size <= requested.size &&
                 [...incomplete].every(host => unchecked.has(host)) &&
-                (!recap.size || (recap.size === counts.TOTAL && rows.every(host => recap.has(host)) &&
+                (!recap.size || (recap.size === inRecap && rows.every(host => recap.has(host) || foreign.has(host)) &&
                     [...recap].every(host => requested.has(host) || foreign.has(host)))) &&
                 counts.TOTAL >= rows.length &&
                 (counts['No changes'] === undefined || counts.TOTAL === counts['No changes'] + rows.length) &&
@@ -2365,7 +2373,12 @@
             showLoading(true, `Validating ${selected.length} device(s)...`);
             
             try {
-                const response = await fetch(`/edit-config?action=validate&devices=${encodeURIComponent(hosts)}`);
+                // The list of a whole fabric does not fit in a URL
+                const response = await fetch('/edit-config?action=validate', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: `devices=${encodeURIComponent(hosts)}`
+                });
                 const data = await response.json();
                 
                 showLoading(false);
@@ -2639,11 +2652,10 @@
         // Ask the validator whether the generated dir is missing/stale before deploying.
         // Advisory only (matches the mtime-based backend gate) - returns generate_state or null.
         async function checkGenerateState(hosts) {
-            // edit-config only takes the device list via GET; a whole-fabric
-            // list would 414, so skip this advisory probe for oversized lists
-            // (same net effect as the failed fetch it replaces).
+            // The answer comes with a full validation, too slow to wait for
+            // before a whole-fabric deploy, so skip this advisory probe there.
             if (hosts && hosts.length > 2048) {
-                console.warn('[checkGenerateState] host list too long for GET; skipping advisory check');
+                console.warn('[checkGenerateState] host list too long; skipping advisory check');
                 return null;
             }
             try {
@@ -2709,9 +2721,12 @@
             const unreachableNames = block.sections['UNREACHABLE SWITCHES'] || [];
             const excluded = [...failedNames, ...unreachableNames];
             const requested = new Set(selected);
+            // Some playbooks summarise their whole group and list the devices
+            // the run was not sent to as unreachable.
+            const foreign = unreachableNames.filter(host => !requested.has(host)).length;
             if (block.counts.TOTAL !== block.counts.Deployed + excluded.length ||
-                block.counts.TOTAL > requested.size || requested.size !== selected.length ||
-                new Set(excluded).size !== excluded.length || excluded.some(host => !requested.has(host)) ||
+                block.counts.TOTAL - foreign > requested.size || requested.size !== selected.length ||
+                new Set(excluded).size !== excluded.length || failedNames.some(host => !requested.has(host)) ||
                 failedNames.length !== (block.counts['Failed'] || 0) ||
                 unreachableNames.length !== (block.counts['Unreachable'] || 0)) {
                 return none;

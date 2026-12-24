@@ -482,6 +482,14 @@ class BgpFlapDetectionTests(unittest.TestCase):
         self.assertTrue(poll(text, json.dumps(empty)))
         self.assertFalse(poll("unavailable", json.dumps(empty)))
 
+        # FRR's own words: one line and one empty object per VRF.
+        text = "% No BGP neighbors found in VRF default\n% No BGP neighbors found in VRF RED\n"
+        self.assertFalse(poll(text, '{"default": {}, "RED": {}}'))
+        self.assertTrue(poll(text, '{"default": {}, "RED": {}}'))
+        for other, doc in ((text, "{}"), (text, '{"default": {}, "warning": "not ready"}'),
+                           (text + "bgpd is not running\n", '{"default": {}}')):
+            self.assertFalse(poll(other, doc))
+
     def test_unusable_json_cannot_erase_a_visible_peer_baseline(self):
         update = self.analyzer.update_bgp_stats
         update("tor-a", ESTABLISHED_SUMMARY, bgp_json_data=summary_json(dropped=0))

@@ -205,6 +205,10 @@ class BGPAnalyzer:
     # Uptime-fallback margin: a parsed uptime this close to the elapsed poll
     # interval is clock skew, not evidence of a session reset.
     FLAP_UPTIME_SKEW_SECONDS = 60
+    # Two samples of an hourly schedule, or around one missed half-hourly
+    # run, are a little more than an hour apart. Their drops still count as
+    # this hour's; without the slack such a schedule reported none.
+    FLAP_HOUR_SLACK_SECONDS = 900
     # Update-storm rates over a window shorter than this are dominated by
     # sampling noise (a single burst reads as a huge per-minute rate).
     STORM_MIN_ELAPSED_SECONDS = 120
@@ -561,10 +565,13 @@ class BGPAnalyzer:
             r"Total number of neighbors\s+(\d+)\b", bgp_data, re.IGNORECASE
         )
         if not totals:
-            # FRR can report an empty table with this line instead of a
-            # numeric footer. Do not infer zero from arbitrary diagnostics.
-            if re.fullmatch(r"\s*%?\s*no\s+(?:bgp\s+)?neighbors(?:\s+found)?\.?\s*",
-                            bgp_data, re.IGNORECASE):
+            # FRR can report an empty table with this line, one per VRF,
+            # instead of a numeric footer. Do not infer zero from arbitrary
+            # diagnostics.
+            lines = [line for line in bgp_data.splitlines() if line.strip()]
+            if lines and all(re.fullmatch(
+                    r"\s*%?\s*no\s+(?:bgp\s+)?neighbors(?:\s+found)?(?:\s+in\s+vrf\s+\S+?)?\.?\s*",
+                    line, re.IGNORECASE) for line in lines):
                 return 0
             return None
         return sum(int(value) for value in totals)
@@ -850,7 +857,9 @@ class BGPAnalyzer:
             return None
         peers_by_key = {}
         complete = True
-        saw_family = False
+        # A VRF without neighbors is an empty object. A document of nothing
+        # else is an explicit zero, a document without a VRF is not.
+        saw_family = bool(data) and all(block == {} for block in data.values())
         for top_key, block in data.items():
             if not isinstance(block, dict):
                 continue
@@ -1055,6 +1064,16 @@ class BGPAnalyzer:
                 or record["admin_down"]   # admin action, not a flap
                 or record["uptime_never"] # never established
             )
+            if baseline is not None and comparisons is not None:
+                # Read as shut, or as never up since FRR started: there is no
+                # session that could drop. Its counters are not compared any
+                # more, so an alert about its earlier flaps ends with their
+                # hour instead of waiting for a comparison that never comes.
+                if record["admin_down"] or record["uptime_never"]:
+                    comparisons["flaps"].add(key)
+                # A session that is not up receives no updates either.
+                if record["state"] and record["state"] != "established":
+                    comparisons["storms"].add(key)
             counter_reset = False
             if not skip_events and record["dropped"] is not None:
                 if "dropped" in baseline:
@@ -1089,6 +1108,14 @@ class BGPAnalyzer:
                     if record["uptime_seconds"] < elapsed - self.FLAP_UPTIME_SKEW_SECONDS:
                         flaps = 1
                         estimated = True
+                elif (
+                    record["state"] and record["state"] != "established"
+                    and record["uptime_seconds"] is not None
+                    and record["uptime_seconds"] >= elapsed - self.FLAP_UPTIME_SKEW_SECONDS
+                    and comparisons is not None
+                ):
+                    # Down since before the last sample: nothing dropped.
+                    comparisons["flaps"].add(key)
             # else: counters vanished against a counter baseline; re-baseline.
 
             if flaps > 0:
@@ -1101,7 +1128,7 @@ class BGPAnalyzer:
                 }
                 if estimated:
                     event["estimated"] = True
-                if elapsed > 3600:
+                if elapsed > 3600 + self.FLAP_HOUR_SLACK_SECONDS:
                     # The count spans multiple alert windows. Established
                     # uptime bounds the last possible drop. Keep the daily
                     # count, but never assign the whole gap to this hour.
@@ -1596,8 +1623,8 @@ class BGPAnalyzer:
         self.current_bgp_stats[hostname] = {
             "flaps_compared": bool(sessions) and sessions <= comparisons["flaps"],
             "storms_compared": bool(sessions) and sessions <= comparisons["storms"],
-            # A never-established peer cannot confirm its own recovery, but
-            # must not block another peer whose counters were compared.
+            # Sessions whose drops / message rate this poll could tell. One
+            # that is still unknown must not block the others.
             "compared_sessions": compared_sessions,
             "collection_id": collection_id,
             "captured_ns": captured_ns,
@@ -3610,43 +3637,44 @@ class BGPAnalyzer:
         }
         
         function populateDeviceList() {
-            const deviceSet = new Set();
+            const devices = new Map();  // data-device-key -> name in the first column
             allRows.forEach(row => {
-                // First column is the device name
                 const deviceName = row.cells[0]?.textContent?.trim();
-                if (deviceName) deviceSet.add(deviceName);
+                if (deviceName) devices.set(row.dataset.deviceKey, deviceName);
             });
             
-            const sortedDevices = Array.from(deviceSet).sort((a, b) => 
-                a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+            const sortedDevices = Array.from(devices).sort((a, b) =>
+                a[1].localeCompare(b[1], undefined, { numeric: true, sensitivity: 'base' })
             );
             
             const select = document.getElementById('deviceSearch');
             select.innerHTML = '<option value="">Search Device...</option>';
-            sortedDevices.forEach(device => {
+            sortedDevices.forEach(([key, name]) => {
                 const option = document.createElement('option');
-                option.value = device;
-                option.textContent = device;
+                option.value = key;
+                option.textContent = name;
                 select.appendChild(option);
             });
         }
         
-        function filterByDevice(deviceName) {
-            if (!deviceName) return;
+        function filterByDevice(deviceKey) {
+            if (!deviceKey) return;
             clearBgpDetailRows();
 
-            selectedDevice = deviceName;
+            selectedDevice = deviceKey;
             deviceSearchActive = true;
             
             // Clear card-based filter
             currentFilter = 'ALL';
             document.querySelectorAll('.summary-card').forEach(card => card.classList.remove('active'));
             
-            // Filter table rows
+            // Match on data-device-key so this keeps working when p2p-alias
+            // rewrites the displayed device names.
             let matchCount = 0;
+            let displayName = deviceKey;
             allRows.forEach(row => {
-                const rowDeviceName = row.cells[0]?.textContent?.trim();
-                if (rowDeviceName === deviceName) {
+                if (row.dataset.deviceKey === deviceKey) {
+                    if (matchCount === 0) displayName = row.cells[0]?.textContent?.trim() || deviceKey;
                     row.style.display = '';
                     if (!row.classList.contains('nfa-lifecycle-hidden') && !row.classList.contains('tf-hidden')) matchCount++;
                 } else {
@@ -3656,7 +3684,7 @@ class BGPAnalyzer:
             
             // Show filter info
             document.getElementById('filter-info').style.display = 'block';
-            document.getElementById('filter-text').textContent = 'Showing neighbors for device: ' + deviceName + ' (' + matchCount + ' neighbors)';
+            document.getElementById('filter-text').textContent = 'Showing neighbors for device: ' + displayName + ' (' + matchCount + ' neighbors)';
             document.getElementById('clearSearchBtn').style.display = 'inline-block';
         }
         

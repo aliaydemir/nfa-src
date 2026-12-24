@@ -205,6 +205,7 @@ if sys.argv[1].endswith('.bounce.json'):
     pathlib.Path(os.environ['BOUNCE_SEEN']).write_text(json.dumps(
         [snapshot[0]['hosts'], snapshot[0]['vars']['nfa_bounce_ports'], snapshot[1]['tasks'][0]['loop']]))
     sys.exit(int(os.environ.get('BOUNCE_RC', '0')))
+os.umask(0o077)  # the playbook keeps its run directory and files private
 for status, names in (('applied', os.environ['DEPLOYED']), ('failed', os.environ.get('FAILED', ''))):
     for name in names.split():
         run = pathlib.Path('backups/run-1')
@@ -212,6 +213,7 @@ for status, names in (('applied', os.environ['DEPLOYED']), ('failed', os.environ
         (run / (name + '-result.json')).write_text(json.dumps({
             'host': name, 'playbook': 'deploy', 'status': status,
             'finished_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}))
+        (run / (name + '.yaml')).write_text('- set: {}\\n')
 sys.exit(int(os.environ.get('DEPLOY_RC', '0')))
 '''
 
@@ -315,6 +317,19 @@ class BounceAfterDeployTests(unittest.TestCase):
         self.assertEqual(rc, '4')
         self.assertFalse(self.seen.exists())
         self.assertNotIn('NOT DEPLOYED', log)
+
+    def test_the_collector_can_read_the_results_and_nothing_else(self):
+        # The job runs as the web server, the Timeline is built by the NFA
+        # account, which is in its group.
+        for code in ('0', '4'):
+            with self.subTest(deploy_rc=code):
+                shutil.rmtree(self.root / 'repo/backups/run-1', ignore_errors=True)
+                self.assertEqual(self.deploy('leaf1', plan='', FAILED='leaf2', DEPLOY_RC=code)[0], code)
+                run = self.root / 'repo/backups/run-1'
+                modes = {path.name: oct(path.stat().st_mode & 0o777) for path in (run, *run.iterdir())}
+                self.assertEqual(modes, {'run-1': '0o750', 'leaf1-result.json': '0o640',
+                                         'leaf2-result.json': '0o640', 'leaf1.yaml': '0o600',
+                                         'leaf2.yaml': '0o600'})
 
     def test_a_deploy_without_bounce_plan_does_not_look_at_deploy_results(self):
         rc, log = self.deploy('', plan='')

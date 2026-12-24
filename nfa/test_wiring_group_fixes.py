@@ -212,6 +212,76 @@ class NeighborSelectionTests(unittest.TestCase):
                     self.assertEqual(row["Status"], "Pass")
                     self.assertEqual(data["neighbors"]["a"]["swp1"]["device"], "b")
 
+    def rows(self, captures, planned, managed):
+        """Validate real captures the way one collection does."""
+        v = self.validator
+        with tempfile.TemporaryDirectory() as tmp:
+            for owner, peers in captures.items():
+                (Path(tmp) / f"{owner}_lldp_result.ini").write_text(("-" * 79 + "\n").join(peers))
+            resolver, _ = v.collection_resolver(
+                tmp, [*managed, *(name for edge in planned for name in (edge[0], edge[2]))], managed, planned)
+            found, status, _, _ = v.get_device_neighbors(tmp, resolver=resolver)
+            rows = v.check_connections([v.TopologyEdge(*edge) for edge in planned], found, status,
+                                       managed_devices=managed, resolver=resolver)
+        return {(device, row["Port"]): (row["Status"], row["Act-Nbr"], row["Act-Nbr-Port"])
+                for device, items in rows.items() for row in items}
+
+    @staticmethod
+    def peer(local, name=None, port=None, kind="ifname"):
+        return (f"Interface:    {local}, via: LLDP, RID: 1\n" +
+                (f"    SysName:      {name}\n" if name else "") +
+                (f"    PortID:       {kind} {port}\n" if port else ""))
+
+    def test_nic_firmware_without_a_name_does_not_dispute_the_host_on_its_port(self):
+        firmware = self.peer("swp1", port="02:00:00:00:00:01", kind="mac")
+        planned = [("leaf", "swp1", "gpu-01", "eth1")]
+        host = self.peer("swp1", "gpu-01", "eth1")
+        for peers in ([host, firmware], [firmware, host]):
+            self.assertEqual(self.rows({"leaf": peers}, planned, ["leaf"])["leaf", "swp1"],
+                             ("Pass", "gpu-01", "eth1"))
+        # Alone it still shows that something is connected, and a damaged
+        # record may belong to another host.
+        self.assertEqual(self.rows({"leaf": [firmware]}, planned, ["leaf"])["leaf", "swp1"][:2],
+                         ("Fail", "Unknown"))
+        for other in (self.peer("swp1", "gpu\ufffd02"), self.peer("swp1", port="eth2"),
+                      self.peer("swp1", "gpu-02", "02:00:00:00:00:01", kind="mac")):
+            self.assertEqual(self.rows({"leaf": [host, other]}, planned, ["leaf"])["leaf", "swp1"][:2],
+                             ("Fail", "Ambiguous"))
+
+    def test_a_bmc_in_another_domain_does_not_split_its_server(self):
+        planned = [("leaf", f"swp{i}", "gpu-01", f"eth{i}") for i in (1, 2)]
+        server = [self.peer(f"swp{i}", "gpu-01.prod.example", f"eth{i}") for i in (1, 2)]
+        for bmc in (self.peer("swp9", "gpu-01.mgmt.example", "02:00:00:00:00:01", kind="mac"),
+                    self.peer("swp9", "GPU-01.mgmt.example", "bmc0")):
+            for extra in ([], [("oob", "swp9", "gpu-01", "bmc")]):
+                rows = self.rows({"leaf": server, "oob": [bmc]}, planned + extra, ["leaf", "oob"])
+                self.assertEqual([rows["leaf", f"swp{i}"][0] for i in (1, 2)], ["Pass", "Pass"])
+                # The BMC keeps its own name; it never stands in for the server.
+                self.assertEqual([row[:2] for key, row in rows.items() if key[0] == "oob"],
+                                 [("Fail", bmc.split("SysName:")[1].split()[0])] if extra else [])
+
+    def test_two_sites_on_the_cables_of_one_short_name_stay_distinct(self):
+        planned = [("leaf", f"swp{i}", "gpu-01", f"eth{i}") for i in (1, 2)]
+        peers = [self.peer(f"swp{i}", f"gpu-01.{site}.example", f"eth{i}")
+                 for i, site in ((1, "east"), (2, "west"))]
+        rows = self.rows({"leaf": peers}, planned, ["leaf"])
+        self.assertEqual({row[0] for row in rows.values()}, {"Fail"})
+        # Nothing is heard on the planned cables: no domain is preferred.
+        moved = [peer.replace("swp1", "swp7").replace("swp2", "swp8") for peer in peers]
+        rows = self.rows({"leaf": moved}, planned, ["leaf"])
+        self.assertEqual({row[0] for row in rows.values()}, {"No-Info"})
+
+    def test_a_hostname_used_twice_lists_the_switch_ports_that_hear_it(self):
+        planned = [("leaf-a", "swp1", "gpu-01", "eth1"), ("leaf-b", "swp1", "gpu-02", "eth1")]
+        captures = {"leaf-a": [self.peer("swp1", "gpu-01", "eth1")],
+                    "leaf-b": [self.peer("swp1", "gpu-01", "eth1")]}
+        rows = self.rows(captures, planned, ["leaf-a", "leaf-b"])
+        self.assertEqual(rows["leaf-a", "swp1"], ("Fail", "Ambiguous", "remote=leaf-a:swp1,leaf-b:swp1"))
+        captures["leaf-b"] = [self.peer(f"swp{i}", "gpu-01", "eth1") for i in range(1, 40)]
+        listed = self.rows(captures, planned, ["leaf-a", "leaf-b"])["leaf-a", "swp1"][2]
+        self.assertEqual(listed.count(":"), 16)
+        self.assertTrue(listed.endswith(",+24-more"), listed)
+
     def test_incomplete_advertisement_is_preserved_without_inventing_a_port(self):
         v = self.validator
         with tempfile.TemporaryDirectory() as tmp:

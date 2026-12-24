@@ -1095,6 +1095,69 @@ test('Serial Auto-fill shows both swapped mappings and rejects a different seria
     assert.deepEqual(JSON.parse(h.run('JSON.stringify(serialMappings)')), bindings);
 });
 
+test('a refused save lists every difference in a dialog that stays open', async () => {
+    const h = harness([{hostname:'leaf-01',ip:'192.0.2.1',mac:'aa:bb:cc:dd:ee:01',role:'leaf',dhcp:false}]);
+    const differences = Array.from({length:12}, (_, i) => ({hostname:`leaf-<${i}>`, inventory:'role leaf', devices_yaml:'role spine'}));
+    h.context.apiCall = async () => ({success:false, error:'12 devices differ', differences});
+    h.run('bindingsModified = true');
+    await h.context.saveBindings();
+    assert.equal(h.events.length, 0);
+    const [dialog] = h.confirmations;
+    assert.equal(dialog.title, 'Inventory was not saved');
+    assert.equal(dialog.callback, null);
+    for (let i = 0; i < 12; i++) assert.ok(dialog.message.includes(`leaf-&lt;${i}&gt;: role leaf → role spine`), String(i));
+    assert.match(dialog.message, /12<\/strong> devices differ/);
+    assert.equal(h.run('bindingsModified'), true);
+    assert.equal(h.element('btnSaveBindings').disabled, false);
+    // Any other refusal stays a toast.
+    h.context.apiCall = async () => ({success:false, error:'Duplicate hostname', differences:[]});
+    await h.context.saveBindings();
+    assert.equal(h.confirmations.length, 1);
+    assert.deepEqual(h.events.at(-1), {message:'Save failed: Duplicate hostname', kind:'error'});
+});
+
+test('Export to devices.yaml shows the same list of differences', async () => {
+    const h = harness();
+    h.setDiscovered([{hostname:'leaf-01',ip:'192.168.100.11',discovered_mac:'02:00:00:00:00:11',device_type:'provisioned'}]);
+    h.context.apiCall = async () => ({success:false, error:'x', differences:[{hostname:'leaf-02', inventory:'192.0.2.2', devices_yaml:''}]});
+    await h.context.exportDiscoveredToDevicesYaml();
+    await h.confirmations.shift().callback();
+    assert.equal(h.confirmations[0].title, 'Inventory was not saved');
+    assert.match(h.confirmations[0].message, /1<\/strong> device differs .*leaf-02: 192\.0\.2\.2 → missing/);
+    assert.equal(h.events.length, 0);
+});
+
+test('a dialog without an action offers only the button that closes it', () => {
+    const h = harness();
+    const source = script.slice(script.indexOf('function showConfirmModal('), script.indexOf('function closeConfirmModal('));
+    h.run(source);
+    h.context.showConfirmModal('Inventory was not saved', 'text', null, '', 'Close');
+    assert.equal(h.element('.btn-confirm-action').style.display, 'none');
+    assert.equal(h.element('.confirm-modal-footer .btn-cancel').textContent, 'Close');
+    h.context.showConfirmModal('Delete Binding', 'text', () => {});
+    assert.equal(h.element('.btn-confirm-action').style.display, '');
+    assert.equal(h.element('.btn-confirm-action').textContent, 'Delete');
+    assert.equal(h.element('.confirm-modal-footer .btn-cancel').textContent, 'Cancel');
+});
+
+test('the mapping table names lines ZTP refuses and says why it could not load', async () => {
+    const h = harness();
+    const status = h.element('serialMappingStatus');
+    const load = async reply => { h.context.apiCall = async () => reply; await h.context.loadSerialMapping(); };
+    const mappings = [{serial:'SN1', hostname:'leaf-01'}];
+    await load({success:true, revision:'r', mappings, commented_lines:[1, 2, 3, 4, 5, 6, 7]});
+    assert.match(status.textContent, /lines 1, 2, 3, 4, 5 and 2 more\. ZTP refuses the whole file\. Click Save/);
+    assert.equal(h.element('serialSave').disabled, false);
+    assert.equal(h.run('serialMappings.length'), 1);
+    await load({success:true, revision:'r', mappings, commented_lines:[]});
+    assert.equal(status.textContent, '');
+    await load({success:false, error:'Invalid serial mapping on line 3'});
+    assert.equal(status.textContent, 'Unable to load mappings. Invalid serial mapping on line 3. Click Reload to retry.');
+    assert.equal(h.element('serialSave').disabled, true);
+    await load(null);
+    assert.equal(status.textContent, 'Unable to load mappings. Click Reload to retry.');
+});
+
 test('CSV round-trips disabled, planned rows without addresses', async () => {
     const h = harness([{hostname:'leaf3',ip:'',serial:'SN33',mac:'-',role:'spine',dhcp:true,commented:true}]);
     h.context.downloadBindingsCSV();
@@ -1425,6 +1488,68 @@ test('unmatched Upgrade job devices stay visible separately and cannot be select
     h.context.onUpgradeImageChange();
     assert.equal(panel.hidden, true);
     assert.equal(panel.innerHTML, '');
+});
+
+test('a switch without a confirmed upgrade result is listed until it is released', async () => {
+    const h = upgradeHarness();
+    const until = 1767225600;
+    const reserved = ['old-leaf <1>', 'old-leaf-2'].map((hostname, i) => ({
+        job_id:'job-1', hostname, ip:`192.0.2.2${i}`, target_version:'5.15.1', error:'Upgrade timeout', until}));
+    const requests = [];
+    h.context.apiCall = async (action, payload) => {
+        requests.push([action, payload]);
+        return {success:true, job:null, reserved:action === 'upgrade-active' ? reserved : reserved.slice(1)};
+    };
+    await h.context.recoverActiveUpgradeJob();
+    const panel = h.element('reservedUpgradeTargets');
+    assert.equal(panel.hidden, false);
+    assert.match(panel.innerHTML, /2 switch\(es\) reserved[\s\S]*old-leaf &lt;1&gt;[\s\S]*192\.0\.2\.20[\s\S]*5\.15\.1[\s\S]*Upgrade timeout/);
+    assert.ok(panel.innerHTML.includes(new Date(until * 1000).toLocaleString()));
+    assert.doesNotMatch(panel.innerHTML, /<1>/);
+
+    h.context.releaseUpgradeTarget(0);
+    assert.equal(requests.length, 1);
+    const question = h.confirmations.pop();
+    assert.match(question.message, /old-leaf &lt;1&gt;[\s\S]*no installation is running/);
+    await question.callback();
+    assert.deepEqual(JSON.parse(JSON.stringify(requests[1])), ['upgrade-release', {job_id:'job-1', ip:'192.0.2.20'}]);
+    assert.match(panel.innerHTML, /1 switch\(es\) reserved[\s\S]*old-leaf-2/);
+    assert.equal(h.events.at(-1).kind, 'success');
+
+    h.context.apiCall = async () => ({success:false, error:'state unreadable'});
+    h.context.releaseUpgradeTarget(0);
+    await h.confirmations.pop().callback();
+    assert.match(h.events.at(-1).message, /state unreadable/);
+    assert.equal(panel.hidden, false);
+    h.context.renderReservedUpgradeTargets([]);
+    assert.equal(panel.hidden, true);
+    assert.equal(panel.innerHTML, '');
+});
+
+test('starting an upgrade of a reserved switch shows the reservation and keeps Start available', async () => {
+    const h = upgradeHarness();
+    await h.context.runUpgradePrecheck();
+    h.context.startUpgradeJob();
+    h.context.apiCall = async action => {
+        assert.equal(action, 'upgrade-start');
+        return {success:false, error_code:'upgrade_reserved', error:'leaf-01: the last upgrade ended',
+            reserved:[{job_id:'job-1', hostname:'leaf-01', ip:'192.0.2.11', target_version:'5.15.1', error:'', until:0}]};
+    };
+    await h.confirmations.pop().callback();
+    assert.match(h.element('reservedUpgradeTargets').innerHTML, /leaf-01/);
+    assert.match(h.events.at(-1).message, /the last upgrade ended/);
+    assert.equal(h.element('btnStartUpgrade').disabled, false);
+});
+
+test('the reservation panel follows the job that has just finished', async () => {
+    const h = upgradeHarness();
+    h.run("upgradeJobId = 'job-1'");
+    h.context.apiCall = async () => ({success:true,
+        job:{id:'job-1', complete:true, devices:[{...h.row, status:'failed', error:'Upgrade timeout'}]},
+        reserved:[{job_id:'job-1', hostname:'leaf-01', ip:'192.0.2.11', target_version:'5.15.1',
+            error:'Upgrade timeout', until:0}]});
+    await h.context.pollUpgradeStatus();
+    assert.match(h.element('reservedUpgradeTargets').innerHTML, /leaf-01[\s\S]*Checked, release/);
 });
 
 test('serial bulk import keeps malformed lines and distinguishes conflicts from duplicate pairs', () => {

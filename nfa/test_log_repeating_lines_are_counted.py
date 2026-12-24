@@ -137,6 +137,26 @@ class CollectorTests(unittest.TestCase):
         got = section(lines, "SWITCHD_LOGS")
         self.assertEqual(got[1:], [text(other)] + [text(row) for row in flaps[-3:]] + [MORE + "297"])
 
+    def test_vpd_errors_are_left_out_only_on_a_virtual_switch(self):
+        # Every "nv show platform environment" of the collection leaves one.
+        vpd = [("nvued.service", 3, "%s leaf01 nvued[3809]:   ERROR: Thread-%d cue_platform_v1.native "
+                "native.py:2493 Failed to read VPD data" % (stamp(index), 100 + index)) for index in range(9)]
+        other = ("nvued.service", 3, "%s leaf01 nvued[3809]:   ERROR: Thread-7 cue_acl_v1 "
+                 "commit failed: invalid rule" % stamp(20))
+        sections = ("NVUE_CONFIG_LOGS", "SYSTEM_CRITICAL_LOGS", "JOURNALCTL_PRIORITY_LOGS")
+        lines, _asked = collect(self, vpd + [other], virt="kvm")
+        for name in sections:
+            with self.subTest(section=name, on="a virtual switch"):
+                self.assertEqual(section(lines, name)[1:], [text(other)])
+        # A switch without a readable VPD is a fault, and one that cannot say
+        # what it runs on is taken for hardware.
+        for virt in ("none", ""):
+            lines, _asked = collect(self, vpd + [other], virt=virt)
+            for name in sections:
+                with self.subTest(section=name, virt=virt):
+                    self.assertEqual(section(lines, name)[1:],
+                                     [text(row) for row in vpd[-3:]] + [MORE + "6", text(other)])
+
     def test_an_apply_is_in_the_section_once_not_once_an_apply(self):
         steps = ("nvued[600]:   DEBUG: Thread-%d audit safe_sh.py:88 <Running: git -C /var/lib/nvue/config checkout applied>",
                  "nvued[600]:   DEBUG: Thread-%d audit safe_sh.py:91 <Finished: git -C /var/lib/nvue/config checkout applied>",

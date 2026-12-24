@@ -579,6 +579,27 @@ class DevicesYamlRoleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Conflicting role labels"):
             self._yaml(rows)
 
+    def test_a_space_in_a_role_is_the_underscore_of_its_ansible_group(self):
+        rows = [{"hostname": f"tan-leaf-0{i}", "role": role, "mgmt_ip": f"10.0.0.{i}"}
+                for i, role in enumerate(("TAN Leaf", "tan_leaf", "Tan  leaf"), 1)]
+        for roles in (None, ai_generate.ansible_inventory_roles("[tan_leaf]\ntan-leaf-01\n")):
+            output = ai_generate.ipam_to_devices_yaml({"fabric": rows}, roles=roles)["yaml"]
+            self.assertEqual(output.count("@tan_leaf"), 3)
+
+    def test_a_sheet_without_a_role_column_does_not_contradict_the_design_role(self):
+        given = {"hostname": "sw-01", "role": "Tan Leaf", "mgmt_ip": "10.0.0.1"}
+        for bare in ({"hostname": "sw-01", "mgmt_ip": "10.0.0.1"},
+                     {"hostname": "SW-01.", "role": "", "mgmt_ip": "10.0.0.1", "asn": 65001}):
+            for rows in ([given, bare], [bare, given]):
+                result = ai_generate.ipam_to_devices_yaml({"fabric": rows})
+                self.assertIn("@tan_leaf", result["yaml"])
+                self.assertEqual((result["roles"]["devices"], result["skipped"]), (1, []))
+        named = {"hostname": "leaf-01", "mgmt_ip": "10.0.0.2"}      # its name alone says leaf
+        for rows in ([dict(named, role="tan_leaf"), named], [named, dict(named, role="tan_leaf")]):
+            self.assertIn("leaf-01 @tan_leaf", self._yaml(rows))
+        with self.assertRaisesRegex(ValueError, "Conflicting roles for leaf-01"):
+            self._yaml([dict(named, role="tan_leaf"), dict(named, role="Leaf")])
+
     def test_dns_root_dot_preserves_operational_settings_and_diff_in_both_orders(self):
         existing = "devices:\n  192.0.2.1: {hostname: leaf-01, username: special, role: leaf}\n"
         plain = {"hostname": "leaf-01", "role": "leaf", "mgmt_ip": "192.0.2.1"}

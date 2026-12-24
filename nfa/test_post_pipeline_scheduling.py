@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -147,6 +148,56 @@ printf '{"success":true,"persisted":true}\\n'
             self.assertRegex(stamp_text, r"^\d+$")
             self.assertEqual(stamp_mode, 0o660)
             self.assertFalse(stamp.exists())
+
+    def test_without_a_key_a_hosted_provider_is_not_asked_and_the_reason_is_kept(self):
+        # Every hour the provider answered HTTP 400, and the page showed nothing.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            state = root / "state"
+            web = root / "web"
+            state.mkdir()
+            web.mkdir()
+            count = root / "count"
+            (web / "ai-api.sh").write_text(
+                "#!/bin/bash\nprintf 'run\\n' >> \"$TEST_RUN_COUNT\"\n"
+                "printf 'Content-Type: application/json\\n\\n{\"success\":true,\"persisted\":true}\\n'\n",
+                encoding="utf-8",
+            )
+
+            def run(provider, url="", key=""):
+                environment = dict(os.environ, AI_PROVIDER=provider, AI_MODEL="any", AI_API_URL=url,
+                                   AI_API_KEY=key, AI_STATE_DIR=str(state), WEB_ROOT=str(web),
+                                   TEST_RUN_COUNT=str(count), NFA_CONFIG_HELPER=str(root / "missing-config-helper"))
+                count.unlink(missing_ok=True)
+                done = subprocess.run(["bash", str(AI_ANALYZER), "--if-due"], env=environment,
+                                      capture_output=True, text=True, check=False)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                return count.exists(), done.stderr
+
+            stamp = state / "last-autonomous-attempt"
+            for provider, url in (("nvidia", ""), ("nvidia", "https://inference-api.nvidia.com"),
+                                  ("openai", "https://api.openai.com/v1"), ("gemini", "http://proxy.example:8000"),
+                                  ("claude", "https://api.anthropic.com/v1")):
+                with self.subTest(provider=provider, url=url):
+                    asked, errors = run(provider, url)
+                    self.assertFalse(asked)
+                    self.assertIn("no API key is saved", errors)
+                    last = json.loads((state / "last-attempt.json").read_text(encoding="utf-8"))
+                    self.assertFalse(last["ok"])
+                    self.assertEqual(
+                        last["error"],
+                        f"no API key is saved for the provider {provider}; add it in the AI settings")
+                    self.assertFalse(stamp.exists())
+            # An endpoint of the site itself may work without a key.
+            for provider, url in (("custom", "http://llm.example:8000/v1"), ("openai", "http://llm.example:8000/v1"),
+                                  ("nvidia", "https://nim.example.net")):
+                with self.subTest(provider=provider, url=url):
+                    self.assertEqual(run(provider, url), (True, ""))
+                    stamp.unlink()
+            # The first full run after the key is saved starts the analysis.
+            self.assertEqual(run("nvidia")[0], False)
+            self.assertEqual(run("nvidia", key="saved-key"), (True, ""))
+            self.assertTrue(json.loads((state / "last-attempt.json").read_text(encoding="utf-8"))["ok"])
 
 
 if __name__ == "__main__":

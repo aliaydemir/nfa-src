@@ -69,6 +69,32 @@ class GroupVrfs(Inventory):
             prepare(self.root, 'plan-1', 'leaf1')
 
 
+    def test_groups_that_disagree_open_the_device_but_stop_the_migration(self):
+        # The group and the parent it belongs to define different VRFs
+        shared = self.root / 'inventory/group_vars/all/vrfs.yaml'
+        shared.write_text('vrfs: {default: {bgp: {peers: [swp9]}}}\n')
+        shown = self.run_heredoc('get_device', DEVICE_HOSTNAME='leaf1')
+        self.assertTrue(shown['success'], shown)
+        self.assertEqual(sorted(shown['fabric_ports']), ['swp31', 'swp49', 'swp51', 'swp7'])
+        self.assertTrue(shown['inherited_warning'].startswith('Conflicting inherited vrfs for leaf1. '), shown)
+        before = self.host.read_bytes()
+        result = self.migrate({'swp1': {'old': '', 'new': 'new'}})
+        self.assertEqual((result['total_applied'], result['plan_id']), (0, None))
+        self.assertIn('Conflicting inherited vrfs for leaf1', result['results']['leaf1']['error'])
+        self.assertEqual(self.host.read_bytes(), before)
+        with self.assertRaisesRegex(ValueError, 'Conflicting inherited vrfs for leaf1'):
+            with_group_vrfs(self.root, 'leaf1', {})
+
+    def test_an_empty_key_in_a_group_file_defines_nothing(self):
+        (self.root / 'inventory/group_vars/all/vrfs.yaml').write_text('vrfs:\n')
+        (self.root / 'inventory/group_vars/all/mlag.yaml').write_text('mlag:\n')
+        shown = self.run_heredoc('get_device', DEVICE_HOSTNAME='leaf1')
+        self.assertTrue(shown['success'], shown)
+        self.assertNotIn('inherited_warning', shown)
+        result = self.migrate({'swp1': {'old': '', 'new': 'new'}, 'swp49': {'old': '', 'new': 'new'}})
+        self.assertEqual((result['total_applied'], result['total_skipped']), (1, 1))
+
+
 class GroupLookup(Inventory):
     def test_the_group_is_the_one_get_device_shows(self):
         inventory = self.root / 'inventory/inventory.ini'

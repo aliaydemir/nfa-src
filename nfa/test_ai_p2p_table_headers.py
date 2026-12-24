@@ -211,6 +211,31 @@ class RepeatedSheetTests(unittest.TestCase):
                 self.assertTrue(any("'Master' row 2 (eth)" in w and "'IB CLeaf to CSpine' row 2 (ib)" in w
                                     for w in warnings), warnings)
 
+    def test_leaf_and_spine_in_a_tab_name_do_not_make_a_cable_infiniband(self):
+        for name in ("Leaf-Spine SU1", "SU2 Spine"):
+            for other in ("Master", "Converged"):
+                tabs = [(other, sheet(*POD1)), (name, sheet(*POD1))]
+                for ordered in (tabs, tabs[::-1]):
+                    result = parse(ordered)
+                    dot = ai_generate.p2p_to_topology_dot(result, scope="sw-to-sw")
+                    self.assertEqual(dot.count(" -- "), 3, (name, other))
+                    self.assertIn("using eth", result["warnings"][0])
+        # The name still decides for a tab that names the compute fabric or
+        # stands below its divider, and for one that no other sheet repeats.
+        for tabs in ([("Master", sheet(*POD1)), ("DGX to Leaf", sheet(*POD1))],
+                     [("Master", sheet(*POD1)), ("NDR400_Spine", sheet(*POD1))],
+                     [("Master", sheet(*POD1)), ("COMPUTE FABRIC", [["Tabs"]]), ("SU1-LEAF", sheet(*POD1))],
+                     [("Leaf-Spine SU1", sheet(*POD1))]):
+            self.assertEqual({row["network_type"] for row in parse(tabs)["connections"]}, {"ib"}, tabs[-1][0])
+
+    def test_a_master_tab_gives_one_network_warning_not_one_per_cable(self):
+        result = parse([("Master", sheet(*POD1, *POD2)), ("IB Pod1", sheet(*POD1)), ("IB Pod2", sheet(*POD2))])
+        cables = len(POD1) + len(POD2)
+        self.assertEqual(result["total_connections"], cables)
+        conflicts = [w for w in result["warnings"] if "network type conflict" in w]
+        self.assertEqual(len(conflicts), 1, conflicts)
+        self.assertIn(f"(and {cables - 1} more on 3 sheets), using ib", conflicts[0])
+
     def test_conflicting_explicit_networks_keep_the_cable_in_full_scope_only(self):
         tabs = [("Converged", sheet(POD1[0])), ("IB", sheet(cable("leaf01", "1/1", "spine01", "64/2")))]
         for ordered in (tabs, tabs[::-1]):

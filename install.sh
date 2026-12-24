@@ -3352,12 +3352,46 @@ restore_update_web() {
     return 0
 }
 
+# Deploy, Diff, Generate and the port bounce of a migration run as detached
+# jobs of the web service, and a device upgrade as its worker. They keep the
+# Fabric lock until they end; restarting fcgiwrap would kill them with the
+# switches half done. The lock is only probed: once nginx is stopped and its
+# requests are drained, the web service cannot start another job.
+wait_for_fabric_job() {
+    local lock_file="$WEB_ROOT/.locks/fabric-api.lock"
+    local wait_seconds="${NFA_UPDATE_LOCK_TIMEOUT:-600}"
+    local deadline="${1:-}" status announced=false
+    [[ -d "$WEB_ROOT/.locks" ]] || return 0
+    case "$wait_seconds" in
+        ''|*[!0-9]*|0)
+            echo "[!] Invalid NFA_UPDATE_LOCK_TIMEOUT: '$wait_seconds'" >&2
+            return 1
+            ;;
+    esac
+    [[ -n "$deadline" ]] || deadline=$((SECONDS + wait_seconds))
+    while root_run test -f "$lock_file"; do
+        status=0
+        root_run flock -s -n -E 75 "$lock_file" true || status=$?
+        ((status == 75)) || return 0
+        if ((SECONDS >= deadline)); then
+            echo "[!] A deploy, diff, generate or device upgrade is still running; update was not started. Run it again when that has finished." >&2
+            return 1
+        fi
+        if [[ "$announced" == "false" ]]; then
+            echo "  Waiting for a running deploy, diff, generate or device upgrade to finish..."
+            announced=true
+        fi
+        sleep 2
+    done
+    return 0
+}
+
 quiesce_update_web() {
     local wait_seconds="${NFA_UPDATE_LOCK_TIMEOUT:-600}"
     local deadline pid args web_cgi_running ancestor ancestor_pids=" " writer
     local -a state_writers=(
         setup-api.sh inventory-api.sh edit-devices.sh edit-topology.sh edit-config.sh
-        fabric-api.sh provision-api.sh ai-api.sh assets-api.sh bmc-api.sh
+        fabric-api.sh ansible-api.sh provision-api.sh ai-api.sh assets-api.sh bmc-api.sh
     )
     [[ "$INSTALL_MODE" == "update" ]] || return 0
     case "$wait_seconds" in
@@ -3403,7 +3437,12 @@ quiesce_update_web() {
                 break 2
             done < <(own_namespace_pgrep "$WEB_ROOT/$writer" drain || true)
         done
-        [[ "$web_cgi_running" == "false" ]] && return 0
+        if [[ "$web_cgi_running" == "false" ]]; then
+            # One of those requests may have started a job.
+            wait_for_fabric_job "$deadline" && return 0
+            restore_update_web
+            return 1
+        fi
         if ((SECONDS >= deadline)); then
             echo "[!] Timed out draining active state-changing web requests; update was not started" >&2
             restore_update_web
@@ -4732,7 +4771,9 @@ nfa_install_exit_handler() {
     if (( status != 0 )) && [[ "${_UPDATE_PROCESSES_STOPPED:-false}" == "true" ]] && \
        [[ -x /usr/local/bin/nfa-trigger ]]; then
         # The monitor run that was interrupted will be picked up by cron. Bring
-        # the lightweight web-trigger daemon back immediately after rollback.
+        # the lightweight web-trigger daemon back immediately after rollback,
+        # in place of one that cron started from the release taken back.
+        own_namespace_pkill "/usr/local/bin/nfa-trigger"
         sudo -u "${NFA_USER:-$(id -un)}" nohup /usr/local/bin/nfa-trigger \
             >/dev/null 2>&1 &
     fi
@@ -5537,6 +5578,9 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
         exit 1
     fi
 
+    # Wait while the web UI is still up, so that the job can be watched there.
+    wait_for_fabric_job || exit 1
+
     # Stop mutable jobs only after every ordinary config copy and the runtime
     # recovery trap are ready. An early mktemp/copy failure therefore leaves
     # the currently installed service running unchanged.
@@ -5860,6 +5904,12 @@ for _bin_file in bin/*; do
     sudo chmod 755 "/usr/local/bin/${_bin_file##*/}"
 done
 unset _bin_file
+if [[ "$INSTALL_MODE" == "update" ]]; then
+    # cron starts the trigger daemon every minute, so the previous release's
+    # may be back since it was stopped. It would keep the daemon lock, and run
+    # the old program, until the next reboot. cron starts the new one.
+    own_namespace_pkill "/usr/local/bin/nfa-trigger"
+fi
 if [[ ! -x /usr/local/bin/nfa-config ]]; then
     echo "[!] Required runtime config helper was not installed: /usr/local/bin/nfa-config" >&2
     exit 1

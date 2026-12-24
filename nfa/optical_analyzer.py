@@ -38,6 +38,11 @@ DETAIL_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 HISTORY_DIR_NAME = "optical-history"
 SHARD_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
+# A fault stays open while its reading is missing, because a gap proves
+# nothing. The wait has an end: a day after the fault was last seen, the port
+# is graded by what is still being read.
+PENDING_FAULT_MAX_SECONDS = 24 * 3600
+
 # At fabric scale a single synchronous <tbody> freezes the tab; only rows
 # that need eyes render inline, quiet rows hydrate in chunks after first
 # paint (process_pfc_ecn_data.py established the pattern and the sentinel
@@ -290,6 +295,11 @@ class OpticalAnalyzer:
     # A condition of the module itself, not of one lane: in a breakout cage
     # every sub-port reads it from the same module.
     MODULE_SCOPE_METRICS = frozenset({'temperature', 'voltage'})
+    # What tells one module from the next one in the same port.
+    MODULE_IDENTITY_RE = re.compile(
+        r'^[^\S\n]*Vendor[ -](name|PN|SN)[^\S\n]*:[^\S\n]*(\S[^\n]*?)[^\S\n]*$',
+        re.IGNORECASE | re.MULTILINE,
+    )
     BREAKOUT_PORT_RE = re.compile(r'(?P<cage>swp\d+)s(?P<index>\d+)')
 
     def __init__(self, data_dir="monitor-results", load_history=True):
@@ -297,6 +307,7 @@ class OpticalAnalyzer:
         self.optical_history = {}  # port -> historical readings
         self.current_optical_stats = {}  # port -> current optical status
         self.pending_metrics = {}  # port -> fault measurements awaiting confirmation
+        self.pending_evidence = {}  # port -> when and on which module they were last faulty
         self._legacy_history_loaded = False
         self.thresholds = self.DEFAULT_THRESHOLDS.copy()
         self._load_network_thresholds()
@@ -382,6 +393,7 @@ class OpticalAnalyzer:
             self.optical_history = data.get("optical_history", {})
             self.current_optical_stats = data.get("current_optical_stats", {})
             self.pending_metrics = self.pending_from_shard(data, self.current_optical_stats)
+            self.pending_evidence = self.evidence_from_shard(data)
             self._legacy_history_loaded = True
             return
         except (FileNotFoundError, json.JSONDecodeError):
@@ -400,6 +412,7 @@ class OpticalAnalyzer:
             self.optical_history.update(history)
             self.current_optical_stats.update(current)
             self.pending_metrics.update(self.pending_from_shard(shard, current))
+            self.pending_evidence.update(self.evidence_from_shard(shard))
 
     def history_shard_path(self, host: str) -> str:
         return os.path.join(self.data_dir, HISTORY_DIR_NAME, f"{host}.json")
@@ -457,6 +470,19 @@ class OpticalAnalyzer:
                 pending.setdefault(port, []).append(key)
         return pending
 
+    @staticmethod
+    def evidence_from_shard(shard):
+        """When and on which module each pending fault was last measured."""
+        saved = (shard or {}).get("pending_evidence")
+        if not isinstance(saved, dict):
+            return {}
+        return {
+            port: {"at": entry["at"], "module": entry["module"]}
+            for port, entry in saved.items()
+            if isinstance(entry, dict) and isinstance(entry.get("module"), dict)
+            and isinstance(entry.get("at"), (int, float))
+        }
+
     def _host_bucket(self, host: str) -> Dict[str, Dict[str, Any]]:
         """This host's slice of the in-memory history/current state.
 
@@ -470,8 +496,11 @@ class OpticalAnalyzer:
         # Keep it through no-data cycles, and retire it with the port.
         pending = {port: metrics for port, metrics in self.pending_metrics.items()
                    if port.startswith(prefix) and port in self.optical_history}
+        evidence = {port: self.pending_evidence[port] for port in pending
+                    if port in self.pending_evidence}
         return {
             **({"pending_metrics": pending} if pending else {}),
+            **({"pending_evidence": evidence} if evidence else {}),
             "history": {
                 port: entries
                 for port, entries in self.optical_history.items()
@@ -509,7 +538,7 @@ class OpticalAnalyzer:
     def write_history_shard(self, host: str,
                             source_mtime: Optional[float] = None, missing_faults=(),
                             optics_retired=False, pending_conditions=(), optics_retired_at=None,
-                            source_id=None, last_healthy_ports=()
+                            source_id=None, last_healthy_ports=(), pending_seen=None
                             ) -> Optional[str]:
         """Persist one device's shard from the in-memory state.
 
@@ -537,6 +566,8 @@ class OpticalAnalyzer:
             payload["source_id"] = source_id
         if last_healthy_ports:
             payload["last_healthy_ports"] = sorted(last_healthy_ports)
+        if pending_seen:
+            payload["pending_seen"] = pending_seen
         return self._write_history_shard(host, payload)
 
     def save_optical_history(self):
@@ -1560,6 +1591,7 @@ class OpticalAnalyzer:
             # Already interface-scoped or numbered in an unfamiliar way:
             # hiding evidence would be worse than showing a sibling's lane.
             return
+        optical_params['_owned_lanes'] = range(first, last + 1)
         optical_params['bias_flags'] = {
             lane: state for lane, state in flags.items()
             if first <= int(lane) <= last
@@ -1608,6 +1640,7 @@ class OpticalAnalyzer:
             readings = list(zip(lane_ids, values))
             selected = [item for item in readings if item[0] == wanted_lane]
             if selected:
+                optical_params['_owned_lanes'] = (wanted_lane,)
                 self._set_lane_readings(optical_params, metric, selected)
 
     def _driven_lanes(self, optical_params: Dict[str, Any]) -> List[int]:
@@ -1980,6 +2013,39 @@ class OpticalAnalyzer:
                  "bias_current": "bias_current_ma"}.get(metric)
         return bool(field and params.get(field) is None)
 
+    @classmethod
+    def _module_identity(cls, optical_data: str) -> Dict[str, str]:
+        """Vendor name, part and serial number, as far as they are printed."""
+        return {field.lower(): value for field, value
+                in cls.MODULE_IDENTITY_RE.findall(optical_data)}
+
+    @staticmethod
+    def _still_awaited(missing, params, evidence, module, now):
+        """The missing fault readings that this port can still deliver.
+
+        A gap proves nothing while the faulty module is in the port. The wait
+        ends with that module, with a lane the running link does without, and
+        a day after the fault was last measured.
+        """
+        faulty = evidence.get("module") or {}
+        if any(faulty[field] != module[field]
+               for field in faulty.keys() & module.keys()):
+            return []
+        if now - evidence.get("at", now) > PENDING_FAULT_MAX_SECONDS:
+            return []
+        if params.get("_interface_state") != "up":
+            return missing
+        unused = set(params.get("_inactive_lane_ids") or ())
+        owned = params.get("_owned_lanes")
+
+        def lane_left(key):
+            lane = key.partition(":")[2]
+            return lane.isdigit() and (
+                int(lane) in unused
+                or (owned is not None and int(lane) not in owned))
+
+        return [key for key in missing if not lane_left(key)]
+
     def _restate_margin_history(self, port_name: str, reference: float) -> None:
         """Keep a port's margin history on the level the new sample uses.
 
@@ -2064,8 +2130,17 @@ class OpticalAnalyzer:
         # can still raise a fault, but cannot certify this one's recovery.
         previous = self.pending_metrics.get(port_name, ())
         missing = [key for key in previous if self._awaiting_measurement(key, optical_params)]
+        evidence = self.pending_evidence.pop(port_name, {})
+        if pending or missing:
+            now = time.time()
+            module = self._module_identity(optical_data)
+            missing = self._still_awaited(
+                missing, optical_params, evidence, module, now)
+            if pending or not evidence or evidence["at"] > now:
+                evidence = {"at": now, "module": module}
         if pending or missing:
             self.pending_metrics[port_name] = sorted(pending.union(missing))
+            self.pending_evidence[port_name] = evidence
         else:
             self.pending_metrics.pop(port_name, None)
         if missing and health in (OpticalHealth.EXCELLENT, OpticalHealth.GOOD):

@@ -314,6 +314,36 @@ class InstallerCallSiteTests(unittest.TestCase):
         self.assertIn('    own_namespace_pkill "$NFA_INSTALL_DIR/monitor.sh"\n', body)
         self.assertIn('    own_namespace_pkill "/usr/local/bin/nfa-trigger"\n', body)
 
+    def test_a_daemon_that_cron_started_meanwhile_does_not_outlive_the_update(self):
+        # cron starts nfa-trigger every minute. One that came back while the
+        # files were replaced kept the lock and the old program until a reboot.
+        copied = INSTALL.index('    sudo cp "$_bin_file" /usr/local/bin/\n')
+        end = INSTALL.index("if [[ ! -x /usr/local/bin/nfa-config ]]; then", copied)
+        start = INSTALL.index('if [[ "$INSTALL_MODE" == "update" ]]; then', copied)
+        self.assertLess(start, end)
+        for mode, killed in (("update", ["4101"]), ("fresh", [])):
+            with self.subTest(mode=mode):
+                fixture = Fixture(self)
+                fixture.link(4101, HOST_NAMESPACE)
+                fixture.link(4102, CONTAINER_NAMESPACE)
+                result = fixture.run(
+                    f"""
+                    namespace_link "$$" "{HOST_NAMESPACE}"
+                    INSTALL_MODE={mode}
+                    kill() {{ echo "KILLED=$*"; }}
+                    """ + INSTALL[start:end],
+                    trigger="4101 4102", monitor="",
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(values(result, "KILLED"), killed)
+
+    def test_a_rolled_back_update_starts_the_daemon_of_the_release_it_kept(self):
+        start = INSTALL.index("nfa_install_exit_handler() {")
+        body = INSTALL[start:INSTALL.index("\n}\n", start)]
+        stop = body.index('own_namespace_pkill "/usr/local/bin/nfa-trigger"')
+        self.assertLess(body.index("rollback_failed_update"), stop)
+        self.assertLess(stop, body.index("nohup /usr/local/bin/nfa-trigger"))
+
     def test_an_update_leaves_a_containers_processes_alone(self):
         result = self.run_update_stop(trigger="4102", monitor="4202")
         self.assertEqual(result.returncode, 0, result.stderr)

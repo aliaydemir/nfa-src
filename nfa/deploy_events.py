@@ -15,6 +15,7 @@ there.
 
 import json
 import os
+import sys
 import time
 from datetime import datetime, timezone
 
@@ -54,6 +55,7 @@ def _finished(result):
 def collect(root, now=None):
     """The deploy events of the recent runs under root/backups. Never raises."""
     events = []
+    unreadable = []
     try:
         now = time.time() if now is None else now
         backups = os.path.join(str(root), "backups")
@@ -69,12 +71,17 @@ def collect(root, now=None):
             try:
                 names = sorted(name for name in os.listdir(path) if name.endswith("-result.json"))
             except OSError:
+                unreadable.append(run)
                 continue
             for name in names[:MAX_RESULTS_PER_RUN]:
                 try:
                     with open(os.path.join(path, name), "r", encoding="utf-8") as handle:
                         result = json.load(handle)
-                except (OSError, ValueError):
+                except OSError:
+                    if run not in unreadable:
+                        unreadable.append(run)
+                    continue
+                except ValueError:
                     continue
                 if not isinstance(result, dict) or result.get("playbook") != "deploy":
                     continue
@@ -102,6 +109,9 @@ def collect(root, now=None):
                     })
     except Exception:
         return events
+    if unreadable:
+        print("⚠️  Warning: deploy results not readable by this account, missing on the Timeline: "
+              "%s in %s" % (", ".join(unreadable), backups), file=sys.stderr)
     return events
 
 

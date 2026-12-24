@@ -1242,6 +1242,8 @@ The following commands download the script into a private directory and
 compare its checksum before running it. The default container name is
 `nfa`. For another name, append `--container NAME` to the last command.
 Add `--check` for a read-only inspection without downloading an image.
+With or without it, the updater first names the `docker run` options it does
+not carry over, such as `--memory` or `--cap-add`, and stops there.
 For an update, review the plan and confirm when prompted. If the same
 image and release are already running with all 21 volumes, the updater
 exits without a restart.
@@ -1286,9 +1288,9 @@ Only run a script and image from a source you trust.
   `--backup-dir /absolute/private/path` to choose another location.
   Protect the backup as it can contain keys and passwords.
 - The new container keeps the name, network mode, fixed port mappings,
-  environment overrides and restart policy. The updater reuses existing
-  named volumes and copies data from the container into any missing ones.
-  The resulting 21 volumes include the 19 in the third example plus
+  environment overrides, log settings and restart policy. The updater reuses
+  existing named volumes and copies data from the container into any missing
+  ones. The resulting 21 volumes include the 19 in the third example plus
   `/home/nfa/.nfa-state` and `/var/lib/nfa/triggers`. If `nfa` cannot
   write to an existing Setup state volume or its job locks, the updater
   repairs ownership on a new copy and leaves the original volume intact.
@@ -1303,6 +1305,50 @@ Only run a script and image from a source you trust.
   container under its original name. **Rollback restores the container
   only.** A new release may have changed data on shared volumes. Keep the
   backup for recovery and never start both containers on the same volumes.
+- An update that ends before the old container was stopped changes nothing.
+  The updater removes the container, the volumes and the backup files it had
+  created for the attempt.
+
+**Removing what updates leave behind**
+
+Every update keeps the previous container, its image tag and the backup. Do
+not use [Removing NFA completely](#removing-nfa-completely) to clean them up:
+that script also deletes the running container and every volume. After final
+acceptance, look at what is there. Replace `nfa` in the commands below when
+the container has another name:
+
+```bash
+sudo docker ps -a --filter 'name=^/?nfa-pre-update-' \
+  --format '{{.Names}}: {{.Status}}'
+sudo docker image ls nfa
+sudo ls -d /var/backups/nfa-update-*
+```
+
+Remove the previous containers. `docker rm` without `-f` refuses one that was
+started again, and it keeps the named volumes, which the running container
+uses as well:
+
+```bash
+sudo docker ps -a --filter 'name=^/?nfa-pre-update-' --format '{{.Names}}' |
+  while IFS= read -r name; do sudo docker rm "$name"; done
+```
+
+Then remove the image tags of earlier releases with
+`sudo docker image rm nfa:<version>`; Docker refuses one that a container
+still uses. Delete an old backup directory by hand, it contains keys and
+passwords.
+
+An update that failed after the old container was stopped leaves
+`nfa-failed-<id>` or `nfa-candidate-<id>`, with the volumes created for that
+attempt. With the original container running again, remove both:
+
+```bash
+failed=nfa-failed-20260708-120000-1a2b3c4d    # the exact name on this host
+sudo docker rm "$failed" &&
+  sudo docker volume ls -q \
+    --filter "label=io.nfa.host-update.id=${failed#nfa-*-}" |
+  while IFS= read -r volume; do sudo docker volume rm "$volume"; done
+```
 
 ### From inside the container
 
@@ -1327,7 +1373,12 @@ What happens:
 1. The release is checked and its files are laid out beside the running
    ones, by the steps the Dockerfile uses for them. Nothing of the running
    NFA changes yet; a release that is refused leaves no trace.
-2. The container is started again. It comes back by a restart policy of
+2. The container is started again. A running deploy, diff, generate, device
+   provisioning or OS upgrade job is given up to ten minutes to finish first.
+   If it takes longer, the container keeps running and the page says that the
+   release is prepared: run `sudo docker restart nfa` on the host when the
+   job has finished.
+   The container comes back by a restart policy of
    `unless-stopped` (`--restart unless-stopped` in this guide, the Compose
    files) or `always`. With `on-failure` or without a policy it stays down,
    because it ends without an error: start it with `sudo docker start nfa`.
@@ -1371,9 +1422,10 @@ What to know before using it:
   not run on the packages and the base of an older image carries a higher
   `docker/IMAGE_LEVEL`; so is one whose start script begins differently. The
   page then names this section: update on the host.
-- **The container restarts.** Collections, provisioning and OS upgrade jobs
-  that are running are interrupted. Wait for them, as before an update on the
-  host.
+- **The container restarts.** A collection that is running is interrupted;
+  the next one replaces it. The update waits for device jobs only as long as
+  step 2 says, so let provisioning and OS upgrades finish first, as before an
+  update on the host.
 - **Starting a release may change data.** As with a new image, the start
   script of the release may migrate what is on the volumes. Taking the
   release out again does not undo that; for a way back that includes the
@@ -2248,16 +2300,19 @@ containers=()
 if sudo docker container inspect nfa >/dev/null 2>&1; then
   containers+=(nfa)
 fi
-while IFS= read -r name; do
-  [[ $name == nfa-pre-upgrade-* ]] && containers+=("$name")
-done < <(sudo docker ps -a --filter 'name=nfa-pre-upgrade-' --format '{{.Names}}')
-while IFS= read -r name; do
-  [[ $name == nfa-failed-* ]] && containers+=("$name")
-done < <(sudo docker ps -a --filter 'name=nfa-failed-' --format '{{.Names}}')
+# Previous and failed containers kept by the migration and the host updater.
+for kept in pre-upgrade pre-update failed candidate; do
+  while IFS= read -r name; do
+    [[ $name == nfa-$kept-* ]] && containers+=("$name")
+  done < <(sudo docker ps -a --filter "name=nfa-$kept-" --format '{{.Names}}')
+done
 
 volume_list=$(mktemp)
 bind_list=$(mktemp)
 trap 'rm -f "$volume_list" "$bind_list"' EXIT
+# Volumes of an interrupted host update may belong to no container.
+sudo docker volume ls -q \
+  --filter label=io.nfa.host-update.container=nfa >> "$volume_list"
 for name in "${containers[@]}"; do
   sudo docker inspect --format \
     '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name}}{{end}}{{end}}' \
@@ -2277,12 +2332,14 @@ if ((${#containers[@]})); then
   sudo docker rm -f "${containers[@]}"
 fi
 while IFS= read -r volume; do
-  [[ -n $volume ]] && sudo docker volume rm "$volume"
-done < "$volume_list"
+  sudo docker volume rm "$volume" ||
+    echo "Not removed, a container outside this list uses it: $volume" >&2
+done < <(sed '/^$/d' "$volume_list")
 ```
 
 The direct-run script discovers the actual named volumes rather than assuming
-stock names, including volumes created by a migration. It only reports bind
+stock names, including volumes created by a migration or by the
+[Docker host updater](#docker-host-updater). It only reports bind
 mounts; back up and remove those host paths manually if they are dedicated to
 NFA.
 
@@ -2290,15 +2347,16 @@ After either Compose or direct-run removal, inspect and remove the exact NFA
 image tags that are no longer needed:
 
 ```bash
-sudo docker image ls --format '{{.Repository}}:{{.Tag}}' \
-  | grep -E '^nfa:(latest|pre-(upgrade|migration)-)'
+sudo docker image ls --format '{{.Repository}}:{{.Tag}}' nfa
 sudo docker image rm nfa:latest
 # Also remove each exact retained tag printed above, for example:
 # sudo docker image rm nfa:pre-upgrade-20260708-120000
 ```
 
-Downloaded archives, source/telemetry directories, and backup bundles are not
-deleted automatically. Review them individually.
+Downloaded archives, source/telemetry directories, and backup bundles
+(`/var/backups/nfa-update-*` of the host updater, `~/nfa-container-backup-*`
+of a migration) are not deleted automatically. They contain keys and
+passwords. Review them individually.
 
 ## File transfer and shell access
 

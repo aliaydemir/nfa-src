@@ -364,3 +364,123 @@ test('Configs page reports a refused or failed /configs/ request instead of an e
         assert.deepEqual(page.files, ['leaf-1.txt', 'leaf-1.yaml']);
     }
 });
+
+// Configs page: Collect Configs with the given answers of /trigger-configs
+function collectPage(answers) {
+    const elements = {};
+    const element = id => elements[id] ??= { style: {}, textContent: '', className: '', hidden: true, disabled: false };
+    const state = { asked: [], lists: 0, screens: [] };
+    let clock = 0;
+    const context = vm.createContext({
+        document: { getElementById: element },
+        Date: class extends Date { static now() { return clock; } },
+        listFiles: () => { state.lists++; },
+        // A pause between two questions: what the page shows meanwhile
+        setTimeout: (resolve, delay) => {
+            state.screens.push([element('collectResult').textContent, element('btn-collect').disabled]);
+            clock += delay;
+            setImmediate(resolve);
+        },
+        fetch: async (url, options = {}) => {
+            state.asked.push([options.method || 'GET', url]);
+            const answer = answers.length > 1 ? answers.shift() : answers[0];
+            if (answer instanceof Error) throw answer;
+            const { http = 200, ...body } = answer;
+            return { ok: http === 200, status: http, json: async () => body };
+        },
+    });
+    vm.runInContext(fragment(read('html/dev-conf.html'), "        let collectRequest = '';",
+        '        async function applyRoleAwareControls() {'), context);
+    const finished = async () => {
+        for (let turn = 0; turn < 3; turn++) await settle();
+        for (let turn = 0; turn < 2000 && element('btn-collect').disabled; turn++) await settle();
+        const line = element('collectResult');
+        return { text: line.textContent, kind: line.className, shown: !line.hidden,
+            button: element('collect-text').textContent, disabled: element('btn-collect').disabled };
+    };
+    return { context, state, finished };
+}
+
+test('Configs page says that the collection it asked for worked', async () => {
+    const { context, state, finished } = collectPage([
+        { status: 'started', request: '1796540000.5.7' },
+        { status: 'queued' },
+        { status: 'running', attempt: 1, attempts: 3 },
+        new Error('connection lost'),
+        { status: 'success', attempt: 1, attempts: 3, updated_at: 1796540100 },
+    ]);
+    await context.collectConfigs();
+    const end = await finished();
+    assert.match(end.text, /^Collected from every device at .+\.$/);
+    assert.deepEqual([end.kind, end.shown, end.button, end.disabled],
+        ['collect-result success', true, 'Collect Configs', false]);
+    assert.deepEqual(state.asked[0], ['POST', '/trigger-configs']);
+    assert.deepEqual(new Set(state.asked.slice(1).map(String)), new Set(['GET,/trigger-configs?request=1796540000.5.7']));
+    assert.deepEqual(state.screens, [
+        ['Waiting for the nfa-trigger service to start the collection...', true],
+        ['Collecting the configurations of all devices, attempt 1 of 3...', true],
+        ['Collecting the configurations of all devices, attempt 1 of 3...', true],
+    ]);
+    assert.equal(state.lists, 1);
+});
+
+test('Configs page names what was not collected', async () => {
+    const cause = 'Not collected from 1 of 55 device(s): leaf-07. Their last good files were kept.';
+    const { context, state, finished } = collectPage([
+        { status: 'started', request: '1796540000.5.7' },
+        { status: 'waiting', attempt: 0, attempts: 3, retry_in: 12 },
+        { status: 'running', attempt: 3, attempts: 3 },
+        { status: 'failure', attempt: 3, attempts: 3, detail: cause },
+    ]);
+    await context.collectConfigs();
+    const end = await finished();
+    assert.deepEqual([end.text, end.kind, end.disabled],
+        [`Given up after 3 attempts: ${cause}`, 'collect-result error', false]);
+    assert.equal(state.screens[0][0], 'Another collection is running. This one follows in 12 seconds.');
+
+    // Between two attempts the button is free: a new click starts at once
+    const paused = collectPage([
+        { status: 'started', request: '1796540000.5.7' },
+        { status: 'retrying', attempt: 1, attempts: 3, retry_in: 28, detail: 'No switch configurations were collected' },
+    ]);
+    await paused.context.collectConfigs();
+    const between = await paused.finished();
+    vm.runInContext("collectRequest = ''", paused.context);
+    assert.deepEqual([between.text, between.kind, between.disabled], [
+        'Attempt 1 of 3: No switch configurations were collected. Next attempt in 28 seconds.',
+        'collect-result warning', false]);
+    // What the attempt could collect is listed, once
+    assert.equal(paused.state.lists, 1);
+});
+
+test('Configs page does not wait for ever, and shows a refusal beside the button', async () => {
+    const silent = collectPage([{ status: 'started', request: '1796540000.5.7' }, { status: 'queued' }]);
+    await silent.context.collectConfigs();
+    const end = await silent.finished();
+    assert.match(end.text, /^No answer from the nfa-trigger service for 15 minutes\./);
+    assert.deepEqual([end.kind, end.disabled], ['collect-result error', false]);
+    assert.ok(silent.state.asked.length > 170 && silent.state.asked.length < 190, String(silent.state.asked.length));
+
+    const refused = collectPage([{ http: 403, success: false, error: 'Admin role required' }]);
+    await refused.context.collectConfigs();
+    const answer = await refused.finished();
+    assert.deepEqual([answer.text, answer.disabled, refused.state.asked.length], ['Admin role required', false, 1]);
+});
+
+test('Configs page follows a collection that still runs when it is opened', async () => {
+    const running = collectPage([
+        { status: 'running', request: '1796540000.5.7', attempt: 1, attempts: 3, age: 40 },
+        { status: 'running', attempt: 1, attempts: 3 },
+        { status: 'success', attempt: 1, attempts: 3, updated_at: 1796540100 },
+    ]);
+    await running.context.resumeCollection();
+    assert.match((await running.finished()).text, /^Collected from every device/);
+    assert.deepEqual(running.state.asked[0], ['GET', '/trigger-configs']);
+
+    for (const old of [{ status: 'none' }, { status: 'success', request: '1.2', age: 5 },
+        { status: 'running', request: '1.2', attempt: 1, attempts: 3, age: 4000 }]) {
+        const page = collectPage([old]);
+        await page.context.resumeCollection();
+        assert.deepEqual([(await page.finished()).shown, page.state.asked.length], [false, 1]);
+    }
+});

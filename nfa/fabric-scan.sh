@@ -954,7 +954,8 @@ for ip in "${!devices[@]}"; do
     fi
 done
 
-if ! python3 "$SCRIPT_DIR/bmc_collection.py" "$STAGING_DIR/inventory.tsv" \
+if ! MONITOR_DATA_MAX_AGE_MINUTES="${MONITOR_DATA_MAX_AGE_MINUTES:-30}" \
+    python3 "$SCRIPT_DIR/bmc_collection.py" "$STAGING_DIR/inventory.tsv" \
     "$STAGING_DIR/raw" "$STAGING_DIR/data" "$OUTPUT_DIR" \
     "$NFA_DIR/bmc.yaml" "$NFA_DIR/lldp-results/lldp_neighbors.json"; then
     echo "Could not merge BMC observations; existing fabric cache was preserved." >&2

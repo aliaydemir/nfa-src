@@ -2269,7 +2269,14 @@ try:
         from nfa.migration_bounce import fabric_ports, load_bgp_profiles, inventory_info, with_group_vrfs
     groups, address = inventory_info(ansible_dir, hostname)
     device_info = {'hostname': hostname, 'group': groups[0] if groups else None, 'ip': address}
-    config = with_group_vrfs(ansible_dir, hostname, config, groups)
+    # Groups that disagree must not keep the device from opening; only the
+    # migration writer and the port bounce refuse it.
+    inherited_conflicts = []
+    config = with_group_vrfs(ansible_dir, hostname, config, groups, inherited_conflicts)
+    inherited_warning = {'inherited_warning': (
+        f"{'; '.join(inherited_conflicts)}. This page shows one of the definitions, and Ansible may use "
+        "another. Fabric Migration refuses the device until they agree or its own host_vars file sets them."
+    )} if inherited_conflicts else {}
 
     # Load port profiles for VLAN resolution
     port_profiles = {}
@@ -2396,6 +2403,7 @@ try:
     print(json.dumps({
         'success': True,
         'host_vars_warning': host_vars_warning,
+        **inherited_warning,
         # Name of the file read above (None: the host has no host_vars file);
         # Git Reset of the page resets this file
         'host_vars_file': os.path.basename(host_vars_file) if os.path.exists(host_vars_file) else None,

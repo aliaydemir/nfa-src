@@ -2103,42 +2103,44 @@ def generate_hardware_html(collection_unavailable=False):
         }
         
         function populateDeviceList() {
-            const deviceSet = new Set();
+            const devices = new Map();  // data-device-key -> name in the first column
             allRows.forEach(row => {
                 const deviceName = row.cells[0]?.textContent?.trim();
-                if (deviceName) deviceSet.add(deviceName);
+                if (deviceName) devices.set(row.dataset.deviceKey, deviceName);
             });
             
-            const sortedDevices = Array.from(deviceSet).sort((a, b) => 
-                a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+            const sortedDevices = Array.from(devices).sort((a, b) =>
+                a[1].localeCompare(b[1], undefined, { numeric: true, sensitivity: 'base' })
             );
             
             const select = document.getElementById('deviceSearch');
             select.innerHTML = '<option value="">Search Device...</option>';
-            sortedDevices.forEach(device => {
+            sortedDevices.forEach(([key, name]) => {
                 const option = document.createElement('option');
-                option.value = device;
-                option.textContent = device;
+                option.value = key;
+                option.textContent = name;
                 select.appendChild(option);
             });
         }
         
-        function filterByDevice(deviceName) {
-            if (!deviceName) return;
+        function filterByDevice(deviceKey) {
+            if (!deviceKey) return;
             removeDetailRows();
 
-            selectedDevice = deviceName;
+            selectedDevice = deviceKey;
             deviceSearchActive = true;
             
             // Clear card-based filter
             currentFilter = 'ALL';
             document.querySelectorAll('.summary-card').forEach(card => card.classList.remove('active'));
             
-            // Filter table rows
+            // Match on data-device-key so this keeps working when p2p-alias
+            // rewrites the displayed device names.
             let matchCount = 0;
+            let displayName = deviceKey;
             allRows.forEach(row => {
-                const rowDeviceName = row.cells[0]?.textContent?.trim();
-                if (rowDeviceName === deviceName) {
+                if (row.dataset.deviceKey === deviceKey) {
+                    if (matchCount === 0) displayName = row.cells[0]?.textContent?.trim() || deviceKey;
                     row.style.display = '';
                     if (!row.classList.contains('nfa-lifecycle-hidden') && !row.classList.contains('tf-hidden')) matchCount++;
                 } else {
@@ -2148,7 +2150,7 @@ def generate_hardware_html(collection_unavailable=False):
             
             // Show filter info
             document.getElementById('filter-info').style.display = 'block';
-            document.getElementById('filter-text').textContent = 'Showing device: ' + deviceName;
+            document.getElementById('filter-text').textContent = 'Showing device: ' + displayName;
             document.getElementById('clearSearchBtn').style.display = 'inline-block';
         }
         

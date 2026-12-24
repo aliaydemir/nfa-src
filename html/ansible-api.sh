@@ -663,6 +663,12 @@ start_ansible_job() {
             python3 "$8/migration_bounce.py" --not-bounced "$7" "$1" "$deploy_started" >> "$2" 2>&1
             echo "Run Deploy again with the port bounce once the failure is fixed." >> "$2"
         fi
+        # The playbook keeps a run directory private to the account it ran as,
+        # here the web server. The collector is another account of its group: it
+        # reads the results for the Timeline and for the pending devices. The
+        # saved configurations beside them stay private.
+        find backups -mindepth 1 -maxdepth 1 -type d -user "$(id -u)" -mtime -3 -exec chmod g+rx {} + 2>/dev/null
+        find backups -mindepth 2 -maxdepth 2 -type f -name "*-result.json" -user "$(id -u)" -mtime -3 -exec chmod g+r {} + 2>/dev/null
         echo "$rc" > "$3.tmp"
         mv -f "$3.tmp" "$3"
         exit "$rc"

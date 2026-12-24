@@ -1408,6 +1408,7 @@
         <span id="upgradeStatusText" style="font-size:12px;color:#888;margin-left:auto;"></span>
     </div>
 
+    <div id="reservedUpgradeTargets" hidden style="margin-bottom:12px;"></div>
     <div id="unmatchedUpgradeTargets" hidden style="margin-bottom:12px;"></div>
     <div class="table-wrapper" style="max-height: calc(100vh - 330px);">
         <table class="data-table" id="upgradeTable">
@@ -3884,6 +3885,21 @@ function deleteBinding(hostname) {
         });
 }
 
+// The list stays open: a toast is gone before several devices can be read.
+function showInventorySaveError(data) {
+    const differences = Array.isArray(data.differences) ? data.differences : [];
+    if (!differences.length) {
+        showToast('Save failed: ' + (data.error || 'Unknown error'), 'error');
+        return;
+    }
+    showConfirmModal('Inventory was not saved',
+        `<strong>${differences.length}</strong> device${differences.length === 1 ? ' differs' : 's differ'} (Inventory → devices.yaml):` +
+        '<div style="max-height:240px;overflow:auto;margin:8px 0;text-align:left;font-size:13px;">' + differences.map(row =>
+            escHtml(`${row.hostname}: ${row.inventory} → ${row.devices_yaml || 'missing'}`)).join('<br>') + '</div>' +
+        'Give these rows the values of devices.yaml, or delete a row that is not there, and save again. ' +
+        'To keep the Inventory values, cancel your edits and use Rebuild devices.yaml.', null, '', 'Close');
+}
+
 async function saveBindings() {
     if (!inventoryLoaded) {
         showToast('Inventory has not loaded yet; reload before saving.', 'error');
@@ -3935,7 +3951,7 @@ async function saveBindings() {
         loadKnownRoles();
         if (data.dhcp_changed !== false) offerDhcpRestart();
     } else {
-        showToast('Save failed: ' + (data.error || 'Unknown error'), 'error');
+        showInventorySaveError(data);
     }
     btn.disabled = false;
     btn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M17 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm3-10H5V5h10v4z"/></svg> Save';
@@ -4202,7 +4218,7 @@ async function exportDiscoveredToDevicesYaml() {
             revision: inventoryRevision
         });
         if (!saveData.success) {
-            showToast('Save failed: ' + (saveData.error || ''), 'error');
+            showInventorySaveError(saveData);
             return;
         }
         // The server has already committed the reservation change, even if
@@ -4844,13 +4860,21 @@ function beginSerialLoad() {
 function applySerialLoad(request, data) {
     if (request !== serialRequest) return;
     if (!data?.success || !Array.isArray(data.mappings) || !data.revision) {
-        setSerialControls(false, 'Unable to load mappings. Click Reload to retry.');
+        setSerialControls(false, `Unable to load mappings. ${data?.error ? data.error + '. ' : ''}Click Reload to retry.`);
         return;
     }
     serialRevision = data.revision;
     serialInventoryRevision = '';
     serialMappings = data.mappings;
     setSerialControls(true);
+    const commented = data.commented_lines || [];
+    if (commented.length) {
+        const status = document.getElementById('serialMappingStatus');
+        status.textContent = `Comment after the hostname on line${commented.length === 1 ? '' : 's'} ${commented.slice(0, 5).join(', ')}` +
+            `${commented.length > 5 ? ` and ${commented.length - 5} more` : ''}. ` +
+            'ZTP refuses the whole file. Click Save to remove it.';
+        status.style.color = '#ff9800';
+    }
     renderSerialMapping();
 }
 
@@ -6392,6 +6416,7 @@ async function recoverActiveUpgradeJob(scan = upgradeScanGeneration) {
     const generation = upgradePollGeneration;
     const data = await apiCall('upgrade-active');
     if (!data.success || generation !== upgradePollGeneration || scan !== upgradeScanGeneration) return;
+    renderReservedUpgradeTargets(data.reserved);
     if (data.job) {
         attachUpgradeJob(data.job);
     } else if (data.job === null && _lastUpgradeJob &&
@@ -6524,6 +6549,48 @@ function sortUpgrade(col) {
 }
 
 let _lastUpgradeJob = null;
+let upgradeReserved = [];
+
+// Switches whose last upgrade ended without a confirmed result. The server
+// keeps only these apart, until they are released here or a day has passed.
+function renderReservedUpgradeTargets(reserved) {
+    if (!Array.isArray(reserved)) return;
+    upgradeReserved = reserved;
+    const panel = document.getElementById('reservedUpgradeTargets');
+    panel.hidden = !reserved.length;
+    panel.innerHTML = !reserved.length ? '' : `<div class="section-desc">${reserved.length} switch(es) reserved. The last upgrade ended without a confirmed result, so an installation may still be running. Until you release a switch, NFA refuses a new upgrade, a deployment and a ZTP mapping or config change for it. Other switches are not affected.</div>
+        <div class="table-wrapper" style="min-height:0;max-height:180px;"><table class="data-table">
+            <thead><tr><th>Hostname</th><th>IP</th><th>Target</th><th>Last result</th><th>Reserved until</th><th></th></tr></thead>
+            <tbody>${reserved.map((device, i) => `<tr>
+                <td>${escHtml(device.hostname || '-')}</td>
+                <td>${escHtml(device.ip || '-')}</td>
+                <td>${escHtml(device.target_version || '-')}</td>
+                <td>${escHtml(device.error || '-')}</td>
+                <td>${device.until ? escHtml(new Date(device.until * 1000).toLocaleString()) : '-'}</td>
+                <td><button class="btn btn-secondary btn-sm" onclick="releaseUpgradeTarget(${i})">Checked, release</button></td>
+            </tr>`).join('')}</tbody>
+        </table></div>`;
+}
+
+function releaseUpgradeTarget(index) {
+    const device = upgradeReserved[index];
+    if (!device) return;
+    showConfirmModal('Release switch',
+        `Release <strong>${escHtml(device.hostname)}</strong> (${escHtml(device.ip)})?<br>` +
+        `NFA could not confirm how its upgrade to <code>${escHtml(device.target_version)}</code> ended. ` +
+        'Check on the switch or its console that no installation is running.',
+        async () => {
+            const data = await apiCall('upgrade-release', { job_id: device.job_id, ip: device.ip });
+            if (!data.success) {
+                showToast('Release failed: ' + (data.error || ''), 'error');
+                return;
+            }
+            renderReservedUpgradeTargets(data.reserved);
+            showToast(`${device.hostname} released`, 'success');
+        },
+        'Release'
+    );
+}
 
 function renderUnmatchedUpgradeTargets(job) {
     const panel = document.getElementById('unmatchedUpgradeTargets');
@@ -6682,6 +6749,7 @@ function startUpgradeJob() {
                     attachUpgradeJob(data.job, true);
                     return;
                 }
+                renderReservedUpgradeTargets(data.reserved);
                 showToast('Upgrade start failed: ' + (data.error || ''), 'error');
                 document.getElementById('btnStartUpgrade').disabled = false;
                 return;
@@ -6754,6 +6822,7 @@ async function pollUpgradeStatus() {
         if (data && data.success) {
             upgradePollErrors = 0;
             renderUpgradeJob(data.job);
+            renderReservedUpgradeTargets(data.reserved);
             if (data.job && data.job.complete) return;
         } else {
             // Don't poll a broken/expired job forever: surface the error, stop
@@ -7010,6 +7079,8 @@ function showConfirmModal(title, message, callback, btnText, cancelText) {
     else if (title.toLowerCase().includes('stop')) btn.textContent = 'Stop';
     else if (title.toLowerCase().includes('generate')) btn.textContent = 'Generate';
     else btn.textContent = 'Confirm';
+    // A message without an action has nothing to confirm.
+    btn.style.display = callback ? '' : 'none';
     // Set cancel button text (default: Cancel)
     document.querySelector('.confirm-modal-footer .btn-cancel').textContent = cancelText || 'Cancel';
     _confirmCallback = callback;

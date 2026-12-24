@@ -3,6 +3,7 @@ import ast
 import base64
 import builtins
 from contextlib import ExitStack, redirect_stdout
+from datetime import datetime, timedelta, timezone
 import grp
 import fcntl
 import io
@@ -71,6 +72,21 @@ class BMCAPITest(unittest.TestCase):
         self.assertEqual(status, 409)
         self.assertTrue(conflict["conflict"])
         self.assertEqual(self.call()[1]["mappings"], saved["mappings"])
+
+    def test_an_observation_is_stale_after_two_missed_scans(self):
+        revision = self.call()[1]["revision"]
+        self.assertEqual(self.call("save", {"revision": revision, "mappings": [ROW]})[0], 200)
+        tables = self.root / "monitor-results/fabric-tables"
+        tables.mkdir(parents=True)
+        for minutes, interval, stale in ((14, "300", False), (16, "300", True), (16, "0", True),
+                                         (40, "1800", False), (61, "1800", True)):
+            with self.subTest(minutes=minutes, interval=interval):
+                checked = datetime.now(timezone.utc) - timedelta(minutes=minutes)
+                (tables / "oob-01.json").write_text(json.dumps({"hostname": "oob-01", "bmc": {
+                    "schema_version": 1, "checked_at": checked.isoformat(), "fdb_status": "ok", "link_status": "ok",
+                    "ports": {}, "macs": [], "last_seen": {}}}))
+                row = self.call("results", FABRIC_SCAN_MIN_INTERVAL_SECONDS=interval)[1]["rows"][0]
+                self.assertEqual(row["status"] == "STALE", stale, row)
 
     def test_roles(self):
         self.assertEqual(self.call(NFA_AUTH_ROLE="")[0], 401)

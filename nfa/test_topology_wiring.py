@@ -48,6 +48,16 @@ class WiringTests(unittest.TestCase):
                     self.assertEqual([l["is_missing"] for l in planned],
                                      ["no" if first == second else "yes"])
 
+    def test_a_second_agent_of_a_server_does_not_split_its_node(self):
+        firmware = "Interface: swp1, via: LLDP\n  PortID: mac 02:00:00:00:00:01\n"
+        bmc = "Interface: swp1, via: LLDP\n  SysName: gpu-01.mgmt.example\n  PortID: mac 02:00:00:00:00:02\n"
+        data = {"leaf": capture("UP", neighbor("gpu-01.prod.example", "eth1") + "-" * 45 + "\n" + firmware),
+                "oob": capture("UP", bmc)}
+        for generator, nodes, links in self.graphs(data, [("leaf", "gpu-01", "eth1")], ["gpu-01"]):
+            with self.subTest(generator=generator):
+                self.assertEqual([n for n in nodes if n.startswith("gpu")], ["gpu-01"])
+                self.assertEqual([(l["is_missing"], l.get("conflict")) for l in links], [("no", None)])
+
     def test_endpoint_site_pins_short_plan_name(self):
         east, west = "gpu-01.east.example", "gpu-01.west.example"
         data = {"a": capture("UP", neighbor(west, "eth1"))}

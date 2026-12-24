@@ -146,9 +146,21 @@ if [ "$ACTION" = "validate" ]; then
     VALIDATE_SCRIPT="$NFA_DIR/nv-validate.py"
     CONFIG_DIR="$ANSIBLE_DIR/files/generated_config_folder"
     
-    # Parse devices parameter (comma-separated list)
+    # Parse devices parameter (comma-separated list). The list of a whole
+    # fabric does not fit in a URL, so the page sends it as a POST body.
     DEVICES=""
-    if [[ "$QUERY" =~ devices=([^&]+) ]]; then
+    PARAMS="$QUERY"
+    if [ "$METHOD" = "POST" ]; then
+        PARAMS=""
+        if [ "${CONTENT_LENGTH:-0}" -gt 0 ] 2>/dev/null; then
+            PARAMS=$(head -c "$CONTENT_LENGTH")
+        fi
+        if [[ ! "$PARAMS" =~ devices=[^\&] ]]; then
+            echo '{"success": false, "error": "No devices in the request"}'
+            exit 0
+        fi
+    fi
+    if [[ "$PARAMS" =~ devices=([^&]+) ]]; then
         DEVICES="${BASH_REMATCH[1]}"
         # URL decode
         DEVICES=$(echo "$DEVICES" | python3 -c 'import sys,urllib.parse; print(urllib.parse.unquote(sys.stdin.read().strip()))')

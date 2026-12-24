@@ -183,7 +183,9 @@ cd nfa-src
   journal is not counted among them. The two lines its SDK writes each time
   two readers ask for the port counters at once (`sx_sdk ... BULK_COUNTER`)
   are counted and left out of it, so that they cannot fill it; the report
-  says how many there were. Of the lines that differ only in their numbers
+  says how many there were. On a virtual switch the `Failed to read VPD data`
+  lines are left out as well: it has no VPD to read. Of the lines that differ
+  only in their numbers
   (an interface name and an address are no numbers) a section holds the
   newest three, and the newest of them says how many more like it the switch
   wrote: `+7,197 more like this` in the report, `repeats` in the export.
@@ -208,7 +210,8 @@ cd nfa-src
   result that changed a switch becomes "Config deployed" (one that did not
   end as applied "Config deploy failed"), whether the run was started from
   the Fabric Deploy page or from a shell. What a switch reports in the 20
-  minutes after its deploy carries an **after deploy** mark.
+  minutes after its deploy carries an **after deploy** mark. A run whose files
+  the collection account may not read is named in the collection log.
 - **config drift**: change tracking over the collected `nv config show -o
   commands` exports. get-conf keeps only the current file per device, so the
   analyzer maintains its own per-device baseline copy, diffs every new
@@ -425,9 +428,12 @@ trace the network path between any two IPs across the fabric. uses cached fabric
 - **swap button** to reverse source ↔ destination
 - **3 scenarios**: intra-VRF, inter-VRF (border leaf + external gateway), external destination
 - **same-device detection**: local switching when source and dest are on the same leaf
+- **dual-attached hosts**: a host on two switches (EVPN multihoming or MLAG, the same MAC address on both) is one hop that lists both switches
 - **ECMP link health**: shows up/down link counts on spine/core layers from LLDP data
 - **VRF auto-correct**: if user selects wrong dest VRF, auto-corrects from ARP data
 - **summary header**: source/dest IP, device, VRF, VRF path, hop count
+- **incomplete data**: an external destination can still be traced while a switch has no current data; the result carries a warning. An address that only the default route covers is refused when it is private and a switch was not read at all: it can be a silent host of that switch
+- **data age**: a warning appears when the last fabric scan is older than two scan intervals, or the LLDP data is older than two collection periods (at least 30 minutes for both)
 
 ### path visualization
 
@@ -447,7 +453,7 @@ all path discovery is based on graph analysis — no hardcoded hostnames, IPs, o
 |-----------|--------|
 | **tier detection** | LLDP neighbor degree analysis + BFS from leaves |
 | **pod detection** | shared spine set intersection |
-| **border leaf detection** | default route nexthop signature majority analysis |
+| **border leaf detection** | default route nexthop signature majority analysis; in a VRF on few switches, the routes are followed to the switch whose next hop is outside the fabric |
 | **core detection** | cross-pod spine tier-2 neighbor bridging |
 | **link health** | LLDP bidirectional link status counting |
 
@@ -601,7 +607,9 @@ correlations, and the checks performed by the agent.
 
 The autonomous analyzer is triggered after a successful full collection and
 throttled to at most once per hour; it runs only when an AI provider and model
-are configured. It is tiered: a cheap findings-only scan gates the full
+are configured. A hosted provider (OpenAI, Claude, Gemini, NVIDIA) also needs a
+saved API key: without one no request is sent, and the Ask-AI page names the
+reason. The analysis is tiered: a cheap findings-only scan gates the full
 synthesis call (skipped entirely when complete coverage is clean), and critical
 findings trigger a targeted per-device drill-down. The scan stage uses
 `AI_FALLBACK_MODEL` automatically when configured; single-model setups use
@@ -1297,7 +1305,7 @@ This release does not probe BMCs or generate BMC alerts.
 | WRONG PORT | Expected MAC observed on another configured BMC port with current link/FDB data. |
 | NOT SEEN | Port is up, but the expected MAC is absent. A silent BMC's MAC may have aged out; this does not establish that it is offline. |
 | PORT DOWN | Current link data reports the expected port down. |
-| UNKNOWN / STALE | Required observations are unavailable, failed or older than 15 minutes. |
+| UNKNOWN / STALE | Required observations are unavailable, failed or too old: 15 minutes, or two Fabric Scan intervals when Setup makes the interval longer. |
 | DISABLED | Mapping is retained but excluded from comparison. |
 
 FDB entries on virtual interfaces, bonds and known uplinks are not treated as
@@ -1402,7 +1410,9 @@ sudo there (see [SSH setup](#08-ssh-setup)). The page follows the selected
 configuration (`nv config show -o commands`), **YAML** the startup
 configuration (`/etc/nvue.d/startup.yaml`); the two differ while an applied
 change is not saved. **Download All NV-SET** and **Download All YAML** take
-the configurations of the whole fabric. **Drift History** opens
+the configurations of the whole fabric. An admin also has **Collect Configs**,
+which collects at once; the page then says whether every switch was read, and
+names the ones that were not. **Drift History** opens
 **Config-Drift**, the change history of the collected configurations (see
 **config drift** under [analysis coverage](#02-analysis-coverage)).
 
@@ -1437,6 +1447,14 @@ The **Wiring** pages compare the cabling LLDP reports with `topology.dot`:
 - **Fabric-Check** and **BMC** are described under **fabric check** in
   [analysis coverage](#02-analysis-coverage) and under
   [BMC connections](#02k-bmc-connections).
+
+A port can hear more than one LLDP neighbor. The LLDP agent in a NIC's
+firmware sends no system name and no interface name; next to the host's own
+complete record on the same port it is ignored. A BMC that uses its server's
+short name under another DNS domain is not taken for a second site: the cables
+planned for that name show which domain is the server's. When two servers use
+one hostname, the row lists the switch ports that hear it
+(`remote=leaf-a:swp1,leaf-b:swp1`).
 
 ### Cabling Matrix
 
@@ -1782,7 +1800,10 @@ bootstrap workspace; it is different from the operational device table under
   twice, also mirrored and with the numbers a spreadsheet table gives repeated
   names (`Port2`, `Name3`). A master or summary sheet whose cables are all on
   other sheets is not counted twice, and a workbook or sheet that is not
-  recognised is named in the upload's warnings
+  recognised is named in the upload's warnings. When two tabs with the same
+  cable suggest different networks, a tab named after an InfiniBand or compute
+  network (IB, NDR, XDR, DGX, Rail ...) decides; Leaf, Spine or SU alone fits
+  any network and does not
 - upload a simple Rack / Unit Mapping (`.csv` / `.xlsx` / `.xlsm`) when a
   complete P2P cabling workbook is unavailable
 - retain recoverable versions and explicitly choose which version is the
@@ -1805,7 +1826,9 @@ bootstrap workspace; it is different from the operational device table under
   of a device is its group in the Ansible inventory (`inventory/inventory.ini`,
   else `inventory/hosts`, of the Ansible directory NFA is set up with); a
   device no group lists has the Role of the IPAM design, and without one the
-  role its name tells. A short name stands for a full one (`leaf-01` for
+  role its name tells. A sheet without a Role column does not contradict one
+  that has it, and `TAN Leaf` is the same role as `tan_leaf`. A short name
+  stands for a full one (`leaf-01` for
   `leaf-01.example.com`) only where one switch of the design has it. The
   inventory is read as INI: a file without a `[group]` gives no role, and
   the preview says so. **Roles: IPAM design** leaves the inventory out
@@ -1981,8 +2004,8 @@ A third select sets how often the fabric scan runs between collections: every
 5, 10, 15, 30 or 60 minutes (`FABRIC_SCAN_MIN_INTERVAL_SECONDS`). The scan
 connects to every switch, so a longer interval halves or quarters the SSH
 sessions NFA opens on a large fabric; Search then works on tables that old.
-The Routes report reads the same tables and calls them stale once two
-intervals have passed without a scan, never sooner than 30 minutes. A
+The Routes report and Tracepath read the same tables and call them stale once
+two intervals have passed without a scan, never sooner than 30 minutes. A
 collection whose scan ran builds the Routes report again from the new tables.
 
 Managed editors use revision-checked writes: loading establishes the expected
@@ -2194,7 +2217,8 @@ started is therefore expected.
 The web flow is available only for a native Linux installation. A Docker
 container cannot remove its own host container, image or volumes, so Docker
 deployments show host-side `docker compose down` / `docker rm` guidance instead
-of running the native uninstaller.
+of running the native uninstaller. The native uninstaller stops only the
+processes of its own host: an NFA container on the same host keeps running.
 
 Before the destructive action, Setup shows a side-effect-free dry-run. To
 start the real operation, an admin must type `UNINSTALL` exactly and confirm a
@@ -2447,6 +2471,16 @@ configuration for `onie-install`, then tracks reboot, installed version and
 optional Base Config deployment. Job state survives NFA service/container
 restarts.
 
+An upgrade that ends without a confirmed result, such as a switch that never
+came back before the 60-minute timeout, reserves only that switch. The
+**Upgrade** tab lists it with the reason. A new upgrade, a deployment, a ZTP
+serial mapping or generated config change of this switch, and deleting the
+image it was given are refused for 24 hours, because its installation may still
+be running. Check the switch or its console, then select **Checked, release**
+to lift the reservation at once, for example to replace the hardware. The
+other switches can be upgraded and deployed as usual; note that ONIE fallback
+discovery on the reserved switch finds the image of the newest upgrade.
+
 For this upgrade path, the management IPv6 address must be **static and saved
 in NVUE**, together with its prefix, interface/VRF and required return route.
 NFA passes the saved configuration to `onie-install -t` so the new OS can
@@ -2520,8 +2554,10 @@ The `nfa-trigger` daemon processes token-specific LLDP validation and Assets
 refresh jobs, full or page-scoped monitoring analysis, configuration
 collection requests, and the separate on-demand transceiver firmware scan.
 Failed LLDP, Assets, monitor, and configuration requests remain pending and
-use bounded exponential retry. Transceiver scans use their own lock and
-minimum interval.
+use bounded exponential retry. The request of each analysis page waits on its
+own, so a click on one page does not replace the request of another. While
+another collection holds the pipeline lock, the daemon asks again every three
+seconds. Transceiver scans use their own lock and minimum interval.
 
 ## [05] update
 
@@ -2573,6 +2609,12 @@ continue to use that account, and future web updates keep their registered
 source checkout. The optional `--backup` saves the service account's SSH keys
 and the scoped snapshot described below in a private directory under
 `/var/backups/`. The installer prints its exact path. Use `-y` to skip prompts.
+
+An update does not interrupt a job that is changing switches. While a deploy,
+diff, generate or device upgrade is running, the installer waits up to ten
+minutes with the web UI still up. If the job takes longer, it stops without
+changing the installation; run it again when the job has finished.
+`NFA_UPDATE_LOCK_TIMEOUT` sets another limit in seconds.
 
 Runtime monitoring data and user configuration are preserved automatically.
 Every update also creates a temporary same-filesystem rollback snapshot of the
@@ -2911,7 +2953,9 @@ to collect `l1-show all -p` data for Physical BER, Effective BER, and PHY
 symbol counters.
 Set `SKIP_L1=true` only when intentionally trading those fields for a faster
 collection cycle. The affected BER columns also show `N/A` when `l1-show` is
-unavailable or its collection fails.
+unavailable or its collection fails. A port that had a PHY fault waits up to
+24 hours for a failed collection to return; it does not wait where `l1-show`
+is skipped or not available.
 
 **Analyzer skip toggles:** `SKIP_DUPLICATE=true`, `SKIP_EVPN_MH=true` and
 `SKIP_PFC_ECN=true` disable the corresponding monitor sub-collection and
@@ -3204,6 +3248,10 @@ States beyond the health grades:
 - **Unknown**: diagnostics are incomplete.
   `Module diagnostics could not be read although the link is up` means
   `ethtool -m` returned no data for a port that delivered diagnostics before.
+  A port whose last measured reading was a fault also stays Unknown while that
+  reading is missing: until it is measured again, another module is plugged
+  in, or the link comes back without the lane that failed, and for 24 hours at
+  most.
 - **Unplugged**: a port that delivered diagnostics before now reads empty
   with its link down.
 
@@ -3453,8 +3501,20 @@ python3 verify_alerts.py                             # test configuration
 - **immediate mode, optical**: a link-down, unplugged or unreadable port does not hide a degrading one on the same switch. A warning that appears next to such a port is sent at once as `Optical Warning` (`a warning condition; a monitored optical link is also down`, `...; an expected optical module is also unplugged` or `...; current diagnostics are also incomplete or unknown`). When it clears, `Optical Warning Cleared` (after a critical: `Optical Critical Cleared`) reports that the other condition is still there. This recovery is sent only when every port that was degraded is healthy again and no other port failed; if the degraded port itself went down, stopped answering or was pulled, the normal warning for that condition is sent instead. A port that keeps going down, unreadable or unplugged next to a lasting warning raises this `Optical Warning` again when it reappears, at most once per minimum repeat interval. A critical condition still outranks everything.
 - **immediate mode, BER**: idle ports do not grade a switch, so an unused port does not keep it in `BER Warning`. While idle ports are left ungraded, the recovery reads `no warning or critical condition; N idle ports are not graded` instead of `healthy`.
 - **default 10-minute evaluation**: scheduled alerts run as part of the complete `nfa` pipeline; a total-fabric outage/recovery pre-check runs after Assets collection, followed by the normal alert evaluation after monitoring reports are published
-- **customizable**: adjust thresholds in notifications.yaml. `thresholds.network.optical_power_margin` is in dB. A value that is negative or not a number is ignored: the optical analysis keeps the 3 dB default and says so once per run in its output
+- **customizable**: adjust thresholds in notifications.yaml. A section left empty uses the defaults. `link_flaps_per_hour: 0` or `link_flaps_critical: 0` switches that grade off, in the alerts and on the Link Flap page. `thresholds.network.optical_power_margin` is in dB. A value that is negative or not a number is ignored: the optical analysis keeps the 3 dB default and says so once per run in its output
 - **state tracking**: prevents duplicate alerts, tracks recovery
+- **when an alert closes**: a missing measurement is not a recovery, so an alert stays open while the port, link, sensor or device that raised it cannot be read. Only its own evidence counts; the rest of the switch or fabric does not have to answer. The wait ends early when there is nothing left to read, and after 24 hours at the latest:
+  - *BER*: `l1-show` is skipped or not available on that switch.
+  - *optics*: another module is in the port, or the link came back without the lane that failed.
+  - *Fabric Check*: a device of the link left `devices.yaml`, one of its ports is gone or down, or both ports are cabled elsewhere. Such a link closes its alert without a message.
+  - *CPU sensors, PSUs and fans*: absent from three complete samples in a row. The recovery message then ends in `no longer reported: PSU3`.
+  - *BGP session flaps*: the session was shut down or stayed down. The recovery message lists it after `Not established now:`.
+  - *BGP neighbors*: the neighbor is no longer configured, seen in two collections in a row. Its alert closes without a message.
+
+  A switch that is not collected at all keeps the alerts about itself until it answers again or leaves `devices.yaml`; its outage has an alert of its own.
+- **recovery on a partial collection**: when other devices were not collected, `Route Table Anomalies Cleared` and `Fabric Link Mismatches Cleared` replace the usual recovery titles and the message says `Only N of M devices were collected.`
+- **administratively shut BGP neighbors**: they keep a switch at warning on the BGP page, but do not keep a `BGP Neighbors Down` alert open. The recovery reads `All BGP neighbors established, except N administratively shut down`. In immediate mode, `BGP Neighbor Warning` takes its place until they are no longer shut.
+- **removed devices**: when a device leaves `devices.yaml`, its open alerts are forgotten without a message. If it is added back with the same fault, the fault is announced again.
 
 Alerts start after both the master notifications switch and Slack are enabled
 and a valid webhook is configured. Check `~/nfa/alert-states/` for alert
@@ -3466,6 +3526,8 @@ timestamps while Slack was muted. With recovery messages enabled, the first
 healthy check schedules a single informational status message explaining
 that earlier delivery is unconfirmed. If the outage is still present, NFA
 announces the active outage and tracks its delivery for a normal recovery.
+Open CPU, ASIC, fan and BGP session flap alerts of those versions are closed
+the same way, with one informational message each.
 
 Upgrades of LLDPq 4.3.1 or earlier could send one extra summary or one
 `BER Recovered` or `Optical Warning` per switch when the analyzers first processed
@@ -3794,6 +3856,12 @@ the DHCP editor when saving pools. Reducing the pool count requires this
 revision. If a subnet uses multiple dynamic ranges,
 manage that configuration outside this editor to preserve all ranges.
 
+A save is also refused while a device has another address or role in
+`devices.yaml` than in Inventory, or is missing there. The message lists all
+such devices with both values. Give the rows the values of `devices.yaml`, or
+delete a row that is not there, and save again. To keep the Inventory values,
+cancel the edits and use **Rebuild devices.yaml**.
+
 Placeholder MAC values can be used until the physical device is known. Saving
 DHCP selections writes the guarded desired state; service activation remains
 an explicit DHCP Server action. A save is refused when a DHCP-enabled row falls
@@ -3930,6 +3998,13 @@ When uploading a config after creating a mapping, match the saved name
 exactly. API clients must pass the `revision` from `get-serial-mapping`
 with `mappings` to `save-serial-mapping` and use the returned revision
 for the next change.
+
+A new name or serial number has to agree with Inventory, the mapping and the
+name of an existing config file. An older row that does not agree blocks only
+its own change, not a save of other rows, here and in Inventory. A comment
+after a hostname makes switches refuse the whole `serial-mapping.txt`. The
+table still loads such a file and names the lines; the next **Save** writes it
+without the comments.
 
 The script has a separate revision. Send the `revision` from `get-ztp-script`
 or the `ztp_script` object in `load-ztp-tab` with `content` to `save-ztp-script`,
@@ -4158,6 +4233,11 @@ a line of the form `║ <TITLE>: ║`.
   targeted by the diff playbook (not checked) and names the devices that have
   no PLAY RECAP line.
 
+Two older forms are read as well: a diff `TOTAL` that counts only the compared
+hosts (`No changes` plus `With changes`) with the unchecked ones listed on top,
+and a summary of the whole group that lists the devices outside the run as
+unreachable.
+
 A project whose playbooks do not print these boxes can still run Generate,
 Diff and Deploy from the page and read the raw log, but the page reports no
 per-device result: a deploy leaves every pending mark as it is, Diff opens no
@@ -4194,7 +4274,9 @@ refuses the port bounce for a plan that contains one. For each host, NFA checks
 `inventory/group_vars/<group>/vrfs.yaml` and `mlag.yaml` in its direct
 groups, their parents and `all`. The same names ending in `.yml` also work.
 Each host-level key overrides its group values. Conflicting inherited
-definitions block migration. Keep VRFs and MLAG in these named files.
+definitions block migration. **Fabric Config** still opens such a device: it
+shows one of the definitions and a warning. Keep VRFs and MLAG in these named
+files.
 Definitions in other files can leave uplinks unprotected. Plans are saved for
 audit/rollback; rollback uses drift guards and reverses both migrations and
 first-time assignments. Selection patterns are stored server-side and shared

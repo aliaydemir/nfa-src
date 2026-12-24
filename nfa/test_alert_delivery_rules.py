@@ -211,10 +211,14 @@ class HardwareDeliveryTests(AlertSite):
             self.age_delivery(HOST, key, 3600)
         for _ in range(2):
             self.sample("Core 1: +95°C\nAmbient ASIC Temp: +60°C")
-        self.assertEqual([s for s, *_ in self.sent], ["CRITICAL"])
+        # The ASIC cooled down meanwhile. Nobody else would say that the
+        # alert of the older version is over.
+        self.assertEqual([(s, title) for s, title, _ in self.sent], [
+            ("CRITICAL", "🔥 Critical CPU Temperature"),
+            ("INFO", "ASIC Temperature Recovered")])
         self.age_delivery(HOST, "cpu_temp", 3600)
         self.sample("Core 1: +60°C")
-        self.assertEqual([s for s, *_ in self.sent], ["CRITICAL", "RECOVERED"])
+        self.assertEqual([s for s, *_ in self.sent], ["CRITICAL", "INFO", "RECOVERED"])
 
     def test_memory_alert_needs_a_valid_recovery_sample(self):
         normal = "MEM_KB: 1000000 500000\n"

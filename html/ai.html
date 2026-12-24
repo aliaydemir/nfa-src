@@ -2233,8 +2233,9 @@ async function loadAnalysisBadge() {
     const btn = document.getElementById('btnLastAnalysis');
     if (!btn) return;
     const data = await apiCall('get-analysis');
+    const label = document.getElementById('lastAnalysisLabel');
+    const problem = lastAttemptWarning(data);
     if (data.success && data.analysis && !data.stale) {
-        const label = document.getElementById('lastAnalysisLabel');
         if (label) {
             const stamp = data.timestamp ? new Date(data.timestamp * 1000) : null;
             label.textContent = stamp
@@ -2248,12 +2249,16 @@ async function loadAnalysisBadge() {
                 btn.title = 'Report reused; analysis text generated at '
                     + new Date(data.generated_at * 1000).toLocaleString();
             }
-            const warn = lastAttemptWarning(data);
-            if (warn) {
+            if (problem) {
                 label.textContent += ' (!)';
-                btn.title = warn;
+                btn.title = problem;
             }
         }
+        btn.style.display = '';
+    } else if (data.success && problem) {
+        // No recent report, and the reason is known
+        if (label) label.textContent = 'No recent analysis (!)';
+        btn.title = problem;
         btn.style.display = '';
     } else {
         btn.style.display = 'none';
@@ -2267,7 +2272,7 @@ async function showPersistedAnalysis(event) {
     if (isStreaming || isAnalysisRunning) return;
     const data = await apiCall('get-analysis');
     if (!data.success || !data.analysis) {
-        showToast('No saved analysis available', 'error');
+        showToast(lastAttemptWarning(data) || 'No saved analysis available', 'error');
         return;
     }
     const suggestions = document.getElementById('suggestions');

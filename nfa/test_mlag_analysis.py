@@ -185,6 +185,22 @@ class PairTest(unittest.TestCase):
             row, = pair(first=first)
             self.assertEqual((row["severity"], row["dual"]), ("warning", 0))
 
+    def test_vxlan_interface_of_a_pair_needs_no_bonding_file(self):
+        # clagctl lists the VXLAN interface next to the bonds, with id 0
+        entries = {"bond1": {"clagId": 1, "operstate": "up", "peerIf": "bond1", "status": "dual"},
+                   "vxlan48": {"clagId": 0, "operstate": "up", "peerIf": "vxlan48", "status": "dual"}}
+        first = device(clag(interfaces=entries))
+        second = device(clag("secondary", our="48:b0:2d:00:02:5c", peer="48:b0:2d:00:00:04",
+                             interfaces=entries))
+        self.assertEqual(evpn_mh.mlag_coverage_failure({"mlag": first}), "")
+        row, = pair(first=first, second=second)
+        self.assertEqual((row["severity"], row["reasons"], row["dual"]), ("healthy", [], 2))
+        # A bond of the pair that has none is still a gap
+        entries["bond2"] = {"clagId": 2, "operstate": "up", "peerIf": "bond2", "status": "dual"}
+        first = device(clag(interfaces=entries))
+        self.assertEqual(evpn_mh.mlag_coverage_failure({"mlag": first}),
+                         "MLAG state unreadable (bond data unavailable for bond2)")
+
     def test_conflict_and_proto_down_are_critical(self):
         for field, text in (("conflicts", "conflict: native VLAN mismatch"), ("protoDownReason", "proto-down: vlan mismatch")):
             with self.subTest(field):

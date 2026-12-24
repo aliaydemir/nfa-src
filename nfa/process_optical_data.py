@@ -20,6 +20,7 @@ from analysis_state import read_input
 import export_artifacts
 from optical_analyzer import (
     HISTORY_DIR_NAME,
+    PENDING_FAULT_MAX_SECONDS,
     OpticalAnalyzer,
     _atomic_write,
 )
@@ -84,6 +85,16 @@ def _has_optical_history(analyzer, port_name):
         for entry in analyzer.optical_history.get(port_name) or []
         if isinstance(entry, dict)
     )
+
+
+def _reads_as_never_optical(analyzer, port_name, optical_data):
+    """True for an answered port without module data, now or before.
+
+    An unknown link state means that the interface was not there to answer.
+    """
+    state = INTERFACE_STATE_RE.search(optical_data)
+    return bool(state and state.group(1).lower() != 'unknown'
+                and not _has_optical_history(analyzer, port_name))
 
 def parse_optical_collection_errors(content):
     """Return validated category-local optical collection failures."""
@@ -285,6 +296,7 @@ def _classify_optical_file(filepath, hostname):
                   ('critical', 'warning', 'down', 'unplugged', 'unknown')]
         return faults, [('OPTICAL_CAPTURE_TIME', None)], None
     analyzer.pending_metrics = analyzer.pending_from_shard(shard, stale_current)
+    analyzer.pending_evidence = analyzer.evidence_from_shard(shard)
     # The current poll can add a new fault while confirming the removal
     # of the last port in the previous incident. Keep their identities apart.
     prior_faults = set(analyzer.pending_metrics)
@@ -319,6 +331,8 @@ def _classify_optical_file(filepath, hostname):
         analyzer, port_data, failed_interfaces, hostname
     )
     copper_ports = set()
+    # Ports that were read without an error and hold nothing optical.
+    never_optical = set()
     empty_cage_seen = False
 
     for interface, optical_data in port_data.items():
@@ -377,6 +391,8 @@ def _classify_optical_file(filepath, hostname):
                     ), None)
                     if last_grade in ("warning", "critical"):
                         state_op(port_name, 'unknown', optical_data[:500])
+            if _reads_as_never_optical(analyzer, port_name, optical_data):
+                never_optical.add(port_name)
             continue
 
         # DAC/Copper cables do not provide optical diagnostics.  Keep
@@ -389,6 +405,8 @@ def _classify_optical_file(filepath, hostname):
             parsed = analyzer.parse_optical_data(optical_data)
         if parsed is None:
             copper_ports.add(port_name)
+            if not _has_optical_history(analyzer, port_name):
+                never_optical.add(port_name)
             continue
 
         # Check for unplugged ports - add as "unplugged" status for troubleshooting
@@ -419,6 +437,8 @@ def _classify_optical_file(filepath, hostname):
             if not usable_dom:
                 if _has_optical_history(analyzer, port_name):
                     state_op(port_name, 'down', optical_data[:500])
+                else:
+                    never_optical.add(port_name)
                 continue
             # The row is DOWN whatever the module reads; the analyzer keeps
             # the readings that can explain the outage next to the state.
@@ -448,6 +468,7 @@ def _classify_optical_file(filepath, hostname):
                 'voltage_v', 'bias_current_ma'))
                 and not parsed.get('bias_flags')
                 and not _has_optical_history(analyzer, port_name)):
+            never_optical.add(port_name)
             continue
 
         # Update optical analyzer
@@ -497,6 +518,26 @@ def _classify_optical_file(filepath, hostname):
                 conditions.discard(port)
         if snapshot is stale_current:
             prior_faults.update(conditions)
+    # One failed read lists any port as unknown. A later answer that shows
+    # nothing optical settles that, whatever the other ports do.
+    conditions.difference_update(never_optical)
+    # Where another port fails in every poll, no complete inventory comes to
+    # confirm a removal. A port without a row is forgotten after a day.
+    now = time.time()
+    saved_seen = (shard or {}).get("pending_seen")
+    if not isinstance(saved_seen, dict):
+        saved_seen = {}
+    pending_seen = {}
+    for port in ((conditions | analyzer.pending_metrics.keys())
+                 - analyzer.current_optical_stats.keys()):
+        seen = saved_seen.get(port)
+        if not isinstance(seen, (int, float)) or seen > now:
+            seen = now
+        if now - seen > PENDING_FAULT_MAX_SECONDS:
+            conditions.discard(port)
+            analyzer.pending_metrics.pop(port, None)
+        else:
+            pending_seen[port] = seen
     # A first-poll timeout has no DOM history. Retain its identity until
     # the port is measured or two complete inventories confirm removal.
     pending_ports = conditions | analyzer.pending_metrics.keys()
@@ -555,6 +596,7 @@ def _classify_optical_file(filepath, hostname):
         shard_error = analyzer.write_history_shard(
             hostname, source_mtime=source.st_mtime, source_id=source_id, missing_faults=missing_faults,
             pending_conditions=conditions, last_healthy_ports=last_healthy,
+            pending_seen={port: seen for port, seen in pending_seen.items() if port in pending_ports},
             optics_retired=bool(empty and retired_at), optics_retired_at=retired_at,
         )
 

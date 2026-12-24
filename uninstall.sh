@@ -2367,13 +2367,34 @@ if ! $DRY_RUN && [[ -f /etc/crontab ]]; then
     fi
 fi
 
+# pgrep -f, limited to the PID namespace of this installation. An NFA container
+# on the same host runs its programs under the same paths; it keeps running,
+# and it must not keep the recheck below from ending. A process whose namespace
+# cannot be read is left alone. Without procfs every match counts.
+own_namespace_pgrep() {
+    local proc_root="${NFA_PROC_ROOT:-/proc}" own_namespace namespace pid found=1
+    own_namespace=$(readlink "$proc_root/$$/ns/pid" 2>/dev/null) || own_namespace=""
+    while IFS= read -r pid; do
+        [[ "$pid" =~ ^[0-9]+$ && "$pid" != "$$" ]] || continue
+        if [[ -n "$own_namespace" ]]; then
+            # The link of another user's process is readable for root only.
+            namespace=$(readlink "$proc_root/$pid/ns/pid" 2>/dev/null) || \
+                namespace=$(sudo readlink "$proc_root/$pid/ns/pid" 2>/dev/null) || continue
+            [[ "$namespace" == "$own_namespace" ]] || continue
+        fi
+        printf '%s\n' "$pid"
+        found=0
+    done < <(pgrep -f -- "$1" 2>/dev/null || true)
+    return "$found"
+}
+
 # Kill only processes anchored to the installed absolute paths; an unrelated
 # host process whose cmdline merely contains a generic script name is spared.
 for proc in nfa-trigger nfa-ai-analyze nfa-provision-scheduler fabric-scan-cron.sh fabric-scan.sh collect-transceiver-fw.sh monitor.sh check-lldp.sh assets.sh; do
-    if pgrep -f "/usr/local/bin/$proc" >/dev/null 2>&1 || \
-       pgrep -f "$NFA_INSTALL_DIR/$proc" >/dev/null 2>&1; then
-        run "sudo pkill -f '/usr/local/bin/$proc' 2>/dev/null || true"
-        run "sudo pkill -f '$NFA_INSTALL_DIR/$proc' 2>/dev/null || true"
+    _proc_pids=$({ own_namespace_pgrep "/usr/local/bin/$proc"
+                   own_namespace_pgrep "$NFA_INSTALL_DIR/$proc"; } | sort -u | tr '\n' ' ')
+    if [[ -n "$_proc_pids" ]]; then
+        run "sudo kill $_proc_pids 2>/dev/null || true"
         echo "  killed $proc"
     fi
 done
@@ -2418,21 +2439,21 @@ quiesce_nfa_writers() {
     }
     for pattern in "${patterns[@]}"; do
         if $DRY_RUN; then
-            run "sudo pkill -f -- '$pattern' 2>/dev/null || true"
+            echo "DRY-RUN  stop the processes of this host that match: $pattern"
             continue
         fi
         # Detached workers are shell session leaders whose Python/SSH children
         # no longer contain provision-api.sh in argv. Kill the captured tree
         # leaf-first so no orphan can write state after its parent disappears.
         while IFS= read -r pid; do
-            [[ -n "$pid" && "$pid" != "$$" ]] && terminate_process_tree "$pid"
-        done < <(pgrep -f -- "$pattern" 2>/dev/null || true)
+            [[ -n "$pid" ]] && terminate_process_tree "$pid"
+        done < <(own_namespace_pgrep "$pattern" || true)
     done
     $DRY_RUN && return 0
     for _attempt in {1..50}; do
         remaining=false
         for pattern in "${patterns[@]}"; do
-            if pgrep -f -- "$pattern" >/dev/null 2>&1; then
+            if own_namespace_pgrep "$pattern" >/dev/null; then
                 remaining=true
                 break
             fi

@@ -4443,6 +4443,15 @@ EOF
         # leaves out is passed over before its lines are counted, so the
         # trail this collection leaves (sudo, nv show) cannot fill it.
         _nfa_log_trail="(journalctl|monitor[.]sh|-- No entries --| sudo([[][0-9]+[]])?: )"
+        # A virtual switch has no VPD to read, and nvued writes an error for
+        # every "nv show platform environment" of this collection: 165 lines
+        # on 55 such switches, which the AI report named as their main
+        # warning. On real hardware the same line is a fault and stays.
+        _nfa_log_own=""
+        case "$(systemd-detect-virt 2>/dev/null)" in
+            ""|none) ;;
+            *) _nfa_log_own="nvued[[][0-9]+[]]: .*Failed to read VPD data" ;;
+        esac
         # A line that comes again and again fills a section as well. On 60
         # switches a proxy that had run out of connections wrote two lines
         # every four seconds: the 60 lines of their warning section were the
@@ -4467,7 +4476,7 @@ EOF
         # are alike comes how many more of them the window held. What a line
         # has beyond $_nfa_log_long characters is cut off after it was chosen.
         _nfa_log_newest() {
-            awk -v keep="$1" -v count="$2" -v noise="$_nfa_log_noise" -v want="$3" -v skip="$4" -v long="$_nfa_log_long" -v alike="$_nfa_log_alike" '\''
+            awk -v keep="$1" -v count="$2" -v noise="$_nfa_log_noise" -v own="$_nfa_log_own" -v want="$3" -v skip="$4" -v long="$_nfa_log_long" -v alike="$_nfa_log_alike" '\''
                 function kind(s,   out, part, token) {
                     out = ""
                     while (match(s, /(swp|eth|bond|vlan|vni|vxlan)[0-9]+(s[0-9]+)?([.][0-9]+)?|[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+|[0-9A-Fa-f.]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*/)) {
@@ -4482,6 +4491,7 @@ EOF
                     return out s
                 }
                 $0 ~ noise { left++; next }
+                own != "" && $0 ~ own { next }
                 want != "" && $0 !~ want { next }
                 skip != "" && $0 ~ skip { next }
                 {

@@ -23,8 +23,9 @@
             overflow-y: auto;
         }
 
-        /* Admin shortcuts stay fail-closed until the authenticated role is known. */
-        .admin-only-tool { display: none; }
+        /* Admin shortcuts stay fail-closed until the authenticated role is known.
+           With "body" the rule also wins over the display of .summary-card below. */
+        body .admin-only-tool { display: none; }
         body.nfa-admin .admin-only-tool { display: block; }
         
         .dashboard-container {

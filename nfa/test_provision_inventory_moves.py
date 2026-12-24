@@ -156,6 +156,57 @@ class InventoryMoveTests(ApiFixture):
                 self.assertEqual(self.devices_file.read_bytes(), before)
                 self.assertFalse(self.calls['transactions'])
 
+    def test_every_difference_is_named_in_one_answer(self):
+        self.original(6)
+        rows = [dict(self.binding(i, f'10.0.0.{i}'), role='old-role') for i in range(1, 7)]
+        rows[4]['mac'] = '-'
+        self.write_inventory(rows)
+        document = yaml.safe_load(self.devices_file.read_text())
+        devices = document['devices']
+        devices['10.0.0.1']['role'] = 'spine'
+        del devices['10.0.0.2']['role']
+        devices['10.0.0.33'] = devices.pop('10.0.0.3')
+        del devices['10.0.0.4']
+        self.devices_file.write_text(yaml.safe_dump(document))
+        before = self.devices_file.read_bytes(), self.inventory.read_bytes()
+        edited = rows[:5] + [dict(rows[5], serial='SN6')]
+        reply = self.save_bindings(edited, sync_devices=True)
+        self.assertFalse(reply['success'], reply)
+        self.assertEqual([tuple(row.values()) for row in reply['differences']], [
+            ('leaf5', 'not active', '10.0.0.5'),
+            ('leaf1', 'role old-role', 'role spine'),
+            ('leaf2', 'role old-role', 'no role'),
+            ('leaf3', '10.0.0.3', '10.0.0.33'),
+            ('leaf4', '10.0.0.4', '')])
+        self.assertEqual(reply['error'], (
+            '5 devices differ between Inventory and devices.yaml. '
+            'leaf5: not active in Inventory, 10.0.0.5 in devices.yaml; '
+            'leaf1: role old-role in Inventory, role spine in devices.yaml; '
+            'leaf2: role old-role in Inventory, no role in devices.yaml; '
+            'leaf3: 10.0.0.3 in Inventory, 10.0.0.33 in devices.yaml; '
+            'leaf4: 10.0.0.4 in Inventory, not in devices.yaml. '
+            'Review IPAM changes, reconcile these bindings or explicitly rebuild devices.yaml.'))
+        self.assertEqual((self.devices_file.read_bytes(), self.inventory.read_bytes()), before)
+        self.assertFalse(self.calls['transactions'])
+        # Following the list is enough: one more save, not one per device.
+        adopted = [dict(rows[0], role='spine'), dict(rows[1], role=''), dict(rows[2], ip='10.0.0.33'),
+                   dict(rows[4], mac='aa:bb:cc:dd:ee:05'), edited[5]]
+        saved = self.assert_saved(adopted, remove_devices=['leaf4'])
+        self.assertEqual(set(saved), {f'10.0.0.{i}' for i in (1, 2, 33, 5, 6)})
+        self.assertEqual(saved['10.0.0.1']['role'], 'spine')
+        self.assertNotIn('role', saved['10.0.0.2'])
+
+    def test_only_the_device_that_differs_is_named(self):
+        self.original(2)
+        self.write_inventory([dict(self.binding(i, f'10.0.0.{i}'), role='leaf') for i in (1, 2)])
+        document = yaml.safe_load(self.devices_file.read_text())
+        document['devices']['10.0.0.2']['role'] = 'leaf'
+        self.devices_file.write_text(yaml.safe_dump(document))
+        reply = self.save_bindings([self.binding(1, '10.0.0.1'), self.binding(2, '10.0.0.2')], sync_devices=True)
+        self.assertIn('1 device differs between Inventory and devices.yaml. '
+                      'leaf1: role leaf in Inventory, role old-role in devices.yaml. ', reply['error'])
+        self.assertNotIn('leaf2', reply['error'])
+
     def test_first_save_cannot_claim_a_different_ipam_address(self):
         for mode in ('empty', 'absent', 'planned', 'legacy'):
             with self.subTest(mode=mode):

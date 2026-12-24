@@ -127,7 +127,7 @@ def _untagged(loader, _suffix, node):
 _ProfilesLoader.add_multi_constructor("!", _untagged)
 
 
-def _group_value(root, group, stem, key):
+def _group_value(root, group, stem, key, conflicts=None):
     if group in {".", ".."} or Path(group).name != group:
         raise ValueError("Invalid inventory group name")
     directory = Path(root) / "inventory" / "group_vars" / group
@@ -141,13 +141,21 @@ def _group_value(root, group, stem, key):
                 if key == "bgp_profiles":
                     continue  # no named profile key
                 raise ValueError(f"Invalid group file {path}")
-            if key in data:
+            # An empty key (vrfs:) is a placeholder and defines nothing.
+            if data.get(key) is not None:
                 if not isinstance(data[key], dict):
                     raise ValueError(f"Invalid {key} in {path}")
                 values.append(data[key])
     if len(values) > 1 and values[0] != values[1]:
-        raise ValueError(f"Conflicting {stem} files in {directory}")
-    return values[0] if values else None
+        _conflict(f"Conflicting {stem} files in {directory}", conflicts)
+    return values[-1] if values else None
+
+
+def _conflict(message, conflicts):
+    if conflicts is None:
+        raise ValueError(message)
+    if message not in conflicts:
+        conflicts.append(message)
 
 
 def load_bgp_profiles(root):
@@ -160,11 +168,13 @@ def inventory_group(root, host):
     return groups[0] if groups else None
 
 
-def with_group_vrfs(root, host, config, groups=None):
+def with_group_vrfs(root, host, config, groups=None, conflicts=None):
     """Inherit VRFs and MLAG independently without writing either to host_vars.
 
     Do not guess Ansible's variable precedence when several groups supply
     competing values. A host-level key (even an empty mapping) wins outright.
+    A page that only shows the config passes a list: it then gets the value of
+    the first group and the conflicts are added to the list.
     """
     if not isinstance(config, dict):
         return config
@@ -176,12 +186,13 @@ def with_group_vrfs(root, host, config, groups=None):
             continue
         inherited = None
         for group in dict.fromkeys([*groups, "all"]):
-            value = _group_value(root, group, key, key)
+            value = _group_value(root, group, key, key, conflicts)
             if value is None:
                 continue
-            if inherited is not None and value != inherited:
-                raise ValueError(f"Conflicting inherited {key} for {host}")
-            inherited = value
+            if inherited is None:
+                inherited = value
+            elif value != inherited:
+                _conflict(f"Conflicting inherited {key} for {host}", conflicts)
         if inherited is not None:
             merged = {**merged, key: inherited}
     return merged

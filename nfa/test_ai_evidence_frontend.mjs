@@ -290,3 +290,52 @@ globalThis.streamingState = () => isStreaming;`,
   assert.match(context.toast.message, /limit is 12,000/);
   assert.match(aiHtml, /const historyPayload = buildHistoryPayload\(chatHistory\)/);
 });
+
+test('the reason for a missing hourly analysis is on the page', async () => {
+  const match = aiHtml.match(
+    /function lastAttemptWarning\(data\) \{[\s\S]*?(?=\nasync function runAnalysis)/,
+  );
+  assert.ok(match, 'the last analysis functions should be present');
+  const now = 1796540000;
+  const failed = { ts: now, ok: false, error: 'no API key is saved for the provider nvidia; add it in the AI settings' };
+  const open = async data => {
+    const button = { style: { display: 'none' }, title: 'saved' };
+    const label = { textContent: 'Last Analysis' };
+    const context = {
+      button, label, toasts: [],
+      document: { getElementById: id => ({ btnLastAnalysis: button, lastAnalysisLabel: label })[id] },
+      apiCall: async () => ({ success: true, ...data }),
+      showToast: (text, type) => context.toasts.push([type, text]),
+    };
+    vm.runInNewContext(`let isStreaming = false, isAnalysisRunning = false;\n${match[0]}
+globalThis.badge = loadAnalysisBadge; globalThis.show = showPersistedAnalysis;`, context);
+    await context.badge();
+    return context;
+  };
+
+  // No report at all, as on an installation without a key
+  const none = await open({ analysis: '', timestamp: 0, stale: true, last_attempt: failed });
+  assert.equal(none.button.style.display, '');
+  assert.equal(none.label.textContent, 'No recent analysis (!)');
+  assert.match(none.button.title, /no API key is saved for the provider nvidia/);
+  await none.show();
+  assert.equal(none.toasts.length, 1);
+  assert.match(none.toasts[0][1], /no API key is saved for the provider nvidia/);
+
+  // An old report, and later attempts that failed
+  const old = await open({ analysis: 'text', timestamp: now - 90000, stale: true, last_attempt: failed });
+  assert.deepEqual([old.button.style.display, old.label.textContent], ['', 'No recent analysis (!)']);
+
+  // Nothing to say: the button stays away
+  for (const quiet of [
+    { analysis: '', timestamp: 0, stale: true },
+    { analysis: '', timestamp: 0, stale: true, last_attempt: { ts: now, ok: true } },
+  ]) {
+    assert.equal((await open(quiet)).button.style.display, 'none');
+  }
+  // A recent report is shown as before
+  const fresh = await open({ analysis: 'text', timestamp: now, stale: false, last_attempt: { ts: now, ok: true } });
+  assert.equal(fresh.button.style.display, '');
+  assert.match(fresh.label.textContent, /^Last /);
+  assert.doesNotMatch(fresh.label.textContent, /!/);
+});

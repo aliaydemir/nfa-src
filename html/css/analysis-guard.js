@@ -185,6 +185,21 @@
         return [marker.status || '', marker.timestamp || '', marker.reason || ''].join('|');
     }
 
+    // Two clicks for the same analysis replace each other while they wait. The
+    // run that answers this page can then carry the identity of the later one.
+    function requestTime(pipelineId) {
+        var match = /^(\d+)\.\d+\.\d+\.7246\.\d+$/.exec(String(pipelineId || ''));
+        return match ? match[1] : '';
+    }
+
+    function answersRequest(candidate, pipelineId) {
+        if (candidate === pipelineId) return true;
+        var made = requestTime(pipelineId);
+        var later = requestTime(candidate);
+        // Nanoseconds are too large for a number: compare the digits.
+        return !!made && later.length === made.length && later > made;
+    }
+
     function delay(milliseconds) {
         return new Promise(function (resolve) { setTimeout(resolve, milliseconds); });
     }
@@ -203,8 +218,8 @@
             var markerPipelineId = String((marker && marker.pipeline_id) || '');
 
             // Persistent markers also describe previous runs. Only the marker
-            // carrying this trigger's opaque identity may complete or fail it.
-            if (marker && markerPipelineId === pipelineId) {
+            // of this request, or of a later one, may complete or fail it.
+            if (marker && answersRequest(markerPipelineId, pipelineId)) {
                 if (String(marker.scope || '') !== scope) {
                     throw new Error('Analysis state scope does not match the request');
                 }
@@ -255,7 +270,8 @@
             var currentMarkerIdentity = markerIdentity(state.marker);
             var markerChanged = currentMarkerIdentity !== baselineMarkerIdentity;
             var markerPipelineId = String((state.marker && state.marker.pipeline_id) || '');
-            var markerBelongsToRequest = requestedPipelineId && markerPipelineId === requestedPipelineId;
+            var markerBelongsToRequest = requestedPipelineId &&
+                answersRequest(markerPipelineId, requestedPipelineId);
             if (markerStatus === 'collecting' &&
                     (markerBelongsToRequest ||
                      (!requestedPipelineId && markerChanged && baselineMarkerStatus !== 'collecting'))) {
@@ -276,7 +292,8 @@
                 state.manifest.pipeline_complete === true;
             var isNewManifest = currentIdentity && currentIdentity !== baselineIdentity;
             var manifestStartedAt = Number(state.manifest && state.manifest.pipeline_started_at) || 0;
-            var manifestBelongsToRequest = requestedPipelineId && currentIdentity === requestedPipelineId;
+            var manifestBelongsToRequest = requestedPipelineId &&
+                answersRequest(currentIdentity, requestedPipelineId);
             var fallbackManifestIsNewRun = !requestedPipelineId && isNewManifest &&
                 manifestStartedAt >= Math.floor(baselineObservedAt) && sawCollection;
             if (!markerStatus && manifestCurrent &&

@@ -586,15 +586,25 @@ archive_retired_project_sink() {
     done
 }
 
-config_collection_incomplete_count() {
-    local staging_root="$1" hostname incomplete=0
-    for hostname in "${!CONFIG_HOSTNAMES_SEEN[@]}"; do
+# Names the devices a run did not collect completely, for the log and for the
+# page that asked for the run. Prints nothing when every device is complete.
+config_collection_incomplete_summary() {
+    local staging_root="$1" hostname names more=""
+    local -a incomplete=()
+    while IFS= read -r hostname; do
+        [[ -n "$hostname" ]] || continue
         if [[ ! -f "$staging_root/status/${hostname}.yaml.ok" ||
               ! -f "$staging_root/status/${hostname}.set.ok" ]]; then
-            incomplete=$((incomplete + 1))
+            incomplete+=("$hostname")
         fi
-    done
-    printf '%s\n' "$incomplete"
+    done < <(printf '%s\n' "${!CONFIG_HOSTNAMES_SEEN[@]}" | LC_ALL=C sort)
+    (( ${#incomplete[@]} )) || return 0
+    if (( ${#incomplete[@]} > 5 )); then
+        more=" and $(( ${#incomplete[@]} - 5 )) more"
+    fi
+    names=$(printf '%s, ' "${incomplete[@]:0:5}")
+    printf 'Not collected from %s of %s device(s): %s%s. Their last good files were kept.\n' \
+        "${#incomplete[@]}" "${#CONFIG_HOSTNAMES_SEEN[@]}" "${names%, }" "$more"
 }
 
 if [[ "${NFA_GET_CONFIGS_LIB_ONLY:-false}" == "true" ]]; then
@@ -916,13 +926,13 @@ echo "Failed/unreachable devices retained their last-known-good published files.
 # A partial run is useful (fresh files have already been published and every
 # failed host kept its LKG), but it is not a completed trigger. Return non-zero
 # so nfa-trigger keeps the same request pending with bounded backoff.
-INCOMPLETE_COUNT=$(config_collection_incomplete_count "$STAGING_DIR") || exit 1
+INCOMPLETE_SUMMARY=$(config_collection_incomplete_summary "$STAGING_DIR") || exit 1
 if [[ "$PROJECT_LIFECYCLE_READY" != "true" ]]; then
-    echo "Config collection lifecycle is incomplete; project target retry remains pending" >&2
+    echo "${INCOMPLETE_SUMMARY:+$INCOMPLETE_SUMMARY }The configured project folder is not available; its copy of the configurations was not updated." >&2
     exit 1
 fi
-if (( INCOMPLETE_COUNT > 0 )); then
-    echo "Config collection incomplete for $INCOMPLETE_COUNT device(s); retry remains pending" >&2
+if [[ -n "$INCOMPLETE_SUMMARY" ]]; then
+    printf '%s\n' "$INCOMPLETE_SUMMARY" >&2
     exit 1
 fi
 exit 0

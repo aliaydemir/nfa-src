@@ -60,6 +60,9 @@ _RANGE_EXPANSION_CAP = 4096
 # age it has stopped (SKIP_LLDP, a failing stage), and the page would keep
 # presenting an old picture as the current one.
 WIRING_DATA_MAX_AGE_SEC = 2 * 3600
+# A mismatch stays open while its link cannot be compared, because a gap
+# proves no repair. The wait ends after a day.
+UNVERIFIED_MAX_AGE_SEC = 24 * 3600
 
 
 def _atomic_write(path, content):
@@ -255,7 +258,11 @@ def _finding_key(row):
 
 
 def _verified_peers(report, scan_id):
-    """Bidirectional wiring confirmations from the same collection only."""
+    """The neighbor each port really has, as both ends of the cable report it.
+
+    Only from the same collection. Whether the topology plan expects the
+    cable (Pass or Fail) says nothing about where it is plugged in.
+    """
     if not scan_id:
         return {}
     try:
@@ -269,7 +276,7 @@ def _verified_peers(report, scan_id):
     peers = {}
     for row in rows:
         key = (row.local_device.casefold(), row.local_port)
-        if key in peers or row.status != "Pass" or row.port_status != "UP":
+        if key in peers or row.port_status != "UP":
             peers[key] = None
         else:
             peers[key] = (row.actual_device.casefold(), row.actual_port)
@@ -291,6 +298,7 @@ class FabricCheckAnalyzer:
         self.findings = []
         self.compared = set()
         self.unverified = set()
+        self.unverified_since = {}
         self.scope_changed = False
         self.links_checked = 0
         self.links_conflicting = 0
@@ -321,6 +329,11 @@ class FabricCheckAnalyzer:
             # Keep this distinction until the next incident, including
             # across a skipped notification cycle.
             self.scope_changed = bool(summary.get("checks_retired"))
+            self.unverified_since = {
+                (kind, tuple(tuple(end) for end in ends)): since
+                for kind, ends, since in summary.get("unverified_since") or []
+                if isinstance(since, int) and since <= self.now
+            }
             if "open_checks" in summary:
                 return {(kind, tuple(tuple(end) for end in ends))
                         for kind, ends in summary["open_checks"]}
@@ -333,6 +346,31 @@ class FabricCheckAnalyzer:
         except FileNotFoundError:
             pass
         return set()
+
+    @staticmethod
+    def _left_scope(check, managed_fold, inventories, config_ports, peers):
+        """True when the link or rule behind an open check no longer exists.
+
+        Decided by the devices of the check alone: another device that did
+        not answer says nothing about this cable.
+        """
+        kind, ends = check
+        if managed_fold and any(host not in managed_fold for host, _port in ends):
+            return True
+        if all(host in inventories for host, _port in ends):
+            for host, port in ends:
+                attrs = inventories[host].get(port)
+                if attrs is None:
+                    return True     # split, merged back or renamed
+                if (len(ends) == 2 and isinstance(attrs, dict)
+                        and str(attrs.get("oper")).upper() == "DOWN"):
+                    return True     # no cable, or one that carries nothing
+        if kind == "config-mtu-mismatch":
+            host, port = ends[0]
+            return host in config_ports and port not in config_ports[host]
+        # Both ports are cabled to other peers now.
+        return len(ends) == 2 and all(
+            end in peers and peers[end] not in ends for end in ends)
 
     def analyze(self):
         self.unverified = self._previous_checks()
@@ -571,32 +609,31 @@ class FabricCheckAnalyzer:
 
         if not self.wiring_data_stale():
             self.unverified.difference_update(self.compared)
-            if (managed_fold and len(self.devices_covered) == len(managed_fold)
-                    and not self.links_conflicting and not self.ports_ambiguous):
-                retired = set()
-                peers = (_verified_peers(report, sidecar.get("scan_id"))
-                         if self.unverified else {})
-                for kind, ends in self.unverified:
-                    if any(host not in managed_fold for host, _ in ends):
-                        retired.add((kind, ends))
-                    elif kind == "config-mtu-mismatch":
-                        host, port = ends[0]
-                        if host in config_ports and port not in config_ports[host]:
-                            retired.add((kind, ends))
-                    elif len(ends) == 2 and all(
-                            end in peers and peers[end] not in ends
-                            and (kind, tuple(sorted((end, peers[end])))) in self.compared
-                            for end in ends):
-                        # Both ports now pass against different peers and
-                        # have real measurements. The old cable left scope.
-                        retired.add((kind, ends))
-                self.unverified.difference_update(retired)
-                # A verified new incident needs its own recovery even if an
-                # unrelated check left scope during this same collection.
-                if self.findings and not self.unverified:
-                    self.scope_changed = False
-                elif retired:
-                    self.scope_changed = True
+            peers = (_verified_peers(report, sidecar.get("scan_id"))
+                     if self.unverified else {})
+            # A device that printed link states listed all of its ports.
+            inventories = {
+                device.casefold(): ports_map[device]
+                for device in self.devices_covered
+                if any(isinstance(attrs, dict) and attrs.get("oper")
+                       for attrs in ports_map[device].values())
+            } if self.unverified else {}
+            retired = {
+                check for check in self.unverified
+                if self._left_scope(check, managed_fold, inventories, config_ports, peers)
+                or self.now - self.unverified_since.setdefault(check, self.now)
+                > UNVERIFIED_MAX_AGE_SEC
+            }
+            self.unverified.difference_update(retired)
+            # A verified new incident needs its own recovery even if an
+            # unrelated check left scope during this same collection.
+            if self.findings and not self.unverified:
+                self.scope_changed = False
+            elif retired:
+                self.scope_changed = True
+        self.unverified_since = {check: since for check, since
+                                 in self.unverified_since.items()
+                                 if check in self.unverified}
         severity_rank = {"critical": 0, "warning": 1}
         self.findings.sort(key=lambda item: (
             severity_rank.get(item["severity"], 2), item["check"],
@@ -912,6 +949,9 @@ class FabricCheckAnalyzer:
             "open_checks": sorted(self.unverified if self.wiring_data_stale() else
                                   self.unverified | {_finding_key(row) for row in self.findings}),
             "unverified_checks": len(self.unverified),
+            "unverified_since": sorted(
+                [kind, ends, since] for (kind, ends), since
+                in self.unverified_since.items()),
             "checks_retired": self.scope_changed,
             **summary_counts,
         }) + "\n")

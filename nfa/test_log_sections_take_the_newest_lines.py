@@ -103,10 +103,14 @@ def stand_in_bin():
     root = Path(temporary.name)
     (root / "timeout").write_text(JOURNAL_STAND_IN, encoding="utf-8")
     (root / "timeout").chmod(0o755)
+    # What the switch runs on: "none" on hardware.
+    (root / "systemd-detect-virt").write_text(
+        '#!/bin/sh\necho "$NFA_VIRT"\n[ "$NFA_VIRT" != none ]\n', encoding="utf-8")
+    (root / "systemd-detect-virt").chmod(0o755)
     return root
 
 
-def collect(test, journal, fail=""):
+def collect(test, journal, fail="", virt="none"):
     """The log section of the collector over this journal: (lines, how the
     journal was asked: "<what> <--lines> <reverse|forward>" per read)."""
     temporary = tempfile.TemporaryDirectory()
@@ -127,7 +131,7 @@ def collect(test, journal, fail=""):
              "NFA_JOURNAL": str(root / "journal"), "NFA_JOURNAL_CALLS": str(root / "calls"),
              "NFA_CLOCK": str(root / "clock"), "NFA_IP_LINK": str(root / "ip-link.txt"),
              "NFA_DOM": str(root / "dom"), "NFA_ETHTOOL_CALLS": str(root / "ethtool.calls"),
-             "NFA_SNAPSHOT_BLOCKED": "", "NFA_JOURNAL_FAIL": fail},
+             "NFA_SNAPSHOT_BLOCKED": "", "NFA_JOURNAL_FAIL": fail, "NFA_VIRT": virt},
         check=False, capture_output=True, text=True, timeout=120)
     test.assertEqual(ran.returncode, 0, ran.stderr[-600:])
     out = ran.stdout

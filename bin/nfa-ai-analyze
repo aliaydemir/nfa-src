@@ -47,6 +47,47 @@ if ! flock -n 9; then
     exit 0  # Another analyze run is already in progress
 fi
 
+# Persist the outcome of every attempt so ai-api.sh (action=get-analysis) can
+# surface silent detached failures in the UI as last_attempt.
+ATTEMPT_STATUS_FILE="$AI_STATE_DIR/last-attempt.json"
+write_attempt_status() {
+    local ok="$1" persisted="$2" error="$3" status_temp
+    status_temp=$(mktemp "$AI_STATE_DIR/.last-attempt.json.XXXXXXXX") || return 0
+    if python3 -c '
+import json, sys
+print(json.dumps({"ts": int(sys.argv[1]), "ok": sys.argv[2] == "true",
+                  "persisted": sys.argv[3] == "true",
+                  "error": sys.argv[4][:300]}))
+' "$(date +%s)" "$ok" "$persisted" "$error" > "$status_temp" 2>>"$LOG_FILE" &&
+       chmod 0660 "$status_temp" &&
+       mv -fT "$status_temp" "$ATTEMPT_STATUS_FILE"; then
+        :
+    else
+        rm -f "$status_temp"
+    fi
+}
+
+# A hosted provider answers a request without a key with an error and nothing
+# else. An endpoint of the site itself may work without one.
+api_key_is_missing() {
+    [[ -z "${AI_API_KEY:-}" ]] || return 1
+    case "$AI_PROVIDER" in
+        gemini) return 0 ;;
+        openai|claude|nvidia)
+            [[ -z "${AI_API_URL:-}" ||
+               "$AI_API_URL" =~ ^https?://([^/]*\.)?(openai|anthropic|nvidia)\.com([:/]|$) ]] ;;
+        *) return 1 ;;
+    esac
+}
+# Not counted as an attempt: the first full run after the key is saved starts
+# the analysis, not one up to an hour later.
+if api_key_is_missing; then
+    MISSING_KEY="no API key is saved for the provider $AI_PROVIDER; add it in the AI settings"
+    write_attempt_status false false "$MISSING_KEY"
+    echo "nfa-ai-analyze: analysis skipped, $MISSING_KEY" >&2
+    exit 0
+fi
+
 # Full collections can finish every few minutes, but autonomous AI should run
 # at most once per hour. Record attempts (including provider/API failures) so a
 # persistent outage cannot create a request storm after every pipeline.
@@ -101,26 +142,6 @@ fi
 {
     echo "=== nfa-ai-analyze run $(date -u '+%Y-%m-%dT%H:%M:%SZ') ==="
 } > "$LOG_FILE"
-
-# Persist the outcome of every attempt so ai-api.sh (action=get-analysis) can
-# surface silent detached failures in the UI as last_attempt.
-ATTEMPT_STATUS_FILE="$AI_STATE_DIR/last-attempt.json"
-write_attempt_status() {
-    local ok="$1" persisted="$2" error="$3" status_temp
-    status_temp=$(mktemp "$AI_STATE_DIR/.last-attempt.json.XXXXXXXX") || return 0
-    if python3 -c '
-import json, sys
-print(json.dumps({"ts": int(sys.argv[1]), "ok": sys.argv[2] == "true",
-                  "persisted": sys.argv[3] == "true",
-                  "error": sys.argv[4][:300]}))
-' "$(date +%s)" "$ok" "$persisted" "$error" > "$status_temp" 2>>"$LOG_FILE" &&
-       chmod 0660 "$status_temp" &&
-       mv -fT "$status_temp" "$ATTEMPT_STATUS_FILE"; then
-        :
-    else
-        rm -f "$status_temp"
-    fi
-}
 
 # Check if a local provider is reachable only after the hourly attempt has been
 # claimed; otherwise every successful full pipeline would retry the outage.

@@ -186,7 +186,10 @@ def parse_device(clag_lines: Sequence[str], bond_lines: Sequence[str], *,
         gaps = []
         if not clag["interfaces_complete"]:
             gaps.append("incomplete clagIntfs or unknown interface status")
-        expected = set(clag["interfaces"])
+        # clagctl also lists the VXLAN interfaces, with the MLAG id 0. They
+        # are no bonds, so the kernel has no bonding file for them.
+        expected = {name for name, item in clag["interfaces"].items()
+                    if str(item.get("clagId", "")).strip() != "0"}
         peerlink = str(clag["status"].get("peerIf") or "").split(".")[0]
         if peerlink:
             expected.add(peerlink)

@@ -2301,6 +2301,7 @@ TARBALL="__TARBALL__"
 DOWNLOAD="__DOWNLOAD__"
 CONTAINER="__CONTAINER__"
 INPLACE_TOOL="__INPLACE_TOOL__"
+FABRIC_LOCK="__FABRIC_LOCK__"
 LOG="__LOG__"
 : # log already initialized with the job marker by the reservation transaction
 (
@@ -2442,6 +2443,17 @@ PYSAFE
   exit "$install_rc"
 ) >> "$LOG" 2>&1
 rc=$?
+if [ "$rc" -eq 0 ] && [ -n "$CONTAINER" ] && { exec 7<"$FABRIC_LOCK"; } 2>/dev/null; then
+  # A deploy, diff, generate or device upgrade would end halfway with the
+  # container. This job keeps the lock, so no other one starts before that.
+  if ! flock -n 7; then
+    echo "--- waiting for a running deploy, diff, generate or device upgrade to finish ---" >> "$LOG"
+    if ! flock -w "${NFA_UPDATE_LOCK_TIMEOUT:-600}" 7; then
+      echo "ERROR: it is still running, so the container was not started again. The release is prepared: restart the container on the host (docker restart) when the job has finished." >> "$LOG"
+      rc=1
+    fi
+  fi
+fi
 if [ "$rc" -eq 0 ] && [ -n "$CONTAINER" ]; then
   # The start of the container that follows puts the release in place and
   # writes how that went, with the exit status, to this log. Nothing more is
@@ -2464,6 +2476,7 @@ exit "$rc"
               .replace('__DOWNLOAD__', inplace_download)
               .replace('__CONTAINER__', 'yes' if os.path.exists('/.dockerenv') else '')
               .replace('__INPLACE_TOOL__', INPLACE_TOOL)
+              .replace('__FABRIC_LOCK__', os.path.join(web_root, '.locks', 'fabric-api.lock'))
               .replace('__BACKUP__', '--backup' if backup else '')
               .replace('__LOG__', log_path)
               .replace('__ACTIVE__', active_path)

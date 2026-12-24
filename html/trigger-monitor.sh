@@ -68,8 +68,10 @@ case "$TRIGGER_SCOPE" in
         ;;
 esac
 
-# Publish one atomic latest-value request for nfa-trigger. The legacy token-
-# only format remains readable by the daemon as scope=all.
+# Publish one atomic latest-value request for nfa-trigger, in a file of its
+# own for every scope: while an analysis runs, the requests of several pages
+# wait, and each page waits for the one it made. The legacy token-only format
+# remains readable by the daemon as scope=all.
 # The token lives under /var/lib/nfa instead of sticky /tmp so an
 # unprivileged local user cannot pre-create the fixed filename and pin the
 # rename below to EPERM. TRANSITION: an old daemon never reads this path, but
@@ -81,11 +83,10 @@ if ! mkdir -p -m 2770 "$TRIGGER_DIR" 2>/dev/null; then
     exit 1
 fi
 TRIGGER_FILE="${NFA_MONITOR_TRIGGER_FILE:-$TRIGGER_DIR/.monitor_web_trigger}"
+[[ "$TRIGGER_SCOPE" == "all" ]] || TRIGGER_FILE="$TRIGGER_FILE.$TRIGGER_SCOPE"
 TRIGGER_NOW=$(date +%s%N 2>/dev/null || true)
 [[ "$TRIGGER_NOW" =~ ^[0-9]+$ ]] || TRIGGER_NOW="$(date +%s)000000000"
-# The numeric sentinel keeps the request acceptable to an older daemon during
-# a rolling update: it will safely run a full analysis instead of dropping the
-# request. The new daemon decodes the final scope code.
+# The numeric sentinel tells the daemon that the last number is a scope code.
 TRIGGER_VALUE="${TRIGGER_NOW}.$$.$RANDOM.7246.${SCOPE_CODE}"
 TRIGGER_TEMP="${TRIGGER_FILE}.tmp.$$.$RANDOM"
 

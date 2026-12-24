@@ -199,6 +199,12 @@ class NFAAlerts:
         # Load configuration
         self.config = self.load_config()
         
+    _CONFIG_SECTIONS = (
+        ("notifications",), ("notifications", "slack"), ("alert_types",),
+        ("thresholds",), ("thresholds", "network"), ("thresholds", "hardware"),
+        ("alert_strategy",), ("frequency",),
+    )
+
     def load_config(self):
         """Load notification configuration from YAML file"""
         try:
@@ -212,6 +218,16 @@ class NFAAlerts:
                 
             if not isinstance(config, dict):
                 raise ValueError("configuration root must be a mapping")
+            # A section whose keys are all commented out loads as None. The
+            # defaults apply then, as they do when the section is absent.
+            for section in self._CONFIG_SECTIONS:
+                parent = config
+                for name in section[:-1]:
+                    parent = parent[name]
+                if parent.get(section[-1]) is None:
+                    parent[section[-1]] = {}
+                elif not isinstance(parent[section[-1]], dict):
+                    raise ValueError(f"{'.'.join(section)} must be a mapping")
 
             if not config.get('notifications', {}).get('enabled', False):
                 print("Notifications disabled in config")
@@ -400,6 +416,20 @@ class NFAAlerts:
                 self.had_error = True
         return "UNKNOWN"
 
+    def _unconfirmed_incident(self, device, alert_type):
+        """Whether an older version left this alert open without a receipt.
+
+        It was sent, unless Slack was muted at the time. Its end is worth one
+        message that says so; nothing else would close it.
+        """
+        if (alert_type not in self._RECEIPT_ALERTS or not self._slack_enabled()
+                or not self.config.get('frequency', {}).get('send_recovery', True)
+                or self.get_alert_state(device, alert_type) != "UNKNOWN"):
+            return False
+        stored = self.get_alert_state(device, alert_type, require_receipt=False)
+        return (self._state_severity_rank(stored) > 0
+                and self._read_marker_time(device, alert_type, "timestamp") is not None)
+
     def _atomic_write_state(self, destination, value):
         """Atomically write alert state so a failed write cannot truncate it."""
         temporary = destination.with_name(
@@ -579,6 +609,8 @@ class NFAAlerts:
         # baseline, not a recovery. Without this the first enabled run sent
         # one "recovered" message per device and alert type.
         if last_state == "UNKNOWN" and self._state_severity_rank(current_state) == 0:
+            if self._unconfirmed_incident(device, alert_type):
+                return self._delivery_due(device, alert_type, current_state, last_state)
             self.record_state_without_delivery(device, alert_type, current_state)
             return False
 
@@ -675,6 +707,10 @@ class NFAAlerts:
             # Muted is a successful no-op. Leave the last delivered incident
             # and its markers intact so unmuting compares against real delivery.
             return True
+        if severity == "RECOVERED" and self._unconfirmed_incident(device, alert_type):
+            severity = "INFO"
+            message += (". An older version reported the alert and kept no delivery "
+                        "receipt of it")
         self.record_alert_attempt(device, alert_type)
         delivered = self.send_notification(
             title, message, severity, device, alert_type
@@ -764,6 +800,56 @@ class NFAAlerts:
         self._check_hardware_metrics(device, hardware_data, thresholds)
         self.check_fan_alert(device, hardware_data, thresholds)
 
+    # A sensor, PSU or fan that disappeared can never be read as good again.
+    # One sample without it can be a failed read; after this many complete
+    # samples in a row it was removed or renamed. The time limit is for a
+    # device whose samples stay incomplete.
+    PART_GONE_SAMPLES = 3
+    PART_GONE_SECONDS = 24 * 3600
+
+    def _parts_gone(self, device, alert_type, waiting, unlisted=()):
+        """Which parts of an open alert no longer have to be waited for.
+
+        ``waiting`` names the parts that failed and that this sample does not
+        show as good; ``unlisted`` those a complete sample does not list.
+        """
+        marker = self._alert_marker_file(device, alert_type, "unseen")
+        if not waiting:
+            try:
+                marker.unlink(missing_ok=True)
+            except OSError as exc:
+                print(f"❌ Error clearing {alert_type} parts: {exc}")
+                self.had_error = True
+            return set()
+        try:
+            seen = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            seen = {}
+        seen = seen if isinstance(seen, dict) else {}
+        try:
+            sample = (self.monitor_results / "hardware-data"
+                      / f"{device}_hardware.txt").stat().st_mtime_ns
+        except OSError:
+            sample = None
+        now = time.time()
+        gone, open_parts = set(), {}
+        for part in sorted(waiting):
+            try:
+                since, count, last = seen[part]
+                since, count = float(since), int(count)
+            except (KeyError, TypeError, ValueError):
+                since, count, last = now, 0, None
+            # Alerts can be evaluated again without a new collection.
+            if part in unlisted and last != sample:
+                count, last = count + 1, sample
+            if count >= self.PART_GONE_SAMPLES or now - since >= self.PART_GONE_SECONDS:
+                gone.add(part)
+            else:
+                open_parts[part] = [since, count, last]
+        if open_parts != seen:
+            self._atomic_write_state(marker, json.dumps(open_parts))
+        return gone
+
     def _critical_bypass_transition(self, device, key, state):
         """Keep a downgraded incident open until OK and re-arm its next escalation."""
         if state == "CRITICAL":
@@ -773,7 +859,8 @@ class NFAAlerts:
             # The warning belongs in the summary. Only an existing incident
             # needs a recovery later, never a warning seen on its own.
             self.record_state_without_delivery(device, key, state)
-        return state == "OK" and last in ("WARNING", "CRITICAL")
+        return state == "OK" and (last in ("WARNING", "CRITICAL")
+                                  or self._unconfirmed_incident(device, key))
 
     def _check_hardware_metrics(self, device, hardware_data, thresholds, bypass=None):
         cpu_cores = {}
@@ -792,9 +879,12 @@ class NFAAlerts:
                 continue
             _, warning, critical = metric_thresholds(thresholds, key)
             state = "CRITICAL" if value >= critical else "WARNING" if value >= warning else "OK"
-            if (key in partial and self._state_severity_rank(state)
-                    < self._state_severity_rank(self.get_alert_state(device, key))):
+            unconfirmed = (key in partial and self._state_severity_rank(state)
+                           < self._state_severity_rank(self.get_alert_state(device, key)))
+            if key != "cpu_temp" and not self._parts_gone(
+                    device, key, {key} if unconfirmed else set()) and unconfirmed:
                 continue
+            not_reported = set()
             if key == "cpu_temp" and self._slack_enabled():
                 # A valid cooler sibling does not prove that the hot sensor
                 # was rechecked. Keep its ID until a positive reading returns.
@@ -809,6 +899,12 @@ class NFAAlerts:
                     observed.update(name.rsplit("/", 1)[1] for name in cpu_cores
                                     if "/" in name and name not in partial)
                     missing = set(prior.split(",")) - observed
+                complete = not re.search(
+                    r"^__NFA_HARDWARE_SOURCE_STATUS__:(?:PLATFORM_ENVIRONMENT|SENSORS):ERROR",
+                    hardware_data, re.M)
+                not_reported = self._parts_gone(
+                    device, key, missing, missing if complete else ())
+                missing -= not_reported
                 hot = {core for core, temp in cpu_cores.items() if temp >= warning}
                 recorded = ",".join(sorted(missing | hot))
                 if (recorded or prior != "UNKNOWN") and recorded != prior:
@@ -825,6 +921,10 @@ class NFAAlerts:
             name = f"{label} {metric}"
             if state == "OK":
                 title, detail = f"{name} Recovered", "back to normal"
+                if not_reported:
+                    detail += "; no longer reported: " + ", ".join(
+                        re.sub(r"(^|/)(\d+)$", r"\1core \2", core)
+                        for core in sorted(not_reported))
             else:
                 level, threshold = ("Critical", critical) if state == "CRITICAL" else ("High", warning)
                 icon = "" if unit == "%" else ("🔥 " if state == "CRITICAL" else "⚠️ ")
@@ -850,8 +950,6 @@ class NFAAlerts:
         grade = evidence['grade']
         if grade == 'GOOD':
             grade = 'EXCELLENT'  # Both are below the notification threshold.
-        if grade not in ('EXCELLENT', 'WARNING', 'CRITICAL'):
-            return  # Missing/unknown readings cannot clear an existing fault.
         previous = self.get_alert_state(device, alert_type)
         failed = set()
         if previous and previous not in ('OK', 'UNKNOWN', 'WARNING', 'CRITICAL'):
@@ -864,6 +962,20 @@ class NFAAlerts:
                 print(f"    ⚠️ Unreadable {alert_type} alert state for {device}; starting over")
                 previous, failed = 'UNKNOWN', set()
         observed = {(kind, row['name']) for kind, key in row_keys for row in evidence[key]}
+        failing = {(item['kind'], item['name']) for item in evidence['issues']}
+        # Parts that neither fail in this sample nor read as good in a
+        # complete one, until they turn out not to exist any more.
+        waiting = {' '.join(part) for part in
+                   failed - failing - (observed if evidence['complete'] else set())}
+        gone = self._parts_gone(
+            device, alert_type, waiting, waiting if evidence['complete'] else ())
+        failed = {part for part in failed if ' '.join(part) not in gone}
+        if grade not in ('EXCELLENT', 'WARNING', 'CRITICAL'):
+            # Missing/unknown readings cannot clear an existing fault. After
+            # a day without any there is no fault to go on waiting for.
+            if gone and not failed:
+                self.record_state_without_delivery(device, alert_type, 'OK')
+            return
         rechecked = evidence['complete'] and failed.issubset(observed)
         message = evidence['summary']
         if grade == 'EXCELLENT':
@@ -871,14 +983,19 @@ class NFAAlerts:
             # complete successful sample before reporting recovery.
             if not rechecked:
                 return
-            if previous in (None, '', 'UNKNOWN') or not self.config.get('frequency', {}).get('send_recovery', True):
+            if ((previous in (None, '', 'UNKNOWN')
+                    and not self._unconfirmed_incident(device, alert_type))
+                    or not self.config.get('frequency', {}).get('send_recovery', True)):
                 self.record_state_without_delivery(device, alert_type, 'OK')
                 return
+            if gone:
+                message += '; no longer reported: ' + ', '.join(
+                    part.split(' ', 1)[1] for part in sorted(gone))
             state, severity, title = 'OK', 'RECOVERED', recovery_title
         else:
             # Retain component identity: a new component fault at the same severity
             # is a meaningful change, while an identical repeat stays quiet.
-            components = {(item['kind'], item['name']) for item in evidence['issues']}
+            components = set(failing)
             if failed and not rechecked:
                 # A partial warning must not forget an earlier critical component
                 # failure, even if it reports a different affected component.
@@ -984,10 +1101,29 @@ class NFAAlerts:
             )
 
     def _watchdog_events_with_retry(self, device, key, kind):
-        """Retry undelivered events even after the collector advances its clock."""
-        events = self.get_device_watchdog_events(device, kind)
+        """Retry undelivered events even after the collector advances its clock.
+
+        "Run Analysis" on the Hardware page records events too, but sends no
+        alerts. What was recorded after the sample this step looked at last
+        is still news. The marker keeps both ends of that interval: looking
+        at the same sample again has to give the same answer.
+        """
+        marker = self._alert_marker_file(device, key, "seen")
+        try:
+            since, seen = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, TypeError, ValueError):
+            since = seen = None
+        host_state = (self._load_system_watchdog()[0] or {}).get(device)
+        sample = (host_state.get("sample_ts", host_state.get("wall_ts"))
+                  if isinstance(host_state, dict) else None)
+        new_sample = sample != seen
+        if new_sample:
+            since = seen
+        events = self.get_device_watchdog_events(device, kind, since=since)
         if events is None:
             return None
+        if new_sample:
+            self._atomic_write_state(marker, json.dumps([since, sample]))
         pending = self._alert_marker_file(device, key, 'pending')
         try:
             saved = json.loads(pending.read_text(encoding='utf-8'))
@@ -1017,7 +1153,8 @@ class NFAAlerts:
                 try:
                     open_units = set(json.loads(previous.split(':', 1)[1]))
                     compared = host.get("services_compared", host.get("services", {}))
-                    units.update(open_units.difference(compared))
+                    waiting = open_units.difference(compared) - units
+                    units.update(waiting - self._parts_gone(device, key, waiting, waiting))
                 except (TypeError, ValueError):
                     self.had_error = True
                     return
@@ -1224,9 +1361,8 @@ class NFAAlerts:
             
             thresholds = self.config.get('thresholds', {}).get('network', {})
             try:
-                flap_warning = float(thresholds.get('link_flaps_per_hour', 10))
-                flap_critical = float(thresholds.get('link_flaps_critical', 20))
-            except (TypeError, ValueError):
+                flap_warning, flap_critical = bgp_thresholds.link_flap_limits(thresholds)
+            except (OverflowError, TypeError, ValueError):
                 print("    ❌ Invalid link-flap thresholds; using 10/20")
                 self.had_error = True
                 flap_warning, flap_critical = 10, 20
@@ -1417,6 +1553,29 @@ class NFAAlerts:
             pending = getattr(self, "_optical_pending", {}).get(device, set())
             unresolved.update(pending - degraded)
         if recovery and alert_type == "optical_health" and unresolved:
+            faults = getattr(self, "_optical_pending_faults", {}).get(device, pending)
+            if (pending and was_degraded and not unresolved & faults
+                    and previous_degradation in ("WARNINGS", "CRITICAL")):
+                # Every degraded port was measured healthy or is gone. Another
+                # port without a reading keeps its own condition open, not
+                # this incident: a later fault has to be a new alert.
+                state = "WARNING_UNKNOWN:" + json.dumps(
+                    [sorted(pending), []], separators=(",", ":"))
+                if (unresolved - pending or not self.config.get('frequency', {}).get(
+                        'send_recovery', True)):
+                    return self.record_state_without_delivery(
+                        device, alert_type, state)
+                if not self.should_send_alert(device, alert_type, state):
+                    return True
+                cleared = (
+                    "critical" if previous_degradation == "CRITICAL" else "warning"
+                )
+                return self.send_stateful_notification(
+                    f"{label} {cleared.title()} Cleared",
+                    f"Processed {label} analysis no longer reports a {cleared} "
+                    "condition; " + conditions["unknown"].format("still "),
+                    severity, device, alert_type, state
+                )
             if pending:
                 if not was_degraded:
                     # A pre-upgrade bare WARNING_UNKNOWN lost this identity.
@@ -2099,6 +2258,32 @@ class NFAAlerts:
             "_fabric", "availability", current_state,
         )
 
+    _DEVICE_ALERTS = (
+        "asic_temp", "ber_health", "bgp_neighbors", "bgp_session_flaps",
+        "bgp_update_storm", "cpu_fault_cores", "cpu_load_per_core", "cpu_temp",
+        "device_reboot", "fan_speed", "link_flaps", "memory_usage",
+        "optical_health", "power_supply", "reachability", "service_restart",
+        "system_logs",
+    )
+
+    def _forget_removed_devices(self, devices):
+        """Drop the alert states of devices that left the inventory.
+
+        A device that is added back later has nothing reported about it, so a
+        fault it still has is announced again.
+        """
+        known = {*devices, "_fabric"}
+        try:
+            for path in self.state_dir.iterdir():
+                stem = path.name.rpartition(".")[0]
+                device = next((stem[:-len(kind) - 1] for kind in self._DEVICE_ALERTS
+                               if stem.endswith("_" + kind)), "")
+                if device and device not in known:
+                    path.unlink(missing_ok=True)
+        except OSError as exc:
+            print(f"❌ Error removing alert states of removed devices: {exc}")
+            self.had_error = True
+
     def check_all_devices(self):
         """Check alerts for all monitored devices"""
         if not self.config:
@@ -2115,7 +2300,7 @@ class NFAAlerts:
             
         # Get alert strategy
         alert_strategy = self.config.get('alert_strategy', {})
-        mode = alert_strategy.get('mode', 'summary')
+        mode = alert_strategy.get('mode') or 'summary'
         
         print(f"Checking alerts for all devices (mode: {mode})...")
         
@@ -2144,6 +2329,8 @@ class NFAAlerts:
             return False
             
         print(f"Found {len(devices)} devices to check")
+        if self.get_inventory_devices():
+            self._forget_removed_devices(devices)
         
         if mode == "summary":
             if not self.send_summary_alert(devices):
@@ -2310,9 +2497,14 @@ class NFAAlerts:
                     "WARNING", device, "bgp_session_flaps", current_state
                 )
             elif current_state == "OK":
+                # A session that was shut, or that stayed down, stopped
+                # flapping too. Do not let the title say that it is up.
+                down = self._sessions_not_up(
+                    device, self.get_device_bgp_flap_counts(device, 86400) or {})
                 self.send_stateful_notification(
                     f"BGP Sessions Stabilized",
-                    "Affected sessions are below the flap thresholds",
+                    "Affected sessions are below the flap thresholds"
+                    + (f". Not established now: {', '.join(down)}" if down else ""),
                     "RECOVERED", device, "bgp_session_flaps", current_state
                 )
 
@@ -2356,8 +2548,9 @@ class NFAAlerts:
                             if "fan_critical_failure" in enabled:
                                 fans = evaluate_fan_health(hw_data, hw_thresholds)
                                 last_fan = self.get_alert_state(device, "fan_speed") or ""
-                                if fans.get('grade') == 'CRITICAL' or last_fan.startswith(
-                                        ('CRITICAL', 'WARNING')):
+                                if (fans.get('grade') == 'CRITICAL' or last_fan.startswith(
+                                        ('CRITICAL', 'WARNING'))
+                                        or self._unconfirmed_incident(device, "fan_speed")):
                                     self.check_component_alert(
                                         device, fans, 'fan_speed', (('fan', 'fans'),),
                                         'Fan State / Speed', 'Fans Recovered', critical_only=True,
@@ -2377,19 +2570,28 @@ class NFAAlerts:
                                 "exceeded the configured down-duration threshold",
                                 "CRITICAL", device, "bgp_neighbors", "CRITICAL",
                             )
-                        elif bgp_status in ("established", "warning") and self._critical_bypass_transition(
-                            device, "bgp_neighbors", "OK" if bgp_status == "established" else "WARNING"
-                        ):
-                            if not send_recovery:
-                                self.record_state_without_delivery(
-                                    device, "bgp_neighbors", "OK"
-                                )
-                            elif self.should_send_alert(device, "bgp_neighbors", "OK"):
-                                self.send_stateful_notification(
-                                    "BGP Neighbors Recovered",
-                                    "All BGP neighbors established",
-                                    "RECOVERED", device, "bgp_neighbors", "OK",
-                                )
+                        elif bgp_status in ("established", "warning"):
+                            # A neighbor an operator shut stays a warning for as
+                            # long as it is shut; it is no reason to keep the
+                            # outage of the other neighbors open.
+                            shut = (self._only_shut_neighbors(device)
+                                    if bgp_status == "warning" else 0)
+                            recovered = bgp_status == "established" or shut
+                            if self._critical_bypass_transition(
+                                device, "bgp_neighbors", "OK" if recovered else "WARNING"
+                            ):
+                                if not send_recovery:
+                                    self.record_state_without_delivery(
+                                        device, "bgp_neighbors", "OK"
+                                    )
+                                elif self.should_send_alert(device, "bgp_neighbors", "OK"):
+                                    self.send_stateful_notification(
+                                        "BGP Neighbors Recovered",
+                                        "All BGP neighbors established" if not shut else
+                                        "All BGP neighbors established, except "
+                                        f"{shut} administratively shut down",
+                                        "RECOVERED", device, "bgp_neighbors", "OK",
+                                    )
                     if "bgp_session_flaps" in enabled:
                         self._check_bgp_session_flaps_alert(
                             device, critical_only=True)
@@ -3234,6 +3436,17 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             return "unavailable"
         return status
 
+    @staticmethod
+    def _partial_coverage_note(stats, reporting_key):
+        """What a message built on a partial collection has not seen."""
+        try:
+            reporting, expected = int(stats[reporting_key]), int(stats["devices_expected"])
+        except (KeyError, TypeError, ValueError):
+            return " Coverage is partial."
+        if reporting < expected:
+            return f" Only {reporting} of {expected} devices were collected."
+        return " Coverage is partial: some links could not be compared."
+
     def check_routes_alerts(self):
         """Fabric-wide stateful alert for route drops / disappeared VRFs."""
         stats = self._load_domain_summary("routes-summary.json")
@@ -3244,17 +3457,24 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         vrf_losses = int(stats.get("vrfs_disappeared_24h") or 0)
         stale = int(stats.get("devices_stale") or 0)
         coverage = self._domain_collection_status(stats, "devices_reporting")
+        waiting = stats.get("unverified_hosts")
         if (coverage not in {"current", "partial"}
-                or (coverage != "current" and not (drops or vrf_losses))):
+                or (coverage != "current" and not (drops or vrf_losses)
+                    and not isinstance(waiting, list))):
             print(f"    ⚠️ Preserving route alert state: collection is {coverage}")
             self.had_error = True
             return False
+        if waiting and not (drops or vrf_losses):
+            # Only the devices that lost routes can keep the alarm open.
+            print(f"    ⚠️ Preserving route alert state: awaiting {', '.join(waiting[:5])}")
+            return True
         if drops or vrf_losses:
             severity = "CRITICAL"
             title = "Route Table Anomalies"
         else:
             severity = "OK"
-            title = "Route Tables Stable"
+            title = ("Route Tables Stable" if coverage == "current"
+                     else "Route Table Anomalies Cleared")
         counts = ":".join(map(str, (severity, drops, vrf_losses, stale)))
         batch = stats.get("latest_event_id") or ""
         state = counts + (":" + batch if batch else "")
@@ -3280,7 +3500,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 # Bounded by the analyzer's 2,000 retained route events.
                 state += ":" + ",".join(
                     f"{stamp}/{ident}" for ident, stamp in list(delivered.items())[-2000:])
-        if severity == "OK" and previous_state == "UNKNOWN":
+        if severity == "OK" and previous[0] in ("OK", "UNKNOWN"):
+            # The number of uncollected devices changes nothing here.
             return self.record_state_without_delivery(
                 "_fabric", "routes", state
             )
@@ -3296,6 +3517,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             f"{vrf_losses}; stale device collections: {stale}; total routes: "
             f"{stats.get('total_routes')}. See the Routes analysis page."
         )
+        if coverage != "current":
+            message += self._partial_coverage_note(stats, "devices_reporting")
         if severity == "OK":
             if not self.config.get('frequency', {}).get('send_recovery', True):
                 return self.record_state_without_delivery(
@@ -3365,14 +3588,21 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             if (stats["wiring_current"] is not True or type(sampled) not in (int, float)
                     or not -300 <= time.time() - sampled <= 2 * 3600):
                 coverage = "stale"
+        findings = mtu or speed or fec or autoneg or config
         if (coverage not in {"current", "partial"}
-                or (coverage != "current" and not (mtu or speed or fec or autoneg or config))):
+                or (coverage != "current" and not findings
+                    and "open_checks" not in stats)):
             print(f"    ⚠️ Preserving fabric-check alert state: collection is {coverage}")
             self.had_error = True
             return False
         # A fault can move between cables without changing any total. The
         # analyzer canonicalizes both LLDP directions to the same endpoints.
         checks = sorted(stats.get("open_checks") or [])
+        if checks and not findings:
+            # Only the links that opened the alarm can keep it open.
+            print("    ⚠️ Preserving fabric-check alert state: "
+                  f"{len(checks)} link check(s) await a reading")
+            return True
         pending = int(stats.get("unverified_checks") or 0)
         critical_open = any(kind in {"mtu-mismatch", "speed-mismatch", "fec-mismatch"}
                             for kind, _ends in checks)
@@ -3384,7 +3614,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             title = "Fabric Link Warnings"
         else:
             severity = "OK"
-            title = "Fabric Links Consistent"
+            title = ("Fabric Links Consistent" if coverage == "current"
+                     else "Fabric Link Mismatches Cleared")
         state = ":".join(map(str, (severity, mtu, speed, fec, autoneg, config)))
         if checks:
             state += ":" + json.dumps(checks, separators=(",", ":"))
@@ -3411,6 +3642,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             )
             if len(checks) > 3:
                 message += f" (+{len(checks) - 3} more)"
+        if coverage != "current":
+            message += self._partial_coverage_note(stats, "devices_covered")
         if severity == "OK":
             if not self.config.get('frequency', {}).get('send_recovery', True):
                 return self.record_state_without_delivery(
@@ -3656,6 +3889,43 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             self.had_error = True
             return "unknown"
 
+    def _only_shut_neighbors(self, device):
+        """How many neighbors an operator shut, when nothing else is wrong.
+
+        0 as well when another neighbor has a problem, or when an older
+        snapshot cannot tell the reasons apart.
+        """
+        device_bgp = (self._load_bgp_current_stats()[0] or {}).get(device)
+        peers = device_bgp.get("neighbors") if isinstance(device_bgp, dict) else None
+        if not isinstance(peers, list) or "flap_only_warnings" not in device_bgp:
+            return 0
+        # One row per address family; the counters below count rows too.
+        shut = [(peer.get("vrf"), peer.get("interface") or peer.get("neighbor_name"))
+                for peer in peers if isinstance(peer, dict) and peer.get("admin_down")
+                and not str(peer.get("state", "")).lower().endswith("established")]
+        try:
+            down = int(device_bgp.get("down_neighbors", 0) or 0)
+            warnings = (int(device_bgp.get("warning_neighbors", 0) or 0)
+                        - int(device_bgp["flap_only_warnings"]))
+        except (TypeError, ValueError):
+            return 0
+        return len(set(shut)) if len(shut) == down == warnings else 0
+
+    def _sessions_not_up(self, device, sessions):
+        """The given sessions that are not established now, for a message."""
+        device_bgp = (self._bgp_current_stats or {}).get(device) or {}
+        shown = []
+        for peer in device_bgp.get("neighbors") or []:
+            if not isinstance(peer, dict):
+                continue
+            session = "%s/%s" % (peer.get("vrf") or "default",
+                                 peer.get("interface") or peer.get("neighbor_name"))
+            if (session in sessions
+                    and not str(peer.get("state", "")).lower().endswith("established")):
+                shown.append(session + (" (administratively shut down)"
+                                        if peer.get("admin_down") else ""))
+        return sorted(set(shown))
+
     def _bgp_flap_only_neighbors(self, device_bgp):
         """(critical, warning) counts of established neighbors whose grade
         comes from session flaps in the last hour alone."""
@@ -3806,8 +4076,11 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             self._watchdog_error = exc
         return self._watchdog_hosts, self._watchdog_error
 
-    def get_device_watchdog_events(self, device, kind=None):
-        """Return only current events. Missing evidence for this sensor is unknown."""
+    def get_device_watchdog_events(self, device, kind=None, since=None):
+        """Return only current events. Missing evidence for this sensor is unknown.
+
+        ``since`` adds the events of the samples taken after that time.
+        """
         hosts, load_error = self._load_system_watchdog()
         if load_error is not None:
             print(f"    ❌ Error reading watchdog state for {device}: {load_error}")
@@ -3828,7 +4101,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 stamp = "services_ts" if kind == "service-restart" else "wall_ts"
                 if host_state.get(stamp) != sample_ts:
                     return None
-            if now - sample_ts > self.get_data_max_age_seconds():
+            max_age = self.get_data_max_age_seconds()
+            if now - sample_ts > max_age:
                 # Stale collection: assert nothing, like the other domains.
                 return None
             events = host_state.get("events") or []
@@ -3842,7 +4116,10 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 if not math.isfinite(timestamp) or timestamp > now + 300:
                     raise ValueError(
                         f"invalid watchdog timestamp for {device}")
-                if timestamp == sample_ts and (not kind or event.get("kind") == kind):
+                missed = (isinstance(since, (int, float)) and since < timestamp < sample_ts
+                          and now - timestamp <= max_age)
+                if (timestamp == sample_ts or missed) and (
+                        not kind or event.get("kind") == kind):
                     fresh.append(event)
             return fresh
         except (ValueError, TypeError) as exc:
@@ -3907,9 +4184,10 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                     continue
                 # An idle port (no traffic and no errors: unused or down)
                 # is complete evidence of nothing to grade, not a missing
-                # sample, and must not turn the device unknown.
-                if (port_stats.get("sample_status") == "idle"
-                        and not port_stats.get("pending_phy")):
+                # sample, and must not turn the device unknown. That holds
+                # for a port that had a PHY fault when its link went down:
+                # a down link never gets the reading that would clear it.
+                if port_stats.get("sample_status") == "idle":
                     idle_ports += 1
                     evaluated.add(port_name)
                     continue
@@ -3983,9 +4261,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             return "unknown"
         thresholds = self.config.get('thresholds', {}).get('network', {})
         try:
-            warning = float(thresholds.get('link_flaps_per_hour', 10))
-            critical = float(thresholds.get('link_flaps_critical', 20))
-        except (TypeError, ValueError):
+            warning, critical = bgp_thresholds.link_flap_limits(thresholds)
+        except (OverflowError, TypeError, ValueError):
             warning, critical = 10, 20
         if critical > 0 and any(count >= critical for count in counts.values()):
             return "critical"
@@ -4041,6 +4318,10 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 pending.update(p for p in conditions if isinstance(p, str) and p not in current_stats)
             self.__dict__.setdefault("_optical_pending", {})[device] = {
                 port.partition(":")[2] for port in pending if port.startswith(device + ":")
+            }
+            # Of these, the ports whose own degradation awaits a reading.
+            self.__dict__.setdefault("_optical_pending_faults", {})[device] = {
+                port.partition(":")[2] for port in optical_data.get("pending_metrics", {})
             }
             health_values = list(port_health.values())
             if not health_values:

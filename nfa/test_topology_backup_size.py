@@ -3,6 +3,7 @@
 import base64
 import io
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -113,6 +114,84 @@ class TopologyBackupSizeTest(unittest.TestCase):
                     valid.replace('}\n', '"leaf":"swp1" -- "server2":"eth0";\n}\n'),
                     "/fixture/topology.dot",
                 )
+
+
+class TopologyNamesInBackupTest(unittest.TestCase):
+    """A plan the Topology editor accepts can be backed up and restored."""
+
+    PARALLEL = ('graph {\n"leaf-01":"swp1" -- "leaf-01.east":"swp1";\n'
+                '"leaf-01":"swp2" -- "leaf-01.east":"swp2";\n'
+                '"leaf-01":"swp3" -- "spine-01":"swp1";\n'
+                '"leaf-01.east":"swp3" -- "spine-01":"swp2";\n}\n')
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.nfa_dir = Path(self.tmp.name)
+        for name in ("topology_edges.py", "parse_devices.py", "addressing.py"):
+            shutil.copy(REPO / "nfa" / name, self.nfa_dir / name)
+
+    def inventory(self, *names):
+        return ("devices:\n" + "".join(
+            f"  192.0.2.{number}: {name}\n" for number, name in enumerate(names, 1))).encode()
+
+    def refused(self, plan):
+        try:
+            backup_import.validate_config_for_bundle(
+                "topology.dot", plan.encode(), nfa_dir=str(self.nfa_dir))
+        except backup_import.BackupImportError as exc:
+            return str(exc)
+        return ""
+
+    def editor_refuses(self, plan):
+        done = subprocess.run(
+            [sys.executable, str(self.nfa_dir / "topology_edges.py"), "--validate-stdin"],
+            input=plan, capture_output=True, text=True, timeout=30)
+        return done.stderr.strip()
+
+    def test_two_managed_switches_that_share_their_first_label(self):
+        inventory = self.nfa_dir / "devices.yaml"
+        inventory.write_bytes(self.inventory("leaf-01", "leaf-01.east", "spine-01"))
+        self.assertEqual(self.refused(self.PARALLEL), "")
+        # With one of them in the inventory the names mean one switch.
+        inventory.write_bytes(self.inventory("leaf-01", "spine-01"))
+        self.assertIn("topology.dot:2: ", self.refused(self.PARALLEL))
+
+    def test_the_backup_refuses_what_the_editor_refuses_and_nothing_else(self):
+        cable = '"a":"swp1" -- "b":"swp1";\n'
+        sites = ('"leaf-01":"swp1" -- "x":"swp1";\n"leaf-01.a":"swp1" -- "x":"swp2";\n'
+                 '"leaf-01.b":"swp1" -- "x":"swp3";\n')
+        plans = ["", "graph {\n" + cable, "digraph {\n}\n", "graph {\n" + cable + cable + "}\n",
+                 "graph {\n" + cable + "}\n", "graph {\n" + sites + "}\n", self.PARALLEL,
+                 'graph {\n"a":"swp1" -- "a":"swp1";\n}\n', 'graph {\n"a":"swp1" -- "b";\n}\n']
+        verdicts = []
+        for names in ((), ("a", "b"), ("leaf-01", "leaf-01.east"), ("leaf-01.a", "leaf-01.b")):
+            inventory = self.nfa_dir / "devices.yaml"
+            inventory.write_bytes(self.inventory(*names)) if names else inventory.unlink(missing_ok=True)
+            for plan in plans:
+                with self.subTest(names=names, plan=plan):
+                    expected = self.editor_refuses(plan)
+                    self.assertEqual(self.refused(plan), expected)
+                    verdicts.append(bool(expected))
+        self.assertIn(True, verdicts)
+        self.assertIn(False, verdicts)
+
+    def test_a_restored_plan_is_read_with_the_inventory_that_comes_with_it(self):
+        # The host it is restored on does not know the second switch yet.
+        (self.nfa_dir / "devices.yaml").write_bytes(self.inventory("leaf-01", "spine-01"))
+        files = {"devices.yaml": self.inventory("leaf-01", "leaf-01.east", "spine-01"),
+                 "topology.dot": self.PARALLEL.encode()}
+
+        def restore(names):
+            return backup_import._parse_bundle(
+                bundle_bytes({name: files[name] for name in names}), {name: str(self.nfa_dir) for name in files},
+                set(), set(), lambda _value: True, str(self.nfa_dir))[0]
+
+        for order in (("devices.yaml", "topology.dot"), ("topology.dot", "devices.yaml")):
+            with self.subTest(order=order):
+                self.assertEqual([entry["name"] for entry in restore(order)], list(order))
+        with self.assertRaisesRegex(backup_import.BackupImportError, r"topology\.dot:2: "):
+            restore(["topology.dot"])
 
 
 class TopologySetupBackupRoundTripTest(backup_fixture.BMCSetupBackupRoundTripTest):

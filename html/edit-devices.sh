@@ -72,6 +72,8 @@ if r.get("success"):
         r["message"]="devices.yaml saved through a journaled legacy direct-file mount"
     else:
         r["message"]="devices.yaml saved successfully"
+    if r.get("warning"):
+        r["message"]+=". "+r["warning"]
 print(json.dumps(r))' 2>/dev/null || echo "$RESULT"
     fi
 else

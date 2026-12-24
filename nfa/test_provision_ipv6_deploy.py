@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import copy
+import fcntl
 import hashlib
 import io
 import json
@@ -474,6 +475,120 @@ class DeploymentTests(unittest.TestCase):
             self.assertEqual(before, self.inventory.read_bytes())
             self.assertTrue(self.action('action_upload_generated_config', config)['success'])
             (self.generated / config['filename']).unlink()
+
+    def save_inventory(self, rows):
+        journal = str(self.root / 'transaction.json')
+        with mock.patch.dict(self.api, PROVISION_TRANSACTION_FILE=journal):
+            return self.action('action_save_bindings', dict(bindings=rows, restart_dhcp=False))
+
+    def ztp_lookup(self, serial):
+        """What a switch makes of the published mapping."""
+        source = self.original_script
+        functions = [source[source.index(f'function {name}(){{'):].split('\n}\n', 1)[0] + '\n}\n'
+                     for name in ('is_valid_serial', 'select_hostname_from_mapping')]
+        run = self.real_run(
+            ['bash', '--noprofile', '--norc', '-s', serial, Path(self.api['SERIAL_MAPPING_FILE']).read_text()],
+            input=''.join(functions) + 'select_hostname_from_mapping "$1" "$2"\n',
+            capture_output=True, text=True)
+        return run.returncode, run.stdout.strip()
+
+    def test_a_comment_after_a_hostname_loads_and_the_next_save_removes_it(self):
+        mapping = Path(self.api['SERIAL_MAPPING_FILE'])
+        mapping.write_text('# lab\nSN1  leaf-v4  # rack 4\nSN2 leaf-v6 #spare\nSN3 leaf-link\n')
+        self.assertEqual(self.ztp_lookup('SN3'), (2, ''))
+        loaded = self.action('action_get_serial_mapping', {})
+        self.assertTrue(loaded['success'], loaded)
+        rows = [dict(serial='SN1', hostname='leaf-v4'), dict(serial='SN2', hostname='leaf-v6'),
+                dict(serial='SN3', hostname='leaf-link')]
+        self.assertEqual(loaded['mappings'], rows)
+        self.assertEqual(loaded['commented_lines'], [2, 3])
+        upload = {'filename': 'leaf-v4.yaml', 'content': 'set: []'}
+        self.assertTrue(self.action('action_upload_generated_config', upload)['success'])
+        saved = self.action('action_save_serial_mapping', {'revision': loaded['revision'], 'mappings': rows})
+        self.assertTrue(saved['success'], saved)
+        self.assertEqual(self.action('action_get_serial_mapping', {})['commented_lines'], [])
+        self.assertEqual(self.ztp_lookup('SN1'), (0, 'leaf-v4'))
+
+    def test_an_unreadable_mapping_line_blocks_only_a_new_name_or_serial(self):
+        mapping = Path(self.api['SERIAL_MAPPING_FILE'])
+        for line in ('SN1', 'SN1 leaf-v4 rack-4'):
+            mapping.write_text('SN9 other\n' + line + '\n')
+            self.assertIn('line 2', self.action('action_get_serial_mapping', {})['error'])
+            self.inventory.write_text(json.dumps({'bindings': self.devices}))
+            rows = [dict(row, role='leaf') for row in self.devices]
+            self.assertTrue(self.save_inventory(rows)['success'])
+            self.assertTrue(self.save_inventory(rows[:2])['success'])
+            before = self.inventory.read_bytes()
+            for changed in (dict(rows[0], serial='SN5'), dict(rows[0], hostname='leaf-new')):
+                reply = self.save_inventory([changed, rows[1]])
+                self.assertFalse(reply['success'])
+                self.assertIn('line 2', reply['error'])
+                self.assertEqual(self.inventory.read_bytes(), before)
+
+    def test_older_config_files_and_mappings_do_not_block_other_inventory_rows(self):
+        rows = [dict(row, serial=f'SN{i}') for i, row in enumerate(self.devices, 1)]
+        mapping = Path(self.api['SERIAL_MAPPING_FILE'])
+        config = self.generated / 'leaf-v4.yaml'
+
+        def capital():
+            config.rename(self.generated / 'renamed')
+            (self.generated / 'renamed').rename(self.generated / 'LEAF-V4.yaml')
+
+        def both():
+            (self.generated / 'leaf-v4.yml').write_text('set: [other]\n')
+
+        def reassigned():
+            mapping.write_text('SN77 leaf-v4\n')
+
+        for prepare, code in ((capital, 'config_conflict'), (both, 'config_conflict'),
+                              (reassigned, 'identity_conflict')):
+            with self.subTest(prepare=prepare.__name__):
+                for leftover in self.generated.glob('*eaf-v4*'):
+                    leftover.unlink()
+                for leftover in self.generated.glob('LEAF-V4*'):
+                    leftover.unlink()
+                config.write_text('set: []\n')
+                mapping.write_text('')
+                self.inventory.write_text(json.dumps({'bindings': rows}))
+                prepare()
+                # Another device gets its serial number after a replacement,
+                # and the affected one a role.
+                edited = [dict(rows[0], serial='SN9'), dict(rows[1], role='leaf'), rows[2]]
+                self.assertTrue(self.save_inventory(edited)['success'])
+                saved = json.loads(self.inventory.read_text())['bindings']
+                self.assertEqual([saved[0]['serial'], saved[1]['role']], ['SN9', 'leaf'])
+                # A device that takes the name now has to agree with the files.
+                self.inventory.write_text(json.dumps({'bindings': [rows[0], rows[2]]}))
+                reply = self.save_inventory(rows)
+                self.assertEqual(reply['error_code'], code, reply)
+                self.inventory.write_text(json.dumps({'bindings': [dict(rows[1], commented=True)]}))
+                self.assertEqual(self.save_inventory([rows[1]])['error_code'], code)
+
+    def test_older_mapping_rows_do_not_block_a_new_one(self):
+        rows = [dict(row, serial=f'SN{i}') for i, row in enumerate(self.devices, 1)]
+        self.inventory.write_text(json.dumps({'bindings': rows}))
+        mapping = Path(self.api['SERIAL_MAPPING_FILE'])
+        mapping.write_text('SN77 leaf-v6\nSN2 leaf-v4\nSN3 leaf-link\n')
+        (self.generated / 'leaf-v4.yml').write_text('set: [other]\n')
+        (self.generated / 'leaf-link.yaml').rename(self.generated / 'renamed')
+        (self.generated / 'renamed').rename(self.generated / 'LEAF-LINK.yaml')
+        current = self.action('action_get_serial_mapping', {})
+        old = current['mappings']
+
+        def save(mappings):
+            return self.action('action_save_serial_mapping', {
+                'revision': self.action('action_get_serial_mapping', {})['revision'], 'mappings': mappings})
+        added = dict(serial='SN8', hostname='new-switch')
+        saved = save(old + [added])
+        self.assertTrue(saved['success'], saved)
+        self.assertEqual(saved['mappings'], old + [added])
+        # The same rows are refused when they are what the save adds.
+        self.assertTrue(save([added])['success'])
+        for row, code in zip(old, ('identity_conflict', 'config_conflict', 'config_conflict')):
+            with self.subTest(row=row):
+                reply = save([added, row])
+                self.assertEqual(reply['error_code'], code, reply)
+                self.assertEqual(self.action('action_get_serial_mapping', {})['mappings'], [added])
 
     def test_inventory_alone_pins_ztp_config_spelling(self):
         (self.generated / 'leaf-v4.yaml').unlink()
@@ -1253,6 +1368,164 @@ function find_config_url(){""" + lookup + '\n}\nfind_config_url leaf-v4 startup.
         self.api['save_upgrade_job'](job)
         with self.api['canonical_device_mutation'](self.devices[0]):
             pass
+
+    def timed_out_job(self, **overrides):
+        """One launched upgrade whose switch never came back."""
+        job = self.start_job(**overrides)
+        for _ in range(2):
+            job = self.api['update_upgrade_job'](job)
+            self.api['save_upgrade_job'](job)
+        self.assertEqual(job['devices'][0]['status'], 'waiting_reboot')
+        job['devices'][0]['started_at'] -= 3601
+        job = self.api['update_upgrade_job'](job)
+        self.api['save_upgrade_job'](job)
+        self.assertEqual(job['devices'][0]['error'], 'Upgrade timeout')
+        return job
+
+    def upgrade_of(self, index):
+        return self.checked_payload(devices=[self.devices[index]],
+                                    server_ip=('2001:db8::250', '192.0.2.250')[index])
+
+    def test_a_timeout_reserves_only_its_own_switch(self):
+        old = self.timed_out_job()
+        listed = self.action('action_upgrade_active', {})
+        self.assertIsNone(listed['job'])
+        self.assertEqual(listed['reserved'], [{
+            'job_id': old['id'], 'hostname': 'leaf-v6', 'ip': '2001:db8::10', 'target_version': '5.16.0',
+            'error': 'Upgrade timeout', 'until': old['completed_at'] + 86400}])
+        self.assertEqual(self.action('action_upgrade_status', {'job_id': old['id']})['reserved'],
+                         listed['reserved'])
+
+        refused = self.action('action_upgrade_start', self.upgrade_of(0))
+        self.assertEqual(refused['error_code'], 'upgrade_reserved')
+        self.assertIn('leaf-v6: the last upgrade ended without a confirmed result', refused['error'])
+        self.assertEqual(refused['reserved'], listed['reserved'])
+
+        other = self.action('action_upgrade_start', self.upgrade_of(1))
+        self.assertTrue(other['success'], other)
+        self.assertEqual(self.action('action_upgrade_active', {})['job']['id'], other['job']['id'])
+        self.assertTrue(self.action('action_upgrade_cancel', {'job_id': other['job']['id']})['success'])
+
+        released = self.action('action_upgrade_release', {'job_id': old['id'], 'ip': '2001:db8::10'})
+        self.assertEqual((released['success'], released['reserved']), (True, []))
+        with self.api['canonical_device_mutation'](self.devices[0]):
+            pass
+        self.assertTrue(self.action('action_upgrade_start', self.upgrade_of(0))['success'])
+
+    def test_a_release_applies_only_to_a_reserved_switch(self):
+        running = self._claim()
+        request = {'job_id': running['id'], 'ip': '2001:db8::10'}
+        self.assertTrue(self.action('action_upgrade_release', request)['success'])
+        self.assertNotIn('released_at', self.api['load_upgrade_job'](running['id'])['devices'][0])
+        self.assertEqual(self.action('action_upgrade_start', self.upgrade_of(1))['error_code'],
+                         'upgrade_active')
+        running['devices'][0].update(status='failed', error='Upgrade timeout',
+                                     launch_attempted_at=int(time.time()))
+        self.api['finalize_upgrade_job'](running)
+        self.api['save_upgrade_job'](running)
+        for wrong in ({'ip': '192.0.2.10'}, {'ip': ''}):
+            reply = self.action('action_upgrade_release', dict(request, **wrong))
+            self.assertEqual([row['hostname'] for row in reply['reserved']], ['leaf-v6'])
+        for bad in ({}, {'job_id': running['id']}, {'ip': '192.0.2.10'}, []):
+            self.assertFalse(self.action('action_upgrade_release', bad)['success'])
+        for _ in range(2):  # A repeated click finds nothing left to release.
+            self.assertEqual(self.action('action_upgrade_release', request)['reserved'], [])
+
+    def test_a_reservation_locks_only_the_sources_of_its_switch(self):
+        self.devices[0]['serial'] = 'SN-V6'
+        self.inventory.write_text(json.dumps({'bindings': self.devices}))
+        job = self.timed_out_job()
+        other_image = 'cumulus-linux-5.16.1-mlx-amd64.bin'
+        (self.uploads / other_image).write_bytes(b'another image\n')
+
+        def save(*rows):
+            revision = self.action('action_get_serial_mapping', {})['revision']
+            return self.action('action_save_serial_mapping', {
+                'revision': revision, 'mappings': [dict(serial=s, hostname=h) for s, h in rows]})
+        self.assertTrue(save(('SN-V4', 'leaf-v4'))['success'])
+        for rows in ([('SN-V6', 'leaf-v6')], [('SN-V4', 'leaf-v4'), ('SN-NEW', 'leaf-v6')]):
+            self.assertEqual(save(*rows)['error_code'], 'upgrade_reserved')
+
+        def upload(name):
+            return self.action('action_upload_generated_config', {'filename': name, 'content': 'set: [1]\n'})
+        self.assertTrue(upload('leaf-v4.yaml')['success'])
+        self.assertEqual(upload('leaf-v6.yaml')['error_code'], 'upgrade_reserved')
+
+        folder = self.root / 'files/generated_config_folder'
+        folder.mkdir(parents=True)
+        for name in ('leaf-v4', 'leaf-v6', 'leaf-link'):
+            (folder / f'{name}.yaml').write_text('set: []\n')
+        with mock.patch.dict(os.environ, ANSIBLE_DIR=str(self.root)):
+            same = self.action('action_sync_generated_configs', {})
+            self.assertEqual((same['success'], same['copied']), (True, 2), same)
+            (folder / 'leaf-v6.yaml').write_text('set: [2]\n')
+            changed = self.action('action_sync_generated_configs', {})
+        self.assertEqual((changed['success'], changed['copied'], len(changed['errors'])), (False, 2, 1))
+        self.assertIn('leaf-v6', changed['errors'][0])
+        self.assertEqual((self.generated / 'leaf-v6.yaml').read_text(), 'set: []\n')
+
+        self.assertTrue(self.action('action_delete_os_image', {'name': other_image})['success'])
+        kept = self.action('action_delete_os_image', {'name': self.image_name})
+        self.assertIn('leaf-v6: the last upgrade ended', kept['error'])
+        self.action('action_upgrade_release', {'job_id': job['id'], 'ip': '2001:db8::10'})
+        self.assertTrue(save(('SN-V4', 'leaf-v4'), ('SN-V6', 'leaf-v6'))['success'])
+        self.assertTrue(upload('leaf-v6.yaml')['success'])
+        self.assertTrue(self.action('action_delete_os_image', {'name': self.image_name})['success'])
+
+    def test_a_verified_version_is_not_reserved_for_a_later_timeout(self):
+        for name in self.api['FILE_DEPLOY_MAP']:
+            (self.base / name).write_bytes((ROOT / 'nfa/sw-base' / name).read_bytes())
+        job = self.start_job(base_config_after=True)
+        failure = {'success': False, 'error': 'ssh: connect timeout'}
+        with mock.patch.dict(self.api, deploy_to_device=mock.Mock(return_value=failure)):
+            for i in range(3):
+                self.remote_version = '5.16.0' if i == 2 else '5.15.0'
+                job = self.api['update_upgrade_job'](job)
+                self.api['save_upgrade_job'](job)
+        self.assertIn('timeout', job['devices'][0]['error'])
+        self.assertTrue(job['complete'])
+        self.assertEqual(self.action('action_upgrade_active', {})['reserved'], [])
+        with self.api['canonical_device_mutation'](self.devices[0]):
+            pass
+
+    def test_identity_learned_during_an_upgrade_does_not_stop_it(self):
+        def result(**inventory):
+            self.remote_version = '5.15.0'
+            self.inventory.write_text(json.dumps({'bindings': self.devices}))
+            job = self.start_job()
+            for _ in range(2):
+                job = self.api['update_upgrade_job'](job)
+                self.api['save_upgrade_job'](job)
+            self.inventory.write_text(json.dumps({'bindings': [dict(self.devices[0], **inventory)]}))
+            self.remote_version = '5.16.0'
+            job = self.api['update_upgrade_job'](job)
+            self.api['save_upgrade_job'](job)
+            self.assertTrue(job['complete'])
+            self.action('action_upgrade_release', {'job_id': job['id'], 'ip': '2001:db8::10'})
+            return job['devices'][0]
+        self.assertEqual(result(serial='SN-LEARNED')['status'], 'done')
+        for changed in ({'mac': 'aa:bb:cc:dd:ee:99'}, {'mac': '', 'serial': 'SN-LEARNED'}):
+            device = result(**changed)
+            self.assertEqual(device['status'], 'failed')
+            self.assertIn('MAC changed', device['error'])
+
+    def test_probing_a_silent_switch_leaves_the_inventory_free(self):
+        job = self.api['update_upgrade_job'](self._claim())
+        def probe(device, *, replaced=False):
+            with open(self.api['INVENTORY_LOCK_FILE'], 'a+') as lock:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if replaced:
+                    self.inventory.write_text(json.dumps({'bindings': [
+                        dict(self.devices[0], mac='aa:bb:cc:dd:ee:99')]}))
+            return {'reachable': replaced, 'current_version': '5.16.0' if replaced else ''}
+        with mock.patch.dict(self.api, get_device_version=probe):
+            job = self.api['update_upgrade_job'](job)
+        self.assertEqual(job['devices'][0]['status'], 'waiting_reboot')
+        # The answer of a switch that was reassigned meanwhile does not count.
+        with mock.patch.dict(self.api, get_device_version=lambda device: probe(device, replaced=True)):
+            job = self.api['update_upgrade_job'](job)
+        self.assertEqual(job['devices'][0]['status'], 'failed')
+        self.assertIn('MAC changed', job['devices'][0]['error'])
 
     def test_confirmed_retry_drops_uncertain_flag(self):
         job = self._claim()

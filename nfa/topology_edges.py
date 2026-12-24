@@ -264,8 +264,8 @@ def parse_endpoint_hosts(devices_yaml_path):
     return host_names, patterns
 
 def advertised_names(directory, literal_ports=None):
-    """Read unaliased identities before resolving any device in this run."""
-    names = set()
+    """Read unaliased identities, and where each was heard, before resolving any device."""
+    names = {}
     raw = DeviceNameResolver()
     for filename in os.listdir(directory):
         if not filename.endswith("_lldp_result.ini"):
@@ -286,7 +286,8 @@ def advertised_names(directory, literal_ports=None):
                     if literal_ports is not None and "-" in peer.local_port:
                         literal_ports.add((owner, peer.local_port))
                     if peer.device and not is_eth0(peer.local_port) and not is_eth0(peer.remote_port):
-                        names.add(peer.device)
+                        names.setdefault(peer.device, set()).add(
+                            (owner, port_key(peer.local_port), port_key(peer.remote_port)))
         except FileNotFoundError:
             continue
     return names
@@ -295,15 +296,51 @@ def advertised_names(directory, literal_ports=None):
 def collection_resolver(directory, configured, managed, planned):
     """Use the same host aliases and literal interface evidence on every page."""
     literal_ports = set()
+    planned = list(planned)
     names = advertised_names(directory, literal_ports)
-    resolver = observation_resolver(configured, names, managed=managed)
+    resolver = observation_resolver(
+        configured, _planned_domains(names, planned, DeviceNameResolver(configured, managed=managed)),
+        managed=managed)
     for a, p, b, q in planned:
         if "-" in p:
             literal_ports.add((a, p))
         if "-" in q:
             literal_ports.add((b, q))
     resolver.literal_ports = {(resolver.key(owner), port) for owner, port in literal_ports}
-    return resolver, names
+    return resolver, set(names)
+
+
+def _host_label(name):
+    return normalize_hostname(name).casefold().partition(".")[0]
+
+
+def _planned_domains(heard, planned, owners):
+    """Drop a second DNS domain that is heard only away from a host's own cables.
+
+    A BMC can share the short name of its server under a domain of its own.
+    That is not a second site: the cables planned for the name show which
+    domain belongs to it. Cables with the planned remote port come first, so
+    a BMC port planned under the server's name does not count either.
+    """
+    cables = {}
+    for a, p, b, q in planned:
+        cables.setdefault(_host_label(b), set()).add((owners.key(a), port_key(p), port_key(q)))
+        cables.setdefault(_host_label(a), set()).add((owners.key(b), port_key(q), port_key(p)))
+    ports = {label: {cable[:2] for cable in own} for label, own in cables.items()}
+    confirmed = {}
+    for name, places in heard.items():
+        domain = normalize_hostname(name).casefold()
+        label = _host_label(name)
+        if "." not in domain or label not in cables:
+            continue
+        for owner, local, remote in places:
+            place = (owners.key(owner), local)
+            if place in ports[label]:
+                exact = (*place, remote) in cables[label]
+                confirmed.setdefault(label, {}).setdefault(exact, set()).add(domain)
+    own = {label: found.get(True) or found[False] for label, found in confirmed.items()}
+    return {name for name in heard if "." not in (domain := normalize_hostname(name).casefold())
+            or domain in own.get(_host_label(name), (domain,))}
 
 
 def observation_resolver(configured, observed, *, managed=()):
@@ -463,7 +500,19 @@ def iter_lldp_neighbors(
     resolver: Optional[DeviceNameResolver] = None,
     known_device_names: Iterable[str] = (),
 ) -> Iterator[LLDPNeighbor]:
-    """Yield normalized neighbor records from one ``lldpctl`` capture."""
+    """Yield normalized neighbor records from one ``lldpctl`` capture.
+
+    The LLDP agent in a NIC's firmware sends neither a system name nor an
+    interface name. Next to the host's own complete record on the same port it
+    says nothing about the cable, so it must not make the port ambiguous.
+    """
+    records = list(_lldp_records(content, resolver, known_device_names))
+    identified = {record.local_port for record, _ in records if record.device and record.remote_port}
+    return (record for record, anonymous in records
+            if not anonymous or record.local_port not in identified)
+
+
+def _lldp_records(content, resolver, known_device_names):
     known_names = tuple(known_device_names)
     if resolver is None:
         resolver = DeviceNameResolver(known_names)
@@ -504,7 +553,7 @@ def iter_lldp_neighbors(
             local_port=normalize_port_name(interface_match.group(1)),
             device=device or None,
             remote_port=None if "\ufffd" in (remote_port or "") else remote_port,
-        )
+        ), not raw_device and not remote_port
 
 
 def _tokenize(content: str, source: str) -> list[_Token]:

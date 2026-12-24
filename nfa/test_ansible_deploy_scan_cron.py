@@ -311,6 +311,15 @@ class FabricScanCronUncheckedTests(unittest.TestCase):
                 self.assertEqual(self.cache.read_bytes(), before)
                 self.assertIn("keeping existing cache", result.stderr)
 
+    def test_total_of_only_the_compared_hosts_is_read_like_the_newer_form(self):
+        # Older diff playbooks list the unreachable switches on top of TOTAL.
+        self.previous_cache(["leaf2", "tor1"])
+        output = diff_output(changed=["leaf1"], unreachable=["tor1"], in_sync=2)
+        result = self.run_cron(output.replace("TOTAL:   4", "TOTAL:   3"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.pending(), ["leaf1", "tor1"])
+        self.assertEqual(json.loads(self.cache.read_text())["checkedDevices"], ["leaf1", "leaf2", "leaf3"])
+
     def test_partial_write_and_failed_publication_leave_cache_intact(self):
         self.previous_cache(["tor1"])
         before = self.cache.read_bytes()

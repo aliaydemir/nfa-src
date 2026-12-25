@@ -313,6 +313,69 @@ test('with no configuration file the rows and pods come from the cabling', () =>
     });
 });
 
+test('without a cabling plan the rows are the ones the plan would give', () => {
+    // No topology.dot, or still the sample one: LLDP sees every cable and
+    // the generator calls every one of them unexpected.
+    const build = (state) => {
+        const f = fabric();
+        leafSpine(f, (role, i) => `${role}-${i}`, { spines: 4, leaves: 8, hosts: 2 });
+        f.links.forEach(link => { link.is_missing = state; });
+        return f;
+    };
+    const planned = build('no'), bare = build('fail'), sample = build('fail');
+    sample.add('ew-p1-spine-01', 1); sample.add('ew-p1-leaf-001', 2);
+    sample.link('ew-p1-leaf-001', 'ew-p1-spine-01', 'yes');
+    const isSwitch = node => node.icon === 'switch';
+    const rows = f => {
+        const { out } = lay(unconfigured(f, isSwitch));
+        assertSound(f.data(), out, f.nodes.length);
+        return ['spine-1', 'leaf-1', 'host-1'].map(name => rowOf(out, name));
+    };
+    [bare, sample].forEach(f => {
+        const [spine, leaf, host] = rows(f);
+        assert.ok(spine < leaf && leaf < host, 'spines over leaves over servers');
+    });
+    assert.deepEqual(rows(bare), rows(planned));
+});
+
+test('a new spine that is not in the plan yet stands with the spines', () => {
+    const f = fabric();
+    const { sp, lf } = leafSpine(f, (role, i) => `${role}-${i}`, { spines: 4, leaves: 8, hosts: 2 });
+    f.add('spine-5', 1);
+    lf.forEach(leaf => f.link(leaf, 'spine-5', 'fail'));
+    const { out } = lay(unconfigured(f, node => node.icon === 'switch'));
+    assert.equal(rowOf(out, 'spine-5'), rowOf(out, sp[0]));
+    // A plan that lists the servers but no uplink says nothing about the
+    // spines: the uplinks LLDP sees are what places them.
+    const g = fabric();
+    leafSpine(g, (role, i) => `${role}-${i}`, { spines: 4, leaves: 8, hosts: 2 });
+    g.links.forEach(link => { if (/^spine/.test(link.tgtDevice)) link.is_missing = 'fail'; });
+    const half = lay(unconfigured(g, node => node.icon === 'switch')).out;
+    assert.ok(rowOf(half, 'spine-1') < rowOf(half, 'leaf-1') && rowOf(half, 'leaf-1') < rowOf(half, 'host-1'));
+    assert.equal(half.blocks.length, 1);
+});
+
+test('one wrong cable moves no device and joins no two fabrics', () => {
+    [opaque(), (role, plane, i) => `ew-p${plane}-${role}-${i}`].forEach(name => {
+        const build = (wrong) => {
+            const f = fabric();
+            [1, 2].forEach(plane => leafSpine(f, (role, i) => name(role, plane, i),
+                { spines: 4, leaves: 8, hosts: 1, layers: [1, 2, 3] }));
+            if (wrong) f.link(name('leaf', 1, 1), name('spine', 2, 1), 'fail');
+            return f;
+        };
+        const before = lay(build(false).data()).out, { model, out } = lay(build(true).data());
+        assert.equal(out.blocks.length, 2);
+        assert.deepEqual(shape(out), shape(before));
+        before.pos.forEach((p, device) => assert.deepEqual(out.pos.get(device), p));
+        // It is a finding all the same: drawn, and counted on both devices.
+        const wrong = Array.from(model.edges.values()).filter(edge => edge.stray);
+        assert.equal(wrong.length, 1);
+        assert.equal(wrong[0].state, 'unexpected');
+        assert.equal(out.adj.get(wrong[0].a).filter(item => item.other === wrong[0].b).length, 1);
+    });
+});
+
 test('one firewall on a border does not pull the border down to the leaves', () => {
     const f = fabric();
     const { sp } = leafSpine(f, (role, i) => `${role}${i}`, { spines: 4, leaves: 4, hosts: 2 });
@@ -446,11 +509,8 @@ test('the page fits the drawing above the hint line', () => {
     assert.ok(page.includes("const box = topo.getBoundingClientRect(), hint = $('hint').getBoundingClientRect();"));
     assert.ok(page.includes('const strip = hint.height ? Math.max(0, box.bottom - hint.top + 4) : 0;'));
     assert.ok(page.includes('return { w: box.width, h: Math.max(0, box.height - strip) };'));
-    // Layout and view are given the same box. Writing the legend can wrap the
-    // toolbar and change it: the drawing is then laid out once more.
-    assert.equal(page.split('const box = drawingBox();').length, 4);
-    assert.ok(page.includes('if (!again && S.nodeEls.size && (Math.abs(box.w - S.box.w) > 0.5 || Math.abs(box.h - S.box.h) > 0.5)) {'));
-    assert.ok(page.includes('render(keepView, true);'));
+    // That layout and view are given the same box, also when the toolbar
+    // wraps: test_topology_v2_page.mjs.
     // The same limits in the layout and in the view.
     const source = read('html/topology/v2-layout.js');
     assert.ok(source.includes('const shown = clamp(best.scale, FIT_ZOOM.min, FIT_ZOOM.max);'));
@@ -532,6 +592,19 @@ test('a row too long for one line is wrapped, and the rows below make room', () 
     assertSound(f.data(), out, f.nodes.length);
 });
 
+test('a wrapped row does not split two switches numbered as a pair', () => {
+    // 18 leaves on two lines: ten and eight, not nine and nine.
+    for (const leaves of [18, 22, 26, 34, 50]) {
+        const f = fabric();
+        leafSpine(f, (role, i) => `${role}-${i}`, { spines: 2, leaves, hosts: 0 });
+        const { out } = lay(f.data());
+        for (let i = 1; i < leaves; i += 2) {
+            assert.equal(rowOf(out, `leaf-${i}`), rowOf(out, `leaf-${i + 1}`), `leaf-${i} of ${leaves}`);
+        }
+        assertSound(f.data(), out, f.nodes.length);
+    }
+});
+
 test('the first view shows all of a fitted drawing and a wide one at a size that reads', () => {
     const box = { w: 1600, h: 900 };
     const fitted = L.viewFor({ w: 2324, h: 1398 }, box, false);
@@ -573,7 +646,7 @@ test('the page has a Wide button beside Fit and remembers the choice', () => {
     assert.ok(page.includes('<button type="button" id="btn-wide"'));
     assert.ok(page.indexOf('id="btn-fit"') < page.indexOf('id="btn-wide"'));
     assert.ok(page.includes('viewW: box.w, viewH: box.h, wide: S.prefs.wide }'));
-    assert.ok(page.includes('S.view = L.viewFor(S.size, box, S.prefs.wide, S.focus);'));
+    assert.ok(page.includes('L.viewFor(S.size, box, S.prefs.wide, S.focus);'));
     assert.ok(page.includes('S.focus = out.focus;'));
     assert.ok(page.includes("$('btn-fit').addEventListener('click', () => setWide(false));"));
     assert.ok(page.includes("$('btn-wide').addEventListener('click', () => setWide(true));"));

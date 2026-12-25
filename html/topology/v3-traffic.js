@@ -80,8 +80,13 @@
         return result;
     };
 
+    // No measurements, and why: an expired session or a stopped Prometheus
+    // must not read as "nothing was measured here".
+    const unread = (failed) => Object.assign(new Map(), { failed });
+
     // The local read-only Prometheus proxy accepts queries as JSON POSTs.
     // Absent data is distinct from a measured zero. Never poll on our own.
+    // The result's `failed` says why the question got no answer, if it got none.
     async function load(model, signal) {
         if (!model?.edges?.size || signal?.aborted) return new Map();
         try {
@@ -90,16 +95,19 @@
                 cache: 'no-store', signal, headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ query }),
             });
-            if (!response.ok) return new Map();
+            if (response.status === 401) return unread('signed out');
+            if (!response.ok) return unread('HTTP ' + response.status);
             const payload = await response.json();
             const rows = payload?.data?.result;
-            if (signal?.aborted || payload?.success !== true || !Array.isArray(rows)) return new Map();
+            if (signal?.aborted) return new Map();
+            if (payload?.success !== true || !Array.isArray(rows)) return unread(String(payload?.error || 'unexpected answer').slice(0, 120));
             // Compare the query evaluation time with the proxy clock, not a
             // laptop's local clock. The query checks sample age independently.
             const serverTime = Date.parse(response.headers?.get('Date')) / 1000;
             return measurements(model, rows, serverTime);
         } catch {
-            return new Map();
+            // The caller cancelled it, or knows better than "no answer" how long it waited.
+            return signal?.aborted ? new Map() : unread('no answer');
         }
     }
 

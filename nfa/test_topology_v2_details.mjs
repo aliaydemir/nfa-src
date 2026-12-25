@@ -61,7 +61,7 @@ const sources = (extra = {}) => Object.assign({
 
 test('two address families to one neighbour are one session', () => {
     const detail = D.device(D.index(sources()), 'leaf-1', {});
-    assert.deepEqual(detail.routing.sessions, { total: 2, established: 1, down: 1 });
+    assert.deepEqual(detail.routing.sessions, { total: 2, established: 1, unread: 0, down: 1 });
     assert.deepEqual(detail.routing.families, ['IPv4 Unicast', 'L2VPN EVPN']);
     assert.deepEqual(detail.routing.routes, { vrfs: 2, total: 40, bgp: 33, ecmp: 4 });
 });
@@ -75,12 +75,12 @@ test('two unnumbered sessions to one spine are two sessions', () => {
         bgpRow('leaf-9', 'spine-1', { neighbor: 'spine-1(swp2) [IPv4 Unicast]', interface: 'swp2', state: 'IDLE', health: 'CRITICAL' }),
     ] } };
     const detail = D.device(D.index(sources(twoLinks)), 'leaf-9', {});
-    assert.deepEqual(detail.routing.sessions, { total: 2, established: 1, down: 1 });
+    assert.deepEqual(detail.routing.sessions, { total: 2, established: 1, unread: 0, down: 1 });
 
     // An export from before the interface column: the port is in the name.
     const older = { bgp: { generated_at: 1000, rows: twoLinks.bgp.rows.map(({ interface: _port, ...row }) => row) } };
     assert.deepEqual(D.device(D.index(sources(older)), 'leaf-9', {}).routing.sessions,
-        { total: 2, established: 1, down: 1 });
+        { total: 2, established: 1, unread: 0, down: 1 });
 });
 
 test('a device has the AS its neighbours see it with, when they agree', () => {
@@ -121,7 +121,8 @@ test('log lines flag a device, a configuration change does not', () => {
         ['info', 'drift', 'Configuration change detected 2026-11-30 00:00 (+4 −2 lines)']]);
     assert.equal(spine2.label, 'warning · 2 findings');
 
-    const quiet = D.device(D.index(sources({ bgp: null, logs: null })), 'spine-2', {});
+    const good = { generated_at: 1010, rows: [{ device: 'spine-2', health: 'GOOD' }] };
+    const quiet = D.device(D.index(sources({ bgp: null, logs: null, hardware: good })), 'spine-2', {});
     assert.equal(quiet.level, 'ok');
     assert.equal(quiet.label, 'ok');
     assert.equal(quiet.findings.length, 1);
@@ -146,6 +147,56 @@ test('a device no analysis covers is not called healthy', () => {
     assert.equal(D.device(D.index({ hardware: sources().hardware }), 'leaf-1', {}).level, 'ok');
 });
 
+test('an analysis that could not tell never makes a device ok', () => {
+    const only = (extra) => D.device(D.index(Object.assign({}, extra)), 'leaf-1', {});
+    const rows = (...list) => ({ generated_at: 1000, rows: list });
+
+    // Hardware without a complete reading, alone and beside a good analysis.
+    const blind = only({ hardware: rows({ device: 'leaf-1', health: 'UNKNOWN' }) });
+    assert.equal(blind.level, 'unknown');
+    assert.deepEqual(blind.findings.map(f => [f.level, f.domain, f.text]),
+        [['info', 'hardware', 'Hardware health not known: a sensor reading is missing']]);
+    const partly = only({ hardware: rows({ device: 'leaf-1', health: 'UNKNOWN' }),
+                          bgp: rows(bgpRow('leaf-1', 'spine-1')) });
+    assert.equal(partly.level, 'ok');
+    assert.equal(partly.label, 'ok · hardware not known');
+
+    // A session whose state was not read is neither up nor down.
+    const unread = only({ bgp: rows(bgpRow('leaf-1', 'spine-1', { state: 'UNKNOWN', health: 'UNKNOWN' })) });
+    assert.equal(unread.level, 'unknown');
+    assert.deepEqual(unread.routing.sessions, { total: 1, established: 0, unread: 1, down: 0 });
+    assert.deepEqual(unread.findings.map(f => [f.level, f.text]), [['info', 'BGP: state not known for 1 of 1 session']]);
+
+    // A module on a link that is down says nothing about the module.
+    const dark = only({ optical: rows({ device: 'leaf-1', interface: 'swp1', health: 'DOWN' },
+                                      { device: 'leaf-1', interface: 'swp2', health: 'UNKNOWN' }) });
+    assert.equal(dark.level, 'unknown');
+    assert.deepEqual(dark.findings.map(f => [f.level, f.text]), [['info', '1 module without light on a link that is down']]);
+    assert.equal(only({ optical: rows({ device: 'leaf-1', interface: 'swp1', health: 'GOOD' }) }).level, 'ok');
+    assert.equal(only({ ber: rows({ device: 'leaf-1', interface: 'swp1', status: 'UNKNOWN' }) }).level, 'unknown');
+
+    // Routes, log lines and configuration changes judge no device.
+    assert.equal(only({ routes: rows({ device: 'leaf-1', vrf: 'default', routes_total: 3 }) }).level, 'unknown');
+    // A problem still counts beside a result that is not known.
+    assert.equal(only({ hardware: rows({ device: 'leaf-1', health: 'UNKNOWN' }),
+                        flap: rows({ device: 'leaf-1', interface: 'swp1', status: 'warning' }) }).level, 'warn');
+});
+
+test('a segment whose other device was not read is not called unhealthy', () => {
+    const idx = D.index({ mh: { generated_at: 1000, rows: [
+        { esi: '03:01', status: 'partial_data', reason: 'leaf-2 was not collected',
+          device_a: 'leaf-1', bond_a: 'bond1', device_b: 'Not discovered', bond_b: '\u2014' }] } });
+    const leaf1 = D.device(idx, 'leaf-1', {});
+    assert.equal(leaf1.level, 'unknown');
+    assert.deepEqual(leaf1.findings.map(f => [f.level, f.text]),
+        [['info', '1 Ethernet segment not fully read: leaf-2 was not collected']]);
+    // The placeholder is no device: not a peer, not a pair, not a name to look up.
+    assert.deepEqual(leaf1.peers, []);
+    assert.equal(D.bonds(null, leaf1.segments, null)[0].note, 'EVPN-MH, no peer seen');
+    assert.deepEqual(D.pairs(idx, () => true), []);
+    assert.equal(idx.devices.has('Not discovered'), false);
+});
+
 test('role, uptime and place read as text a person would write', () => {
     const idx = D.index(sources());
     const leaf1 = D.device(idx, 'leaf-1', {});
@@ -155,6 +206,7 @@ test('role, uptime and place read as text a person would write', () => {
     const spine1 = D.device(idx, 'spine-1', {});
     assert.deepEqual([spine1.role, spine1.uptime, spine1.rack], ['', '', '']);
     assert.equal(D.meaningful('Not-Specified'), '');
+    assert.equal(D.meaningful('No-Info'), '');
     assert.equal(D.meaningful('MSN4600'), 'MSN4600');
     // A refused Assets answer says nothing.
     assert.equal(D.device(D.index(sources({ assets: { success: false, rows: [] } })), 'leaf-1', {}).role, '');
@@ -188,6 +240,19 @@ test('redundancy pairs: shared segments, or two peer links cabled together', () 
         { a: 'leaf-1', b: 'leaf-2', kind: 'EVPN-MH', level: 'warn' },    // once, at its worst segment
     ]);
     assert.deepEqual(D.pairs(null, linked), []);
+});
+
+test('a pair is named as the drawing spells it', () => {
+    const idx = D.index({ mh: { generated_at: 1000, rows: [
+        { esi: '03:01', status: 'healthy', device_a: 'LEAF-1', bond_a: 'b1', device_b: 'leaf-2', bond_b: 'b1' }] },
+        flap: { generated_at: 1000, rows: [{ device: 'BORDER-1', interface: 'peerlink', status: 'ok' },
+                                           { device: 'BORDER-2', interface: 'peerlink', status: 'ok' }] } });
+    const names = new Map(['leaf-1', 'leaf-2', 'border-1', 'border-2'].map(name => [name.toLowerCase(), name]));
+    const linked = (a, b) => a === 'border-1' && b === 'border-2';
+    assert.deepEqual(D.pairs(idx, linked, name => names.get(name.toLowerCase())).map(p => [p.a, p.b, p.kind]),
+        [['border-1', 'border-2', 'MLAG'], ['leaf-1', 'leaf-2', 'EVPN-MH']]);
+    // A device the drawing does not have keeps the name it was given.
+    assert.deepEqual(D.pairs(idx, () => false, () => '').map(p => [p.a, p.b]), [['LEAF-1', 'leaf-2']]);
 });
 
 test('a bracket is drawn only under two neighbours on one row', () => {

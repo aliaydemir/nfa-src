@@ -38,6 +38,9 @@
 
     const push = (map, key, item) => { if (map.has(key)) map.get(key).push(item); else map.set(key, [item]); };
 
+    // Silence toward an endpoint (`access`) is no problem: many never speak LLDP.
+    const isProblem = (state, access) => state === 'missing' || state === 'unexpected' || (state === 'nolldp' && !access);
+
     // A point of the curve a link is drawn as: from p0 to p1, pulled toward c.
     const bezier = (p0, c, p1, u) => {
         const v = 1 - u, a = v * v, b = 2 * v * u, d = u * u;
@@ -426,13 +429,16 @@
         // Endpoints: in a rack under the first switch each is cabled to, in
         // the dome most of its cables go to. One with no switch in the
         // drawing stands on the floor of its fabric, under everything else.
+        // A stray cable (v2-layout.js) says where a server is plugged in by
+        // mistake. It places the server only where nothing else does.
         const kids = new Map(), loose = new Map(), shared = new Map(), marks = [];
         st.names.forEach((name) => {
             if (!showEndpoints || !isEnd(name)) return;
-            const near = st.adj.get(name).filter((item) => !isEnd(item.other) && at.has(item.other)).sort((x, y) => L.natural(x.other, y.other));
+            const near = st.adj.get(name).filter((item) => !isEnd(item.other) && at.has(item.other))
+                .sort((x, y) => (x.stray ? 1 : 0) - (y.stray ? 1 : 0) || L.natural(x.other, y.other));
             if (!near.length) { push(loose, loosePlacement.get(name), name); return; }
             const votes = new Map();
-            near.forEach((item) => { const dome = nodes[at.get(item.other)].block; votes.set(dome, (votes.get(dome) || 0) + item.n); });
+            near.filter((item) => !item.stray || near[0].stray).forEach((item) => { const dome = nodes[at.get(item.other)].block; votes.set(dome, (votes.get(dome) || 0) + item.n); });
             const connected = Array.from(votes.keys()).filter((i) => blocks[i].plane).sort((i, j) => L.natural(blocks[i].plane, blocks[j].plane));
             if (connected.length > 1 && /^(?:server|host)$/.test(model.nodes.get(name).icon)) {
                 push(shared, connected.join(','), name);
@@ -529,8 +535,7 @@
                 const across = !access && A.tier !== B.tier, bulge = across ? 0.25 + 0.1 * d : 0.15 + 0.05 * d;
                 c = [mx + ox * bulge, my + bulge * (across ? 0.35 : 1.2), mz + oz * bulge];
             }
-            // Silence toward an endpoint is not a problem: many endpoints never speak LLDP.
-            const problem = edge.state === 'missing' || edge.state === 'unexpected' || (edge.state === 'nolldp' && !access);
+            const problem = isProblem(edge.state, access);
             const connected = edge.connected;
             edges.push({ key: edge.key, a: ia, b: ib, state: edge.state, cables: edge.cables.length, connected, access, far: !sharedPlane && A.block !== B.block, problem, p0, c, p1 });
         });
@@ -568,8 +573,9 @@
     // links is one stop, not one per link.
     const stops = (model, lay, reach = true) => {
         const nodes = lay.nodes, edges = lay.edges, rank = L.STATE_RANK;
-        const unreachable = (i) => reach !== false && model.nodes.get(nodes[i].name).unreachable;
-        const local = (i) => lay.lldp === false ? 0 : model.nodes.get(nodes[i].name).selfLinks
+        // A guest (v3-tools.js) is in a view for the cable that leads to it, not for what else is wrong with it.
+        const unreachable = (i) => reach !== false && !nodes[i].guest && model.nodes.get(nodes[i].name).unreachable;
+        const local = (i) => lay.lldp === false || nodes[i].guest ? 0 : model.nodes.get(nodes[i].name).selfLinks
             .filter((c) => c.state !== 'ok' && (c.state !== 'nolldp' || !nodes[i].endpoint)).length;
         const bad = [], per = new Map();
         edges.forEach((e, i) => {
@@ -733,5 +739,5 @@
         return { nodes, links, example: true };
     };
 
-    return { GEO, bezier, facets, layout, adjacency, stops, paths, example };
+    return { GEO, bezier, isProblem, facets, layout, adjacency, stops, paths, example };
 });

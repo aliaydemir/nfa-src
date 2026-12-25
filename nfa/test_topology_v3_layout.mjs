@@ -140,6 +140,25 @@ test('a server on two switches hangs under the first and is linked to both', () 
     assert.ok(mine.every((e) => e.access));
 });
 
+test('a server plugged into the wrong switch stays under the one it is planned on, in the dome most of its planned cables go to', () => {
+    const at = (lay, name) => { const { x, y, z, block, parent } = lay.nodes[lay.at.get(name)]; return { x, y, z, block, parent }; };
+    const f = fabric();
+    leafSpine(f, 'one', { leaves: 3, hosts: 1 });
+    leafSpine(f, 'two', { leaves: 3, hosts: 1 });
+    const before = place(f.data()).lay;
+    // By name the wrong switch comes first, and most cables go to the wrong network.
+    f.link('one-leaf-1', 'one-host-2-1', 'fail');
+    for (const leaf of [1, 2, 3]) f.link('one-leaf-' + leaf, 'two-host-3-1', 'fail');
+    const { model, lay } = place(f.data());
+    assert.equal(Array.from(model.edges.values()).filter((edge) => edge.stray).length, 4);
+    assert.equal(lay.edges.filter((edge) => edge.problem).length, 4, 'the wrong cables are drawn all the same');
+    for (const name of ['one-host-2-1', 'two-host-3-1']) assert.deepEqual(at(lay, name), at(before, name));
+    // Where the plan names no switch for it, the cable that is there says where it stands.
+    f.link(f.add('box-1', 3, 'server'), f.add('box-2', 3, 'server'));
+    f.link('one-leaf-2', 'box-1', 'fail');
+    assert.equal(at(place(f.data()).lay, 'box-1').parent, 'one-leaf-2');
+});
+
 test('fabrics that share no cable stand apart, the largest in the middle', () => {
     const f = fabric();
     leafSpine(f, 'dc', { spines: 4, leaves: 12, hosts: 2, layers: [1, 2, 3] });

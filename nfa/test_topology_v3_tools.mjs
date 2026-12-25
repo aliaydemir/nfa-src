@@ -383,6 +383,62 @@ test('shared labels count the visible hosts, with no stale mark on a hostless ra
     assert.deepEqual(T.view(hidden.lay, hidden.facets, 'planes', '2', true).marks, []);
 });
 
+// Two planes of one spine and two rails, and whatever cables a test adds.
+function crossed(...cables) {
+    const g = graph();
+    for (const plane of [1, 2]) {
+        const spine = g.add('ew-p' + plane + '-spine-01', 1);
+        for (const rail of [1, 2]) g.link(spine, g.add('ew-p' + plane + '-leaf-' + rail, 2));
+    }
+    g.add('ew-p2-leaf-3', 2, 'switch', { unreachable: true });
+    g.link('ew-p2-spine-01', 'ew-p2-leaf-3');
+    g.link('ew-p1-leaf-2', g.add('gpu', 8, 'server'));
+    cables.forEach((cable) => g.link(...cable));
+    return g;
+}
+
+test('a bad cable between two fabrics is in the view of either one, with a guest at its far end', () => {
+    const { model, lay, facets } = crossed(['ew-p1-leaf-1', 'ew-p2-leaf-3', 'fail'], ['ew-p2-leaf-3', 'ew-p2-leaf-3', 'fail']).draw();
+    const plain = crossed().draw(), key = 'ew-p1-leaf-1\u0000ew-p2-leaf-3';
+    const own = T.view(plain.lay, plain.facets, 'block:EW-P1', '', true);
+    const one = T.view(lay, facets, 'block:EW-P1', '', true);
+    const guest = one.nodes.filter((n) => n.guest), edge = one.edges.find((e) => e.key === key);
+    assert.deepEqual(guest.map((n) => n.name), ['ew-p2-leaf-3']);
+    assert.deepEqual([one.nodes[edge.a].name, one.nodes[edge.b].name, edge.problem, edge.connected].sort(), ['ew-p1-leaf-1', 'ew-p2-leaf-3', false, true].sort());
+    assert.ok(!lay.nodes.some((n) => n.guest), 'the full drawing is not touched');
+    // Its place does not stretch the window, and what else is wrong with it belongs to its own fabric.
+    assert.deepEqual(one.box, own.box);
+    const stops = V.stops(model, one, true);
+    assert.deepEqual(stops.map((s) => [s.type, s.state, !!s.unreachable, s.selfCount || 0]), [['edge', 'unexpected', false, 0]]);
+    assert.equal(trace(model, one, 'ew-p1-leaf-1', 'ew-p2-leaf-3').result, null, 'nor is it a way on');
+    const other = T.view(lay, facets, 'block:EW-P2', '', true);
+    assert.deepEqual(other.nodes.filter((n) => n.guest).map((n) => n.name), ['ew-p1-leaf-1']);
+    // A rail shows the bad cables of its own leaves, a view without LLDP shows none.
+    assert.ok(T.view(lay, facets, 'block:EW-P1', '1', true).edges.some((e) => e.key === key));
+    assert.ok(!T.view(lay, facets, 'block:EW-P1', '2', true).edges.some((e) => e.key === key));
+    assert.ok(!T.view(lay, facets, 'block:EW-P1', '', false).nodes.some((n) => n.guest));
+    // A planned, healthy cable to another fabric brings nobody along.
+    const healthy = crossed(['ew-p1-leaf-1', 'ew-p2-leaf-1']).draw();
+    assert.ok(!T.view(healthy.lay, healthy.facets, 'block:EW-P1', '', true).nodes.some((n) => n.guest));
+});
+
+test('the problems a view leaves out are counted as the tour counts them', () => {
+    const { model, lay, facets } = crossed(['ew-p1-leaf-1', 'ew-p2-leaf-3', 'fail'], ['ew-p1-leaf-1', 'ew-p1-spine-01', 'yes'],
+        ['ew-p1-leaf-2', 'gpu', 'yes']).draw();
+    const all = (reach = true, lldp = true) => V.stops(model, T.view(lay, facets, '', '', lldp), reach).length;
+    const out = (scope, rail = '', { reach = true, lldp = true, from = lay } = {}) => T.elsewhere(model, T.view(from, facets, scope, rail, lldp), lldp, reach);
+    // ew-p1-leaf-1 with two bad cables, ew-p2-leaf-3 that was not reached, and the cable of the server.
+    assert.equal(all(), 3);
+    assert.equal(out(''), 0);
+    assert.equal(out('block:EW-P1'), 1);
+    assert.equal(out('block:EW-P2'), 2, 'leaf-1 is one problem, and one of its cables is not in this view');
+    assert.equal(out('block:EW-P1', '2'), 2);
+    assert.equal(out('block:EW-P2', '', { lldp: false }), 0);
+    assert.equal(out('block:EW-P1', '', { lldp: false }), 1);
+    assert.equal(out('block:EW-P1', '', { reach: false }), 0);
+    assert.equal(out('', '', { from: V.layout(model, { showEndpoints: false }) }), 1, 'the server is not drawn');
+});
+
 test('stale selections and empty input return a finite, empty view', () => {
     for (const { lay, facets } of [planes(), graph().draw()]) {
         const empty = T.view(lay, facets, 'block:EW-P2', '10', true);

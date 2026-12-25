@@ -72,7 +72,8 @@
         .tour button { padding: 4px 9px; font-size: 15px; line-height: 1; }
         .tour button:disabled { opacity: .35; cursor: default; }
         .tour button:disabled:hover { background: #3a3a3a; }
-        #tour-text { min-width: 96px; text-align: center; font-variant-numeric: tabular-nums; }
+        .tour .entry { font-size: inherit; line-height: inherit; font-variant-numeric: tabular-nums; white-space: nowrap; }
+        #tour-text { min-width: 96px; text-align: center; }
         .tour.has #tour-text { color: var(--missing); font-weight: 600; }
         .toolbar .spacer { flex: 1; }
         .toolbar .status { color: #888; font-size: 12px; text-align: right; }
@@ -88,17 +89,19 @@
             font: 12px/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: nowrap;
         }
         #hits button.at, #hits button:hover { background: var(--surface-2); color: #fff; }
+        .hits small { color: #a5b0bf; margin-left: 9px; }
 
         #stage { position: relative; flex: 1; min-height: 0; background: #070a10; overflow: hidden; }
-        #gl { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; user-select: none; }
+        /* An open list stands under the drawing, not on it (--covered is its height). */
+        #gl { display: block; width: 100%; height: calc(100% - var(--covered, 0px)); cursor: grab; touch-action: none; user-select: none; }
         #gl.dragging { cursor: grabbing; }
         #gl.over { cursor: pointer; }
         /* Darker toward the corners, so the middle of the fabric reads first. */
         #shade {
-            position: absolute; inset: 0; pointer-events: none;
+            position: absolute; inset: 0 0 var(--covered, 0px); pointer-events: none;
             background: radial-gradient(ellipse at 50% 46%, rgba(0, 0, 0, 0) 45%, rgba(0, 0, 0, .5) 100%);
         }
-        #labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+        #labels { position: absolute; inset: 0 0 var(--covered, 0px); pointer-events: none; overflow: hidden; }
         .lb {
             position: absolute; left: 0; top: 0; white-space: nowrap; will-change: transform;
             font: 11px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #c3ccd8;
@@ -115,7 +118,7 @@
         .lb.st-unexpected { color: var(--unexpected); }
         .lb.st-nolldp { color: var(--nolldp); }
         #message {
-            position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+            position: absolute; inset: 0 0 var(--covered, 0px); display: flex; align-items: center; justify-content: center;
             color: var(--muted); font-size: 14px; text-align: center; padding: 24px; pointer-events: none;
         }
         #message a { color: var(--accent); pointer-events: auto; margin-left: 6px; }
@@ -155,7 +158,30 @@
             background: none; border: none; color: var(--accent); cursor: pointer; font: inherit; padding: 0; text-align: left;
         }
         #panel td button:hover { text-decoration: underline; }
+        #panel td small { display: block; color: #acb6c4; font-size: 11px; }
+        #panel td small.down { color: var(--missing); }
+        #panel td[class^="st-"] { white-space: nowrap; }
+        #panel th button { background: none; border: none; color: var(--accent); cursor: pointer; font: inherit; padding: 0; text-align: left; overflow-wrap: anywhere; }
+        #panel th button:hover { text-decoration: underline; }
         #panel .note { color: var(--muted); margin-top: 10px; line-height: 1.5; }
+        #panel .pill {
+            display: inline-flex; align-items: center; gap: 7px; padding: 3px 11px 3px 9px; margin-bottom: 12px;
+            border-radius: 999px; border: 1px solid var(--line); background: var(--surface-2); font-size: 12px;
+        }
+        #panel .pill i, #panel .findings i {
+            display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none;
+        }
+        #panel .ok > i { background: var(--ok); }
+        #panel .warn > i { background: var(--unexpected); }
+        #panel .crit > i { background: var(--missing); }
+        #panel .findings { list-style: none; }
+        #panel .findings li { display: flex; gap: 9px; padding: 5px 0; border-top: 1px solid #333941; line-height: 1.45; }
+        #panel .findings li:first-child { border-top: none; }
+        #panel .findings i { margin-top: 5px; }
+        #panel .findings a { color: var(--text); }
+        #panel .findings a:hover { color: var(--accent); }
+        #panel .findings small { margin-left: auto; color: #acb6c4; white-space: nowrap; }
+        #panel .aged, #panel .findings .aged { color: #f0c684; }
         #panel .device-links { display: flex; flex-wrap: wrap; gap: 7px; margin: 12px 0; }
         #panel .device-links a {
             display: inline-flex; gap: 7px; align-items: center; padding: 7px 10px;
@@ -189,7 +215,8 @@
         .legend i { width: 14px; }
         .legend .ok i { height: 3px; border: 0; background: var(--normal-lines, var(--ok)); }
         .legend .unreachable i { width: 8px; height: 8px; border: 0; border-radius: 50%; background: var(--missing); }
-        .legend .unreachable b { color: var(--missing); }
+        .legend .unreachable:not(.none) b { color: var(--missing); }
+        .entry[aria-pressed="true"] { background: #303946; border-color: #97c954; }
         #sim-clear, #fresh.old { color: #f0c684; }
         #panel { background: rgba(25,31,40,.98); width: 364px; }
         #panel .action { display: inline-block; cursor: pointer; text-decoration: none; }
@@ -198,6 +225,17 @@
         #panel .trace-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 8px 0; }
         #panel .trace-grid label { min-width: 0; color: #b5c2d1; }
         #panel .field, #panel select { display: block; width: 100%; margin-top: 4px; }
+        #panel .trace-grid { position: relative; }
+        #panel .hits {
+            display: none; position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 5; padding: 4px;
+            background: #141a22; border: 1px solid #3b4552; border-radius: 6px; box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+        }
+        #panel .hits.open { display: block; }
+        #panel .hits button {
+            display: block; width: 100%; padding: 5px 9px; border: 0; border-radius: 4px; background: none; color: var(--text); cursor: pointer;
+            text-align: left; font: 12px/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere;
+        }
+        #panel .hits button:is(.at, :hover) { background: #303946; }
         #panel summary { cursor: pointer; padding: 7px 0; color: #c1d3eb; }
         #panel details { border-top: 1px solid var(--line); }
         #panel .metric { font-size: 17px; font-weight: 600; color: #c8ef88; margin: 12px 0 6px; }
@@ -235,14 +273,52 @@
         .lb.pair { font-size: 10px; color: #95bbdf; }
         #fresh { white-space: nowrap; }
         #hint { color: #96a4b8; }
-        #tint { position: absolute; top: 12px; left: 14px; pointer-events: none; font-size: 12px; color: #bdcadd; }
-        #tint:not(:empty) { padding: 8px 12px; background: #131b26e8; border: 1px solid var(--line); border-radius: 6px; }
+        #notes {
+            position: absolute; top: 12px; left: 14px; max-width: min(520px, calc(100% - 28px)); display: flex; flex-direction: column;
+            align-items: flex-start; gap: 6px; pointer-events: none; font-size: 12px; line-height: 1.5; color: #bdcadd;
+        }
+        #notes > :not(:empty) { padding: 8px 12px; background: #131b26e8; border: 1px solid var(--line); border-radius: 6px; }
+        #session, #notice { pointer-events: auto; overflow-wrap: anywhere; }
+        #session { color: #f0c684; }
+        #session a { color: #a1d84a; }
+        #notice button { margin-left: 8px; padding: 0 4px; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
         #tint.scale::before { content: ''; display: inline-block; background: linear-gradient(90deg, #4394ff, #47e5df); width: 52px; height: 6px; margin-right: 8px; }
         #sim-clear, #panel .action { overflow-wrap: anywhere; }
         #sim-clear { max-width: 290px; }
+        /* The counts give way first: they are cut before the toolbar takes another row. */
+        .toolbar .status { flex: 1 1 110px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        /* Each toolbar in one row down to 1366 px, also with the longest text of the tour. */
+        @media (max-width: 1700px) {
+            #layers .group label { display: none; }
+            .legend { gap: 2px; }
+            .legend button { position: relative; gap: 5px; padding: 4px 5px 7px; }
+            .legend button i { position: absolute; left: 5px; right: 5px; bottom: 2px; width: auto; border-top-width: 2px; }
+            .legend :is(.ok, .unreachable) i { width: auto; height: 2px; border-radius: 0; }
+        }
+        @media (max-width: 1560px) {
+            #layers { gap: 6px 7px; padding-inline: 12px; font-size: 11.5px; }
+            #layers .toggle { gap: 4px; }
+            #layers select { text-overflow: ellipsis; }
+            #scope { max-width: 120px; }
+            #rail { max-width: 80px; }
+            .legend button { padding-inline: 4px; }
+            .legend button i { left: 4px; right: 4px; }
+            .tour { gap: 3px; }
+            .tour button { padding-inline: 7px; }
+            #tour-text { min-width: 0; }
+        }
+        @media (max-width: 1420px) {
+            #scope, #health { max-width: 112px; }
+            .legend { gap: 0; font-size: 11px; }
+            .legend button { padding-inline: 3px; }
+        }
+        #stage:has(#panel.open, .nfa-lists.open) #hint { display: none; }
+        /* The browser took the graphics context away: what is left on the canvas says nothing. */
+        #stage.lost :is(#gl, #labels, #hint, #tint, #tip) { visibility: hidden; }
         @media (min-width: 901px) {
+            #stage:has(#panel.open) { --lists-right: 388px; }
             #stage:has(#panel.open) #gl { width: calc(100% - 376px); }
-            #stage:has(#panel.open) :is(#labels, #shade, #hint) { right: 376px; }
+            #stage:has(#panel.open) :is(#labels, #shade, #message) { right: 376px; }
         }
         @media (max-width: 900px) {
             .toolbar { gap: 5px 8px; padding: 6px 8px; font-size: 12px; }
@@ -270,7 +346,7 @@
         <span class="find">
             <input type="search" id="search" placeholder="Find device…" autocomplete="off" spellcheck="false"
                    aria-label="Find device">
-            <span id="hits"></span>
+            <span id="hits" class="hits"></span>
         </span>
         <button type="button" id="btn-trace">Path trace</button>
         <span class="group">
@@ -278,9 +354,9 @@
             <button type="button" id="btn-top" title="Look straight down">Top</button>
             <button type="button" id="btn-full">Fullscreen</button>
             <button type="button" id="btn-views">Views</button>
+            <button type="button" id="btn-link" title="Copy the address of what is shown now">Copy link</button>
             <button type="button" id="btn-png" title="Download the drawing as a PNG">PNG ↓</button>
         </span>
-        <span class="spacer"></span>
         <span class="status" id="status"></span>
         <span id="fresh"></span>
     </div>
@@ -298,10 +374,11 @@
         <button type="button" id="sim-clear" hidden></button>
         <span class="spacer"></span>
         <div class="legend" id="legend"></div>
-        <span class="tour" id="tour" title="Links that are missing or unexpected, links between switches that say nothing over LLDP, and devices that could not be reached">
+        <span class="tour" id="tour">
             <button type="button" id="btn-prev" title="Fly to the previous problem (P)" aria-label="Previous problem" disabled>‹</button>
-            <span id="tour-text">No problems</span>
+            <button type="button" class="entry" id="tour-text" aria-pressed="false">Problems</button>
             <button type="button" id="btn-next" title="Fly to the next problem (N)" aria-label="Next problem" disabled>›</button>
+            <button type="button" class="entry" id="btn-changes" aria-pressed="false" title="What changed between the LLDP scans">Changes</button>
         </span>
     </div>
 
@@ -309,7 +386,11 @@
         <canvas id="gl" aria-label="Fabric topology in 3D"></canvas>
         <div id="shade"></div>
         <div id="labels"></div>
-        <div id="tint" role="status"></div>
+        <div id="notes">
+            <div id="session" role="status"></div>
+            <div id="notice" role="status"></div>
+            <div id="tint" role="status"></div>
+        </div>
         <div id="message">Loading topology…</div>
         <div id="hint">Drag to turn · right-drag or Shift+drag to move · scroll to zoom · click a device or a link · double-click to fly to it · Shift+click a second device to trace paths · N flies to the next problem</div>
         <div id="tip"></div>
@@ -321,8 +402,10 @@
 
     <script src="v2-layout.js"></script>
     <script src="v2-details.js"></script>
+    <script src="map-tools.js"></script>
+    <script src="map-lists.js"></script>
     <script src="/css/analysis-scope.js?v=20261220-1"></script>
-    <script src="v3-layout.js?v=20261220-1"></script>
+    <script src="v3-layout.js?v=20261225-1"></script>
     <script src="v3-tools.js"></script>
     <script src="v3-traffic.js"></script>
     <script>
@@ -334,7 +417,7 @@
         // The model and the structure are Topology v2's (v2-layout.js); where
         // each device stands in space is v3-layout.js. Both are pure, so the
         // tests run the same code as this page.
-        const T = window.TopologyV3Tools;
+        const T = window.TopologyV3Tools, M = window.TopologyMapTools;
         const L = window.TopologyV2Layout, V = window.TopologyV3Layout, D = window.TopologyV2Details;
         const PREFS_KEY = 'nfa_topology_v3';
         const REFRESH_MS = 60000, DETAILS_MS = 5 * 60000;
@@ -373,8 +456,9 @@
             stops: [], stopAt: -1, details: null, pairs: [], facets: null,
             scope: '', rail: '', health: 'both', traffic: new Map(), fetching: null,
             omit: null, verified: false, transit: true, draft: {}, tool: '',
-            signedIn: false, checked: 0, modified: 0, stale: false,
-            prefs: { endpoints: true, problems: false },
+            signedIn: false, signedOut: false, checked: 0, written: 0, clock: null, limit: M.LIMIT, stale: false,
+            docs: {}, elsewhere: 0, names: new Map(), asked: null, tap: null, lost: false, quiet: false,
+            prefs: { endpoints: true, problems: false }, saved: {},
         };
         const lldp = () => S.health !== 'reach';
         const reach = () => S.health !== 'lldp';
@@ -391,7 +475,13 @@
 
         // ---------- WebGL ----------
         const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'high-performance' });
-        if (!gl) { say('This view needs WebGL2, which this browser does not offer.', ['v2.html', 'Open Topology v2']); return; }
+        // The flat drawing needs no WebGL. The address says what is looked at, and goes along.
+        const flat = () => ['v2.html' + location.search, 'Open Topology v2'];
+        if (!gl) {
+            say('This view needs WebGL2, which this browser does not offer.', flat());
+            document.querySelectorAll('.toolbar :is(button, input, select)').forEach((control) => { control.disabled = true; });
+            return;
+        }
 
         const VS_BOX = `#version 300 es
 layout(location=0) in vec3 aPos;
@@ -498,6 +588,7 @@ in vec4 vCol; in float vSide; in float vU; in float vDepth;
 flat in float vId; flat in float vState; flat in float vWide; flat in float vKind;
 uniform int uPass;
 uniform float uTime;
+uniform float uTone;
 uniform bool uTrace;
 uniform vec2 uFog;
 out vec4 o;
@@ -509,7 +600,9 @@ void main() {
   // The light over a problem fades toward its top and is not lost in the distance.
   if (vKind == 4.) alpha *= (1. - vU) * (.86 + .14 * sin(uTime * 3.));
   else alpha *= 1. - .55 * smoothstep(uFog.x, uFog.y, vDepth);
-  o = vec4(vCol.rgb, alpha);
+  // Premultiplied. In the glow a link also covers uTone of what is behind it:
+  // at 0 the links only add up, which burns thousands of them to white.
+  o = vec4(vCol.rgb * alpha, uPass == 0 ? alpha * uTone : alpha);
 }`;
         // A single batch of soft point sprites, in the same 3D space as the cables.
         const VS_FLOW = `#version 300 es
@@ -552,21 +645,20 @@ void main() {
             names.forEach((name) => { u[name] = gl.getUniformLocation(p, name); });
             return { p, u };
         };
-        let PB, PL, PF;
-        try {
+        const G = { nodes: 0, links: 0, nodeState: null, linkState: null, alpha: [.4, .2, .05], tone: 0 };
+        // What is picked is drawn into a texture of its own (see pickAt).
+        const PICK = { fb: null, tex: null, depth: null, w: 0, h: 0, px: new Uint8Array(4) };
+        // Everything the graphics card holds is made here: a context that was
+        // lost comes back empty, and then all of it has to be made again.
+        let PB, PL, PF, nodeBuf, nodeStateBuf, linkBuf, linkStateBuf, flowBuf, vaoN, vaoL, vaoF;
+        const setup = () => {
             PB = program(VS_BOX, FS_BOX, ['uVP', 'uEye', 'uPad', 'uPick', 'uFog', 'uTrace']);
-            PL = program(VS_LINK, FS_LINK, ['uVP', 'uView', 'uAlpha', 'uPass', 'uTime', 'uFog', 'uTrace']);
+            PL = program(VS_LINK, FS_LINK, ['uVP', 'uView', 'uAlpha', 'uPass', 'uTime', 'uTone', 'uFog', 'uTrace']);
             PF = program(VS_FLOW, FS_FLOW, ['uVP', 'uDpr']);
-        } catch (error) {
-            say('The 3D view could not start (' + String(error.message || error).slice(0, 120) + ').', ['v2.html', 'Open Topology v2']);
-            return;
-        }
-
-        const G = { nodes: 0, links: 0, nodeState: null, linkState: null, alpha: [.4, .2, .05] };
-        const buf = () => gl.createBuffer();
-        const cubeBuf = buf(), stripBuf = buf(), nodeBuf = buf(), nodeStateBuf = buf(), linkBuf = buf(), linkStateBuf = buf();
-        const vaoN = gl.createVertexArray(), vaoL = gl.createVertexArray(), vaoF = gl.createVertexArray(), flowBuf = buf();
-        {
+            const cubeBuf = gl.createBuffer(), stripBuf = gl.createBuffer();
+            [nodeBuf, nodeStateBuf, linkBuf, linkStateBuf, flowBuf] = Array.from({ length: 5 }, () => gl.createBuffer());
+            [vaoN, vaoL, vaoF] = Array.from({ length: 3 }, () => gl.createVertexArray());
+            Object.assign(PICK, { fb: gl.createFramebuffer(), tex: gl.createTexture(), depth: gl.createRenderbuffer() });
             const cube = [];
             for (let axis = 0; axis < 3; axis++) for (const sign of [1, -1]) {
                 const u = (axis + 1) % 3, v = (axis + 2) % 3;
@@ -606,6 +698,10 @@ void main() {
             gl.bindBuffer(gl.ARRAY_BUFFER, flowBuf);
             attr(0, 3, 9, 0); attr(1, 3, 9, 3); attr(2, 3, 9, 6);
             gl.bindVertexArray(null);
+        };
+        try { setup(); } catch (error) {
+            say('The 3D view could not start (' + String(error.message || error).slice(0, 120) + ').', flat());
+            return;
         }
 
         // What is drawn: one box per device, one curve per pair of devices that
@@ -618,6 +714,7 @@ void main() {
             // The worst link of each device, and the worst that counts as a problem.
             const worst = new Uint8Array(nodes.length), bad = new Uint8Array(nodes.length);
             if (lldp()) nodes.forEach((n, i) => {
+                if (n.guest) return;        // here for the cable that leads to it (v3-tools.js)
                 const state = S.model.nodes.get(n.name).selfState;
                 worst[i] = STATE_RANK[state];
                 if (state !== 'nolldp' || !n.endpoint) bad[i] = worst[i];
@@ -676,6 +773,9 @@ void main() {
             // The links of servers that several networks share are a haze between the domes.
             G.alpha = [clamp(.9 / Math.sqrt(Math.max(1, fabric) / 60), .1, .5), clamp(.6 / Math.sqrt(Math.max(1, access) / 60), .06, .3),
                 clamp(40 / Math.max(1, far), .006, .12)];
+            // In a large fabric they also stop adding up: the middle of a dome
+            // burnt to white there, and its links lost the colour of their plane.
+            G.tone = clamp((fabric + access - 1500) / 4500, 0, 1);
             gl.bindBuffer(gl.ARRAY_BUFFER, nodeBuf); gl.bufferData(gl.ARRAY_BUFFER, nd, gl.STATIC_DRAW);
             gl.bindBuffer(gl.ARRAY_BUFFER, linkBuf); gl.bufferData(gl.ARRAY_BUFFER, ld, gl.STATIC_DRAW);
             gl.bindBuffer(gl.ARRAY_BUFFER, nodeStateBuf); gl.bufferData(gl.ARRAY_BUFFER, G.nodeState, gl.DYNAMIC_DRAW);
@@ -710,10 +810,10 @@ void main() {
                     const n = S.lay.nodes[i];
                     ns[i] = n.shared || (n.endpoint && /gpu/i.test(n.name)) ? 5 : 3;
                 }
-            } else if (S.filter === 'unreachable') S.lay.nodes.forEach((n, i) => { if (offline(n)) ns[i] = 4; });
+            } else if (S.filter === 'unreachable') S.lay.nodes.forEach((n, i) => { if (offline(n) && !n.guest) ns[i] = 4; });
             else if (S.filter) {
                 S.lay.nodes.forEach((n, i) => {
-                    if (S.model.nodes.get(n.name).selfLinks.some((c) => c.state === S.filter)) ns[i] = 4;
+                    if (!n.guest && S.model.nodes.get(n.name).selfLinks.some((c) => c.state === S.filter)) ns[i] = 4;
                 });
                 edges.forEach((e, i) => {
                     if (S.model.edges.get(e.key).cables.some((c) => c.state === S.filter)) { ls[i] = 4; ns[e.a] = 4; ns[e.b] = 4; }
@@ -741,7 +841,8 @@ void main() {
         // where it is, `goal` where it is going.
         const cam = { t: [0, 0, 0], dist: 30, az: -1.9, el: .5 }, goal = { t: [0, 0, 0], dist: 30, az: -1.9, el: .5 };
         const VIEW = { w: 1, h: 1, dpr: 1, vp: new Float32Array(16), eye: [0, 0, 0], r: [1, 0, 0], u: [0, 1, 0], f: [0, 0, -1], near: .1, far: 100 };
-        let dirty = true, fitDist = 30, radius = 10;
+        // `fitted`: the window shows the whole view and nobody has moved it since.
+        let dirty = true, fitDist = 30, radius = 10, fitted = false;
         const eyeOf = (c) => {
             const ce = Math.cos(c.el);
             return [c.t[0] + c.dist * ce * Math.cos(c.az), c.t[1] + c.dist * Math.sin(c.el), c.t[2] + c.dist * ce * Math.sin(c.az)];
@@ -771,27 +872,39 @@ void main() {
             return [((m[0] * x + m[4] * y + m[8] * z + m[12]) / w * .5 + .5) * VIEW.w,
                 (.5 - (m[1] * x + m[5] * y + m[9] * z + m[13]) / w * .5) * VIEW.h, w];
         };
-        const fit = (keepAngles) => {
-            if (!S.lay) return;
+        // The nearest place from which every device is in the window, seen from
+        // the angles the camera is going to: the middle to look at, and `fitDist`.
+        const measure = () => {
             const box = S.lay.box, c = [0, 1, 2].map((k) => (box.min[k] + box.max[k]) / 2);
             radius = Math.hypot(box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]) / 2;
-            if (!keepAngles) {
-                const paired = S.scope === 'planes' && S.lay.active.size === 2;
-                goal.az = paired ? -Math.PI / 2 : -1.9;
-                goal.el = paired ? .52 : .5;
-            }
-            // The nearest place from which every device is in the window.
             const ce = Math.cos(goal.el), f = [-ce * Math.cos(goal.az), -Math.sin(goal.el), -ce * Math.sin(goal.az)];
             const rl = Math.hypot(f[2], f[0]) || 1, r = [-f[2] / rl, 0, f[0] / rl];
             const u = [-r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1]], wide = TAN * VIEW.w / VIEW.h;
             let need = 0;
             S.lay.nodes.forEach((n) => {
                 const x = n.x - c[0], y = n.y - c[1], z = n.z - c[2], deep = x * f[0] + y * f[1] + z * f[2];
+                // A guest stands in a fabric of its own, maybe far away. It has to be drawn, not to be in the window.
+                if (n.guest) { radius = Math.max(radius, Math.hypot(x, y, z)); return; }
                 need = Math.max(need, (Math.abs(x * r[0] + z * r[2]) + .8) / wide - deep, (Math.abs(x * u[0] + y * u[1] + z * u[2]) + .8) / TAN - deep);
             });
             fitDist = Math.max(3, need * 1.06);
-            goal.t = c; goal.dist = fitDist;
-            dirty = true;
+            return c;
+        };
+        const fit = (keepAngles) => {
+            if (!S.lay) return;
+            if (!keepAngles) {
+                const paired = S.scope === 'planes' && S.lay.active.size === 2;
+                goal.az = paired ? -Math.PI / 2 : -1.9;
+                goal.el = paired ? .52 : .5;
+            }
+            goal.t = measure(); goal.dist = fitDist;
+            fitted = true; dirty = true;
+        };
+        // After new data or another filter: a view somebody chose stays as it
+        // is, one that showed everything goes on showing everything.
+        const refit = (before) => {
+            if (fitted && JSON.stringify(before?.box) !== JSON.stringify(S.lay.box)) fit(true);
+            else measure();
         };
         // To where the devices of `list` are all in the window.
         const flyOver = (list, least) => {
@@ -799,8 +912,9 @@ void main() {
             list.forEach((i) => { const n = S.lay.nodes[i]; [n.x, n.y, n.z].forEach((v, a) => { lo[a] = Math.min(lo[a], v); hi[a] = Math.max(hi[a], v); }); });
             const reach = Math.max(least, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2);
             goal.t = [0, 1, 2].map((a) => (lo[a] + hi[a]) / 2);
-            goal.dist = clamp(reach / Math.sin(FOV / 2) * .95, 4, Math.max(4, fitDist));
-            dirty = true;
+            const most = list.some((i) => S.lay.nodes[i].guest) ? Infinity : Math.max(4, fitDist);
+            goal.dist = clamp(reach / Math.sin(FOV / 2) * .95, 4, most);
+            fitted = false; dirty = true;
         };
         // To a device: it and the switches it is cabled to. To a link: its two
         // ends. To a traced path: every device on it.
@@ -818,7 +932,6 @@ void main() {
         // ---------- picking ----------
         // The device or link under a point of the window: both are drawn once
         // more with their number as their colour, one pixel of it is read back.
-        const PICK = { fb: gl.createFramebuffer(), tex: gl.createTexture(), depth: gl.createRenderbuffer(), w: 0, h: 0, px: new Uint8Array(4) };
         const sizePick = () => {
             PICK.w = Math.max(1, Math.round(VIEW.w)); PICK.h = Math.max(1, Math.round(VIEW.h));
             gl.bindTexture(gl.TEXTURE_2D, PICK.tex);
@@ -850,13 +963,14 @@ void main() {
             gl.uniform3f(PL.u.uAlpha, G.alpha[0], G.alpha[1], G.alpha[2]);
             gl.uniform1i(PL.u.uPass, pass);
             gl.uniform1f(PL.u.uTime, time);
+            gl.uniform1f(PL.u.uTone, G.tone);
             gl.uniform1i(PL.u.uTrace, S.sel?.flow ? 1 : 0);
             gl.uniform2f(PL.u.uFog, Math.max(cam.dist * .6, cam.dist - radius), cam.dist + radius * 1.2);
             gl.bindVertexArray(vaoL);
             gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (SEG + 1) * 2, G.links);
         };
         const pickAt = (x, y) => {
-            if (!S.lay || x < 0 || y < 0 || x >= PICK.w || y >= PICK.h) return null;
+            if (!S.lay || S.lost || x < 0 || y < 0 || x >= PICK.w || y >= PICK.h) return null;
             const px = Math.floor(x), py = PICK.h - 1 - Math.floor(y);
             gl.bindFramebuffer(gl.FRAMEBUFFER, PICK.fb);
             gl.viewport(0, 0, PICK.w, PICK.h);
@@ -1089,8 +1203,9 @@ void main() {
             pool.push({ node, text: '', cls: '', on: false });
         }
         // Names are written for what is selected and its neighbours, for pods,
-        // and then for the devices that are large enough on the screen, nearest
-        // first, as long as one does not cover another.
+        // for devices with a problem however far away they are, and then for
+        // those that are large enough on the screen, nearest first, as long as
+        // one does not cover another. In a small fabric every switch has its name.
         const labels = () => {
             const lay = S.lay, out = [];
             if (lay) {
@@ -1143,8 +1258,9 @@ void main() {
                     const n = nodes[i], p = project(n.x, n.y + n.hgt / 2, n.z);
                     if (!p || p[0] < -40 || p[1] < -10 || p[0] > VIEW.w + 40 || p[1] > VIEW.h + 20) continue;
                     if (n.shared) bottom = Math.max(bottom, p[1]);
-                    if (n.len * focal / p[2] < (n.endpoint ? 46 : 40)) continue;
-                    want.push({ i, p, rank: 3 + (ns[i] === 1 ? 1 : 0) });
+                    const problem = S.bad[i] || offline(n), named = problem || (nodes.length <= 80 && !n.endpoint);
+                    if (!named && n.len * focal / p[2] < (n.endpoint ? 46 : 40)) continue;
+                    want.push({ i, p, rank: problem ? 2 : 3 + (ns[i] === 1 ? 1 : 0) });
                 }
                 want.sort((x, y) => x.rank - y.rank || x.p[2] - y.p[2]);
                 if (ends.length) out.push(...traceLabels(ends, VIEW.w, VIEW.h, bottom));
@@ -1195,18 +1311,23 @@ void main() {
 
         // ---------- frame ----------
         const resize = () => {
-            const box = canvas.getBoundingClientRect();
-            if (box.width < 2 || box.height < 2) return;
-            const fitted = S.lay && Math.abs(goal.dist - fitDist) < .001;
-            VIEW.w = box.width; VIEW.h = box.height; VIEW.dpr = Math.min(window.devicePixelRatio || 1, 2);
+            const box = canvas.getBoundingClientRect(), dpr = Math.min(window.devicePixelRatio || 1, 2);
+            if (box.width < 2 || box.height < 2 || (box.width === VIEW.w && box.height === VIEW.h && dpr === VIEW.dpr)) return;
+            VIEW.w = box.width; VIEW.h = box.height; VIEW.dpr = dpr;
             canvas.width = Math.round(VIEW.w * VIEW.dpr); canvas.height = Math.round(VIEW.h * VIEW.dpr);
             sizePick();
-            if (fitted) fit(true);
             dirty = true;
+            if (!S.lay) return;
+            if (fitted) fit(true); else measure();
+            // A canvas of another size is empty. Draw at once, or the drawing blinks when a panel opens.
+            frame(performance.now());
         };
         let last = 0, pointer = null, wantPick = false;
         const frame = (now) => {
             const dt = clamp((now - last) / 1000, 0, .1); last = now;
+            if (S.lost) return;
+            // A pointer that left asks for nothing: without this the page kept drawing after a drag that ended beside the drawing.
+            if (!pointer) wantPick = false;
             // The camera glides to where it was sent.
             const k = 1 - Math.exp(-dt * 11);
             let moving = false;
@@ -1233,11 +1354,11 @@ void main() {
             if (S.lay && G.nodes) {
                 drawBoxes(false, 1.2);
                 gl.depthMask(false); gl.enable(gl.BLEND);
-                gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+                gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
                 const time = motion.matches || S.sel?.type === 'path' ? 0 : now / 1000;
                 drawLinks(0, VIEW.w, VIEW.h, time);
-                gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
                 drawLinks(1, VIEW.w, VIEW.h, time);
+                gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
                 if (flow) drawFlow(flow, dt);
                 gl.depthMask(true);
             }
@@ -1252,7 +1373,11 @@ void main() {
             return b;
         };
         const options = (input, entries, value) => {
-            input.replaceChildren(...entries.map(([v, name]) => el('option', { value: v }, name)));
+            // The same choices stay untouched: the list may be open right now.
+            const listed = Array.from(input.options || []);
+            if (listed.length !== entries.length || entries.some(([v, name], k) => listed[k].value !== v || listed[k].textContent !== name)) {
+                input.replaceChildren(...entries.map(([v, name]) => el('option', { value: v }, name)));
+            }
             input.value = entries.some(([v]) => v === value) ? value : entries[0][0];
         };
         const toggle = (label, value, change) => {
@@ -1263,10 +1388,43 @@ void main() {
             return wrap;
         };
         const note = (text) => el('p', { class: 'note' }, text);
+        // Finds a device by its name, its address or its serial number while
+        // it is typed. `choose` gets the name, `leave` is what Escape does.
+        const finder = (input, hits, choose, leave) => {
+            let found = [], cursor = 0;
+            const close = () => hits.classList.remove('open');
+            const show = () => {
+                const typed = input.value.trim(), { total, hits: list } = M.search(S.model ? S.model.nodes : [], typed, 12);
+                hits.textContent = '';
+                found = list.map((hit) => hit.name);
+                cursor = 0;
+                list.forEach(({ name, by, value }, k) => {
+                    const button = el('button', { type: 'button', class: k === cursor ? 'at' : '' }, name);
+                    if (by !== 'name') button.appendChild(el('small', null, value));
+                    button.addEventListener('click', () => { close(); choose(name); });
+                    hits.appendChild(button);
+                });
+                if (typed && !total) hits.appendChild(el('button', { type: 'button', disabled: '' }, 'No device with that name, address or serial number'));
+                if (total > list.length) hits.appendChild(el('button', { type: 'button', disabled: '' }, num(total - list.length) + ' more'));
+                hits.classList.toggle('open', !!typed);
+            };
+            input.addEventListener('input', show);
+            input.addEventListener('focus', () => { if (!S.quiet) show(); });
+            input.addEventListener('blur', () => setTimeout(close, 150));
+            input.addEventListener('keydown', (event) => {
+                if (event.key === 'Enter' && found.length) { close(); choose(found[cursor]); }
+                else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                    event.preventDefault();
+                    if (!found.length) return;
+                    cursor = (cursor + (event.key === 'ArrowDown' ? 1 : found.length - 1)) % found.length;
+                    Array.from(hits.children).forEach((child, k) => child.classList.toggle('at', k === cursor));
+                } else if (event.key === 'Escape') { close(); leave?.(); }
+            });
+        };
         const usageText = (key) => {
             if (!$('traffic').checked) return '';
             const m = S.traffic.get(key);
-            return m ? m.pct.toFixed(1) + '% · ' + m.node + ' ' + m.port + ' · 5 min' : 'No traffic sample';
+            return m ? m.pct.toFixed(1) + '% · ' + m.node + ' ' + m.port + ' · 5 min' : S.traffic.failed ? 'Traffic not read' : 'No traffic sample';
         };
         const showTool = (name) => {
             if (!S.lay) return;
@@ -1295,7 +1453,7 @@ void main() {
             };
             for (const [key, label] of [['src', 'Source IPv4'], ['dst', 'Destination IPv4'], ['srcVrf', 'Source VRF'], ['dstVrf', 'Destination VRF']]) {
                 const wrap = el('label', null, label), vrf = key.endsWith('Vrf');
-                const input = el('input', { class: 'field', placeholder: vrf ? 'Optional' : 'IPv4', maxlength: vrf ? 64 : 15, autocomplete: 'off', spellcheck: 'false' });
+                const input = el('input', { class: 'field', 'data-keep': key, placeholder: vrf ? 'Optional' : 'IPv4', maxlength: vrf ? 64 : 15, autocomplete: 'off', spellcheck: 'false' });
                 input.value = S.draft[key] || '';
                 input.addEventListener('input', () => { S.draft[key] = input.value.trim(); update(); });
                 wrap.appendChild(input); grid.appendChild(wrap);
@@ -1333,35 +1491,54 @@ void main() {
         };
         const pathPanel = (body, sel) => {
             $('panel-title').textContent = 'Path trace';
-            const grid = el('div', { class: 'trace-grid' }), fields = [];
-            const choices = [['', 'Choose device…']].concat(Array.from(S.lay.at.keys()).sort(L.natural).map((name) => [name, name]));
-            const from = sel && (sel.type === 'edge' ? S.lay.edges[sel.i].a : sel.i);
-            const to = sel && (sel.type === 'edge' ? S.lay.edges[sel.i].b : sel.j);
-            [from, to].forEach((i, k) => {
-                const wrap = el('label', null, k ? 'Destination' : 'Source'), input = el('select');
-                options(input, choices, S.lay.nodes[i]?.name || '');
-                fields.push(input); wrap.appendChild(input); grid.appendChild(wrap);
+            const grid = el('div', { class: 'trace-grid' });
+            const fields = [['from', 'Source'], ['to', 'Destination']].map(([key, label]) => {
+                const wrap = el('label', null, label);
+                const input = el('input', { class: 'field', 'data-keep': key, placeholder: 'Name, IP or serial', autocomplete: 'off', spellcheck: 'false' });
+                input.value = S.draft[key] || '';
+                input.addEventListener('input', () => { S.draft[key] = input.value; ready(); });
+                wrap.appendChild(input); grid.appendChild(wrap);
+                return input;
             });
+            // A device is what the map calls it, or the only one that fits what was typed.
+            const device = (input) => {
+                const { total, hits: [first] } = M.search(S.model.nodes, input.value, 1);
+                return M.findDevice(S.model.nodes.keys(), input.value) || (total === 1 ? first.name : '');
+            };
             const run = () => {
-                const [a, b] = fields.map((f) => S.lay.at.get(f.value));
-                if (a === undefined || b === undefined || a === b) return;
-                select(trace(a, b), true);
+                const [a, b] = fields.map(device);
+                if (!a || !b || a === b || !reveal([a, b])) return;
+                select(trace(S.lay.at.get(a), S.lay.at.get(b)), true);
             };
             const go = action('Trace physical path', run, true);
-            const ready = () => { go.disabled = !fields[0].value || !fields[1].value || fields[0].value === fields[1].value; };
-            fields.forEach((f) => f.addEventListener('change', () => {
-                ready();
-                if (S.sel?.type !== 'path') return;
-                if (!go.disabled) return run();
-                S.sel = null;
-                S.tool = 'trace';
-                body.querySelector('.path-results')?.remove();
-                paint();
-            }));
+            const ready = () => { const [a, b] = fields.map(device); go.disabled = !a || !b || a === b; };
+            fields.forEach((input, k) => {
+                const hits = el('div', { class: 'hits' });
+                grid.appendChild(hits);
+                finder(input, hits, (name) => {
+                    input.value = S.draft[k ? 'to' : 'from'] = name;
+                    ready();
+                    if (go.disabled) { if (!fields[1 - k].value) fields[1 - k].focus(); return; }
+                    input.blur();
+                    run();
+                });
+                // What stands below belongs to the two devices named here, or it goes.
+                input.addEventListener('change', () => {
+                    if (S.quiet || S.sel?.type !== 'path') return;
+                    const [a, b] = fields.map(device);
+                    if (a === S.lay.nodes[S.sel.i].name && b === S.lay.nodes[S.sel.j].name) return;
+                    if (!go.disabled) return run();
+                    S.sel = null;
+                    S.tool = 'trace';
+                    body.querySelector('.path-results')?.remove();
+                    paint(); tourText(); address();
+                });
+            });
             ready();
             const controls = el('div', { class: 'group' });
             controls.append(go, action('Swap', () => {
-                [fields[0].value, fields[1].value] = [fields[1].value, fields[0].value];
+                [S.draft.from, S.draft.to] = [fields[1].value, fields[0].value];
+                fields.forEach((input, k) => { input.value = S.draft[k ? 'to' : 'from']; });
                 ready(); if (!go.disabled) run();
             }));
             const policy = el('div', { class: 'group' });
@@ -1446,14 +1623,18 @@ void main() {
             const a = cable.ends[from] || {}, b = cable.ends[to] || {};
             return (a.port || '?') + ' – ' + (b.port || '?');
         };
-        const displayTime = (time) => new Date(time).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
+        // The cable somebody has to look at first, then by port.
+        const worstFirst = (edge) => edge.cables.slice().sort((x, y) => (lldp() ? STATE_RANK[y.state] - STATE_RANK[x.state] : 0) ||
+            L.natural(shown(x.ends[edge.a]?.port), shown(y.ends[edge.a]?.port)) || L.natural(shown(x.ends[edge.b]?.port), shown(y.ends[edge.b]?.port)));
+        const displayTime = (time) => M.clock(time / 1000);
+        // Now, on the server's clock: a wrong clock here must not make a map old.
+        const now = () => (S.clock ? S.clock.server + (Date.now() - S.clock.at) / 1000 : Date.now() / 1000);
+        // Asked again with every refresh, also one that failed: a page left open turns old by itself.
         const freshness = () => {
-            const badge = $('fresh');
-            badge.classList.toggle('old', S.stale);
-            badge.textContent = (S.stale ? 'Refresh failed · ' : '') +
-                (S.modified ? 'Topology ' + displayTime(S.modified) : S.checked ? 'Checked ' + displayTime(S.checked) : '');
-            badge.title = S.checked ? 'Last successful check ' + displayTime(S.checked) +
-                (S.modified ? '. Topology time comes from the file modification date.' : '. File time unavailable.') : '';
+            const badge = $('fresh'), age = M.freshness({ written: S.written, now: now(), limit: S.limit });
+            badge.classList.toggle('old', S.stale || age.old);
+            badge.textContent = [S.stale ? 'Refresh failed' : '', S.checked ? age.text : ''].filter(Boolean).join(' · ');
+            badge.title = S.checked ? age.title + ' Last successful check ' + displayTime(S.checked) + '.' : '';
         };
         const showTip = () => {
             const tip = $('tip'), hover = S.hover;
@@ -1469,43 +1650,117 @@ void main() {
             } else {
                 const e = S.lay.edges[hover.i], edge = S.model.edges.get(e.key);
                 tip.appendChild(el('b', null, edge.a + ' ↔ ' + edge.b));
-                edge.cables.slice(0, 4).forEach((cable) => tip.appendChild(el('span', null, cableText(cable, edge.a, edge.b) + (lldp() ? ' · ' + STATE_LABEL[cable.state] : ''))));
+                const end = (cable, name) => [shown(cable.ends[name]?.port) || '?', shown(cable.ends[name]?.status)].filter(Boolean).join(' ');
+                const cables = worstFirst(edge), rest = cables.slice(4);
+                cables.slice(0, 4).forEach((cable) => tip.appendChild(el('span', cable.state !== 'ok' && lldp() ? { class: 'st-' + cable.state } : null,
+                    end(cable, edge.a) + ' – ' + end(cable, edge.b) + (lldp() ? ' · ' + STATE_LABEL[cable.state] : ''))));
+                if (rest.length) tip.appendChild(el('span', null, '+ ' + rest.length + ' more' + (lldp() && rest.every((c) => c.state === 'ok') ? ', all normal' : '')));
                 if (usageText(e.key)) tip.appendChild(el('span', null, usageText(e.key)));
-                if (edge.cables.length > 4) tip.appendChild(el('span', null, '+ ' + (edge.cables.length - 4) + ' more'));
             }
             tip.style.display = 'block';
             tip.style.left = clamp(pointer[0] + 16, 4, Math.max(4, VIEW.w - tip.offsetWidth - 8)) + 'px';
             tip.style.top = clamp(pointer[1] + 16, 4, Math.max(4, VIEW.h - tip.offsetHeight - 8)) + 'px';
+        };
+        // What the page has to tell about a question it could not answer.
+        const tell = (text) => {
+            const box = $('notice');
+            box.textContent = text;
+            if (!text) return;
+            const shut = el('button', { type: 'button', title: 'Close', 'aria-label': 'Close' }, '×');
+            shut.addEventListener('click', () => tell(''));
+            box.appendChild(shut);
         };
         const select = (sel, fly) => {
             S.tool = '';
             S.sel = sel;
             $('panel-body').scrollTop = 0;
             if (sel) S.filter = null;
+            // Path trace starts from what is looked at.
+            const ends = !sel ? [] : sel.type === 'edge' ? [S.lay.edges[sel.i].a, S.lay.edges[sel.i].b] : [sel.i, sel.j];
+            [S.draft.from, S.draft.to] = [0, 1].map((k) => S.lay?.nodes[ends[k]]?.name || '');
+            // The tour goes on from here, however this was found.
+            const stop = sel ? S.stops.findIndex((s) => holds(s, sel)) : -1;
+            if (stop >= 0) S.stopAt = stop;
+            tell('');
             if (sel && fly) flyTo(sel);
             paint();
             legend();
             panel();
             tourText();
+            address();
         };
-        const selectName = (name, fly) => { if (S.lay && S.lay.at.has(name)) select({ type: 'node', i: S.lay.at.get(name) }, fly); };
+        // Turns off what hides these devices, or the link `key` between them:
+        // whoever asks for one by name wants to see it. The saved settings stay.
+        const reveal = (names, key) => {
+            const at = (name) => S.lay.nodes[S.lay.at.get(name)];
+            const hidden = () => (key ? !S.lay.edges.some((e) => e.key === key) : names.some((name) => !at(name) || at(name).guest));
+            if (!S.prefs.endpoints && names.some((name) => S.model.nodes.get(name).endpoint)) {
+                S.prefs.endpoints = $('opt-endpoints').checked = true;
+                rebuild(true);
+            }
+            for (const filter of ['rail', 'scope']) if (S[filter] && hidden()) { S[filter] = ''; rebuild(true); }
+            if (S.omit && (S.omit.edge === key || names.includes(S.omit.node))) simulate(null);
+            if (key && S.prefs.problems && !S.lay.edges.find((e) => e.key === key)?.problem) S.prefs.problems = $('opt-problems').checked = false;
+            return !hidden();
+        };
+        // A search, a row of a list and the address all name what they mean:
+        // a device, the link to `peer`, or the path `to` another one.
+        const goTo = (name, { peer = '', to = '' } = {}) => {
+            const find = (wanted) => M.findDevice(S.model.nodes.keys(), wanted), a = find(name), b = find(peer || to);
+            const gone = [name, peer || to].filter((wanted) => wanted && !find(wanted));
+            const edge = peer && a && b ? Array.from(S.model.edges.values()).find((e) => (e.a === a && e.b === b) || (e.a === b && e.b === a)) : null;
+            if (a && b && to && a !== b && reveal([a, b])) select(trace(S.lay.at.get(a), S.lay.at.get(b)), true);
+            else if (edge && reveal([a, b], edge.key)) select({ type: 'edge', i: S.lay.edges.findIndex((e) => e.key === edge.key) }, true);
+            else if ((a || b) && reveal([a || b])) select({ type: 'node', i: S.lay.at.get(a || b) }, true);
+            if (gone.length) tell(gone.join(' and ') + (gone.length > 1 ? ' are' : ' is') + ' not on this map.');
+            else if (peer && a !== b && !edge) tell(a + ' and ' + b + ' share no cable on this map.');
+        };
+        const selectName = (name, fly) => {
+            if (!S.lay || !S.model.nodes.has(name) || !reveal([name])) return;
+            select({ type: 'node', i: S.lay.at.get(name) }, fly);
+        };
         const trace = (i, j) => {
             const { result, before } = T.trace(S.model, S.lay, i, j, S);
             return { type: 'path', i, j, trace: result, before, flow: makeFlow(result) };
         };
-        // The tour: from one problem to the next, worst first.
+        // The tour: from one problem to the next, worst first. A stop is one
+        // link, or one device with everything that is wrong at it.
+        const holds = (stop, sel) => (stop.type === sel.type && stop.i === sel.i) || (sel.type === 'edge' && stop.edges.includes(sel.i));
+        const PROBLEM_HELP = 'Links that are missing or unexpected, links between switches that say nothing over LLDP, and devices that could not be reached. '
+            + 'A device with several of them is one stop. Click for the list of all of them.';
         const tourText = () => {
-            const n = S.stops.length, stop = S.stops[S.stopAt];
-            const there = !!stop && !!S.sel && S.sel.type === stop.type && S.sel.i === stop.i;
+            const n = S.stops.length, stop = S.stops[S.stopAt], away = S.elsewhere;
+            // Nothing is claimed about a map that is not there or not drawn.
+            const claim = !!S.model?.nodes.size && !S.lost;
+            const here = n ? (stop && S.sel && holds(stop, S.sel) ? 'Problem ' + num(S.stopAt + 1) + ' of ' + num(n) : num(n) + (n === 1 ? ' problem' : ' problems'))
+                : !claim ? 'Problems' : away ? 'No problems here' : 'No problems';
             $('tour').classList.toggle('has', n > 0);
-            $('tour-text').textContent = !n ? 'No problems' : there ? 'Problem ' + num(S.stopAt + 1) + ' of ' + num(n) : num(n) + (n === 1 ? ' problem' : ' problems');
+            $('tour-text').textContent = here + (away ? ' · ' + num(away) + ' elsewhere' : '');
+            $('tour-text').title = PROBLEM_HELP + (away ? ' ' + num(away) + (away === 1 ? ' lies' : ' lie') + ' outside what the fabric, the rail and the Endpoints switch show.' : '');
             $('btn-prev').disabled = !n; $('btn-next').disabled = !n;
         };
         const tour = (step) => {
-            const n = S.stops.length;
+            const n = S.stops.length, from = S.stopAt;
             if (!n) return;
-            S.stopAt = S.stopAt < 0 ? (step > 0 ? 0 : n - 1) : (S.stopAt + step + n) % n;
-            select({ type: S.stops[S.stopAt].type, i: S.stops[S.stopAt].i }, true);
+            // Between two stops (see resumeTour) the next one is half a step away.
+            const to = from < 0 ? (step > 0 ? 0 : n - 1) : step > 0 ? Math.floor(from) + 1 : Math.ceil(from) - 1;
+            const stop = S.stops[(to + n) % n];
+            select({ type: stop.type, i: stop.i }, true);
+        };
+        // The tour stands at a problem, not at a number. Where that problem is
+        // among the new stops: by its name, or in the device it now belongs to.
+        // If it was solved, between the neighbours it had. `old` are the former
+        // stops in names, because every index changes.
+        const stopNames = (lay, stops) => stops.map((stop) => ({ type: stop.type, name: stop.type === 'edge' ? lay.edges[stop.i].key : lay.nodes[stop.i].name,
+            links: stop.edges.map((e) => lay.edges[e].key) }));
+        const resumeTour = (old, at, solved) => {
+            const names = stopNames(S.lay, S.stops), k = Math.floor(at);
+            const same = (a) => names.findIndex((b) => b.type === a.type && b.name === a.name);
+            const part = (a) => names.findIndex((b) => b.links.some((key) => a.links.includes(key)));
+            if (k === at) for (const find of [same, part]) if (find(old[k]) >= 0) return find(old[k]);
+            if (!solved) return -1;
+            for (let i = k === at ? k - 1 : k; i >= 0; i--) if (same(old[i]) >= 0) return same(old[i]) + .5;
+            return -1;
         };
         const deviceLinks = (name, href) => {
             const links = el('div', { class: 'device-links' });
@@ -1523,15 +1778,91 @@ void main() {
                 links.appendChild(a);
             };
             const box = 'M3 3.5h14q1.5 0 1.5 1.5v10q0 1.5-1.5 1.5H3q-1.5 0-1.5-1.5V5Q1.5 3.5 3 3.5Z';
+            // Both pages are for administrators: anybody else would only read "Access denied" there.
+            if (!S.signedIn || !NFAAuth.isAdmin()) return links;
             if (/^\/[a-zA-Z0-9._-]/.test(href)) {
                 link('Open device page', href, box + ' M2 7h16 M5 10.5h4 M5 13.5h8');
             }
-            if (S.signedIn && NFAAuth.isAdmin() && S.managed.has(name) && name !== '__nfa_host__') {
+            if (S.managed.has(name) && name !== '__nfa_host__') {
                 link('Console', '/console.html?target=' + encodeURIComponent(name), box + ' M5 7l3 3-3 3 M11 13h4', true);
             }
             return links;
         };
+        // ---------- what the analyses say ----------
+        // The report pages judge a device by its counters, sensors, sessions
+        // and logs. They run on their own, so each carries its own time, and
+        // none of them changes the drawing, its colours or the tour: those
+        // show the wiring and nothing else.
+        const DOCUMENTS = { assets: 'Role and uptime', locations: 'Rack and unit', bgp: 'BGP', hardware: 'Hardware', flap: 'Link flaps',
+            ber: 'Bit errors', optical: 'Optics', mh: 'EVPN-MH', drift: 'Configuration changes', routes: 'Routes', logs: 'Logs' };
+        const aboutDevice = (name) => S.details?.devices.get(name) || S.details?.devices.get(S.details.lower.get(name.toLowerCase()));
+        const analysisAge = (domain) => {
+            const { known, old, seconds } = M.freshness({ written: S.details?.generated[domain], now: now(), limit: S.limit });
+            return { known, old, seconds, text: known ? D.ago(seconds) : 'time unknown' };
+        };
+        // Documents that could not be read the last time. What is shown of
+        // them is what they said before, and an empty line does not mean "none".
+        const notRead = (body, keys) => {
+            const why = new Map();
+            keys.forEach((key) => {
+                const doc = S.docs[key];
+                if (!doc?.failed) return;
+                const text = (doc.at ? ' as read ' + displayTime(doc.at) + ', not updated since' : ' could not be read') + ' (' + doc.failed + ')';
+                why.set(text, (why.get(text) || []).concat(DOCUMENTS[key]));
+            });
+            why.forEach((names, text) => body.appendChild(el('p', { class: 'note aged' },
+                (keys.length > 2 && names.length === keys.length ? 'All analyses' : names.join(', ')) + text)));
+        };
+        const sessionText = (sessions) => [num(sessions.established) + ' up', sessions.down ? num(sessions.down) + ' down' : '',
+            sessions.unread ? num(sessions.unread) + ' not read' : ''].filter(Boolean).join(' · ');
+        const verdict = (body, detail, ages) => {
+            const old = ages.length > 0 && ages.every((age) => age.old), pill = el('div', { class: 'pill ' + (old && detail.level === 'ok' ? 'unknown' : detail.level) });
+            pill.append(el('i'), el('span', null, detail.label + (old ? ' when last analysed' : '')));
+            body.appendChild(pill);
+        };
+        const findingsList = (body, detail, ages) => {
+            body.appendChild(el('h3', null, 'Findings'));
+            if (detail.findings.length) {
+                const list = el('ul', { class: 'findings' });
+                detail.findings.forEach(({ level, text, href, domain }) => {
+                    const item = el('li', { class: level }), age = analysisAge(domain);
+                    item.append(el('i'), href ? el('a', { href, target: '_self' }, text) : el('span', null, text),
+                        el('small', age.old ? { class: 'aged', title: 'This analysis is old' } : null, age.text));
+                    list.appendChild(item);
+                });
+                body.appendChild(list);
+            }
+            const newest = ages.reduce((a, b) => (a && a.seconds <= b.seconds ? a : b), null), old = ages.filter((age) => age.old);
+            const text = !Object.keys(S.docs).length ? 'Reading the analyses…' : !newest ? 'No analysis covers this device.'
+                : (detail.findings.length ? '' : 'Nothing found. ') + 'Analysed ' + newest.text
+                    + (old.length && !newest.old ? '. Old: ' + old.map((age) => DOCUMENTS[age.domain] + ' ' + age.text).join(', ') : '');
+            body.appendChild(el('p', { class: 'note' + (old.length ? ' aged' : '') }, text));
+            notRead(body, Object.keys(DOCUMENTS).filter((key) => key !== 'assets' && key !== 'locations'));
+        };
+        // Drawing the panel again must not take away what somebody is doing in
+        // it: the field typed into, the part folded open, the row being read.
         const panel = () => {
+            const body = $('panel-body'), all = () => Array.from(body.querySelectorAll('input, select, button, a, summary'));
+            const nameOf = (item) => item.tagName + (item.getAttribute('data-keep') || item.getAttribute('aria-label') || item.textContent);
+            const before = all(), active = before.indexOf(document.activeElement), key = active >= 0 ? nameOf(before[active]) : '';
+            const nth = before.slice(0, Math.max(0, active)).filter((item) => nameOf(item) === key).length;
+            const field = active >= 0 && before[active].matches('input.field') ? before[active] : null;
+            const typed = field && { value: field.value, from: field.selectionStart, to: field.selectionEnd };
+            const open = Array.from(body.querySelectorAll('details[open] > summary'), nameOf), top = body.scrollTop;
+            const offered = !!body.querySelector('.hits.open');
+            // A field that goes and comes back was neither changed nor entered by anybody.
+            S.quiet = true;
+            try {
+                drawPanel();
+                body.querySelectorAll('details > summary').forEach((item) => { if (open.includes(nameOf(item))) item.parentElement.open = true; });
+                body.scrollTop = top;
+                const again = key && all().filter((item) => nameOf(item) === key)[nth];
+                S.quiet = !offered;         // the devices offered for what is typed come back with it
+                if (again) again.focus({ preventScroll: true });
+                if (again && typed && again.value === typed.value) again.setSelectionRange(typed.from, typed.to);
+            } finally { S.quiet = false; }
+        };
+        const drawPanel = () => {
             const box = $('panel'), body = $('panel-body'), sel = S.sel;
             body.textContent = '';
             if (!S.lay || (!sel && !S.tool)) { box.classList.remove('open'); return; }
@@ -1539,23 +1870,36 @@ void main() {
             if (S.tool === 'views') return viewsPanel(body);
             if (S.tool === 'trace' || sel?.type === 'path') return pathPanel(body, sel);
             const row = (dl, key, value) => { if (value) { dl.appendChild(el('dt', null, key)); dl.appendChild(el('dd', null, value)); } };
+            const goButton = (name) => {
+                const go = el('button', { type: 'button', title: 'Fly to ' + name }, name);
+                go.addEventListener('click', () => selectName(name, true));
+                return go;
+            };
+            // A port and what its own device says of it: the two ends of a bad cable often disagree.
+            const port = (end) => {
+                const cell = el('td', null, shown(end?.port) || '?'), status = shown(end?.status);
+                const about = [shown(end?.speed), status].filter(Boolean).join(' · ');
+                if (about) cell.appendChild(el('small', /^down$/i.test(status) ? { class: 'down' } : null, about));
+                return cell;
+            };
             const cables = (table, edge, from, to, first) => {
-                edge.cables.forEach((cable, k) => {
-                    const tr = el('tr'), name = el('td');
-                    if (first && !k) {
-                        const go = el('button', { type: 'button', title: 'Fly to ' + to }, to);
-                        go.addEventListener('click', () => selectName(to, true));
-                        name.appendChild(go);
+                worstFirst(edge).forEach((cable, k) => {
+                    const tr = el('tr');
+                    if (first) {
+                        const name = el('td');
+                        if (!k) name.appendChild(goButton(to));
+                        tr.appendChild(name);
                     }
-                    tr.appendChild(name);
-                    tr.appendChild(el('td', null, cableText(cable, from, to)));
-                    const end = cable.ends[from] || {};
-                    tr.appendChild(el('td', null, [shown(end.speed), shown(end.status)].filter(Boolean).join(' · ')));
+                    tr.append(port(cable.ends[from]), port(cable.ends[to]));
                     if (lldp()) tr.appendChild(el('td', { class: 'st-' + cable.state }, STATE_LABEL[cable.state]));
                     table.appendChild(tr);
                 });
             };
-            const head = (table, cols) => { const tr = el('tr'); cols.forEach((c) => tr.appendChild(el('th', null, c))); table.appendChild(tr); };
+            const head = (table, cols) => {
+                const tr = el('tr');
+                cols.forEach((c) => { const th = el('th'); th.append(c); tr.appendChild(th); });
+                table.appendChild(tr);
+            };
             const actions = (omit) => {
                 const controls = el('div', { class: 'group' });
                 controls.append(action('Path trace', () => showTool('trace'), true),
@@ -1567,12 +1911,16 @@ void main() {
                 const n = S.lay.nodes[sel.i], info = S.model.nodes.get(n.name), block = S.lay.blocks[n.block];
                 const pod = n.pod >= 0 ? (block.pods.find((p) => p.pod === n.pod) || {}).label : '';
                 $('panel-title').textContent = n.name;
-                const detail = S.details?.devices.get(n.name);
-                const place = detail?.place, unit = place?.unit ? (/^u/i.test(place.unit) ? place.unit : 'U' + place.unit) : '';
+                // A made-up fabric has no analyses, and a server or host that none of them covers gets no verdict.
+                const detail = S.example ? null : D.device(S.details, n.name, null);
+                const unit = detail?.unit ? (/^u/i.test(detail.unit) ? detail.unit : 'U' + detail.unit) : '';
+                const ages = Array.from(aboutDevice(n.name)?.domains || [], (domain) => ({ domain, ...analysisAge(domain) })).filter((age) => age.known);
+                const judged = !!detail && !(detail.level === 'unknown' && n.endpoint);
                 const dl = el('dl');
                 if (offline(n)) body.appendChild(el('p', { class: 'notice' }, 'Device unreachable'));
+                if (judged && S.details) verdict(body, detail, ages);
                 row(dl, 'Type', info.icon);
-                row(dl, 'Role', detail?.assets?.role);
+                row(dl, 'Role', detail?.role);
                 row(dl, 'Fabric', n.shared ? n.planes.join(' + ') : n.fabric || block?.label);
                 row(dl, 'Rail', S.facets.railOf.get(n.name));
                 S.pairs.forEach(({ a, b, kind }) => {
@@ -1580,32 +1928,44 @@ void main() {
                 });
                 row(dl, 'Pod', pod);
                 row(dl, 'Layer', n.endpoint ? '' : (n.tier + 1) + ' of ' + n.tiers + (n.tier === 0 && n.tiers > 1 ? ' (top)' : ''));
-                row(dl, 'Rack / unit', [place?.rack, unit].filter(Boolean).join(' '));
+                row(dl, 'Rack / unit', [detail?.rack, unit].filter(Boolean).join(' '));
                 row(dl, 'Address', shown(info.ip));
                 row(dl, 'Model', shown(info.model));
                 row(dl, 'Version', shown(info.version));
                 row(dl, 'Serial', shown(info.serial));
-                row(dl, 'Uptime', detail?.assets?.uptime);
+                row(dl, 'Uptime', detail?.uptime);
+                row(dl, 'AS', detail?.routing?.asn);
+                if (detail?.routing?.sessions) {
+                    const age = analysisAge('bgp');
+                    row(dl, 'BGP sessions', sessionText(detail.routing.sessions));
+                    if (age.old || !age.known) dl.children[dl.children.length - 1].appendChild(el('span', { class: 'aged' }, ' · ' + age.text));
+                }
                 body.appendChild(dl);
+                if (detail) notRead(body, S.managed.has(n.name) ? ['assets', 'locations'] : ['locations']);
                 const links = deviceLinks(n.name, info.href);
                 if (links.childElementCount) body.appendChild(links);
                 actions({ node: n.name, label: n.name });
+                if (judged) findingsList(body, detail, ages);
                 const list = S.adj.get(n.name), count = list.reduce((sum, item) => sum + item.edge.cables.length, info.selfLinks.length);
-                body.appendChild(el('h3', null, num(list.length) + ' neighbours · ' + num(count) + ' cables'));
+                body.appendChild(el('h3', null, num(list.length) + (list.length === 1 ? ' neighbour · ' : ' neighbours · ') + num(count) + (count === 1 ? ' cable' : ' cables')));
                 if (count) {
                     const table = el('table');
-                    head(table, ['Neighbour', 'Ports', 'Port', ...(lldp() ? ['LLDP'] : [])]);
+                    head(table, ['Neighbour', 'This port', 'Its port', ...(lldp() ? ['LLDP'] : [])]);
                     info.selfLinks.forEach(({ ports: [a, b], state }) => {
                         const tr = el('tr');
-                        tr.appendChild(el('td', null, 'This device'));
-                        tr.appendChild(el('td', null, a + ' ↔ ' + b));
-                        tr.appendChild(el('td', null, '—'));
+                        tr.append(el('td', null, 'This device'), el('td', null, a), el('td', null, b));
                         if (lldp()) tr.appendChild(el('td', { class: 'st-' + state }, STATE_LABEL[state]));
                         table.appendChild(tr);
                     });
                     list.forEach((item) => cables(table, item.edge, n.name, item.other, true));
                     body.appendChild(table);
                 } else body.appendChild(note('No cables for this device in this view.'));
+                let hidden = -list.length;
+                S.model.edges.forEach((edge) => { if (edge.a === n.name || edge.b === n.name) hidden++; });
+                if (hidden > 0) {
+                    body.appendChild(note((n.guest ? 'This device is drawn here only for the cables that lead to it. ' : '') +
+                        num(hidden) + (hidden === 1 ? ' more neighbour is' : ' more neighbours are') + ' outside what the fabric, the rail and the Endpoints switch show.'));
+                }
             } else {
                 const e = S.lay.edges[sel.i], edge = S.model.edges.get(e.key);
                 $('panel-title').textContent = edge.a + ' ↔ ' + edge.b;
@@ -1619,18 +1979,12 @@ void main() {
                 actions({ edge: e.key, label: edge.a + ' ↔ ' + edge.b });
                 body.appendChild(dl);
                 const table = el('table');
-                head(table, ['', 'Ports', 'Port', ...(lldp() ? ['LLDP'] : [])]);
+                head(table, [goButton(edge.a), goButton(edge.b), ...(lldp() ? ['LLDP'] : [])]);
                 cables(table, edge, edge.a, edge.b, false);
                 body.appendChild(table);
-                const ends = el('p', { class: 'note' });
-                [edge.a, edge.b].forEach((name, k) => {
-                    if (k) ends.appendChild(document.createTextNode(' · '));
-                    const go = el('button', { type: 'button', title: 'Fly to ' + name }, name);
-                    go.style.cssText = 'background:none;border:none;color:var(--accent);cursor:pointer;font:inherit;padding:0';
-                    go.addEventListener('click', () => selectName(name, true));
-                    ends.appendChild(go);
+                [e.a, e.b].map((i) => S.lay.nodes[i]).filter((n) => n.guest).forEach((n) => {
+                    body.appendChild(note(n.name + ' belongs to ' + (S.lay.blocks[n.block]?.label || 'another part of the map') + ', outside this view.'));
                 });
-                body.appendChild(ends);
             }
         };
         const legend = () => {
@@ -1639,14 +1993,16 @@ void main() {
             if (!S.model) return;
             const counts = { ok: 0, missing: 0, nolldp: 0, unexpected: 0, unreachable: 0 };
             S.lay.edges.forEach((e) => S.model.edges.get(e.key).cables.forEach((c) => counts[c.state]++));
-            S.lay.nodes.forEach((n) => S.model.nodes.get(n.name).selfLinks.forEach((c) => counts[c.state]++));
-            if (reach()) counts.unreachable = S.lay.nodes.filter(offline).length;
+            // A guest (v3-tools.js) belongs to another view and is counted there.
+            const own = S.lay.nodes.filter((n) => !n.guest);
+            own.forEach((n) => S.model.nodes.get(n.name).selfLinks.forEach((c) => counts[c.state]++));
+            if (reach()) counts.unreachable = own.filter(offline).length;
             const states = lldp() ? STATES.slice() : [];
             if (reach()) states.push('unreachable');
             states.forEach((state) => {
                 const label = state === 'unreachable' ? 'Unreachable' : STATE_LABEL[state];
                 const active = S.filter === state;
-                const button = el('button', { type: 'button', class: state + (active ? ' on' : ''),
+                const button = el('button', { type: 'button', class: state + (active ? ' on' : '') + (counts[state] ? '' : ' none'),
                     'aria-pressed': active, title: 'Highlight ' + label.toLowerCase() + (state === 'unreachable' ? ' devices' : ' cables') });
                 button.appendChild(el('i'));
                 button.appendChild(el('span', null, label));
@@ -1654,15 +2010,15 @@ void main() {
                 button.addEventListener('click', () => {
                     S.filter = active ? null : state;
                     S.sel = null; S.tool = '';
-                    paint(); legend(); panel(); tourText();
+                    paint(); legend(); panel(); tourText(); address();
                 });
                 box.appendChild(button);
             });
             // A link is a cable here, as in the counts beside it; two devices may share several.
-            const switches = S.lay.nodes.filter((n) => !n.endpoint).length, ends = S.lay.nodes.length - switches;
+            const switches = own.filter((n) => !n.endpoint).length, ends = own.length - switches;
             const cables = STATES.reduce((sum, state) => sum + counts[state], 0);
             const countLabel = (n, one, many) => num(n) + ' ' + (n === 1 ? one : many);
-            $('status').textContent = [
+            $('status').textContent = $('status').title = [
                 countLabel(switches, 'switch', 'switches'),
                 ends ? countLabel(ends, 'endpoint', 'endpoints') : '',
                 countLabel(cables, 'link', 'links'), S.example].filter(Boolean).join(' · ');
@@ -1673,14 +2029,16 @@ void main() {
             const box = $('tint');
             const visible = S.lay?.edges.filter((e) => S.traffic.has(e.key)).length || 0;
             box.classList.toggle('scale', $('traffic').checked && !!visible);
-            box.textContent = !$('traffic').checked ? '' : S.fetching ? 'Loading traffic…' :
+            box.textContent = !$('traffic').checked ? '' : S.fetching && !S.traffic.size ? 'Loading traffic…' :
+                S.traffic.failed ? 'Traffic could not be read: ' + S.traffic.failed :
                 !visible ? 'No traffic samples with known port speeds in this view' :
                 '0–100% · 5 min peak direction · ' + num(visible) + ' measured pairs · gray = no data';
         };
+        const noTraffic = (failed) => Object.assign(new Map(), { failed });
         const refreshTraffic = async () => {
             S.fetching?.abort();
             S.fetching = null;
-            S.traffic.clear();
+            let samples = noTraffic('');
             if (!S.signedIn || !S.model) return;
             if ($('traffic').checked) {
                 const request = new AbortController();
@@ -1691,23 +2049,27 @@ void main() {
                 clearTimeout(timeout);
                 if (S.fetching !== request) return;
                 S.fetching = null;
-                if (!request.signal.aborted) S.traffic = result;
+                samples = request.signal.aborted ? noTraffic('no answer in 15 seconds') : result;
             }
+            S.traffic = samples;
             tint(); upload(); paint(); showTip();
             if (!S.tool && S.sel?.type === 'edge') panel();
         };
         const updatePairs = () => {
             if (!S.lay) return;
-            S.pairs = D.pairs(S.details, (a, b) => S.adj.get(a)?.some((e) => e.other === b))
+            S.pairs = D.pairs(S.details, (a, b) => S.adj.get(a)?.some((e) => e.other === b), (name) => S.names.get(name.toLowerCase()))
                 .filter(({ a, b }) => S.lay.at.has(a) && S.lay.at.has(b));
             dirty = true;
         };
         const rebuild = (keepView) => {
-            const oldView = S.lay, oldFlow = S.sel?.flow;
+            const oldView = S.lay, oldFlow = S.sel?.flow, news = S.modelData !== S.data;
             const was = S.sel && S.lay ? (S.sel.type === 'edge' ? S.lay.edges[S.sel.i].key : S.lay.nodes[S.sel.i].name) : null, type = S.sel && S.sel.type;
             const to = was && type === 'path' ? S.lay.nodes[S.sel.j].name : null;
+            const about = !was ? [] : type === 'edge' ? [S.lay.edges[S.sel.i].a, S.lay.edges[S.sel.i].b].map((i) => S.lay.nodes[i].name) : [was, to].filter(Boolean);
+            const stopsBefore = S.stopAt >= 0 ? stopNames(S.lay, S.stops) : null;
             if (S.modelData !== S.data) {
                 S.model = L.buildModel(S.data);
+                S.names = new Map(Array.from(S.model.nodes.keys(), (name) => [name.toLowerCase(), name]));
                 S.managed = new Set(S.data.nodes.filter((n) => n?.managed === true).map((n) => n.name));
                 S.facets = V.facets(S.model);
                 S.ports = portIndex(S.model);
@@ -1723,6 +2085,12 @@ void main() {
             if (S.facets.planes.length) scopes.push(['planes', 'All compute planes']);
             const labels = new Set(S.base.blocks.map((b) => b.label).filter(Boolean));
             for (const name of labels) scopes.push(['block:' + name, name]);
+            const asked = S.asked && S.model.nodes.size ? S.asked : null;
+            if (asked) {
+                const wanted = (asked.fabric || '').toLowerCase();
+                S.scope = scopes.find(([value, name]) => [value, name.toLowerCase()].includes(wanted))?.[0] || '';
+                S.rail = asked.rail || '';
+            }
             options($('scope'), scopes, S.scope);
             S.scope = $('scope').value;
             const rails = T.rails(S.base, S.facets, S.scope);
@@ -1730,26 +2098,88 @@ void main() {
             $('rail').disabled = !rails.length;
             S.rail = $('rail').value;
             S.lay = T.view(S.base, S.facets, S.scope, S.rail, lldp());
+            S.elsewhere = S.scope || S.rail || !S.prefs.endpoints ? T.elsewhere(S.model, S.lay, lldp(), reach()) : 0;
             const visible = { nodes: S.lay.at, edges: S.lay.edges.map((e) => S.model.edges.get(e.key)) };
             S.adj = V.adjacency(visible, new Map(S.lay.nodes.map((n) => [n.name, -n.y])));
             updatePairs();
-            S.hover = null; S.sel = null; S.stopAt = -1;
+            S.hover = null; S.sel = null; S.tap = null;
             showTip();
             upload();
+            S.stopAt = stopsBefore ? resumeTour(stopsBefore, S.stopAt, news) : -1;
             if (was && type === 'node' && S.lay.at.has(was)) S.sel = { type: 'node', i: S.lay.at.get(was) };
             if (was && type === 'edge') { const i = S.lay.edges.findIndex((e) => e.key === was); if (i >= 0) S.sel = { type: 'edge', i }; }
             if (to && S.lay.at.has(was) && S.lay.at.has(to)) {
                 S.sel = trace(S.lay.at.get(was), S.lay.at.get(to));
                 resumeFlow(oldView, oldFlow, S.sel.flow);
             }
-            say(S.lay.nodes.length ? '' : S.model.nodes.size ? 'No devices match this view.' : 'The topology has no devices yet. Run an LLDP check first.');
+            if (!S.lost) say(emptyText());
             $('traffic').disabled = !S.signedIn || !S.model.edges.size;
-            paint(); legend(); panel(); tourText(); tint();
+            paint(); legend(); tourText(); tint();
+            // Path trace and Saved views show nothing of the drawing. Somebody may be typing there.
+            if (!S.tool) panel();
             if (!keepView) { fit(); Object.assign(cam, { t: goal.t.slice(), dist: goal.dist * 1.25, az: goal.az - .5, el: goal.el }); }
+            else refit(oldView);
+            if (news && was && !S.sel) {
+                const gone = about.filter((name) => !S.model.nodes.has(name));
+                tell(gone.length ? gone.join(' and ') + (gone.length > 1 ? ' are' : ' is') + ' no longer on this map.'
+                    : type === 'edge' ? about.join(' and ') + ' share no cable any more.' : about.join(' and ') + ' moved out of this view.');
+                address();
+            }
+            if (asked) { S.asked = null; follow(asked); }
+        };
+        // New data also goes into the lists, and into the number of what the last scan changed.
+        const newData = () => {
+            const { recorded, rows } = M.changes(S.data, { endpoint: (name) => !!S.model.nodes.get(name)?.endpoint });
+            $('btn-changes').textContent = 'Changes' + (recorded ? ' ' + num(rows.length) : '');
+            lists.refresh();
+        };
+        const emptyText = () => (!S.lay ? 'Loading topology…' : S.lay.nodes.length ? '' :
+            S.model.nodes.size ? 'No devices match this view.' : 'The topology has no devices yet. Run an LLDP check first.');
+        // The address asked for a view (map-tools.js, readLink). Its filters are
+        // set by now, except for what this map does not have.
+        const follow = (asked) => {
+            const gone = [asked.fabric && !S.scope ? 'fabric ' + asked.fabric : '', asked.rail && !S.rail ? 'rail ' + asked.rail : ''].filter(Boolean);
+            if (asked.device) goTo(asked.device, asked);
+            if (!gone.length) return;
+            const said = $('notice').firstChild?.textContent;
+            tell((said ? said + ' ' : '') + 'This map has no ' + gone.join(' and no ') + '.');
+        };
+        // The map is served without a login, everything beside it is not. So a
+        // session that ended shows only here, together with the age limit of
+        // the collection (map-tools.js).
+        const askSession = async () => {
+            const request = new AbortController(), timeout = setTimeout(() => request.abort(), 30000);
+            let status = 0;
+            const { limit, signedOut } = await M.collection(async (url) => {
+                const res = await fetch(url, { credentials: 'same-origin', cache: 'no-store', signal: request.signal });
+                status = res.status;
+                return res;
+            });
+            clearTimeout(timeout);
+            // A server that is busy or away says nothing about the session.
+            if (![200, 401, 404].includes(status)) return;
+            const back = S.signedOut && !signedOut;
+            Object.assign(S, { limit, signedOut });
+            freshness();
+            const box = $('session');
+            box.textContent = signedOut ? 'Signed out: analysis details are not being updated. ' : '';
+            if (signedOut) {
+                const link = el('a', { href: '/login.html', target: '_top' }, 'Sign in');
+                // auth.js notes what is looked at here, so that the login leads back to it.
+                link.addEventListener('click', (event) => {
+                    if (event.metaKey || event.ctrlKey || event.shiftKey) return;      // a tab or window of its own
+                    event.preventDefault();
+                    NFAAuth.redirectToLogin();
+                });
+                box.appendChild(link);
+            }
+            // Signed in again, maybe as somebody else.
+            if (back && await NFAAuth.check()) loadDetails();
         };
         const load = async () => {
             if (S.loading) return;
             S.loading = true;
+            askSession();
             const request = new AbortController();
             const timeout = setTimeout(() => request.abort(), 30000);
             try {
@@ -1761,19 +2191,31 @@ void main() {
                     if (from < 0 || to <= from) throw new Error('invalid topology document');
                     const data = JSON.parse(text.slice(from, to + 1));
                     if (!Array.isArray(data?.nodes) || !Array.isArray(data.links)) throw new Error('missing devices or links');
-                    const first = !S.data;
+                    const before = S.data, graph = (d) => JSON.stringify([d.nodes, d.links, d.layerSource]);
                     S.data = data;
-                    rebuild(!first);
+                    // Most scans find the same cabling. Then only the times and
+                    // the list of changes are new, and nothing is built again.
+                    if (before && graph(before) === graph(data)) S.modelData = data;
+                    else {
+                        try { rebuild(!!before); } catch (error) {
+                            // Not a map after all: the last good one stays.
+                            S.data = before;
+                            if (before) rebuild(true);
+                            throw error;
+                        }
+                    }
                     S.raw = text;
+                    newData();
                 }
                 S.checked = Date.now();
-                S.modified = Date.parse(res.headers.get('Last-Modified')) || 0;
+                S.clock = { server: M.serverNow(res), at: Date.now() };
+                S.written = M.writtenAt(S.data, res.headers.get('Last-Modified'));
                 S.stale = false;
                 if ($('traffic').checked) refreshTraffic();
             } catch (error) {
                 S.stale = true;
                 if (S.data && $('traffic').checked) {
-                    S.fetching?.abort(); S.fetching = null; S.traffic.clear();
+                    S.fetching?.abort(); S.fetching = null; S.traffic = noTraffic('the topology refresh failed');
                     upload(); paint(); tint();
                     if (!S.tool && S.sel?.type === 'edge') panel();
                 }
@@ -1785,18 +2227,34 @@ void main() {
             }
         };
 
-        // Inventory and redundancy labels only. The topology snapshot is the
-        // single source of health. An inventory refresh cannot re-date it.
+        // What the analyses and the inventory say (v2-details.js). The topology
+        // file is the single source of the drawing and of its health, and
+        // reading these never dates it anew. A document that cannot be read now
+        // keeps what it said before, and the panel says so (notRead).
         const loadDetails = async () => {
-            const keys = ['assets', 'locations', 'mh', 'flap'];
-            const docs = await Promise.all(keys.map(async (key) => {
+            if (S.reading) return;
+            S.reading = true;
+            const request = new AbortController();
+            const timeout = setTimeout(() => request.abort(), 60000);
+            const keys = Object.keys(D.SOURCES);
+            await Promise.all(keys.map(async (key) => {
                 try {
-                    const res = await fetch(D.SOURCES[key], { credentials: 'same-origin', cache: 'no-cache' });
-                    return res.ok ? await res.json() : null;
-                } catch (error) { return null; }
+                    const res = await fetch(D.SOURCES[key], { credentials: 'same-origin', cache: 'no-cache', signal: request.signal });
+                    const doc = await res.json().catch(() => null);
+                    // Not published here, or not for this role: that is an answer.
+                    if (res.status === 404 || res.status === 403) { S.docs[key] = { doc: null, at: Date.now() }; return; }
+                    if (res.status === 401) throw new Error('signed out');
+                    if (!res.ok || !doc || doc.success === false) throw new Error(String(doc?.error || (res.ok ? 'not readable' : 'HTTP ' + res.status)).slice(0, 120));
+                    S.docs[key] = { doc, at: Date.now() };
+                } catch (error) {
+                    S.docs[key] = { ...S.docs[key], failed: request.signal.aborted ? 'no answer in a minute' : String(error.message || error) };
+                }
             }));
-            S.details = D.index(Object.fromEntries(keys.map((key, i) => [key, docs[i]])));
+            clearTimeout(timeout);
+            S.reading = false;
+            S.details = D.index(Object.fromEntries(keys.map((key) => [key, S.docs[key].doc])));
             updatePairs();
+            lists.refresh();        // rack and unit stand in the list of problems
             if (!S.tool && S.sel?.type === 'node') panel();
         };
 
@@ -1806,7 +2264,33 @@ void main() {
             if (S.sel?.flow && !S.tool) panel();
             dirty = true;
         });
-        document.addEventListener('visibilitychange', () => { last = performance.now(); dirty = true; });
+        document.addEventListener('visibilitychange', () => { last = performance.now(); dirty = true; if (S.checked) freshness(); });
+        // The browser may take the graphics context away at any time: the
+        // driver starts anew, a laptop wakes up, too many pages draw in 3D. As
+        // a rule it comes back within moments, and then with nothing on it.
+        let patience = 0;
+        canvas.addEventListener('webglcontextlost', (event) => {
+            event.preventDefault();         // or it never comes back
+            S.lost = true;
+            stage.classList.add('lost');
+            say('The browser took the graphics context away, so nothing is drawn. Waiting for it to come back…');
+            clearTimeout(patience);
+            patience = setTimeout(() => say('The drawing did not come back. Reload the page, or use the flat one.', flat()), 8000);
+            tourText();
+        });
+        canvas.addEventListener('webglcontextrestored', () => {
+            clearTimeout(patience);
+            try { setup(); } catch (error) {
+                say('The 3D view could not start again (' + String(error.message || error).slice(0, 120) + ').', flat());
+                return;
+            }
+            S.lost = false;
+            stage.classList.remove('lost');
+            sizePick();
+            if (S.lay) { upload(); paint(); }
+            say(emptyText());
+            tourText();
+        });
         let drag = null;
         const touches = new Map();
         const at = (event) => { const box = canvas.getBoundingClientRect(); return [event.clientX - box.left, event.clientY - box.top]; };
@@ -1814,6 +2298,7 @@ void main() {
         const pan = (dx, dy) => {
             const per = 2 * goal.dist * TAN / VIEW.h;
             for (let a = 0; a < 3; a++) goal.t[a] += (-dx * VIEW.r[a] + dy * VIEW.u[a]) * per;
+            fitted = false;
         };
         // Zooming keeps the point under the pointer where it is.
         const zoom = (factor, x, y) => {
@@ -1824,14 +2309,33 @@ void main() {
                 goal.t[a] = under + (goal.t[a] - under) * real;
             }
             goal.dist = next;
-            dirty = true;
+            fitted = false; dirty = true;
         };
+        // The first click of a double-click opens the panel, the drawing gives
+        // way to it, and what was under the pointer no longer is. So a second
+        // click there is not looked up again: it flies to what the first found.
+        const CLICK_AGAIN = 500;
+        const nearTap = (event) => !!S.tap && Math.hypot(event.clientX - S.tap.x, event.clientY - S.tap.y) < (event.pointerType === 'touch' ? 24 : 8);
+        const repeats = (event) => !event.shiftKey && !event.button && nearTap(event) && performance.now() - S.tap.time < CLICK_AGAIN;
+        const flyToTap = () => { S.tap.time = performance.now(); if (S.tap.hit) select(S.tap.hit, true); };
+        // Even when the panel opened right under the pointer: then the second
+        // click must not press a button of it either.
+        let echo = false;
+        for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick']) {
+            stage.addEventListener(type, (event) => {
+                if (type === 'pointerdown') echo = event.target !== canvas && repeats(event);
+                if (!echo) return;
+                event.stopPropagation();
+                if (type !== 'pointerdown') event.preventDefault();
+                if (type === 'click') flyToTap();
+            }, true);
+        }
         canvas.addEventListener('contextmenu', (event) => event.preventDefault());
         canvas.addEventListener('pointerdown', (event) => {
             try { canvas.setPointerCapture(event.pointerId); } catch (_) { /* a pointer that is already gone */ }
             touches.set(event.pointerId, at(event));
             const p = at(event);
-            drag = { x: p[0], y: p[1], sx: p[0], sy: p[1], moved: false, pan: event.button === 2 || event.button === 1 || event.shiftKey, pinch: 0 };
+            drag = { x: p[0], y: p[1], sx: p[0], sy: p[1], moved: false, pan: event.button === 2 || event.button === 1 || event.shiftKey, pinch: 0, again: repeats(event) };
             if (touches.size === 2) { const [a, b] = Array.from(touches.values()); drag.pinch = Math.hypot(a[0] - b[0], a[1] - b[1]); drag.moved = true; }
             $('tip').style.display = 'none';
         });
@@ -1861,27 +2365,33 @@ void main() {
             touches.delete(event.pointerId);
             if (!drag) return;
             if (touches.size) { drag.mid = null; drag.pinch = 0; const p = Array.from(touches.values())[0]; drag.x = p[0]; drag.y = p[1]; return; }
-            const moved = drag.moved, p = at(event);
+            const { moved, again } = drag, p = at(event);
             drag = null;
             canvas.classList.remove('dragging');
-            if (event.type === 'pointercancel') return;
-            if (!moved) {
+            if (event.type === 'pointercancel' || S.lost) return;
+            if (!moved && again && S.tap) flyToTap();
+            else if (!moved) {
                 setView();
                 const hit = pickAt(p[0], p[1]), first = S.sel && S.sel.type !== 'edge' ? S.sel.i : -1;
                 // Shift+click on a second device: the paths from the one selected to it.
-                if (event.shiftKey && hit && hit.type === 'node' && first >= 0 && first !== hit.i) select(trace(first, hit.i), true);
-                else select(hit, false);
+                if (event.shiftKey && hit && hit.type === 'node' && first >= 0 && first !== hit.i) { S.tap = null; select(trace(first, hit.i), true); }
+                else {
+                    S.tap = { time: performance.now(), x: event.clientX, y: event.clientY, hit, before: nearTap(event) ? S.tap.hit : null };
+                    select(hit, false);
+                }
             }
             wantPick = true;
         };
         canvas.addEventListener('pointerup', release);
         canvas.addEventListener('pointercancel', release);
         canvas.addEventListener('pointerleave', () => { pointer = null; if (S.hover) { S.hover = null; paint(); } $('tip').style.display = 'none'; canvas.classList.remove('over'); });
-        canvas.addEventListener('dblclick', (event) => {
-            const p = at(event);
-            setView();
-            const hit = pickAt(p[0], p[1]);
-            if (hit) select(hit, true);
+        // This system takes slower clicks for a double-click too. By then the
+        // second one has already selected something else: back to the first.
+        canvas.addEventListener('dblclick', () => {
+            const hit = S.tap?.before;
+            if (!hit) return;
+            S.tap = null;
+            select(hit, true);
         });
         canvas.addEventListener('wheel', (event) => {
             event.preventDefault();
@@ -1889,46 +2399,67 @@ void main() {
             zoom(Math.exp(clamp(step, -240, 240) * (event.ctrlKey ? .01 : .0016)), p[0], p[1]);
         }, { passive: false });
 
-        const search = $('search'), hits = $('hits');
-        let found = [], cursor = 0;
-        const showHits = () => {
-            hits.textContent = '';
-            const q = search.value.trim().toLowerCase();
-            found = [];
-            if (q && S.lay) {
-                const starts = [], inside = [];
-                S.lay.nodes.forEach((n) => { const at = n.name.toLowerCase().indexOf(q); if (at === 0) starts.push(n.name); else if (at > 0) inside.push(n.name); });
-                found = starts.sort(L.natural).concat(inside.sort(L.natural)).slice(0, 12);
+        const search = $('search');
+        finder(search, $('hits'), (name) => { search.blur(); selectName(name, true); }, () => { search.value = ''; search.blur(); });
+
+        // The lists of problems and of changes (map-lists.js).
+        const placeOf = (name) => aboutDevice(name)?.place || {};
+        const pick = (row) => {
+            // Its health layer may be switched off.
+            if (row.kind === 'device' ? !reach() : row.kind === 'cable' && !lldp()) {
+                S.health = $('health').value = 'both';
+                rebuild(true);
             }
-            cursor = 0;
-            found.forEach((name, k) => {
-                const button = el('button', { type: 'button', class: k === cursor ? 'at' : '' }, name);
-                button.addEventListener('click', () => { selectName(name, true); hits.classList.remove('open'); });
-                hits.appendChild(button);
-            });
-            if (q && !found.length) hits.appendChild(el('button', { type: 'button', disabled: '' }, 'No device of that name'));
-            hits.classList.toggle('open', !!q);
+            goTo(row.a.device, row.b && row.b.device !== row.a.device ? { peer: row.b.device } : {});
         };
-        search.addEventListener('input', showHits);
-        search.addEventListener('focus', showHits);
-        search.addEventListener('blur', () => setTimeout(() => hits.classList.remove('open'), 150));
-        search.addEventListener('keydown', (event) => {
-            if (event.key === 'Enter' && found.length) { selectName(found[cursor], true); hits.classList.remove('open'); search.blur(); }
-            else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-                event.preventDefault();
-                if (!found.length) return;
-                cursor = (cursor + (event.key === 'ArrowDown' ? 1 : found.length - 1)) % found.length;
-                Array.from(hits.children).forEach((child, k) => child.classList.toggle('at', k === cursor));
-            } else if (event.key === 'Escape') { search.value = ''; hits.classList.remove('open'); search.blur(); }
+        // The drawing gives its lower part to the open list, so that what a row
+        // leads to is never behind it. With the list open it does not jump
+        // back and forth with every letter typed into the filter.
+        let listed = '', covered = 0;
+        const cover = () => {
+            const open = lists.kind;
+            covered = open && open === listed ? Math.max(covered, lists.covered) : lists.covered;
+            listed = open;
+            stage.style.setProperty('--covered', covered + 'px');
+            resize();
+        };
+        const lists = window.TopologyMapLists.create({
+            stage, model: () => S.model, data: () => S.data, place: placeOf, pick,
+            changed: (kind) => {
+                $('tour-text').setAttribute('aria-pressed', String(kind === 'problems'));
+                $('btn-changes').setAttribute('aria-pressed', String(kind === 'changes'));
+                cover();
+            },
         });
+        if (typeof ResizeObserver === 'function') new ResizeObserver(cover).observe(lists.element);
+        $('tour-text').addEventListener('click', () => lists.toggle('problems'));
+        $('btn-changes').addEventListener('click', () => lists.toggle('changes'));
+
+        // N, P and F work wherever nothing is being typed: a check box, a
+        // drop-down or a row of a list keeps the keyboard after it was used.
+        // Hence ahead of everybody else (true): a drop-down would jump to the
+        // next name with that letter, and the list keeps its keys to itself.
+        const typing = (target) => !!target.matches?.('textarea, [contenteditable=true], input:not([type=checkbox], [type=radio], [type=button])');
+        const narrow = window.matchMedia('(max-width: 900px)');
         window.addEventListener('keydown', (event) => {
-            if (event.target.matches?.('input, select, textarea, [contenteditable=true]') || event.metaKey || event.ctrlKey || event.altKey) return;
-            if (event.key === 'Escape') { S.filter = null; select(null, false); }
-            else if (event.key === 'f' || event.key === 'F') fit(true);
-            else if (event.key === 'n' || event.key === 'N') tour(event.shiftKey ? -1 : 1);
-            else if (event.key === 'p' || event.key === 'P') tour(-1);
-            else if (event.key === '/') { event.preventDefault(); search.focus(); }
-        });
+            if (typing(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
+            const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+            if (key === 'Escape') {
+                // One thing at a time, the topmost first. The list closes itself when the keyboard is in it.
+                if (lists.element.contains(event.target)) return;
+                const panelOpen = !!S.sel || !!S.tool;
+                if (lists.kind && !(narrow.matches && panelOpen)) lists.close();
+                else if (panelOpen) select(null, false);
+                else if (S.filter) { S.filter = null; paint(); legend(); }
+                return;
+            }
+            if (key === 'f') fit(true);
+            else if (key === 'n') tour(event.shiftKey ? -1 : 1);
+            else if (key === 'p') tour(-1);
+            else if (key === '/') search.focus();
+            else return;
+            event.preventDefault();
+        }, true);
         $('panel-close').addEventListener('click', () => select(null, false));
         $('btn-fit').addEventListener('click', () => fit(false));
         $('btn-prev').addEventListener('click', () => tour(-1));
@@ -1938,20 +2469,49 @@ void main() {
             if (document.fullscreenElement) document.exitFullscreen();
             else if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
         });
-        const savePrefs = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify(S.prefs)); } catch (_) { /* private mode */ } };
+        // The address says what is looked at, so it can be sent to somebody,
+        // reloaded and kept (map-tools.js). Replaced, not pushed: "back" leaves the page.
+        const address = () => {
+            if (!S.lay) return;
+            const { sel, scope, rail, health, prefs } = S, name = (i) => S.lay.nodes[i].name;
+            const view = { fabric: scope.replace(/^block:/, ''), rail, health: health === 'both' ? '' : health, problems: prefs.problems };
+            if (sel) view.device = name(sel.type === 'edge' ? S.lay.edges[sel.i].a : sel.i);
+            if (sel?.type === 'edge') view.peer = name(S.lay.edges[sel.i].b);
+            if (sel?.type === 'path') view.to = name(sel.j);
+            const query = M.writeLink(view, location.search);
+            if (query === location.search) return;
+            try { history.replaceState(history.state, '', location.pathname + query + location.hash); } catch (_) { /* too often, or not a page of a server */ }
+        };
+        $('btn-link').addEventListener('click', async () => {
+            address();
+            const done = await M.copyText(location.href);
+            if (!done) tell('This browser did not allow the copy. The address of this view: ' + location.href);
+            $('btn-link').textContent = done ? 'Copied' : 'Not copied';
+            setTimeout(() => { $('btn-link').textContent = 'Copy link'; }, 1600);
+        });
+        // Only what somebody chose here: a link and a pick change a filter for the moment.
+        const savePrefs = (chosen) => {
+            Object.assign(S.saved, chosen);
+            try { localStorage.setItem(PREFS_KEY, JSON.stringify(S.saved)); } catch (_) { /* private mode */ }
+        };
         const loadPrefs = () => {
             try {
                 const saved = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}');
                 if (typeof saved.endpoints === 'boolean') S.prefs.endpoints = saved.endpoints;
                 if (typeof saved.problems === 'boolean') S.prefs.problems = saved.problems;
             } catch (_) { /* keep the defaults */ }
+            S.saved = { ...S.prefs };
+            // What the address asks for goes before what was saved, and is not saved.
+            S.asked = M.readLink(location.search);
+            if (S.asked.problems) S.prefs.problems = true;
+            if (['lldp', 'reach'].includes(S.asked.health)) S.health = S.asked.health;
             $('health').value = S.health;
             $('traffic').checked = false;
             $('opt-endpoints').checked = S.prefs.endpoints;
             $('opt-problems').checked = S.prefs.problems;
         };
-        $('opt-endpoints').addEventListener('change', (event) => { S.prefs.endpoints = event.target.checked; savePrefs(); if (S.data) rebuild(true); });
-        $('opt-problems').addEventListener('change', (event) => { S.prefs.problems = event.target.checked; savePrefs(); paint(); });
+        $('opt-endpoints').addEventListener('change', (event) => { S.prefs.endpoints = event.target.checked; savePrefs({ endpoints: event.target.checked }); if (S.data) rebuild(true); address(); });
+        $('opt-problems').addEventListener('change', (event) => { S.prefs.problems = event.target.checked; savePrefs({ problems: event.target.checked }); paint(); address(); });
         $('btn-trace').addEventListener('click', () => showTool('trace'));
         $('sim-clear').addEventListener('click', () => simulate(null));
         $('traffic').addEventListener('change', refreshTraffic);
@@ -1959,7 +2519,9 @@ void main() {
             $(id).addEventListener('change', () => {
                 S[id] = $(id).value;
                 S.filter = null;
+                tell('');
                 if (S.data) rebuild(id === 'health');
+                address();
             });
         }
         if (typeof ResizeObserver === 'function') new ResizeObserver(resize).observe(canvas);
@@ -1984,6 +2546,8 @@ void main() {
                 panel();
             };
             const input = el('input', { class: 'field', placeholder: 'View name', 'aria-label': 'View name', maxlength: 48 });
+            input.value = S.draft.view || '';
+            input.addEventListener('input', () => { S.draft.view = input.value; });
             const save = action('Save view', () => {
                 const name = input.value.trim();
                 if (!name) return input.focus();
@@ -1991,6 +2555,7 @@ void main() {
                     az: goal.az, el: goal.el, dist: goal.dist, t: goal.t.slice() };
                 const kept = list.filter((v) => v.name !== name);
                 if (kept.length >= 20) return body.appendChild(note('Remove a view to save another.'));
+                S.draft.view = '';
                 persist([view, ...kept]);
             }, true);
             input.addEventListener('keydown', (event) => { if (event.key === 'Enter') save.click(); });
@@ -2002,18 +2567,19 @@ void main() {
                     S.prefs.endpoints = $('opt-endpoints').checked = !!view.endpoints;
                     S.prefs.problems = $('opt-problems').checked = !!view.problems;
                     S.omit = null; $('sim-clear').hidden = true; S.filter = null; S.sel = null; S.tool = '';
-                    savePrefs(); rebuild(false);
+                    savePrefs(S.prefs); rebuild(false);
                     if (S.scope === view.scope && S.rail === view.rail) {
                         Object.assign(goal, { t: view.t.slice(), az: view.az, el: view.el, dist: view.dist });
-                        settle(); dirty = true;
-                    }
+                        fitted = false; settle(); dirty = true;
+                    } else tell('The fabric or the rail of this view is not on this map.');
+                    address();
                 }), action('Remove', () => persist(list.filter((v) => v !== view))));
                 body.appendChild(row);
             }
         };
         $('btn-views').addEventListener('click', () => showTool('views'));
         $('btn-png').addEventListener('click', () => {
-            if (!S.lay) return;
+            if (!S.lay || S.lost) return;
             const copy = document.createElement('canvas');
             copy.width = canvas.width; copy.height = canvas.height;
             const ctx = copy.getContext('2d');
@@ -2067,7 +2633,7 @@ void main() {
                 select(trace(S.lay.at.get(from), S.lay.at.get(to)), true);
                 return S.sel.trace ? { hops: S.sel.trace.hops, paths: S.sel.trace.count, devices: S.sel.trace.nodes.size } : null;
             },
-            look: (az, elevation, dist) => { goal.az = az; goal.el = elevation; if (dist) goal.dist = dist; settle(); dirty = true; },
+            look: (az, elevation, dist) => { goal.az = az; goal.el = elevation; if (dist) { goal.dist = dist; fitted = false; } settle(); dirty = true; },
             where: (name) => { setView(); const n = S.lay.nodes[S.lay.at.get(name)]; return n ? project(n.x, n.y, n.z) : null; },
             // Draws a frame at once, with the camera where it was sent.
             render: () => { settle(); dirty = true; frame(performance.now()); return true; },

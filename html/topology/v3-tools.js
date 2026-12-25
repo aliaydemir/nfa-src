@@ -73,13 +73,28 @@
             if (x.endpoint && !y.endpoint && keep.has(b)) keep.add(a);
             if (y.endpoint && !x.endpoint && keep.has(a)) keep.add(b);
         });
+        // A cable that should not be there, or is missing, between two fabrics
+        // is a problem of both: neither view may say that all is well. The
+        // same goes for a cable of the chosen rail's leaves that ends outside
+        // it (but not for one that a shared spine has to another rail). The
+        // far end is a guest: drawn where it stands, so the cable has two
+        // ends, but not counted, not fitted into the window and no way on.
+        const guests = new Set(), across = new Set();
+        if ((scope || rail) && lldp) lay.edges.forEach((e) => {
+            if (!e.problem || e.access || keep.has(e.a) === keep.has(e.b)) return;
+            const [own, other] = keep.has(e.a) ? [e.a, e.b] : [e.b, e.a];
+            if (rail && facets.railOf.get(lay.nodes[own].name) !== rail) return;
+            across.add(e);
+            guests.add(other);
+        });
         const nodes = [], at = new Map(), ids = new Map(), edges = [];
         const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
         lay.nodes.forEach((n, i) => {
-            if (!keep.has(i)) return;
+            if (!keep.has(i) && !guests.has(i)) return;
             ids.set(i, nodes.length);
             at.set(n.name, nodes.length);
-            nodes.push(n);
+            nodes.push(guests.has(i) ? { ...n, guest: true } : n);
+            if (guests.has(i)) return;
             [n.x, n.y, n.z].forEach((value, k) => {
                 const half = (k === 1 ? n.hgt : Math.max(n.len, n.dep)) / 2;
                 min[k] = Math.min(min[k], value - half);
@@ -87,8 +102,9 @@
             });
         });
         lay.edges.forEach((e) => {
-            if (!keep.has(e.a) || !keep.has(e.b)) return;
-            edges.push({ ...e, a: ids.get(e.a), b: ids.get(e.b), problem: lldp && e.problem });
+            const inside = keep.has(e.a) && keep.has(e.b);
+            if (!inside && !across.has(e)) return;
+            edges.push({ ...e, a: ids.get(e.a), b: ids.get(e.b), problem: lldp && e.problem, connected: inside && e.connected });
         });
         const counts = new Map();
         nodes.forEach((n) => {
@@ -103,6 +119,21 @@
             ...block, pods: block.pods.filter((p) => pods.has(i + ':' + p.pod)),
         }));
         return { ...lay, nodes, at, edges, blocks, marks, active, lldp, box: nodes.length ? { min, max } : lay.box };
+    }
+
+    // How many problems of the whole map a view leaves out, counted the way the
+    // tour counts them. The model has them all, also what the fabric, the rail
+    // or the Endpoints switch hides. A device with several bad cables is one
+    // problem, and it is left out as soon as one of its cables is.
+    function elsewhere(model, lay, lldp, reach) {
+        const nodes = Array.from(model.nodes.values(), ({ name, endpoint }) => ({ name, endpoint, y: 0 }));
+        const at = new Map(nodes.map((n, i) => [n.name, i]));
+        const edges = Array.from(model.edges.values(), ({ key, a, b, state }) => ({ key, a: at.get(a), b: at.get(b), state,
+            problem: lldp && V.isProblem(state, nodes[at.get(a)].endpoint || nodes[at.get(b)].endpoint) }));
+        const shown = new Set(lay.edges.filter((e) => e.problem).map((e) => e.key));
+        const here = new Set(lay.nodes.filter((n) => !n.guest).map((n) => n.name));
+        return V.stops(model, { nodes, edges, lldp }, reach).filter((stop) => stop.edges.some((e) => !shown.has(edges[e].key)) ||
+            ((stop.unreachable || stop.selfCount) && !here.has(nodes[stop.i].name))).length;
     }
 
     const usableCable = (c, verified) => !c.unusable && (verified ? c.state === 'ok' : c.state !== 'missing');
@@ -211,5 +242,5 @@
         return '/tracepath.html#' + query.toString();
     }
 
-    return { rails, view, usableCable, trace, hops, flowPlan, flowSteps, routingURL };
+    return { rails, view, elsewhere, usableCable, trace, hops, flowPlan, flowSteps, routingURL };
 });

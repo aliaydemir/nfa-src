@@ -40,7 +40,7 @@
     const LEVEL_RANK = { unknown: 0, ok: 1, info: 1, warn: 2, crit: 3 };
     const LEVEL_LABEL = { ok: 'ok', warn: 'warning', crit: 'critical', unknown: 'no analysis data' };
     // A device reports these when it has nothing to say (a virtual switch).
-    const EMPTY_VALUES = new Set(['', '-', 'n/a', 'na', 'none', 'unknown', 'not-specified', 'not specified']);
+    const EMPTY_VALUES = new Set(['', '-', 'n/a', 'na', 'none', 'unknown', 'no-info', 'not-specified', 'not specified']);
 
     const text = (value) => (value == null ? '' : String(value).trim());
     const upper = (value) => text(value).toUpperCase();
@@ -57,6 +57,11 @@
         if (word.includes('WARN')) return 'warn';
         return '';
     };
+    // An analysis that could not tell writes UNKNOWN (or nothing). That is
+    // not a clean result, so it never makes a device "ok".
+    const judged = (value) => !!upper(value) && upper(value) !== 'UNKNOWN';
+    // What the EVPN-MH analysis writes where it found no second device.
+    const deviceName = (value) => (/^(not discovered|[-\u2014])$/i.test(text(value)) ? '' : text(value));
     const epochOf = (doc) => {
         if (!doc) return 0;
         const stamp = doc.generated_epoch != null ? doc.generated_epoch
@@ -101,8 +106,10 @@
             // share it and stay one.
             const key = text(row.vrf) + '|' + (text(row.neighbor_ip) || peerName(row.neighbor))
                 + '|' + (text(row.interface) || peerPort(row.neighbor));
-            const session = bgp.sessions.get(key) || { established: true, level: 'ok' };
-            if (upper(row.state) !== 'ESTABLISHED') session.established = false;
+            const session = bgp.sessions.get(key) || { established: true, unread: false, level: 'ok' };
+            // The state was not read: neither up nor down.
+            if (!judged(row.state)) session.unread = true;
+            else if (upper(row.state) !== 'ESTABLISHED') session.established = false;
             session.level = worse(session.level, levelOf(row.health) || 'ok');
             bgp.sessions.set(key, session);
             if (text(row.address_family)) bgp.families.add(text(row.address_family));
@@ -122,10 +129,14 @@
         const perPort = (rows, domain, field) => rows.forEach((row) => {
             const device = mark(row.device, domain);
             if (!device) return;
-            const tally = device[domain] || (device[domain] = { ports: 0, warn: 0, crit: 0 });
+            const tally = device[domain] || (device[domain] = { ports: 0, warn: 0, crit: 0, down: 0, judged: 0 });
             tally.ports += 1;
             const level = levelOf(row[field]);
             if (level) tally[level] += 1;
+            // A module with a dark receiver on a link that is down: no
+            // finding of its own, and no proof of a good module either.
+            if (upper(row[field]) === 'DOWN') tally.down += 1;
+            else if (judged(row[field])) tally.judged += 1;
             if (domain === 'flap' && /^peerlink/i.test(text(row.interface))) device.peerlink = true;
         });
         perPort(rowsOf(src.flap), 'flap', 'status');
@@ -134,12 +145,13 @@
 
         rowsOf(src.mh).forEach((row) => {
             [['device_a', 'bond_a', 'device_b', 'bond_b'], ['device_b', 'bond_b', 'device_a', 'bond_a']].forEach((side) => {
-                const device = mark(row[side[0]], 'mh');
+                const device = mark(deviceName(row[side[0]]), 'mh');
                 if (!device) return;
                 (device.mh || (device.mh = [])).push({
-                    esi: text(row.esi), bond: text(row[side[1]]), peer: text(row[side[2]]), peerBond: text(row[side[3]]),
-                    status: text(row.status), reason: text(row.reason),
-                    level: upper(row.status) === 'HEALTHY' ? 'ok' : (levelOf(row.status) || 'warn'),
+                    esi: text(row.esi), bond: text(row[side[1]]), peer: deviceName(row[side[2]]),
+                    peerBond: deviceName(row[side[3]]), status: text(row.status), reason: text(row.reason),
+                    // "partial_data": one of the devices was not read.
+                    level: upper(row.status) === 'HEALTHY' ? 'ok' : (levelOf(row.status) || 'unknown'),
                 });
             });
         });
@@ -219,21 +231,33 @@
         const findings = [], add = (level, domain, message) => {
             findings.push({ level, domain, text: message, href: PAGES[domain] || '' });
         };
+        // The analyses that looked at this device and could not tell.
+        const open = [];
 
         if (wire.unreachable) add('crit', 'wiring', 'Unreachable in the last LLDP collection');
         if (wire.problems) {
             add(wire.missing ? 'crit' : 'warn', 'wiring', count(wire.problems, 'link') + ' with a wiring problem');
         }
         if (found && found.bgp) {
-            let crit = 0, warn = 0;
-            found.bgp.sessions.forEach((session) => { if (session.level === 'crit') crit += 1; else if (session.level === 'warn') warn += 1; });
+            let crit = 0, warn = 0, unread = 0;
+            found.bgp.sessions.forEach((session) => {
+                if (session.level === 'crit') crit += 1; else if (session.level === 'warn') warn += 1;
+                else if (session.unread && session.established) unread += 1;
+            });
             if (crit || warn) {
                 add(crit ? 'crit' : 'warn', 'bgp', 'BGP: ' + [crit ? crit + ' critical' : '', warn ? warn + ' warning' : '']
                     .filter(Boolean).join(', ') + ' of ' + count(found.bgp.sessions.size, 'session'));
             }
+            if (unread) {
+                open.push('BGP');
+                add('info', 'bgp', 'BGP: state not known for ' + unread + ' of ' + count(found.bgp.sessions.size, 'session'));
+            }
         }
         if (found && found.hardware && levelOf(found.hardware.health)) {
             add(levelOf(found.hardware.health), 'hardware', 'Hardware health ' + found.hardware.health.toLowerCase());
+        } else if (found && found.hardware && !judged(found.hardware.health)) {
+            open.push('hardware');
+            add('info', 'hardware', 'Hardware health not known: a sensor reading is missing');
         }
         [['flap', 'flapping'], ['ber', 'with bit errors'], ['optical', 'with an optical finding']].forEach((entry) => {
             const tally = found && found[entry[0]];
@@ -241,8 +265,16 @@
             add(tally.crit ? 'crit' : 'warn', entry[0], count(tally.crit + tally.warn, 'port') + ' ' + entry[1]
                 + (tally.crit && tally.warn ? ' (' + tally.crit + ' critical)' : ''));
         });
+        if (found && found.optical && found.optical.down) {
+            add('info', 'optical', count(found.optical.down, 'module') + ' without light on a link that is down');
+        }
         if (found && found.mh) {
-            const bad = found.mh.filter((segment) => segment.level !== 'ok');
+            const unread = found.mh.filter((segment) => segment.level === 'unknown');
+            if (unread.length) {
+                open.push('EVPN-MH');
+                add('info', 'mh', count(unread.length, 'Ethernet segment') + ' not fully read: ' + (unread[0].reason || unread[0].status));
+            }
+            const bad = found.mh.filter((segment) => LEVEL_RANK[segment.level] > 1);
             if (bad.length) {
                 add(bad.some((segment) => segment.level === 'crit') ? 'crit' : 'warn', 'mh',
                     count(bad.length, 'Ethernet segment') + ' not healthy: ' + (bad[0].reason || bad[0].status));
@@ -257,18 +289,29 @@
                 + ' (+' + found.drift.added + ' −' + found.drift.removed + ' lines)');
         }
 
-        let level = found && found.domains.size ? 'ok' : (findings.length ? 'ok' : 'unknown');
+        // "ok" takes at least one analysis that looked and found nothing.
+        // Routes, log lines and configuration changes judge no device.
+        const clean = !!found && ((found.hardware && judged(found.hardware.health))
+            || (found.bgp && Array.from(found.bgp.sessions.values()).some((session) => !session.unread))
+            || ['flap', 'ber', 'optical'].some((domain) => found[domain] && found[domain].judged)
+            || (found.mh && found.mh.some((segment) => segment.level !== 'unknown')));
+        let level = clean ? 'ok' : 'unknown';
         findings.forEach((finding) => { if (LEVEL_RANK[finding.level] > 1) level = worse(level, finding.level); });
         const problems = findings.filter((finding) => LEVEL_RANK[finding.level] > 1).length;
 
         let routing = null;
         if (found && (found.bgp || found.routes || found.asn)) {
-            let established = 0;
-            if (found.bgp) found.bgp.sessions.forEach((session) => { if (session.established) established += 1; });
+            let established = 0, unread = 0;
+            if (found.bgp) {
+                found.bgp.sessions.forEach((session) => {
+                    if (!session.established) return;
+                    if (session.unread) unread += 1; else established += 1;
+                });
+            }
             routing = {
                 asn: found.asn || null,
-                sessions: found.bgp ? { total: found.bgp.sessions.size, established,
-                                        down: found.bgp.sessions.size - established } : null,
+                sessions: found.bgp ? { total: found.bgp.sessions.size, established, unread,
+                                        down: found.bgp.sessions.size - established - unread } : null,
                 families: found.bgp ? Array.from(found.bgp.families).sort() : [],
                 routes: found.routes || null,
             };
@@ -276,7 +319,8 @@
         const peers = found && found.mh
             ? Array.from(new Set(found.mh.map((segment) => segment.peer).filter(Boolean))).sort() : [];
         return {
-            level, label: LEVEL_LABEL[level] + (problems ? ' · ' + count(problems, 'finding') : ''),
+            level, label: LEVEL_LABEL[level] + (problems ? ' · ' + count(problems, 'finding') : '')
+                + (level === 'ok' && open.length ? ' · ' + open.join(' and ') + ' not known' : ''),
             findings, routing,
             role: found && found.assets ? found.assets.role : '',
             uptime: found && found.assets ? found.assets.uptime : '',
@@ -319,10 +363,13 @@
 
     // Redundancy pairs to mark on the drawing: two devices sharing Ethernet
     // segments, or two devices that both carry a peer link and are cabled to
-    // each other. `linked(a, b)` says whether the drawing has a link between them.
-    const pairs = (idx, linked) => {
+    // each other. `linked(a, b)` says whether the drawing has a link between
+    // them, `drawn(name)` how the drawing spells a name (the analyses may
+    // write it in another case).
+    const pairs = (idx, linked, drawn) => {
         const out = new Map();
         if (!idx || !idx.devices) return [];
+        const named = (name) => (typeof drawn === 'function' && name ? drawn(name) || name : name);
         const put = (a, b, kind, level) => {
             if (!a || !b || a === b) return;
             const key = [a, b].sort().join('\u0000');
@@ -331,9 +378,9 @@
             else out.set(key, { a: [a, b].sort()[0], b: [a, b].sort()[1], kind, level });
         };
         idx.devices.forEach((entry) => {
-            (entry.mh || []).forEach((segment) => put(entry.name, segment.peer, 'EVPN-MH', segment.level));
+            (entry.mh || []).forEach((segment) => put(named(entry.name), named(segment.peer), 'EVPN-MH', segment.level));
         });
-        const carriers = Array.from(idx.devices.values()).filter((entry) => entry.peerlink).map((entry) => entry.name);
+        const carriers = Array.from(idx.devices.values()).filter((entry) => entry.peerlink).map((entry) => named(entry.name));
         carriers.forEach((a, i) => carriers.slice(i + 1).forEach((b) => {
             if (typeof linked === 'function' && linked(a, b)) put(a, b, 'MLAG', 'ok');
         }));

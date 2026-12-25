@@ -117,15 +117,23 @@ test('stale or malformed results never color a pair even if the proxy replied su
     }
 });
 
-test('missing telemetry, expired sessions and cancellation yield no measurements', async () => {
+test('missing telemetry, expired sessions and cancellation yield no measurements, and say which it was', async () => {
     const model = modelOf({});
-    for (const fetch of [
-        async () => { throw Error('offline'); },
-        async () => ({ ok: false }),
-        async () => ({ ok: true, json: async () => { throw Error('sign-in page'); } }),
-        async () => ({ ok: true, json: async () => ({ success: false }) }),
-        async () => ({ ok: true, json: async () => ({ success: true, data: { result: {} } }) }),
-    ]) assert.equal((await browser(fetch).load(model)).size, 0);
+    const answers = (body) => async () => ({ ok: true, json: async () => body });
+    for (const [fetch, why] of [
+        [async () => { throw Error('offline'); }, 'no answer'],
+        [async () => ({ ok: false, status: 401 }), 'signed out'],
+        [async () => ({ ok: false, status: 502 }), 'HTTP 502'],
+        [async () => ({ ok: true, json: async () => { throw Error('sign-in page'); } }), 'no answer'],
+        [answers({ success: false }), 'unexpected answer'],
+        [answers({ success: false, error: 'Connection error: refused' }), 'Connection error: refused'],
+        [answers({ success: true, data: { result: {} } }), 'unexpected answer'],
+        // Asked and answered: nothing was measured.
+        [answers({ success: true, data: { result: [] } }), undefined],
+    ]) {
+        const read = await browser(fetch).load(model);
+        assert.deepEqual([read.size, read.failed], [0, why]);
+    }
     let count = 0;
     const traffic = browser(() => { count++; });
     assert.equal((await traffic.load(model, AbortSignal.abort())).size, 0);

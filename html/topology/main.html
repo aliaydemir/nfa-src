@@ -29,6 +29,12 @@
     <script src="dagre.min.js"></script>
     <script src="cytoscape-dagre.js"></script>
 
+    <!-- What all topology pages share: the model, rack and unit, age, problems, changes, search, links -->
+    <script src="v2-layout.js"></script>
+    <script src="v2-details.js"></script>
+    <script src="map-tools.js"></script>
+    <script src="map-lists.js"></script>
+
     <style>
         /* Prevent browser autofill from changing input background */
         input:-webkit-autofill,
@@ -57,9 +63,9 @@
 
         .toolbar {
             background: #2a2a2a;
-            padding: 10px 20px;
+            padding: 8px 14px;
             display: flex;
-            gap: 10px;
+            gap: 6px;
             align-items: center;
             border-bottom: 1px solid #3a3a3a;
             position: relative;
@@ -71,10 +77,11 @@
             background: #3a3a3a;
             color: #ccc;
             border: none;
-            padding: 8px 16px;
+            padding: 6px 8px;
             border-radius: 4px;
             cursor: pointer;
-            font-size: 14px;
+            font-size: 13px;
+            white-space: nowrap;
             transition: background 0.2s;
         }
 
@@ -86,6 +93,11 @@
             background: #76b900;
         }
 
+        /* Room for the number of devices: the toolbar must not wrap when one is selected */
+        #btn-select {
+            min-width: 92px;
+        }
+
         .toolbar .spacer {
             flex: 1;
         }
@@ -93,29 +105,34 @@
         .toolbar .status {
             font-size: 12px;
             color: #888;
+            white-space: nowrap;
         }
         
         .toolbar .timestamp {
-            font-size: 11px;
-            color: #666;
-            margin-right: 15px;
+            font-size: 12px;
+            color: #888;
+            margin-right: 6px;
+            white-space: nowrap;
+        }
+
+        .toolbar .old {
+            color: #ffb74d;
         }
 
         .toggle-group {
             display: flex;
-            gap: 15px;
-            margin-left: 20px;
-            padding-left: 20px;
-            border-left: 1px solid #3a3a3a;
+            gap: 12px;
+            margin-right: 8px;
         }
 
         .toggle {
             display: flex;
             align-items: center;
-            gap: 6px;
+            gap: 5px;
             cursor: pointer;
             font-size: 13px;
             color: #aaa;
+            white-space: nowrap;
         }
 
         .toggle input[type="checkbox"] {
@@ -129,13 +146,86 @@
             color: #fff;
         }
 
-        #cy {
+        #stage {
             width: 100%;
             flex: 1;
             min-height: 0;
             background: #212121;
             position: relative;
+            overflow: hidden;
+        }
+
+        #cy {
+            width: 100%;
+            height: 100%;
+            position: relative;
             z-index: 1;
+        }
+
+        /* What stands out is drawn here while the map below it steps back */
+        #focus-canvas {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 2;
+            display: none;
+            pointer-events: none;
+        }
+
+        #stage.focused #cy canvas,
+        #stage.focused .icon-layer {
+            opacity: 0.2;
+        }
+
+        .stage-message {
+            position: absolute;
+            inset: 0;
+            z-index: 3;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 40px;
+            text-align: center;
+            font-size: 14px;
+            color: #aaa;
+            pointer-events: none;
+        }
+
+        .stage-notes {
+            position: absolute;
+            top: 12px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 15;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .stage-note {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            background: #2d2d2d;
+            border: 1px solid #4a4a4a;
+            border-radius: 6px;
+            padding: 8px 14px;
+            font-size: 13px;
+            color: #ddd;
+        }
+
+        .stage-note.warning {
+            border-color: #ffb74d;
+        }
+
+        .stage-note a {
+            color: #97c954;
+        }
+
+        [hidden] {
+            display: none !important;
         }
         
         /* Force Cytoscape canvas layers below icon overlays */
@@ -162,22 +252,28 @@
             display: flex;
             flex-wrap: wrap;
             align-items: center;
-            gap: 20px;
+            gap: 2px;
             font-size: 13px;
             color: #aaa;
-            margin-left: 15px;
-            padding-left: 15px;
+            padding-left: 6px;
             border-left: 1px solid #3a3a3a;
         }
 
-        .legend-item {
+        .toolbar .legend-item {
             display: flex;
             align-items: center;
-            gap: 6px;
+            gap: 5px;
+            background: none;
+            color: #aaa;
+            font-size: 12px;
+            padding: 4px 5px;
         }
 
+        .toolbar .legend-item:hover { background: #3a3a3a; }
+        .toolbar .legend-item[aria-pressed="true"] { background: #4a4a4a; color: #fff; }
+
         .legend-line {
-            width: 25px;
+            width: 16px;
             height: 3px;
             border-radius: 1px;
         }
@@ -186,6 +282,7 @@
         .legend-line.missing { background: #FF0000; }
         .legend-line.no-lldp { height: 0; border-top: 2px dashed #4FC3F7; }
         .legend-line.fail { background: #FFED29; }
+        .legend-line.unreachable { width: 12px; height: 12px; border: 2px dashed #ff5c5c; border-radius: 50%; }
 
         /* Tooltip */
         .cy-tooltip {
@@ -216,18 +313,30 @@
             color: #888;
         }
 
+        .cy-tooltip .unreachable,
+        .modal-body .unreachable {
+            color: #ff5c5c;
+        }
+
         /* Font icon overlays */
-        .node-icon-overlay,
-        .node-icon-overlay * {
+        .icon-layer,
+        .icon-layer * {
             pointer-events: none !important;
+        }
+
+        /* Its children stand at the coordinates of the drawing: the layer pans and zooms */
+        .icon-layer {
+            position: absolute;
+            left: 0;
+            top: 0;
+            transform-origin: 0 0;
+            z-index: 10;
         }
         
         .node-icon-overlay {
             position: absolute;
             font-family: 'next-font';
             font-size: 24px;
-            transform: translate(-50%, -50%);
-            z-index: 10;
         }
 
         .node-icon-overlay .icon-bg {
@@ -257,7 +366,7 @@
             padding: 6px 12px;
             color: #fff;
             font-size: 13px;
-            width: 180px;
+            width: 150px;
             outline: none;
         }
         
@@ -268,13 +377,15 @@
         .search-results {
             position: absolute;
             top: 100%;
-            left: 0;
             right: 0;
+            min-width: 100%;
+            width: max-content;
+            max-width: 340px;
             background: #2a2a2a;
             border: 1px solid #4a4a4a;
             border-radius: 4px;
             margin-top: 4px;
-            max-height: 200px;
+            max-height: 320px;
             overflow-y: auto;
             display: none;
             z-index: 2000;
@@ -291,12 +402,25 @@
             border-bottom: 1px solid #3a3a3a;
         }
         
-        .search-result-item:hover {
+        .search-result-item:hover,
+        .search-result-item.at {
             background: #3a3a3a;
+        }
+
+        .search-result-item small {
+            float: right;
+            margin-left: 14px;
+            color: #97c954;
         }
         
         .search-result-item:last-child {
             border-bottom: none;
+        }
+
+        .search-result-note {
+            padding: 8px 12px;
+            font-size: 12px;
+            color: #888;
         }
 
         /* Context Menu */
@@ -461,10 +585,16 @@
             background: #333;
         }
         
+        .modal-note {
+            margin-bottom: 14px;
+            font-size: 13px;
+            color: #888;
+        }
+
         .status-ok { color: #4CAF50; }
-        .status-no-lldp { color: #4FC3F7; }
-        .status-missing { color: #FF0000; }
-        .status-unexpected { color: #FFED29; }
+        .modal-table .status-no-lldp { color: #4FC3F7; }
+        .modal-table .status-missing { color: #ff5c5c; }
+        .modal-table .status-unexpected { color: #FFED29; }
     </style>
     <link rel="stylesheet" type="text/css" href="/css/mobile.css">
 </head>
@@ -475,15 +605,25 @@
             <span id="runLLDPCheckText">Run NFA</span>
         </button>
         <button onclick="openConfigEditor()" id="btn-edit-order" style="display: none;">⚙ Edit Order</button>
-        <button onclick="location.reload()">↻ Refresh</button>
+        <button onclick="loadTopology(true)" title="Look for a new scan now (done every minute by itself)">↻ Refresh</button>
         <button onclick="setLayout('dagre-lr')" id="btn-hlr">→ Horizontal</button>
         <button onclick="setLayout('dagre-tb')" id="btn-hud" class="active">↓ Vertical</button>
         <button onclick="setLayout('cose')" id="btn-force">◎ Force</button>
         <button onclick="toggleSelectMode()" id="btn-select" title="Select devices, then drag any selected one to move the group">⬚ Select</button>
-        <button onclick="cy.fit(1); cy.zoom(cy.zoom() * 0.97);">⊞ Fit</button>
+        <button onclick="fitView()">⊞ Fit</button>
         <button onclick="toggleFullscreen()" id="btn-fullscreen">⤢ Full</button>
-        <button onclick="showAllHidden()" id="btn-reset-filters" title="Restore hidden devices and re-apply filters">⟲ Reset</button>
+        <button onclick="showAllHidden()" id="btn-reset-filters" title="Show hidden devices again and end isolation and highlighting">⟲ Reset</button>
         <button onclick="exportTopologyPng()" id="btn-export-png" title="Export topology as PNG">⇩ PNG</button>
+        <button onclick="copyLink()" id="btn-copy-link" title="Copy a link to what is selected here">🔗 Copy link</button>
+        <button onclick="topologyLists.toggle('problems')" id="btn-problems" aria-pressed="false" title="List of wiring problems and unreachable switches">⚠ Problems <span class="count"></span></button>
+        <button onclick="topologyLists.toggle('changes')" id="btn-changes" aria-pressed="false" title="What changed between scans">Δ Changes <span class="count"></span></button>
+
+        <div class="search-box">
+            <input type="text" id="searchInput" placeholder="Name, IP, serial..." title="Search by name, IP address or serial number" autocomplete="off" spellcheck="false"
+                role="combobox" aria-label="Search device" aria-expanded="false" aria-controls="searchResults" aria-autocomplete="list"
+                oninput="searchDevice(this.value)" onkeydown="searchKey(event)" onfocus="this.select()">
+            <div id="searchResults" class="search-results" role="listbox"></div>
+        </div>
 
         <div class="toggle-group">
             <label class="toggle">
@@ -505,30 +645,35 @@
         </div>
 
         <div class="legend">
-            <div class="legend-item" onclick="highlightLinkType('normal')" style="cursor:pointer;" title="Click to highlight normal links"><div class="legend-line normal"></div> Normal <span id="count-normal"></span></div>
-            <div class="legend-item" onclick="highlightLinkType('missing')" style="cursor:pointer;" title="Click to highlight missing links"><div class="legend-line missing"></div> Missing <span id="count-missing"></span></div>
-            <div class="legend-item" onclick="highlightLinkType('no_lldp')" style="cursor:pointer;" title="Highlight expected links with a port up and no LLDP neighbor"><div class="legend-line no-lldp"></div> No LLDP <span id="count-no_lldp"></span></div>
-            <div class="legend-item" onclick="highlightLinkType('unexpected')" style="cursor:pointer;" title="Click to highlight unexpected links"><div class="legend-line fail"></div> Unexpected <span id="count-unexpected"></span></div>
+            <button type="button" class="legend-item" data-type="ok" aria-pressed="false" onclick="highlightLinkType('ok')"><span class="legend-line normal"></span> Normal <span class="count"></span></button>
+            <button type="button" class="legend-item" data-type="missing" aria-pressed="false" onclick="highlightLinkType('missing')"><span class="legend-line missing"></span> Missing <span class="count"></span></button>
+            <button type="button" class="legend-item" data-type="nolldp" aria-pressed="false" onclick="highlightLinkType('nolldp')"><span class="legend-line no-lldp"></span> No LLDP <span class="count"></span></button>
+            <button type="button" class="legend-item" data-type="unexpected" aria-pressed="false" onclick="highlightLinkType('unexpected')"><span class="legend-line fail"></span> Unexpected <span class="count"></span></button>
+            <button type="button" class="legend-item" data-type="unreachable" aria-pressed="false" onclick="highlightLinkType('unreachable')" hidden><span class="legend-line unreachable"></span> Unreachable <span class="count"></span></button>
         </div>
 
         <div class="spacer"></div>
         
         <span class="timestamp" id="topologyTimestamp"></span>
         
-        <div class="search-box">
-            <input type="text" id="searchInput" placeholder="Search device..." onkeyup="searchDevice(this.value)" onfocus="this.select()">
-            <div id="searchResults" class="search-results"></div>
-        </div>
-        
-        <span class="status" id="status">Loading...</span>
+        <span class="status" id="status" role="status">Loading...</span>
     </div>
 
-    <div id="cy"></div>
+    <div id="stage">
+        <div id="cy"></div>
+        <canvas id="focus-canvas"></canvas>
+        <p class="stage-message" id="cy-message" role="status" hidden></p>
+        <div class="stage-notes">
+            <div class="stage-note warning" id="signedOutNote" role="status" hidden>Signed out: analysis details are not being updated. <a href="/login.html" target="_top" onclick="NFAAuth.redirectToLogin(); return false;">Sign in</a></div>
+            <div class="stage-note warning" id="refreshNote" role="status" hidden></div>
+            <div class="stage-note" id="stageNote" role="status" hidden>
+                <span id="stageNoteText"></span>
+                <button class="modal-close" onclick="showStageNote('')" title="Close" aria-label="Close">&times;</button>
+            </div>
+        </div>
+    </div>
 
-    <!-- Load topology data -->
-    <script src="../topology/topology.js"></script>
-
-    <!-- Cytoscape application -->
+    <!-- Cytoscape application (reads topology.js, again every minute) -->
     <script src="cyto-app.js"></script>
     
     <!-- Tooltip - must be last in body for z-index -->
@@ -539,17 +684,6 @@
         <div class="context-menu-layer">
             <label>Layer</label>
             <select id="node-layer-select" onchange="changeNodeLayer(this.value)">
-                <option value="1">1</option>
-                <option value="2">2</option>
-                <option value="3">3</option>
-                <option value="4">4</option>
-                <option value="5">5</option>
-                <option value="6">6</option>
-                <option value="7">7</option>
-                <option value="8">8</option>
-                <option value="9">9</option>
-                <option value="10">10</option>
-                <option value="11">11</option>
             </select>
         </div>
         <div class="context-menu-layer">
@@ -575,7 +709,7 @@
         <div class="context-menu-item" onclick="contextCopyIP()"> Copy IP</div>
         <div class="context-menu-separator"></div>
         <div class="context-menu-item" onclick="contextSSH()"> SSH</div>
-        <div class="context-menu-item" onclick="contextOpenDevice()"> Open Device</div>
+        <div class="context-menu-item" id="contextOpenDevice" onclick="contextOpenDevice()"> Open Device</div>
         <div class="context-menu-item" onclick="contextDetails()"> Port Details</div>
         <div class="context-menu-separator"></div>
         <div class="context-menu-item" onclick="contextFocus()"> Focus</div>
@@ -629,7 +763,7 @@
     <!-- Show edit buttons only for admin -->
     <script>
         (async function() {
-            await NFAAuth.check();
+            await NFAAuth.checkWithRetry();
             if (NFAAuth.isAdmin()) {
                 // Show config edit button for admin only
                 document.getElementById('btn-edit-order').style.display = '';

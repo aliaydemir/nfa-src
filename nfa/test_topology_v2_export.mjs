@@ -30,20 +30,14 @@ test('the toolbar offers both exports and they are wired', () => {
     assert.match(page, /\$\('btn-png'\)\.addEventListener\('click', savePng\);/);
 });
 
+// What is in the file, in which state of the page: test_topology_v2_page.mjs.
 test('the exported file carries its own styles and is a still picture', () => {
     // Every style comes from the element on screen, not from a class the
     // file would need the page for.
     assert.match(exportCode, /getComputedStyle\(from\)/);
-    assert.match(exportCode, /\['class', 'tabindex', 'role', 'aria-label', 'id'\]\.forEach\(\(name\) => to\.removeAttribute\(name\)\);/);
     // Solid links and no travelling dots, then the page gets its motion back.
     assert.match(exportCode, /document\.body\.dataset\.motion = 'off';/);
     assert.match(exportCode, /finally \{\s*samples\.forEach\(\(node\) => node\.remove\(\)\);\s*document\.body\.dataset\.motion = motion;/);
-    // Invisible helpers and anything hidden on screen stay out of the file.
-    assert.match(exportCode, /\['hit', 'halo', 'particle'\]/);
-    assert.match(exportCode, /getComputedStyle\(from\)\.display === 'none'/);
-    // The whole drawing, not the part the window shows.
-    assert.match(exportCode, /copy\.removeAttribute\('transform'\);/);
-    assert.match(exportCode, /viewBox: '0 0 ' \+ w \+ ' ' \+ \(h \+ strip\)/);
 });
 
 test('the PNG is drawn from a data address and failures are said', () => {

@@ -7,6 +7,7 @@ import vm from 'node:vm';
 const require = createRequire(import.meta.url);
 const L = require('../html/topology/v2-layout.js');
 const D = require('../html/topology/v2-details.js');
+const M = require('../html/topology/map-tools.js');
 const V = require('../html/topology/v3-layout.js');
 const T = require('../html/topology/v3-tools.js');
 const page = readFileSync(new URL('../html/topology/v3.html', import.meta.url), 'utf8');
@@ -111,9 +112,9 @@ test('refresh keeps the paused hop on identical directed routes and drops it aft
         part('const rebuild =', 'const load = async'),
         '({ trace, rebuild })',
     ].join('\n'), { S, L, V, T, $: (id) => ui[id] ??= {}, options: (field, _, value) => { field.value = value; },
-        lldp: () => S.health !== 'reach', planeColors: style.planeColors,
-        showTip: noop, upload: noop, paint: noop, panel: noop, legend: noop, updatePairs: noop,
-        say: noop, tourText: noop, tint: noop });
+        lldp: () => S.health !== 'reach', reach: () => S.health !== 'lldp', planeColors: style.planeColors,
+        showTip: noop, upload: noop, paint: noop, panel: noop, legend: noop, updatePairs: noop, refit: noop,
+        say: noop, tell: noop, tourText: noop, tint: noop, address: noop });
     const nodes = ['gpu-a', 'gpu-b'].map((name) => ({ name, icon: 'server' })), links = [];
     for (const plane of [1, 2]) for (const rail of [1, 2]) {
         const name = 'ew-p' + plane + '-leaf-' + rail;
@@ -225,14 +226,14 @@ function drawing(health = 'both', extra = []) {
     }));
     const model = L.buildModel({ nodes, links: links.concat(extra) });
     const lay = T.view(V.layout(model), V.facets(model), '', '', health !== 'reach');
-    const S = { model, lay, health, prefs: { problems: false } };
+    const S = { model, lay, health, prefs: { problems: false }, docs: {}, limit: M.LIMIT };
     const G = { nodeState: new Float32Array(2), linkState: new Float32Array(1) };
     const ui = { legend: stub(), status: stub(), fresh: stub(), traffic: stub() };
-    const context = vm.createContext({ S, D, G, gl: { bindBuffer: noop, bufferSubData: noop },
+    const context = vm.createContext({ S, D, M, G, gl: { bindBuffer: noop, bufferSubData: noop },
         nodeStateBuf: {}, linkStateBuf: {}, dirty: false, $: (id) => ui[id], STATES: L.STATES,
         STATE_LABEL: { ok: 'Normal', missing: 'Missing', nolldp: 'No LLDP', unexpected: 'Unexpected' },
-        el: (tag, attrs, text) => Object.assign(stub(), { text }), num: String, panel: noop, tourText: noop,
-        updatePairs: noop, rebuild: noop, say: noop, AbortController, setTimeout, clearTimeout,
+        el: (tag, attrs, text) => Object.assign(stub(), { text }), num: String, panel: noop, tourText: noop, address: noop,
+        updatePairs: noop, rebuild: noop, newData: noop, askSession: noop, lists: { refresh: noop }, say: noop, AbortController, setTimeout, clearTimeout,
     });
     vm.runInContext([
         part('const lldp = () =>', 'const stage ='),
@@ -302,30 +303,31 @@ test('T3: a successful BGP refresh cannot present stale hardware or topology as 
     const { context, ui, S } = drawing();
     const now = 1800000000, prior = now - 86400;
     let cycle = 0;
-    const requested = new Set();
     context.fetch = async (url) => {
-        requested.add(url.split('?')[0]);
-        if (url.startsWith('topology.js')) return { ok: cycle !== 1, status: 502,
-            headers: { get: () => new Date((cycle === 2 ? now : prior) * 1000).toUTCString() },
-            text: async () => '{"nodes":[],"links":[]}' };
-        const bgp = { generated_at: now, rows: [{ device: 'leaf-b', state: 'Established', health: 'OK' }] };
-        const hardware = { generated_at: prior, rows: [{ device: 'leaf-a', health: 'CRITICAL' }] };
-        const data = url === D.SOURCES.hardware && cycle !== 1 ? hardware :
-            url === D.SOURCES.bgp && cycle > 0 ? bgp : null;
-        return { ok: !!data, json: async () => data };
+        const headers = { get: (key) => new Date((key === 'Date' || cycle === 2 ? now : prior) * 1000).toUTCString() };
+        if (url.startsWith('topology.js')) return { ok: cycle !== 1, status: cycle === 1 ? 502 : 200, headers, text: async () => '{"nodes":[],"links":[]}' };
+        const data = url === D.SOURCES.hardware && cycle !== 1 ? { generated_at: prior, rows: [{ device: 'leaf-a', health: 'CRITICAL' }] } :
+            url === D.SOURCES.bgp && cycle > 0 ? { generated_at: now, rows: [{ device: 'leaf-b', state: 'Established', health: 'OK' }] } : null;
+        return { ok: !!data, status: data ? 200 : 500, json: async () => data };
     };
     for (cycle = 0; cycle <= 2; cycle++) {
         await vm.runInContext('load()', context);
         await vm.runInContext('loadDetails()', context);
         assert.equal(S.stale, cycle === 1);
-        assert.equal(S.modified, (cycle === 2 ? now : prior) * 1000);
+        // The map has the time of its own file, whatever else was read since.
+        assert.equal(S.written, cycle === 2 ? now : prior);
         assert.equal(ui.fresh.text.includes('Refresh failed'), cycle === 1);
-        assert.equal(S.details.devices.has('leaf-a'), false);
+        assert.equal(ui.fresh.text.includes('Old data'), cycle !== 2);
+        // So has each analysis. One that could not be read says so and keeps what it had.
+        assert.equal(S.details.generated.hardware, prior);
+        assert.equal(S.details.generated.bgp, cycle ? now : undefined);
+        assert.ok(S.details.devices.has('leaf-a'));
+        assert.equal(S.docs.hardware.failed, cycle === 1 ? 'HTTP 500' : undefined);
+        assert.equal(S.docs.bgp.failed, cycle ? undefined : 'HTTP 500');
     }
-    assert.ok(!requested.has(D.SOURCES.hardware) && !requested.has(D.SOURCES.bgp));
 });
 
-test('a managed device has labeled icon links, Console is admin only and uses the selected host', () => {
+test('a managed device has labeled icon links, for administrators only, and Console uses the selected host', () => {
     const name = 'leaf-03.dc1';
     const S = { signedIn: true, managed: new Set([name, '__nfa_host__']) };
     const tag = (kind, attrs) => ({ kind, attrs, ...stub(), setAttribute() {}, append(...items) { this.children.push(...items); } });
@@ -343,11 +345,12 @@ test('a managed device has labeled icon links, Console is admin only and uses th
     assert.equal(terminal.attrs.rel, 'noopener');
     assert.equal(links('gpu', '//example.org').children.length, 0);
     assert.equal(links('__nfa_host__', '').children.length, 0);
+    // Anybody else would only read "Access denied" on both pages.
     S.signedIn = false;
-    assert.equal(links(name, href).children.length, 1);
+    assert.equal(links(name, href).children.length, 0);
     S.signedIn = true;
     ctx.NFAAuth.isAdmin = () => false;
-    assert.equal(links(name, href).children.length, 1);
+    assert.equal(links(name, href).children.length, 0);
 });
 
 test('a stale LLDP advertisement cannot light a DOWN port or suppress a healthy parallel cable', () => {

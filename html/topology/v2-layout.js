@@ -127,8 +127,25 @@
         });
         // Worst state drives both drawings. A single usable cable still
         // connects a pair for path tracing, even when a sibling is missing.
+        const isPlanned = (edge) => edge.cables.some((c) => c.state !== 'unexpected');
+        const isSwitch = (name) => !nodes.get(name).endpoint;
+        const planned = new Set(), toSwitch = new Set();
         edges.forEach((edge) => {
             edge.connected = edge.cables.some((c) => !c.unusable && c.state !== 'missing');
+            if (!isPlanned(edge)) return;
+            [[edge.a, edge.b], [edge.b, edge.a]].forEach(([from, to]) => {
+                planned.add(from);
+                if (isSwitch(to)) toSwitch.add(from);
+            });
+        });
+        // An unexpected cable between two devices the plan already places is
+        // a finding, not a part of the fabric: it is drawn, but it moves no
+        // row and joins no two fabrics. Where the plan says nothing about one
+        // of its ends (no plan yet, a sample plan, a new switch, a plan
+        // without uplinks) it is all there is to go by, and it counts.
+        edges.forEach((edge) => {
+            const known = isSwitch(edge.a) && isSwitch(edge.b) ? toSwitch : planned;
+            edge.stray = !isPlanned(edge) && known.has(edge.a) && known.has(edge.b);
         });
         // Without a configuration file the layer numbers are name guesses.
         return { nodes, edges, inferLayers: !!data && data.layerSource === 'builtin' };
@@ -232,20 +249,21 @@
         const flat = new Set(names.map((name) => nodes.get(name).layer)).size <= 1 && names.length > 1;
         const inferred = flat || !!model.inferLayers;
         const adj = new Map(names.map((name) => [name, []]));
-        // Keep unexpected cables visible, but do not let an LLDP conflict
-        // shorten another rail's distance to the core. Missing planned
-        // cables still establish the relative positions of the switches.
-        const planned = inferred && new Map(names.map((name) => [name, []]));
+        // `near` is what the rows and the fabrics are read from: every link
+        // but the stray ones (buildModel). A stray cable must not shorten
+        // another rail's distance to the core, nor join two fabrics. Missing
+        // planned cables still say where the switches belong.
+        const near = new Map(names.map((name) => [name, []]));
         model.edges.forEach((edge) => {
             if (!adj.has(edge.a) || !adj.has(edge.b)) return;
-            adj.get(edge.a).push({ other: edge.b, n: edge.cables.length });
-            adj.get(edge.b).push({ other: edge.a, n: edge.cables.length });
-            if (planned && edge.cables.some((c) => c.state !== 'unexpected')) {
-                planned.get(edge.a).push({ other: edge.b });
-                planned.get(edge.b).push({ other: edge.a });
-            }
+            [[edge.a, edge.b], [edge.b, edge.a]].forEach(([from, to]) => {
+                const item = { other: to, n: edge.cables.length };
+                if (edge.stray) item.stray = true;
+                else near.get(from).push(item);
+                adj.get(from).push(item);
+            });
         });
-        const tiers = inferred ? inferTiers(names, planned, nodes) : new Map(names.map((name) => [name, nodes.get(name).layer]));
+        const tiers = inferred ? inferTiers(names, near, nodes) : new Map(names.map((name) => [name, nodes.get(name).layer]));
         const cluster = layerClusters(tiers);
         const clusterOf = (name) => cluster.get(tiers.get(name));
         const isSwitch = (name) => !nodes.get(name).endpoint;
@@ -266,7 +284,7 @@
         });
         const free = names.filter((name) => !blockOf.has(name));
         const pairs = [];
-        free.forEach((name) => adj.get(name).forEach((item) => {
+        free.forEach((name) => near.get(name).forEach((item) => {
             if (!blockOf.has(item.other) && natural(name, item.other) < 0 && clusterOf(name) === clusterOf(item.other)) {
                 pairs.push([name, item.other]);
             }
@@ -283,7 +301,7 @@
         // its cables go; one with no cable at all is kept with its cluster.
         orphans.forEach((name) => {
             const votes = new Map();
-            adj.get(name).forEach((item) => {
+            (near.get(name).length ? near : adj).get(name).forEach((item) => {
                 const key = blockOf.get(item.other);
                 if (key && isSwitch(item.other)) votes.set(key, (votes.get(key) || 0) + item.n);
             });
@@ -296,7 +314,7 @@
             const members = block.nodes.slice().sort(natural), inside = new Set(members);
             const switches = members.filter(isSwitch);
             const switchPairs = [];
-            switches.forEach((name) => adj.get(name).forEach((item) => {
+            switches.forEach((name) => near.get(name).forEach((item) => {
                 if (inside.has(item.other) && isSwitch(item.other) && natural(name, item.other) < 0) {
                     switchPairs.push([name, item.other]);
                 }
@@ -343,7 +361,7 @@
             members.forEach((name) => {
                 if (podOf.has(name) || isSwitch(name) || !pods.length) return;
                 const reached = new Set();
-                adj.get(name).forEach((item) => {
+                near.get(name).forEach((item) => {
                     if (inside.has(item.other) && isSwitch(item.other)) reached.add(podOf.has(item.other) ? podOf.get(item.other) : -1);
                 });
                 if (reached.size === 1 && !reached.has(-1)) {
@@ -392,6 +410,12 @@
     };
 
     // ---------- geometry ----------
+    // Devices on one line of a wrapped row. An even number, so that two
+    // switches numbered as a pair (17 and 18) are not split over two lines.
+    const perLine = (count, lines) => {
+        const per = Math.ceil(count / lines);
+        return lines > 1 && per % 2 ? per + 1 : per;
+    };
     // One fabric. From top to bottom: the shared layers above the pods, the
     // pods (side by side, wrapped into rows when there are many), then the
     // shared layers at or below them. Without pods it is one row per layer.
@@ -403,7 +427,7 @@
         const nodeW = clamp(Math.round(longest * G.charW + G.padW), G.minW, G.maxW);
         const dims = (count) => {
             if (!count) return { lines: 0, per: 0, w: 0 };
-            const lines = Math.ceil(count / G.wrap), per = Math.ceil(count / lines);
+            const lines = Math.ceil(count / G.wrap), per = perLine(count, lines);
             return { lines, per, w: per * nodeW + (per - 1) * G.gapX };
         };
         const height = (lines) => (lines ? lines * G.nodeH + (lines - 1) * G.lineGap : 0);
@@ -557,7 +581,7 @@
         const height = (lines) => (lines ? lines * G.nodeH + (lines - 1) * G.lineGap : 0);
         const dims = (count, nodeW) => {
             if (!count) return { lines: 0, per: 0, w: 0 };
-            const lines = Math.ceil(count / G.wideWrap), per = Math.ceil(count / lines);
+            const lines = Math.ceil(count / G.wideWrap), per = perLine(count, lines);
             return { lines, per, w: per * nodeW + (per - 1) * G.gapX };
         };
         // Each fabric: its rows from top to bottom, as the fitted drawing

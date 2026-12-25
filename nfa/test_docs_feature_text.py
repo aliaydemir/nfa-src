@@ -513,7 +513,7 @@ class ReadmeMatchesTheCodeTests(unittest.TestCase):
 
     def test_the_fabric_dashboard_chapter_has_every_row_and_card_of_the_page(self):
         page = read('html/start.html')
-        chapter = section(README, '\n## [02p] Fabric dashboard\n', '\n## [03] configuration files\n')
+        chapter = section(README, '\n## [02p] Fabric dashboard\n', '\n## [02q] topology maps\n')
 
         def text_of(markup):
             markup = re.sub(r'(?s)<svg.*?</svg>', '', markup)
@@ -573,6 +573,31 @@ class ReadmeMatchesTheCodeTests(unittest.TestCase):
             self.assertIn(code, page)
         self.assertIn("+ ' — last completed collection' + (age ? ', ' + age : '')", page)
         self.assertIn("ageMinutes + ' min old'", page)
+
+    def test_the_maps_chapter_quotes_the_limits_and_the_links_of_the_maps(self):
+        said = flat(section(README, '\n## [02q] topology maps\n', '\n## [03] configuration files\n'))
+        record = read('nfa/topology_changes.py')
+        self.assertIn('Seven days are kept (2,000 changes at most)', said)
+        self.assertIn('KEEP_SECONDS = 7 * 86400', record)
+        self.assertIn('MAX_EVENTS = 2000', record)
+        tools = read('html/topology/map-tools.js')
+        self.assertIn('It turns amber and says `Old data`', said)
+        self.assertIn("(old ? 'Old data · '", tools)
+        lists = read('html/topology/map-lists.js')
+        for label in ('Last scan', 'Last 24 hours', 'Last 7 days'):
+            self.assertIn(f"'{label}'", lists)
+        self.assertIn('the last 24 hours or 7 days', said)
+        # Every link the chapter shows is one the pages read.
+        keys = re.findall(r"'(\w+)'", section(tools, 'const VIEW_KEYS = [', ']'))
+        shown = re.findall(r'`\?([a-z]+)=[\w-]+(?:&([a-z]+)=[\w-]+)?`', section(said, '**Copy link**', 'signing in'))
+        self.assertGreaterEqual(len(shown), 3)
+        for first, second in shown:
+            self.assertIn(first, keys)
+            self.assertIn(second or first, keys)
+        # Each of the three pages is named with the address the menu opens.
+        for page in ('v3', 'v2', 'main'):
+            self.assertIn(f'(`/topology/{page}.html`', said)
+            self.assertIn(f'href="topology/{page}.html"', INDEX)
 
     def test_login_protected_directories(self):
         auth = section(README, '\n### login-protected paths:\n', '\n### login attempt limit:\n')

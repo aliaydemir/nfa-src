@@ -94,6 +94,7 @@ package details are covered under
   - [02n · Assets, configs, transceivers](#02n-assets-device-configurations-and-transceivers)
   - [02o · LLDP pages](#02o-lldp-results-problems-and-archive)
   - [02p · Fabric dashboard](#02p-fabric-dashboard)
+  - [02q · Topology maps](#02q-topology-maps)
 - [03 · Configuration files](#03-configuration-files)
   - [03a · Inventory & Bootstrap](#03a-inventory-bootstrap-admin-only)
   - [03b · Guided Setup](#03b-guided-web-setup-setup-page)
@@ -125,7 +126,7 @@ cd nfa-src
 - validates LLDP and monitors switches every 10 minutes
 - collects BGP/EVPN, EVPN multi-homing, optical, BER, PFC/ECN, link-flap,
   hardware-health and system-log data
-- shows the full LLDP topology by default. **No LLDP** marks an expected link with a blue dashed line when an up port was successfully scanned and reported no neighbor. The legend counts each physical link once.
+- shows the full LLDP topology by default. **No LLDP** marks an expected link with a blue dashed line when an up port was successfully scanned and reported no neighbor. The legend counts each physical link once. The [topology maps](#02q-topology-maps) also list every wiring problem with its ports, rack and unit, and what changed between the scans.
 - auto-refreshing, generation-consistent web dashboard snapshots (see
   [Fabric dashboard](#02p-fabric-dashboard))
 - live network tables (MAC, ARP, VTEP, Routes, LLDP neighbors)
@@ -769,8 +770,10 @@ exports when they are requested by their directory path, such as
 `/monitor-results/export/<domain>.json`. Other content is served without a
 login too: the login page with the scripts, styles and images of the UI,
 `/lldp_results.ini` and `/problems-lldp_results.ini` (LLDP neighbor data),
-`/topology.dot`, `/topology_config.yaml`, `/display-aliases.json`, and what
-ONIE and ZTP fetch (`/cumulus-ztp.sh`, the OS images with their
+`/topology.dot`, `/topology_config.yaml`, `/display-aliases.json`,
+`/topology/topology.js` (the devices and cables of the
+[topology maps](#02q-topology-maps), with management addresses, models and
+serial numbers), and what ONIE and ZTP fetch (`/cumulus-ztp.sh`, the OS images with their
 `onie-installer` aliases, `/serial-mapping.txt`, `/generated_config_folder/`
 with the complete NVUE start-up configuration of each device,
 `/provision-uploads/`).
@@ -1396,7 +1399,9 @@ which modules they carry.
 
 **Devices → Assets** (`/assets.html`) is the device inventory: one row per
 switch with Device Name, MAC Address, IP Address, Serial Number, Role, Model,
-Release, Uptime, Status and Last Seen. **Download CSV** saves the table. An
+Release, Uptime, Status and Last Seen. The name leads to the page of the
+device, for an operator to the device on the [map](#02q-topology-maps).
+**Download CSV** saves the table. An
 admin also has **Edit Devices**, an editor for `devices.yaml`, and **SSH
 Setup**, which sends the collector key to the selected switches and prepares
 sudo there (see [SSH setup](#08-ssh-setup)). The page follows the selected
@@ -1447,6 +1452,11 @@ The **Wiring** pages compare the cabling LLDP reports with `topology.dot`:
 - **Fabric-Check** and **BMC** are described under **fabric check** in
   [analysis coverage](#02-analysis-coverage) and under
   [BMC connections](#02k-bmc-connections).
+
+Point at a device in the Results table, or in the table of any analysis page:
+a pin beside the name opens it on the [map](#02q-topology-maps), and on a
+neighbor it opens the cable of that row. **Problems** has the pin at the
+heading of each device, the Matrix has **Show on Map** in its detail panel.
 
 A port can hear more than one LLDP neighbor. The LLDP agent in a NIC's
 firmware sends no system name and no interface name; next to the host's own
@@ -1604,19 +1614,62 @@ reads them every two minutes. All cards of one view come from the same
 collection: when a new one is published while the page is reading, it reads
 again instead of showing numbers of two collections side by side.
 
-## [03] configuration files
+## [02q] topology maps
 
-edit these files:
+The three pages under **Topology** draw the same thing: the devices and
+cables of the last LLDP scan, laid over the plan in `topology.dot`.
 
-```
-~/nfa/devices.yaml             # add your switches (required) - used by pping, zzh, send-cmd, get-conf
-~/nfa/tracking.yaml            # lifecycle state overrides and transition metadata
-~/nfa/bmc.yaml                 # expected BMC switch/port/MAC/hostname mappings
-~/nfa/topology.dot             # expected cable connections
-~/nfa/topology_config.yaml      # optional: customize device layers/icons (supports regex patterns)
-~/nfa/notifications.yaml        # optional: slack alerts + thresholds
-~/nfa/commands                 # optional: commands for send-cmd
-```
+| Page | What it is for |
+|------|----------------|
+| **v3** (`/topology/v3.html`, 3D preview) | the whole fabric at once: networks, planes and rails, health, traffic and paths. The **Topology** card of the Fabric dashboard and the links of the other pages open this one |
+| **v2** (`/topology/v2.html`) | the same in two dimensions, laid out by how the devices are cabled; the one to read a fabric from and to export |
+| **v1** (`/topology/main.html`) | rows by the layers of `topology_config.yaml`. An admin edits those layers here (**Edit Order**) |
+
+A cable has one of four states: **Normal**, **Missing** (planned, and either
+not found or on a port that is down), **Unexpected** (found, but not in the
+plan) and **No LLDP** (the port is up and its neighbor says nothing). Servers
+and other endpoints often send no LLDP: their silence is counted, but it is
+not a problem.
+
+All three pages have the same tools:
+
+- **Problems** lists what needs a pair of hands, one row per cable: the
+  state, both ends with port, port status, rack and unit, since when, and
+  what else is known of the two ports, for example where the plan sends a
+  cable that is in the wrong place. The end at the switch comes first. A
+  device the last scan could not read has a row of its own; its cables stand
+  at the end of the list, because they may be fine. A click shows the row on
+  the map, and **CSV** saves the listed rows for whoever goes into the data
+  hall. Rack and unit come from the cabling workbook or the
+  [Rack / Unit Mapping](#rack--unit-mapping).
+- **Changes** lists what the last scan found different from the one before
+  it, or what changed in the last 24 hours or 7 days: cables and devices that
+  went missing, came back, were added or were removed. Seven days are kept
+  (2,000 changes at most), from the first scan after the installation or the
+  update on.
+- **Search** finds a device by name, management IP or serial number.
+- **Copy link** copies the address of what is on screen, to send it to
+  someone: `?device=leaf-07` is a device, `?device=leaf-07&peer=spine-01` the
+  link between two, `?device=leaf-07&to=leaf-31` a traced path. Whoever is
+  not signed in gets the view after signing in.
+- The time shown is that of the LLDP scan. It turns amber and says `Old data`
+  when no newer scan has arrived within the freshness window (see
+  [cron jobs](#04-cron-jobs-auto-setup)): look at the collection before you
+  act on the map.
+- A page that stays open takes in new scans by itself. What is selected,
+  typed or scrolled to stays as it is.
+
+**Topology v1** draws the rows of `topology_config.yaml` from top to bottom
+(**Vertical**) or from left to right (**Horizontal**); under **Force** the
+cables pull the devices into place. A row that does not fit the window is
+broken into lines, and the devices of one rack stay together. Drag a device
+to move it, or pick several with **Select** and drag one of them. They stay
+where you put them when a new scan arrives, until the page is loaded again.
+Right-click a device for its port details, to hide or isolate it, or to try
+it on another layer or with another icon; right-click a cable to copy it as
+a line for `topology.dot`. **Reset** ends hiding, isolation and highlighting.
+This page has no path trace: a link with `to=` shows the device the path
+starts at.
 
 **Topology v2** (the second page under Topology) draws the same data with
 animated links and groups devices by how they are cabled: fabrics that share
@@ -1635,6 +1688,13 @@ fabric with the most rows; what is to the left and right is reached by
 dragging. The page remembers which of the two was chosen, and an export
 saves the drawing as it is laid out.
 
+Drag the drawing from any place, also from a device or a cable; scroll, or
+use two fingers, to zoom. **Shift+click** on a second device, or **Trace a
+path from here** in the panel, shows the shortest paths between the two, and
+the panel names one of them. **Problems Only** takes the healthy links away,
+but not those of a traced path. On a drawing with more than 600 links the
+healthy ones stand still until you choose how they move.
+
 Topology v2 also works without `topology_config.yaml`: the devices of
 `devices.yaml` are drawn as switches, everything else LLDP reports as an
 endpoint, and the rows follow the cabling (endpoints at the bottom, each
@@ -1646,8 +1706,9 @@ Clicking a switch in Topology v2 opens a panel that puts what NFA knows about
 it in one place, read from the documents every pipeline run publishes
 (`monitor-results/export/*.json`, the log summary and the device's scan table):
 
-- a verdict (`ok`, `warning`, `critical`) with the findings behind it, each a
-  link to its analysis page: BGP sessions the BGP analysis flags, hardware
+- a verdict (`ok`, `warning`, `critical`, or `no analysis data` where nothing
+  could be judged) with the findings behind it, each a link to its analysis
+  page: BGP sessions the BGP analysis flags, hardware
   health, flapping ports, ports with bit errors or optical findings, Ethernet
   segments that are not healthy, critical log messages, wiring problems. A
   configuration change is listed but does not change the verdict; critical log
@@ -1665,7 +1726,7 @@ labelled `EVPN-MH` or `MLAG` joins two neighbouring switches that share
 Ethernet segments or a peer link. Servers and hosts are not analysed and get
 no verdict.
 The analysis documents are read again every five minutes; the panel says when
-they were written.
+they were written, and which of them are old or could not be read.
 
 **Export SVG** and **Export PNG** save the whole drawing, not just the part
 the window shows, with a legend of the link states underneath. The file shows
@@ -1686,15 +1747,19 @@ once even when it connects to two planes and the frontend.
   numbers come from rail groups, explicit name suffixes, leaf numbers or,
   as a fallback, natural leaf order within the plane. Verify inferred rails
   against the cabling plan. **Endpoints** hides or restores attached devices.
-  Counts, neighbours, search, problem stops and paths use the visible graph.
+  Counts, neighbours, problem stops and paths use the visible graph. A
+  search, a row of a list or a link leads to any device, and sets a filter
+  back that would hide it.
 - **Health** selects LLDP, reachability or both. The problem tour covers
   missing and unexpected links, silent switch-to-switch links and unreachable
   devices. Silent endpoints keep their No LLDP count without raising a
   problem. Select a legend entry to highlight every matching cable pair.
   **Problems only** hides healthy links except during a path trace. Use
   **N** and **P** to visit problems. Several links at one device can share
-  a stop. A failed refresh leaves the previous drawing visible with a notice.
-  The topology file time and last successful HTTP check are shown separately.
+  a stop. The count between the two arrows opens the list of problems and
+  says how many lie outside the chosen fabric or rail. A new scan does not
+  send the tour back to its start. A failed refresh leaves the previous
+  drawing visible with a notice.
 - **Traffic** requests five-minute port rates from the local Prometheus proxy
   on demand. A pair shows the highest measured port utilization across both
   ends and directions. A missing speed or sample leaves the pair unmeasured.
@@ -1710,16 +1775,37 @@ once even when it connects to two planes and the frontend.
   **Tracepath**. Compare both directions using saved route scans. Neither
   view sends test packets.
 - Drag to rotate, right-drag or Shift+drag to pan, and scroll to zoom.
-  **Fit** (F), **Top** and **Find device** (/) move the camera. Click a device
-  to inspect its neighbours, ports and inventory. **Open device page** opens
-  the device details. For managed devices, admins also get **Console** beside
-  it to open that device in a new tab. **Views** saves the camera,
+  **Fit** (F), **Top** and **Find device** (/) move the camera, and a
+  double-click flies to a device or a link. **Views** saves the camera,
   filters and endpoint and problem settings in this browser. **PNG** exports
   the drawing and its labels.
+- Click a device to inspect its neighbours, both ports of every cable, its
+  inventory and what the analyses found: the verdict and the findings of
+  Topology v2, each with the time of its analysis. They stay in the panel.
+  The drawing, its colours and the problem tour show the cabling only. For
+  managed devices, admins also get **Open device page** and **Console**, which
+  opens that device in a new tab.
 
 WebGL2 is required. Browsers without it get a link to Topology v2.
 `?demo`, `?demo=big` and `?demo=networks` draw example fabrics without
 requesting live data.
+
+## [03] configuration files
+
+edit these files:
+
+```
+~/nfa/devices.yaml             # add your switches (required) - used by pping, zzh, send-cmd, get-conf
+~/nfa/tracking.yaml            # lifecycle state overrides and transition metadata
+~/nfa/bmc.yaml                 # expected BMC switch/port/MAC/hostname mappings
+~/nfa/topology.dot             # expected cable connections
+~/nfa/topology_config.yaml      # optional: customize device layers/icons (supports regex patterns)
+~/nfa/notifications.yaml        # optional: slack alerts + thresholds
+~/nfa/commands                 # optional: commands for send-cmd
+```
+
+What `topology.dot` and `topology_config.yaml` make of the maps is described
+under [topology maps](#02q-topology-maps).
 
 ### devices.yaml format
 
@@ -3292,6 +3378,8 @@ operator / operator   # limited access
 ### features:
 - **session-based login**: login page with 8-hour session timeout
 - **remember me option**: stay logged in for 7 days
+- **links to a map**: the link to a view of a [topology map](#02q-topology-maps)
+  opens that view after signing in
 - **role-based access**: admin vs operator privileges
 - **password management**: admin can change all passwords via UI
 - **user management**: admin can create/delete operator users
@@ -3503,6 +3591,7 @@ python3 verify_alerts.py                             # test configuration
 - **default 10-minute evaluation**: scheduled alerts run as part of the complete `nfa` pipeline; a total-fabric outage/recovery pre-check runs after Assets collection, followed by the normal alert evaluation after monitoring reports are published
 - **customizable**: adjust thresholds in notifications.yaml. A section left empty uses the defaults. `link_flaps_per_hour: 0` or `link_flaps_critical: 0` switches that grade off, in the alerts and on the Link Flap page. `thresholds.network.optical_power_margin` is in dB. A value that is negative or not a number is ignored: the optical analysis keeps the 3 dB default and says so once per run in its output
 - **state tracking**: prevents duplicate alerts, tracks recovery
+- **links**: a message about a device has two buttons, **View Details** (its device page, for admins) and **Show on Map**; every other message has **View Dashboard**. They lead to `server_url` in `notifications.yaml`
 - **when an alert closes**: a missing measurement is not a recovery, so an alert stays open while the port, link, sensor or device that raised it cannot be read. Only its own evidence counts; the rest of the switch or fabric does not have to answer. The wait ends early when there is nothing left to read, and after 24 hours at the latest:
   - *BER*: `l1-show` is skipped or not available on that switch.
   - *optics*: another module is in the port, or the link came back without the lane that failed.

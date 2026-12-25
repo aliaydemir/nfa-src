@@ -389,7 +389,8 @@ class PathsServedWithoutLoginTests(unittest.TestCase):
                            '`/provision-uploads/`).')
         self.assertEqual(re.findall(r'`(/[^`]*)`', sentence + '`/provision-uploads/`'),
                          ['/lldp_results.ini', '/problems-lldp_results.ini', '/topology.dot',
-                          '/topology_config.yaml', '/display-aliases.json', '/cumulus-ztp.sh',
+                          '/topology_config.yaml', '/display-aliases.json',
+                          '/topology/topology.js', '/cumulus-ztp.sh',
                           '/serial-mapping.txt', '/generated_config_folder/',
                           '/provision-uploads/'])
         for words in ('the login page with the scripts, styles and images of the UI',
@@ -436,6 +437,7 @@ class PathsServedWithoutLoginTests(unittest.TestCase):
         server = site_server()
         served = (['/login.html', '/lldp_results.ini', '/problems-lldp_results.ini',
                    '/topology.dot', '/topology_config.yaml', '/display-aliases.json',
+                   '/topology/topology.js',
                    '/cumulus-ztp.sh', '/cumulus-linux-5.11.1-mlx-amd64.bin',
                    '/serial-mapping.txt', '/generated_config_folder/leaf01.yaml',
                    '/generated_config_folder/leaf01.yml',

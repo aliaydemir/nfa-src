@@ -21,6 +21,7 @@ import yaml
 from datetime import datetime
 
 try:
+    import topology_changes
     from topology_edges import (
         collection_resolver,
         parse_endpoint_hosts,
@@ -36,6 +37,7 @@ try:
         port_key,
     )
 except ImportError:  # Source-tree imports used by unit tests.
+    from nfa import topology_changes
     from nfa.topology_edges import (
         collection_resolver,
         parse_endpoint_hosts,
@@ -653,8 +655,12 @@ def generate_topology_file(output_filename, directory, assets_file_path, devices
     topology_data["timestamp"] = datetime.now().strftime("%Y-%m-%d %H:%M")
     # Only the validator staging this graph can tie reachability to a Wiring scan.
     scan_id = os.environ.get("NFA_LLDP_SCAN_ID", "")
-    if os.environ.get("NFA_LLDP_STAGE_ONLY") == "1" and re.fullmatch(r"[0-9a-f]{32}", scan_id):
+    staged = os.environ.get("NFA_LLDP_STAGE_ONLY") == "1"
+    if staged and re.fullmatch(r"[0-9a-f]{32}", scan_id):
         topology_data["lldpScanId"] = scan_id
+    # A staged graph replaces the published one, which is not where it is written.
+    topology_changes.record(
+        topology_data, f"{get_web_root()}/topology/topology.js" if staged else output_filename)
 
     output_dir = os.path.dirname(os.path.abspath(output_filename))
     temp_path = None

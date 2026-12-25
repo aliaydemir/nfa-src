@@ -8,7 +8,7 @@
     <script src="/css/theme.js"></script>
     <script src="/css/auth.js"></script>
     <script src="/css/analysis-scope.js?v=20261220-1"></script>
-    <link rel="stylesheet" href="/cabling-matrix.css?v=2">
+    <link rel="stylesheet" href="/cabling-matrix.css?v=3">
 </head>
 <body>
     <header class="cm-head">
@@ -29,10 +29,11 @@
         <div id="cm-panel"></div>
     </main>
     <script src="/topology/v2-layout.js"></script>
-    <script src="/topology/v3-layout.js?v=20261220-1"></script>
+    <script src="/topology/v3-layout.js?v=20261225-1"></script>
     <script src="/wiring-report.js?v=20261221-1"></script>
     <script src="/cabling-quality.js?v=20261220-2"></script>
-    <script src="/cabling-matrix.js?v=20261221-1"></script>
+    <script src="/cabling-matrix.js?v=20261225-1"></script>
+    <script src="/css/map-link.js?v=20261225-1"></script>
     <script>
     'use strict';
     // Same LLDP, P2P port resolution and CSV contract as Results, with no
@@ -175,6 +176,7 @@
                     rack:name=>deviceLocations === null ? false : locationConflicts.has(locationKey(name)) ? null :
                         Object.hasOwn(deviceLocations,locationKey(name)) ? deviceLocations[locationKey(name)].rack : '',
                     open(c) { openWiringPage('results',{devices:[c.localDevice],card:'',focus:[c.localDevice,c.localPort]}); },
+                    map:window.NFAMapLink?.allowed() ? NFAMapLink.open : null,
                     cable, onDraw:n=>{exportButton.disabled = !ready || !n;}
                 });
                 ready = true;

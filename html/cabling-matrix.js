@@ -463,6 +463,7 @@
             const focus = link.groups.find(g=>g.id===outlined);
             if (layer==='wiring' && focus) el(side,'p','cm-insight',focus.kind+' '+focus.label+' · '+hint(focus));
             button(side,'cm-open',api.cable ? 'View in Cable ↗' : 'View in Results ↗',()=>api.open(link.obs[0].c));
+            if (api.map) button(side,'cm-open','Show on Map ↗',()=>api.map(link.row,link.col));
             for (const {c,state:s,quality:q} of link.obs) {
                 const block = el(side,'div','cm-observation');
                 const head = el(block,'div','cm-line');

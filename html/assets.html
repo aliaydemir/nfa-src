@@ -758,6 +758,14 @@
         return cell;
     }
 
+    // The device page is for admins. An operator's click on a name would end
+    // in "Access denied", so it leads to the device on the map.
+    function assetDeviceHref(name) {
+        let role = '';
+        try { role = localStorage.getItem('nfa_role') || ''; } catch (e) { /* no storage: the server decides */ }
+        return (role === 'operator' ? 'topology/v3.html' : 'device.html') + `?device=${encodeURIComponent(name)}`;
+    }
+
     let assetCardHandlersAdded = false;
     let deviceSearchInitialized = false;
 
@@ -798,7 +806,7 @@
             const deviceCell = document.createElement('td');
             deviceCell.dataset.csvValue = deviceName || 'N/A';
             const deviceLink = document.createElement('a');
-            deviceLink.href = `device.html?device=${encodeURIComponent(deviceName)}`;
+            deviceLink.href = assetDeviceHref(deviceName);
             deviceLink.target = '_blank';
             deviceLink.rel = 'noopener noreferrer';
             deviceLink.className = 'device-link';
@@ -2169,5 +2177,6 @@ function retrySSHSetup() {
 
 <script src="/p2p-alias.js"></script>
 <script src="/css/table-filter.js?v=20261218-tf-7"></script>
+<script src="/css/map-link.js?v=20261225-1"></script>
 </body>
 </html>

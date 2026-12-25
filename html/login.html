@@ -455,6 +455,17 @@
             return window;
         }
         
+        // Where a login leads: to the map a link was opened for, which auth.js
+        // noted in this tab, otherwise to the start page.
+        function landing() {
+            let next = '';
+            try {
+                next = sessionStorage.getItem('nfa.next') || '';
+                sessionStorage.removeItem('nfa.next');
+            } catch (e) { /* no storage: the start page */ }
+            return /^\/topology\/[\w-]+\.html\?/.test(next) ? next : '/';
+        }
+
         // Cable Check is on unless the server says it is switched off. What
         // it said is kept, so that the next visit draws the page right at once.
         function showCableCheck(on) {
@@ -472,7 +483,7 @@
                 // A Cable Check session is no login: its holder may be here
                 // to sign in.
                 if (data.authenticated && data.role !== 'cable') {
-                    getTopWindow().location.href = '/';
+                    getTopWindow().location.href = landing();
                 }
             } catch (e) {
                 // Not logged in, stay on login page
@@ -558,7 +569,7 @@
                     } catch (e) {
                     }
                     if (kept) {
-                        getTopWindow().location.href = '/';
+                        getTopWindow().location.href = landing();
                     } else {
                         errorDiv.textContent = 'Signed in, but this browser did not keep the session cookie. ' +
                             (window.location.protocol === 'http:'

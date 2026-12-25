@@ -788,7 +788,7 @@ class SecretAndStateTests(unittest.TestCase):
 class SlackLinkTests(AlertSite):
     """What the Slack message links to; nothing leaves the test."""
 
-    def payload(self, device):
+    def payload(self, device, action=0):
         from unittest import mock
         posted = []
 
@@ -802,12 +802,20 @@ class SlackLinkTests(AlertSite):
             self.assertTrue(instance.send_slack_message(
                 "title", "text", "#FF0000", device, "2026-01-01 00:00:00",
                 {"webhook": "https://hooks.invalid/x"}))
-        return posted[0]["attachments"][0]["actions"][0]
+        return posted[0]["attachments"][0]["actions"][action]
 
     def test_a_device_alert_links_to_its_device_page(self):
         action = self.payload("leaf-01(a)")
         self.assertEqual(action["text"], "View Details")
         self.assertEqual(action["url"], "https://nfa.example/device.html?device=leaf-01%28a%29")
+
+    def test_a_device_alert_links_to_the_device_on_the_map(self):
+        # The device page is for admins only; the map is not.
+        action = self.payload("leaf-01(a)", action=1)
+        self.assertEqual(action["text"], "Show on Map")
+        self.assertEqual(action["url"], "https://nfa.example/topology/v3.html?device=leaf-01%28a%29")
+        with self.assertRaises(IndexError):
+            self.payload("Network Summary", action=1)
 
     def test_the_summary_links_to_the_dashboard_not_to_a_device(self):
         # "_fabric" is the name fabric-wide alerts (routes, availability,

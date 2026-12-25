@@ -60,6 +60,7 @@ const NFAAuth = {
             // Any other page leads there. The server refuses the data of the
             // other pages to that session; this only spares it an empty page.
             if (this.isCable() && !this.inCableCheck()) {
+                this.noteMapLink(this.getTopWindow());
                 this.getTopWindow().location.href = '/cable.html';
                 return false;
             }
@@ -123,8 +124,19 @@ const NFAAuth = {
     redirectToLogin() {
         const topWin = this.getTopWindow();
         if (!topWin.location.pathname.includes('login.html')) {
+            this.noteMapLink(topWin);
             topWin.location.href = '/login.html';
         }
+    },
+
+    // A map opened by a link someone sent: the login page goes on to it.
+    // From everywhere else a login leads to the start page.
+    noteMapLink(topWin) {
+        try {
+            const { pathname, search } = topWin.location;
+            if (pathname.startsWith('/topology/') && search) sessionStorage.setItem('nfa.next', pathname + search);
+            else sessionStorage.removeItem('nfa.next');
+        } catch (e) { /* no storage: the start page */ }
     },
 
     // Get the top window safely, falling back to current window if same-origin access fails

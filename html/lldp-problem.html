@@ -149,6 +149,7 @@
         </div>
     </div>
 
+    <script src="/css/map-link.js?v=20261225-1"></script>
     <script>
         const REFRESH_INTERVAL_MS = 60000;
         const RETRY_DELAY_MS = 5000;
@@ -268,6 +269,8 @@
                 span.className = colorClass;
                 span.textContent = line;
                 element.appendChild(span);
+                const device = /^=+ (\S+) =+$/.exec(line.trim());
+                if (device && window.NFAMapLink?.allowed()) element.append(' ', NFAMapLink.anchor(device[1]));
                 element.appendChild(document.createElement('br'));
             });
         }

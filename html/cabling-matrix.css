@@ -12,6 +12,7 @@ body { font-family:"Segoe UI",Tahoma,sans-serif; color-scheme:dark; min-height:1
 #cm-export { background:#91cd28; border-color:#91cd28; color:#171d0c }
 #cm-status,#cm-selection { color:#edc587; padding:8px 0 14px; line-height:1.4 }
 #cm-panel .cm-open { font-weight:600; color:var(--accent); margin:6px 0 0; padding:4px 0 }
+#cm-panel .cm-open + .cm-open { margin-left:16px }
 @media(max-width:640px) {
     .cm-actions { gap:6px; width:100% }
     .cm-actions input { width:100% }

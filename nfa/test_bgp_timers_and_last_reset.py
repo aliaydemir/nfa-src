@@ -234,6 +234,17 @@ class AnalyzerTest(unittest.TestCase):
         self.assertTrue(row["last_reset"].startswith("Hold Timer Expired — 20"), row["last_reset"])
         self.assertIs(row["bfd"], True)
 
+    def test_each_row_names_the_device_a_map_can_show_for_the_peer(self):
+        def named(name, peers):
+            self.update("leaf-a", peers, name=name)
+            return re.search(r'<td data-map-device="([^"]*)">', self.report()).group(1)
+
+        self.assertEqual(named("swp1", {"swp1": peer(hostname="spine-a")}), "spine-a")
+        self.assertEqual(named("spine-b(swp1)", {}), "spine-b")
+        self.assertEqual(named("spine-b(192.0.2.1)", {}), "spine-b")
+        self.assertEqual(named("swp1", {}), "")
+        self.assertEqual(named("192.0.2.1", {}), "")
+
     def test_machine_export_keeps_its_columns(self):
         self.update("leaf-a", {"swp1": peer()})
         self.report()  # raises ExportContractError for a key outside the registry

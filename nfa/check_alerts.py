@@ -729,16 +729,18 @@ class NFAAlerts:
             server_url = self.config.get('notifications', {}).get('server_url', 'http://localhost')
             base_url = str(server_url).rstrip('/')
             if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.()-]*', str(device)):
-                details = {
-                    "type": "button",
-                    "text": "View Details",
-                    "url": f"{base_url}/device.html?device="
-                           f"{urllib.parse.quote(str(device), safe='')}",
-                }
+                name = urllib.parse.quote(str(device), safe='')
+                # The device page is for admins, the map for every account.
+                actions = [
+                    {"type": "button", "text": "View Details",
+                     "url": f"{base_url}/device.html?device={name}"},
+                    {"type": "button", "text": "Show on Map",
+                     "url": f"{base_url}/topology/v3.html?device={name}"},
+                ]
             else:
                 # "Network Summary" is not a device: its button led to
                 # device.html?device=Network Summary, a page for nothing.
-                details = {"type": "button", "text": "View Dashboard", "url": base_url}
+                actions = [{"type": "button", "text": "View Dashboard", "url": base_url}]
             payload = {
                 "channel": slack_config.get('channel', '#network-alerts'),
                 "username": slack_config.get('username', 'NFA Bot'),
@@ -751,7 +753,7 @@ class NFAAlerts:
                         {"title": "Device", "value": device, "short": True},
                         {"title": "Time", "value": timestamp, "short": True}
                     ],
-                    "actions": [details]
+                    "actions": actions
                 }]
             }
             

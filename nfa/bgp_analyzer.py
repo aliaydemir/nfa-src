@@ -3025,6 +3025,12 @@ class BGPAnalyzer:
             display_hostname = html.escape(str(canonical(hostname)))
             device_key = html.escape(str(hostname), quote=True)
             display_neighbor = html.escape(str(neighbor_display))
+            # The device the map can show for this peer (css/map-link.js): the
+            # host it reports or is named after. An interface or an address
+            # alone names none.
+            named_host, has_host, _ = str(neighbor.neighbor_name).partition("(")
+            peer_host = html.escape(
+                neighbor.peer_hostname or (named_host if has_host else ""), quote=True)
             # The summary names a peer "host(swp1)" when it is unnumbered and
             # "host(192.0.2.1)" when it is not. Only the first is an interface;
             # the second is the address of the peer.
@@ -3153,7 +3159,7 @@ class BGPAnalyzer:
             html_content += f"""
         <tr data-device-key="{device_key}" data-row-id="{row_id}" onclick="toggleBgpDetails(this, event)" data-health="{health_val}" data-state="{dashboard_state}" data-bgp-state="{state_val}" data-vrf="{display_vrf}" data-address-family="{display_address_family}">
             <td>{display_hostname}</td>
-            <td>{display_neighbor}</td>
+            <td data-map-device="{peer_host}">{display_neighbor}</td>
             <td>{display_interface}</td>
             <td><span class="{state_badge_class}">{state_val.upper()}</span></td>
             <td>{neighbor.asn}</td>
@@ -4151,6 +4157,7 @@ class BGPAnalyzer:
     </script>
     <script src="/p2p-alias.js"></script>
     <script src="/css/table-filter.js?v=20261218-tf-7"></script>
+    <script src="/css/map-link.js?v=20261225-1"></script>
     <script src="/css/analysis-guard.js?v=20260731-analysis-3"></script>
 </body>
 </html>

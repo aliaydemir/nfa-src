@@ -1232,6 +1232,7 @@ recountSeverityCards();
 </script>
 <script src="/p2p-alias.js"></script>
 <script src="/css/table-filter.js?v=20261218-tf-7"></script>
+<script src="/css/map-link.js?v=20261225-1"></script>
 <script src="/css/analysis-guard.js?v=20260710-evpn-mh"></script>
 </body></html>"""
 

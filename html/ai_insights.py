@@ -56,6 +56,9 @@ MAX_SAMPLES_PER_SERIES = 1000
 MAX_FIELD_CHARS = 160
 MAX_DETAIL_CHARS = 280
 MAX_EVENTS_PER_SOURCE = 1000
+# The configuration scan runs once a day, not with every collection: one day
+# plus an hour of slack, as SCHEDULED_SOURCE_MAX_AGE_SECONDS of ai-api.sh.
+CONFIG_SCAN_MAX_AGE_SECONDS = 25 * 60 * 60
 
 SOURCE_LABELS = {
     "assets": "Asset inventory",
@@ -1522,18 +1525,28 @@ def _extract_ber(path: Path, start: float, now: float, max_age: int, deadline: O
             )
             latest = max(latest or samples[-1][0], samples[-1][0])
         previous: Optional[Mapping[str, Any]] = None
+        # The last grade the port was measured with. A port that carries too
+        # little traffic for a grade is unknown for that sample: it did not
+        # change, and it goes on from this grade when it has traffic again.
+        measured = ""
         for stamp, current in samples:
+            # Current slim shard records persist the combined result as
+            # status (only when it differs from the frame grade); legacy
+            # monolith records may instead carry effective_grade or the
+            # other component grades, and grade alone is the frame-only
+            # schema.
+            new_grade = _normalized_ber_grade(current)
             if previous is not None and stamp >= start:
-                # Current slim shard records persist the combined result as
-                # status (only when it differs from the frame grade); legacy
-                # monolith records may instead carry effective_grade or the
-                # other component grades, and grade alone is the frame-only
-                # schema.
-                old_grade = _normalized_ber_grade(previous)
-                new_grade = _normalized_ber_grade(current)
+                old_grade = measured or _normalized_ber_grade(previous)
                 parts: List[str] = []
                 severity = "info"
-                if old_grade and new_grade and old_grade != new_grade and new_grade != "unknown":
+                if (
+                    old_grade and new_grade
+                    and old_grade != new_grade and new_grade != "unknown"
+                    # A port that is measured for the first time has changed
+                    # only when the grade says that something is wrong.
+                    and (measured or _ber_grade_severity(new_grade) != "info")
+                ):
                     parts.append("grade %s→%s" % (old_grade, new_grade))
                     severity = _ber_grade_severity(new_grade)
                 previous_errors = _integer(previous.get("delta_errors"))
@@ -1577,6 +1590,8 @@ def _extract_ber(path: Path, start: float, now: float, max_age: int, deadline: O
                         source="ber",
                     ))
             previous = current
+            if new_grade and new_grade != "unknown":
+                measured = new_grade
 
     # The BER history is sharded per device (one JSON document per host
     # under ber-history/); a plain file is the pre-shard monolith.
@@ -1900,10 +1915,13 @@ def _extract_config(path: Path, start: float, now: float, max_age: int) -> Tuple
         "config", load_status, 1, events.total, stamp, start,
         truncated=events.truncated or dropped > 0,
     )
-    if result["status"] == "ok" and now - stamp > max_age:
+    if now - stamp > max(max_age, CONFIG_SCAN_MAX_AGE_SECONDS):
         result["status"] = "stale"
         result["detail"] = "Configuration scan is older than the freshness limit"
-    elif result["status"] == "ok":
+    elif stamp < start:
+        result["status"] = "partial"
+        result["detail"] = "The last configuration scan ran before the requested window"
+    else:
         result["status"] = "partial"
         result["detail"] = "Point-in-time scan does not retain full-window change history"
     result["covers_from"] = round(stamp, 3)

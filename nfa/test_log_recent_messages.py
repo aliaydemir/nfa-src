@@ -81,6 +81,21 @@ class RecentMessagesTests(unittest.TestCase):
         self.assertTrue(all(line.startswith("[CRITICAL] ") for line in recent))
         self.assertEqual(clocks(recent), clocks(["x " + line for line in lines[10:]]))
 
+    def test_the_newest_warnings_follow_the_errors(self):
+        # A fabric whose only finding is a warning reached Ask-AI as a count
+        # without a text.
+        warnings = ["Dec 04 20:%02d:07 leaf01 smond[912]: WARNING: the reading of sensor %d is late" % (minute, minute)
+                    for minute in range(8)]
+        content = ("__NFA_LOG_CLOCK__:2026-12-04T20:40:09+0000\n"
+                   "JOURNALCTL_WARNING_LOGS:\n" + "\n".join(reversed(warnings)) + "\n")
+        summary = self.summary(content)
+        self.assertEqual(summary["totals"], {"critical": 0, "warning": 8, "error": 0, "info": 0})
+        self.assertEqual(summary["recent_messages"], {"leaf01": ["[WARNING] " + line for line in warnings[3:]]})
+
+        summary = self.summary(content + "JOURNALCTL_PRIORITY_LOGS:\n" + error_line(20, 30) + "\n")
+        self.assertEqual(summary["recent_messages"]["leaf01"],
+                         ["[ERROR] " + error_line(20, 30)] + ["[WARNING] " + line for line in warnings[3:]])
+
     def test_lines_without_a_readable_time_keep_the_order_they_were_read_in(self):
         # No clock from the device: a syslog stamp has no year and no zone,
         # and is not guessed at.

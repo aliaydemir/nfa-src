@@ -434,6 +434,72 @@ class AskAiInsightsTest(unittest.TestCase):
         self.assertEqual(len(events), 3)
         self.assertTrue(all(event["severity"] == "critical" for event in events))
 
+    def test_a_ber_sample_without_a_grade_is_no_change_of_the_port(self):
+        # A port with too little traffic has no grade for that sample. On an
+        # idle fabric every return of the traffic was reported as a change.
+        def series(*grades, first=NOW - 600):
+            return [
+                {"timestamp": first + 60 * index, "sample_status": "analyzed", "status": grade}
+                for index, grade in enumerate(grades)
+            ]
+
+        expected = {
+            "swp1": (series("excellent", "unknown", "unknown", "excellent", "unknown"), None),
+            "swp2": (series("unknown", "excellent"), None),
+            "swp3": (series("unknown", "good"), None),
+            "swp4": (series("warning", "unknown", "warning"), None),
+            "swp5": (series("critical", "unknown", "excellent"), ("info", "grade critical→excellent")),
+            "swp6": (series("excellent", "unknown", "critical"), ("critical", "grade excellent→critical")),
+            "swp7": (series("unknown", "critical"), ("critical", "grade unknown→critical")),
+            "swp8": (series("unknown", "warning"), ("warning", "grade unknown→warning")),
+            "swp9": (series("excellent", "good"), ("info", "grade excellent→good")),
+            # The grade from before the window is where the port comes from.
+            "swp10": (series("critical", first=NOW - 4000) + series("unknown", "excellent"),
+                      ("info", "grade critical→excellent")),
+        }
+        self.write_monitor("ber_history.json", {"ber_history": {
+            "leaf01:" + port: samples for port, (samples, _event) in expected.items()}})
+        timeline = build_timeline(
+            monitor_dir=self.monitor, web_root=self.web, window="1h", now=NOW
+        )
+        events = {}
+        for event in timeline["events"]:
+            if event["category"] == "ber":
+                events.setdefault(event["subject"], []).append(
+                    (event["severity"], event["summary"].split(": ", 1)[1]))
+        for port, (_samples, event) in expected.items():
+            with self.subTest(port=port):
+                self.assertEqual(events.get(port, []), [event] if event else [])
+
+    def test_the_config_scan_is_judged_by_its_daily_schedule(self):
+        cases = (
+            # The scan of this morning is the current one all day long,
+            # whichever window is asked for.
+            (60, "1h", "partial", "Point-in-time scan does not retain full-window change history", 1),
+            (8 * 3600, "24h", "partial", "Point-in-time scan does not retain full-window change history", 1),
+            (8 * 3600, "1h", "partial", "The last configuration scan ran before the requested window", 0),
+            (24 * 3600 + 1800, "24h", "partial",
+             "The last configuration scan ran before the requested window", 0),
+            (25 * 3600 + 60, "24h", "stale", "Configuration scan is older than the freshness limit", 0),
+            (3 * 24 * 3600, "7d", "stale", "Configuration scan is older than the freshness limit", 1),
+        )
+        for age, window, status, detail, count in cases:
+            with self.subTest(age=age, window=window):
+                self.write_web("fabric-scan-cache.json", {
+                    "timestamp": (NOW - age) * 1000, "pendingDevices": ["leaf01"]})
+                timeline = build_timeline(
+                    monitor_dir=self.monitor, web_root=self.web, window=window, now=NOW
+                )
+                row = next(row for row in timeline["coverage"] if row["source"] == "config")
+                self.assertEqual((row["status"], row["detail"]), (status, detail))
+                self.assertEqual(
+                    len([event for event in timeline["events"] if event["category"] == "config"]), count)
+
+    def test_the_config_scan_limit_is_the_one_of_the_source_list(self):
+        text = (REPO_ROOT / "html" / "ai-api.sh").read_text(encoding="utf-8")
+        self.assertIn("\nSCHEDULED_SOURCE_MAX_AGE_SECONDS = 25 * 3600\n", text)
+        self.assertEqual(ai_insights.CONFIG_SCAN_MAX_AGE_SECONDS, 25 * 3600)
+
     def test_repeated_congestion_samples_do_not_spam_and_nonloss_is_info(self):
         self.write_monitor("pfc_ecn_history.json", {
             "history": {

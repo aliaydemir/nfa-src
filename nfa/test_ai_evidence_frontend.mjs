@@ -257,6 +257,25 @@ test('attached logs obey line, character, and total message budgets', () => {
   assert.ok(noRoom.finalMessage.length <= 12_000);
 });
 
+test('attached warnings never push out the critical and error lines of another device', () => {
+  const budget = createContextBudgetHarness();
+  const attached = budget.attachLogs('Investigate', {
+    totals: { critical: 1, error: 1, warning: 500 },
+    messages: {
+      alpha: Array.from({ length: 250 }, (_, index) => `[WARNING] the clock was stepped ${index}`),
+      zulu: ['[CRITICAL] bond_fw01 link down', '[ERROR] fan tray 2 failed', '[WARNING] fan is slow'],
+    },
+  });
+  const lines = attached.finalMessage.split('\n').filter(line => /^(alpha|zulu): /.test(line));
+  assert.deepEqual(lines.slice(0, 3), [
+    'zulu: [CRITICAL] bond_fw01 link down',
+    'zulu: [ERROR] fan tray 2 failed',
+    'alpha: [WARNING] the clock was stepped 0',
+  ]);
+  assert.equal(attached.omitted, true);
+  assert.ok(lines.length <= 200);
+});
+
 test('oversized user input is rejected before streaming state is claimed', async () => {
   const match = aiHtml.match(
     /async function sendMessage\(\) \{[\s\S]*?(?=\nfunction clearChat)/,

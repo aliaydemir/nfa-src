@@ -1655,7 +1655,7 @@ LOG_SAMPLE_LISTED_NAMES = 8
 # its start decides.
 LOG_SAMPLE_KEY_CHARS = 100
 
-_LOG_SAMPLE_LEVEL_RE = re.compile(r'\[(CRITICAL|ERROR)\]\s*')
+_LOG_SAMPLE_LEVEL_RE = re.compile(r'\[(CRITICAL|ERROR|WARNING)\]\s*')
 # The clock a line starts with, and the device name syslog puts after it.
 _LOG_SAMPLE_CLOCK_RE = re.compile(
     r'(?:[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?'
@@ -1694,15 +1694,17 @@ def _log_sample_lines(recent, counts_by_device, total_devices=0):
     is one line that says how many, with one of its lines as the example: five
     devices picked by their error count showed a fabric-wide message as the
     trouble of five devices, and of another five at the next run. A message of few
-    devices keeps a line for each. Critical messages come first, then the
-    messages of the most devices, then those of the worst devices."""
+    devices keeps a line for each. Critical messages come first and warnings
+    last, and of one level the messages of the most devices, then those of the
+    worst devices."""
     counts_by_device = counts_by_device if isinstance(counts_by_device, dict) else {}
 
     def weight(dev):
         counts = counts_by_device.get(dev)
         counts = counts if isinstance(counts, dict) else {}
         return (-_nonnegative_int(counts.get('critical')),
-                -_nonnegative_int(counts.get('error')), dev)
+                -_nonnegative_int(counts.get('error')),
+                -_nonnegative_int(counts.get('warning')), dev)
 
     messages = {}
     for dev, lines in recent.items():
@@ -1718,7 +1720,7 @@ def _log_sample_lines(recent, counts_by_device, total_devices=0):
 
     def order(item):
         (level, words), by_device = item
-        return (0 if level == 'CRITICAL' else 1, -len(by_device),
+        return ({'CRITICAL': 0, 'WARNING': 2}.get(level, 1), -len(by_device),
                 min(weight(dev) for dev in by_device), words)
 
     total = max(_nonnegative_int(total_devices), len(counts_by_device),
@@ -1934,7 +1936,7 @@ def build_fabric_summary():
                     recent, logs.get('device_counts', {}), logs.get('total_devices'))
                 if log_lines:
                     summary.append(
-                        "LOG SAMPLES (the newest critical and error lines of every device; "
+                        "LOG SAMPLES (the newest critical, error and warning lines of every device; "
                         "a message that several devices logged is one line, "
                         "use Attach Logs button for full detail):\n" + "\n".join(log_lines))
     except Exception:
@@ -2118,19 +2120,27 @@ def build_fabric_summary():
         fabric_check = _load_json_file(_mr_path('summary', 'fabric-check-summary.json')) or {}
         if fabric_check:
             mismatch_bits = []
-            for key, label in (('mtu_mismatches', 'MTU'),
-                               ('speed_mismatches', 'speed'),
-                               ('fec_mismatches', 'FEC'),
-                               ('autoneg_mismatches', 'autoneg'),
-                               ('config_mtu_mismatches', 'config-vs-running MTU')):
+            # A check that compared nothing has no result, as on its page.
+            not_compared = []
+            for key, compared, label in (
+                    ('mtu_mismatches', 'links_mtu_compared', 'MTU'),
+                    ('speed_mismatches', 'links_speed_compared', 'speed'),
+                    ('fec_mismatches', 'links_fec_compared', 'FEC'),
+                    ('autoneg_mismatches', 'links_autoneg_compared', 'autoneg'),
+                    ('config_mtu_mismatches', 'ports_config_compared',
+                     'config-vs-running MTU')):
                 count = fabric_check.get(key) or 0
                 if count:
                     mismatch_bits.append("%s %s" % (count, label))
+                elif fabric_check.get(compared) == 0:
+                    not_compared.append(label)
             summary.append(
-                "FABRIC CHECK: %s links checked — %s" % (
+                "FABRIC CHECK: %s links checked — %s%s" % (
                     fabric_check.get('links_checked', 0),
                     ('mismatches: ' + ', '.join(mismatch_bits))
-                    if mismatch_bits else 'no link mismatches'))
+                    if mismatch_bits else 'no link mismatches',
+                    ('; not compared (no values to compare): ' + ', '.join(not_compared))
+                    if not_compared else ''))
     except Exception:
         pass
 

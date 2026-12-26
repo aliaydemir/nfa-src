@@ -587,7 +587,7 @@ correlations, and the checks performed by the agent.
 - Recent fabric changes (24h git log of the Ansible directory plus running-config drift) are correlated into analysis and change-related chat questions.
 - Optical events in the timeline: a change of a port's optical health is always reported. A link-margin drop of 3 dB or more is reported between two consecutive samples that grade the same Rx lanes, an Rx-power drop when they also name the same worst lane. When the graded lanes change (a breakout plan change, an upgrade that assigns lanes differently) the comparison starts again and the change alone creates no event. Two samples that do not both list their lanes (history written by an earlier version) are compared unless they name different worst lanes.
 - Optical correlation: sub-ports of one breakout cage whose warning or critical state the module's temperature or voltage alone caused are one optical entry (`...; one module in swp3, sub-ports swp3s0, swp3s1, swp3s2, swp3s3`); sub-ports whose link is down stay separate entries.
-- Optional critical/error logs can be attached to the request.
+- Optional critical/error/warning logs can be attached to the request.
 - Persistent site facts can be saved in **Memory**, including with `remember: ...` or `hatırla: ...`; a fact can be removed with `forget: <fragment>`.
 - Chats can be exported for later review.
 - Supported providers include Ollama, Gemini, OpenAI, Claude/Anthropic, NVIDIA inference, and custom OpenAI-compatible endpoints. Provider settings include endpoint URL, API key, model, optional search model, and proxy.

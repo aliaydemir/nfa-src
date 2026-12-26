@@ -326,6 +326,58 @@ class FabricSummaryTests(unittest.TestCase):
         self.assertEqual([line.split(":")[0] for line in lines[:15]], names[:4:-1])
         self.assertEqual(lines[15], "(5 more messages of 5 devices are not shown)")
 
+    def test_warnings_are_shown_after_the_critical_and_error_lines(self):
+        counts = {"dev%02d" % index: {"critical": 0, "error": 0, "warning": 1} for index in range(6)}
+        counts["zulu"] = {"critical": 1, "error": 1, "warning": 7}
+        counts["solo"] = {"critical": 0, "error": 0, "warning": 3}
+        recent = {name: ["[WARNING] the clock was stepped"] for name in counts if name.startswith("dev")}
+        recent["zulu"] = ["[CRITICAL] zulu bond_fw01 link down", "[ERROR] zulu routine", "[WARNING] zulu fan is slow"]
+        recent["solo"] = ["[WARNING] solo disk is nearly full"]
+        self.assertEqual(self.samples(counts, recent), [
+            "zulu: [CRITICAL] zulu bond_fw01 link down",
+            "zulu: [ERROR] zulu routine",
+            "6 of 8 devices (dev00, dev01, dev02, dev03, dev04, dev05), e.g. dev00 "
+            "(1 of its newest lines): [WARNING] the clock was stepped",
+            "zulu: [WARNING] zulu fan is slow",
+            "solo: [WARNING] solo disk is nearly full",
+        ])
+
+    def test_warnings_never_take_the_place_of_an_error(self):
+        words = ("alder birch cedar elder hazel holly larch maple olive poplar rowan "
+                 "spruce willow aspen beech").split()
+        counts = {"dev%02d" % index: {"critical": 0, "error": 1, "warning": 0} for index in range(15)}
+        recent = {name: ["[ERROR] the %s unit failed" % words[index]] for index, name in enumerate(counts)}
+        for name in ("alpha", "bravo", "charlie", "delta"):
+            counts[name] = {"critical": 0, "error": 0, "warning": 90}
+            recent[name] = ["[WARNING] the clock was stepped"]
+        lines = self.samples(counts, recent)
+        self.assertEqual(len(lines), 16)
+        self.assertTrue(all("[ERROR]" in line for line in lines[:15]), lines)
+        self.assertEqual(lines[15], "(1 more messages of 4 devices are not shown)")
+
+    def fabric_check(self, **values):
+        self.write("summary/fabric-check-summary.json", dict({
+            "links_checked": 439, "mtu_mismatches": 0, "links_mtu_compared": 439,
+            "speed_mismatches": 0, "links_speed_compared": 439,
+            "fec_mismatches": 0, "links_fec_compared": 439,
+            "autoneg_mismatches": 0, "links_autoneg_compared": 439,
+            "config_mtu_mismatches": 0, "ports_config_compared": 834}, **values))
+        return next(line for line in self.summary().splitlines() if line.startswith("FABRIC CHECK:"))
+
+    def test_a_fabric_check_that_compared_nothing_is_not_reported_as_clean(self):
+        self.assertEqual(self.fabric_check(), "FABRIC CHECK: 439 links checked — no link mismatches")
+        self.assertEqual(
+            self.fabric_check(links_fec_compared=0, ports_config_compared=0),
+            "FABRIC CHECK: 439 links checked — no link mismatches; "
+            "not compared (no values to compare): FEC, config-vs-running MTU")
+        self.assertEqual(
+            self.fabric_check(mtu_mismatches=2, links_fec_compared=0),
+            "FABRIC CHECK: 439 links checked — mismatches: 2 MTU; "
+            "not compared (no values to compare): FEC")
+        # A summary of a version that did not count the comparisons.
+        self.assertEqual(self.fabric_check(ports_config_compared=None),
+                         "FABRIC CHECK: 439 links checked — no link mismatches")
+
     def test_entries_that_are_not_log_lines_are_passed_over(self):
         counts = {"alpha": {"critical": 0, "error": 1}, "zulu": "three"}
         recent = {"alpha": ["[ERROR] the unit failed", 7, None], "zulu": "not a list", "empty": []}

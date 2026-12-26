@@ -54,11 +54,11 @@
         var cell = row.cells[col];
         if (!cell) return '';
         // data-filter (optional) provides a human-readable funnel label for
-        // cells whose data-sort holds a machine key (epoch, severity rank).
-        var v = cell.dataset && cell.dataset.filter != null && cell.dataset.filter !== ''
-            ? cell.dataset.filter
-            : cell.dataset && cell.dataset.sort != null && cell.dataset.sort !== ''
-                ? cell.dataset.sort : cell.textContent;
+        // cells whose data-sort holds a machine key (severity rank, age). A
+        // time of a report (local-time.js) needs none: its text is the label.
+        var data = cell.dataset || {};
+        var time = data.sort && cell.querySelector('nfa-time');
+        var v = time ? time.textContent : data.filter || data.sort || cell.textContent;
         return v.replace(/\s+/g, ' ').trim();
     }
 

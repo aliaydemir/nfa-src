@@ -262,10 +262,6 @@ class PageExportAndEmptyStateTests(unittest.TestCase):
         source = (ROOT / "nfa/generate_hardware_html.py").read_text(encoding="utf-8")
         self.assertIn("Math.round(d.memory * 10) / 10", source)
 
-    def test_routes_event_filter_lists_times_not_epochs(self):
-        source = (ROOT / "nfa/process_routes_data.py").read_text(encoding="utf-8")
-        self.assertIn("<td data-sort='%d' data-filter='%s'>%s</td><td>%s</td>", source)
-
     def test_transceiver_empty_state_says_how_the_inventory_is_collected(self):
         page = (ROOT / "html/transceiver.html").read_text(encoding="utf-8")
         self.assertNotIn("will be available after the next monitor run", page)

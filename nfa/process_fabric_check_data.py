@@ -867,13 +867,14 @@ class FabricCheckAnalyzer:
                 "<td><span class='dim'>&mdash;</span></td>"
             finding_html.append(
                 "<tr data-devices='%s' data-check='%s' data-severity='%s'>"
-                "<td data-sort='%d'>%s</td><td>%s</td>"
+                "<td data-sort='%d' data-filter='%s'>%s</td><td>%s</td>"
                 "<td>%s</td><td class='mono'>%s</td>"
                 "<td class='mono'>%s</td>%s<td class='mono'>%s</td>"
                 "<td>%s</td></tr>" % (
                     html.escape(devices_attr, quote=True),
                     finding["check"], severity,
-                    0 if severity == "critical" else 1, badge, check_label,
+                    0 if severity == "critical" else 1, severity, badge,
+                    check_label,
                     html.escape(str(finding["device_a"])),
                     html.escape(str(finding["port_a"])),
                     html.escape(str(finding["value_a"])),
@@ -1251,9 +1252,9 @@ document.addEventListener('DOMContentLoaded', function(){
   }
 });
 </script>
-<script src="/css/local-time.js?v=20261226-1"></script>
+<script src="/css/local-time.js?v=20261226-2"></script>
 <script src="/p2p-alias.js"></script>
-<script src="/css/table-filter.js?v=20261218-tf-7"></script>
+<script src="/css/table-filter.js?v=20261226-tf-8"></script>
 <script src="/css/map-link.js?v=20261225-1"></script>
 <script src="/css/analysis-guard.js?v=20260731-analysis-3"></script>
 </body>

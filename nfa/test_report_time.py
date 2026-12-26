@@ -8,20 +8,24 @@ the next. A report now marks each of its times with the epoch, and
 /css/local-time.js writes it on the clock of the viewer (test_local_time.mjs).
 
 These tests let every report writer write its page from invented data. They
-fail if a page shows a time without the mark, or does not load the script.
+fail if a page shows a time without the mark, or does not load the script, or
+if the filter of a column lists something its cells do not show.
 """
 
 import contextlib
+import copy
 import html
 import io
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -49,6 +53,16 @@ del GeneratedReportTests
 MARK = re.compile(r'<nfa-time at="(\d+)"( short)?>([^<]*)</nfa-time>')
 WALL_CLOCK = re.compile(r"\d{4}-\d\d-\d\d[ T]\d\d:\d\d")
 NOW = 1_796_757_003
+# What table-filter.js puts into the list of a column for each of the cells.
+COLUMN_FILTER = r"""
+const fs = require('fs'), vm = require('vm');
+const source = fs.readFileSync('html/css/table-filter.js', 'utf8');
+const context = vm.createContext({});
+vm.runInContext(source.slice(source.indexOf('var NON_DATA_RE'), source.indexOf('var FUNNEL_SVG')), context);
+const listed = JSON.parse(fs.readFileSync(0, 'utf8')).map(({dataset, textContent, time}) => context.cellValue({cells: [{
+    dataset, textContent, querySelector: name => name === 'nfa-time' && time ? {textContent: time} : null}]}, 0));
+process.stdout.write(JSON.stringify(listed));
+"""
 
 
 @contextlib.contextmanager
@@ -113,6 +127,10 @@ def duplicate_page(tmp):
     record.update({"seq": 9, "flagged": True})
     record["authoritative_hosts"].add("leaf-a")
     analyzer.ip_dups[("100015", "192.0.2.9")] = record
+    analyzer.log_events[("100015", "192.0.2.9")] = {
+        "count": 1, "latest": analyzer.analysis_now - timedelta(minutes=5), "macs": set(), "vteps": set()}
+    analyzer.mac_dups[("100015", "02:00:00:00:00:01")] = analyzer._blank_mac("15", "100015", "02:00:00:00:00:01")
+    analyzer.apipa["leaf-a"] = {"total": 1, "per_vlan": {"15": 1}}
     analyzer._finalize()
     target = os.path.join(tmp, "duplicate-analysis.html")
     analyzer.export_html(target)
@@ -158,7 +176,8 @@ def pfc_page(_tmp):
     counters = dict.fromkeys(("ecn_marked_frames", "tx_frames", "tx_uc_buffer_discards",
                               "rx_pause_frames", "tx_pause_frames"), 0)
     record = process_pfc_ecn_data.build_port_record(
-        "leaf-a", "swp1", dict(counters, tx_frames=1000), {"timestamp": NOW - 600, "counters": counters}, NOW)
+        "leaf-a", "swp1", dict(counters, tx_frames=3000, ecn_marked_frames=1),
+        {"timestamp": NOW - 600, "counters": counters}, NOW)
     return process_pfc_ecn_data.render_report([record], expected_hosts=1, current_hosts=1)
 
 
@@ -175,7 +194,10 @@ def drift_page(tmp):
 def fabric_page(tmp):
     # Old enough for the banner that names the time of the wiring data.
     tests = page_fixture.FabricCheckAnalyzerTests
-    tests()._run(tmp, tests.SIDECAR, config_lines="nv set interface swp49-50 link mtu 9000\n",
+    sidecar = copy.deepcopy(tests.SIDECAR)
+    sidecar["ports"]["Leaf1"]["swp49"]["autoneg"] = "on"
+    sidecar["ports"]["Spine1"]["swp1"]["autoneg"] = "off"
+    tests()._run(tmp, sidecar, config_lines="nv set interface swp49-50 link mtu 9000\n",
                  sidecar_age=3 * 3600 + 5)
     return (Path(tmp) / "monitor-results" / "fabric-check-analysis.html").read_text(encoding="utf-8")
 
@@ -283,10 +305,37 @@ class ReportTests(unittest.TestCase):
         self.assertIn('was collected at <b><nfa-time at="', self.pages["process_fabric_check_data"])
         self.assertEqual(cells("process_routes_data", r'last scan <nfa-time at="(\d+)">'), [str(NOW)])
 
-    def test_the_filter_of_a_time_column_lists_the_text_of_the_cell(self):
-        # local-time.js changes both together, which takes the same text in both.
-        cells = re.findall(r"data-filter='([^']*)'><nfa-time at=\"\d+\">([^<]*)<", self.pages["process_routes_data"])
-        self.assertEqual(cells, [("2026-12-08 14:10:03",) * 2])
+    @unittest.skipUnless(shutil.which("node"), "node is needed for the column filter")
+    def test_a_column_filter_lists_what_the_cells_show(self):
+        # A cell can sort by a key nobody sees: an epoch, a rank, an age.
+        names, cells = [], []
+        for name, page in self.pages.items():
+            for attributes, content in re.findall(r"(?s)<td([^>]* data-sort=[^>]*)>(.*?)</td>", page):
+                mark = MARK.search(content)
+                names.append(name)
+                cells.append({
+                    "dataset": {key: html.unescape(value) for key, _quote, value in
+                                re.findall(r" data-(sort|filter)=(['\"])(.*?)\2", attributes)},
+                    "textContent": html.unescape(re.sub(r"<[^>]*>", "", content)), "time": mark and mark.group(3)})
+        result = subprocess.run(["node", "-e", COLUMN_FILTER], cwd=SCRIPT_DIR.parent, input=json.dumps(cells),
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        words = {}
+        for name, cell, listed in zip(names, cells, json.loads(result.stdout)):
+            shown_text = cell["textContent"].strip()
+            with self.subTest(report=name, cell=shown_text, listed=listed):
+                # A count that is not known sorts, and is listed, as a zero.
+                self.assertTrue(listed in shown_text.replace(",", "") or (listed == "0" and shown_text in ("—", "N/A")))
+            if re.search(r"[^\d.-]", listed):
+                words.setdefault(name, set()).add("a time" if re.search(r"\d\d:\d\d:\d\d$", listed) else listed)
+        self.assertEqual(words, {
+            "ber_analyzer": {"a time", "N/A"},
+            "duplicate_analyzer": {"CRITICAL", "WARNING", "HEALTHY", "5m ago"},
+            "process_config_drift_data": {"a time", "N/A", "never"},
+            "process_fabric_check_data": {"critical", "warning"},
+            "process_pfc_ecn_data": {"a time", "leaf-a", "swp1", "ECN marking", "0.0333%", "—"},
+            "process_routes_data": {"a time", "N/A"},
+        })
 
     def test_the_bgp_details_carry_epochs_for_the_panel(self):
         page = self.pages["bgp_analyzer"]

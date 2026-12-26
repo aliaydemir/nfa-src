@@ -507,12 +507,9 @@ class ConfigDriftAnalyzer:
                 "<span class='badge badge-green'>current</span>"
                 if row["status"] == "current" else
                 "<span class='badge badge-orange'>missing</span>")
-            changed = row["last_changed_at"]
             device_html.append(
                 "<tr data-devices='%s' data-status='%s'>"
-                "<td>%s</td><td>%s</td>"
-                "<td data-sort='%d'>%s</td><td data-sort='%d'>%s</td>"
-                "<td data-sort='%d'>%s</td>"
+                "<td>%s</td><td>%s</td><td data-sort='%d'>%s</td>%s%s"
                 "<td data-sort='%d'>%d</td><td data-sort='%d'>%d</td></tr>" % (
                     html.escape(row["host"].lower(), quote=True),
                     row["status"],
@@ -520,12 +517,8 @@ class ConfigDriftAnalyzer:
                     int(row["lines"] or 0),
                     "{:,}".format(int(row["lines"] or 0)) if row["lines"]
                     else "<span class='dim'>N/A</span>",
-                    int(row["collected_at"] or 0),
-                    local_time(row["collected_at"])
-                    if row["collected_at"] else "<span class='dim'>N/A</span>",
-                    int(changed or 0),
-                    local_time(changed)
-                    if changed else "<span class='dim'>never</span>",
+                    _time_cell(row["collected_at"], "N/A"),
+                    _time_cell(row["last_changed_at"], "never"),
                     row["changes_7d"], row["changes_7d"],
                     row["changes_30d"], row["changes_30d"],
                 ))
@@ -570,6 +563,14 @@ class ConfigDriftAnalyzer:
             "config-drift", self.export_rows(), summary_counts, status,
             generated_at=generated_at,
         )
+
+
+def _time_cell(timestamp, missing):
+    """A cell that sorts by the epoch; ``missing`` stands for no time."""
+    if timestamp:
+        return "<td data-sort='%d'>%s</td>" % (timestamp, local_time(timestamp))
+    return "<td data-sort='0' data-filter='%s'><span class='dim'>%s</span></td>" % (
+        missing, missing)
 
 
 def _iso(timestamp):
@@ -872,9 +873,9 @@ document.addEventListener('DOMContentLoaded', function(){
   }
 });
 </script>
-<script src="/css/local-time.js?v=20261226-1"></script>
+<script src="/css/local-time.js?v=20261226-2"></script>
 <script src="/p2p-alias.js"></script>
-<script src="/css/table-filter.js?v=20261218-tf-7"></script>
+<script src="/css/table-filter.js?v=20261226-tf-8"></script>
 <script src="/css/map-link.js?v=20261225-1"></script>
 <script src="/css/analysis-guard.js?v=20260731-analysis-3"></script>
 </body>

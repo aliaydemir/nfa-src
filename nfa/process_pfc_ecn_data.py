@@ -1219,6 +1219,7 @@ def render_report(
             loss_display = f"≥{loss_sort:,}"
         ecn_delta_display = _fmt_delta(deltas.get("ecn_marked_frames"))
         ecn_rate_display = _fmt_rate(rates.get("ecn_marked_frames"))
+        ecn_share_display = _fmt_percent(row.get("ecn_share_percent"))
         rx_delta_display = _fmt_delta(deltas.get("rx_pause_frames"))
         rx_rate_display = _fmt_rate(rates.get("rx_pause_frames"))
         tx_delta_display = _fmt_delta(deltas.get("tx_pause_frames"))
@@ -1245,7 +1246,7 @@ def render_report(
 <td data-sort="{html.escape(status_label, quote=True)}"><span class="badge {status_class}">{html.escape(status_label)}</span></td>
 <td data-sort="{sort(counters.get('ecn_marked_frames'))}">{_fmt_total(counters.get('ecn_marked_frames'))}</td>
 <td data-sort="{sort(deltas.get('ecn_marked_frames'))}" data-csv-value="{ecn_delta_display} / {ecn_rate_display}">{ecn_delta_display}<small>{ecn_rate_display}</small></td>
-<td data-sort="{sort(row.get('ecn_share_percent'))}">{_fmt_percent(row.get('ecn_share_percent'))}</td>
+<td data-sort="{sort(row.get('ecn_share_percent'))}" data-filter="{ecn_share_display}">{ecn_share_display}</td>
 <td data-sort="{sort(counters.get('rx_pause_frames'))}">{_fmt_total(counters.get('rx_pause_frames'))}</td>
 <td data-sort="{sort(deltas.get('rx_pause_frames'))}" data-csv-value="{rx_delta_display} / {rx_rate_display}">{rx_delta_display}<small>{rx_rate_display}</small></td>
 <td data-sort="{sort(counters.get('tx_pause_frames'))}">{_fmt_total(counters.get('tx_pause_frames'))}</td>
@@ -1968,9 +1969,9 @@ async function runAnalysis() {{
   }}
 }}
 </script>
-<script src="/css/local-time.js?v=20261226-1"></script>
+<script src="/css/local-time.js?v=20261226-2"></script>
 <script src="/p2p-alias.js"></script>
-<script src="/css/table-filter.js?v=20261218-tf-7"></script>
+<script src="/css/table-filter.js?v=20261226-tf-8"></script>
 <script src="/css/map-link.js?v=20261225-1"></script>
 <script src="/css/row-window.js?v=20261205-rw-1"></script>
 <script src="/css/analysis-guard.js?v=20260731-analysis-3"></script>

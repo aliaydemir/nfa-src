@@ -24,7 +24,8 @@ function harness(cells) {
             ...(cell.value === undefined ? {} : {filter:cell.value}),
             ...(cell.sort === undefined ? {} : {sort:cell.sort}),
             ...(cell.label === undefined ? {} : {filterLabel:cell.label})
-        }}], parentElement:tbody, className:'', classList:classes()
+        }, querySelector:selector => selector === 'nfa-time' && cell.time ? { textContent:cell.time } : null
+        }], parentElement:tbody, className:'', classList:classes()
     }));
     tbody.rows = rows;
     const table = { id:'test-table', dataset:{}, tBodies:[tbody] };
@@ -69,6 +70,20 @@ test('legacy tables retain raw labels, natural ordering, blanks, and select-all 
     assert.deepEqual(h.hidden(), [true,true,true,true,true]);
     popup.querySelector('.tf-select-all').dispatch('click');
     assert.deepEqual(h.hidden(), [false,false,false,false,false]);
+});
+
+test('a time is listed as its cell shows it, not as the number it sorts by', () => {
+    // One row has the label of the server beside it, as reports once wrote it.
+    const h = harness([
+        {sort:'1796757601.2',time:'22:20:01',text:'22:20:01 / 9m 58s'},
+        {sort:'1796757003.4',time:'22:10:03',text:'22:10:03 / 5m 0s'},
+        {sort:'1796757003.9',time:'22:10:03',text:'22:10:03 / 9m 59s',value:'19:10:03'},
+        {sort:'0',value:'never',text:'never'}
+    ]);
+    const list = h.open().querySelector('.tf-list');
+    assert.deepEqual(list.boxes.map(box => box.value), ['22:10:03', '22:20:01', 'never']);
+    list.boxes[0].checked = false; list.dispatch('change');
+    assert.deepEqual(h.hidden(), [false,true,true,false]);
 });
 
 test('alias labels sort and search visibly while checkbox values retain canonical identities', () => {

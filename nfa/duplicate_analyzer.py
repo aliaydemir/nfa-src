@@ -2244,12 +2244,13 @@ class DuplicateAnalyzer:
         return "%dd ago" % (s // 86400)
 
     @staticmethod
-    def _sev_badge(sev):
+    def _sev_cell(sev, rank):
         # Internal severity keeps "OK"; the badge renders the unified HEALTHY
         # label so the vocabulary matches the other analysis pages.
         cls = {"CRITICAL": "badge-red", "WARNING": "badge-orange", "OK": "badge-green"}.get(sev, "badge-gray")
         label = "HEALTHY" if sev == "OK" else sev
-        return '<span class="badge %s">%s</span>' % (cls, label)
+        return '<td data-sort="%d" data-filter="%s"><span class="badge %s">%s</span></td>' % (
+            rank, label, cls, label)
 
     @staticmethod
     def _seq_cell(seq, delta, active=True):
@@ -2538,18 +2539,18 @@ class DuplicateAnalyzer:
                 "note": _export_note(note),
             })
             ip_html.append(
-                "<tr data-sev='%d' data-kind='%s' data-mac-count='%d' data-devices='%s' data-vlan='%s'%s><td data-sort='%d'>%s</td><td>%s</td><td class='mono'>%s</td><td class='mono'>%s</td>"
+                "<tr data-sev='%d' data-kind='%s' data-mac-count='%d' data-devices='%s' data-vlan='%s'%s>%s<td>%s</td><td class='mono'>%s</td><td class='mono'>%s</td>"
                 "<td class='mono' data-sort='%d'>%d</td>"
-                "<td class='mono'>%s</td><td class='mono'>%s</td><td class='mono' data-sort='%d'>%s</td><td data-sort='%d'>%s</td><td data-sort='%d'>%s</td><td>%s</td></tr>" % (
+                "<td class='mono'>%s</td><td class='mono'>%s</td><td class='mono' data-sort='%d'>%s</td><td data-sort='%d' data-filter='%s'>%s</td><td data-sort='%d'>%s</td><td>%s</td></tr>" % (
                     sev_rank.get(r["severity"], 3), kind, mac_count,
                     html.escape(" ".join(sorted(devs))), html.escape(r["vlan"]), rowcls,
-                    sev_rank.get(r["severity"], 3), self._sev_badge(r["severity"]), vlanvni,
+                    self._sev_cell(r["severity"], sev_rank.get(r["severity"], 3)), vlanvni,
                     html.escape(r["ip"]), macs,
                     mac_count, mac_count,
                     owner, vteps,
                     r["seq"] or 0, self._seq_cell(r["seq"], r["delta"]),
                     int(r["recency"]) if r["recency"] is not None else 2**31,
-                    self._ago(r["recency"]),
+                    self._ago(r["recency"]), self._ago(r["recency"]),
                     r["events"] or 0, r["events"] or "&mdash;", note))
         if not ip_html:
             ip_html.append(_empty_row(11, "No duplicate IPs detected"))
@@ -2661,12 +2662,12 @@ class DuplicateAnalyzer:
                 "note": export_note or None,
             })
             mac_html.append(
-                "<tr data-sev='%d' data-kind='%s' data-mobility-active='%s' data-devices='%s' data-vlan='%s'%s><td data-sort='%d'>%s</td><td>%s</td><td class='mono'>%s</td><td class='mono'>%s</td>"
+                "<tr data-sev='%d' data-kind='%s' data-mobility-active='%s' data-devices='%s' data-vlan='%s'%s>%s<td>%s</td><td class='mono'>%s</td><td class='mono'>%s</td>"
                 "<td class='mono'>%s</td><td class='mono' data-sort='%d'>%s</td><td>%s</td></tr>" % (
                     sev_rank.get(r["severity"], 3), kind,
                     str(bool(r.get("sequence_active"))).lower(),
                     html.escape(" ".join(sorted(devs))), html.escape(r["vlan"]), rowcls,
-                    sev_rank.get(r["severity"], 3), self._sev_badge(r["severity"]), vlanvni,
+                    self._sev_cell(r["severity"], sev_rank.get(r["severity"], 3)), vlanvni,
                     html.escape(r["mac"]), local, vteps,
                     r["seq"] or 0, self._seq_cell(r["seq"], r.get("delta"), r.get("sequence_active", False)), note_html))
         if not mac_html:
@@ -2691,8 +2692,8 @@ class DuplicateAnalyzer:
                 "hosts": canonical(host),
                 "count": cnt,
             })
-            apipa_html.append("<tr data-devices='%s' data-vlan='%s'><td data-sort='%d'>%s</td><td class='mono'>%s</td><td>vlan %s</td><td class='mono'>%d</td></tr>" % (
-                html.escape(host), html.escape(vlan), rank, self._sev_badge(sev), html.escape(host), html.escape(vlan), cnt))
+            apipa_html.append("<tr data-devices='%s' data-vlan='%s'>%s<td class='mono'>%s</td><td>vlan %s</td><td class='mono'>%d</td></tr>" % (
+                html.escape(host), html.escape(vlan), self._sev_cell(sev, rank), html.escape(host), html.escape(vlan), cnt))
         if not apipa_html:
             apipa_html.append(_empty_row(4, "No APIPA (169.254/16) addresses"))
 
@@ -3396,9 +3397,9 @@ document.addEventListener('DOMContentLoaded', function(){
   }
 });
 </script>
-<script src="/css/local-time.js?v=20261226-1"></script>
+<script src="/css/local-time.js?v=20261226-2"></script>
 <script src="/p2p-alias.js"></script>
-<script src="/css/table-filter.js?v=20261218-tf-7"></script>
+<script src="/css/table-filter.js?v=20261226-tf-8"></script>
 <script src="/css/map-link.js?v=20261225-1"></script>
 <script src="/css/analysis-guard.js?v=20260731-analysis-3"></script>
 </body>

@@ -680,7 +680,7 @@ class RoutesAnalyzer:
                 badge = "<span class='badge badge-orange'>%s</span>" % \
                     html.escape(row["status"])
             if row["delta"] is None:
-                delta_cell = "<td data-sort='0'><span class='dim'>N/A</span></td>"
+                delta_cell = "<td data-sort='0' data-filter='N/A'><span class='dim'>N/A</span></td>"
             else:
                 delta = int(row["delta"])
                 cls = "delta-up" if delta < 0 else "delta-muted"
@@ -734,16 +734,12 @@ class RoutesAnalyzer:
                 label = "BGP routes lost (%s → 0)" % event["prev_bgp"]
             event_html.append(
                 "<tr data-devices='%s'>"
-                # data-filter: the column funnel lists the time, not the
-                # epoch the column sorts by. local-time.js keeps it the same
-                # as the text of the cell.
-                "<td data-sort='%d' data-filter='%s'>%s</td><td>%s</td>"
+                "<td data-sort='%d'>%s</td><td>%s</td>"
                 "<td class='mono'>%s</td><td>%s</td>"
                 "<td data-sort='%d'>%s</td><td data-sort='%d'>%s</td></tr>" % (
                     html.escape(str(event.get("host") or "").lower(),
                                 quote=True),
                     int(event.get("ts") or 0),
-                    html.escape(_iso(event.get("ts")), quote=True),
                     local_time(int(event["ts"])) if event.get("ts") else "",
                     html.escape(str(event.get("host") or "")),
                     html.escape(str(event.get("vrf") or "")),
@@ -1295,9 +1291,9 @@ document.addEventListener('DOMContentLoaded', function(){
   }
 });
 </script>
-<script src="/css/local-time.js?v=20261226-1"></script>
+<script src="/css/local-time.js?v=20261226-2"></script>
 <script src="/p2p-alias.js"></script>
-<script src="/css/table-filter.js?v=20261218-tf-7"></script>
+<script src="/css/table-filter.js?v=20261226-tf-8"></script>
 <script src="/css/map-link.js?v=20261225-1"></script>
 <script src="/css/analysis-guard.js?v=20260731-analysis-3"></script>
 </body>

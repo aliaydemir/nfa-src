@@ -36,9 +36,6 @@
             // Without a text yet the parser is still at the start of the
             // element: what it adds next would end up behind the local time.
             if (!server || !local || server === local) return;
-            // The column filter lists the data-filter of a cell, not its text.
-            var cell = this.parentElement;
-            if (cell && cell.dataset.filter === server) cell.dataset.filter = local;
             this.textContent = local;
         }
     });

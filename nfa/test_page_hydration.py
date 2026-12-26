@@ -102,7 +102,7 @@ class TableFilterFastPathTests(unittest.TestCase):
                 continue
             text = path.read_text(encoding="utf-8", errors="replace")
             if "table-filter.js?v=" in text and \
-                    "table-filter.js?v=20261218-tf-7" not in text:
+                    "table-filter.js?v=20261226-tf-8" not in text:
                 stale.append(path.name)
         self.assertEqual(stale, [],
                          "stale table-filter.js cache version references")

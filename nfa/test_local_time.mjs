@@ -19,10 +19,9 @@ const AT = Date.UTC(2026, 11, 8, 19, 10, 3) / 1000;
 function page() {
     const types = new Map();
     class HTMLElement {
-        constructor(text, attributes, cell) {
+        constructor(text, attributes) {
             this.text = text;
             this.attributes = attributes;
-            this.parentElement = cell || null;
             this.writes = 0;
         }
         get textContent() { return this.text; }
@@ -39,8 +38,8 @@ function page() {
     load();
     return {
         load,
-        put(text, attributes, cell) {
-            const element = new (types.get('nfa-time'))(text, attributes, cell);
+        put(text, attributes) {
+            const element = new (types.get('nfa-time'))(text, attributes);
             element.connectedCallback();
             return element;
         },
@@ -72,14 +71,6 @@ test('a row that is sorted or filtered is written once', () => {
     assert.deepEqual([time.textContent, time.writes], ['2026-12-08 22:10:03', 1]);
     // A viewer on the clock of the server: no write at all.
     assert.equal(put('2026-12-08 22:10:03', { at: String(AT) }).writes, 0);
-});
-
-test('the filter of the column lists what the cell shows', () => {
-    const { put } = page();
-    const cells = ['2026-12-08 19:10:03', 'another value'].map(filter => ({ dataset: { filter, sort: String(AT) } }));
-    for (const cell of [...cells, { dataset: {} }]) put('2026-12-08 19:10:03', { at: String(AT) }, cell);
-    assert.deepEqual(cells.map(cell => cell.dataset), [
-        { filter: '2026-12-08 22:10:03', sort: String(AT) }, { filter: 'another value', sort: String(AT) }]);
 });
 
 test('loading the script again, or in a browser without custom elements, does no harm', () => {

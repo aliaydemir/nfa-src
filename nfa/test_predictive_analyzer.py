@@ -353,7 +353,7 @@ class PredictiveAnalyzerTests(unittest.TestCase):
         # clickable summary cards, dark autofill override, lifecycle-scope wiring.
         for token in (
             "/css/table-filter.css?v=20260716-tf-3",
-            "/css/table-filter.js?v=20261218-tf-7",
+            "/css/table-filter.js?v=20261226-tf-8",
             "input:-webkit-autofill",
             'id="predictive-table"',
             'class="sortable',

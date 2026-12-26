@@ -21,6 +21,7 @@ import analysis_events
 import analysis_sidecar
 import export_artifacts
 import bgp_thresholds
+from report_time import local_time
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Dict, List, Any, Optional, NamedTuple
@@ -2701,7 +2702,7 @@ class BGPAnalyzer:
     <div class="page-header">
         <div>
             <div class="page-title">BGP Neighbor Analysis</div>
-            <div class="last-updated">Last Updated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}</div>
+            <div class="last-updated">Last Updated: {local_time(time.time())}</div>
         </div>
         <div class="action-buttons">
             <div class="device-search-container">
@@ -3104,15 +3105,12 @@ class BGPAnalyzer:
                 )
             else:
                 timers_cell = running_timers
-            last_reset_display = "—"
-            if neighbor.last_reset:
-                last_reset_display = str(neighbor.last_reset)
+
+            def epoch(value):
                 try:
-                    last_reset_display += " — " + datetime.fromtimestamp(
-                        float(neighbor.last_reset_at)
-                    ).strftime("%Y-%m-%d %H:%M:%S")
-                except (TypeError, ValueError, OSError, OverflowError):
-                    pass
+                    return int(float(value))
+                except (TypeError, ValueError, OverflowError):
+                    return None
 
             down_since_display = "—"
             if neighbor.down_since:
@@ -3136,6 +3134,8 @@ class BGPAnalyzer:
                 "table_version": neighbor.table_version,
                 "uptime": neighbor.uptime,
                 "down_since": down_since_display,
+                # The panel shows the two times on the clock of the viewer.
+                "down_since_at": epoch(neighbor.down_since),
                 "interface": peer_interface or "N/A",
                 "prefixes_received": neighbor.prefixes_received,
                 "prefixes_sent": neighbor.prefixes_sent,
@@ -3152,7 +3152,8 @@ class BGPAnalyzer:
                 "timers": running_timers,
                 "timers_configured": configured_timers,
                 "timers_pending": bool(neighbor.timers_pending and running_timers),
-                "last_reset": last_reset_display,
+                "last_reset": neighbor.last_reset or None,
+                "last_reset_at": epoch(neighbor.last_reset_at),
                 "bfd": neighbor.bfd,
             }
 
@@ -3257,6 +3258,11 @@ class BGPAnalyzer:
                 rendered + '</span></div>';
         }
 
+        // As local-time.js writes the times of the page itself.
+        function bgpTime(epoch) {
+            return new Date(epoch * 1000).toLocaleString('sv-SE');
+        }
+
         function buildBgpDetailPanel(d) {
             return '<div class="detail-panel">' +
                 '<div class="detail-title">' + escBgp(d.device) + ' &#8596; ' +
@@ -3272,7 +3278,7 @@ class BGPAnalyzer:
                 kvRow('Version', d.version) +
                 kvRow('Table Version', d.table_version) +
                 kvRow('Uptime', d.uptime) +
-                kvRow('Down Since', d.down_since) +
+                kvRow('Down Since', d.down_since_at ? bgpTime(d.down_since_at) : d.down_since) +
                 kvRow('Prefixes RX / TX', d.prefixes_received + ' / ' + d.prefixes_sent) +
                 kvRow('Messages RX / TX', d.messages_received + ' / ' + d.messages_sent) +
                 kvRow('Queue In / Out', d.in_queue + ' / ' + d.out_queue) +
@@ -3280,7 +3286,8 @@ class BGPAnalyzer:
                 kvRow('Keepalive / Hold (s)', d.timers == null ? 'n/a' : d.timers +
                     (d.timers_pending ? ' — older than the configuration, applies after a session reset' : '')) +
                 kvRow('Configured Keepalive / Hold (s)', d.timers_configured == null ? 'n/a' : d.timers_configured) +
-                kvRow('Last Reset', d.last_reset == null ? '—' : d.last_reset) +
+                kvRow('Last Reset', d.last_reset == null ? '—' : d.last_reset +
+                    (d.last_reset_at ? ' — ' + bgpTime(d.last_reset_at) : '')) +
                 kvRow('BFD', d.bfd == null ? 'n/a' : (d.bfd ? 'on' : 'off')) +
                 kvRow('Messages RX (msgs/min, keepalives included)', d.msg_rate_per_min == null ? 'n/a' : d.msg_rate_per_min) +
                 kvRow('Description', d.description) +
@@ -4155,6 +4162,7 @@ class BGPAnalyzer:
             buildThresholdModal();
         })();
     </script>
+    <script src="/css/local-time.js?v=20261226-1"></script>
     <script src="/p2p-alias.js"></script>
     <script src="/css/table-filter.js?v=20261218-tf-7"></script>
     <script src="/css/map-link.js?v=20261225-1"></script>
@@ -4255,7 +4263,8 @@ class BGPAnalyzer:
             {key: value for key, value in row.items()
              if key not in ("flaps_24h", "msg_rate_per_min", "timers",
                             "timers_configured", "timers_pending",
-                            "last_reset", "bfd")}
+                            "down_since_at", "last_reset", "last_reset_at",
+                            "bfd")}
             for row in row_details.values()
         ]
         export_artifacts.write_export(

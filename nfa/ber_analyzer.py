@@ -18,8 +18,8 @@ import html
 
 import analysis_sidecar
 from analysis_state import read_input
+from report_time import local_time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
 from typing import Dict, List, Any, Optional
 from enum import Enum
 
@@ -1992,7 +1992,7 @@ class BERAnalyzer:
     <div class="page-header">
         <div>
             <div class="page-title">Link Error / BER Analysis</div>
-            <div class="last-updated">Last Updated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}</div>
+            <div class="last-updated">Last Updated: {local_time(time.time())}</div>
         </div>
         <div class="action-buttons">
             <div class="device-search-container">
@@ -2287,7 +2287,7 @@ class BERAnalyzer:
             else:
                 sym_display = "N/A"
 
-            timestamp = datetime.fromtimestamp(port_info['timestamp']).strftime('%H:%M:%S')
+            timestamp = local_time(port_info['timestamp'], short=True)
             sample_window = self._format_duration(
                 port_info.get('sample_duration_seconds', 0)
             )
@@ -3313,6 +3313,7 @@ class BERAnalyzer:
             buildThresholdModal();
         })();
     </script>
+    <script src="/css/local-time.js?v=20261226-1"></script>
     <script src="/p2p-alias.js"></script>
     <script src="/css/table-filter.js?v=20261218-tf-7"></script>
     <script src="/css/map-link.js?v=20261225-1"></script>

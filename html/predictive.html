@@ -868,7 +868,10 @@
                     document.getElementById('kpi-devices').textContent = String(c.affected_devices || 0);
                     document.getElementById('kpi-scored').textContent = String(c.total_scored || 0);
 
-                    metaEl.textContent = 'Last Updated: ' + (data.generated_at || '--') + ' (' + (data.elapsed_ms || 0) + ' ms)';
+                    var generated = Date.parse(data.generated_at);
+                    metaEl.textContent = 'Last Updated: ' +
+                        (isNaN(generated) ? '--' : new Date(generated).toLocaleString('sv-SE')) +
+                        ' (' + (data.elapsed_ms || 0) + ' ms)';
                     if (data.truncated) metaEl.textContent += ' · Partial results. Showing only the first ' +
                         data.rows.length + ' detail rows across all switches. Some devices may have no visible rows.';
                     var modelLabel = 'Model: ' + (data.model_mode || '--') + ' v' + (data.model_version || '--');

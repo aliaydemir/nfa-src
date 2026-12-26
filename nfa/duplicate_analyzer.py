@@ -50,6 +50,7 @@ from datetime import datetime, timezone
 import export_artifacts
 from analysis_state import read_input
 from lldp_report import matches_lldp_scan
+from report_time import local_time
 
 try:
     from device_names import canonical
@@ -2328,7 +2329,6 @@ class DuplicateAnalyzer:
 
     def export_html(self, output_file):
         s = self.summary()
-        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         sev_rank = {"CRITICAL": 0, "WARNING": 1, "OK": 2}
         all_devices = set()
         # Public machine export rows, built from the same record objects the
@@ -2859,7 +2859,7 @@ class DuplicateAnalyzer:
         html_doc = html_doc.replace("__MACHINE_SUMMARY__", machine_summary)
         html_doc = html_doc.replace("__COVERAGE_BANNER__", coverage_banner)
         html_doc = html_doc.replace("__IP_HEADLINE__", ip_headline)
-        html_doc = html_doc.replace("__NOW__", html.escape(now))
+        html_doc = html_doc.replace("__NOW__", local_time(time.time()))
         html_doc = html_doc.replace("__AGED_BTN__", aged_btn)
         html_doc = html_doc.replace("__STALE_COUNT__", str(stale_count))
         html_doc = html_doc.replace("__EXPECTED_COUNT__", str(expected_count))
@@ -3396,6 +3396,7 @@ document.addEventListener('DOMContentLoaded', function(){
   }
 });
 </script>
+<script src="/css/local-time.js?v=20261226-1"></script>
 <script src="/p2p-alias.js"></script>
 <script src="/css/table-filter.js?v=20261218-tf-7"></script>
 <script src="/css/map-link.js?v=20261225-1"></script>

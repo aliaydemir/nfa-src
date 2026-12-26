@@ -803,9 +803,10 @@ class FabricCheckAnalyzerTests(unittest.TestCase):
                       config_lines="nv set interface swp49-50 link mtu 9000\n")
             page = (Path(tmp) / "monitor-results" /
                     "fabric-check-analysis.html").read_text()
-            self.assertIn("wiring data: 2026-07-31 09:12:33", page)
-            self.assertIn("configs: %s" % time.strftime(
-                "%Y-%m-%d %H:%M:%S", time.localtime(self.NOW - 7200)), page)
+            created = time.mktime((2026, 7, 31, 9, 12, 33, 0, 0, -1))
+            self.assertIn('wiring data: <nfa-time at="%d">2026-07-31 09:12:33</nfa-time>' % created, page)
+            self.assertIn('configs: <nfa-time at="%d">%s</nfa-time>' % (self.NOW - 7200, time.strftime(
+                "%Y-%m-%d %H:%M:%S", time.localtime(self.NOW - 7200))), page)
             self.assertNotIn("has not published since", page)
 
     def test_old_wiring_data_is_not_presented_as_current(self):

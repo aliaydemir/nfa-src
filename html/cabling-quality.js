@@ -8,8 +8,9 @@
 })(typeof self !== 'undefined' ? self : this, function () {
     'use strict';
 
-    const utc = new Intl.DateTimeFormat('en-GB', {
-        day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'UTC'
+    // On the clock of the viewer, like the time of the LLDP report above it.
+    const clock = new Intl.DateTimeFormat('en-GB', {
+        day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
     });
     function portKey(device, port) {
         if (typeof device !== 'string' || typeof port !== 'string') return null;
@@ -47,7 +48,7 @@
                                          : 'BER coverage is partial';
         return {
             rows, partial, note: partial ? caveat : '',
-            time: label + ' ' + utc.format(doc.generated_at * 1000)
+            time: label + ' ' + clock.format(doc.generated_at * 1000)
         };
     }
 
@@ -95,7 +96,7 @@
         const stamps = [b.time, f.time].filter(Boolean);
         return {
             note: [b.note, f.note].filter(Boolean).join(' · '),
-            time: stamps.length ? stamps.join(' · ') + ' UTC' : '',
+            time: stamps.join(' · '),
             lookup(device, port) {
                 const key = portKey(device, port);
                 const br = b.rows.get(key), fr = f.rows.get(key);

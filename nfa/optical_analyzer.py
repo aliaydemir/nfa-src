@@ -19,8 +19,8 @@ import tempfile
 
 import analysis_sidecar
 from analysis_state import read_input
+from report_time import local_time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
 from typing import Dict, List, Any, Optional
 from enum import Enum
 
@@ -3137,12 +3137,7 @@ class OpticalAnalyzer:
             for stats in self.current_optical_stats.values()
             if isinstance(stats.get('last_updated'), (int, float))
         ]
-        if sample_times:
-            last_updated_text = datetime.fromtimestamp(
-                max(sample_times)
-            ).strftime('%Y-%m-%d %H:%M:%S')
-        else:
-            last_updated_text = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        last_updated_text = local_time(max(sample_times) if sample_times else time.time())
 
         expected_hosts = getattr(self, 'coverage_expected_hosts', None)
         collected_hosts = getattr(self, 'coverage_collected_hosts', None)
@@ -4485,6 +4480,7 @@ class OpticalAnalyzer:
             buildThresholdModal();
         })();
     </script>
+    <script src="/css/local-time.js?v=20261226-1"></script>
     <script src="/p2p-alias.js"></script>
     <script src="/css/table-filter.js?v=20261218-tf-7"></script>
     <script src="/css/map-link.js?v=20261225-1"></script>

@@ -514,7 +514,10 @@ def _row_html(index: int, row: Mapping[str, Any]) -> str:
 
 
 def render_view(rows: Sequence[Mapping[str, Any]], *, updated: str, coverage_message: str = "") -> str:
-    """The MLAG view of the EVPN-MH report: markup and the script that drives it."""
+    """The MLAG view of the EVPN-MH report: markup and the script that drives it.
+
+    ``updated`` is HTML: the time of the report as report_time.py writes it.
+    """
     counts = summary_counts(rows)
     body = "\n".join(_row_html(index, row) for index, row in enumerate(rows))
     if not body:
@@ -523,7 +526,7 @@ def render_view(rows: Sequence[Mapping[str, Any]], *, updated: str, coverage_mes
     details = json.dumps(list(rows), separators=(",", ":"), ensure_ascii=True).replace("</", "<\\/")
     return f"""
 <div class="page-header">
-  <div><div class="page-title">MLAG Analysis</div><div class="last-updated">Last Updated: {_h(updated)}</div></div>
+  <div><div class="page-title">MLAG Analysis</div><div class="last-updated">Last Updated: {updated}</div></div>
   <div class="action-buttons">
     <button class="btn btn-secondary" onclick="openMlagRules()">⚙ Thresholds</button>
     <button id="mlag-run-analysis" class="btn btn-secondary" onclick="runAnalysis(this)">↻ Run Analysis</button>

@@ -252,10 +252,12 @@
         function displayLLDPResults(results) {
             const element = document.getElementById('metinAlani-1');
             element.innerHTML = '';
-            const lines = results.split('\n');
+            // The header of the page has the time of the report; its first line
+            // is the same time on the clock of the server.
+            const lines = results.replace(/^Created on .*\n\s*/, '').split('\n');
             lines.forEach(line => {
                 let colorClass = 'lime';
-                if (line.startsWith('===') || line.startsWith('Created on')) {
+                if (line.startsWith('===')) {
                     colorClass = 'steelBlue';
                 } else {
                     const status = line.trim().split(/\s+/)[1] || '';

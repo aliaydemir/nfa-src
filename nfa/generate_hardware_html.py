@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 import analysis_events
 import deploy_events
 import export_artifacts
+from report_time import local_time
 from hardware_environment import (
     DEFAULT_METRIC_THRESHOLDS, finite_threshold as _finite_number, metric_thresholds,
     parse_memory_usage, parse_temperatures, read_platform_environment,
@@ -1303,12 +1304,7 @@ def generate_hardware_html(collection_unavailable=False):
         data_mtime = (
             sample_mtime if data_mtime is None else max(data_mtime, sample_mtime)
         )
-    if data_mtime is not None:
-        last_updated = datetime.fromtimestamp(data_mtime).strftime(
-            '%Y-%m-%d %H:%M:%S'
-        )
-    else:
-        last_updated = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    last_updated = local_time(time.time() if data_mtime is None else data_mtime)
 
     coverage_banner = ""
     if coverage_partial:
@@ -2486,6 +2482,7 @@ def generate_hardware_html(collection_unavailable=False):
             buildThresholdModal();
         })();
     </script>
+    <script src="/css/local-time.js?v=20261226-1"></script>
     <script src="/p2p-alias.js"></script>
     <script src="/css/table-filter.js?v=20261218-tf-7"></script>
     <script src="/css/map-link.js?v=20261225-1"></script>

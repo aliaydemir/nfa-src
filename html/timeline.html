@@ -224,9 +224,10 @@ async function loadEvents(){
     var response = await fetch(noCacheUrl('/monitor-results/.nfa-current.json'), {cache:'no-store'});
     if (response.ok) {
       var manifest = await response.json();
-      if (manifest && manifest.completed_at) {
+      var completed = Date.parse(manifest && manifest.completed_at) / 1000;
+      if (Number.isFinite(completed)) {
         document.getElementById('lastUpdated').textContent =
-          'Pipeline: ' + manifest.completed_at + ' — ' + allEvents.length + ' event(s) retained';
+          'Pipeline: ' + fmtTime(completed) + ' — ' + allEvents.length + ' event(s) retained';
       }
     }
   } catch (error) {}

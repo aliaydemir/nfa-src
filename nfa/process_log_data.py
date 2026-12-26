@@ -12,6 +12,7 @@ import re
 import json
 import html
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 from collections import defaultdict
 import analysis_events
@@ -23,6 +24,7 @@ from collection_freshness import (
     read_collection_outcomes,
 )
 import export_artifacts
+from report_time import local_time
 
 try:
     from device_names import canonical
@@ -737,10 +739,7 @@ class LogAnalyzer:
             )
 
         # Show data age (newest sample), not report-generation time.
-        data_timestamp = (
-            datetime.fromtimestamp(self.newest_sample_mtime)
-            if self.newest_sample_mtime else datetime.now()
-        ).strftime('%Y-%m-%d %H:%M:%S')
+        data_timestamp = local_time(self.newest_sample_mtime or time.time())
 
         # Calculate totals
         total_devices = len(self.log_counts)
@@ -1740,6 +1739,7 @@ class LogAnalyzer:
             }
         }
     </script>
+    <script src="/css/local-time.js?v=20261226-1"></script>
     <script src="/p2p-alias.js"></script>
     <script src="/css/table-filter.js?v=20261218-tf-7"></script>
     <script src="/css/map-link.js?v=20261225-1"></script>

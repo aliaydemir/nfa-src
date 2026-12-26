@@ -39,6 +39,7 @@ import time
 import analysis_events
 from analysis_state import latest_event_id, load_state
 import export_artifacts
+from report_time import local_time
 
 try:
     from parse_devices import get_all_devices, load_devices_yaml
@@ -402,7 +403,6 @@ class ConfigDriftAnalyzer:
     # HTML
     # ------------------------------------------------------------------
     def export_html(self, output_file):
-        now_text = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.now))
         status = self.collection_status()
         counts = self.summary_counts()
 
@@ -485,7 +485,7 @@ class ConfigDriftAnalyzer:
                 "<td data-sort='%d'><span class='removed'>%s</span></td>"
                 "<td>%s</td><td>%s</td></tr>" % (
                     html.escape(host.lower(), quote=True), age,
-                    ts, html.escape(_iso(ts)),
+                    ts, local_time(ts) if ts else "",
                     html.escape(host),
                     int(event.get("added") or 0),
                     "—" if event.get("added") is None else "+{:,}".format(int(event["added"])),
@@ -521,10 +521,10 @@ class ConfigDriftAnalyzer:
                     "{:,}".format(int(row["lines"] or 0)) if row["lines"]
                     else "<span class='dim'>N/A</span>",
                     int(row["collected_at"] or 0),
-                    html.escape(_iso(row["collected_at"]))
+                    local_time(row["collected_at"])
                     if row["collected_at"] else "<span class='dim'>N/A</span>",
                     int(changed or 0),
-                    html.escape(_iso(changed))
+                    local_time(changed)
                     if changed else "<span class='dim'>never</span>",
                     row["changes_7d"], row["changes_7d"],
                     row["changes_30d"], row["changes_30d"],
@@ -537,7 +537,7 @@ class ConfigDriftAnalyzer:
         html_doc = _PAGE_TEMPLATE
         html_doc = html_doc.replace("__MACHINE_SUMMARY__", machine_summary)
         html_doc = html_doc.replace("__COVERAGE_BANNER__", coverage_banner)
-        html_doc = html_doc.replace("__NOW__", html.escape(now_text))
+        html_doc = html_doc.replace("__NOW__", local_time(self.now))
         html_doc = html_doc.replace("__CARDS__", cards_html)
         html_doc = html_doc.replace("__EVENT_ROWS__", "\n".join(event_html))
         html_doc = html_doc.replace("__DEVICE_ROWS__", "\n".join(device_html))
@@ -872,6 +872,7 @@ document.addEventListener('DOMContentLoaded', function(){
   }
 });
 </script>
+<script src="/css/local-time.js?v=20261226-1"></script>
 <script src="/p2p-alias.js"></script>
 <script src="/css/table-filter.js?v=20261218-tf-7"></script>
 <script src="/css/map-link.js?v=20261225-1"></script>

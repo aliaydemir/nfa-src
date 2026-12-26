@@ -231,7 +231,9 @@ class AnalyzerTest(unittest.TestCase):
         self.assertEqual(report.count('colspan="12"'), 1)
         row = self.details(report)["0"]
         self.assertEqual((row["timers"], row["timers_configured"], row["timers_pending"]), ("10/30", "10/30", False))
-        self.assertTrue(row["last_reset"].startswith("Hold Timer Expired — 20"), row["last_reset"])
+        # The page writes the time of the reset on the clock of its viewer.
+        self.assertEqual(row["last_reset"], "Hold Timer Expired")
+        self.assertAlmostEqual(row["last_reset_at"], time.time() - 600, delta=5)
         self.assertIs(row["bfd"], True)
 
     def test_each_row_names_the_device_a_map_can_show_for_the_peer(self):
@@ -247,9 +249,14 @@ class AnalyzerTest(unittest.TestCase):
 
     def test_machine_export_keeps_its_columns(self):
         self.update("leaf-a", {"swp1": peer()})
-        self.report()  # raises ExportContractError for a key outside the registry
+        self.analyzer.current_bgp_stats["leaf-a"]["neighbors"][0]["down_since"] = 1796757003
+        report = self.report()  # raises ExportContractError for a key outside the registry
         exported = json.loads((Path(self.tmp.name) / "export" / "bgp.json").read_text())
         self.assertNotIn("timers", json.dumps(exported))
+        # Its times stay the text they were; the page has the epoch as well.
+        self.assertEqual([row["down_since"] for row in exported["rows"]],
+                         [time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(1796757003))])
+        self.assertEqual(self.details(report)["0"]["down_since_at"], 1796757003)
 
     def test_flap_event_names_the_reason_of_the_reset(self):
         self.update("leaf-a", {"swp1": peer()}, bgp_json_data=summary_json(0, 1))

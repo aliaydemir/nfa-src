@@ -22,6 +22,7 @@ from typing import Dict, List, Any, Optional, NamedTuple
 from dataclasses import dataclass, asdict
 
 from bgp_thresholds import link_flap_limits
+from report_time import local_time
 
 # At fabric scale a single synchronous <tbody> freezes the tab; only rows
 # that need eyes render inline, quiet rows hydrate in chunks after first
@@ -1075,7 +1076,7 @@ class LinkFlapAnalyzer:
     <div class="page-header">
         <div>
             <div class="page-title">Link Flap Detection Results</div>
-            <div class="last-updated">Last Updated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}</div>
+            <div class="last-updated">Last Updated: {local_time(time.time())}</div>
         </div>
         <div class="action-buttons">
             <div class="device-search-container">
@@ -1186,27 +1187,25 @@ class LinkFlapAnalyzer:
                     if last_flap_ts is None:
                         last_flap_ts = event_time
                     recent_events.append(
-                        f"{datetime.fromtimestamp(event_time).strftime('%H:%M:%S')} +{event_count}"
+                        f"{local_time(event_time, short=True)} +{event_count}"
                     )
                     if len(recent_events) >= 3:
                         break
+                meta_bits = [html.escape(str(bit)) for bit in meta_bits]
                 if last_flap_ts is not None:
-                    meta_bits.append(
-                        "last flap "
-                        + datetime.fromtimestamp(last_flap_ts).strftime('%Y-%m-%d %H:%M:%S')
-                    )
+                    meta_bits.append("last flap " + local_time(last_flap_ts))
                 meta_html = ""
                 if meta_bits:
                     meta_html = (
                         '<p class="anomaly-meta">'
-                        + " &middot; ".join(html.escape(str(bit)) for bit in meta_bits)
+                        + " &middot; ".join(meta_bits)
                         + '</p>'
                     )
                 recent_html = ""
                 if len(recent_events) > 1:
                     recent_html = (
                         '<p class="anomaly-recent">Recent events: '
-                        + html.escape(" · ".join(recent_events))
+                        + " · ".join(recent_events)
                         + '</p>'
                     )
 
@@ -2209,6 +2208,7 @@ class LinkFlapAnalyzer:
             buildThresholdModal();
         })();
     </script>
+    <script src="/css/local-time.js?v=20261226-1"></script>
     <script src="/p2p-alias.js"></script>
     <script src="/css/table-filter.js?v=20261218-tf-7"></script>
     <script src="/css/map-link.js?v=20261225-1"></script>

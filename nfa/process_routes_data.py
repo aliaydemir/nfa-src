@@ -38,6 +38,7 @@ from datetime import datetime
 import analysis_events
 from analysis_state import latest_event_id, load_state
 import export_artifacts
+from report_time import local_time
 
 try:
     from parse_devices import get_all_devices, load_devices_yaml
@@ -591,7 +592,6 @@ class RoutesAnalyzer:
     # HTML
     # ------------------------------------------------------------------
     def export_html(self, output_file):
-        now_text = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.now))
         status = self.collection_status()
         counts = self.summary_counts()
 
@@ -622,13 +622,15 @@ class RoutesAnalyzer:
                 "</div>"
             )
         elif status == "stale":
+            scanned = self._sample_epoch(self.scan_timestamp)
             coverage_banner = (
                 "<div class='coverage-banner banner-critical'>"
                 "fabric-scan data is stale (last scan %s) &mdash; route "
                 "tables show last-known state, not a current collection. "
                 "fabric-scan runs every minute; check that it is enabled "
                 "(SKIP_FABRIC_SCAN) and healthy.</div>"
-            ) % html.escape(str(self.scan_timestamp))
+            ) % (html.escape(str(self.scan_timestamp)) if scanned is None
+                 else local_time(scanned))
         elif status == "partial":
             degraded = sorted(host for host, state in
                               self.device_status.items()
@@ -733,7 +735,8 @@ class RoutesAnalyzer:
             event_html.append(
                 "<tr data-devices='%s'>"
                 # data-filter: the column funnel lists the time, not the
-                # epoch the column sorts by.
+                # epoch the column sorts by. local-time.js keeps it the same
+                # as the text of the cell.
                 "<td data-sort='%d' data-filter='%s'>%s</td><td>%s</td>"
                 "<td class='mono'>%s</td><td>%s</td>"
                 "<td data-sort='%d'>%s</td><td data-sort='%d'>%s</td></tr>" % (
@@ -741,7 +744,7 @@ class RoutesAnalyzer:
                                 quote=True),
                     int(event.get("ts") or 0),
                     html.escape(_iso(event.get("ts")), quote=True),
-                    html.escape(_iso(event.get("ts"))),
+                    local_time(int(event["ts"])) if event.get("ts") else "",
                     html.escape(str(event.get("host") or "")),
                     html.escape(str(event.get("vrf") or "")),
                     html.escape(label),
@@ -758,7 +761,7 @@ class RoutesAnalyzer:
         html_doc = _PAGE_TEMPLATE
         html_doc = html_doc.replace("__MACHINE_SUMMARY__", machine_summary)
         html_doc = html_doc.replace("__COVERAGE_BANNER__", coverage_banner)
-        html_doc = html_doc.replace("__NOW__", html.escape(now_text))
+        html_doc = html_doc.replace("__NOW__", local_time(self.now))
         html_doc = html_doc.replace("__CARDS__", cards_html)
         html_doc = html_doc.replace("__TABLE_ROWS__", "\n".join(row_html))
         html_doc = html_doc.replace("__EVENT_ROWS__", "\n".join(event_html))
@@ -1292,6 +1295,7 @@ document.addEventListener('DOMContentLoaded', function(){
   }
 });
 </script>
+<script src="/css/local-time.js?v=20261226-1"></script>
 <script src="/p2p-alias.js"></script>
 <script src="/css/table-filter.js?v=20261218-tf-7"></script>
 <script src="/css/map-link.js?v=20261225-1"></script>

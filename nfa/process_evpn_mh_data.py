@@ -27,6 +27,7 @@ from collection_freshness import (
 )
 import export_artifacts
 import mlag_analysis
+from report_time import local_time
 from process_fabric_check_data import expand_interface_spec, get_configs_dir
 
 try:
@@ -853,7 +854,7 @@ def render_report(
             ))
             + "</div>"
         )
-    updated = generated_at.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    updated = local_time(generated_at.timestamp())
     partial = "true" if coverage_status != "current" else "false"
     # The MLAG page is this report opened with ?view=mlag: one artifact,
     # one collection, two views
@@ -947,7 +948,7 @@ tr.status-inactive {{ border-left-color:#777; }} tr.status-critical {{ border-le
      data-metric-value="{counts['total']}"></div>
 <div id="view-evpn-mh">
 <div class="page-header">
-  <div><div class="page-title">EVPN Multi-Homing Analysis</div><div class="last-updated">Last Updated: {_h(updated)}</div></div>
+  <div><div class="page-title">EVPN Multi-Homing Analysis</div><div class="last-updated">Last Updated: {updated}</div></div>
   <div class="action-buttons">
     <div class="device-search-container"><select id="deviceSearch" onchange="onDeviceChange()"><option value="">Search Device...</option>{options}</select></div>
     <button id="thresholds-btn" class="btn btn-secondary" onclick="openThresholdsModal()">⚙ Thresholds</button>
@@ -1230,6 +1231,7 @@ applyQuery();
 filterRows();
 recountSeverityCards();
 </script>
+<script src="/css/local-time.js?v=20261226-1"></script>
 <script src="/p2p-alias.js"></script>
 <script src="/css/table-filter.js?v=20261218-tf-7"></script>
 <script src="/css/map-link.js?v=20261225-1"></script>

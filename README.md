@@ -1609,6 +1609,10 @@ page was opened. What follows it says what is happening:
 
 Before the first collection of a new install the time is `N/A`.
 
+This page and the analysis reports show their times on the clock of your
+browser, whatever time zone the server is in. A log line keeps the time of
+the device that wrote it.
+
 The page does not have to be reloaded. Every five seconds, and when its
 browser tab comes back to the front, it asks NFA whether a new collection
 was published, and it reads the cards again as soon as one was; it also

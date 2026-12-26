@@ -42,6 +42,7 @@ from collection_freshness import (
     read_asset_snapshot,
 )
 import export_artifacts
+from report_time import local_time
 
 try:
     from device_names import canonical
@@ -1251,16 +1252,14 @@ def render_report(
 <td data-sort="{sort(deltas.get('tx_pause_frames'))}" data-csv-value="{tx_delta_display} / {tx_rate_display}">{tx_delta_display}<small>{tx_rate_display}</small></td>
 <td data-sort="{sort(deltas.get('tx_frames'))}">{_fmt_delta(deltas.get('tx_frames'))}</td>
 <td data-sort="{sort(loss_sort)}">{loss_display}</td>
-<td data-sort="{row['timestamp']}" data-csv-value="{html.escape(sample_time, quote=True)} / {html.escape(sample_window, quote=True)} window" title="{html.escape(str(row['timestamp_iso']), quote=True)}">{html.escape(sample_time)}<small>{html.escape(sample_window)} window</small></td>
+<td data-sort="{row['timestamp']}" data-csv-value="{html.escape(sample_time, quote=True)} / {html.escape(sample_window, quote=True)} window" title="{html.escape(str(row['timestamp_iso']), quote=True)}">{local_time(row['timestamp'])}<small>{html.escape(sample_window)} window</small></td>
 </tr>''')
 
     # Data age reflects the newest collected sample, never the report-generation
     # time; with no current samples we must not imply a fresh "now" update.
     sample_timestamps = [float(row["timestamp"]) for row in records]
     if sample_timestamps:
-        last_updated = datetime.fromtimestamp(
-            max(sample_timestamps), timezone.utc
-        ).strftime("%Y-%m-%d %H:%M:%S UTC")
+        last_updated = local_time(max(sample_timestamps))
     else:
         last_updated = "no current samples"
     unavailable_banner = (
@@ -1385,7 +1384,7 @@ tr.detail-row td{{padding:0;white-space:normal;text-align:left;background:#20202
 </style></head><body{coverage_attrs}>
 {summary_metadata}
 <div class="page-header">
-  <div><div class="page-title">PFC/ECN Analysis</div><div class="last-updated">Last Updated: {html.escape(last_updated)}</div></div>
+  <div><div class="page-title">PFC/ECN Analysis</div><div class="last-updated">Last Updated: {last_updated}</div></div>
   <div class="action-buttons">
     <div class="device-search-container"><select id="deviceSearch" aria-label="Filter by device"><option value="">Search Device...</option></select></div>
     <button id="metric-guide-btn" class="btn btn-secondary" type="button" onclick="openMetricGuide()" title="How to interpret PFC and ECN counters"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M13,9H11V7H13M13,17H11V11H13M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2Z"/></svg>Metric Guide</button>
@@ -1847,7 +1846,7 @@ function pfcTime(value) {{
   const d = new Date(value);
   return Number.isNaN(d.getTime())
     ? pfcEsc(value)
-    : d.toISOString().replace('T', ' ').replace(/\\.\\d+Z$/, ' UTC').replace('Z', ' UTC');
+    : d.toLocaleString('sv-SE');  // as local-time.js writes the times of the page itself
 }}
 function pfcSpark(values, width, height) {{
   if (!Array.isArray(values) || values.length < 2) return '';
@@ -1905,7 +1904,7 @@ async function togglePfcDetails(row) {{
         + pfcSpark(ecnSeries) + `</div>`;
     }}
     body.innerHTML = trend
-      + `<table class="detail-table"><thead><tr><th>Sample (UTC)</th><th>Signal</th>`
+      + `<table class="detail-table"><thead><tr><th>Sample</th><th>Signal</th>`
       + `<th>ECN Δ</th><th>ECN %</th><th>PFC RX Δ</th><th>PFC TX Δ</th><th>Discard Δ</th></tr></thead>`
       + `<tbody>${{rowsHtml}}</tbody></table>`;
   }}
@@ -1969,6 +1968,7 @@ async function runAnalysis() {{
   }}
 }}
 </script>
+<script src="/css/local-time.js?v=20261226-1"></script>
 <script src="/p2p-alias.js"></script>
 <script src="/css/table-filter.js?v=20261218-tf-7"></script>
 <script src="/css/map-link.js?v=20261225-1"></script>

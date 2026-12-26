@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import Quality from '../html/cabling-quality.js';
+
+// A viewer three hours ahead of UTC: the page shows its times on that clock.
+process.env.TZ = 'Europe/Istanbul';
+const { default: Quality } = await import('../html/cabling-quality.js');
 
 const ts = Date.parse('2026-12-18T14:00:00Z') / 1000;
 const local = { device: 'leaf-01', interface: 'swp3s0' };
@@ -42,7 +45,7 @@ async function load({ ber = report('ber', good), flap = report('flap', stable),
 test('port details preserve zero counters, FEC rates and distinct report timestamps', async () => {
     const q = await load({ flap: { ...report('flap', stable), generated_at: ts + 60 } });
     assert.equal(q.note, '');
-    assert.match(q.time, /BER .*14:00.+Flap .*14:01 UTC/);
+    assert.match(q.time, /^BER 18 Dec, 17:00 · Flap 18 Dec, 17:01$/);
     const p = q.lookup(' LEAF-01 ', 'swp3s0');
     assert.equal(p.state, 'ok');
     assert.deepEqual(Object.fromEntries(p.details), {

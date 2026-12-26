@@ -36,6 +36,7 @@ import tempfile
 import time
 
 import export_artifacts
+from report_time import local_time
 
 try:
     from lldp_report import matches_lldp_scan, parse_lldp_report
@@ -705,7 +706,6 @@ class FabricCheckAnalyzer:
     # HTML
     # ------------------------------------------------------------------
     def export_html(self, output_file):
-        now_text = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.now))
         status = self.collection_status()
         counts = self.summary_counts()
 
@@ -730,17 +730,15 @@ class FabricCheckAnalyzer:
         )
 
         # "created" is the LLDP run's local wall clock, written 21-10-03.
-        wiring_text = str(self.sidecar_created or "N/A")
+        wiring_text = html.escape(str(self.sidecar_created or "N/A"))
         try:
-            wiring_text = time.strftime(
-                "%Y-%m-%d %H:%M:%S",
-                time.strptime(wiring_text, "%Y-%m-%d %H-%M-%S"))
-        except ValueError:
+            wiring_text = local_time(time.mktime(
+                time.strptime(wiring_text, "%Y-%m-%d %H-%M-%S")))
+        except (ValueError, OverflowError):
             pass
         inputs_text = "wiring data: %s" % wiring_text
         if self.configs_oldest is not None:
-            inputs_text += " &middot; configs: %s" % time.strftime(
-                "%Y-%m-%d %H:%M:%S", time.localtime(self.configs_oldest))
+            inputs_text += " &middot; configs: %s" % local_time(self.configs_oldest)
 
         stale_banner = ""
         if self.wiring_data_stale() and self.sidecar_age < 0:
@@ -753,7 +751,7 @@ class FabricCheckAnalyzer:
                 "(%d hours ago) and the LLDP stage has not published since. "
                 "The findings describe that moment, not the fabric now; "
                 "Run Analysis collects the wiring data again.</div>"
-            ) % (html.escape(wiring_text), self.sidecar_age // 3600)
+            ) % (wiring_text, self.sidecar_age // 3600)
 
         coverage_banner = ""
         if status == "unavailable":
@@ -921,14 +919,12 @@ class FabricCheckAnalyzer:
         html_doc = _PAGE_TEMPLATE
         html_doc = html_doc.replace("__MACHINE_SUMMARY__", machine_summary)
         html_doc = html_doc.replace("__COVERAGE_BANNER__", coverage_banner)
-        html_doc = html_doc.replace("__NOW__", html.escape(now_text))
+        html_doc = html_doc.replace("__NOW__", local_time(self.now))
         html_doc = html_doc.replace("__INPUTS__", inputs_text)
         html_doc = html_doc.replace("__CARDS__", cards_html)
         html_doc = html_doc.replace("__FINDING_ROWS__", "\n".join(finding_html))
         html_doc = html_doc.replace("__MTU_ROWS__", "\n".join(mtu_html))
-        html_doc = html_doc.replace(
-            "__SIDECAR_CREATED__",
-            html.escape(str(self.sidecar_created or "N/A")))
+        html_doc = html_doc.replace("__SIDECAR_CREATED__", wiring_text)
         html_doc = html_doc.replace(
             "__DEVICES__",
             json.dumps(sorted(self.devices_covered, key=str.casefold)))
@@ -1255,6 +1251,7 @@ document.addEventListener('DOMContentLoaded', function(){
   }
 });
 </script>
+<script src="/css/local-time.js?v=20261226-1"></script>
 <script src="/p2p-alias.js"></script>
 <script src="/css/table-filter.js?v=20261218-tf-7"></script>
 <script src="/css/map-link.js?v=20261225-1"></script>

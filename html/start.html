@@ -1486,6 +1486,14 @@
             if (!lines.length) return null;
             const created = parseLldpCreatedHeader(lines[0]);
             if (!created) return null;
+            // The marker lines lldp_report.py and wiring-report.js also know:
+            // the scan the report belongs to, and a complete report without
+            // a single port row.
+            const body = lines.slice(
+                /^# NFA LLDP scan: [0-9a-f]{32}$/.test(lines[1] || '') ? 2 : 1
+            );
+            const completeEmpty = body[body.length - 1] === '# NFA LLDP complete: 0 rows';
+            if (completeEmpty) body.pop();
 
             const summary = {
                 createdAt: created.header,
@@ -1505,11 +1513,13 @@
             const validStatus = new Set(['Pass', 'Fail', 'No-Info']);
             const validPortStatus = new Set(['UP', 'DOWN', 'UNKNOWN', 'N/A']);
             let currentDevice = '';
+            let hasColumns = false;
 
-            for (const line of lines.slice(1)) {
+            for (const line of body) {
                 const deviceMatch = line.match(/^=+\s+(\S+)\s+=+$/);
                 if (deviceMatch) {
                     currentDevice = deviceMatch[1];
+                    hasColumns = false;
                     continue;
                 }
                 if (/^-{3,}$/.test(line)) continue;
@@ -1518,6 +1528,7 @@
                 if (parts.length === expectedHeader.length &&
                     parts.every((value, index) => value === expectedHeader[index])) {
                     if (!currentDevice) return null;
+                    hasColumns = true;
                     continue;
                 }
                 if (!currentDevice || parts.length !== 7 || !validStatus.has(parts[1])) {
@@ -1535,6 +1546,9 @@
                 else summary.warning++;
             }
 
+            if (completeEmpty) {
+                return hasColumns && summary.totalConnections === 0 ? summary : null;
+            }
             const classified = summary.successful + summary.failed +
                 summary.warning + summary.noInfo;
             return summary.totalConnections > 0 && summary.totalConnections === classified
@@ -1899,10 +1913,16 @@
                 summaryData.devicesExpected = number(payload.devices_expected);
                 summaryData.devicesCovered = number(payload.devices_covered);
                 summaryData.linksChecked = number(payload.links_checked);
-                summaryData.mtuMismatches = number(payload.mtu_mismatches) || 0;
-                summaryData.speedMismatches = number(payload.speed_mismatches) || 0;
-                summaryData.configMtuMismatches =
-                    number(payload.config_mtu_mismatches) || 0;
+                // A check that compared nothing has no result, as on the
+                // analysis page: zero mismatches would read as clean.
+                const mismatches = (count, compared) =>
+                    number(compared) === 0 ? null : number(count) || 0;
+                summaryData.mtuMismatches = mismatches(
+                    payload.mtu_mismatches, payload.links_mtu_compared);
+                summaryData.speedMismatches = mismatches(
+                    payload.speed_mismatches, payload.links_speed_compared);
+                summaryData.configMtuMismatches = mismatches(
+                    payload.config_mtu_mismatches, payload.ports_config_compared);
                 summaryData.findingsTotal = number(payload.findings_total) || 0;
             } else {
                 return null;
@@ -2711,6 +2731,10 @@
                 updateDashboardCard('fc-config-mismatch', dashboardMetric(
                     fabricCheckData, fabricCheckData.configMtuMismatches
                 ));
+                setDashboardProblemSeverity(
+                    'fc-config-mismatch', fabricCheckData,
+                    0, fabricCheckData.configMtuMismatches
+                );
 
                 // Calculate overall network statistics
                 const totalDevices = Number.isFinite(Number(assetsData.totalDevices))

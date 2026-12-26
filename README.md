@@ -1587,7 +1587,9 @@ admin also has **Setup** and **Provision**.
 What each analysis collects is under
 [analysis coverage](#02-analysis-coverage). A card reads `N/A` when its
 analysis is switched off under **Setup → Run NFA → Collection options**,
-when its report cannot be read, or when the reports are not current. A card
+when its report cannot be read, or when the reports are not current. A
+mismatch card of **Fabric Check** also reads `N/A` when there was nothing to
+compare, for example because no collected configuration sets an MTU. A card
 that counts critical and warning findings together (**Down/Problem**,
 **Problematic**) is red when one of them is critical and orange when all are
 warnings.

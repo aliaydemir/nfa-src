@@ -3531,6 +3531,49 @@ restore_update_trigger_marks() {
     done
 }
 
+keep_own_files() {
+    # The new tree started empty. What the previous one has and no release
+    # ever had belongs to the user: a script, notes, an override for Compose.
+    # (The one file of NFA among them is monitor-failures.log.) Hard links
+    # take no space, keep owner and mode, and leave the previous tree whole
+    # for the rollback.
+    local old="$1" new="$2" how=-al name
+    local -a account=() left_out=()
+    if [[ "${ADMIN_UPDATE:-false}" == true ]]; then
+        # The account can write to both trees: root must not follow it there.
+        account=(sudo -H -u "$NFA_USER")
+        how=-a
+    fi
+    for name in nfa/*; do       # taken out of the new tree on purpose
+        [[ -e "$new/${name#nfa/}" ]] || left_out+=("${name#nfa/}")
+    done
+    root_run bash -c 'cd -- "$1" && shift && exec "$@"' _ "$old" "${account[@]}" bash -c '
+        set -o pipefail
+        new=$1 how=$2 said=""
+        shift 2
+        find . -mindepth 1 \( -path ./.git -o -path "./.assets*" -o -path "./.nfa-*" -o -name __pycache__ \) -prune -o \
+            \( ! -type d -o -empty \) -printf "%P\0" |
+        while IFS= read -r -d "" name; do
+            case "$name" in
+                # The list of send-cmd as it was shipped. "send-cmd -e" edits it.
+                commands) [[ "$(md5sum < "$name")" != 4b8f2ff3f2eeef033378f4f1245285ff* ]] || continue ;;
+                */*) [[ ! -e "$new/$name" && ! -L "$new/$name" ]] || continue ;;
+                # Names NFA itself uses beside its programs, and its working files.
+                test_*.py|test_*.mjs|*.lock|*.pid|topology.dot.bkp|topology_config.yaml.bkp) continue ;;
+                .bmc-*|.collect-*|.last_*|.*.tmp*) continue ;;
+                *) [[ ! -e "$new/$name" && ! -L "$new/$name" ]] || continue
+                   for left in "$@"; do [[ "$name" != "$left" ]] || continue 2; done ;;
+            esac
+            if [[ -z "$said" || "$name" != "$said"/* ]]; then      # a new folder once, not every file in it
+                [[ -n "$said" ]] || echo "  Kept from the previous $new:" >&2
+                said=$name
+                while [[ "$said" == */* && ! -d "$new/${said%/*}" ]]; do said=${said%/*}; done
+                printf "  • %q\n" "$said" >&2
+            fi
+            printf "%s\0" "$name"
+        done | xargs -0r cp "$how" --remove-destination --parents -t "$new" --' _ "$new" "$how" "${left_out[@]}"
+}
+
 update_package_lists() {
     local said try
     echo "  Reading the package lists..."
@@ -5687,6 +5730,7 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
             exit 1
         }
         _backup_copy "$NFA_INSTALL_DIR/notifications.yaml" "$BACKUP_DIR/" notifications.yaml || exit 1
+        _backup_copy "$NFA_INSTALL_DIR/commands" "$BACKUP_DIR/" commands || exit 1
         _backup_copy "$WEB_ROOT/topology.dot" "$BACKUP_DIR/" topology.dot || exit 1
         _backup_copy "$WEB_ROOT/topology_config.yaml" "$BACKUP_DIR/" topology_config.yaml || exit 1
         _backup_copy /etc/nfa.conf "$BACKUP_DIR/" /etc/nfa.conf || exit 1
@@ -7404,6 +7448,12 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
             exit 1
         }
         echo "  Monitoring data restored"
+    fi
+    if [[ "$UPDATE_ROLLBACK_HAD_INSTALL" == "true" ]] && \
+       ! keep_own_files "$UPDATE_ROLLBACK_DIR/install" "$NFA_INSTALL_DIR"; then
+        echo "[!] Could not take over your files from the previous $NFA_INSTALL_DIR. Move what is named" >&2
+        echo "    above to another place, then start the update again." >&2
+        exit 1
     fi
 
     step "Update summary"

@@ -2346,7 +2346,8 @@ locations. The retained set is exactly:
   `monitor-results/` tree.
 
 It does not retain `/etc/nfa.conf`, NFA users/sessions,
-generated/provisioning files, or `assets.ini`. Collector SSH keys in the
+generated/provisioning files, `assets.ini`, or files of your own in `~/nfa`:
+copy those first. Collector SSH keys in the
 service user's `~/.ssh/` are outside the managed uninstall targets and remain
 on disk regardless of this checkbox. Timestamped `~/nfa-backup-*` snapshots
 and data in separately configured Ansible/project directories are likewise
@@ -2769,7 +2770,7 @@ sensitive material such as `/etc/nfa.conf`, password hashes, notification
 webhooks, and SSH private keys; store it with restricted access.
 
 ### what gets backed up & preserved:
-- **config files**: devices.yaml, tracking.yaml, bmc.yaml, notifications.yaml, topology.dot, topology_config.yaml
+- **config files**: devices.yaml, tracking.yaml, bmc.yaml, notifications.yaml, topology.dot, topology_config.yaml, commands
 - **monitoring data**: assets.ini, monitor-results/, lldp-results/, alert-states/
 - **system configs**: /etc/nfa.conf, /etc/nfa-users.conf
 - **DHCP configs**: /etc/dhcp/dhcpd.conf, /etc/dhcp/dhcpd.hosts
@@ -2777,6 +2778,14 @@ webhooks, and SSH private keys; store it with restricted access.
   generated NVUE configs, uploaded OS images and ONIE aliases
 - **SSH keys**: ~/.ssh/id_*
 - **git history**: .git/ (config change tracking)
+
+Files of your own in `~/nfa` stay as well; they are not part of the backup. A
+file that comes with NFA is replaced, so keep a changed copy of one under
+another name. Do not use the names NFA has for files of its own there:
+`test_*.py`, `test_*.mjs`, `*.lock` and `*.pid` are removed, and so are
+hidden working files such as `.assets-run.*`. An
+administrator's update (`--admin-update`) copies your files with the rights of
+the service account, so they belong to that account afterwards.
 
 Use `./install.sh --help` for all options. Use `./install.sh -y` for non-interactive mode (CI/scripts).
 If a native installation or update exits with code 69 after reporting that

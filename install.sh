@@ -3999,14 +3999,10 @@ def remove_path(path):
 
 
 def copy_node(source, target):
-    source, target = Path(source), Path(target)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if source.is_symlink():
-        target.symlink_to(os.readlink(source))
-    elif source.is_dir():
-        shutil.copytree(source, target, symlinks=True)
-    else:
-        shutil.copy2(source, target, follow_symlinks=False)
+    # With its owner and access list, as the snapshot was made: an nfa.conf
+    # that belongs to root cannot be read by anything of NFA.
+    Path(target).parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["cp", "-aT", "--", str(source), str(target)], check=True)
 
 
 def read_marker():
@@ -4184,7 +4180,11 @@ def recover():
         return
     payload = read_marker()
     install_dir, web_root, preserve_dir, rollback_dir = validate_paths(payload)
-    run(["systemctl", "stop", "nginx"], required=False)
+    # At boot nginx waits for this service to end. To stop it then would take
+    # its start out of the queue, and the web UI would stay down.
+    if run(["systemctl", "is-active", "--quiet", "nginx"], required=False):
+        run(["systemctl", "stop", "nginx"], required=False)
+    watched = run(["systemctl", "is-active", "--quiet", "nfa-recovery.path"], required=False)
     run(["systemctl", "stop", "nfa-recovery.path"], required=False)
 
     if rollback_dir is not None:
@@ -4225,6 +4225,9 @@ def recover():
     # here creates a systemd dependency deadlock.  At boot, their queued start
     # jobs continue automatically after this oneshot exits.  An interactive
     # installer performs any required restarts after `systemctl start` returns.
+    # The path unit is not among them and is only put back into its queue.
+    if watched:
+        run(["systemctl", "--no-block", "start", "nfa-recovery.path"], required=False)
 
     MARKER.unlink()
     directory_fd = os.open(STATE_DIR, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))

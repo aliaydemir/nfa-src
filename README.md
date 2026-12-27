@@ -1911,7 +1911,8 @@ bootstrap workspace; it is different from the operational device table under
   recognised is named in the upload's warnings. When two tabs with the same
   cable suggest different networks, a tab named after an InfiniBand or compute
   network (IB, NDR, XDR, DGX, Rail ...) decides; Leaf, Spine or SU alone fits
-  any network and does not
+  any network and does not. A cable that only such a tab has counts as
+  InfiniBand: the scope Switch-to-switch leaves it out and says so
 - upload a simple Rack / Unit Mapping (`.csv` / `.xlsx` / `.xlsm`) when a
   complete P2P cabling workbook is unavailable
 - retain recoverable versions and explicitly choose which version is the

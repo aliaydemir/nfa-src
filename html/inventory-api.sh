@@ -1201,15 +1201,25 @@ def action_generate_topology():
             raise
         except Exception:
             switch_names = set()
+    left_out = {}
     try:
         content = ai_generate.p2p_to_topology_dot(
             data, device_aliases=device_aliases, port_aliases=port_aliases,
             scope=scope, include_mgmt=include_mgmt,
-            switch_names=switch_names or None, live_ports=live_ports)
+            switch_names=switch_names or None, live_ports=live_ports, left_out=left_out)
     except ValueError as exc:
         fail(str(exc))
+    if left_out:
+        # A tab called only Leaf, Spine or SU counts as InfiniBand as well.
+        sheets = sorted(left_out, key=left_out.get, reverse=True)
+        port_warnings.append(
+            '%d links between switches are left out because their tab counts as InfiniBand: %s%s. '
+            'Choose Full fabric to include them.' % (
+                sum(left_out.values()), ', '.join("'%s'" % sheet for sheet in sheets[:3]),
+                ' and %d more' % (len(sheets) - 3) if len(sheets) > 3 else ''))
     if ' -- ' not in content:
-        fail('No links resolved for this topology scope. Check the P2P design and scope before applying.')
+        fail(' '.join(['No links resolved for this topology scope.']
+                      + (port_warnings[-1:] if left_out else ['Check the P2P design and scope before applying.'])))
     _, revision = read_generation_base(TOPOLOGY_FILE)
     stats = {'edges': content.count(' -- '), 'source_version': version,
              'scope': scope, 'include_mgmt': include_mgmt,

@@ -211,6 +211,17 @@ class RepeatedSheetTests(unittest.TestCase):
                 self.assertTrue(any("'Master' row 2 (eth)" in w and "'IB CLeaf to CSpine' row 2 (ib)" in w
                                     for w in warnings), warnings)
 
+    def test_links_left_out_only_because_of_their_network_are_counted(self):
+        host = cable("gpu01", "mlx5_0", "leaf01", "swp9")
+        result = parse([("Converged", sheet(POD1[0])), ("Leaf to Spine", sheet(*POD1[1:], host)),
+                        ("Rail 1", sheet(cable("leaf08", "swp1", "spine08", "swp1")))])
+        for scope, wanted in (("sw-to-sw", {"Leaf to Spine": len(POD1) - 1, "Rail 1": 1}),
+                              ("full", {}), ("eth-only", {}), ("ib-only", {})):
+            with self.subTest(scope=scope):
+                left_out = {}
+                ai_generate.p2p_to_topology_dot(result, scope=scope, left_out=left_out)
+                self.assertEqual(left_out, wanted)
+
     def test_leaf_and_spine_in_a_tab_name_do_not_make_a_cable_infiniband(self):
         for name in ("Leaf-Spine SU1", "SU2 Spine"):
             for other in ("Master", "Converged"):

@@ -901,6 +901,30 @@ fcntl.flock = observed_flock
         self.assertEqual((preview["roles"]["inventory"], preview["roles"]["from_inventory"]), ("hosts", 0))
         self.assertNotIn("not_ini", preview["roles"])
 
+    def test_the_default_scope_says_what_it_leaves_out_as_infiniband(self):
+        def links(sheet, network, numbers):
+            return [{"source_name": f"leaf{number:02}", "source_port": "swp1", "dest_name": "spine01",
+                     "dest_port": f"swp{number}", "sheet_name": sheet, "network_type": network,
+                     "connection_type": "compute" if network == "ib" else "general"} for number in numbers]
+
+        version = "1700000005-ffffffff.json"
+        self.seed_version("p2p", version, {"connections": links("Leaf to Spine", "ib", range(1, 5))})
+        self.set_active("p2p", version)
+        result = self.run_api("generate-topology")
+        self.assertFalse(result["success"])
+        self.assertEqual(result["error"], "No links resolved for this topology scope. 4 links between switches are left "
+                         "out because their tab counts as InfiniBand: 'Leaf to Spine'. Choose Full fabric to include them.")
+        self.assertEqual(self.run_api("generate-topology", QS_SCOPE="full")["stats"]["edges"], 4)
+
+        self.seed_version("p2p", version, {"connections": [
+            *links("Converged", "eth", range(1, 5)), *links("SU 1", "ib", [11]), *links("SU 2", "ib", [21, 22]),
+            *links("SU 3", "ib", [31]), *links("SU 4", "ib", [41])]})
+        result = self.run_api("generate-topology")
+        self.assertEqual(result["stats"]["edges"], 4)
+        self.assertEqual(result["warnings"], ["5 links between switches are left out because their tab counts as "
+                         "InfiniBand: 'SU 2', 'SU 1', 'SU 3' and 1 more. Choose Full fabric to include them."])
+        self.assertEqual(self.run_api("generate-topology", QS_SCOPE="full").get("warnings", []), [])
+
     def test_the_topology_config_names_the_devices_as_the_topology_does(self):
         # display-aliases.json: the gpu-01 of the design is compute02 in LLDP.
         version = "1700000004-ffffffff.json"

@@ -216,7 +216,7 @@ def _link_in_scope(ctype, ntype, a_dev, a_port, b_dev, b_port, scope,
 
 def p2p_to_topology_dot(connections, graph_name="FABRIC", device_aliases=None,
                         port_aliases=None, scope="full", include_mgmt=False,
-                        switch_names=None, live_ports=None):
+                        switch_names=None, live_ports=None, left_out=None):
     """Render resolved physical P2P links as a topology.dot GraphViz graph.
 
     Only resolved links are emitted (ai_p2p already drops tbd/blank/customer
@@ -245,6 +245,9 @@ def p2p_to_topology_dot(connections, graph_name="FABRIC", device_aliases=None,
     width from the switch itself, so a switch mixing 2x/4x/8x splits gets the
     sub-port names that exist and an unsplit X/1/1 stays swpX. Without it the
     device-wide width is used and validate_p2p flags the ports it cannot prove.
+
+    left_out, a dict to fill, counts by design sheet the links between switches
+    that sw-to-sw drops only because the design counts them as InfiniBand.
     """
     name = re.sub(r'["\\\x00-\x1f]', "", str(graph_name or "FABRIC")).strip() or "FABRIC"
     device_aliases = device_aliases or {}
@@ -296,6 +299,11 @@ def p2p_to_topology_dot(connections, graph_name="FABRIC", device_aliases=None,
         if not _link_in_scope(ctype, ntype, a_dev, a_port.lower(),
                               b_dev, b_port.lower(), scope, include_mgmt,
                               switch_names):
+            if left_out is not None and scope == "sw-to-sw" and ntype == "ib" and _link_in_scope(
+                    ctype, "eth", a_dev, a_port.lower(), b_dev, b_port.lower(),
+                    scope, include_mgmt, switch_names):
+                sheet = meta.get("sheet_name") or "JSON"
+                left_out[sheet] = left_out.get(sheet, 0) + 1
             continue
         a_dev, b_dev = live_device(a_dev), live_device(b_dev)
         a_port, b_port = live_port(a_port), live_port(b_port)

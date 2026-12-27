@@ -181,7 +181,8 @@ cd nfa-src
 - **system logs**: critical/error/warning/info counts with current-device
   coverage and per-device findings. Every section of the sample holds the
   newest lines a switch wrote; the trail the collection itself leaves in the
-  journal is not counted among them. The two lines its SDK writes each time
+  journal (its `sudo` calls, a login that found the login record locked by
+  another one) is not counted among them. The two lines its SDK writes each time
   two readers ask for the port counters at once (`sx_sdk ... BULK_COUNTER`)
   are counted and left out of it, so that they cannot fill it; the report
   says how many there were. On a virtual switch the `Failed to read VPD data`

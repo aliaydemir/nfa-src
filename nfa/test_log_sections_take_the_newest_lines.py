@@ -229,6 +229,16 @@ class NewestLinesTests(unittest.TestCase):
         self.assertEqual(numbers(got, "stale route warning"), list(range(140, 200)))
         self.assertFalse([line for line in got if "COMMAND=" in line])
 
+    def test_two_logins_at_the_same_moment_are_no_warning(self):
+        # NFA's own logins, or NFA's and another tool's, at the full minute.
+        locked = ("ssh.service", 4, "%s leaf01 sshd[2725990]: pam_lastlog(sshd:session): "
+                  "file /var/log/lastlog is locked/write" % stamp(60))
+        full = ("ssh.service", 4, "%s leaf01 sshd[2725991]: pam_lastlog(sshd:session): "
+                "unable to open /var/log/lastlog: No space left on device" % stamp(61))
+        lines, _asked = collect(self, [locked, full])
+        got = section(lines, "JOURNALCTL_WARNING_LOGS")
+        self.assertEqual(got, ["__NFA_LOG_SOURCE_STATUS__:JOURNAL_WARNING:OK", full[2]])
+
     def test_every_read_goes_backwards_from_the_newest_line(self):
         _lines, asked = collect(self, [bgp(1)])
         self.assertEqual(len(asked), 11)

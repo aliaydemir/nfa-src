@@ -4441,8 +4441,11 @@ EOF
         # line a second, all 200 lines of the routing section were two hours
         # old. Every section is read newest first now, and what a section
         # leaves out is passed over before its lines are counted, so the
-        # trail this collection leaves (sudo, nv show) cannot fill it.
-        _nfa_log_trail="(journalctl|monitor[.]sh|-- No entries --| sudo([[][0-9]+[]])?: )"
+        # trail this collection leaves (sudo, nv show) cannot fill it. When two
+        # logins reach a switch at the same moment, one of them warns that the
+        # login record is locked, waits a second and goes on: on a healthy
+        # fabric these lines were all the warnings there were.
+        _nfa_log_trail="(journalctl|monitor[.]sh|-- No entries --| sudo([[][0-9]+[]])?: |pam_lastlog[(]sshd:session[)]: file /var/log/lastlog is locked)"
         # A virtual switch has no VPD to read, and nvued writes an error for
         # every "nv show platform environment" of this collection: 165 lines
         # on 55 such switches, which the AI report named as their main

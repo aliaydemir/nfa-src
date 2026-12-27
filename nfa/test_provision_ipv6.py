@@ -743,6 +743,28 @@ class DiscoveryTests(ApiFixture):
                 mock.patch('socket.if_nametoindex', return_value=7):
             return self.api['run_subnet_scan'](apply_post_provision=True)
 
+    def test_an_installation_that_never_scanned_has_no_results_and_no_error(self):
+        # The installer leaves {} in the file, and the page said that the
+        # discovery data could not be loaded.
+        exec(extract_source('action_get_discovery_cache'), self.api)
+        cache = Path(self.api['DISCOVERY_CACHE_FILE'])
+        said = []
+
+        def result_json(data):
+            said.append(data)
+            raise SystemExit
+
+        self.api['result_json'] = result_json
+        for content in (None, '{}', '{"timestamp": 1700000000, "entries": [{"ip": "192.0.2.10"}]}'):
+            if content is not None:
+                cache.write_text(content)
+            with self.assertRaises(SystemExit):
+                self.api['action_get_discovery_cache']()
+        nothing = {'success': True, 'entries': [], 'stale': True, 'timestamp': 0}
+        self.assertEqual(said[:2], [nothing, nothing])
+        self.assertEqual(said[2]['entries'], [{'ip': '192.0.2.10'}])
+        self.assertGreater(said[2]['age_seconds'], 0)
+
     def test_ipv6_ssh_success_without_ping_or_tcp_never_provisions(self):
         self.bindings = [binding()]
         self.ssh_hosts = {'2001:db8::10'}

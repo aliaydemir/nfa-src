@@ -3530,12 +3530,15 @@ def action_subnet_scan():
 
 def action_get_discovery_cache():
     """Read cached discovery results."""
+    never_scanned = {"success": True, "entries": [], "stale": True, "timestamp": 0}
     if not os.path.exists(DISCOVERY_CACHE_FILE):
-        result_json({"success": True, "entries": [], "stale": True, "timestamp": 0})
+        result_json(never_scanned)
 
     try:
         with open(DISCOVERY_CACHE_FILE, 'r') as f:
             data = json.load(f)
+        if not data:    # {}: an installation begins with that
+            result_json(never_scanned)
         age = time.time() - data.get('timestamp', 0)
         data['success'] = True
         data['stale'] = age > 300  # stale if > 5 minutes

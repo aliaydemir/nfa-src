@@ -617,7 +617,7 @@ class RoutesAnalyzer:
             coverage_banner = (
                 "<div class='coverage-banner banner-critical'>"
                 "No fabric-scan data available &mdash; route tables cannot be "
-                "analyzed. fabric-scan runs every minute; check that it is "
+                "analyzed. fabric-scan runs every 5 minutes by default; check that it is "
                 "enabled (SKIP_FABRIC_SCAN) and that devices are reachable."
                 "</div>"
             )
@@ -627,7 +627,7 @@ class RoutesAnalyzer:
                 "<div class='coverage-banner banner-critical'>"
                 "fabric-scan data is stale (last scan %s) &mdash; route "
                 "tables show last-known state, not a current collection. "
-                "fabric-scan runs every minute; check that it is enabled "
+                "fabric-scan runs every 5 minutes by default; check that it is enabled "
                 "(SKIP_FABRIC_SCAN) and healthy.</div>"
             ) % (html.escape(str(self.scan_timestamp)) if scanned is None
                  else local_time(scanned))
@@ -961,7 +961,7 @@ __COVERAGE_BANNER__
     <div class="modal-body">
       <h4>Data source</h4>
       <code>ip route show [vrf &lt;name&gt;]</code>, <code>ip neigh show</code> and related kernel tables,
-      collected per device every minute by <b>fabric-scan</b> into
+      collected per device by <b>fabric-scan</b> (every 5 minutes by default) into
       <code>monitor-results/fabric-tables/</code>. Counts are kernel-derived (what is actually installed
       in the FIB), not FRR RIB entries; <code>linkdown</code>/<code>unreachable</code> routes are excluded
       by the collector.

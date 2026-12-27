@@ -8,6 +8,7 @@ mark monitoring reports as in-progress" and no reason.
 
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,6 +42,18 @@ class NextStepsTests(unittest.TestCase):
                 result = self.run_as(groups, stubs + step)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("Could not mark monitoring reports as in-progress.", result.stderr)
+                self.assertEqual("log in again" in result.stderr, expected)
+
+    def test_an_update_in_a_shell_from_before_the_installation_names_the_reason(self):
+        locks = between(INSTALL, "acquire_update_provision_locks() {", "\n}\n") + "\n}\n"
+        for groups, expected in (("noc sudo", True), ("noc www-data", False)):
+            with self.subTest(groups=groups), tempfile.TemporaryDirectory() as jobs:
+                stubs = (f"NFA_PROVISION_JOBS_DIR={jobs} NFA_UPGRADE_JOBS_DIR=/nonexistent\n"
+                         "prepare_shared_lock_files() { touch \"$@\" && chmod 000 \"$@\"; }\n"
+                         "release_update_provision_locks() { :; }\n")
+                result = self.run_as(groups, stubs + locks + "acquire_update_provision_locks")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Could not open Provision update lock", result.stderr)
                 self.assertEqual("log in again" in result.stderr, expected)
 
 

@@ -3261,6 +3261,9 @@ acquire_update_provision_locks() {
         label=$(basename "$path")
         if ! exec {fd}<>"$path"; then
             echo "[!] Could not open Provision update lock: $path" >&2
+            if (( EUID != 0 )) && [[ " $(id -nG) " != *" www-data "* ]]; then
+                echo "    This shell does not have the group www-data. After a new installation, log in again." >&2
+            fi
             release_update_provision_locks
             return 1
         fi

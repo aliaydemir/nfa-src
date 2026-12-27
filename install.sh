@@ -5287,6 +5287,65 @@ quiesce_recovery_units_for_fresh_install() {
     sudo systemctl daemon-reload
 }
 
+programs_on_port_80() {
+    sudo ss -ltnpH 'sport = :80' 2>/dev/null | grep -o '(("[^"]*"' | tr -d '("' | sort -u || true
+}
+
+port_80_can_be_had() {
+    # The installer takes the port over from the nginx and the Apache service
+    # of this host. Any other program there would keep nginx from starting, or
+    # lose the port to it with the next boot.
+    local others service
+    others=$(programs_on_port_80)
+    for service in nginx apache2; do
+        ! systemctl is-active --quiet "$service" 2>/dev/null || \
+            others=$(grep -vx "$service" <<< "$others" || true)
+    done
+    [[ -n "$others" ]] || return 0
+    echo "  [!] Port 80 is in use by: ${others//$'\n'/, }" >&2
+    echo "      The web UI of NFA needs it. Stop that program or give it another port," >&2
+    echo "      then start ./install.sh again. Nothing was changed." >&2
+    return 1
+}
+
+packaged_nginx_default() {
+    # The page nginx comes with, not a site somebody wrote into that file.
+    local packaged
+    [[ -L /etc/nginx/sites-enabled/default ]] || return 1
+    packaged=$(dpkg-query -W -f='${Conffiles}\n' nginx-common 2>/dev/null |
+        awk '$1 == "/etc/nginx/sites-available/default" { print $2 }')
+    md5sum --status -c <<< "$packaged  /etc/nginx/sites-enabled/default" 2>/dev/null
+}
+
+nginx_takes_nfa_site() {
+    # Tried before NFA is installed, and taken back: with a site it refuses,
+    # nginx would not start any more, and the sites of this host with it.
+    local default="" said
+    [[ ! -L /etc/nginx/sites-enabled/nfa ]] || return 0
+    if [[ ! -d /etc/nginx/sites-enabled ]]; then
+        echo "  [!] The nginx of this host is not the one of Ubuntu: it has no /etc/nginx/sites-enabled." >&2
+        echo "      Remove it and its package source, then start ./install.sh again. NFA was not installed." >&2
+        return 1
+    fi
+    sudo cp etc/nginx/sites-available/nfa /etc/nginx/sites-available/nfa
+    [[ -e /proc/net/if_inet6 ]] || sudo sed -i '/listen \[::]/d' /etc/nginx/sites-available/nfa
+    if packaged_nginx_default; then
+        default=$(readlink /etc/nginx/sites-enabled/default)
+        sudo unlink /etc/nginx/sites-enabled/default
+    fi
+    sudo ln -s /etc/nginx/sites-available/nfa /etc/nginx/sites-enabled/nfa
+    if said=$(sudo nginx -t 2>&1); then said=""; fi
+    sudo rm -f /etc/nginx/sites-enabled/nfa
+    [[ -z "$default" ]] || sudo ln -s -- "$default" /etc/nginx/sites-enabled/default
+    [[ -n "$said" ]] || return 0
+    sudo rm -f /etc/nginx/sites-available/nfa
+    printf '%s\n' "$said" >&2
+    echo "  [!] nginx refuses the site of NFA beside the sites this host has. NFA was not installed." >&2
+    echo "      A duplicate default server is another site on port 80: take default_server out of" >&2
+    echo "      its listen lines, then start ./install.sh again." >&2
+    return 1
+}
+
 # ============================================================================
 # MODE DETECTION
 # ============================================================================
@@ -5313,6 +5372,7 @@ elif [[ -f /etc/nfa.conf ]] || [[ -f /etc/nfa-users.conf ]] || [[ -d /var/lib/nf
     else
         read -p "  Clean install? [y/N]: " clean_response
         if [[ "$clean_response" =~ ^[Yy]$ ]]; then
+            port_80_can_be_had || exit 1
             echo "  Cleaning existing installation..."
             quiesce_recovery_units_for_fresh_install || exit 1
             sudo rm -f /etc/nfa.conf
@@ -5373,7 +5433,8 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
     quiesce_recovery_units_for_fresh_install || exit 1
 
     step "Checking for conflicting services..."
-    if systemctl is-active --quiet apache2 2>/dev/null; then
+    port_80_can_be_had || exit 1
+    if programs_on_port_80 | grep -qx apache2; then
         echo "  [!] Apache2 is running on port 80!"
         echo "  NFA uses nginx as web server."
         echo ""
@@ -5416,6 +5477,7 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
         systemctl list-jobs --no-pager 2>/dev/null || true
         exit 1
     fi
+    nginx_takes_nfa_site || exit 1
 
     step "Downloading Monaco Editor for offline use..."
     MONACO_VERSION="0.45.0"
@@ -7094,7 +7156,7 @@ echo "  retained-import recovery service + path watcher enabled"
 step "Configuring nginx..."
 
 sudo ln -sf /etc/nginx/sites-available/nfa /etc/nginx/sites-enabled/nfa
-[ -L /etc/nginx/sites-enabled/default ] && sudo unlink /etc/nginx/sites-enabled/default || true
+! packaged_nginx_default || sudo unlink /etc/nginx/sites-enabled/default
 
 # Fix IPv6 listen directive if IPv6 is not supported on this system
 if ! cat /proc/net/if_inet6 >/dev/null 2>&1; then

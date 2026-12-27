@@ -2553,7 +2553,7 @@ preserve_keep_file() {
         echo "[!] Refusing unsafe keep-data file: $source" >&2
         return 1
     fi
-    if ! run "sudo cp -a -- '$source' '$destination'"; then
+    if ! run "sudo cp -a --remove-destination -- '$source' '$destination'"; then
         echo "[!] Could not preserve $label" >&2
         return 1
     fi
@@ -2571,7 +2571,7 @@ preserve_keep_dir() {
         echo "[!] Refusing unsafe keep-data directory: $source" >&2
         return 1
     fi
-    if ! run "sudo cp -aT -- '$source' '$destination'"; then
+    if ! run "sudo cp -aT --remove-destination -- '$source' '$destination'"; then
         echo "[!] Could not preserve $label" >&2
         return 1
     fi

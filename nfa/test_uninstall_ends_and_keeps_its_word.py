@@ -144,6 +144,17 @@ class KeepDataStepTests(unittest.TestCase):
         (self.root / "nfa/devices.yaml").write_text("changed since")
         self.assertEqual(self.keep(), dict(expected, **{"setup/devices.yaml": "changed since"}))
 
+    def test_a_link_in_the_kept_data_is_replaced_and_not_followed(self):
+        self.keep()
+        elsewhere = self.root / "elsewhere"
+        elsewhere.write_text("of somebody else")
+        kept = self.kept / "history/configs/leaf-01.txt"
+        kept.unlink()
+        kept.symlink_to(elsewhere)
+        (self.root / "nfa/monitor.sh").unlink()
+        self.assertEqual(self.keep()["history/configs/leaf-01.txt"], "first web/configs/leaf-01.txt")
+        self.assertEqual(elsewhere.read_text(), "of somebody else")
+
     def test_a_new_installation_replaces_what_an_older_one_left(self):
         self.keep()
         self.install("second")

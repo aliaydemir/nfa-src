@@ -4718,6 +4718,13 @@ nfa_install_exit_handler() {
         _UPDATE_FINALIZE_IN_PROGRESS=true
     else
         trap - EXIT
+        # Nothing may end a rollback halfway: no further signal, and no line
+        # that a lost terminal (129) or a closed pipe (141) no longer takes.
+        trap '' HUP INT TERM PIPE
+        set +e
+        if (( status == 129 || status == 141 )); then
+            exec >"$(mktemp "${TMPDIR:-/tmp}/nfa-update-cut-off.XXXXXX" || echo /dev/null)" 2>&1
+        fi
         if [[ "${_UPDATE_FINALIZE_IN_PROGRESS:-false}" == "true" && \
               "$UPDATE_ROLLBACK_ACTIVE" == "true" ]]; then
             # A signal may arrive after nginx starts but before the rollback
@@ -4821,9 +4828,14 @@ nfa_install_exit_handler() {
             "$final_tree_safe" == "true" ]]; then
         # Failures before prepare_update_rollback leave the original tree in
         # place. Once its temporarily moved runtime has been restored, the
-        # preserving-phase marker is no longer needed.
-        clear_update_recovery_marker || \
+        # preserving-phase marker is no longer needed, nor is a snapshot that
+        # was still being made.
+        if ! clear_update_recovery_marker; then
             echo "[!] Recovered the original runtime, but could not clear its durable update marker" >&2
+        elif [[ -n "$UPDATE_ROLLBACK_DIR" ]]; then
+            root_run rm -rf -- "$UPDATE_ROLLBACK_DIR" 2>/dev/null || true
+            UPDATE_ROLLBACK_DIR=""
+        fi
     fi
 
     # Never let the recovery trigger inherit process-wide update locks.
@@ -4836,7 +4848,9 @@ nfa_install_exit_handler() {
        [[ -x /usr/local/bin/nfa-trigger ]]; then
         # The monitor run that was interrupted will be picked up by cron. Bring
         # the lightweight web-trigger daemon back immediately after rollback,
-        # in place of one that cron started from the release taken back.
+        # in place of one that cron started from the release taken back. It
+        # must not inherit the ignored signals.
+        trap - HUP INT TERM PIPE
         own_namespace_pkill "/usr/local/bin/nfa-trigger"
         sudo -u "${NFA_USER:-$(id -un)}" nohup /usr/local/bin/nfa-trigger \
             >/dev/null 2>&1 &
@@ -5594,6 +5608,18 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     # the preserve loop must not strand only part of the runtime tree outside
     # the installation directory.
     trap 'nfa_install_exit_handler $?' EXIT
+    # A signal that is not trapped leaves the EXIT trap with the status of the
+    # last command, mostly 0: a lost connection counted as a finished update.
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 141' PIPE
+    trap 'exit 143' TERM
+    # sudo runs a command in a terminal of its own. If the connection is lost
+    # while it sets that up, it can wait for ever, with the web UI stopped.
+    # Without a terminal there is nothing to set up; only a password needs one.
+    if setsid -w sudo -n true 2>/dev/null; then
+        sudo() { setsid -w sudo "$@"; }
+    fi
     if ! write_update_recovery_marker preserving ""; then
         echo "[!] Could not publish durable update recovery state; update was not started" >&2
         exit 1

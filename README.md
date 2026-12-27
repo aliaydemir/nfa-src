@@ -2731,6 +2731,10 @@ deleted after a successful update. A root-owned transaction marker and boot
 recovery service cover SIGKILL, reboot and power-loss interruptions that cannot
 run the installer's normal EXIT handler.
 
+A lost SSH connection, Ctrl-C or a stopped service while the update runs has
+the same effect: the previous version comes back, a few seconds later. What the
+installer still had to say is then in `/tmp/nfa-update-cut-off.*`.
+
 Before replacing Provision code, the updater also reconciles expired upgrade
 records left by older NFA releases. It takes the scheduler/job locks, verifies
 the current inventory and device identity, and uses read-only SSH evidence

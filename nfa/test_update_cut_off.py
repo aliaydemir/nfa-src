@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""An update that is cut off puts the previous installation back.
+
+Bash hands an EXIT trap the status of the last command when a signal ends the
+script, mostly 0. The installer took a lost SSH connection, Ctrl-C or a stopped
+unit for a finished update: it deleted the previous installation and left half
+of the new one, without the devices, the settings and the reports.
+
+Runs the traps and the exit handler of install.sh in a terminal of their own.
+Only what they call is a stand-in that writes down what was asked of it.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import os
+from pathlib import Path
+import signal
+import subprocess
+import tempfile
+import termios
+import time
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+INSTALL = (ROOT / "install.sh").read_text(encoding="utf-8")
+START = "    trap 'nfa_install_exit_handler $?' EXIT\n"
+TRAPS = START + INSTALL.split(START, 1)[1].split("    if ! write_update_recovery_marker preserving", 1)[0]
+
+SCRIPT = r"""
+export NFA_INSTALL_LIB_ONLY=true
+source "$INSTALL_SH"
+NFA_TEST_NO_SUDO=true
+setsid() { return 1; }
+rollback_failed_update() {
+    echo "rollback begins" >> log
+    # What a rollback says must not end it when nobody can read it any more.
+    for step in 1 2 3; do echo "step $step"; echo "step $step" >&2; sleep 0.1; done
+    echo "rollback is complete" >> log
+    UPDATE_ROLLBACK_CORE_RESTORED=true UPDATE_ROLLBACK_RESTORED_VERSION=0.1.0
+}
+commit_update_rollback() { echo "THE PREVIOUS INSTALLATION IS DELETED" >> log; }
+restore_preserved_runtime_data() { echo "reports are back"; }
+restore_update_web() { echo "web UI is back" | tee -a log > /dev/null; }
+clear_update_recovery_marker() { :; }
+UPDATE_ROLLBACK_ACTIVE=true UPDATE_ROLLBACK_DIR=$PWD/previous
+[[ -z "${SNAPSHOT_IS_BEING_MADE:-}" ]] || UPDATE_ROLLBACK_ACTIVE=false
+""" + TRAPS + r"""
+echo "copying"
+for i in $(seq 200); do sleep 0.05; [[ "$1" != pipe ]] || echo "file $i"; done
+"""
+ROLLED_BACK = ["rollback begins", "rollback is complete", "web UI is back"]
+
+
+class UpdateCutOffTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="nfa-cut-off-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        (self.root / "tmp").mkdir()
+        self.environment = dict(os.environ, INSTALL_SH=str(ROOT / "install.sh"), TMPDIR=str(self.root / "tmp"))
+
+    def finish(self, process):
+        try:
+            status = process.wait(timeout=20)
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+        # Said after the rollback, where the terminal or the pipe is gone.
+        said = "".join(path.read_text() for path in (self.root / "tmp").glob("nfa-update-cut-off.*"))
+        return status, (self.root / "log").read_text().splitlines(), said
+
+    def in_a_terminal(self, cut):
+        master, slave = os.openpty()
+        process = subprocess.Popen(
+            ["bash", "-c", SCRIPT, "install.sh"], cwd=self.root, env=self.environment, start_new_session=True,
+            stdin=slave, stdout=slave, stderr=slave, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
+        os.close(slave)
+        seen = b""
+        while b"copying" not in seen:
+            seen += os.read(master, 1024)
+        time.sleep(0.1)
+        cut(process, master)
+        return self.finish(process)
+
+    def test_a_lost_connection(self):
+        status, log, said = self.in_a_terminal(lambda process, master: os.close(master))
+        self.assertEqual((status, log), (129, ROLLED_BACK))
+        self.assertIn("step 3", said)
+        self.assertIn("active runtime remains 0.1.0", said)
+
+    def test_a_connection_lost_while_the_snapshot_is_made(self):
+        # The previous installation is still in its place: nothing to put back.
+        (self.root / "previous").mkdir()
+        self.environment["SNAPSHOT_IS_BEING_MADE"] = "1"
+        status, log, _said = self.in_a_terminal(lambda process, master: os.close(master))
+        self.assertEqual((status, log), (129, ["web UI is back"]))
+        self.assertFalse((self.root / "previous").exists())
+
+    def test_ctrl_c_and_again_during_the_rollback(self):
+        def cut(process, master):
+            for _ in range(4):
+                os.write(master, b"\x03")
+                time.sleep(0.12)
+        status, log, _said = self.in_a_terminal(cut)
+        self.assertEqual((status, log), (130, ROLLED_BACK))
+
+    def test_a_stopped_unit(self):
+        status, log, _said = self.in_a_terminal(lambda process, master: os.killpg(process.pid, signal.SIGTERM))
+        self.assertEqual((status, log), (143, ROLLED_BACK))
+
+    def test_a_closed_pipe(self):
+        # ssh server './install.sh -y' has no terminal: nothing is signalled.
+        process = subprocess.Popen(["bash", "-c", SCRIPT, "install.sh", "pipe"], cwd=self.root, env=self.environment,
+                                   start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(process.stdout.readline(), b"copying\n")
+        process.stdout.close()
+        status, log, said = self.finish(process)
+        self.assertEqual((status, log), (141, ROLLED_BACK))
+        self.assertIn("step 3", said)
+
+    def test_sudo_runs_without_a_terminal_where_it_needs_no_password(self):
+        # In the moment it sets up a terminal of its own, a lost one can make
+        # it wait for ever, and the rollback with it.
+        block = TRAPS[TRAPS.index("    if setsid -w sudo -n true"):]
+        for allowed, expected in ((0, "setsid -w sudo ls -l"), (1, "sudo ls -l")):
+            with self.subTest(allowed=allowed):
+                script = (f'setsid() {{ [[ "$*" != "-w sudo -n true" ]] || return {allowed}; echo "setsid $*"; }}\n'
+                          'sudo() { echo "sudo $*"; }\n' + block + "sudo ls -l")
+                result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.stdout.strip(), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

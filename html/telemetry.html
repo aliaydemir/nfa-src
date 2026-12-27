@@ -2378,7 +2378,9 @@
                 } else {
                     const option = document.createElement('option');
                     option.value = '';
-                    option.textContent = 'Enter IP manually below';
+                    option.textContent = nfaInContainer
+                        ? 'Set TELEMETRY_COLLECTOR_IP first, see Streaming telemetry in the Guide'
+                        : 'Enter IP manually below';
                     ipSelect.appendChild(option);
                 }
                 

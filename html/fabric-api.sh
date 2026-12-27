@@ -12598,6 +12598,7 @@ PYTHON_PROM_RANGE
         python3 << 'PYTHON_TELEM_CONFIG'
 import json
 import os
+import re
 import subprocess
 import fcntl
 import ipaddress
@@ -12717,19 +12718,20 @@ stack_running = check_stack_running(prometheus_url)
 # Get server IPs and find best match
 server_ips = get_server_ips()
 if os.path.exists('/.dockerenv'):
-    # On a bridge these are addresses of the container, which no switch can
-    # reach. The stack is on the Docker host, where its Prometheus answers,
-    # or at the address that was set for it; an earlier version could save an
-    # address of the container as such.
+    # With the network of the host, Prometheus is at localhost or at one of
+    # these addresses. Otherwise they are those of the container, which no
+    # switch can reach: the stack is on the Docker host, at the address that
+    # was set for it or at the one of its Prometheus. An earlier version could
+    # save an address of the container.
     from urllib.parse import urlsplit
     try:
-        stack_host = urlsplit(prometheus_url).hostname or ''
-        if not ipaddress.IPv4Address(stack_host).is_loopback and stack_host not in server_ips:
-            server_ips.insert(0, stack_host)
-            if collector_ip and collector_ip not in server_ips and not in_own_network(collector_ip):
-                server_ips.insert(0, collector_ip)
+        stack_host = urlsplit(prometheus_url).hostname or 'localhost'
     except ValueError:
-        pass
+        stack_host = 'localhost'
+    if not re.match(r'(localhost$|127\.|::1$)', stack_host) and stack_host not in server_ips:
+        saved = collector_ip if collector_ip and not in_own_network(collector_ip) else ''
+        numeric = stack_host if re.fullmatch(r'[0-9]+(\.[0-9]+){3}', stack_host) else ''
+        server_ips = list(dict.fromkeys(ip for ip in (saved, numeric) if ip))
 device_ips = get_device_mgmt_ips(nfa_conf)
 # A saved address that this server no longer has is not one to suggest.
 suggested_ip = collector_ip if collector_ip in server_ips else find_matching_server_ip(server_ips, device_ips)

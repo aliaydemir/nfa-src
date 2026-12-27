@@ -2230,6 +2230,18 @@ sudo docker exec nfa cat /etc/nfa.conf
 sudo docker logs nfa
 ```
 
+The stack does not follow an update of the NFA image. When the collector ends
+with `resource_to_telemetry_conversion is disabled`, its image is 0.166.0 or
+newer and its configuration came with NFA 0.1.81 or older. Take over the new
+file, together with changes of your own, and start the collector again:
+
+```bash
+git -C "$HOME/nfa-src" pull --ff-only
+diff "$HOME/nfa-telemetry/config/otel-config.yaml" "$HOME/nfa-src/telemetry/config/otel-config.yaml"
+cp "$HOME/nfa-src/telemetry/config/otel-config.yaml" "$HOME/nfa-telemetry/config/otel-config.yaml"
+sudo docker compose -f "$HOME/nfa-telemetry/docker-compose.yaml" restart otel-collector
+```
+
 To disable safely, first use **Telemetry → Configuration → Disable Telemetry**
 for the selected switches. Set the single `TELEMETRY_ENABLED` entry to `false`
 under the same lock, then stop the host stack while preserving metrics:

@@ -6445,6 +6445,9 @@ fi
 release_update_config_lock
 
 echo "  - Copying telemetry stack to $NFA_INSTALL_DIR/telemetry"
+# When a container of the stack starts while its folder is away, Docker makes
+# a folder in the place of every file it mounts.
+sudo find "$NFA_INSTALL_DIR/telemetry" -depth -type d -empty -delete 2>/dev/null || true
 sudo cp -rT telemetry "$NFA_INSTALL_DIR/telemetry"    # -T: also into a folder that is there
 sudo chown -R "$NFA_USER:www-data" "$NFA_INSTALL_DIR/telemetry"
 sudo chmod 755 "$NFA_INSTALL_DIR/telemetry/start.sh"
@@ -6452,6 +6455,16 @@ sudo chmod 644 "$NFA_INSTALL_DIR/telemetry/config/"*.yaml 2>/dev/null || true
 
 # Restore telemetry user config (update mode)
 if [[ -n "$_preserved_dir" ]] && [[ -d "$_preserved_dir/telemetry-config" ]]; then
+    # The collector does not start with the file of NFA up to 0.1.81 since its
+    # version 0.166.0. Whoever never changed that file gets the new one.
+    _otel_config="$_preserved_dir/telemetry-config/otel-config.yaml"
+    if sudo md5sum --status -c <<< "042c01714aa813fe06e900c95bb8e041  $_otel_config" 2>/dev/null; then
+        sudo rm -f "$_otel_config"
+    elif sudo grep -qs '^[^#]*resource_to_telemetry_conversion:' "$_otel_config"; then
+        echo "    [!] You changed telemetry/config/otel-config.yaml. OpenTelemetry Collectors from 0.166.0 on do" >&2
+        echo "        not start with its option resource_to_telemetry_conversion. Take the processor \"transform\"" >&2
+        echo "        from $NFA_SRC_DIR/telemetry/config/otel-config.yaml instead." >&2
+    fi
     sudo cp -a "$_preserved_dir/telemetry-config/." \
         "$NFA_INSTALL_DIR/telemetry/config/"
     echo "    • telemetry config preserved"
@@ -7454,6 +7467,10 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
         echo "    above to another place, then start the update again." >&2
         exit 1
     fi
+    # A running container keeps the files it was made with.
+    _telemetry_up=(up -d)
+    root_run diff -rq -x README.md "$UPDATE_ROLLBACK_DIR/install/telemetry" "$NFA_INSTALL_DIR/telemetry" \
+        > /dev/null 2>&1 || _telemetry_up+=(--force-recreate)
 
     step "Update summary"
     echo "  Preserved:"
@@ -7702,17 +7719,17 @@ if [[ "$INSTALL_MODE" == "update" ]] && \
        sudo docker ps --filter "name=nfa-prometheus" --format "{{.Status}}" 2>/dev/null | grep -q "Up"; then
         echo "  Restarting telemetry stack with the updated configuration..."
         cd "$NFA_INSTALL_DIR/telemetry"
-        if docker compose up -d 2>&1; then
+        if docker compose "${_telemetry_up[@]}" 2>&1; then
             :
-        elif docker-compose up -d 2>&1; then
+        elif docker-compose "${_telemetry_up[@]}" 2>&1; then
             :
-        elif sudo docker compose up -d 2>&1; then
+        elif sudo docker compose "${_telemetry_up[@]}" 2>&1; then
             :
-        elif sudo docker-compose up -d 2>&1; then
+        elif sudo docker-compose "${_telemetry_up[@]}" 2>&1; then
             :
         else
             echo "  [!] Could not restart the telemetry stack. Apply manually:"
-            echo "      cd $NFA_INSTALL_DIR/telemetry && sudo docker compose up -d"
+            echo "      cd $NFA_INSTALL_DIR/telemetry && sudo docker compose ${_telemetry_up[*]}"
         fi
         cd - > /dev/null
     fi

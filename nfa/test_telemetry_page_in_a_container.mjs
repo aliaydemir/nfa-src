@@ -156,3 +156,24 @@ test('the API says whether NFA is a container', () => {
     const config = api.slice(api.indexOf('    get-telemetry-config)'), api.indexOf('    get-active-telemetry-devices)'));
     assert.match(config, /'docker': os\.path\.exists\('\/\.dockerenv'\)/);
 });
+
+// The collector ended at once and the page showed "Prometheus: Connected" over empty charts.
+test('the state names a collector that is not running', async () => {
+    const up = (job, value) => ({ metric: { __name__: 'up', job }, value: [1, value] });
+    for (const [result, className, text] of [
+        [[up('prometheus', '1'), up('otel-collector', '1')], 'connected', 'Prometheus: Connected'],
+        [[up('prometheus', '1'), up('otel-collector', '0')], 'disconnected', 'Collector: not running'],
+        [[], 'connected', 'Prometheus: Connected'],     // a Prometheus of the user, with other names
+    ]) {
+        const status = {}, drawn = [];
+        const context = vm.createContext({
+            document: { getElementById: () => status }, updateDashboard: () => drawn.push(1),
+            fetch: async () => ({ status: 200, json: async () => ({ success: true, data: { resultType: 'vector', result } }) }),
+        });
+        vm.runInContext(cut('async function checkPrometheusConnection()', 'function stopAutoRefresh()'), context);
+        await vm.runInContext('checkPrometheusConnection()', context);
+        assert.equal(status.className, `connection-status ${className}`);
+        assert.ok(status.innerHTML.includes(text), status.innerHTML);
+        assert.equal(drawn.length, 1);
+    }
+});

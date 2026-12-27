@@ -29,14 +29,21 @@ processors:
         value: production
         action: upsert
 
+  # Give every metric the attributes of its switch as labels (net_host_name).
+  # The option of the exporter for it has another name since 0.160.0, and from
+  # 0.166.0 on the collector does not start with the old one.
+  transform:
+    metric_statements:
+      - context: datapoint
+        statements:
+          - merge_maps(attributes, resource.attributes, "upsert")
+
 exporters:
   prometheus:
     endpoint: "0.0.0.0:8889"
     namespace: cumulus
     const_labels:
       source: otel-collector
-    resource_to_telemetry_conversion:
-      enabled: true
   
   # Debug logging (can be disabled in production)
   debug:
@@ -46,7 +53,7 @@ service:
   pipelines:
     metrics:
       receivers: [otlp]
-      processors: [memory_limiter, batch, resource]
+      processors: [memory_limiter, batch, resource, transform]
       exporters: [prometheus, debug]
   
   telemetry:

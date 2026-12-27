@@ -1756,8 +1756,13 @@
                 const data = await response.json();
 
                 if (data.success) {
-                    statusEl.className = 'connection-status connected';
-                    statusEl.innerHTML = '<span class="dot"></span><span>Prometheus: Connected</span>';
+                    // Without the collector nothing new arrives, however well Prometheus is.
+                    const collector = (data.data?.result || []).find(row => row.metric?.job === 'otel-collector');
+                    const down = collector?.value?.[1] === '0';
+                    statusEl.className = 'connection-status ' + (down ? 'disconnected' : 'connected');
+                    statusEl.innerHTML = '<span class="dot"></span>' + (down
+                        ? '<span title="On the server: docker logs nfa-otel-collector">Collector: not running</span>'
+                        : '<span>Prometheus: Connected</span>');
                     updateDashboard();
                 } else {
                     statusEl.className = 'connection-status disconnected';

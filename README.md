@@ -3791,6 +3791,13 @@ telemetry-directory/
 └── README.md                     # detailed setup guide
 ```
 
+An update of NFA keeps the files in `config/`. A page that shows
+`Collector: not running`, and a collector that restarts again and again with
+`resource_to_telemetry_conversion is disabled`: OpenTelemetry Collectors from
+0.166.0 on do not start with the `otel-config.yaml` of NFA up to 0.1.81. An
+update replaces that file unless you changed it. With your own changes, take
+the processor `transform` from the new file and remove the option.
+
 ### nfa.conf options
 
 ```bash

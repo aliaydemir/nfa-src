@@ -15,8 +15,10 @@ them again, and copies the files, when the web UI has stopped.
 
 from __future__ import annotations
 
+import fcntl
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import tempfile
 import unittest
@@ -166,6 +168,33 @@ class SettingsSavedDuringTheWaitTests(InstallerCase):
             "NFA_CONFIG_FILE=$PWD/none; load_nfa_config \"$NFA_CONFIG_FILE\"; CABLE_CHECK=true; reload_update_config; echo $? $CABLE_CHECK"),
             ["0 true"])
 
+    def test_a_lock_that_nobody_releases_does_not_keep_the_web_ui_down(self):
+        (self.root / "nfa.conf").write_text("NFA_USER=nfa\n")
+        with open(self.root / "nfa.conf.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for limit, waited in (("1", "1"), ("none", "600"), ("0", "600"), ("", "600")):
+                with self.subTest(limit=limit):
+                    lines = self.run_install("""
+                        flock() { echo "flock $*"; [[ "$3" == 600 ]] || command flock "$@"; }
+                        status=0; load_nfa_config $PWD/nfa.conf || status=$?; echo "status $status" """, NFA_UPDATE_LOCK_TIMEOUT=limit)
+                    self.assertRegex(lines[0], rf"^flock -s -w {waited} \d+$")
+                    self.assertEqual(lines[-1], "status 1" if limit == "1" else "status 0")
+
+    def test_every_setting_that_nfa_reads_is_read_by_an_update(self):
+        known = runpy.run_path(str(ROOT / "bin/nfa-config"))["ALLOWED_KEYS"]
+        (self.root / "nfa.conf").write_text("".join(f"{key}=1\n" for key in sorted(known)))
+        lines = self.run_install('load_nfa_config $PWD/nfa.conf; printf "%s\\n" "${!NFA_CONFIG_LOADED_KEYS[@]}"')
+        self.assertEqual(sorted(lines), sorted(known))
+
+    def test_an_update_keeps_the_report_window(self):
+        self.assertIn('    _SAVE_MONITOR_DATA_MAX_AGE_MINUTES="${MONITOR_DATA_MAX_AGE_MINUTES:-}"\n', INSTALL)
+        write = INSTALL[INSTALL.index("    # Preserve the report window."):INSTALL.index("    # Preserve the Cable Check switch")]
+        for saved, written in (("90", ["MONITOR_DATA_MAX_AGE_MINUTES=90"]), ("45.5", ["MONITOR_DATA_MAX_AGE_MINUTES=45.5"]),
+                               ("", []), ("$(id)", []), ("90\nPATH=/tmp", [])):
+            with self.subTest(saved=saved):
+                self.assertEqual(self.run_install("_nfa_conf_render=$PWD/new; : > new\n" + write + "cat new",
+                                                  _SAVE_MONITOR_DATA_MAX_AGE_MINUTES=saved), written)
+
     def test_what_the_web_ui_writes_is_taken_when_it_has_stopped(self):
         stop = INSTALL.index("    quiesce_update_web || exit 1\n")
         again = INSTALL.index('    [[ "$ADMIN_UPDATE" == true ]] || reload_update_config || exit 1\n', stop)
@@ -180,6 +209,27 @@ class SettingsSavedDuringTheWaitTests(InstallerCase):
             with self.subTest(copy=copy):
                 self.assertEqual(INSTALL.count(copy), 1)
                 self.assertTrue(again < INSTALL.index(copy) < swap)
+
+
+class RefusedUpdateTests(InstallerCase):
+    def leave(self, runtime_restored):
+        copies = self.root / "copies"
+        copies.mkdir(exist_ok=True)
+        (copies / "cumulus-ztp.sh").write_text("password and key of the site")
+        self.run_install(f"""
+            restore_preserved_runtime_data() {{ return {0 if runtime_restored else 1}; }}
+            restore_update_web() {{ :; }}
+            clear_update_recovery_marker() {{ :; }}
+            _preserved_dir=$PWD/copies
+            nfa_install_exit_handler 1 return""", stderr="" if runtime_restored else
+            "[!] Web service remains stopped because update recovery is incomplete\n")
+        return copies.exists()
+
+    def test_the_copied_settings_do_not_stay_in_tmp(self):
+        self.assertFalse(self.leave(runtime_restored=True))
+
+    def test_they_stay_when_the_installation_could_not_be_put_back(self):
+        self.assertTrue(self.leave(runtime_restored=False))
 
 
 if __name__ == "__main__":

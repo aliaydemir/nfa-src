@@ -229,6 +229,15 @@ release_install_lifecycle_lock() {
     INSTALL_LIFECYCLE_LOCK_FD=""
 }
 
+# How long to wait for the lock of the settings. An update reads them again
+# with the web UI stopped: without an end, a holder would keep it down.
+config_lock_wait() {
+    case "${NFA_UPDATE_LOCK_TIMEOUT:-600}" in
+        *[!0-9]*|0) echo 600 ;;
+        *) echo "${NFA_UPDATE_LOCK_TIMEOUT:-600}" ;;
+    esac
+}
+
 # Copy the fixed system configuration into a private, unprivileged snapshot.
 # This is used when either the config or its stable lock inode cannot be opened
 # by the invoking shell (for example after an interrupted root-owned recovery,
@@ -241,7 +250,7 @@ snapshot_system_nfa_config() {
     snapshot=$(mktemp "${TMPDIR:-/tmp}/nfa-config-read.XXXXXX") || return 1
     chmod 600 "$snapshot" || { rm -f "$snapshot"; return 1; }
     if [[ -e "$lock_file" ]] && command -v flock >/dev/null 2>&1; then
-        if ! sudo flock -s "$lock_file" cat -- "$config_file" > "$snapshot"; then
+        if ! sudo flock -s -w "$(config_lock_wait)" "$lock_file" cat -- "$config_file" > "$snapshot"; then
             rm -f "$snapshot"
             return 1
         fi
@@ -351,7 +360,7 @@ load_nfa_config() {
         config_file="$config_snapshot"
     elif [[ -e "${config_file}.lock" ]] && command -v flock >/dev/null 2>&1; then
         exec {config_lock_fd}<>"${config_file}.lock" || return 1
-        flock -s "$config_lock_fd" || {
+        flock -s -w "$(config_lock_wait)" "$config_lock_fd" || {
             exec {config_lock_fd}>&-
             return 1
         }
@@ -378,7 +387,8 @@ load_nfa_config() {
             SKIP_EVPN_MH|SKIP_PFC_ECN|SKIP_CONFIG_DRIFT|SKIP_ROUTES|\
             SKIP_FABRIC_CHECK|SKIP_PREDICTIVE|SKIP_ASSETS|SKIP_LLDP|SKIP_MONITOR|\
             SKIP_FABRIC_SCAN|SKIP_ALERTS|MONITOR_TIMING|CABLE_CHECK|\
-            MONITOR_MAX_PARALLEL|MONITOR_COMMAND_TIMEOUT_SECONDS|PFC_ECN_MAX_PARALLEL|\
+            MONITOR_MAX_PARALLEL|MONITOR_COMMAND_TIMEOUT_SECONDS|\
+            MONITOR_DATA_MAX_AGE_MINUTES|PFC_ECN_MAX_PARALLEL|\
             PFC_ECN_COLLECTION_BUDGET_SECONDS|PFC_ECN_PORT_TIMEOUT_SECONDS|\
             PFC_ECN_PRIORITY|\
             OPTICAL_COLLECTION_BUDGET_SECONDS|OPTICAL_PORT_TIMEOUT_SECONDS|\
@@ -4790,6 +4800,13 @@ nfa_install_exit_handler() {
         echo "[!] Web service remains stopped because update recovery is incomplete" >&2
     fi
 
+    # The tree that the copied settings and the ZTP script came from is in
+    # place, never touched or restored: the copies must not stay in /tmp.
+    if [[ "$final_tree_safe" == "true" && -n "${_preserved_dir:-}" ]]; then
+        root_run rm -rf -- "$_preserved_dir" 2>/dev/null || true
+        _preserved_dir=""
+    fi
+
     # Discard the previous runtime snapshot only after data restoration and a
     # verified nginx start. Until this point every success-path failure can
     # still roll back to the prior installation.
@@ -5751,6 +5768,7 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     _SAVE_TELEMETRY_COLLECTOR_IP="${TELEMETRY_COLLECTOR_IP:-}"
     _SAVE_DISCOVERY_RANGE="${DISCOVERY_RANGE:-}"
     _SAVE_CABLE_CHECK="${CABLE_CHECK:-}"
+    _SAVE_MONITOR_DATA_MAX_AGE_MINUTES="${MONITOR_DATA_MAX_AGE_MINUTES:-}"
     _SAVE_SCAN_INTERVAL="${SCAN_INTERVAL:-300}"
     _SAVE_GET_CONFIGS_SSH_TIMEOUT="${GET_CONFIGS_SSH_TIMEOUT:-60}"
     _SAVE_PROJECT_DIR="${PROJECT_DIR:-}"
@@ -6662,6 +6680,10 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     # Preserve discovery settings
     [[ -n "$_SAVE_DISCOVERY_RANGE" ]] && \
         echo "DISCOVERY_RANGE=$_SAVE_DISCOVERY_RANGE" | tee -a "$_nfa_conf_render" > /dev/null
+    # Preserve the report window. Without one it follows from the schedule.
+    if [[ "$_SAVE_MONITOR_DATA_MAX_AGE_MINUTES" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+        echo "MONITOR_DATA_MAX_AGE_MINUTES=$_SAVE_MONITOR_DATA_MAX_AGE_MINUTES" | tee -a "$_nfa_conf_render" > /dev/null
+    fi
     # Preserve the Cable Check switch (the login page's entry without a
     # password, on by default): an update must not open it again where it
     # was switched off. Written as one of two words, never as it was read.

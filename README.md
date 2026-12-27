@@ -2339,8 +2339,9 @@ generated/provisioning files, or `assets.ini`. Collector SSH keys in the
 service user's `~/.ssh/` are outside the managed uninstall targets and remain
 on disk regardless of this checkbox. Timestamped `~/nfa-backup-*` snapshots
 and data in separately configured Ansible/project directories are likewise
-outside the uninstall targets. The native telemetry stack is stopped with its
-Compose volumes removed even when selected data is kept.
+outside the uninstall targets. An uninstall that ended as incomplete can be
+started again: what its first run has kept stays. The native telemetry stack
+is stopped with its Compose volumes removed even when selected data is kept.
 
 The advanced **Remove the `NFA_SRC` source checkout** option is independent
 of the data choice and is off by default. When explicitly selected, the
@@ -2714,7 +2715,8 @@ minutes with the web UI still up. If the job takes longer, it stops without
 changing the installation; run it again when the job has finished.
 `NFA_UPDATE_LOCK_TIMEOUT` sets another limit in seconds. A running AI analysis
 or answer is waited for just as long with the web UI up. If it takes longer,
-the update goes on, and the web UI is down until the analysis has ended.
+the installer stops the web UI and waits once more as long; if it has not
+ended by then, the web UI comes back and the update is not started.
 Settings saved while the installer waits are kept.
 
 Runtime monitoring data and user configuration are preserved automatically.

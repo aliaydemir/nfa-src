@@ -177,3 +177,9 @@ test('the state names a collector that is not running', async () => {
         assert.equal(drawn.length, 1);
     }
 });
+
+test('every bar of Top Talkers has its name', () => {
+    // Twenty bars in the height of ten labels: Chart.js left out every second one.
+    const chart = cut("topTalkersChart = new Chart(", '// Errors Chart');
+    assert.match(chart.slice(chart.indexOf('y: {')), /autoSkip: false/);
+});

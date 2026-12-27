@@ -5191,7 +5191,7 @@ if paths_overlap "$NFA_INSTALL_DIR" "$WEB_ROOT"; then
     exit 1
 fi
 if [[ ! "$NFA_USER" =~ ^[a-zA-Z0-9_][a-zA-Z0-9._-]*[$]?$ ]]; then
-    echo "[!] Invalid NFA_USER in configuration: '$NFA_USER'" >&2
+    echo "[!] NFA cannot run as '$NFA_USER'. Use an account whose name has only letters, digits, '.', '_' and '-'" >&2
     exit 1
 fi
 _SOURCE_PROTECT_HOME=$(resolve_nfa_user_home "$NFA_USER") || exit 1

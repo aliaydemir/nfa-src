@@ -66,6 +66,8 @@ issue. NFA 0.1.0 includes that fix. To check a switch that ran LLDPq, run
 - **NVIDIA Cumulus Linux 5.x switches** reachable through their management IPs
 - SSH key authentication to all switches (Setup can distribute the key)
 - passwordless sudo for the NFA service account and the switch login account
+- a name of letters, digits, `.`, `_` and `-` for the account NFA is installed with:
+  one like `user@corp.example`, as a joined directory gives it, is refused
 
 `install.sh` installs the normal runtime services and OS packages. Air-gapped
 package details are covered under

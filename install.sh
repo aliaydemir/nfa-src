@@ -6664,6 +6664,27 @@ sudo ln -sf "$WEB_ROOT/topology_config.yaml" "$NFA_INSTALL_DIR/topology_config.y
 # ============================================================================
 step "Configuring Ansible directory..."
 
+ask_ansible_dir() {
+    # Asked again, because half of NFA is installed at this point.
+    local answer
+    while true; do
+        answer=""
+        read -r -p "  Enter Ansible directory path (or press Enter to skip): " answer || true
+        case "$answer" in
+            ""|skip|[Nn]|[Nn]o)
+                ANSIBLE_DIR="NoNe"
+                echo "  Skipping Ansible configuration (NFA will use devices.yaml)"
+                return 0 ;;
+            "~"|"~/"*) answer="$HOME${answer#"~"}" ;;
+        esac
+        if answer=$(guard_managed_path "Ansible project" "$answer" 2) && \
+           answer=$(guard_recursive_target "Ansible project" "$answer" false); then
+            ANSIBLE_DIR="$answer"
+            return 0
+        fi
+    done
+}
+
 if [[ "$INSTALL_MODE" == "update" ]]; then
     # Update mode: use ANSIBLE_DIR from sourced config (saved before overwrite)
     ANSIBLE_DIR="${_SAVE_ANSIBLE_DIR:-}"
@@ -6723,25 +6744,13 @@ else
             echo "  Found: $ANSIBLE_DIR"
             read -p "  Use this Ansible directory? [Y/n/skip]: " response
             if [[ "$response" =~ ^[Nn]$ ]]; then
-                read -p "  Enter Ansible directory path (or press Enter to skip): " custom_path
-                if [[ -z "$custom_path" ]]; then
-                    ANSIBLE_DIR="NoNe"
-                    echo "  Skipping Ansible (NFA will use devices.yaml)"
-                else
-                    ANSIBLE_DIR="$custom_path"
-                fi
+                ask_ansible_dir
             elif [[ "$response" == "skip" ]]; then
                 ANSIBLE_DIR="NoNe"
                 echo "  Skipping Ansible (NFA will use devices.yaml)"
             fi
         else
-            read -p "  Enter Ansible directory path (or press Enter to skip): " response
-            if [[ -z "$response" ]] || [[ "$response" == "skip" ]]; then
-                ANSIBLE_DIR="NoNe"
-                echo "  Skipping Ansible configuration (NFA will use devices.yaml)"
-            else
-                ANSIBLE_DIR="$response"
-            fi
+            ask_ansible_dir
         fi
     fi
 fi

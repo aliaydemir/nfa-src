@@ -57,6 +57,33 @@ class NextStepsTests(unittest.TestCase):
                 self.assertEqual("log in again" in result.stderr, expected)
 
 
+class AnsibleQuestionTests(unittest.TestCase):
+    def ask(self, home, typed):
+        guards = "".join(between(INSTALL, f"\n{name}() {{\n", "\n}\n") + "\n}\n"
+                         for name in ("canonical_path", "paths_overlap", "guard_managed_path", "guard_recursive_target"))
+        block = between(INSTALL, 'ask_ansible_dir() {', "# Configure Ansible directory permissions (if not NoNe and exists)")
+        script = f"INSTALL_MODE=fresh; ADMIN_UPDATE=false; AUTO_YES=false\n{guards}\n{block}\necho \"chosen: $ANSIBLE_DIR\""
+        return subprocess.run(["bash", "-ec", script], input=typed, capture_output=True, text=True, timeout=10,
+                              env={"HOME": str(home), "PATH": "/usr/sbin:/usr/bin:/sbin:/bin"})
+
+    def test_an_answer_that_cannot_be_used_does_not_end_the_installation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            (home / "my-ansible").mkdir()
+            for typed, chosen, refused in (
+                ("n\n", "NoNe", 0), ("\n", "NoNe", 0), ("skip\n", "NoNe", 0), ("", "NoNe", 0),
+                ("~/my-ansible\n", home / "my-ansible", 0),
+                (f"ansible\n/\n{home}/my-ansible\n", home / "my-ansible", 2),
+                ("/etc\nno\n", "NoNe", 1),
+                (f"{home}/made-later\n", home / "made-later", 0),
+            ):
+                with self.subTest(typed=typed):
+                    result = self.ask(home, typed)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f"chosen: {chosen}\n", result.stdout)
+                    self.assertEqual(result.stderr.count("Refusing"), refused, result.stderr)
+
+
 class SecondTryTests(unittest.TestCase):
     def test_telemetry_is_not_copied_into_itself(self):
         # A first installation that was cut off left the folder there.

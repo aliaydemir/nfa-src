@@ -163,7 +163,10 @@ process_device() {
     if $DO_KEY; then
         if ssh -o BatchMode=yes -o ConnectTimeout=5 -q "$user@$device" exit 2>/dev/null; then
             key_status="${GREEN}EXISTS${NC}"
-        elif said=$(sshpass -e ssh-copy-id -o StrictHostKeyChecking=no -i "$SSH_KEY" "$user@$device" 2>&1 >/dev/null); then
+        # A wrong password ends ssh-copy-id before it removes the folder it
+        # makes in ~/.ssh, so that is not the ~/.ssh of this account.
+        elif said=$(d=$(mktemp -d) && trap 'rm -rf -- "$d"' EXIT && mkdir -m 700 "$d/.ssh" &&
+                HOME=$d sshpass -e ssh-copy-id -o StrictHostKeyChecking=no -i "$SSH_KEY" "$user@$device" 2>&1 >/dev/null); then
             key_status="${GREEN}SENT${NC}"
         else
             key_status="${RED}FAILED${NC} ($(ssh_failure "$device" "$said"))"

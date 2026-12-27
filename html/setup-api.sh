@@ -842,7 +842,10 @@ def setup_device(device, password, ssh_key_path, nfa_user):
         try:
             send = subprocess.run(
                 ['sudo', '-n', '-u', nfa_user, '/usr/bin/bash', '-c',
-                 'IFS= read -r SSHPASS || exit 2; export SSHPASS; exec sshpass -e ssh-copy-id "$@"',
+                 # A wrong password ends ssh-copy-id before it removes the folder it
+                 # makes in ~/.ssh, so that is not the ~/.ssh of the account.
+                 'IFS= read -r SSHPASS || exit 2; export SSHPASS; d=$(mktemp -d) || exit 2; '
+                 'trap \'rm -rf -- "$d"\' EXIT; mkdir -m 700 "$d/.ssh" && HOME=$d sshpass -e ssh-copy-id "$@"',
                  '--', '-o', 'StrictHostKeyChecking=no',
                  '-o', 'IdentitiesOnly=yes', '-i', ssh_key_path,
                  f'{username}@{ip}'],

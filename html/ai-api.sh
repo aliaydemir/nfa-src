@@ -5283,7 +5283,11 @@ def _provider_request_once(
         if not chunk:
             break
         body_chunks.append(chunk)
-    result = json.loads(b''.join(body_chunks).decode())
+    try:
+        result = json.loads(b''.join(body_chunks).decode())
+    except ValueError as error:
+        # A wrong address or the page of a proxy also answers with status 200.
+        raise RuntimeError("the answer is not JSON. Check the API URL and the proxy") from error
     try:
         # Best-effort cost/usage accounting; also tolerates the contract test
         # harness loading this function standalone.
@@ -8684,7 +8688,11 @@ def action_test_connection():
             headers['Authorization'] = f'Bearer {api_key}'
 
         request = urllib.request.Request(url, data=payload, headers=headers)
-        result = json.loads(urllib.request.urlopen(request, timeout=timeout).read().decode())
+        answer = urllib.request.urlopen(request, timeout=timeout).read()
+        try:
+            result = json.loads(answer.decode())
+        except ValueError:
+            raise RuntimeError("The answer is not JSON. Check the API URL and the proxy") from None
         if provider == 'ollama':
             reply = result.get('message', {}).get('content')
         elif provider == 'gemini':

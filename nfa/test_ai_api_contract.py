@@ -655,6 +655,30 @@ class AskAiApiContractTest(unittest.TestCase):
                         body.update(messages=messages, max_tokens=limit)
                     self.assertEqual(json.loads(request.data), body)
 
+    def test_a_page_instead_of_an_answer_is_named(self):
+        # A wrong API URL and the login page of a proxy answer with status
+        # 200: "Expecting value: line 1 column 1 (char 0)" helped nobody.
+        ns = load_symbols(
+            "DEFAULT_LLM_MAX_OUTPUT_TOKENS", "_openai_compatible_url", "_openai_compatible_request",
+            "_openai_compatible_reply", "_provider_request_once", "action_test_connection",
+        )
+        ns.update({
+            "AI_PROVIDER": "custom", "AI_API_URL": "https://gateway.invalid/v1", "AI_API_KEY": "test-key",
+            "AI_MODEL": "model", "AI_FALLBACK_MODEL": "", "AI_PROXY_URL": "", "AI_SEARCH_MODEL": "", "POST_DATA": "{}",
+            "_nvidia_context_windows": {}, "prepare_outbound_messages": lambda messages, provider=None: messages,
+            "result_json": mock.Mock(side_effect=SystemExit), "redact_secrets": str,
+        })
+        for page in (b"<html><title>Log in</title></html>", b'{"choices": [', b"\xff\xfe"):
+            with self.subTest(page=page), mock.patch(
+                    "urllib.request.urlopen", side_effect=lambda request, timeout: BytesIO(page)):
+                with self.assertRaisesRegex(RuntimeError, "not JSON. Check the API URL and the proxy"):
+                    ns["_provider_request_once"]([{"role": "user", "content": "OK?"}], "model", 5, 256)
+                with self.assertRaises(SystemExit):
+                    ns["action_test_connection"]()
+                shown = ns["result_json"].call_args.args[0]
+                self.assertFalse(shown["success"])
+                self.assertIn("not JSON. Check the API URL and the proxy", shown["error"])
+
     def test_provider_change_clears_omitted_secondary_models_in_older_save_requests(self):
         ns = load_symbols('action_save_config')
         write = mock.Mock()

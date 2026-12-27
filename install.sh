@@ -3386,6 +3386,25 @@ wait_for_fabric_job() {
     return 0
 }
 
+# An AI analysis or answer takes minutes, and quiesce_update_web waits for it
+# with nginx already stopped. Wait for what runs now while the web UI is still
+# up. What starts in the meantime is left to that drain, so a page that goes on
+# asking cannot hold the update here.
+wait_for_ai_requests() {
+    local wait_seconds="${NFA_UPDATE_LOCK_TIMEOUT:-600}" deadline running
+    case "$wait_seconds" in
+        ''|*[!0-9]*|0) return 0 ;;    # quiesce_update_web refuses it
+    esac
+    running=$(own_namespace_pgrep "$WEB_ROOT/ai-api.sh" drain) || return 0
+    echo "  Waiting for a running AI analysis or answer to finish..."
+    deadline=$((SECONDS + wait_seconds))
+    while [[ -n "$running" ]] && ((SECONDS < deadline)); do
+        sleep 2
+        running=$(own_namespace_pgrep "$WEB_ROOT/ai-api.sh" drain |
+            grep -Fx -- "$running") || true
+    done
+}
+
 quiesce_update_web() {
     local wait_seconds="${NFA_UPDATE_LOCK_TIMEOUT:-600}"
     local deadline pid args web_cgi_running ancestor ancestor_pids=" " writer
@@ -5580,6 +5599,7 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
 
     # Wait while the web UI is still up, so that the job can be watched there.
     wait_for_fabric_job || exit 1
+    wait_for_ai_requests
 
     # Stop mutable jobs only after every ordinary config copy and the runtime
     # recovery trap are ready. An early mktemp/copy failure therefore leaves

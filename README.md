@@ -2706,7 +2706,9 @@ An update does not interrupt a job that is changing switches. While a deploy,
 diff, generate or device upgrade is running, the installer waits up to ten
 minutes with the web UI still up. If the job takes longer, it stops without
 changing the installation; run it again when the job has finished.
-`NFA_UPDATE_LOCK_TIMEOUT` sets another limit in seconds.
+`NFA_UPDATE_LOCK_TIMEOUT` sets another limit in seconds. A running AI analysis
+or answer is waited for in the same way, because the web UI would otherwise be
+down for the minutes it takes.
 
 Runtime monitoring data and user configuration are preserved automatically.
 Every update also creates a temporary same-filesystem rollback snapshot of the

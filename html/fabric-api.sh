@@ -12657,6 +12657,15 @@ def get_server_ips():
         pass
     return list(set(ips))
 
+def in_own_network(address):
+    """Whether an address belongs to a network that this host or container is in"""
+    try:
+        listed = subprocess.run(['ip', '-4', '-o', 'addr', 'show'], capture_output=True, text=True, timeout=5).stdout
+        return any(ipaddress.ip_address(address) in ipaddress.ip_interface(line.split()[3]).network
+                   for line in listed.splitlines())
+    except Exception:
+        return False
+
 def get_device_mgmt_ips(conf):
     """Get management IPs from devices.yaml"""
     import yaml
@@ -12707,6 +12716,7 @@ stack_running = check_stack_running(prometheus_url)
 
 # Get server IPs and find best match
 server_ips = get_server_ips()
+saved_ip = collector_ip
 if os.path.exists('/.dockerenv'):
     # On a bridge these are addresses of the container, which no switch can
     # reach. The stack is on the Docker host, where its Prometheus answers.
@@ -12715,12 +12725,15 @@ if os.path.exists('/.dockerenv'):
     try:
         if not ipaddress.IPv4Address(stack_host).is_loopback and stack_host not in server_ips:
             server_ips.insert(0, stack_host)
+            # An earlier version saved an address of the container here.
+            if saved_ip != stack_host and in_own_network(saved_ip):
+                saved_ip = ''
     except ValueError:
         pass
-if collector_ip and collector_ip not in server_ips:
-    server_ips.insert(0, collector_ip)
+if saved_ip and saved_ip not in server_ips:
+    server_ips.insert(0, saved_ip)
 device_ips = get_device_mgmt_ips(nfa_conf)
-suggested_ip = find_matching_server_ip(server_ips, device_ips) if not collector_ip else collector_ip
+suggested_ip = find_matching_server_ip(server_ips, device_ips) if not saved_ip else saved_ip
 
 print(json.dumps({
     'success': True,

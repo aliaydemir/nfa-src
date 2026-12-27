@@ -105,6 +105,7 @@ test('the API offers an address that switches can reach', () => {
 read_nfa_conf = lambda: ${JSON.stringify(conf)}
 check_stack_running = lambda url: True
 get_server_ips = lambda: ['172.17.0.2']
+in_own_network = lambda address: address.startswith('172.17.')
 get_device_mgmt_ips = lambda conf: ['192.0.2.11']
 os.path.exists = lambda path: path == '/.dockerenv' and ${docker ? 'True' : 'False'}
 ${answer}`], { encoding: 'utf8' }));
@@ -114,6 +115,12 @@ ${answer}`], { encoding: 'utf8' }));
     // Prometheus may be bound to an address of its own: the setting comes first.
     got = ask(true, { ...prometheus, TELEMETRY_COLLECTOR_IP: '198.51.100.7' });
     assert.deepEqual([got.server_ips, got.suggested_ip], [['198.51.100.7', '192.0.2.5', '172.17.0.2'], '198.51.100.7']);
+    // What the failed attempt of an earlier version saved: the container as it was then.
+    got = ask(true, { ...prometheus, TELEMETRY_COLLECTOR_IP: '172.17.0.9' });
+    assert.deepEqual([got.server_ips, got.suggested_ip, got.collector_ip], [['192.0.2.5', '172.17.0.2'], '192.0.2.5', '172.17.0.9']);
+    // With the network of the host these are its own addresses, and any may be chosen.
+    got = ask(true, { PROMETHEUS_URL: 'http://172.17.0.2:9090', TELEMETRY_COLLECTOR_IP: '172.17.0.9' });
+    assert.deepEqual([got.server_ips, got.suggested_ip], [['172.17.0.9', '172.17.0.2'], '172.17.0.9']);
     for (const url of ['http://127.0.0.1:9090', 'http://prometheus.example.com:9090', 'http://[2001:db8::5]:9090', 'nonsense']) {
         assert.deepEqual(ask(true, { PROMETHEUS_URL: url }).server_ips, ['172.17.0.2'], url);
     }

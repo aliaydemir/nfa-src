@@ -3780,6 +3780,8 @@ class BGPAnalyzer:
             const rows = Array.from(tbody.rows).filter(
                 row => !row.classList.contains('empty-row')
             );
+            // The row that says why the table is empty stays put.
+            if (!rows.length) return;
             
             rows.sort((a, b) => {
                 let aVal = a.cells[columnIndex].textContent.trim();

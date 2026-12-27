@@ -4165,6 +4165,8 @@ class OpticalAnalyzer:
             const rows = Array.from(tbody.rows).filter(
                 row => !row.classList.contains('empty-row')
             );
+            // The row that says why the table is empty stays put.
+            if (!rows.length) return;
 
             // The text of a row is read once, not in every comparison.
             const keyed = rows.map(row => {

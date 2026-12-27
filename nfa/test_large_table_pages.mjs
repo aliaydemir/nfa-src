@@ -1,11 +1,12 @@
 // The four reports with one row a port (PFC/ECN, BER, link flap, optical)
-// on a fabric of 50,000 ports: they ask row-window.js for a window of rows,
+// on a fabric of 50,000 ports, and the BGP report with a row for every
+// neighbor and address family: they ask row-window.js for a window of rows,
 // and their sort reads each row once.
 //
 // Before, every comparison read its two cells again from the page and built
 // a collator of its own, and BER, flap and optical moved the rows back one
 // at a time. The order a sort gives must not have changed by that: here the
-// real analyzers build the four pages from invented ports, each page's own
+// real analyzers build the pages from invented ports and neighbors, each page's own
 // sort runs in node:vm on the rows it rendered, and the result is compared
 // with a stable sort by the comparisons the pages had before.
 import assert from 'node:assert/strict';
@@ -107,6 +108,22 @@ with contextlib.redirect_stdout(quiet), tempfile.TemporaryDirectory() as tmp:
     target = os.path.join(tmp, 'optical-analysis.html')
     optical.export_optical_data_for_web(target)
     pages['optical'] = open(target, encoding='utf-8').read()
+
+    from bgp_analyzer import BGPAnalyzer
+    HEAD = ("\\nIPv4 Unicast Summary:\\nBGP router identifier 192.0.2.1, local AS number 65001 VRF default vrf-id 0\\n\\n"
+            "Neighbor V AS MsgRcvd MsgSent TblVer InQ OutQ Up/Down State/PfxRcd PfxSnt Desc\\n")
+    UPTIMES = ('00:00:07', '3d02h41m', '02w2d20h', '01y00w0d', 'never', '00:30:45')
+    def bgp_page(hosts, ports):
+        bgp = BGPAnalyzer(tempfile.mkdtemp(dir=tmp))
+        for h, host in enumerate(hosts):
+            rows = [f"spine-{(p * 7 + h) % 12}({port}) 4 {65100 + p} {1000 + 37 * p + h} {900 + p} 9 {p % 2} 0 {UPTIMES[p % 6]} "
+                    f"{'Active' if UPTIMES[p % 6] == 'never' else 10 * p + h} {5 + p} N/A" for p, port in enumerate(ports)]
+            bgp.update_bgp_stats(host, HEAD + "\\n".join(rows) + "\\n")
+        target = os.path.join(tmp, 'bgp-analysis.html')
+        bgp.export_bgp_data_for_web(target)
+        return open(target, encoding='utf-8').read()
+    pages['bgp'] = bgp_page(HOSTS, PORTS)
+    pages['bgpLarge'] = bgp_page([f'leaf-{h}' for h in range(21)], [f'swp{p}' for p in range(1, 101)])
 print(json.dumps(pages))
 `], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } });
 assert.equal(built.status, 0, built.stderr);
@@ -117,6 +134,7 @@ const PAGES = {
     ber: { rowClass: 'ber-row', table: 'ber-table', sort: 'sortBERTable', deferred: 'ber-deferred-rows' },
     flap: { rowClass: 'flap-row', table: 'flap-table', sort: 'sortFlapTable', deferred: 'flap-deferred-rows' },
     optical: { rowClass: 'detail-parent', table: 'optical-table', sort: 'sortOpticalTable', deferred: 'optical-deferred-rows' },
+    bgp: { rowClass: 'bgp-row', table: 'bgp-table', sort: 'sortBGPTable' },
 };
 
 const decode = text => text
@@ -187,7 +205,7 @@ for (const [kind, { rowClass, table }] of Object.entries(PAGES)) {
         assert.ok(html.indexOf('/css/table-filter.js') < html.indexOf(WINDOW_SCRIPT));
         // The page itself knows nothing of the window: its filters and its
         // CSV export go on working on every row.
-        assert.doesNotMatch(html, /rw-hidden|RowWindow/);
+        assert.doesNotMatch(html.replace('tr.rw-hidden { display: none !important; }', ''), /rw-hidden|RowWindow/);
     });
 }
 
@@ -196,7 +214,17 @@ test('the module the pages name is the one that is installed with them', () => {
     assert.match(source, /table\[data-row-window\]/);
 });
 
-// ---- BER, link flap, optical: the sort is a function of the page ----------
+test('bgp: the rows behind the window are rendered hidden, so that the page opens with the window only', () => {
+    const module = fs.readFileSync(new URL('../html/css/row-window.js', import.meta.url), 'utf8');
+    const window = Number(module.match(/var PAGE_ROWS = (\d+);/)[1]);
+    const rows = Array.from(pages.bgpLarge.matchAll(/<tr class="(bgp-row[^"]*)"/g), match => match[1]);
+    assert.equal(rows.length, 2100);
+    assert.deepEqual(rows.map(name => name === 'bgp-row rw-hidden'), rows.map((_name, index) => index >= window));
+    // The rule stands in the page: the module comes at its end.
+    assert.ok(pages.bgpLarge.indexOf('tr.rw-hidden { display: none !important; }') < pages.bgpLarge.indexOf('<tbody id="bgp-data">'));
+});
+
+// ---- BER, link flap, optical, BGP: the sort is a function of the page ------
 
 function pageWithRows(kind) {
     const { rowClass, table: tableId, sort } = PAGES[kind];
@@ -294,11 +322,19 @@ function comparisonBefore(kind, context, type, column) {
             voltage: byHelper('compareOpticalValue'),
             current: byHelper('compareOpticalValue'),
         },
+        bgp: {
+            'bgp-state': byHelper('compareBGPState', true),
+            'bgp-health': byHelper('compareBGPHealth', true),
+            uptime: byHelper('compareBGPUptime'),
+            ratio: byHelper('compareRatio'),
+            flaps: byHelper('compareFlaps'),
+            number: (a, b) => parseInt(cellText(a, column)) - parseInt(cellText(b, column)),
+        },
     };
     return perPage[kind][type] || common[type];
 }
 
-for (const kind of ['ber', 'flap', 'optical']) {
+for (const kind of ['ber', 'flap', 'optical', 'bgp']) {
     test(`${kind}: every sortable column sorts as it did, in both directions`, () => {
         const { context, tbody, headers, sort } = pageWithRows(kind);
         assert.ok(headers.length >= 8);
@@ -374,12 +410,13 @@ test('pfc: every sortable column sorts as it did, in both directions', () => {
     assert.ok(variedColumns >= 5, `${variedColumns} columns differ between the ports`);
 });
 
-test('no sort of the four pages compares with a collator of its own or reads the page in a comparison', () => {
+test('no sort of these pages compares with a collator of its own or reads the page in a comparison', () => {
     const sources = {
         pfc: [fs.readFileSync(new URL('process_pfc_ecn_data.py', import.meta.url), 'utf8'), 'function sortRows(', 'headers.forEach((header, index)'],
         ber: [fs.readFileSync(new URL('ber_analyzer.py', import.meta.url), 'utf8'), 'function sortBERTable(', 'function comparePort('],
         flap: [fs.readFileSync(new URL('link_flap_analyzer.py', import.meta.url), 'utf8'), 'function sortFlapTable(', 'function flapCellNumber('],
         optical: [fs.readFileSync(new URL('optical_analyzer.py', import.meta.url), 'utf8'), 'function sortOpticalTable(', 'function comparePort('],
+        bgp: [fs.readFileSync(new URL('bgp_analyzer.py', import.meta.url), 'utf8'), 'function sortBGPTable(', 'function comparePort('],
     };
     for (const [kind, [source, from, to]] of Object.entries(sources)) {
         const start = source.indexOf(from);

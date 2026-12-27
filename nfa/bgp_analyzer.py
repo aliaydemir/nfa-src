@@ -56,6 +56,12 @@ class BGPHealth(Enum):
     UNKNOWN = "unknown"
 
 
+# The table draws a window of its rows (PAGE_ROWS of html/css/row-window.js).
+# Rows behind it are rendered hidden: a browser that has to lay out 25,000 of
+# them first took 16 seconds to open the page.
+ROW_WINDOW = 2000
+
+
 def _atomic_write(path: str, content: str) -> None:
     """Write ``content`` to ``path`` atomically (tempfile + fsync + replace).
 
@@ -2679,6 +2685,7 @@ class BGPAnalyzer:
 
         /* Empty-state row */
         .empty-row td {{ text-align: center; color: #888; padding: 30px; }}
+        tr.rw-hidden {{ display: none !important; }}
 
         /* Expandable per-row detail panel */
         tbody tr[data-row-id] {{ cursor: pointer; }}
@@ -2964,7 +2971,7 @@ class BGPAnalyzer:
                 <span id="filter-text"></span>
                 <button onclick="clearFilter()">Show All</button>
             </div>
-            <table class="bgp-table" id="bgp-table">
+            <table class="bgp-table" id="bgp-table" data-row-window="bgp-row">
                 <thead>
                 <tr>
                     <th class="sortable" data-column="0" data-type="string">Device <span class="sort-arrow"></span></th>
@@ -3166,8 +3173,9 @@ class BGPAnalyzer:
                 "bfd": neighbor.bfd,
             }
 
+            row_class = "bgp-row" if row_id < ROW_WINDOW else "bgp-row rw-hidden"
             html_content += f"""
-        <tr data-device-key="{device_key}" data-row-id="{row_id}" onclick="toggleBgpDetails(this, event)" data-health="{health_val}" data-state="{dashboard_state}" data-bgp-state="{state_val}" data-vrf="{display_vrf}" data-address-family="{display_address_family}">
+        <tr class="{row_class}" data-device-key="{device_key}" data-row-id="{row_id}" onclick="toggleBgpDetails(this, event)" data-health="{health_val}" data-state="{dashboard_state}" data-bgp-state="{state_val}" data-vrf="{display_vrf}" data-address-family="{display_address_family}">
             <td>{display_hostname}</td>
             <td data-map-device="{peer_host}">{display_neighbor}</td>
             <td>{display_interface}</td>
@@ -3782,6 +3790,10 @@ class BGPAnalyzer:
             });
         }
         
+        // One collator for every comparison: localeCompare with options
+        // builds a new one on each call.
+        const sortCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
         function sortBGPTable(columnIndex, direction, type) {
             const table = document.getElementById('bgp-table');
             const tbody = table.querySelector('tbody');
@@ -3792,15 +3804,20 @@ class BGPAnalyzer:
             // The row that says why the table is empty stays put.
             if (!rows.length) return;
             
-            rows.sort((a, b) => {
-                let aVal = a.cells[columnIndex].textContent.trim();
-                let bVal = b.cells[columnIndex].textContent.trim();
-                
+            // The text of a row is read once, not in every comparison.
+            const keyed = rows.map(row => {
+                const cell = row.cells[columnIndex];
+                let text = cell.textContent.trim();
                 // Extract actual text for status/health columns (remove HTML)
                 if (type === 'bgp-state' || type === 'bgp-health') {
-                    aVal = a.cells[columnIndex].querySelector('span')?.textContent || aVal;
-                    bVal = b.cells[columnIndex].querySelector('span')?.textContent || bVal;
+                    text = cell.querySelector('span')?.textContent || text;
                 }
+                return { row, text };
+            });
+            
+            keyed.sort((a, b) => {
+                const aVal = a.text;
+                const bVal = b.text;
                 
                 let result = 0;
                 
@@ -3828,16 +3845,19 @@ class BGPAnalyzer:
                         break;
                     case 'string':
                     default:
-                        result = aVal.localeCompare(bVal, undefined, { numeric: true, sensitivity: 'base' });
+                        result = sortCollator.compare(aVal, bVal);
                         break;
                 }
                 
                 return direction === 'desc' ? -result : result;
             });
             
-            // Clear tbody and add sorted rows back
+            // Clear tbody and add sorted rows back, as one fragment: one
+            // mutation instead of one per row.
             tbody.innerHTML = '';
-            rows.forEach(row => tbody.appendChild(row));
+            const fragment = document.createDocumentFragment();
+            keyed.forEach(entry => fragment.appendChild(entry.row));
+            tbody.appendChild(fragment);
         }
         
         function comparePort(a, b) {
@@ -4181,6 +4201,7 @@ class BGPAnalyzer:
     <script src="/css/local-time.js?v=20261226-2"></script>
     <script src="/p2p-alias.js"></script>
     <script src="/css/table-filter.js?v=20261226-tf-8"></script>
+    <script src="/css/row-window.js?v=20261205-rw-1"></script>
     <script src="/css/map-link.js?v=20261225-1"></script>
     <script src="/css/analysis-guard.js?v=20260731-analysis-3"></script>
 </body>

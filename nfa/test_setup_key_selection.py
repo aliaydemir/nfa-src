@@ -157,6 +157,7 @@ devices:
                 copies = [(argv, kwargs) for argv, kwargs in self.commands if argv[4] == "/usr/bin/bash"]
                 self.assertEqual(len(copies), 1)
                 self.assertEqual(copies[0][1]["input"], "test password\n")
+                self.assertTrue(all("ConnectTimeout" in " ".join(argv) for argv, _ in self.commands), self.commands)
                 self.assertNotIn("test password", " ".join(copies[0][0]))
 
     def test_a_key_that_cannot_be_sent_or_checked_says_why(self):

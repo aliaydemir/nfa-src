@@ -846,7 +846,7 @@ def setup_device(device, password, ssh_key_path, nfa_user):
                  # makes in ~/.ssh, so that is not the ~/.ssh of the account.
                  'IFS= read -r SSHPASS || exit 2; export SSHPASS; d=$(mktemp -d) || exit 2; '
                  'trap \'rm -rf -- "$d"\' EXIT; mkdir -m 700 "$d/.ssh" && HOME=$d sshpass -e ssh-copy-id "$@"',
-                 '--', '-o', 'StrictHostKeyChecking=no',
+                 '--', '-o', 'StrictHostKeyChecking=no', '-o', 'ConnectTimeout=10',
                  '-o', 'IdentitiesOnly=yes', '-i', ssh_key_path,
                  f'{username}@{ip}'],
                 input=password + '\n', capture_output=True, text=True, timeout=30,

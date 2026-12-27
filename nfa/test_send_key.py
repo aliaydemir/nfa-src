@@ -84,6 +84,13 @@ class SendKeyTests(unittest.TestCase):
                 self.assertIn(reason, row)
                 self.assertNotIn("INFO", row)
 
+    def test_a_switch_that_does_not_answer_costs_seconds(self):
+        # Without a limit of its own ssh waits for more than two minutes.
+        calls = [line for line in self.send("fresh")[1].splitlines() if not line.startswith("sshpass")]
+        self.assertGreaterEqual(len(calls), 4)
+        for call in calls:
+            self.assertRegex(call, r"\[ConnectTimeout=\d+\]")
+
 
 if __name__ == "__main__":
     unittest.main()

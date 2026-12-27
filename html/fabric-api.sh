@@ -12707,6 +12707,18 @@ stack_running = check_stack_running(prometheus_url)
 
 # Get server IPs and find best match
 server_ips = get_server_ips()
+if os.path.exists('/.dockerenv'):
+    # On a bridge these are addresses of the container, which no switch can
+    # reach. The stack is on the Docker host, where its Prometheus answers.
+    from urllib.parse import urlsplit
+    stack_host = urlsplit(prometheus_url).hostname or ''
+    try:
+        if not ipaddress.IPv4Address(stack_host).is_loopback and stack_host not in server_ips:
+            server_ips.insert(0, stack_host)
+    except ValueError:
+        pass
+if collector_ip and collector_ip not in server_ips:
+    server_ips.insert(0, collector_ip)
 device_ips = get_device_mgmt_ips(nfa_conf)
 suggested_ip = find_matching_server_ip(server_ips, device_ips) if not collector_ip else collector_ip
 

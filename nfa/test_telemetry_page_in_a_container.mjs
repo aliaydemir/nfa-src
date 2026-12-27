@@ -2,6 +2,7 @@
 // it named ./install.sh --enable-telemetry, which is not there: the stack is a
 // project of its own on the Docker host (DOCKER.md, Streaming telemetry).
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -47,6 +48,76 @@ test('a native installation goes on naming its installer', async () => {
         assert.match(modal, /\.\/install\.sh --enable-telemetry/);
         assert.doesNotMatch(modal, /Docker host/);
     }
+});
+
+// "Enable Telemetry" asked the container to start the stack and ended with
+// "Stack Not Installed", however well the one on the Docker host was running.
+async function enable(inContainer, answer) {
+    const log = [], asked = [], elements = {};
+    const element = id => elements[id] ??= { style: {}, textContent: '' };
+    const context = vm.createContext({
+        nfaInContainer: inContainer, document: { getElementById: element },
+        addLogEntry: text => log.push(text), showNotification: () => {},
+        fetch: async url => { asked.push(url); return { json: async () => answer }; },
+    });
+    const step = cut('// Ensure telemetry stack is running', '// Step 1: Check device capability');
+    const went = await vm.runInContext(`(async () => { ${step}; return 'on to the switches'; })()`, context);
+    return { went, log, asked, title: element('progressTitle').textContent };
+}
+
+test('a container goes on to the switches: the dialog has seen that the stack runs', async () => {
+    const { went, log, asked } = await enable(true, { success: false, installed: false });
+    assert.equal(went, 'on to the switches');
+    assert.deepEqual(asked, []);
+    assert.equal(log.at(-1), 'Telemetry stack is running');
+    // What the comment there rests on: without a running stack the dialog closes.
+    assert.match(cut('async function loadEnableConfig()', 'let devicesByGroup'), /if \(!data\.stack_running\) \{\s*return false;/);
+});
+
+test('a native installation without the stack still stops there', async () => {
+    const { went, log, asked, title } = await enable(false, { success: false, installed: false });
+    assert.equal(went, undefined);
+    assert.deepEqual(asked, ['/fabric-api.sh?action=start-telemetry-stack']);
+    assert.equal(title, 'Stack Not Installed');
+    assert.match(log.at(-1), /\.\/install\.sh --enable-telemetry/);
+});
+
+test('a stack that could not be removed is not reported as removed', async () => {
+    for (const [answer, expected] of [[{ success: true }, ['Collector stack removed', 'success']],
+        [{ success: false, error: 'Telemetry stack files not found' }, ['Collector stack not removed', 'error']]]) {
+        let shown;
+        const context = vm.createContext({
+            closeRemoveStackModal() {}, addLogEntry() {}, showNotification: (...said) => { shown = said; },
+            document: { getElementById: () => ({ style: {}, classList: { add() {} }, checked: false }) },
+            fetch: async () => ({ json: async () => answer }),
+        });
+        vm.runInContext(cut('async function removeStack()', 'function showNotification('), context);
+        await context.removeStack();
+        assert.deepEqual(shown, expected);
+    }
+});
+
+test('the API offers an address that switches can reach', () => {
+    const api = read('html/fabric-api.sh');
+    const config = api.slice(api.indexOf("<< 'PYTHON_TELEM_CONFIG'\n") + "<< 'PYTHON_TELEM_CONFIG'\n".length, api.indexOf('\nPYTHON_TELEM_CONFIG\n'));
+    const [define, answer] = [config.slice(0, config.indexOf('nfa_conf = read_nfa_conf()')), config.slice(config.indexOf('nfa_conf = read_nfa_conf()'))];
+    const ask = (docker, conf) => JSON.parse(execFileSync('python3', ['-c', `${define}
+read_nfa_conf = lambda: ${JSON.stringify(conf)}
+check_stack_running = lambda url: True
+get_server_ips = lambda: ['172.17.0.2']
+get_device_mgmt_ips = lambda conf: ['192.0.2.11']
+os.path.exists = lambda path: path == '/.dockerenv' and ${docker ? 'True' : 'False'}
+${answer}`], { encoding: 'utf8' }));
+    const prometheus = { PROMETHEUS_URL: 'http://192.0.2.5:9090' };
+    let got = ask(true, prometheus);
+    assert.deepEqual([got.server_ips, got.suggested_ip], [['192.0.2.5', '172.17.0.2'], '192.0.2.5']);
+    // Prometheus may be bound to an address of its own: the setting comes first.
+    got = ask(true, { ...prometheus, TELEMETRY_COLLECTOR_IP: '198.51.100.7' });
+    assert.deepEqual([got.server_ips, got.suggested_ip], [['198.51.100.7', '192.0.2.5', '172.17.0.2'], '198.51.100.7']);
+    for (const url of ['http://127.0.0.1:9090', 'http://prometheus.example.com:9090', 'http://[2001:db8::5]:9090', 'nonsense']) {
+        assert.deepEqual(ask(true, { PROMETHEUS_URL: url }).server_ips, ['172.17.0.2'], url);
+    }
+    assert.deepEqual(ask(false, prometheus).server_ips, ['172.17.0.2']);
 });
 
 test('the API says whether NFA is a container', () => {

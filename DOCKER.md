@@ -2213,7 +2213,11 @@ PROMETHEUS_URL=http://127.0.0.1:9090
 ```
 
 For a bridge deployment, replace the example URL with the reachable host
-endpoint. Then configure selected switches from **Telemetry → Configuration →
+endpoint, and add `TELEMETRY_COLLECTOR_IP=` with the address by which the
+switches reach the Docker host. **Enable Telemetry** offers that address
+first; without it, the host of the URL.
+
+Then configure selected switches from **Telemetry → Configuration →
 Enable Telemetry**. A switch that has pending, un-applied NVUE changes is
 skipped with a `Failed: Pending un-applied NVUE changes` line; see
 [enable on switches](README.md#enable-on-switches).

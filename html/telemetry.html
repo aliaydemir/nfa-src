@@ -2644,10 +2644,12 @@
             document.getElementById('progressSpinner').style.display = '';
 
             addLogEntry('Stopping and removing collector containers (down -v)...', 'info');
+            let removed = false;
             try {
                 const resp = await fetch('/fabric-api.sh?action=remove-telemetry-stack', { method: 'POST' });
                 const data = await resp.json();
                 if (data.success) {
+                    removed = true;
                     addLogEntry(data.message || 'Collector stack removed (containers + stored metrics).', 'success');
                 } else {
                     addLogEntry('Warning: ' + (data.error || 'Could not remove stack'), 'warning');
@@ -2673,7 +2675,7 @@
 
             document.getElementById('progressTitle').textContent = 'Done';
             document.getElementById('progressSpinner').style.display = 'none';
-            showNotification('Collector stack removed', 'success');
+            showNotification(removed ? 'Collector stack removed' : 'Collector stack not removed', removed ? 'success' : 'error');
         }
         
         function showNotification(message, type) {
@@ -2842,8 +2844,10 @@
             // Ensure telemetry stack is running
             addLogEntry('Checking telemetry stack...', 'info');
             try {
-                const stackResponse = await fetch('/fabric-api.sh?action=start-telemetry-stack', { method: 'POST' });
-                const stackResult = await stackResponse.json();
+                // A container cannot start the stack of the Docker host. That it
+                // runs was seen when this dialog opened (loadEnableConfig).
+                const stackResult = nfaInContainer ? { success: true, already_running: true }
+                    : await (await fetch('/fabric-api.sh?action=start-telemetry-stack', { method: 'POST' })).json();
                 
                 if (stackResult.success) {
                     if (stackResult.already_running) {
@@ -2852,9 +2856,7 @@
                         addLogEntry('Telemetry stack started', 'success');
                     }
                 } else if (stackResult.installed === false) {
-                    addLogEntry('Telemetry stack not installed. ' + (nfaInContainer
-                        ? 'Start it on the Docker host, see Streaming telemetry in the Guide'
-                        : 'Run: ./install.sh --enable-telemetry'), 'error');
+                    addLogEntry('Telemetry stack not installed. Run: ./install.sh --enable-telemetry', 'error');
                     document.getElementById('progressTitle').textContent = 'Stack Not Installed';
                     document.getElementById('progressSpinner').style.display = 'none';
                     showNotification('Telemetry stack not installed', 'error');

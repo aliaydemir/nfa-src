@@ -130,6 +130,7 @@ table.tl-table { width:100%; border-collapse:collapse; font-size:13px; }
 
 <script src="/css/jquery-3.5.1.min.js"></script>
 <script src="/css/select2.min.js"></script>
+<script src="/css/auth.js"></script>
 <script>
 // Client-side aggregation of the per-domain event sidecars each analyzer
 // publishes under monitor-results/events/. The published tree is swapped
@@ -191,10 +192,12 @@ function severityBadge(severity){
 }
 
 async function loadEvents(){
+  var unread = '';
   var results = await Promise.all(EVENT_SOURCES.map(async function(source){
     try {
       var response = await fetch(noCacheUrl('/monitor-results/events/' + source.domain + '.json'), {cache:'no-store'});
-      if (!response.ok) return null;
+      if (response.status === 404) return null;
+      if (!response.ok) throw new Error('HTTP ' + response.status);
       var payload = await response.json();
       if (!payload || !Array.isArray(payload.events)) return null;
       domainDroppedThrough[source.domain] = Number(payload.dropped_through) || 0;
@@ -211,8 +214,14 @@ async function loadEvents(){
           domain: source.domain
         };
       });
-    } catch (error) { return null; }
+    } catch (error) {
+      // No answer says nothing about the events: those read before stay.
+      unread = error.message;
+      return domainAvailable[source.domain] ? allEvents.filter(function(event){ return event.domain === source.domain; }) : null;
+    }
   }));
+  // The session has ended: on to the login page, as a reload would do.
+  if (unread === 'HTTP 401') NFAAuth.check();
   allEvents = [];
   results.forEach(function(events, index){
     domainAvailable[EVENT_SOURCES[index].domain] = events !== null;
@@ -235,7 +244,11 @@ async function loadEvents(){
     document.getElementById('lastUpdated').textContent = allEvents.length + ' event(s) retained';
   }
   var banner = document.getElementById('freshnessBanner');
-  if (allEvents.length === 0 && Object.values(domainAvailable).every(function(v){ return !v; })) {
+  if (unread) {
+    banner.style.display = 'block';
+    banner.innerHTML = 'The events could not be read (' + esc(unread) + ')' +
+      (allEvents.length ? ', what is shown here was read before' : '') + '. This page tries again every 3 minutes.';
+  } else if (allEvents.length === 0 && Object.values(domainAvailable).every(function(v){ return !v; })) {
     banner.style.display = 'block';
     banner.innerHTML = 'No event sidecars found yet &mdash; they are produced by the ' +
       'monitor pipeline (every 10 minutes by default). This page fills in as analyzers detect events.';

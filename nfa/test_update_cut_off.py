@@ -182,7 +182,7 @@ class UpdateCutOffTests(unittest.TestCase):
         # it wait for ever, and the rollback with it.
         block = TRAPS[TRAPS.index("    if setsid -w sudo -n true"):]
         warned = "  [!] sudo asks for a password here: keep this terminal open until the update has ended.\n" \
-                 "      If it is lost, the previous version comes back only at the next boot.\n" if os.getuid() else ""
+                 "      If it is lost, start ./install.sh again: it brings the previous version back first.\n" if os.getuid() else ""
         for allowed, expected in ((0, "setsid -w sudo ls -l"), (1, warned + "sudo ls -l")):
             with self.subTest(allowed=allowed):
                 script = (f'setsid() {{ [[ "$*" != "-w sudo -n true" ]] || return {allowed}; echo "setsid $*"; }}\n'

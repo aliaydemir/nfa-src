@@ -5637,7 +5637,7 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
         sudo() { setsid -w sudo "$@"; }
     elif (( EUID != 0 )); then
         echo "  [!] sudo asks for a password here: keep this terminal open until the update has ended."
-        echo "      If it is lost, the previous version comes back only at the next boot."
+        echo "      If it is lost, start ./install.sh again: it brings the previous version back first."
     fi
     if ! write_update_recovery_marker preserving ""; then
         echo "[!] Could not publish durable update recovery state; update was not started" >&2

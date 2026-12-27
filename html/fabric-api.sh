@@ -12658,6 +12658,21 @@ def get_server_ips():
         pass
     return list(set(ips))
 
+def is_this_host(name):
+    """Whether a name or address is one of this host or container: only such a one can be bound"""
+    import socket
+    try:
+        for family, _, _, _, address in socket.getaddrinfo(name, None, type=socket.SOCK_DGRAM):
+            with socket.socket(family, socket.SOCK_DGRAM) as probe:
+                try:
+                    probe.bind(address)
+                    return True
+                except OSError:
+                    pass
+    except (OSError, UnicodeError):
+        pass
+    return False
+
 def in_own_network(address):
     """Whether an address belongs to a network that this host or container is in"""
     try:
@@ -12718,8 +12733,8 @@ stack_running = check_stack_running(prometheus_url)
 # Get server IPs and find best match
 server_ips = get_server_ips()
 if os.path.exists('/.dockerenv'):
-    # With the network of the host, Prometheus is at localhost or at one of
-    # these addresses. Otherwise they are those of the container, which no
+    # With the network of the host, Prometheus is at an address of this
+    # container. Otherwise its addresses are those of a bridge, which no
     # switch can reach: the stack is on the Docker host, at the address that
     # was set for it or at the one of its Prometheus. An earlier version could
     # save an address of the container.
@@ -12728,7 +12743,7 @@ if os.path.exists('/.dockerenv'):
         stack_host = urlsplit(prometheus_url).hostname or 'localhost'
     except ValueError:
         stack_host = 'localhost'
-    if not re.match(r'(localhost$|127\.|::1$)', stack_host) and stack_host not in server_ips:
+    if not is_this_host(stack_host):
         saved = collector_ip if collector_ip and not in_own_network(collector_ip) else ''
         numeric = stack_host if re.fullmatch(r'[0-9]+(\.[0-9]+){3}', stack_host) else ''
         server_ips = list(dict.fromkeys(ip for ip in (saved, numeric) if ip))

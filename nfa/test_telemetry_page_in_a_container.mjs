@@ -106,6 +106,7 @@ read_nfa_conf = lambda: ${JSON.stringify(conf)}
 check_stack_running = lambda url: True
 get_server_ips = lambda: ['172.17.0.2']
 in_own_network = lambda address: address.startswith('172.17.')
+is_this_host = lambda name: name in ('localhost', '127.0.0.1', '::1', '172.17.0.2', 'nfa-server.example.com')
 get_device_mgmt_ips = lambda conf: ['192.0.2.11']
 os.path.exists = lambda path: path == '/.dockerenv' and ${docker ? 'True' : 'False'}
 ${answer}`], { encoding: 'utf8' }));
@@ -128,7 +129,8 @@ ${answer}`], { encoding: 'utf8' }));
         assert.deepEqual([got.server_ips, got.suggested_ip], [[], ''], url);
     }
     // With the network of the host, and natively, only its own addresses count: a server can get a new one.
-    for (const [docker, url] of [[true, 'http://127.0.0.1:9090'], [true, 'http://172.17.0.2:9090'], [false, 'http://localhost:9090']]) {
+    for (const [docker, url] of [[true, 'http://127.0.0.1:9090'], [true, 'http://172.17.0.2:9090'], [true, 'http://nfa-server.example.com:9090'],
+        [false, 'http://localhost:9090']]) {
         got = ask(docker, { PROMETHEUS_URL: url, TELEMETRY_COLLECTOR_IP: '198.51.100.7' });
         assert.deepEqual([got.server_ips, got.suggested_ip], [['172.17.0.2'], '172.17.0.2'], url);
         assert.equal(ask(docker, { PROMETHEUS_URL: url, TELEMETRY_COLLECTOR_IP: '172.17.0.2' }).suggested_ip, '172.17.0.2');
@@ -137,6 +139,16 @@ ${answer}`], { encoding: 'utf8' }));
         assert.deepEqual(ask(true, { PROMETHEUS_URL: url }).server_ips, ['172.17.0.2'], url);
     }
     assert.deepEqual(ask(false, prometheus).server_ips, ['172.17.0.2']);
+});
+
+test('what belongs to this host is what can be bound', () => {
+    const api = read('html/fabric-api.sh');
+    const define = api.slice(api.indexOf('def is_this_host(name):'), api.indexOf('def in_own_network(address):'));
+    // The last one is no name at all: a label has 63 characters at most.
+    const names = ['127.0.0.1', '192.0.2.5', '2001:db8::5', 'x'.repeat(70) + '.example'];
+    const own = JSON.parse(execFileSync('python3', ['-c', `import json, socket\n${define}
+print(json.dumps([is_this_host(name) for name in ${JSON.stringify(names)}]))`], { encoding: 'utf8' }));
+    assert.deepEqual(own, [true, false, false, false]);
 });
 
 test('the API says whether NFA is a container', () => {

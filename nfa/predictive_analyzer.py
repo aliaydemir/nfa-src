@@ -53,17 +53,20 @@ def _inventory_devices(src_root: Path, current_collection: bool = False) -> set[
 
     A run freezes its inventory when it is published, which is after this
     analysis. During a collection the frozen one is that of the run before,
-    without a switch that has just been added. It still serves when the live
-    one does not, as after a change of devices.yaml during the run.
+    without a switch that has just been added. The live one is refused when
+    devices.yaml was changed during the run: that file then names the devices.
     """
-    paths = [src_root / ".pipeline-inputs" / "assets.ini"]
-    if current_collection:
-        paths.insert(0, Path(os.environ.get("NFA_ASSETS_FILE") or src_root.parent / "assets.ini"))
-    for path in paths:
+    frozen = src_root / ".pipeline-inputs" / "assets.ini"
+    live = Path(os.environ.get("NFA_ASSETS_FILE") or src_root.parent / "assets.ini")
+    for path in (live, frozen) if current_collection else (frozen,):
         if path.is_file():
             statuses, _mtime, _available = collection_freshness.read_asset_snapshot(str(path))
             if statuses:
                 return {str(name) for name in statuses}
+            if path == live:
+                hosts, valid = collection_freshness._read_inventory_hosts(live)
+                if hosts and valid:
+                    return hosts
     return set()
 
 EXPORT_COLUMNS: tuple[str, ...] = (

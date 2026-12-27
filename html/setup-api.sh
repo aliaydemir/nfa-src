@@ -794,6 +794,15 @@ def ensure_ssh_key(nfa_user):
     except Exception as exc:
         return None, False, str(exc)
 
+def ssh_failure(stderr, ip):
+    """Why ssh did not get in: the last line it wrote. What stands before it is
+    a banner of the switch, or what ssh-copy-id is about to do."""
+    if 'REMOTE HOST IDENTIFICATION HAS CHANGED' in stderr:
+        return ('The host key of this switch has changed. If it was installed again or replaced, '
+                f'run as the user {nfa_user} on the NFA host: ssh-keygen -R {ip}')
+    lines = [line.strip() for line in stderr.splitlines() if line.strip() and 'ssh-copy-id: INFO: ' not in line]
+    return lines[-1].split('ssh-copy-id: ERROR: ')[-1][:200] if lines else ''
+
 def setup_device(device, password, ssh_key_path, nfa_user):
     """Run send-key + sudo-fix for a single device. Returns result dict."""
     ip = device['ip']
@@ -844,7 +853,7 @@ def setup_device(device, password, ssh_key_path, nfa_user):
                 result['send_key_msg'] = 'Key sent successfully'
             else:
                 result['send_key'] = 'fail'
-                result['send_key_msg'] = send.stderr.strip()[:200] if send.stderr else 'ssh-copy-id failed'
+                result['send_key_msg'] = ssh_failure(send.stderr, ip) or 'ssh-copy-id failed'
         except subprocess.TimeoutExpired:
             result['send_key'] = 'fail'
             result['send_key_msg'] = 'Timeout (30s)'
@@ -1522,7 +1531,7 @@ if action == 'verify':
         base = ['sudo', '-n', '-u', nfa_user, 'ssh', '-i', private_key_path,
                 '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
                 '-o', 'ConnectTimeout=5', '-o', 'StrictHostKeyChecking=no',
-                '-q', f'{username}@{ip}']
+                '-o', 'LogLevel=ERROR', f'{username}@{ip}']
         try:
             chk = subprocess.run(
                 base + ['true'],
@@ -1540,7 +1549,9 @@ if action == 'verify':
                 else:
                     res['sudo_msg'] = 'Key works, but passwordless sudo is not ready'
             else:
-                res['msg'] = 'Key not accepted (needs distribution)'
+                reason = ssh_failure(chk.stderr, ip)
+                res['msg'] = ('Key not accepted (needs distribution)'
+                              if not reason or 'Permission denied' in reason else reason)
                 res['sudo_msg'] = 'Sudo not checked because key authentication failed'
         except subprocess.TimeoutExpired:
             res['msg'] = 'Timeout (10s)'

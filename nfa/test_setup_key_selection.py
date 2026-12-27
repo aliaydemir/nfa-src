@@ -27,7 +27,7 @@ SOURCE = SETUP_API.read_text().split("python3 << 'PYTHON'\n", 1)[1].rsplit("\nPY
 TREE = ast.parse(SOURCE)
 FUNCTIONS = compile(ast.Module(body=[
     node for node in TREE.body if isinstance(node, ast.FunctionDef)
-    and node.name in ("load_devices", "select_key_devices", "setup_device")
+    and node.name in ("load_devices", "select_key_devices", "setup_device", "ssh_failure")
 ], type_ignores=[]), str(SETUP_API), "exec")
 HANDLERS = {}
 for node in TREE.body:
@@ -62,6 +62,7 @@ devices:
         self.addresses = ["192.0.2.10", "2001:db8::20", "fe80::30%eth0", "oob-alias"]
         self.commands = []
         self.key_auth = True
+        self.refused = None     # what ssh and ssh-copy-id write when they do not get in
         self.key_lock = mock.Mock()
         self.key_provider = mock.Mock(return_value=("/test/collector.pub", False, None))
         self.key_validator = mock.Mock(return_value=("ssh-ed25519 test-key", None))
@@ -84,6 +85,8 @@ devices:
         self.assertEqual(argv[:4], ["sudo", "-n", "-u", "collector"])
         self.assertIn(argv[4], ("ssh", "/usr/bin/bash"))
         returncode = 1 if argv[4] == "ssh" and argv[-1] == "true" and not self.key_auth else 0
+        if self.refused and (returncode or argv[4] == "/usr/bin/bash"):
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr=self.refused)
         return subprocess.CompletedProcess(argv, returncode, stdout="", stderr="")
 
     def call(self, action, **request):
@@ -155,6 +158,33 @@ devices:
                 self.assertEqual(len(copies), 1)
                 self.assertEqual(copies[0][1]["input"], "test password\n")
                 self.assertNotIn("test password", " ".join(copies[0][0]))
+
+    def test_a_key_that_cannot_be_sent_or_checked_says_why(self):
+        # ssh-copy-id writes 200 characters about itself first: the reason
+        # stands behind them and was cut off.
+        doing = ('/usr/bin/ssh-copy-id: INFO: Source of key(s) to be installed: "/test/collector.pub"\n'
+                 "/usr/bin/ssh-copy-id: INFO: attempting to log in with the new key(s), to filter out any that are already installed\n")
+        changed = ("@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\nOffending ED25519 key in /test/known_hosts:3\n"
+                   "Password authentication is disabled to avoid man-in-the-middle attacks.\n"
+                   "cumulus@192.0.2.10: Permission denied (publickey,password).\n")
+        nowhere = "ssh: connect to host 192.0.2.10 port 22: No route to host"
+        self.key_auth = False
+        for written, sent, checked in (
+            (doing + "Welcome to the switch\nPermission denied, please try again.\n",
+             "Permission denied, please try again.", "Key not accepted (needs distribution)"),
+            (doing + f"\n/usr/bin/ssh-copy-id: ERROR: {nowhere}\n\n", nowhere, nowhere),
+            (doing + changed, "ssh-keygen -R 192.0.2.10", "ssh-keygen -R 192.0.2.10"),
+            ("", "ssh-copy-id failed", "Key not accepted (needs distribution)"),
+        ):
+            with self.subTest(written=written[-60:]):
+                self.refused = written or " "
+                result = self.call("setup", selected_devices=["192.0.2.10"])["results"][0]
+                self.assertEqual(result["send_key"], "fail")
+                self.assertIn(sent, result["send_key_msg"])
+                self.assertNotIn("INFO", result["send_key_msg"])
+                result = self.call("verify", selected_devices=["192.0.2.10"])["results"][0]
+                self.assertFalse(result["trusted"])
+                self.assertIn(checked, result["msg"])
 
     def test_equivalent_ipv6_selection_deduplicates_before_fanout(self):
         for action in ("verify", "setup"):

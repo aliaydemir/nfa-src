@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""send-key.sh against stand-ins for ssh, ssh-copy-id and sshpass.
+
+It said FAILED without a reason, and the password of the switches stood in
+the list of processes, on the NFA host and on every switch.
+"""
+
+from pathlib import Path
+import os
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+PASSWORD = "Invented 'quoted' $word"
+
+STAND_IN = r"""#!/bin/bash
+# Notes how it was called and what came on stdin, then answers as the switch would.
+name=$(basename "$0")
+printf '%s' "$name" >> "$SEEN/calls"; printf ' [%s]' "$@" >> "$SEEN/calls"; echo >> "$SEEN/calls"
+case "$name" in
+    sshpass) [ "$1" = -e ] || exit 9; shift; exec "$@" ;;
+    ssh-copy-id)
+        echo "/usr/bin/ssh-copy-id: INFO: Source of key(s) to be installed: \"key.pub\"" >&2
+        echo "Number of key(s) added: 1"
+        case "$ANSWER" in
+            wrong) echo "Permission denied, please try again." >&2; exit 5 ;;
+            off) printf '\n%s\n\n' "/usr/bin/ssh-copy-id: ERROR: ssh: connect to host 192.0.2.1 port 22: No route to host" >&2; exit 1 ;;
+            replaced) printf '%s\n' "@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @" "cumulus@192.0.2.1: Permission denied (publickey,password)." >&2; exit 1 ;;
+        esac ;;
+    ssh)
+        case "${*: -1}" in
+            exit) exit 255 ;;
+            "sudo -n true") [ "$ANSWER" = ready ] || exit 1 ;;
+            sudo\ -S*)
+                [ "$SSHPASS" = "$PASSWORD_WANTED" ] || exit 5
+                read -r typed; [ "$typed" = "$PASSWORD_WANTED" ] || { echo "Sorry, try again." >&2; exit 1; }
+                cat > "$SEEN/sudoers" ;;
+        esac ;;
+esac
+"""
+
+
+class SendKeyTests(unittest.TestCase):
+    def send(self, answer, *options):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "bin").mkdir()
+            for name in ("ssh", "ssh-copy-id", "sshpass"):
+                (root / "bin" / name).write_text(STAND_IN)
+                (root / "bin" / name).chmod(0o755)
+            (root / "key.pub").write_text("ssh-ed25519 AAAA test\n")
+            (root / "load_devices.sh").write_text(
+                "load_devices() { declare -gA devices=([192.0.2.1]='cumulus demo-leaf-01'); }\n")
+            (root / "send-key.sh").write_text((ROOT / "nfa/send-key.sh").read_text(encoding="utf-8"))
+            result = subprocess.run(
+                ["bash", str(root / "send-key.sh"), "-k", str(root / "key.pub"), *options],
+                input=PASSWORD + "\n", capture_output=True, text=True, timeout=20,
+                env=dict(os.environ, HOME=directory, SEEN=directory, ANSWER=answer, PASSWORD_WANTED=PASSWORD,
+                         PATH=f"{root / 'bin'}:{os.environ['PATH']}"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            sudoers = root / "sudoers"
+            return (next(line for line in result.stdout.splitlines() if "Key: " in line),
+                    (root / "calls").read_text(), sudoers.read_text() if sudoers.exists() else None)
+
+    def test_the_password_is_in_no_command_and_not_in_the_rule(self):
+        row, calls, rule = self.send("fresh")
+        self.assertIn("SENT", row)
+        self.assertIn("Sudo: \033[0;32mOK", row)
+        self.assertEqual(rule, "cumulus ALL=(ALL) NOPASSWD:ALL\n")
+        self.assertNotIn("Invented", calls)
+        row, calls, rule = self.send("ready")       # sudo wants no password: nothing to write
+        self.assertIn("Sudo: \033[0;32mOK", row)
+        self.assertIsNone(rule)
+        self.assertNotIn("sudo -S", calls)
+
+    def test_a_failure_says_why(self):
+        for answer, reason in (("wrong", "(Permission denied, please try again.)"),
+                               ("off", "(ssh: connect to host 192.0.2.1 port 22: No route to host)"),
+                               ("replaced", "ssh-keygen -R 192.0.2.1")):
+            with self.subTest(answer):
+                row = self.send(answer, "--no-sudo")[0]
+                self.assertIn("FAILED", row)
+                self.assertIn(reason, row)
+                self.assertNotIn("INFO", row)
+
+
+if __name__ == "__main__":
+    unittest.main()

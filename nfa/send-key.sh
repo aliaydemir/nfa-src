@@ -138,33 +138,50 @@ get_password() {
     fi
 }
 
+# Why ssh did not get in: the last line it wrote.
+ssh_failure() {
+    local device=$1 said=$2
+    if [[ "$said" == *"REMOTE HOST IDENTIFICATION HAS CHANGED"* ]]; then
+        echo "host key changed; if the switch was installed again or replaced: ssh-keygen -R $device"
+    else
+        grep -v 'ssh-copy-id: INFO: ' <<< "$said" | sed -n '/[^[:space:]]/h; ${x; s/.*ssh-copy-id: ERROR: //; p;}'
+    fi
+}
+
 process_device() {
     local device=$1
     local user=$2
     local hostname=$3
     local key_status="--"
     local sudo_status="--"
+    local said
+    # The password goes through the environment and stdin. In a command every
+    # user could read it in the list of processes, here and on the switch.
+    local -x SSHPASS="$PASSWORD"
 
     # Step 1: SSH Key Distribution
     if $DO_KEY; then
         if ssh -o BatchMode=yes -o ConnectTimeout=5 -q "$user@$device" exit 2>/dev/null; then
             key_status="${GREEN}EXISTS${NC}"
-        elif sshpass -p "$PASSWORD" ssh-copy-id -o StrictHostKeyChecking=no -i "$SSH_KEY" "$user@$device" 2>/dev/null; then
+        elif said=$(sshpass -e ssh-copy-id -o StrictHostKeyChecking=no -i "$SSH_KEY" "$user@$device" 2>&1 >/dev/null); then
             key_status="${GREEN}SENT${NC}"
         else
-            key_status="${RED}FAILED${NC}"
+            key_status="${RED}FAILED${NC} ($(ssh_failure "$device" "$said"))"
         fi
     fi
 
     # Step 2: Passwordless Sudo Setup
     if $DO_SUDO; then
-        local pw_quoted
-        pw_quoted=$(printf '%q' "$PASSWORD")
-        local sudo_cmd="echo $pw_quoted | sudo -S bash -c 'echo \"$user ALL=(ALL) NOPASSWD:ALL\" > /etc/sudoers.d/10_$user && chmod 440 /etc/sudoers.d/10_$user'"
-        if sshpass -p "$PASSWORD" ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 -q "$user@$device" "$sudo_cmd" 2>/dev/null; then
+        local target="/etc/sudoers.d/10_$user"
+        local -a on_switch=(sshpass -e ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 -o LogLevel=ERROR "$user@$device")
+        # Asked first: a sudo that wants no password would leave it in the file.
+        if "${on_switch[@]}" "sudo -n true" < /dev/null 2>/dev/null; then
+            sudo_status="${GREEN}OK${NC}"
+        elif said=$(printf '%s\n' "$PASSWORD" "$user ALL=(ALL) NOPASSWD:ALL" | "${on_switch[@]}" \
+                "sudo -S -p '' /bin/sh -c 'cat > $target && chmod 440 $target'" 2>&1); then
             sudo_status="${GREEN}OK${NC}"
         else
-            sudo_status="${RED}FAILED${NC}"
+            sudo_status="${RED}FAILED${NC} ($(ssh_failure "$device" "$said"))"
         fi
     fi
 

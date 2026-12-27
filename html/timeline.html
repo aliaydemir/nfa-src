@@ -326,13 +326,14 @@ function renderActivity(events){
     Math.max(3600, now - (allEvents.length ? Math.min.apply(null, allEvents.map(function(e){ return e.ts; })) : now - 3600));
   var start = now - span;
   var buckets = 48;
-  var counts = [], critical = [];
-  for (var i = 0; i < buckets; i++) { counts.push(0); critical.push(false); }
+  var counts = [], worst = [];   // of the events in a bar: 0 info, 1 warning, 2 critical
+  for (var i = 0; i < buckets; i++) { counts.push(0); worst.push(0); }
   events.forEach(function(event){
     var index = Math.floor((event.ts - start) / span * buckets);
     if (index < 0 || index >= buckets) return;
     counts[index]++;
-    if (event.severity === 'critical') critical[index] = true;
+    worst[index] = Math.max(worst[index],
+      event.severity === 'critical' ? 2 : event.severity === 'warning' ? 1 : 0);
   });
   var max = Math.max.apply(null, counts.concat([1]));
   var width = 960, height = 74, gap = 2;
@@ -341,7 +342,7 @@ function renderActivity(events){
   for (var j = 0; j < buckets; j++) {
     var barHeight = counts[j] ? Math.max(3, Math.round(counts[j] / max * (height - 14))) : 1;
     var x = j * (barWidth + gap);
-    var color = counts[j] === 0 ? '#333' : (critical[j] ? '#f44336' : '#76b900');
+    var color = counts[j] === 0 ? '#333' : ['#76b900', '#ff9800', '#f44336'][worst[j]];
     parts.push('<rect x="' + x.toFixed(1) + '" y="' + (height - barHeight) +
       '" width="' + barWidth.toFixed(1) + '" height="' + barHeight +
       '" fill="' + color + '" rx="1"><title>' + counts[j] + ' event(s)</title></rect>');

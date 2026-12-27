@@ -148,3 +148,17 @@ test('the deploy of a fabric is one row too, and the page names its kinds', asyn
     assert.equal(context.KIND_LABELS['config-deploy-failed'], 'Config deploy failed');
     assert.match(page, /id="groupToggle" onclick="toggleGrouping\(\)"/);
 });
+
+test('a bar of the activity chart has the colour of its worst event', async () => {
+    const { context } = await load();
+    const now = Date.now() / 1000, day = 86400;
+    const event = (severity, ago) => flap('leaf-1', now - ago, 'swp1', { severity });
+    context.renderActivity([
+        event('info', 6 * day),
+        event('info', 4 * day), event('warning', 4 * day), event('info', 4 * day),
+        event('warning', 2 * day), event('critical', 2 * day), event('warning', 2 * day),
+    ]);
+    const bars = context.document.getElementById('activitySvg').innerHTML.matchAll(/fill="(#\w+)"/g);
+    // green, orange and red as the badges of the events; #333 is a time without any
+    assert.deepEqual(Array.from(bars, bar => bar[1]).filter(colour => colour !== '#333'), ['#76b900', '#ff9800', '#f44336']);
+});

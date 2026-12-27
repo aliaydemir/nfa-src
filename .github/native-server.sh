@@ -3,7 +3,8 @@
 # on: only for a GitHub runner, a whole Ubuntu that is thrown away afterwards.
 #
 #   native-server.sh install   a first installation, a backup and its restore,
-#                              an uninstall that keeps the data, started twice
+#                              an uninstall that keeps the data, started twice,
+#                              an installation beside another website
 #   native-server.sh update    from the last release: an update that is cut
 #                              off, then one that is not
 #
@@ -97,9 +98,33 @@ uninstall_twice() {
     [ -z "$left" ] && ok "nothing else is left" || wrong "left behind: ${left//$'\n'/ }"
 }
 
+theirs() { sudo find /var/www/html -printf '%p %M %u:%g\n' -type f -exec sha256sum {} \; | sort; }
+beside_another_website() {
+    local before
+    rm -rf ~/nfa
+    echo 'their start page' | sudo tee /var/www/html/index.html > /dev/null
+    echo 'their password' | sudo tee /var/www/html/config.php > /dev/null && sudo chmod 600 /var/www/html/config.php
+    sudo rm -f /etc/nginx/sites-enabled/default
+    echo 'server { listen 80 default_server; root /var/www/html; }' | sudo tee /etc/nginx/sites-enabled/theirs > /dev/null
+    before=$(theirs)
+
+    install ~/refused.log && wrong "nginx took two default servers" ~/refused.log
+    grep -qi 'take default_server out' ~/refused.log && [ ! -e /etc/nfa.conf ] && sudo nginx -t 2> /dev/null &&
+        ok "nginx refused the site before NFA was installed" || wrong "a site nginx refuses was found too late" ~/refused.log
+
+    sudo sed -i 's/ default_server//' /etc/nginx/sites-enabled/theirs
+    install ~/beside.log && [ -d ~/nfa/.git ] && ok "installed beside another website" ||
+        wrong "the installation beside another website ended with an error" ~/beside.log
+    serves "beside another website"
+    [ "$(theirs)" = "$before" ] || wrong "the installation changed the files of another website" ~/beside.log
+    (cd "$src" && ./uninstall.sh -y) > ~/uninstall-beside.log 2>&1 || wrong "that uninstall ended with an error" ~/uninstall-beside.log
+    [ "$(theirs)" = "$before" ] && sudo nginx -t 2> /dev/null && ok "the other website is as it was" ||
+        wrong "the uninstall changed another website" ~/uninstall-beside.log
+}
+
 marks() {   # what an update must not touch
-    sudo sha256sum ~/nfa/devices.yaml ~/nfa/notifications.yaml ~/nfa/monitor-results/marked \
-        /var/www/html/cumulus-ztp.sh /etc/nfa-users.conf
+    sudo sha256sum ~/nfa/devices.yaml ~/nfa/notifications.yaml ~/nfa/commands ~/nfa/monitor-results/marked \
+        ~/nfa/notes/mine.txt ~/nfa/telemetry/docker-compose.override.yaml /var/www/html/cumulus-ztp.sh /etc/nfa-users.conf
 }
 the_last_release() {
     git -C "$src" -c advice.detachedHead=false checkout -q "$last"
@@ -118,6 +143,8 @@ update_it() {
     setup '{"action":"set-cable-check","enabled":false}' > ~/setting.json
     echo '# marked' | sudo tee -a ~/nfa/devices.yaml ~/nfa/notifications.yaml /var/www/html/cumulus-ztp.sh > /dev/null
     echo marked > ~/nfa/monitor-results/marked
+    echo uptime > ~/nfa/commands
+    mkdir ~/nfa/notes && echo 'no file of NFA' | tee ~/nfa/notes/mine.txt > ~/nfa/telemetry/docker-compose.override.yaml
     before=$(marks)
 
     # The connection is lost while the files are being copied: a hangup for the
@@ -151,7 +178,7 @@ if [ "$part" != logged-in-again ]; then
     sudo systemctl disable --now apache2 nginx > /dev/null 2>&1
 fi
 case "$part" in
-    install) first_installation; backup_and_restore; uninstall_twice; finish ;;
+    install) first_installation; backup_and_restore; uninstall_twice; beside_another_website; finish ;;
     update)
         want=$(git -C "$src" rev-parse HEAD)
         last=$(git -C "$src" describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^) || { wrong "no release to start from"; finish; }

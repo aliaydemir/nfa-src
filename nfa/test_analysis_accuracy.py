@@ -343,7 +343,7 @@ class InterfaceLogCollectionTests(unittest.TestCase):
 
 
 class PredictiveScopeTests(unittest.TestCase):
-    def analyze(self, counts, inventory, live=None):
+    def analyze(self, counts, inventory, live=None, devices_changed=False):
         import predictive_analyzer
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -364,8 +364,13 @@ class PredictiveScopeTests(unittest.TestCase):
                     "\n".join("%s 192.0.2.%d aa:bb:cc:dd:ee:%02x SN%d VX 5.18.0 up-1-day OK %s"
                               % (name, index, index, index, now.strftime("%Y-%m-%d_%H-%M-%S"))
                               for index, name in enumerate(names, 1))))
+        if devices_changed:
+            devices = root.parent / "devices.yaml"
+            devices.write_text("devices:\n" + "".join(f"  192.0.2.{i}: {name}\n" for i, name in enumerate(live, 1)))
+            os.utime(devices, (now.timestamp() + 60, now.timestamp() + 60))
         with unittest.mock.patch.dict(os.environ, clear=False) as env:
             env.pop("NFA_ASSETS_FILE", None)
+            env.pop("NFA_DEVICES_FILE", None)
             predictive_analyzer.analyze_monitor_results(root, min_risk=0.0, include_info=True,
                                                         current_collection=live is not None)
         rows = json.loads((root / "export" / "predictive.json").read_text())["rows"]
@@ -382,6 +387,12 @@ class PredictiveScopeTests(unittest.TestCase):
         counts = {name: {"critical": 0, "error": 40, "warning": 0} for name in ("leaf1", "new-leaf", "retired-fw")}
         self.assertEqual(set(self.analyze(counts, ["leaf1", "retired-fw"], live=["leaf1", "new-leaf"])),
                          {"leaf1", "new-leaf"})
+
+    def test_a_device_list_saved_during_the_run_brings_no_retired_device_back(self):
+        # The live inventory is older than devices.yaml and is refused.
+        counts = {name: {"critical": 0, "error": 40, "warning": 0} for name in ("leaf1", "retired-fw")}
+        self.assertEqual(set(self.analyze(counts, ["leaf1"], live=["leaf1"])), {"leaf1"})
+        self.assertEqual(set(self.analyze(counts, ["leaf1"], live=["leaf1"], devices_changed=True)), {"leaf1"})
 
     def test_the_log_reason_names_what_was_seen(self):
         rows = self.analyze({"leaf1": {"critical": 0, "error": 40, "warning": 0},

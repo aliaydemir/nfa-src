@@ -6875,6 +6875,19 @@ case "$_dhcp_status" in
         exit "$_dhcp_status"
         ;;
 esac
+# Its package starts the DHCP server with every boot. Whether this host hands
+# out addresses is decided in Provision (Start enables the service, Stop
+# disables it), so one that nobody set up there must not begin by itself.
+if [[ "$_dhcp_status" != 11 ]] && \
+   systemctl is-enabled --quiet isc-dhcp-server 2>/dev/null && \
+   ! systemctl is-active --quiet isc-dhcp-server 2>/dev/null && \
+   ! sudo grep -qE '^INTERFACESv4="?[^"[:space:]]' /etc/default/isc-dhcp-server 2>/dev/null; then
+    if sudo systemctl disable isc-dhcp-server >/dev/null 2>&1; then
+        echo "  DHCP server is off until it is started in Provision -> DHCP Server"
+    else
+        echo "  [!] Could not disable isc-dhcp-server: it will start with the next boot" >&2
+    fi
+fi
 
 # ZTP script with serial-based config resolution (if not exists). The
 # canonical template is the packaged html/cumulus-ztp.sh; installing from that

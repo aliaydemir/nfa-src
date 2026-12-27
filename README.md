@@ -4008,7 +4008,7 @@ Manage the DHCP server for automated IP assignment to new switches:
 - **DHCP Pools**: up to 8 pools, each its own card with name, subnet, netmask, dynamic range, gateway, DNS, domain, ZTP provision URL and lease time
 - **Interface Selection**: dropdown with detected interfaces and their IPs
 - **Static Reservations**: read-only view of the MAC-to-IP reservations currently rendered from `dhcpd.hosts`, with the pool each reservation falls into
-- **Service Control**: Start / Restart / Stop buttons with live status indicator
+- **Service Control**: Start / Restart / Stop buttons with live status indicator. A server that was started here also starts with the host, a stopped one does not; after an installation it is off
 
 Pool 1 is the primary, directly attached pool: its subnet must contain an IPv4
 address of the single configured DHCP listen interface. The API enforces this on

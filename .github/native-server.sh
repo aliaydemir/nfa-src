@@ -50,6 +50,7 @@ first_installation() {
     grep -q 'installation completed successfully' ~/install.log && grep -q 'admin / admin' ~/install.log ||
         wrong "the first installation did not say how to go on" ~/install.log
     serves "after the installation"
+    ! systemctl is-enabled --quiet isc-dhcp-server || wrong "a DHCP server nobody asked for would start with the next boot" ~/install.log
     login admin && ok "signed in" || wrong "the default login does not work"
     # The groups of this shell are older than the installation.
     sg www-data -c nfa > ~/run.log 2>&1 || true

@@ -473,6 +473,11 @@ def _h(value: Any) -> str:
     return html.escape(str(value), quote=True)
 
 
+def found(count: int) -> str:
+    """Class of a card's number: a count of problems has the colour of its card."""
+    return " found" if count else ""
+
+
 def _rate_text(bond: Mapping[str, Any]) -> str:
     """fast or slow of this end, with what the far end asked for when it differs."""
     own, far = str(bond.get("lacp_rate") or ""), str(bond.get("partner_rate") or "")
@@ -537,10 +542,10 @@ def render_view(rows: Sequence[Mapping[str, Any]], *, updated: str, coverage_mes
 <div class="summary-grid">
   <div class="summary-card" onclick="setMlagStatus('')"><div class="metric" id="mlag-pairs">{counts['pairs']}</div><div class="metric-label">MLAG Pairs</div></div>
   <div class="summary-card sev-healthy" onclick="setMlagStatus('healthy')"><div class="metric" id="mlag-healthy">{counts['healthy']}</div><div class="metric-label">Healthy</div></div>
-  <div class="summary-card sev-warning" onclick="setMlagStatus('warning')"><div class="metric" id="mlag-warning">{counts['warning']}</div><div class="metric-label">Warning</div></div>
-  <div class="summary-card sev-critical" onclick="setMlagStatus('critical')"><div class="metric" id="mlag-critical">{counts['critical']}</div><div class="metric-label">Critical</div></div>
+  <div class="summary-card sev-warning" onclick="setMlagStatus('warning')"><div class="metric{found(counts['warning'])}" id="mlag-warning">{counts['warning']}</div><div class="metric-label">Warning</div></div>
+  <div class="summary-card sev-critical" onclick="setMlagStatus('critical')"><div class="metric{found(counts['critical'])}" id="mlag-critical">{counts['critical']}</div><div class="metric-label">Critical</div></div>
   <div class="summary-card sev-inactive"><div class="metric" id="mlag-interfaces">{counts['interfaces']}</div><div class="metric-label">MLAG Interfaces</div></div>
-  <div class="summary-card sev-bypass"><div class="metric" id="mlag-single">{counts['single']}</div><div class="metric-label">Single Connected</div></div>
+  <div class="summary-card sev-bypass"><div class="metric{found(counts['single'])}" id="mlag-single">{counts['single']}</div><div class="metric-label">Single Connected</div></div>
 </div>
 <div class="dashboard-section">
   <div class="section-header">MLAG Pair Health ({counts['pairs']} total)</div>

@@ -490,6 +490,21 @@ class EvpnMhIntegrationContractTests(unittest.TestCase):
         cls.guard = (ROOT / "html/css/analysis-guard.js").read_text(encoding="utf-8")
         cls.lifecycle = (ROOT / "html/lifecycle-scope.js").read_text(encoding="utf-8")
 
+    def test_a_count_of_problems_has_the_colour_of_its_card(self):
+        rows = correlate_snapshots({
+            "tan-leaf-06": snapshot("tan-leaf-06", df=True),
+            "tan-leaf-08": snapshot("tan-leaf-08", df=True),
+        })
+        self.assertEqual([row["status"] for row in rows], ["critical"])
+        page = render_report(rows, coverage_status="current", coverage_failures={},
+                             generated_at=datetime.now(timezone.utc))
+        self.assertIn('<div class="metric found" id="critical-es">1</div>', page)
+        self.assertIn('<div class="metric" id="warning-es">0</div>', page)
+        self.assertIn(".metric.found { color:var(--sev); }", page)
+        # Segments of a fabric differ in their last byte only: it is not cut off.
+        self.assertIn('<td class="cell-esi"><code>%s</code></td>' % rows[0]["esi"], page)
+        self.assertIn(".cell-esi { max-width:none; }", page)
+
     def test_collection_bundle_and_bounded_sources(self):
         self.assertIn("EVPN_MH_DATA", SECTIONS)
         self.assertLess(SECTIONS.index("EVPN_MH_DATA"), SECTIONS.index("DUP_DATA"))

@@ -195,7 +195,12 @@ for (const device of [selected, other]) {
         ctx.filterRows();
         ctx.window.nfaScopeEvpn?.(ctx.state.selected);
         ctx.filterTables();
+        for (const id of ['critical-es', 'warning-es']) get(id).id = id;
         ctx.updateEvpnMh();
+        // The cards of the two statuses count the scope too, and a problem
+        // among them is not green.
+        assert.deepEqual(['critical-es', 'warning-es'].map(id => [get(id).textContent, get(id).classList.contains('found')]),
+            [['1', true], ['0', false]]);
         assert.equal(select.value, device === selected ? selected : '');
         assert.equal(url.includes('device='), device === selected);
         assert.match(url, /status=critical/);

@@ -208,6 +208,7 @@
         }
         value = String(value);
         if (element.textContent !== value) element.textContent = value;
+        markFound(element);
         var card = element.closest && element.closest('[data-metric-value]');
         if (card) {
             if (!card.hasAttribute('data-lifecycle-metric-original')) {
@@ -220,6 +221,11 @@
         }
     }
 
+    // EVPN-MH: a count of problems has the colour of its card, a zero has not.
+    function markFound(element) {
+        if (/-es$/.test(element.id || '')) element.classList.toggle('found', element.textContent !== '0');
+    }
+
     function metric(selector, value) {
         metricElement(document.querySelector(selector), value);
     }
@@ -228,6 +234,7 @@
         document.querySelectorAll('[data-lifecycle-original]').forEach(function (element) {
             element.textContent = element.getAttribute('data-lifecycle-original');
             element.removeAttribute('data-lifecycle-original');
+            markFound(element);
         });
         document.querySelectorAll('[data-lifecycle-metric-original]').forEach(function (element) {
             element.setAttribute('data-metric-value', element.getAttribute('data-lifecycle-metric-original'));
@@ -416,6 +423,8 @@
         }
         metric('#total-es', rows.length);
         metric('#healthy-es', count(function (row) { return row.dataset.status === 'healthy'; }));
+        metric('#warning-es', count(function (row) { return row.dataset.status === 'warning'; }));
+        metric('#critical-es', count(function (row) { return row.dataset.status === 'critical'; }));
         metric('#inactive-es', count(function (row) { return row.dataset.status === 'inactive'; }));
         metric('#bypass-es', count(function (row) { return row.dataset.bypassActive === '1'; }));
         metric('#inconsistent-es', count(function (row) { return row.dataset.inconsistent === '1'; }));

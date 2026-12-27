@@ -726,7 +726,7 @@ def _row_html(row: Mapping[str, Any]) -> str:
   <td class="cell-peer" data-p2p-namespace="devices" data-p2p-key="{_h(second.get('hostname', ''))}">{_h(second.get('hostname', '—'))}</td>
   <td><code class="cell-local-bond" data-p2p-namespace="interfaces" data-p2p-key="{_h(first.get('bond', ''))}">{_h(first.get('bond', '—'))}</code></td>
   <td><code class="cell-peer-bond" data-p2p-namespace="interfaces" data-p2p-key="{_h(second.get('bond', ''))}">{_h(second.get('bond', '—'))}</code></td>
-  <td><code>{_h(row['esi'])}</code></td>
+  <td class="cell-esi"><code>{_h(row['esi'])}</code></td>
   <td title="{_h(endpoint)}">{_h(endpoint)}</td>
   <td class="cell-df">{_h(_df_text(first))} / {_h(_df_text(second))}</td>
   <td class="cell-lacp">{_h(_lacp_text(first))} / {_h(_lacp_text(second))}</td>
@@ -882,13 +882,11 @@ select {{ width:210px; padding:7px 28px 7px 10px; background:#333; border:1px so
 .btn-secondary {{ background:#149fc7; }} .btn-secondary:hover {{ background:#19b6e2; }}
 .btn-primary {{ background:#76b900; }} .btn-primary:hover {{ background:#89d000; }}
 .summary-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:10px; margin:14px 0; }}
-.summary-card {{ background:#292929; border:1px solid #383838; border-left:3px solid #76b900; padding:12px; cursor:pointer; min-height:74px; }}
-.summary-card.sev-healthy {{ border-left-color:#76b900; }} .summary-card.sev-warning {{ border-left-color:#ffc107; }}
-.summary-card.sev-critical,.summary-card.sev-inconsistent {{ border-left-color:#f44336; }}
-.summary-card.sev-bypass {{ border-left-color:#ff9800; }} .summary-card.sev-inactive {{ border-left-color:#777; }}
-.summary-card.sev-orphan {{ border-left-color:#ba68c8; }}
+.summary-card {{ --sev:#76b900; background:#292929; border:1px solid #383838; border-left:3px solid var(--sev); padding:12px; cursor:pointer; min-height:74px; }}
+.summary-card.sev-warning {{ --sev:#ffc107; }} .summary-card.sev-critical,.summary-card.sev-inconsistent {{ --sev:#f44336; }}
+.summary-card.sev-bypass {{ --sev:#ff9800; }} .summary-card.sev-inactive {{ --sev:#999; }} .summary-card.sev-orphan {{ --sev:#ba68c8; }}
 .summary-card.active {{ background:#333; box-shadow:inset 0 0 0 1px rgba(118,185,0,.35); }}
-.metric {{ font-size:24px; font-weight:700; color:#76b900; }} .metric-label {{ color:#999; font-size:10px; text-transform:uppercase; margin-top:5px; }}
+.metric {{ font-size:24px; font-weight:700; color:#76b900; }} .metric.found {{ color:var(--sev); }} .metric-label {{ color:#999; font-size:10px; text-transform:uppercase; margin-top:5px; }}
 .dashboard-section {{ background:#292929; border:1px solid #383838; border-radius:8px; margin:12px 0 20px; overflow:hidden; }}
 .section-header {{ padding:12px 16px; background:#333; color:#76b900; font-weight:600; font-size:14px; display:flex; align-items:center; gap:8px; }}
 .table-wrap {{ overflow:auto; }}
@@ -910,7 +908,7 @@ tr.mlag-row {{ cursor:pointer; border-left:3px solid #76b900; }} tr.mlag-row:hov
 tbody tr {{ background:#252526; }} tr.mh-row {{ cursor:pointer; border-left:3px solid #76b900; }} tr.mh-row:hover {{ background:#2d2d2d; }}
 tr.status-bypass {{ border-left-color:#ff9800; }} tr.status-warning {{ border-left-color:#ffc107; }}
 tr.status-inactive {{ border-left-color:#777; }} tr.status-critical {{ border-left-color:#f44336; }}
-.cell-device,.cell-peer {{ font-weight:600; color:#a5d64d; }} code {{ color:#6fc7df; }}
+.cell-esi {{ max-width:none; }} .cell-device,.cell-peer {{ font-weight:600; color:#a5d64d; }} code {{ color:#6fc7df; }}
 .status-badge {{ padding:3px 7px; border-radius:2px; font-size:9px; font-weight:700; border:1px solid currentColor; }}
 .badge-healthy {{ color:#76b900; }} .badge-bypass {{ color:#ff9800; }} .badge-warning {{ color:#ffc107; }}
 .badge-inactive {{ color:#999; }} .badge-critical {{ color:#f44336; }}
@@ -960,12 +958,12 @@ tr.status-inactive {{ border-left-color:#777; }} tr.status-critical {{ border-le
 <div class="summary-grid">
   <div class="summary-card" onclick="setStatus('')"><div class="metric" id="total-es">{counts['total']}</div><div class="metric-label">Local Ethernet Segments</div></div>
   <div class="summary-card sev-healthy" onclick="setStatus('healthy')"><div class="metric" id="healthy-es">{counts['healthy']}</div><div class="metric-label">Healthy</div></div>
-  <div class="summary-card sev-warning" onclick="setStatus('warning')"><div class="metric" id="warning-es">{counts['warning']}</div><div class="metric-label">Warning</div></div>
-  <div class="summary-card sev-critical" onclick="setStatus('critical')"><div class="metric" id="critical-es">{counts['critical']}</div><div class="metric-label">Critical</div></div>
-  <div class="summary-card sev-bypass" onclick="setFlag('bypassActive')"><div class="metric" id="bypass-es">{counts['bypass']}</div><div class="metric-label">LACP Bypass Active</div></div>
-  <div class="summary-card sev-inactive" onclick="setStatus('inactive')"><div class="metric" id="inactive-es">{counts['inactive']}</div><div class="metric-label">Inactive / Down</div></div>
-  <div class="summary-card sev-inconsistent" onclick="setFlag('inconsistent')"><div class="metric" id="inconsistent-es">{counts['inconsistent']}</div><div class="metric-label">BGP Inconsistent</div></div>
-  <div class="summary-card sev-orphan" onclick="setFlag('orphan')"><div class="metric" id="orphan-es">{counts['orphan']}</div><div class="metric-label">Orphan ESI</div></div>
+  <div class="summary-card sev-warning" onclick="setStatus('warning')"><div class="metric{mlag_analysis.found(counts['warning'])}" id="warning-es">{counts['warning']}</div><div class="metric-label">Warning</div></div>
+  <div class="summary-card sev-critical" onclick="setStatus('critical')"><div class="metric{mlag_analysis.found(counts['critical'])}" id="critical-es">{counts['critical']}</div><div class="metric-label">Critical</div></div>
+  <div class="summary-card sev-bypass" onclick="setFlag('bypassActive')"><div class="metric{mlag_analysis.found(counts['bypass'])}" id="bypass-es">{counts['bypass']}</div><div class="metric-label">LACP Bypass Active</div></div>
+  <div class="summary-card sev-inactive" onclick="setStatus('inactive')"><div class="metric{mlag_analysis.found(counts['inactive'])}" id="inactive-es">{counts['inactive']}</div><div class="metric-label">Inactive / Down</div></div>
+  <div class="summary-card sev-inconsistent" onclick="setFlag('inconsistent')"><div class="metric{mlag_analysis.found(counts['inconsistent'])}" id="inconsistent-es">{counts['inconsistent']}</div><div class="metric-label">BGP Inconsistent</div></div>
+  <div class="summary-card sev-orphan" onclick="setFlag('orphan')"><div class="metric{mlag_analysis.found(counts['orphan'])}" id="orphan-es">{counts['orphan']}</div><div class="metric-label">Orphan ESI</div></div>
 </div>
 <div class="dashboard-section">
   <div class="section-header">

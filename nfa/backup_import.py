@@ -369,6 +369,29 @@ def _secure_path_state(user, path):
     return state
 
 
+def _path_metadata(path, reader=None):
+    """(st_mode, uid, gid) of the path itself, or None if nothing is there.
+
+    Setup runs as www-data, which may not search the collector's ~/.ssh, so
+    the collector looks at what is its own. A key that only cannot be seen
+    must not count as missing: the rollback removes what was missing before.
+    """
+    if reader:
+        fields = _collector_shell(
+            reader,
+            'if [ -e "$1" ] || [ -L "$1" ]; then stat -c "%f %u %g" -- "$1"; fi',
+            path,
+        ).stdout.split()
+        return (int(fields[0], 16), int(fields[1]), int(fields[2])) if fields else None
+    try:
+        metadata = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as exc:
+        raise BackupImportError(f"Could not stat {path}: {exc}") from exc
+    return metadata.st_mode, metadata.st_uid, metadata.st_gid
+
+
 def _is_direct_mount(path):
     """Return True when path itself is a Linux mount point (including file binds)."""
     normalized = os.path.normpath(os.path.abspath(path))
@@ -512,24 +535,21 @@ def _docker_environment():
 
 
 def _snapshot_file(path, *, reader=None):
-    if os.path.islink(path):
-        raise BackupImportError(f"Unresolved symbolic-link target: {path}")
-    if not os.path.exists(path):
+    metadata = _path_metadata(path, reader)
+    if metadata is None:
         return {"path": path, "present": False, "reader": reader}
-    if not os.path.isfile(path):
+    mode, uid, gid = metadata
+    if stat.S_ISLNK(mode):
+        raise BackupImportError(f"Unresolved symbolic-link target: {path}")
+    if not stat.S_ISREG(mode):
         raise BackupImportError(f"Restore target is not a regular file: {path}")
-    content = _read_file(path, reader)
-    try:
-        stat = os.stat(path, follow_symlinks=False)
-    except OSError as exc:
-        raise BackupImportError(f"Could not stat {path}: {exc}") from exc
     return {
         "path": path,
         "present": True,
-        "content": content,
-        "mode": stat.st_mode & 0o7777,
-        "uid": stat.st_uid,
-        "gid": stat.st_gid,
+        "content": _read_file(path, reader),
+        "mode": stat.S_IMODE(mode),
+        "uid": uid,
+        "gid": gid,
         "reader": reader,
     }
 
@@ -537,15 +557,7 @@ def _snapshot_file(path, *, reader=None):
 def _verify_file(path, expected, mode, uid, gid, *, reader=None):
     if _read_file(path, reader) != expected:
         raise BackupImportError(f"Installed file verification failed: {path}")
-    try:
-        stat = os.stat(path, follow_symlinks=False)
-    except OSError as exc:
-        raise BackupImportError(f"Could not verify {path}: {exc}") from exc
-    if (
-        stat.st_mode & 0o7777 != mode
-        or stat.st_uid != uid
-        or stat.st_gid != gid
-    ):
+    if _path_metadata(path, reader) != (stat.S_IFREG | mode, uid, gid):
         raise BackupImportError(f"Installed file metadata verification failed: {path}")
 
 
@@ -691,7 +703,7 @@ def _activate_collector_removal(entry, user):
     if entry.get("stage") is not None or entry.get("kind") != "key-remove":
         raise BackupImportError("Invalid collector key-retirement entry")
     _as_collector(user, ["rm", "-f", "--", entry["target"]])
-    if os.path.lexists(entry["target"]):
+    if _path_metadata(entry["target"], user) is not None:
         raise BackupImportError(
             f"Could not retire opposite collector key: {entry['name']}"
         )
@@ -795,7 +807,7 @@ def _restore_snapshot(snapshot):
         }:
             raise BackupImportError("Refusing privileged removal outside root targets")
         _run(["sudo", "rm", "-f", "--", snapshot["path"]])
-    if os.path.lexists(snapshot["path"]):
+    if _path_metadata(snapshot["path"], snapshot["reader"]) is not None:
         raise BackupImportError(
             f"Could not remove newly-created target: {snapshot['path']}"
         )
@@ -2670,7 +2682,7 @@ def _validate_public_only_keys(entries, user, ssh_dir):
         if public_name not in names or private_name in names:
             continue
         private_path = os.path.join(ssh_dir, private_name)
-        if os.path.islink(private_path):
+        if _secure_path_state(user, private_path) == "symlink":
             raise BackupImportError(
                 f"Refusing public-only restore through symbolic-link private key: {private_name}"
             )

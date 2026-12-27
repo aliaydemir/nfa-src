@@ -31,7 +31,7 @@ UPDATE = "\n".join((
     shell_function(INSTALL, "runtime_gitignore"),
     'NFA_INSTALL_DIR=$1; _preserved_dir=$2',
     section("    # Preserve git history (tracks config changes over time)\n",
-            "    # Preserve runtime data across"),
+            "    # Web mutations are now quiesced"),
     # The update's remove and recopy of the packaged tree.
     'rm -rf "$NFA_INSTALL_DIR"; mkdir "$NFA_INSTALL_DIR"; echo code > "$NFA_INSTALL_DIR/monitor.sh"',
     section("# Restore git history (update mode)\n", "# Clean up preserved temp dir"),

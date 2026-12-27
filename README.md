@@ -2707,8 +2707,9 @@ diff, generate or device upgrade is running, the installer waits up to ten
 minutes with the web UI still up. If the job takes longer, it stops without
 changing the installation; run it again when the job has finished.
 `NFA_UPDATE_LOCK_TIMEOUT` sets another limit in seconds. A running AI analysis
-or answer is waited for in the same way, because the web UI would otherwise be
-down for the minutes it takes.
+or answer is waited for just as long with the web UI up. If it takes longer,
+the update goes on, and the web UI is down until the analysis has ended.
+Settings saved while the installer waits are kept.
 
 Runtime monitoring data and user configuration are preserved automatically.
 Every update also creates a temporary same-filesystem rollback snapshot of the

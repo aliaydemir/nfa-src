@@ -3386,28 +3386,56 @@ wait_for_fabric_job() {
     return 0
 }
 
+# Prints the processes of the web requests that run now, by the names of their
+# scripts. Excludes this installer's ancestor launcher (Setup's detached update
+# wrapper), which must remain alive while the update runs. Internal Provision
+# workers are handled by persisted job locks/checks.
+# Returns 0 when at least one process was printed.
+running_web_requests() {
+    local writer pid args ancestor=$PPID ancestor_pids=" " found=1
+    while [[ "$ancestor" =~ ^[0-9]+$ ]] && ((ancestor > 1)); do
+        ancestor_pids+="$ancestor "
+        ancestor=$(ps -p "$ancestor" -o ppid= 2>/dev/null | tr -d ' ') || break
+    done
+    for writer in "$@"; do
+        while IFS= read -r pid; do
+            [[ -n "$pid" && "$pid" != "$$" ]] || continue
+            [[ "$ancestor_pids" == *" $pid "* ]] && continue
+            args=$(ps -p "$pid" -o args= 2>/dev/null || true)
+            [[ -n "$args" ]] || continue
+            case "$args" in
+                *"provision-api.sh --upgrade-worker "*|\
+                *"provision-api.sh --discovery-worker "*|\
+                *"provision-api.sh --discovery-schedule"*|\
+                *"provision-api.sh --upgrade-resume"*) continue ;;
+            esac
+            printf '%s\n' "$pid"
+            found=0
+        done < <(own_namespace_pgrep "$WEB_ROOT/$writer" drain || true)
+    done
+    return "$found"
+}
+
 # An AI analysis or answer takes minutes, and quiesce_update_web waits for it
 # with nginx already stopped. Wait for what runs now while the web UI is still
-# up. What starts in the meantime is left to that drain, so a page that goes on
-# asking cannot hold the update here.
+# up. What starts in the meantime, or takes longer, is left to that drain, so a
+# page that goes on asking cannot hold the update here.
 wait_for_ai_requests() {
     local wait_seconds="${NFA_UPDATE_LOCK_TIMEOUT:-600}" deadline running
     case "$wait_seconds" in
         ''|*[!0-9]*|0) return 0 ;;    # quiesce_update_web refuses it
     esac
-    running=$(own_namespace_pgrep "$WEB_ROOT/ai-api.sh" drain) || return 0
+    running=$(running_web_requests ai-api.sh) || return 0
     echo "  Waiting for a running AI analysis or answer to finish..."
     deadline=$((SECONDS + wait_seconds))
     while [[ -n "$running" ]] && ((SECONDS < deadline)); do
         sleep 2
-        running=$(own_namespace_pgrep "$WEB_ROOT/ai-api.sh" drain |
-            grep -Fx -- "$running") || true
+        running=$(running_web_requests ai-api.sh | grep -Fx -- "$running") || true
     done
 }
 
 quiesce_update_web() {
-    local wait_seconds="${NFA_UPDATE_LOCK_TIMEOUT:-600}"
-    local deadline pid args web_cgi_running ancestor ancestor_pids=" " writer
+    local wait_seconds="${NFA_UPDATE_LOCK_TIMEOUT:-600}" deadline
     local -a state_writers=(
         setup-api.sh inventory-api.sh edit-devices.sh edit-topology.sh edit-config.sh
         fabric-api.sh ansible-api.sh provision-api.sh ai-api.sh assets-api.sh bmc-api.sh
@@ -3428,35 +3456,10 @@ quiesce_update_web() {
 
     # Drain state-changing CGI processes after nginx is stopped. Starting this
     # drain before taking /etc/nfa.conf.lock avoids deadlocking a request that
-    # was already waiting for that lock. Exclude this installer's ancestor
-    # launcher (Setup's detached update wrapper), which must remain alive while
-    # the update runs. Internal Provision workers are handled by persisted job
-    # locks/checks below.
-    ancestor=$PPID
-    while [[ "$ancestor" =~ ^[0-9]+$ ]] && ((ancestor > 1)); do
-        ancestor_pids+="$ancestor "
-        ancestor=$(ps -p "$ancestor" -o ppid= 2>/dev/null | tr -d ' ') || break
-    done
+    # was already waiting for that lock.
     deadline=$((SECONDS + wait_seconds))
     while true; do
-        web_cgi_running=false
-        for writer in "${state_writers[@]}"; do
-            while IFS= read -r pid; do
-                [[ -n "$pid" && "$pid" != "$$" ]] || continue
-                [[ "$ancestor_pids" == *" $pid "* ]] && continue
-                args=$(ps -p "$pid" -o args= 2>/dev/null || true)
-                [[ -n "$args" ]] || continue
-                case "$args" in
-                    *"provision-api.sh --upgrade-worker "*|\
-                    *"provision-api.sh --discovery-worker "*|\
-                    *"provision-api.sh --discovery-schedule"*|\
-                    *"provision-api.sh --upgrade-resume"*) continue ;;
-                esac
-                web_cgi_running=true
-                break 2
-            done < <(own_namespace_pgrep "$WEB_ROOT/$writer" drain || true)
-        done
-        if [[ "$web_cgi_running" == "false" ]]; then
+        if ! running_web_requests "${state_writers[@]}" >/dev/null; then
             # One of those requests may have started a job.
             wait_for_fabric_job "$deadline" && return 0
             restore_update_web
@@ -3469,6 +3472,27 @@ quiesce_update_web() {
         fi
         sleep 1
     done
+}
+
+# Setup could save until the web UI stopped. Read the settings again, or the
+# update publishes the ones from before. Where the installation is has been
+# checked and stays.
+reload_update_config() {
+    local install_user="$NFA_USER" web_root="$WEB_ROOT" key read_ok=true
+    ((${#NFA_CONFIG_LOADED_KEYS[@]} > 0)) || return 0
+    for key in "${!NFA_CONFIG_LOADED_KEYS[@]}"; do
+        unset "$key"    # a setting that was cleared is not in the file any more
+    done
+    NFA_CONFIG_LOADED_KEYS=()
+    load_nfa_config "$NFA_CONFIG_FILE" || read_ok=false
+    NFA_USER="$install_user"
+    WEB_ROOT="$web_root"
+    if [[ "$read_ok" == false ]] || ((${#NFA_CONFIG_LOADED_KEYS[@]} == 0)) || \
+       ! validate_cron_schedule "${NFA_CRON:-*/10 * * * *}" || \
+       ! validate_cron_schedule "${GETCONF_CRON:-0 */12 * * *}"; then
+        echo "[!] The settings could not be read again: $NFA_CONFIG_FILE; update was not started" >&2
+        return 1
+    fi
 }
 
 verify_update_inventory() {
@@ -5534,49 +5558,6 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     # -- Preserve user configs for restore after copy -------------------------
     step "Preparing update..."
     _preserved_dir=$(mktemp -d)
-    # Preserve the customized ZTP script (image server IP, target OS, password, SSH key
-    # are all baked into this file by the Provision UI — must survive 'cp -r html/*')
-    if [[ -f "$WEB_ROOT/cumulus-ztp.sh" ]]; then
-        sudo cp -a "$WEB_ROOT/cumulus-ztp.sh" "$_preserved_dir/" || {
-            echo "[!] Could not preserve the customized ZTP script; update was not started" >&2
-            sudo rm -rf "$_preserved_dir" 2>/dev/null || true
-            _preserved_dir=""
-            exit 1
-        }
-    fi
-
-    # Preserve telemetry user config
-    if [[ -d "$NFA_INSTALL_DIR/telemetry/config" ]]; then
-        sudo cp -a "$NFA_INSTALL_DIR/telemetry/config" \
-            "$_preserved_dir/telemetry-config" || {
-            echo "[!] Could not preserve telemetry configuration; update was not started" >&2
-            sudo rm -rf "$_preserved_dir" 2>/dev/null || true
-            _preserved_dir=""
-            exit 1
-        }
-    fi
-
-    # Preserve git history (tracks config changes over time)
-    if [[ -d "$NFA_INSTALL_DIR/.git" ]]; then
-        sudo cp -a "$NFA_INSTALL_DIR/.git" "$_preserved_dir/dot-git" || {
-            echo "[!] Could not preserve Git history; update was not started" >&2
-            sudo rm -rf "$_preserved_dir" 2>/dev/null || true
-            _preserved_dir=""
-            exit 1
-        }
-        echo "  Git history preserved"
-        # The tree is removed and recopied below; .gitignore is not part of
-        # the packaged files and has to come back with the history.
-        if [[ -f "$NFA_INSTALL_DIR/.gitignore" ]]; then
-            sudo cp -a "$NFA_INSTALL_DIR/.gitignore" "$_preserved_dir/dot-gitignore" || {
-                echo "[!] Could not preserve .gitignore; update was not started" >&2
-                sudo rm -rf "$_preserved_dir" 2>/dev/null || true
-                _preserved_dir=""
-                exit 1
-            }
-        fi
-    fi
-
     # Preserve runtime data across the rm+recopy (ALWAYS — independent of the optional
     # backup above). Uses sudo because monitor-results may contain root-owned files
     # written by cron; a rename keeps it on the same filesystem (fast, no big copy).
@@ -5598,12 +5579,14 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     fi
 
     # Wait while the web UI is still up, so that the job can be watched there.
+    # A deploy can be started while an AI analysis is waited for.
     wait_for_fabric_job || exit 1
     wait_for_ai_requests
+    wait_for_fabric_job || exit 1
 
-    # Stop mutable jobs only after every ordinary config copy and the runtime
-    # recovery trap are ready. An early mktemp/copy failure therefore leaves
-    # the currently installed service running unchanged.
+    # Stop mutable jobs only after the runtime recovery trap is ready. An early
+    # mktemp failure therefore leaves the currently installed service running
+    # unchanged.
     _UPDATE_PROCESSES_STOPPED=false
     if own_namespace_pgrep "$NFA_INSTALL_DIR/monitor.sh" >/dev/null || \
        own_namespace_pgrep "/usr/local/bin/nfa-trigger" >/dev/null; then
@@ -5624,6 +5607,8 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     # commit after the preservation snapshot.
     quiesce_update_web || exit 1
     acquire_update_process_lock || exit 1
+    # An administrator's update refuses changed settings instead (below).
+    [[ "$ADMIN_UPDATE" == true ]] || reload_update_config || exit 1
     # Collectors take the process lock before reading the shared configuration.
     # Preserve that global order here so an active collector cannot hold the
     # process lock while waiting behind this installer's config lock.
@@ -5657,6 +5642,38 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
             echo "[!] Could not preserve notifications.yaml; update was not started" >&2
             exit 1
         }
+    fi
+    # Preserve the customized ZTP script (image server IP, target OS, password, SSH key
+    # are all baked into this file by the Provision UI — must survive 'cp -r html/*')
+    if [[ -f "$WEB_ROOT/cumulus-ztp.sh" ]]; then
+        sudo cp -a "$WEB_ROOT/cumulus-ztp.sh" "$_preserved_dir/" || {
+            echo "[!] Could not preserve the customized ZTP script; update was not started" >&2
+            exit 1
+        }
+    fi
+    # Preserve telemetry user config
+    if [[ -d "$NFA_INSTALL_DIR/telemetry/config" ]]; then
+        sudo cp -a "$NFA_INSTALL_DIR/telemetry/config" \
+            "$_preserved_dir/telemetry-config" || {
+            echo "[!] Could not preserve telemetry configuration; update was not started" >&2
+            exit 1
+        }
+    fi
+    # Preserve git history (tracks config changes over time)
+    if [[ -d "$NFA_INSTALL_DIR/.git" ]]; then
+        sudo cp -a "$NFA_INSTALL_DIR/.git" "$_preserved_dir/dot-git" || {
+            echo "[!] Could not preserve Git history; update was not started" >&2
+            exit 1
+        }
+        echo "  Git history preserved"
+        # The tree is removed and recopied below; .gitignore is not part of
+        # the packaged files and has to come back with the history.
+        if [[ -f "$NFA_INSTALL_DIR/.gitignore" ]]; then
+            sudo cp -a "$NFA_INSTALL_DIR/.gitignore" "$_preserved_dir/dot-gitignore" || {
+                echo "[!] Could not preserve .gitignore; update was not started" >&2
+                exit 1
+            }
+        fi
     fi
     # Web mutations are now quiesced and the Setup-managed files are safely
     # copied. Release before the long update/recovery transaction to avoid a

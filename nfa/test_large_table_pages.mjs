@@ -224,6 +224,18 @@ test('bgp: the rows behind the window are rendered hidden, so that the page open
     assert.ok(pages.bgpLarge.indexOf('tr.rw-hidden { display: none !important; }') < pages.bgpLarge.indexOf('<tbody id="bgp-data">'));
 });
 
+test('lldp: the page names the rows it builds for the window, and not the details under them', () => {
+    // The page builds its rows from the scan, 500 at a time. Without a window
+    // the browser laid out the growing table again for each of these parts.
+    const html = fs.readFileSync(new URL('../html/lldp.html', import.meta.url), 'utf8');
+    const rowClass = attributes(html.match(/<table[^>]*id="lldp-table"[^>]*>/)[0])['data-row-window'];
+    const build = html.slice(html.indexOf('function buildConnectionRow('), html.indexOf('function appendConnectionsChunk('));
+    assert.ok(rowClass && build.includes(`row.classList.add('${rowClass}');`));
+    assert.match(html, /detail\.className = 'lldp-detail-row';/);
+    assert.equal(html.split(`<script src="${WINDOW_SCRIPT}"></script>`).length - 1, 1);
+    assert.ok(html.indexOf('<script src="/css/table-filter.js') < html.indexOf(WINDOW_SCRIPT));
+});
+
 // ---- BER, link flap, optical, BGP: the sort is a function of the page ------
 
 function pageWithRows(kind) {

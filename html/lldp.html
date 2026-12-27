@@ -519,7 +519,7 @@
             <div id="error" class="error" style="display: none; margin: 16px;">
                 <p>Error loading LLDP data. Please check if the data file exists.</p>
             </div>
-            <table class="lldp-table" id="lldp-table" style="display: none;">
+            <table class="lldp-table" id="lldp-table" data-row-window="lldp-clickable" style="display: none;">
                 <thead>
                 <tr>
                     <th class="sortable" data-column="0" data-type="string">
@@ -1361,6 +1361,9 @@
         // Progressive rendering: first chunk lands synchronously, the rest in
         // rAF-scheduled chunks so large fabrics never block the main thread.
         // A newer render (filter/sort/alias change) supersedes pending chunks.
+        // row-window.js draws the first 2,000 rows only: a browser that lays
+        // out the growing table again for every chunk needs a minute for the
+        // 51,000 ports of a large fabric.
         const RENDER_CHUNK_SIZE = 500;
         let connectionsRenderGeneration = 0;
         let pendingConnectionsRender = null;   // { generation, ordered, next }
@@ -2530,6 +2533,7 @@
         })();
     </script>
 <script src="/css/table-filter.js?v=20261226-tf-8"></script>
+<script src="/css/row-window.js?v=20261205-rw-1"></script>
 <script src="/css/map-link.js?v=20261225-1"></script>
 </body>
 </html>

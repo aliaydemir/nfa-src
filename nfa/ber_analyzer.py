@@ -1760,17 +1760,20 @@ class BERAnalyzer:
             os.path.join(os.path.dirname(os.path.abspath(__file__)),
                          "lldp-results", "lldp_neighbors.json"),
         ]
-        lldp_ini = os.path.join(self.data_dir, ".pipeline-inputs", "lldp_results.ini")
+        # The report of the same scan lies beside the sidecar. The one in
+        # .pipeline-inputs is frozen when a run is published, which is after
+        # this analysis: it is the report of the run before.
+        lldp_ini = next((path for path in (
+            os.path.join(os.path.dirname(_sidecar_path), "lldp_results.ini")
+            for _sidecar_path in dict.fromkeys(sidecar_candidates)
+        ) if os.path.isfile(path)), os.path.join(self.data_dir, ".pipeline-inputs", "lldp_results.ini"))
         for _sidecar_path in dict.fromkeys(sidecar_candidates):
             if not os.path.isfile(_sidecar_path):
                 continue
             try:
                 with open(_sidecar_path, encoding="utf-8") as _f:
                     _sidecar = json.load(_f)
-                # Match the frozen pipeline report when present. A new
-                # collection may already have replaced the live files.
-                _report_path = (lldp_ini if os.path.exists(lldp_ini) else
-                                os.path.join(os.path.dirname(_sidecar_path), "lldp_results.ini"))
+                _report_path = os.path.join(os.path.dirname(_sidecar_path), "lldp_results.ini")
                 if not _HAVE_LLDP_REPORT or not matches_lldp_scan(_report_path, _sidecar):
                     break
                 _devices = _sidecar.get("neighbors")

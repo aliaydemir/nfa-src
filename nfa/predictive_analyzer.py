@@ -48,9 +48,17 @@ SCHEMA_VERSION = 1
 DEFAULT_MODEL_PATH = SCRIPT_DIR / "predictive_model.json"
 
 
-def _inventory_devices(src_root: Path) -> set[str]:
-    """Hostnames of this run's inventory snapshot; empty when there is none."""
+def _inventory_devices(src_root: Path, current_collection: bool = False) -> set[str]:
+    """Hostnames of this run's inventory; empty when there is none.
+
+    A run freezes its inventory when it is published, which is after this
+    analysis. During a collection the frozen one is that of the run before,
+    without a switch that has just been added.
+    """
     path = src_root / ".pipeline-inputs" / "assets.ini"
+    live = Path(os.environ.get("NFA_ASSETS_FILE") or src_root.parent / "assets.ini")
+    if current_collection and live.is_file():
+        path = live
     if not path.is_file():
         return set()
     statuses, _mtime, _available = collection_freshness.read_asset_snapshot(str(path))
@@ -469,7 +477,7 @@ def analyze_monitor_results(
     del features
     # Histories keep a retired device until they expire. Only the devices of
     # this run's inventory belong to the fabric being scored.
-    inventory = _inventory_devices(src_root)
+    inventory = _inventory_devices(src_root, current_collection)
     if inventory:
         signals = [sig for sig in signals if not sig.device or sig.device in inventory]
 

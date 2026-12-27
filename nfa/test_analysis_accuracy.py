@@ -343,27 +343,31 @@ class InterfaceLogCollectionTests(unittest.TestCase):
 
 
 class PredictiveScopeTests(unittest.TestCase):
-    def analyze(self, counts, inventory):
+    def analyze(self, counts, inventory, live=None):
         import predictive_analyzer
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
+        root = Path(tmp.name) / "monitor-results"
+        root.mkdir()
         now = datetime.now()
         (root / "log_summary.json").write_text(json.dumps({
             "generated_at": datetime.now(timezone.utc).isoformat(), "device_counts": counts}))
-        if inventory is not None:
-            (root / ".pipeline-inputs").mkdir()
-            (root / ".pipeline-inputs" / "assets.ini").write_text(
+        for path, names in ((root / ".pipeline-inputs/assets.ini", inventory), (root.parent / "assets.ini", live)):
+            if names is None:
+                continue
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(
                 "Created on %s\n\n%s\n%s\n" % (
                     now.strftime("%Y-%m-%d %H-%M-%S"),
                     " ".join(("DEVICE-NAME", "IP", "ETH0-MAC", "SERIAL", "MODEL", "RELEASE",
                               "UPTIME", "STATUS", "LAST-SEEN")),
                     "\n".join("%s 192.0.2.%d aa:bb:cc:dd:ee:%02x SN%d VX 5.18.0 up-1-day OK %s"
                               % (name, index, index, index, now.strftime("%Y-%m-%d_%H-%M-%S"))
-                              for index, name in enumerate(inventory, 1))))
+                              for index, name in enumerate(names, 1))))
         with unittest.mock.patch.dict(os.environ, clear=False) as env:
             env.pop("NFA_ASSETS_FILE", None)
-            predictive_analyzer.analyze_monitor_results(root, min_risk=0.0, include_info=True)
+            predictive_analyzer.analyze_monitor_results(root, min_risk=0.0, include_info=True,
+                                                        current_collection=live is not None)
         rows = json.loads((root / "export" / "predictive.json").read_text())["rows"]
         return {row["device"]: row for row in rows}
 
@@ -372,6 +376,12 @@ class PredictiveScopeTests(unittest.TestCase):
                   "retired-fw": {"critical": 3, "error": 40, "warning": 0}}
         self.assertEqual(set(self.analyze(counts, ["leaf1"])), {"leaf1"})
         self.assertEqual(set(self.analyze(counts, None)), {"leaf1", "retired-fw"})
+
+    def test_a_collection_scores_the_devices_of_its_own_inventory(self):
+        # The frozen inventory is still the one of the run before.
+        counts = {name: {"critical": 0, "error": 40, "warning": 0} for name in ("leaf1", "new-leaf", "retired-fw")}
+        self.assertEqual(set(self.analyze(counts, ["leaf1", "retired-fw"], live=["leaf1", "new-leaf"])),
+                         {"leaf1", "new-leaf"})
 
     def test_the_log_reason_names_what_was_seen(self):
         rows = self.analyze({"leaf1": {"critical": 0, "error": 40, "warning": 0},

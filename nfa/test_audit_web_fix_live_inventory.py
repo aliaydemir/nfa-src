@@ -149,7 +149,7 @@ class LoadLivePortsTests(unittest.TestCase):
         self.assertEqual(sorted(ports), sorted(LIVE_PORTS))
         self.assertEqual(sorted(ports["LEAF-01"]), sorted(LIVE_PORTS["LEAF-01"]))
 
-    def test_ber_rejects_neighbor_from_a_different_scan_than_pipeline_snapshot(self):
+    def test_ber_rejects_neighbor_from_a_different_scan_than_the_report_beside_it(self):
         from ber_analyzer import BERAnalyzer
         path = write_sidecar(self.root)
         data = json.loads(path.read_text())
@@ -160,9 +160,11 @@ class LoadLivePortsTests(unittest.TestCase):
         inputs = out / ".pipeline-inputs"
         inputs.mkdir(parents=True)
         header = "Created on " + data["created"] + "\n# NFA LLDP scan: "
-        path.with_name("lldp_results.ini").write_text(header + "a" * 32 + "\n")
+        # Frozen for the alarms when a run is published, after this analysis:
+        # here it is the report of the run before and decides nothing.
+        (inputs / "lldp_results.ini").write_text(header + "c" * 32 + "\n")
         for scan, expected in [("b", ""), ("a", "gpu")]:
-            (inputs / "lldp_results.ini").write_text(header + scan * 32 + "\n")
+            path.with_name("lldp_results.ini").write_text(header + scan * 32 + "\n")
             obj = BERAnalyzer(data_dir=str(out))
             obj.current_ber_stats = {"LEAF-01:swp7": dict(
                 ber_value=.001, delta_packets=10000, timestamp=time.time(), delta_rx_errors=10)}

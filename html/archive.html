@@ -221,21 +221,6 @@
     </div>
 
     <script>
-        function setLastUpdated() {
-            const now = new Date();
-            const options = { 
-                year: 'numeric', 
-                month: '2-digit', 
-                day: '2-digit', 
-                hour: '2-digit', 
-                minute: '2-digit',
-                second: '2-digit',
-                hour12: true
-            };
-            const formattedDate = now.toLocaleString('en-US', options);
-            document.getElementById('last-updated').textContent = formattedDate;
-        }
-
         let fetchToken = 0;
         let compareToken = 0;
         let currentFileText = '';
@@ -263,6 +248,10 @@
 
                     const fileNames = files.map(file => file.split('/').pop());
                     fileNames.sort((a, b) => b.localeCompare(a));
+
+                    // The newest result of the archive, not the time the page was opened
+                    document.getElementById('last-updated').textContent =
+                        fileNames.length ? formatFileLabel(fileNames[0]) : 'N/A';
 
                     if (fileNames.length === 0) {
                         showEmptyState('No archived results yet');
@@ -510,7 +499,6 @@
         window.onload = async function() {
             const ok = await NFAAuth.check();
             if (!ok) return;
-            setLastUpdated();
             listFiles();
         };
     </script>

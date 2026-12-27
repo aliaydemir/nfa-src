@@ -251,7 +251,7 @@
                 rows = names ? data.rows.filter(row => names.has(text(row.switch).trim().toLowerCase().replace(/\.$/, ''))) : data.rows;
                 loaded = true;
                 syncDeviceOptions();
-                get('bmc-updated').textContent = 'Last Updated: ' + timestamp(data.observed_at || data.generated_at);
+                get('bmc-updated').textContent = 'Last Updated: ' + timestamp(data.observed_at);
                 get('bmc-updated').title = 'Last comparison: ' + timestamp(data.generated_at) + '\nObservations: ' + timestamp(data.observed_at);
                 render();
             } catch (error) {

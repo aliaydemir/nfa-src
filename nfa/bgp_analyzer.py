@@ -3862,24 +3862,29 @@ class BGPAnalyzer:
             if (a === 'never') return 1;
             if (b === 'never') return -1;
             
-            // Parse BGP uptime format (e.g., "1d23h", "00:30:45", etc.)
+            // FRR prints "00:30:45", "3d02h41m", "02w2d20h", after a year "01y02w3d"
             const parseUptime = (uptime) => {
                 let minutes = 0;
                 
                 // Handle format like "1d23h", "2w3d", etc.
+                const yearMatch = uptime.match(/(\\d+)y/);
                 const weekMatch = uptime.match(/(\\d+)w/);
                 const dayMatch = uptime.match(/(\\d+)d/);
                 const hourMatch = uptime.match(/(\\d+)h/);
+                const minuteMatch = uptime.match(/(\\d+)m/);
                 
+                if (yearMatch) minutes += parseInt(yearMatch[1]) * 365 * 24 * 60;
                 if (weekMatch) minutes += parseInt(weekMatch[1]) * 7 * 24 * 60;
                 if (dayMatch) minutes += parseInt(dayMatch[1]) * 24 * 60;
                 if (hourMatch) minutes += parseInt(hourMatch[1]) * 60;
+                if (minuteMatch) minutes += parseInt(minuteMatch[1]);
                 
                 // Handle HH:MM:SS format
                 const timeMatch = uptime.match(/(\\d+):(\\d+):(\\d+)/);
                 if (timeMatch) {
                     minutes += parseInt(timeMatch[1]) * 60; // hours
                     minutes += parseInt(timeMatch[2]); // minutes
+                    minutes += parseInt(timeMatch[3]) / 60; // seconds
                 }
                 
                 return minutes;

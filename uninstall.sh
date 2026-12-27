@@ -2522,27 +2522,31 @@ keep_data_abort() {
     exit 1
 }
 
-# Where an item to keep is found: in its live place or, when an earlier run has
-# already moved it, in the snapshot of that run. A complete installation has
-# its own data, and an older snapshot is stale there.
+# When an earlier run has begun to remove this installation, what it has moved
+# is in its snapshot, and what is left in a live place may be half a directory:
+# start from the snapshot and put the live files over it. A complete
+# installation has its own data, and an older snapshot is stale there.
 KEEP_DATA_RESUMED=false
 if $PARTIAL_INSTALL_TREE || [[ ! -e "$WEB_ROOT/index.html" ]]; then
     KEEP_DATA_RESUMED=true
 fi
-keep_data_source() {
-    local earlier="$KEEP_DATA_ROOT${2#"$KEEP_DATA_STAGE"}"
-    if $KEEP_DATA_RESUMED && [[ ! -e "$1" && ! -L "$1" && -e "$earlier" ]]; then
-        printf '%s\n' "$earlier"
-    else
-        printf '%s\n' "$1"
+take_over_kept() {
+    local destination="$1" label="$2" earlier="$KEEP_DATA_ROOT${1#"$KEEP_DATA_STAGE"}"
+    KEEP_DATA_TAKEN=false
+    $KEEP_DATA_RESUMED && [[ -e "$earlier" && ! -L "$earlier" ]] || return 0
+    if ! run "sudo cp -a -- '$earlier' '$destination'"; then
+        echo "[!] Could not take over $label from the earlier run" >&2
+        return 1
     fi
+    KEEP_DATA_TAKEN=true
+    echo "  kept $label of the earlier run"
 }
 
 preserve_keep_file() {
-    local source destination="$2" label="$3"
-    source=$(keep_data_source "$1" "$2")
+    local source="$1" destination="$2" label="$3"
+    take_over_kept "$destination" "$label" || return 1
     if [[ ! -e "$source" && ! -L "$source" ]]; then
-        echo "  not present: $label"
+        $KEEP_DATA_TAKEN || echo "  not present: $label"
         return 0
     fi
     if [[ -L "$source" || ! -f "$source" ]]; then
@@ -2557,17 +2561,17 @@ preserve_keep_file() {
 }
 
 preserve_keep_dir() {
-    local source destination="$2" label="$3"
-    source=$(keep_data_source "$1" "$2")
+    local source="$1" destination="$2" label="$3"
+    take_over_kept "$destination" "$label" || return 1
     if [[ ! -e "$source" && ! -L "$source" ]]; then
-        echo "  not present: $label"
+        $KEEP_DATA_TAKEN || echo "  not present: $label"
         return 0
     fi
     if [[ -L "$source" || ! -d "$source" ]]; then
         echo "[!] Refusing unsafe keep-data directory: $source" >&2
         return 1
     fi
-    if ! run "sudo cp -a -- '$source' '$destination'"; then
+    if ! run "sudo cp -aT -- '$source' '$destination'"; then
         echo "[!] Could not preserve $label" >&2
         return 1
     fi
@@ -2813,7 +2817,12 @@ step "Removing telemetry stack..."
 # Every installation has the files of the stack. Only Compose starts it, and
 # that is installed with telemetry: without it there is nothing to stop.
 if ! command -v docker-compose >/dev/null 2>&1 && ! docker compose version >/dev/null 2>&1; then
-    echo "  Docker Compose is not installed, no telemetry stack to remove"
+    if [[ -n "$(sudo docker ps -aq --filter name=nfa-otel-collector --filter name=nfa-prometheus \
+                    --filter name=nfa-alertmanager 2>/dev/null)" ]]; then
+        record_cleanup_failure "Telemetry containers remain, and Docker Compose that started them is not found"
+    else
+        echo "  Docker Compose is not installed, no telemetry stack to remove"
+    fi
 elif [[ -f "$NFA_INSTALL_DIR/telemetry/docker-compose.yaml" ]]; then
     TELEMETRY_REMOVED=false
     if $DRY_RUN; then

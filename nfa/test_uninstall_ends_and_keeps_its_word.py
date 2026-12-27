@@ -63,6 +63,10 @@ class TelemetryStepTests(unittest.TestCase):
         self.tool("docker", "echo \"docker: 'compose' is not a docker command.\" >&2; exit 1\n")
         self.assertEqual(self.run_step(), "Docker Compose is not installed, no telemetry stack to remove")
 
+    def test_containers_without_compose_are_reported(self):
+        self.tool("docker", '[ "$1" = ps ] && echo 0123456789ab\n')
+        self.assertEqual(self.run_step(), "FAILED: Telemetry containers remain, and Docker Compose that started them is not found")
+
     def test_the_stack_is_removed_with_its_volumes(self):
         for name, prefix in (("docker", "compose "), ("docker-compose", "")):
             with self.subTest(tool=name):
@@ -129,6 +133,16 @@ class KeepDataStepTests(unittest.TestCase):
         self.take_away("nfa")
         self.assertEqual(self.keep(), expected, "everything was removed")
         self.assertEqual(self.keep(), expected, "and once more")
+
+    def test_a_folder_that_was_only_emptied_does_not_replace_the_kept_one(self):
+        # A folder on a mount of its own stays, and a delete can be interrupted.
+        (self.root / "web/configs/leaf-02.txt").write_text("first leaf-02")
+        expected = self.keep()
+        self.assertEqual(expected["history/configs/leaf-02.txt"], "first leaf-02")
+        for gone in ("nfa/monitor.sh", "web/index.html", "nfa/alert-states/state.json", "web/configs/leaf-01.txt"):
+            (self.root / gone).unlink()
+        (self.root / "nfa/devices.yaml").write_text("changed since")
+        self.assertEqual(self.keep(), dict(expected, **{"setup/devices.yaml": "changed since"}))
 
     def test_a_new_installation_replaces_what_an_older_one_left(self):
         self.keep()

@@ -3531,6 +3531,25 @@ restore_update_trigger_marks() {
     done
 }
 
+update_package_lists() {
+    local said try
+    echo "  Reading the package lists..."
+    for try in {1..120}; do
+        if said=$(sudo env LC_ALL=C apt-get update 2>&1); then
+            printf '%s\n' "$said"
+            return 0
+        fi
+        # A server updates itself after its first boot, for some minutes.
+        [[ "$said" == *"Could not get lock"* ]] || break
+        (( try > 1 )) || echo "  Waiting for another apt to finish..."
+        sleep 5
+    done
+    printf '%s\n' "$said" >&2
+    # One old source of another vendor is enough for that, and apt goes on
+    # with the others. Whether a package is missing, its installation tells.
+    echo "  [!] apt could not read every package source; going on with the others" >&2
+}
+
 snapshot_update_file() {
     local path="$1" label="$2"
     if [[ -e "$path" || -L "$path" ]]; then
@@ -3918,10 +3937,7 @@ DEPENDENCIES
     fi
 
     echo "  Installing missing update dependencies:${packages}"
-    sudo apt-get update || {
-        echo "[!] Could not refresh package metadata; the existing runtime was not changed" >&2
-        return 1
-    }
+    update_package_lists
     # Word splitting is intentional: packages contains only fixed literals
     # selected from the table above, never configuration or user input.
     sudo apt-get install -y $packages || {
@@ -4339,10 +4355,7 @@ ensure_ruamel_for_account() {
         return 1
     fi
     echo "  Installing OS package python3-ruamel.yaml..."
-    sudo apt-get update || {
-        echo "[!] Could not refresh package metadata for ruamel.yaml" >&2
-        return 1
-    }
+    update_package_lists
     sudo apt-get install -y python3-ruamel.yaml || {
         echo "[!] Could not install python3-ruamel.yaml" >&2
         return 1
@@ -5386,7 +5399,7 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
     fi
 
     step "Installing required packages..."
-    sudo apt update || { echo "[!] apt update failed"; exit 1; }
+    update_package_lists
     sudo apt install -y nginx fcgiwrap python3 python3-pip python3-yaml python3-ruamel.yaml python3-requests util-linux bsdextrautils \
         openssh-client sshpass iproute2 iputils-ping procps curl unzip acl isc-dhcp-server git || {
         echo "[!] Package installation failed"
@@ -5445,10 +5458,7 @@ if [[ "$INSTALL_MODE" == "update" ]] && \
         exit 1
     fi
     echo "  Installing OS package python3-requests..."
-    sudo apt-get update >/dev/null || {
-        echo "[!] Could not refresh package metadata for requests" >&2
-        exit 1
-    }
+    update_package_lists >/dev/null
     sudo apt-get install -y python3-requests >/dev/null || {
         echo "[!] Could not install python3-requests" >&2
         exit 1

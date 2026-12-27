@@ -118,10 +118,13 @@ ${answer}`], { encoding: 'utf8' }));
     // What the failed attempt of an earlier version saved: the container as it was then.
     got = ask(true, { ...prometheus, TELEMETRY_COLLECTOR_IP: '172.17.0.9' });
     assert.deepEqual([got.server_ips, got.suggested_ip, got.collector_ip], [['192.0.2.5', '172.17.0.2'], '192.0.2.5', '172.17.0.9']);
-    // With the network of the host these are its own addresses, and any may be chosen.
-    got = ask(true, { PROMETHEUS_URL: 'http://172.17.0.2:9090', TELEMETRY_COLLECTOR_IP: '172.17.0.9' });
-    assert.deepEqual([got.server_ips, got.suggested_ip], [['172.17.0.9', '172.17.0.2'], '172.17.0.9']);
-    for (const url of ['http://127.0.0.1:9090', 'http://prometheus.example.com:9090', 'http://[2001:db8::5]:9090', 'nonsense']) {
+    // With the network of the host, and natively, only its own addresses count: a server can get a new one.
+    for (const [docker, url] of [[true, 'http://127.0.0.1:9090'], [true, 'http://172.17.0.2:9090'], [false, 'http://localhost:9090']]) {
+        got = ask(docker, { PROMETHEUS_URL: url, TELEMETRY_COLLECTOR_IP: '198.51.100.7' });
+        assert.deepEqual([got.server_ips, got.suggested_ip], [['172.17.0.2'], '172.17.0.2'], url);
+        assert.equal(ask(docker, { PROMETHEUS_URL: url, TELEMETRY_COLLECTOR_IP: '172.17.0.2' }).suggested_ip, '172.17.0.2');
+    }
+    for (const url of ['http://127.0.0.1:9090', 'http://prometheus.example.com:9090', 'http://[2001:db8::5]:9090', 'http://[broken:9090', 'nonsense']) {
         assert.deepEqual(ask(true, { PROMETHEUS_URL: url }).server_ips, ['172.17.0.2'], url);
     }
     assert.deepEqual(ask(false, prometheus).server_ips, ['172.17.0.2']);

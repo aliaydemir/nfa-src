@@ -12716,24 +12716,23 @@ stack_running = check_stack_running(prometheus_url)
 
 # Get server IPs and find best match
 server_ips = get_server_ips()
-saved_ip = collector_ip
 if os.path.exists('/.dockerenv'):
     # On a bridge these are addresses of the container, which no switch can
-    # reach. The stack is on the Docker host, where its Prometheus answers.
+    # reach. The stack is on the Docker host, where its Prometheus answers,
+    # or at the address that was set for it; an earlier version could save an
+    # address of the container as such.
     from urllib.parse import urlsplit
-    stack_host = urlsplit(prometheus_url).hostname or ''
     try:
+        stack_host = urlsplit(prometheus_url).hostname or ''
         if not ipaddress.IPv4Address(stack_host).is_loopback and stack_host not in server_ips:
             server_ips.insert(0, stack_host)
-            # An earlier version saved an address of the container here.
-            if saved_ip != stack_host and in_own_network(saved_ip):
-                saved_ip = ''
+            if collector_ip and collector_ip not in server_ips and not in_own_network(collector_ip):
+                server_ips.insert(0, collector_ip)
     except ValueError:
         pass
-if saved_ip and saved_ip not in server_ips:
-    server_ips.insert(0, saved_ip)
 device_ips = get_device_mgmt_ips(nfa_conf)
-suggested_ip = find_matching_server_ip(server_ips, device_ips) if not saved_ip else saved_ip
+# A saved address that this server no longer has is not one to suggest.
+suggested_ip = collector_ip if collector_ip in server_ips else find_matching_server_ip(server_ips, device_ips)
 
 print(json.dumps({
     'success': True,

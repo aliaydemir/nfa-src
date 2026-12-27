@@ -12719,7 +12719,8 @@ print(json.dumps({
     'collector_vrf': collector_vrf,
     'stack_running': stack_running,
     'server_ips': server_ips,
-    'suggested_ip': suggested_ip
+    'suggested_ip': suggested_ip,
+    'docker': os.path.exists('/.dockerenv')
 }))
 
 PYTHON_TELEM_CONFIG

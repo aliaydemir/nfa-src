@@ -861,7 +861,7 @@
         <div class="placeholder-steps">
             <h4>To enable telemetry:</h4>
             <ol>
-                <li>Run <code>./install.sh --enable-telemetry</code> in nfa-src directory</li>
+                <li id="telemetry-first-step">Run <code>./install.sh --enable-telemetry</code> in nfa-src directory</li>
                 <li>Refresh this page</li>
                 <li>Click <strong>Enable Telemetry</strong> to configure switches</li>
             </ol>
@@ -1473,10 +1473,20 @@
             startAutoRefresh();
         });
         
+        // Where NFA is a container, its installer is not in here: the stack
+        // belongs on the Docker host.
+        let nfaInContainer = false;
+        const STACK_ON_DOCKER_HOST = 'Start the telemetry stack on the Docker host, as the ' +
+            '<a href="/guide.html#docker/streaming-telemetry" style="color: #76b900;">Guide</a> describes';
+
         async function checkTelemetryEnabled() {
             try {
                 const response = await fetch('/fabric-api.sh?action=get-telemetry-config');
                 const data = await response.json();
+                if (data.docker === true) {
+                    nfaInContainer = true;
+                    document.getElementById('telemetry-first-step').innerHTML = STACK_ON_DOCKER_HOST;
+                }
                 
                 if (data.success && data.telemetry_enabled === true) {
                     telemetryEnabled = true;
@@ -2577,9 +2587,10 @@
                         The telemetry stack (OTEL Collector + Prometheus) is not running. 
                         Please start it first before enabling telemetry on switches.
                     </p>
+                    ${nfaInContainer ? `<p style="margin-bottom: 20px;">${STACK_ON_DOCKER_HOST}.</p>` : `
                     <div class="command-preview" style="margin-bottom: 20px;">
                         <div class="cmd">./install.sh --enable-telemetry</div>
-                    </div>
+                    </div>`}
                     <div class="modal-actions">
                         <button class="btn btn-secondary" onclick="closeStackWarningModal()">OK</button>
                     </div>
@@ -2841,7 +2852,9 @@
                         addLogEntry('Telemetry stack started', 'success');
                     }
                 } else if (stackResult.installed === false) {
-                    addLogEntry('Telemetry stack not installed. Run: ./install.sh --enable-telemetry', 'error');
+                    addLogEntry('Telemetry stack not installed. ' + (nfaInContainer
+                        ? 'Start it on the Docker host, see Streaming telemetry in the Guide'
+                        : 'Run: ./install.sh --enable-telemetry'), 'error');
                     document.getElementById('progressTitle').textContent = 'Stack Not Installed';
                     document.getElementById('progressSpinner').style.display = 'none';
                     showNotification('Telemetry stack not installed', 'error');

@@ -812,7 +812,7 @@ render_nfa_cron_file() {
         # Give a full collector scheduled on the same minute enough time to
         # acquire the shared pipeline lock before this best-effort cache scan.
         echo "* * * * * $user /bin/sleep 30 && cd $q_install && ./fabric-scan.sh >/dev/null 2>&1"
-        echo "0 0 * * * $user cd $q_install && cp $q_web/topology.dot topology.dot.bkp 2>/dev/null; cp $q_web/topology_config.yaml topology_config.yaml.bkp 2>/dev/null; git add -A; git diff --cached --quiet || git commit -m \"auto: \$(date +\\%Y-\\%m-\\%d)\""
+        echo "0 0 * * * $user cd $q_install || exit 0; cp $q_web/topology.dot topology.dot.bkp 2>/dev/null; cp $q_web/topology_config.yaml topology_config.yaml.bkp 2>/dev/null; git add -A; git diff --cached --quiet || git -c commit.gpgsign=false commit -m \"auto: \$(date +\\%Y-\\%m-\\%d)\""
         if [[ "$include_fabric_cron" == "true" ]]; then
             echo "33 3 * * * $user $q_install/fabric-scan-cron.sh"
         fi
@@ -7572,7 +7572,11 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
     echo ""
     echo "  And ensure sudo works without password on each device:"
     echo "    sudo visudo  # Add: username ALL=(ALL) NOPASSWD:ALL"
+fi
 
+# An update starts the history where the first installation was cut off.
+if [[ "$INSTALL_MODE" == "fresh" ]] || \
+   [[ ! -e "$NFA_INSTALL_DIR/.git" && "$ADMIN_UPDATE" == false && "$(id -un)" == "$NFA_USER" ]]; then
     step "Initializing git repository in $NFA_INSTALL_DIR..."
     # git normally arrives with the apt packages above, but a git-less host
     # (e.g. offline tarball install) must degrade gracefully instead of
@@ -7595,8 +7599,8 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
 
     # Initialize git repo with main branch (modern Git convention)
     git init -q -b main
-    git add -A
-    git commit -q -m "Initial NFA configuration"
+    git add -A && git -c commit.gpgsign=false commit -q -m "Initial NFA configuration" ||
+        echo "  [!] The first commit failed; the nightly job tries it again" >&2
 
     # Configure git for group permissions
     git config core.sharedRepository group
@@ -7625,8 +7629,9 @@ HOOKEOF
     chmod +x .git/hooks/post-merge
     cp .git/hooks/post-merge .git/hooks/post-checkout
 
-    echo "  Git repository initialized with initial commit"
+    echo "  Git repository initialized"
     echo "  Git hooks created (permissions preserved after git operations)"
+    cd "$NFA_SRC_DIR"
     fi
 fi
 

@@ -103,6 +103,60 @@ class RuntimeGitignoreTests(unittest.TestCase):
         self.assertEqual(self.git("ls-files").split(), [".gitignore", "devices.yaml"])
         self.assertEqual(self.git("log", "--format=%s").strip(), "Initial NFA configuration")
 
+    def start_history(self, mode, *, user="$(id -un)", admin="false", config=""):
+        """The end of the installer, for a folder that holds a file and no history."""
+        shutil.rmtree(self.install_dir)
+        self.install_dir.mkdir()
+        (self.install_dir / "devices.yaml").write_text("devices: {}\n")
+        scratch = self.preserved
+        (scratch / "gitconfig").write_text(config)
+        script = "\n".join((
+            "set -e", "step() { :; }", shell_function(INSTALL, "runtime_gitignore"),
+            f'NFA_INSTALL_DIR=$1; NFA_SRC_DIR=$PWD; INSTALL_MODE={mode}; NFA_USER="{user}"; ADMIN_UPDATE={admin}',
+            section("# An update starts the history where the first installation was cut off.\n",
+                    "# Fresh telemetry choices use privileged"),
+            '[[ "$PWD" == "$NFA_SRC_DIR" ]]', "echo the installer went on"))
+        result = subprocess.run(
+            ["bash", "-c", script, "install", str(self.install_dir)], cwd=scratch, text=True, capture_output=True,
+            timeout=20, env=dict(os.environ, HOME=str(scratch), XDG_CONFIG_HOME=str(scratch),
+                                 GIT_CONFIG_GLOBAL=str(scratch / "gitconfig")))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("the installer went on", result.stdout)
+        return result
+
+    def test_an_update_starts_the_history_a_cut_installation_did_not(self):
+        for mode in ("fresh", "update"):
+            with self.subTest(mode=mode):
+                self.start_history(mode)
+                self.assertEqual(self.git("ls-files").split(), [".gitignore", "devices.yaml"])
+                self.assertEqual(self.git("log", "--format=%s").strip(), "Initial NFA configuration")
+                self.assertTrue(os.access(self.install_dir / ".git/hooks/post-merge", os.X_OK))
+
+    def test_only_the_account_of_the_folder_starts_it(self):
+        for options in ({"admin": "true"}, {"user": "somebody-else"}):
+            with self.subTest(options=options):
+                self.start_history("update", **options)
+                self.assertFalse((self.install_dir / ".git").exists())
+
+    def test_a_commit_that_fails_does_not_end_the_installation(self):
+        (self.preserved / "pre-commit").write_text("#!/bin/sh\nexit 1\n")
+        (self.preserved / "pre-commit").chmod(0o755)
+        for mode in ("fresh", "update"):
+            with self.subTest(mode=mode):
+                result = self.start_history(mode, config=f"[core]\n\thooksPath = {self.preserved}\n")
+                self.assertIn("The first commit failed", result.stderr)
+                self.assertTrue((self.install_dir / ".git/hooks/post-merge").exists())
+
+    def test_an_account_that_signs_its_commits_has_a_history_too(self):
+        # The nightly job has nobody who types a passphrase.
+        sign = "[commit]\n\tgpgSign = true\n[gpg]\n\tprogram = /bin/false\n"
+        self.assertEqual(self.start_history("fresh", config=sign).stderr, "")
+        self.assertEqual(self.git("log", "--format=%s").strip(), "Initial NFA configuration")
+        nightly = next(line for line in INSTALL.splitlines() if "auto: " in line and "git add -A" in line)
+        self.assertIn("|| git -c commit.gpgsign=false commit ", nightly)
+        # Without the folder it must not commit what lies in the home folder.
+        self.assertIn("cd $q_install || exit 0; ", nightly)
+
     def test_fresh_install_writes_the_same_list(self):
         fresh = section('step "Initializing git repository in $NFA_INSTALL_DIR..."',
                         "git init -q -b main")

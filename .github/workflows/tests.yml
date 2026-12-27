@@ -6,6 +6,8 @@
 # there (tests that leaned on macOS, and an hour printed as 24 by older
 # locale data). The two legs differ in ruamel.yaml only: the current release,
 # and the one that distribution ships (see the Makefile for why both matter).
+#
+# The second job is NFA on a real server: see .github/native-server.sh.
 name: tests
 
 on:
@@ -65,3 +67,19 @@ jobs:
               node --test "$failed" 2>&1 | grep -v -E '^ *(#|ok |---|\.\.\.|duration_ms|type:)' | tail -c 6000 |
                 annotate "$failed" || true
             done
+
+  server:
+    name: native ${{ matrix.part }}, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+        part: [install, update]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0    # the update starts from the last release, found by its tag
+      - name: native-server.sh ${{ matrix.part }}
+        run: .github/native-server.sh ${{ matrix.part }}

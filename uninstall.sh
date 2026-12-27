@@ -5,7 +5,7 @@
 #   ./uninstall.sh            # interactive (requires exact UNINSTALL confirmation)
 #   ./uninstall.sh -y|--yes   # non-interactive
 #   ./uninstall.sh --dry-run  # show what would be removed, do nothing
-#   ./uninstall.sh --keep-data  # retain six Setup configs + selected runtime/history
+#   ./uninstall.sh --keep-data  # retain seven Setup configs + selected runtime/history
 #   ./uninstall.sh --force-partial # also remove an unrecognized partial install tree
 #   ./uninstall.sh --remove-source # also remove the provenance-bound NFA_SRC checkout
 #   ./uninstall.sh --remove-nginx  # also remove nginx + fcgiwrap packages
@@ -2522,8 +2522,25 @@ keep_data_abort() {
     exit 1
 }
 
+# Where an item to keep is found: in its live place or, when an earlier run has
+# already moved it, in the snapshot of that run. A complete installation has
+# its own data, and an older snapshot is stale there.
+KEEP_DATA_RESUMED=false
+if $PARTIAL_INSTALL_TREE || [[ ! -e "$WEB_ROOT/index.html" ]]; then
+    KEEP_DATA_RESUMED=true
+fi
+keep_data_source() {
+    local earlier="$KEEP_DATA_ROOT${2#"$KEEP_DATA_STAGE"}"
+    if $KEEP_DATA_RESUMED && [[ ! -e "$1" && ! -L "$1" && -e "$earlier" ]]; then
+        printf '%s\n' "$earlier"
+    else
+        printf '%s\n' "$1"
+    fi
+}
+
 preserve_keep_file() {
-    local source="$1" destination="$2" label="$3"
+    local source destination="$2" label="$3"
+    source=$(keep_data_source "$1" "$2")
     if [[ ! -e "$source" && ! -L "$source" ]]; then
         echo "  not present: $label"
         return 0
@@ -2540,7 +2557,8 @@ preserve_keep_file() {
 }
 
 preserve_keep_dir() {
-    local source="$1" destination="$2" label="$3"
+    local source destination="$2" label="$3"
+    source=$(keep_data_source "$1" "$2")
     if [[ ! -e "$source" && ! -L "$source" ]]; then
         echo "  not present: $label"
         return 0
@@ -2576,11 +2594,13 @@ if $KEEP_DATA; then
 
     run "sudo install -d -o '$NFA_USER' -g www-data -m 0750 '$KEEP_DATA_STAGE' '$KEEP_DATA_STAGE/setup' '$KEEP_DATA_STAGE/runtime' '$KEEP_DATA_STAGE/history'" || keep_data_abort
 
-    # The exact six Setup configuration files. Private SSH keys are excluded.
+    # The exact seven Setup configuration files. Private SSH keys are excluded.
     preserve_keep_file "$NFA_INSTALL_DIR/devices.yaml" \
         "$KEEP_DATA_STAGE/setup/devices.yaml" "devices.yaml" || keep_data_abort
     preserve_keep_file "$NFA_INSTALL_DIR/tracking.yaml" \
         "$KEEP_DATA_STAGE/setup/tracking.yaml" "tracking.yaml" || keep_data_abort
+    preserve_keep_file "$NFA_INSTALL_DIR/bmc.yaml" \
+        "$KEEP_DATA_STAGE/setup/bmc.yaml" "bmc.yaml" || keep_data_abort
     preserve_keep_file "$NFA_INSTALL_DIR/notifications.yaml" \
         "$KEEP_DATA_STAGE/setup/notifications.yaml" "notifications.yaml" || keep_data_abort
     preserve_keep_file "$WEB_ROOT/topology.dot" \
@@ -2790,7 +2810,11 @@ run_required "Could not reload systemd after removing the CGI override" \
     "sudo systemctl daemon-reload"
 
 step "Removing telemetry stack..."
-if [[ -f "$NFA_INSTALL_DIR/telemetry/docker-compose.yaml" ]]; then
+# Every installation has the files of the stack. Only Compose starts it, and
+# that is installed with telemetry: without it there is nothing to stop.
+if ! command -v docker-compose >/dev/null 2>&1 && ! docker compose version >/dev/null 2>&1; then
+    echo "  Docker Compose is not installed, no telemetry stack to remove"
+elif [[ -f "$NFA_INSTALL_DIR/telemetry/docker-compose.yaml" ]]; then
     TELEMETRY_REMOVED=false
     if $DRY_RUN; then
         echo "DRY-RUN  stop NFA telemetry compose project and remove its volumes"

@@ -53,10 +53,10 @@ This directory contains the Docker Compose configuration for running the NFA tel
 The telemetry stack (Docker containers) is managed separately from device configuration:
 
 ```bash
-# Start stack
+# Install and start the stack
 ./install.sh --enable-telemetry
 
-# Stop stack
+# Remove the stack together with all stored metrics (to stop it only: ./start.sh stop)
 ./install.sh --disable-telemetry
 ```
 

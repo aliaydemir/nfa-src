@@ -3817,19 +3817,26 @@ TELEMETRY_COLLECTOR_VRF=mgmt         # saved VRF
 | Alertmanager | 9093 | Alert notifications |
 
 ### pre-configured alerts
-- **InterfaceDown**: interface operationally down
-- **HighInterfaceUtilization**: >80% for 5 minutes
-- **HighInterfaceErrors**: >10 errors/sec for 5 minutes
-- **HighPacketDrops**: >100 drops/sec for 5 minutes
-- **BGPSessionDown**: BGP not in established state
-- **HighCPUTemperature**: >85°C for 5 minutes
-- **FanFailure**: fan status failure
+- **HighInterfaceErrors**: more than 10 errors/sec for 5 minutes
+- **HighPacketDrops**: more than 100 drops/sec for 5 minutes
+- **FrequentLinkFlaps**: more than 5 carrier changes in 5 minutes
+- **RxBufferSaturation**: RX buffer full for 5 minutes
+- **HighCrcOrFcsErrors**: more than one CRC or FCS error/sec for 5 minutes
+- **EgressHoqDiscards**: head-of-queue discards for 5 minutes
+- **DeviceUnreachable**: the OTEL Collector does not answer for 2 minutes
+- **NoSwitchTelemetry**: no metric of a switch for 5 minutes
+
+Prometheus shows them under **Alerts**. Nothing is sent anywhere until you
+enter a receiver in `config/alertmanager.yaml`. BGP, fans, temperatures and
+links that are down are watched by the collection of NFA, not by telemetry.
 
 ### safe disable behavior
 
 when disabling via web UI:
-- only NFA telemetry config is removed from selected switches
-- other telemetry configurations (if any) are preserved
+- `ai-ethernet-stats`, `interface-stats` and the whole `export` below
+  `system telemetry` are removed from the selected switches, together with an
+  export to another collector that you may have configured there
+- other telemetry settings, such as histograms, are preserved
 - docker stack continues running (manage via CLI)
 - metrics history is preserved
 

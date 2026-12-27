@@ -10,6 +10,7 @@ again and again, and Docker made folders in the place of its files.
 
 import hashlib
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -68,6 +69,14 @@ class CollectorStartsTests(unittest.TestCase):
                       config["processors"]["transform"]["metric_statements"][0]["statements"])
         pipeline = config["service"]["pipelines"]["metrics"]["processors"]
         self.assertGreater(pipeline.index("transform"), pipeline.index("resource"))
+
+    def test_the_guide_names_the_alerts_there_are(self):
+        # Five of the seven it named were in no rule.
+        guide = (ROOT / "README.md").read_text(encoding="utf-8")
+        listed = guide[guide.index("### pre-configured alerts\n"):guide.index("### safe disable behavior\n")]
+        rules = yaml.safe_load((ROOT / "telemetry/config/alert_rules.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(re.findall(r"(?m)^- \*\*(\w+)\*\*", listed),
+                         [rule["alert"] for group in rules["groups"] for rule in group["rules"]])
 
     def test_an_update_replaces_the_file_nobody_changed(self):
         old = shipped_up_to_0_1_81()

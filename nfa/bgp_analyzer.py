@@ -843,7 +843,7 @@ class BGPAnalyzer:
                     else max(target[field], other[field])
                 )
 
-    def parse_bgp_summary_json(self, json_text, *, family_states=None):
+    def parse_bgp_summary_json(self, json_text, *, family_states=None, descriptions=None):
         """Parse ``show bgp vrf all summary json`` into per-session records.
 
         Returns {"<vrf>|<neighbor>": record} or None when the document is
@@ -892,6 +892,10 @@ class BGPAnalyzer:
                     key = self.flap_peer_key(vrf, str(peer_name))
                     if family_states is not None:
                         family_states[(key, af.lower())] = record["state"]
+                    # The text summary cuts a description to 20 characters and
+                    # prints the software version of a peer that has none.
+                    if descriptions is not None and (peer.get("desc") or peer.get("softwareVersion")):
+                        descriptions[key] = str(peer.get("desc") or "N/A")
                     existing = peers_by_key.get(key)
                     if existing is None:
                         peers_by_key[key] = record
@@ -1005,7 +1009,7 @@ class BGPAnalyzer:
 
     def update_bgp_flap_stats(self, hostname, bgp_json_data, now=None, reset_reasons=None,
                               comparisons=None, text_sessions=None, family_states=None,
-                              sample_id=None):
+                              descriptions=None, sample_id=None):
         """Detect session flaps for one CURRENT host from the JSON summary.
 
         Counter path: delta of monotonic connectionsDropped against the
@@ -1019,7 +1023,8 @@ class BGPAnalyzer:
         """
         if not bgp_json_data:
             return 0
-        peers = self.parse_bgp_summary_json(bgp_json_data, family_states=family_states)
+        peers = self.parse_bgp_summary_json(bgp_json_data, family_states=family_states,
+                                            descriptions=descriptions)
         if peers is None:
             return 0
         if comparisons is not None:
@@ -1351,6 +1356,7 @@ class BGPAnalyzer:
         # None (old raw file / JSON-only failure) leaves baselines untouched.
         comparisons = {"flaps": set(), "storms": set()}
         family_states = {}
+        descriptions = {}
         sessions = {self.flap_peer_key(n.vrf, n.neighbor_name, n.interface)
                     for n in neighbors}
         revised = same_time or same_run
@@ -1362,7 +1368,7 @@ class BGPAnalyzer:
             counter_input = prior.get("counter_input")
             sample_id = prior.get("counter_sample_id", sample_id)
             json_valid = self.parse_bgp_summary_json(
-                bgp_json_data, family_states=family_states) is not None
+                bgp_json_data, family_states=family_states, descriptions=descriptions) is not None
         elif sample_id is not None:
             counter_input = self.flap_baselines.get(hostname, {}).copy()
         if revised and (not isinstance(counter_input, dict) or not json_valid):
@@ -1386,6 +1392,7 @@ class BGPAnalyzer:
                 sample_id=sample_id,
                 text_sessions=sessions,
                 family_states=family_states,
+                descriptions=descriptions,
                 reset_reasons={
                     key: detail["last_reset"] for key, detail in neighbor_details.items()
                     if detail.get("last_reset")
@@ -1526,8 +1533,10 @@ class BGPAnalyzer:
         # Set hostname for all neighbors
         for neighbor in neighbors:
             neighbor.hostname = hostname
-            detail = neighbor_details.get(self.flap_peer_key(
-                neighbor.vrf, neighbor.neighbor_name, neighbor.interface))
+            session = self.flap_peer_key(
+                neighbor.vrf, neighbor.neighbor_name, neighbor.interface)
+            neighbor.description = descriptions.get(session, neighbor.description)
+            detail = neighbor_details.get(session)
             if detail:
                 for name in ("keepalive", "hold_time", "configured_keepalive",
                              "configured_hold_time", "last_reset", "peer_hostname", "bfd"):

@@ -57,5 +57,17 @@ class NextStepsTests(unittest.TestCase):
                 self.assertEqual("log in again" in result.stderr, expected)
 
 
+class SecondTryTests(unittest.TestCase):
+    def test_telemetry_is_not_copied_into_itself(self):
+        # A first installation that was cut off left the folder there.
+        copy = next(line for line in INSTALL.splitlines() if line.startswith("sudo cp ") and " telemetry " in line)
+        with tempfile.TemporaryDirectory() as folder:
+            script = f'sudo() {{ "$@"; }}\nNFA_INSTALL_DIR={folder}\n{copy}\n{copy}'
+            result = subprocess.run(["bash", "-ec", script], cwd=ROOT, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(sorted(path.name for path in Path(folder, "telemetry").iterdir()),
+                             sorted(path.name for path in (ROOT / "telemetry").iterdir()))
+
+
 if __name__ == "__main__":
     unittest.main()

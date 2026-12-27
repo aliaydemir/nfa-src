@@ -5466,9 +5466,8 @@ elif [[ -f /etc/nfa.conf ]] || [[ -f /etc/nfa-users.conf ]] || [[ -d /var/lib/nf
             sudo rm -f /etc/nfa.conf
             sudo rm -f /etc/nfa-users.conf
             sudo rm -rf /var/lib/nfa
-            # Remove the old telemetry tree: `cp -r telemetry` later would
-            # otherwise nest into the pre-existing directory and leave the
-            # stale docker-compose/config files authoritative.
+            # Remove the old telemetry tree: files that this release does not
+            # have would stay in it.
             sudo rm -rf "$NFA_INSTALL_DIR/telemetry"
             echo "  Old installation files removed"
             INSTALL_MODE="fresh"
@@ -6446,7 +6445,7 @@ fi
 release_update_config_lock
 
 echo "  - Copying telemetry stack to $NFA_INSTALL_DIR/telemetry"
-sudo cp -r telemetry "$NFA_INSTALL_DIR/telemetry"
+sudo cp -rT telemetry "$NFA_INSTALL_DIR/telemetry"    # -T: also into a folder that is there
 sudo chown -R "$NFA_USER:www-data" "$NFA_INSTALL_DIR/telemetry"
 sudo chmod 755 "$NFA_INSTALL_DIR/telemetry/start.sh"
 sudo chmod 644 "$NFA_INSTALL_DIR/telemetry/config/"*.yaml 2>/dev/null || true

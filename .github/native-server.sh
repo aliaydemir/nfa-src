@@ -7,6 +7,8 @@
 #                              an installation beside another website
 #   native-server.sh update    from the last release: an update that is cut
 #                              off, then one that is not
+#   native-server.sh telemetry the telemetry stack of the last release with
+#                              today's images, updated, until metrics arrive
 #
 # The tests in nfa/ run parts of these scripts against stand-ins. They passed
 # while a first installation ended with an error, a restore deleted the SSH
@@ -170,6 +172,39 @@ update_it() {
     serves "after the update"
 }
 
+invented_leaf() {   # invented_leaf BYTES: a counter as a switch sends it, but over HTTP
+    curl -s -m 10 -H 'Content-Type: application/json' -d @- http://127.0.0.1:4318/v1/metrics > /dev/null <<EOF
+{"resourceMetrics": [{"resource": {"attributes": [{"key": "net.host.name", "value": {"stringValue": "invented-leaf-01"}}]},
+  "scopeMetrics": [{"metrics": [{"name": "nvswitch_interface_if_out_octets", "gauge": {"dataPoints": [
+    {"attributes": [{"key": "interface", "value": {"stringValue": "swp1"}}], "timeUnixNano": "$(date +%s%N)", "asInt": "$1"}]}}]}]}]}
+EOF
+}
+telemetry_stack() {
+    local restarts seen=""
+    (cd "$src" && ./install.sh --enable-telemetry) > ~/telemetry.log 2>&1 || wrong "the telemetry stack does not start" ~/telemetry.log
+    # Docker starts a container of it while the update replaces its files, but
+    # not while the containers are made anew at the end.
+    : > ~/update.log
+    until grep -q 'Update summary' ~/update.log; do docker restart -t 0 nfa-otel-collector; sleep 0.5; done > /dev/null 2>&1 &
+    restarts=$!
+    sudo -H -u "$USER" bash -c "cd '$src' && ./install.sh -y" > ~/update.log 2>&1 &&
+        ok "updated from $last with telemetry" || wrong "the update from $last with telemetry ended with an error" ~/update.log
+    kill "$restarts" 2> /dev/null
+    grep -q 'Could not restart the telemetry stack' ~/update.log && wrong "the stack did not start again after the update" ~/update.log
+    serves "after the update"
+    login admin
+    for _ in $(seq 24); do
+        invented_leaf "$(date +%s)"
+        sleep 5
+        seen=$(ask "$site/fabric-api.sh?action=get-active-telemetry-devices")
+        [[ "$seen" != *invented-leaf-01* ]] || break
+    done
+    docker logs nfa-otel-collector > ~/collector.log 2>&1
+    [[ "$seen" == *invented-leaf-01* ]] && ok "the page sees a switch that sends metrics" || wrong "no metric reaches the page: $seen" ~/collector.log
+    sudo -H -u "$USER" bash -c "cd '$src' && ./install.sh --disable-telemetry" > ~/off.log 2>&1 && [ -z "$(docker ps -aq --filter name=nfa-)" ] &&
+        ok "the stack is gone again" || wrong "the telemetry stack was not removed" ~/off.log
+}
+
 if [ "$part" != logged-in-again ]; then
     git clone -q "$(cd "$(dirname "$0")/.." && pwd)" "$src" || exit 1
     # The devices.yaml that comes with NFA names example switches.
@@ -179,12 +214,13 @@ if [ "$part" != logged-in-again ]; then
 fi
 case "$part" in
     install) first_installation; backup_and_restore; uninstall_twice; beside_another_website; finish ;;
-    update)
+    update|telemetry)
         want=$(git -C "$src" rev-parse HEAD)
         last=$(git -C "$src" describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^) || { wrong "no release to start from"; finish; }
         the_last_release
+        if [ "$part" = telemetry ]; then telemetry_stack; finish; fi
         sudo -H -u "$USER" GITHUB_ACTIONS=true "$0" logged-in-again "$last" || failed=1
         finish ;;
     logged-in-again) last=$2; update_it; finish ;;
-    *) echo "native-server.sh install|update" >&2; exit 2 ;;
+    *) echo "native-server.sh install|update|telemetry" >&2; exit 2 ;;
 esac

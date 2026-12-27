@@ -224,6 +224,32 @@ class InventoryApiTests(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertNotIn("token", result)
 
+    def test_ipam_without_a_switch_cannot_empty_the_device_list(self):
+        devices = self.root / "devices.yaml"
+        devices.write_text("devices:\n  192.0.2.1: leaf-01 @leaf\n")
+        name = "1700000001-aaaaaaaa.json"
+        for fabric in ([], [{"hostname": "leaf-01", "role": "leaf", "mgmt_ip": ""}]):
+            self.seed_version("ipam", name, {"fabric": fabric})
+            self.set_active("ipam", name)
+            result = self.run_api("generate-devices")
+            self.assertFalse(result["success"])
+            self.assertIn("No switch with a management IP", result["error"])
+            self.assertNotIn("token", result)
+
+    def test_a_workbook_without_an_ip_sheet_is_named_in_the_warnings(self):
+        sys.path.insert(0, str(ROOT / "html"))
+        import ai_ipam
+        from test_ai_p2p import build_xlsx
+        path = self.root / "cabling.xlsx"
+        build_xlsx(path, [("Cables", [["Source Name", "Source Port", "Dest Name", "Dest Port"],
+                                      ["leaf-01", "swp1", "spine-01", "swp1"]])])
+        result = ai_ipam.parse_workbook(path)
+        self.assertEqual((result["total_records"], result["skipped_sheets"]), (0, ["Cables"]))
+        self.assertIn("no IP allocation sheet was recognised", result["warnings"][0])
+        build_xlsx(path, [("Notes", [["Version"], ["1"]]),
+                          ("Switches", [["Hostname", "Role", "Management IP"], ["leaf-01", "leaf", "192.0.2.1"]])])
+        self.assertEqual(ai_ipam.parse_workbook(path)["warnings"], [])
+
     def test_missing_active_mapping_cannot_silently_resolve_a_location_conflict(self):
         name = "1700000001-aaaaaaaa.json"
         self.seed_version("p2p", name, {"connections": [

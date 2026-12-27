@@ -712,11 +712,13 @@ def parse_workbook(path):
         "skipped_sheets": [],
         "warnings": [],
     }
+    recognised = False
     for sheet_name, rows in iter_workbook_sheets(path):
         parsed, warnings = _parse_sheet(sheet_name, rows)
         if parsed is None:
             result["skipped_sheets"].append(sheet_name)
             continue
+        recognised = True
         total = 0
         for category in ("subnets", "hosts", "fabric", "l3_links"):
             records = parsed.get(category) or []
@@ -726,6 +728,10 @@ def parse_workbook(path):
             result["warnings"].append(
                 "sheet '%s': data header found but no usable rows" % sheet_name)
         result["warnings"].extend(warnings)
+    if not recognised:
+        result["warnings"].append(
+            "no IP allocation sheet was recognised in this workbook (%d sheet(s) skipped)"
+            % len(result["skipped_sheets"]))
     result["total_records"] = (
         len(result["subnets"]) + len(result["fabric"]) + len(result["l3_links"])
         + sum(len(h["assignments"]) for h in result["hosts"])

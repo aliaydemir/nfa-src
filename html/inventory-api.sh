@@ -1259,6 +1259,8 @@ def action_generate_devices():
         result = ai_generate.ipam_to_devices_yaml(data, existing_yaml=existing, roles=groups)
     except ValueError as exc:
         fail(str(exc))
+    if not result['roles']['devices']:
+        fail('No switch with a management IP in the active IPAM design. Check the design before applying.')
     roles = dict(result['roles'], wanted=wanted, inventory=inventory)
     if not_ini:
         # The page says which file it is that gave no role, and why.

@@ -10440,7 +10440,9 @@ def deploy_config_to_device(device, server_ip="", config_bytes=None):
         return {
             'ip': str(device.get('ip', '')),
             'hostname': str(device.get('hostname', '')),
-            'success': False, 'error': 'Timeout (120s)',
+            'success': False,
+            'error': 'No answer for 120 s. The switch may still apply this configuration: '
+                     'check it before you deploy again.',
         }
     except Exception as e:
         return {

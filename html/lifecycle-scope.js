@@ -623,8 +623,10 @@
                 return normalize(cell.textContent).replace(/\b[a-z]/g, function (letter) { return letter.toUpperCase(); });
             });
         var rows = scopedRows('#module-table > tr').filter(function (row) {
+            // A row outside the window of row-window.js passes the filters too.
+            var windowed = window.RowWindow && window.RowWindow.isWindowed(row);
             return !row.hidden && !row.classList.contains('tf-hidden') &&
-                !row.classList.contains('detail-row') && getComputedStyle(row).display !== 'none';
+                !row.classList.contains('detail-row') && (windowed || getComputedStyle(row).display !== 'none');
         });
         var lines = [header].concat(rows.map(function (row) {
             if (typeof window.nfaTransceiverFields === 'function') return window.nfaTransceiverFields(row);

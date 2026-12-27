@@ -338,7 +338,7 @@
     </div>
 
     <div class="table-container">
-        <table class="data-table" data-filterable>
+        <table class="data-table" data-filterable data-row-window="module-row">
             <thead>
                 <tr>
                     <!-- Table renders pre-sorted by device asc, so show the active indicator from the start -->
@@ -683,7 +683,9 @@
     }
 
     // Chunked rendering: first chunk lands synchronously, the rest streams in
-    // rAF batches so 25-50k modules never freeze the tab. A re-render cancels
+    // rAF batches so 25-50k modules never freeze the tab. row-window.js draws
+    // the first 2,000 of them, or the browser lays out the growing table again
+    // for every batch, for half a minute with 41,000 modules. A re-render cancels
     // any chunks still pending from the previous pass.
     const RENDER_CHUNK_SIZE = 500;
     let renderChunkRaf = null;
@@ -953,6 +955,7 @@
 <script src="/p2p-alias.js"></script>
 <script src="/css/analysis-guard.js"></script>
 <script src="/css/table-filter.js?v=20261226-tf-8"></script>
+<script src="/css/row-window.js?v=20261205-rw-1"></script>
 <script src="/css/map-link.js?v=20261225-1"></script>
 </body>
 </html>

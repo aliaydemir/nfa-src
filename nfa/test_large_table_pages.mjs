@@ -224,16 +224,50 @@ test('bgp: the rows behind the window are rendered hidden, so that the page open
     assert.ok(pages.bgpLarge.indexOf('tr.rw-hidden { display: none !important; }') < pages.bgpLarge.indexOf('<tbody id="bgp-data">'));
 });
 
-test('lldp: the page names the rows it builds for the window, and not the details under them', () => {
-    // The page builds its rows from the scan, 500 at a time. Without a window
-    // the browser laid out the growing table again for each of these parts.
-    const html = fs.readFileSync(new URL('../html/lldp.html', import.meta.url), 'utf8');
-    const rowClass = attributes(html.match(/<table[^>]*id="lldp-table"[^>]*>/)[0])['data-row-window'];
-    const build = html.slice(html.indexOf('function buildConnectionRow('), html.indexOf('function appendConnectionsChunk('));
-    assert.ok(rowClass && build.includes(`row.classList.add('${rowClass}');`));
-    assert.match(html, /detail\.className = 'lldp-detail-row';/);
-    assert.equal(html.split(`<script src="${WINDOW_SCRIPT}"></script>`).length - 1, 1);
-    assert.ok(html.indexOf('<script src="/css/table-filter.js') < html.indexOf(WINDOW_SCRIPT));
+// The LLDP and the transceiver page build their rows from data, 500 at a time.
+// Without a window the browser laid out the growing table again for each part.
+const BUILT_IN_THE_PAGE = {
+    lldp: ['id="lldp-table"', 'function buildConnectionRow(', 'function appendConnectionsChunk(', name => `row.classList.add('${name}');`],
+    transceiver: ['data-filterable', 'const rowHtml = (m, i) => {', 'tbody.innerHTML = filtered.slice(', name => `<tr class="${name}" `],
+};
+for (const [page, [mark, from, to, given]] of Object.entries(BUILT_IN_THE_PAGE)) {
+    test(`${page}: the page names the rows it builds for the window, and loads the module once`, () => {
+        const html = fs.readFileSync(new URL(`../html/${page}.html`, import.meta.url), 'utf8');
+        const tag = html.match(/<table[^>]*>/g).find(table => table.includes(mark));
+        const rowClass = attributes(tag)['data-row-window'];
+        assert.ok(rowClass && html.slice(html.indexOf(from), html.indexOf(to)).includes(given(rowClass)));
+        // The details under a row are none of them.
+        assert.match(html, /\.className = '(lldp-)?detail-row';/);
+        assert.equal(html.split(`<script src="${WINDOW_SCRIPT}"></script>`).length - 1, 1);
+        assert.ok(html.indexOf('<script src="/css/table-filter.js') < html.indexOf(WINDOW_SCRIPT));
+    });
+}
+
+test('transceiver: the export of an Analysis Scope has the rows behind the window too', async () => {
+    const source = fs.readFileSync(new URL('../html/lifecycle-scope.js', import.meta.url), 'utf8');
+    const cut = (from, to) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
+    // A row says how it is hidden, if at all: rw-hidden is outside the window.
+    const row = (name, hiddenBy) => ({
+        name, hidden: false, classList: { contains: value => value === hiddenBy },
+        shown: !hiddenBy || hiddenBy === 'detail-row',
+    });
+    const rows = [row('drawn'), row('details', 'detail-row'), row('behind the window', 'rw-hidden'), row('filtered', 'tf-hidden')];
+    let csv;
+    const context = vm.createContext({
+        state: { scope: 'commissioning' }, analysis: null, setTimeout() {},
+        scopedRows: () => rows,
+        getComputedStyle: item => ({ display: item.shown ? 'table-row' : 'none' }),
+        window: {
+            RowWindow: { isWindowed: item => item.classList.contains('rw-hidden') },
+            nfaTransceiverCSVHeaders: () => ['Device'], nfaTransceiverFields: item => [item.name],
+        },
+        Blob: class { constructor(parts) { csv = parts.join(''); } },
+        URL: { createObjectURL: () => '', revokeObjectURL() {} },
+        document: { createElement: () => ({ click() {}, remove() {} }), body: { appendChild() {} } },
+    });
+    vm.runInContext(cut('function csvEscape(', 'function prepareScopedCSV('), context);
+    vm.runInContext('downloadTransceiverScope({});', context);
+    assert.equal(csv, '"Device"\n"drawn"\n"behind the window"\n');
 });
 
 // ---- BER, link flap, optical, BGP: the sort is a function of the page ------

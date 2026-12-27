@@ -10,7 +10,7 @@ rm -f $HOME/.rnd
 rm -f $HOME/.viminfo
 rm -f $HOME/.wget-hsts
 
-stty -ixon
+[ -t 0 ] && stty -ixon    # an ssh command has no terminal
 shopt -s checkwinsize
 shopt -s histappend
 

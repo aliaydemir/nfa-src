@@ -276,6 +276,9 @@ if [[ "$SKIP_MONITOR" != "true" ]]; then
     if ! write_pipeline_report_marker collecting pipeline_collection_in_progress; then
         mark_pipeline_reports_stale "could not mark pipeline reports as in-progress" || true
         echo "Could not mark monitoring reports as in-progress." >&2
+        if (( EUID != 0 )) && [[ " $(id -nG) " != *" www-data "* ]]; then
+            echo "This shell does not have the group www-data. After a new installation, log in again." >&2
+        fi
         exit 1
     fi
 fi

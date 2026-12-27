@@ -7548,7 +7548,13 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
     echo "  Next steps:"
     echo "    1. Edit devices.yaml with your network devices"
     echo "    2. Setup SSH keys for all devices"
-    echo "    3. Test: nfa, get-conf, zzh, pping"
+    # The groups of this shell are those of its login, before www-data was added.
+    if (( EUID != 0 )) && [[ " $(id -nG) " != *" www-data "* ]]; then
+        echo "    3. Log in again: this shell does not have the new group www-data yet"
+        echo "    4. Test: nfa, get-conf, zzh, pping"
+    else
+        echo "    3. Test: nfa, get-conf, zzh, pping"
+    fi
     echo ""
     echo "  For detailed configuration examples, see README.md"
 fi

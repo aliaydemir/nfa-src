@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""What a new user is told after the installation works in their shell.
+
+The installer puts the account into the group www-data and then said "Test:
+nfa". A shell has the groups of its login: that test ended with "Could not
+mark monitoring reports as in-progress" and no reason.
+"""
+
+from pathlib import Path
+import subprocess
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+INSTALL = (ROOT / "install.sh").read_text(encoding="utf-8")
+NFA = (ROOT / "bin/nfa").read_text(encoding="utf-8")
+
+
+def between(text, start, end):
+    return text[text.index(start):text.index(end, text.index(start))]
+
+
+@unittest.skipIf(subprocess.run(["id", "-u"], capture_output=True, text=True).stdout.strip() == "0", "root needs no group")
+class NextStepsTests(unittest.TestCase):
+    def run_as(self, groups, block):
+        script = f'id() {{ [[ "$*" == -nG ]] && echo "{groups}"; }}\n{block}'
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10)
+
+    def test_the_installer_says_when_a_new_login_is_needed(self):
+        steps = between(INSTALL, '    echo "  Next steps:"', '    echo "  For detailed configuration examples')
+        shown = self.run_as("noc sudo", steps).stdout
+        self.assertLess(shown.index("3. Log in again"), shown.index("4. Test: nfa"))
+        shown = self.run_as("noc www-data sudo", steps).stdout
+        self.assertIn("3. Test: nfa", shown)
+        self.assertNotIn("Log in again", shown)
+
+    def test_nfa_names_the_reason(self):
+        step = between(NFA, "    if ! write_pipeline_report_marker collecting", "\nfi\n")
+        stubs = "write_pipeline_report_marker() { return 1; }\nmark_pipeline_reports_stale() { :; }\n"
+        for groups, expected in (("noc sudo", True), ("noc www-data-old", True), ("noc www-data", False)):
+            with self.subTest(groups=groups):
+                result = self.run_as(groups, stubs + step)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Could not mark monitoring reports as in-progress.", result.stderr)
+                self.assertEqual("log in again" in result.stderr, expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

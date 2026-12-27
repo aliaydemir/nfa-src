@@ -121,6 +121,10 @@ cd nfa-src
 ./install.sh 
 ```
 
+The installer ends with the address of the web UI, the first logins and the
+next steps. Log in to the server again before you run `nfa` there: your account
+is now in the group `www-data`, and a shell that was open before is not.
+
 ## [01] what it does
 
 - validates LLDP and monitors switches every 10 minutes

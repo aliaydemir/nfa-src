@@ -53,6 +53,18 @@ for i in $(seq 200); do sleep 0.05; [[ "$1" != pipe ]] || echo "file $i"; done
 ROLLED_BACK = ["rollback begins", "rollback is complete", "web UI is back"]
 
 
+def own_signals():
+    # A run that was started in the background ignores Ctrl-C, and so would
+    # the script: what is ignored at the start of a shell cannot be trapped.
+    for number in (signal.SIGHUP, signal.SIGINT, signal.SIGPIPE, signal.SIGTERM):
+        signal.signal(number, signal.SIG_DFL)
+
+
+def own_terminal():
+    own_signals()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+
 class UpdateCutOffTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="nfa-cut-off-")
@@ -75,7 +87,7 @@ class UpdateCutOffTests(unittest.TestCase):
         master, slave = os.openpty()
         process = subprocess.Popen(
             ["bash", "-c", SCRIPT, "install.sh"], cwd=self.root, env=self.environment, start_new_session=True,
-            stdin=slave, stdout=slave, stderr=slave, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
+            stdin=slave, stdout=slave, stderr=slave, preexec_fn=own_terminal)
         os.close(slave)
         seen = b""
         while b"copying" not in seen:
@@ -113,7 +125,8 @@ class UpdateCutOffTests(unittest.TestCase):
     def test_a_closed_pipe(self):
         # ssh server './install.sh -y' has no terminal: nothing is signalled.
         process = subprocess.Popen(["bash", "-c", SCRIPT, "install.sh", "pipe"], cwd=self.root, env=self.environment,
-                                   start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                                   start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   preexec_fn=own_signals)
         self.assertEqual(process.stdout.readline(), b"copying\n")
         process.stdout.close()
         status, log, said = self.finish(process)

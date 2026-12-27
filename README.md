@@ -2103,7 +2103,8 @@ connects to every switch, so a longer interval halves or quarters the SSH
 sessions NFA opens on a large fabric; Search then works on tables that old.
 The Routes report and Tracepath read the same tables and call them stale once
 two intervals have passed without a scan, never sooner than 30 minutes. A
-collection whose scan ran builds the Routes report again from the new tables.
+collection whose scan ran builds the Routes report again from the new tables;
+its **Last Updated** is the time of the scan it was built from.
 
 Managed editors use revision-checked writes: loading establishes the expected
 revision, concurrent external changes cause a review/reload prompt, and Save

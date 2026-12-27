@@ -442,6 +442,17 @@ class RoutesAnalyzerTests(unittest.TestCase):
             self.assertEqual(replay.new_events, 0)
             self.assertEqual(history.read_bytes(), saved)
 
+    def test_last_updated_is_the_time_of_the_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            page = Path(tmp) / "monitor-results" / "routes-analysis.html"
+            self._snapshot(tmp, "Leaf1", 100, epoch=2_000_000_000)
+            self._run(tmp, now=2_000_000_280)
+            self.assertIn('Last Updated: <nfa-time at="2000000000">', page.read_text())
+            # Without a scan there is only the time of the page.
+            (page.parent / "fabric-tables" / "summary.json").unlink()
+            self._run(tmp, now=2_000_000_300)
+            self.assertIn('Last Updated: <nfa-time at="2000000300">', page.read_text())
+
     def test_stale_scan_does_not_rerecord_events(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = 2_000_000_000

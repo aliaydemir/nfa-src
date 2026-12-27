@@ -757,7 +757,11 @@ class RoutesAnalyzer:
         html_doc = _PAGE_TEMPLATE
         html_doc = html_doc.replace("__MACHINE_SUMMARY__", machine_summary)
         html_doc = html_doc.replace("__COVERAGE_BANNER__", coverage_banner)
-        html_doc = html_doc.replace("__NOW__", local_time(self.now))
+        # The time of the tables, not of this page: a collection that starts
+        # within the fabric-scan interval builds it from the last scan.
+        scanned = self._sample_epoch(self.scan_timestamp)
+        html_doc = html_doc.replace(
+            "__UPDATED__", local_time(self.now if scanned is None else scanned))
         html_doc = html_doc.replace("__CARDS__", cards_html)
         html_doc = html_doc.replace("__TABLE_ROWS__", "\n".join(row_html))
         html_doc = html_doc.replace("__EVENT_ROWS__", "\n".join(event_html))
@@ -907,7 +911,7 @@ __MACHINE_SUMMARY__
 <div class="page-header">
   <div>
     <div class="page-title">Routes Analysis</div>
-    <div class="last-updated">Last Updated: __NOW__</div>
+    <div class="last-updated">Last Updated: __UPDATED__</div>
   </div>
   <div class="action-buttons">
     <div class="device-search-container">

@@ -141,6 +141,34 @@ ${answer}`], { encoding: 'utf8' }));
     assert.deepEqual(ask(false, prometheus).server_ips, ['172.17.0.2']);
 });
 
+test('a server with several addresses recommends the one that leads to the switches', () => {
+    // It has the bridges of the Docker that runs the stack, and one of them was recommended.
+    const api = read('html/fabric-api.sh');
+    const config = api.slice(api.indexOf("<< 'PYTHON_TELEM_CONFIG'\n") + "<< 'PYTHON_TELEM_CONFIG'\n".length, api.indexOf('\nPYTHON_TELEM_CONFIG\n'));
+    const ask = (switches, route) => JSON.parse(execFileSync('python3', ['-c', `${config.slice(0, config.indexOf('nfa_conf = read_nfa_conf()'))}
+import socket
+from types import SimpleNamespace
+ADDRESSES = '''1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever
+2: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0\\       valid_lft forever
+3: br-0123456789ab    inet 172.18.0.1/16 scope global br-0123456789ab\\       valid_lft forever
+4: eth0    inet 192.0.2.5/24 brd 192.0.2.255 scope global eth0\\       valid_lft forever
+5: br-mgmt    inet 198.51.100.7/24 scope global br-mgmt\\       valid_lft forever
+'''
+def run(argv, **options):
+    if argv[-2:] == ['addr', 'show']: return SimpleNamespace(stdout=ADDRESSES)
+    assert argv[:4] == ['ip', '-4', 'route', 'get'], argv
+    return SimpleNamespace(stdout=${JSON.stringify(route)})
+subprocess.run = run
+socket.getaddrinfo = lambda *asked: [(2, 1, 6, '', (ip, 0)) for ip in ('127.0.1.1', '172.17.0.1')]
+ips = get_server_ips()
+print(json.dumps([ips, address_towards_switches(ips, ${JSON.stringify(switches)})]))`], { encoding: 'utf8' }));
+    const own = ['192.0.2.5', '198.51.100.7'];
+    assert.deepEqual(ask(['203.0.113.11'], '203.0.113.11 via 198.51.100.1 dev br-mgmt src 198.51.100.7 uid 33 \n    cache \n'), [own, '198.51.100.7']);
+    assert.deepEqual(ask(['203.0.113.11'], ''), [own, '192.0.2.5']);     // no route
+    assert.deepEqual(ask([], ''), [own, '192.0.2.5']);
+    assert.doesNotMatch(page, /matches device subnet/);
+});
+
 test('what belongs to this host is what can be bound', () => {
     const api = read('html/fabric-api.sh');
     const define = api.slice(api.indexOf('def is_this_host(name):'), api.indexOf('def in_own_network(address):'));

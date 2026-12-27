@@ -12645,18 +12645,20 @@ def get_server_ips():
             if not ip.startswith('127.'):
                 ips.append(ip)
         # Also try getting IPs via ip command for more complete list
-        result = subprocess.run(['ip', '-4', 'addr', 'show'], capture_output=True, text=True, timeout=5)
+        result = subprocess.run(['ip', '-4', '-o', 'addr', 'show'], capture_output=True, text=True, timeout=5)
         for line in result.stdout.split('\n'):
-            if 'inet ' in line and '127.' not in line:
-                parts = line.strip().split()
-                for i, p in enumerate(parts):
-                    if p == 'inet' and i+1 < len(parts):
-                        ip = parts[i+1].split('/')[0]
-                        if ip not in ips:
-                            ips.append(ip)
+            # "2: eth0    inet 192.0.2.5/24 brd ...". No switch can reach a
+            # bridge of the Docker that runs the telemetry stack.
+            parts = line.split()
+            if len(parts) > 3 and parts[2] == 'inet':
+                ip = parts[3].split('/')[0]
+                if re.fullmatch(r'docker[0-9]+|br-[0-9a-f]{12}', parts[1]):
+                    ips = [other for other in ips if other != ip]
+                elif not ip.startswith('127.'):
+                    ips.append(ip)
     except:
         pass
-    return list(set(ips))
+    return list(dict.fromkeys(ips))
 
 def is_this_host(name):
     """Whether a name or address is one of this host or container: only such a one can be bound"""
@@ -12710,16 +12712,15 @@ def get_device_mgmt_ips(conf):
             break
     return mgmt_ips
 
-def find_matching_server_ip(server_ips, device_ips):
-    """Find server IP that is in same subnet as device mgmt IPs"""
-    for server_ip in server_ips:
-        server_parts = server_ip.rsplit('.', 1)
-        if len(server_parts) != 2:
-            continue
-        server_subnet = server_parts[0]
-        for device_ip in device_ips:
-            if device_ip.startswith(server_subnet + '.'):
-                return server_ip
+def address_towards_switches(server_ips, device_ips):
+    """The address this server has for the switches: the one its packets to them carry"""
+    for device_ip in device_ips[:5]:
+        try:
+            route = subprocess.run(['ip', '-4', 'route', 'get', device_ip], capture_output=True, text=True, timeout=5).stdout.split()
+            if route[route.index('src') + 1] in server_ips:
+                return route[route.index('src') + 1]
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+            pass
     return server_ips[0] if server_ips else ''
 
 nfa_conf = read_nfa_conf()
@@ -12749,7 +12750,7 @@ if os.path.exists('/.dockerenv'):
         server_ips = list(dict.fromkeys(ip for ip in (saved, numeric) if ip))
 device_ips = get_device_mgmt_ips(nfa_conf)
 # A saved address that this server no longer has is not one to suggest.
-suggested_ip = collector_ip if collector_ip in server_ips else find_matching_server_ip(server_ips, device_ips)
+suggested_ip = collector_ip if collector_ip in server_ips else address_towards_switches(server_ips, device_ips)
 
 print(json.dumps({
     'success': True,

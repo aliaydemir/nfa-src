@@ -1080,6 +1080,11 @@
                         marker = { status: 'stale', reason: 'invalid pipeline marker' };
                     }
                     markerReadSuccessful = true;
+                } else if (response.status === 401) {
+                    // The session has ended: on to the login page, as a reload
+                    // would do. Otherwise a dashboard that is left open goes to
+                    // N/A beside its last time, without a reason, and asks on.
+                    NFAAuth.check();
                 }
             } catch (error) {}
             return { marker, reliable: markerReadSuccessful };

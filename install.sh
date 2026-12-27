@@ -4602,6 +4602,10 @@ uninstall-kept-data/
 *.pid
 *.bak
 
+# Lock files. The recovery service makes one as root that the installing user
+# cannot read before the next login, and "git add" stops at such a file.
+*.lock
+
 # Python cache
 __pycache__/
 *.pyc

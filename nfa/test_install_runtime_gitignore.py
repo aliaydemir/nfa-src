@@ -5,6 +5,7 @@ removes and recopies that tree, so the .gitignore that keeps collection output
 out of the history has to be put back. Runs the real install.sh sections
 against temporary directories with a pass-through sudo.
 """
+import os
 import shutil
 import subprocess
 import tempfile
@@ -80,6 +81,27 @@ class RuntimeGitignoreTests(unittest.TestCase):
         shutil.rmtree(self.install_dir / ".git")
         self.update()
         self.assertFalse((self.install_dir / ".gitignore").exists())
+
+    def test_fresh_install_commits_beside_a_lock_it_cannot_read(self):
+        # nfa-recovery.service makes it as root for the group www-data, which
+        # the shell that runs the installer has only after the next login.
+        (self.install_dir / "devices.yaml").write_text("devices: {}\n")
+        lock = self.install_dir / "bmc.yaml.lock"
+        lock.touch()
+        lock.chmod(0)
+        script = "\n".join((
+            "set -e", "step() { :; }", shell_function(INSTALL, "runtime_gitignore"),
+            "NFA_INSTALL_DIR=$1; NFA_USER=nfa",
+            section('step "Initializing git repository in $NFA_INSTALL_DIR..."',
+                    "    # Configure git for group permissions"),
+            "fi"))
+        scratch = str(self.preserved)
+        result = subprocess.run(
+            ["bash", "-c", script, "install", str(self.install_dir)], text=True, capture_output=True, timeout=20,
+            env=dict(os.environ, HOME=scratch, XDG_CONFIG_HOME=scratch, GIT_CONFIG_GLOBAL=scratch + "/gitconfig"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.git("ls-files").split(), [".gitignore", "devices.yaml"])
+        self.assertEqual(self.git("log", "--format=%s").strip(), "Initial NFA configuration")
 
     def test_fresh_install_writes_the_same_list(self):
         fresh = section('step "Initializing git repository in $NFA_INSTALL_DIR..."',

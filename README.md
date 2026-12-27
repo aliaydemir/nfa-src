@@ -68,7 +68,11 @@ issue. NFA 0.1.0 includes that fix. To check a switch that ran LLDPq, run
 - passwordless sudo for the NFA service account and the switch login account
 - a name of letters, digits, `.`, `_` and `-` for the account NFA is installed with:
   one like `user@corp.example`, as a joined directory gives it, is refused
-- port 80 of the server, and the nginx of Ubuntu, not the package of nginx.org
+- a server of its own: NFA takes port 80, and `www-data`, the account of the web
+  server, gets administrator rights that another website there would have too.
+  Where `/var/www/html` holds another website, NFA uses `/var/www/nfa`; another
+  site of nginx on port 80 answers only to its own `server_name` then
+- the nginx of Ubuntu, not the package of nginx.org
 
 `install.sh` installs the normal runtime services and OS packages. Air-gapped
 package details are covered under

@@ -5190,8 +5190,32 @@ if [[ -z "$NFA_INSTALL_DIR" ]]; then
     fi
 fi
 
+website_in() {
+    # Anything but the pages that nginx and Apache come with, and the editor
+    # that an installation of NFA has left there when it was cut off.
+    local entry
+    [[ -d "$1" && ! -e "$1/auth-api.sh" ]] || return 1
+    while IFS= read -r entry; do
+        case "$entry" in
+            index.nginx-debian.html|monaco) ;;
+            index.html) cmp -s -- "$1/index.html" /usr/share/apache2/default-site/index.html || return 0 ;;
+            *) return 0 ;;
+        esac
+    done < <(ls -A -- "$1" 2>/dev/null || echo "not readable")
+    return 1
+}
+
 NFA_USER="${NFA_USER:-$(whoami)}"
-WEB_ROOT="${WEB_ROOT:-/var/www/html}"
+_OTHER_WEBSITE=""
+if [[ -z "${WEB_ROOT:-}" ]]; then
+    WEB_ROOT=/var/www/html
+    # NFA would replace files of another website, and take them along when it
+    # is uninstalled.
+    if [[ ! -f "$NFA_CONFIG_FILE" ]] && website_in "$WEB_ROOT"; then
+        _OTHER_WEBSITE="$WEB_ROOT"
+        WEB_ROOT=/var/www/nfa
+    fi
+fi
 
 if [[ "$ADMIN_UPDATE" == false ]]; then
     NFA_INSTALL_DIR=$(guard_managed_path "NFA install" "$NFA_INSTALL_DIR" 2) || exit 1
@@ -5317,33 +5341,54 @@ packaged_nginx_default() {
     md5sum --status -c <<< "$packaged  /etc/nginx/sites-enabled/default" 2>/dev/null
 }
 
+ask_about_another_website() {
+    # NFA has a place there, but the better one is a server of its own.
+    local response=y
+    [[ -z "${_another_website_accepted:-}" ]] || return 0
+    echo "  [!] This server has another website: $1."
+    echo "      NFA takes port 80, and a website there answers only to its own server_name then."
+    echo "      NFA also gives administrator rights to www-data, the account that websites run as."
+    echo "      A server of its own is the better place for NFA."
+    if [[ "$AUTO_YES" != "true" ]]; then
+        response=""
+        read -p "  Install NFA on this server? [y/N]: " response || true
+    fi
+    [[ "$response" =~ ^[Yy]$ ]] || { echo "  NFA was not installed."; return 1; }
+    _another_website_accepted=true
+}
+
 nginx_takes_nfa_site() {
     # Tried before NFA is installed, and taken back: with a site it refuses,
     # nginx would not start any more, and the sites of this host with it.
-    local default="" said
+    local default="" said="" taken=true others
     [[ ! -L /etc/nginx/sites-enabled/nfa ]] || return 0
-    if [[ ! -d /etc/nginx/sites-enabled ]]; then
-        echo "  [!] The nginx of this host is not the one of Ubuntu: it has no /etc/nginx/sites-enabled." >&2
+    if [[ -d /etc/nginx/sites-enabled ]]; then
+        sudo cp etc/nginx/sites-available/nfa /etc/nginx/sites-available/nfa
+        [[ -e /proc/net/if_inet6 ]] || sudo sed -i '/listen \[::]/d' /etc/nginx/sites-available/nfa
+        if packaged_nginx_default; then
+            default=$(readlink /etc/nginx/sites-enabled/default)
+            sudo unlink /etc/nginx/sites-enabled/default
+        fi
+        sudo ln -s /etc/nginx/sites-available/nfa /etc/nginx/sites-enabled/nfa
+        said=$(sudo nginx -T 2>&1) || taken=false
+        sudo rm -f /etc/nginx/sites-enabled/nfa
+        [[ -z "$default" ]] || sudo ln -s -- "$default" /etc/nginx/sites-enabled/default
+    fi
+    if [[ "$taken" == false ]]; then
+        printf '%s\n' "$said" >&2
+        echo "  [!] nginx refuses the site of NFA beside the sites this host has. NFA was not installed." >&2
+        echo "      A duplicate default server is another site on port 80. Take default_server out of its" >&2
+        echo "      listen lines, then start ./install.sh again: it answers only to its server_name then." >&2
+    elif [[ "$said" != *nfa_login_client* ]]; then
+        echo "  [!] The nginx of this host is not the one of Ubuntu: it reads no /etc/nginx/sites-enabled." >&2
         echo "      Remove it and its package source, then start ./install.sh again. NFA was not installed." >&2
-        return 1
+        taken=false
+    else
+        others=$(( $(grep -cE '^[[:space:]]*server[[:space:]]*\{' <<< "$said") - 1 ))
+        (( others < 1 )) || ask_about_another_website "$others other server block(s) of nginx" || taken=false
     fi
-    sudo cp etc/nginx/sites-available/nfa /etc/nginx/sites-available/nfa
-    [[ -e /proc/net/if_inet6 ]] || sudo sed -i '/listen \[::]/d' /etc/nginx/sites-available/nfa
-    if packaged_nginx_default; then
-        default=$(readlink /etc/nginx/sites-enabled/default)
-        sudo unlink /etc/nginx/sites-enabled/default
-    fi
-    sudo ln -s /etc/nginx/sites-available/nfa /etc/nginx/sites-enabled/nfa
-    if said=$(sudo nginx -t 2>&1); then said=""; fi
-    sudo rm -f /etc/nginx/sites-enabled/nfa
-    [[ -z "$default" ]] || sudo ln -s -- "$default" /etc/nginx/sites-enabled/default
-    [[ -n "$said" ]] || return 0
-    sudo rm -f /etc/nginx/sites-available/nfa
-    printf '%s\n' "$said" >&2
-    echo "  [!] nginx refuses the site of NFA beside the sites this host has. NFA was not installed." >&2
-    echo "      A duplicate default server is another site on port 80: take default_server out of" >&2
-    echo "      its listen lines, then start ./install.sh again." >&2
-    return 1
+    [[ "$taken" == true ]] || sudo rm -f /etc/nginx/sites-available/nfa
+    [[ "$taken" == true ]]
 }
 
 # ============================================================================
@@ -5434,6 +5479,9 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
 
     step "Checking for conflicting services..."
     port_80_can_be_had || exit 1
+    if [[ -n "$_OTHER_WEBSITE" ]]; then
+        ask_about_another_website "$_OTHER_WEBSITE (its files stay as they are, NFA uses $WEB_ROOT)" || exit 1
+    fi
     if programs_on_port_80 | grep -qx apache2; then
         echo "  [!] Apache2 is running on port 80!"
         echo "  NFA uses nginx as web server."
@@ -5444,14 +5492,12 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
         echo ""
         if [[ "$AUTO_YES" == "true" ]]; then
             response="y"
-            echo "  Stopping Apache2 (auto-yes mode)"
+            echo "  Apache2 will be stopped (auto-yes mode)"
         else
             read -p "  Stop and disable Apache2? [Y/n]: " response
         fi
         if [[ ! "$response" =~ ^[Nn]$ ]]; then
-            sudo systemctl stop apache2
-            sudo systemctl disable apache2
-            echo "  Apache2 stopped and disabled"
+            _stop_apache=true
         else
             echo "  [!] Please stop Apache2 or configure nginx to use a different port"
             echo "  Edit /etc/nginx/sites-available/nfa to change the port"
@@ -5467,7 +5513,14 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
         echo "    Try running: sudo apt --fix-broken install"
         exit 1
     }
+    nginx_takes_nfa_site || exit 1
+    if [[ "${_stop_apache:-}" == true ]]; then      # not before NFA has a place here
+        sudo systemctl stop apache2
+        sudo systemctl disable apache2
+        echo "  Apache2 stopped and disabled"
+    fi
     if ! sudo systemctl enable --now nginx; then
+        [[ "${_stop_apache:-}" != true ]] || sudo systemctl enable --now apache2 || true
         echo "[!] nginx could not be enabled/started" >&2
         systemctl list-jobs --no-pager 2>/dev/null || true
         exit 1
@@ -5477,7 +5530,6 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
         systemctl list-jobs --no-pager 2>/dev/null || true
         exit 1
     fi
-    nginx_takes_nfa_site || exit 1
 
     step "Downloading Monaco Editor for offline use..."
     MONACO_VERSION="0.45.0"
@@ -5946,6 +5998,7 @@ if [[ "$WEB_ROOT" != "/var/www/html" ]]; then
 fi
 
 echo "  - Copying html/* to $WEB_ROOT/"
+sudo mkdir -p "$WEB_ROOT"
 sudo cp -r html/* "$WEB_ROOT/"
 
 # The Guide (guide.html) shows README.md and DOCKER.md of this source tree, so

@@ -549,18 +549,22 @@
             background: linear-gradient(135deg, #2d2d2d 0%, #3a3a3a 100%);
             padding: 8px 15px;
             display: flex;
+            flex-wrap: wrap; /* the menu of NFA leaves less room than it needs in one line */
             align-items: center;
             justify-content: space-between;
+            gap: 8px 15px;
             border-top: 1px solid #404040;
         }
         
         .bottom-left {
             display: flex;
+            flex-wrap: wrap;
             align-items: center;
             gap: 10px;
         }
         
         .bottom-right {
+            margin-left: auto;
             display: flex;
             align-items: center;
             gap: 10px;

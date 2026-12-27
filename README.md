@@ -1052,7 +1052,11 @@ The complete version-1 registry is:
   `confirmed_mac_total`
 - **Flap:** `device`, `interface`, `status`, `flaps_30s`, `flaps_1m`,
   `flaps_5m`, `flaps_1h`, `flaps_12h`, `flaps_24h`, `total_transitions`.
-  One row per physical port the switch lists. A port whose counter could not
+  One row per physical port and per bond (MLAG peer links are bonds) the
+  switch lists, so there are more rows than in the BER and PFC/ECN reports. A
+  bond can go down while its members keep their carrier. A window that is
+  shorter than the time between two collections cannot be measured: it is 0
+  here and a dash on the page. A port whose counter could not
   be read keeps its row, and so does a port that the latest complete carrier
   collection did not list, until a second one confirms that it is gone. VLAN
   sub-interfaces have no row, and `total_ports` and `stability_percent` in

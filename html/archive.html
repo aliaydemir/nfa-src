@@ -185,7 +185,7 @@
         <div class="section-content">
             <div class="file-selector">
                 <select id="fileDropdown" class="file-dropdown" onchange="handleFileSelection()">
-                    <option value="">-- Select a historical result file --</option>
+                    <option value="">-- Select a historical result file (server time) --</option>
                 </select>
                 <select id="compareDropdown" class="file-dropdown" onchange="handleCompareSelection()" style="display: none;">
                     <option value="">-- Compare with... --</option>
@@ -251,7 +251,7 @@
 
                     // The newest result of the archive, not the time the page was opened
                     document.getElementById('last-updated').textContent =
-                        fileNames.length ? formatFileLabel(fileNames[0]) : 'N/A';
+                        fileNames.length ? formatFileLabel(fileNames[0]) + ' (server time)' : 'N/A';
 
                     if (fileNames.length === 0) {
                         showEmptyState('No archived results yet');

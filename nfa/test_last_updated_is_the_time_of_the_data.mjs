@@ -31,7 +31,7 @@ async function archive(names) {
 
 test('the archive shows the time of its newest result', async () => {
     assert.equal(await archive(['../', 'Problems-2026-12-01--09-10.ini', 'Problems-2026-12-03--16-20.ini', 'Problems-2026-12-02--23-50.ini']),
-        '2026-12-03 16:20');
+        '2026-12-03 16:20 (server time)');
 });
 
 test('an empty archive has no time', async () => {

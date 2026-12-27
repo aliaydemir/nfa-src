@@ -3456,11 +3456,12 @@ quiesce_update_web() {
     esac
 
     if systemctl is-active --quiet nginx 2>/dev/null; then
+        # Known before it stops: a signal in that moment has to start it again.
+        _UPDATE_WEB_QUIESCED=true
         if ! root_run systemctl stop nginx; then
             echo "[!] Could not stop nginx for a safe update" >&2
             return 1
         fi
-        _UPDATE_WEB_QUIESCED=true
         echo "  Web requests paused for update"
     fi
 
@@ -4587,6 +4588,8 @@ rollback_failed_update() {
 commit_update_rollback() {
     [[ "$UPDATE_ROLLBACK_ACTIVE" == "true" ]] || return 0
     local completed_rollback_dir="$UPDATE_ROLLBACK_DIR"
+    # There is no way back from here, and nothing may end it halfway.
+    trap '' HUP INT TERM PIPE
     if ! clear_update_recovery_marker; then
         echo "[!] Update is complete, but its durable recovery marker could not be cleared; rollback snapshot retained" >&2
         return 1
@@ -4700,6 +4703,19 @@ republish_provision_image_links() {
     return 0
 }
 
+# The trap of a signal during an update. It does not "exit": where a step has
+# just failed, that would end the EXIT trap before it has put anything back.
+nfa_install_cut_off() {
+    trap '' HUP INT TERM PIPE
+    trap - EXIT
+    # A lost terminal and a closed pipe take no more lines, and a line that
+    # cannot be written fails, with the step that says it.
+    if (( $1 == 129 || $1 == 141 )); then
+        exec >"$(mktemp "${TMPDIR:-/tmp}/nfa-update-cut-off.XXXXXX" || echo /dev/null)" 2>&1
+    fi
+    nfa_install_exit_handler "$1"
+}
+
 nfa_install_exit_handler() {
     local status="$1"
     local disposition="${2:-exit}"
@@ -4721,13 +4737,10 @@ nfa_install_exit_handler() {
         _UPDATE_FINALIZE_IN_PROGRESS=true
     else
         trap - EXIT
-        # Nothing may end a rollback halfway: no further signal, and no line
-        # that a lost terminal (129) or a closed pipe (141) no longer takes.
+        # Nothing may end a rollback halfway, neither a signal nor a command
+        # that fails.
         trap '' HUP INT TERM PIPE
         set +e
-        if (( status == 129 || status == 141 )); then
-            exec >"$(mktemp "${TMPDIR:-/tmp}/nfa-update-cut-off.XXXXXX" || echo /dev/null)" 2>&1
-        fi
         if [[ "${_UPDATE_FINALIZE_IN_PROGRESS:-false}" == "true" && \
               "$UPDATE_ROLLBACK_ACTIVE" == "true" ]]; then
             # A signal may arrive after nginx starts but before the rollback
@@ -5613,15 +5626,18 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     trap 'nfa_install_exit_handler $?' EXIT
     # A signal that is not trapped leaves the EXIT trap with the status of the
     # last command, mostly 0: a lost connection counted as a finished update.
-    trap 'exit 129' HUP
-    trap 'exit 130' INT
-    trap 'exit 141' PIPE
-    trap 'exit 143' TERM
+    trap 'nfa_install_cut_off 129' HUP
+    trap 'nfa_install_cut_off 130' INT
+    trap 'nfa_install_cut_off 141' PIPE
+    trap 'nfa_install_cut_off 143' TERM
     # sudo runs a command in a terminal of its own. If the connection is lost
     # while it sets that up, it can wait for ever, with the web UI stopped.
     # Without a terminal there is nothing to set up; only a password needs one.
     if setsid -w sudo -n true 2>/dev/null; then
         sudo() { setsid -w sudo "$@"; }
+    elif (( EUID != 0 )); then
+        echo "  [!] sudo asks for a password here: keep this terminal open until the update has ended."
+        echo "      If it is lost, the previous version comes back only at the next boot."
     fi
     if ! write_update_recovery_marker preserving ""; then
         echo "[!] Could not publish durable update recovery state; update was not started" >&2

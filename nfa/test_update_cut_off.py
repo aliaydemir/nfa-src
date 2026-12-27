@@ -110,6 +110,38 @@ class UpdateCutOffTests(unittest.TestCase):
         self.assertEqual((status, log), (129, ["web UI is back"]))
         self.assertFalse((self.root / "previous").exists())
 
+    def test_a_signal_in_the_trap_of_a_step_that_failed(self):
+        # The handler has not begun yet, and an "exit" of the signal would end
+        # the EXIT trap: half of the new version, and no web UI.
+        begin = "    trap 'nfa_install_exit_handler $?' EXIT\n"
+        for number in ("HUP", "TERM"):
+            with self.subTest(signal=number):
+                (self.root / "log").unlink(missing_ok=True)
+                script = SCRIPT.replace(begin, f"    trap 'kill -{number} $$; nfa_install_exit_handler $?' EXIT\n")
+                self.assertNotEqual(script, SCRIPT)
+                script = script.split('echo "copying"')[0] + "false\n"
+                subprocess.run(["bash", "-c", script, "install.sh"], cwd=self.root, env=self.environment,
+                               capture_output=True, timeout=20, preexec_fn=own_signals)
+                self.assertEqual((self.root / "log").read_text().splitlines(), ROLLED_BACK)
+
+    def test_a_signal_while_nginx_is_being_stopped(self):
+        script = r"""
+            export NFA_INSTALL_LIB_ONLY=true
+            source "$INSTALL_SH"
+            NFA_TEST_NO_SUDO=true INSTALL_MODE=update
+            setsid() { return 1; }
+            nginx() { :; }
+            systemctl() {
+                [[ "$1" != is-active ]] || return 0
+                echo "$*" >> log
+                [[ "$1" != stop ]] || { kill -TERM $$; sleep 0.2; }
+            }
+            """ + TRAPS + "quiesce_update_web"
+        result = subprocess.run(["bash", "-c", script, "install.sh"], cwd=self.root, env=self.environment,
+                                capture_output=True, text=True, timeout=20, preexec_fn=own_signals)
+        self.assertEqual(result.returncode, 143, result.stderr)
+        self.assertEqual((self.root / "log").read_text().splitlines(), ["stop nginx", "start nginx"])
+
     def test_ctrl_c_and_again_during_the_rollback(self):
         def cut(process, master):
             for _ in range(4):
@@ -127,7 +159,8 @@ class UpdateCutOffTests(unittest.TestCase):
         process = subprocess.Popen(["bash", "-c", SCRIPT, "install.sh", "pipe"], cwd=self.root, env=self.environment,
                                    start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    preexec_fn=own_signals)
-        self.assertEqual(process.stdout.readline(), b"copying\n")
+        while process.stdout.readline() != b"copying\n":
+            self.assertIsNone(process.poll())
         process.stdout.close()
         status, log, said = self.finish(process)
         self.assertEqual((status, log), (141, ROLLED_BACK))
@@ -148,12 +181,14 @@ class UpdateCutOffTests(unittest.TestCase):
         # In the moment it sets up a terminal of its own, a lost one can make
         # it wait for ever, and the rollback with it.
         block = TRAPS[TRAPS.index("    if setsid -w sudo -n true"):]
-        for allowed, expected in ((0, "setsid -w sudo ls -l"), (1, "sudo ls -l")):
+        warned = "  [!] sudo asks for a password here: keep this terminal open until the update has ended.\n" \
+                 "      If it is lost, the previous version comes back only at the next boot.\n" if os.getuid() else ""
+        for allowed, expected in ((0, "setsid -w sudo ls -l"), (1, warned + "sudo ls -l")):
             with self.subTest(allowed=allowed):
                 script = (f'setsid() {{ [[ "$*" != "-w sudo -n true" ]] || return {allowed}; echo "setsid $*"; }}\n'
                           'sudo() { echo "sudo $*"; }\n' + block + "sudo ls -l")
                 result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10)
-                self.assertEqual(result.stdout.strip(), expected)
+                self.assertEqual(result.stdout, expected + "\n")
 
 
 if __name__ == "__main__":

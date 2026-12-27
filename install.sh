@@ -7474,6 +7474,10 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     if ! nfa_install_exit_handler 0 return; then
         exit 1
     fi
+    # The update is complete: a signal ends what is left as usual, and sudo
+    # has its terminal again.
+    trap - HUP INT PIPE TERM
+    unset -f sudo
 fi
 
 # The update replaced the telemetry/ tree; a stack that was already running

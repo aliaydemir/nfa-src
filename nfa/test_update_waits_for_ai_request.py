@@ -91,7 +91,8 @@ class UpdateWaitsForAiRequestTests(InstallerCase):
         self.assertEqual(self.run_install("wait_for_ai_requests", "none"), [])
 
     def test_one_that_does_not_end_is_left_to_the_drain(self):
-        lines = self.run_install("wait_for_ai_requests; echo STATUS=$?", "4101", NFA_UPDATE_LOCK_TIMEOUT="5")
+        # 6, not 5: a real second that passes meanwhile must not cost a round.
+        lines = self.run_install("wait_for_ai_requests; echo STATUS=$?", "4101", NFA_UPDATE_LOCK_TIMEOUT="6")
         self.assertEqual(lines, [WAITING, "sleep 2", "sleep 2", "sleep 2", "STATUS=0"])
 
     def test_a_deploy_started_during_the_wait_is_waited_for_with_the_web_ui_up(self):

@@ -29,7 +29,7 @@ h1 { color: #76b900; font-size: 28px; margin-bottom: 5px; }
 .step-title { font-weight: 600; font-size: 14px; color: #e0e0e0; margin-bottom: 4px; }
 .step-desc { font-size: 12px; color: #999; line-height: 1.6; }
 .step-code { font-family: 'Cascadia Code', Consolas, monospace; font-size: 11px; color: #76b900; background: #1a1a1a; padding: 2px 6px; border-radius: 3px; }
-.step-file { font-family: 'Cascadia Code', Consolas, monospace; font-size: 10px; color: #555; }
+.step-file { font-family: 'Cascadia Code', Consolas, monospace; font-size: 10px; color: #999; }
 
 /* Branch */
 .branch { display: flex; gap: 12px; margin: 8px 0 8px 0; }
@@ -72,13 +72,13 @@ h1 { color: #76b900; font-size: 28px; margin-bottom: 5px; }
 .legend-dot.blue { background: #42a5f5; border-radius: 2px; transform: rotate(45deg); }
 
 /* Timeline */
-.timeline-note { font-size: 11px; color: #555; font-style: italic; margin-top: 2px; }
+.timeline-note { font-size: 11px; color: #999; font-style: italic; margin-top: 2px; }
 
 @media print {
     body { background: #fff; color: #222; }
     .step { background: #f5f5f5; border-color: #ddd; }
     .step-title { color: #222; }
-    .step-desc { color: #555; }
+    .step-desc, .step-file, .timeline-note { color: #555; }
     .phase-title { color: #333 !important; }
 }
 </style>
@@ -620,23 +620,23 @@ h1 { color: #76b900; font-size: 28px; margin-bottom: 5px; }
             <span style="color:#4fc3f7; font-weight:600;">Path 1 — Click blue MAC (same IP match)</span><br>
             &nbsp;&nbsp;Discovery found MAC for the same IP as the binding. A <span style="background:rgba(66,165,245,0.15);color:#42a5f5;padding:1px 6px;border-radius:3px;font-family:monospace;font-size:11px;">00:00:5e:00:53:16</span> clickable badge appears in the MAC column.<br>
             &nbsp;&nbsp;Click → fills MAC. If discovery also has serial for that IP → auto-fills serial too.<br>
-            &nbsp;&nbsp;<span style="color:#555; font-size:11px;">Code: fillFromDiscovery(hostname, 'mac', discoveredMac) — also checks disc.serial</span><br><br>
+            &nbsp;&nbsp;<span style="color:#999; font-size:11px;">Code: fillFromDiscovery(hostname, 'mac', discoveredMac) — also checks disc.serial</span><br><br>
 
             <span style="color:#4fc3f7; font-weight:600;">Path 2 — Click blue Serial (same IP match)</span><br>
             &nbsp;&nbsp;Discovery found serial for the same IP. A clickable serial badge appears.<br>
             &nbsp;&nbsp;Click → fills serial. If binding has no MAC → auto-fills MAC from same device's discovery.<br>
-            &nbsp;&nbsp;<span style="color:#555; font-size:11px;">Code: fillFromDiscovery(hostname, 'serial', discSerial) — also checks disc.discovered_mac</span><br><br>
+            &nbsp;&nbsp;<span style="color:#999; font-size:11px;">Code: fillFromDiscovery(hostname, 'serial', discSerial) — also checks disc.discovered_mac</span><br><br>
 
             <span style="color:#4fc3f7; font-weight:600;">Path 3 — Serial dropdown picker (cross-device match)</span><br>
             &nbsp;&nbsp;Binding has no serial. A dropdown shows all <strong>unbound serials</strong> from discovered devices.<br>
             &nbsp;&nbsp;Format: <span style="font-family:monospace;font-size:11px;color:#aaa;">MT000000027 (leaf-01 / 192.168.100.11)</span><br>
             &nbsp;&nbsp;Select a serial → assigned to this binding. If the selected device's MAC is known → auto-fills MAC too.<br>
-            &nbsp;&nbsp;<span style="color:#555; font-size:11px;">Code: inlineSerialSave() + editSerial() — data-mac attribute on &lt;option&gt;</span><br><br>
+            &nbsp;&nbsp;<span style="color:#999; font-size:11px;">Code: inlineSerialSave() + editSerial() — data-mac attribute on &lt;option&gt;</span><br><br>
 
             <span style="color:#4fc3f7; font-weight:600;">Path 4 — Add/Edit modal serial datalist</span><br>
             &nbsp;&nbsp;When adding or editing a binding, the Serial field has a datalist of unbound serials from discovery.<br>
             &nbsp;&nbsp;Selecting a serial → auto-fills MAC if the discovered device has one.<br>
-            &nbsp;&nbsp;<span style="color:#555; font-size:11px;">Code: onModalSerialSelect() → finds disc by serial → fills modalMAC</span><br><br>
+            &nbsp;&nbsp;<span style="color:#999; font-size:11px;">Code: onModalSerialSelect() → finds disc by serial → fills modalMAC</span><br><br>
 
             <strong>Complete workflow example:</strong><br>
             <div style="margin: 8px 0; padding: 10px; background: #252526; border-radius: 4px; font-size: 12px; line-height: 2;">
@@ -847,7 +847,7 @@ h1 { color: #76b900; font-size: 28px; margin-bottom: 5px; }
     </table>
 </div>
 
-<div style="margin-top: 30px; text-align: center; color: #555; font-size: 12px;">
+<div style="margin-top: 30px; text-align: center; color: #999; font-size: 12px;">
     Generated from NFA source code analysis &bull; provision-api.sh + provision.html + cumulus-ztp.sh + serial-mapping.txt
 </div>
 

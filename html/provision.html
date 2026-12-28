@@ -847,7 +847,7 @@
     <button class="tab-btn" data-tab="ztp-script">ZTP</button>
     <button class="tab-btn" data-tab="upgrade">Upgrade</button>
     <button class="tab-btn" data-tab="base-config">Base Config</button>
-    <button class="tab-btn" data-tab="guide" style="margin-left:auto; color:#555;">Guide</button>
+    <button class="tab-btn" data-tab="guide" style="margin-left:auto;">Guide</button>
 </div>
 
 <!-- ==================== TAB 0: DISCOVER ==================== -->
@@ -869,7 +869,7 @@
                         <option value="600">10 min</option>
                         <option value="900">15 min</option>
                     </select>
-                    <span id="scanIntervalInfo" style="font-size: 11px; color: #555;"></span>
+                    <span id="scanIntervalInfo" style="font-size: 11px; color: #999;"></span>
                 </div>
             </div>
             <div>
@@ -1305,7 +1305,7 @@
             <button class="btn btn-secondary btn-sm" onclick="addSerialMappingRow()">+ Add</button>
             <button class="btn btn-secondary btn-sm" onclick="toggleBulkSerialMapping()">Bulk Import</button>
             <button class="btn btn-secondary btn-sm" onclick="autoFillFromInventory()" title="Fill serial/hostname pairs from Inventory bindings">Auto-fill from Inventory</button>
-            <span style="font-size: 11px; color: #555; margin-left: 4px;" title="Cfg column: &#10004; = generated config YAML exists for this hostname">&#10004; = config ready</span>
+            <span style="font-size: 11px; color: #999; margin-left: 4px;" title="Cfg column: &#10004; = generated config YAML exists for this hostname">&#10004; = config ready</span>
             <span id="serialMappingStatus" style="font-size: 12px; color: #888; margin-left: auto;"></span>
         </div>
         <!-- Bulk Import Area (hidden) -->
@@ -1480,9 +1480,9 @@
             </div>
             <!-- Deploy Progress -->
             <div style="flex: 1; overflow-y: auto;" id="deployProgress">
-                <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; color: #555;">
+                <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; color: #999;">
                     <svg viewBox="0 0 24 24" style="width: 60px; height: 60px; fill: #555; margin-bottom: 15px;"><path d="M19.35 10.04A7.49 7.49 0 0012 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 000 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z"/></svg>
-                    <div style="font-size: 14px; color: #888;">Select devices and click Deploy</div>
+                    <div style="font-size: 14px;">Select devices and click Deploy</div>
                     <div style="font-size: 12px; margin-top: 5px;">All sw-base files will be deployed via parallel SSH/SCP</div>
                 </div>
             </div>

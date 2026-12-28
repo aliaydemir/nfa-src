@@ -21,6 +21,7 @@ from enum import Enum
 from typing import Dict, List, Any, Optional, NamedTuple
 from dataclasses import dataclass, asdict
 
+from analysis_state import past_time
 from bgp_thresholds import link_flap_limits
 from report_time import local_time
 
@@ -261,14 +262,13 @@ class LinkFlapAnalyzer:
         try:
             with open(f"{self.data_dir}/flap_history.json", "r") as f:
                 data = json.load(f)
-                now = time.time()
+                now, written = time.time(), data.get("last_update")
                 # Convert lists back to deques
                 for port, hist in data.get("flapping_hist", {}).items():
                     for event in hist:
-                        # From the future: recorded while the clock of this server
-                        # was ahead. It would stay in the last hour until then.
                         if len(event) >= 5 and event[0] > now:
-                            event[0], event[3] = now, now - event[4]
+                            event[0] = past_time(event[0], now, written)
+                            event[3] = event[0] - event[4]
                     self.flapping_hist[port] = collections.deque(hist, maxlen=1000)
                 for port, lookback in data.get("carrier_transitions_lookback", {}).items():
                     self.carrier_transitions_lookback[port] = collections.deque(lookback, maxlen=100)

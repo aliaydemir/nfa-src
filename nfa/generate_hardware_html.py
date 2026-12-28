@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 import analysis_events
 import deploy_events
 import export_artifacts
-from analysis_state import not_after
+from analysis_state import past_events
 from report_time import local_time
 from hardware_environment import (
     DEFAULT_METRIC_THRESHOLDS, finite_threshold as _finite_number, metric_thresholds,
@@ -938,7 +938,9 @@ def update_system_watchdog(samples, expected_hosts,
         pass
     except Exception as e:
         print(f"⚠️  Warning: rebuilding unreadable watchdog state: {e}")
-    hosts = document.get("hosts") if isinstance(document, dict) else None
+    if not isinstance(document, dict):
+        document = {}
+    hosts = document.get("hosts")
     hosts = dict(hosts) if isinstance(hosts, dict) else {}
 
     timeline_events = []
@@ -950,14 +952,14 @@ def update_system_watchdog(samples, expected_hosts,
         state, events = evaluate_sys_watchdog_sample(
             hosts.get(host), sample, sample_ts
         )
-        kept = [
+        kept = past_events([
             event for event in (state.get("events") or [])
             if isinstance(event, dict)
             and isinstance(event.get("ts"), (int, float))
             and not isinstance(event.get("ts"), bool)
             and float(event["ts"]) >= cutoff
-        ] + events
-        state["events"] = not_after(kept, now)[-SYS_WATCHDOG_EVENTS_MAX_PER_HOST:]
+        ], now, document.get("last_update")) + events
+        state["events"] = kept[-SYS_WATCHDOG_EVENTS_MAX_PER_HOST:]
         hosts[host] = state
         timeline_events.extend(
             _sys_watchdog_timeline_event(host, event) for event in events

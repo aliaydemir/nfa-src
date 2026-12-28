@@ -37,7 +37,7 @@ import tempfile
 import time
 
 import analysis_events
-from analysis_state import latest_event_id, load_state, not_after
+from analysis_state import latest_event_id, load_state, past_events
 import export_artifacts
 from report_time import local_time
 
@@ -168,7 +168,8 @@ class ConfigDriftAnalyzer:
         script_dir = os.path.dirname(os.path.abspath(__file__))
         self.managed_devices = load_managed_devices(script_dir)
         self.state = load_state(self.state_path, "hosts", dict)
-        self.events = not_after(load_state(self.history_path, "events")["events"], self.now)
+        saved = load_state(self.history_path, "events")
+        self.events = past_events(saved["events"], self.now, saved.get("last_update"))
         self.new_events = 0
         self.baselines_created = 0
         self.devices_missing = []

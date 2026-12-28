@@ -160,45 +160,52 @@ class ReportTests(InATemporaryFolder):
 
 
 class EventsAndSamplesTests(InATemporaryFolder):
-    """What happened under the other clock happened before now, and is a day old after a day."""
+    """What happened two hours before the clock was set back happened two hours ago."""
+
+    HAPPENED = AHEAD - 7200
 
     def test_events_of_routes_and_configurations(self):
         for module, name, path in (
                 (process_routes_data, "RoutesAnalyzer", process_routes_data.EVENTS_FILE),
                 (process_config_drift_data, "ConfigDriftAnalyzer", process_config_drift_data.HISTORY_FILE)):
             with self.subTest(analyzer=name):
-                (self.root / path).write_text(json.dumps({"events": [
-                    {"ts": self.now - 50, "host": "a"}, {"ts": self.now + AHEAD, "host": "b"}]}), encoding="utf-8")
-                analyzer = getattr(module, name)(str(self.root), now=self.now)
-                self.assertEqual([event["ts"] for event in analyzer.events], [self.now - 50, self.now])
+                for written, happened in ((self.now + AHEAD, self.now - 7200), (None, self.now), (self.now, self.now)):
+                    (self.root / path).write_text(json.dumps({"last_update": written, "events": [
+                        {"ts": self.now - 50, "host": "a"},
+                        {"ts": self.now + self.HAPPENED, "host": "b"}]}), encoding="utf-8")
+                    analyzer = getattr(module, name)(str(self.root), now=self.now)
+                    self.assertEqual([event["ts"] for event in analyzer.events], [self.now - 50, happened])
 
     def test_flaps_of_a_port(self):
-        ahead = self.now + AHEAD
-        (self.root / "flap_history.json").write_text(json.dumps({"flapping_hist": {"leaf-01:swp1": [
-            [self.now - 600, 10, 1, self.now - 1200, 600], [ahead, 20, 5, ahead - 600, 600]]}}), encoding="utf-8")
+        ahead = self.now + self.HAPPENED
+        (self.root / "flap_history.json").write_text(json.dumps({
+            "last_update": self.now + AHEAD + 0.5, "flapping_hist": {"leaf-01:swp1": [
+                [self.now - 600, 10, 1, self.now - 1200, 600], [ahead, 20, 5, ahead - 600, 600]]}}), encoding="utf-8")
         with mock.patch("time.time", return_value=float(self.now)):
             history = list(LinkFlapAnalyzer(str(self.root)).flapping_hist["leaf-01:swp1"])
         self.assertEqual(history[0], [self.now - 600, 10, 1, self.now - 1200, 600])
-        self.assertEqual(history[1], [self.now, 20, 5, self.now - 600, 600])
+        self.assertEqual(history[1], [self.now - 7200.5, 20, 5, self.now - 7800.5, 600])
 
     def test_flaps_of_a_bgp_session(self):
         (self.root / "bgp_history.json").write_text(json.dumps({
-            "flap_events": {"leaf-01": [{"ts": self.now + AHEAD, "vrf": "default", "neighbor": "swp1", "count": 5}]},
+            "last_update": self.now + AHEAD + 0.5, "flap_events": {"leaf-01": [
+                {"ts": self.now + self.HAPPENED, "vrf": "default", "neighbor": "swp1", "count": 5}]},
         }), encoding="utf-8")
         with mock.patch("time.time", return_value=float(self.now)):
             analyzer = BGPAnalyzer(str(self.root))
-        self.assertEqual(analyzer.flap_events["leaf-01"][0]["ts"], self.now)
+            self.assertEqual(analyzer.neighbor_flap_stats("leaf-01", "default", "swp1", window_seconds=3600)[0], 0)
+            self.assertEqual(analyzer.neighbor_flap_stats("leaf-01", "default", "swp1")[0], 5)
 
     def test_restarts_of_a_switch(self):
         state = self.root / "watchdog.json"
-        state.write_text(json.dumps({"hosts": {"leaf-01": {
+        state.write_text(json.dumps({"last_update": self.now + AHEAD, "hosts": {"leaf-01": {
             "wall_ts": self.now + AHEAD, "uptime_seconds": 100,
-            "events": [{"ts": self.now + AHEAD, "kind": "reboot", "uptime_seconds": 100}]}}}), encoding="utf-8")
+            "events": [{"ts": self.now + self.HAPPENED, "kind": "reboot", "uptime_seconds": 100}]}}}), encoding="utf-8")
         hosts, events = generate_hardware_html.update_system_watchdog(
             {"leaf-01": ({"uptime_seconds": 700.0, "services": None}, self.now)}, ["leaf-01"],
             state_path=str(state), now=self.now)
         self.assertEqual(events, [])
-        self.assertEqual(hosts["leaf-01"]["events"][0]["ts"], self.now)
+        self.assertEqual(hosts["leaf-01"]["events"][0]["ts"], self.now - 7200)
 
     def test_the_prediction_reads_no_sample_from_the_future(self):
         """The newest sample of a port says what is recent."""

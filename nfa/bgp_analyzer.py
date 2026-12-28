@@ -21,7 +21,7 @@ import analysis_events
 import analysis_sidecar
 import export_artifacts
 import bgp_thresholds
-from analysis_state import not_after
+from analysis_state import past_events
 from report_time import local_time
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -330,7 +330,7 @@ class BGPAnalyzer:
                                 entry.pop("neighbors", None)
 
                 # Clean old data (older than retention period)
-                self.cleanup_old_history()
+                self.cleanup_old_history(data.get("last_update"))
         except (FileNotFoundError, json.JSONDecodeError):
             print("No previous BGP history found, starting fresh")
     
@@ -359,7 +359,7 @@ class BGPAnalyzer:
         analysis_events.publish_events(
             self.data_dir, "bgp", self.cycle_events)
     
-    def cleanup_old_history(self):
+    def cleanup_old_history(self, written=None):
         """Remove history entries older than retention period"""
         current_time = time.time()
         retention_seconds = self.thresholds["history_retention_hours"] * 3600
@@ -405,7 +405,7 @@ class BGPAnalyzer:
                     and not isinstance(event.get("ts"), bool)
                     and current_time - float(event["ts"]) <= retention_seconds
                 ]
-                not_after(events, current_time)
+                past_events(events, current_time, written)
                 events.sort(key=lambda event: float(event["ts"]))
                 if event_map is self.flap_events:
                     events = self._bounded_flap_events(events, current_time)

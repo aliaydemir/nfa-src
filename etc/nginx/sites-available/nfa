@@ -202,6 +202,11 @@ server {
                 log_not_found off;
                 access_log off;
             }
+            # A report of the menu that was never made, as before the first scan.
+            location ~ ^/monitor-results/[a-z-]+-analysis\.html$ {
+                error_page 401 /login.html;
+                error_page 404 /no-report.html;
+            }
             location ~ \.(?:sh|pyc?)$ {
                 return 404;
             }
@@ -211,6 +216,12 @@ server {
                 add_header Pragma "no-cache";
                 add_header Expires "Thu, 01 Jan 1970 00:00:00 GMT";
             }
+        }
+
+        # The answer stays 404: a browser must not keep it for the next scan.
+        location = /no-report.html {
+            internal;
+            add_header Cache-Control "no-store" always;
         }
 
         # Session check behind the three locations above (auth_request

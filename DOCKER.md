@@ -842,6 +842,7 @@ No devices in /home/nfa/nfa/devices.yaml yet, so nothing was collected. Add them
 
 The Setup page reports that run as
 `Finished — the inventory has no devices, so nothing was collected.`
+A report opened from the menu says `No scan yet` until the first scan has ended.
 
 This applies only while `devices:` is a mapping without devices, as shipped,
 and no report has been published yet. A `devices.yaml` that is missing, is not

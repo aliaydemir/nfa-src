@@ -4490,6 +4490,12 @@ EOF
         # up to this many characters and says how many more it had; lines
         # that are alike that far are alike.
         _nfa_log_long=1000
+        # Before 5.9 Cumulus has the tools of Debian 10. Its journalctl knows no
+        # --grep and exits 1, as it does when nothing matched, and its dmesg no
+        # --since. What they cannot choose is chosen behind them. Without
+        # --until, --reverse --lines=N gives what is older than the newest N.
+        _nfa_journal_greps=true
+        if journalctl --version 2>/dev/null | grep -q -- "-PCRE2"; then _nfa_journal_greps=false; fi
         # stdin: journal lines, newest first. Prints, oldest first, the newest
         # $1 lines that are not such lines, match $3 when it is given and do
         # not match $4 when it is given; with a second argument also the count
@@ -4543,12 +4549,28 @@ EOF
                     if (count != "" && left) print "__NFA_LOG_LEFT_OUT__:PORT_COUNTER_SESSIONS:" left
                 }'\''
         }
+        # journalctl --grep where it has none: the message alone is matched,
+        # not the host or the program, and a pattern without capitals in any case.
+        _nfa_journal_find() {
+            awk -v want="$1" '\''
+                { text = $0; sub(/^[A-Z][a-z][a-z] +[0-9]+ [0-9:]+ [^ ]+ [^ ]+: /, "", text) }
+                want !~ /[A-Z]/ { text = tolower(text) }
+                text ~ want { print }'\''
+        }
         # Runs the journal read given as arguments into _nfa_log_newest and
         # leaves the status of the read, not of the pipe, in _source_status.
         _nfa_log_read_newest() {
             _nfa_log_keep=$1 _nfa_log_count=$2 _nfa_log_want=$3 _nfa_log_skip=$4
             shift 4
-            _nfa_log_kept=$( { _nfa_run_bounded "$@" --until="$_nfa_log_until" 2>/dev/null; echo $? > "$_nfa_snapshot_dir/log.status"; } | _nfa_log_newest "$_nfa_log_keep" "$_nfa_log_count" "$_nfa_log_want" "$_nfa_log_skip")
+            _nfa_log_find=""
+            for _nfa_log_argument do
+                shift
+                case "$_nfa_journal_greps $_nfa_log_argument" in
+                    "false --grep="*) _nfa_log_find=${_nfa_log_argument#--grep=} ;;
+                    *) set -- "$@" "$_nfa_log_argument" ;;
+                esac
+            done
+            _nfa_log_kept=$( { _nfa_run_bounded "$@" --until="$_nfa_log_until" 2>/dev/null; echo $? > "$_nfa_snapshot_dir/log.status"; } | if [ -n "$_nfa_log_find" ]; then _nfa_journal_find "$_nfa_log_find"; else cat; fi | _nfa_log_newest "$_nfa_log_keep" "$_nfa_log_count" "$_nfa_log_want" "$_nfa_log_skip")
             _source_status=$(cat "$_nfa_snapshot_dir/log.status" 2>/dev/null || echo 1)
         }
         # journalctl exits 1 when --grep matched nothing or the window is
@@ -4686,8 +4708,15 @@ EOF
             # case-sensitively, so "Failed password" and "Invalid user" never
             # matched at all. Newest first, so the limit that follows the
             # noise filter keeps the latest lines; tac restores the order.
-            _source_output=$(_nfa_run_bounded sudo journalctl --since="2 hours ago" -t sshd -t sudo -t su -t login --grep="fail|invalid|denied|unauthorized|incorrect|not in sudoers|illegal|maximum authentication" --no-pager --quiet --reverse --lines=300 2>/dev/null)
-            _source_status=$?
+            _nfa_auth_pattern="fail|invalid|denied|unauthorized|incorrect|not in sudoers|illegal|maximum authentication"
+            if [ "$_nfa_journal_greps" = true ]; then
+                _source_output=$(_nfa_run_bounded sudo journalctl --since="2 hours ago" -t sshd -t sudo -t su -t login --grep="$_nfa_auth_pattern" --no-pager --quiet --reverse --lines=300 --until="$_nfa_log_until" 2>/dev/null)
+                _source_status=$?
+            else
+                _source_output=$(_nfa_run_bounded sudo journalctl --since="2 hours ago" -t sshd -t sudo -t su -t login --no-pager --quiet --reverse --lines="$_nfa_log_read" --until="$_nfa_log_until" 2>/dev/null)
+                _source_status=$?
+                _source_output=$(printf "%s\n" "$_source_output" | _nfa_journal_find "$_nfa_auth_pattern" | head -n 300)
+            fi
             # journalctl --grep exits 1 when nothing matched. --quiet keeps
             # the "-- Logs begin at ..." header of older systemd out of the
             # output, where it would be read as a log line.
@@ -4770,8 +4799,15 @@ EOF
 
         # Hardware and kernel critical messages
         echo "DMESG_HARDWARE_LOGS:"
-        _source_output=$(_nfa_run_bounded sudo dmesg --since="3 hours ago" --level=crit,alert,emerg 2>/dev/null)
-        _source_status=$?
+        if dmesg --help 2>/dev/null | grep -q -- "--level" && ! dmesg --help 2>/dev/null | grep -q -- "--since"; then
+            _source_output=$(_nfa_run_bounded sudo dmesg --level=crit,alert,emerg 2>/dev/null)
+            _source_status=$?
+            _source_output=$(printf "%s\n" "$_source_output" | awk -v now="$(cut -d" " -f1 /proc/uptime)" '\''
+                match($0, /^\[ *[0-9]+[.][0-9]+\]/) && substr($0, 2, RLENGTH - 2) + 0 >= now - 10800'\'')
+        else
+            _source_output=$(_nfa_run_bounded sudo dmesg --since="3 hours ago" --level=crit,alert,emerg 2>/dev/null)
+            _source_status=$?
+        fi
         if [ "$_source_status" -eq 0 ]; then
             _nfa_log_status DMESG OK
             if [ -n "$_source_output" ]; then printf "%s\n" "$_source_output" | tail -40; else echo "No critical hardware logs"; fi

@@ -143,7 +143,8 @@ class CollectorTests(unittest.TestCase):
 
     def test_auth_log_query_can_match_a_failed_login(self):
         query = self.auth_query()
-        pattern = re.search(r'--grep="([^"]+)"', query).group(1)
+        pattern = re.search(r'_nfa_auth_pattern="([^"]+)"', query).group(1)
+        self.assertIn('--grep="$_nfa_auth_pattern"', query)
         # journalctl matches case-insensitively only when the pattern has no
         # upper-case letter.
         self.assertEqual(pattern, pattern.lower())

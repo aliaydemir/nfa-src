@@ -48,6 +48,7 @@ JOURNAL_STAND_IN = r"""#!/bin/sh
 case " $* " in
     *" journalctl "*) ;;
     *" systemctl is-active "*) exit 0 ;;
+    *" dmesg --level"*) if [ -n "$NFA_OLD_TOOLS" ]; then exec dmesg "--${*#*dmesg --}"; fi; exec "$NFA_HARNESS_TIMEOUT" "$@" ;;
     *) exec "$NFA_HARNESS_TIMEOUT" "$@" ;;
 esac
 unit="" kernel="" low="" high="" pattern="" lines="" reverse="" tags="" quiet="" previous=""
@@ -73,7 +74,11 @@ done
 printf '%s %s %s\n' "${unit:-${kernel:-${tags:+auth}}}${low:+priority $low..$high}" \
     "${lines:-all}" "${reverse:-forward}" >> "$NFA_JOURNAL_CALLS"
 [ -z "$NFA_JOURNAL_FAIL" ] || exit "$NFA_JOURNAL_FAIL"
-[ -z "$tags" ] || exit 1
+[ -z "$tags" ] || [ -n "$NFA_OLD_TOOLS" ] || exit 1
+if [ -n "$pattern" ] && [ -n "$NFA_OLD_TOOLS" ]; then
+    echo "Compiled without pattern matching support" >&2
+    exit 1
+fi
 case "$pattern" in *[A-Z]*) fold="" ;; *) fold=-i ;; esac
 found=$(awk -F '\t' -v unit="$unit" -v kernel="$kernel" -v low="$low" -v high="$high" '
         unit != "" && $1 != unit ".service" { next }
@@ -110,7 +115,20 @@ def stand_in_bin():
     return root
 
 
-def collect(test, journal, fail="", virt="none"):
+# journalctl and dmesg of Debian 10, which Cumulus had before 5.9.
+OLD_TOOLS = {
+    "journalctl": "#!/bin/sh\necho 'systemd 241 (241)'\necho '+PAM +SECCOMP -PCRE2 default-hierarchy=hybrid'\n",
+    "dmesg": """#!/bin/sh
+case "$*" in
+    *--help*) echo " -l, --level <list>  restrict output to defined levels"; exit 0 ;;
+    *--since*) echo "dmesg: unrecognized option '--since=3 hours ago'" >&2; exit 1 ;;
+esac
+awk '{ printf "[%12.6f] swp1: too old\\n[%12.6f] switch-asic: fan of the last hour\\n", $1 - 20000, $1 - 60 }' /proc/uptime
+""",
+}
+
+
+def collect(test, journal, fail="", virt="none", old_tools=False):
     """The log section of the collector over this journal: (lines, how the
     journal was asked: "<what> <--lines> <reverse|forward>" per read)."""
     temporary = tempfile.TemporaryDirectory()
@@ -124,9 +142,14 @@ def collect(test, journal, fail="", virt="none"):
     (root / "dom").mkdir()
     (root / "ethtool.calls").write_text("", encoding="utf-8")
     harness = collector.stand_in_bin()
+    (root / "tools").mkdir()
+    for name, text in OLD_TOOLS.items() if old_tools else ():
+        (root / "tools" / name).write_text(text, encoding="utf-8")
+        (root / "tools" / name).chmod(0o755)
     ran = subprocess.run(
         ["/bin/sh"], input=collector.remote_script("logs"),
-        env={"PATH": os.pathsep.join((str(stand_in_bin()), str(harness), "/usr/bin:/bin")),
+        env={"PATH": os.pathsep.join((str(root / "tools"), str(stand_in_bin()), str(harness), "/usr/bin:/bin")),
+             "NFA_OLD_TOOLS": "yes" if old_tools else "",
              "NFA_HARNESS_TIMEOUT": str(harness / "timeout"),
              "NFA_JOURNAL": str(root / "journal"), "NFA_JOURNAL_CALLS": str(root / "calls"),
              "NFA_CLOCK": str(root / "clock"), "NFA_IP_LINK": str(root / "ip-link.txt"),
@@ -250,8 +273,46 @@ class NewestLinesTests(unittest.TestCase):
         block = MONITOR[start:MONITOR.index('echo "===LOG_DATA_END==="', start)]
         reads = [line for line in block.splitlines()
                  if "sudo journalctl" in line and not line.lstrip().startswith("#")]
-        self.assertEqual(len(reads), 11)
+        self.assertEqual(len(reads), 12)  # the logins twice: old tools choose the lines behind the read
         self.assertEqual([line.strip()[:60] for line in reads if "--reverse" not in line], [])
+        # _nfa_log_read_newest adds --until itself; systemd 241 needs it
+        self.assertEqual([line.strip()[:60] for line in reads
+                          if "--until" not in line and "_nfa_log_read_newest" not in line], [])
+
+
+@unittest.skipUnless(sys.platform == "linux", "/proc/uptime")
+class OldToolsTests(unittest.TestCase):
+    """Cumulus 5.0 to 5.8: journalctl has no --grep and dmesg no --since.
+
+    journalctl exits 1 there, as it does when nothing matched. Failed logins,
+    the changes of the ports and the critical lines of a switch were "none",
+    and its hardware log could not be read in any collection.
+    """
+
+    def test_the_pattern_is_looked_for_behind_the_read(self):
+        login = ("auth.service", 6, "%s leaf01 sshd[77]: Failed password for invalid user x from 192.0.2.9" % stamp(5))
+        trail = ("auth.service", 6, "%s leaf01 sudo[78]: cumulus : COMMAND=/usr/bin/true" % stamp(6))
+        port = ("kernel", 6, "%s leaf01 kernel: swp7: Link is Down" % stamp(7))
+        other = ("kernel", 6, "%s leaf01 kernel: a new device" % stamp(8))
+        fault = ("switchd.service", 3, "%s leaf01 switchd[9]: ERROR no route table" % stamp(9))
+        # The message alone is matched: "kernel" and "bond" are the program and the host here
+        quiet = ("kernel", 3, "%s bond-kernel-01 kernel: nothing of note" % stamp(10))
+        lines, asked = collect(self, [login, trail, port, other, fault, quiet], old_tools=True)
+        for name, source, found, left in (("AUTH_SECURITY_LOGS", "AUTH", login, trail),
+                                          ("NETWORK_INTERFACE_LOGS", "NETWORK_INTERFACE", port, other),
+                                          ("SYSTEM_CRITICAL_LOGS", "SYSTEM_CRITICAL", fault, quiet)):
+            with self.subTest(section=name):
+                got = section(lines, name)
+                self.assertIn("__NFA_LOG_SOURCE_STATUS__:%s:OK" % source, got)
+                self.assertIn(found[2], got)
+                self.assertNotIn(left[2], got)
+        self.assertNotIn(quiet[2], section(lines, "NETWORK_INTERFACE_LOGS"))
+        self.assertEqual([call for call in asked if " 200000 " not in call], [])
+
+    def test_the_hardware_log_is_cut_by_the_uptime(self):
+        got = section(collect(self, [], old_tools=True)[0], "DMESG_HARDWARE_LOGS")
+        self.assertEqual(got[0], "__NFA_LOG_SOURCE_STATUS__:DMESG:OK")
+        self.assertEqual([line.split("] ")[1] for line in got[1:]], ["switch-asic: fan of the last hour"])
 
 
 class StatusTests(unittest.TestCase):

@@ -4,6 +4,8 @@
 # Invokes ai-api.sh directly.  Loopback HTTP cannot authenticate a cron job and
 # must not be given a reusable browser session or an nginx auth bypass.
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 RUN_IF_DUE=false
 case "${1:-}" in
     "") ;;

@@ -20,6 +20,8 @@
 # token tying the write to the previewed content. Nothing is ever silently
 # overwritten.
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 # Load allowlisted config through the fixed, root-owned parser (same as ai-api.sh).
 if [[ -x /usr/local/bin/nfa-config ]]; then
     eval "$(/usr/local/bin/nfa-config 2>/dev/null)" || true

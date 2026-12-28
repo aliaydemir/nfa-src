@@ -7,6 +7,7 @@
 # nothing: there the right goes to ACCOUNT alone, by ACL.
 # Never opened: a home directory, what a deploy keeps in backups/, and private
 # keys, which ssh does not use once others can read them.
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
 set -u
 project=${1:?} account=${2:?}
 cd -P -- "$project" || exit 1

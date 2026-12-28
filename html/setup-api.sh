@@ -3,6 +3,8 @@
 # Backend for SSH Setup modal in assets.html
 # Called by nginx fcgiwrap
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 # Admin-only guard (validates session, exits 401/403 if not admin)
 source "$(dirname "$0")/auth-guard.sh"
 require_admin

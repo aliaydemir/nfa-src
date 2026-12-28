@@ -2,6 +2,8 @@
 # Fabric Configuration API
 # Backend for fabric-config.html
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 # Auth guard. Most actions are admin-only; a few read-only ones (used by sidebar
 # and operator-visible pages) are open to any authenticated user.
 source "$(dirname "$0")/auth-guard.sh"

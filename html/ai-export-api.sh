@@ -11,6 +11,8 @@
 # to automation without a browser session is the point of this endpoint.
 # Note this is a wider posture than ai.html itself, which stays admin-only.
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 json_error() {
     local status=$1 message=$2
     printf 'Status: %s\n' "$status"

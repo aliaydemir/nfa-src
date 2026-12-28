@@ -2,6 +2,8 @@
 # NFA Network Monitoring - Main execution script
 # Copyright (c) 2024 LLDPq Project - Licensed under MIT License
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 # In the Docker image on a Cumulus switch the services run inside the
 # management VRF, but a command started with `docker exec` does not. Join them,
 # so a manual run reaches the devices the same way the scheduled one does.

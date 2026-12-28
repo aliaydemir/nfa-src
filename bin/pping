@@ -7,6 +7,8 @@
 # v10.0 Added parallel execution support for faster ping operations
 # v9.9 Updated to support hostname and IP pair input format
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 # In the Docker image on a Cumulus switch the services run inside the
 # management VRF, but a command started with `docker exec` does not. Join them,
 # so a manual run reaches the devices the same way the scheduled one does.

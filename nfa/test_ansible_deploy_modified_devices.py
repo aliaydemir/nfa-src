@@ -88,7 +88,7 @@ class ModifiedDevicesGitErrorTests(unittest.TestCase):
 
     def test_git_wording_is_read_untranslated_whatever_the_callers_locale(self):
         # A shell with LANG=tr_TR.UTF-8 or LANGUAGE=de makes git translate
-        # "fatal: not a git repository"; the CGI under test runs with LC_ALL=C.
+        # "fatal: not a git repository"; the CGI sets both for itself.
         self.base_env.update({"LANG": "de_DE.UTF-8", "LC_ALL": "de_DE.UTF-8",
                               "LC_MESSAGES": "de_DE.UTF-8", "LANGUAGE": "de"})
         result = self.call("get-modified-devices")

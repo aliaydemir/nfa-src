@@ -2,6 +2,7 @@
 # Short-lived Provision scheduler. Cron invokes this once per minute; network
 # work is always delegated to detached workers owned by provision-api.sh.
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
 set -u
 
 CONFIG_HELPER="${NFA_CONFIG_HELPER:-/usr/local/bin/nfa-config}"

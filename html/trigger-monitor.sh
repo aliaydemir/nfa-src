@@ -4,6 +4,8 @@
 # No scope preserves the legacy full monitor.sh request. An allowlisted scope
 # is consumed by nfa-trigger and dispatched to monitor.sh --only <scope>.
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 source "$(dirname "$0")/auth-guard.sh"
 require_admin
 

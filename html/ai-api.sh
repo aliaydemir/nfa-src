@@ -3,6 +3,8 @@
 # Backend for ai.html — LLM proxy with fabric context
 # Called by nginx fcgiwrap
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 # Load allowlisted config data through the fixed, root-owned parser.
 if [[ -x /usr/local/bin/nfa-config ]]; then
     eval "$(/usr/local/bin/nfa-config 2>/dev/null)" || true

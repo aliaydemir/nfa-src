@@ -5,6 +5,8 @@
 # Executes commands from ~/nfa/commands on all devices in devices.yaml
 # Edit ~/nfa/commands to specify which commands to run (uncomment lines)
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 # In the Docker image on a Cumulus switch the services run inside the
 # management VRF, but a command started with `docker exec` does not. Join them,
 # so a manual run reaches the devices the same way the scheduled one does.

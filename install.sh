@@ -78,6 +78,8 @@
 # │   • Initialize git repository + hooks                    │
 # └──────────────────────────────────────────────────────────┘
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 # Non-root Debian sessions commonly omit /usr/sbin and /sbin even though apt
 # installs service binaries there.  Dependency checks must not report an
 # installed nginx/dhcpd as missing merely because the invoking shell has a

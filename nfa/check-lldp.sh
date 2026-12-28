@@ -4,6 +4,7 @@
 #
 # Copyright (c) 2024 LLDPq Project - Licensed under MIT License
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
 set -o pipefail
 
 # Share the pipeline lock with bin/nfa and monitor.sh.  The wrapper exports

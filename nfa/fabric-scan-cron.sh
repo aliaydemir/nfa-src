@@ -2,6 +2,8 @@
 # Fabric Scan Cron Job - runs diff playbook daily
 # Scheduled: 03:33
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 if [[ -x /usr/local/bin/nfa-config ]]; then
     eval "$(/usr/local/bin/nfa-config 2>/dev/null)" || true
 fi

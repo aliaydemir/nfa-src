@@ -34,6 +34,7 @@
 #   - Telemetry docker stack + volumes (always)
 #   - User www-data from $NFA_USER group (best effort)
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
 set -u
 set -o pipefail
 

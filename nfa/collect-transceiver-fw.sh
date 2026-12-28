@@ -7,6 +7,8 @@
 # Copyright (c) 2024-2026 LLDPq Project
 # Licensed under MIT License - see LICENSE file for details
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 cd "$SCRIPT_DIR" || exit 1
 

@@ -3,6 +3,8 @@
 # Add to crontab: * * * * * /usr/local/bin/nfa-trigger
 # Copyright (c) 2024 LLDPq Project - Licensed under MIT License
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 # Load config.  This daemon controls every web-triggered refresh, so continuing
 # with $HOME/nfa after a partial upgrade makes the UI appear to accept work
 # that can never run.  Treat the installed helper and config as required.

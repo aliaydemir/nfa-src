@@ -14,6 +14,8 @@
 #   ./send-key.sh -p "password" --sudo-only    # Sudo only, skip key
 #   ./send-key.sh -h                           # Help
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$SCRIPT_DIR/load_devices.sh"
 load_devices "$SCRIPT_DIR/parse_devices.py" || exit 1

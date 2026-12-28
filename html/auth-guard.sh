@@ -15,6 +15,8 @@
 #   - 403 if admin required but role is not admin
 #   - 403 for a Cable Check session, except under require_auth_or_cable
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 NFA_GUARD_SESSIONS_DIR="/var/lib/nfa/sessions"
 NFA_GUARD_CONFIG_FILE="/etc/nfa.conf"
 NFA_GUARD_CONFIG_LOCK="/etc/nfa.conf.lock"

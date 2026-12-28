@@ -6,6 +6,8 @@
 # on a timer for every logged-in session. Setup's get-maintenance action stays
 # the place for the expensive per-directory accounting.
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 source "$(dirname "$0")/auth-guard.sh"
 require_auth   # a filling disk breaks collection for operators too, not just admins
 

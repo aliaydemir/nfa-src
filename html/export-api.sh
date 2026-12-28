@@ -7,6 +7,8 @@
 # report names, URLs, timestamps and headline counts — all derived from data
 # the web tree already serves publicly.
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 json_error() {
     local status=$1 message=$2
     printf 'Status: %s\n' "$status"

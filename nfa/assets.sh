@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # NFA asset inventory collector
 # Copyright (c) 2024 LLDPq Project - Licensed under MIT License
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

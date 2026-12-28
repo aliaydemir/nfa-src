@@ -2,6 +2,7 @@
 # Fabric Table Scanner - Collects MAC/ARP/Route tables from all devices
 # Results stored in monitor-results/fabric-tables/ for fast search
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
 set -o pipefail
 
 # A scheduled scan must never publish into a fallback tree after a partial

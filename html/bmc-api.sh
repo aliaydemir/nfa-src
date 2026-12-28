@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # BMC mapping editor and cached wiring results. GET never contacts switches.
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 json_bootstrap_error() {
     printf 'Status: 503 Service Unavailable\nContent-Type: application/json; charset=UTF-8\nCache-Control: no-store\n\n'
     printf '{"success":false,"error":"BMC runtime support is unavailable; complete or repair the installation"}\n'

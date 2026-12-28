@@ -3,6 +3,8 @@
 # Backend for provision.html
 # Called by nginx fcgiwrap
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 # Upgrade workers are internal detached processes started by this CGI.  They do
 # not emit HTTP and must not depend on a browser request remaining open.
 UPGRADE_WORKER_MODE=false

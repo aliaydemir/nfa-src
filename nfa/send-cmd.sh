@@ -2,6 +2,8 @@
 # NFA Send Commands - Execute commands on network devices
 # Copyright (c) 2024 LLDPq Project - Licensed under MIT License
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 SCRIPT_DIR=$(dirname "$(readlink -f "$BASH_SOURCE")")
 if [[ -x /usr/local/bin/nfa-config ]]; then
     eval "$(/usr/local/bin/nfa-config 2>/dev/null)" || true

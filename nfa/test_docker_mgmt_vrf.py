@@ -921,7 +921,8 @@ class SelfEnteringShellTests(FakeHostCase):
                 before = text[:text.index(self.COMMAND_BLOCK)]
                 code = [line for line in before.splitlines()[1:]
                         if line.strip() and not line.lstrip().startswith('#')]
-                self.assertEqual(code, [])
+                # The language only: see test_language_of_the_server.py.
+                self.assertEqual([line for line in code if not line.startswith('export LC_ALL=')], [])
 
     def test_command_outside_the_services_vrf_reruns_itself_inside(self):
         self.fake_helper(pending=True)

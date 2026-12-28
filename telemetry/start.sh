@@ -2,6 +2,8 @@
 # Start NFA Telemetry Stack (OTEL Collector + Prometheus + Alertmanager)
 # Usage: ./start.sh [start|stop|restart|status|logs]
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR" || exit 1
 

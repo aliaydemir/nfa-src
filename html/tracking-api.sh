@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Authenticated, read-only effective switch lifecycle endpoint.
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 guard_bootstrap_error() {
     printf 'Status: 500 Internal Server Error\n'
     printf 'Content-Type: application/json; charset=UTF-8\n'

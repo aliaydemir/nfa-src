@@ -2,6 +2,8 @@
 # NFA Authentication API
 # Handles login, logout, session management, and password changes
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 # Configuration
 USERS_FILE="/etc/nfa-users.conf"
 USERS_LOCK_FILE="/etc/nfa-users.conf.lock"

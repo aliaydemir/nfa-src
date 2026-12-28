@@ -16,6 +16,8 @@
 # public data, so the posture above is unchanged.  export_json has no such
 # mode: the JSON payload is the canonical machine view.
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 json_error() {
     local status=$1 message=$2
     printf 'Status: %s\n' "$status"

@@ -2,6 +2,8 @@
 # edit-devices.sh - Read/Write devices.yaml via CGI
 # Called by nginx fcgiwrap
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 source "$(dirname "$0")/auth-guard.sh"
 require_admin
 

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Session-gated delivery for static admin-only pages.
 
+export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
+
 guard_bootstrap_error() {
     printf 'Status: 500 Internal Server Error\n'
     printf 'Content-Type: text/plain; charset=UTF-8\n'

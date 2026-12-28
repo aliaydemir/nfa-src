@@ -5,8 +5,9 @@
 # the web server. What belongs to a group of ACCOUNT becomes writable for that
 # group. Any other group, "domain users" of a company or the one of a team, gets
 # nothing: there the right goes to ACCOUNT alone, by ACL.
-# Never opened: a home directory, what a deploy keeps in backups/, and private
-# keys, which ssh does not use once others can read them.
+# Never opened: a home directory, what a deploy keeps in backups/, private keys,
+# which ssh does not use once others can read them, and a private password of the
+# vault, which a commit on the page would take into git.
 export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"
 set -u
 project=${1:?} account=${2:?}
@@ -23,6 +24,11 @@ while IFS= read -r -d '' key; do
     all+=(! -samefile "$key")
 done < <(find . -path ./backups -prune -o -type f ! -perm /077 \
     -exec grep -lZ -e '^-----BEGIN .*PRIVATE KEY-----' {} + 2>/dev/null)
+while IFS= read -r password; do
+    password=${password/#\~/$HOME}
+    [[ ! -f $password || $(stat -c %a -- "$password") != ?00 ]] || all+=(! -samefile "$password")
+done < <(sed -nE 's/^[[:space:]]*vault_(password_file|identity_list)[[:space:]]*=//p' ansible.cfg 2>/dev/null |
+    sed -E 's/;.*//' | tr ',' '\n' | sed -E 's/^[[:space:]]*([^@]*@)?//; s/[[:space:]]+$//')
 
 {
     # X: a folder that cannot be entered is of no use

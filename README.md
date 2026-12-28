@@ -4443,9 +4443,9 @@ puts it there.
 The pages themselves save in the project as the web server (`www-data`). What
 they saved goes to the account of NFA before each run, and the group keeps the
 right to write. The installer and **Setup → Integrate Ansible** give `www-data`
-the rights it needs; runs in `backups/` and private keys stay private. A project
-of somebody else has to be opened to both accounts. In a shell of the account of
-NFA, here `nfa`:
+the rights it needs. Runs in `backups/`, private keys and a private vault password
+that `ansible.cfg` names stay private. A project of somebody else has to be opened
+to both accounts. In a shell of the account of NFA, here `nfa`:
 
 ```bash
 sudo setfacl -m u:www-data:x,u:nfa:x /home/OWNER    # when that home is closed

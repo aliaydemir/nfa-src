@@ -125,6 +125,24 @@ class OpenProjectTests(unittest.TestCase):
         self.assertIn("user:nobody:rw-", self.rights("inventory/host_vars/leaf1.yaml"))
         self.assertIn("user:nobody:rwx", self.rights("inventory/host_vars"))
 
+    def test_the_password_of_the_vault_is_not_opened(self):
+        # The web server could read it after each update, and "Commit" on the
+        # page takes everything it can read into git
+        private = [self.project / name for name in ("vault pass", ".dev", ".prod")]
+        shared = self.project / "shared"
+        for path in (*private, shared):
+            path.write_text("secret\n")
+            path.chmod(0o640 if path == shared else 0o600)
+        for path in (self.project, *self.project.rglob("*")):
+            os.chown(path, -1, os.getgid(), follow_symlinks=False)
+        for setting in ("vault_password_file=vault pass\nvault_identity_list = dev@.dev , prod@.prod ; two\n",
+                        "vault_password_file = %s\n  vault_identity_list=prod@.prod,dev@.dev\n" % (self.project / "vault pass")):
+            (self.project / "ansible.cfg").write_text("[defaults]\n" + setting)
+            self.assertEqual(self.open(ME).returncode, 0)
+            self.assertEqual([mode(path) for path in private], ["0o600"] * 3, setting)
+        self.assertEqual(shared.stat().st_mode & 0o070, 0o060)      # its owner has shared it
+        self.assertEqual((self.project / "ansible.cfg").stat().st_mode & 0o070, 0o060)
+
     def test_every_file_goes_by_its_own_group(self):
         self.need_acls()
         others = [gid for gid in os.getgroups() if gid != os.getgid()]

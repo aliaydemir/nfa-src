@@ -709,6 +709,7 @@ class DiscoveryTests(ApiFixture):
             'evaluate_device_identity': lambda *args: (True, ''),
             'canonical_device_mutation': mock.Mock(side_effect=AssertionError('IPv6 mutation attempted')),
             '_deploy_to_device': mock.Mock(side_effect=AssertionError('IPv6 deployment attempted')),
+            'forget_host_key': mock.Mock(),
         })
         for name in ('normalize_identity_mac', 'disable_ztp_shell', 'run_subnet_scan'):
             exec(extract_source(name), self.api)

@@ -747,6 +747,12 @@ selected output to Ask-AI. A device can be opened directly with
 > login shell or switch SSH PTY and can change the NFA host or a device with
 > the connected account's privileges.
 
+The Console does not connect to a switch whose host key has changed, as after
+its system was installed again. NFA removes the old key when it has upgraded
+the switch itself or deployed the first Base Config to it. In all other cases,
+check that it is your switch and remove it with the account of NFA:
+`ssh-keygen -R <address>`.
+
 ## [02i] fleet Commands (admin only)
 
 The **Commands** page (`/commands.html`) runs one reviewed, allowlisted

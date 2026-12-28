@@ -46,6 +46,7 @@ class LldpqMarkerTests(ApiFixture):
             'canonical_device_mutation': authorize,
             'remote_identity_guard_shell': lambda *args: 'true',
             '_deploy_to_device': mock.Mock(return_value={'success': True}),
+            'forget_host_key': mock.Mock(),
         })
         for name in ('read_nfa_conf_values', 'normalize_identity_mac', 'disable_ztp_shell', 'run_subnet_scan'):
             exec(extract_source(name), self.api)
@@ -178,6 +179,8 @@ class LldpqMarkerTests(ApiFixture):
         self.assertFalse(entry['ztp_disabled'])
         self.api['_deploy_to_device'].assert_called_once()
         self.assertEqual(len(self.ztp_disable_commands()), 1)
+        # A new system has a new host key, which the Console would refuse.
+        self.api['forget_host_key'].assert_called_once_with(SWITCH)
 
     def test_lldpq_markers_count_as_completed(self):
         for base_marker in ('lldpq-base-config.sha256', 'lldpq-base-deployed'):
@@ -187,6 +190,7 @@ class LldpqMarkerTests(ApiFixture):
                 self.commands.clear()
                 entry = self.scan()
                 self.assertTrue(entry['legacy_base'])
+                self.api['forget_host_key'].assert_not_called()
                 self.assertTrue(entry['ztp_disabled'])
                 self.assertEqual(entry['post_provision'], 'already')
                 self.api['_deploy_to_device'].assert_not_called()

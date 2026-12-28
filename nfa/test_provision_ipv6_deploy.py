@@ -105,6 +105,8 @@ class DeploymentTests(unittest.TestCase):
             return self.real_run(argv, **kwargs)
         if argv[:2] in (['sudo', 'chown'], ['sudo', 'chmod']):
             return subprocess.CompletedProcess(argv, 0, '', '')
+        if argv[2:5] == ['nfa', 'ssh-keygen', '-R']:
+            return subprocess.CompletedProcess(argv, 0, '', '')
         if 'scp' in argv:
             return subprocess.CompletedProcess(argv, 0 if self.scp_ok else 1, '', 'copy failed')
         if 'ssh' in argv:
@@ -1716,12 +1718,16 @@ function find_config_url(){""" + lookup + '\n}\nfind_config_url leaf-v4 startup.
         preparation = next(kw['input'] for argv, kw in self.calls
                            if 'ssh' in argv and 'nv config save' in (kw.get('input') or ''))
         self.assertLess(preparation.index('EXPECTED_MAC='), preparation.index('sudo nv config save'))
+        # The new system has a new host key, which the Console would refuse.
+        forgotten = ['sudo', '-u', 'nfa', 'ssh-keygen', '-R', self.devices[0]['ip']]
+        self.assertNotIn(forgotten, [argv for argv, _ in self.calls])
         self.remote_version = '5.16.0'
         job = self.api['update_upgrade_job'](self.api['load_upgrade_job'](job['id']))
         self.api['save_upgrade_job'](job)
         self.assertTrue(job['complete'])
         self.assertEqual(job['devices'][0]['status'], 'done')
         self.assertTrue(any('scp' in argv for argv, _ in self.calls))
+        self.assertEqual([argv for argv, _ in self.calls].count(forgotten), 1)
 
     def test_upgrade_worker_does_not_launch_after_inventory_address_changes(self):
         job = self.start_job()

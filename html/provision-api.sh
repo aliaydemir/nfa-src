@@ -3392,6 +3392,9 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
                 )
                 actions['base_config'] = 'success' if result.get('success') else 'failed'
                 changed = changed or result.get('success', False)
+                if result.get('success'):
+                    # Without the marker of an earlier one: a new system.
+                    forget_host_key(ip)
 
             ssh_base = [
                 'sudo', '-u', NFA_USER, 'ssh', '-o', 'BatchMode=yes',
@@ -7926,6 +7929,23 @@ def verify_upgrade_job_image(job):
         raise RuntimeError('Upgrade image conflicts with the file at its web-root URL')
 
 
+_known_hosts_lock = threading.Lock()
+
+
+def forget_host_key(address):
+    """Drop the old host key of a switch that NFA saw come back with a new system.
+
+    Nothing else notices the change, but the Console refuses such a switch
+    until somebody removes the old key by hand.
+    """
+    with _known_hosts_lock:     # ssh-keygen replaces the whole file
+        try:
+            subprocess.run(['sudo', '-u', NFA_USER, 'ssh-keygen', '-R', address],
+                           capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
 def observe_upgrade_target(dev):
     """Probe the switch that the inventory assigns to this upgrade.
 
@@ -8258,6 +8278,7 @@ def update_upgrade_job(job):
             # locked for the artifact grace period after verified success.
             dev.pop('launch_uncertain', None)
             dev.pop('message', None)
+            forget_host_key(dev['ip'])
             if job.get('base_config_after', True):
                 files = list(FILE_DEPLOY_MAP)
                 res = deploy_to_device(dict(dev, base_manifest=job.get('base_manifest', '')),

@@ -132,6 +132,16 @@ class EditorRootGitTests(AnsibleEditorCgiCase):
         self.git("remote", "add", "origin", SECRET)
 
     # --- .git is closed at any depth, in every layout -----------------------
+    def test_the_state_of_nfa_is_no_file_of_the_project(self):
+        """In a container the editor shows the home of NFA."""
+        for name in (".nfa-state/update.log", ".ssh/id_ed25519", "ansible/notes.txt"):
+            path = self.repo.parent / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x\n")
+        listed = self.call("action=list", editor_root=self.repo.parent)["files"]
+        self.assertIn("ansible/notes.txt", listed)
+        self.assertEqual([name for name in listed if name.startswith((".nfa-state", ".ssh"))], [])
+
     def test_git_directory_is_closed_at_any_depth(self):
         nested = self.repo / "roles" / "x"
         nested.mkdir(parents=True)

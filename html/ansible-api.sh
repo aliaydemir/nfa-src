@@ -238,6 +238,7 @@ list_files() {
             ! -path "*/__pycache__/*" \
             ! -path "*/.ansible/*" \
             ! -path "*/.ssh/*" \
+            ! -path "*/.nfa-state/*" \
             ! -path "*/.cache/*" \
             ! -path "*/.local/*" \
             ! -name "*.pyc" \

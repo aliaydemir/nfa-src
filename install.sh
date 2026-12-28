@@ -1490,7 +1490,9 @@ acquire_update_process_lock() {
             return 1
         fi
     else
-        exec {UPDATE_PROCESS_LOCK_FD}>"$lock_file" || return 1
+        # A lock file that root left behind cannot be written, but it can be locked.
+        { exec {UPDATE_PROCESS_LOCK_FD}>"$lock_file"; } 2>/dev/null ||
+            exec {UPDATE_PROCESS_LOCK_FD}<"$lock_file" || return 1
     fi
     if ! flock -w "$wait_seconds" "$UPDATE_PROCESS_LOCK_FD"; then
         echo "[!] Timed out waiting for the active NFA collection to finish; update was not started" >&2

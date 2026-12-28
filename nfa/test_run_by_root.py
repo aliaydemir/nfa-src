@@ -104,12 +104,15 @@ class LockFileOfAnotherTests(unittest.TestCase):
         with self.held():
             self.assertEqual(self.scheduled_run().returncode, 75, "it must still see that another run holds the lock")
 
-    def test_so_do_a_request_of_the_page_and_the_fabric_scan(self):
+    def test_so_do_a_request_of_the_page_the_fabric_scan_and_an_update(self):
         function = re.search(r"^run_under_monitor_lock\(\) \{\n.*?^\}\n", read("bin/nfa-trigger"), re.S | re.M).group(0)
         scan = re.search(r'^if \[\[ "\$global_lock_is_inherited" != "true" \]\]; then\n.*?^fi\n',
                          read("nfa/fabric-scan.sh"), re.S | re.M).group(0)
+        update = re.search(r"^acquire_update_process_lock\(\) \{\n.*?^\}\n", read("install.sh"), re.S | re.M).group(0)
         for name, script in (("page", f'MONITOR_LOCK_FILE="$0"\n{function}run_under_monitor_lock echo ran'),
-                             ("scan", f'NFA_MONITOR_LOCK_FILE="$0"\n{scan}echo ran')):
+                             ("scan", f'NFA_MONITOR_LOCK_FILE="$0"\n{scan}echo ran'),
+                             ("update", 'NFA_MONITOR_LOCK_FILE="$0" NFA_UPDATE_LOCK_TIMEOUT=1 UPDATE_PROCESS_LOCK_FD=""\n'
+                                        f'{update}acquire_update_process_lock > /dev/null && echo ran || exit 75')):
             def ask():
                 answer = subprocess.run(["bash", "-c", script, str(self.lock)], capture_output=True, text=True, timeout=10)
                 return answer.returncode, answer.stdout

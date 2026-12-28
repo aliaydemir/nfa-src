@@ -205,7 +205,7 @@ test('a zero that no switch has answered for is N/A on the dashboard', () => {
     }
 });
 
-test('a zero of duplicate addresses stands when only the MACs were not read to the end', () => {
+test('each card of the duplicates looks at the switches that answered for it', () => {
     const context = {};
     vm.createContext(context);
     vm.runInContext(slice(start, '        function dashboardMetric(',
@@ -214,16 +214,16 @@ test('a zero of duplicate addresses stands when only the MACs were not read to t
             '            const summaryData = summaryJsonBaseState(payload);') + 'return null; }', context);
     const cards = [...start.matchAll(/updateDashboardCard\('dup-[a-z-]+', (duplicateDashboardMetric\(.*\))\);/g)];
     assert.equal(cards.length, 3);
-    const shown = (ip, mac) => {
+    const shown = (ip, fdb) => {
         context.dupData = context.summaryDataFromDomainJson('duplicate', {
             collection_status: 'partial', coverage_partial: true, confirmed_ip_active: 0, ip_quiesced: 0,
             confirmed_mac_total: 0, coverage_expected: 4, coverage_current: 0, coverage_failures: 4,
-            coverage_ip_current: ip, coverage_mac_evidence_current: mac,
+            coverage_ip_current: ip, coverage_fdb_current: fdb, coverage_mac_evidence_current: 4,
         });
         return cards.map(card => vm.runInContext(card[1], context));
     };
     assert.deepEqual(shown(4, 4), [0, 0, 0]);  // the MAC mobility list was cut on every switch
-    assert.deepEqual(shown(4, 0), [0, 0, 'N/A']);
+    assert.deepEqual(shown(4, 0), [0, 0, 'N/A']);  // no forwarding table, only the lists beside it
     assert.deepEqual(shown(0, 4), ['N/A', 'N/A', 0]);
     assert.deepEqual(shown(undefined, undefined), ['N/A', 'N/A', 'N/A']);  // a summary from before
 });

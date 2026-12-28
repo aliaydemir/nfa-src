@@ -607,6 +607,9 @@ class DuplicateMacClassificationTests(unittest.TestCase):
         self.assertTrue(self.analyzer.coverage["partial"])
         self.assertIn("tor-b:FDB_LOCAL_ERROR", self.analyzer.coverage["failures"])
         self.assertEqual(1, self.analyzer.summary()["coverage_current"])
+        # A MAC conflict needs the forwarding table; the other lists are no answer to it.
+        self.assertEqual(1, self.analyzer.summary()["coverage_fdb_current"])
+        self.assertEqual(2, self.analyzer.summary()["coverage_mac_evidence_current"])
 
     def test_overall_coverage_counts_same_hosts_not_minimum_set_size(self):
         self.analyzer.coverage.update({

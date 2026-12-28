@@ -2237,6 +2237,8 @@ class DuplicateAnalyzer:
             ),
             "coverage_mac_current": len(self._mac_current_hosts()),
             "coverage_mac_evidence_current": len(self._mac_evidence_current_hosts()),
+            # What confirms a MAC conflict: without it, a zero is no answer.
+            "coverage_fdb_current": len(self._fdb_current_hosts()),
             "coverage_failures": len(self.coverage["failures"]),
             "coverage_partial": self.coverage["partial"],
         }
@@ -2921,6 +2923,7 @@ class DuplicateAnalyzer:
             "coverage_ip_current": s["coverage_ip_current"],
             "coverage_mac_current": s["coverage_mac_current"],
             "coverage_mac_evidence_current": s["coverage_mac_evidence_current"],
+            "coverage_fdb_current": s["coverage_fdb_current"],
             "coverage_failures": s["coverage_failures"],
             "coverage_partial": bool(s["coverage_partial"]),
         }

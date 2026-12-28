@@ -1272,7 +1272,7 @@ exports; they always describe the globally published current generation.
 | Successful GET/HEAD | `200` with JSON or CSV |
 | Unsupported method on dynamic index/LLDP/AI endpoints | `405` JSON error with `Allow: GET, HEAD` |
 | Monitor/transceiver artifact not published yet | nginx `404`; index reports `available: false` |
-| LLDP report not published yet | `503` JSON error with `Retry-After: 60` |
+| LLDP report not published yet, no AI analysis yet | `503` JSON error with `Retry-After: 60` |
 | AI state file absent | `404` JSON error |
 | Runtime configuration/export parser failure | `500` JSON error |
 
@@ -1282,9 +1282,7 @@ supported for discovery, LLDP and AI; static nginx exports also support normal
 HTTP HEAD handling.
 
 Fresh installations seed `analysis.json` with `{}`. Until the first persisted
-analysis, `/ai/export_json` can therefore return an empty JSON object and the
-index can report the file as available; automation must require a non-empty
-string `.analysis`, as in the example above.
+analysis the index reports the AI report with `available: false`.
 
 ## [02k] BMC connections
 
@@ -3866,14 +3864,14 @@ tail -50 ~/nfa/monitor-failures.log
 # check published reports
 ls -la /var/www/html/monitor-results/
 
-# check trigger logs
-cat /tmp/nfa-trigger.log
+# check trigger logs (refreshes requested on the pages)
+tail -50 ~/nfa/trigger-refresh.log
 
 # check the most recent autonomous AI attempt/result
 tail -50 /var/lib/nfa/ai/nfa-ai-analyze.log
 
 # check telemetry stack
-cd telemetry && ./start.sh status
+~/nfa/telemetry/start.sh status
 
 # test prometheus connection
 curl 'http://localhost:9090/api/v1/query?query=up'

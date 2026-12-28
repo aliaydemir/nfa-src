@@ -7950,6 +7950,14 @@ if [[ -n "$BACKUP_DIR" ]] && [[ -d "$BACKUP_DIR" ]]; then
     echo "  (Delete when no longer needed: rm -rf $BACKUP_DIR)"
 fi
 
+# Until 0.1.80 the service began with the first restart of the host after an
+# installation. Somebody may use it now, so it is only named.
+if [[ "$INSTALL_MODE" == "update" && "${_dhcp_status:-}" == 10 ]] && \
+   systemctl is-active --quiet isc-dhcp-server 2>/dev/null && \
+   ! sudo grep -qE '^INTERFACESv4="?[^"[:space:]]' /etc/default/isc-dhcp-server 2>/dev/null; then
+    echo "  [!] A DHCP server runs on this host and gives out addresses, but no interface was set for it in Provision. If nobody wants it: Provision -> DHCP Server -> Stop"
+fi
+
 echo ""
 # The files already committed. Distinguish this health failure from an
 # installation rollback and return EX_UNAVAILABLE to detached runners.

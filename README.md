@@ -4171,7 +4171,10 @@ multiple DHCP listen interfaces or 802.1Q trunk mode, several IP subnets on the
 same L2 (ISC `shared-network` semantics), IPv6 (`subnet6`), and a per-pool
 discovery range.
 
-Native installs can serve DHCP directly. Docker deployments must use the
+Native installs can serve DHCP directly. NFA up to 0.1.80 left the service
+enabled after an installation, and it gave out addresses from the next restart
+of the host on. An update names a DHCP server that runs without an interface set
+here and leaves it running; **Stop** turns it off for good. Docker deployments must use the
 explicit Linux host-network provisioning mode described in [Docker DHCP/ONIE
 provisioning](DOCKER.md#dhcponie-provisioning); normal bridge-mode containers
 keep DHCP disabled.

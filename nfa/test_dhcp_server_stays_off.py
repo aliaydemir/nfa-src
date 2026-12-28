@@ -16,11 +16,12 @@ INSTALL = (ROOT / "install.sh").read_text(encoding="utf-8")
 
 
 class DhcpServerStaysOffTests(unittest.TestCase):
-    def after_the_configuration(self, enabled=True, active=False, interface="", status=0, disable=0):
+    def after_the_configuration(self, enabled=True, active=False, interface="", status=0, disable=0,
+                                mode="update", interface6=""):
         start = INSTALL.index("# Its package starts the DHCP server with every boot.")
         block = INSTALL[start:INSTALL.index("# ZTP script with serial-based", start)]
         with tempfile.NamedTemporaryFile("w") as defaults:
-            defaults.write(f'# INTERFACESv4="eth9"\nINTERFACESv4="{interface}"\nINTERFACESv6=""\n')
+            defaults.write(f'# INTERFACESv4="eth9"\nINTERFACESv4="{interface}"\nINTERFACESv6="{interface6}"\n')
             defaults.flush()
             script = f"""
                 sudo() {{ "$@"; }}
@@ -30,6 +31,7 @@ class DhcpServerStaysOffTests(unittest.TestCase):
                     *) echo "RAN $*" >&2; return {disable} ;;
                 esac; }}
                 _dhcp_status={status}
+                INSTALL_MODE={mode}
                 {block}"""
             # What it runs goes to a file of its own: the block hides the output.
             script = script.replace('echo "RAN $*" >&2', f'echo "$*" >> {defaults.name}.ran')
@@ -44,7 +46,7 @@ class DhcpServerStaysOffTests(unittest.TestCase):
     def test_a_server_nobody_set_up_does_not_start_with_the_host(self):
         for status in (0, 10):   # the configuration is new, or it is the one of NFA from before
             commands, shown = self.after_the_configuration(status=status)
-            self.assertEqual(commands, ["disable isc-dhcp-server"])
+            self.assertEqual(commands, ["disable isc-dhcp-server", "reset-failed isc-dhcp-server"])
             self.assertIn("off until it is started in Provision", shown.stdout)
 
     def test_a_server_someone_uses_stays_as_it_is(self):
@@ -57,6 +59,20 @@ class DhcpServerStaysOffTests(unittest.TestCase):
             with self.subTest(name):
                 commands, shown = self.after_the_configuration(**state)
                 self.assertEqual((commands, shown.stdout), ([], ""))
+
+    def test_the_dhcpv6_server_of_the_package_is_no_failed_unit(self):
+        off = ["disable isc-dhcp-server6", "reset-failed isc-dhcp-server6"]
+        self.assertEqual(self.after_the_configuration(mode="fresh")[0],
+                         ["disable isc-dhcp-server", "reset-failed isc-dhcp-server"] + off)
+        self.assertEqual(self.after_the_configuration(mode="fresh", enabled=False)[0], off)
+        for name, state in {
+            "somebody uses it": dict(interface6="eth0"),
+            "running": dict(active=True),
+            "a configuration that is not NFA's": dict(status=11),
+        }.items():
+            with self.subTest(name):
+                commands = self.after_the_configuration(mode="fresh", enabled=False, **state)[0]
+                self.assertEqual(commands, [])
 
     def test_it_says_when_it_could_not(self):
         commands, shown = self.after_the_configuration(disable=1)

@@ -7102,10 +7102,20 @@ if [[ "$_dhcp_status" != 11 ]] && \
    ! systemctl is-active --quiet isc-dhcp-server 2>/dev/null && \
    ! sudo grep -qE '^INTERFACESv4="?[^"[:space:]]' /etc/default/isc-dhcp-server 2>/dev/null; then
     if sudo systemctl disable isc-dhcp-server >/dev/null 2>&1; then
+        # The package started it without a configuration
+        sudo systemctl reset-failed isc-dhcp-server >/dev/null 2>&1 || true
         echo "  DHCP server is off until it is started in Provision -> DHCP Server"
     else
         echo "  [!] Could not disable isc-dhcp-server: it will start with the next boot" >&2
     fi
+fi
+# The package has a DHCPv6 server as well. NFA does not use it, and without an
+# interface it would only stand as a failed unit in every check of this host.
+if [[ "$INSTALL_MODE" != "update" && "$_dhcp_status" != 11 ]] && \
+   ! systemctl is-active --quiet isc-dhcp-server6 2>/dev/null && \
+   ! sudo grep -qE '^INTERFACESv6="?[^"[:space:]]' /etc/default/isc-dhcp-server 2>/dev/null; then
+    sudo systemctl disable isc-dhcp-server6 >/dev/null 2>&1 || true
+    sudo systemctl reset-failed isc-dhcp-server6 >/dev/null 2>&1 || true
 fi
 
 # ZTP script with serial-based config resolution (if not exists). The

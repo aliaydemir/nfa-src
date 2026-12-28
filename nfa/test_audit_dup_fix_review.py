@@ -61,6 +61,7 @@ class ReviewFixture(base.FabricFixture):
         self.vteps = {}           # switch -> its own VTEP address
         self.arp_sections = {}    # switch -> FRR duplicate ARP section lines
         self.collected = {}       # switch -> collection time (aware datetime)
+        self.wrong_clocks = set() # those collected just now, whatever they say
 
     def _write_inputs(self):
         super()._write_inputs()
@@ -82,6 +83,8 @@ class ReviewFixture(base.FabricFixture):
                     + self.collected[name].strftime("%Y-%m-%dT%H:%M:%SZ"),
                     text)
             path.write_text(text)
+            if name in self.collected and name not in self.wrong_clocks:
+                os.utime(path, (self.collected[name].timestamp(),) * 2)
             lines = self.neighbors.get(name, [])
             (self.dup_dir / (name + "_neigh.txt")).write_text(
                 "".join(line + "\n" for line in lines))
@@ -275,6 +278,24 @@ class FanOutTests(ReviewFixture):
             analyzer.fdb_fanout_ports)
         self.assert_seen_not_confirmed(analyzer, [mac(200)])
         self.assertEqual({"30"}, {rec["vlan"] for rec in analyzer.mac_dups.values()})
+
+    def test_a_switch_whose_clock_is_wrong_is_read_like_the_others(self):
+        # A new fabric without NTP: what counts is when its sample arrived.
+        now = datetime.now(timezone.utc)
+        self.wrong_clocks = {"leaf-01", "leaf-02"}
+        self.collected = {"leaf-01": now - timedelta(hours=7), "leaf-02": now + timedelta(days=2)}
+        for name in ("leaf-01", "leaf-02", "leaf-03"):
+            self.switch(name, fdb(DUP, "swp7"))
+        self._write_inputs()
+        seen = self.collected["leaf-01"] - timedelta(minutes=4)
+        path = self.dup_dir / "leaf-01_dup.txt"
+        path.write_text(path.read_text().replace("=== DUP LOG ===\n", "=== DUP LOG ===\n" + seen.strftime("%Y-%m-%dT%H:%M:%SZ")
+                        + f" ZEBRA: VNI 1020: MAC {DUP} IP 192.0.2.9 detected as duplicate, last VTEP 10.0.0.1\n"))
+        analyzer = DuplicateAnalyzer(str(self.root / "monitor-results"))
+        analyzer.parse_all()
+        self.assertEqual({"leaf-01", "leaf-02", "leaf-03"}, analyzer.coverage["fdb_current"])
+        self.assertEqual([], [text for text in analyzer.coverage["failures"] if "COLLECTION" in text])
+        self.assertAlmostEqual(240, analyzer._recency(analyzer.log_events["1020", "192.0.2.9"]["latest"]), delta=5)
 
     def test_switch_with_a_stale_collection_is_not_a_fan_out_witness(self):
         # sw-03 holds the two MACs of sw-01's port on two ports, but its FDB

@@ -45,7 +45,7 @@ import json
 import html
 import time
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import export_artifacts
 from analysis_state import read_input
@@ -297,6 +297,7 @@ class DuplicateAnalyzer:
             self._max_age = 30 * 60
         self.analysis_now = datetime.now(timezone.utc)
         self.collection_meta = {}      # host -> collector timestamp/source status
+        self.arrived = {}              # host -> when its sample was written here
         self.coverage = {
             "expected": set(), "current": set(), "mac_current": set(),
             "mac_dad_current": set(), "mac_mobility_current": set(),
@@ -355,10 +356,10 @@ class DuplicateAnalyzer:
             if "_dup.txt" in files:
                 text = self._read(files["_dup.txt"])
                 ch = canonical(host)
+                self.arrived[ch] = datetime.fromtimestamp(os.stat(files["_dup.txt"]).st_mtime, timezone.utc)
                 self._parse_collection_meta(ch, text)
                 timestamp = self.collection_meta[ch]["timestamp"]
-                if timestamp is not None and not (
-                        -300 <= (self.analysis_now - timestamp).total_seconds() <= self._max_age):
+                if timestamp is not None and not self._is_of_now(timestamp):
                     # Retain the failed coverage record. Do not mix the old
                     # FRR, VLAN map, FDB or neighbor rows into live owners.
                     continue
@@ -453,22 +454,33 @@ class DuplicateAnalyzer:
             self._parse_arp_dup(host, sec.get("ARP", []))
         if self.collection_meta[host]["sources"].get("MAC_DUPLICATES") == "OK":
             self._parse_mac_dup(host, sec.get("MAC", []))
-        self._parse_log(sec.get("LOG", []))
+        self._parse_log(sec.get("LOG", []), self.collection_meta[host]["clock_off"])
         self._parse_mac_mobility(host, sec.get("MACMOB", []))
         self._parse_ip_mobility(host, sec.get("ARPMOB", []))
         self._parse_ifalias(host, sec.get("IFALIAS", []))
+
+    def _is_of_now(self, moment):
+        return -300 <= (self.analysis_now - moment).total_seconds() <= self._max_age
 
     def _parse_collection_meta(self, host, text):
         """Read the collector's explicit status markers without showing them."""
         meta = self.collection_meta.setdefault(host, {
             "timestamp": None, "sources": {}, "samples": {},
         })
+        meta["clock_off"] = timedelta(0)
         for line in text.splitlines():
             if line.startswith("__NFA_DUP_COLLECTION_UTC__:"):
                 value = line.split(":", 1)[1].strip()
                 ts = _parse_ts(value) if value != "UNKNOWN" else None
                 if ts is not None and ts.tzinfo is None:
                     ts = ts.replace(tzinfo=timezone.utc)
+                # The clock of a switch without NTP can be hours off. Its
+                # sample is as old as its file then, and so are its log lines.
+                arrived = self.arrived.get(host)
+                if ts is not None and arrived is not None and \
+                        not self._is_of_now(ts) and self._is_of_now(arrived):
+                    meta["clock_off"] = arrived - ts
+                    ts = arrived
                 meta["timestamp"] = ts
                 continue
             match = re.fullmatch(
@@ -805,12 +817,14 @@ class DuplicateAnalyzer:
                 "participates_in_ip_conflict": False,
                 "classification": "", "loop_count": 0}
 
-    def _parse_log(self, lines):
+    def _parse_log(self, lines, clock_off=timedelta(0)):
         for line in lines:
             m = LOG_RE.search(line)
             if not m:
                 continue
             ts = _parse_ts(m.group("ts"))
+            if ts:
+                ts += clock_off
             # Reject bad evidence before it displaces a valid older event
             # in either the IP or MAC window.
             if self._recency(ts) is None:

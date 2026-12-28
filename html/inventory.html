@@ -279,7 +279,7 @@
             <p class="p-desc">Ask the advisor to propose or adjust artifacts &mdash; e.g. &ldquo;propose topology.dot&rdquo;, &ldquo;remove leaf07 and add leaf09&rdquo;, &ldquo;generate devices.yaml&rdquo;. Every suggestion still goes through the preview + confirm gate above; the advisor never writes install files.</p>
             <div class="adv-log" id="adv-log"></div>
             <div class="adv-input">
-                <textarea id="adv-text" placeholder="Ask the bootstrap advisor..." rows="1" onkeydown="advisorKeydown(event)"></textarea>
+                <textarea id="advisor-text" placeholder="Ask the bootstrap advisor..." rows="1" onkeydown="advisorKeydown(event)"></textarea>
                 <button class="btn primary" id="adv-send" onclick="advisorSend()">Send</button>
             </div>
         </div>
@@ -796,7 +796,7 @@ function advisorKeydown(e) {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); advisorSend(); }
 }
 async function advisorSend() {
-    const input = document.getElementById('adv-text');
+    const input = document.getElementById('advisor-text');
     const message = (input.value || '').trim();
     if (!message) return;
     input.value = '';

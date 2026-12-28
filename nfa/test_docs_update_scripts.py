@@ -475,6 +475,20 @@ class MigrationTests(ScriptCase):
         self.assertNotIn('removal section', MIGRATION)
         self.assertNotIn('Removing NFA completely', result.stdout)
 
+    def test_it_takes_along_all_that_the_persistent_command_keeps(self):
+        # NetAgent was left behind: installed before the move, gone after it.
+        direct = DOCKER_DOC[DOCKER_DOC.index('### Direct `docker run`\n'):DOCKER_DOC.index('### Docker Compose\n')]
+        kept = re.findall(r'^  -v nfa-[a-z-]+:(\S+) \\$', direct, re.M)
+        self.assertEqual(len(kept), 19)
+        moved = re.findall(r'^  -v "\$\{volume_prefix\}-[a-z-]+:(\S+)"$', MIGRATION, re.M)
+        self.assertEqual(sorted(moved), sorted(kept))
+        self.assertIn('copy_tree_optional /home/nfa/netagent/. "$backup/netagent/"\n', MIGRATION)
+        self.assert_migrated(self.run_script(MIGRATION, **self.CONFIRMED))
+        copied, owned = (self.called(pattern) for pattern in (
+            r'^docker cp \S+/netagent/\. nfa:/home/nfa/netagent/$',
+            r'^docker exec nfa chown -R nfa:nfa /home/nfa/netagent$'))
+        self.assertEqual((len(copied), len(owned)), (1, 1))
+
     def test_switch_container_is_not_moved_to_a_bridge_network(self):
         self.switch()
         for name, env in (('first pass', {}), ('confirmed', self.CONFIRMED)):

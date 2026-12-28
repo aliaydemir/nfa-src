@@ -1675,7 +1675,7 @@ backup="$HOME/nfa-container-backup-$stamp"
 volume_prefix="${container}-migration-${stamp}"
 image_archive=nfa-amd64.tar.gz             # use nfa-arm64.tar.gz on ARM64
 mkdir -p "$backup/app-config" "$backup/ssh" "$backup/ansible" \
-  "$backup/web-root" "$backup/dhcp-state" "$backup/lldp-jobs" \
+  "$backup/web-root" "$backup/netagent" "$backup/dhcp-state" "$backup/lldp-jobs" \
   "$backup/assets-jobs" "$backup/upgrade-jobs" "$backup/ai" \
   "$backup/provision-jobs" "$backup/provision-state"
 sudo docker container inspect "$container" >/dev/null
@@ -1785,6 +1785,7 @@ persistent_args=(
   -v "${volume_prefix}-app-config:/home/nfa/nfa/config"
   -v "${volume_prefix}-ssh:/home/nfa/.ssh"
   -v "${volume_prefix}-ansible:/home/nfa/ansible"
+  -v "${volume_prefix}-netagent:/home/nfa/netagent"
 )
 migration_volumes=()
 for ((i=0; i<${#persistent_args[@]}; i+=2)); do
@@ -1885,6 +1886,7 @@ copy_optional /var/www/html/configs "$backup/configs"
 copy_optional /var/www/html/hstr "$backup/hstr"
 copy_tree_optional /home/nfa/.ssh/. "$backup/ssh/"
 copy_tree_optional /home/nfa/ansible/. "$backup/ansible/"
+copy_tree_optional /home/nfa/netagent/. "$backup/netagent/"
 copy_tree_optional /var/lib/dhcp/. "$backup/dhcp-state/"
 # Preserve root-level uploaded images/ONIE aliases and every other dynamic web
 # artifact. Static application files are retained in the backup but are not
@@ -1930,6 +1932,7 @@ test ! -d "$backup/hstr" || sudo docker cp "$backup/hstr/." "$container":/var/ww
 sudo docker cp "$backup/app-config/." "$container":/home/nfa/nfa/config/
 sudo docker cp "$backup/ssh/." "$container":/home/nfa/.ssh/
 sudo docker cp "$backup/ansible/." "$container":/home/nfa/ansible/
+sudo docker cp "$backup/netagent/." "$container":/home/nfa/netagent/
 sudo docker cp "$backup/dhcp-state/." "$container":/var/lib/dhcp/
 test ! -d "$backup/web-root/generated_config_folder" || sudo docker cp "$backup/web-root/generated_config_folder/." "$container":/var/www/html/generated_config_folder/
 test ! -d "$backup/web-root/provision-uploads" || sudo docker cp "$backup/web-root/provision-uploads/." "$container":/var/www/html/provision-uploads/
@@ -1971,6 +1974,9 @@ if [[ $ready != true ]]; then
   sudo docker logs --tail 100 "$container" >&2 || true
   false
 fi
+# docker cp makes root the owner. The start-up gives NFA's own files back to
+# nfa; NetAgent, which runs as nfa as well, needs it here.
+sudo docker exec "$container" chown -R nfa:nfa /home/nfa/netagent
 
 trap - ERR INT TERM
 echo "Upgrade verified. Rollback container retained as: $old_container"
@@ -2376,9 +2382,8 @@ passwords. Review them individually.
 
 ## File transfer and shell access
 
-The recommended bridge deployment publishes only the web UI, on host loopback
-port 8080 by default. Use `docker cp` and `docker exec` instead of exposing the
-image's known-password SSH service.
+The recommended bridge deployment publishes only the web UI. Use `docker cp`
+and `docker exec` instead of exposing the image's known-password SSH service.
 
 ```bash
 # docker cp (from the host machine)

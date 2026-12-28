@@ -109,6 +109,23 @@ class RunJobTests(unittest.TestCase):
         self.assertEqual(len(self.released), 1)
         self.assertFalse([c for c in self.commands if 'nohup' in ' '.join(c)])
 
+    def test_a_job_that_ends_while_it_is_asked_about_is_not_interrupted(self):
+        """The page asks every two seconds, in four steps. The end of a run or
+        an update that fell between them was shown as "interrupted"."""
+        names = {name: value for node in ast.parse(SOURCE).body for name, value in [(getattr(node, 'name', ''), node)]}
+        gone, done = '__NFA_JOB__:%s\ncollected\n' % JOB, '__NFA_JOB__:%s\ncollected\n__NFA_DONE__:0\n' % JOB
+        idle = dict(running=False, pid_recorded=False, job_id=JOB, stale_reservation=False)
+        for logs, ended, reads in (([gone, done], True, 2), ([gone, gone], False, 2), ([done], True, 1)):
+            with self.subTest(logs=len(logs), ended=ended):
+                read = mock.Mock(side_effect=[subprocess.CompletedProcess([], 0, log, '') for log in logs])
+                scope = dict(re=re, nfa_user='nfa', subprocess=mock.Mock(run=read),
+                             background_job_status=lambda _dir, _kind, raw_done, _id: dict(idle, done=raw_done))
+                exec(compile(ast.Module(body=[names['parse_completion_log'], names['follow_job']], type_ignores=[]),
+                             'setup-follow', 'exec'), scope)
+                display, exit_code, _ok, job, status = scope['follow_job']('/state', 'run', '/log')
+                self.assertEqual((display, status['done'], job, read.call_count), ('collected', ended, JOB, reads))
+                self.assertEqual(exit_code, 0 if ended else None)
+
 
 if __name__ == '__main__':
     unittest.main()

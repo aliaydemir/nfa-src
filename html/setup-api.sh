@@ -1293,6 +1293,28 @@ def background_job_status(state_dir, kind, raw_done, log_job_id):
             'job_id': job_id or None,
             'stale_reservation': decision['stale_reservation'], 'done': done}
 
+def follow_job(state_dir, kind, log_path):
+    """The log of a job of this page and its state.
+
+    A job writes its last line and then frees its place. A page that asked
+    between the two, the log read before the one and the place looked at after
+    the other, called a job that had just ended well interrupted.
+    """
+    for _ in range(2):
+        content = ''
+        try:
+            r = subprocess.run(['sudo', '-u', nfa_user, 'cat', log_path],
+                               capture_output=True, text=True, timeout=10)
+            if r.returncode == 0:
+                content = r.stdout
+        except Exception:
+            pass
+        display, raw_done, exit_code, ok, log_job_id = parse_completion_log(content)
+        status = background_job_status(state_dir, kind, raw_done, log_job_id)
+        if status['done'] or status['running']:
+            break
+    return display, exit_code, ok, log_job_id, status
+
 def active_setup_job_names():
     """Return active collector/update/NetAgent jobs that must not race an uninstall."""
     state_dir = os.path.join(os.path.expanduser('~' + nfa_user), '.nfa-state')
@@ -1686,16 +1708,8 @@ if action == 'run-log':
     state_dir = os.path.join(os.path.expanduser('~' + nfa_user), '.nfa-state')
     pid_path = os.path.join(state_dir, 'run.pid')
     active_path = os.path.join(state_dir, 'run.active')
-    content = ''
-    try:
-        r = subprocess.run(['sudo', '-u', nfa_user, 'cat', log_path],
-                           capture_output=True, text=True, timeout=10)
-        if r.returncode == 0:
-            content = r.stdout
-    except Exception:
-        content = ''
-    display, raw_done, exit_code, ok, log_job_id = parse_completion_log(content)
-    status = background_job_status(state_dir, 'run', raw_done, log_job_id)
+    display, exit_code, ok, log_job_id, status = follow_job(
+        state_dir, 'run', log_path)
     print(json.dumps({'success': True, 'done': status['done'],
                       'ok': ok and status['done'],
                       'running': status['running'],
@@ -2624,16 +2638,8 @@ if action == 'update-log':
     log_path = os.path.join(state_dir, 'update.log')
     active_path = os.path.join(state_dir, 'update.active')
     pid_path = os.path.join(state_dir, 'update.pid')
-    content = ''
-    try:
-        r = subprocess.run(['sudo', '-u', nfa_user, 'cat', log_path],
-                           capture_output=True, text=True, timeout=10)
-        if r.returncode == 0:
-            content = r.stdout
-    except Exception:
-        content = ''
-    display, raw_done, exit_code, ok, log_job_id = parse_completion_log(content)
-    status = background_job_status(state_dir, 'update', raw_done, log_job_id)
+    display, exit_code, ok, log_job_id, status = follow_job(
+        state_dir, 'update', log_path)
     if status['done'] and not status['running']:
         # The service-user runner could not unlink a browser-uploaded tarball
         # (www-data-owned, sticky /tmp); reap it now that the update has ended.
@@ -2871,16 +2877,8 @@ if action == 'netagent-install':
 # ─── Action: tail the log of the NetAgent install ───
 if action == 'netagent-log':
     state_dir = os.path.join(os.path.expanduser('~' + nfa_user), '.nfa-state')
-    content = ''
-    try:
-        r = subprocess.run(['sudo', '-u', nfa_user, 'cat', os.path.join(state_dir, 'netagent.log')],
-                           capture_output=True, text=True, timeout=10)
-        if r.returncode == 0:
-            content = r.stdout
-    except Exception:
-        content = ''
-    display, raw_done, exit_code, ok, log_job_id = parse_completion_log(content)
-    status = background_job_status(state_dir, 'netagent', raw_done, log_job_id)
+    display, exit_code, ok, log_job_id, status = follow_job(
+        state_dir, 'netagent', os.path.join(state_dir, 'netagent.log'))
     if status['done'] and not status['running']:
         cleanup_pending_upload('netagent', log_job_id)
     print(json.dumps({'success': True, 'done': status['done'], 'ok': ok and status['done'],

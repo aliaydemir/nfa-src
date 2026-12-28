@@ -57,7 +57,7 @@ def inplace_definitions():
                 for target in node.targets):
             wanted.append(node)
         elif isinstance(node, ast.FunctionDef) and (node.name.startswith('inplace_update_')
-                or node.name in ('parse_completion_log', 'update_web_unhealthy')):
+                or node.name in ('parse_completion_log', 'follow_job', 'update_web_unhealthy')):
             wanted.append(node)
     return compile(ast.Module(body=wanted, type_ignores=[]), 'setup-inplace', 'exec')
 

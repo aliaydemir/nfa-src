@@ -777,7 +777,7 @@ wait || true
 
 echo ""
 if [[ -s "$UNREACHABLE_FILE" ]]; then
-    echo -e "\e[0;36mUnreachable hosts:\e[0m"
+    echo -e "\e[0;36mNo configuration from:\e[0m"
     while IFS=$'\t' read -r ip hostname; do
         printf "\e[31m[%-14s]\t\e[0;31m[%-1s]\e[0m\n" "$ip" "$hostname"
     done < "$UNREACHABLE_FILE"

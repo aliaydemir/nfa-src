@@ -1091,9 +1091,9 @@ if [[ $collection_incomplete -ne 0 ]]; then
     exit 1
 fi
 
-# Show unreachable hosts
+# Switches that could not be reached, or whose lldpctl gave nothing
 if [ -s "$unreachable_hosts_file" ]; then
-    echo -e "\e[0;36mUnreachable hosts:\e[0m"
+    echo -e "\e[0;36mNo LLDP data from:\e[0m"
     echo ""
     while IFS= read -r host; do
         IFS=' ' read -r ip hostname <<< "$host"

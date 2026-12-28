@@ -290,7 +290,7 @@
 
         // position under the header cell, clamped to viewport
         var rect = th.getBoundingClientRect();
-        popup.style.top = Math.min(rect.bottom + 2, window.innerHeight - 40) + 'px';
+        popup.style.top = Math.max(4, Math.min(rect.bottom + 2, window.innerHeight - popup.offsetHeight - 8)) + 'px';
         var left = Math.max(4, Math.min(rect.left, window.innerWidth - popup.offsetWidth - 8));
         popup.style.left = left + 'px';
 

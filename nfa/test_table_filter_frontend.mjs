@@ -7,7 +7,7 @@ const source = readFileSync(new URL('../html/css/table-filter.js', import.meta.u
 const decode = text => text.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&amp;/g, '&');
 
 // Exercise the public DOM events without adding a browser dependency to Node tests.
-function harness(cells) {
+function harness(cells, headerBottom = 30) {
     const listeners = () => ({
         events: new Map(),
         addEventListener(name, fn) { this.events.set(name, fn); },
@@ -30,7 +30,7 @@ function harness(cells) {
     tbody.rows = rows;
     const table = { id:'test-table', dataset:{}, tBodies:[tbody] };
     const th = { cellIndex:0, querySelector:() => button, classList:classes(), textContent:'Switch',
-        getBoundingClientRect:() => ({ bottom:30, left:10 }) };
+        getBoundingClientRect:() => ({ bottom:headerBottom, left:10 }) };
     const button = { classList:classes(), closest: selector => selector === '.tf-btn' ? button : selector === 'th' ? th : table };
     table.tHead = { rows:[{ cells:[th] }] };
     let popup;
@@ -48,7 +48,7 @@ function harness(cells) {
                 querySelectorAll() { return this.boxes; }
             };
             const children = { '.tf-search':search, '.tf-list':list, '.tf-select-all':listeners(), '.tf-clear':listeners() };
-            return { ...listeners(), style:{}, offsetWidth:240, innerHTML:'', querySelector:selector => children[selector],
+            return { ...listeners(), style:{}, offsetWidth:240, offsetHeight:300, innerHTML:'', querySelector:selector => children[selector],
                 contains:() => false, remove() { popup = null; } };
         }
     };
@@ -70,6 +70,11 @@ test('legacy tables retain raw labels, natural ordering, blanks, and select-all 
     assert.deepEqual(h.hidden(), [true,true,true,true,true]);
     popup.querySelector('.tf-select-all').dispatch('click');
     assert.deepEqual(h.hidden(), [false,false,false,false,false]);
+});
+
+test('the whole window of a filter is on the screen, wherever its column is', () => {
+    const top = headerBottom => harness([{value:'swp1'}], headerBottom).open().style.top;
+    assert.deepEqual([30, 470, 760].map(top), ['32px', '472px', '492px']);       // the screen is 800 high, the window 300
 });
 
 test('a time is listed as its cell shows it, not as the number it sorts by', () => {

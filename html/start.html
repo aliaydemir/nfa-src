@@ -1220,9 +1220,10 @@
             return value === 0 && data.coverageExpected > 0 && data.coverageCurrent === 0;
         }
 
-        function duplicateDashboardMetric(data, value) {
+        // A switch can answer for its addresses and not for its MACs
+        function duplicateDashboardMetric(data, value, answered) {
             if (!data || data.unavailable || value === null || value === undefined ||
-                nobodyAnswered(data, value)) return 'N/A';
+                nobodyAnswered({ ...data, coverageCurrent: answered ?? data.coverageCurrent }, value)) return 'N/A';
             return value;
         }
 
@@ -1705,6 +1706,8 @@
                     confirmedMacConflicts,
                     coverageExpected,
                     coverageCurrent,
+                    answeredIp: number(payload.coverage_ip_current),
+                    answeredMac: number(payload.coverage_mac_evidence_current),
                     coverageFailures,
                     coveragePartial: coveragePartial === true,
                     coverageText,
@@ -2679,9 +2682,9 @@
                 updateDashboardCard('log-errors', dashboardMetric(logData, logData.error));
                 updateDashboardCard('log-info', dashboardMetric(logData, logData.info));
 
-                updateDashboardCard('dup-active-ip', duplicateDashboardMetric(dupData, dupData.confirmedIpActive));
-                updateDashboardCard('dup-quiesced-ip', duplicateDashboardMetric(dupData, dupData.quiescedIp));
-                updateDashboardCard('dup-mac', duplicateDashboardMetric(dupData, dupData.confirmedMacConflicts));
+                updateDashboardCard('dup-active-ip', duplicateDashboardMetric(dupData, dupData.confirmedIpActive, dupData.answeredIp));
+                updateDashboardCard('dup-quiesced-ip', duplicateDashboardMetric(dupData, dupData.quiescedIp, dupData.answeredIp));
+                updateDashboardCard('dup-mac', duplicateDashboardMetric(dupData, dupData.confirmedMacConflicts, dupData.answeredMac));
                 setDashboardProblemSeverity(
                     'dup-mac', dupData, dupData.confirmedMacConflicts, 0
                 );

@@ -14,6 +14,8 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
@@ -849,6 +851,87 @@ class TelemetryAlertLabelTests(unittest.TestCase):
         # equal, so the same port of every switch fell into one group.
         self.assertEqual(used - carried, set())
         self.assertIn("net_host_name", manager["route"]["group_by"])
+
+
+class SlackKeepsTheScanWaitingTests(AlertSite):
+    """A failed spine makes an alert for each of hundreds of switches.
+
+    Each waited ten seconds for a Slack that could not be reached, and the next
+    scan waited for all of them.
+    """
+
+    DEVICES = [f"leaf-{number:03d}" for number in range(300)]
+
+    def outage(self, answer):
+        """One run in which every switch lost a neighbor; returns its requests."""
+        clock, requested, self.paused = [1000.0], [], []
+
+        def post(url, json, timeout):
+            requested.append(json["attachments"][0]["fields"][0]["value"])
+            result = answer(len(requested))
+            if result is None:
+                clock[0] += timeout
+                raise check_alerts.requests.exceptions.ConnectTimeout()
+            status, headers = result
+            return SimpleNamespace(status_code=status, headers=headers)
+
+        def pause(seconds):
+            self.paused.append(seconds)
+            clock[0] += seconds
+
+        checker = check_alerts.NFAAlerts(self.root)
+        with mock.patch.object(check_alerts.requests, "post", post), \
+                mock.patch.object(check_alerts.time, "monotonic", lambda: clock[0]), \
+                mock.patch.object(check_alerts.time, "sleep", pause), \
+                mock.patch("builtins.print"):
+            for device in self.DEVICES:
+                if checker.should_send_alert(device, "bgp_neighbors", "CRITICAL"):
+                    checker.send_stateful_notification(
+                        "BGP Neighbors Down", "text", "CRITICAL", device,
+                        "bgp_neighbors", "CRITICAL")
+        self.waited = clock[0] - 1000
+        return requested
+
+    def delivered(self):
+        return {path.name[:-len("_bgp_neighbors.state")]
+                for path in (self.root / "alert-states").glob("*_bgp_neighbors.state")}
+
+    def test_slack_that_cannot_be_reached_costs_a_minute(self):
+        self.assertEqual(self.DEVICES[:6], self.outage(lambda count: None))
+        self.assertEqual(60, self.waited)
+        self.assertEqual(set(), self.delivered())
+        # Only what was tried has to sit out the time before the next attempt.
+        self.assertEqual(self.DEVICES[6:], self.outage(lambda count: (200, {})))
+        for marker in (self.root / "alert-states").glob("*.attempt"):
+            marker.write_text(str(time.time() - 600))
+        self.assertEqual(self.DEVICES[:6], self.outage(lambda count: (200, {})))
+        self.assertEqual(set(self.DEVICES), self.delivered())
+
+    def test_one_failed_request_does_not_hold_back_the_others(self):
+        requested = self.outage(lambda count: None if count == 1 else (200, {}))
+        self.assertEqual(self.DEVICES, requested)
+        self.assertEqual(set(self.DEVICES[1:]), self.delivered())
+
+    def test_a_message_is_sent_again_after_the_pause_slack_asks_for(self):
+        requested = self.outage(
+            lambda count: (429, {"Retry-After": "3"}) if count == 2 else (200, {}))
+        self.assertEqual([3], self.paused)
+        self.assertEqual(self.DEVICES[1:2] * 2, requested[1:3])
+        self.assertEqual(set(self.DEVICES), self.delivered())
+
+    def test_nothing_is_sent_during_a_pause_longer_than_the_run_can_wait(self):
+        for headers in ({"Retry-After": "300"}, {"Retry-After": "61"}):
+            with self.subTest(headers):
+                self.assertEqual(1, len(self.outage(lambda count: (429, headers))))
+                self.assertEqual([], self.paused)
+        self.assertEqual(set(), self.delivered())
+
+    def test_a_refusal_without_a_time_is_no_reason_to_try_at_once(self):
+        for headers in ({}, {"Retry-After": "Mon, 28 Dec 2026 11:00:00 GMT"}):
+            with self.subTest(headers):
+                requested = self.outage(lambda count: (429, headers))
+                self.assertEqual(7, len(requested))
+                self.assertEqual([10] * 6, self.paused)
 
 
 if __name__ == "__main__":

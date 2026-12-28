@@ -711,7 +711,8 @@ class NFAAlerts:
             severity = "INFO"
             message += (". An older version reported the alert and kept no delivery "
                         "receipt of it")
-        self.record_alert_attempt(device, alert_type)
+        if self._slack_wait_left > 0:
+            self.record_alert_attempt(device, alert_type)
         delivered = self.send_notification(
             title, message, severity, device, alert_type
         )
@@ -723,8 +724,36 @@ class NFAAlerts:
         return False
     
 
+    # A large outage makes an alert for each of hundreds of switches, and may cut
+    # this server off from Slack. The next scan waits for this run, so a run
+    # loses at most about a minute on Slack; the next run sends what is left.
+    _slack_wait_left = 60
+
+    def _post_to_slack(self, webhook, payload):
+        """Send one message, again after a pause when Slack asks for one (429)."""
+        while True:
+            started = time.monotonic()
+            try:
+                response = requests.post(webhook, json=payload, timeout=10)
+            except requests.exceptions.RequestException:
+                self._slack_wait_left -= time.monotonic() - started
+                raise
+            if response.status_code != 429:
+                return response
+            try:
+                pause = max(1, int(response.headers.get("Retry-After", "")))
+            except ValueError:
+                pause = 10
+            self._slack_wait_left -= pause
+            if self._slack_wait_left < 0:
+                return response
+            time.sleep(pause)
+
     def send_slack_message(self, title, message, color, device, timestamp, slack_config):
         """Send message to Slack"""
+        if self._slack_wait_left <= 0:
+            print(f"Slack alert left for the next run: {title}")
+            return False
         try:
             server_url = self.config.get('notifications', {}).get('server_url', 'http://localhost')
             base_url = str(server_url).rstrip('/')
@@ -757,7 +786,7 @@ class NFAAlerts:
                 }]
             }
             
-            response = requests.post(slack_config['webhook'], json=payload, timeout=10)
+            response = self._post_to_slack(slack_config['webhook'], payload)
             if 200 <= response.status_code < 300:
                 print(f"Slack alert sent: {title}")
                 return True

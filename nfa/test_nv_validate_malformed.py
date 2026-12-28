@@ -142,5 +142,20 @@ class MalformedYamlSurvivalTests(unittest.TestCase):
         )
 
 
+    def test_an_asn_of_its_own_in_a_vrf_is_no_error(self):
+        # A border leaf towards a firewall, as the documentation of Cumulus shows it
+        bgp = "        router:\n          bgp:\n            enable: on\n            router-id: 192.0.2.1\n            autonomous-system: %d\n"
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "border-01.yaml").write_text(
+                "- set:\n    vrf:\n      default:\n" + bgp % 65001 + "      RED:\n" + bgp % 65532, encoding="utf-8")
+            result = subprocess.run([sys.executable, str(SCRIPT), "--dir", folder, "--json"],
+                                    capture_output=True, text=True, timeout=60)
+        report = json.loads(result.stdout)
+        self.assertEqual((report["summary"]["total_errors"], report["summary"]["topology_errors"]), (0, 0), result.stdout)
+        issue, = report["topology"]["issues"]
+        self.assertEqual((issue["severity"], issue["devices"]), ("WARNING", ["border-01"]))
+        self.assertIn("default=65001, RED=65532", issue["message"])
+
+
 if __name__ == "__main__":
     unittest.main()

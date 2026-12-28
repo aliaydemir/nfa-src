@@ -2958,18 +2958,19 @@ class TopologyAnalyzer:
                 ))
     
     def _check_vrf_asn_consistency(self):
-        """Check that all VRFs on same device use same ASN."""
+        """Name the VRFs whose ASN differs: Cumulus supports it, a border leaf uses it."""
         for device, vrf_asns in self.report.vrf_asn_map.items():
             if len(vrf_asns) > 1:
                 unique_asns = set(vrf_asns.values())
                 if len(unique_asns) > 1:
                     vrfs_info = ", ".join([f"{vrf}={asn}" for vrf, asn in vrf_asns.items()])
                     self.report.issues.append(TopologyIssue(
-                        severity=Severity.ERROR,
+                        severity=Severity.WARNING,
                         category="VRF ASN Mismatch",
                         message=f"Different ASNs configured in VRFs: {vrfs_info}",
                         devices=[device],
-                        suggestion="All VRFs on a device should use the same ASN"
+                        suggestion="Right where a VRF peers with a firewall under its own ASN; "
+                                   "otherwise all VRFs on a device should use the same ASN"
                     ))
     
     def _check_vlan_vni_consistency(self):

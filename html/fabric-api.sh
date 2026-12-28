@@ -13968,14 +13968,18 @@ if not device_ip:
 # Bracket the leading '/' and the dots so pgrep -f does not match its own
 # argument text, matching only the live tcpdump/worker processes.
 process_pattern = '[/]' + pcap_file[1:].replace('.', '[.]')
+# The remote shell carries this whole line as its own arguments, so the files
+# are named without /tmp: with the full path in it pgrep found that shell, and
+# no capture ever ended.
+pcap_name = pcap_file[len('/tmp/'):]
 remote_status = (
-    'st=DONE; '
+    'cd /tmp; st=DONE; '
     f'if sudo pgrep -f {shlex.quote(process_pattern)} >/dev/null 2>&1; '
     'then st=RUNNING; fi; '
-    f'sz=$(stat -c %s {shlex.quote(pcap_file)} 2>/dev/null || echo 0); '
+    f'sz=$(stat -c %s {shlex.quote(pcap_name)} 2>/dev/null || echo 0); '
     # tcpdump's saved stderr, base64 on the status line so SSH banners and
     # embedded spaces/newlines cannot break the single-line parse below.
-    f'err=$(tail -c 300 {shlex.quote(pcap_file + ".err")} 2>/dev/null'
+    f'err=$(tail -c 300 {shlex.quote(pcap_name + ".err")} 2>/dev/null'
     ' | base64 2>/dev/null | tr -d "\\n"); '
     "printf '%s %s %s\\n' \"$st\" \"$sz\" \"${err:--}\""
 )

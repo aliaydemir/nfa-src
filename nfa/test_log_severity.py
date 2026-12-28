@@ -222,7 +222,9 @@ class ClockOfTheSwitchTests(unittest.TestCase):
         now = datetime.now(timezone.utc).replace(microsecond=0)
         happened = now - timedelta(minutes=9)
         with tempfile.TemporaryDirectory() as tmp:
-            for scan, late in enumerate((1, 14, 40)):       # seconds until the sample is here
+            # Seconds until the sample is here: a switch that answers slowly is
+            # not one whose clock is behind, and its line stands there once
+            for scan, late in enumerate((1, 110, 240, 130)):
                 instance = analyzer(tmp)
                 for host, off in (("leaf01", -7 * 3600), ("leaf02", 0), ("leaf03", 93)):
                     clock = now + timedelta(minutes=10 * scan, seconds=off)
@@ -238,10 +240,31 @@ class ClockOfTheSwitchTests(unittest.TestCase):
                 events = json.load(handle)["events"]
             self.assertEqual(sorted(event["device"].casefold() for event in events), ["leaf01", "leaf02", "leaf03"], events)
             off = {event["device"].casefold(): event["ts"] - happened.timestamp() for event in events}
-            self.assertEqual((off["leaf02"], off["leaf03"]), (0, 93))       # below two minutes nothing is moved
+            self.assertEqual((off["leaf02"], off["leaf03"]), (0, 93))       # small offsets move nothing
             self.assertLessEqual(abs(off["leaf01"]), 2)
             with open(os.path.join(tmp, "log_summary.json"), encoding="utf-8") as handle:
                 self.assertEqual(list(json.load(handle)["clock_off"]), ["leaf01"])
+
+
+    def test_a_clock_near_a_limit_does_not_go_on_repeating_a_line(self):
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        happened = now - timedelta(minutes=9)
+        for off in (-598, 121):     # behind and ahead by about as much as is let pass
+            with self.subTest(off=off), tempfile.TemporaryDirectory() as tmp:
+                for scan, late in enumerate((4, 0, 3, 1, 5)):
+                    instance = analyzer(tmp)
+                    clock = now + timedelta(minutes=10 * scan, seconds=off)
+                    log_file = os.path.join(tmp, "leaf01_logs.txt")
+                    with open(log_file, "w", encoding="utf-8") as handle:
+                        handle.write(f"__NFA_LOG_CLOCK__:{clock:%Y-%m-%dT%H:%M:%S%z}\nSYSTEM_CRITICAL_LOGS:\n"
+                                     f"{happened + timedelta(seconds=off):%b %d %H:%M:%S} leaf01 switchd[1]: ERROR in the port\n")
+                    arrived = now.timestamp() + 600 * scan + late
+                    os.utime(log_file, (arrived, arrived))
+                    self.assertTrue(instance.process_device_logs("leaf01", log_file))
+                    instance.save_summary_data()
+                # Once more when the limit is passed the first time, not at every turn
+                with open(os.path.join(tmp, "events", "log.json"), encoding="utf-8") as handle:
+                    self.assertLessEqual(len(json.load(handle)["events"]), 2)
 
 
 class CsvExportContractTests(unittest.TestCase):

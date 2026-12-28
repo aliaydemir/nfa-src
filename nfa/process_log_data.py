@@ -1794,9 +1794,12 @@ class LogAnalyzer:
         off = {}
         for device, clock in self.device_clocks.items():
             seconds = round(self.arrived[device] - clock.timestamp())
-            if abs(seconds) > 120:
-                last = before.get(device)
-                off[device] = last if isinstance(last, int) and abs(last - seconds) <= 120 else seconds
+            # The switch says its time before it reads its logs. A slow one
+            # needs minutes for the rest, and seems to be behind by them.
+            # At one of these limits, what the scan before said holds on.
+            last = before.get(device)
+            if seconds < -120 or seconds > 600 or isinstance(last, int) and abs(last - seconds) <= 60:
+                off[device] = last if isinstance(last, int) and abs(last - seconds) <= 600 else seconds
         return off
 
     def save_summary_data(self):

@@ -1,6 +1,23 @@
 #!/usr/bin/env bash
 # Safely load devices.yaml records without evaluating generated shell code.
 
+# The packages NFA needs belong to the Python of the system. In the shell of a
+# user another one may come first (a virtual environment, conda, pyenv): leave
+# its folder out where these packages are missing.
+use_system_python() {
+    local found before
+    while found=$(type -P python3) && [[ "$found" != /usr/bin/python3 && -x /usr/bin/python3 ]] &&
+          ! "$found" -c 'import requests, ruamel.yaml, yaml' 2>/dev/null; do
+        before=$PATH
+        PATH=:$PATH:
+        PATH=${PATH//":${found%/*}:"/:}
+        PATH=${PATH#:}
+        PATH=${PATH%:}
+        [[ "$PATH" != "$before" ]] || break
+    done
+}
+use_system_python
+
 load_devices() {
     if [[ $# -lt 1 ]]; then
         echo "ERROR: load_devices requires the parse_devices.py path" >&2

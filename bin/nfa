@@ -37,6 +37,7 @@ fi
 [[ -n "${NFA_DIR:-}" ]] || nfa_fatal "NFA_DIR is empty"
 [[ -n "${WEB_ROOT:-}" ]] || nfa_fatal "WEB_ROOT is empty"
 NFA_USER="${NFA_USER:-$(id -un)}"
+[[ ! -r "$NFA_DIR/load_devices.sh" ]] || source "$NFA_DIR/load_devices.sh"     # the right python3
 
 # Run by root (sudo nfa, a root shell in the container): go on as the user the
 # schedule has. Root has no key for the switches, so every one of them would

@@ -667,6 +667,14 @@ start_ansible_job() {
         # here the web server. The collector is another account of its group: it
         # reads the results for the Timeline and for the pending devices. The
         # saved configurations beside them stay private.
+        # The folder of the runs may be new as well, and as private: the shell of
+        # that account could then neither read it nor deploy. In the container the
+        # web server is root, whose files go to the owner of the project.
+        if [ "$(id -u)" -eq 0 ]; then
+            find . -user 0 -exec chown -h --reference=. {} + 2>/dev/null
+        elif [ -O backups ]; then
+            chmod g+rwx backups 2>/dev/null
+        fi
         find backups -mindepth 1 -maxdepth 1 -type d -user "$(id -u)" -mtime -3 -exec chmod g+rx {} + 2>/dev/null
         find backups -mindepth 2 -maxdepth 2 -type f -name "*-result.json" -user "$(id -u)" -mtime -3 -exec chmod g+r {} + 2>/dev/null
         echo "$rc" > "$3.tmp"

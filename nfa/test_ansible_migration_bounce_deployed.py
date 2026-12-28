@@ -331,6 +331,13 @@ class BounceAfterDeployTests(unittest.TestCase):
                                          'leaf2-result.json': '0o640', 'leaf1.yaml': '0o600',
                                          'leaf2.yaml': '0o600'})
 
+    def test_a_folder_of_runs_made_by_the_job_is_open_to_the_nfa_account(self):
+        # As private as the first run in it, the Timeline could not read the
+        # results, and a deploy in the shell could not add its own.
+        shutil.rmtree(self.root / 'repo/backups')
+        self.assertEqual(self.deploy('leaf1', plan='')[0], '0')
+        self.assertEqual(oct((self.root / 'repo/backups').stat().st_mode & 0o777), '0o770')
+
     def test_a_deploy_without_bounce_plan_does_not_look_at_deploy_results(self):
         rc, log = self.deploy('', plan='')
         self.assertEqual((rc, log), ('0', ''))

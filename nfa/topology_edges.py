@@ -556,6 +556,11 @@ def _lldp_records(content, resolver, known_device_names):
         ), not raw_device and not remote_port
 
 
+# As a word processor or a mail program writes them. They are no quotes here:
+# "leaf-01" in them would be another device, one that no switch ever names.
+_TYPOGRAPHIC_QUOTES = re.compile("[\u201c\u201d\u201e\u201f\u00ab\u00bb]")
+
+
 def _tokenize(content: str, source: str) -> list[_Token]:
     tokens: list[_Token] = []
     index = 0
@@ -573,7 +578,7 @@ def _tokenize(content: str, source: str) -> list[_Token]:
 
     while index < length:
         char = content[index]
-        if char.isspace():
+        if char.isspace() or char == "\ufeff":  # the mark Windows puts before a text
             advance(char)
             index += 1
             continue
@@ -705,7 +710,12 @@ def _tokenize(content: str, source: str) -> list[_Token]:
             raise TopologySyntaxError(
                 f"{source}:{start_line}:{start_column}: unsupported character {char!r}"
             )
-        tokens.append(_Token("ID", "".join(value), start_line, start_column))
+        name = "".join(value)
+        if _TYPOGRAPHIC_QUOTES.search(name):
+            raise TopologySyntaxError(
+                f"{source}:{start_line}:{start_column}: typographic quote in {name}; write it as \""
+            )
+        tokens.append(_Token("ID", name, start_line, start_column))
 
     return tokens
 

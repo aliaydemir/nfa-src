@@ -1509,6 +1509,10 @@ def _render_cron(values, original, validate_cron):
     return "".join(output)
 
 
+# The same as in topology_edges.py.
+_TYPOGRAPHIC_QUOTES = re.compile("[\u201c\u201d\u201e\u201f\u00ab\u00bb]")
+
+
 def _topology_tokenize(content):
     """Tokenize the NFA DOT subset without trusting the service tree."""
     tokens = []
@@ -1526,7 +1530,7 @@ def _topology_tokenize(content):
 
     while index < len(content):
         character = content[index]
-        if character.isspace():
+        if character.isspace() or character == "\ufeff":
             advance(character)
             index += 1
             continue
@@ -1658,7 +1662,12 @@ def _topology_tokenize(content):
             raise BackupImportError(
                 f"topology.dot:{start_line}:{start_column}: unsupported character {character!r}"
             )
-        tokens.append(("ID", "".join(value), start_line, start_column, False))
+        value = "".join(value)
+        if _TYPOGRAPHIC_QUOTES.search(value):
+            raise BackupImportError(
+                f"topology.dot:{start_line}:{start_column}: typographic quote in {value}; write it as \""
+            )
+        tokens.append(("ID", value, start_line, start_column, False))
     return tokens
 
 

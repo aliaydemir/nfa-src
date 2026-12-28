@@ -4456,6 +4456,25 @@ show_nfa_recovery_diagnostics() {
         -u nfa-recovery.service -u nfa-recovery.path -n 40 >&2 || true
 }
 
+# mv would copy to another file system and then delete. What is written into
+# the folder meanwhile, as by Docker for a container of the telemetry stack
+# that starts, ends that with half of the installation gone.
+move_installation_aside() {
+    local copy="$UPDATE_ROLLBACK_DIR/install" status=0
+    root_run python3 -c '
+import errno, os, sys
+try:
+    os.rename(sys.argv[1], sys.argv[2])
+except OSError as error:
+    if error.errno == errno.EXDEV:
+        sys.exit(3)
+    sys.exit(f"[!] {error}")' "$NFA_INSTALL_DIR" "$copy" || status=$?
+    [[ "$status" == 3 ]] || return "$status"
+    # The copy gets this name when it is complete: a rollback puts it back.
+    root_run cp -a -- "$NFA_INSTALL_DIR" "$copy.part" && root_run mv -T -- "$copy.part" "$copy" || return 1
+    root_run rm -rf -- "$NFA_INSTALL_DIR" || true
+}
+
 # When a container of the telemetry stack starts while the folder is away,
 # Docker makes it again. Two renames leave less time for that than rm and mv.
 put_installation_back() {
@@ -4538,7 +4557,7 @@ prepare_update_rollback() {
         # handler must already know that the previous tree belongs here.
         UPDATE_ROLLBACK_HAD_INSTALL=true
         UPDATE_ROLLBACK_ACTIVE=true
-        if ! root_run mv "$NFA_INSTALL_DIR" "$UPDATE_ROLLBACK_DIR/install"; then
+        if ! move_installation_aside; then
             UPDATE_ROLLBACK_ACTIVE=false
             UPDATE_ROLLBACK_HAD_INSTALL=false
             write_update_recovery_marker preserving "" || true

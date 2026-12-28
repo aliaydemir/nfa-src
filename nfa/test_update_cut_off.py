@@ -182,6 +182,26 @@ class UpdateCutOffTests(unittest.TestCase):
                                 capture_output=True, text=True, timeout=20)
         self.assertEqual(sorted(result.stdout.split()), ["./devices.yaml", "./telemetry/config/otel-config.yaml", "0"], result.stderr)
 
+    @unittest.skipUnless(os.path.isdir("/dev/shm") and os.stat("/dev/shm").st_dev != os.stat(tempfile.gettempdir()).st_dev,
+                         "needs a second file system")
+    def test_an_installation_on_another_file_system(self):
+        # Moving is copying and deleting there, and Docker makes a folder in it before the deletion has ended.
+        script = r"""
+            export NFA_INSTALL_LIB_ONLY=true
+            source "$INSTALL_SH"
+            NFA_TEST_NO_SUDO=true NFA_INSTALL_DIR=$1/nfa UPDATE_ROLLBACK_DIR=$2
+            cp() { command cp "$@" && [ "$DISK" != full ]; }
+            rm() { command rm "$@"; mkdir -p "$NFA_INSTALL_DIR/telemetry/config/otel-config.yaml"; return 1; }
+            mkdir "$1/nfa" "$2"; echo mine > "$1/nfa/devices.yaml"
+            status=0; move_installation_aside || status=$?
+            echo $status
+            for file in "$2/install/devices.yaml" "$1/nfa/devices.yaml"; do cat "$file" 2> /dev/null || echo none; done"""
+        for disk, wanted in (("large", ["0", "mine", "none"]), ("full", ["1", "none", "mine"])):
+            with self.subTest(disk=disk), tempfile.TemporaryDirectory(dir="/dev/shm", prefix="nfa-cut-off-") as other:
+                result = subprocess.run(["bash", "-c", script, "install.sh", other, str(self.root / disk)], cwd=self.root,
+                                        env=dict(self.environment, DISK=disk), capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.stdout.split(), wanted, result.stderr)
+
     def test_after_the_update_all_is_as_usual_again(self):
         end = INSTALL[INSTALL.index("    if ! nfa_install_exit_handler 0 return; then\n"):]
         end = end[:end.index("\nfi\n")]

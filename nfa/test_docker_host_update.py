@@ -10,7 +10,7 @@ import pty
 import signal
 import tarfile
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 
@@ -432,7 +432,7 @@ def test_read_only_check_verifies_local_tag_before_apply(updater, tmp_path, monk
     def docker(*args, **kwargs):
         if args[:2] == ('image', 'inspect'):
             return json.dumps([{'Config': source['Config']}])
-        if args[0] == 'exec':
+        if args[0] in ('exec', 'info'):
             return ''
         raise AssertionError(args)
 
@@ -473,6 +473,28 @@ def test_unsupported_option_ends_the_run_before_any_change(updater, tmp_path, mo
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize('root,given,used', [
+    ('/var/lib/docker', [], '/var/backups'),
+    ('/var/snap/docker/common/var-lib-docker', [], '/root/nfa-backups'),
+    ('/var/snap/docker/common/var-lib-docker', ['--backup-dir', '/srv/kept'], '/srv/kept'),
+])
+def test_backup_goes_where_docker_can_read_it(updater, monkeypatch, capsys, root, given, used):
+    # The client and the engine of a snap package see home folders only.
+    source = container()
+    source['State']['Health'] = {'Status': 'healthy'}
+    source['Image'] = 'old'
+    answers = {'image': json.dumps([{'Config': source['Config']}]), 'info': root, 'exec': ''}
+    updater.update(docker=lambda *args, **kwargs: answers[args[0]], architecture=lambda: 'amd64',
+                   inspect=lambda _: source, running_version=lambda _: '0.1.68', source_files=lambda *args: [])
+    monkeypatch.setenv('DOCKER_HOST', 'unix:///mock')
+    monkeypatch.delenv('DOCKER_CONTEXT', raising=False)
+    monkeypatch.setattr(os, 'geteuid', lambda: 0)
+    monkeypatch.setattr(updater['sys'], 'platform', 'linux')
+    monkeypatch.setattr(updater['sys'], 'argv', ['-', '--check', *given])
+    updater['main']()
+    assert f'Backup directory: {used}\n' in capsys.readouterr().out
+
+
 @pytest.mark.parametrize('correct', [True, False])
 def test_load_before_replacement_and_verify_the_loaded_identity(updater, tmp_path, correct):
     archive, identity, manifest = image_archive(tmp_path)
@@ -489,7 +511,9 @@ def test_load_before_replacement_and_verify_the_loaded_identity(updater, tmp_pat
         with pytest.raises(RuntimeError, match='Loaded image'):
             updater['apply'](*args)
         updater['replace'].assert_not_called()
-    updater['docker'].assert_called_once_with('load', '--input', str(archive), timeout=1800)
+    updater['docker'].assert_called_once_with('load', stdin=ANY, timeout=1800)
+    # As a stream: an archive in /tmp cannot be opened by the client of a snap package.
+    assert updater['docker'].call_args.kwargs['stdin'].name == str(archive)
 
 
 def test_failed_update_restores_previous_latest_tag(updater, tmp_path):
@@ -524,6 +548,7 @@ def test_retry_reconciles_only_tags_in_the_verified_archive(updater, tmp_path, h
             assert args[:2] == ('image', 'tag')
             installed[args[3]] = args[2]
 
+    (tmp_path / 'image').touch()
     updater['installed'] = lambda: installed.copy()
     updater['docker'] = docker
     updater['replace'] = Mock(side_effect=[RuntimeError('temporary failure'), None])

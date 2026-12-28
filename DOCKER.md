@@ -1324,7 +1324,10 @@ Only run a script and image from a source you trust.
   `/var/backups` before replacement. The backup includes a tar archive per
   data path, `paths.json` mapping archives to paths, `volumes.json` with
   the new mount plan, `inspect.json` and `SHA256SUMS`. Use
-  `--backup-dir /absolute/private/path` to choose another location.
+  `--backup-dir /absolute/private/path` to choose another location. Docker
+  installed as a snap package sees home folders only: there the backup goes
+  to `/root/nfa-backups`, and up to 0.1.82 the updater needs
+  `--backup-dir /root/nfa-backups`.
   Protect the backup as it can contain keys and passwords.
 - The new container keeps the name, network mode, fixed port mappings,
   environment overrides, log settings and restart policy. The updater reuses

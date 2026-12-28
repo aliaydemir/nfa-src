@@ -668,7 +668,8 @@ def apply(options, source, paths, mounted, current, release, ids, tags, archive)
     backup = Path(tempfile.mkdtemp(prefix=options.container + '-update-', dir=options.backup_dir))
     try:
         if before.get(target) not in ids:
-            docker('load', '--input', str(archive), timeout=1800)
+            with open(archive, 'rb') as f:     # may lie where a snap cannot look
+                docker('load', stdin=f, timeout=1800)
         loaded = installed()
         image = loaded.get(target)
         require(image in ids, 'Loaded image does not match the verified archive')
@@ -705,7 +706,8 @@ def main():
                                      description='Update a direct docker run NFA deployment on its Linux host.')
     parser.add_argument('--container', default='nfa', help='running container name (default: nfa)')
     parser.add_argument('--archive', type=Path, help='local Docker image tar.gz with adjacent .sha256')
-    parser.add_argument('--backup-dir', type=Path, default=Path('/var/backups'), help='parent directory')
+    parser.add_argument('--backup-dir', type=Path, help='parent directory (default: /var/backups, '
+                        'or /root/nfa-backups where Docker is a snap package)')
     parser.add_argument('--timeout', type=int, default=120, help='seconds for the Docker health check')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--check', action='store_true', help='read-only inspection, no download or stop')
@@ -715,12 +717,16 @@ def main():
     require(sys.version_info >= (3, 8), 'Python 3.8 or newer is required')
     require(re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]*', options.container) and options.timeout > 0,
             'Invalid container name or timeout')
-    require(options.backup_dir.is_absolute() and ',' not in str(options.backup_dir),
+    require(options.backup_dir is None or options.backup_dir.is_absolute() and ',' not in str(options.backup_dir),
             'Use an absolute backup directory without commas')
     endpoint = os.environ.get('DOCKER_HOST')
     if not endpoint or os.environ.get('DOCKER_CONTEXT'):
         endpoint = docker('context', 'inspect', '--format', '{{.Endpoints.docker.Host}}')
     require(endpoint.startswith('unix:///'), 'Run on the Docker host with its local Docker context')
+    if options.backup_dir is None:
+        # Docker reads the backup as well. A snap package sees home folders only.
+        snap = docker('info', '--format', '{{.DockerRootDir}}').startswith('/var/snap/')
+        options.backup_dir = Path('/root/nfa-backups' if snap else '/var/backups')
     # Serialize image/tag changes even when different containers are targeted.
     if not options.check:
         lock = os.open('/run/nfa-docker-update.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)

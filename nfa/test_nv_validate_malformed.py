@@ -145,7 +145,8 @@ class MalformedYamlSurvivalTests(unittest.TestCase):
     def test_a_syslog_server_may_have_a_name(self):
         # The NVUE reference: "the hostname or IP address of the syslog server"
         module = load_module()
-        for server, errors in (("logs.example.com", 0), ("192.0.2.5", 0), ("2001:db8::5", 0), ("logs example", 1), ("-x", 1)):
+        for server, errors in (("logs.example.com", 0), ("192.0.2.5", 0), ("2001:db8::5", 0), ("logs example", 1), ("-x", 1),
+                               ("10.0.0.300", 1), ("192.168.1", 1)):
             with self.subTest(server=server):
                 content = [{"set": {"system": {"hostname": "leaf-01", "syslog": {"server": {server: {"port": 514}}}}}}]
                 result = module.NVUEValidator().validate(content, "leaf-01.yaml")

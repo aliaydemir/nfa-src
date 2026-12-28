@@ -78,7 +78,7 @@ class RangeTests(unittest.TestCase):
         for key, names in {
                 "swp1-4,49": ["swp1", "swp2", "swp3", "swp4", "swp49"], "swp5s0-3": ["swp5s0", "swp5s1", "swp5s2", "swp5s3"],
                 "swp1-2s0-1": ["swp1s0", "swp1s1", "swp2s0", "swp2s1"], "bond01-03": ["bond01", "bond02", "bond03"],
-                "vlan10,20": ["vlan10", "vlan20"], "10,20,30-32": [10, 20, 30, 31, 32]}.items():
+                "vlan10,20": ["vlan10", "vlan20"], "10,20,30-32": ["10", "20", "30", "31", "32"]}.items():
             self.assertEqual(VALIDATE.names_in_key(key), names)
         self.assertEqual(len(VALIDATE.names_in_key("1-4094")), 4094)
         # A name of its own with a dash, an address, a sub-interface, a range too long or the wrong way round
@@ -102,6 +102,13 @@ class RangeTests(unittest.TestCase):
         for content in (None, [], "text", [None], [{"set": None}], [{"set": {"interface": ["swp1-2"], "bridge": None, "vrf": {"default": None}}}]):
             self.assertEqual(VALIDATE.expand_names(copy.deepcopy(content)), content)
 
+    def file(self, text):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name, "leaf-01.yaml")
+        path.write_text(text, encoding="utf-8")
+        return path
+
     def errors(self, text):
         with tempfile.TemporaryDirectory() as folder:
             Path(folder, "leaf-01.yaml").write_text(text, encoding="utf-8")
@@ -119,6 +126,36 @@ class RangeTests(unittest.TestCase):
                          {"Invalid VLAN ID: 4095", "Range end VLAN ID invalid: 4095"})
         self.assertEqual(self.errors(members.replace("10,20,30-32: {}", "10,20,32-30: {}")),
                          {"Range start (32) must be less than end (30)"})
+
+    def test_a_mistake_in_one_of_two_keys_is_not_hidden_by_the_other(self):
+        ports = "- set:\n    interface:\n      %s\n      %s\n"
+        good, empty = "swp1-4: {type: swp}", "swp1:"
+        for pair in ((empty, good), (good, empty)):
+            self.assertIn("Field 'swp1' is null/empty - this will likely cause an error", self.errors(ports % pair))
+        self.assertEqual(self.errors(ports % ("swp1: {link: up}", "swp1-4: {type: swp, link: {mtu: 9216}}")),
+                         self.errors(ports % ("swp1: {link: up, type: swp}", "swp2: {type: swp}")))
+
+    def test_one_mistake_counts_once_under_the_key_in_the_file(self):
+        result = VALIDATE.validate_file(self.file("- set:\n    interface:\n      swp1-64: {type: swp, link: {mtu: 99999}}\n"))
+        issue, = [issue for issue in result.issues if issue.severity is VALIDATE.Severity.ERROR]
+        self.assertTrue(issue.path.startswith("[0].set.interface.swp1-64.link"), issue.path)
+        result = VALIDATE.validate_file(self.file("- set:\n    interface:\n      bond1-9:\n        type: bond\n        bond:\n"
+                                                  "          mode: lacp\n          member:\n            swp1-2:\n"))
+        self.assertEqual([(issue.path, issue.message) for issue in result.issues if issue.severity is VALIDATE.Severity.ERROR],
+                         [("root[0].set.interface.bond1-9.bond.member.swp1-2",
+                           "Field 'swp1-2' is null/empty - this will likely cause an error")])
+        # Only one of the two: it is named
+        result = VALIDATE.validate_file(self.file("- set:\n    interface:\n      swp1-2: {type: swp}\n      swp2: {link: {mtu: 99999}}\n"))
+        self.assertEqual([issue.path for issue in result.issues if issue.severity is VALIDATE.Severity.ERROR],
+                         ["[0].set.interface.swp2.link.mtu"])
+
+    def test_numbers_where_names_belong_do_not_end_the_check_of_the_file(self):
+        for text in ("    interface:\n      1-4: {type: swp}\n",
+                     "    interface:\n      bond1: {type: bond, bond: {mode: lacp, member: {5-6: {}}}}\n",
+                     "    vrf:\n      default:\n        router:\n          bgp:\n            neighbor:\n              49-50: {type: unnumbered}\n",
+                     "    service:\n      dhcp-relay:\n        RED:\n          downstream-interface:\n            10,20: {}\n"):
+            with self.subTest(text=text):
+                self.assertFalse([error for error in self.errors("- set:\n" + text) if "internal" in error])
 
     def test_a_vlan_with_nothing_under_it_does_not_end_the_check_of_the_file(self):
         # "validator internal error: 'int' object has no attribute 'lower'"

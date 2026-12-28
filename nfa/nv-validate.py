@@ -2171,7 +2171,7 @@ class NVUEValidator:
     
     def _is_valid_hostname(self, hostname: str) -> bool:
         """Check if hostname is valid."""
-        if len(hostname) > 255:
+        if len(hostname) > 255 or re.fullmatch(r'[0-9.]+', hostname):  # 10.0.0.300 is no name
             return False
         pattern = re.compile(r'^[a-zA-Z0-9]([a-zA-Z0-9\-\.]*[a-zA-Z0-9])?$')
         return bool(pattern.match(hostname))
@@ -3245,49 +3245,83 @@ def names_in_key(key: Any) -> List[Any]:
     itself: "swp1-4,49", "swp5s0-3", "vlan10,20", "10,20,30-32"."""
     if not isinstance(key, str) or not re.search(r'\d[-,]\w', key):
         return [key]
-    return [int(name) if name.isdigit() else name for name in expand_interface_spec(key)]
+    return expand_interface_spec(key)
 
 
 def merge_settings(first: Any, second: Any) -> Any:
-    if not isinstance(first, dict) or not isinstance(second, dict):
-        return copy.deepcopy(first if second is None else second)
-    merged = dict(first)
-    for key, value in second.items():
-        merged[key] = merge_settings(merged.get(key), value)
-    return merged
+    """What two keys say about one name. A value where the other key has
+    settings is a mistake, and the one to be reported."""
+    if isinstance(first, dict) and isinstance(second, dict):
+        merged = dict(first)
+        for key, value in second.items():
+            merged[key] = merge_settings(merged[key], value) if key in merged else copy.deepcopy(value)
+        return merged
+    return first if isinstance(second, dict) else copy.deepcopy(second)
 
 
-def expand_names(content: Any) -> Any:
-    """Give each interface, VLAN, bond member, BGP neighbor and DHCP relay port an entry of its own."""
-    def expand(parent: Any, key: str):
+def expand_names(content: Any, written: Optional[Dict[str, Tuple[str, str, int]]] = None) -> Any:
+    """Give each interface, VLAN, bond member, BGP neighbor and DHCP relay port
+    an entry of its own. `written` gets the path of each such entry, with its
+    name, the key it was written in and how many names that key has."""
+    written = {} if written is None else written
+
+    def expand(parent: Any, key: str, path: str):
         if not isinstance(parent, dict) or not isinstance(parent.get(key), dict):
             return {}
         entries: Dict[Any, Any] = {}
-        for names, value in parent[key].items():
-            for name in names_in_key(names):
-                entries[name] = merge_settings(entries.get(name), value)
+        for text, value in parent[key].items():
+            names = names_in_key(text)
+            for name in names:
+                if key == 'vlan' and str(name).isdigit():
+                    name = int(name)
+                own = f"{path}.{key}.{name}"
+                if name in entries:
+                    entries[name] = merge_settings(entries[name], value)
+                    written.pop(own, None)
+                else:
+                    entries[name] = copy.deepcopy(value)
+                    if len(names) > 1:
+                        written[own] = (str(name), text, len(names))
         parent[key] = entries
         return entries
 
-    def inside(parent: Any, *keys: str) -> Any:
+    def entries_of(parent: Any, *keys: str) -> Dict[Any, Any]:
         for key in keys:
             parent = parent.get(key) if isinstance(parent, dict) else None
-        return parent
+        return parent if isinstance(parent, dict) else {}
 
-    for item in content if isinstance(content, list) else []:
-        data = inside(item, 'set')
-        for interface in expand(data, 'interface').values():
-            expand(inside(interface, 'bond'), 'member')
-        domains = inside(data, 'bridge', 'domain')
-        for domain in domains.values() if isinstance(domains, dict) else []:
-            expand(domain, 'vlan')
-        vrfs = inside(data, 'vrf')
-        for vrf in vrfs.values() if isinstance(vrfs, dict) else []:
-            expand(inside(vrf, 'router', 'bgp'), 'neighbor')
-        relays = inside(data, 'service', 'dhcp-relay')
-        for relay in relays.values() if isinstance(relays, dict) else []:
-            expand(relay, 'downstream-interface')
+    for index, item in enumerate(content if isinstance(content, list) else []):
+        top = f"[{index}].set"
+        data = entries_of(item, 'set')
+        for name, interface in expand(data, 'interface', top).items():
+            expand(entries_of(interface, 'bond'), 'member', f"{top}.interface.{name}.bond")
+        for name, domain in entries_of(data, 'bridge', 'domain').items():
+            expand(domain, 'vlan', f"{top}.bridge.domain.{name}")
+        for name, vrf in entries_of(data, 'vrf').items():
+            expand(entries_of(vrf, 'router', 'bgp'), 'neighbor', f"{top}.vrf.{name}.router.bgp")
+        for name, relay in entries_of(data, 'service', 'dhcp-relay').items():
+            expand(relay, 'downstream-interface', f"{top}.service.dhcp-relay.{name}")
     return content
+
+
+def as_written(issues: List[ValidationIssue], written: Dict[str, Tuple[str, str, int]]) -> List[ValidationIssue]:
+    """A mistake that all names of a key share is one issue, under the key in the file."""
+    groups: Dict[Any, List[Any]] = {}
+    for issue in issues:
+        path, message, share = issue.path, issue.message, 1
+        for end in reversed([at for at, sign in enumerate(issue.path + '.') if sign == '.']):
+            entry = written.get(issue.path[:end].removeprefix('root'))
+            if entry:
+                name, key, names = entry
+                path = path[:end - len(name)] + key + path[end:]
+                message = message.replace(f"'{name}'", f"'{key}'")
+                share *= names
+        merged = ValidationIssue(issue.severity, path, message, issue.suggestion)
+        groups.setdefault((issue.severity, path, message), [merged, share]).append(issue)
+    result: List[ValidationIssue] = []
+    for merged, share, *own in groups.values():
+        result += [merged] if len(own) == share else own
+    return result
 
 
 def validate_file(input_file: Path) -> ValidationResult:
@@ -3314,7 +3348,11 @@ def validate_file(input_file: Path) -> ValidationResult:
     
     validator = NVUEValidator()
     try:
-        return validator.validate(expand_names(yaml_content), str(input_file))
+        written: Dict[str, Tuple[str, str, int]] = {}
+        result = validator.validate(expand_names(yaml_content, written), str(input_file))
+        if written:
+            result.issues = as_written(result.issues, written)
+        return result
     except Exception as e:
         # Malformed-but-parseable YAML must not abort the whole run:
         # report it as a per-file error and let other files validate.

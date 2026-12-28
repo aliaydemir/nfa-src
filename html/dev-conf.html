@@ -912,7 +912,9 @@
             if (!files.includes(fileName)) {
                 document.getElementById('welcomeScreen').style.display = 'none';
                 document.getElementById('configDisplay').style.display = 'block';
-                document.getElementById('configContent').innerHTML = `<span style="color: #f44336;">Configuration file not found: ${escapeHtml(fileName)}</span>`;
+                const [other, button] = selectedFormat === 'txt' ? ['yaml', 'YAML'] : ['txt', 'NV-SET'];
+                const hint = files.includes(`${selectedDevice}.${other}`) ? `. Only the ${button} of this device was collected.` : '';
+                document.getElementById('configContent').innerHTML = `<span style="color: #f44336;">Configuration file not found: ${escapeHtml(fileName)}${hint}</span>`;
                 return;
             }
 

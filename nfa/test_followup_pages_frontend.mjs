@@ -350,6 +350,22 @@ test('Configs page reads the device list from a successful /configs/ listing', a
     assert.equal(page.count, '2/2 devices');
 });
 
+test('Configs page names the format that is there when the other one was not collected', () => {
+    const content = { innerHTML: '' };
+    const context = vm.createContext({
+        files: ['leaf-1.yaml'], selectedDevice: 'leaf-1', selectedFormat: 'txt', configRequestId: 0,
+        resetConfigView() {}, escapeHtml: text => text,
+        document: { getElementById: id => (id === 'configContent' ? content : { style: {} }) },
+    });
+    vm.runInContext(fragment(read('html/dev-conf.html'), '        function loadConfig() {',
+        '        function displayConfig('), context);
+    context.loadConfig();
+    assert.match(content.innerHTML, /not found: leaf-1\.txt\. Only the YAML of this device was collected\.</);
+    context.selectedDevice = 'leaf-2';
+    context.loadConfig();
+    assert.match(content.innerHTML, /not found: leaf-2\.txt</);
+});
+
 test('Configs page reports a refused or failed /configs/ request instead of an empty device list', async () => {
     for (const [status, body] of [
         [401, '<html><body><form id="loginForm"></form></body></html>'],

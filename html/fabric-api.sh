@@ -14420,7 +14420,7 @@ for pattern in ALLOWED_PATTERNS:
 
 # If not in whitelist, reject
 if not command_allowed:
-    print(json.dumps({'success': False, 'error': 'Command not in whitelist. Allowed: nv show, sudo vtysh -c "show...", ethtool, journalctl, uptime, dmesg'}))
+    print(json.dumps({'success': False, 'error': 'Command not in whitelist. Allowed: nv show, nv config show/diff/find, sudo vtysh -c "show...", ip link/addr/route/neigh, bridge fdb/vlan, lldpctl, ethtool, l1-show, clagctl, journalctl, dmesg, cat /var/log/..., tail, uptime, free, df'}))
     exit()
 
 

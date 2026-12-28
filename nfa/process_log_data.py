@@ -744,7 +744,7 @@ class LogAnalyzer:
                     + (" (" + ", ".join(missing[:20])
                        + (f", +{len(missing) - 20} more" if len(missing) > 20 else "") + ")" if missing else "")
                 )
-                + '. Counts below cover only successfully collected devices.'
+                + '. Counts below cover only what could be collected.'
                 '</div>'
             )
 

@@ -137,7 +137,7 @@
             });
             if (!node.unreachable) return;
             const row = { kind: 'device', state: 'unreachable', label: STATE.unreachable, a: end(node.name, null), b: null,
-                          unread: true, note: 'Not read in the last LLDP scan: check its power, its management port and its login' };
+                          unread: true, note: 'Not read in the last LLDP scan: check its power, its management port, its login and its LLDP service' };
             row.since = sinceOf ? sinceOf(row) || 0 : 0;
             rows.push(row);
         });

@@ -262,6 +262,7 @@ def service_safe_read(target):
 
 def parse_completion_log(content):
     """Return cleaned log and the real exit status recorded by a detached runner."""
+    content = re.sub(r'\x1b\[[0-9;]*m', '', content)    # colors, which a page shows as "[0;36m"
     job_matches = list(re.finditer(r'(?m)^__NFA_JOB__:([a-f0-9]{32})\s*$', content))
     log_job_id = job_matches[-1].group(1) if job_matches else None
     matches = list(re.finditer(r'(?m)^__NFA_DONE__(?::(-?[0-9]+))?\s*$', content))

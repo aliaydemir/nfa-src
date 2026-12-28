@@ -345,6 +345,14 @@ class WebApiProbeTests(unittest.TestCase):
         self.assertIn("|| true", block)
         self.assertIn("_api_port=${_api_port:-80}", block)
 
+    def test_a_log_reaches_its_page_without_color_codes(self):
+        api = {'re': re}
+        start = SETUP_API.index('def parse_completion_log(')
+        exec(SETUP_API[start:SETUP_API.index('def load_backup_import_helper(', start)], api)
+        log = '\x1b[0;36mNo LLDP data from:\x1b[0m\n\x1b[31m[192.0.2.7]\t\x1b[0;31m[leaf-01]\x1b[0m\n'
+        self.assertEqual(api['parse_completion_log'](log + '__NFA_DONE__:0\n')[0],
+                         'No LLDP data from:\n[192.0.2.7]\t[leaf-01]')
+
     def test_auth_probe_result_reaches_the_detached_setup_runner(self):
         api = {'re': re}
         start = SETUP_API.index('def parse_completion_log(')

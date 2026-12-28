@@ -484,10 +484,13 @@ class MigrationTests(ScriptCase):
         self.assertEqual(sorted(moved), sorted(kept))
         self.assertIn('copy_tree_optional /home/nfa/netagent/. "$backup/netagent/"\n', MIGRATION)
         self.assert_migrated(self.run_script(MIGRATION, **self.CONFIRMED))
-        copied, owned = (self.called(pattern) for pattern in (
+        calls = self.called(r'^docker ')
+        steps = [[index for index, call in enumerate(calls) if re.search(pattern, call)] for pattern in (
             r'^docker cp \S+/netagent/\. nfa:/home/nfa/netagent/$',
-            r'^docker exec nfa chown -R nfa:nfa /home/nfa/netagent$'))
-        self.assertEqual((len(copied), len(owned)), (1, 1))
+            r'^docker run --rm --entrypoint chown -v \S+-netagent:/home/nfa/netagent nfa:latest -R nfa:nfa /home/nfa/netagent$',
+            r'^docker start nfa$')]
+        self.assertEqual([len(step) for step in steps], [1, 1, 1], calls)
+        self.assertEqual(steps, sorted(steps))      # its own before the start-up starts it
 
     def test_switch_container_is_not_moved_to_a_bridge_network(self):
         self.switch()

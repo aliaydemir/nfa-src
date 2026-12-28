@@ -1956,6 +1956,11 @@ for alias in onie-installer-x86_64 onie-installer-x86_64-mlnx onie-installer; do
 done
 shopt -u nullglob
 
+# docker cp makes root the owner. The start-up gives NFA's own files back to
+# nfa, and starts NetAgent, which runs as nfa as well and needs its own by then.
+sudo docker run --rm --entrypoint chown \
+  -v "${volume_prefix}-netagent:/home/nfa/netagent" \
+  nfa:latest -R nfa:nfa /home/nfa/netagent
 sudo docker start "$container"
 ready=false
 for _ in {1..30}; do
@@ -1974,9 +1979,6 @@ if [[ $ready != true ]]; then
   sudo docker logs --tail 100 "$container" >&2 || true
   false
 fi
-# docker cp makes root the owner. The start-up gives NFA's own files back to
-# nfa; NetAgent, which runs as nfa as well, needs it here.
-sudo docker exec "$container" chown -R nfa:nfa /home/nfa/netagent
 
 trap - ERR INT TERM
 echo "Upgrade verified. Rollback container retained as: $old_container"

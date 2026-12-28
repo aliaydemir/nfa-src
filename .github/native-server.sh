@@ -58,7 +58,7 @@ first_installation() {
     [ -z "$(systemctl list-units --failed --no-legend 'isc-dhcp-server*')" ] || wrong "a DHCP server nobody asked for is a failed unit" ~/install.log
     login admin && ok "signed in" || wrong "the default login does not work"
     # The groups of this shell are older than the installation.
-    sg www-data -c nfa > ~/run.log 2>&1 || true
+    sudo -H -u "$USER" nfa > ~/run.log 2>&1 || true
     [ -s /var/www/html/monitor-results/bgp-analysis.html ] && ok "the first run made its reports" || wrong "the first run made no report" ~/run.log
 }
 

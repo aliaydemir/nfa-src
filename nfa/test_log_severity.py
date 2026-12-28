@@ -199,6 +199,24 @@ class AgeDoesNotChangeCountsTests(unittest.TestCase):
             self.assertNotIn("original_severity", entry)
 
 
+class ClockOfTheSwitchTests(unittest.TestCase):
+    """A switch without NTP says what time it has; its lines are as old as they are there."""
+
+    def test_a_clock_that_is_hours_off_does_not_change_the_age(self):
+        for off in (-5, 0, 7):
+            clock = datetime.now(timezone.utc) + timedelta(hours=off)
+            lines = [(clock - timedelta(minutes=age)).strftime("%b %d %H:%M:%S") + f" leaf01 switchd[1]: ERROR number {age}"
+                     for age in (5, 60, 600)]
+            with self.subTest(off=off), tempfile.TemporaryDirectory() as tmp:
+                log_file = os.path.join(tmp, "leaf01_logs.txt")
+                with open(log_file, "w", encoding="utf-8") as handle:
+                    handle.write("\n".join([f"__NFA_LOG_CLOCK__:{clock:%Y-%m-%dT%H:%M:%S%z}", "SYSTEM_CRITICAL_LOGS:", *lines, ""]))
+                instance = analyzer(tmp)
+                self.assertTrue(instance.process_device_logs("leaf01", log_file))
+                found = [entry["age"] for entries in instance.log_analysis["leaf01"].values() for entry in entries]
+                self.assertEqual(found, ["recent", "aging", "historical"])
+
+
 class CsvExportContractTests(unittest.TestCase):
     """The CSV export must exclude rows the table-filter funnels hid.
 

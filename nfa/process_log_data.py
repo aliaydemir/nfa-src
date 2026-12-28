@@ -512,8 +512,9 @@ class LogAnalyzer:
             normalized,
         ))
     
-    def age_bucket(self, log_datetime):
-        """Classify how old an event is.
+    def age_bucket(self, log_datetime, clock=None):
+        """Classify how old an event is, on the clock of the switch where it
+        was sent along: one without NTP can be hours off.
 
         Age is reported next to severity instead of being folded into it.
         Demoting by age moved a real incident out of the Critical count an
@@ -526,7 +527,7 @@ class LogAnalyzer:
             return 'unknown'
 
         age_minutes = (
-            datetime.now(timezone.utc) - log_datetime.astimezone(timezone.utc)
+            (clock or datetime.now(timezone.utc)) - log_datetime.astimezone(timezone.utc)
         ).total_seconds() / 60
         # Clock skew can date an event in the future; treat it as current
         # rather than inventing a bucket for it.
@@ -618,15 +619,15 @@ class LogAnalyzer:
                         continue
                     
                     timestamp = self.parse_timestamp(line)
-                    log_datetime = self.parse_timestamp_to_datetime(
-                        line, self.device_clocks.get(device_name))
+                    clock = self.device_clocks.get(device_name)
+                    log_datetime = self.parse_timestamp_to_datetime(line, clock)
                     
                     log_entry = {
                         'timestamp': timestamp,
                         'section': section_name,
                         'message': line.strip(),
                         'severity': severity,
-                        'age': self.age_bucket(log_datetime),
+                        'age': self.age_bucket(log_datetime, clock),
                         'repeats': 0,
                     }
                     rows.append(log_entry)

@@ -266,5 +266,29 @@ devices:
                 self.release_lock.assert_not_called()
 
 
+@unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen")
+class KeyOfAPersonTests(unittest.TestCase):
+    """NFA installed with the account of a person finds the key of that person."""
+
+    def test_a_passphrase_is_named_as_the_reason(self):
+        names = ("validate_ssh_key_pair", "_public_key_identity", "_read_service_file")
+        scope = {"_as_service": lambda argv, input_text=None, timeout=10: subprocess.run(
+            [shutil.which(Path(argv[0]).name), *argv[1:]], input=input_text or "", capture_output=True, text=True, timeout=timeout)}
+        exec(compile(ast.Module(body=[node for node in TREE.body if isinstance(node, ast.FunctionDef) and node.name in names],
+                                type_ignores=[]), str(SETUP_API), "exec"), scope)
+        with tempfile.TemporaryDirectory() as folder:
+            for passphrase in ("", "secret words"):
+                key = os.path.join(folder, "key" + str(len(passphrase)))
+                subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", passphrase, "-f", key], check=True)
+                public, error = scope["validate_ssh_key_pair"](key)
+                with self.subTest(passphrase=passphrase):
+                    if passphrase:
+                        self.assertIsNone(public)
+                        self.assertIn("it has a passphrase", error)
+                        self.assertIn("ssh-keygen -p -f " + key, error)
+                    else:
+                        self.assertTrue(public.startswith("ssh-ed25519 "), error)
+
+
 if __name__ == "__main__":
     unittest.main()

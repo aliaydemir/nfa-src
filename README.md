@@ -2980,6 +2980,11 @@ safely removes only completed update backups.
 4. Click **Run Setup** — generates SSH key (if missing) + distributes to all devices + configures sudo
 5. Results shown per device. Failed devices can be retried with a different password.
 
+NFA uses the key of the account it was installed with, `~/.ssh/id_ed25519` or
+`~/.ssh/id_rsa`, and makes one where there is none. It cannot use a key with a
+passphrase: remove that with `ssh-keygen -p`, or install NFA with an account of
+its own.
+
 ### CLI (bare metal install)
 
 ```

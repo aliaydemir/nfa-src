@@ -746,6 +746,9 @@ def validate_ssh_key_pair(private_path):
         derived = _as_service(
             ['/usr/bin/ssh-keygen', '-y', '-f', private_path], timeout=10,
         )
+        if 'passphrase' in (derived.stderr or ''):
+            return None, ('it has a passphrase, which nobody enters for NFA. Remove it with ssh-keygen -p -f '
+                          + private_path + ', or install NFA with an account of its own')
         if derived.returncode != 0 or not _public_key_identity(derived.stdout):
             return None, 'ssh-keygen could not validate the private key'
         existing = _read_service_file(private_path + '.pub')

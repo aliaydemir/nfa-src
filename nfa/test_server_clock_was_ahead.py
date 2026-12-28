@@ -25,11 +25,13 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+import analysis_events  # noqa: E402
 import collection_freshness  # noqa: E402
 import generate_hardware_html  # noqa: E402
 import process_bgp_data  # noqa: E402
 import process_config_drift_data  # noqa: E402
 import process_routes_data  # noqa: E402
+from analysis_state import latest_event_id, past_events  # noqa: E402
 from bgp_analyzer import BGPAnalyzer  # noqa: E402
 from link_flap_analyzer import LinkFlapAnalyzer  # noqa: E402
 from predictive_engine.features import NFASnapshotLoader  # noqa: E402
@@ -141,22 +143,41 @@ class ReportTests(InATemporaryFolder):
         self.assertEqual(self.bgp(self.now + 60, captured=self.now - 60)["collection_error"],
                          "collection_out_of_order")
 
-    def routes(self, at):
+    def routes(self, at, count=1):
         tables = self.root / "monitor-results" / "fabric-tables"
         tables.mkdir(parents=True, exist_ok=True)
         (tables / "leaf-01.json").write_text(json.dumps({
-            "arp": [], "routes": {"default": [{"prefix": "10.0.0.0/24", "protocol": "bgp"}]},
+            "arp": [], "routes": {"default": [{"prefix": f"10.0.{n}.0/24", "protocol": "bgp"} for n in range(count)]},
             "_collection": {"status": "current", "error": None, "last_success": iso(at)}}), encoding="utf-8")
         (tables / "summary.json").write_text(json.dumps({"timestamp": iso(at)}), encoding="utf-8")
         analyzer = process_routes_data.RoutesAnalyzer(str(self.root / "monitor-results"), now=at)
         analyzer.managed_devices = ["leaf-01"]
         analyzer.analyze()
-        return analyzer.collection_status()
+        analyzer.save_state()
+        analyzer.export_html(str(self.root / "monitor-results/routes-analysis.html"))
+        summary = json.loads((self.root / "monitor-results/summary/routes-summary.json").read_text(encoding="utf-8"))
+        return analyzer.collection_status(), analyzer.new_events, summary["latest_event_id"]
 
     def test_routes_are_measured_again_at_once(self):
-        self.assertEqual(self.routes(self.now + AHEAD), "current")
-        self.assertEqual(self.routes(self.now), "current")
-        self.assertEqual(self.routes(self.now + 600), "current")
+        """Every five minutes a sample was dated within the next five minutes: they were old for three hours."""
+        for minute in range(-200, 0, 5):
+            self.assertEqual(self.routes(self.now + AHEAD + minute * 60)[0], "current")
+        for minute in range(0, 200, 5):
+            with self.subTest(minute=minute):
+                self.assertEqual(self.routes(self.now + minute * 60)[0], "current")
+
+    def test_a_loss_of_routes_is_not_reported_again(self):
+        ahead = self.now + AHEAD
+        self.assertEqual(self.routes(ahead - 1800, 100)[1:], (0, ""))
+        found, known = self.routes(ahead - 1200, 50)[1:]
+        self.assertEqual((found, bool(known)), (1, True))
+        self.assertEqual(self.routes(ahead - 600, 50)[1:], (0, known))
+        # Neither as a new event nor, dated otherwise, as a new one for the alerts.
+        self.assertEqual(self.routes(self.now + 1, 50)[1:], (0, known))
+        self.assertEqual(self.routes(self.now + 600, 50)[1:], (0, known))
+        shown = json.loads((self.root / "monitor-results/events/routes.json").read_text(encoding="utf-8"))["events"]
+        self.assertEqual(len(shown), 1, "listed at two times on the Timeline")
+        self.assertLessEqual(shown[0]["ts"], self.now)
 
 
 class EventsAndSamplesTests(InATemporaryFolder):
@@ -175,6 +196,33 @@ class EventsAndSamplesTests(InATemporaryFolder):
                         {"ts": self.now + self.HAPPENED, "host": "b"}]}), encoding="utf-8")
                     analyzer = getattr(module, name)(str(self.root), now=self.now)
                     self.assertEqual([event["ts"] for event in analyzer.events], [self.now - 50, happened])
+
+    def test_a_known_event_stays_known(self):
+        """The alert step sends a message for an event whose name it has not seen."""
+        for ts, sequence in ((self.now + self.HAPPENED, 0), (self.now + self.HAPPENED, 7), (self.now - 50, 0)):
+            with self.subTest(ts=ts - self.now, sequence=sequence):
+                event = {"ts": ts, "host": "leaf-01", "sequence": sequence}
+                known = latest_event_id([event], ts + 60)
+                past_events([event], self.now, self.now + AHEAD)
+                self.assertEqual(known, latest_event_id([event], self.now))
+                past_events([event], self.now - 600, self.now)      # set back once more
+                self.assertEqual(known, latest_event_id([event], self.now))
+
+    def test_the_timeline_lists_an_event_once(self):
+        event = {"ts": self.now + self.HAPPENED, "device": "leaf-01", "kind": "config-changed"}
+        self.assertTrue(analysis_events.publish_events(self.root, "config-drift", [event], now=self.now + AHEAD))
+        past_events([event], self.now, self.now + AHEAD)
+        self.assertTrue(analysis_events.publish_events(self.root, "config-drift", [event], now=self.now))
+        shown = json.loads((self.root / "events/config-drift.json").read_text(encoding="utf-8"))["events"]
+        self.assertEqual([found["ts"] for found in shown], [self.now - 7200])
+
+    def test_reports_that_publish_all_their_events_again_say_when(self):
+        """Both files have to be moved by the same time."""
+        for module, domain in ((process_routes_data, "routes"), (process_config_drift_data, "config-drift")):
+            with self.subTest(domain=domain):
+                source = Path(module.__file__).read_text(encoding="utf-8")
+                call = source[source.index(f'publish_events(self.result_dir, "{domain}", ['):]
+                self.assertIn("], now=self.now)", call[:900])
 
     def test_flaps_of_a_port(self):
         ahead = self.now + self.HAPPENED
@@ -207,9 +255,21 @@ class EventsAndSamplesTests(InATemporaryFolder):
         self.assertEqual(events, [])
         self.assertEqual(hosts["leaf-01"]["events"][0]["ts"], self.now - 7200)
 
+    def test_restarts_of_a_switch_that_did_not_answer_at_that_moment(self):
+        """The others were collected already with the right clock."""
+        state = self.root / "watchdog.json"
+        state.write_text(json.dumps({"last_update": self.now - 600, "hosts": {"leaf-01": {
+            "sample_ts": self.now + AHEAD, "wall_ts": self.now + AHEAD, "uptime_seconds": 7300,
+            "events": [{"ts": self.now + self.HAPPENED, "kind": "reboot", "uptime_seconds": 100}]}}}), encoding="utf-8")
+        hosts, events = generate_hardware_html.update_system_watchdog(
+            {"leaf-01": ({"uptime_seconds": 8500.0, "services": None}, self.now)}, ["leaf-01"],
+            state_path=str(state), now=self.now)
+        self.assertEqual(events, [])
+        self.assertEqual(hosts["leaf-01"]["events"][0]["ts"], self.now - 7200)
+
     def test_the_prediction_reads_no_sample_from_the_future(self):
         """The newest sample of a port says what is recent."""
-        samples = {"leaf-01:swp1": [{"timestamp": self.now + offset} for offset in (-600, AHEAD, 0)]}
+        samples = {"leaf-01:swp1": [{"timestamp": self.now + offset} for offset in (-600, AHEAD, 200, 0)]}
         for path, field in (("ber-history/leaf-01.json", "history"), ("optical-history/leaf-01.json", "history"),
                             ("hardware_history.json", "hardware_history"), ("bgp_history.json", "bgp_history")):
             path = self.root / path
@@ -221,6 +281,12 @@ class EventsAndSamplesTests(InATemporaryFolder):
             with self.subTest(series=name):
                 (found,) = series.values()
                 self.assertEqual([sample.timestamp for sample in found], [self.now - 600, self.now])
+
+    def test_the_prediction_does_not_take_a_report_from_the_future_for_the_present(self):
+        (self.root / "summary").mkdir()
+        (self.root / "summary/predictive-summary.json").write_text(json.dumps(
+            {"generated_at": self.now + AHEAD}), encoding="utf-8")
+        self.assertLessEqual(NFASnapshotLoader()._infer_snapshot_now(self.root), time.time())
 
 
 class WaitingStepsTests(InATemporaryFolder):

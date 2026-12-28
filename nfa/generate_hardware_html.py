@@ -949,6 +949,10 @@ def update_system_watchdog(samples, expected_hosts,
         sample, sample_ts = samples[host]
         if not isinstance(sample, dict):
             continue
+        # A host that was not collected when the clock of this server was set
+        # back has its events dated from its own last sample.
+        previous = hosts.get(host) if isinstance(hosts.get(host), dict) else {}
+        last_ts = previous.get("sample_ts", previous.get("wall_ts"))
         state, events = evaluate_sys_watchdog_sample(
             hosts.get(host), sample, sample_ts
         )
@@ -958,7 +962,7 @@ def update_system_watchdog(samples, expected_hosts,
             and isinstance(event.get("ts"), (int, float))
             and not isinstance(event.get("ts"), bool)
             and float(event["ts"]) >= cutoff
-        ], now, document.get("last_update")) + events
+        ], sample_ts, last_ts) + events
         state["events"] = kept[-SYS_WATCHDOG_EVENTS_MAX_PER_HOST:]
         hosts[host] = state
         timeline_events.extend(

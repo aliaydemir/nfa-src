@@ -23,6 +23,8 @@ import os
 import tempfile
 import time
 
+from analysis_state import past_events
+
 EVENTS_SUBDIR = "events"
 EVENTS_CAP = 2000
 # The cap before it was raised; a file from then that is full has been cut.
@@ -128,6 +130,11 @@ def publish_events(result_dir, domain, new_events, cap=EVENTS_CAP, now=None):
                       "renamed to %s.json.bad" % (path, e, domain))
             except OSError:
                 pass
+        if isinstance(existing, list):
+            # As the report that publishes them moves its own: an event that is
+            # published again must not be listed at two times.
+            existing = past_events([event for event in existing if isinstance(event, dict)],
+                                   now, payload.get("updated_at"))
         for event in (existing or []):
             normalized = _normalize(event, now)
             if normalized:

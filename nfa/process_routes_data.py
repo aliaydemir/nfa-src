@@ -313,8 +313,13 @@ class RoutesAnalyzer:
                    or not isinstance(record.get("vrfs"), dict) for record in history):
                 raise ValueError(f"Invalid route history in {shard_path}")
             # A sample from the future dates from a clock that was ahead. It must
-            # not make every scan look old until that time comes.
-            history = [record for record in history if record["timestamp"] <= self.now + 300]
+            # not make every scan look old until that time comes. The newest one
+            # stays the one before this scan: compared with an older one, a loss
+            # that is known already would be reported again.
+            if fresh and history and history[-1]["timestamp"] > self.now + 2:
+                last = {**history[-1], "timestamp": sample_time - 1}
+                history = [record for record in history
+                           if record["timestamp"] < last["timestamp"]] + [last]
             address = collection.get("address")
             if fresh and history and sample_time < history[-1]["timestamp"]:
                 fresh = False
@@ -786,7 +791,8 @@ class RoutesAnalyzer:
         # Counts may be corrected without creating a new incident. Use the
         # same immutable fields as _recorded_samples for notification IDs.
         identities = [
-            {k: event.get(k) for k in ("host", "vrf", "kind", "sample_time", "ts")}
+            {k: event.get(k) for k in ("host", "vrf", "kind", "sample_time", "ts", "dated")
+             if k != "dated" or k in event}
             for event in self.events
         ]
         _atomic_write(summary_path, json.dumps({

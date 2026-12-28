@@ -236,15 +236,23 @@ def _epoch(value: Any, fallback: float | None = None) -> float | None:
         return fallback
 
 
-def _measured_at(entry: Mapping[str, Any], ref_now: float) -> float | None:
-    """The time of a history entry, None without one or with one in the future.
+def _measured(entries: Sequence[Any], ref_now: float) -> list[tuple[float, Mapping[str, Any]]]:
+    """The entries of a history with their times, but none of a clock that was ahead.
 
-    Such a sample is of a time when the clock of the server was ahead. The
-    newest sample of a port says what is recent, so it would make every
+    Entries are appended as they are taken. One dated later than an entry behind
+    it, or in the future, is of a time when the clock of the server was ahead.
+    The newest sample of a port says what is recent, so it would make every
     present reading look old until that time comes.
     """
-    ts = _epoch(entry.get("timestamp"), ref_now)
-    return ts if ts is not None and ts <= ref_now + 300 else None
+    latest = ref_now + SAME_COLLECTION_SECONDS
+    found = []
+    for entry in reversed(entries):
+        ts = _epoch(entry.get("timestamp"), ref_now) if isinstance(entry, dict) else None
+        if ts is not None and ts <= latest:
+            latest = ts
+            found.append((ts, entry))
+    found.reverse()
+    return found
 
 
 def _split_port_key(key: str) -> tuple[str, str]:
@@ -971,7 +979,9 @@ class NFASnapshotLoader:
                         ts = _epoch(doc.get("generated_at"))
                         if ts is not None:
                             stamps.append(ts)
-        return max(stamps) if stamps else None
+        # A summary written while the clock of this server was ahead is not the
+        # present either.
+        return min(max(stamps), time.time()) if stamps else None
 
     def load(
         self,
@@ -1255,12 +1265,7 @@ class NFASnapshotLoader:
                 dev, port = _split_port_key(key) if isinstance(entries, list) else ("", "")
                 if dev and port:
                     devices.add(dev)
-                    for entry in entries:
-                        if not isinstance(entry, dict):
-                            continue
-                        ts = _measured_at(entry, ref_now)
-                        if ts is None:
-                            continue
+                    for ts, entry in _measured(entries, ref_now):
                         s = observation(dev, port, ts, entry)
                         if s is None:
                             continue
@@ -1360,12 +1365,7 @@ class NFASnapshotLoader:
                 if dev and port:
                     devices.add(dev)
                     prev_sym: int | None = None
-                    for entry in entries:
-                        if not isinstance(entry, dict):
-                            continue
-                        ts = _measured_at(entry, ref_now)
-                        if ts is None:
-                            continue
+                    for ts, entry in _measured(entries, ref_now):
                         s = self._upsert_physical(snapshot, dev, port, ts)
                         if entry.get("raw_ber") is not None:
                             s.raw_ber = _num(entry.get("raw_ber"))
@@ -1855,12 +1855,7 @@ class NFASnapshotLoader:
                 if not isinstance(entries, list):
                     continue
                 devices.add(str(dev))
-                for entry in entries:
-                    if not isinstance(entry, dict):
-                        continue
-                    ts = _measured_at(entry, ref_now)
-                    if ts is None:
-                        continue
+                for ts, entry in _measured(entries, ref_now):
                     s = self._upsert_hw(snapshot, str(dev), ts)
                     if entry.get("overall_grade"):
                         s.overall_grade = _norm_grade(entry.get("overall_grade"))
@@ -2125,13 +2120,7 @@ class NFASnapshotLoader:
                 if not isinstance(entries, list):
                     continue
                 devices.add(str(dev))
-                stamped = [
-                    (ts, entry)
-                    for entry in entries
-                    if isinstance(entry, dict)
-                    for ts in (_measured_at(entry, ref_now),)
-                    if ts is not None
-                ]
+                stamped = _measured(entries, ref_now)
                 times = collected.setdefault(str(dev), [])
                 times.extend(ts for ts, _ in stamped)
                 for ts, entry in stamped:

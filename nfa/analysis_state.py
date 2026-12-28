@@ -16,9 +16,18 @@ def latest_event_id(events, now):
     if sequence:
         recent = [event for event in recent if event.get("sequence") == sequence]
     latest = max(int(event.get("ts") or 0) for event in recent)
-    batch = sorted(json.dumps(event, sort_keys=True) for event in recent
+    batch = sorted(json.dumps(_as_recorded(event), sort_keys=True) for event in recent
                    if int(event.get("ts") or 0) == latest)
     return hashlib.sha256("\n".join(batch).encode()).hexdigest()
+
+
+def _as_recorded(event):
+    """The event as the alerts know it: past_events() may have moved it since."""
+    if "dated" not in event:
+        return event
+    event = dict(event)
+    event["ts"] = event.pop("dated")
+    return event
 
 
 def past_time(ts, now, written):
@@ -36,7 +45,8 @@ def past_time(ts, now, written):
 
 def past_events(events, now, written):
     for event in events:
-        if isinstance(event.get("ts"), (int, float)):
+        if isinstance(event.get("ts"), (int, float)) and event["ts"] > now:
+            event.setdefault("dated", event["ts"])
             event["ts"] = int(past_time(event["ts"], now, written))
     return events
 

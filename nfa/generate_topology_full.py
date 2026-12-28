@@ -111,9 +111,9 @@ def device_group(device_name, config):
     lower = device_name.lower()
     for category in config.get("device_categories", []):
         try:
-            matched = re.search(category["pattern"], lower)
+            matched = re.search(category["pattern"], device_name, re.IGNORECASE)
         except re.error:
-            matched = category["pattern"] in lower
+            matched = category["pattern"].lower() in lower
         if matched:
             group = category.get("group")
             if isinstance(group, (str, int)) and not isinstance(group, bool):
@@ -125,6 +125,7 @@ def device_group(device_name, config):
 def categorize_device(device_name, config):
     """Categorize device based on configuration.
     Patterns support regex - use anchors like ^ and $ for exact matching.
+    Capital and small letters are the same, in the name and in the pattern.
     Examples:
       - "spine" matches any device containing "spine"
       - "^spine-" matches devices starting with "spine-"
@@ -169,11 +170,11 @@ def categorize_device(device_name, config):
     # Check each regular pattern in order (supports regex)
     for category in config.get("device_categories", []):
         try:
-            if re.search(category["pattern"], lower):
+            if re.search(category["pattern"], device_name, re.IGNORECASE):
                 return category["layer"], category["icon"]
         except re.error:
             # Invalid regex, fall back to substring match
-            if category["pattern"] in lower:
+            if category["pattern"].lower() in lower:
                 return category["layer"], category["icon"]
 
     # Return default if no pattern matches

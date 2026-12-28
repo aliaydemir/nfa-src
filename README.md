@@ -1819,7 +1819,7 @@ edit these files:
 ~/nfa/tracking.yaml            # lifecycle state overrides and transition metadata
 ~/nfa/bmc.yaml                 # expected BMC switch/port/MAC/hostname mappings
 ~/nfa/topology.dot             # expected cable connections
-~/nfa/topology_config.yaml      # optional: customize device layers/icons (supports regex patterns)
+~/nfa/topology_config.yaml      # optional: customize device layers/icons (supports regex patterns, in any letter case)
 ~/nfa/notifications.yaml        # optional: slack alerts + thresholds
 ~/nfa/commands                 # optional: commands for send-cmd
 ```

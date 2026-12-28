@@ -46,6 +46,18 @@ class DeviceGroupTests(unittest.TestCase):
                 # Layer and icon are unchanged by the new key.
                 self.assertEqual(module.categorize_device("pod1-leaf-01", CONFIG), (3, "switch"))
 
+    def test_capital_letters_make_no_difference(self):
+        # Switches named DC1-SPINE-01 get a rule written the same way; it
+        # matched nothing and the map drew every switch as a server.
+        for pattern in ("SPINE", "Spine", "^DC1-", r"^DC1-SPINE-\d+$", "SPINE("):
+            config = {"device_categories": [{"pattern": pattern, "layer": 3, "icon": "switch", "group": "Frontend"}],
+                      "default": {"layer": 9, "icon": "server"}}
+            for module in (generate_topology, generate_topology_full):
+                for name in ("DC1-SPINE-01", "dc1-spine-01") if pattern != "SPINE(" else ("dc1-Spine(1)",):
+                    with self.subTest(module=module.__name__, pattern=pattern, name=name):
+                        self.assertEqual(module.categorize_device(name, config), (3, "switch"))
+                        self.assertEqual(module.device_group(name, config), "Frontend")
+
     def test_both_generators_tag_the_node_they_build(self):
         for name in ("generate_topology.py", "generate_topology_full.py"):
             source = (SCRIPT_DIR / name).read_text(encoding="utf-8")

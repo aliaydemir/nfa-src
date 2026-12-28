@@ -8,10 +8,14 @@
 //
 // The choice is kept in this browser (localStorage "nfa.theme"); nothing
 // stored, or a value that is none of the three, is dark.
+//
+// And one rule for the numbers on the cards: none of a problem is good news. A
+// zero is never drawn in the red or orange of its card, but like an excellent one.
 (function () {
     'use strict';
     var KEY = 'nfa.theme';
     var TURN = 'invert(1) hue-rotate(180deg)';
+    var PROBLEMS = '.nfa-none:is(.card-critical, .card-warning, .card-down, [class*="sev-"])';
     var system = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
 
     function valid(value) { return value === 'light' || value === 'auto' ? value : 'dark'; }
@@ -52,7 +56,9 @@
         // NFA marks are: they are drawn for the dark page and turn with it.
         'html[data-theme="light"]:not([data-theme-own]) img:not([src^="/png/nfa-"]),\n' +
         'html[data-theme="light"]:not([data-theme-own]) video,\n' +
-        'html[data-theme="light"]:not([data-theme-own]) .theme-keep { filter: ' + TURN + '; }\n';
+        'html[data-theme="light"]:not([data-theme-own]) .theme-keep { filter: ' + TURN + '; }\n' +
+        PROBLEMS + ' { border-left-color: #76b900 !important; }\n' +
+        PROBLEMS + ' :is(.card-value, .metric) { color: #76b900 !important; }\n';
     (document.head || document.documentElement).appendChild(style);
 
     window.NFATheme = {
@@ -68,4 +74,16 @@
     // them, hear of a change through the storage event.
     window.addEventListener('storage', function (event) { if (event.key === KEY || event.key === null) apply(); });
     if (system && system.addEventListener) system.addEventListener('change', apply);
+
+    // Only a plain "0": in "0/55 devices reporting" none is bad news. Pages fill
+    // in and change these numbers while they are open.
+    document.addEventListener('DOMContentLoaded', function () {
+        document.querySelectorAll('.summary-card').forEach(function (card) {
+            var number = card.querySelector('.card-value, .metric');
+            if (!number) return;
+            function mark() { card.classList.toggle('nfa-none', number.textContent.trim() === '0'); }
+            mark();
+            new MutationObserver(mark).observe(number, { childList: true, characterData: true, subtree: true });
+        });
+    });
 })();

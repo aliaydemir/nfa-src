@@ -1131,6 +1131,7 @@ def render_report(
     tx_ready = metrics["pfc_tx_ready_ports"]
     rx_card_metric = f"{rx_active:,}/{rx_ready:,}" if rx_ready else "&mdash;"
     tx_card_metric = f"{tx_active:,}/{tx_ready:,}" if tx_ready else "&mdash;"
+    loss_card_metric = f"{loss_active:,}" if discard_ready or loss_active else "&mdash;"
     device_coverage = (
         f"{current_hosts}/{expected_hosts}"
         if expected_hosts is not None and current_hosts is not None
@@ -1404,9 +1405,9 @@ tr.detail-row td{{padding:0;white-space:normal;text-align:left;background:#20202
 <div id="ports-card" class="summary-card card-good" data-card-filter="all" data-filter-label="All checked ports" role="button" tabindex="0" aria-pressed="false"><div class="metric">{total:,}</div><div class="metric-label">Ports checked</div></div>
 <div id="exact-card" class="summary-card card-good" data-card-filter="exact" data-filter-label="Counters available" role="button" tabindex="0" aria-pressed="false"><div class="metric">{exact:,}/{total:,}</div><div class="metric-label">Counters available</div></div>
 <div id="ecn-card" class="summary-card card-good" data-card-filter="ecn" data-filter-label="Ports marking ECN" role="button" tabindex="0" aria-pressed="false"><div class="metric">{ecn_card_metric}</div><div class="metric-label">Ports marking ECN</div><div class="metric-caption">Active / measured since previous sample</div></div>
-<div id="rx-card" class="summary-card card-warning" data-card-filter="rx" data-filter-label="Paused by peer (PFC RX)" role="button" tabindex="0" aria-pressed="false"><div class="metric">{rx_card_metric}</div><div class="metric-label">Paused by peer (PFC RX)</div><div class="metric-caption">Active / measured since previous sample</div></div>
-<div id="tx-card" class="summary-card card-warning" data-card-filter="tx" data-filter-label="Asked peer to pause (PFC TX)" role="button" tabindex="0" aria-pressed="false"><div class="metric">{tx_card_metric}</div><div class="metric-label">Asked peer to pause (PFC TX)</div><div class="metric-caption">Active / measured since previous sample</div></div>
-<div id="loss-card" class="summary-card card-critical" data-card-filter="loss" data-filter-label="Ports with discards" role="button" tabindex="0" aria-pressed="false"><div class="metric">{loss_active:,}</div><div class="metric-label">Ports with discards</div><div class="metric-caption">Since previous sample</div></div>
+<div id="rx-card" class="summary-card {'card-warning' if rx_active else 'card-good'}" data-card-filter="rx" data-filter-label="Paused by peer (PFC RX)" role="button" tabindex="0" aria-pressed="false"><div class="metric">{rx_card_metric}</div><div class="metric-label">Paused by peer (PFC RX)</div><div class="metric-caption">Active / measured since previous sample</div></div>
+<div id="tx-card" class="summary-card {'card-warning' if tx_active else 'card-good'}" data-card-filter="tx" data-filter-label="Asked peer to pause (PFC TX)" role="button" tabindex="0" aria-pressed="false"><div class="metric">{tx_card_metric}</div><div class="metric-label">Asked peer to pause (PFC TX)</div><div class="metric-caption">Active / measured since previous sample</div></div>
+<div id="loss-card" class="summary-card {'card-critical' if loss_active else 'card-good'}" data-card-filter="loss" data-filter-label="Ports with discards" role="button" tabindex="0" aria-pressed="false"><div class="metric">{loss_card_metric}</div><div class="metric-label">Ports with discards</div><div class="metric-caption">Since previous sample</div></div>
 <div id="attention-card" class="summary-card {'card-warning' if incomplete else 'card-good'}" data-card-filter="attention" data-filter-label="Needs attention" role="button" tabindex="0" aria-pressed="false"><div class="metric">{incomplete:,}</div><div class="metric-label">Needs attention</div><div class="metric-caption">Missing, reset, or awaiting sample</div></div>
 </div></div></section>
 <section class="dashboard-section"><div class="section-header">Port Details</div><div class="section-content-table">

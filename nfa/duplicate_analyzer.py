@@ -2724,8 +2724,8 @@ class DuplicateAnalyzer:
                 break
 
         cards = [
-            ("card-critical", s["ip_active"], "ACTIVE IP DUPLICATES", "active"),
-            ("card-warning", s["ip_quiesced"], "QUIESCED IP DUPLICATES", "quiesced"),
+            ("card-critical" if s["ip_active"] else "card-excellent", s["ip_active"], "ACTIVE IP DUPLICATES", "active"),
+            ("card-warning" if s["ip_quiesced"] else "card-excellent", s["ip_quiesced"], "QUIESCED IP DUPLICATES", "quiesced"),
             # The triage split: only the first of these two is an address that
             # two devices are fighting over, and both are counted from this
             # collection's claimants so the number means "right now".

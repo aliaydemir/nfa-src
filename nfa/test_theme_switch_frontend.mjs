@@ -8,8 +8,8 @@ import vm from 'node:vm';
 
 const source = fs.readFileSync(new URL('../html/css/theme.js', import.meta.url), 'utf8');
 
-function load({ stored, systemLight = false, top, storageFails = false } = {}) {
-    const attributes = new Map(), listeners = {}, store = new Map();
+function load({ stored, systemLight = false, top, storageFails = false, cards = [] } = {}) {
+    const attributes = new Map(), listeners = {}, store = new Map(), observed = [];
     if (stored !== undefined) store.set('nfa.theme', stored);
     const systemListeners = [];
     const system = { matches: systemLight, addEventListener: (_name, listener) => systemListeners.push(listener) };
@@ -28,7 +28,10 @@ function load({ stored, systemLight = false, top, storageFails = false } = {}) {
             },
             head: { appendChild: element => styles.push(element) },
             createElement: () => ({}),
+            addEventListener: (name, listener) => { listeners[name] = listener; },
+            querySelectorAll: selector => { assert.equal(selector, '.summary-card'); return cards; },
         },
+        MutationObserver: class { constructor(changed) { this.observe = target => observed.push([target, changed]); } },
         localStorage: {
             getItem: key => { if (storageFails) throw new Error('blocked'); return store.has(key) ? store.get(key) : null; },
             setItem: (key, value) => { if (storageFails) throw new Error('blocked'); store.set(key, value); },
@@ -40,6 +43,8 @@ function load({ stored, systemLight = false, top, storageFails = false } = {}) {
         theme: window.NFATheme, attributes, store, styles,
         system: light => { system.matches = light; systemListeners.forEach(listener => listener()); },
         storage: event => listeners.storage(event),
+        ready: () => listeners.DOMContentLoaded(),
+        write: (target, text) => { target.textContent = text; observed.filter(([at]) => at === target).forEach(([, changed]) => changed()); },
     };
 }
 
@@ -101,4 +106,24 @@ test('only the top document turns the page over', () => {
     assert.match(rules, /html\[data-theme="light"\]\[data-theme-framed\]\[data-theme-own\] \{ filter: invert\(1\) hue-rotate\(180deg\); \}/);
     // Pictures are turned back, the NFA marks drawn for the dark page are not.
     assert.match(rules, /html\[data-theme="light"\]:not\(\[data-theme-own\]\) img:not\(\[src\^="\/png\/nfa-"\]\)/);
+});
+
+test('none of a problem is drawn like an excellent number, on every page and while it is open', () => {
+    const card = text => {
+        const names = new Set(), number = text === null ? null : { textContent: text };
+        return { names, number, querySelector: () => number, classList: { toggle: (name, on) => on ? names.add(name) : names.delete(name) } };
+    };
+    const cards = ['0', ' 0\n', '7', '0/55', '10', '0.4%', '0/0 ports', 'N/A', '--', '\u2014', '', null].map(card);
+    const page = load({ cards });
+    page.ready();
+    const none = () => cards.map(one => one.names.has('nfa-none'));
+    // "0/55 devices reporting" is as bad as it gets
+    assert.deepEqual(none(), [true, true, ...Array(10).fill(false)]);
+    page.write(cards[0].number, '3');
+    page.write(cards[2].number, '0');
+    assert.deepEqual(none().slice(0, 4), [false, true, true, false]);
+    // Only the cards of a problem change: a zero may be bad news on the others
+    const css = page.styles[0].textContent;
+    for (const kind of ['.card-critical', '.card-warning', '.card-down', '[class*="sev-"]']) assert.ok(css.includes(kind), kind);
+    assert.doesNotMatch(css, /card-(?:excellent|good|total|info)/);
 });

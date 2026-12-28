@@ -143,12 +143,12 @@ class PfcEcnDashboardContractTests(unittest.TestCase):
         )
         self.assertEqual(record["sample_status"], "analyzed")
         self.assertIsNone(record["loss_delta"])
-        summary = summary_metadata(analyzer.render_report(
-            [record], expected_hosts=1, current_hosts=1
-        ))
+        report = analyzer.render_report([record], expected_hosts=1, current_hosts=1)
+        summary = summary_metadata(report)
         self.assertEqual(summary["data-ready-ports"], "1")
         self.assertEqual(summary["data-discard-ready-ports"], "0")
         self.assertEqual(summary["data-discard-active-ports"], "0")
+        self.assertEqual(card_metric(report, "loss-card"), "&mdash;")
 
     def test_mismatched_counter_windows_do_not_produce_an_ecn_percentage(self):
         prev = {"timestamp": 1120, "counters": dict(BASE_COUNTERS,
@@ -212,6 +212,16 @@ class PfcEcnDashboardContractTests(unittest.TestCase):
         self.assertEqual(card_metric(report, "ecn-card"), "1/1")
         self.assertEqual(card_metric(report, "rx-card"), "&mdash;")
         self.assertEqual(card_metric(report, "tx-card"), "&mdash;")
+
+    def test_a_card_has_the_colour_of_a_problem_only_when_there_is_one(self):
+        quiet = {"timestamp": 1000, "counters": dict(BASE_COUNTERS)}
+        for change, problems in (({}, []), ({"rx_pause_frames": 205}, ["rx"]),
+                                 ({"tx_pause_frames": 303, "wred_discards": 9}, ["tx", "loss"])):
+            with self.subTest(change=change):
+                report = analyzer.render_report([analyzer.build_port_record(
+                    "leaf1", "swp1", {**BASE_COUNTERS, **change}, quiet, 1010)], expected_hosts=1, current_hosts=1)
+                self.assertEqual([card for card in ("rx", "tx", "loss")
+                                  if 'id="%s-card" class="summary-card card-good"' % card not in report], problems)
 
     def test_independent_pause_counter_coverage(self):
         for rx, tx in [(1, None), (None, 1)]:

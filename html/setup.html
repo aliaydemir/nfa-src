@@ -347,7 +347,7 @@
                         <input type="text" id="nfa-hostname" class="sched-sel"
                                style="width:100%; min-width:0;" maxlength="64"
                                value="nfa" autocomplete="off" spellcheck="false"
-                               pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
+                               pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}"
                                onkeydown="if(event.key==='Enter'){event.preventDefault();saveHostname();}">
                         <div class="p-toolbar" style="margin-top:10px;">
                             <button class="btn secondary" id="save-hostname-btn" onclick="saveHostname()"><svg viewBox="0 0 24 24"><use href="#i-save"/></svg>Save dashboard name</button>

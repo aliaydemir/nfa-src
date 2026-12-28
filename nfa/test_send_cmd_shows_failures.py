@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""send-cmd says what became of a command on every switch.
+
+It threw away what a command wrote to stderr and showed a block only when
+something was left. A command that failed, one without output and a switch that
+refused the key were all the same: nothing, then "All commands have been
+executed. All hosts are reachable." And a switch that does not answer a ping
+was called unreachable without a try.
+"""
+
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).resolve().parent / "send-cmd.sh"
+
+# ssh: user@address is the last but one argument, the command the last. With -q
+# it keeps its own words to itself.
+SSH = r"""#!/bin/bash
+target=${@: -2:1} command=${!#}
+echo "$target $command ${*//$command/}" >> "$CALLS"
+own() { [[ " $* " == *" -q "* ]] || echo "$1" >&2; }
+case "$target" in
+    *192.0.2.3) own "somebody@192.0.2.3: Permission denied (publickey)." "$@"; exit 255 ;;
+    *192.0.2.4) own "ssh: connect to host 192.0.2.4 port 22: Connection timed out" "$@"; exit 255 ;;
+    *192.0.2.5) if [ "$command" = true ]; then own "ssh: connect to host 192.0.2.5 port 22: Connection refused" "$@"
+                else echo "half of it"; own "Connection to 192.0.2.5 closed by remote host." "$@"; fi; exit 255 ;;
+    *192.0.2.6) own "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @" "$@" ;;
+esac
+bash -c "$command"
+"""
+
+
+class SendCmdTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        for name, text in (("ssh", SSH), ("ping", '#!/bin/bash\n[[ "$*" != *192.0.2.[24]* ]]\n')):
+            (self.root / name).write_text(text)
+            (self.root / name).chmod(0o755)
+        self.calls = self.root / "calls"
+
+    def send(self, devices, *commands):
+        inventory = self.root / "devices.yaml"
+        inventory.write_text("defaults:\n  username: cumulus\ndevices:\n" + "".join(
+            "  192.0.2.%d: leaf-%02d @leaf\n" % (n, n) for n in devices))
+        arguments = [part for command in commands for part in ("-c", command)]
+        self.calls.write_text("")
+        result = subprocess.run(["bash", str(SCRIPT), "-f", str(inventory), *arguments], capture_output=True, text=True, timeout=30,
+                                stdin=subprocess.DEVNULL, env={**os.environ, "PATH": f"{self.root}:{os.environ['PATH']}", "CALLS": str(self.calls)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
+
+    def test_a_command_that_fails_shows_its_error_and_its_exit_status(self):
+        said = self.send([1], r"ls /nonexistent; printf 'A\\tB\n'; exit 3")
+        self.assertIn("No such file or directory", said)
+        self.assertIn("A\\tB\n", said)      # as the switch wrote it
+        self.assertIn("exit status 3\n", said)
+        self.assertIn("All hosts are reachable.", said)
+
+    def test_a_command_without_output_says_so(self):
+        self.assertIn("(no output)\n", self.send([1], "true"))
+        # 255 of the command itself is no lost connection
+        # also where ssh warns of a new host key beside it
+        for switch in (1, 6):
+            said = self.send([switch], "exit 255", "echo next")
+            self.assertIn("exit status 255\n", said)
+            self.assertIn("\nnext\n", said)
+            self.assertIn("All hosts are reachable.", said)
+            self.assertNotIn("WARNING", said)
+
+    def test_a_switch_that_took_no_command_is_named_with_the_reason(self):
+        said = self.send([1, 3, 4], "echo fine", "echo second")
+        self.assertEqual(said.count("fine\n"), 1 + said.count("Command: echo fine\n"))
+        end = said[said.index("Unreachable hosts:"):]
+        self.assertRegex(end, r"\[192\.0\.2\.3 +\]\t\[leaf-03\]\tsomebody@192\.0\.2\.3: Permission denied \(publickey\)\.")
+        self.assertRegex(end, r"\[192\.0\.2\.4 +\]\t\[leaf-04\]\tssh: connect to host 192\.0\.2\.4 port 22: Connection timed out")
+        self.assertNotIn("[ leaf-03 ]", said)
+        # One try and one look, not every command again
+        for switch in ("192.0.2.3", "192.0.2.4"):
+            calls = [call for call in self.calls.read_text().splitlines() if switch in call]
+            self.assertEqual((len(calls), "BatchMode=yes" in calls[1]), (2, True))      # no second password prompt
+
+    def test_what_came_before_the_connection_was_lost_is_shown(self):
+        said = self.send([5], "a long job", "echo never")
+        self.assertIn("half of it\n", said)
+        self.assertIn("Connection refused", said[said.index("Unreachable hosts:"):])
+        self.assertNotIn("never", said)
+
+    def test_a_switch_that_answers_no_ping_still_takes_the_command(self):
+        self.assertIn("reached\n", self.send([2], "echo reached"))
+        self.assertIn("ConnectTimeout=3", self.calls.read_text())
+        self.assertNotIn("ConnectTimeout=10", self.calls.read_text())      # the first one counts for ssh
+        self.send([1], "echo reached")
+        self.assertIn("ConnectTimeout=10", self.calls.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

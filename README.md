@@ -3039,6 +3039,10 @@ cd ~/nfa && ./monitor.sh --only hardware
 cd ~/nfa && ./monitor.sh --only logs
 ```
 
+`send-cmd` shows what each command wrote, its errors and an exit status other
+than 0 included, or `(no output)`. A switch that took no command is listed at
+the end with the reason `ssh` gave. A ping that is not answered does not decide.
+
 **Command safety:** `send-cmd` refuses high-impact commands such as `mlxlink`,
 `onie-install`, reboot/shutdown, ZTP, and NVUE configuration
 apply/replace/save operations by default. Set

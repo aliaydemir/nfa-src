@@ -139,15 +139,6 @@ echo ""
 # runs every service inside the mgmt VRF, so plain ping works. No ip vrf exec needed.
 PING="ping"
 
-unreachable_hosts=()
-
-ping_test() {
-    local device=$1
-    local hostname=$2
-    $PING -c 1 -W 1 "$device" >/dev/null 2>&1 || { unreachable_hosts+=("$device $hostname"); return 1; }
-    return 0
-}
-
 TMPDIR=$(mktemp -d)
 cleanup(){ rm -rf "$TMPDIR"; }
 trap cleanup EXIT
@@ -156,24 +147,38 @@ execute_commands() {
     local device=$1
     local user=$2
     local hostname=$3
-    local out="$TMPDIR/${hostname}.out"
+    local out="$TMPDIR/${hostname}.out" command ssh_output status reason lost=false connect_timeout=10
+
+    # Only a hint: a switch may drop echo requests and still take commands.
+    $PING -c 1 -W 1 "$device" >/dev/null 2>&1 || connect_timeout=3
+    local -a options=(-T -o StrictHostKeyChecking=no -o ConnectTimeout=$connect_timeout
+        -o ServerAliveInterval=10 -o ServerAliveCountMax=2)
 
     for command in "${commands[@]}"; do
-        ssh_output=$(ssh -T -q -o StrictHostKeyChecking=no -o ConnectTimeout=10 \
-            -o ServerAliveInterval=10 -o ServerAliveCountMax=2 "$user@$device" "$command" 2>/dev/null)
-        if [ -n "$ssh_output" ]; then
-            {
-                echo ""
-                echo -e "\e[0;31m----------------------------------------------------------\e[0m"
-                echo ""
-                printf "\e[1;34m[ %-1s ] \e[1;33m%-1s\e[0m\n" "$hostname" "ssh $user@${device}"
-                echo -e "\e[0;36mCommand: $command\e[0m"
-                echo ""
-                echo -e "\e[0;32m$ssh_output\e[0m"
-                echo ""
-                echo -e "\e[0;31m----------------------------------------------------------\e[0m"
-            } >>"$out"
+        # -q: what the command wrote, without the warnings of ssh, as that of
+        # the new host key of a switch that was installed again
+        ssh_output=$(ssh -q "${options[@]}" "$user@$device" "$command" 2>&1)
+        status=$?
+        # 255 is ssh itself, or a command that ends with it. A second look
+        # tells, and says why; it never asks for a password.
+        if [ "$status" -eq 255 ] && ! reason=$(ssh -o LogLevel=ERROR -o BatchMode=yes "${options[@]}" "$user@$device" true 2>&1); then
+            printf '%s %s\t%s\n' "$device" "$hostname" "$(tail -n 1 <<< "$reason" | tr -d '\r\t')" >> "$TMPDIR/.not-reached"
+            [ -n "$ssh_output" ] || return      # no command ran
+            lost=true
         fi
+        {
+            echo ""
+            echo -e "\e[0;31m----------------------------------------------------------\e[0m"
+            echo ""
+            printf "\e[1;34m[ %-1s ] \e[1;33m%-1s\e[0m\n" "$hostname" "ssh $user@${device}"
+            printf '\e[0;36mCommand: %s\e[0m\n' "$command"
+            echo ""
+            printf '\e[0;32m%s\e[0m\n' "${ssh_output:-(no output)}"
+            [ "$status" -eq 0 ] || printf '\e[0;31mexit status %s\e[0m\n' "$status"
+            echo ""
+            echo -e "\e[0;31m----------------------------------------------------------\e[0m"
+        } >>"$out"
+        [ "$lost" = false ] || return
     done
 }
 
@@ -185,16 +190,14 @@ job_count=0
 
 for device in "${!devices[@]}"; do
     IFS=' ' read -r user hostname <<< "${devices[$device]}"
-    ping_test "$device" "$hostname" && { 
-        execute_commands "$device" "$user" "$hostname" &
-        ((job_count++))
-        
-        # Limit parallel jobs
-        if [ $job_count -ge $MAX_PARALLEL ]; then
-            wait -n 2>/dev/null || true
-            ((job_count--))
-        fi
-    }
+    execute_commands "$device" "$user" "$hostname" &
+    ((job_count++))
+
+    # Limit parallel jobs
+    if [ $job_count -ge $MAX_PARALLEL ]; then
+        wait -n 2>/dev/null || true
+        ((job_count--))
+    fi
 done
 
 wait
@@ -207,11 +210,11 @@ echo ""
 echo -e "\e[1;34mAll commands have been executed.\e[0m"
 echo ""
 
-if [ ${#unreachable_hosts[@]} -ne 0 ]; then
+if [ -s "$TMPDIR/.not-reached" ]; then
     echo -e "\e[0;36mUnreachable hosts:\e[0m"
     echo ""
-    printf "%s\n" "${unreachable_hosts[@]}" | sort -k2,2 | while IFS=' ' read -r ip hostname; do
-        printf "\e[31m[%-14s]\t\e[0;31m[%-1s]\e[0m\n" "$ip" "$hostname"
+    sort -k2,2 "$TMPDIR/.not-reached" | while IFS=$' \t' read -r ip hostname reason; do
+        printf "\e[31m[%-14s]\t\e[0;31m[%-1s]\e[0m\t%s\n" "$ip" "$hostname" "$reason"
     done
     echo ""
 else

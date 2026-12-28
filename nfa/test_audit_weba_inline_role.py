@@ -156,6 +156,17 @@ class FabricApiListDevicesTests(InlineRoleFixture):
                  for device in group]
         self.assertFalse([name for name in names if "@" in name], names)
 
+    def test_an_address_that_the_inventory_does_not_have_comes_from_devices_yaml(self):
+        # ansible_host in host_vars, or made of a variable there: the pages
+        # showed no address, and searching for one found nothing
+        hosts = self.root / "inventory.ini"
+        hosts.write_text("[leafs]\nbleaf-01\noob-01 ansible_host=198.51.100.7\nelsewhere\n")
+        self.assertEqual(self.list_devices(str(hosts))["devices"], {"leafs": [
+            {"hostname": "bleaf-01", "ip": "192.0.2.12"}, {"hostname": "oob-01", "ip": "198.51.100.7"},
+            {"hostname": "elsewhere", "ip": None}]})
+        self.devices_file.write_text("devices: [\n")  # half edited: the pages work on
+        self.assertIsNone(self.list_devices(str(hosts))["devices"]["leafs"][0]["ip"])
+
     def test_missing_ansible_inventory_falls_back_the_same_way(self):
         payload = self.list_devices(str(self.root / "inventory" / "hosts"))
         self.assert_groups_match_parse_devices(payload)

@@ -429,12 +429,19 @@ class BGPAnalyzer:
         neighbor_dict = {}  # Track unique neighbors per VRF, keep last seen
         
         lines = bgp_data.strip().split('\n')
-        current_vrf = "default"
+        current_vrf = instance_vrf = "default"
         current_address_family = "unknown"
         local_asn = None
         
         for i, line in enumerate(lines):
             line = line.strip()
+            
+            # FRR 7.5 (Cumulus 5.0 to 5.5) names the VRF only on a line of its
+            # own, above the summaries of its address families.
+            instance_match = re.fullmatch(r'Instance (\S+):', line)
+            if instance_match:
+                instance_vrf = instance_match.group(1)
+                continue
             
             # FRR omits ``(VRF ...)`` from default-VRF headings, for example
             # ``IPv4 Unicast Summary:`` and ``L2VPN EVPN Summary:``.  Reset
@@ -449,7 +456,7 @@ class BGPAnalyzer:
                 current_address_family = summary_match.group(1).strip()
                 current_vrf = (
                     summary_match.group(2).strip()
-                    if summary_match.group(2) else "default"
+                    if summary_match.group(2) else instance_vrf
                 )
                 continue
             
@@ -967,6 +974,7 @@ class BGPAnalyzer:
                     "last_reset_age": seconds(peer.get("lastResetTimerMsecs")),
                     "peer_hostname": str(peer_host)[:128] if isinstance(peer_host, str) and peer_host else None,
                     "bfd": isinstance(peer.get("peerBfdInfo"), dict),
+                    "description": str(peer.get("nbrDesc") or ""),
                 }
         return details
 
@@ -1543,8 +1551,10 @@ class BGPAnalyzer:
             neighbor.hostname = hostname
             session = self.flap_peer_key(
                 neighbor.vrf, neighbor.neighbor_name, neighbor.interface)
-            neighbor.description = descriptions.get(session, neighbor.description)
             detail = neighbor_details.get(session)
+            # The summary of FRR 7.5 has no descriptions, the detail has them.
+            neighbor.description = (descriptions.get(session) or (detail or {}).get("description")
+                                    or neighbor.description)
             if detail:
                 for name in ("keepalive", "hold_time", "configured_keepalive",
                              "configured_hold_time", "last_reset", "peer_hostname", "bfd"):

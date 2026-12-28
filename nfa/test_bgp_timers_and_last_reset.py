@@ -47,12 +47,13 @@ def summary_json(dropped, established, peer="swp1"):
 
 
 def peer(hostname="spine-a", keepalive=10, hold=30, configured=(10, 30), reset="Hold Timer Expired",
-         reset_age=3600, notification=None, bfd=True, state="Established"):
+         reset_age=3600, notification=None, bfd=True, state="Established", description=None):
     """One neighbor as FRR prints it, with fields the analyzer does not read."""
     entry = {
         "remoteAs": 65002,
         "localAs": 65001,
         "nbrExternalLink": True,
+        **({"nbrDesc": description} if description else {}),
         "hostname": hostname,
         "peerGroup": "underlay",
         "bgpState": state,
@@ -108,7 +109,7 @@ def detail(vrfs):
 
 class CollectorTest(unittest.TestCase):
     def test_filtered_detail_is_much_smaller_and_reads_as_the_document(self):
-        vrfs = {"default": {"swp1": peer(), "swp2": peer(hostname="spine-b", reset=None)},
+        vrfs = {"default": {"swp1": peer(description="uplink to a"), "swp2": peer(hostname="spine-b", reset=None)},
                 "red": {"192.0.2.1": peer(hostname="fw", configured=None, bfd=False,
                                           reset="BGP Notification received",
                                           notification="Cease/Administrative Reset")}}
@@ -124,12 +125,13 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(sorted(records), ["default|swp1", "default|swp2", "red|192.0.2.1"])
         self.assertEqual(records["default|swp1"], {
             "keepalive": 10, "hold_time": 30, "configured_keepalive": 10, "configured_hold_time": 30,
-            "last_reset": "Hold Timer Expired", "last_reset_age": 3600, "peer_hostname": "spine-a", "bfd": True})
+            "last_reset": "Hold Timer Expired", "last_reset_age": 3600, "peer_hostname": "spine-a", "bfd": True,
+            "description": "uplink to a"})
         self.assertEqual(records["default|swp2"]["last_reset"], None)
         self.assertEqual(records["red|192.0.2.1"], {
             "keepalive": 10, "hold_time": 30, "configured_keepalive": None, "configured_hold_time": None,
             "last_reset": "BGP Notification received (Cease/Administrative Reset)", "last_reset_age": 3600,
-            "peer_hostname": "fw", "bfd": False})
+            "peer_hostname": "fw", "bfd": False, "description": ""})
 
     def test_unfiltered_and_single_vrf_documents_are_read_too(self):
         analyzer = BGPAnalyzer(tempfile.mkdtemp())

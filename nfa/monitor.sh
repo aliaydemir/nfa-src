@@ -3460,7 +3460,7 @@ EOF
         # (bgp_analyzer.parse_bgp_neighbor_details reads it).
         echo "===BGP_NEIGHBORS_START==="
         if [ "$_nfa_bgp_neighbors_status" -eq 0 ]; then
-            grep -E "^[[:space:]]*([][{}],?|,|\"[^\"]*\":[[:space:]]*[[{]|\"(vrfName|hostname|peerGroup|remoteAs|localAs|bgpState|bgpTimerUpMsec|bgpTimerHoldTimeMsecs|bgpTimerKeepAliveIntervalMsecs|bgpTimerConfiguredHoldTimeMsecs|bgpTimerConfiguredKeepAliveIntervalMsecs|lastResetTimerMsecs|lastResetDueTo|lastNotificationReason|lastErrorCodeSubcode|connectionsEstablished|connectionsDropped)\":.*)[[:space:]]*\$" \
+            grep -E "^[[:space:]]*([][{}],?|,|\"[^\"]*\":[[:space:]]*[[{]|\"(vrfName|hostname|nbrDesc|peerGroup|remoteAs|localAs|bgpState|bgpTimerUpMsec|bgpTimerHoldTimeMsecs|bgpTimerKeepAliveIntervalMsecs|bgpTimerConfiguredHoldTimeMsecs|bgpTimerConfiguredKeepAliveIntervalMsecs|lastResetTimerMsecs|lastResetDueTo|lastNotificationReason|lastErrorCodeSubcode|connectionsEstablished|connectionsDropped)\":.*)[[:space:]]*\$" \
                 "$_nfa_snapshot_dir/bgp-neighbors"
         else
             echo "__NFA_BGP_NEIGHBORS_ERROR__"

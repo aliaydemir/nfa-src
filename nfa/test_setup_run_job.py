@@ -90,11 +90,11 @@ class RunJobTests(unittest.TestCase):
         self.assertEqual(self.start(), {'success': True, 'message': 'NFA run started', 'job_id': JOB})
         for command in self.commands:
             self.assertNotRegex(' '.join(command), r'\btrap\b|\bflock\b|__NFA_DONE__')
-        self.assertIn('/bin/bash %s ' % (self.state / 'run-nfa.sh'), self.commands[-1][-1])
+        self.assertIn('/bin/bash %s ' % (self.state / 'run-run.sh'), self.commands[-1][-1])
 
     def test_the_script_runs_nfa_records_its_end_and_frees_the_job(self):
         self.start()
-        script = self.state / 'run-nfa.sh'
+        script = self.state / 'run-run.sh'
         text, calls = re.subn(r'/usr/local/bin/nfa - ', 'fake_nfa - ', script.read_text())
         self.assertEqual(calls, 1)
         script.write_text('fake_nfa() { cat %s; echo collected; return 3; }\n%s'

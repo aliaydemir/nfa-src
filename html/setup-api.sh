@@ -1680,7 +1680,7 @@ if action == 'run':
     )
     # From a file, as the updates. Microsoft Defender takes a detached shell
     # with this trap on its command line for a trojan and kills it.
-    script_path = os.path.join(state_dir, 'run-nfa.sh')
+    script_path = os.path.join(state_dir, 'run-run.sh')
     try:
         staged = subprocess.run(['sudo', '-u', nfa_user, 'tee', script_path],
                                 input=runner + '\n', capture_output=True, text=True, timeout=10)

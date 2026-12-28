@@ -3081,7 +3081,7 @@ zzh -f /path/to/devices.yaml       # use custom devices.yaml
 zzh -h                             # show help
 
 # config backup
-get-conf                           # backup configs from all devices (quiet)
+get-conf                           # backup configs from all devices (quiet: only the reason of a failure)
 get-conf -                         # backup configs from all devices and show output
 
 # complete pipeline

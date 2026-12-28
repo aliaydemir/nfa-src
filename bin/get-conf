@@ -44,6 +44,12 @@ fi
 cd "$NFA_DIR" || exit 1
 if [[ "${1:-}" == "-" ]]; then
     exec ./get-configs.sh
+elif [[ -t 2 ]]; then
+    # Quiet, but whoever typed it is told which devices failed and why
+    errors=$(./get-configs.sh 2>&1 >/dev/null)
+    status=$?
+    (( status == 0 )) || printf '%s\n' "${errors##*$'\n'}" >&2
+    exit "$status"
 else
     exec ./get-configs.sh >/dev/null 2>&1
 fi

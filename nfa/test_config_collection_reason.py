@@ -7,6 +7,7 @@ and one that has no NVUE startup file.
 """
 
 import os
+import pty
 import re
 import subprocess
 import tempfile
@@ -14,10 +15,37 @@ import unittest
 from pathlib import Path
 
 SOURCE = (Path(__file__).resolve().parent / "get-configs.sh").read_text(encoding="utf-8")
+GET_CONF = (Path(__file__).resolve().parent.parent / "bin/get-conf").read_text(encoding="utf-8")
 
 
 def function(name):
     return re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", SOURCE, re.S | re.M).group(0)
+
+
+class TypedInAShellTests(unittest.TestCase):
+    """`get-conf` is quiet, but a failure is not: the last line, which names the devices."""
+
+    def run_get_conf(self, body, terminal=True):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "get-configs.sh").write_text("#!/bin/bash\n" + body, encoding="utf-8")
+            (Path(folder) / "get-configs.sh").chmod(0o755)
+            step = GET_CONF[GET_CONF.index('cd "$NFA_DIR" || exit 1\n'):]
+            ours, theirs = pty.openpty()
+            try:
+                result = subprocess.run(["bash", "-c", step], env=dict(os.environ, NFA_DIR=folder), text=True, timeout=20,
+                                        stdout=subprocess.PIPE, stderr=theirs if terminal else subprocess.PIPE)
+                os.write(theirs, b".")      # something to read in any case
+                said = os.read(ours, 4096).decode().removesuffix(".") if terminal else result.stderr
+            finally:
+                os.close(ours)
+                os.close(theirs)
+            return result.returncode, result.stdout, said.replace("\r\n", "\n")
+
+    def test_a_failure_is_told_to_a_terminal_only(self):
+        failed = "echo progress; echo first >&2; echo 'Not collected from 1 of 2 device(s): leaf-01.' >&2; exit 1\n"
+        self.assertEqual(self.run_get_conf(failed), (1, "", "Not collected from 1 of 2 device(s): leaf-01.\n"))
+        self.assertEqual(self.run_get_conf(failed, terminal=False), (1, "", ""))      # cron would send a mail
+        self.assertEqual(self.run_get_conf("echo progress; echo note >&2\n"), (0, "", ""))
 
 
 class ConfigurationReasonTests(unittest.TestCase):

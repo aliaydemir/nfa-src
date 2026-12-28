@@ -6,6 +6,10 @@ telemetry. The uninstaller took the missing Docker for a stack that could not
 be removed: it ended as incomplete, with exit code 1, and left the
 configuration in /etc, however often it was started again.
 
+Whoever had started a job on the Setup page, a run or an update, kept
+~/.nfa-state: the files of these jobs are writable by the account's own group,
+which the uninstaller refused, with a traceback and then "removed".
+
 "Keep selected data" promised bmc.yaml and deleted it. And whoever started the
 uninstaller again, as it had asked to, lost everything that was kept: the
 second run found no live files and put an empty snapshot in place of the first.
@@ -13,6 +17,8 @@ second run found no live files and put an empty snapshot in place of the first.
 
 from __future__ import annotations
 
+import getpass
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -25,6 +31,52 @@ UNINSTALL = (ROOT / "uninstall.sh").read_text(encoding="utf-8")
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 START = 'step "Removing telemetry stack..."\n'
 STEP = START + UNINSTALL.split(START, 1)[1].split("# ─── Optional source checkout pre-commit", 1)[0]
+
+
+class StateFolderTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="nfa-uninstall-state-")
+        self.addCleanup(temporary.cleanup)
+        self.home = Path(temporary.name).resolve()
+        self.state = self.home / ".nfa-state"
+        # What a run on the Setup page leaves on Ubuntu, cut off by a restart
+        (self.state / "run.active").mkdir(parents=True)
+        for name in ("run.last-job", "run.start.lock", "run.pid", "run.active/job_id"):
+            (self.state / name).write_text("x\n")
+            (self.state / name).chmod(0o664)
+        (self.state / "run.active").chmod(0o775)
+        self.state.chmod(0o775)
+
+    def remove(self, dry_run="false"):
+        start = UNINSTALL.index("remove_native_nfa_state() {\n")
+        function = UNINSTALL[start:UNINSTALL.index("remove_native_nfa_fixed_tree() {\n", start)]
+        home = "home = account.pw_dir\n"
+        self.assertEqual(function.count(home), 1)
+        script = "sudo() { \"$@\"; }\nDRY_RUN=%s\n%s\nremove_native_nfa_state %s && echo DONE\n" % (
+            dry_run, function.replace(home, "home = %r\n" % str(self.home)), getpass.getuser())
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+
+    def test_what_the_jobs_of_setup_left_is_removed(self):
+        rehearsal = self.remove(dry_run="true")
+        self.assertIn("DRY-RUN  validated safe removal", rehearsal.stdout, rehearsal.stderr)
+        self.assertTrue((self.state / "run.active/job_id").exists())
+        result = self.remove()
+        self.assertEqual((result.stdout, result.stderr), ("DONE\n", ""))
+        self.assertFalse(self.state.exists())
+
+    def test_a_refusal_is_not_reported_as_removed(self):
+        os.chmod(self.state / "run.pid", 0o666)
+        for dry_run in ("true", "false"):
+            with self.subTest(dry_run=dry_run):
+                result = self.remove(dry_run)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("world-writable entry in .nfa-state: run.pid", result.stderr)
+                self.assertTrue((self.state / "run.pid").exists())
+
+    def test_no_step_loses_the_status_of_its_program(self):
+        # Each of these functions says more after its program
+        for name in ("NATIVE_STATE", "NATIVE_TREE", "TEMP_FILES", "WEB_RUNTIME"):
+            self.assertRegex(UNINSTALL, r"(?m)^    sudo python3 - .* <<'PYTHON_REMOVE_%s' \|\| return 1$" % name)
 
 
 class TelemetryStepTests(unittest.TestCase):

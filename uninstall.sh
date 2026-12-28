@@ -943,7 +943,7 @@ remove_native_nfa_state() {
     # Setup run/update logs, backup-import recovery and config-collection history
     # all live in this dedicated namespace. Validate the complete tree before a
     # descriptor-relative removal; never follow a substituted symlink or mount.
-    sudo python3 - "$action" "$user" <<'PYTHON_REMOVE_NATIVE_STATE'
+    sudo python3 - "$action" "$user" <<'PYTHON_REMOVE_NATIVE_STATE' || return 1
 import os
 import pwd
 import stat
@@ -986,10 +986,10 @@ def validate_metadata(metadata, account, device, name, *, directory=False):
     # Linux reports symlink modes as 0777, so applying the writable-bit rule to
     # the link itself would reject every otherwise safe link.  GID is likewise
     # not deletion authority: service-user files may legitimately inherit a
-    # setgid home/team group. UID ownership plus non-writable real entries is
-    # the stable native contract.
-    if not stat.S_ISLNK(metadata.st_mode) and stat.S_IMODE(metadata.st_mode) & 0o022:
-        raise RuntimeError("group/world-writable entry in .nfa-state: " + name)
+    # setgid home/team group, and what Setup's jobs leave here is writable by
+    # the account's own group where its umask is 002, as on Ubuntu.
+    if not stat.S_ISLNK(metadata.st_mode) and stat.S_IMODE(metadata.st_mode) & 0o002:
+        raise RuntimeError("world-writable entry in .nfa-state: " + name)
 
 
 def validate_tree(directory_fd, account, device, budget):
@@ -1129,7 +1129,7 @@ remove_native_nfa_fixed_tree() {
     esac
     $DRY_RUN && action="validate"
 
-    sudo python3 - "$action" "$user" "$target" <<'PYTHON_REMOVE_NATIVE_TREE'
+    sudo python3 - "$action" "$user" "$target" <<'PYTHON_REMOVE_NATIVE_TREE' || return 1
 import os
 import pwd
 import stat
@@ -1325,7 +1325,7 @@ remove_fixed_nfa_temp_files() {
     esac
     $DRY_RUN && action="validate"
 
-    sudo python3 - "$action" "$phase" "$user" "${paths[@]}" <<'PYTHON_REMOVE_TEMP_FILES'
+    sudo python3 - "$action" "$phase" "$user" "${paths[@]}" <<'PYTHON_REMOVE_TEMP_FILES' || return 1
 import os
 import pwd
 import re
@@ -1439,7 +1439,7 @@ remove_managed_web_runtime_residue() {
     # survive a hard kill. Validate every managed candidate before mutation,
     # walk staging trees descriptor-relative without following symlinks, and
     # leave unrelated files in a shared downloads/ directory untouched.
-    sudo python3 - "$action" "$user" "$web_root" <<'PYTHON_REMOVE_WEB_RUNTIME'
+    sudo python3 - "$action" "$user" "$web_root" <<'PYTHON_REMOVE_WEB_RUNTIME' || return 1
 import os
 import pwd
 import re

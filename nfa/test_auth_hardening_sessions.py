@@ -15,6 +15,7 @@ nfa/auth_users.py helper pointed at that temporary file.
 import hashlib
 import json
 import os
+import resource
 import shutil
 import subprocess
 import sys
@@ -123,7 +124,7 @@ class PasswordChangeSessionTests(unittest.TestCase):
     def alive(self, token):
         return (self.sessions / token).is_file()
 
-    def call(self, action, token=None, **form):
+    def call(self, action, token=None, disk_full=False, **form):
         body = urlencode(form)
         environment = {
             "PATH": self.path,
@@ -136,6 +137,9 @@ class PasswordChangeSessionTests(unittest.TestCase):
         result = subprocess.run(
             ["bash", str(self.cgi)], env=environment, input=body,
             capture_output=True, text=True, timeout=30, check=False,
+            # No file may grow, and a write says so instead of ending the CGI
+            restore_signals=not disk_full,
+            preexec_fn=(lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))) if disk_full else None,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         headers, payload = result.stdout.split("\n\n", 1)
@@ -146,6 +150,17 @@ class PasswordChangeSessionTests(unittest.TestCase):
 
     def admin_hash(self):
         return self.users.read_text(encoding="utf-8").splitlines()[0].split(":")[1]
+
+    def test_a_login_on_a_full_disk_says_so(self):
+        # It said "success" beside an empty session, and the page blamed the
+        # cookies of the browser.
+        login = {"username": "admin", "password": OLD_PASSWORD, "remember": "false"}
+        headers, answer = self.call("login", disk_full=True, **login)
+        self.assertFalse(answer["success"])
+        self.assertIn("disk full", answer["error"])
+        self.assertNotIn("Set-Cookie", headers)
+        self.assertEqual([entry.name for entry in self.sessions.iterdir() if len(entry.name) == 64], [])
+        self.assertTrue(self.call("login", **login)[1]["success"])
 
     def test_self_change_keeps_this_session_and_drops_the_users_other_ones(self):
         current = self.session("admin", "admin")

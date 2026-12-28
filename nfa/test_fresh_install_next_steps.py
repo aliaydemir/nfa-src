@@ -44,6 +44,16 @@ class NextStepsTests(unittest.TestCase):
                 self.assertIn("Could not mark monitoring reports as in-progress.", result.stderr)
                 self.assertEqual("log in again" in result.stderr, expected)
 
+    def test_nfa_names_a_full_disk(self):
+        step = between(NFA, "    if ! write_pipeline_report_marker collecting", "\nfi\n")
+        stubs = "write_pipeline_report_marker() { return 1; }\nmark_pipeline_reports_stale() { :; }\n"
+        table = "Filesystem 1024-blocks Used Available Capacity Mounted on\\n"
+        for free, expected in (("0", ["The disk of /var is full."]), ("900000", [])):
+            with self.subTest(free=free):
+                rows = f"/dev/sda1 1000 1000 {free} 100%% /var\\n" * 2
+                result = self.run_as("noc www-data", stubs + f"df() {{ printf '{table}{rows}'; }}\n" + step)
+                self.assertEqual(result.stderr.splitlines()[1:], expected)
+
     def test_an_update_in_a_shell_from_before_the_installation_names_the_reason(self):
         locks = between(INSTALL, "acquire_update_provision_locks() {", "\n}\n") + "\n}\n"
         for groups, expected in (("noc sudo", True), ("noc www-data", False)):

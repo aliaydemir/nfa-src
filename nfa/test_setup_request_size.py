@@ -8,7 +8,9 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import stat
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -60,6 +62,20 @@ class SetupRequestSizeTests(unittest.TestCase):
     def test_shell_request_limit_matches_python_boundary(self):
         matches = re.findall(r"^MAX_JSON_BYTES=(\d+)$", SETUP_API.read_text(), re.MULTILINE)
         self.assertEqual(matches, [str(REQUEST_LIMIT)])
+
+    def test_a_full_disk_is_named(self):
+        # It read "JSON request body was truncated"
+        source = SETUP_API.read_text()
+        reader = source[source.index("umask 077\nPOST_DATA_FILE="):source.index("# Export for Python\n")]
+        body = b'{"action":"test-only"}'
+        for full, said in ((True, "Is its disk full?"), (False, "")):
+            with self.subTest(full=full):
+                result = subprocess.run(
+                    ["bash", "-c", reader], input=body, capture_output=True, timeout=10, restore_signals=not full,
+                    env={"PATH": os.environ["PATH"], "CONTENT_LENGTH": str(len(body))},
+                    preexec_fn=(lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))) if full else None)
+                self.assertIn(said, result.stdout.decode())
+                self.assertEqual(bool(result.stdout), full)
 
     def test_exactly_64_mib_is_accepted_and_private_buffer_is_unlinked(self):
         self._write_padded_request(REQUEST_LIMIT)

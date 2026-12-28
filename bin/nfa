@@ -276,6 +276,8 @@ if [[ "$SKIP_MONITOR" != "true" ]]; then
     if ! write_pipeline_report_marker collecting pipeline_collection_in_progress; then
         mark_pipeline_reports_stale "could not mark pipeline reports as in-progress" || true
         echo "Could not mark monitoring reports as in-progress." >&2
+        df -Pk "$REPORT_DIR" "$WEB_ROOT" 2>/dev/null |
+            awk 'NR > 1 && $4 < 64 && !seen[$6]++ {print "The disk of " $6 " is full."}' >&2
         if (( EUID != 0 )) && [[ " $(id -nG) " != *" www-data "* ]]; then
             echo "This shell does not have the group www-data. After a new installation, log in again." >&2
         fi

@@ -397,7 +397,13 @@ case "$ACTION" in
             fi
             
             # Create session file (single write)
-            printf '%s\n%s\n%s\n' "$EXPIRY" "$USERNAME" "$ROLE" > "$SESSIONS_DIR/$TOKEN"
+            if ! printf '%s\n%s\n%s\n' "$EXPIRY" "$USERNAME" "$ROLE" 2>/dev/null > "$SESSIONS_DIR/$TOKEN"; then
+                # "Signed in" would be followed by the login page again
+                release_users_read_lock
+                rm -f "$SESSIONS_DIR/$TOKEN"
+                json_response '{"success": false, "error": "The session could not be saved on the server. Is its disk full?"}'
+                exit 0
+            fi
             release_users_read_lock
             
             # Set cookie and return success

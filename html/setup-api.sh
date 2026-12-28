@@ -125,7 +125,10 @@ if [ -n "$CONTENT_LENGTH" ]; then
         echo '{"success": false, "error": "JSON request exceeds the 64 MiB limit"}'
         exit 0
     fi
-    head -c "$CONTENT_LENGTH_NUM" > "$POST_DATA_FILE" 2>/dev/null
+    if ! head -c "$CONTENT_LENGTH_NUM" > "$POST_DATA_FILE" 2>/dev/null; then
+        echo '{"success": false, "error": "The request could not be saved on the server. Is its disk full?"}'
+        exit 0
+    fi
     READ_SIZE=$(wc -c < "$POST_DATA_FILE" 2>/dev/null | tr -d ' ')
     if [ "${READ_SIZE:-0}" -ne "$CONTENT_LENGTH_NUM" ]; then
         echo '{"success": false, "error": "JSON request body was truncated"}'

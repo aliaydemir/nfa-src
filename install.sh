@@ -4460,6 +4460,19 @@ show_nfa_recovery_diagnostics() {
         -u nfa-recovery.service -u nfa-recovery.path -n 40 >&2 || true
 }
 
+# An update replaces these folders, and the kernel does not move a mount point.
+# With the results on a disk of their own no update ever went through.
+refuse_mount_points() {
+    local folder
+    for folder in "$1" "$1"/{monitor-results,lldp-results,alert-states,uninstall-kept-data}; do
+        [[ ! -L "$folder" ]] && mountpoint -q -- "$folder" || continue
+        echo "[!] A disk is mounted on $folder, and an update cannot move that folder; update was not" >&2
+        echo "    started. Mount the disk somewhere else, for example on /srv/nfa, and put a link here:" >&2
+        echo "    rmdir $folder && ln -s /srv/nfa $folder" >&2
+        return 1
+    done
+}
+
 # mv would copy to another file system and then delete. What is written into
 # the folder meanwhile, as by Docker for a container of the telemetry stack
 # that starts, ends that with half of the installation gone.
@@ -5689,6 +5702,8 @@ if [[ "$INSTALL_MODE" == "update" ]] && \
         exit 1
     }
 fi
+
+[[ "$INSTALL_MODE" != "update" ]] || refuse_mount_points "$NFA_INSTALL_DIR" || exit 1
 
 # Validate the recovery path grammar before update mode stops processes or
 # mutates permissions/configuration.  Fresh installs reach this point only

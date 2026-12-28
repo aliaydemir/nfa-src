@@ -73,6 +73,9 @@ issue. NFA 0.1.0 includes that fix. To check a switch that ran LLDPq, run
   Where `/var/www/html` holds another website, NFA uses `/var/www/nfa`; another
   site of nginx on port 80 answers only to its own `server_name` then
 - the nginx of Ubuntu, not the package of nginx.org
+- a disk of its own for the results is a link, not a mount point: mount it outside of
+  `~/nfa` and make `~/nfa/monitor-results` a link to it. An update has to move these
+  folders and refuses a mount point
 
 `install.sh` installs the normal runtime services and OS packages. Air-gapped
 package details are covered under

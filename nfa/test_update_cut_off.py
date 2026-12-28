@@ -266,6 +266,23 @@ class UpdateCutOffTests(unittest.TestCase):
                                         env=dict(self.environment, DISK=disk), capture_output=True, text=True, timeout=20)
                 self.assertEqual(result.stdout.split(), wanted, result.stderr)
 
+    def test_a_mounted_folder_is_refused_before_anything_is_touched(self):
+        script = r'''
+            export NFA_INSTALL_LIB_ONLY=true
+            source "$INSTALL_SH"
+            mountpoint() { [[ "${*: -1}" == "$MOUNTED" || "${*: -1}" == nfa/alert-states ]]; }
+            mkdir -p nfa/{monitor-results,lldp-results} disk; ln -s ../disk nfa/alert-states    # mountpoint follows links
+            status=0; refuse_mount_points nfa || status=$?; echo $status'''
+        for mounted, refused in (("", 0), ("nfa/monitor-results", 1), ("nfa", 1), ("nfa/kept", 0)):
+            with self.subTest(mounted=mounted), tempfile.TemporaryDirectory() as folder:
+                result = subprocess.run(["bash", "-c", script, "install.sh"], cwd=folder,
+                                        env=dict(self.environment, MOUNTED=mounted), capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.stdout, f"{refused}\n", result.stderr)
+                self.assertEqual(result.stderr.count(f"ln -s /srv/nfa {mounted}\n"), refused, result.stderr)
+        # The units are looked at before anything is stopped.
+        self.assertLess(INSTALL.index('|| refuse_mount_points "$NFA_INSTALL_DIR" || exit 1'),
+                        INSTALL.index("Preflighting retained-import recovery units"))
+
     def test_after_the_update_all_is_as_usual_again(self):
         end = INSTALL[INSTALL.index("    if ! nfa_install_exit_handler 0 return; then\n"):]
         end = end[:end.index("\nfi\n")]

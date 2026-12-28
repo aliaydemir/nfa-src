@@ -191,6 +191,61 @@ class UpdateCutOffTests(unittest.TestCase):
         self.assertIn("step 3", result.stdout)
         self.assertIn("active runtime remains 0.1.0", result.stderr)
 
+    def test_the_daemon_does_not_hold_the_output(self):
+        # "ssh server ./install.sh -y" ends when nobody has its output open any
+        # more. nfa-trigger, started again after the rollback, never ends.
+        tools = self.root / "tools"
+        tools.mkdir()
+        (tools / "nfa-trigger").write_text("#!/bin/bash\ntouch started\nsleep 8\n")
+        (tools / "sudo").write_text('#!/bin/bash\ntouch asked\n[[ "$1" != -u ]] || shift 2\nexec "$@"\n')
+        for tool in tools.iterdir():
+            tool.chmod(0o755)
+        installer = self.root / "install.sh"
+        installer.write_text(INSTALL.replace("/usr/local/bin/nfa-trigger", str(tools / "nfa-trigger")), encoding="utf-8")
+        script = SCRIPT.split('echo "copying"')[0] + r"""
+            PATH=$PWD/tools:$PATH       # in front of the folders install.sh puts first
+            unset -f setsid
+            sudo() { setsid -w sudo "$@"; }
+            _UPDATE_PROCESSES_STOPPED=true
+            quiet() { kill -TERM $$; sleep 0.1; }
+            quiet > /dev/null 2>&1"""
+        began = time.monotonic()
+        result = subprocess.run(
+            ["bash", "-c", script, "install.sh"], cwd=self.root, capture_output=True, text=True, timeout=20, preexec_fn=own_signals,
+            env=dict(self.environment, INSTALL_SH=str(installer)))
+        took = time.monotonic() - began
+        self.assertIn("active runtime remains 0.1.0", result.stderr)
+        self.assertLess(took, 6)
+        for _ in range(40):
+            if (self.root / "started").exists():
+                break
+            time.sleep(0.05)
+        self.assertTrue((self.root / "started").exists())
+        self.assertTrue((self.root / "asked").exists())
+
+    def test_the_only_copy_survives_a_program_that_is_killed_after_its_rename(self):
+        script = r"""
+            export NFA_INSTALL_LIB_ONLY=true
+            source "$INSTALL_SH"
+            NFA_INSTALL_DIR=$PWD/home/nfa ADMIN_UPDATE=false
+            root_run() {
+                local status=0
+                "$@" || status=$?
+                [[ "$1" != python3 ]] || status=137
+                [[ "$1" != python3 || -n "$again" ]] || { mkdir home/nfa; again=1; }    # Docker made it again
+                return $status
+            }
+            snapshot_update_file() { :; }; snapshot_managed_tree() { :; }; write_update_recovery_marker() { :; }
+            mkdir -p home/nfa; echo mine > home/nfa/devices.yaml
+            status=0; prepare_update_rollback || status=$?
+            echo "$status $UPDATE_ROLLBACK_ACTIVE $(cat "$UPDATE_ROLLBACK_DIR/install/devices.yaml")"
+            status=0; put_installation_back || status=$?
+            echo "$status $(cat home/nfa/devices.yaml)"
+            """
+        result = subprocess.run(["bash", "-c", script, "install.sh"], cwd=self.root, env=self.environment,
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.stdout.splitlines(), ["1 true mine", "0 mine"], result.stderr)
+
     @unittest.skipUnless(os.path.isdir("/dev/shm") and os.stat("/dev/shm").st_dev != os.stat(tempfile.gettempdir()).st_dev,
                          "needs a second file system")
     def test_an_installation_on_another_file_system(self):

@@ -4494,8 +4494,10 @@ for attempt in range(50):
     except OSError as error:
         problem = error
 else:
-    sys.exit(f"[!] {problem}")' "$NFA_INSTALL_DIR" "$copy" ||
-        { root_run rm -rf -- "$NFA_INSTALL_DIR" && root_run mv -T -- "$copy" "$NFA_INSTALL_DIR"; }
+    sys.exit(f"[!] {problem}")' "$NFA_INSTALL_DIR" "$copy" && return 0
+    # Without a copy the last rename was done, and what is here is the only one.
+    root_run test -d "$copy" || { root_run test -d "$NFA_INSTALL_DIR"; return; }
+    root_run rm -rf -- "$NFA_INSTALL_DIR" && root_run mv -T -- "$copy" "$NFA_INSTALL_DIR"
 }
 
 prepare_update_rollback() {
@@ -4558,6 +4560,8 @@ prepare_update_rollback() {
         UPDATE_ROLLBACK_HAD_INSTALL=true
         UPDATE_ROLLBACK_ACTIVE=true
         if ! move_installation_aside; then
+            # Killed after the rename: the rollback brings the only copy back.
+            ! root_run test -d "$UPDATE_ROLLBACK_DIR/install" || return 1
             UPDATE_ROLLBACK_ACTIVE=false
             UPDATE_ROLLBACK_HAD_INSTALL=false
             write_update_recovery_marker preserving "" || true
@@ -4979,7 +4983,12 @@ nfa_install_exit_handler() {
         # must not inherit the ignored signals.
         trap - HUP INT TERM PIPE
         own_namespace_pkill "/usr/local/bin/nfa-trigger"
-        sudo -u "${NFA_USER:-$(id -un)}" nohup /usr/local/bin/nfa-trigger \
+        # Not through the function sudo of the update: that runs in a copy of
+        # this shell, which holds the output of an installer that was cut off
+        # in a silent command as long as the daemon runs.
+        local -a as_user=(sudo)
+        ! declare -F sudo >/dev/null || as_user=(setsid -w sudo)
+        "${as_user[@]}" -u "${NFA_USER:-$(id -un)}" nohup /usr/local/bin/nfa-trigger \
             >/dev/null 2>&1 &
     fi
     if [[ "$rollback_attempted" == "true" ]]; then

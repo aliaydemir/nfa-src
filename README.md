@@ -791,7 +791,7 @@ EVPN/VXLAN, EVPN-MH, config and logs); a custom command can also be entered.
 
 Runs use a bounded three-device client pool, per-device output cards, Stop,
 and short retries when another command owns a device lock. Three at a time
-leaves one of the four default CGI workers to the rest of the UI. Ask-AI can
+leave most of the twelve default CGI workers to the rest of the UI. Ask-AI can
 prefill the targets and command through **Run in Commands**, but it never
 auto-executes: the administrator must review and click **Run**.
 

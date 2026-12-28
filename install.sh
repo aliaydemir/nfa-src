@@ -5644,7 +5644,7 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
     if [[ ! -d "$MONACO_DIR" ]]; then
         echo "  Downloading Monaco Editor v${MONACO_VERSION}..."
         TMP_DIR=$(mktemp -d)
-        if curl -sfL --connect-timeout 10 "https://registry.npmjs.org/monaco-editor/-/monaco-editor-${MONACO_VERSION}.tgz" -o "$TMP_DIR/monaco.tgz" && \
+        if curl -fsSL --connect-timeout 10 --retry 2 --retry-all-errors --retry-max-time 10 "https://registry.npmjs.org/monaco-editor/-/monaco-editor-${MONACO_VERSION}.tgz" -o "$TMP_DIR/monaco.tgz" && \
            mkdir -p "$TMP_DIR/monaco" && \
            tar -xzf "$TMP_DIR/monaco.tgz" -C "$TMP_DIR/monaco" --strip-components=1; then
             sudo mkdir -p "$MONACO_DIR"
@@ -6132,13 +6132,13 @@ sudo rm -f -- "$WEB_ROOT/handover.html"
 
 # Ensure Monaco Editor exists (may have been deleted or never downloaded). The
 # pages are down here: behind a firewall that drops them these downloads would
-# wait for minutes.
+# wait for minutes. One that fails within ten seconds is tried again.
 MONACO_DIR="$WEB_ROOT/monaco"
 if [[ ! -d "$MONACO_DIR" && "${NFA_OFFLINE_UPDATE:-0}" != "1" ]]; then
     echo "  - Downloading Monaco Editor..."
     MONACO_VERSION="0.45.0"
     TMP_DIR=$(mktemp -d)
-    if curl -sfL --connect-timeout 10 "https://registry.npmjs.org/monaco-editor/-/monaco-editor-${MONACO_VERSION}.tgz" -o "$TMP_DIR/monaco.tgz" && \
+    if curl -fsSL --connect-timeout 10 --retry 2 --retry-all-errors --retry-max-time 10 "https://registry.npmjs.org/monaco-editor/-/monaco-editor-${MONACO_VERSION}.tgz" -o "$TMP_DIR/monaco.tgz" && \
        mkdir -p "$TMP_DIR/monaco" && \
        tar -xzf "$TMP_DIR/monaco.tgz" -C "$TMP_DIR/monaco" --strip-components=1; then
         sudo mkdir -p "$MONACO_DIR"
@@ -6156,7 +6156,7 @@ if [[ ! -f "$WEB_ROOT/css/js-yaml.min.js" && "${NFA_OFFLINE_UPDATE:-0}" != "1" ]
     # -f + temp staging: without them an HTTP error page would be installed as
     # the artifact and the [[ ! -f ]] guard would make the corruption permanent.
     _jsyaml_tmp=$(mktemp "${TMPDIR:-/tmp}/nfa-js-yaml.XXXXXX")
-    if curl -fsSL --connect-timeout 10 "https://cdn.jsdelivr.net/npm/js-yaml@${JSYAML_VERSION}/dist/js-yaml.min.js" \
+    if curl -fsSL --connect-timeout 10 --retry 2 --retry-all-errors --retry-max-time 10 "https://cdn.jsdelivr.net/npm/js-yaml@${JSYAML_VERSION}/dist/js-yaml.min.js" \
         -o "$_jsyaml_tmp"; then
         sudo install -m 0644 -- "$_jsyaml_tmp" "$WEB_ROOT/css/js-yaml.min.js"
         echo "    js-yaml installed"

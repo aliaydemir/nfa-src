@@ -415,9 +415,10 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
 
     # Per-file content problems above only degrade that host to partial
     # coverage (category_failed_hosts, flap-analyzer precedent); returning
-    # False is reserved for structural failures (invalid asset snapshot,
-    # save/shard-write failures, zero usable data) so one bad device file
-    # cannot roll back every domain.
+    # False is reserved for structural failures (invalid asset snapshot, no
+    # data file at all, save/shard-write failures), because it rolls back
+    # every domain. Devices without a single physical port are none: switchd
+    # is stopped on the only switch, or somebody tries NFA with Linux hosts.
     if (processed_devices == 0 and not all_devices_unavailable
             and not category_failed_hosts and not missing_hosts):
         print("❌ No BER data files found to process")
@@ -428,11 +429,6 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
             "⚠️  No physical interface counters for current hosts: "
             + ", ".join(missing_interface_hosts)
         )
-    
-    if (total_interfaces_processed == 0 and not all_devices_unavailable
-            and not category_failed_hosts and not missing_hosts):
-        print("❌ No physical interface counters were processed")
-        return False
 
     # A port that left a completely collected host (split, merged back,
     # renamed) must not hand its baseline and history to a later interface

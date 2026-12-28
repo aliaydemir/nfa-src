@@ -28,6 +28,7 @@ import re
 import sys
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 
@@ -256,28 +257,36 @@ class CaptureWithoutPortsTests(BerSiteTestCase):
     def run_without_ports(self):
         (self.data / f"{HOST}_interface_errors.txt").write_text(proc_net_dev({}))
         output = io.StringIO()
-        with contextlib.redirect_stdout(output):
+        with contextlib.redirect_stdout(output), \
+                mock.patch.object(process_ber_data, "read_asset_snapshot", return_value=({HOST: "OK"}, 1.0, True)), \
+                mock.patch.object(process_ber_data, "asset_snapshot_is_valid", return_value=True):
             success = process_ber_data.process_ber_data_files(str(self.data))
-        self.assertFalse(success)
-        self.assertIn("No physical interface counters were processed",
+        # A failure would hold back the reports of every other analysis, the
+        # one that names the stopped switchd among them.
+        self.assertTrue(success, output.getvalue())
+        self.assertIn("No physical interface counters for current hosts: " + HOST,
                       output.getvalue())
+        summary = self.read_json("summary/ber-summary.json")
+        self.assertEqual([summary[key] for key in ("collection_status", "coverage_current", "total_ports")],
+                         ["partial", 0, 0])
 
-    def test_failed_run_leaves_the_saved_state_alone(self):
+    def test_no_port_on_the_only_host_keeps_what_was_measured(self):
         for cycle in (1, 2):
             busy = (cycle * BUSY, cycle * BUSY, 0, 0)
             self.collect({"swp1": busy, "swp2": busy})
-        saved = {
-            name: (self.results / name).read_text()
-            for name in ("ber_baseline.json", f"ber-history/{HOST}.json")
-        }
-        # The only host lists no physical port: the run fails.
+        baseline = self.read_json("ber_baseline.json")
+        history = self.read_json(f"ber-history/{HOST}.json")["history"]
         self.run_without_ports()
-        for name, content in saved.items():
-            self.assertEqual((self.results / name).read_text(), content, name)
+        self.assertEqual(self.read_json("ber_baseline.json"), baseline)
+        shard = self.read_json(f"ber-history/{HOST}.json")
+        self.assertEqual((shard["history"], shard["current"]), (history, {}))
 
-    def test_failed_first_run_writes_no_baseline(self):
+    def test_a_first_run_without_ports_is_a_report_about_none(self):
         self.run_without_ports()
-        self.assertFalse((self.results / "ber_baseline.json").exists())
+        self.assertEqual(self.read_json("ber_baseline.json"), {})
+        # The first ports start a sample of their own.
+        self.collect({"swp1": (BUSY, BUSY, 0, 0)})
+        self.assertEqual(self.rows()["swp1"]["sample_status"], "baseline")
 
 
 class IncompleteCaptureTests(BerSiteTestCase):

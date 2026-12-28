@@ -541,11 +541,14 @@ class ReadmeMatchesTheCodeTests(unittest.TestCase):
         overview = section(chapter, '\n### Network Health Overview\n', '\n**Overall Health** is')
         self.assertEqual(re.findall(r'(?m)^\| \*\*(.+?)\*\* \|', overview), figures)
 
-        # Setup and Provision are the two shortcuts an operator does not see.
+        # An operator does not see the shortcuts to pages that only an admin may open.
         for_admins = [label for card, label in
                       zip(tools.split('<div class="summary-card')[1:], labels_of(tools))
                       if card.startswith(' admin-only-tool"')]
-        self.assertEqual(for_admins, ['Setup', 'Provision'])
+        site = (ROOT / 'etc/nginx/sites-available/nfa').read_text(encoding='utf-8')
+        admin_pages = re.search(r'location ~ \^/\(\?:([a-z|-]+)\)\\\.html', site).group(1).split('|')
+        leads_to = re.findall(r"onclick=\"window\.location\.href='([^']+)\.html'\"", tools)
+        self.assertEqual(for_admins, [label for label, target in zip(labels_of(tools), leads_to) if target in admin_pages])
         said = flat(section(chapter, '\n### Quick Tools\n', '\n### Analysis rows\n'))
         self.assertEqual(re.findall(r'\*\*(.+?)\*\*', said),
                          [label for label in labels_of(tools) if label not in for_admins] + for_admins)

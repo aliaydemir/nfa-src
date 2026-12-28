@@ -1577,8 +1577,8 @@ warnings, and green at zero.
 
 ### Quick Tools
 
-Shortcuts to **Search**, **Tracepath**, **Inventory** and **Topology**; an
-admin also has **Setup** and **Provision**.
+Shortcuts to **Search**, **Tracepath** and **Topology**; an admin also has
+**Setup**, **Provision** and **Inventory**.
 
 ### Analysis rows
 

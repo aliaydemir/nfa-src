@@ -28,7 +28,7 @@ from enum import Enum
 # history every run.  Shard files are named after inventory hostnames; refuse
 # anything that could escape the shard directory or hide as a dotfile.
 HISTORY_DIR_NAME = "ber-history"
-SHARD_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+SHARD_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._()-]*$")
 
 # At fabric scale (60k+ ports) a single synchronous <tbody> freezes the tab
 # for minutes, so only rows that need eyes render inline; quiet rows ship in

@@ -73,7 +73,7 @@ DROP_FRACTION = 0.2
 
 # Shard files are named after inventory hostnames; refuse anything that could
 # escape the shard directory or hide as a dotfile.
-SHARD_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+SHARD_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._()-]*$")
 
 
 def _atomic_write(path, content):

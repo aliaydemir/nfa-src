@@ -28,7 +28,7 @@ from enum import Enum
 # names come from inventory hostnames, so refuse anything that could escape
 # the directory or hide as a dotfile.
 DETAILS_DIR_NAME = "optical-details"
-DETAIL_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+DETAIL_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._()-]*$")
 
 # Per-device history shards (PFC/BER precedent): the monolithic
 # optical_history.json forced a full read-modify-rewrite of the entire
@@ -36,7 +36,7 @@ DETAIL_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 # Shards are read, appended, and written inside the per-device parse
 # workers, so the parent process never holds the fabric-wide history.
 HISTORY_DIR_NAME = "optical-history"
-SHARD_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+SHARD_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._()-]*$")
 
 # A fault stays open while its reading is missing, because a gap proves
 # nothing. The wait has an end: a day after the fault was last seen, the port

@@ -851,7 +851,7 @@ def _atomic_json(path: Path, value: Mapping[str, Any]) -> None:
 HISTORY_DIR_NAME = "pfc-ecn-history"
 # Shard files are named after inventory hostnames; refuse anything that could
 # escape the shard directory or hide as a dotfile.
-SHARD_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+SHARD_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._()-]*$")
 
 
 def _shard_path(history_dir: Path, hostname: str) -> Path:

@@ -3211,7 +3211,8 @@ async function loadNotifications(force){
         if(!d.success){ setStatus('nf-status', d.error||'Failed to load notifications.yaml','err'); return; }
         const n=d.notifications||{};
         suppressNotifDirty=true;
-        nfSet('nf-enabled', n.enabled); nfPut('nf-server', n.server_url);
+        // The file comes with an address that leads nowhere, and it was saved with the rest.
+        nfSet('nf-enabled', n.enabled); nfPut('nf-server', !n.server_url||n.server_url==='http://100.64.1.1' ? location.origin : n.server_url);
         nfSet('nf-slack', n.slack_enabled); nfPut('nf-webhook', n.webhook); nfPut('nf-channel', n.channel);
         var m=document.getElementById('nf-mode'); if(m&&n.mode) m.value=n.mode;
         nfPut('nf-interval', n.min_interval);

@@ -2435,7 +2435,7 @@ class BGPAnalyzer:
             border-bottom: 1px solid #404040;
         }}
         .section-content {{ padding: 16px; }}
-        .section-content-table {{ padding: 0; }}
+        .section-content-table {{ padding: 0; overflow-x: auto; }}
 
         /* Collapsible sections (default collapsed) */
         .collapsible > .section-header {{ cursor: pointer; user-select: none; }}

@@ -950,7 +950,7 @@ class LinkFlapAnalyzer:
         .dashboard-section {{ background: #2d2d2d; border-radius: 8px; margin-bottom: 20px; overflow: hidden; }}
         .section-header {{ padding: 12px 16px; background: #333; font-weight: 600; font-size: 14px; color: #76b900; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid #404040; }}
         .section-content {{ padding: 16px; }}
-        .section-content-table {{ padding: 0; }}
+        .section-content-table {{ padding: 0; overflow-x: auto; }}
         .collapsible > .section-header {{ cursor: pointer; user-select: none; }}
         .collapsible > .section-header:hover {{ background: #3a3a3a; }}
         .collapsible .collapse-chevron {{ margin-left: auto; flex-shrink: 0; color: #888; transition: transform 0.2s ease; }}

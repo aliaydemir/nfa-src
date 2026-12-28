@@ -981,7 +981,7 @@ body { font-family:'Segoe UI',Tahoma,Geneva,Verdana,sans-serif; background:#1e1e
 .btn:hover { background:#3c3c3c; border-color:#76b900; }
 .dashboard-section { background:#2d2d2d; border-radius:8px; margin-bottom:20px; overflow:hidden; }
 .section-header { padding:12px 16px; background:#333; font-weight:600; font-size:14px; color:#76b900; border-bottom:1px solid #404040; }
-.section-content { padding:16px; }
+.section-content { padding:16px; overflow-x:auto; }
 .summary-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; }
 .summary-card { background:#252526; padding:15px; border-radius:6px; border-left:3px solid #76b900; }
 .card-excellent { border-left-color:#76b900; }

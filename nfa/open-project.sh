@@ -1,0 +1,39 @@
+#!/bin/bash
+# Let the web pages work in the Ansible project: open-project.sh DIRECTORY ACCOUNT
+#
+# install.sh and Setup call it as the account NFA runs as; ACCOUNT is the one of
+# the web server. What belongs to a group of ACCOUNT becomes writable for that
+# group. Any other group, "domain users" of a company or the one of a team, gets
+# nothing: there the right goes to ACCOUNT alone, by ACL.
+# Never opened: a home directory, what a deploy keeps in backups/, and private
+# keys, which ssh does not use once others can read them.
+set -u
+project=${1:?} account=${2:?}
+cd -P -- "$project" || exit 1
+if [[ "$(cd -P -- "${HOME:-/nonexistent}" 2>/dev/null && pwd)/" == "${PWD%/}"/* ]]; then
+    echo "[!] $PWD is a home directory, or one is in it: it stays closed to $account" >&2
+    exit 1
+fi
+
+ours=(-false)
+for gid in $(id -G "$account"); do ours+=(-o -gid "$gid"); done
+all=(find . -path './backups/*' -prune -o ! -type l)
+while IFS= read -r -d '' key; do
+    all+=(! -samefile "$key")
+done < <(find . -path ./backups -prune -o -type f ! -perm /077 \
+    -exec grep -lZ -e '^-----BEGIN .*PRIVATE KEY-----' {} + 2>/dev/null)
+
+{
+    # X: a folder that cannot be entered is of no use
+    "${all[@]}" \( "${ours[@]}" \) -exec chmod g+rwX {} +
+    # New files get this group (s), too: that of their maker may be everybody's
+    "${all[@]}" -type d \( "${ours[@]}" \) -exec chmod g+s {} + -exec setfacl -d -m g::rwX {} +
+    all+=(! \( "${ours[@]}" \))
+    # Closed since the last time: the right of its group is still there, masked
+    "${all[@]}" ! -perm /070 -exec setfacl -m g::- {} +
+    # No x for a file that has none: Ansible starts an inventory that has one
+    "${all[@]}" \( -type d -o -perm -100 \) -exec setfacl -m "u:$account:rwx" {} +
+    "${all[@]}" ! -type d ! -perm -100 -exec setfacl -m "u:$account:rw,m::rw" {} +
+    "${all[@]}" -type d -exec setfacl -d -m "u:$account:rwx,u:$(id -un):rwx" {} +
+} 2>/dev/null
+exit 0

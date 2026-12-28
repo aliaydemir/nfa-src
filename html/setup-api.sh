@@ -1673,6 +1673,29 @@ if action == 'run-log':
                       'log': display}))
     sys.exit(0)
 
+# The web pages save, generate and deploy in the Ansible project as this account.
+def can_write_project(path):
+    inner = [os.path.join(path, *names) for names in (
+        (), ('inventory',), ('inventory', 'host_vars'), ('inventory', 'group_vars', 'all'), ('backups',))]
+    return os.path.isdir(path) and all(
+        os.access(folder, os.R_OK | os.W_OK | os.X_OK) for folder in inner if os.path.isdir(folder))
+
+
+NO_WRITE_ACCESS = ('the web service cannot write to this directory: the pages show the project, but cannot save, '
+                   'generate or deploy. Give it the right as the owner of the directory: '
+                   '%s/open-project.sh DIRECTORY www-data' % nfa_dir)
+
+
+def as_nfa_user(script, *arguments):
+    """Run a bash script as the account NFA runs as; its output, '' when it failed."""
+    try:
+        result = subprocess.run(['sudo', '-n', '-H', '-u', nfa_user, '/usr/bin/bash', '-c', script, 'nfa', *arguments],
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+        return result.stdout if result.returncode == 0 else ''
+    except Exception:
+        return ''
+
+
 # ─── Action: Ansible integration status (current dir, enabled?, auto-detected candidates) ───
 if action == 'get-ansible':
     conf = read_conf()
@@ -1693,20 +1716,16 @@ if action == 'get-ansible':
             warnings.append('inventory/ exists but inventory.ini or hosts was not found')
         if not os.access(path, os.R_OK | os.X_OK):
             warnings.append('The web service cannot read/traverse this directory; adjust group ACLs manually')
+        elif not can_write_project(path):
+            warnings.append(NO_WRITE_ACCESS[0].upper() + NO_WRITE_ACCESS[1:])
         if editor_raw not in (raw, '', 'NoNe'):
             warnings.append('EDITOR_ROOT differs from ANSIBLE_DIR; save this step to synchronize them')
         if not os.path.isdir(os.path.join(path, 'playbooks')):
             warnings.append('playbooks/ was not found; editor browsing may work but playbook actions will not')
-    home = os.path.expanduser('~' + nfa_user)
-    candidates = []
-    try:
-        for name in sorted(os.listdir(home)):
-            d = os.path.join(home, name)
-            if os.path.isdir(os.path.join(d, 'inventory')) and os.path.isdir(os.path.join(d, 'playbooks')):
-                candidates.append(d)
-    except Exception:
-        pass
-    ready = disabled or (exists and bool(inventory_file) and not any('cannot read' in w for w in warnings))
+    # Listed by its owner: the web service may enter that home, not read it
+    candidates = sorted(as_nfa_user(
+        'for d in "$HOME"/*; do [[ ! -d $d/inventory || ! -d $d/playbooks ]] || printf "%s\\n" "$d"; done').splitlines())
+    ready = disabled or (exists and bool(inventory_file) and not any('web service cannot' in w for w in warnings))
     print(json.dumps({'success': True, 'disabled': disabled, 'path': path,
                       'editor_root': '' if editor_raw == 'NoNe' else editor_raw,
                       'exists': exists, 'ready': ready, 'warnings': warnings,
@@ -1732,8 +1751,14 @@ if action == 'set-ansible':
             print(json.dumps({'success': False, 'error': 'Ansible directory must be a safe absolute path'}))
             sys.exit(0)
         val = os.path.realpath(val)
+        if os.path.isdir(val) and not can_write_project(val):  # as the installer does
+            as_nfa_user('[[ -d $2/inventory ]] && exec "$1" "$2" "$3"', os.path.join(nfa_dir, 'open-project.sh'),
+                        val, pwd.getpwuid(os.getuid()).pw_name)
         if not (os.path.isdir(val) and os.path.isdir(os.path.join(val, 'inventory'))):
-            print(json.dumps({'success': False, 'error': 'Directory not found or missing an inventory/ folder: ' + val}))
+            closed = as_nfa_user('[[ -d $1/inventory ]] && echo yes', val)
+            print(json.dumps({'success': False, 'error': (
+                'The web service cannot enter this directory or a folder above it: ' if closed else
+                'Directory not found or missing an inventory/ folder: ') + val}))
             sys.exit(0)
         new_val = val
     conf_status = write_conf({'ANSIBLE_DIR': new_val, 'EDITOR_ROOT': new_val})
@@ -1747,6 +1772,9 @@ if action == 'set-ansible':
                 ready = False
             if not os.access(new_val, os.R_OK | os.X_OK):
                 warnings.append('Saved, but the web service cannot read/traverse this directory; grant an appropriate group ACL')
+                ready = False
+            elif not can_write_project(new_val):
+                warnings.append('Saved, but ' + NO_WRITE_ACCESS)
                 ready = False
             if not os.path.isdir(os.path.join(new_val, 'playbooks')):
                 warnings.append('playbooks/ is missing; playbook actions will remain unavailable')

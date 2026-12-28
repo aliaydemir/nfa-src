@@ -17,7 +17,7 @@ export NFA_CONFIG_WRITE_HELPER
 NFA_MODE_FLOOR_DEF='def _nfa_mode_floor(_ffd, _fdst):
     # mkstemp defaults to 0600; keep inventory readable for git/backup sweeps
     import os as _fos
-    _fmode = ((_fos.stat(_fdst).st_mode & 0o777) if _fos.path.exists(_fdst) else 0) | 0o644
+    _fmode = ((_fos.stat(_fdst).st_mode & 0o777) if _fos.path.exists(_fdst) else 0o664) | 0o644
     _fos.fchmod(_ffd, _fmode)
 
 def _nfa_yaml11():
@@ -7032,7 +7032,7 @@ migrate_port_profiles() {
 def _nfa_mode_floor(_ffd, _fdst):
     # mkstemp defaults to 0600; keep inventory readable for git/backup sweeps
     import os as _fos
-    _fmode = ((_fos.stat(_fdst).st_mode & 0o777) if _fos.path.exists(_fdst) else 0) | 0o644
+    _fmode = ((_fos.stat(_fdst).st_mode & 0o777) if _fos.path.exists(_fdst) else 0o664) | 0o644
     _fos.fchmod(_ffd, _fmode)
 import io
 import json

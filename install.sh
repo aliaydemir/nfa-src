@@ -6773,14 +6773,16 @@ if [[ "$ADMIN_UPDATE" == "true" ]]; then
 elif [[ "$ANSIBLE_DIR" != "NoNe" ]] && [[ -n "$ANSIBLE_DIR" ]] && [[ -d "$ANSIBLE_DIR" ]]; then
     echo "  Configuring web access permissions..."
     sudo usermod -a -G "$NFA_USER" www-data 2>/dev/null || true
-    echo "  www-data user added to $NFA_USER group"
-
-    chmod -R g+rw "$ANSIBLE_DIR" 2>/dev/null || true
-    echo "  Group write permission set on ansible directory"
-
-    if command -v setfacl &> /dev/null; then
-        setfacl -R -d -m g::rwX "$ANSIBLE_DIR" 2>/dev/null || true
-        echo "  Default ACL set (new files will inherit group write permission)"
+    "$NFA_INSTALL_DIR/open-project.sh" "$ANSIBLE_DIR" www-data || true
+    # The folders of can_write_project in setup-api.sh
+    _closed_dir=$(sudo -u www-data bash -c '[[ -d $1 ]] || { echo "$1"; exit; }
+        for d in "$1" "$1"/{inventory,inventory/host_vars,inventory/group_vars/all,backups}; do
+            [[ ! -d $d || ( -r $d && -w $d && -x $d ) ]] || { echo "$d"; exit; }
+        done' _ "$ANSIBLE_DIR" || echo "$ANSIBLE_DIR")
+    if [[ -z "$_closed_dir" ]]; then
+        echo "  www-data can write in the project"
+    else
+        echo "  [!] www-data cannot write in $_closed_dir: the Fabric pages cannot save there"
     fi
 
     if [[ -d "$ANSIBLE_DIR/.git" ]]; then
@@ -6789,18 +6791,27 @@ elif [[ "$ANSIBLE_DIR" != "NoNe" ]] && [[ -n "$ANSIBLE_DIR" ]] && [[ -d "$ANSIBL
         sudo chown -R "$NFA_USER:www-data" "$ANSIBLE_DIR/.git" 2>/dev/null || true
         sudo chmod -R g+rwX "$ANSIBLE_DIR/.git" 2>/dev/null || true
 
-        if sudo tee "$ANSIBLE_DIR/.git/hooks/post-merge" >/dev/null 2>&1 << 'HOOKEOF'
-#!/bin/bash
-# Fix permissions after git pull/merge
-chmod -R g+rw "$(git rev-parse --show-toplevel)" 2>/dev/null || true
-HOOKEOF
-        then
-            sudo chmod +x "$ANSIBLE_DIR/.git/hooks/post-merge" 2>/dev/null || true
-            sudo cp "$ANSIBLE_DIR/.git/hooks/post-merge" "$ANSIBLE_DIR/.git/hooks/post-checkout" 2>/dev/null || true
-            echo "  Git hooks created (post-merge, post-checkout)"
-        else
-            echo "  [!] Could not write Ansible git hooks (skipped, non-fatal)"
-        fi
+        _our_hook=$(printf '%s\n' '#!/bin/bash' '# Fix permissions after git pull/merge' \
+            "helper=$(printf %q "$NFA_INSTALL_DIR/open-project.sh")" \
+            '[ ! -x "$helper" ] || "$helper" "$(git rev-parse --show-toplevel)" www-data > /dev/null 2>&1 || true')
+        _our_old_hook=$(printf '%s\n' '#!/bin/bash' '# Fix permissions after git pull/merge' \
+            'chmod -R g+rw "$(git rev-parse --show-toplevel)" 2>/dev/null || true')
+        for _git_hook in post-merge post-checkout; do
+            _git_hook="$ANSIBLE_DIR/.git/hooks/$_git_hook"
+            # Git LFS, for one, has hooks of these names: only NFA's own is replaced
+            if [[ -L "$_git_hook" ]] || { [[ -s "$_git_hook" ]] && \
+               ! grep -v '^helper=.*/open-project\.sh$' "$_git_hook" 2>/dev/null | \
+                   cmp -s - <(grep -v '^helper=.*/open-project\.sh$' <<< "$_our_hook") && \
+               ! cmp -s "$_git_hook" - <<< "$_our_old_hook"; }; then
+                echo "  Keeping the project's own git hook ${_git_hook##*/}"
+            elif sudo tee "$_git_hook" >/dev/null 2>&1 <<< "$_our_hook"; then
+                sudo chmod +x "$_git_hook" 2>/dev/null || true
+                echo "  Git hook created: ${_git_hook##*/}"
+            else
+                echo "  [!] Could not write Ansible git hook ${_git_hook##*/} (skipped, non-fatal)"
+            fi
+        done
+        unset _git_hook _our_hook _our_old_hook
     fi
 
     # Add git safe.directory for www-data user
@@ -6813,6 +6824,7 @@ HOOKEOF
     git -C "$ANSIBLE_DIR" config core.sharedRepository group 2>/dev/null || true
     sudo chown -R "$NFA_USER:www-data" "$ANSIBLE_DIR/.git" 2>/dev/null || true
     sudo chmod -R g+rwX "$ANSIBLE_DIR/.git" 2>/dev/null || true
+    sudo find "$ANSIBLE_DIR/.git" -type d -exec chmod g+s {} + 2>/dev/null || true
 
     echo "  Ansible directory configured"
 elif [[ "$ANSIBLE_DIR" != "NoNe" ]] && [[ -n "$ANSIBLE_DIR" ]]; then

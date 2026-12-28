@@ -927,7 +927,7 @@ def atomic_write_bytes(writes, root):
                 raise ValueError(f"Invalid or duplicate transaction destination: {path}")
             seen.add(path)
             stat = path.stat() if path.exists() else None
-            mode = stat.st_mode & 0o777 if stat else 0o644
+            mode = stat.st_mode & 0o777 if stat else 0o664  # a shell of the same project changes it, too
             owner = [stat.st_uid, stat.st_gid] if stat else None
             staged = _stage(path, content, mode | 0o644, owner)
             staged_files.append(staged)

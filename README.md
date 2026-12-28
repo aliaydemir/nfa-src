@@ -3957,6 +3957,16 @@ of an account whose password has expired, so the reports stop on the day a
 password policy ends it. Give the account a new password, or none that ages
 (`sudo chage -M -1 <account>`); the jobs go on within a minute.
 
+**The NFA server got another address.** The web UI, the collections and the
+schedule go on by themselves. The old address stays where it was given to others:
+
+| Where | What to change |
+|---|---|
+| **Provision → DHCP Server** | the ZTP Provision URL of each pool |
+| **Provision → ZTP → Quick Settings** | the image server |
+| **Telemetry** | enable it again with the new collector address: the switches send to the old one until then |
+| **Setup → Notifications** | the Server URL, which the buttons of a message lead to |
+
 Exit status `75` means another compatible collector currently owns the shared
 pipeline lock (or a queued scheduled run was superseded by a newer completed
 generation); it is not an analyzer failure. A stale marker reason beginning

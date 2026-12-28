@@ -752,6 +752,8 @@ def validate_ssh_key_pair(private_path):
         if 'passphrase' in (derived.stderr or ''):
             return None, ('it has a passphrase, which nobody enters for NFA. Remove it with ssh-keygen -p -f '
                           + private_path + ', or install NFA with an account of its own')
+        if 'bad permissions' in (derived.stderr or ''):
+            return None, 'others can read it, so ssh refuses it: chmod 600 ' + private_path
         if derived.returncode != 0 or not _public_key_identity(derived.stdout):
             return None, 'ssh-keygen could not validate the private key'
         existing = _read_service_file(private_path + '.pub')
@@ -790,9 +792,11 @@ def ensure_ssh_key(nfa_user):
             return None, False, 'Could not create the collector .ssh directory'
         # ssh-keygen uses exclusive creation.  With no prior key material this is
         # safe, and a concurrent request will simply lose without replacing a key.
+        # Under a home with a default access list the key comes out readable by
+        # the group, and ssh refuses such a key.
         generated = _as_service(
-            ['/usr/bin/ssh-keygen', '-t', 'ed25519', '-N', '', '-f', key_path],
-            timeout=15,
+            ['/usr/bin/bash', '-c', '/usr/bin/ssh-keygen -t ed25519 -N "" -f "$1" && chmod 600 "$1"',
+             'nfa', key_path], timeout=15,
         )
         if generated.returncode != 0:
             return None, False, 'ssh-keygen failed: ' + (generated.stderr or '').strip()[:200]

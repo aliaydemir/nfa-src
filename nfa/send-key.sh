@@ -103,8 +103,8 @@ check_dependencies() {
                         echo -e "${RED}Key file not found: ${CUSTOM_KEY_PATH}${NC}"; exit 1
                     fi
                 else
-                    ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N "" -q
-                    if [ $? -eq 0 ]; then
+                    # A default access list on the home makes it readable by the group, and ssh refuses it
+                    if ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N "" -q && chmod 600 ~/.ssh/id_ed25519; then
                         SSH_KEY="$DEFAULT_SSH_KEY"
                         echo -e "${GREEN}SSH key generated: ${SSH_KEY}${NC}"
                     else

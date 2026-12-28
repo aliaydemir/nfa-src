@@ -292,12 +292,37 @@ devices:
 class KeyOfAPersonTests(unittest.TestCase):
     """NFA installed with the account of a person finds the key of that person."""
 
-    def test_a_passphrase_is_named_as_the_reason(self):
-        names = ("validate_ssh_key_pair", "_public_key_identity", "_read_service_file")
-        scope = {"_as_service": lambda argv, input_text=None, timeout=10: subprocess.run(
-            [shutil.which(Path(argv[0]).name), *argv[1:]], input=input_text or "", capture_output=True, text=True, timeout=timeout)}
+    def functions(self, **scope):
+        names = ("ensure_ssh_key", "validate_ssh_key_pair", "_public_key_identity", "_read_service_file")
+        scope.update(_as_service=lambda argv, input_text=None, timeout=10: subprocess.run(
+            [shutil.which(Path(argv[0]).name), *argv[1:]], input=input_text or "", capture_output=True, text=True, timeout=timeout))
         exec(compile(ast.Module(body=[node for node in TREE.body if isinstance(node, ast.FunctionDef) and node.name in names],
                                 type_ignores=[]), str(SETUP_API), "exec"), scope)
+        return scope
+
+    def test_a_key_that_others_can_read_is_named_as_the_reason(self):
+        with tempfile.TemporaryDirectory() as folder:
+            key = os.path.join(folder, "key")
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
+            os.chmod(key, 0o640)
+            self.assertEqual(self.functions()["validate_ssh_key_pair"](key),
+                             (None, "others can read it, so ssh refuses it: chmod 600 " + key))
+
+    def test_a_new_key_is_closed_under_a_default_access_list(self):
+        # Folders for a team have one; ssh-keygen's key is readable by the group there.
+        with tempfile.TemporaryDirectory() as home:
+            if not shutil.which("setfacl") or subprocess.run(
+                    ["setfacl", "-d", "-m", "u::rwX,g::rwX,o::-", home], capture_output=True).returncode:
+                self.skipTest("no default access lists here")
+            expand = mock.Mock(wraps=os.path, expanduser=lambda path: path.replace("~nfa", home))
+            scope = self.functions(os=mock.Mock(path=expand))
+            public, made, error = scope["ensure_ssh_key"]("nfa")
+            self.assertEqual((public, made, error), (home + "/.ssh/id_ed25519.pub", True, None))
+            self.assertEqual(os.stat(home + "/.ssh/id_ed25519").st_mode & 0o777, 0o600)
+            self.assertEqual(scope["ensure_ssh_key"]("nfa"), (public, False, None))
+
+    def test_a_passphrase_is_named_as_the_reason(self):
+        scope = self.functions()
         with tempfile.TemporaryDirectory() as folder:
             for passphrase in ("", "secret words"):
                 key = os.path.join(folder, "key" + str(len(passphrase)))

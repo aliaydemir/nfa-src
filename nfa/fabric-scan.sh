@@ -270,7 +270,7 @@ collect_device_data() {
             printf "%s\n" "$_default_routes"
         fi
         for vrf in $(printf "%s\n" "$_vrf_output" | awk \
-            "NR>1 && \$1 !~ /^-+\$/ && \$1 != \"Name\" && \$1 != \"default\" {print \$1}"); do
+            "NR>1 && NF==2 && \$1 !~ /^-+\$/ && \$1 != \"Name\" && \$1 != \"default\" {print \$1}"); do
             echo "VRF:$vrf"
             _vrf_routes=$(/usr/sbin/ip route show vrf "$vrf" 2>/dev/null)
             _route_status=$?
@@ -327,7 +327,7 @@ iface_vrf = {}
 for line in sections.get('VRFMAP', []):
     if line and not line.startswith('Name') and not line.startswith('-'):
         parts = line.split()
-        if parts:
+        if len(parts) == 2:  # not "No VRF has been configured"
             vrf_list.add(parts[0])
 
 for line in sections.get('IFACEVRF', []):

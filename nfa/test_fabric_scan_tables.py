@@ -54,6 +54,27 @@ def scan(raw=RAW):
         return json.loads(output.read_text())
 
 
+class VrfListTests(unittest.TestCase):
+    """`ip vrf list` of a switch without a VRF is a sentence, not a table."""
+
+    def routes(self, vrfs):
+        start = FABRIC_SCAN.index('        echo "===ROUTES==="\n')
+        remote = FABRIC_SCAN[start:FABRIC_SCAN.index('        echo "===END==="\n', start)]
+        script = ('ip() { case "$*" in "route show"|"route show vrf mgmt") echo "default via 192.0.2.1 dev eth0" ;; '
+                  '*) return 2 ;; esac; }\n' + remote.replace("/usr/sbin/ip", "ip"))
+        result = subprocess.run(["bash", "-c", script], env={"_vrf_output": vrfs, "PATH": "/usr/bin:/bin"},
+                                capture_output=True, text=True, timeout=10, check=True)
+        return result.stdout.splitlines()
+
+    def test_no_vrf_is_no_error(self):
+        table = "Name              Table\n-----------------------\n"
+        self.assertEqual(self.routes(table + "No VRF has been configured\n"),
+                         ["===ROUTES===", "VRF:default", "default via 192.0.2.1 dev eth0"])
+        self.assertEqual(self.routes(table + "mgmt              1001\n"),
+                         ["===ROUTES===", "VRF:default", "default via 192.0.2.1 dev eth0",
+                          "VRF:mgmt", "default via 192.0.2.1 dev eth0"])
+
+
 class RouteGatewayTests(unittest.TestCase):
     def test_inet6_gateway_stays_scoped_to_its_interface(self):
         rows = scan("""===NEXTHOPS===

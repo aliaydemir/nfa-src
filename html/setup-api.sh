@@ -1647,8 +1647,17 @@ if action == 'run':
         f'rc=$?; printf "__NFA_DONE__:%s\\n" "$rc" >> {shlex.quote(log_path)}; '
         f'exit "$rc"'
     )
+    # From a file, as the updates. Microsoft Defender takes a detached shell
+    # with this trap on its command line for a trojan and kills it.
+    script_path = os.path.join(state_dir, 'run-nfa.sh')
     try:
-        launch = f'nohup setsid bash -c {shlex.quote(runner)} >/dev/null 2>&1 &'
+        staged = subprocess.run(['sudo', '-u', nfa_user, 'tee', script_path],
+                                input=runner + '\n', capture_output=True, text=True, timeout=10)
+        if staged.returncode != 0:
+            release_background_job(state_dir, 'run', job_id)
+            print(json.dumps({'success': False, 'error': 'Could not stage the NFA run script'}))
+            sys.exit(0)
+        launch = f'nohup setsid /bin/bash {shlex.quote(script_path)} >/dev/null 2>&1 &'
         launcher = subprocess.Popen(['sudo', '-u', nfa_user, 'bash', '-c', launch],
                                     start_new_session=True, stdin=subprocess.DEVNULL,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

@@ -1,0 +1,114 @@
+"""Run NFA on the Setup page starts its job from a script file.
+
+The job was a script of twenty commands on the command line of a detached
+shell, `nohup setsid bash -c '... trap ... EXIT ...'`. Microsoft Defender for
+Endpoint takes that for a trojan and kills the shell: the collection went on,
+the page said "NFA run was interrupted", and for two minutes every further
+click was refused with "Another run job is already active".
+
+The handler is cut out of setup-api.sh. It starts nothing here: what it would
+start is recorded, and the script it stages is run in the foreground.
+"""
+
+import ast
+from contextlib import nullcontext, redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = (ROOT / 'html/setup-api.sh').read_text(encoding='utf-8').split(
+    "python3 << 'PYTHON'\n", 1)[1].rsplit('\nPYTHON', 1)[0]
+JOB = 'a' * 32
+
+
+def run_handler():
+    for node in ast.parse(SOURCE).body:
+        if isinstance(node, ast.If) and ast.unparse(node.test) == "action == 'run'":
+            return compile(ast.Module(body=[node], type_ignores=[]), 'setup-run', 'exec')
+    raise AssertionError('no handler for run')
+
+
+class RunJobTests(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp(prefix='nfa-run-job.'))
+        self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
+        self.nfa = self.home / 'nfa'
+        self.nfa.mkdir()
+        self.state = self.home / '.nfa-state'
+        self.state.mkdir()
+        self.log = self.nfa / '.run.log'
+        self.commands = []
+        self.released = []
+
+    def start(self, stage=0):
+        """The answer of the handler; `stage` is the exit code of staging the script."""
+        def reserve(_state, _kind, log):
+            (self.state / 'run.active').mkdir()
+            (self.state / 'run.active/job_id').write_text(JOB + '\n')
+            (self.state / 'run.active/created').write_text('1\n')
+            Path(log).write_text('__NFA_JOB__:%s\n' % JOB)
+            return JOB, None
+
+        def run(command, **options):
+            self.commands.append(command)
+            if command[-2:-1] == ['tee'] and stage == 0:
+                Path(command[-1]).write_text(options['input'])
+            return subprocess.CompletedProcess(command, stage if 'tee' in command else 0, '', '')
+
+        def popen(command, **_options):
+            self.commands.append(command)
+            return mock.Mock(wait=mock.Mock(return_value=0))
+
+        names = dict(
+            action='run', nfa_dir=str(self.nfa), nfa_user='nfa', json=json, os=mock.Mock(wraps=os), shlex=shlex,
+            sys=sys, setup_job_start_guard=nullcontext, reserve_background_job=reserve,
+            release_background_job=lambda *job: self.released.append(job),
+            subprocess=mock.Mock(run=run, Popen=popen, DEVNULL=subprocess.DEVNULL,
+                                 TimeoutExpired=subprocess.TimeoutExpired))
+        names['os'].path = mock.Mock(wraps=os.path, expanduser=lambda _user: str(self.home))
+        answer = io.StringIO()
+        with redirect_stdout(answer), self.assertRaises(SystemExit):
+            exec(run_handler(), names)
+        return json.loads(answer.getvalue())
+
+    def test_no_command_line_carries_the_script(self):
+        self.assertEqual(self.start(), {'success': True, 'message': 'NFA run started', 'job_id': JOB})
+        for command in self.commands:
+            self.assertNotRegex(' '.join(command), r'\btrap\b|\bflock\b|__NFA_DONE__')
+        self.assertIn('/bin/bash %s ' % (self.state / 'run-nfa.sh'), self.commands[-1][-1])
+
+    def test_the_script_runs_nfa_records_its_end_and_frees_the_job(self):
+        self.start()
+        script = self.state / 'run-nfa.sh'
+        text, calls = re.subn(r'/usr/local/bin/nfa - ', 'fake_nfa - ', script.read_text())
+        self.assertEqual(calls, 1)
+        script.write_text('fake_nfa() { cat %s; echo collected; return 3; }\n%s'
+                          % (shlex.quote(str(self.state / 'run.pid')), text))
+        result = subprocess.run(['bash', str(script)], capture_output=True, text=True, timeout=30)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (3, '', ''))
+        lines = self.log.read_text().splitlines()
+        self.assertRegex(lines[1], r'^%s [0-9]+( [0-9]+)?$' % JOB)
+        self.assertEqual(lines[2:], ['collected', '__NFA_DONE__:3'])
+        if shutil.which('flock'):
+            self.assertFalse((self.state / 'run.active').exists())
+            self.assertFalse((self.state / 'run.pid').exists())
+
+    def test_a_script_that_cannot_be_written_starts_nothing(self):
+        self.assertEqual(self.start(stage=1), {'success': False, 'error': 'Could not stage the NFA run script'})
+        self.assertEqual(len(self.released), 1)
+        self.assertFalse([c for c in self.commands if 'nohup' in ' '.join(c)])
+
+
+if __name__ == '__main__':
+    unittest.main()

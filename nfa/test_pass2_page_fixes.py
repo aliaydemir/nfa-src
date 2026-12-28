@@ -398,7 +398,7 @@ class AssetsInventorySaveTests(unittest.TestCase):
         import assets_api
         cls.api = assets_api
 
-    def payload(self, devices_yaml):
+    def payload(self, devices_yaml, saved=240):
         created = time.time() - 300
         with tempfile.TemporaryDirectory() as tmp:
             assets, devices = Path(tmp) / "assets.ini", Path(tmp) / "devices.yaml"
@@ -412,7 +412,7 @@ class AssetsInventorySaveTests(unittest.TestCase):
             os.utime(assets, (created, created))
             devices.write_text(devices_yaml, encoding="utf-8")
             # Saved four minutes after the report was written.
-            os.utime(devices, (created + 240, created + 240))
+            os.utime(devices, (created + saved, created + saved))
             return self.api.load_assets_payload(assets, devices)
 
     def test_a_save_that_changed_nothing_keeps_the_page(self):
@@ -430,6 +430,17 @@ class AssetsInventorySaveTests(unittest.TestCase):
         with self.assertRaisesRegex(self.api.AssetReportError, "inventory is newer"):
             self.payload('devices:\n  10.0.0.9: "leaf-01"\n'
                          '  10.0.0.2: "leaf-02"\n')
+
+    def test_a_dns_name_is_not_another_address(self):
+        """The report has the address behind it, so every save emptied the page."""
+        payload = self.payload('devices:\n  leaf-01.example.com: "leaf-01"\n'
+                               '  10.0.0.2: "leaf-02"\n')
+        self.assertEqual(payload["total"], 2)
+
+    def test_a_list_saved_under_a_clock_that_was_ahead_is_not_newer(self):
+        payload = self.payload('devices:\n  10.0.0.9: "leaf-01"\n'
+                               '  10.0.0.2: "leaf-02"\n', saved=3 * 3600)
+        self.assertEqual(payload["total"], 2)
 
     def test_every_time_comes_with_its_instant(self):
         # The text is this host's wall clock without a zone. One offset for

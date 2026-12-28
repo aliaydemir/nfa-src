@@ -11,12 +11,14 @@ import time
 from typing import Any
 
 try:
+    from .addressing import address_family
     from .collection_freshness import (
         asset_timestamp_tolerance_seconds,
         parse_created_timestamp,
     )
     from .parse_devices import get_all_devices, load_devices_yaml
 except ImportError:  # Installed scripts are also imported directly from NFA_DIR.
+    from addressing import address_family
     from collection_freshness import (
         asset_timestamp_tolerance_seconds,
         parse_created_timestamp,
@@ -144,9 +146,11 @@ def load_assets_payload(
     except OSError as error:
         raise AssetReportError(f"inventory is unavailable: {error}") from error
     # Decided after the rows are read: a save that changed nothing the report
-    # describes must not empty the page until the next collection.
+    # describes must not empty the page until the next collection. Neither must
+    # one dated in the future, saved while the clock of this server was ahead.
     inventory_newer = (
-        inventory_mtime > created_epoch + INVENTORY_MTIME_TOLERANCE_SECONDS
+        created_epoch + INVENTORY_MTIME_TOLERANCE_SECONDS
+        < inventory_mtime <= current_time + tolerance
     )
 
     seen: set[str] = set()
@@ -220,10 +224,12 @@ def load_assets_payload(
         )
 
     if inventory_newer and any(
-        inventory[row["device_name"]]["address"] != row["ip_address"]
+        address_family(address) and address != row["ip_address"]
         for row in rows
+        for address in (inventory[row["device_name"]]["address"],)
     ):
-        # Same devices, but at least one was collected at another address.
+        # Same devices, but at least one was collected at another address. The
+        # report has the address behind a DNS name, so a name tells nothing.
         raise AssetReportError("inventory is newer than the Assets report")
 
     return {

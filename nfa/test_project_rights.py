@@ -363,6 +363,18 @@ class InstallerTests(unittest.TestCase):
         for mode in ("update", "fresh"):
             self.assertEqual(end(mode, "/home/noc/ansible"), (0, "/home/noc/ansible|/home/noc/ansible|true"))
 
+    def test_an_update_leaves_the_date_of_the_inventory(self):
+        # With a new one the assets count as older than the inventory, and every
+        # analysis started on a page fails until the next full collection.
+        kept, installed = self.root / "kept", self.root / "nfa"
+        kept.mkdir(), installed.mkdir()
+        (kept / "devices.yaml").write_text("devices: {}\n")
+        os.utime(kept / "devices.yaml", (1_700_000_000, 1_700_000_000))
+        start = INSTALL.index('    if [[ -f "$_preserved_dir/devices.yaml" ]]; then\n')
+        self.run_block(INSTALL[start:INSTALL.index("    fi\n", start) + 7],
+                       _preserved_dir=str(kept), NFA_INSTALL_DIR=str(installed))
+        self.assertEqual((installed / "devices.yaml").stat().st_mtime, 1_700_000_000)
+
 
 if __name__ == "__main__":
     unittest.main()

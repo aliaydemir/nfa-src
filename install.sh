@@ -6406,7 +6406,8 @@ if [[ -n "$_preserved_dir" ]] && [[ -d "$_preserved_dir" ]]; then
         restore_update_trigger_marks "$UPDATE_ROLLBACK_DIR/install" "$NFA_INSTALL_DIR" || exit 1
     fi
     if [[ -f "$_preserved_dir/devices.yaml" ]]; then
-        sudo cp "$_preserved_dir/devices.yaml" "$NFA_INSTALL_DIR/" || {
+        # Its date says whether the assets were collected for this inventory
+        sudo cp --preserve=timestamps "$_preserved_dir/devices.yaml" "$NFA_INSTALL_DIR/" || {
             echo "[!] Could not restore preserved devices.yaml" >&2
             exit 1
         }

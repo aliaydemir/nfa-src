@@ -275,7 +275,7 @@ class InstallerCallSiteTests(unittest.TestCase):
                            INSTALL.rindex("release_update_config_lock", start, check))
         self.assertNotIn("release_update_config_lock", INSTALL[check:swap])
         copy = INSTALL.index('sudo cp -r nfa/* "$NFA_INSTALL_DIR/"', swap)
-        restore = INSTALL.index('sudo cp "$_preserved_dir/devices.yaml"', copy)
+        restore = INSTALL.index('sudo cp --preserve=timestamps "$_preserved_dir/devices.yaml"', copy)
         self.assertGreater(INSTALL.rindex("acquire_update_config_lock", swap, copy),
                            INSTALL.rindex("release_update_config_lock", swap, copy))
         self.assertNotIn("release_update_config_lock", INSTALL[copy:restore])

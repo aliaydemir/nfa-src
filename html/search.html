@@ -715,7 +715,7 @@
                 </div>
             </div>
             <div id="macResultsContent" class="results-content" aria-live="polite">
-                <div class="status-message">Select a device and click Load to view MAC table</div>
+                <div class="status-message">Select a device or click Load to view MAC table</div>
             </div>
         </div>
     </div>
@@ -753,7 +753,7 @@
                 </div>
             </div>
             <div id="arpResultsContent" class="results-content" aria-live="polite">
-                <div class="status-message">Select a device and click Load to view ARP table</div>
+                <div class="status-message">Select a device or click Load to view ARP table</div>
             </div>
         </div>
     </div>
@@ -870,8 +870,8 @@
         };
 
         const tabResultConfigs = {
-            mac: { search: 'macSearchInput', results: 'macResultsContent', count: 'macResultCount', msg: 'Select a device and click Load to view MAC table' },
-            arp: { search: 'arpSearchInput', results: 'arpResultsContent', count: 'arpResultCount', msg: 'Select a device and click Load to view ARP table' },
+            mac: { search: 'macSearchInput', results: 'macResultsContent', count: 'macResultCount', msg: 'Select a device or click Load to view MAC table' },
+            arp: { search: 'arpSearchInput', results: 'arpResultsContent', count: 'arpResultCount', msg: 'Select a device or click Load to view ARP table' },
             vtep: { search: 'vtepSearchInput', results: 'vtepResultsContent', count: 'vtepResultCount', msg: 'Select a device and click Load to view remote VTEPs' },
             route: { search: 'routeSearchInput', results: 'routeResultsContent', count: 'routeResultCount', msg: 'Select a device and click Load to view routes' },
             lldp: { search: 'lldpSearchInput', results: 'lldpResultsContent', count: 'lldpResultCount', msg: 'Select a device and click Load to view LLDP neighbors' }
@@ -946,7 +946,7 @@
             invalidateRequest(tab);
             if (!preserveSearch) document.getElementById(cfg.search).value = '';
             document.getElementById(cfg.results).innerHTML = '<div class="status-message">' + cfg.msg + '</div>';
-            document.getElementById(cfg.count).textContent = 'Select a device or click Load';
+            document.getElementById(cfg.count).textContent = cfg.msg.split(' to view')[0];
 
             if (tab === 'mac') currentMacData = [];
             if (tab === 'arp') currentArpData = [];

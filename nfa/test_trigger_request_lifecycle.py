@@ -548,7 +548,8 @@ exec /bin/mv "$@"
 
     def test_the_collector_names_the_switches_it_did_not_read(self):
         lines = GET_CONFIGS.read_text(encoding="utf-8")
-        summary = re.search(r"^config_collection_incomplete_summary\(\) \{.*?^\}$", lines, re.S | re.M).group(0)
+        summary = "\n".join(re.search(rf"^{name}\(\) \{{.*?^\}}$", lines, re.S | re.M).group(0)
+                            for name in ("config_collection_incomplete_summary", "first_failure_reason"))
         status = self.control / "status"
         status.mkdir()
         script = summary + '''

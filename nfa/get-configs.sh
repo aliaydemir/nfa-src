@@ -603,8 +603,21 @@ config_collection_incomplete_summary() {
         more=" and $(( ${#incomplete[@]} - 5 )) more"
     fi
     names=$(printf '%s, ' "${incomplete[@]:0:5}")
-    printf 'Not collected from %s of %s device(s): %s%s. Their last good files were kept.\n' \
-        "${#incomplete[@]}" "${#CONFIG_HOSTNAMES_SEEN[@]}" "${names%, }" "$more"
+    printf 'Not collected from %s of %s device(s): %s%s. Their last good files were kept.%s\n' \
+        "${#incomplete[@]}" "${#CONFIG_HOSTNAMES_SEEN[@]}" "${names%, }" "$more" \
+        "$(first_failure_reason "$staging_root")"
+}
+
+# " leaf-01: why", for the first switch that failed with a reason. The page
+# that asked for the collection shows one line, not the reason of each switch.
+first_failure_reason() {
+    local staging_root="$1" hostname
+    while IFS= read -r hostname; do
+        if [[ -s "$staging_root/status/${hostname}.reason" ]]; then
+            printf ' %s%s' "$hostname" "$(< "$staging_root/status/${hostname}.reason")"
+            return
+        fi
+    done < <(printf '%s\n' "${!CONFIG_HOSTNAMES_SEEN[@]}" | LC_ALL=C sort)
 }
 
 if [[ "${NFA_GET_CONFIGS_LIB_ONLY:-false}" == "true" ]]; then
@@ -688,9 +701,21 @@ ping_test() {
     "$PING" -c 1 -W 0.5 "$device" >/dev/null 2>&1
 }
 
+# ": why it failed", from the exit status and the last line of the errors.
+failure_reason() {
+    local status="$1" hostname="$2" reason
+    local error_file="$STAGING_DIR/status/${hostname}.error"
+    case "$status" in
+        0) reason="the answer was empty" ;;
+        124|137) reason="no answer within ${GET_CONFIGS_SSH_TIMEOUT} s" ;;
+        *) reason=$(grep -v '^[[:space:]]*$' "$error_file" 2>/dev/null | tail -n 1 | tr -d '[:cntrl:]') ;;
+    esac
+    printf '%s' "${reason:+: $reason}" | tee "$STAGING_DIR/status/${hostname}.reason"
+}
+
 execute_commands() {
     local device="$1" user="$2" hostname="$3" ping_reachable="${4:-true}"
-    local yaml_temp set_temp connect_timeout=10
+    local yaml_temp set_temp error_file status=0 connect_timeout=10
 
     if ! safe_config_filename "$hostname"; then
         echo "Invalid hostname for config filename: '$hostname'" >&2
@@ -703,32 +728,38 @@ execute_commands() {
 
     yaml_temp="$STAGING_DIR/nv-yaml/.${hostname}.yaml.tmp.$$"
     set_temp="$STAGING_DIR/nv-set/.${hostname}.txt.tmp.$$"
+    error_file="$STAGING_DIR/status/${hostname}.error"
 
-    if timeout --signal=TERM --kill-after=5 "$GET_CONFIGS_SSH_TIMEOUT" \
-        ssh -q -o BatchMode=yes -o ConnectTimeout="$connect_timeout" \
+    # LogLevel=ERROR leaves out the login notice of a switch, not the reason
+    # why ssh failed.
+    timeout --signal=TERM --kill-after=5 "$GET_CONFIGS_SSH_TIMEOUT" \
+        ssh -o LogLevel=ERROR -o BatchMode=yes -o ConnectTimeout="$connect_timeout" \
         -o ServerAliveInterval=10 -o ServerAliveCountMax=2 \
         -o StrictHostKeyChecking=no \
         "${user}@${device}" "sudo cat /etc/nvue.d/startup.yaml" \
-        > "$yaml_temp" 2>/dev/null && [[ -s "$yaml_temp" ]]; then
+        > "$yaml_temp" 2> "$error_file" || status=$?
+    if (( status == 0 )) && [[ -s "$yaml_temp" ]]; then
         mv "$yaml_temp" "$STAGING_DIR/nv-yaml/${hostname}.yaml"
         : > "$STAGING_DIR/status/${hostname}.yaml.ok"
 
-        if timeout --signal=TERM --kill-after=5 "$GET_CONFIGS_SSH_TIMEOUT" \
-            ssh -q -o BatchMode=yes -o ConnectTimeout="$connect_timeout" \
+        timeout --signal=TERM --kill-after=5 "$GET_CONFIGS_SSH_TIMEOUT" \
+            ssh -o LogLevel=ERROR -o BatchMode=yes -o ConnectTimeout="$connect_timeout" \
             -o ServerAliveInterval=10 -o ServerAliveCountMax=2 \
             -o StrictHostKeyChecking=no \
             "${user}@${device}" "nv config show -o commands" \
-            > "$set_temp" 2>/dev/null && [[ -s "$set_temp" ]]; then
+            > "$set_temp" 2> "$error_file" || status=$?
+        if (( status == 0 )) && [[ -s "$set_temp" ]]; then
             mv "$set_temp" "$STAGING_DIR/nv-set/${hostname}.txt"
             : > "$STAGING_DIR/status/${hostname}.set.ok"
         else
             rm -f "$set_temp"
-            echo "NV set command export failed for $hostname; last-known-good copy kept" >&2
+            echo "NV set command export failed for ${hostname}$(failure_reason "$status" "$hostname"); last-known-good copy kept" >&2
         fi
         echo -e "\e[0;32mConfig of \e[1;32m${hostname}\e[0;32m device has been pulled...\e[0m"
     else
         rm -f "$yaml_temp" "$set_temp"
-        echo -e "\e[0;31mFailed to execute commands on ${hostname} (${device}); last-known-good copy kept\e[0m"
+        printf '\e[0;31mFailed to execute commands on %s (%s)%s; last-known-good copy kept\e[0m\n' \
+            "$hostname" "$device" "$(failure_reason "$status" "$hostname")"
         return 1
     fi
 }
@@ -790,7 +821,7 @@ fi
 YAML_SUCCESS_COUNT=$(find "$STAGING_DIR/nv-yaml" -maxdepth 1 -type f -size +0c | wc -l | tr -d ' ')
 SET_SUCCESS_COUNT=$(find "$STAGING_DIR/nv-set" -maxdepth 1 -type f -size +0c | wc -l | tr -d ' ')
 if (( YAML_SUCCESS_COUNT == 0 )); then
-    echo "No switch configurations were collected; all existing published configs were preserved" >&2
+    echo "No switch configurations were collected; all existing published configs were preserved.$(first_failure_reason "$STAGING_DIR")" >&2
     exit 1
 fi
 

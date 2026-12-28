@@ -81,6 +81,21 @@ issue. NFA 0.1.0 includes that fix. To check a switch that ran LLDPq, run
 package details are covered under
 [dependency management](#06-dependency-management).
 
+### Network ports
+
+| From | To | Port | For |
+|---|---|---|---|
+| browsers | NFA server | TCP 80 | the web UI, Console included |
+| NFA server | switches | TCP 22 | everything NFA reads or changes on a switch |
+| NFA server | switches | ICMP echo | `pping`, discovery, and telling a dead switch from one that refuses SSH; collections work without it |
+| switches | NFA server | TCP 80 | ZTP script, configurations and Cumulus images |
+| switches or their DHCP relay | NFA server | UDP 67 | DHCP, when Provision serves it |
+| switches | NFA server | TCP 4317 | [streaming telemetry](#12-streaming-telemetry), when it is enabled |
+| NFA server | internet | TCP 443 | updates from `github.com`, Slack, the AI provider; packages and container images when they are installed |
+
+The installer leaves the firewall of the server as it is. Where `ufw` is active,
+`sudo ufw allow 80/tcp` opens the web UI.
+
 ## Contents
 
 - [Docker](#docker)

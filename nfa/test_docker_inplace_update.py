@@ -548,8 +548,8 @@ class BootTest(Container):
 
     def test_setup_waits_for_the_end_of_a_job_that_took_long(self):
         """Setup calls a job without a process interrupted when its place is
-        two minutes old. The web server was back for two seconds before the
-        end was written: a page that asked then showed a failed update."""
+        two minutes old. The web server is back for two seconds before the
+        end is written: a page that asked then showed a failed update."""
         place = self.base / 'update.active'
         waiting = (self.state / 'state.json').read_text()
         for job, link, renewed in ((JOB, False, True), ('b' * 32, False, False), (JOB, True, False)):
@@ -563,6 +563,7 @@ class BootTest(Container):
                     place.symlink_to(folder)
                 (self.state / 'state.json').write_text(waiting)
                 self.assertEqual(self.boot().returncode, 10)
+                self.assertEqual(self.tool('renew').returncode, 0)
                 age = time.time() - int((folder / 'created').read_text())
                 self.assertEqual(age < 60, renewed)
                 if not link:
@@ -1613,6 +1614,16 @@ class StartScriptTest(unittest.TestCase):
                          f"{self.base / 'installed.py'} started --state-dir {self.state}\n")
         # Asked until it answered, and not again after that.
         self.assertEqual(len(self.asked()), 3)
+
+    def test_the_page_that_follows_an_update_is_told_to_wait_before_the_web_server_starts(self):
+        (self.base / 'installed.py').write_text('# installed\n')
+        (self.state / 'pending').mkdir()
+        (self.state / 'pending/complete').touch()
+        # A program that fails there stops nothing.
+        self.stub('python3', '#!/bin/sh\necho "$2" >> "$CALLS"\n[ "$2" = started ]\n')
+        result = self.keep()
+        self.assertEqual((result.returncode, result.stdout), (0, 'NGINX STARTS\n'), result.stderr)
+        self.assertEqual(self.calls.read_text(), 'renew\nstarted\n')
 
     def test_the_question_is_the_one_of_the_health_check_of_the_image(self):
         dockerfile = (ROOT / 'docker/Dockerfile').read_text()

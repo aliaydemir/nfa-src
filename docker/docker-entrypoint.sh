@@ -3073,6 +3073,9 @@ if [ -f /usr/local/libexec/nfa-inplace-update.py ]; then
     # Remove a stale PID first: exec keeps this shell's PID across restarts
     # of the container too (normally PID 1).
     rm -f /run/nginx.pid
+    if [ -f "$NFA_INPLACE_DIR/pending/complete" ]; then
+        python3 /usr/local/libexec/nfa-inplace-update.py renew --state-dir "$NFA_INPLACE_DIR" || true
+    fi
     attempts=0
     (
         while sleep 2; do

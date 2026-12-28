@@ -17,6 +17,9 @@ replaced. Setup → Update NFA does that in two parts:
            answers, the start after it puts the old files back. Where that
            fails, their copy is kept and every later start tries again.
 
+  renew    Just before the web server of that start: the page that follows the
+           update keeps waiting for its end.
+
   started  Once the web server of a start answers: an update that got this
            far is kept. Also writes down which NFA last used the data of
            this deployment, so that a container created again from an older
@@ -347,8 +350,9 @@ class Deployment:
         """Have Setup wait for the end of this job once its web server is back.
 
         The restart ended the process of the job, and Setup calls a job without
-        one interrupted when its place is two minutes old. The download alone
-        can take longer, and 'started' writes the end after the first answer.
+        one interrupted when its place is two minutes old. The download or this
+        start alone can take longer, and 'started' writes the end only after
+        the web server has answered.
         """
         path, job = state.get('log'), state.get('job')
         if not isinstance(path, str) or not os.path.isabs(path):
@@ -897,7 +901,6 @@ def boot(deployment):
         state = dict(state, state='started', at=int(time.time()))
         deployment.write_state(state)
         deployment.log(state, f'--- NFA {release} is in place; starting it ---')
-        deployment.renew_job(state)
         return REEXEC
     if phase == 'started':
         give_up(deployment, state,
@@ -984,6 +987,14 @@ def started(deployment):
     return 0
 
 
+# ── renew ──
+def renew(deployment):
+    state = deployment.state()
+    if state.get('state') == 'started':
+        deployment.renew_job(state)
+    return 0
+
+
 def restart():
     """End the container's first process; Docker starts the container again."""
     os.kill(1, signal.SIGTERM)
@@ -992,7 +1003,7 @@ def restart():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('command', choices=('stage', 'boot', 'started', 'restart', 'manifest'))
+    parser.add_argument('command', choices=('stage', 'boot', 'renew', 'started', 'restart', 'manifest'))
     parser.add_argument('--source', help='stage: the extracted release')
     parser.add_argument('--log', default='', help='stage: the update log the web UI follows')
     parser.add_argument('--job', default='', help='stage: the id of that update job')
@@ -1030,6 +1041,8 @@ def main(argv=None):
             if deployment.state().get('state') == 'restoring':
                 return 1
             return result
+        if arguments.command == 'renew':
+            return renew(deployment)
         return started(deployment)
     except Refused as refusal:
         say(f'ERROR: {refusal}')

@@ -96,6 +96,8 @@ def bmc_configuration_lock(nfa_dir):
     except PermissionError:
         # An access list that the home hands down can keep the group from
         # writing a file made by root. For a lock, reading is enough.
+        if not os.path.lexists(str(target) + ".lock"):
+            raise
         descriptor = os.open(str(target) + ".lock", os.O_RDONLY | flags)
     with os.fdopen(descriptor, "r") as handle:
         metadata = os.fstat(handle.fileno())

@@ -218,6 +218,11 @@ class BMCBackupTest(unittest.TestCase):
                 with self.subTest(lock=name), mock.patch("os.open", side_effect=only_reading), lock(), \
                         open(str(target) + ".lock") as contender, self.assertRaises(BlockingIOError):
                     fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os.unlink(str(target) + ".lock")
+                with self.subTest(lock=name, file="missing"), mock.patch("os.open", side_effect=only_reading), \
+                        self.assertRaisesRegex(Exception, "Permission denied"), lock():
+                    pass  # not "No such file": the folder is what cannot be written
+                Path(str(target) + ".lock").touch()
 
     def test_backup_lock_resolves_missing_docker_target_and_floors_group_mode(self):
         with tempfile.TemporaryDirectory() as root:

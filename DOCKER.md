@@ -883,6 +883,15 @@ nv config diff
 nv config apply -y
 ```
 
+### Behind a company proxy
+
+NFA needs the internet only for Slack, a cloud AI and the download of an update.
+Give the container the proxy with `-e https_proxy=http://proxy.example.com:3128`.
+Where the Docker client has a proxy in `~/.docker/config.json`, Docker does that
+by itself for every new container. The container's own address is always asked
+directly. List other addresses that must not go through the proxy, for example a
+Prometheus or Ollama server, in `no_proxy` (`noProxy` in that file).
+
 ## HTTPS
 
 The image can serve the web UI over HTTPS in addition to HTTP. Set

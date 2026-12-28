@@ -13,6 +13,17 @@
 # Everywhere else - inside the VRF, with bridge networking, on a host without
 # a management VRF - this runs the real curl unchanged. The entrypoint's
 # record of the VRF is checked first so that those cases start nothing extra.
+#
+# Docker passes the proxy of its client configuration on to every container.
+# These requests go to the container itself, which that proxy cannot reach.
+if [ -n "${http_proxy:-}" ]; then
+    no_proxy="${no_proxy:-${NO_PROXY:-}}"
+    case ",$no_proxy," in
+        ',*,'|*,127.0.0.1,*) ;;
+        *) no_proxy="${no_proxy:+$no_proxy,}localhost,127.0.0.1" ;;
+    esac
+    export no_proxy
+fi
 if [ -z "${NFA_IN_VRF:-}" ] &&
    [ -f "${NFA_SERVICE_VRF_FILE:-/run/nfa-service-vrf}" ] &&
    nfa-vrf --pending 2>/dev/null && nfa-vrf true 2>/dev/null; then

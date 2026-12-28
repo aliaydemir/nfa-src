@@ -3164,6 +3164,16 @@ if action == 'test-alert':
         print(json.dumps({'success': False, 'error': 'Enter a valid Slack webhook URL (https://hooks.slack.com/…) first.'}))
         sys.exit(0)
     import urllib.request
+    # cron sends the alerts and takes the proxy of a company network from
+    # /etc/environment. The web service does not read that file: the test failed
+    # where the alerts arrived.
+    try:
+        with open('/etc/environment', encoding='utf-8') as environment:
+            for name, value in re.findall(
+                    r'(?im)^\s*(?:export\s+)?((?:https|no)_proxy)=["\']?([^"\'#\n]*)', environment.read()):
+                os.environ.setdefault(name, value.strip())
+    except (OSError, ValueError):
+        pass
     payload = {'text': ':white_check_mark: NFA test alert — your Slack webhook is working.'}
     if channel:
         payload['channel'] = channel

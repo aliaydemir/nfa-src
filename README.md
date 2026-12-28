@@ -3649,6 +3649,11 @@ python3 verify_alerts.py                             # test configuration
 1. go to https://api.slack.com/apps → create app → incoming webhooks
 2. activate → add to workspace → choose channel → copy webhook url
 
+**behind a company proxy:** put `https_proxy=http://proxy.example.com:3128` into
+`/etc/environment` on the NFA server. The alerts and the test button of Setup use
+it from the next run on. The AI has a proxy field of its own. In a container, see
+[DOCKER.md](DOCKER.md#behind-a-company-proxy).
+
 ### alert types:
 - **hardware**: cpu/asic temp, fan failures, memory usage, psu issues
 - **network**: bgp neighbors, excessive link flaps, optical health, and BER

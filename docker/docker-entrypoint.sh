@@ -1242,6 +1242,29 @@ TRIM
 }
 _render_dhcp_log_trim /usr/local/libexec/nfa-dhcp-log-trim
 
+# ─── Proxy ───
+# Docker passes the proxy of its client configuration on to every container.
+# What the services ask on their own loopback is not for that proxy. cron and
+# sudo start programs without the environment of the container, but read
+# /etc/environment: the alerts, the hourly analysis and the download of an
+# update take the proxy from there, as the pages take it from here.
+_proxy_settings() {
+    local name
+    for name in http_proxy https_proxy no_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY; do
+        [ -z "${!name:-}" ] || printf '%s=%s\n' "$name" "${!name}"
+    done
+}
+if [ -n "${http_proxy:-}${https_proxy:-}${HTTP_PROXY:-}${HTTPS_PROXY:-}" ]; then
+    no_proxy="${no_proxy:-${NO_PROXY:-}}"
+    case ",$no_proxy," in
+        ',*,'|*,127.0.0.1,*) ;;
+        *) no_proxy="${no_proxy:+$no_proxy,}localhost,127.0.0.1" ;;
+    esac
+    export no_proxy NO_PROXY="$no_proxy"
+fi
+_environment=$(grep -viE '^(https?|no)_proxy=' /etc/environment 2>/dev/null || true; _proxy_settings)
+printf '%s\n' "$_environment" > /etc/environment
+
 # ─── Cron Setup ───
 # nfa = assets.sh + check-lldp.sh + monitor.sh + fabric-scan.sh + alerts
 # nfa-trigger = web UI refresh buttons (Refresh Assets, Refresh LLDP, etc.)

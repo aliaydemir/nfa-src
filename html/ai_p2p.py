@@ -544,6 +544,11 @@ _NAMED_COMPUTE_SHEET_RE = re.compile(
 # alone, but are no evidence against another sheet with the same cable.
 _COMPUTE_SHEET_RE = re.compile(
     _NAMED_COMPUTE_SHEET_RE.pattern + r"|SU\d|LEAF|SPINE", re.IGNORECASE)
+_INFINIBAND_SHEET_RE = re.compile(
+    r"(?<![A-Z0-9])(?:IB|[XNH]DR)(?![A-Z])|IBLEAF|INFINI\s*BAND|\bHCA\b|\bUFM\b", re.IGNORECASE)
+_ETHERNET_SHEET_RE = re.compile(r"(?<![A-Z0-9])ETH(?:ERNET)?(?![A-Z])", re.IGNORECASE)
+# Only Cumulus names its ports like this, and Cumulus switches Ethernet.
+_ETHERNET_PORT_RE = re.compile(r"swp\d", re.IGNORECASE)
 
 _SECTION_RULES = (
     ("compute", "ib", re.compile(r"COMPUTE\s*FABRIC", re.IGNORECASE)),
@@ -571,14 +576,20 @@ def _classify_sheet(sheet_name, section):
     if _COMPUTE_SHEET_RE.search(sheet_name):
         if section and section[0] != "compute":
             return section  # e.g. CLeaf/Spine tabs under a Converged Ethernet section
+        if _ETHERNET_SHEET_RE.search(sheet_name) and not _INFINIBAND_SHEET_RE.search(sheet_name):
+            return "compute", "eth"
         return "compute", "ib"
     if section:
         return section
     return "general", "eth"
 
 
-def _classify_row(record, sheet_ctype, sheet_ntype):
-    """Row-level fabric separation: OOB/BMC/power rows must not be compute."""
+def _classify_row(record, sheet_ctype, sheet_ntype, infiniband=False):
+    """Row-level fabric separation: OOB/BMC/power rows must not be compute.
+
+    A cable between two swp ports is Ethernet in a tab that does not say
+    ``infiniband`` itself.
+    """
     sport = record["source_port"].strip().lower()
     dport = record["dest_port"].strip().lower()
     # Power-plane naming wins over the BMC-port check: power shelves commonly
@@ -593,6 +604,9 @@ def _classify_row(record, sheet_ctype, sheet_ntype):
     if re.search(r"\boob\b", names, re.IGNORECASE):
         if sheet_ctype in ("compute", "converged"):
             return "oob", "eth"
+    if (sheet_ntype == "ib" and not infiniband
+            and _ETHERNET_PORT_RE.match(sport) and _ETHERNET_PORT_RE.match(dport)):
+        return sheet_ctype, "eth"
     return sheet_ctype, sheet_ntype
 
 
@@ -629,6 +643,7 @@ def _parse_sheet(sheet_name, rows, section):
         return None, None
 
     sheet_ctype, sheet_ntype = _classify_sheet(sheet_name, section)
+    infiniband = bool(_INFINIBAND_SHEET_RE.search(sheet_name))
     records = []
     warnings = []
     unresolved_count = 0
@@ -666,7 +681,7 @@ def _parse_sheet(sheet_name, rows, section):
             continue  # neither endpoint usable: furniture/blank row
 
         row_number = row_idx + 1
-        ctype, ntype = _classify_row(record, sheet_ctype, sheet_ntype)
+        ctype, ntype = _classify_row(record, sheet_ctype, sheet_ntype, infiniband)
         record["connection_type"] = ctype
         record["sheet_name"] = sheet_name
         record["network_type"] = ntype

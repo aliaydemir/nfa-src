@@ -214,7 +214,7 @@ class RepeatedSheetTests(unittest.TestCase):
     def test_links_left_out_only_because_of_their_network_are_counted(self):
         host = cable("gpu01", "mlx5_0", "leaf01", "swp9")
         result = parse([("Converged", sheet(POD1[0])), ("Leaf to Spine", sheet(*POD1[1:], host)),
-                        ("Rail 1", sheet(cable("leaf08", "swp1", "spine08", "swp1")))])
+                        ("Rail 1", sheet(cable("leaf08", "1-1", "spine08", "1-1")))])
         for scope, wanted in (("sw-to-sw", {"Leaf to Spine": len(POD1) - 1, "Rail 1": 1}),
                               ("full", {}), ("eth-only", {}), ("ib-only", {})):
             with self.subTest(scope=scope):
@@ -238,6 +238,25 @@ class RepeatedSheetTests(unittest.TestCase):
                      [("Master", sheet(*POD1)), ("COMPUTE FABRIC", [["Tabs"]]), ("SU1-LEAF", sheet(*POD1))],
                      [("Leaf-Spine SU1", sheet(*POD1))]):
             self.assertEqual({row["network_type"] for row in parse(tabs)["connections"]}, {"ib"}, tabs[-1][0])
+
+    def test_an_ethernet_tab_or_two_swp_ports_make_a_cable_ethernet(self):
+        """The scope Switch-to-switch left out every cable of a tab called Leaf-Spine."""
+        swp, plain = cable("leaf01", "swp1s0", "spine01", "swp64s1"), POD1[0]
+        for name, row, network in (
+                ("Leaf-Spine", swp, "eth"), ("Leaf-Spine", plain, "ib"), ("GPU to CLeaf SU1", swp, "eth"),
+                ("Leaf-Spine", cable("leaf01", "swp1s0", "spine01", "64-2"), "ib"),
+                ("Ethernet Leaf-Spine", plain, "eth"), ("SU1_ETH_LEAF", plain, "eth"), ("Leaf ETH1", plain, "eth"),
+                ("Method of the Leaf tabs", plain, "ib"),
+                ("IB Leaf-Spine", swp, "ib"), ("NDR400 Ethernet Spine", plain, "ib"), ("InfiniBand Leaf", swp, "ib")):
+            with self.subTest(tab=name, port=row[7]):
+                result = parse([(name, sheet(row))])
+                self.assertEqual([found["network_type"] for found in result["connections"]], [network])
+                self.assertEqual(result["warnings"], [])
+                shown = ai_generate.p2p_to_topology_dot(result, scope="sw-to-sw").count(" -- ")
+                self.assertEqual(shown, int(network == "eth"))
+        # Nothing contradicts a tab that says nothing of the network.
+        warnings = parse([("Leaf-Spine", sheet(swp)), ("Master", sheet(swp))])["warnings"]
+        self.assertEqual([said for said in warnings if "network type conflict" in said], [])
 
     def test_a_master_tab_gives_one_network_warning_not_one_per_cable(self):
         result = parse([("Master", sheet(*POD1, *POD2)), ("IB Pod1", sheet(*POD1)), ("IB Pod2", sheet(*POD2))])

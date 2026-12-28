@@ -1916,7 +1916,9 @@ bootstrap workspace; it is different from the operational device table under
   cable suggest different networks, a tab named after an InfiniBand or compute
   network (IB, NDR, XDR, DGX, Rail ...) decides; Leaf, Spine or SU alone fits
   any network and does not. A cable that only such a tab has counts as
-  InfiniBand: the scope Switch-to-switch leaves it out and says so
+  InfiniBand: the scope Switch-to-switch leaves it out and says so. It counts as
+  Ethernet when both its ports are `swp` ports, or the tab has ETH or Ethernet
+  in its name, unless the name says IB, NDR, XDR, UFM or InfiniBand
 - upload a simple Rack / Unit Mapping (`.csv` / `.xlsx` / `.xlsm`) when a
   complete P2P cabling workbook is unavailable
 - retain recoverable versions and explicitly choose which version is the

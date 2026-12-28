@@ -6758,7 +6758,10 @@ def _load_active_ipam():
         return None, 'no active IPAM design uploaded'
     try:
         with open(path, 'r', encoding='utf-8') as handle:
-            return json.load(handle), ''
+            data = json.load(handle)
+        if data.get('_source_file'):    # the name it was uploaded with
+            data['source_file'] = data['_source_file']
+        return data, ''
     except Exception as exc:
         return None, 'active IPAM design could not be read: ' + redact_secrets(str(exc))
 

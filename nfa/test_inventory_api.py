@@ -339,6 +339,27 @@ class InventoryApiTests(unittest.TestCase):
         self.assertTrue(self.run_api("activate", KIND=kind, QS_VERSION=new)["published"])
         self.assertEqual(json.loads(copy.read_text())[section][0][key], value)
 
+    def test_a_workbook_keeps_the_name_of_the_uploaded_file(self):
+        # The analysis named the temporary copy: "P2P nfa-upl-m6e7dqxa.xlsx".
+        sys.path.insert(0, str(ROOT / "html"))
+        import ai_p2p
+        from test_ai_p2p import build_xlsx
+        path, body = self.root / "any.xlsx", self.root / "body.json"
+        sheets = {"p2p": ("Cables", [["Source Name", "Source Port", "Dest Name", "Dest Port"],
+                                     ["leaf-01", "swp1", "spine-01", "swp1"]]),
+                  "ipam": ("Switches", [["Hostname", "Role", "Management IP"], ["leaf-01", "leaf", "192.0.2.1"]])}
+        for kind, sheet in sheets.items():
+            with self.subTest(kind=kind):
+                build_xlsx(path, [sheet])
+                body.write_text(json.dumps({"kind": kind, "filename": "Hall 2 v3.xlsx",
+                                            "content_b64": base64.b64encode(path.read_bytes()).decode()}))
+                version = self.run_api("upload", POST_DATA_FILE=body)["version"]
+                stored = json.loads((self.state_dir / "inventory" / kind / version).read_text())
+                self.assertEqual(stored["data"]["source_file"], "Hall 2 v3.xlsx")
+        # A design uploaded before that: its published copy has the name beside it
+        published = {"source_file": "nfa-upl-m6e7dqxa.xlsx", "_source_file": "Hall 2 v2.xlsx", "connections": []}
+        self.assertEqual(ai_p2p.load_connections(json.dumps(published))["source_file"], "Hall 2 v2.xlsx")
+
     def test_same_second_reupload_keeps_the_active_source_filename(self):
         self.script.write_text(self.block.replace("ts = int(time.time())", "ts = 1700000001"))
         body = self.root / "body.json"

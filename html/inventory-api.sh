@@ -536,10 +536,14 @@ def parse_design(kind, filename, filebytes):
                 fh.write(filebytes)
             if kind == 'p2p':
                 import ai_p2p as _p
-                return _p.parse_workbook(tmp)
-            import ai_ipam as _i
-            design = _i.parse_workbook(tmp)
-            warn_on_fabric_owned_addresses(design)
+                design = _p.parse_workbook(tmp)
+            else:
+                import ai_ipam as _i
+                design = _i.parse_workbook(tmp)
+                warn_on_fabric_owned_addresses(design)
+            # The parser names the copy it has read, Ask-AI and the analysis
+            # name the file of the user.
+            design['source_file'] = os.path.basename(filename)
             return design
         finally:
             if tmp:

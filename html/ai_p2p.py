@@ -972,7 +972,8 @@ def _normalize_parsed_json(data, source_name=""):
     records = _reconciled_records(records, warnings)
     return {
         "format": str(base.get("format") or CANONICAL_FORMAT),
-        "source_file": str(base.get("source_file") or source_name),
+        # _source_file: the name the design was uploaded with, in its published copy
+        "source_file": str(base.get("_source_file") or base.get("source_file") or source_name),
         "generated_at": str(base.get("generated_at") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())),
         "total_connections": len(records),
         "connections": records,

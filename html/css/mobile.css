@@ -19,4 +19,37 @@
     input, select, button {
         min-height: 32px;
     }
+
+    /* The views of Cable Check are for somebody at the rack: the buttons go
+       under the title, and the columns keep their width and move sideways. */
+    .cable-view .page-header {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 12px;
+    }
+    .cable-view .action-buttons {
+        flex-wrap: wrap;
+    }
+    .cable-view .device-search-container {
+        flex: 1 1 100%;
+    }
+    .cable-view .device-search-container .select2-container {
+        flex: 1;
+        max-width: none;
+    }
+    .cable-view .section-content-table {
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+    }
+    .cable-view #ber-table,
+    .cable-view #hardware-table {
+        display: table;
+        max-width: none;
+        min-width: 1200px;
+    }
+    .cable-view .detail-panel {
+        position: sticky;
+        left: 0;
+        max-width: calc(100vw - 40px);
+    }
 }

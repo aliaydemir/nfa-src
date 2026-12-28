@@ -1883,6 +1883,7 @@ class BERAnalyzer:
     <link rel="shortcut icon" href="/png/favicon.ico">
     <link rel="stylesheet" type="text/css" href="/css/select2.min.css">
     <link rel="stylesheet" type="text/css" href="/css/table-filter.css?v=20260716-tf-3">
+    <link rel="stylesheet" type="text/css" href="/css/mobile.css">
     <style>
         * {{ margin: 0; padding: 0; box-sizing: border-box; }}
         body {{ font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #1e1e1e; color: #d4d4d4; padding: 20px; min-height: 100vh; }}
@@ -1991,7 +1992,7 @@ class BERAnalyzer:
         @keyframes spin {{ from {{ transform: rotate(0deg); }} to {{ transform: rotate(360deg); }} }}
     </style>
 </head>
-<body{coverage_attrs}>
+<body class="cable-view"{coverage_attrs}>
     <div class="page-header">
         <div>
             <div class="page-title">Link Error / BER Analysis</div>

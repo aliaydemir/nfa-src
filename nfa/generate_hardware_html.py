@@ -1344,6 +1344,7 @@ def generate_hardware_html(collection_unavailable=False):
     <link rel="shortcut icon" href="/png/favicon.ico">
     <link rel="stylesheet" type="text/css" href="/css/select2.min.css">
     <link rel="stylesheet" type="text/css" href="/css/table-filter.css?v=20260716-tf-3">
+    <link rel="stylesheet" type="text/css" href="/css/mobile.css">
     <style>
         * {{ margin: 0; padding: 0; box-sizing: border-box; }}
         body {{ font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #1e1e1e; color: #d4d4d4; padding: 20px; min-height: 100vh; }}
@@ -1441,7 +1442,7 @@ def generate_hardware_html(collection_unavailable=False):
         @keyframes spin {{ from {{ transform: rotate(0deg); }} to {{ transform: rotate(360deg); }} }}
     </style>
 </head>
-<body>
+<body class="cable-view">
     <div data-analysis-summary="hardware"
          data-collection-status="{coverage_status}"
          data-coverage-expected="{expected_devices}"

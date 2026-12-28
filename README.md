@@ -3491,7 +3491,7 @@ opens one page, `/cable.html`, without a user name or password. The five tabs ar
 that page of NFA as an operator sees it, and no menu. It is there for the
 people who do the cabling: they see whether a cable is where the topology
 expects it and whether its link is clean, and with **Run LLDP Check** they
-check again after a change.
+check again after a change. On a phone the wide tables move sideways.
 
 Anyone who can reach the login page of an NFA can use it. What that opens:
 

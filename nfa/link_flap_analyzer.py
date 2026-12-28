@@ -947,6 +947,7 @@ class LinkFlapAnalyzer:
     <link rel="shortcut icon" href="/png/favicon.ico">
     <link rel="stylesheet" type="text/css" href="/css/select2.min.css">
     <link rel="stylesheet" type="text/css" href="/css/table-filter.css?v=20260716-tf-3">
+    <link rel="stylesheet" type="text/css" href="/css/mobile.css">
     <style>
         * {{ margin: 0; padding: 0; box-sizing: border-box; }}
         body {{ font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #1e1e1e; color: #d4d4d4; padding: 20px; min-height: 100vh; }}
@@ -1073,7 +1074,7 @@ class LinkFlapAnalyzer:
         .event-empty {{ color: #888; font-size: 12px; padding: 4px 0; }}
     </style>
 </head>
-<body>
+<body class="cable-view">
     <div data-analysis-summary="flap" data-collection-status="{coverage_status}"
          data-expected-devices="{expected_devices}"
          data-current-devices="{current_devices}"

@@ -2921,8 +2921,25 @@ override. Fabric edits and Ansible jobs share a lock and return a busy response
 when another operation owns the inventory.
 
 On an air-gapped host, install those packages and the standard runtime
-dependencies from the local OS repository before running the offline update.
-The offline updater does not contact apt, pip, or GitHub.
+dependencies from the local OS repository before running the installation or the
+offline update. The offline updater does not contact apt, pip, or GitHub.
+
+The installer downloads two files for the Fabric Editor page: the editor itself
+(Monaco) and the YAML check. Without internet NFA is installed without them, and
+that page says so. Take both to the server; updates keep them:
+
+```bash
+# on a computer with internet
+curl -fLO https://registry.npmjs.org/monaco-editor/-/monaco-editor-0.45.0.tgz
+curl -fLO https://cdn.jsdelivr.net/npm/js-yaml@4.1.0/dist/js-yaml.min.js
+
+# on the NFA server, in the folder with the two files
+mkdir monaco && tar -xzf monaco-editor-0.45.0.tgz -C monaco --strip-components=1
+sudo mkdir -p /var/www/html/monaco && sudo cp -r monaco/min/vs /var/www/html/monaco/
+sudo cp js-yaml.min.js /var/www/html/css/
+sudo chown -R "$USER:www-data" /var/www/html/monaco /var/www/html/css/js-yaml.min.js
+sudo chmod -R a+rX /var/www/html/monaco /var/www/html/css/js-yaml.min.js
+```
 
 ## [07] disk usage
 

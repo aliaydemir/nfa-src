@@ -273,7 +273,7 @@ test('the placeholder gets its idle text back once the editor is loaded', async 
     const placeholder = { innerHTML: '<h2>Fabric Editor</h2><p>Select a file from the left panel</p>' };
     let editorReady;
     const context = vm.createContext({
-        Promise, monacoReady: false, monacoLoadPromise: null,
+        Promise, monacoMissing: false, monacoReady: false, monacoLoadPromise: null,
         document: { getElementById: id => { assert.equal(id, 'no-file-message'); return placeholder; } },
         initMonaco: onReady => { editorReady = onReady; },
     });

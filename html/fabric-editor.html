@@ -1749,10 +1749,19 @@
         let monacoReady = false;
         let monacoLoadPromise = null;
         
-        require.config({ paths: { vs: '/monaco/vs' } });
+        // The installer downloads Monaco: a server without internet has none
+        const monacoMissing = typeof require === 'undefined';
+        if (monacoMissing) {
+            document.getElementById('no-file-message').innerHTML = '<h2>The editor is missing on this server</h2>' +
+                '<p>Monaco could not be downloaded when NFA was installed. The <a href="/guide.html#readme/06-dependency-management" ' +
+                'style="color: #76b900;">Guide</a> says how to add it. The git buttons below work without it.</p>';
+        } else {
+            require.config({ paths: { vs: '/monaco/vs' } });
+        }
         
         // Function to load Monaco on demand
         function ensureMonacoLoaded() {
+            if (monacoMissing) return Promise.reject(new Error('The editor is missing on this server'));
             if (monacoReady) return Promise.resolve();
             if (monacoLoadPromise) return monacoLoadPromise;
             

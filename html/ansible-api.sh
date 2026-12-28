@@ -1319,7 +1319,8 @@ case "$ACTION" in
         # With nothing tracked below the path there is nothing to restore, and
         # checkout would fail on the pathspec.
         output=$(git reset -q -- "$editor_rel" 2>&1) && \
-            { [ -z "$(git ls-files -- "$editor_rel" 2>/dev/null | head -n 1)" ] || output=$(git checkout -- "$editor_rel" 2>&1); }
+            { [ -z "$(git ls-files -- "$editor_rel" 2>/dev/null | head -n 1)" ] ||
+              output=$(git checkout -- "$editor_rel" ':(exclude)backups' 2>&1); }     # runs are private, and no edit
         reset_code=$?
         # Files that were never committed are kept (deleting them cannot be
         # undone) and reported, so the result does not claim a clean tree.

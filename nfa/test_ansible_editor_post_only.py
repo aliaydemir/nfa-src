@@ -95,6 +95,19 @@ class PostOnlyTests(AnsibleEditorCgiCase):
 
     @unittest.skipUnless(shutil.which("setsid"), "setsid is required for detached jobs")
     @unittest.skipIf(os.getuid() == 0, "root can read everything")
+    def test_reset_all_works_beside_a_run_in_git_that_is_private(self):
+        run = self.repo / "backups/run-1/leaf1.yaml"
+        run.parent.mkdir(parents=True)
+        run.write_text("saved\n")
+        self.commit_all("with a run")
+        self.leaf.write_text("mtu: 1500\n")
+        run.parent.chmod(0)
+        self.addCleanup(run.parent.chmod, 0o700)
+        self.assertEqual(self.post("action=git-reset"),
+                         {"success": True, "output": "All uncommitted changes have been discarded."})
+        self.assertEqual(self.leaf.read_text(), "mtu: 9216\n")
+
+    @unittest.skipIf(os.getuid() == 0, "root can read everything")
     def test_a_commit_names_the_file_that_git_cannot_read(self):
         # The saved configurations of a deploy, or a vault password, private to
         # another account: "git add" ended there, nothing was committed, and the

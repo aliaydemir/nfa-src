@@ -71,6 +71,12 @@ class CollectorStartsTests(unittest.TestCase):
         pipeline = config["service"]["pipelines"]["metrics"]["processors"]
         self.assertGreater(pipeline.index("transform"), pipeline.index("resource"))
 
+    def test_a_release_brings_the_images_it_was_tried_with(self):
+        services = yaml.safe_load((ROOT / "telemetry/docker-compose.yaml").read_text(encoding="utf-8"))["services"]
+        self.assertEqual(sorted(services), ["alertmanager", "otel-collector", "prometheus"])
+        for name, service in services.items():
+            self.assertRegex(service["image"], r"^[a-z/-]+:v?\d+\.\d+\.\d+$", name)
+
     def test_the_guide_names_the_alerts_there_are(self):
         # Five of the seven it named were in no rule.
         guide = (ROOT / "README.md").read_text(encoding="utf-8")

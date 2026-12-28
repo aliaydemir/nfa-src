@@ -7852,8 +7852,9 @@ if [[ "$INSTALL_MODE" == "update" ]] && \
         elif sudo docker-compose "${_telemetry_up[@]}" 2>&1; then
             :
         else
-            echo "  [!] Could not restart the telemetry stack. Apply manually:"
+            echo "  [!] Could not restart the telemetry stack. It goes on as it was. Apply manually:"
             echo "      cd $NFA_INSTALL_DIR/telemetry && sudo docker compose ${_telemetry_up[*]}"
+            echo "      Without internet, load these images first: $(sed -n 's/^ *image: *//p' docker-compose.yaml | tr '\n' ' ')"
         fi
         cd - > /dev/null
     fi

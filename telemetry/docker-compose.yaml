@@ -1,6 +1,9 @@
+# The versions this release of NFA was tried with; newer ones come with a newer
+# release. "latest" once put a collector on every new stack that did not start
+# with the configuration of its time.
 services:
   otel-collector:
-    image: otel/opentelemetry-collector-contrib:latest
+    image: otel/opentelemetry-collector-contrib:0.167.0
     container_name: nfa-otel-collector
     restart: unless-stopped
     ports:
@@ -14,7 +17,7 @@ services:
       - telemetry-net
 
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:v3.17.0
     container_name: nfa-prometheus
     restart: unless-stopped
     ports:
@@ -33,7 +36,7 @@ services:
       - telemetry-net
 
   alertmanager:
-    image: prom/alertmanager:latest
+    image: prom/alertmanager:v0.35.1
     container_name: nfa-alertmanager
     restart: unless-stopped
     ports:

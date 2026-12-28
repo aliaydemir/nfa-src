@@ -8,8 +8,8 @@
 #                              another website
 #   native-server.sh update    from the last release: an update that is cut
 #                              off, then one that is not
-#   native-server.sh telemetry the telemetry stack of the last release with
-#                              today's images, updated, until metrics arrive
+#   native-server.sh telemetry the telemetry stack of the last release, updated
+#                              to the images of this one, until metrics arrive
 #
 # The tests in nfa/ run parts of these scripts against stand-ins. They passed
 # while a first installation ended with an error, a restore deleted the SSH

@@ -3832,6 +3832,11 @@ telemetry-directory/
 └── README.md                     # detailed setup guide
 ```
 
+The three images have fixed versions, the ones the release was tried with; an
+update of NFA brings newer ones and starts the stack again with them. A server
+without internet needs them first (`docker pull` and `docker save` on another
+machine, then `docker load`); until then the running stack goes on as it is.
+
 An update of NFA keeps the files in `config/`. A page that shows
 `Collector: not running`, and a collector that restarts again and again with
 `resource_to_telemetry_conversion is disabled`: OpenTelemetry Collectors from

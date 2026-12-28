@@ -2212,7 +2212,8 @@ defaults publish OTLP (4317/4318), the collector exporter (8889), Prometheus
 (9090), and Alertmanager (9093) on every host interface without application
 authentication; Prometheus also enables its lifecycle and admin APIs.
 
-- Pin the three `latest` images to reviewed versions or digests.
+- The three images have fixed versions, the ones the release was tried with.
+Replace them with digests where your rules ask for that.
 - Remove the host mapping for 8889; Prometheus reaches it on the internal
 Compose network.
 - Publish only the OTLP receiver actually used, bind it to a specific
@@ -2267,7 +2268,8 @@ sudo docker exec nfa cat /etc/nfa.conf
 sudo docker logs nfa
 ```
 
-The stack does not follow an update of the NFA image. When the collector ends
+The stack does not follow an update of the NFA image. Take over new versions of
+its images from `docker-compose.yaml` of the source. When the collector ends
 with `resource_to_telemetry_conversion is disabled`, its image is 0.166.0 or
 newer and its configuration came with NFA 0.1.81 or older. Take over the new
 file, together with changes of your own, and start the collector again:

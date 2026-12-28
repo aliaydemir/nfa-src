@@ -847,11 +847,10 @@ def render_report(
         )
     coverage_message = ""
     if coverage_failures:
+        failures = [f"{host}: {reason}" for host, reason in sorted(coverage_failures.items())]
         coverage_message = (
             '<div class="coverage-banner">Partial collection: '
-            + _h("; ".join(
-                f"{host}: {reason}" for host, reason in sorted(coverage_failures.items())
-            ))
+            + _h("; ".join(failures[:6]) + (" (+%d more)" % (len(failures) - 6) if len(failures) > 6 else ""))
             + "</div>"
         )
     updated = local_time(generated_at.timestamp())

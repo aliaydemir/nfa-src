@@ -1304,8 +1304,10 @@ def render_report(
     partial_banner = ""
     if coverage_failures and not collection_unavailable:
         failure_text = "; ".join(
-            f"{host}: {coverage_failures[host]}" for host in failure_hosts
+            f"{host}: {coverage_failures[host]}" for host in failure_hosts[:6]
         )
+        if len(failure_hosts) > 6:
+            failure_text += " (+%d more)" % (len(failure_hosts) - 6)
         partial_banner = (
             '<div class="notice">Partial PFC/ECN collection. '
             + html.escape(failure_text)

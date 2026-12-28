@@ -739,7 +739,8 @@ class LogAnalyzer:
                 '<div class="coverage-banner">Partial collection: '
                 + html.escape(
                     f"{len(missing)} device(s) missing or errored"
-                    + (" (" + ", ".join(missing) + ")" if missing else "")
+                    + (" (" + ", ".join(missing[:20])
+                       + (f", +{len(missing) - 20} more" if len(missing) > 20 else "") + ")" if missing else "")
                 )
                 + '. Counts below cover only successfully collected devices.'
                 '</div>'

@@ -3192,6 +3192,9 @@ class OpticalAnalyzer:
                     '<li><strong>' + html.escape(str(hostname)) + '</strong>: '
                     + html.escape(rendered_reasons) + '</li>'
                 )
+            # The table comes below: hundreds of planned switches pushed it off the page
+            if len(coverage_rows) > 10:
+                coverage_rows[10:] = [f'<li>and {len(coverage_rows) - 10} more</li>']
             coverage_warning_html = (
                 '<div class="coverage-warning" data-optical-coverage-warning="true">'
                 '<div class="coverage-warning-title">Partial optical collection</div>'

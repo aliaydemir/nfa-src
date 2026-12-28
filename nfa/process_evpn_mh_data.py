@@ -1298,6 +1298,7 @@ def process_evpn_mh_data_files(
             coverage_failures[host] = "current EVPN-MH collection missing"
 
     snapshots: Dict[str, Dict[str, Any]] = {}
+    read_hosts = set()
     configs_path = Path(get_configs_dir())
     for raw_file in sorted(current_files):
         hostname = raw_file.name.removesuffix("_evpn_mh.txt")
@@ -1314,6 +1315,8 @@ def process_evpn_mh_data_files(
             error == "EVPN_MH_ESI" or error.startswith("ESI_JSON:")
             for error in snapshot["errors"]
         )
+        if not esi_failed:
+            read_hosts.add(hostname)
         if snapshot["errors"] and (
             esi_failed or snapshot.get("local_count", 0) > 0
         ):
@@ -1355,6 +1358,8 @@ def process_evpn_mh_data_files(
         "generated_at": int(generated_at.timestamp()),
         "collection_status": coverage_status,
         "coverage_partial": coverage_status != "current",
+        "coverage_expected": len(statuses) if snapshot_valid else 0,
+        "coverage_current": len(read_hosts & expected_hosts),
         "total_es": counts["total"],
         "healthy_es": counts["healthy"],
         "inactive_es": counts["inactive"],

@@ -200,6 +200,8 @@ class SummaryJsonTests(unittest.TestCase):
             summary["coverage_partial"],
             meta["data-coverage-partial"] == "true",
         )
+        # No switch answered: its zeros below are not a finding
+        self.assertEqual((summary["coverage_expected"], summary["coverage_current"]), (1, 0))
         for field, attribute in (
             ("total_es", "data-total-es"),
             ("healthy_es", "data-healthy-es"),

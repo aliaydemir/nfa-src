@@ -191,3 +191,16 @@ test('a 24-hour clock is asked for as h23, so midnight is 00 and not 24', () => 
         second: '2-digit', hourCycle: 'h23', timeZone: 'UTC',
     }), '11/29/2026, 00:10:02');
 });
+
+test('a zero that no switch has answered for is N/A on the dashboard', () => {
+    const context = {};
+    vm.createContext(context);
+    vm.runInContext(slice(start, '        function dashboardMetric(',
+        '        function normalizeDuplicateMetricKey('), context);
+    for (const metric of [context.dashboardMetric, context.duplicateDashboardMetric]) {
+        assert.equal(metric({ coverageExpected: 4, coverageCurrent: 0 }, 0), 'N/A');
+        assert.equal(metric({ coverageExpected: 4, coverageCurrent: 0 }, 2), 2);
+        assert.equal(metric({ coverageExpected: 4, coverageCurrent: 1 }, 0), 0);
+        assert.equal(metric({}, 0), 0);
+    }
+});

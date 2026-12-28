@@ -1212,11 +1212,17 @@
         }
 
         function dashboardMetric(data, value) {
-            return data && (data.unavailable || data.skipped) ? 'N/A' : value;
+            return data && (data.unavailable || data.skipped || nobodyAnswered(data, value)) ? 'N/A' : value;
+        }
+
+        // A zero that no switch has answered for is not a zero
+        function nobodyAnswered(data, value) {
+            return value === 0 && data.coverageExpected > 0 && data.coverageCurrent === 0;
         }
 
         function duplicateDashboardMetric(data, value) {
-            if (!data || data.unavailable || value === null || value === undefined) return 'N/A';
+            if (!data || data.unavailable || value === null || value === undefined ||
+                nobodyAnswered(data, value)) return 'N/A';
             return value;
         }
 

@@ -3877,8 +3877,10 @@ when disabling via CLI (`--disable-telemetry`):
 ## [13] troubleshooting
 
 ```bash
-# check if cron is running
+# check if cron is running, and whether it starts the jobs
+systemctl is-active cron
 cat /etc/cron.d/nfa
+sudo journalctl -u cron --since -1h | grep -E 'bin/nfa\)|expired' | tail -5
 
 # check if trigger daemon is running
 pgrep -af nfa-trigger
@@ -3907,6 +3909,11 @@ tail -50 /var/lib/nfa/ai/nfa-ai-analyze.log
 # test prometheus connection
 curl 'http://localhost:9090/api/v1/query?query=up'
 ```
+
+`expired password for user <account>` in the journal of cron: it starts no job
+of an account whose password has expired, so the reports stop on the day a
+password policy ends it. Give the account a new password, or none that ages
+(`sudo chage -M -1 <account>`); the jobs go on within a minute.
 
 Exit status `75` means another compatible collector currently owns the shared
 pipeline lock (or a queued scheduled run was superseded by a newer completed

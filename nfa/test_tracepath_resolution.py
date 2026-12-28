@@ -181,6 +181,34 @@ class Fabric:
         route["ecmp_nexthops"] = [{"ip": "169.254.0.1", "interface": port} for port in ports]
         self.write(name, node)
 
+    def change(self, name, **routes):
+        """Give a switch one route per VRF, in the place of the same prefix. None as a route takes it away."""
+        node = self.read(name)
+        for vrf, route in routes.items():
+            prefix, route = route if isinstance(route, tuple) else (route["prefix"], route)
+            table = [r for r in node["routes"].get(vrf, []) if r["prefix"] != prefix]
+            node["routes"][vrf] = table + ([route] if route else [])
+        self.write(name, node)
+
+    def host(self, name, ip, interface, vrf):
+        node = self.read(name)
+        node["arp"].append({"ip": ip, "mac": "00:00:00:00:02:%02d" % len(node["arp"]),
+                            "interface": interface, "vrf": vrf, "state": "REACHABLE"})
+        self.write(name, node)
+
+    def move_leaf_02_to_blue(self, *neighbors):
+        """10.1.2.0/24 is a network of VRF blue; these switches have the L3 VNI of blue."""
+        self.route_via_borders()
+        leaf = self.read("leaf-02")
+        leaf["arp"][0]["vrf"] = "blue"
+        leaf["routes"]["blue"] = [leaf["routes"]["red"].pop(0)]
+        self.write("leaf-02", leaf)
+        for name in neighbors:
+            node = self.read(name)
+            node["arp"] += [{"ip": ip, "mac": "44:38:39:00:00:99", "interface": "vlan4002_l3",
+                             "vrf": "blue", "state": ""} for ip in ("10.0.0.1", "10.0.0.2", "10.0.0.3")]
+            self.write(name, node)
+
     def route_via_borders(self):
         # Once the subnet moves to a different VRF, the sending leaf uses
         # its default via the two borders, not its old route via leaf-02.
@@ -1574,59 +1602,50 @@ class TracepathResolutionTests(unittest.TestCase):
             "10.1.1.10", "leaf-01", ["spine-01", "spine-02"], "leaf-02", "10.1.2.10",
         ])
 
+    BLUE = dict(prefix="10.1.2.0/24", nexthop="10.0.0.2", interface="vlan4002_l3", protocol="bgp", metric="20")
+
     def test_leaked_route_is_followed_inside_the_fabric(self):
         """Its next hop stays in the VRF it comes from. No firewall sees the packet."""
-        src, dst, net = "10.1.1.10", "10.1.2.10", "10.1.2.0/24"
+        src, dst, net, overlay = "10.1.1.10", "10.1.2.10", "10.1.2.0/24", self.BLUE
         spines, cores, borders = [[f"{name}-01", f"{name}-02"] for name in ("spine", "sspine", "border")]
-        overlay = dict(prefix=net, nexthop="10.0.0.2", interface="vlan4002_l3", protocol="bgp", metric="20")
         with Fabric() as f:
-            def change(name, **routes):
-                node = f.read(name)
-                for vrf, route in routes.items():
-                    table = [r for r in node["routes"].get(vrf, []) if r["prefix"] != route["prefix"]]
-                    node["routes"][vrf] = table + [route]
-                f.write(name, node)
-
             def trace(target=dst):
                 result = f.trace(src, target, "red", "blue")
                 self.assertEqual(result["vrf"], "red -> blue")
                 self.assertEqual(result["path"][1]["vrf"], "red")
                 return result
 
-            f.route_via_borders()
-            leaf = f.read("leaf-02")
-            leaf["arp"][0]["vrf"] = "blue"
-            leaf["routes"]["blue"] = [leaf["routes"]["red"].pop(0)]
-            f.write("leaf-02", leaf)
+            f.move_leaf_02_to_blue("leaf-01", *borders)
             for name in ["leaf-01"] + borders:
-                node = f.read(name)
-                node["arp"].append({"ip": "10.0.0.2", "mac": "44:38:39:00:00:02",
-                                    "interface": "vlan4002_l3", "vrf": "blue", "state": ""})
-                f.write(name, node)
-                change(name, blue=overlay)
+                f.change(name, blue=overlay)
 
             outside = [src, "leaf-01", spines, cores, borders, "External Gateway",
                        borders, cores, spines, "leaf-02", dst]
             for route in (dict(overlay, prefix="10.0.0.0/8"),        # leaked, but not the winner
                           dict(ecmp("10.9.9.4", interface="vlan2000"), prefix=net)):
                 for name in borders:
-                    change(name, red=route)
+                    f.change(name, red=route)
                 result = trace()
                 self.assertEqual(hop_devices(result), outside)
                 self.assertNotIn("route_leak", result)
 
-            change("border-01", red=overlay)
+            f.change("border-01", red=overlay)
             self.assertEqual(hop_devices(trace()), outside)          # border-02 still asks the firewall
-            change("border-02", red=dict(ecmp("10.0.0.2", interface="vlan4002_l3"), prefix=net))
+            f.change("border-02", red=dict(ecmp("10.0.0.2", interface="vlan4002_l3"), prefix=net))
             leak = {"from_vrf": "blue", "to_vrf": "red", "prefix": net, "protocol": "bgp"}
             result = trace()
-            self.assertEqual(hop_devices(result), [name for name in outside if name != "External Gateway"][:5]
-                             + [cores, spines, "leaf-02", dst])
+            self.assertEqual(hop_devices(result), outside[:5] + [cores, spines, "leaf-02", dst])
             self.assertEqual([hop.get("vrf") for hop in result["path"]][1:-1], ["red"] * 4 + ["blue"] * 3)
-            self.assertEqual(result["route_leak"], leak)
+            self.assertEqual((result["route_leak"], warning_codes(result)), (leak, []))
+
+            # Without a default route in red the borders announce the leaked network.
+            for name in borders + list(LEAVES):
+                f.change(name, red=("0.0.0.0/0", None))
+            f.change("leaf-01", red=dict(ecmp("10.0.0.31", "10.0.0.32"), prefix=net))
+            self.assertEqual(hop_devices(trace()), outside[:5] + [cores, spines, "leaf-02", dst])
 
             straight = [src, "leaf-01", spines, "leaf-02", dst]
-            change("leaf-01", red=overlay)
+            f.change("leaf-01", red=overlay)
             result = trace()
             self.assertEqual(hop_devices(result), straight)
             self.assertEqual([hop.get("vrf") for hop in result["path"]][1:-1], ["red", "blue", "blue"])
@@ -1637,17 +1656,94 @@ class TracepathResolutionTests(unittest.TestCase):
             self.assertTrue(by_name["path"][-1]["is_destination"])
             self.assertEqual(by_name["vrf"], "red")
 
-            # A connected network is leaked with the VRF itself as its interface.
-            change("leaf-01", red=dict(prefix=net, nexthop="", interface="blue", protocol="bgp", metric="20"),
-                   blue=dict(prefix=net, nexthop="", interface="vlan20", protocol="kernel", metric=""))
-            change("leaf-01", blue=dict(overlay, prefix=dst + "/32"))
-            result = trace()
-            self.assertEqual((hop_devices(result), warning_codes(result)), (straight, []))
+            # A connected network is leaked with its interface, by FRR 10 with the VRF itself.
+            f.change("leaf-01", blue=dict(overlay, prefix=dst + "/32"))
+            f.change("leaf-01", blue=dict(prefix=net, nexthop="", interface="vlan20", protocol="kernel", metric=""))
+            f.host("leaf-01", "10.1.2.11", "vlan20", "blue")
+            for interface in ("vlan20", "blue"):
+                f.change("leaf-01", red=dict(prefix=net, nexthop="", interface=interface, protocol="bgp", metric="20"))
+                result = trace()
+                self.assertEqual((hop_devices(result), warning_codes(result)), (straight, []))
+                self.assertEqual(hop_devices(trace("10.1.2.11")), [src, "leaf-01", "10.1.2.11"])
+
+    def test_leak_on_the_borders_comes_back_to_the_same_leaf(self):
+        with Fabric() as f:
+            f.move_leaf_02_to_blue("border-01", "border-02")
+            back = dict(self.BLUE, prefix="10.1.9.0/24", nexthop="10.0.0.1")
+            for name in ("border-01", "border-02"):
+                f.change(name, red=back, blue=back)
+            f.change("leaf-01", blue=dict(prefix="10.1.9.0/24", nexthop="", interface="vlan90", protocol="kernel", metric=""))
+            f.host("leaf-01", "10.1.9.10", "vlan90", "blue")
+            result = f.trace("10.1.1.10", "10.1.9.10", "red", "blue")
+            self.assertEqual([hop_devices(result)[i] for i in (1, 4, -2)], ["leaf-01", ["border-01", "border-02"], "leaf-01"])
+            self.assertNotIn("External Gateway", hop_devices(result))
+
+    def test_a_path_back_starts_at_the_border_that_was_reached(self):
+        """One border in each pod: the nearer one has both halves of the path."""
+        pods = [("leaf-01", "swp51", "spine-01", "swp1"), ("leaf-03", "swp51", "spine-01", "swp3"),
+                ("leaf-02", "swp51", "spine-02", "swp2"), ("leaf-01", "swp1", "srv-01", "eth0"),
+                ("leaf-02", "swp1", "srv-02", "eth0"), ("leaf-03", "swp1", "srv-03", "eth0"),
+                ("spine-01", "swp31", "sspine-01", "swp1"), ("spine-01", "swp32", "sspine-02", "swp1"),
+                ("spine-02", "swp31", "sspine-01", "swp2"), ("spine-02", "swp32", "sspine-02", "swp2"),
+                ("border-01", "swp5", "spine-01", "swp21"), ("border-02", "swp5", "spine-02", "swp22")]
+        with Fabric() as f:
+            (Path(f.env["WEB_ROOT"]) / "lldp_results.ini").write_text(lldp_text(pods))
+            for owner, pod, port in (("leaf-01", 1, "swp1"), ("leaf-03", 1, "swp3"), ("border-01", 1, "swp21"),
+                                     ("leaf-02", 2, "swp2"), ("border-02", 2, "swp22")):
+                for name in LEAVES + ("border-01", "border-02"):
+                    if name != owner:
+                        f.set_exits(name, owner, "swp51" if name in LEAVES else "swp5")
+                for number in (1, 2):
+                    f.set_exits(f"spine-0{number}", owner, *([port] if pod == number else ["swp31", "swp32"]))
+                    f.set_exits(f"sspine-0{number}", owner, f"swp{pod}")
+            f.move_leaf_02_to_blue("border-01", "border-02")
+            for name in ("border-01", "border-02"):
+                f.change(name, red=self.BLUE, blue=self.BLUE)
+            result = f.trace("10.1.1.10", "10.1.2.10", "red", "blue")
+            self.assertEqual(hop_devices(result), ["10.1.1.10", "leaf-01", "spine-01", "border-01", "spine-01",
+                                                   ["sspine-01", "sspine-02"], "spine-02", "leaf-02", "10.1.2.10"])
+
+    def test_a_leaked_route_keeps_its_own_next_hop(self):
+        """Only the /24 is leaked, over leaf-03. The longer route of blue to leaf-02 does not count in red."""
+        with Fabric() as f:
+            f.move_leaf_02_to_blue("leaf-01", "leaf-03")
+            f.change("leaf-01", red=dict(self.BLUE, nexthop="10.0.0.3"), blue=dict(self.BLUE, prefix="10.1.2.10/32"))
+            result = f.trace("10.1.1.10", "10.1.2.10", "red", "blue")
+            self.assertNotEqual(hop_devices(result)[1:2] if "path" in result else [], ["leaf-02"])
+            self.assertIn("vtep_mismatch", warning_codes(result))
+
+    def test_a_vxlan_device_does_not_prove_a_leak(self):
+        """The scan lists it in the default VRF; routes of every VRF can use it."""
+        with Fabric() as f:
+            f.change("leaf-01", red=dict(self.BLUE, interface="vxlan48"))
             node = f.read("leaf-01")
-            node["arp"].append({"ip": "10.1.2.11", "mac": "00:00:00:00:02:11",
-                                "interface": "vlan20", "vrf": "blue", "state": "REACHABLE"})
+            node["arp"].append({"ip": "10.0.0.2", "mac": "44:38:39:00:00:02", "interface": "vxlan48",
+                                "vrf": "default", "state": "NOARP", "extern_learn": True})
             f.write("leaf-01", node)
-            self.assertEqual(hop_devices(trace("10.1.2.11")), [src, "leaf-01", "10.1.2.11"])
+            last = f.run("trace_path", "10.1.2.10", "red", "leaf-01")["path"][-1]
+            self.assertEqual((last["device"], last["vrf"], last.get("is_destination")), ("leaf-02", "red", True))
+
+    def test_only_exits_that_the_whole_path_lacks_are_named(self):
+        out = dict(ecmp(), prefix="0.0.0.0/0")
+        links = [link for link in LINKS if "border" not in link[0] and "sspine" not in link[2]] + [
+            ("border-01", "swp5", "spine-01", "swp21"), ("border-02", "swp5", "spine-02", "swp22"),
+            ("border-01", "swp10", "fw-01", "eth1"), ("border-02", "swp10", "fw-01", "eth2")]
+        with Fabric() as f:                              # each border on a spine of its own
+            (Path(f.env["WEB_ROOT"]) / "lldp_results.ini").write_text(lldp_text(links))
+            for name in LEAVES:
+                node = f.read(name)
+                node["arp"][0]["vrf"] = "default"
+                node["routes"]["default"] += [node["routes"].pop("red")[0], dict(out, ecmp_nexthops=[
+                    {"ip": "169.254.0.1", "interface": port} for port in ("swp51", "swp52")])]
+                f.write(name, node)
+            for name, ip, port in (("spine-01", "169.254.0.1", "swp21"), ("spine-02", "169.254.0.1", "swp22"),
+                                   ("border-01", "10.9.9.4", "swp10"), ("border-02", "10.9.9.4", "swp10")):
+                f.change(name, default=dict(prefix="0.0.0.0/0", nexthop=ip, interface=port, protocol="bgp", metric="20"))
+            result = f.trace("10.1.1.10", "8.8.8.8", "default")
+            self.assertEqual((hop_devices(result)[2], warning_codes(result)), (["spine-01", "spine-02"], []))
+        with Fabric() as f:                              # a spine without the route has its own warning
+            f.change("spine-02", default=("10.0.0.2/32", None))
+            self.assertEqual(warning_codes(f.trace("10.1.1.10", "10.1.2.10", "red")), ["transit_route_rejected"])
 
 
 class VrfDetectionTests(unittest.TestCase):

@@ -2973,13 +2973,19 @@ try:
         """The route to the destination when this switch has it from the destination's VRF.
 
         The kernel keeps the next hop of a leaked route where it was: on an
-        interface of that VRF or, for a connected network, on the VRF itself.
+        interface of that VRF. FRR 10 writes a connected network of another
+        VRF than "default" with the VRF itself as its interface.
         """
-        route, length = find_best_route(dest_ip, all_data[leaf].get('routes', {}), src_vrf)
+        data = all_data[leaf]
+        route, length = find_best_route(dest_ip, data.get('routes', {}), src_vrf)
         if length <= 0 or not route_is_usable(route):
             return None
-        theirs = {dst_vrf} | {row['interface'] for row in all_data[leaf].get('arp', [])
-                              if row.get('interface') and (row.get('vrf') or 'default') == dst_vrf}
+        theirs = {row.get('interface') for row in data.get('arp', [])
+                  if (row.get('vrf') or 'default') == dst_vrf}
+        theirs |= {row.get('interface') for row in data.get('routes', {}).get(dst_vrf, [])
+                   if row.get('protocol') == 'kernel'}
+        # A VXLAN device carries every VRF and is in none.
+        theirs = {name for name in theirs if name and not name.startswith(('vxlan', 'vni'))} | {dst_vrf}
         if route_has_explicit_leak_evidence(route, dst_vrf) or all(
                 member.get('interface') in theirs for member in route.get('ecmp_nexthops') or [route]):
             return route
@@ -3063,6 +3069,14 @@ try:
             route_leak_info = leak_info(source_route)
             if all(route_is_usable(find_best_route(dest_ip, all_data[leaf]['routes'], dst_vrf)[0])
                    for leaf in source_leaves):
+                for leaf in source_leaves:
+                    leaked = leaked_route(leaf)
+                    if leaked.get('nexthop') not in (None, '', '-', 'connected'):
+                        # Its next hop counts, not that of a longer route which was
+                        # not leaked.
+                        table = all_data[leaf]['routes'][dst_vrf]
+                        table[:] = [r for r in table if r.get('prefix') != dest_ip + '/32']
+                        table.append(dict(leaked, prefix=dest_ip + '/32'))
                 src_vrf = dst_vrf  # the packet goes on in the VRF of its next hop
             else:
                 dst_vrf = src_vrf
@@ -3158,6 +3172,7 @@ try:
                     rejected.add(name)
             exits.append(neighbors)
             following = set(neighbors)
+        refused.update(map(base, rejected))
         if rejected:
             add_warning('transit_route_rejected',
                         'Some transit branches cannot forward toward the next layer.',
@@ -3173,6 +3188,8 @@ try:
         return layers
 
     trace_state = {'egress_resolved': True}
+    # For the equal-cost exits that the path leaves out
+    refused, first_hops, lookups = set(), {}, {}
 
     def build_path():
         path = []
@@ -3328,7 +3345,7 @@ try:
             missing = []
             for member in (route or {}).get('ecmp_nexthops') or []:
                 peers = physical_exits(start, member)
-                if peers is not None and not peers.intersection(map(base, shown)):
+                if peers is not None and not peers & shown and not (peers and peers <= refused):
                     missing.append(member['interface'])
             if missing:
                 data_quality['complete'] = False
@@ -3360,7 +3377,8 @@ try:
                             longer = find_on_path_layers(start, end, remaining)
                             viable = filter_transit(longer, start, end, target, table)
                     if viable:
-                        name_missing_exits(start, target, table, viable[0]['devices'])
+                        first_hops.setdefault(start, set()).update(map(base, viable[0]['devices']))
+                        lookups.setdefault(start, set()).add((target, table))
                         yield viable
                 elif allow_partial:
                     data_quality['complete'] = False
@@ -3412,6 +3430,8 @@ try:
         def external_exit(border, member):
             # A border default may be overridden by a more specific
             # route back into the fabric, including an EVPN next hop.
+            if dest_is_local and leaked_route(border):
+                return True     # out of this VRF, though not out of the fabric
             gateway = member.get('ip') or member.get('nexthop')
             owners = loopback_owners(gateway) if gateway else []
             if set(owners).intersection([*source_leaves, border]) or (dest_is_external and owners):
@@ -3438,6 +3458,9 @@ try:
                 if leaf in seen or leaf not in all_data:
                     continue
                 seen.add(leaf)
+                if address == dest_ip and dest_is_local and leaked_route(leaf):
+                    exits.add(leaf)
+                    continue
                 route, _ = find_best_route(address, all_data[leaf].get('routes', {}), vrf)
                 if not route_is_usable(route):
                     continue
@@ -3544,6 +3567,8 @@ try:
                     emit_trace_error(f"No verified path to a border in VRF {src_vrf}.",
                                      egress_resolved=False)
                 show_source(reached)
+                if all(leaks):      # the way back starts where the way out has ended
+                    entries = [name for name in entries if name in exits]
                 s2b_asc = s2b[: (len(s2b) + 1) // 2]
                 s2b_desc = s2b[(len(s2b) + 1) // 2:]
                 add_ascending(path, s2b_asc, src_vrf)
@@ -3650,6 +3675,9 @@ try:
                                      role="destination", indent=1))
             path.append({"device": dest_ip, "role": "endpoint_dst", "indent": 0})
         
+        for start in first_hops:
+            for target, table in sorted(lookups[start]):
+                name_missing_exits(start, target, table, first_hops[start])
         return path
     
     path = build_path()
@@ -4065,7 +4093,8 @@ try:
         current_device = next_device
         # A leaked route keeps its next hop in the VRF it comes from: go on there.
         beyond = {arp.get('vrf') or 'default' for arp in device_data.get('arp', [])
-                  if arp.get('interface') and arp['interface'] == best_route.get('interface')}
+                  if arp.get('interface') and arp['interface'] == best_route.get('interface')
+                  and not arp['interface'].startswith(('vxlan', 'vni'))}
         if len(beyond) == 1:
             vrf = beyond.pop()
     

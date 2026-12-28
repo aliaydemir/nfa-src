@@ -266,6 +266,19 @@ class BmcFabricIntegrationTests(unittest.TestCase):
         stamp.write_text(str(int(time.time()) + 86400))
         self.assertFalse(self.scan()[0]["bmc"]["macs"])
 
+    def test_a_device_list_saved_during_a_scan_is_scanned_by_the_next(self):
+        """The scan reads the list at its start and noted the time at its end: a
+        switch added in between stayed unknown for a whole interval."""
+        self.env.update(FABRIC_SCAN_MIN_INTERVAL_SECONDS="300", NFA_FABRIC_SCAN_FORCE="0")
+        devices, ssh = self.root / "devices.yaml", self.bin / "ssh"
+        os.utime(devices, (time.time() - 60,) * 2)
+        answer = ssh.read_text()
+        ssh.write_text(answer + 'grep -q oob2 "$NFA_DIR/devices.yaml" || '
+                                'echo "  10.0.0.2: oob2" >> "$NFA_DIR/devices.yaml"\n')
+        self.assertEqual([row["hostname"] for row in self.scan()[1]["devices"]], ["oob1"])
+        ssh.write_text(answer)
+        self.assertEqual([row["hostname"] for row in self.scan()[1]["devices"]], ["oob1", "oob2"])
+
     def test_real_scan_keeps_fresh_bmc_when_routes_fail_then_marks_transport_unknown(self):
         first, summary = self.scan()
         self.assertTrue(summary["complete"])

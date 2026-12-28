@@ -868,6 +868,7 @@ PYEOF
 echo "Fabric Scan - Collecting network tables"
 echo "========================================"
 
+scan_started=$(date +%s)
 source "$SCRIPT_DIR/load_devices.sh"
 if ! load_devices "$SCRIPT_DIR/parse_devices.py" -f "$DEVICES_FILE"; then
     echo "Invalid device inventory; existing fabric cache was preserved." >&2
@@ -991,8 +992,13 @@ if ! prepare_publish_tree || ! publish_complete_tree; then
 fi
 
 # Gate reference for the scheduled one-minute cron: only a published scan
-# counts as a completion.
-date +%s > "$LAST_SUCCESS_FILE" 2>/dev/null || true
+# counts as a completion. A device list saved while it ran was not read by it:
+# such a scan counts from before its start, so the list is newer for the gate.
+scan_counts_from=$(date +%s)
+if (( $(date -r "$DEVICES_FILE" +%s 2>/dev/null || echo 0) >= scan_started )); then
+    scan_counts_from=$((scan_started - 1))
+fi
+echo "$scan_counts_from" > "$LAST_SUCCESS_FILE" 2>/dev/null || true
 
 [[ $retired_count -gt 0 ]] && echo "Removed $retired_count retired fabric cache files"
 python3 - "$STAGING_DIR/summary.json" "$OUTPUT_DIR" <<'PYEOF'

@@ -168,6 +168,12 @@ test('the SVI table shows the address of the even side on an odd-numbered loopba
     assert.doesNotMatch(row.join(''), /192\.0\.2\.3\/29/);
 });
 
+test('the management address comes from the inventory when host_vars has none', async () => {
+    const shown = p => text(content(p).split('Management IP</div>')[1].split('</div>')[0]);
+    assert.equal(shown(await open(reply({ lo_ip: '10.0.0.31/32' }))), '192.0.2.11');
+    assert.equal(shown(await open(reply({ mgmt_ip: '192.0.2.99/24' }))), '192.0.2.99/24');
+});
+
 test('the SVI table marks an address the role cannot resolve', async () => {
     const p = await open(reply({ lo_ip: '10.0.0.31/32', mlag: { priority: 32768 }, vlan_templates: ['VLAN_EXIT'] },
         { vlan_profiles: { VLAN_EXIT: EXIT_PROFILE } }));

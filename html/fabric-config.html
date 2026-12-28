@@ -1663,7 +1663,7 @@
                             </div>
                             <div class="info-item">
                                 <div class="info-label">Management IP</div>
-                                <div class="info-value">${escapeHtml(config.mgmt_ip || 'N/A')}</div>
+                                <div class="info-value">${escapeHtml(config.mgmt_ip || deviceInfo.ip || 'N/A')}</div>
                             </div>
                             <div class="info-item">
                                 <div class="info-label">Loopback IP</div>

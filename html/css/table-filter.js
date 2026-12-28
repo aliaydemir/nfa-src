@@ -132,7 +132,7 @@
         for (var i = 0; i < head.cells.length; i++) {
             var th = head.cells[i];
             if (th.querySelector('.tf-btn')) continue;
-            if (!th.textContent.trim()) continue;   // skip empty/action columns
+            if (/^(actions)?$/i.test(th.textContent.trim())) continue;   // nothing to filter by
             var btn = document.createElement('button');
             btn.type = 'button';
             btn.className = 'tf-btn';

@@ -19,7 +19,8 @@ class Element {
         this.value = ''; this.textContent = ''; this.style = {}; this.dataset = {};
         this.checked = false; this.disabled = false; this.readOnly = false; this.html = '';
         const classes = new Set();
-        this.classList = { add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c) };
+        this.classList = { add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c),
+            toggle: (c, on) => { if (on) classes.add(c); else classes.delete(c); } };
     }
     get innerHTML() { return this.html; }
     // Like a browser, a select shows its first option after its markup is replaced
@@ -248,6 +249,16 @@ test('add dialog reads the profile list again only when it is about to refuse', 
     // the first read is the page load; the second follows the successful add
     assert.equal(p.posts('list-external-peers').length, 2);
     assert.equal(q.posts('list-external-peers').length, 1);
+});
+
+test('the number of peers with BFD is green when there is one', async () => {
+    for (const [peers, text, green] of [[[], '0/0', false], [[row(), row()], '0/2', false],
+        [[row(), row({ bfd_enabled: true })], '1/2', true]]) {
+        const p = harness(call => ({ ...LISTS, 'list-external-peers': { ...LISTS['list-external-peers'], peers } })[call.action]);
+        await p.context.loadExternalPeers();
+        assert.equal(p.element('bfd-enabled').textContent, text);
+        assert.equal(p.element('bfd-card').classList.contains('card-success'), green, text);
+    }
 });
 
 // ---------------------------------------------------------------------------

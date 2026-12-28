@@ -819,7 +819,7 @@
             appendAssetCell(row, role);
             appendAssetCell(row, model);
             appendAssetCell(row, release);
-            appendAssetCell(row, uptime);
+            appendAssetCell(row, uptime.replace(/-/g, ' '));   // stored without spaces
             const statusCell = document.createElement('td');
             statusCell.dataset.csvValue = classification.displayStatus;
             const statusBadge = document.createElement('span');

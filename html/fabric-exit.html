@@ -451,7 +451,7 @@
             <div class="card-value" id="bgp-profiles">-</div>
             <div class="card-label">BGP Profiles</div>
         </div>
-        <div class="summary-card card-success">
+        <div class="summary-card card-success" id="bfd-card">
             <div class="card-value" id="bfd-enabled">-</div>
             <div class="card-label">BFD Enabled</div>
         </div>
@@ -911,6 +911,8 @@
             document.getElementById('border-devices').textContent = uniqueDevices.size;
             document.getElementById('bgp-profiles').textContent = uniqueProfiles.size;
             document.getElementById('bfd-enabled').textContent = `${bfdCount}/${allPeers.length}`;
+            // Green is for peers that have it: without one the card is neutral
+            document.getElementById('bfd-card').classList.toggle('card-success', bfdCount > 0);
         }
         
         function repopulateSelect(select, values) {

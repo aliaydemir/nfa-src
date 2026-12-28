@@ -4816,6 +4816,8 @@ nfa_install_cut_off() {
     # cannot be written fails, with the step that says it.
     if (( $1 == 129 || $1 == 141 )); then
         exec >"$(mktemp "${TMPDIR:-/tmp}/nfa-update-cut-off.XXXXXX" || echo /dev/null)" 2>&1
+    elif [[ -n "${_UPDATE_STDOUT:-}" ]]; then   # the signal may have come in a command that writes to /dev/null
+        exec >&"$_UPDATE_STDOUT" 2>&"$_UPDATE_STDERR"
     fi
     nfa_install_exit_handler "$1"
 }
@@ -4964,6 +4966,11 @@ nfa_install_exit_handler() {
     release_update_provision_locks
     release_update_process_lock
     release_install_lifecycle_lock
+    # Nor the output of the installer: "ssh server ./install.sh -y" would wait for that child.
+    if [[ -n "${_UPDATE_STDOUT:-}" ]]; then
+        exec {_UPDATE_STDOUT}>&- {_UPDATE_STDERR}>&-
+        _UPDATE_STDOUT=""
+    fi
     if (( status != 0 )) && [[ "${_UPDATE_PROCESSES_STOPPED:-false}" == "true" ]] && \
        [[ -x /usr/local/bin/nfa-trigger ]]; then
         # The monitor run that was interrupted will be picked up by cron. Bring
@@ -5839,6 +5846,7 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     # the preserve loop must not strand only part of the runtime tree outside
     # the installation directory.
     trap 'nfa_install_exit_handler $?' EXIT
+    exec {_UPDATE_STDOUT}>&1 {_UPDATE_STDERR}>&2
     # A signal that is not trapped leaves the EXIT trap with the status of the
     # last command, mostly 0: a lost connection counted as a finished update.
     trap 'nfa_install_cut_off 129' HUP

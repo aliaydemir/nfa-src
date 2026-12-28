@@ -182,6 +182,15 @@ class UpdateCutOffTests(unittest.TestCase):
                                 capture_output=True, text=True, timeout=20)
         self.assertEqual(sorted(result.stdout.split()), ["./devices.yaml", "./telemetry/config/otel-config.yaml", "0"], result.stderr)
 
+    def test_a_signal_while_a_command_writes_nowhere(self):
+        # "sudo" is a function of the installer: what it is called with holds for the trap, too.
+        script = SCRIPT.split('echo "copying"')[0] + 'quiet() { kill -TERM $$; sleep 0.1; }\nquiet > /dev/null 2>&1\n'
+        result = subprocess.run(["bash", "-c", script, "install.sh"], cwd=self.root, env=self.environment,
+                                capture_output=True, text=True, timeout=20, preexec_fn=own_signals)
+        self.assertEqual((result.returncode, (self.root / "log").read_text().splitlines()), (143, ROLLED_BACK))
+        self.assertIn("step 3", result.stdout)
+        self.assertIn("active runtime remains 0.1.0", result.stderr)
+
     @unittest.skipUnless(os.path.isdir("/dev/shm") and os.stat("/dev/shm").st_dev != os.stat(tempfile.gettempdir()).st_dev,
                          "needs a second file system")
     def test_an_installation_on_another_file_system(self):
@@ -205,13 +214,14 @@ class UpdateCutOffTests(unittest.TestCase):
     def test_after_the_update_all_is_as_usual_again(self):
         end = INSTALL[INSTALL.index("    if ! nfa_install_exit_handler 0 return; then\n"):]
         end = end[:end.index("\nfi\n")]
-        script = SCRIPT.split("echo \"copying\"")[0] + 'sudo() { setsid -w sudo "$@"; }\n' + end + \
-            '\ntrap -p; type -t sudo; tail -1 log'
+        script = SCRIPT.split("echo \"copying\"")[0] + 'sudo() { setsid -w sudo "$@"; }\nkept=$_UPDATE_STDOUT\n' + end + \
+            '\ntrap -p; [[ ! -e /proc/$$/fd/$kept ]] || echo "a child that lives on holds the output"; type -t sudo; tail -1 log'
         result = subprocess.run(["bash", "-c", script, "install.sh"], cwd=self.root, env=self.environment,
                                 capture_output=True, text=True, timeout=20, preexec_fn=own_signals)
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         self.assertEqual(result.stdout.splitlines()[-2:], ["file", "THE PREVIOUS INSTALLATION IS DELETED"])
         self.assertNotIn("trap --", result.stdout)
+        self.assertNotIn("holds the output", result.stdout)
 
     def test_sudo_runs_without_a_terminal_where_it_needs_no_password(self):
         # In the moment it sets up a terminal of its own, a lost one can make

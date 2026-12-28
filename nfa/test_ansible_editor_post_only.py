@@ -7,6 +7,7 @@ POSTed; read-only actions stay reachable with GET.
 """
 
 import json
+import os
 import shutil
 import time
 import unittest
@@ -93,6 +94,32 @@ class PostOnlyTests(AnsibleEditorCgiCase):
         self.assertFalse(self.leaf.exists())
 
     @unittest.skipUnless(shutil.which("setsid"), "setsid is required for detached jobs")
+    @unittest.skipIf(os.getuid() == 0, "root can read everything")
+    def test_a_commit_names_the_file_that_git_cannot_read(self):
+        # The saved configurations of a deploy, or a vault password, private to
+        # another account: "git add" ended there, nothing was committed, and the
+        # page said "Nothing to commit - working tree clean" in green
+        origin = self.root / "origin.git"
+        self.git("init", "-q", "--bare", str(origin))
+        self.git("remote", "add", "origin", str(origin))
+        self.git("push", "-q", "-u", "origin", "HEAD")
+        closed = self.repo / "a private one"
+        closed.write_text("secret\n")
+        closed.chmod(0)
+        committed = self.post("action=git-commit", body=b"message=Change+the+MTU")
+        self.assertTrue(committed["success"], committed)
+        self.assertIn("git could not add everything:\nerror: ", committed["output"])
+        self.assertIn("a private one", committed["output"])
+        self.assertNotIn("secret", committed["output"])
+        self.assertEqual(self.git("show", "--format=", "--name-only", "HEAD"),
+                         "inventory/host_vars/leaf1.yaml\n")
+        again = self.post("action=git-commit", body=b"message=Again")
+        self.assertEqual((again["success"], again.get("error")), (False, "Nothing committed"), again)
+        self.assertIn("a private one", again["output"])
+        closed.unlink()
+        clean = self.post("action=git-commit", body=b"message=Again")
+        self.assertEqual((clean["success"], clean["output"]), (True, "Nothing to commit - working tree clean"))
+
     def test_post_deploy_takes_the_host_from_the_query_string_or_the_body(self):
         for query, body in (("action=deploy&host=leaf1", b""),
                             ("action=deploy", json.dumps({"host": "leaf2"}).encode())):

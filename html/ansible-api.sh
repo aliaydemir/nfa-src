@@ -943,13 +943,18 @@ git_commit_push() {
     
     # Stage only editor-managed paths (the EDITOR_ROOT subtree), never the whole
     # working tree, so unrelated changes elsewhere in the repo are not committed.
-    local editor_rel
+    local editor_rel left_out=""
     editor_rel=$(realpath -m --relative-to="$ANSIBLE_DIR" "$EDITOR_ROOT" 2>/dev/null)
     if [ -z "$editor_rel" ] || [ "$editor_rel" = "." ] || [[ "$editor_rel" == ..* ]]; then
         # EDITOR_ROOT is the repo root itself (or outside it): stage the repo tree.
-        git add -A -- . 2>&1
+        editor_rel=.
+    fi
+    # One file that is private to somebody else ended "git add" for all of them
+    if ! left_out=$(git add -A --ignore-errors -- "$editor_rel" 2>&1); then
+        left_out=$(printf '%s\n' "$left_out" | grep -E '^(error|fatal): ' | sort -u | head -n 20)
+        left_out="git could not add everything:"$'\n'"${left_out:-git add failed}"
     else
-        git add -A -- "$editor_rel" 2>&1
+        left_out=""
     fi
 
     # Check if there are changes to commit
@@ -970,6 +975,7 @@ git_commit_push() {
             if [ -n "$push_output" ]; then
                 summary="$summary"$'\n'"$push_output"
             fi
+            [ -z "$left_out" ] || summary="$summary"$'\n'"$left_out"
             output_json=$(printf '%s\n' "$summary" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.buffer.read().decode("utf-8", errors="replace")))')
             if [ $push_code -eq 0 ]; then
                 json_response "{\"success\": true, \"output\": $output_json}"
@@ -978,7 +984,11 @@ git_commit_push() {
             fi
             return
         fi
-        json_response '{"success": true, "output": "Nothing to commit - working tree clean"}'
+        if [ -n "$left_out" ]; then
+            json_response "{\"success\": false, \"error\": \"Nothing committed\", \"output\": $(printf '%s' "$left_out" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.buffer.read().decode("utf-8", errors="replace")))')}"
+        else
+            json_response '{"success": true, "output": "Nothing to commit - working tree clean"}'
+        fi
         return
     fi
     
@@ -986,6 +996,7 @@ git_commit_push() {
     local output
     output=$(git commit -m "$message" 2>&1)
     local commit_code=$?
+    [ -z "$left_out" ] || output="$output"$'\n'"$left_out"
     
     if [ $commit_code -eq 0 ]; then
         # Fix git permissions after commit

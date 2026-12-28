@@ -6774,13 +6774,13 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
         echo "  Ansible not configured. Skipping."
     elif [[ -n "$ANSIBLE_DIR" ]] && [[ -d "$ANSIBLE_DIR" ]]; then
         echo "  Using existing: $ANSIBLE_DIR"
+    elif [[ -n "$ANSIBLE_DIR" ]]; then
+        # A share that is not mounted, or the home of a colleague. With another
+        # project in its place the pages would deploy that one.
+        echo "  [!] $NFA_USER does not find the Ansible project $ANSIBLE_DIR; it stays connected"
     else
-        if [[ -n "$ANSIBLE_DIR" ]] && [[ "$ANSIBLE_DIR" != "NoNe" ]]; then
-            echo "  [!] Previous ANSIBLE_DIR no longer exists: $ANSIBLE_DIR"
-        fi
         # Try auto-detect
         echo "  Searching for Ansible directory..."
-        ANSIBLE_DIR=""
         for dir in "$HOME"/*; do
             if [[ -d "$dir" ]] && [[ -d "$dir/inventory" ]] && [[ -d "$dir/playbooks" ]]; then
                 ANSIBLE_DIR="$dir"
@@ -6932,7 +6932,7 @@ elif [[ "$ANSIBLE_DIR" != "NoNe" ]] && [[ -n "$ANSIBLE_DIR" ]] && [[ -d "$ANSIBL
     sudo find "$ANSIBLE_DIR/.git" -type d -exec chmod g+s {} + 2>/dev/null || true
 
     echo "  Ansible directory configured"
-elif [[ "$ANSIBLE_DIR" != "NoNe" ]] && [[ -n "$ANSIBLE_DIR" ]]; then
+elif [[ "$ANSIBLE_DIR" != "NoNe" && -n "$ANSIBLE_DIR" && "$INSTALL_MODE" != "update" ]]; then
     echo "  [!] Warning: Ansible directory '$ANSIBLE_DIR' does not exist"
     echo "  It will be created when needed or you can create it manually"
 fi
@@ -7541,8 +7541,10 @@ echo "  console-pty service enabled (127.0.0.1:8765)"
 # ============================================================================
 step "Configuring cron jobs..."
 
+# A project that this update did not find keeps its scan, which ends by itself
+# as long as the project is not there.
 _include_fabric_cron=false
-if [[ "$ANSIBLE_DIR" != "NoNe" ]] && [[ -d "$ANSIBLE_DIR" ]] && [[ -d "$ANSIBLE_DIR/playbooks" ]]; then
+if [[ -n "$ANSIBLE_DIR" && "$ANSIBLE_DIR" != "NoNe" ]] && [[ -d "$ANSIBLE_DIR/playbooks" || ! -d "$ANSIBLE_DIR" ]]; then
     _include_fabric_cron=true
     chmod +x "$NFA_INSTALL_DIR/fabric-scan-cron.sh" 2>/dev/null || true
     echo "  - fabric-scan: daily at 03:33 (Ansible diff check)"

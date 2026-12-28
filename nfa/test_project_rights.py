@@ -408,6 +408,31 @@ class InstallerTests(unittest.TestCase):
             '    "$NFA_INSTALL_DIR/open-project.sh" "$ANSIBLE_DIR" www-data || true\n')]
         self.assertLess(*steps)
 
+    def test_an_update_does_not_put_another_project_in_the_place_of_a_missing_one(self):
+        # A share that was not mounted, the closed home of a colleague: the
+        # pages showed the next best project of the home from then on, and
+        # Deploy would have sent that one to the switches.
+        for folder in ("inventory", "playbooks"):
+            (self.root / "other" / folder).mkdir(parents=True)
+        start = INSTALL.index("    # Update mode: use ANSIBLE_DIR from sourced config")
+        block = INSTALL[start:INSTALL.index("else\n    # Fresh mode", start)] + 'echo "$ANSIBLE_DIR|$EDITOR_ROOT"\n'
+        for saved, connected in (("/mnt/share/ansible", "/mnt/share/ansible"), ("NoNe", "NoNe"),
+                                 (str(self.root / "other"), str(self.root / "other"))):
+            with self.subTest(saved=saved):
+                said = self.run_block(block, ADMIN_UPDATE="false", NFA_USER="noc", _SAVE_ANSIBLE_DIR=saved)
+                self.assertEqual(said.splitlines()[-1], "%s|%s" % (connected, connected))
+        self.assertIn("noc does not find the Ansible project /mnt/share/ansible; it stays connected", self.run_block(
+            block, ADMIN_UPDATE="false", NFA_USER="noc", _SAVE_ANSIBLE_DIR="/mnt/share/ansible"))
+        # Nor does it take the nightly scan away, which no page brings back
+        start = INSTALL.index("_include_fabric_cron=false\n")
+        block = INSTALL[start:INSTALL.index("\nfi\n", start) + 4] + "echo $_include_fabric_cron\n"
+        (self.root / "no playbooks").mkdir()
+        for project, scan in ((self.root / "other", "true"), ("/mnt/share/ansible", "true"),
+                              (self.root / "no playbooks", "false"), ("NoNe", "false"), ("", "false")):
+            with self.subTest(project=project):
+                self.assertEqual(self.run_block(block, ANSIBLE_DIR=str(project), NFA_INSTALL_DIR=str(
+                    self.root)).splitlines()[-1], scan)
+
     def test_a_project_the_installer_may_not_change_does_not_end_an_update(self):
         # Setup connects /etc/ansible, too: every update of NFA failed from then on
         guards = "".join(INSTALL[INSTALL.index("\n%s() {\n" % name):INSTALL.index("\n}\n", INSTALL.index("\n%s() {\n" % name)) + 3]

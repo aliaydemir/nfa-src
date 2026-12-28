@@ -2021,10 +2021,9 @@ dc1-leaf-07,C2,6-7
 
 A CSV file may be separated with commas or semicolons and has to be saved as
 UTF-8 (in Excel: **CSV UTF-8**).
-`GOOGLE hostname` is also accepted as the hostname column. `U-Pos` accepts a
-single positive unit (`6`) or an ascending range (`6-7`). In Excel, format that
-column as **Text** before entering ranges so that Excel does not turn them into
-dates. Blank or invalid locations and contradictory duplicate hostnames are
+`U-Pos` accepts a single positive unit (`6`) or an ascending range (`6-7`). In
+Excel, format that column as **Text** before entering ranges so that Excel does
+not turn them into dates. Blank or invalid locations and contradictory duplicate hostnames are
 reported instead of guessing a value.
 
 Uploading stores a recoverable version and opens a **Preview**; it does not

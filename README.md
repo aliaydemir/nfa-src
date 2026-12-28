@@ -91,7 +91,7 @@ package details are covered under
 | switches | NFA server | TCP 80 | ZTP script, configurations and Cumulus images |
 | switches or their DHCP relay | NFA server | UDP 67 | DHCP, when Provision serves it |
 | switches | NFA server | TCP 4317 | [streaming telemetry](#12-streaming-telemetry), when it is enabled |
-| NFA server | internet | TCP 443 | updates from `github.com`, Slack, the AI provider; container images when they are installed |
+| NFA server | internet | TCP 443 | updates from `github.com`, Slack, the AI provider; for the installation `registry.npmjs.org`, `cdn.jsdelivr.net`, Docker and its images |
 | NFA server | internet | TCP 80 | packages of Ubuntu, unless the server has another source for them |
 | browser of an administrator | internet | TCP 443 | asks `raw.githubusercontent.com` whether a newer release exists, once a day if it gets an answer; no page needs it |
 
@@ -460,7 +460,7 @@ trace the network path between any two IPs across the fabric. uses cached fabric
 - **source/dest IP input** with separate VRF selectors and auto-detect
 - **swap button** to reverse source ↔ destination
 - **3 scenarios**: intra-VRF, inter-VRF (border leaf + external gateway), external destination
-- **route leaks**: a route whose next hop lies in the destination's VRF is followed inside the fabric, on the source leaf or on the borders, without the external gateway; the header names the leak
+- **route leaks**: a route whose next hop lies in the destination's VRF is followed inside the fabric, on whichever switch it is, without the external gateway; the header names the leak
 - **same-device detection**: local switching when source and dest are on the same leaf
 - **dual-attached hosts**: a host on two switches (EVPN multihoming or MLAG, the same MAC address on both) is one hop that lists both switches
 - **ECMP link health**: shows up/down link counts on spine/core layers from LLDP data. A port that the route also uses, but where LLDP is silent, is missing in the path; a warning names it
@@ -477,7 +477,7 @@ trace the network path between any two IPs across the fabric. uses cached fabric
 | **cross-pod intra-VRF** | Leaf → Spine → Core → Spine → Leaf |
 | **inter-VRF** | Source → Spines → Border Leaf → External GW → Border Leaf → Spines → Dest |
 | **inter-VRF, leaked on the source leaf** | Source → Spines → Dest |
-| **inter-VRF, leaked on the borders** | Source → Spines → Border Leaf → Spines → Dest |
+| **inter-VRF, leaked on another switch** | Source → Spines → that switch → Spines → Dest |
 | **external dest** (8.8.8.8) | Source → Spines → Border Leaf → External Network → Dest |
 | **same device** | Source Host → Leaf (local switching) → Dest Host |
 

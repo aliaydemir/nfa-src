@@ -1678,6 +1678,50 @@ class TracepathResolutionTests(unittest.TestCase):
             self.assertEqual([hop_devices(result)[i] for i in (1, 4, -2)], ["leaf-01", ["border-01", "border-02"], "leaf-01"])
             self.assertNotIn("External Gateway", hop_devices(result))
 
+    def test_a_leak_is_followed_to_a_switch_that_is_no_border(self):
+        """Red has a default route to the firewall, and leaf-03 or leaf-02 announces the leaked network."""
+        src, dst, net, spines = "10.1.1.10", "10.1.2.10", "10.1.2.0/24", ["spine-01", "spine-02"]
+        with Fabric() as f:
+            f.move_leaf_02_to_blue("leaf-03", "border-01", "border-02")
+            for name in ("border-01", "border-02"):
+                f.change(name, red=(net, None), blue=self.BLUE)
+            f.change("leaf-01", red=dict(self.BLUE, nexthop="10.0.0.3", interface="vlan4001_l3"))
+            f.change("leaf-03", red=self.BLUE, blue=self.BLUE)
+            result = f.trace(src, dst, "red", "blue")
+            self.assertEqual(hop_devices(result), [src, "leaf-01", spines, "leaf-03", spines, "leaf-02", dst])
+            self.assertEqual((result["path"][3]["label"], result["route_leak"]["prefix"], warning_codes(result)),
+                             ("Route Leak", net, []))
+            # The leaf of the destination joins the VRFs itself.
+            f.change("leaf-01", red=dict(self.BLUE, interface="vlan4001_l3"))
+            f.change("leaf-02", red=dict(prefix=net, nexthop="", interface="blue", protocol="bgp", metric="20"))
+            result = f.trace(src, dst, "red", "blue")
+            self.assertEqual((hop_devices(result), warning_codes(result)), ([src, "leaf-01", spines, "leaf-02", dst], []))
+
+    def test_a_switch_that_leaks_beside_one_that_does_not_is_named(self):
+        with Fabric() as f:                              # the source on two leaves, one leaks
+            f.move_leaf_02_to_blue("leaf-01", "border-01", "border-02")
+            for name in ("border-01", "border-02"):
+                f.change(name, red=("10.1.2.0/24", None), blue=self.BLUE)
+            for name in ("leaf-01", "leaf-03"):
+                f.host(name, "10.1.6.10", "vlan60", "red")
+                f.change(name, red=dict(prefix="10.1.6.0/24", nexthop="", interface="vlan60", protocol="kernel", metric=""))
+            node = f.read("leaf-03")
+            node["arp"][-1]["mac"] = f.read("leaf-01")["arp"][-1]["mac"]
+            f.write("leaf-03", node)
+            f.change("leaf-03", red=("10.1.2.0/24", None))
+            f.change("leaf-01", red=self.BLUE, blue=self.BLUE)
+            result = f.trace("10.1.6.10", "10.1.2.10", "red", "blue")
+            self.assertIn("route_leak_partial", warning_codes(result))
+            self.assertFalse(result["data_quality"]["complete"])
+        with Fabric() as f:                              # one border of two leaks
+            f.move_leaf_02_to_blue("border-01", "border-02")
+            for name in ("border-01", "border-02"):
+                f.change(name, red=("10.1.2.0/24", None), blue=self.BLUE)
+            f.change("border-01", red=self.BLUE)
+            result = f.trace("10.1.1.10", "10.1.2.10", "red", "blue")
+            self.assertIn("External Gateway", hop_devices(result))
+            self.assertEqual([(w["code"], w["devices"]) for w in result["warnings"]], [("route_leak_partial", ["border-01"])])
+
     def test_a_path_back_starts_at_the_border_that_was_reached(self):
         """One border in each pod: the nearer one has both halves of the path."""
         pods = [("leaf-01", "swp51", "spine-01", "swp1"), ("leaf-03", "swp51", "spine-01", "swp3"),

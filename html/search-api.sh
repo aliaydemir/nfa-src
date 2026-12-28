@@ -3036,6 +3036,14 @@ try:
             "protocol": route.get('protocol', '')
         }
 
+    def name_partial_leak(switches):
+        """Some of the switches that share the traffic have the leaked route, the others have not."""
+        direct = [name for name in switches if leaked_route(name)]
+        if direct and len(direct) < len(switches):
+            data_quality['complete'] = False
+            add_warning('route_leak_partial', f"{', '.join(direct)}: has the route of VRF {dst_vrf} itself "
+                        "and sends its share there directly, which is not shown.", devices=direct)
+
     route_leak_info = None  # Track leak for UI display
     src_data = all_data.get(source_leaf, {})
     source_route, source_route_len = find_best_route(
@@ -3080,6 +3088,8 @@ try:
                 src_vrf = dst_vrf  # the packet goes on in the VRF of its next hop
             else:
                 dst_vrf = src_vrf
+        else:
+            name_partial_leak(source_leaves)
 
     has_inter_vrf = (src_vrf != dst_vrf)
 
@@ -3295,13 +3305,13 @@ try:
                 path.append(make_layer_hop(devices, vrf, indent, layer["label"], layer.get("tier", 1)))
         
         # ─── Helper: make border hop (single or ECMP group) ───
-        def make_border_hop(borders, vrf, indent):
+        def make_border_hop(borders, vrf, indent, label="Border Leaf"):
             """Create a border leaf hop — single device or ECMP group."""
             borders = sorted(set(borders))
             if len(borders) == 1:
                 return {"device": borders[0], "vrf": vrf,
-                        "role": "border", "indent": indent, "label": "Border Leaf"}
-            return {"device": f'Border Leaf ({len(borders)} devices)',
+                        "role": "border", "indent": indent, "label": label}
+            return {"device": f'{label} ({len(borders)} devices)',
                     "devices": borders, "vrf": vrf,
                     "role": "border", "indent": indent}
 
@@ -3321,7 +3331,7 @@ try:
                     # Separate border candidates are each traced
                     # below. A resolved destination leaf, however,
                     # must own every advertised delivery VTEP.
-                    if not matching or end in dest_leaves:
+                    if not matching or end in dest_leaves and vrf == dst_vrf:
                         data_quality['complete'] = False
                         add_warning('vtep_mismatch', 'The selected VTEP does not own the endpoint.',
                                     device=start, destination=end, target=ip, owners=owners)
@@ -3526,7 +3536,12 @@ try:
             # Include asymmetric borders, but never use a destination-side
             # default as evidence for either half of the routed path.
             source_borders = find_border_leaf_devices(src_vrf, all_data, get_tier)
-            source_exits = source_borders or routed_exits(starts, dest_ip, src_vrf)
+            followed = routed_exits(starts, dest_ip, src_vrf)
+            if followed and all(map(leaked_route, followed)):
+                # The routes lead to switches that join the two VRFs, borders or not.
+                source_exits = followed
+            else:
+                source_exits = source_borders or followed
             borders = egress_candidates(source_exits)
             if not borders:
                 add_warning('unknown_egress', 'No verified exit in the source VRF.')
@@ -3538,10 +3553,12 @@ try:
             # receiving VRF shows none of its own.
             candidates = sorted(set(source_borders) | set(destination_borders) or set(source_exits))
             leaks = [leaked_route(border) for border in borders]
+            name_partial_leak(borders)
             if all(leaks):
-                # The borders pass it on between the VRFs themselves.
+                # These switches pass it on between the VRFs themselves.
                 trace_state['route_leak'] = leak_info(leaks[0])
                 candidates = borders
+            joint = "Route Leak" if all(leaks) and not set(borders) <= set(source_borders) else "Border Leaf"
             for candidate in candidates:
                 route, length = find_best_route(dest_ip, all_data[candidate].get('routes', {}), dst_vrf)
                 if length > 0 and route_is_usable(route):
@@ -3574,11 +3591,16 @@ try:
                 add_ascending(path, s2b_asc, src_vrf)
                 add_descending(path, s2b_desc, src_vrf)
                 peak = max(h.get('indent', 0) for h in path)
-                if exits:
-                    path.append(make_border_hop(exits, src_vrf, peak + 1))
+                if exits and not (all(leaks) and set(exits) == set(ends)):      # else the last hop names it
+                    path.append(make_border_hop(exits, src_vrf, peak + 1, joint))
             else:
                 show_source(source_borders, label="Source & Border Leaf")
 
+            remote = sorted(set(source_borders or exits) - set(ends)) if all(leaks) and destination_is_border else []
+            if remote:
+                data_quality['complete'] = False
+                add_warning('leak_exit_remote', f"The way from {', '.join(remote)} to the switch of the "
+                            "destination is not shown.", devices=remote)
             ext_indent = max(h.get('indent', 0) for h in path) + 1
             if not all(leaks):
                 path.append({"device": "External Gateway", "role": "external",

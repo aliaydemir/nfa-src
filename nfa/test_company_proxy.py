@@ -65,6 +65,15 @@ class ContainerTests(unittest.TestCase):
                 with self.subTest(given=given, name=name):
                     self.assertEqual(expected, self.start(HTTPS_PROXY=PROXY, **{name: given})["no_proxy"])
 
+    def test_the_playbooks_get_the_settings_of_ansible(self):
+        # They ran in the environment of the pages. sudo and cron drop it.
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder, "environment")
+            file.write_text(SHIPPED + "ANSIBLE_TIMEOUT=5\n")     # of an earlier start
+            subprocess.run(["bash", "-c", "set -e\n" + STARTUP.replace("/etc/environment", str(file))], check=True, timeout=20,
+                           env=clean(ANSIBLE_HOST_KEY_CHECKING="False", ANSIBLE_DIR="/home/nfa/ansible", ANSIBLE_PORT=""))
+            self.assertEqual(file.read_text(), SHIPPED + "ANSIBLE_HOST_KEY_CHECKING=False\n")
+
     def test_nothing_changes_without_a_proxy(self):
         self.assertEqual({}, self.start())
 

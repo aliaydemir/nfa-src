@@ -1247,10 +1247,12 @@ _render_dhcp_log_trim /usr/local/libexec/nfa-dhcp-log-trim
 # What the services ask on their own loopback is not for that proxy. cron and
 # sudo start programs without the environment of the container, but read
 # /etc/environment: the alerts, the hourly analysis and the download of an
-# update take the proxy from there, as the pages take it from here.
+# update take the proxy from there, as the pages take it from here. So do the
+# playbooks with settings such as ANSIBLE_HOST_KEY_CHECKING.
 _proxy_settings() {
     local name
-    for name in http_proxy https_proxy no_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY; do
+    for name in http_proxy https_proxy no_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY \
+        $(compgen -e | grep '^ANSIBLE_' | grep -vx 'ANSIBLE_DIR'); do
         [ -z "${!name:-}" ] || printf '%s=%s\n' "$name" "${!name}"
     done
 }
@@ -1262,7 +1264,7 @@ if [ -n "${http_proxy:-}${https_proxy:-}${HTTP_PROXY:-}${HTTPS_PROXY:-}" ]; then
     esac
     export no_proxy NO_PROXY="$no_proxy"
 fi
-_environment=$(grep -viE '^(https?|no)_proxy=' /etc/environment 2>/dev/null || true; _proxy_settings)
+_environment=$(grep -viE '^((https?|no)_proxy|ansible_[a-z0-9_]+)=' /etc/environment 2>/dev/null || true; _proxy_settings)
 printf '%s\n' "$_environment" > /etc/environment
 # requests, which sends the alerts, trusts a list of its own. The CA that
 # somebody adds for a proxy that looks into TLS is in the list of the system,

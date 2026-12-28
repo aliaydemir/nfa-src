@@ -3001,6 +3001,9 @@ cd ~/nfa && ./send-key.sh -p "pass"   # non-interactive mode
 Inventory-aware tools default to `devices.yaml`; `pping` can also target one
 IP or an explicit IP range directly.
 
+Use the account NFA was installed with: it has the key for the switches.
+`nfa` and `get-conf` started by root, as in `sudo nfa`, go on as that account.
+
 `pping -v <vrf>` pings from that VRF: with the Cumulus `vrf` command where it
 exists, otherwise through `ip vrf exec <vrf>`, directly as root or with
 `sudo -n` for another user (passwordless sudo). When the VRF cannot be

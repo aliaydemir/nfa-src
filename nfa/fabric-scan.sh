@@ -101,7 +101,8 @@ if [[ "${NFA_MONITOR_LOCK_HELD:-0}" == "1" ]] && { : >&9; } 2>/dev/null; then
 fi
 if [[ "$global_lock_is_inherited" != "true" ]]; then
     GLOBAL_LOCK_FILE="${NFA_MONITOR_LOCK_FILE:-/tmp/nfa-monitor.lock}"
-    exec 9>"$GLOBAL_LOCK_FILE" || {
+    # A lock file that root left behind cannot be written, but it can be locked.
+    { exec 9>"$GLOBAL_LOCK_FILE"; } 2>/dev/null || exec 9<"$GLOBAL_LOCK_FILE" || {
         echo "Could not open NFA pipeline lock: $GLOBAL_LOCK_FILE" >&2
         exit 1
     }

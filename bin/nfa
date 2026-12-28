@@ -36,6 +36,15 @@ fi
 [[ -n "${WEB_ROOT:-}" ]] || nfa_fatal "WEB_ROOT is empty"
 NFA_USER="${NFA_USER:-$(id -un)}"
 
+# Run by root (sudo nfa, a root shell in the container): go on as the user the
+# schedule has. Root has no key for the switches, so every one of them would
+# be reported as down, and the lock and the reports it leaves are not the
+# user's: the scheduled runs would end at the lock until the next restart.
+if (( EUID == 0 )) && (( $(id -u "$NFA_USER" 2>/dev/null || echo 0) != 0 )); then
+    exec runuser -u "$NFA_USER" -- env HOME="$(getent passwd "$NFA_USER" | cut -d: -f6)" \
+        USER="$NFA_USER" LOGNAME="$NFA_USER" "$BASH" "$0" "$@"
+fi
+
 # Marker publication stages a sibling temporary inside the web tree and renames
 # it, so it only needs privilege when this account cannot write there. Decide
 # once and substitute the decision at every publication site; escalation is
@@ -104,7 +113,8 @@ if ! command -v flock >/dev/null 2>&1; then
     echo "Error: flock is required for safe monitoring" >&2
     exit 1
 fi
-exec 9>"$LOCK_FILE" || exit 1
+# A lock file that root left behind cannot be written, but it can be locked.
+{ exec 9>"$LOCK_FILE"; } 2>/dev/null || exec 9<"$LOCK_FILE" || exit 1
 if (( LOCK_WAIT_SECONDS > 0 )); then
     flock -w "$LOCK_WAIT_SECONDS" 9
     lock_status=$?

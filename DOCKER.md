@@ -2419,6 +2419,10 @@ sudo docker exec -it -u nfa nfa bash
 sudo docker exec -it nfa bash
 ```
 
+The key for the switches belongs to the user `nfa`. The commands `nfa` and
+`get-conf` go on as that user in a root shell, too; the other tools need the
+first shell.
+
 For remote administration, first connect to the Docker host through its normal
 hardened SSH service, then run these Docker commands locally on that host.
 

@@ -734,7 +734,8 @@ wait_until_not_running() {
 run_under_monitor_lock() {
     (
         command -v flock >/dev/null 2>&1 || return 1
-        exec 9>"$MONITOR_LOCK_FILE" || return 1
+        # A lock file that root left behind cannot be written, but it can be locked.
+        { exec 9>"$MONITOR_LOCK_FILE"; } 2>/dev/null || exec 9<"$MONITOR_LOCK_FILE" || return 1
         flock -n 9 || return 75
         # check-lldp.sh and monitor.sh verify both this marker and inherited fd
         # 9 before trusting the caller.  Exporting only after flock succeeds

@@ -30,6 +30,12 @@ eval "$NFA_CONFIG_ASSIGNMENTS" || \
 unset NFA_CONFIG_ASSIGNMENTS
 [[ -n "${NFA_DIR:-}" ]] || get_conf_fatal "NFA_DIR is empty"
 
+# Run by root: go on as the user who has the key for the switches (see nfa).
+if (( EUID == 0 )) && (( $(id -u "${NFA_USER:-root}" 2>/dev/null || echo 0) != 0 )); then
+    exec runuser -u "$NFA_USER" -- env HOME="$(getent passwd "$NFA_USER" | cut -d: -f6)" \
+        USER="$NFA_USER" LOGNAME="$NFA_USER" "$BASH" "$0" "$@"
+fi
+
 # get-configs.sh owns the process-wide flock. Calling it directly removes the
 # check-then-run race between cron, the web trigger and manual invocations, and
 # propagates partial/failure status to the scheduler.

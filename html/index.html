@@ -1132,8 +1132,21 @@
             });
         });
         
+        // The mark follows the page in the frame, however it got there: a card of
+        // the start page, a link in a report, the back button of the browser. A
+        // page without an entry of its own leaves the mark where it was.
+        function markOpenPage() {
+            let at;
+            try { at = document.getElementById('content-iframe').contentWindow.location; } catch (e) { return; }
+            const entries = [...document.querySelectorAll('#sidebar a.menu-item[target="content-iframe"]')];
+            const here = entries.filter(item => new URL(item.href).pathname === at.pathname);
+            const open = here.find(item => new URL(item.href).search === at.search) || here[0];
+            if (open) document.querySelectorAll('.menu-item').forEach(item => item.classList.toggle('active', item === open));
+        }
+
         // Set initial active state
         document.querySelector('a[href="start.html"]').classList.add('active');
+        document.getElementById('content-iframe').addEventListener('load', markOpenPage);
         document.getElementById('content-iframe').addEventListener('load', installLifecycleScope);
         window.addEventListener('pageshow', event => {
             if (event.persisted) installLifecycleScope();

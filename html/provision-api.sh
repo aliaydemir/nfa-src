@@ -6122,7 +6122,7 @@ def _send_base_snapshot(device, files, disable_ztp, stage, manifest):
         line = f'{checksum}  {remote_dir}/{fname}'
         verify_commands.append(f"printf '%s\\n' {shlex.quote(line)} | sha256sum -c -")
     ssh_opts = ['-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=no', '-o', 'BatchMode=yes',
-                '-o', 'LogLevel=ERROR']
+                '-o', 'LogLevel=ERROR', '-o', 'UserKnownHostsFile=/dev/null']
 
     def ssh_run(command, timeout=30, script_input=None):
         return subprocess.run(

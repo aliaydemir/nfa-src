@@ -11957,7 +11957,10 @@ try:
     ssh_command = [
         'sudo', '-u', nfa_user,
         'ssh', '-o', 'StrictHostKeyChecking=no', '-o', 'ConnectTimeout=30', '-o', 'BatchMode=yes',
-        '-o', 'LogLevel=ERROR',  # no login banner in front of the reason
+        # Neither the login banner nor "HOST IDENTIFICATION HAS CHANGED" of a
+        # switch that was installed again stands in front of the reason. No
+        # password is ever sent here, so ssh went on after that warning, too.
+        '-o', 'LogLevel=ERROR', '-o', 'UserKnownHostsFile=/dev/null',
         f'{ssh_user}@{device_ip}',
         f'cat -- {shlex.quote(file_path)}'
     ]
@@ -12136,7 +12139,7 @@ try:
         ssh_base = [
             'sudo', '-u', nfa_user,
             'ssh', '-o', 'StrictHostKeyChecking=no',
-            '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes', '-o', 'LogLevel=ERROR',
+            '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes', '-o', 'LogLevel=ERROR', '-o', 'UserKnownHostsFile=/dev/null',
             f'{ssh_user}@{device_ip}',
         ]
         running = subprocess.run(
@@ -12256,7 +12259,7 @@ def check_device(device, device_info, nfa_user):
             '-T',
             '-o', 'StrictHostKeyChecking=no',
             '-o', 'ConnectTimeout=10',
-            '-o', 'LogLevel=ERROR',
+            '-o', 'LogLevel=ERROR', '-o', 'UserKnownHostsFile=/dev/null',
             ssh_target,
             'nv show system telemetry export 2>&1 | head -5'
         ]
@@ -12420,7 +12423,7 @@ def run_on_device(device, device_info, combined_cmd, nfa_user):
             '-T',  # Disable pseudo-tty (avoids stty errors from .bashrc)
             '-o', 'StrictHostKeyChecking=no', 
             '-o', 'ConnectTimeout=30',
-            '-o', 'LogLevel=ERROR',
+            '-o', 'LogLevel=ERROR', '-o', 'UserKnownHostsFile=/dev/null',
             ssh_target, 
             combined_cmd
         ]
@@ -13477,7 +13480,7 @@ remote_cmd = (
 ssh_command = [
     'sudo', '-u', nfa_user,
     'ssh', '-o', 'StrictHostKeyChecking=no', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes',
-    '-o', 'LogLevel=ERROR',
+    '-o', 'LogLevel=ERROR', '-o', 'UserKnownHostsFile=/dev/null',
     f'{ssh_user}@{device_ip}',
     remote_cmd
 ]
@@ -13688,7 +13691,7 @@ remote_cmd = (
 ssh_command = [
     'sudo', '-u', nfa_user,
     'ssh', '-o', 'StrictHostKeyChecking=no', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes',
-    '-o', 'LogLevel=ERROR',
+    '-o', 'LogLevel=ERROR', '-o', 'UserKnownHostsFile=/dev/null',
     f'{ssh_user}@{device_ip}',
     remote_cmd
 ]
@@ -13914,7 +13917,7 @@ remote_cmd = (
 ssh_command = [
     'sudo', '-u', nfa_user,
     'ssh', '-o', 'StrictHostKeyChecking=no', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes',
-    '-o', 'LogLevel=ERROR',
+    '-o', 'LogLevel=ERROR', '-o', 'UserKnownHostsFile=/dev/null',
     f'{ssh_user}@{device_ip}',
     remote_cmd
 ]
@@ -14065,7 +14068,7 @@ remote_status = (
 ssh_command = [
     'sudo', '-u', nfa_user,
     'ssh', '-o', 'StrictHostKeyChecking=no', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes',
-    '-o', 'LogLevel=ERROR',
+    '-o', 'LogLevel=ERROR', '-o', 'UserKnownHostsFile=/dev/null',
     f'{ssh_user}@{device_ip}',
     remote_status
 ]
@@ -15111,7 +15114,7 @@ try:
         '-o', 'StrictHostKeyChecking=no',
         '-o', 'ConnectTimeout=10',
         '-o', 'BatchMode=yes',
-        '-o', 'LogLevel=ERROR',  # Suppress warnings
+        '-o', 'LogLevel=ERROR', '-o', 'UserKnownHostsFile=/dev/null',  # Suppress warnings
         f'{ssh_user}@{device_ip}',  # Use username@IP from devices.yaml/inventory
         execution_command
     ]
@@ -15356,7 +15359,7 @@ try:
         '-o', 'StrictHostKeyChecking=no',
         '-o', 'ConnectTimeout=10',
         '-o', 'BatchMode=yes',
-        '-o', 'LogLevel=ERROR',  # Suppress warnings
+        '-o', 'LogLevel=ERROR', '-o', 'UserKnownHostsFile=/dev/null',  # Suppress warnings
         f'{ssh_user}@{device_ip}',  # Use username@IP from devices.yaml/inventory
         command
     ]

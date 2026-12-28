@@ -2,7 +2,9 @@
 """A page that cannot reach a switch says why, not what the switch greets with.
 
 ssh writes the login banner of a switch (its legal notice) to the same place as
-its errors, and before them. The pages show the first 200 characters of it.
+its errors, and before them. The pages show the first 200 characters of it. The
+same goes for the 17 lines about a changed host key, which every switch has
+after its system was installed again.
 """
 
 from __future__ import annotations
@@ -25,6 +27,11 @@ SSH = """#!/bin/bash
     '#  NOTICE: private system, for authorized use only. Confirm your identity. All use  #' \
     '#  may be monitored and recorded. Unauthorized use may result in prosecution.       #' \
     '####################################################################################' >&2
+[[ " $* " == *" UserKnownHostsFile=/dev/null "* ]] || printf '%s\\n' \
+    '@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@' \
+    '@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @' \
+    '@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@' \
+    'IT IS POSSIBLE THAT SOMEONE IS DOING SOMETHING NASTY!' >&2
 echo 'cumulus@192.0.2.10: Permission denied (publickey).' >&2
 exit 255
 """
@@ -63,8 +70,9 @@ class LoginBannerTest(unittest.TestCase):
                 self.assertFalse(answer["success"])
                 self.assertIn("Permission denied (publickey)", answer["error"])
                 self.assertNotIn("NOTICE", answer["error"])
+                self.assertNotIn("IDENTIFICATION", answer["error"])
 
-    def test_every_call_leaves_the_banner_out(self):
+    def test_every_call_leaves_banner_and_host_key_out(self):
         for page in ("fabric-api.sh", "provision-api.sh"):
             source = (HTML / page).read_text(encoding="utf-8")
             calls = re.findall(r"""(?:'(?:ssh|scp)',|ssh_opts = \[)[^\]]*?(?:@|\])""", source)
@@ -72,6 +80,7 @@ class LoginBannerTest(unittest.TestCase):
             for call in calls:
                 if "'-o'" in call or "ssh_opts" in call:
                     self.assertTrue("LogLevel=ERROR" in call, f"{page}: {call}")
+                    self.assertTrue("UserKnownHostsFile=/dev/null" in call, f"{page}: {call}")
 
 
 if __name__ == "__main__":

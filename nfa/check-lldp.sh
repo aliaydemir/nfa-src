@@ -1152,8 +1152,10 @@ if ! awk '
     exit 1
 fi
 if [ ! -s "$problems" ]; then
+    # Of none is no good news: the plan does not name these devices yet
+    checked=$(awk 'NR > 1 && NF && !/^[=#-]/ && $1 != "Port"' "$collection_dir/lldp_results.ini" | wc -l)
     head -n 1 "$raw_problems" >> "$problems" || exit 1
-    echo -e "\nGood news, there are no problematic ports..." >> "$problems" || exit 1
+    echo -e "\nGood news, there are no problematic ports among the $checked checked..." >> "$problems" || exit 1
 fi
 if ! grep -q "Created on" "$problems"; then
     header=$(head -n 1 "$raw_problems") || exit 1

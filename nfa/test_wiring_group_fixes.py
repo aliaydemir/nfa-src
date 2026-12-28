@@ -107,6 +107,35 @@ class ScopedResultCardTests(unittest.TestCase):
         self.assertIn("metric('#total-connections', total);", body)
 
 
+@unittest.skipUnless(BASH, "needs bash")
+class GoodNewsTests(unittest.TestCase):
+    """No problem among no ports is no good news: "No problems detected!" stood
+    there while the cabling plan did not name one device of the inventory."""
+
+    ROW = "swp1       Pass       spine-01      swp1      spine-01      swp1      UP\n"
+    HEAD = "Created on 2026-01-01 00-00-00\n# NFA LLDP scan: 0123\n\n=== leaf-01 ===\n\n----\nPort Status Exp-Nbr\n----\n"
+
+    def problems(self, report):
+        source = (ROOT / "nfa/check-lldp.sh").read_text(encoding="utf-8")
+        start = source.index("# Column-aware filtering: ")
+        block = source[start:source.index("if ! awk 'BEGIN{RS=", start)]
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "lldp_results.ini").write_text(report)
+            result = subprocess.run(
+                [BASH, "-c", 'collection_dir=$1; raw_problems=$1/raw; problems=$1/problems\n' + block, "test", tmp],
+                capture_output=True, text=True, check=False)
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+            return (Path(tmp) / "problems").read_text().splitlines()
+
+    def test_it_says_among_how_many_ports(self):
+        for rows, checked in ((0, 0), (3, 3)):
+            with self.subTest(rows=rows):
+                said = self.problems(self.HEAD + self.ROW * rows)
+                self.assertEqual(said[0], "Created on 2026-01-01 00-00-00")
+                self.assertEqual(said[-1], f"Good news, there are no problematic ports among the {checked} checked...")
+        self.assertIn("swp2 Fail", "\n".join(self.problems(self.HEAD + self.ROW + "swp2 Fail a b c d UP\n")))
+
+
 class NeighborSelectionTests(unittest.TestCase):
     def setUp(self):
         spec = importlib.util.spec_from_file_location("wiring_validator", ROOT / "nfa/lldp-validate.py")

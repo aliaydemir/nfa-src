@@ -179,7 +179,9 @@
                     setLastUpdated(firstLine.startsWith('Created on ')
                         ? firstLine.slice('Created on '.length)
                         : '', lastModified);
-                    if (data.includes('Good news') || !/^===/m.test(data)) {
+                    if (/ among the 0 checked/.test(data)) {
+                        showNothingChecked();
+                    } else if (data.includes('Good news') || !/^===/m.test(data)) {
                         showNoProblems();
                     } else {
                         displayLLDPResults(data);
@@ -235,6 +237,11 @@
             };
             output.textContent = parsed.toLocaleString('en-US', options);
             warning.style.display = (Date.now() - parsed.getTime() > STALE_THRESHOLD_MS) ? '' : 'none';
+        }
+
+        function showNothingChecked() {
+            document.getElementById('metinAlani-1').textContent =
+                'Collection complete. No ports matched the cabling plan or connected managed devices.';
         }
 
         function showNoProblems() {

@@ -350,6 +350,29 @@ test('Configs page reads the device list from a successful /configs/ listing', a
     assert.equal(page.count, '2/2 devices');
 });
 
+test('LLDP Problems does not call it well when not one port was checked', async () => {
+    const show = async (report) => {
+        const area = { innerHTML: '', textContent: '' };
+        const context = vm.createContext({
+            refreshTimer: 0, retryCount: 0, hasRenderedData: false, REFRESH_INTERVAL_MS: 1, clearTimeout() {}, setTimeout() {},
+            setLastUpdated() {}, displayLLDPResults() { area.textContent = 'table'; },
+            document: { getElementById: () => area },
+            fetch: async () => ({ ok: true, headers: new Map(), text: async () => report }),
+        });
+        vm.runInContext(fragment(read('html/lldp-problem.html'), '        function scheduleNextFetch(',
+            '        function parseReportTimestamp(') + fragment(read('html/lldp-problem.html'),
+            '        function showNothingChecked(', '        function displayLLDPResults('), context);
+        context.fetchAndDisplayLLDPResults();
+        await settle();
+        return area.textContent || area.innerHTML;
+    };
+    const news = count => `Created on 2026-01-01 00-00-00\n\nGood news, there are no problematic ports among the ${count} checked...\n`;
+    assert.match(await show(news(0)), /^Collection complete\. No ports matched the cabling plan/);
+    assert.match(await show(news(10)), /No problems detected!/);
+    assert.match(await show('Created on 2026-01-01 00-00-00\n\nGood news, there are no problematic ports...\n'), /No problems detected!/);
+    assert.equal(await show('Created on 2026-01-01 00-00-00\n\n=== leaf-1 ===\nswp1 Fail a b c d UP\n'), 'table');
+});
+
 test('Configs page names the format that is there when the other one was not collected', () => {
     const content = { innerHTML: '' };
     const context = vm.createContext({

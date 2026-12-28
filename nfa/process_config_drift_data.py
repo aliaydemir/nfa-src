@@ -532,6 +532,12 @@ class ConfigDriftAnalyzer:
         html_doc = html_doc.replace("__MACHINE_SUMMARY__", machine_summary)
         html_doc = html_doc.replace("__COVERAGE_BANNER__", coverage_banner)
         html_doc = html_doc.replace("__NOW__", local_time(self.now))
+        # The report is made with every scan, the configurations are collected
+        # twice a day: what was changed after that cannot be counted here yet.
+        collected = [row["collected_at"] for row in self.device_rows if row["collected_at"]]
+        html_doc = html_doc.replace(
+            "__CONFIGS__",
+            " &middot; configs: %s" % local_time(max(collected)) if collected else "")
         html_doc = html_doc.replace("__CARDS__", cards_html)
         html_doc = html_doc.replace("__EVENT_ROWS__", "\n".join(event_html))
         html_doc = html_doc.replace("__DEVICE_ROWS__", "\n".join(device_html))
@@ -673,7 +679,7 @@ __MACHINE_SUMMARY__
 <div class="page-header">
   <div>
     <div class="page-title">Config Drift Analysis</div>
-    <div class="last-updated">Last Updated: __NOW__</div>
+    <div class="last-updated">Last Updated: __NOW____CONFIGS__</div>
   </div>
   <div class="action-buttons">
     <div class="device-search-container">

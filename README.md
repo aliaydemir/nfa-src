@@ -252,6 +252,8 @@ is now in the group `www-data`, and a shell that was open before is not.
   counts, capped unified-diff excerpt; 90-day retention). The first sighting
   of a device establishes its baseline silently, and unreachable devices keep
   their last-known-good file, so collection failures never appear as drift.
+  The head of the report names the time of the newest collection (`configs:`);
+  a change made after it is counted once the next one has run.
 - **routes**: per-device / per-VRF route-table metrics derived from the
   fabric-scan kernel snapshots (`ip route`, per VRF): totals, protocol
   breakdown (bgp/kernel/static/other), ECMP route count and widest nexthop

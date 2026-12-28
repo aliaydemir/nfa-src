@@ -119,6 +119,22 @@ class ConfigDriftAnalyzerTests(unittest.TestCase):
                     result = self._run(tmp, 1003)
                 self.assertEqual((len(result.events), result.new_events), (2, 1))
 
+    def test_the_header_names_the_newest_collection(self):
+        # "0 changed (24h)" with every scan says nothing about what was changed
+        # after the configurations were collected.
+        with tempfile.TemporaryDirectory() as tmp:
+            page = Path(tmp) / "monitor-results/config-drift-analysis.html"
+            self._run(tmp, 2_000_000_000)
+            header = r'Last Updated: <nfa-time at="2000000000">[^<]*</nfa-time>'
+            self.assertRegex(page.read_text(), header + "</div>")
+            configs = Path(tmp) / "configs"
+            configs.mkdir()
+            for host, collected in (("Leaf1", 1_990_000_000), ("Leaf2", 1_999_970_000)):
+                (configs / (host + ".txt")).write_text("nv set system\n")
+                os.utime(configs / (host + ".txt"), (collected, collected))
+            self._run(tmp, 2_000_000_000)
+            self.assertRegex(page.read_text(), header + r' &middot; configs: <nfa-time at="1999970000">')
+
     def _analyzer(self, tmp, now):
         analyzer = config_drift.ConfigDriftAnalyzer(
             os.path.join(tmp, "monitor-results"),

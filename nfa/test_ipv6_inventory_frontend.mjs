@@ -113,6 +113,20 @@ test('bulk CSV and compact IPv6 lines normalize addresses without enabling DHCP'
     assert.equal(parsed.entries[2].dhcp, false);
 });
 
+test('bulk lines separated with semicolons, as Excel writes a CSV with a decimal comma', () => {
+    const h = harness();
+    const parsed = h.context.parseBulkText([
+        'Hostname;MAC;IP;Serial;Role;DHCP;Disabled',
+        'leaf-1;AA:BB:CC:DD:EE:01;192.0.2.1;"a;""b""";leaf;false;',
+        'leaf-2;;192.0.2.2;a,b;;;',
+        'leaf-3\taa:bb:cc:dd:ee:03\t192.0.2.3\ta,b;c\tleaf'].join('\n'));
+    assert.deepEqual([...parsed.errors], []);
+    assert.deepEqual([...parsed.entries].map(row => [row.hostname, row.mac, row.ip, row.serial, row.role, row.dhcp].join('|')), [
+        'leaf-1|aa:bb:cc:dd:ee:01|192.0.2.1|a;"b"|leaf|false',
+        'leaf-2|-|192.0.2.2|a,b||false',
+        'leaf-3|aa:bb:cc:dd:ee:03|192.0.2.3|a,b;c|leaf|true']);
+});
+
 test('CSV preserves DHCP selection, including static IPv4 with a MAC and legacy imports', async () => {
     const row = {hostname: 'leaf', mac: 'aa:bb:cc:dd:ee:01', ip: '192.0.2.1', serial: 'a,"b"', role: 'leaf', dhcp: false};
     const h = harness([row]);

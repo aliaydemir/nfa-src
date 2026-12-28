@@ -3006,7 +3006,7 @@ function parseBulkText(text) {
     lines.forEach((line, idx) => {
         // Skip CSV header row
         if (!line.trim() || line.trim().startsWith('#')) return;
-        const header = first && /^hostname[,\s]+mac[,\s]+ip(?:[,\s]|$)/i.test(line.trim());
+        const header = first && /^hostname[,;\s]+mac[,;\s]+ip(?:[,;\s]|$)/i.test(line.trim());
         first = false;
         if (header) return;
         // Delimited formats must preserve empty columns so our own CSV export
@@ -3015,11 +3015,15 @@ function parseBulkText(text) {
         const rawLine = line.replace(/\r$/, '');
         const trimmedLine = rawLine.trim();
         let parts;
-        if (rawLine.includes(',')) {
+        // The sign behind the hostname separates the columns. Excel writes a
+        // semicolon where the comma is the decimal sign.
+        const separator = (rawLine.match(/[,;\t]/) || [])[0];
+        if (separator === ',' || separator === ';') {
             // A serial can contain commas or quotes. Never let it shift the
             // remaining fields into the DHCP column.
             parts = [];
-            const field = /(?:\s*"((?:[^"]|"")*)"\s*|([^",]*))(?:,|$)/y;
+            const field = separator === ',' ? /(?:\s*"((?:[^"]|"")*)"\s*|([^",]*))(?:,|$)/y
+                : /(?:\s*"((?:[^"]|"")*)"\s*|([^";]*))(?:;|$)/y;
             let pos = 0;
             for (;;) {
                 field.lastIndex = pos;
@@ -3029,10 +3033,10 @@ function parseBulkText(text) {
                     return;
                 }
                 parts.push((match[1] === undefined ? match[2] : match[1].replace(/""/g, '"')).trim());
-                if (!match[0].endsWith(',')) break;
+                if (!match[0].endsWith(separator)) break;
                 pos = field.lastIndex;
             }
-        } else if (rawLine.includes('\t')) {
+        } else if (separator) {
             parts = rawLine.split('\t').map(part => part.trim());
         } else {
             parts = trimmedLine.split(/\s+/).filter(Boolean);

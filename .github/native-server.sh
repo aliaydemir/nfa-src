@@ -2,9 +2,10 @@
 # What a user does with a native NFA, done for real on the server this runs
 # on: only for a GitHub runner, a whole Ubuntu that is thrown away afterwards.
 #
-#   native-server.sh install   a first installation, a backup and its restore,
-#                              an uninstall that keeps the data, started twice,
-#                              an installation beside another website
+#   native-server.sh install   a first installation, two Ansible projects, a
+#                              backup and its restore, an uninstall that keeps
+#                              the data, started twice, an installation beside
+#                              another website
 #   native-server.sh update    from the last release: an update that is cut
 #                              off, then one that is not
 #   native-server.sh telemetry the telemetry stack of the last release with
@@ -54,10 +55,34 @@ first_installation() {
         wrong "the first installation did not say how to go on" ~/install.log
     serves "after the installation"
     ! systemctl is-enabled --quiet isc-dhcp-server || wrong "a DHCP server nobody asked for would start with the next boot" ~/install.log
+    [ -z "$(systemctl list-units --failed --no-legend 'isc-dhcp-server*')" ] || wrong "a DHCP server nobody asked for is a failed unit" ~/install.log
     login admin && ok "signed in" || wrong "the default login does not work"
     # The groups of this shell are older than the installation.
     sg www-data -c nfa > ~/run.log 2>&1 || true
     [ -s /var/www/html/monitor-results/bgp-analysis.html ] && ok "the first run made its reports" || wrong "the first run made no report" ~/run.log
+}
+
+project() {   # project FOLDER: an Ansible project as its owner has it
+    mkdir -p "$1"/{inventory/host_vars,playbooks,files,backups/run} && chmod 700 "$1/backups" "$1/backups/run"
+    echo '[leafs]' > "$1/inventory/inventory.ini"
+    ssh-keygen -q -t ed25519 -N '' -f "$1/files/key"
+    git init -q "$1" && printf '#!/bin/sh\n# git lfs post-merge\n' > "$1/.git/hooks/post-merge"
+}
+the_pages_save_in() {   # the_pages_save_in FOLDER HOW
+    ask -H 'Content-Type: application/json' -d '{"content":"lo_ip: 192.0.2.1/32","create_only":true,"page_api":2}' \
+        "$site/ansible-api?action=write&file=inventory/host_vars/leaf1.yaml" > ~/saved.json
+    grep -q '"success": *true' ~/saved.json && sudo -u www-data mkdir "$1/backups/of-the-page" &&
+        ok "the pages save in a project $2" || wrong "the pages cannot save in a project $2" ~/saved.json
+    echo '# from the shell' >> "$1/inventory/host_vars/leaf1.yaml" || wrong "its owner cannot change what a page has saved"
+    [ "$(stat -c %a "$1/files/key" "$1/backups/run" | tr '\n' ' ')" = '600 700 ' ] && grep -q 'git lfs' "$1/.git/hooks/post-merge" &&
+        ok "keys, old deploys and hooks are as they were" || wrong "the key, the old deploys or the hook of a project $2 changed"
+}
+ansible_projects() {
+    the_pages_save_in ~/found "the installer has found"
+    project ~/later
+    setup "{\"action\":\"set-ansible\",\"ansible_dir\":\"$HOME/later\"}" > ~/connected.json
+    grep -q '"ready": *true' ~/connected.json || wrong "a project connected in Setup is not ready" ~/connected.json
+    the_pages_save_in ~/later "connected in Setup"
 }
 
 new_key() { rm -f ~/.ssh/id_ed25519*; ssh-keygen -q -t ed25519 -N '' -C "$1" -f ~/.ssh/id_ed25519; }
@@ -127,6 +152,7 @@ beside_another_website() {
 marks() {   # what an update must not touch
     sudo sha256sum ~/nfa/devices.yaml ~/nfa/notifications.yaml ~/nfa/commands ~/nfa/monitor-results/marked \
         ~/nfa/notes/mine.txt ~/nfa/telemetry/docker-compose.override.yaml /var/www/html/cumulus-ztp.sh /etc/nfa-users.conf
+    stat -c %Y ~/nfa/devices.yaml   # a newer one makes the collected assets old
 }
 the_last_release() {
     git -C "$src" -c advice.detachedHead=false checkout -q "$last"
@@ -213,7 +239,7 @@ if [ "$part" != logged-in-again ]; then
     sudo systemctl disable --now apache2 nginx > /dev/null 2>&1
 fi
 case "$part" in
-    install) first_installation; backup_and_restore; uninstall_twice; beside_another_website; finish ;;
+    install) project ~/found; first_installation; ansible_projects; backup_and_restore; uninstall_twice; beside_another_website; finish ;;
     update|telemetry)
         want=$(git -C "$src" rev-parse HEAD)
         last=$(git -C "$src" describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^) || { wrong "no release to start from"; finish; }

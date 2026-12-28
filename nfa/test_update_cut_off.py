@@ -56,7 +56,7 @@ ROLLED_BACK = ["rollback begins", "rollback is complete", "web UI is back"]
 def own_signals():
     # A run that was started in the background ignores Ctrl-C, and so would
     # the script: what is ignored at the start of a shell cannot be trapped.
-    for number in (signal.SIGHUP, signal.SIGINT, signal.SIGPIPE, signal.SIGTERM):
+    for number in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGPIPE, signal.SIGTERM):
         signal.signal(number, signal.SIG_DFL)
 
 

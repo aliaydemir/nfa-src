@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SCRIPT = SCRIPT_DIR / "nv-validate.py"
@@ -141,6 +142,18 @@ class MalformedYamlSurvivalTests(unittest.TestCase):
             [str(i) for i in result.issues],
         )
 
+
+    def test_the_c_parser_reads_and_the_line_of_a_mistake_is_named(self):
+        # The Python parser takes ten times as long: for a fabric of some
+        # hundred switches longer than the web server waits for the page.
+        module = load_module()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "leaf-broken.yaml"
+            path.write_text("- set:\n    system:\n      hostname: a\n   bridge: x\n")
+            with mock.patch.object(module.yaml, "load", wraps=module.yaml.load) as load:
+                result = module.validate_file(path)
+        self.assertIs(load.call_args.kwargs["Loader"], getattr(module.yaml, "CSafeLoader", module.yaml.SafeLoader))
+        self.assertRegex(result.issues[0].message, r"(?s)YAML parse error: .*leaf-broken\.yaml\", line 4, column 4")
 
     def test_a_syslog_server_may_have_a_name(self):
         # The NVUE reference: "the hostname or IP address of the syslog server"

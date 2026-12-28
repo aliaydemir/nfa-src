@@ -3324,11 +3324,16 @@ def as_written(issues: List[ValidationIssue], written: Dict[str, Tuple[str, str,
     return result
 
 
+def load_yaml(input_file: Path) -> Any:
+    """Read one YAML file. The C parser of PyYAML takes a tenth of the time."""
+    with open(input_file, 'r') as f:
+        return yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader))
+
+
 def validate_file(input_file: Path) -> ValidationResult:
     """Validate a single YAML file."""
     try:
-        with open(input_file, 'r') as f:
-            yaml_content = yaml.safe_load(f)
+        yaml_content = load_yaml(input_file)
     except yaml.YAMLError as e:
         result = ValidationResult(str(input_file))
         result.issues.append(ValidationIssue(
@@ -3514,10 +3519,7 @@ Topology analysis checks for IP conflicts, MAC conflicts, VLAN-VNI consistency, 
             yaml_files = list(input_dir.glob('*.yaml')) + list(input_dir.glob('*.yml'))
             for yaml_file in yaml_files:
                 try:
-                    with open(yaml_file, 'r') as f:
-                        yaml_content = yaml.safe_load(f)
-                    device_name = yaml_file.stem
-                    topology_analyzer.add_device(device_name, expand_names(yaml_content))
+                    topology_analyzer.add_device(yaml_file.stem, expand_names(load_yaml(yaml_file)))
                 except Exception:
                     pass
             

@@ -4060,7 +4060,8 @@ def run_discovery_schedule():
             last_success = float((json.load(handle) or {}).get('timestamp', 0) or 0)
     except Exception:
         pass
-    if time.time() - last_success >= interval:
+    # A last scan in the future dates from a clock that was ahead.
+    if not 0 <= time.time() - last_success < interval:
         # Scheduled discovery is deliberately read-only.  Post-provision
         # actions remain available from an explicit operator-triggered scan,
         # but must never begin merely because cron became active after an

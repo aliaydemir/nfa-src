@@ -67,7 +67,8 @@ last_run=0
 case "$last_run" in
     ''|*[!0-9]*) last_run=0 ;;
 esac
-if [ "$TRANSCEIVER_FW_MIN_INTERVAL" -gt 0 ] && [ "$last_run" -gt 0 ] && [ $((now - last_run)) -lt "$TRANSCEIVER_FW_MIN_INTERVAL" ]; then
+# A last run in the future dates from a clock that was ahead: it is no gate.
+if [ "$TRANSCEIVER_FW_MIN_INTERVAL" -gt 0 ] && [ "$last_run" -gt 0 ] && [ "$last_run" -le "$now" ] && [ $((now - last_run)) -lt "$TRANSCEIVER_FW_MIN_INTERVAL" ]; then
     wait_left=$((TRANSCEIVER_FW_MIN_INTERVAL - (now - last_run)))
     echo "ERROR: Last transceiver firmware collection was too recent. Wait ${wait_left}s or set TRANSCEIVER_FW_MIN_INTERVAL=0." >&2
     exit 1

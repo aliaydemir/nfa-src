@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 import analysis_events
 import deploy_events
 import export_artifacts
+from analysis_state import not_after
 from report_time import local_time
 from hardware_environment import (
     DEFAULT_METRIC_THRESHOLDS, finite_threshold as _finite_number, metric_thresholds,
@@ -956,7 +957,7 @@ def update_system_watchdog(samples, expected_hosts,
             and not isinstance(event.get("ts"), bool)
             and float(event["ts"]) >= cutoff
         ] + events
-        state["events"] = kept[-SYS_WATCHDOG_EVENTS_MAX_PER_HOST:]
+        state["events"] = not_after(kept, now)[-SYS_WATCHDOG_EVENTS_MAX_PER_HOST:]
         hosts[host] = state
         timeline_events.extend(
             _sys_watchdog_timeline_event(host, event) for event in events

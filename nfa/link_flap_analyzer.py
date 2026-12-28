@@ -261,8 +261,14 @@ class LinkFlapAnalyzer:
         try:
             with open(f"{self.data_dir}/flap_history.json", "r") as f:
                 data = json.load(f)
+                now = time.time()
                 # Convert lists back to deques
                 for port, hist in data.get("flapping_hist", {}).items():
+                    for event in hist:
+                        # From the future: recorded while the clock of this server
+                        # was ahead. It would stay in the last hour until then.
+                        if len(event) >= 5 and event[0] > now:
+                            event[0], event[3] = now, now - event[4]
                     self.flapping_hist[port] = collections.deque(hist, maxlen=1000)
                 for port, lookback in data.get("carrier_transitions_lookback", {}).items():
                     self.carrier_transitions_lookback[port] = collections.deque(lookback, maxlen=100)

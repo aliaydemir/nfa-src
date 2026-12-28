@@ -251,7 +251,10 @@ def read_asset_snapshot(path: str = "assets.ini") -> Tuple[Dict[str, str], float
         try:
             # A newer inventory may have changed even when the hostname set is
             # unchanged; require assets.sh to refresh it before destructive use.
-            if inventory_path.stat().st_mtime > created_at + 2:
+            # One dated in the future was saved while the clock of this server
+            # was ahead: no snapshot could be newer until that time comes.
+            inventory_mtime = inventory_path.stat().st_mtime
+            if created_at + 2 < inventory_mtime <= now + timestamp_tolerance:
                 return AssetStatusMap(), snapshot_mtime, True
         except OSError:
             return AssetStatusMap(), snapshot_mtime, True

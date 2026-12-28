@@ -236,6 +236,17 @@ def _epoch(value: Any, fallback: float | None = None) -> float | None:
         return fallback
 
 
+def _measured_at(entry: Mapping[str, Any], ref_now: float) -> float | None:
+    """The time of a history entry, None without one or with one in the future.
+
+    Such a sample is of a time when the clock of the server was ahead. The
+    newest sample of a port says what is recent, so it would make every
+    present reading look old until that time comes.
+    """
+    ts = _epoch(entry.get("timestamp"), ref_now)
+    return ts if ts is not None and ts <= ref_now + 300 else None
+
+
 def _split_port_key(key: str) -> tuple[str, str]:
     text = str(key or "")
     if ":" in text:
@@ -1247,7 +1258,7 @@ class NFASnapshotLoader:
                     for entry in entries:
                         if not isinstance(entry, dict):
                             continue
-                        ts = _epoch(entry.get("timestamp"), ref_now)
+                        ts = _measured_at(entry, ref_now)
                         if ts is None:
                             continue
                         s = observation(dev, port, ts, entry)
@@ -1352,7 +1363,7 @@ class NFASnapshotLoader:
                     for entry in entries:
                         if not isinstance(entry, dict):
                             continue
-                        ts = _epoch(entry.get("timestamp"), ref_now)
+                        ts = _measured_at(entry, ref_now)
                         if ts is None:
                             continue
                         s = self._upsert_physical(snapshot, dev, port, ts)
@@ -1847,7 +1858,7 @@ class NFASnapshotLoader:
                 for entry in entries:
                     if not isinstance(entry, dict):
                         continue
-                    ts = _epoch(entry.get("timestamp"), ref_now)
+                    ts = _measured_at(entry, ref_now)
                     if ts is None:
                         continue
                     s = self._upsert_hw(snapshot, str(dev), ts)
@@ -2118,7 +2129,7 @@ class NFASnapshotLoader:
                     (ts, entry)
                     for entry in entries
                     if isinstance(entry, dict)
-                    for ts in (_epoch(entry.get("timestamp"), ref_now),)
+                    for ts in (_measured_at(entry, ref_now),)
                     if ts is not None
                 ]
                 times = collected.setdefault(str(dev), [])

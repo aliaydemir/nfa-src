@@ -270,8 +270,11 @@ def process_bgp_data_files(data_dir="monitor-results/bgp-data"):
             )
             prior = previous_current_stats.get(hostname) or {}
             last_capture = (prior.get("last_known_stats") or prior).get("captured_ns")
+            # A last capture in the future dates from a clock that was ahead. It
+            # must not block every collection until that time comes.
             if (not collection_problem and captured_ns is not None
-                    and isinstance(last_capture, int) and captured_ns < last_capture):
+                    and isinstance(last_capture, int)
+                    and captured_ns < last_capture <= (time.time() + 300) * 1e9):
                 collection_problem = "collection_out_of_order"
             if collection_problem:
                 mark_collection_unavailable(

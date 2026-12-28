@@ -36,7 +36,7 @@ import time
 from datetime import datetime
 
 import analysis_events
-from analysis_state import latest_event_id, load_state
+from analysis_state import latest_event_id, load_state, not_after
 import export_artifacts
 from report_time import local_time
 
@@ -227,7 +227,7 @@ class RoutesAnalyzer:
         self.now = int(now if now is not None else time.time())
         script_dir = os.path.dirname(os.path.abspath(__file__))
         self.managed_devices = load_managed_devices(script_dir)
-        self.events = load_state(self.events_path, "events")["events"]
+        self.events = not_after(load_state(self.events_path, "events")["events"], self.now)
         self.new_events = 0
         self._pending_shards = []
         self._recorded_samples = {
@@ -311,6 +311,9 @@ class RoutesAnalyzer:
             if any(not isinstance(record.get("timestamp"), (int, float))
                    or not isinstance(record.get("vrfs"), dict) for record in history):
                 raise ValueError(f"Invalid route history in {shard_path}")
+            # A sample from the future dates from a clock that was ahead. It must
+            # not make every scan look old until that time comes.
+            history = [record for record in history if record["timestamp"] <= self.now + 300]
             address = collection.get("address")
             if fresh and history and sample_time < history[-1]["timestamp"]:
                 fresh = False

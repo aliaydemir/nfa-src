@@ -21,6 +21,7 @@ import analysis_events
 import analysis_sidecar
 import export_artifacts
 import bgp_thresholds
+from analysis_state import not_after
 from report_time import local_time
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -404,6 +405,7 @@ class BGPAnalyzer:
                     and not isinstance(event.get("ts"), bool)
                     and current_time - float(event["ts"]) <= retention_seconds
                 ]
+                not_after(events, current_time)
                 events.sort(key=lambda event: float(event["ts"]))
                 if event_map is self.flap_events:
                     events = self._bounded_flap_events(events, current_time)

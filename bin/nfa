@@ -119,12 +119,15 @@ fi
 # A scheduled run may have waited behind an older full pipeline rather than a
 # cache scan. If that pipeline published after this request began, do not run a
 # duplicate generation back-to-back. Waiting behind Fabric Scan leaves the
-# manifest older than this request and proceeds normally.
+# manifest older than this request and proceeds normally. So does a manifest
+# dated in the future: it was published while the clock of this server was
+# ahead, and would skip every run until that time comes.
 CURRENT_MANIFEST="$NFA_DIR/monitor-results/.nfa-current.json"
 if (( LOCK_WAIT_SECONDS > 0 )) && [[ -f "$CURRENT_MANIFEST" ]]; then
     CURRENT_MANIFEST_MTIME=$(stat -c '%Y' "$CURRENT_MANIFEST" 2>/dev/null || echo 0)
     if [[ "$CURRENT_MANIFEST_MTIME" =~ ^[0-9]+$ ]] && \
-       (( CURRENT_MANIFEST_MTIME >= LOCK_REQUESTED_AT )); then
+       (( CURRENT_MANIFEST_MTIME >= LOCK_REQUESTED_AT &&
+          CURRENT_MANIFEST_MTIME <= $(date +%s) )); then
         echo "A newer full monitoring generation completed while this scheduled run waited; skipping duplicate." >&2
         exit 75
     fi

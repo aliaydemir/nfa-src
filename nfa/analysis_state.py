@@ -21,6 +21,18 @@ def latest_event_id(events, now):
     return hashlib.sha256("\n".join(batch).encode()).hexdigest()
 
 
+def not_after(events, now):
+    """Give an event from the future the time *now*, the latest it can be from.
+
+    It was recorded while the clock of this server was ahead. Left as it is,
+    it would count as one of the last hour until that time comes.
+    """
+    for event in events:
+        if isinstance(event.get("ts"), (int, float)) and event["ts"] > now:
+            event["ts"] = int(now)
+    return events
+
+
 def read_input(path, *, optional=False, with_stat=False):
     """Retry a failed read once before aborting the analyzer transaction.
 

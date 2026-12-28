@@ -13,6 +13,15 @@ test('CSV accepts spreadsheet BOM, CRLF and common MAC spellings', () => {
     assert.equal(bmc.normalizeMac('AA-BB-CC-DD-EE-02'), sample.expected_mac);
 });
 
+test('CSV as Excel writes it with a decimal comma: separated with semicolons', () => {
+    const semicolons = (csvHeader + 'oob-01,swp1,AABB.CCDD.EE02,server-01,10,192.0.2.10,true\r\n').replaceAll(',', ';');
+    assert.deepEqual(bmc.parseCSV(semicolons), [sample]);
+    assert.deepEqual(bmc.parseCSV('\uFEFF' + semicolons), [sample]);
+    // The separator is that of the header; the other sign is part of a value.
+    assert.equal(bmc.parseCSV('switch;port;expected_mac;hostname\noob-01;swp1;aabbccddeeff;server, one')[0].hostname, 'server, one');
+    assert.equal(bmc.parseCSV('switch,port,expected_mac,hostname\noob-01,swp1,aabbccddeeff,server; one')[0].hostname, 'server; one');
+});
+
 test('CSV round trip preserves quoted commas, double quotes and line breaks', () => {
     const source = [{ ...sample, hostname:'server, "one"\nBMC' }, { ...sample, port:'swp2', vlan:null, enabled:false }];
     assert.deepEqual(bmc.parseCSV(bmc.toCSV(source)), source);

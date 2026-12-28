@@ -1338,9 +1338,9 @@ the persistent Docker config directory, and Setup backup/restore preserve
 them. Exporting result CSV respects the current filters and Analysis Scope;
 exporting mapping CSV includes the editor's current rows.
 Previously configured VLAN, BMC IP and enabled values remain supported and
-are preserved when editing existing mappings. Legacy CSV files are accepted;
-mapping exports include the additional columns only when needed to preserve
-nondefault values.
+are preserved when editing existing mappings. Legacy CSV files are accepted,
+and so are files separated with semicolons; mapping exports include the
+additional columns only when needed to preserve nondefault values.
 
 ## [02l] NetAgent (AI agent add-on)
 
@@ -2011,6 +2011,8 @@ sys2-lon14-p-swi-bes2,C1,12-13
 sys2-lon14-p-swi-bes7,C2,6-7
 ```
 
+A CSV file may be separated with commas or semicolons and has to be saved as
+UTF-8 (in Excel: **CSV UTF-8**).
 `GOOGLE hostname` is also accepted as the hostname column. `U-Pos` accepts a
 single positive unit (`6`) or an ascending range (`6-7`). In Excel, format that
 column as **Text** before entering ranges so that Excel does not turn them into

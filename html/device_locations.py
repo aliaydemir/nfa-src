@@ -193,12 +193,16 @@ def parse_upload(content, filename):
         return validate_design(json.loads(content.decode('utf-8-sig')), filename)
     warnings = []
     if suffix == '.csv':
-        text = content.decode('utf-8-sig')
+        try:
+            text = content.decode('utf-8-sig')
+        except UnicodeDecodeError:
+            raise ValueError('The CSV file is not saved as UTF-8; in Excel choose "CSV UTF-8" as the file type, '
+                             'or upload the .xlsx file') from None
         try:
             dialect = csv.Sniffer().sniff(text[:65536], delimiters=',;')
         except csv.Error:
             dialect = csv.excel
-        records = _table_records(enumerate(csv.reader(io.StringIO(text), dialect), 1), 'CSV', warnings)
+        records = _table_records(enumerate(csv.reader(io.StringIO(text, newline=None), dialect), 1), 'CSV', warnings)
     elif suffix in ('.xlsx', '.xlsm'):
         records = _xlsx_records(content, warnings)
     else:

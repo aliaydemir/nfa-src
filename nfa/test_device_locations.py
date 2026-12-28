@@ -37,6 +37,16 @@ class LocationParsingTests(unittest.TestCase):
             '\ufeffGOOGLE hostname;Rack;U-Pos\r\n leaf01 ; C1 ; 06 - 07\r\nleaf02;C2;12\r\n'.encode(), 'rack.csv')
         self.assertEqual(parsed['locations'], design(('leaf01', 'C1', '6-7'), ('leaf02', 'C2', '12'))['locations'])
 
+    def test_a_csv_in_another_code_page_says_what_to_do(self):
+        # What Excel saves as plain "CSV" in Germany or Turkey.
+        for page in ('cp1252', 'cp1254', 'utf-16'):
+            with self.subTest(page=page), self.assertRaisesRegex(ValueError, 'CSV UTF-8'):
+                locations.parse_upload('Hostname;Rack;U-Pos\r\nleaf01;Köln-1;6\r\n'.encode(page), 'rack.csv')
+
+    def test_a_csv_with_the_line_ends_of_an_old_mac(self):
+        parsed = locations.parse_upload(b'Hostname,Rack,U-Pos\rleaf01,C1,6\rleaf02,C2,12\r', 'rack.csv')
+        self.assertEqual(parsed['locations'], design(('leaf01', 'C1', '6'), ('leaf02', 'C2', '12'))['locations'])
+
     def test_case_insensitive_identical_duplicates_merge(self):
         parsed = locations.parse_upload(b'Hostname,Rack,RU\nLeaf01,C1,6\nleaf01,c1,6.0\n', 'rack.csv')
         self.assertEqual(len(parsed['locations']), 1)

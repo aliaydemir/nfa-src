@@ -24,6 +24,8 @@
     }
     function parseCSV(text) {
         text = str(text).replace(/^\uFEFF/, '');
+        // Excel separates with a semicolon where the comma is the decimal sign.
+        const separator = /^\s*[^,\r\n]*;/.test(text) ? ';' : ',';
         const rows = []; let row = [], field = '', quoted = false, afterQuote = false;
         const finishField = () => { row.push(field); field = ''; afterQuote = false; };
         const finishRow = () => { finishField(); if (row.some(value => value.trim())) rows.push(row); row = []; };
@@ -33,7 +35,7 @@
                 if (ch === '"' && text[i + 1] === '"') { field += '"'; i++; }
                 else if (ch === '"') { quoted = false; afterQuote = true; }
                 else field += ch;
-            } else if (ch === ',') finishField();
+            } else if (ch === separator) finishField();
             else if (ch === '\r' || ch === '\n') { if (ch === '\r' && text[i + 1] === '\n') i++; finishRow(); }
             else if (ch === '"') { if (field || afterQuote) throw new Error('Unexpected quote in CSV.'); quoted = true; }
             else { if (afterQuote) throw new Error('Unexpected text after a quoted CSV field.'); field += ch; }

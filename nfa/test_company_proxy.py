@@ -86,6 +86,32 @@ class ContainerTests(unittest.TestCase):
                 self.assertEqual(f"{expected}|-fsS http://127.0.0.1/\n", result.stdout, result.stderr)
 
 
+class CompanyCaTests(unittest.TestCase):
+    def test_the_alerts_trust_what_the_system_of_the_container_trusts(self):
+        # requests of pip has a list of its own: with the CA of the company in the
+        # system, curl and the AI worked, and every alert ended in CERTIFICATE_VERIFY_FAILED
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "system.crt").write_text("the public CAs, and the one of the company\n")
+            (root / "cacert.pem").write_text("the public CAs\n")
+            (root / "bin").mkdir()
+            (root / "bin/python3").write_text('#!/bin/sh\n[ "$*" = "-m certifi" ] && echo "%s/cacert.pem"\n' % root)
+            (root / "bin/python3").chmod(0o755)
+            script = "set -e\n" + STARTUP.replace("/etc/environment", str(root / "environment")).replace(
+                "/etc/ssl/certs/ca-certificates.crt", str(root / "system.crt"))
+            for _ in range(2):      # a container that is started again
+                subprocess.run(["bash", "-c", script], check=True, timeout=20,
+                               env=clean(PATH="%s/bin:%s" % (root, os.environ["PATH"])))
+                self.assertEqual((root / "cacert.pem").read_text(), (root / "system.crt").read_text())
+            # Without a list of the system the one of the library stays
+            (root / "cacert.pem").unlink()
+            (root / "cacert.pem").write_text("the public CAs\n")
+            (root / "system.crt").write_text("")
+            subprocess.run(["bash", "-c", script], check=True, timeout=20,
+                           env=clean(PATH="%s/bin:%s" % (root, os.environ["PATH"])))
+            self.assertEqual((root / "cacert.pem").read_text(), "the public CAs\n")
+
+
 class ServerTests(unittest.TestCase):
     def test_the_test_alert_goes_the_way_of_the_alerts(self):
         block = SETUP[SETUP.index("    # cron sends the alerts and takes the proxy"):

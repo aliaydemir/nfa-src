@@ -3652,7 +3652,10 @@ python3 verify_alerts.py                             # test configuration
 
 **behind a company proxy:** put `https_proxy=http://proxy.example.com:3128` into
 `/etc/environment` on the NFA server. The alerts and the test button of Setup use
-it from the next run on. The AI has a proxy field of its own. In a container, see
+it from the next run on. The AI has a proxy field of its own. A proxy that looks
+into TLS signs with a CA of the company: `CERTIFICATE_VERIFY_FAILED` goes away once
+that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
+`sudo update-ca-certificates` has run. In a container, see
 [DOCKER.md](DOCKER.md#behind-a-company-proxy).
 
 ### alert types:

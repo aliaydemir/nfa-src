@@ -892,6 +892,15 @@ by itself for every new container. The container's own address is always asked
 directly. List other addresses that must not go through the proxy, for example a
 Prometheus or Ollama server, in `no_proxy` (`noProxy` in that file).
 
+A proxy that looks into TLS signs with a CA of the company, and Slack or the AI
+fail with `CERTIFICATE_VERIFY_FAILED`. Add that CA (PEM, a name that ends in
+`.crt`), and again after every update, which starts from a new image:
+
+```bash
+sudo docker cp company-ca.crt nfa:/usr/local/share/ca-certificates/
+sudo docker exec nfa update-ca-certificates
+```
+
 ## HTTPS
 
 The image can serve the web UI over HTTPS in addition to HTTP. Set

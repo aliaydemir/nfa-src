@@ -1264,6 +1264,12 @@ if [ -n "${http_proxy:-}${https_proxy:-}${HTTP_PROXY:-}${HTTPS_PROXY:-}" ]; then
 fi
 _environment=$(grep -viE '^(https?|no)_proxy=' /etc/environment 2>/dev/null || true; _proxy_settings)
 printf '%s\n' "$_environment" > /etc/environment
+# requests, which sends the alerts, trusts a list of its own. The CA that
+# somebody adds for a proxy that looks into TLS is in the list of the system,
+# which curl and the AI use.
+if _certificates=$(python3 -m certifi 2>/dev/null) && [ -s /etc/ssl/certs/ca-certificates.crt ]; then
+    ln -sf /etc/ssl/certs/ca-certificates.crt "$_certificates" || true
+fi
 
 # ─── Cron Setup ───
 # nfa = assets.sh + check-lldp.sh + monitor.sh + fabric-scan.sh + alerts

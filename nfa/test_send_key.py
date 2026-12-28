@@ -24,13 +24,14 @@ case "$name" in
         echo "/usr/bin/ssh-copy-id: INFO: Source of key(s) to be installed: \"key.pub\"" >&2
         echo "Number of key(s) added: 1"
         case "$ANSWER" in
-            wrong) echo "Permission denied, please try again." >&2; exit 5 ;;
+            wrong) printf '%s\n' "Authorized use only." "##########" >&2; exit 5 ;;
             off) printf '\n%s\n\n' "/usr/bin/ssh-copy-id: ERROR: ssh: connect to host 192.0.2.1 port 22: No route to host" >&2; exit 1 ;;
             replaced) printf '%s\n' "@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @" "cumulus@192.0.2.1: Permission denied (publickey,password)." >&2; exit 1 ;;
         esac ;;
     ssh)
         case "${*: -1}" in
-            exit) exit 255 ;;
+            exit) [ "$ANSWER" != nobody ] || echo "ssh: connect to host 192.0.2.1 port 22: Connection timed out" >&2
+                exit 255 ;;
             "sudo -n true") [ "$ANSWER" = ready ] || exit 1 ;;
             sudo\ -S*)
                 [ "$SSHPASS" = "$PASSWORD_WANTED" ] || exit 5
@@ -75,7 +76,8 @@ class SendKeyTests(unittest.TestCase):
         self.assertNotIn("sudo -S", calls)
 
     def test_a_failure_says_why(self):
-        for answer, reason in (("wrong", "(Permission denied, please try again.)"),
+        # A wrong password behind PAM: ssh gives no reason, the last line is the notice
+        for answer, reason in (("wrong", "(Permission denied: this password was not accepted)"),
                                ("off", "(ssh: connect to host 192.0.2.1 port 22: No route to host)"),
                                ("replaced", "ssh-keygen -R 192.0.2.1")):
             with self.subTest(answer):
@@ -83,6 +85,14 @@ class SendKeyTests(unittest.TestCase):
                 self.assertIn("FAILED", row)
                 self.assertIn(reason, row)
                 self.assertNotIn("INFO", row)
+
+    def test_nobody_there_is_tried_once(self):
+        # ssh-copy-id and sudo each waited for a connection again: in a fabric
+        # with some hundred switches still to come that took many minutes.
+        row, calls, rule = self.send("nobody")
+        self.assertIn("FAILED\033[0m (ssh: connect to host 192.0.2.1 port 22: Connection timed out)", row)
+        self.assertEqual(calls.count("\n"), 1, calls)
+        self.assertIsNone(rule)
 
     def test_a_switch_that_does_not_answer_costs_seconds(self):
         # Without a limit of its own ssh waits for more than two minutes.

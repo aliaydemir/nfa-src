@@ -140,8 +140,12 @@ get_password() {
 
 # Why ssh did not get in: the last line it wrote.
 ssh_failure() {
-    local device=$1 said=$2
-    if [[ "$said" == *"REMOTE HOST IDENTIFICATION HAS CHANGED"* ]]; then
+    local device=$1 said=$2 code=$3
+    if [[ "$code" == 5 ]]; then
+        # sshpass, asked for the password once more. A switch that asks
+        # through PAM (TACACS+, RADIUS) gives no reason then.
+        echo "Permission denied: this password was not accepted"
+    elif [[ "$said" == *"REMOTE HOST IDENTIFICATION HAS CHANGED"* ]]; then
         echo "host key changed; if the switch was installed again or replaced: ssh-keygen -R $device"
     else
         grep -v 'ssh-copy-id: INFO: ' <<< "$said" | sed -n '/[^[:space:]]/h; ${x; s/.*ssh-copy-id: ERROR: //; p;}'
@@ -161,15 +165,19 @@ process_device() {
 
     # Step 1: SSH Key Distribution
     if $DO_KEY; then
-        if ssh -o BatchMode=yes -o ConnectTimeout=5 -q "$user@$device" exit 2>/dev/null; then
+        if said=$(ssh -o BatchMode=yes -o ConnectTimeout=5 -o LogLevel=ERROR "$user@$device" exit 2>&1); then
             key_status="${GREEN}EXISTS${NC}"
+        elif [[ "$said" == "ssh: "* ]]; then
+            # No connection: each further step would only wait for one again.
+            echo -e "  ${hostname}\t${device}\tKey: ${RED}FAILED${NC} ($said)\tSudo: --"
+            return
         # A wrong password ends ssh-copy-id before it removes the folder it
         # makes in ~/.ssh, so that is not the ~/.ssh of this account.
         elif said=$(d=$(mktemp -d) && trap 'rm -rf -- "$d"' EXIT && mkdir -m 700 "$d/.ssh" &&
                 HOME=$d sshpass -e ssh-copy-id -o StrictHostKeyChecking=no -o ConnectTimeout=10 -i "$SSH_KEY" "$user@$device" 2>&1 >/dev/null); then
             key_status="${GREEN}SENT${NC}"
         else
-            key_status="${RED}FAILED${NC} ($(ssh_failure "$device" "$said"))"
+            key_status="${RED}FAILED${NC} ($(ssh_failure "$device" "$said" $?))"
         fi
     fi
 
@@ -184,7 +192,7 @@ process_device() {
                 "sudo -S -p '' /bin/sh -c 'cat > $target && chmod 440 $target'" 2>&1); then
             sudo_status="${GREEN}OK${NC}"
         else
-            sudo_status="${RED}FAILED${NC} ($(ssh_failure "$device" "$said"))"
+            sudo_status="${RED}FAILED${NC} ($(ssh_failure "$device" "$said" $?))"
         fi
     fi
 

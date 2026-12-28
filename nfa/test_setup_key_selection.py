@@ -63,6 +63,7 @@ devices:
         self.commands = []
         self.key_auth = True
         self.refused = None     # what ssh and ssh-copy-id write when they do not get in
+        self.copy_ends = 1      # and how sshpass ends then
         self.key_lock = mock.Mock()
         self.key_provider = mock.Mock(return_value=("/test/collector.pub", False, None))
         self.key_validator = mock.Mock(return_value=("ssh-ed25519 test-key", None))
@@ -86,7 +87,8 @@ devices:
         self.assertIn(argv[4], ("ssh", "/usr/bin/bash"))
         returncode = 1 if argv[4] == "ssh" and argv[-1] == "true" and not self.key_auth else 0
         if self.refused and (returncode or argv[4] == "/usr/bin/bash"):
-            return subprocess.CompletedProcess(argv, 1, stdout="", stderr=self.refused)
+            return subprocess.CompletedProcess(
+                argv, self.copy_ends if argv[4] == "/usr/bin/bash" else 1, stdout="", stderr=self.refused)
         return subprocess.CompletedProcess(argv, returncode, stdout="", stderr="")
 
     def call(self, action, **request):
@@ -186,6 +188,26 @@ devices:
                 result = self.call("verify", selected_devices=["192.0.2.10"])["results"][0]
                 self.assertFalse(result["trusted"])
                 self.assertIn(checked, result["msg"])
+
+    def test_nobody_there_is_tried_once(self):
+        # ssh-copy-id waited for a connection twice more: with 400 switches
+        # still to come more than the 300 seconds the web server waits.
+        self.key_auth = False
+        for reason in ("ssh: connect to host 192.0.2.10 port 22: Connection timed out",
+                       "ssh: Could not resolve hostname oob-alias: Name or service not known"):
+            with self.subTest(reason=reason):
+                self.refused = reason + "\n"
+                result = self.call("setup", selected_devices=["192.0.2.10"])["results"][0]
+                self.assertEqual((result["send_key"], result["send_key_msg"]), ("fail", reason))
+                self.assertEqual(len(self.commands), 1, self.commands)
+
+    def test_a_wrong_password_behind_pam_is_named(self):
+        # sshpass ends with 5 when it is asked again, and ssh has written
+        # nothing but the notice of the switch.
+        self.key_auth, self.refused, self.copy_ends = False, "Authorized use only.\n##########\n", 5
+        result = self.call("setup", selected_devices=["192.0.2.10"])["results"][0]
+        self.assertEqual((result["send_key"], result["send_key_msg"]),
+                         ("fail", "Permission denied: this password was not accepted"))
 
     def test_equivalent_ipv6_selection_deduplicates_before_fanout(self):
         for action in ("verify", "setup"):

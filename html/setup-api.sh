@@ -831,7 +831,7 @@ def setup_device(device, password, ssh_key_path, nfa_user):
         'sudo', '-n', '-u', nfa_user, 'ssh',
         '-i', priv_key, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
         '-o', 'ConnectTimeout=5', '-o', 'StrictHostKeyChecking=no',
-        '-q', f'{username}@{ip}',
+        '-oLogLevel=ERROR', f'{username}@{ip}',
     ]
     try:
         check = subprocess.run(
@@ -841,6 +841,12 @@ def setup_device(device, password, ssh_key_path, nfa_user):
         if check.returncode == 0:
             result['send_key'] = 'already'
             result['send_key_msg'] = 'Key already configured'
+        elif ssh_failure(check.stderr, ip).startswith('ssh: '):
+            # No connection: "ssh: connect to host ... No route to host".
+            # ssh-copy-id would wait for one twice more, and in a new fabric
+            # some hundred switches may not stand yet.
+            result['send_key'] = 'fail'
+            result['send_key_msg'] = ssh_failure(check.stderr, ip)
         else:
             raise Exception('Key not configured')
     except Exception:
@@ -860,6 +866,11 @@ def setup_device(device, password, ssh_key_path, nfa_user):
             if send.returncode == 0:
                 result['send_key'] = 'ok'
                 result['send_key_msg'] = 'Key sent successfully'
+            elif send.returncode == 5:
+                # sshpass, asked for the password once more. A switch that asks
+                # through PAM (TACACS+, RADIUS) gives no reason then.
+                result['send_key'] = 'fail'
+                result['send_key_msg'] = 'Permission denied: this password was not accepted'
             else:
                 result['send_key'] = 'fail'
                 result['send_key_msg'] = ssh_failure(send.stderr, ip) or 'ssh-copy-id failed'

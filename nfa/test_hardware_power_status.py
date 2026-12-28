@@ -1,4 +1,4 @@
-"""PSU failure/redundancy regression from i04csw4; no device or webhook I/O."""
+"""PSU failure/redundancy regression from leaf04; no device or webhook I/O."""
 import contextlib
 import csv
 import io
@@ -137,23 +137,23 @@ class PowerPipelineTests(unittest.TestCase):
         previous = Path.cwd()
         os.chdir(self.root)
         self.addCleanup(os.chdir, previous)
-        self.raw = self.root / 'monitor-results/hardware-data/i04csw4_hardware.txt'
+        self.raw = self.root / 'monitor-results/hardware-data/leaf04_hardware.txt'
         self.raw.parent.mkdir(parents=True)
         (self.root / 'notifications.yaml').write_text('notifications:\n  enabled: true\n  slack:\n    enabled: true\nfrequency:\n  min_interval_minutes: 0\n  retry_interval_minutes: 0\n')
         (self.root / 'devices.yaml').write_text('devices: {}\n')
 
     def test_grading_rejects_reported_fault_even_at_95_percent_efficiency(self):
         self.raw.write_text(SENSORS + section(REPORTED))
-        self.assertEqual(hardware.parse_psu_efficiency_from_hardware_file('i04csw4'), 95.0)
-        self.assertEqual(hardware.calculate_device_health_grade('i04csw4', {}), 'CRITICAL')
+        self.assertEqual(hardware.parse_psu_efficiency_from_hardware_file('leaf04'), 95.0)
+        self.assertEqual(hardware.calculate_device_health_grade('leaf04', {}), 'CRITICAL')
         self.raw.write_text(SENSORS + section(HEALTHY))
-        self.assertEqual(hardware.calculate_device_health_grade('i04csw4', {}), 'EXCELLENT')
+        self.assertEqual(hardware.calculate_device_health_grade('leaf04', {}), 'EXCELLENT')
 
     def test_physical_missing_power_status_is_unknown_but_vx_remains_healthy(self):
         self.raw.write_text(SENSORS)
-        self.assertEqual(hardware.calculate_device_health_grade('i04csw4', {}), 'UNKNOWN')
+        self.assertEqual(hardware.calculate_device_health_grade('leaf04', {}), 'UNKNOWN')
         self.raw.write_text(SENSORS.replace('PLATFORM_VIRT: none', 'PLATFORM_VIRT: kvm') + section('', 'UNAVAILABLE'))
-        self.assertEqual(hardware.calculate_device_health_grade('i04csw4', {}), 'EXCELLENT')
+        self.assertEqual(hardware.calculate_device_health_grade('leaf04', {}), 'EXCELLENT')
 
     def test_html_summary_export_and_history_share_the_critical_verdict(self):
         self.raw.write_text(SENSORS + section(REPORTED))
@@ -168,7 +168,7 @@ class PowerPipelineTests(unittest.TestCase):
         self.assertIn('PSU3: bad', page)
         self.assertIn('2 good / 4 required', page)
         details = json.loads(re.search(r'window.HW_DETAILS = (.*?);</script>', page)[1])
-        self.assertEqual(details['i04csw4']['power_status']['grade'], 'CRITICAL')
+        self.assertEqual(details['leaf04']['power_status']['grade'], 'CRITICAL')
         summary = json.loads((results / 'summary/hardware-summary.json').read_text())
         self.assertEqual(summary['critical'], 1)
         self.assertEqual(summary['excellent'], 0)
@@ -178,7 +178,7 @@ class PowerPipelineTests(unittest.TestCase):
         csv_rows = list(csv.DictReader(io.StringIO((results / 'export/hardware.csv').read_text())))
         self.assertEqual(csv_rows[0]['psu_status'], 'CRITICAL')
         history = json.loads((results / 'hardware_history.json').read_text())
-        self.assertEqual(history['hardware_history']['i04csw4'][-1]['overall_grade'], 'CRITICAL')
+        self.assertEqual(history['hardware_history']['leaf04'][-1]['overall_grade'], 'CRITICAL')
 
     def test_alerts_deduplicate_preserve_fault_on_missing_data_and_recover(self):
         checker = check_alerts.NFAAlerts(self.root)
@@ -186,30 +186,30 @@ class PowerPipelineTests(unittest.TestCase):
             power_calls = lambda: [c for c in send.call_args_list if c.args[4] == 'power_supply']
             for table in (REPORTED, REPORTED):
                 self.raw.write_text(section(table))
-                checker.check_hardware_alerts('i04csw4')
+                checker.check_hardware_alerts('leaf04')
             self.assertEqual(len(power_calls()), 1)
             self.assertEqual(power_calls()[-1].args[2], 'CRITICAL')
             self.assertIn('PSU3: bad', power_calls()[-1].args[1])
             self.raw.write_text(section('', status='ERROR'))
-            checker.check_hardware_alerts('i04csw4')
+            checker.check_hardware_alerts('leaf04')
             self.assertEqual(len(power_calls()), 1)
-            self.assertTrue(checker.get_alert_state('i04csw4', 'power_supply').startswith('CRITICAL:'))
+            self.assertTrue(checker.get_alert_state('leaf04', 'power_supply').startswith('CRITICAL:'))
             # A policy or failed component disappearing is not proof of recovery.
             self.raw.write_text(section('PSU1 psu ok\nPSU2 psu ok'))
-            checker.check_hardware_alerts('i04csw4')
+            checker.check_hardware_alerts('leaf04')
             self.assertEqual(len(power_calls()), 1)
             self.raw.write_text(section(HEALTHY))
-            checker.check_hardware_alerts('i04csw4')
+            checker.check_hardware_alerts('leaf04')
             self.assertEqual(len(power_calls()), 2)
             self.assertEqual(power_calls()[-1].args[2], 'RECOVERED')
-            self.assertEqual(checker.get_alert_state('i04csw4', 'power_supply'), 'OK')
+            self.assertEqual(checker.get_alert_state('leaf04', 'power_supply'), 'OK')
 
     def test_disabled_hardware_alerts_do_not_deliver(self):
         checker = check_alerts.NFAAlerts(self.root)
         checker.config['alert_types'] = {'hardware_alerts': False}
         self.raw.write_text(section(REPORTED))
         with mock.patch.object(checker, 'send_notification') as send:
-            checker.check_hardware_alerts('i04csw4')
+            checker.check_hardware_alerts('leaf04')
         send.assert_not_called()
 
     def test_partial_warning_does_not_forget_an_earlier_critical_fault(self):
@@ -219,13 +219,13 @@ class PowerPipelineTests(unittest.TestCase):
                           'PSU1 psu ok\nPOWER led amber',
                           'PSU1 psu ok\nPOWER led green'):
                 self.raw.write_text(section(table))
-                checker.check_hardware_alerts('i04csw4')
+                checker.check_hardware_alerts('leaf04')
             self.assertEqual(len([c for c in send.call_args_list if c.args[4] == 'power_supply']), 2)
             self.assertEqual(send.call_args.args[2], 'CRITICAL')
             self.assertIn('previous fault not fully rechecked: PSU2', send.call_args.args[1])
-            self.assertIn('PSU2', checker.get_alert_state('i04csw4', 'power_supply'))
+            self.assertIn('PSU2', checker.get_alert_state('leaf04', 'power_supply'))
             self.raw.write_text(section('PSU1 psu ok\nPSU2 psu ok\nPOWER led green'))
-            checker.check_hardware_alerts('i04csw4')
+            checker.check_hardware_alerts('leaf04')
             self.assertEqual(send.call_args.args[2], 'RECOVERED')
 
     def test_escalation_bypasses_throttle_and_disabled_recovery_is_silent(self):
@@ -233,29 +233,29 @@ class PowerPipelineTests(unittest.TestCase):
         checker.config['frequency'].update(min_interval_minutes=60, send_recovery=False)
         with mock.patch.object(checker, 'send_notification', return_value=True) as send:
             self.raw.write_text(section('PSU1 psu warning'))
-            checker.check_hardware_alerts('i04csw4')
+            checker.check_hardware_alerts('leaf04')
             self.raw.write_text(section('PSU1 psu bad'))
-            checker.check_hardware_alerts('i04csw4')
+            checker.check_hardware_alerts('leaf04')
             self.assertEqual(send.call_count, 2)
             self.assertEqual(send.call_args.args[2], 'CRITICAL')
             self.raw.write_text(section('PSU1 psu ok'))
-            checker.check_hardware_alerts('i04csw4')
+            checker.check_hardware_alerts('leaf04')
             self.assertEqual(send.call_count, 2)
-            self.assertEqual(checker.get_alert_state('i04csw4', 'power_supply'), 'OK')
+            self.assertEqual(checker.get_alert_state('leaf04', 'power_supply'), 'OK')
             self.raw.write_text(section('PSU1 psu bad'))
-            checker.check_hardware_alerts('i04csw4')
+            checker.check_hardware_alerts('leaf04')
             self.assertEqual(send.call_count, 3)
 
     def test_initial_healthy_sample_is_silent_and_failed_delivery_retries(self):
         checker = check_alerts.NFAAlerts(self.root)
         self.raw.write_text(section(HEALTHY))
         with mock.patch.object(checker, 'send_notification', return_value=False) as send:
-            checker.check_hardware_alerts('i04csw4')
+            checker.check_hardware_alerts('leaf04')
             send.assert_not_called()
             self.raw.write_text(section(REPORTED))
-            checker.check_hardware_alerts('i04csw4')
-            self.assertEqual(checker.get_alert_state('i04csw4', 'power_supply'), 'OK')
-            checker.check_hardware_alerts('i04csw4')
+            checker.check_hardware_alerts('leaf04')
+            self.assertEqual(checker.get_alert_state('leaf04', 'power_supply'), 'OK')
+            checker.check_hardware_alerts('leaf04')
             self.assertEqual(len([c for c in send.call_args_list if c.args[4] == 'power_supply']), 2)
 
 

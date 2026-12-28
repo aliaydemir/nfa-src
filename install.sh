@@ -3561,9 +3561,9 @@ keep_own_files() {
             # Docker made a folder in the place of this file, for a container that mounts it.
             [[ ! -d "$new/$name" || -d "$name" ]] || rmdir -- "$new/$name" 2>/dev/null || true
             case "$name" in
-                # The list of send-cmd as it was shipped. "send-cmd -e" edits it.
+                # The list of send-cmd as it was shipped, until 0.1.81 and since. "send-cmd -e" edits it.
                 # It is there already, the only one: cp 9.7 fails to replace it behind a file in a folder.
-                commands) [[ "$(md5sum < "$name")" != 4b8f2ff3f2eeef033378f4f1245285ff* ]] || continue
+                commands) [[ ! "$(md5sum < "$name")" =~ ^(4b8f2ff3f2eeef033378f4f1245285ff|64f2d88ce641a96ef1eceae395c7a57d) ]] || continue
                    rm -f -- "$new/$name" || exit 1 ;;
                 */*) [[ ! -e "$new/$name" && ! -L "$new/$name" ]] || continue ;;
                 # Names NFA itself uses beside its programs, and its working files.

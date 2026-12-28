@@ -27,9 +27,9 @@ from pathlib import Path
 from duplicate_analyzer import DuplicateAnalyzer, SEQ_WARN
 
 
-SWITCH_A = "20:4d:52:48:b3:ff"
-SWITCH_B = "20:4d:52:4e:d1:ff"
-ENDPOINT = "7c:c2:55:92:51:e8"
+SWITCH_A = "00:00:5e:00:53:a1"
+SWITCH_B = "00:00:5e:00:53:b1"
+ENDPOINT = "00:00:5e:00:53:e8"
 ENDPOINT_2 = "28:01:cd:11:22:33"
 
 

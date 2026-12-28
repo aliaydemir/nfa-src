@@ -3610,7 +3610,7 @@ if _refused:
     print(json.dumps(_answer))
     sys.exit(0)
 
-# Get this device's own BGP ASN. sferical stores it as a top-level 'bgp_asn'
+# Get this device's own BGP ASN. Some projects store it as a top-level 'bgp_asn'
 # key and references it inside vrfs as the portable '{{ bgp_asn }}' string,
 # so read that key first (with a legacy nested bgp.asn fallback).
 device_asn = host_data.get('bgp_asn')
@@ -7253,7 +7253,7 @@ plan_changes = {}
 total_applied = 0
 total_skipped = 0
 
-# Config generators (dotfabric) emit '#    sw_port_profile: DEFINE_IT'
+# Some config generators emit '#    sw_port_profile: DEFINE_IT'
 # placeholders on unassigned ports; once the real key is written the stale
 # comment next to it would read as a duplicate. Scrub exactly those comment
 # lines, best-effort: comment plumbing varies across ruamel token layouts,
@@ -9033,7 +9033,7 @@ try:
         bond_entry['evpn_mh_id'] = mh_id
     
     if bond_mode and bond_mode != 'lacp':
-        # sferical's bonding_ports.j2 reads bonds[<bond>].mode (== "static"),
+        # A role's bonding_ports.j2 may read bonds[<bond>].mode (== "static"),
         # so persist the protocol mode under 'mode', not 'bond_mode'.
         bond_entry['mode'] = bond_mode
     
@@ -14472,7 +14472,7 @@ def open_owned_lock(path):
     metadata = os.fstat(descriptor)
     # In the private secure lock dir (FABRIC_LOCK_DIR, chmod 700/770) directory
     # permissions prevent squatting; O_NOFOLLOW blocks symlinks — uid check is
-    # redundant and breaks cross-user sharing (www-data CGI vs aaydemir CLI).
+    # redundant and breaks cross-user sharing (www-data CGI vs the user's shell).
     if not stat.S_ISREG(metadata.st_mode) or (not _using_secure_lock_dir and metadata.st_uid != os.geteuid()):
         os.close(descriptor)
         raise PermissionError('Unsafe command lock file')

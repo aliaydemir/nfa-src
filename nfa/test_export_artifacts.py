@@ -400,12 +400,12 @@ class LLDPExportGoldenTests(unittest.TestCase):
         design = {"connections": [{
             "source_name": "leaf-01", "source_port": "swp5",
             "dest_name": "spine-01", "dest_port": "swp14",
-            "sheet_name": "GB300-9-16", "row_number": 184, "seq": "2778",
+            "sheet_name": "GPU-3-16", "row_number": 184, "seq": "2778",
             "connection_type": "general", "network_type": "eth",
         }]}
         rows = _csv_rows(lldp_export.build_csv(self.report, p2p_design=design))
         matched = next(row for row in rows[1:] if row[3] == "swp5")
-        self.assertEqual(matched[15:18], ["GB300-9-16", "184", "2778"])
+        self.assertEqual(matched[15:18], ["GPU-3-16", "184", "2778"])
 
     def test_unmatched_design_keeps_p2p_columns_blank(self):
         design = {"connections": [{
@@ -591,7 +591,7 @@ class LLDPAliasedExportGoldenTests(unittest.TestCase):
         design = {"connections": [{
             "source_name": "leaf-01", "source_port": "swp5",
             "dest_name": "spine-01", "dest_port": "swp14",
-            "sheet_name": "GB300-9-16", "row_number": 184, "seq": "2778",
+            "sheet_name": "GPU-3-16", "row_number": 184, "seq": "2778",
             "connection_type": "general", "network_type": "eth",
         }]}
         # Relabel the very device:port the design is keyed on: the join must
@@ -608,7 +608,7 @@ class LLDPAliasedExportGoldenTests(unittest.TestCase):
         )
         matched = next(row for row in aliased[1:] if row[3] == "M5")
         self.assertEqual(matched[0], "RACK-A")
-        self.assertEqual(matched[15:18], ["GB300-9-16", "184", "2778"])
+        self.assertEqual(matched[15:18], ["GPU-3-16", "184", "2778"])
         self.assertEqual(
             [row[15:18] for row in aliased], [row[15:18] for row in plain]
         )

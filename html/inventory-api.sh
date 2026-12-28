@@ -738,7 +738,7 @@ def action_device_locations():
 
 def action_location_template():
     ok(filename='rack-unit-template.csv',
-       content='Hostname,Rack,U-Pos\r\nsys2-lon14-p-swi-bes1,C1,6-7\r\nsys2-lon14-p-swi-bes2,C1,12-13\r\n')
+       content='Hostname,Rack,U-Pos\r\ndc1-leaf-01,C1,6-7\r\ndc1-leaf-02,C1,12-13\r\n')
 
 
 def action_preview_locations():

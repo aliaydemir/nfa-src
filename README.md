@@ -2012,9 +2012,9 @@ for a ready-to-fill example, or upload an Excel workbook with the same columns:
 
 ```csv
 Hostname,Rack,U-Pos
-sys2-lon14-p-swi-bes1,C1,6-7
-sys2-lon14-p-swi-bes2,C1,12-13
-sys2-lon14-p-swi-bes7,C2,6-7
+dc1-leaf-01,C1,6-7
+dc1-leaf-02,C1,12-13
+dc1-leaf-07,C2,6-7
 ```
 
 A CSV file may be separated with commas or semicolons and has to be saved as

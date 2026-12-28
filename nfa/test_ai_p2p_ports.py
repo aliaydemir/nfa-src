@@ -548,8 +548,8 @@ class DevicesYamlRoleTests(unittest.TestCase):
 
     def test_design_role_column_is_preserved_verbatim(self):
         text = self._yaml([
-            {"hostname": "tan-spine-01", "role": "tan_spine", "mgmt_ip": "172.31.44.1"},
-            {"hostname": "oob-tor-1-1-01", "role": "oob_tor", "mgmt_ip": "172.31.44.27"},
+            {"hostname": "tan-spine-01", "role": "tan_spine", "mgmt_ip": "172.16.44.1"},
+            {"hostname": "oob-tor-1-1-01", "role": "oob_tor", "mgmt_ip": "172.16.44.27"},
         ])
         self.assertIn("tan-spine-01 @tan_spine", text)
         self.assertIn("oob-tor-1-1-01 @oob_tor", text)

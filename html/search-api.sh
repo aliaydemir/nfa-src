@@ -1773,7 +1773,7 @@ def find_best_route(ip, routes, vrf):
     return (best, -rank[0]) if best else (None, -1)
 
 def base(name):
-    """Extract base hostname: 'csw-3na-17-39 @core' -> 'csw-3na-17-39'"""
+    """Extract base hostname: 'core-17-39 @core' -> 'core-17-39'"""
     if not isinstance(name, str) or not name:
         return ''
     return name.split(' ')[0] if ' ' in name else name

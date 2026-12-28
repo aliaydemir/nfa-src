@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory() as tmp:
     os.chdir(tmp)
     raw = Path('monitor-results/hardware-data')
     raw.mkdir(parents=True)
-    (raw / 'i04csw4_hardware.txt').write_text(SENSORS + section(REPORTED))
+    (raw / 'leaf04_hardware.txt').write_text(SENSORS + section(REPORTED))
     (raw / 'virtual_hardware.txt').write_text(SENSORS.replace('PLATFORM_VIRT: none', 'PLATFORM_VIRT: kvm'))
     (raw / 'inetsw2_hardware.txt').write_text(SENSORS + POWER_OK + fan_section(REPORTED_FANS) + PHANTOM_RPM)
     with mock.patch.object(hardware, 'read_asset_snapshot', return_value=({}, 0, False)), \\
@@ -37,7 +37,7 @@ const context = {};
 vm.runInNewContext(page.slice(start, end) + '\nglobalThis.renderPanel = buildDetailPanel;', context);
 
 test('hardware details show failed supplies and redundancy alongside 95% efficiency', () => {
-  const device = details.i04csw4;
+  const device = details.leaf04;
   assert.equal(device.health, 'CRITICAL');
   assert.equal(device.psu_efficiency, 95);
   const panel = context.renderPanel(device);
@@ -52,7 +52,7 @@ test('hardware details show failed supplies and redundancy alongside 95% efficie
 });
 
 test('partial power coverage is visible while reported component text stays literal', () => {
-  const device = structuredClone(details.i04csw4);
+  const device = structuredClone(details.leaf04);
   device.power_status.complete = false;
   device.power_status.psus[0].name = 'PSU <1>';
   const panel = context.renderPanel(device);

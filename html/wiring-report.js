@@ -22,8 +22,8 @@ function sameHostname(left, right) {
 
 // Build case-INSENSITIVE lookup maps. This decouples aliasing from the
 // server-side canonical casing (device_names.py rewrites device cells to the
-// topology.dot spelling): an alias matches whether the cell shows MEL01-... or
-// mel01-... The original maps are kept intact for the admin modal.
+// topology.dot spelling): an alias matches whether the cell shows DC01-... or
+// dc01-... The original maps are kept intact for the admin modal.
 function rebuildAliasLc() {
     let conflict = false;
     const maps = (source, normalize) => {

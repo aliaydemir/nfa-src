@@ -427,7 +427,7 @@
             </div>
             <div class="filter-row">
                 <label>Rack / token:</label>
-                <input type="text" id="rack-input" class="search-input" placeholder="e.g. 14 or S120-AE-2" style="width:130px;">
+                <input type="text" id="rack-input" class="search-input" placeholder="e.g. 14 or S100-AA-1" style="width:130px;">
                 <button class="btn btn-secondary" onclick="applyRackFilter()">Apply patterns</button>
                 <label>Name/description filter (regex):</label>
                 <input type="text" id="port-filter" class="search-input" placeholder="e.g. ^A14-|bond_1_14_" style="flex:1; min-width:180px;" oninput="onPortFilterInput()">
@@ -610,7 +610,7 @@
             <p style="color:#888; font-size:12px; margin-bottom:10px;">
                 One regex per line, applied to interface/bond <b>names and descriptions</b>.
                 Placeholders: <span class="mono">{rack}</span> = the token as typed (regex-escaped, so
-                <span class="mono">S120-AE-2</span> works), <span class="mono">{rack2}</span> = zero-padded to 2 digits
+                <span class="mono">S100-AA-1</span> works), <span class="mono">{rack2}</span> = zero-padded to 2 digits
                 when the token is numeric. Patterns are saved on the server and shared by all admins of this project.
             </p>
             <textarea id="patterns-text" spellcheck="false"></textarea>
@@ -650,7 +650,7 @@
     const DEPLOY_POLL_INTERVAL = 2000;
     const DEPLOY_POLL_MAX_ERRORS = 5;
     const DEFAULT_RACK_PATTERNS = [
-        '^A{rack2}-',            // TOR endpoint descriptions: A14-37-S1-DGX-01-C18:BMC
+        '^A{rack2}-',            // TOR endpoint descriptions: A02-11-S1-DGX-01-C05:BMC
         'GB300-\\d+-{rack}-',    // tray/shelf descriptions: GB300-1-14-Tray-01:M1
         '^bond_\\d+_{rack}_',    // per-tray bonds: bond_1_14_1
         '^[a-z-]+tor-\\d+-{rack}-' // peer-TOR descriptions on aggregation leafs
@@ -838,9 +838,9 @@
     }
 
     // ---------- Description tokenizer (generic, convention-tolerant) ----------
-    // Splits "peer:port" (dotfabric), "A14-37-S1-DGX-01-C18:BMC" (sferical) on
+    // Splits "peer:port", also "A02-11-S1-DGX-01-C05:BMC", on
     // the first ':'; otherwise strips a recognizable trailing port token
-    // ("g001-p9/1", "swloob01-49", "ufm01-bmc", "to-spine-s01-swp1s0").
+    // ("g001-p9/1", "oob01-49", "ufm01-bmc", "to-spine-s01-swp1s0").
     function peerOf(desc) {
         const d = String(desc || '').trim();
         if (!d) return { peer: '', pport: '' };
@@ -1629,7 +1629,7 @@
 
     async function applyRackFilter() {
         const token = $('rack-input').value.trim();
-        if (!token) { showAlert('Enter a rack number / token first (e.g. 14, S120-AE-2, g001).', 'Pattern Filter'); return; }
+        if (!token) { showAlert('Enter a rack number / token first (e.g. 14, S100-AA-1, g001).', 'Pattern Filter'); return; }
         // Convenience: auto-load ports if the user jumped straight to the pattern filter
         if (!portRows.length) {
             if (!selectedDevices.size) {

@@ -138,6 +138,7 @@ class UpdateKeepsOwnFilesTests(unittest.TestCase):
         # When the list changes, the checksum of the old one stays in
         # keep_own_files and that of the new one joins it.
         self.assertIn(hashlib.md5(SHIPPED.encode()).hexdigest(), INSTALL)
+        self.assertIn("4b8f2ff3f2eeef033378f4f1245285ff", INSTALL)      # until 0.1.81
         (self.new / "commands").write_text("a list with more in it\n")
         result = self.take_over()
         self.assertEqual((result.returncode, result.stderr), (0, ""))

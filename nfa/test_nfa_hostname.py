@@ -28,7 +28,7 @@ class NfaHostnameTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             config = Path(temporary) / "nfa.conf"
             config.write_text(
-                "NFA_DIR=/srv/nfa\nNFA_HOSTNAME=MEL01-NFA-OOB-01\n",
+                "NFA_DIR=/srv/nfa\nNFA_HOSTNAME=DC01-NFA-OOB-01\n",
                 encoding="utf-8",
             )
             result = subprocess.run(
@@ -42,7 +42,7 @@ class NfaHostnameTests(unittest.TestCase):
                 check=False,
             )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("NFA_HOSTNAME=MEL01-NFA-OOB-01", result.stdout)
+        self.assertIn("NFA_HOSTNAME=DC01-NFA-OOB-01", result.stdout)
 
     def test_native_and_docker_defaults_are_persistent(self):
         self.assertIn('NFA_DIR|NFA_USER|NFA_SRC|NFA_HOSTNAME|', self.install)

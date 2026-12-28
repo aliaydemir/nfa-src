@@ -245,7 +245,7 @@ h1 { color: #76b900; font-size: 28px; margin-bottom: 5px; }
             <div class="step-desc">
                 <span class="step-code">decode-syseeprom | grep "Serial Number" | awk '{print $NF}'</span><br>
                 Fallback: <span class="step-code">onie-syseeprom -g 0x23</span><br>
-                Example: <span style="color:#76b900;">MT1607X11210</span>
+                Example: <span style="color:#76b900;">MT0000X00001</span>
             </div>
             <div class="step-file">cumulus-ztp.sh → MY_SERIAL</div>
         </div>
@@ -253,7 +253,7 @@ h1 { color: #76b900; font-size: 28px; margin-bottom: 5px; }
             <div class="step-title" style="color: #ff9800;">ZTP: Resolve hostname from serial mapping</div>
             <div class="step-desc">
                 Downloads <span class="step-code">http://server/serial-mapping.txt</span> and looks up serial → hostname.<br>
-                Format: <span class="step-code">MT1607X11210  lsw-3na-01-28</span><br>
+                Format: <span class="step-code">MT0000X00001  leaf-01-28</span><br>
                 Managed in Provision → ZTP → Serial Mapping table.
             </div>
             <div class="step-file">cumulus-ztp.sh → resolve_hostname() → MY_HOSTNAME</div>
@@ -618,7 +618,7 @@ h1 { color: #76b900; font-size: 28px; margin-bottom: 5px; }
             <strong>Auto-fill mechanisms (3 paths, all in Inventory tab):</strong><br><br>
 
             <span style="color:#4fc3f7; font-weight:600;">Path 1 — Click blue MAC (same IP match)</span><br>
-            &nbsp;&nbsp;Discovery found MAC for the same IP as the binding. A <span style="background:rgba(66,165,245,0.15);color:#42a5f5;padding:1px 6px;border-radius:3px;font-family:monospace;font-size:11px;">54:9b:24:aa:68:16</span> clickable badge appears in the MAC column.<br>
+            &nbsp;&nbsp;Discovery found MAC for the same IP as the binding. A <span style="background:rgba(66,165,245,0.15);color:#42a5f5;padding:1px 6px;border-radius:3px;font-family:monospace;font-size:11px;">00:00:5e:00:53:16</span> clickable badge appears in the MAC column.<br>
             &nbsp;&nbsp;Click → fills MAC. If discovery also has serial for that IP → auto-fills serial too.<br>
             &nbsp;&nbsp;<span style="color:#555; font-size:11px;">Code: fillFromDiscovery(hostname, 'mac', discoveredMac) — also checks disc.serial</span><br><br>
 
@@ -629,7 +629,7 @@ h1 { color: #76b900; font-size: 28px; margin-bottom: 5px; }
 
             <span style="color:#4fc3f7; font-weight:600;">Path 3 — Serial dropdown picker (cross-device match)</span><br>
             &nbsp;&nbsp;Binding has no serial. A dropdown shows all <strong>unbound serials</strong> from discovered devices.<br>
-            &nbsp;&nbsp;Format: <span style="font-family:monospace;font-size:11px;color:#aaa;">MT253520027 (leaf-01 / 192.168.100.11)</span><br>
+            &nbsp;&nbsp;Format: <span style="font-family:monospace;font-size:11px;color:#aaa;">MT000000027 (leaf-01 / 192.168.100.11)</span><br>
             &nbsp;&nbsp;Select a serial → assigned to this binding. If the selected device's MAC is known → auto-fills MAC too.<br>
             &nbsp;&nbsp;<span style="color:#555; font-size:11px;">Code: inlineSerialSave() + editSerial() — data-mac attribute on &lt;option&gt;</span><br><br>
 
@@ -643,7 +643,7 @@ h1 { color: #76b900; font-size: 28px; margin-bottom: 5px; }
                 1. Admin does <strong>Bulk Import</strong>: hostname + IP + serial + role (MAC = <span style="font-family:monospace;">-</span>)<br>
                 2. Devices connect → DHCP gives dynamic IPs → ZTP runs<br>
                 3. <strong>Discovery scan</strong> finds devices, collects their real MACs + serials via SSH<br>
-                4. In Inventory, admin sees blue <span style="background:rgba(66,165,245,0.15);color:#42a5f5;padding:1px 4px;border-radius:3px;font-family:monospace;font-size:11px;">54:9b:24:aa:68:16</span> next to each binding<br>
+                4. In Inventory, admin sees blue <span style="background:rgba(66,165,245,0.15);color:#42a5f5;padding:1px 4px;border-radius:3px;font-family:monospace;font-size:11px;">00:00:5e:00:53:16</span> next to each binding<br>
                 5. <strong>One click</strong> per device → MAC + serial auto-filled from discovery<br>
                 6. Click <strong>Save</strong> → MAC written to <span class="step-code">dhcpd.hosts</span> + <span class="step-code">inventory.json</span> + <span class="step-code">devices.yaml</span><br>
                 7. <strong>Restart DHCP</strong> → device now gets its <strong>reserved IP</strong> (instead of dynamic) on next renew<br>
@@ -670,9 +670,9 @@ h1 { color: #76b900; font-size: 28px; margin-bottom: 5px; }
             <strong>When switch connects:</strong><br>
             <div style="margin: 8px 0; padding: 10px; background: #252526; border-radius: 4px; font-size: 12px; line-height: 2;">
                 1. DHCP → dynamic IP → ZTP runs<br>
-                2. ZTP reads switch serial: <span class="step-code">decode-syseeprom</span> → e.g., <span style="color:#76b900;">MT1607X11210</span><br>
-                3. Downloads <span class="step-code">serial-mapping.txt</span> → resolves: MT1607X11210 = <span style="color:#76b900;">lsw-3na-01-28</span><br>
-                4. Checks <span class="step-code">generated_config_folder/lsw-3na-01-28.yaml</span> → found!<br>
+                2. ZTP reads switch serial: <span class="step-code">decode-syseeprom</span> → e.g., <span style="color:#76b900;">MT0000X00001</span><br>
+                3. Downloads <span class="step-code">serial-mapping.txt</span> → resolves: MT0000X00001 = <span style="color:#76b900;">leaf-01-28</span><br>
+                4. Checks <span class="step-code">generated_config_folder/leaf-01-28.yaml</span> → found!<br>
                 5a. <strong>Wrong OS:</strong> <span class="step-code">onie-install -fa -i IMAGE -z ZTP <strong style="color:#ff9800;">-t CONFIG</strong></span> → OS + config in one shot<br>
                 5b. <strong>Right OS:</strong> <span class="step-code">nv config replace + apply + save</span> → config applied directly<br>
                 6. Password + SSH key + sudo configured<br>

@@ -622,7 +622,7 @@ class VniVlanResolutionTests(unittest.TestCase):
     VLAN 0) must never split or mislabel a VNI-scoped duplicate."""
 
     VNI_LINE_LEAF = ("100008     L2   vxlan48               235      356      "
-                     "17              vpn60030        0          br_default")
+                     "17              tenant30        0          br_default")
     VNI_LINE_TOR = ("100008     L2   vxlan48               270      0        "
                     "17              default         8          br_default")
 
@@ -644,7 +644,7 @@ class VniVlanResolutionTests(unittest.TestCase):
         self.assertEqual("8", self.analyzer._vlan_of("100008"))
 
     def test_observers_with_and_without_vlan_mapping_share_one_record(self):
-        mac = "3c:6d:66:15:b7:95"
+        mac = "00:00:5e:00:53:95"
         self.analyzer._parse_vni_map([self.VNI_LINE_LEAF])
         self.analyzer._parse_vni_map([self.VNI_LINE_TOR])
         # L3-gateway leaf only sees the MAC remote (no local VLAN mapping)
@@ -669,7 +669,7 @@ class VniVlanResolutionTests(unittest.TestCase):
     def test_parse_all_resolves_vlan_regardless_of_host_order(self):
         # The leaf file sorts (and parses) before the tor file; the VNI map
         # pre-pass must still label the finding with the tor's real VLAN.
-        mac = "3c:6d:66:15:b7:95"
+        mac = "00:00:5e:00:53:95"
         dup_dir = Path(self.tmp.name) / "dup-data"
         (dup_dir / "a-leaf-01_dup.txt").write_text(
             "=== DUP VNI MAP ===\n%s\n"
@@ -770,7 +770,7 @@ class VniVlanResolutionTests(unittest.TestCase):
     def test_kernel_evidence_folds_into_the_vni_record(self):
         # FDB/ARP evidence only knows VLAN 8; it must join the VNI 100008
         # record instead of opening a parallel VLAN-keyed row.
-        mac = "3c:6d:66:15:b7:95"
+        mac = "00:00:5e:00:53:95"
         self.analyzer.coverage["fdb_current"] = {"a-leaf-01", "z-tor-01"}
         self.analyzer._parse_vni_map([self.VNI_LINE_TOR])
         self.analyzer._parse_mac_dup("z-tor-01", [

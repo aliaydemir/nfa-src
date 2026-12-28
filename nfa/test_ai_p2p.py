@@ -4,22 +4,19 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 from xml.sax.saxutils import escape
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "html"))
 
 import ai_p2p  # noqa: E402
-
-SFERICAL_XLSX = Path(
-    "/Users/ali/Downloads/Sferical AI P2P v2.4_2_1_pwr_shlvs_moved-PNY-BNDL_w_bndl_checker.xlsx"
-)
-IRIS_XLSM = Path("/Users/ali/Works/G42-DC/P2P_C42_Iris_v1.3.xlsm")
 
 
 # ---------------------------------------------------------------------------
@@ -133,32 +130,32 @@ def build_sparse_xlsx(path, sheet_name, rows_by_number):
         zf.writestr("xl/worksheets/sheet1.xml", "".join(parts))
 
 
-# Split two-row header with prefix columns (Sferical family), 'nae' typo on
+# Split two-row header with prefix columns, 'nae' typo on
 # the dest name header and float artifacts in numeric cells.
 PREFIXED_SHEET_ROWS = [
     [None, None, None, None, "Source", None, None, None, None, "Dest",
      None, None, None, None, None, None, "label", "source"],
     ["MVP", "Bundle_ID", "SEQ", None, "rack", "U", "name", "HCA/port", "Transceiver",
      "rack", "U", "nae", "port", "Transceiver", "Cable Length", "Cable Type", "hostname", "Rack U Port"],
-    ["Y", "00337 - 1R7->1R7", 2885, None, "1R7", 31.0, "CLEAF-01", "41/1", "MMA4Z00-NS-T",
-     "1R7", 37.0, "SPINE-01", "1/1", "MMA4Z00-NS-T", 7.0, "MFP7E10-N07", "CLEAF-01", "1R7_31_41/1"],
+    ["Y", "00012 - 2B4->2B4", 101, None, "2B4", 31.0, "CLEAF-01", "41/1", "MMA4Z00-NS-T",
+     "2B4", 37.0, "SPINE-01", "1/1", "MMA4Z00-NS-T", 7.0, "MFP7E10-N07", "CLEAF-01", "2B4_31_41/1"],
     # merged bundle cell (empty) + sparse rack cells -> forward fill, r= alignment
-    ["Y", None, 2886, None, "1R7", 31.0, "CLEAF-01", "41/2", "N/A",
-     "1R7", 37.0, "SPINE-01", "1/2", "N/A", 7.0, "MFP7E10-N07", "CLEAF-01", "1R7_31_41/2"],
+    ["Y", None, 102, None, "2B4", 31.0, "CLEAF-01", "41/2", "N/A",
+     "2B4", 37.0, "SPINE-01", "1/2", "N/A", 7.0, "MFP7E10-N07", "CLEAF-01", "2B4_31_41/2"],
     # duplicate of row 3 in reverse direction (dedup check for expected_links)
-    ["Y", None, 2887, None, "1R7", 37.0, "SPINE-01", "1/1", "MMA4Z00-NS-T",
-     "1R7", 31.0, "CLEAF-01", "41/1", "MMA4Z00-NS-T", 7.0, "MFP7E10-N07", "SPINE-01", "1R7_37_1/1"],
+    ["Y", None, 103, None, "2B4", 37.0, "SPINE-01", "1/1", "MMA4Z00-NS-T",
+     "2B4", 31.0, "CLEAF-01", "41/1", "MMA4Z00-NS-T", 7.0, "MFP7E10-N07", "SPINE-01", "2B4_37_1/1"],
 ]
 
-# Split two-row header without prefix columns (Iris OOB family), includes a
+# Split two-row header without prefix columns, includes a
 # bmc row inside a compute-named sheet and tbd/customer-provided peers.
 PLAIN_SHEET_ROWS = [
     ["SOURCE", None, None, None, "DESTINATION", None, None, None, None, None],
     ["RACK", "U", "NAME", "HCA/PORT", "RACK", "U", "NAME", "PORT", "CABLE LENGTH", "CABLE TYPE"],
-    ["P1-C-01", 6, "p1-xdr-r1-leaf1", "bmc", "P1-C-01", 46, "p1-oob-gpu-leaf33", 1, None, "CAT6 CABLE"],
-    ["P1-A-01", 11, "P1-GPU-A01ru11", 1, "P1-C-01", 6, "p1-xdr-r1-leaf1", "1/1", 10.0, "SMF MPO12 APC"],
-    ["P1-A-01", 11, "P1-GPU-A01ru11", 2, "TBD", "TBD", "tbd", "TBD", None, None],
-    ["P1-A-01", 12, "P1-GPU-A01ru12", 1, None, None, "Customer-provided router", "TBD", None, None],
+    ["H1-D-02", 6, "h1-ib-r1-leaf1", "bmc", "H1-D-02", 46, "h1-oob-gpu-leaf12", 1, None, "CAT6 CABLE"],
+    ["H1-B-02", 11, "H1-GPU-B02ru11", 1, "H1-D-02", 6, "h1-ib-r1-leaf1", "1/1", 10.0, "SMF MPO12 APC"],
+    ["H1-B-02", 11, "H1-GPU-B02ru11", 2, "TBD", "TBD", "tbd", "TBD", None, None],
+    ["H1-B-02", 12, "H1-GPU-B02ru12", 1, None, None, "Customer-provided router", "TBD", None, None],
     [None, None, None, None, None, None, None, None, None, None],
 ]
 
@@ -286,7 +283,7 @@ class ParseWorkbookTest(unittest.TestCase):
     def test_canonical_record_mapping_and_float_cleanup(self):
         records = self._sheet("CLeaf to Spine")
         first = records[0]
-        self.assertEqual(first["source_rack"], "1R7")
+        self.assertEqual(first["source_rack"], "2B4")
         self.assertEqual(first["source_ru"], "31")           # 31.0 -> 31
         self.assertEqual(first["source_name"], "CLEAF-01")
         self.assertEqual(first["source_port"], "41/1")
@@ -295,14 +292,14 @@ class ParseWorkbookTest(unittest.TestCase):
         self.assertEqual(first["dest_port"], "1/1")
         self.assertEqual(first["cable_length"], "7")         # 7.0 -> 7
         self.assertEqual(first["cable_type"], "MFP7E10-N07")
-        self.assertEqual(first["seq"], "2885")
-        self.assertEqual(first["bundle_id"], "00337 - 1R7->1R7")
+        self.assertEqual(first["seq"], "101")
+        self.assertEqual(first["bundle_id"], "00012 - 2B4->2B4")
         self.assertEqual(first["row_number"], 3)
 
     def test_bundle_id_forward_fill_across_merged_rows(self):
         records = self._sheet("CLeaf to Spine")
-        self.assertEqual(records[1]["seq"], "2886")
-        self.assertEqual(records[1]["bundle_id"], "00337 - 1R7->1R7")
+        self.assertEqual(records[1]["seq"], "102")
+        self.assertEqual(records[1]["bundle_id"], "00012 - 2B4->2B4")
 
     def test_network_classification_uses_sheet_name_and_section(self):
         compute = self._sheet("SU1-GB300-LEAF")
@@ -446,9 +443,9 @@ class ArtifactJsonIngestionTest(unittest.TestCase):
         "connections_by_type": {
             "cl-cs": [
                 {
-                    "source_rack": "1R7", "source_ru": "31", "source_name": "CLEAF-01",
+                    "source_rack": "2B4", "source_ru": "31", "source_name": "CLEAF-01",
                     "source_port": "41/1", "source_transceiver": "MMA4Z00-NS-T",
-                    "dest_rack": "1R7", "dest_ru": "37", "dest_name": "SPINE-01",
+                    "dest_rack": "2B4", "dest_ru": "37", "dest_name": "SPINE-01",
                     "dest_port": "1/1", "cable_length": "7",
                     "sheet_name": "CLeaf to Spine", "network_type": "eth", "row_number": 3,
                 },
@@ -562,65 +559,69 @@ class RowClassificationTest(unittest.TestCase):
         self.assertEqual(by_src["gpu-02"]["network_type"], "ib")
 
 
-class RealWorkbookIntegrationTest(unittest.TestCase):
-    """Runs only when the real validation workbooks are present (CI safety)."""
+def holds(expected, found):
+    """Whether ``found`` has everything that ``expected`` names; it may have more."""
+    if isinstance(expected, dict):
+        return isinstance(found, dict) and all(
+            key in found and holds(value, found[key]) for key, value in expected.items())
+    if isinstance(expected, list):
+        return all(any(holds(one, other) for other in found) for one in expected)
+    return expected == found
 
-    def test_sferical_workbook(self):
-        if not SFERICAL_XLSX.exists():
-            self.skipTest("Sferical validation workbook not available")
-        result = ai_p2p.parse_workbook(SFERICAL_XLSX)
-        self.assertGreater(result["total_connections"], 1000)
-        sheets = {r["sheet_name"] for r in result["connections"]}
-        self.assertIn("CLeaf to Spine", sheets)
-        self.assertIn("GB300 & UFM to CL", sheets)
-        # design-truth spot check: CLEAF-01 41/1 <-> SPINE-01 1/1
-        rows = [
-            r for r in result["connections"]
-            if r["sheet_name"] == "CLeaf to Spine"
-            and r["source_name"] == "CLEAF-01" and r["source_port"] == "41/1"
-        ]
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["dest_name"], "SPINE-01")
-        self.assertEqual(rows[0]["dest_port"], "1/1")
-        # lookup wiring against the same fabric
-        hits = ai_p2p.lookup(result, "CLEAF-01", port="swp41s0")
-        self.assertTrue(any(h["peer_device"] == "SPINE-01" and h["peer_port"] == "1/1" for h in hits))
-        # non-data tabs skipped naturally
-        for name in ("Change Log", "Floor plan", "Naming Convention"):
-            self.assertIn(name, result["skipped_sheets"])
 
-    def test_iris_workbook(self):
-        if not IRIS_XLSM.exists():
-            self.skipTest("Iris validation workbook not available")
-        result = ai_p2p.parse_workbook(IRIS_XLSM)
-        self.assertGreater(result["total_connections"], 1000)
-        sheets = {r["sheet_name"] for r in result["connections"]}
-        self.assertIn("CLEAF - CSPINE", sheets)
-        self.assertIn("OOB", sheets)
-        oob = [r for r in result["connections"] if r["sheet_name"] == "OOB"]
-        self.assertTrue(all(r["network_type"] == "eth" for r in oob))
-        # Power-shelf rows inside the OOB sheet are power-plane intent, not
-        # OOB switching fabric; everything else must stay oob.
-        self.assertTrue(all(r["connection_type"] in ("oob", "power") for r in oob))
-        power = [r for r in oob if r["connection_type"] == "power"]
-        self.assertTrue(power)
-        self.assertTrue(all(
-            "pwrshelf" in (r["source_name"] + r["dest_name"]).lower()
-            for r in power
-        ))
-        for name in ("BOM", "FLOOR PLAN", "HOSTNAMES", "PORT MAPPING"):
-            self.assertIn(name, result["skipped_sheets"])
+def check_real_workbooks(case, kind, parse):
+    """The design workbooks of real sites, for whoever has some. They are not public.
 
-    def test_sferical_matches_reference_artifact_scale(self):
-        reference = Path("/Users/ali/Repo/p2p-parser/p2p-examples/sferical/connections.json")
-        if not SFERICAL_XLSX.exists() or not reference.exists():
-            self.skipTest("Sferical workbook or reference artifact not available")
-        mine = ai_p2p.parse_workbook(SFERICAL_XLSX)
-        ref = ai_p2p.load_connections(str(reference))
-        self.assertGreater(ref["total_connections"], 0)
-        ratio = mine["total_connections"] / ref["total_connections"]
-        self.assertGreater(ratio, 0.8)
-        self.assertLess(ratio, 1.2)
+    NFA_DESIGN_WORKBOOKS names a JSON file that says what the parser has to find:
+    {"p2p": [{"file": "plan.xlsx", "at_least": {"connections": 1000},
+              "holds": {"skipped_sheets": ["Change Log"], "connections": [{"source_name": "leaf-01", ...}]},
+              "lacks": {"connections": [{"sheet_name": "OOB", "network_type": "ib"}]}}], "ipam": [...]}
+    """
+    if not os.environ.get("NFA_DESIGN_WORKBOOKS"):
+        case.skipTest("NFA_DESIGN_WORKBOOKS is not set")
+    listed = Path(os.environ["NFA_DESIGN_WORKBOOKS"])
+    for expected in json.loads(listed.read_text(encoding="utf-8"))[kind]:
+        with case.subTest(file=expected["file"]):
+            result = parse(listed.parent / expected["file"], expected)
+            for name, least in expected.get("at_least", {}).items():
+                case.assertGreaterEqual(len(result[name]), least, name)
+            for name, wanted in expected.get("holds", {}).items():
+                for one in wanted if isinstance(wanted, list) else [wanted]:
+                    case.assertTrue(holds([one] if isinstance(wanted, list) else one, result[name]), (name, one))
+            for name, unwanted in expected.get("lacks", {}).items():
+                for one in unwanted:
+                    case.assertFalse(holds([one], result[name]), (name, one))
+
+
+class RealWorkbookTest(unittest.TestCase):
+    def test_what_the_parser_finds_in_them(self):
+        def parse(path, expected):
+            result = ai_p2p.parse_workbook(path)
+            result["lookup"] = [
+                hit for device, port in expected.get("lookup", []) for hit in ai_p2p.lookup(result, device, port=port)]
+            if "reference" in expected:
+                reference = ai_p2p.load_connections(expected["reference"])
+                ratio = result["total_connections"] / reference["total_connections"]
+                self.assertTrue(0.8 < ratio < 1.2, ratio)
+            return result
+
+        check_real_workbooks(self, "p2p", parse)
+
+    def test_the_list_says_more_and_less(self):
+        """The rules of that list, as nobody else runs them."""
+        with tempfile.TemporaryDirectory() as tmp:
+            build_fixture(Path(tmp) / "plan.xlsx")
+            listed = Path(tmp) / "expected.json"
+            good = {"file": "plan.xlsx", "at_least": {"connections": 7}, "lookup": [["CLEAF-01", "swp41s0"]],
+                    "holds": {"skipped_sheets": ["BOM"], "lookup": [{"peer_device": "SPINE-01", "peer_port": "1/1"}]},
+                    "lacks": {"connections": [{"sheet_name": "CLeaf to Spine", "network_type": "ib"}]}}
+            for change, passes in (({}, True), ({"at_least": {"connections": 8}}, False),
+                                   ({"holds": {"skipped_sheets": ["Index"]}}, False),
+                                   ({"lacks": {"connections": [{"network_type": "ib"}]}}, False)):
+                with self.subTest(change=change), mock.patch.dict(os.environ, {"NFA_DESIGN_WORKBOOKS": str(listed)}):
+                    listed.write_text(json.dumps({"p2p": [{**good, **change}]}), encoding="utf-8")
+                    outcome = RealWorkbookTest("test_what_the_parser_finds_in_them").run()
+                    self.assertEqual(outcome.wasSuccessful(), passes)
 
 
 if __name__ == "__main__":

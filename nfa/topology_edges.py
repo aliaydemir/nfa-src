@@ -231,7 +231,7 @@ def parse_endpoint_hosts(devices_yaml_path):
         endpoint_hosts:
           - exact-hostname
           - "*dgx*"        # pattern
-          - "prod-cfw*"    # pattern
+          - "firewall*"    # pattern
     """
     import fnmatch
     import yaml

@@ -56,7 +56,7 @@ def build_inventory(root: Path) -> None:
           SVI-30:
             vlans:
               30:
-                vrf: vpn60030
+                vrf: tenant30
                 description: tenant one
           SVI-70:
             vlans:
@@ -79,7 +79,7 @@ def build_inventory(root: Path) -> None:
             sw_port_profile: Tenant-1
         bonds:
           bond_1_1_1:
-            description: GB300-1-01-Tray-01:M1
+            description: GPU-2-01-Node-01:M1
             sw_port_profile: Tenant-4
             bond_members:
               - swp5

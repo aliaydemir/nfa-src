@@ -4,7 +4,7 @@ device_names.py — canonical device-name spelling for consistent display.
 Problem this solves: different report pages derive the device name from
 different sources, which can disagree only in CASE:
   - LLDP Results / Topology use the operator-provided topology.dot spelling
-    (e.g. "MEL01-DH21-ESW-LFF00901" or "tan-spine-01").
+    (e.g. "DC01-HALL2-SW-00901" or "tan-spine-01").
   - BGP / Optical / BER / Hardware / Flap / Logs pages use the monitor-results
     filename, which comes from the inventory (devices.yaml) and may be a
     different case.

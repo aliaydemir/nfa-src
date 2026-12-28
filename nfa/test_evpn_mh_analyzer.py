@@ -52,22 +52,22 @@ def snapshot(host, *, df, remote=True, oper=True, bypass=False):
                 "local-interface": bond,
                 "mac-count": 0 if bypass else 1,
                 "vni-count": 1,
-                "remote-vtep": {"172.31.2.16": {}} if remote else {},
+                "remote-vtep": {"172.16.2.16": {}} if remote else {},
             }
         },
         "bgp_esi": {
             esi: {
                 "inconsistent-vni-count": 0,
-                "originator-ip": "172.31.2.14",
-                "rd": "172.31.2.14:55",
+                "originator-ip": "172.16.2.14",
+                "rd": "172.16.2.14:55",
             }
         },
         "bgp_es_evi": {
-            esi: [{"vni": 200215, "flags": "LR", "vteps": "172.31.2.16(V)"}]
+            esi: [{"vni": 200215, "flags": "LR", "vteps": "172.16.2.16(V)"}]
         },
         "interfaces": {
             bond: {
-                "description": "GB300-1-14-Tray-18",
+                "description": "GPU-2-14-Node-18",
                 "type": "bond",
                 "bond": {
                     "mode": "lacp",
@@ -91,7 +91,7 @@ def snapshot(host, *, df, remote=True, oper=True, bypass=False):
             {
                 "ifname": bond,
                 "operstate": "UP" if oper else "DOWN",
-                "ifalias": "GB300-1-14-Tray-18",
+                "ifalias": "GPU-2-14-Node-18",
                 "linkinfo": {
                     "info_kind": "bond",
                     "info_data": {
@@ -434,7 +434,7 @@ class EvpnMhAnalyzerTests(unittest.TestCase):
         self.assertEqual(rows[0]["status"], "healthy")
         self.assertEqual(rows[0]["attachments"][0]["members"], ["swp18s1"])
         self.assertEqual(
-            rows[0]["attachments"][0]["description"], "GB300-1-14-Tray-18"
+            rows[0]["attachments"][0]["description"], "GPU-2-14-Node-18"
         )
 
     def test_parse_snapshot_contract(self):

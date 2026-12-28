@@ -50,7 +50,7 @@
                 // Key by lower(realName) so matching is case-INSENSITIVE. This fully
                 // decouples the alias from the server-side canonical casing
                 // (device_names.py rewrites device cells to the topology.dot spelling):
-                // the alias matches whether the cell shows MEL01-... or mel01-...
+                // the alias matches whether the cell shows DC01-... or dc01-...
                 var rawDevices = d.devices;
                 var rawInterfaces = d.interfaces;
                 if (rawDevices && typeof rawDevices === 'object') {

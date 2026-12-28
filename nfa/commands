@@ -16,7 +16,7 @@
 #nv co diff
 #nv co det
 #nv sh interface status | grep -v "up            up"
-#nv sh interface lldp | grep prod-cfw
+#nv sh interface lldp | grep firewall
 #sudo netq config restart agent ; sudo netq config restart cli
 #sudo netq config stop agent ; sudo netq config stop cli
 #
@@ -29,8 +29,8 @@
 #nv co replace /tmp/${HOSTNAME}.yaml ; nv co diff
 #
 #ls -lah | grep cumulus-linux-5.14 | grep -v 787M
-#sudo netq config add cli server 10.15.22.244 access-key <access-key> secret-key <secret-key> premises OPID0 $(if [[ $(ip vrf identify 2>&1) == "mgmt" ]]; then echo "vrf mgmt"; fi) && sudo netq config restart cli
-#sudo netq config add agent server 10.158.232.244 vrf mgmt ; sudo netq config restart agent
+#sudo netq config add cli server 192.0.2.10 access-key <access-key> secret-key <secret-key> premises <premises> $(if [[ $(ip vrf identify 2>&1) == "mgmt" ]]; then echo "vrf mgmt"; fi) && sudo netq config restart cli
+#sudo netq config add agent server 192.0.2.10 vrf mgmt ; sudo netq config restart agent
 #netq config status agent
 #sensors | egrep -i 'pwr|power|psu|pmic|vr|rail'
 #sudo l1-show all -p | egrep '^Port|phy_symbol errors|effective_ber'
@@ -46,4 +46,4 @@
 #nv show bridge domain br_default vlan -o json | grep -oE '"[0-9]+":' | tr -d '":' | awk '$1 <= 4094' | sort -n | uniq
 #/usr/sbin/bridge fdb show | grep 'vlan 15' | grep -vE 'vxlan|permanent' | while read -r mac _ port _; do desc=$(ip -o link show "$port" | sed -n 's/.*alias \(.*\)$/\1/p'); printf "%-8s %-20s %s\n" "$port" "$mac" "$desc"; done
 #
-#/usr/sbin/bridge fdb | grep -v vxlan | grep -v permanent | grep 5C:FF:35:FC:13:81
+#/usr/sbin/bridge fdb | grep -v vxlan | grep -v permanent | grep 00:00:5E:00:53:01

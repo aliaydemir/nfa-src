@@ -7,6 +7,7 @@ Critical, and a kernel panic carrying "priority = 7" read as Info), and events
 were demoted by age, which moved genuine failures out of the Critical count.
 """
 
+import json
 import os
 import sys
 import tempfile
@@ -215,6 +216,32 @@ class ClockOfTheSwitchTests(unittest.TestCase):
                 self.assertTrue(instance.process_device_logs("leaf01", log_file))
                 found = [entry["age"] for entries in instance.log_analysis["leaf01"].values() for entry in entries]
                 self.assertEqual(found, ["recent", "aging", "historical"])
+
+
+    def test_the_timeline_shows_when_it_happened_and_once(self):
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        happened = now - timedelta(minutes=9)
+        with tempfile.TemporaryDirectory() as tmp:
+            for scan, late in enumerate((1, 14, 40)):       # seconds until the sample is here
+                instance = analyzer(tmp)
+                for host, off in (("leaf01", -7 * 3600), ("leaf02", 0), ("leaf03", 93)):
+                    clock = now + timedelta(minutes=10 * scan, seconds=off)
+                    log_file = os.path.join(tmp, host + "_logs.txt")
+                    with open(log_file, "w", encoding="utf-8") as handle:
+                        handle.write(f"__NFA_LOG_CLOCK__:{clock:%Y-%m-%dT%H:%M:%S%z}\nSYSTEM_CRITICAL_LOGS:\n"
+                                     f"{happened + timedelta(seconds=off):%b %d %H:%M:%S} {host} switchd[1]: ERROR in the port\n")
+                    arrived = now.timestamp() + 600 * scan + late
+                    os.utime(log_file, (arrived, arrived))
+                    self.assertTrue(instance.process_device_logs(host, log_file))
+                instance.save_summary_data()
+            with open(os.path.join(tmp, "events", "log.json"), encoding="utf-8") as handle:
+                events = json.load(handle)["events"]
+            self.assertEqual(sorted(event["device"].casefold() for event in events), ["leaf01", "leaf02", "leaf03"], events)
+            off = {event["device"].casefold(): event["ts"] - happened.timestamp() for event in events}
+            self.assertEqual((off["leaf02"], off["leaf03"]), (0, 93))       # below two minutes nothing is moved
+            self.assertLessEqual(abs(off["leaf01"]), 2)
+            with open(os.path.join(tmp, "log_summary.json"), encoding="utf-8") as handle:
+                self.assertEqual(list(json.load(handle)["clock_off"]), ["leaf01"])
 
 
 class CsvExportContractTests(unittest.TestCase):

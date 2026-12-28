@@ -93,6 +93,7 @@ class LogAnalyzer:
         # Lines the collector counted and left out of a device's sample.
         self.left_out = defaultdict(dict)
         self.device_clocks = {}
+        self.arrived = {}       # device -> when its sample was written here
         self.expected_devices = set()
         self.current_devices = set()
         self.collection_status = "current"
@@ -547,6 +548,7 @@ class LogAnalyzer:
         try:
             with open(log_file_path, 'r', encoding='utf-8', errors='ignore') as f:
                 content = f.read()
+                self.arrived[device_name] = os.fstat(f.fileno()).st_mtime
                 
             # Split into sections based on log type markers
             sections = {section: [] for section in self.section_names}
@@ -1777,8 +1779,29 @@ class LogAnalyzer:
 
         return sorted(entries, key=logged_at)[-limit:]
 
+    def clocks_off(self):
+        """Seconds to add to the time of a switch whose clock is wrong.
+
+        Every scan measures them a little differently. The value of the scan
+        before stays then, or the Timeline would have each line twice.
+        """
+        try:
+            with open(os.path.join(self.data_dir, "log_summary.json"), encoding="utf-8") as handle:
+                before = json.load(handle)["clock_off"]
+            before = dict(before)
+        except (OSError, ValueError, KeyError, TypeError):
+            before = {}
+        off = {}
+        for device, clock in self.device_clocks.items():
+            seconds = round(self.arrived[device] - clock.timestamp())
+            if abs(seconds) > 120:
+                last = before.get(device)
+                off[device] = last if isinstance(last, int) and abs(last - seconds) <= 120 else seconds
+        return off
+
     def save_summary_data(self):
         """Save summary data for dashboard and AI integration"""
+        clock_off = self.clocks_off()
         coverage = self.coverage_summary()
         unsupported_sources = coverage.pop('unsupported_sources')
         recent_messages = {}
@@ -1814,6 +1837,7 @@ class LogAnalyzer:
                 "info": sum(device["info"] for device in self.log_counts.values())
             },
             "device_counts": dict(self.log_counts),
+            "clock_off": clock_off,
             "recent_messages": recent_messages
         }
         
@@ -1868,7 +1892,7 @@ class LogAnalyzer:
                     if stamp is None:
                         continue
                     timeline_events.append({
-                        "ts": int(stamp.timestamp()),
+                        "ts": int(stamp.timestamp()) + clock_off.get(device_name, 0),
                         "severity": mapped,
                         "device": str(canonical(device_name)),
                         "object": str(entry.get("section") or "log"),

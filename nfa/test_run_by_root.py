@@ -33,10 +33,11 @@ class RunByRootTests(unittest.TestCase):
             f'who={euid}\nid() {{ case "$2" in {" ".join(f"{n}) echo {u};;" for n, u in users.items())} *) return 1;; esac; }}\n'
             'getent() { echo "$2:x:1000:1000::/srv/$2:/bin/bash"; }\n'
             'runuser() { printf "%s\\n" "$@"; }\n'
-            + step.replace("EUID", "who").replace("exec runuser", "runuser")
+            + step.replace("EUID", "who").replace("exec /usr/sbin/runuser", "runuser")
             + "\n")
         answer = subprocess.run(["bash", "-c", script, "/usr/local/bin/tool", "-", "two words"],
-                                env=dict(os.environ, NFA_USER="noc"), capture_output=True, text=True, timeout=10)
+                                env=dict(os.environ, NFA_USER="noc", env_skip_predictive="true"),
+                                capture_output=True, text=True, timeout=10)
         self.assertEqual(answer.stderr, "")
         return answer.stdout.splitlines()
 
@@ -47,6 +48,15 @@ class RunByRootTests(unittest.TestCase):
                 self.assertEqual(told[:7], ["-u", "noc", "--", "env", "HOME=/srv/noc", "USER=noc", "LOGNAME=noc"])
                 self.assertEqual(told[-3:], ["/usr/local/bin/tool", "-", "two words"])
 
+    def test_what_root_asked_for_goes_along(self):
+        """The configuration has taken the place of the variable by then."""
+        self.assertIn("SKIP_PREDICTIVE=true", self.goes_on_as("bin/nfa", 0, {"noc": 1000}))
+
+    def test_the_crontab_of_root_finds_the_program(self):
+        """Its PATH is /usr/bin:/bin."""
+        for path in ("bin/nfa", "bin/get-conf"):
+            self.assertIn("    exec /usr/sbin/runuser -u", read(path))
+
     def test_everybody_else_stays_who_they_are(self):
         for path in ("bin/nfa", "bin/get-conf"):
             for name, euid, users in (("the user", 1000, {"noc": 1000}), ("installed for root", 0, {"noc": 0}),
@@ -56,8 +66,8 @@ class RunByRootTests(unittest.TestCase):
 
     def test_it_is_decided_before_the_lock_and_before_a_file_is_written(self):
         source = read("bin/nfa")
-        self.assertLess(source.index("exec runuser"), source.index("NFA_PRIV=()"))
-        self.assertLess(source.index("exec runuser"), source.index('exec 9>"$LOCK_FILE"'))
+        self.assertLess(source.index("exec /usr/sbin/runuser"), source.index("NFA_PRIV=()"))
+        self.assertLess(source.index("exec /usr/sbin/runuser"), source.index('exec 9>"$LOCK_FILE"'))
 
 
 @unittest.skipIf(os.geteuid() == 0, "root may write every file")
@@ -108,9 +118,16 @@ class LockFileOfAnotherTests(unittest.TestCase):
         function = re.search(r"^run_under_monitor_lock\(\) \{\n.*?^\}\n", read("bin/nfa-trigger"), re.S | re.M).group(0)
         scan = re.search(r'^if \[\[ "\$global_lock_is_inherited" != "true" \]\]; then\n.*?^fi\n',
                          read("nfa/fabric-scan.sh"), re.S | re.M).group(0)
+        own = re.search(r'^\{ exec 8>"\$LOCK_FILE".*?^if ! flock -n 8; then\n.*?^fi\n',
+                        read("nfa/fabric-scan.sh"), re.S | re.M).group(0)
+        configurations = re.search(r"^acquire_config_collection_lock\(\) \{\n.*?^\}\n",
+                                   read("nfa/get-configs.sh"), re.S | re.M).group(0)
         update = re.search(r"^acquire_update_process_lock\(\) \{\n.*?^\}\n", read("install.sh"), re.S | re.M).group(0)
         for name, script in (("page", f'MONITOR_LOCK_FILE="$0"\n{function}run_under_monitor_lock echo ran'),
                              ("scan", f'NFA_MONITOR_LOCK_FILE="$0"\n{scan}echo ran'),
+                             ("scan, its own lock", f'LOCK_FILE="$0"\n{own}echo ran'),
+                             ("configurations", f'NFA_GET_CONFIGS_LOCK_FILE="$0"\n{configurations}'
+                                                'acquire_config_collection_lock && echo ran'),
                              ("update", 'NFA_MONITOR_LOCK_FILE="$0" NFA_UPDATE_LOCK_TIMEOUT=1 UPDATE_PROCESS_LOCK_FD=""\n'
                                         f'{update}acquire_update_process_lock > /dev/null && echo ran || exit 75')):
             def ask():

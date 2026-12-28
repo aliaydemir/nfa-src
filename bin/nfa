@@ -43,8 +43,8 @@ NFA_USER="${NFA_USER:-$(id -un)}"
 # be reported as down, and the lock and the reports it leaves are not the
 # user's: the scheduled runs would end at the lock until the next restart.
 if (( EUID == 0 )) && (( $(id -u "$NFA_USER" 2>/dev/null || echo 0) != 0 )); then
-    exec runuser -u "$NFA_USER" -- env HOME="$(getent passwd "$NFA_USER" | cut -d: -f6)" \
-        USER="$NFA_USER" LOGNAME="$NFA_USER" "$BASH" "$0" "$@"
+    exec /usr/sbin/runuser -u "$NFA_USER" -- env HOME="$(getent passwd "$NFA_USER" | cut -d: -f6)" \
+        USER="$NFA_USER" LOGNAME="$NFA_USER" SKIP_PREDICTIVE="$env_skip_predictive" "$BASH" "$0" "$@"
 fi
 
 # Marker publication stages a sibling temporary inside the web tree and renames

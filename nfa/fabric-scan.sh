@@ -114,7 +114,7 @@ if [[ "$global_lock_is_inherited" != "true" ]]; then
     export NFA_MONITOR_LOCK_HELD=1
 fi
 
-exec 8>"$LOCK_FILE" || {
+{ exec 8>"$LOCK_FILE"; } 2>/dev/null || exec 8<"$LOCK_FILE" || {   # root's file can be read
     echo "Could not open fabric scan lock: $LOCK_FILE" >&2
     exit 1
 }

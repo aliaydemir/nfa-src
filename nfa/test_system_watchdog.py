@@ -275,7 +275,7 @@ class WatchdogDetectionTests(unittest.TestCase):
         ]}
         reboot_text, restarts_text = ghh.sys_watchdog_annotations(
             host_state, now=now)
-        self.assertEqual("Rebooted 10m ago", reboot_text)
+        self.assertEqual("Rebooted 12m ago", reboot_text)   # up for 2 minutes when a scan saw it, 10 minutes ago
         self.assertEqual("frr.service x2", restarts_text)
 
         self.assertEqual(

@@ -1013,6 +1013,11 @@ def sys_watchdog_annotations(host_state, now=None):
         if now - ts > SYS_WATCHDOG_EVENT_RETENTION_SECONDS:
             continue
         if event.get("kind") == "reboot":
+            # The scan that saw it came some minutes after the boot
+            try:
+                ts -= float(event.get("uptime_seconds") or 0)
+            except (TypeError, ValueError):
+                pass
             reboot_ts = ts if reboot_ts is None else max(reboot_ts, ts)
         elif event.get("kind") == "service-restart":
             unit = str(event.get("unit") or "?")

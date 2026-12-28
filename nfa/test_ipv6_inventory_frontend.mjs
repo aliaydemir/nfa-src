@@ -127,6 +127,21 @@ test('bulk lines separated with semicolons, as Excel writes a CSV with a decimal
         'leaf-3|aa:bb:cc:dd:ee:03|192.0.2.3|a,b;c|leaf|true']);
 });
 
+test('bulk lines are read by the sign behind the hostname, not by one further on', () => {
+    const h = harness(), mac = 'aa:bb:cc:dd:ee:01', want = `leaf-1|${mac}|192.0.2.1`;
+    for (const [line, serial] of [
+        [`\tleaf-1,${mac},192.0.2.1,SN1,leaf`, 'SN1'],
+        [`leaf-1\t, ${mac}\t, 192.0.2.1\t, SN1\t, leaf`, 'SN1'],
+        [`leaf-1 ${mac} 192.0.2.1 SN;1 leaf`, 'SN;1'],
+        [`leaf-1  ${mac}  192.0.2.1  SN1  leaf`, 'SN1'],
+        [`"leaf-1";${mac};192.0.2.1;SN1;leaf`, 'SN1'],
+    ]) {
+        const parsed = h.context.parseBulkText(line);
+        assert.deepEqual([...parsed.errors], [], line);
+        assert.deepEqual([...parsed.entries].map(row => [row.hostname, row.mac, row.ip, row.serial, row.role].join('|')), [`${want}|${serial}|leaf`], line);
+    }
+});
+
 test('CSV preserves DHCP selection, including static IPv4 with a MAC and legacy imports', async () => {
     const row = {hostname: 'leaf', mac: 'aa:bb:cc:dd:ee:01', ip: '192.0.2.1', serial: 'a,"b"', role: 'leaf', dhcp: false};
     const h = harness([row]);

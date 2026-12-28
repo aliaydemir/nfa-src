@@ -3017,7 +3017,8 @@ function parseBulkText(text) {
         let parts;
         // The sign behind the hostname separates the columns. Excel writes a
         // semicolon where the comma is the decimal sign.
-        const separator = (rawLine.match(/[,;\t]/) || [])[0];
+        const separator = (rawLine.match(/^\s*(?:"(?:[^"]|"")*"|[^\s,;"]*)\s*([,;])/) || [])[1]
+            || (rawLine.includes('\t') ? '\t' : '');
         if (separator === ',' || separator === ';') {
             // A serial can contain commas or quotes. Never let it shift the
             // remaining fields into the DHCP column.

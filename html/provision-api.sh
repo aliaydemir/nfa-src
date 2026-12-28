@@ -5254,9 +5254,11 @@ def _binding_address(binding):
 
 
 def _describe_bindings(entries):
+    # The first ones: a wrong subnet can concern every switch of the fabric.
+    more = f' and {len(entries) - 10} more' if len(entries) > 10 else ''
     return ', '.join(
-        f'{hostname or "(unnamed)"} ({address})' for hostname, address in entries
-    )
+        f'{hostname or "(unnamed)"} ({address})' for hostname, address in entries[:10]
+    ) + more
 
 
 def dhcp_server_addresses(pools):
@@ -5340,7 +5342,8 @@ def validate_bindings_against_pools(bindings, pools):
     if conflicts:
         errors.append(
             'These DHCP reservations collide with a pool address: '
-            + '; '.join(conflicts)
+            + '; '.join(conflicts[:10])
+            + (f' and {len(conflicts) - 10} more' if len(conflicts) > 10 else '')
             + '. Change the address or the pool range.'
         )
     return errors

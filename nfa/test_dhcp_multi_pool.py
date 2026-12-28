@@ -897,6 +897,18 @@ class BindingInvariantTests(ApiFixture):
         self.assertIn("stray (172.16.0.9)", errors[0])
         self.assertNotIn("leaf01", errors[0])
 
+    def test_a_wrong_subnet_of_a_whole_fabric_names_the_first_ones(self):
+        # 500 names filled the page: the message is one line of it
+        errors = self.check([
+            {"hostname": "leaf%03d" % n, "ip": "172.16.%d.%d" % (n // 250, n % 250 + 1), "dhcp": True}
+            for n in range(500)] + [
+            {"hostname": "in%03d" % n, "ip": "10.20.30.%d" % n, "dhcp": True} for n in range(100, 150)])
+        self.assertEqual(len(errors), 2, errors)
+        self.assertIn("leaf009 (172.16.0.10) and 490 more. Add a pool", errors[0])
+        self.assertNotIn("leaf010", errors[0])
+        self.assertRegex(errors[1], r"in\d+ \(10\.20\.30\.\d+\) is inside the dynamic range of .* and \d+ more\. Change")
+        self.assertLess(max(map(len, errors)), 1500)
+
     def test_a_reservation_inside_a_dynamic_range_is_named(self):
         errors = self.check([
             {"hostname": "clash", "ip": "10.20.30.150", "dhcp": True},

@@ -249,6 +249,19 @@ class AnalyzerTest(unittest.TestCase):
         self.assertEqual(named("swp1", {}), "")
         self.assertEqual(named("192.0.2.1", {}), "")
 
+    def test_the_name_of_a_neighbor_can_get_its_display_alias(self):
+        # p2p-alias.js gives an alias to a whole element only. The Device column
+        # showed the alias, the neighbor in the same row the other name.
+        def cell(name, vrf="default"):
+            self.update("leaf-a", {}, name=name)
+            self.analyzer.current_bgp_stats["leaf-a"]["neighbors"][0]["vrf"] = vrf
+            return re.search(r'<td data-map-device="[^"]*">(.*?)</td>', self.report()).group(1)
+
+        self.assertEqual(cell("spine-b(swp1)"), "<span>spine-b</span>(swp1)")
+        self.assertEqual(cell("spine-b(192.0.2.1)", "RED"), "RED / <span>spine-b</span>(192.0.2.1)")
+        self.assertEqual(cell("a<b(swp1)"), "<span>a&lt;b</span>(swp1)")
+        self.assertEqual(cell("swp1"), "swp1")
+
     def test_machine_export_keeps_its_columns(self):
         self.update("leaf-a", {"swp1": peer()})
         self.analyzer.current_bgp_stats["leaf-a"]["neighbors"][0]["down_since"] = 1796757003

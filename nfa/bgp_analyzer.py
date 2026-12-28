@@ -3060,6 +3060,12 @@ class BGPAnalyzer:
             named_host, has_host, _ = str(neighbor.neighbor_name).partition("(")
             peer_host = html.escape(
                 neighbor.peer_hostname or (named_host if has_host else ""), quote=True)
+            if has_host:
+                # In an element of its own the name gets its display alias, as in
+                # the Device column (p2p-alias.js matches whole elements only).
+                before, _, after = str(neighbor_display).partition(named_host + "(")
+                display_neighbor = "%s<span>%s</span>(%s" % (
+                    html.escape(before), html.escape(named_host), html.escape(after))
             # The summary names a peer "host(swp1)" when it is unnumbered and
             # "host(192.0.2.1)" when it is not. Only the first is an interface;
             # the second is the address of the peer.

@@ -85,8 +85,30 @@ remote_info() { :; }
 
     def test_ssh_control_socket_name_does_not_expand_long_ipv6_literal(self):
         # OpenSSH %C hashes host, user and port into a bounded socket filename.
-        source = (ROOT / "nfa" / "monitor.sh").read_text()
-        self.assertIn("ControlPath=~/.ssh/cm-%C", source)
+        for script, prefix in (("monitor.sh", "cm"), ("check-lldp.sh", "cl")):
+            with self.subTest(script=script):
+                source = (ROOT / "nfa" / script).read_text()
+                self.assertEqual(re.findall(r"ControlPath=(\S+?)[\s\"]", source), [f"~/.ssh/{prefix}-%C", "none"])
+
+    def test_an_account_with_a_long_home_folder_goes_without_the_socket(self):
+        """ssh refuses to connect when the path of its socket has more than 107 characters.
+
+        The home of a directory account is often /home/first.last@corp.example.com.
+        """
+        for script in ("monitor.sh", "check-lldp.sh"):
+            source = (ROOT / "nfa" / script).read_text()
+            step = re.search(r"^SSH_CONTROL=.*?^SSH_OPTS=.*?$", source, re.S | re.M).group(0)
+            for home, shared in (("/home/noc", True), ("/home/" + "x" * 35, True), ("/home/" + "x" * 36, False),
+                                 ("/home/maximilian.mustermann@de.beispiel-ag.com", False)):
+                with self.subTest(script=script, home=home):
+                    options = subprocess.run(
+                        ["bash", "-c", f'getent() {{ echo "noc:x:1000:1000::{home}:/bin/bash"; }}\nSSH_TIMEOUT=30\n{step}\n'
+                         'echo "$SSH_OPTS"'], capture_output=True, text=True, check=True, timeout=10).stdout
+                    self.assertEqual("ControlPath=none" not in options, shared)
+                    self.assertIn("-o BatchMode=yes -o ConnectTimeout=30", options)
+                    if shared:
+                        name = re.search(r"ControlPath=~(\S+)%C", options).group(1)
+                        self.assertLessEqual(len(home + name) + 40 + 17, 107)
 
 
 class IPv6DiagnosticCommandsTests(unittest.TestCase):

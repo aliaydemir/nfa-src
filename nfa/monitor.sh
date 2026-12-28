@@ -1918,8 +1918,13 @@ publish_monitor_results() {
     fi
 }
 
-# SSH options with multiplexing
-SSH_OPTS="-o StrictHostKeyChecking=no -o ControlMaster=auto -o ControlPath=~/.ssh/cm-%C -o ControlPersist=60 -o BatchMode=yes -o ConnectTimeout=$SSH_TIMEOUT"
+# SSH options with multiplexing, except for an account with a long home folder:
+# ssh does not connect at all when the path of its socket has more than 107
+# characters, and it adds 17 while it makes the socket.
+SSH_CONTROL="-o ControlMaster=auto -o ControlPath=~/.ssh/cm-%C -o ControlPersist=60"
+SSH_HOME=$(getent passwd "$(id -u)" | cut -d: -f6)
+(( ${#SSH_HOME} <= 41 )) || SSH_CONTROL="-o ControlPath=none"
+SSH_OPTS="-o StrictHostKeyChecking=no $SSH_CONTROL -o BatchMode=yes -o ConnectTimeout=$SSH_TIMEOUT"
 
 # Ping command - on Cumulus switches with Docker --privileged, the entrypoint
 # runs every service inside the mgmt VRF, so plain ping works. No ip vrf exec needed.

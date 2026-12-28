@@ -807,8 +807,15 @@ PYTHON
 # Total device count for progress
 TOTAL_DEVICES=${#devices[@]}
 
-# SSH options with multiplexing
-SSH_OPTS="-o StrictHostKeyChecking=no -o ControlMaster=auto -o ControlPath=~/.ssh/cm-%r@%h:%p -o ControlPersist=60 -o BatchMode=yes -o ConnectTimeout=$SSH_TIMEOUT"
+# SSH options with multiplexing. ssh does not connect at all when the path of
+# its socket has more than 107 characters, so the address is not in it, and an
+# account with a longer home folder goes without (17 are added while the socket
+# is made). Not the socket of monitor.sh, which must not wait behind a
+# connection that hangs here.
+SSH_CONTROL="-o ControlMaster=auto -o ControlPath=~/.ssh/cl-%C -o ControlPersist=60"
+SSH_HOME=$(getent passwd "$(id -u)" | cut -d: -f6)
+(( ${#SSH_HOME} <= 41 )) || SSH_CONTROL="-o ControlPath=none"
+SSH_OPTS="-o StrictHostKeyChecking=no $SSH_CONTROL -o BatchMode=yes -o ConnectTimeout=$SSH_TIMEOUT"
 
 # Ping command - on Cumulus switches with Docker --privileged, the entrypoint
 # runs every service inside the mgmt VRF, so plain ping works. No ip vrf exec needed.

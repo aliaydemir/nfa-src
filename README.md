@@ -679,8 +679,11 @@ is the default fallback. Both menus offer the same seven models in this order.
 
 Ask-AI uses the selected model’s full gateway context window and reserves room
 for the reply and token estimation. This applies to both primary and fallback
-requests. Select **None** to disable the fallback, or **Other model…** to enter
-a custom gateway model ID. Custom routes can use the context settings below.
+requests. A model that reasons before it answers gets 16,000 output tokens
+more than its answer needs, because every provider counts reasoning as output
+(with a custom endpoint or Ollama the limit stays that of the answer). Select
+**None** to disable the fallback, or **Other model…** to enter a custom
+gateway model ID. Custom routes can use the context settings below.
 
 Additional AI settings are read from `/etc/nfa.conf` (the settings UI does
 not expose them):

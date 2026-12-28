@@ -300,7 +300,7 @@ class AskAiApiContractTest(unittest.TestCase):
 
     def test_gemini_keeps_system_separate_and_merges_adjacent_roles(self):
         build_payload = load_symbols(
-            "DEFAULT_LLM_MAX_OUTPUT_TOKENS", "_build_gemini_payload"
+            "_output_cap", "DEFAULT_LLM_MAX_OUTPUT_TOKENS", "_build_gemini_payload"
         )["_build_gemini_payload"]
         payload = build_payload([
             {"role": "system", "content": "trusted rules"},
@@ -322,7 +322,7 @@ class AskAiApiContractTest(unittest.TestCase):
             ["untrusted observations", "history question"],
         )
         self.assertNotIn("trusted rules", str(payload["contents"]))
-        self.assertEqual(payload["generationConfig"]["maxOutputTokens"], 4096)
+        self.assertEqual(payload["generationConfig"]["maxOutputTokens"], 4096 + 16000)
 
     def test_history_is_packed_as_atomic_recent_turns(self):
         group_history = load_symbols("_history_context_messages")[
@@ -572,7 +572,7 @@ class AskAiApiContractTest(unittest.TestCase):
     def test_nvidia_chat_and_connection_probe_use_the_selected_model_profile(self):
         from ai_context import NVIDIA_CONTEXT_WINDOWS
         ns = load_symbols(
-            "DEFAULT_LLM_MAX_OUTPUT_TOKENS", "_openai_compatible_url", "_openai_compatible_request",
+            "_output_cap", "DEFAULT_LLM_MAX_OUTPUT_TOKENS", "_openai_compatible_url", "_openai_compatible_request",
             "_openai_compatible_reply", "_provider_request_once",
             "action_test_connection",
         )
@@ -659,7 +659,7 @@ class AskAiApiContractTest(unittest.TestCase):
         # A wrong API URL and the login page of a proxy answer with status
         # 200: "Expecting value: line 1 column 1 (char 0)" helped nobody.
         ns = load_symbols(
-            "DEFAULT_LLM_MAX_OUTPUT_TOKENS", "_openai_compatible_url", "_openai_compatible_request",
+            "_output_cap", "DEFAULT_LLM_MAX_OUTPUT_TOKENS", "_openai_compatible_url", "_openai_compatible_request",
             "_openai_compatible_reply", "_provider_request_once", "action_test_connection",
         )
         ns.update({
@@ -693,7 +693,7 @@ class AskAiApiContractTest(unittest.TestCase):
             self.assertEqual(updates[field], '')
 
     def test_connection_probes_submitted_models_and_endpoint_without_using_the_previous_service(self):
-        ns = load_symbols('action_test_connection', 'run_search', '_openai_compatible_url',
+        ns = load_symbols('_output_cap', 'action_test_connection', 'run_search', '_openai_compatible_url',
                           '_openai_compatible_request', '_openai_compatible_reply')
         replies = []
         def capture(result):
@@ -736,6 +736,23 @@ class AskAiApiContractTest(unittest.TestCase):
                 ns['action_test_connection']()
             self.assertEqual(calls[-1], ('new-search', 'https://research.invalid/v1/chat/completions', 'Bearer separate'))
 
+    def test_the_connection_check_leaves_claude_room_to_reason(self):
+        ns = load_symbols('_output_cap', 'action_test_connection')
+        def capture(result):
+            replies.append(result)
+            raise SystemExit
+        replies = []
+        ns.update(AI_PROVIDER='ollama', AI_MODEL='', AI_API_URL='', AI_API_KEY='', AI_PROXY_URL='',
+                  AI_FALLBACK_MODEL='', AI_SEARCH_MODEL='', redact_secrets=str, result_json=capture,
+                  POST_DATA=json.dumps({'provider': 'claude', 'model': 'claude-sonnet-5', 'api_key': 'key',
+                                        'api_url': 'https://claude.invalid/v1'}))
+        answer = b'{"content": [{"type": "thinking", "thinking": ""}, {"type": "text", "text": "OK"}]}'
+        with mock.patch('urllib.request.urlopen', return_value=BytesIO(answer)) as send:
+            with self.assertRaises(SystemExit):
+                ns['action_test_connection']()
+        self.assertEqual(replies[-1].get('reply'), 'OK', replies)
+        self.assertEqual(json.loads(send.call_args.args[0].data)['max_tokens'], 1024 + 16000)
+
     def test_search_uses_its_configured_chat_endpoint_key_and_redacted_query(self):
         ns = load_symbols("run_search", "_openai_compatible_url", "prepare_outbound_messages",
                           "provider_is_cloud")
@@ -759,7 +776,7 @@ class AskAiApiContractTest(unittest.TestCase):
                 self.assertEqual(body["messages"][-1], {"role": "user", "content": "Search ***"})
 
     def test_existing_chat_image_encoding_uses_only_user_images_and_sanitized_text(self):
-        ns = load_symbols("DEFAULT_LLM_MAX_OUTPUT_TOKENS", "_openai_compatible_url",
+        ns = load_symbols("_output_cap", "DEFAULT_LLM_MAX_OUTPUT_TOKENS", "_openai_compatible_url",
                           "_openai_compatible_request", "_openai_compatible_reply", "_provider_request_once",
                           "provider_is_cloud", "prepare_outbound_messages")
         ns.update(AI_PROVIDER="custom", AI_API_URL="https://gateway.invalid/v1", AI_API_KEY="test",
@@ -780,7 +797,7 @@ class AskAiApiContractTest(unittest.TestCase):
         ])
 
     def test_nvidia_responses_keeps_images_and_rejects_reasoning_only_or_incomplete(self):
-        ns = load_symbols("_openai_compatible_url", "_openai_compatible_request", "_openai_compatible_reply")
+        ns = load_symbols("_output_cap", "_openai_compatible_url", "_openai_compatible_request", "_openai_compatible_reply")
         url, raw = ns["_openai_compatible_request"](
             "nvidia", "openai/openai/gpt-6.2-sol",
             [{"role": "system", "content": "rules"},
@@ -824,7 +841,7 @@ class AskAiApiContractTest(unittest.TestCase):
 
     def test_provider_output_limit_is_not_accepted_as_complete(self):
         ns = load_symbols(
-            "DEFAULT_LLM_MAX_OUTPUT_TOKENS",
+            "_output_cap", "DEFAULT_LLM_MAX_OUTPUT_TOKENS",
             "_build_gemini_payload",
             "_openai_compatible_url", "_openai_compatible_request", "_openai_compatible_reply",
             "_provider_request_once",
@@ -872,6 +889,19 @@ class AskAiApiContractTest(unittest.TestCase):
                             [{"role": "user", "content": "question"}],
                             "model", 5, 100,
                         )
+
+        # Claude reasons before it answers without being asked, and counts that
+        # as output; a request it declines comes back as a success without text.
+        ns["AI_PROVIDER"] = "claude"
+        sent = []
+        def answer(request, timeout):
+            sent.append(json.loads(request.data))
+            return Response({"content": [], "stop_reason": "refusal", "stop_details": {"category": "cyber"}})
+        with mock.patch("urllib.request.urlopen", side_effect=answer):
+            with self.assertRaisesRegex(RuntimeError, r"claude declined to answer this request \(category: cyber\)"):
+                ns["_provider_request_once"]([{"role": "user", "content": "question"}], "claude-sonnet-5", 5, 100)
+        self.assertEqual(sent[0]["max_tokens"], 100 + 16000)
+        self.assertLessEqual(set(sent[0]), {"model", "max_tokens", "system", "messages"})
 
     def test_context_override_config_is_loaded_and_preserved(self):
         install_text = (ROOT / "install.sh").read_text(encoding="utf-8")

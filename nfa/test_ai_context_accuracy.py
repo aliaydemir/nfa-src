@@ -71,11 +71,10 @@ class MaskingTests(unittest.TestCase):
 
 
 class RequestBudgetTests(unittest.TestCase):
-    def body(self, provider, model, budget):
-        ns = load_symbols("_openai_compatible_request", "_openai_compatible_url")
+    def body(self, provider, model, budget, base_url="https://inference-api.nvidia.com"):
+        ns = load_symbols("_output_cap", "_openai_compatible_request", "_openai_compatible_url")
         _url, data = ns["_openai_compatible_request"](
-            provider, model, [{"role": "user", "content": "hi"}],
-            "https://inference-api.nvidia.com", budget)
+            provider, model, [{"role": "user", "content": "hi"}], base_url, budget)
         return json.loads(data)
 
     def test_a_model_asked_to_reason_gets_room_to_reason(self):
@@ -86,6 +85,18 @@ class RequestBudgetTests(unittest.TestCase):
     def test_other_models_keep_the_budget_they_were_given(self):
         self.assertEqual(self.body("nvidia", "some/other-model", 1200)["max_tokens"], 1200)
         self.assertEqual(self.body("custom", OPUS, 1200)["max_tokens"], 1200)
+
+    def test_the_models_of_openai_reason_without_being_asked(self):
+        def limit(model, base_url="https://api.openai.com/v1"):
+            body = self.body("openai", model, 1200, base_url)
+            return body.get("max_completion_tokens", body.get("max_tokens"))
+        for model in ("gpt-6.2-sol", "gpt-5.6-sol", "o3"):
+            self.assertEqual(limit(model), 1200 + 16000, model)
+        # These write 16,384 tokens at most and refuse a higher limit.
+        for model in ("gpt-4o", "gpt-4.1-mini", "chatgpt-4o-latest"):
+            self.assertEqual(limit(model), 1200, model)
+        # Another server behind this provider: its models are not known here.
+        self.assertEqual(limit("gpt-6.2-sol", "http://192.0.2.9:8000/v1"), 1200)
 
 
 class CallLoopTests(unittest.TestCase):

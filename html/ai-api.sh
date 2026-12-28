@@ -4920,6 +4920,15 @@ def get_system_prompt():
 # fcgiwrap cannot stream SSE, so all live traffic goes through the synchronous
 # call_llm_sync/_provider_request_once path below.
 
+def _output_cap(max_output_tokens, reasons):
+    """The output limit of a request whose answer may have this many tokens.
+
+    Every provider counts what a model reasons as output, too. Without room for
+    it the budget of the answer is spent before a word of it is written.
+    """
+    return max(1, int(max_output_tokens)) + (16000 if reasons else 0)
+
+
 def _build_gemini_payload(messages, max_output_tokens=DEFAULT_LLM_MAX_OUTPUT_TOKENS):
     """Map normalized chat messages to Gemini's system/content contract."""
     gemini_contents = []
@@ -4953,7 +4962,7 @@ def _build_gemini_payload(messages, max_output_tokens=DEFAULT_LLM_MAX_OUTPUT_TOK
         # This is the REST field documented for GenerateContentRequest.
         payload['system_instruction'] = {"parts": [{"text": system_text}]}
     payload['generationConfig'] = {
-        "maxOutputTokens": max(1, int(max_output_tokens)),
+        "maxOutputTokens": _output_cap(max_output_tokens, True),
     }
     return payload
 
@@ -5117,12 +5126,12 @@ def _openai_compatible_request(provider, model, messages, base_url, max_output_t
             elif model == 'gcp/google/gemini-4-argon':
                 body['reasoning_effort'] = 'high'
     if max_output_tokens is not None:
-        limit = max(1, int(max_output_tokens))
-        # The cap counts reasoning as output. A model asked for its highest
-        # effort would spend the budget of the answer before writing it.
-        if any(key in body for key in ('reasoning', 'reasoning_effort', 'output_config')):
-            limit += 16000
-        body[limit_key] = limit
+        # OpenAI's own models since GPT-5 reason without being asked. The older
+        # ones do not, and refuse a limit above the 16,384 tokens they can write.
+        body[limit_key] = _output_cap(max_output_tokens, (
+            any(key in body for key in ('reasoning', 'reasoning_effort', 'output_config'))
+            or ('api.openai.com' in url and not re.match(r'(?:chat)?gpt-[34]', model))
+        ))
     return url, json.dumps(body).encode()
 
 
@@ -5229,7 +5238,7 @@ def _provider_request_once(
                 "type": "text", "text": claude_msgs[0]['content'],
                 "cache_control": {"type": "ephemeral"},
             }]
-        payload = json.dumps({"model": model, "max_tokens": max(1, int(max_output_tokens)),
+        payload = json.dumps({"model": model, "max_tokens": _output_cap(max_output_tokens, True),
                               "system": system_field, "messages": claude_msgs}).encode()
         headers = {'Content-Type': 'application/json', 'x-api-key': AI_API_KEY,
                    'anthropic-version': '2023-06-01'}
@@ -5308,6 +5317,10 @@ def _provider_request_once(
             if isinstance(part, dict) and part.get('type', 'text') == 'text'
         )
         truncated = str(result.get('stop_reason') or '').lower() == 'max_tokens'
+        if result.get('stop_reason') == 'refusal':
+            reason = (result.get('stop_details') or {}).get('category')
+            raise RuntimeError("claude declined to answer this request"
+                               + (f" (category: {reason})" if reason else ''))
     elif AI_PROVIDER == 'gemini':
         candidates = result.get('candidates', [])
         parts = candidates[0].get('content', {}).get('parts', []) if candidates else []
@@ -8683,7 +8696,7 @@ def action_test_connection():
         elif provider == 'claude':
             base = requested_api_url.rstrip('/')
             url = base if base.endswith('/messages') else base + '/messages'
-            payload = json.dumps({"model": selected_model, "max_tokens": 1024,
+            payload = json.dumps({"model": selected_model, "max_tokens": _output_cap(1024, True),
                                   "messages": messages[1:]}).encode()
             headers.update({'x-api-key': api_key, 'anthropic-version': '2023-06-01'})
         else:

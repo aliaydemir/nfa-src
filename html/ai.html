@@ -817,8 +817,8 @@ function onProviderChange(userInitiated) {
     } else if (provider === 'openai') {
         if (userInitiated || !apiUrl.value) apiUrl.value = 'https://api.openai.com/v1';
         apiUrl.disabled = false;
-        cloudModel.placeholder = 'gpt-5 / gpt-5-mini';
-        if (userInitiated) cloudModel.value = 'gpt-5';
+        cloudModel.placeholder = 'gpt-6.2-sol / gpt-6.1-terra';
+        if (userInitiated) cloudModel.value = 'gpt-6.2-sol';
     } else if (provider === 'claude') {
         if (userInitiated || !apiUrl.value) apiUrl.value = 'https://api.anthropic.com/v1';
         apiUrl.disabled = false;

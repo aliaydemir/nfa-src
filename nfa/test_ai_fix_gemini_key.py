@@ -51,7 +51,7 @@ class GeminiKeyTransportTests(unittest.TestCase):
 
     def test_chat_and_analysis_request_sends_the_key_as_a_header(self):
         ns = load_symbols(
-            "DEFAULT_LLM_MAX_OUTPUT_TOKENS", "_build_gemini_payload",
+            "_output_cap", "DEFAULT_LLM_MAX_OUTPUT_TOKENS", "_build_gemini_payload",
             "_provider_request_once",
         )
         ns.update({
@@ -69,7 +69,7 @@ class GeminiKeyTransportTests(unittest.TestCase):
         self.assert_key_only_in_header(urlopen, "gemini-test")
 
     def connection_namespace(self, post, saved_key=""):
-        ns = load_symbols("action_test_connection")
+        ns = load_symbols("_output_cap", "action_test_connection")
         captured = {}
 
         def capture(payload):

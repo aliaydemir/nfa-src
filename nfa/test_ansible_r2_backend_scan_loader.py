@@ -194,6 +194,32 @@ class ScanLoaderTest(unittest.TestCase):
         self.assertIn("  gone:\n    l3vni: 4002   # storage\n    note: 'on'\n", (self.host_vars / "sw09.yaml").read_text())
         self.assertLessEqual(loads, 8)
 
+    def test_assign_vrfs_copies_from_a_file_with_a_repeated_key(self):
+        # Ansible reads such a file, the round-trip loader refuses it
+        for name in ("sw00.yaml", "sw01.yaml"):
+            path = self.host_vars / name
+            path.write_text("ssh_vrf: mgmt\nssh_vrf: mgmt\n" + path.read_text())
+        result, _ = run_action(ASSIGN_VRFS_BODY, {"device": "sw09", "vrfs": ["gone"]}, self.ansible_dir)
+        self.assertEqual(result, {"success": True, "added": ["gone"]})
+        self.assertIn("  gone:\n    l3vni: 4002\n", (self.host_vars / "sw09.yaml").read_text())
+
+    def test_assign_vrfs_never_writes_a_vault_value_without_its_tag(self):
+        path = self.host_vars / "sw00.yaml"
+        path.write_text("ssh_vrf: mgmt\nssh_vrf: mgmt\n" + path.read_text().replace(
+            "    l3vni: 4002\n", "    l3vni: 4002\n    password: !vault |\n      $ANSIBLE_VAULT;1.1;AES256\n      3030\n"))
+        before = self.files()
+        result, _ = run_action(ASSIGN_VRFS_BODY, {"device": "sw09", "vrfs": ["gone"], "sources": {"gone": "sw00"}},
+                               self.ansible_dir)
+        self.assertIs(result["success"], False)
+        self.assertIn("sw00.yaml repeats a key", result["error"])
+        self.assertEqual(self.files(), before)
+
+    def test_assign_vrfs_beside_a_device_without_vrfs(self):
+        (self.host_vars / "sw03.yaml").write_text("vrfs:\ninterfaces: {}\n")
+        result, _ = run_action(ASSIGN_VRFS_BODY, {"device": "sw09", "vrfs": ["deleted"]}, self.ansible_dir)
+        self.assertIn("is not defined on any device", result["error"])
+        self.assertNotIn("parse_errors", result)
+
     def test_unassign_vrf_counts_the_other_devices(self):
         result, loads = run_action(UNASSIGN_VRF_BODY, {"device": "sw00", "vrf": "gone"}, self.ansible_dir)
         self.assertIs(result["success"], True, result)
@@ -218,12 +244,28 @@ class ScanLoaderTest(unittest.TestCase):
         self.assertEqual(result["added_vlans"], ["VLAN_A"])
         self.assertLessEqual(loads, 2)
 
+    def test_assign_vlans_with_what_pyyaml_reads_in_another_way(self):
+        # A VRF named NO is a boolean for PyYAML, a profile without content is
+        # none: both were assigned with the round-trip loader, and still are
+        self.with_profiles()
+        profiles = self.inventory / "group_vars" / "all" / "vlan_profiles.yaml"
+        profiles.write_text(profiles.read_text() + "  NORWAY:\n    vlans:\n      200:\n        l2vni: 100200\n"
+                            "        vrf: NO\n        ip: 10.9.9.1/24\n  EMPTY:\n")
+        path = self.host_vars / "sw02.yaml"
+        path.write_text(path.read_text().replace("interfaces:", "  NO:\n    l3vni: 4007\ninterfaces:"))
+        result, _ = run_action(ASSIGN_VLANS_BODY, {"device": "sw02", "vlans": ["NORWAY", "EMPTY"]}, self.ansible_dir)
+        self.assertEqual(result.get("added_vlans"), ["NORWAY", "EMPTY"], result)
+
     def test_delete_vlan_loads_only_the_hosts_with_the_profile(self):
         self.with_profiles()
+        # as Create VLAN writes it: who uses it was a second round of all hosts
+        (self.inventory / "group_vars" / "all" / "sw_port_profiles.yaml").write_text(
+            "sw_port_profiles:\n  ACCESS_VLAN_100:\n    description: a\n    sw_port_mode: access\n    access_vlan: 100\n")
         result, loads = run_action(DELETE_VLAN_BODY, {"profile_name": "VLAN_A"}, self.ansible_dir)
         self.assertIs(result["success"], True, result)
+        self.assertIs(result["port_profile_deleted"], True)
         self.assertEqual(set(result["updated_hosts"]), {"sw00", "sw01"})
-        self.assertLessEqual(loads, 10)
+        self.assertLessEqual(loads, 12)
 
     def test_renames_load_only_the_hosts_with_the_profile(self):
         for body, request, text in (
@@ -289,6 +331,24 @@ class ScanLoaderTest(unittest.TestCase):
         self.assertIs(result["success"], False)
         self.assertEqual(result["in_use"], [{"device": "sw00", "ref": "interface swp1"}])
         self.assertEqual(self.files(), before)
+
+
+    def test_a_name_that_stands_in_the_file_in_another_way_is_renamed(self):
+        # PyYAML writes "\\xDC" for a letter, and doubles an apostrophe
+        for name, written in (("MÜŞTERİ", '"M\\xDC\\u015ETER\\u0130"'), ("it's", "'it''s'"), ("Hall 2", "Hall\n      2")):
+            with self.subTest(name=name):
+                self.setUp()
+                self.with_profiles()
+                (self.inventory / "group_vars" / "all" / "sw_port_profiles.yaml").write_text(
+                    "sw_port_profiles:\n  %s:\n    sw_port_mode: access\n    access_vlan: 1\n" % json.dumps(name))
+                for host in ("sw00.yaml", "sw01.yaml"):
+                    path = self.host_vars / host
+                    path.write_text(path.read_text().replace("sw_port_profile: SERVER", "sw_port_profile: " + written))
+                result, _ = run_action(UPDATE_PORT_PROFILE_BODY, {
+                    "original_name": name, "profile_name": "RACK", "sw_port_mode": "access", "access_vlan": 1}, self.ansible_dir)
+                self.assertIs(result["success"], True, result)
+                self.assertEqual(set(result["updated_hosts"]), {"sw00", "sw01"})
+                self.assertRegex((self.host_vars / "sw01.yaml").read_text(), "sw_port_profile: [\"']?RACK[\"']?\n")
 
 
 class SharedSourceTest(unittest.TestCase):

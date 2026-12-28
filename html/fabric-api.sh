@@ -811,8 +811,7 @@ def _scan_port_profile_refs(_inventory_base, _yaml, _profile):
     _refs = []
     for _p in _iter_inventory_var_files(_inventory_base):
         try:
-            with open(_p, "r") as _rf:
-                _cfg = _yaml.load(_rf) or {}
+            _cfg = _read_inventory_yaml(_yaml, _p, _profile)
         except Exception:
             continue
         if not hasattr(_cfg, "get"):
@@ -995,8 +994,10 @@ def _read_inventory_yaml(_yaml, _p, *_names):
 def _load_if_named(_yaml, _p, _name):
     # For a loop over every host file that changes the ones with _name: the
     # round-trip loader reads only a file in which the name stands at all.
+    # A name with other signs can stand there in quotes, escaped or folded.
+    _plain = all(_c.isascii() and _c.isalnum() or _c in "_.-" for _c in str(_name))
     with open(_p, "r") as _rf:
-        if str(_name) not in _rf.read():
+        if _plain and str(_name) not in _rf.read():
             return {}
         _rf.seek(0)
         return _yaml.load(_rf) or {}
@@ -3338,7 +3339,7 @@ for hf in sorted(glob.glob(os.path.join(host_vars_dir, '*.yaml'))) + sorted(glob
     try:
         hd = _read_inventory_yaml(yaml, hf, *vrf_names)
         _src_map = hd.get('vxlan_int')
-        for vrf_name, vrf_config in hd.get('vrfs', {}).items():
+        for vrf_name, vrf_config in (hd.get('vrfs') or {}).items():
             all_vrf_configs.setdefault(vrf_name, []).append((_stem, vrf_config, set(hd.keys())))
             if hasattr(_src_map, 'get') and _src_map.get(vrf_name) is not None:
                 _src_l3vni_vlan[(_stem, vrf_name)] = _src_map.get(vrf_name)
@@ -3644,9 +3645,18 @@ def _source_stanza(_vrf):
     # definitions above were read as plain values
     _src = _vrf_source_host[_vrf]
     if _src not in _source_data:
-        with open(_src_files[_src], 'r') as f:
-            _source_data[_src] = yaml.load(f)
-    return _source_data[_src]['vrfs'][_vrf]
+        try:
+            with open(_src_files[_src], 'r') as f:
+                _source_data[_src] = yaml.load(f)['vrfs']
+        except Exception:
+            # A repeated key: Ansible reads this file, the loader does not
+            _source_data[_src] = {}
+    if _vrf not in _source_data[_src] and 'ANSIBLE_VAULT;' in json.dumps(_vrf_source[_vrf], default=str):
+        # As a plain value it has lost its tag, and Ansible would not decrypt it
+        print(json.dumps({'success': False, 'error': f'Nothing was assigned to {device}. VRF {_vrf} on {_src} holds a vault value, '
+                          f'and {os.path.basename(_src_files[_src])} repeats a key. Remove the repeated key first.'}))
+        sys.exit(0)
+    return _source_data[_src].get(_vrf, _vrf_source[_vrf])
 
 # Add VRFs
 added = []
@@ -6468,8 +6478,16 @@ _vlan_profiles = {}
 if os.path.exists(_vlan_profiles_file):
     _vlan_profiles = _vc_load_ro(_vlan_profiles_file, yaml).get('vlan_profiles') or {}
     _templates = host_config.get('vlan_templates') if hasattr(host_config, 'get') else None
-    if any(v not in _vlan_profiles for v in vlans + (list(_templates) if isinstance(_templates, list) else [])):
-        # A name such as NO, which PyYAML reads as another type, or none at all
+
+    def _same_for_both_loaders(_name):
+        # Not so for a name or a VRF such as NO or 010, which is another type
+        # for PyYAML, and for a profile with nothing in it
+        _profile = _vlan_profiles.get(_name) if isinstance(_name, str) else None
+        _defs = _profile.get('vlans') if hasattr(_profile, 'get') else None
+        return hasattr(_defs, 'values') and all(
+            isinstance(_def.get('vrf', ''), str) for _def in _defs.values() if hasattr(_def, 'get'))
+
+    if not all(_same_for_both_loaders(v) for v in vlans + (list(_templates) if isinstance(_templates, list) else [])):
         with open(_vlan_profiles_file, 'r') as f:
             _vlan_profiles = (yaml.load(f) or {}).get('vlan_profiles') or {}
 _problems = _vc_assign_problems(device, host_config, vlans, _vlan_profiles,

@@ -450,8 +450,8 @@ server {
             fastcgi_param CONTENT_LENGTH $content_length;
             fastcgi_param HTTP_COOKIE $http_cookie;
             
-            # Longer timeout for parsing large configs
-            fastcgi_read_timeout 60;
+            # Longer timeout for a change that goes through every host file
+            fastcgi_read_timeout 300;
         }
         
         # Search API endpoint (MAC/ARP tables)

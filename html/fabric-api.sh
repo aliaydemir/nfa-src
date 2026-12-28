@@ -452,8 +452,7 @@ def _vc_group_keys(_ansible_dir, _yaml, _keys):
     _found = set()
     for _p in _cglob.glob(_cos.path.join(_gv_dir, "**", "*.yaml"), recursive=True) + _cglob.glob(_cos.path.join(_gv_dir, "**", "*.yml"), recursive=True):
         try:
-            with open(_p, "r") as _cf:
-                _cfg = _yaml.load(_cf) or {}
+            _cfg = _vc_load_ro(_p, _yaml)
         except Exception:
             continue
         if hasattr(_cfg, "keys"):
@@ -979,6 +978,28 @@ def _load_inventory_yaml(_p):
     _Loader.add_multi_constructor("!", _any_tag)
     with open(_p, "r") as _rf:
         return _ryaml.load(_rf, Loader=_Loader) or {}
+
+def _read_inventory_yaml(_yaml, _p, *_names):
+    # For a loop over every host file that only reads: the round-trip loader
+    # is many times slower. It stays for a file PyYAML rejects, and when one
+    # of the _names looked for is another type for PyYAML (NO, 010).
+    import yaml as _ryaml
+    try:
+        if all(isinstance(_ryaml.safe_load(str(_n)), str) for _n in _names):
+            return _load_inventory_yaml(_p)
+    except Exception:
+        pass
+    with open(_p, "r") as _rf:
+        return _yaml.load(_rf) or {}
+
+def _load_if_named(_yaml, _p, _name):
+    # For a loop over every host file that changes the ones with _name: the
+    # round-trip loader reads only a file in which the name stands at all.
+    with open(_p, "r") as _rf:
+        if str(_name) not in _rf.read():
+            return {}
+        _rf.seek(0)
+        return _yaml.load(_rf) or {}
 
 # Unreadable group_vars files that _scan_l3vni_conflicts left out because
 # Ansible never loads them; create_vrf and create_vrf_bulk name them in a
@@ -2669,6 +2690,25 @@ import glob
 ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 host_vars_dir = os.path.join(ansible_dir, 'inventory', 'host_vars')
 
+# Only read here: the fast loader, as in get_vrfs
+def _load_ro(_path):
+    try:
+        import yaml as _pyyaml
+        class _RoLoader(getattr(_pyyaml, 'CSafeLoader', _pyyaml.SafeLoader)):
+            pass
+        def _any_tag(_ld, _suffix, _node):
+            if isinstance(_node, _pyyaml.MappingNode):
+                return _ld.construct_mapping(_node, deep=True)
+            if isinstance(_node, _pyyaml.SequenceNode):
+                return _ld.construct_sequence(_node, deep=True)
+            return _ld.construct_scalar(_node)
+        _RoLoader.add_multi_constructor('!', _any_tag)
+        with open(_path, 'r') as f:
+            return _pyyaml.load(f, Loader=_RoLoader) or {}
+    except Exception:
+        with open(_path, 'r') as f:
+            return yaml.load(f) or {}
+
 # Collect all unique VRFs from all devices
 # (host_vars may use either extension; .yaml wins when both exist)
 vrfs = {}
@@ -2682,23 +2722,25 @@ for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os
     seen_hosts.add(hostname)
     
     try:
-        with open(host_file, 'r') as f:
-            host_data = yaml.load(f) or {}
-            device_vrfs = host_data.get('vrfs') or {}
-            
-            for vrf_name, vrf_config in device_vrfs.items():
-                vrf_config = vrf_config or {}
-                if vrf_name not in vrfs:
-                    vrfs[vrf_name] = {
-                        'name': vrf_name,
-                        'l3vni': vrf_config.get('l3vni'),
-                        'vxlan_int': vrf_config.get('vxlan_int'),
-                        'bgp_profile': (vrf_config.get('bgp') or {}).get('bgp_profile'),
-                        'device_count': 0,
-                        'devices': []
-                    }
-                vrfs[vrf_name]['device_count'] += 1
-                vrfs[vrf_name]['devices'].append(hostname)
+        device_vrfs = _load_ro(host_file).get('vrfs') or {}
+        if not all(isinstance(_name, str) for _name in device_vrfs):
+            # A name such as NO, which PyYAML reads as another type
+            with open(host_file, 'r') as f:
+                device_vrfs = yaml.load(f).get('vrfs')
+        
+        for vrf_name, vrf_config in device_vrfs.items():
+            vrf_config = vrf_config or {}
+            if vrf_name not in vrfs:
+                vrfs[vrf_name] = {
+                    'name': vrf_name,
+                    'l3vni': vrf_config.get('l3vni'),
+                    'vxlan_int': vrf_config.get('vxlan_int'),
+                    'bgp_profile': (vrf_config.get('bgp') or {}).get('bgp_profile'),
+                    'device_count': 0,
+                    'devices': []
+                }
+            vrfs[vrf_name]['device_count'] += 1
+            vrfs[vrf_name]['devices'].append(hostname)
     except Exception as e:
         parse_errors[os.path.basename(host_file)] = str(e)
 
@@ -3283,6 +3325,7 @@ if 'vrfs' not in host_data:
 # Every definition is kept, in host name order, so the choice of what to
 # copy does not depend on the order the directory lists its files in.
 all_vrf_configs = {}
+_src_files = {}
 _src_l3vni_vlan = {}
 _harvest_errors = {}
 _seen_hosts = set()
@@ -3291,14 +3334,14 @@ for hf in sorted(glob.glob(os.path.join(host_vars_dir, '*.yaml'))) + sorted(glob
     if _stem in _seen_hosts:
         continue
     _seen_hosts.add(_stem)
+    _src_files[_stem] = hf
     try:
-        with open(hf, 'r') as f:
-            hd = yaml.load(f) or {}
-            _src_map = hd.get('vxlan_int')
-            for vrf_name, vrf_config in hd.get('vrfs', {}).items():
-                all_vrf_configs.setdefault(vrf_name, []).append((_stem, vrf_config, set(hd.keys())))
-                if hasattr(_src_map, 'get') and _src_map.get(vrf_name) is not None:
-                    _src_l3vni_vlan[(_stem, vrf_name)] = _src_map.get(vrf_name)
+        hd = _read_inventory_yaml(yaml, hf, *vrf_names)
+        _src_map = hd.get('vxlan_int')
+        for vrf_name, vrf_config in hd.get('vrfs', {}).items():
+            all_vrf_configs.setdefault(vrf_name, []).append((_stem, vrf_config, set(hd.keys())))
+            if hasattr(_src_map, 'get') and _src_map.get(vrf_name) is not None:
+                _src_l3vni_vlan[(_stem, vrf_name)] = _src_map.get(vrf_name)
     except Exception as e:
         _harvest_errors[os.path.basename(hf)] = str(e)
 
@@ -3594,12 +3637,23 @@ def _normalize_copied_asn(container, key):
     else:
         del container[key]
 
+_source_data = {}
+
+def _source_stanza(_vrf):
+    # The stanza as its file has it, with its quotes and comments: the
+    # definitions above were read as plain values
+    _src = _vrf_source_host[_vrf]
+    if _src not in _source_data:
+        with open(_src_files[_src], 'r') as f:
+            _source_data[_src] = yaml.load(f)
+    return _source_data[_src]['vrfs'][_vrf]
+
 # Add VRFs
 added = []
 for vrf_name in vrf_names:
     if vrf_name not in host_data['vrfs']:
         if vrf_name in _vrf_source:
-            vrf_config = copy.deepcopy(_vrf_source[vrf_name])
+            vrf_config = copy.deepcopy(_source_stanza(vrf_name))
             # Don't copy the source device's ASN; use this device's own or omit
             if 'bgp_asn' in vrf_config:
                 _normalize_copied_asn(vrf_config, 'bgp_asn')
@@ -3796,8 +3850,7 @@ remaining_devices = 0
 group_vars_refs = []
 for hf in _iter_inventory_var_files(inventory_base):
     try:
-        with open(hf, 'r') as f:
-            hd = yaml.load(f) or {}
+        hd = _read_inventory_yaml(yaml, hf, vrf_name)
         if hasattr(hd, 'get') and vrf_name in (hd.get('vrfs') or {}):
             if os.path.dirname(hf) == host_vars_dir:
                 remaining_devices += 1
@@ -3939,8 +3992,7 @@ except Exception:
 _l3vni_vlans = _l3vni_vlan_by_device(os.path.join(ansible_dir, 'inventory'), vrf_name)
 for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os.path.join(host_vars_dir, '*.yml')):
     try:
-        with open(host_file, 'r') as f:
-            host_data = yaml.load(f) or {}
+        host_data = _load_if_named(yaml, host_file, vrf_name)
 
         if 'vrfs' in host_data and vrf_name in host_data['vrfs']:
             _this = os.path.basename(host_file).rsplit('.', 1)[0]
@@ -5080,8 +5132,7 @@ try:
         ref_files = _iter_inventory_var_files(inventory_base, _exclude=(bgp_file,))
         for hv in ref_files:
             try:
-                with open(hv, 'r') as f:
-                    hv_cfg = yaml.load(f) or {}
+                hv_cfg = _load_if_named(yaml, hv, original_name)
             except Exception:
                 continue
             if not hasattr(hv_cfg, 'get'):
@@ -5622,8 +5673,7 @@ if original_name != profile_name:
     host_vars_dir = os.path.join(inventory_base, 'host_vars')
     for hv in _iter_inventory_var_files(inventory_base, _exclude=(port_file,)):
         try:
-            with open(hv, 'r') as f:
-                hv_cfg = yaml.load(f) or {}
+            hv_cfg = _load_if_named(yaml, hv, original_name)
         except Exception:
             continue
         if not hasattr(hv_cfg, 'get'):
@@ -6107,7 +6157,12 @@ if profile_data and 'vlans' in profile_data:
 # longer has, and neither the role preflight nor nv-validate reports that.
 # The cascade also takes the profile out of a group_vars list, so a device
 # that can have the profile from such a list is judged the same way.
-_port_profiles = _load_group_all(inventory_base, yaml, 'sw_port_profiles.yaml', 'sw_port_profiles')
+try:
+    _port_profiles = _read_inventory_yaml(yaml, port_profiles_file, profile_name).get('sw_port_profiles')
+except Exception:
+    _port_profiles = None
+if not hasattr(_port_profiles, 'get'):
+    _port_profiles = {}
 _group_lists = _group_vlan_template_lists(inventory_base, yaml, profile_name)
 # Ports and bonds can also be defined in a group_vars file (written by hand:
 # NFA writes them to host_vars only). NFA does not resolve group membership,
@@ -6134,8 +6189,7 @@ for _gp in sorted(_iter_inventory_var_files(inventory_base, _exclude=(vlan_profi
 _still_used = []
 for _hv in _host_files:
     try:
-        with open(_hv, 'r') as _hf:
-            _hcfg = yaml.load(_hf) or {}
+        _hcfg = _read_inventory_yaml(yaml, _hv, profile_name)
     except Exception:
         continue
     _vt = _hcfg.get('vlan_templates') if hasattr(_hcfg, 'get') else None
@@ -6303,8 +6357,7 @@ host_vars_dir = os.path.join(inventory_base, 'host_vars')
 _group_templates = _vlan_templates_in_group_vars(inventory_base)
 for hv in _iter_inventory_var_files(inventory_base, _exclude=(vlan_profiles_file, port_profiles_file)):
     try:
-        with open(hv, 'r') as f:
-            hv_cfg = yaml.load(f) or {}
+        hv_cfg = _load_if_named(yaml, hv, profile_name)
     except Exception:
         continue
     if not hasattr(hv_cfg, 'get'):
@@ -6413,8 +6466,12 @@ if not isinstance(vlans, list) or any(not isinstance(v, str) or not v for v in v
 _vlan_profiles_file = os.path.join(inventory_base, 'group_vars', 'all', 'vlan_profiles.yaml')
 _vlan_profiles = {}
 if os.path.exists(_vlan_profiles_file):
-    with open(_vlan_profiles_file, 'r') as f:
-        _vlan_profiles = (yaml.load(f) or {}).get('vlan_profiles') or {}
+    _vlan_profiles = _vc_load_ro(_vlan_profiles_file, yaml).get('vlan_profiles') or {}
+    _templates = host_config.get('vlan_templates') if hasattr(host_config, 'get') else None
+    if any(v not in _vlan_profiles for v in vlans + (list(_templates) if isinstance(_templates, list) else [])):
+        # A name such as NO, which PyYAML reads as another type, or none at all
+        with open(_vlan_profiles_file, 'r') as f:
+            _vlan_profiles = (yaml.load(f) or {}).get('vlan_profiles') or {}
 _problems = _vc_assign_problems(device, host_config, vlans, _vlan_profiles,
                                 _vc_group_keys(ansible_dir, yaml, ('vrfs', 'vrr_ip', 'mlag', 'evpn_mh')))
 if _problems:
@@ -6983,8 +7040,7 @@ try:
         host_vars_dir = os.path.join(inventory_base, 'host_vars')
         for hv in _iter_inventory_var_files(inventory_base, _exclude=(vlan_profiles_file,)):
             try:
-                with open(hv, 'r') as f:
-                    hv_cfg = yaml.load(f) or {}
+                hv_cfg = _load_if_named(yaml, hv, original_name)
             except Exception:
                 continue
             if not hasattr(hv_cfg, 'get'):

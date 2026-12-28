@@ -8,6 +8,11 @@ so with one per host the request time grows with the fabric. These scans read
 with PyYAML (as Ansible does, taking !vault and !unsafe) and keep ruamel for
 the files they write and as the fallback for a file PyYAML rejects.
 
+So do the list behind "Assign VRF", the assignment itself, the check before
+a VLAN profile is deleted, and the renames of a VLAN, port or BGP profile:
+with 500 switches each of them took 20 to 60 seconds, and the web server
+answered "504 Gateway Time-out" to a change that was made all the same.
+
 The tests count round-trip loads instead of measuring time.
 """
 
@@ -56,6 +61,12 @@ BULK_CREATE_VLANS_BODY = _heredoc_body("bulk_create_vlans() {")
 UPDATE_VLAN_BODY = _heredoc_body("update_vlan() {")
 DELETE_VRF_GLOBAL_BODY = _heredoc_body("delete_vrf_global() {")
 UNASSIGN_VRF_BODY = _heredoc_body("unassign_vrf() {")
+GET_AVAILABLE_VRFS_BODY = _heredoc_body("get_available_vrfs() {", opener="python3 << 'PYTHON'\n")
+ASSIGN_VRFS_BODY = _heredoc_body("assign_vrfs() {")
+ASSIGN_VLANS_BODY = _heredoc_body("assign_vlans() {")
+DELETE_VLAN_BODY = _heredoc_body("delete_vlan() {")
+UPDATE_PORT_PROFILE_BODY = _heredoc_body("update_port_profile() {")
+UPDATE_BGP_PROFILE_BODY = _heredoc_body("update_bgp_profile() {")
 
 
 def run_action(body, post_data, ansible_dir):
@@ -155,13 +166,81 @@ class ScanLoaderTest(unittest.TestCase):
         self.assertIs(result["success"], True, result)
         self.assertLessEqual(loads, 3)
 
-    def test_delete_vrf_global_reads_each_host_once_with_the_round_trip_loader(self):
+    def test_delete_vrf_global_reads_only_the_hosts_with_the_vrf_with_the_round_trip_loader(self):
         result, loads = run_action(DELETE_VRF_GLOBAL_BODY, {"vrf_name": "gone"}, self.ansible_dir)
         self.assertIs(result["success"], True, result)
         self.assertEqual(set(result["devices_updated"]), {"sw00", "sw01"})
-        # the pass that rewrites the files, the group_vars files, and one
-        # load more for each of the two host files that are written
-        self.assertLessEqual(loads, HOSTS + 8)
+        # the two host files, one load more for each when it is written, and
+        # the group_vars files
+        self.assertLessEqual(loads, 10)
+
+    def test_get_available_vrfs(self):
+        result, loads = run_action(GET_AVAILABLE_VRFS_BODY, {}, self.ansible_dir)
+        self.assertEqual({vrf["name"]: vrf["device_count"] for vrf in result["vrfs"]},
+                         {"default": HOSTS, "blue": HOSTS, "gone": 2})
+        self.assertEqual(loads, 0)
+        path = self.host_vars / "sw03.yaml"
+        path.write_text(path.read_text().replace("interfaces:", "  NO:\n    l3vni: 4004\ninterfaces:"))
+        result, loads = run_action(GET_AVAILABLE_VRFS_BODY, {}, self.ansible_dir)
+        self.assertIn("NO", [vrf["name"] for vrf in result["vrfs"]])
+        self.assertEqual(loads, 1)
+
+    def test_assign_vrfs_copies_the_stanza_as_its_file_has_it(self):
+        for name in ("sw00.yaml", "sw01.yaml"):
+            path = self.host_vars / name
+            path.write_text(path.read_text().replace("    l3vni: 4002\n", "    l3vni: 4002   # storage\n    note: 'on'\n"))
+        result, loads = run_action(ASSIGN_VRFS_BODY, {"device": "sw09", "vrfs": ["gone"]}, self.ansible_dir)
+        self.assertEqual(result, {"success": True, "added": ["gone"]})
+        self.assertIn("  gone:\n    l3vni: 4002   # storage\n    note: 'on'\n", (self.host_vars / "sw09.yaml").read_text())
+        self.assertLessEqual(loads, 8)
+
+    def test_unassign_vrf_counts_the_other_devices(self):
+        result, loads = run_action(UNASSIGN_VRF_BODY, {"device": "sw00", "vrf": "gone"}, self.ansible_dir)
+        self.assertIs(result["success"], True, result)
+        self.assertEqual(result["remaining_devices"], 1)
+        self.assertLessEqual(loads, 8)
+
+    def with_profiles(self):
+        """Two of the hosts use the VLAN, the port and the BGP profile."""
+        group_all = self.inventory / "group_vars" / "all"
+        (group_all / "sw_port_profiles.yaml").write_text(
+            "sw_port_profiles:\n  SERVER:\n    sw_port_mode: access\n    access_vlan: 1\n")
+        (group_all / "bgp_profiles.yaml").write_text("bgp_profiles:\n  BLUE:\n    peer_groups: {}\n")
+        for name in ("sw00.yaml", "sw01.yaml"):
+            path = self.host_vars / name
+            path.write_text("vlan_templates:\n  - VLAN_A   # storage\n" + path.read_text().replace(
+                "    l3vni: 4001\n", "    l3vni: 4001\n    bgp:\n      bgp_profile: BLUE\n").replace(
+                "    description: x\n", "    description: x\n    sw_port_profile: SERVER\n"))
+
+    def test_assign_vlans(self):
+        self.with_profiles()
+        result, loads = run_action(ASSIGN_VLANS_BODY, {"device": "sw02", "vlans": ["VLAN_A"]}, self.ansible_dir)
+        self.assertEqual(result["added_vlans"], ["VLAN_A"])
+        self.assertLessEqual(loads, 2)
+
+    def test_delete_vlan_loads_only_the_hosts_with_the_profile(self):
+        self.with_profiles()
+        result, loads = run_action(DELETE_VLAN_BODY, {"profile_name": "VLAN_A"}, self.ansible_dir)
+        self.assertIs(result["success"], True, result)
+        self.assertEqual(set(result["updated_hosts"]), {"sw00", "sw01"})
+        self.assertLessEqual(loads, 10)
+
+    def test_renames_load_only_the_hosts_with_the_profile(self):
+        for body, request, text in (
+                (UPDATE_VLAN_BODY, {"original_name": "VLAN_A", "profile_name": "VLAN_B", "vlan_id": 100,
+                                    "description": "a", "l2vni": 100100, "svi_enabled": False}, "  - VLAN_B"),
+                (UPDATE_PORT_PROFILE_BODY, {"original_name": "SERVER", "profile_name": "RACK", "sw_port_mode": "access",
+                                            "access_vlan": 1}, "sw_port_profile: RACK\n"),
+                (UPDATE_BGP_PROFILE_BODY, {"original_name": "BLUE", "profile_name": "AZURE", "peer_groups": {}},
+                 "bgp_profile: AZURE\n")):
+            with self.subTest(profile=request["profile_name"]):
+                self.setUp()
+                self.with_profiles()
+                result, loads = run_action(body, request, self.ansible_dir)
+                self.assertIs(result["success"], True, result)
+                self.assertEqual(set(result["updated_hosts"]), {"sw00", "sw01"})
+                self.assertIn(text, (self.host_vars / "sw01.yaml").read_text())
+                self.assertLessEqual(loads, 12)
 
     def test_file_with_ansible_tags_is_read(self):
         path = self.host_vars / "sw05.yaml"

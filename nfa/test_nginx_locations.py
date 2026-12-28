@@ -95,6 +95,15 @@ class NginxShLocationTests(unittest.TestCase):
             f"{missing}",
         )
 
+    def test_a_change_of_every_host_file_has_time_to_answer(self):
+        # A new name for a profile that 460 switches use takes most of a
+        # minute; after 60 seconds nginx answered 504 to a change that was made.
+        site = NGINX_SITE.read_text(encoding="utf-8")
+        for name in ("fabric-api.sh", "ansible-api.sh"):
+            with self.subTest(endpoint=name):
+                block = re.search(r"location = /%s \{(.*?)\n        \}" % re.escape(name), site, re.S).group(1)
+                self.assertGreaterEqual(int(re.search(r"fastcgi_read_timeout (\d+);", block).group(1)), 300)
+
     def test_every_referenced_endpoint_script_exists(self):
         # A location block pointing at a missing CGI is the same deploy-time
         # 404/502 class of failure as a missing location.

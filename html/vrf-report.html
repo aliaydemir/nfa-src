@@ -1578,6 +1578,8 @@
             const btn = document.querySelector('#assign-vrf-modal .btn-create');
             btn.disabled = true;
             btn.textContent = 'Applying...';
+            // One request for each switch: whoever leaves the page now ends it half way
+            onbeforeunload = (event) => event.preventDefault();
             
             // A pass that follows a choice adds to the results of the pass before it
             let errors = answered ? answered.done.errors : [];
@@ -1595,7 +1597,8 @@
             let question = null;
             
             // Add VRF to new devices
-            for (const device of toAdd) {
+            for (const [index, device] of toAdd.entries()) {
+                btn.textContent = `Adding ${index + 1} of ${toAdd.length}...`;
                 try {
                     const request = { device: device, vrfs: [vrfName] };
                     if (source) {
@@ -1630,7 +1633,8 @@
             // for the choice of what to copy: a removal can take away the
             // very definition that is offered (a VRF that moves from one
             // device to another), so the removals follow the choice.
-            for (const device of waiting.length > 0 ? [] : toRemove) {
+            for (const [index, device] of (waiting.length > 0 ? [] : toRemove).entries()) {
+                btn.textContent = `Removing ${index + 1} of ${toRemove.length}...`;
                 try {
                     const resp = await fetch('/fabric-api.sh?action=unassign-vrf', {
                         method: 'POST',
@@ -1651,6 +1655,7 @@
                 }
             }
             
+            onbeforeunload = null;
             const done = { added: addedCount, removed: removedCount, alreadyThere, errors, notes, leakCleanupFailed };
             // The dialog stays open to ask, unless it was closed meanwhile
             if (waiting.length > 0 && assigningVrfName === vrfName) {

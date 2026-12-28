@@ -1927,6 +1927,27 @@
             }
         }
 
+        // One request for each switch: with hundreds of them that takes minutes,
+        // and whoever leaves the page ends it half way.
+        async function assignToDevices(devices, profileName, button) {
+            const failedDevices = [];
+            onbeforeunload = (event) => event.preventDefault();
+            for (const [index, device] of devices.entries()) {
+                button.textContent = `Assigning ${index + 1} of ${devices.length}...`;
+                try {
+                    const response = await fetch('/fabric-api.sh?action=assign-vlans', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ device: device, vlans: [profileName] })
+                    });
+                    const result = await response.json();
+                    if (!result.success) failedDevices.push(device + (result.error ? ' (' + result.error + ')' : ''));
+                } catch (e) { failedDevices.push(device); }
+            }
+            onbeforeunload = null;
+            return { assignedCount: devices.length - failedDevices.length, failedDevices };
+        }
+
         async function createVlan() {
             const createBtn = document.getElementById('btn-create');
             const isRangeMode = document.getElementById('vlan-range-mode').checked;
@@ -1990,24 +2011,8 @@
                         const selectedDevices = Array.from(document.querySelectorAll('input[name="create-vlan-devices"]:checked')).map(cb => cb.value);
                         const createdVlans = result.created_vlans || [];
                         const createdCount = createdVlans.length || count;
-                        const failedDevices = [];
-                        let assignedCount = 0;
-
-                        if (selectedDevices.length > 0 && createdVlans.length > 0) {
-                            createBtn.textContent = 'Assigning to devices...';
-                            for (const device of selectedDevices) {
-                                try {
-                                    const assignResp = await fetch('/fabric-api.sh?action=assign-vlans', {
-                                        method: 'POST',
-                                        headers: { 'Content-Type': 'application/json' },
-                                        body: JSON.stringify({ device: device, vlans: [profileName] })
-                                    });
-                                    const assignResult = await assignResp.json();
-                                    if (assignResult.success) assignedCount++;
-                                    else failedDevices.push(device + (assignResult.error ? ' (' + assignResult.error + ')' : ''));
-                                } catch (e) { failedDevices.push(device); }
-                            }
-                        }
+                        const { assignedCount, failedDevices } = await assignToDevices(
+                            createdVlans.length > 0 ? selectedDevices : [], profileName, createBtn);
 
                         closeCreateModal();
                         let msg = `${createdCount} VLAN${createdCount !== 1 ? 's' : ''} created`;
@@ -2083,22 +2088,7 @@
                     const selectedDevices = Array.from(document.querySelectorAll('input[name="create-vlan-devices"]:checked')).map(cb => cb.value);
                     const profileName = data.profile_name;
                     
-                    let assignedCount = 0;
-                    const failedDevices = [];
-                    if (selectedDevices.length > 0) {
-                        for (const device of selectedDevices) {
-                            try {
-                                const assignResp = await fetch('/fabric-api.sh?action=assign-vlans', {
-                                    method: 'POST',
-                                    headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify({ device: device, vlans: [profileName] })
-                                });
-                                const assignResult = await assignResp.json();
-                                if (assignResult.success) assignedCount++;
-                                else failedDevices.push(device + (assignResult.error ? ' (' + assignResult.error + ')' : ''));
-                            } catch (e) { failedDevices.push(device); }
-                        }
-                    }
+                    const { assignedCount, failedDevices } = await assignToDevices(selectedDevices, profileName, createBtn);
                     
                     // Handle leaking if enabled
                     let leakingMsg = '';

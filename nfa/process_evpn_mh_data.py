@@ -867,6 +867,7 @@ def render_report(
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>EVPN Multi-Homing Analysis</title>
+<link rel="shortcut icon" href="/png/favicon.ico">
 <link rel="stylesheet" type="text/css" href="/css/table-filter.css?v=20260716-tf-3">
 <style>
 * {{ box-sizing:border-box; }}

@@ -169,6 +169,21 @@ test('create: a device that refuses the VLAN is named with the reason', async ()
     assert.ok(p.alerts.at(-1).startsWith('VLAN created successfully!\nFailed to assign on: edge-1 (X)'), p.alerts.at(-1));
 });
 
+test('create: the button counts the switches, and leaving the page is asked about until the last one', async () => {
+    // 460 switches took six minutes behind "Assigning to devices...", and
+    // whoever opened another page meanwhile ended it half way
+    const seen = [];
+    let p;
+    const assign = call => { seen.push([call.body.device, p.element('btn-create').textContent, p.run('typeof onbeforeunload')]); };
+    p = open({ 'assign-vlans': assign });
+    assert.deepEqual({ ...await p.run(
+        'assignToDevices(["edge-1", "edge-2", "edge-3"], "VLAN_330", document.getElementById("btn-create"))').then(
+        result => ({ count: result.assignedCount, failed: result.failedDevices.length })) }, { count: 3, failed: 0 });
+    assert.deepEqual(seen, [['edge-1', 'Assigning 1 of 3...', 'function'], ['edge-2', 'Assigning 2 of 3...', 'function'],
+        ['edge-3', 'Assigning 3 of 3...', 'function']]);
+    assert.equal(p.run('onbeforeunload'), null);
+});
+
 test('create: a refused leak is shown, not dropped', async () => {
     const p = await createVlan({ 'add-subnet-leak': NO_PREFIX_LIST });
     assert.deepEqual(p.posts('add-subnet-leak'), [{ subnet: '10.33.0.0/24', route_map: 'IMPORT_X' }]);

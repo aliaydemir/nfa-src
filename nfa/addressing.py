@@ -14,7 +14,8 @@ from urllib.parse import quote
 
 _HOST_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _ZONE_PATTERN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
-_DOTTED_NUMBER_PATTERN = re.compile(r"[0-9]+(?:\.[0-9]+){3}")
+# ssh connects to 192.0.0.2 when it is told 192.0.2.
+_DOTTED_NUMBER_PATTERN = re.compile(r"[0-9]+(?:\.[0-9]+)+\.?")
 
 
 def normalize_address(value, *, allow_hostname=False):

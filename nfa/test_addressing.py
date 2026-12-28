@@ -45,6 +45,7 @@ class NormalizeAddressTests(unittest.TestCase):
     def test_malformed_addresses_are_never_treated_as_dns_names(self):
         for value in (
             "2001:db8::gg", "2001:::1", "2001:db8::1::2", "192.0.2.999",
+            "192.0.2", "192.0", "192.0.2.", "192.0.2.1.5",  # ssh takes 192.0.2 for 192.0.0.2
             "192.000.2.1", "[2001:db8::1]", "[2001:db8::1]:22",
             "fe80::1%", "fe80::1%eth0%en0", "fe80::1%eth 0",
             "fe80::1%/eth0", "fe80::1%-eth0", "192.0.2.1%eth0",

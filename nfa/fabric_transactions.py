@@ -16,6 +16,11 @@ import sys
 import tempfile
 import warnings
 
+try:
+    from fabric_inventory import BLOCKS, ENTRIES
+except ModuleNotFoundError:
+    from nfa.fabric_inventory import BLOCKS, ENTRIES
+
 JOURNAL = ".nfa-write-journal.json"
 
 # ruamel round-trips as YAML 1.2 and writes these strings as plain scalars.
@@ -57,6 +62,10 @@ _DIRECTIVES = "_nfa_directives"
 _SOURCE_NAME = "_nfa_source_name"
 # How that file is laid out, as far as ruamel can be told (_file_style)
 _SOURCE_STYLE = "_nfa_source_style"
+# The blocks of a document that have nothing under them (_open_blocks). What a
+# port, a VRF or vlan_templates without a value means, their writers know.
+_OPENED = "_nfa_opened_blocks"
+_ENTRIES_AS_THEY_ARE = frozenset(("interfaces", "vrfs"))
 # A file longer than this is written the way ruamel lays it out: comparing
 # it line by line would cost more than its diff is worth
 _KEEP_LAYOUT_MAX_LINES = 20000
@@ -230,6 +239,27 @@ def _pyyaml_booleans(yaml):
     yaml.Resolver = Resolver
     # One that was built before the guard: the next document gets a new one
     vars(yaml).pop("_resolver", None)
+
+
+def _open_blocks(document):
+    """Put an empty block where a name has nothing under it, which YAML reads
+    as null: a writer adds to it. What stays empty is written as it was.
+    """
+    from ruamel.yaml.comments import CommentedMap, CommentedSeq
+
+    opened, seen, open_nodes = [], set(), [(document, False)]
+    while open_nodes:
+        node, entries = open_nodes.pop()
+        if not isinstance(node, dict) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        for key, value in list(getattr(node, "non_merged_items", node.items)()):
+            if value is None and (entries or key == "dhcp_relay" or key in BLOCKS or key in ENTRIES):
+                node[key] = CommentedSeq() if key == "dhcp_relay" else CommentedMap()
+                opened.append((node, key, node[key]))
+            else:
+                open_nodes.append((value, key in ENTRIES and key not in _ENTRIES_AS_THEY_ARE))
+    return opened
 
 
 def yaml11_guard(yaml):
@@ -447,8 +477,9 @@ def yaml11_guard(yaml):
             _warn_again(warning, stream)
         places = {}
         own = directives()
+        opened = _open_blocks(document)
         walk(document, places, False, set(), (), is11(own))
-        kept = [(_DIRECTIVES, own)]
+        kept = [(_DIRECTIVES, own), (_OPENED, opened)]
         if places:
             # Kept on the document, so they are dropped together with it
             kept.append((_YAML11_KEYS, places))
@@ -468,6 +499,17 @@ def yaml11_guard(yaml):
         return document
 
     def guarded_dump(data, stream=None, *args, **kwargs):
+        still_empty = [(node, key, block) for node, key, block in getattr(data, _OPENED, ())
+                       if not block and node.get(key) is block]
+        for node, key, _block in still_empty:
+            node[key] = None
+        try:
+            return dump_document(data, stream, *args, **kwargs)
+        finally:
+            for node, key, block in still_empty:
+                node[key] = block
+
+    def dump_document(data, stream, *args, **kwargs):
         held, own = directives(), getattr(data, _DIRECTIVES, plain)
         configured = layout()
         # Raises before the first byte is written

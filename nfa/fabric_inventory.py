@@ -47,6 +47,26 @@ def hostnames(word):
     return [name + word for name in names]
 
 
+# Blocks of the vars files that hold named entries, and blocks inside of those
+ENTRIES = frozenset(('vlan_profiles', 'sw_port_profiles', 'bgp_profiles', 'vrfs', 'interfaces', 'bonds',
+                     'vlans', 'peer_groups'))
+BLOCKS = frozenset(('vrr', 'bgp', 'peers', 'ipv4_unicast_af', 'ipv6_unicast_af', 'l2vpn_evpn_af', 'route_import'))
+
+
+def filled(node, entries=False):
+    """The data of a vars file, for pages that only read it: a profile, VRF or
+    bond with nothing under its name is null in YAML and an empty one here.
+    The pages know a port and a sub-interface without a value themselves."""
+    if not isinstance(node, dict):
+        return node
+    result = {}
+    for key, value in node.items():
+        if value is None and (entries or key in ENTRIES or key in BLOCKS):
+            value = {}
+        result[key] = filled(value, key in ENTRIES and key != 'interfaces')
+    return result
+
+
 def read_inventory(path):
     """Return direct members and parent edges from a single INI source."""
     groups, parents = {}, {}

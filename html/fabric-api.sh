@@ -2265,14 +2265,16 @@ try:
     sys.path.insert(0, os.environ.get('NFA_DIR', ''))
     try:
         from migration_bounce import fabric_ports, load_bgp_profiles, inventory_info, with_group_vrfs
+        from fabric_inventory import filled
     except ModuleNotFoundError:
         from nfa.migration_bounce import fabric_ports, load_bgp_profiles, inventory_info, with_group_vrfs
+        from nfa.fabric_inventory import filled
     groups, address = inventory_info(ansible_dir, hostname)
     device_info = {'hostname': hostname, 'group': groups[0] if groups else None, 'ip': address}
     # Groups that disagree must not keep the device from opening; only the
     # migration writer and the port bounce refuse it.
     inherited_conflicts = []
-    config = with_group_vrfs(ansible_dir, hostname, config, groups, inherited_conflicts)
+    config = filled(with_group_vrfs(ansible_dir, hostname, config, groups, inherited_conflicts))
     inherited_warning = {'inherited_warning': (
         f"{'; '.join(inherited_conflicts)}. This page shows one of the definitions, and Ansible may use "
         "another. Fabric Migration refuses the device until they agree or its own host_vars file sets them."
@@ -2282,7 +2284,7 @@ try:
     port_profiles = {}
     if os.path.exists(port_profiles_file):
         with open(port_profiles_file, 'r') as f:
-            pp_config = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
+            pp_config = filled(yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {})
             port_profiles = pp_config.get('sw_port_profiles', {})
     
     # Ports the role renders as BGP unnumbered neighbors, and MLAG peerlink
@@ -2308,12 +2310,12 @@ try:
             # Named like the host_vars stream above, for the error text
             vlan_profiles_stream = io.BytesIO(vlan_profiles_raw)
             vlan_profiles_stream.name = vlan_profiles_file
-            vp_config = yaml.load(vlan_profiles_stream, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
+            vp_config = filled(yaml.load(vlan_profiles_stream, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {})
             
             vlan_profiles = vp_config.get('vlan_profiles', {})
             # Build VLAN ID to VRF mapping and VLAN profile data
             for profile_name, profile_data in vlan_profiles.items():
-                if profile_data and 'vlans' in profile_data:
+                if profile_data and profile_data.get('vlans'):
                     vrr_enabled = profile_data.get('vrr', {}).get('state', False)
                     vlan_ids = sorted([int(v) for v in profile_data['vlans'].keys()])
                     
@@ -2443,13 +2445,20 @@ get_vlan_profiles() {
 import json
 import yaml  # PyYAML - faster for read-only operations
 import os
+import sys
+
+sys.path.insert(0, os.environ.get('NFA_DIR', ''))
+try:
+    from fabric_inventory import filled
+except ModuleNotFoundError:
+    from nfa.fabric_inventory import filled
 
 ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 vlan_file = f"{ansible_dir}/inventory/group_vars/all/vlan_profiles.yaml"
 
 try:
     with open(vlan_file, 'r') as f:
-        config = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
+        config = filled(yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {})
     
     print(json.dumps({
         'success': True,
@@ -2621,14 +2630,14 @@ try:
     if os.path.exists(bgp_file):
         with open(bgp_file, 'r') as f:
             data = yaml.load(f) or {}
-            bgp_profiles = data.get('bgp_profiles', {})
+            bgp_profiles = data.get('bgp_profiles') or {}
             
             # Find all VRFs mentioned in from_vrf across all profiles
             imported_vrfs = set()
             for profile_name, profile_config in bgp_profiles.items():
-                ipv4_af = profile_config.get('ipv4_unicast_af', {})
-                route_import = ipv4_af.get('route_import', {})
-                from_vrf = route_import.get('from_vrf', [])
+                ipv4_af = (profile_config or {}).get('ipv4_unicast_af') or {}
+                route_import = ipv4_af.get('route_import') or {}
+                from_vrf = route_import.get('from_vrf') or []
                 for vrf in from_vrf:
                     imported_vrfs.add(vrf)
             
@@ -2675,15 +2684,16 @@ for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os
     try:
         with open(host_file, 'r') as f:
             host_data = yaml.load(f) or {}
-            device_vrfs = host_data.get('vrfs', {})
+            device_vrfs = host_data.get('vrfs') or {}
             
             for vrf_name, vrf_config in device_vrfs.items():
+                vrf_config = vrf_config or {}
                 if vrf_name not in vrfs:
                     vrfs[vrf_name] = {
                         'name': vrf_name,
                         'l3vni': vrf_config.get('l3vni'),
                         'vxlan_int': vrf_config.get('vxlan_int'),
-                        'bgp_profile': vrf_config.get('bgp', {}).get('bgp_profile'),
+                        'bgp_profile': (vrf_config.get('bgp') or {}).get('bgp_profile'),
                         'device_count': 0,
                         'devices': []
                     }
@@ -4188,6 +4198,13 @@ import io
 import yaml  # PyYAML - faster for read-only operations
 import os
 import glob
+import sys
+
+sys.path.insert(0, os.environ.get('NFA_DIR', ''))
+try:
+    from fabric_inventory import filled
+except ModuleNotFoundError:
+    from nfa.fabric_inventory import filled
 
 ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 inventory_base = os.path.join(ansible_dir, 'inventory')
@@ -4209,12 +4226,12 @@ if os.path.exists(vlan_file):
         # up in the web server's error log) names the file, not "<byte string>"
         vlan_stream = io.BytesIO(vlan_raw)
         vlan_stream.name = vlan_file
-        data = yaml.load(vlan_stream, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
+        data = filled(yaml.load(vlan_stream, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {})
         vlan_profiles = data.get('vlan_profiles', {})
 
 # Collect VRFs from VLAN profiles
 for vlan_name, vlan_data in vlan_profiles.items():
-    if vlan_data and 'vlans' in vlan_data:
+    if vlan_data and vlan_data.get('vlans'):
         for vid, vinfo in vlan_data['vlans'].items():
             if vinfo and vinfo.get('vrf'):
                 vrfs.add(vinfo['vrf'])
@@ -4237,7 +4254,7 @@ for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os
     try:
         with open(host_file, 'r') as f:
             host_data = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
-            vlan_templates = host_data.get('vlan_templates', [])
+            vlan_templates = host_data.get('vlan_templates') or []
             
             if vlan_templates:
                 unique_devices.add(hostname)
@@ -4408,6 +4425,13 @@ yaml.preserve_quotes = True
 import tempfile
 import shutil
 import os
+import sys
+
+sys.path.insert(0, os.environ.get('NFA_DIR', ''))
+try:
+    from fabric_inventory import filled
+except ModuleNotFoundError:
+    from nfa.fabric_inventory import filled
 
 ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 port_file = f"{ansible_dir}/inventory/group_vars/all/sw_port_profiles.yaml"
@@ -4423,7 +4447,7 @@ try:
     # file, not "<byte string>"
     port_stream = io.BytesIO(port_raw)
     port_stream.name = port_file
-    config = yaml.load(port_stream) or {}
+    config = filled(yaml.load(port_stream) or {})
 
     # The flags are handed out as the role reads them. Ansible (YAML 1.1)
     # takes a plain yes / no / on / off for a boolean, and this loader
@@ -4471,6 +4495,13 @@ yaml.preserve_quotes = True
 import tempfile
 import shutil
 import os
+import sys
+
+sys.path.insert(0, os.environ.get('NFA_DIR', ''))
+try:
+    from fabric_inventory import filled
+except ModuleNotFoundError:
+    from nfa.fabric_inventory import filled
 
 ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 bgp_file = f"{ansible_dir}/inventory/group_vars/all/bgp_profiles.yaml"
@@ -4486,7 +4517,7 @@ try:
     # file, not "<byte string>"
     bgp_stream = io.BytesIO(bgp_raw)
     bgp_stream.name = bgp_file
-    config = yaml.load(bgp_stream) or {}
+    config = filled(yaml.load(bgp_stream) or {})
 
     bgp_profiles = config.get('bgp_profiles', {})
     # Filtered name list for dropdowns (exclude names containing UNDERLAY)
@@ -8005,16 +8036,16 @@ host_vars_dir = f"{ansible_dir}/inventory/host_vars"
 
 try:
     with open(bgp_file, 'r') as f:
-        data = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader))
+        data = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
     
-    profiles = data.get('bgp_profiles', {})
+    profiles = data.get('bgp_profiles') or {}
     
     # Build profile -> route_map mapping
     profile_route_map = {}
     for profile_name, profile in profiles.items():
-        ipv4_af = profile.get('ipv4_unicast_af', {})
-        route_import = ipv4_af.get('route_import', {})
-        from_vrfs = route_import.get('from_vrf', [])
+        ipv4_af = (profile or {}).get('ipv4_unicast_af') or {}
+        route_import = ipv4_af.get('route_import') or {}
+        from_vrfs = route_import.get('from_vrf') or []
         route_map = route_import.get('route_map', '')
         if from_vrfs and route_map:
             profile_route_map[profile_name] = {
@@ -8039,7 +8070,7 @@ try:
             vrfs = device_data.get('vrfs') or {}
             for vrf_name, vrf_config in vrfs.items():
                 if isinstance(vrf_config, dict):
-                    bgp = vrf_config.get('bgp', {})
+                    bgp = vrf_config.get('bgp') or {}
                     bgp_profile = bgp.get('bgp_profile', '')
                     if bgp_profile and bgp_profile in profile_route_map:
                         vrf_profile_map[vrf_name] = bgp_profile
@@ -10775,7 +10806,7 @@ try:
                 host_data = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
             
             # Check if vtep.state is true
-            vtep_config = host_data.get('vtep', {})
+            vtep_config = host_data.get('vtep') or {}
             if vtep_config.get('state', False):
                 vtep_devices.append({
                     'hostname': hostname,
@@ -10828,7 +10859,7 @@ try:
     if os.path.exists(bgp_profiles_file):
         with open(bgp_profiles_file, 'r') as f:
             bgp_data = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
-            bgp_profiles = bgp_data.get('bgp_profiles', {})
+            bgp_profiles = bgp_data.get('bgp_profiles') or {}
     
     def _pg_bfd_on(pg_config):
         # BFD as the role renders it: bfd.profile, when set, comes before
@@ -10840,8 +10871,9 @@ try:
 
     # Find profiles with fabric_exit peer groups (fabric_exit: true tag or name == 'External')
     for profile_name, profile_config in bgp_profiles.items():
-        peer_groups = profile_config.get('peer_groups', {})
+        peer_groups = (profile_config or {}).get('peer_groups') or {}
         for pg_name, pg_config in peer_groups.items():
+            pg_config = pg_config or {}
             if not (pg_config.get('fabric_exit', False) or pg_name == 'External'):
                 continue
             exit_groups.setdefault(profile_name, {})[pg_name] = {
@@ -10850,7 +10882,7 @@ try:
                 'update_source': pg_config.get('update_source', '')
             }
             
-            peers_data = pg_config.get('peers', {})
+            peers_data = pg_config.get('peers') or {}
             
             # Build peers dict with weight, policy, and soft_reconfiguration info
             peers_with_info = {}

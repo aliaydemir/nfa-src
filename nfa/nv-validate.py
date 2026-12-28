@@ -343,9 +343,9 @@ class NVUEValidator:
                 for server_ip, server_config in servers.items():
                     server_path = f"{path}.server.{server_ip}"
                     
-                    if not self._is_valid_ip(server_ip):
+                    if not self._is_valid_ip(server_ip) and not self._is_valid_hostname(str(server_ip)):
                         self.add_error(server_path,
-                                     f"Invalid syslog server IP: '{server_ip}'")
+                                     f"Invalid syslog server: '{server_ip}'")
                     
                     if isinstance(server_config, dict):
                         # Validate port

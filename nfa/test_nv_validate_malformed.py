@@ -142,6 +142,15 @@ class MalformedYamlSurvivalTests(unittest.TestCase):
         )
 
 
+    def test_a_syslog_server_may_have_a_name(self):
+        # The NVUE reference: "the hostname or IP address of the syslog server"
+        module = load_module()
+        for server, errors in (("logs.example.com", 0), ("192.0.2.5", 0), ("2001:db8::5", 0), ("logs example", 1), ("-x", 1)):
+            with self.subTest(server=server):
+                content = [{"set": {"system": {"hostname": "leaf-01", "syslog": {"server": {server: {"port": 514}}}}}}]
+                result = module.NVUEValidator().validate(content, "leaf-01.yaml")
+                self.assertEqual(result.error_count, errors, [str(issue) for issue in result.issues])
+
     def test_an_asn_of_its_own_in_a_vrf_is_no_error(self):
         # A border leaf towards a firewall, as the documentation of Cumulus shows it
         bgp = "        router:\n          bgp:\n            enable: on\n            router-id: 192.0.2.1\n            autonomous-system: %d\n"

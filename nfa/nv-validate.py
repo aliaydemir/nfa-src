@@ -189,6 +189,8 @@ class NVUEValidator:
                 self.add_error(f"[{idx}]", "List item must be a dict")
                 continue
             
+            if set(item) == {'header'}:
+                continue  # NVUE writes this block itself: model, release, version
             if 'set' not in item:
                 self.add_warning(f"[{idx}]", "'set' key not found",
                                "Each block must start with 'set:'")
@@ -1762,7 +1764,7 @@ class NVUEValidator:
                         
                         if isinstance(nh_config, dict) and 'type' in nh_config:
                             nh_type = nh_config['type']
-                            if nh_type not in ['ipv4-address', 'ipv6-address', 'interface']:
+                            if nh_type not in ['ipv4-address', 'ipv6-address', 'interface', 'blackhole']:
                                 self.add_warning(f"{route_path}.via.{nexthop}.type",
                                                f"Unknown nexthop type: '{nh_type}'")
     

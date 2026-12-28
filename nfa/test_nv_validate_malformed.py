@@ -44,6 +44,23 @@ FIXTURES = {
         "    system:\n"
         "      hostname: leaf-good\n"
     ),
+    # What `nv config show` of a switch writes itself
+    "leaf-nvue.yaml": (
+        "- header:\n"
+        "    model: vx\n"
+        "    nvue-api-version: nvue_v1\n"
+        "    rev-id: 1.0\n"
+        "- set:\n"
+        "    vrf:\n"
+        "      default:\n"
+        "        router:\n"
+        "          static:\n"
+        "            192.0.2.0/24:\n"
+        "              address-family: ipv4-unicast\n"
+        "              via:\n"
+        "                blackhole:\n"
+        "                  type: blackhole\n"
+    ),
 }
 BAD_FILES = ("leaf-mac.yaml", "leaf-onoff.yaml", "leaf-vrf.yaml")
 
@@ -99,6 +116,9 @@ class MalformedYamlSurvivalTests(unittest.TestCase):
         entry = self.by_name["leaf-good.yaml"]
         self.assertTrue(entry["valid"])
         self.assertEqual(entry["errors"], 0)
+
+    def test_what_nvue_writes_itself_has_no_issue(self):
+        self.assertEqual(self.by_name["leaf-nvue.yaml"]["issues"], [])
 
     def test_validator_internal_error_reported_per_file(self):
         module = load_module()

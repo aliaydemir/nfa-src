@@ -725,7 +725,8 @@ def main():
     require(endpoint.startswith('unix:///'), 'Run on the Docker host with its local Docker context')
     if options.backup_dir is None:
         # Docker reads the backup as well. A snap package sees home folders only.
-        snap = docker('info', '--format', '{{.DockerRootDir}}').startswith('/var/snap/')
+        snap = (shutil.which('docker') or '').startswith('/snap/') or docker(
+            'info', '--format', '{{.DockerRootDir}}').startswith('/var/snap/')
         options.backup_dir = Path('/root/nfa-backups' if snap else '/var/backups')
     # Serialize image/tag changes even when different containers are targeted.
     if not options.check:

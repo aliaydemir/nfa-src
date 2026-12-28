@@ -53,6 +53,7 @@ devices_file=""
 
 # Check for --roles first
 if [[ "$1" == "--roles" ]]; then
+    source "$SCRIPT_DIR/load_devices.sh"     # the right python3
     python3 "$SCRIPT_DIR/parse_devices.py" --list-roles
     exit 0
 fi

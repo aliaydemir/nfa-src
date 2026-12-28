@@ -476,6 +476,7 @@ def test_unsupported_option_ends_the_run_before_any_change(updater, tmp_path, mo
 @pytest.mark.parametrize('root,given,used', [
     ('/var/lib/docker', [], '/var/backups'),
     ('/var/snap/docker/common/var-lib-docker', [], '/root/nfa-backups'),
+    ('/srv/moved/docker', [], '/root/nfa-backups'),
     ('/var/snap/docker/common/var-lib-docker', ['--backup-dir', '/srv/kept'], '/srv/kept'),
 ])
 def test_backup_goes_where_docker_can_read_it(updater, monkeypatch, capsys, root, given, used):
@@ -484,6 +485,7 @@ def test_backup_goes_where_docker_can_read_it(updater, monkeypatch, capsys, root
     source['State']['Health'] = {'Status': 'healthy'}
     source['Image'] = 'old'
     answers = {'image': json.dumps([{'Config': source['Config']}]), 'info': root, 'exec': ''}
+    monkeypatch.setattr(updater['shutil'], 'which', lambda name: '/snap/bin/docker' if 'moved' in root else '/usr/bin/docker')
     updater.update(docker=lambda *args, **kwargs: answers[args[0]], architecture=lambda: 'amd64',
                    inspect=lambda _: source, running_version=lambda _: '0.1.68', source_files=lambda *args: [])
     monkeypatch.setenv('DOCKER_HOST', 'unix:///mock')

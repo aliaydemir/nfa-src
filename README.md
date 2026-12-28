@@ -91,8 +91,9 @@ package details are covered under
 | switches | NFA server | TCP 80 | ZTP script, configurations and Cumulus images |
 | switches or their DHCP relay | NFA server | UDP 67 | DHCP, when Provision serves it |
 | switches | NFA server | TCP 4317 | [streaming telemetry](#12-streaming-telemetry), when it is enabled |
-| NFA server | internet | TCP 443 | updates from `github.com`, Slack, the AI provider; packages and container images when they are installed |
-| browser of an administrator | internet | TCP 443 | asks `raw.githubusercontent.com` once a day whether a newer release exists; no page needs it |
+| NFA server | internet | TCP 443 | updates from `github.com`, Slack, the AI provider; container images when they are installed |
+| NFA server | internet | TCP 80 | packages of Ubuntu, unless the server has another source for them |
+| browser of an administrator | internet | TCP 443 | asks `raw.githubusercontent.com` whether a newer release exists, once a day if it gets an answer; no page needs it |
 
 The installer leaves the firewall of the server as it is. Where `ufw` is active,
 `sudo ufw allow 80/tcp` opens the web UI.

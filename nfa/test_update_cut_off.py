@@ -278,7 +278,8 @@ class UpdateCutOffTests(unittest.TestCase):
                 result = subprocess.run(["bash", "-c", script, "install.sh"], cwd=folder,
                                         env=dict(self.environment, MOUNTED=mounted), capture_output=True, text=True, timeout=20)
                 self.assertEqual(result.stdout, f"{refused}\n", result.stderr)
-                self.assertEqual(result.stderr.count(f"ln -s /srv/nfa {mounted}\n"), refused, result.stderr)
+                target = "/srv/disk/nfa" if mounted == "nfa" else "/srv/disk"     # a link to the mount point is refused again
+                self.assertEqual(result.stderr.count(f"rmdir {mounted} && ln -s {target} {mounted}\n"), refused, result.stderr)
         # The units are looked at before anything is stopped.
         self.assertLess(INSTALL.index('|| refuse_mount_points "$NFA_INSTALL_DIR" || exit 1'),
                         INSTALL.index("Preflighting retained-import recovery units"))

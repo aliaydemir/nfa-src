@@ -54,9 +54,13 @@ class PythonOfTheShellTests(unittest.TestCase):
     def test_every_command_takes_the_python_of_the_system(self):
         for name in ("zzh", "nfa-config"):
             self.assertEqual((ROOT / "bin" / name).read_text(encoding="utf-8").splitlines()[0], "#!" + SYSTEM)
-        for name in ("nfa", "pping"):
-            text = (ROOT / "bin" / name).read_text(encoding="utf-8")
-            self.assertLess(text.index("load_devices.sh"), text.index(" python3 "), name)
+        for name in ("bin/nfa", "bin/pping", "nfa/send-cmd.sh"):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            self.assertLess(text.index("/load_devices.sh"), text.index(" python3 "), name)
+
+    def test_root_reads_nothing_of_the_service_account(self):
+        text = (ROOT / "bin/nfa").read_text(encoding="utf-8")
+        self.assertLess(text.index("runuser -u"), text.index('source "$NFA_DIR/load_devices.sh"'))
 
 
 if __name__ == "__main__":

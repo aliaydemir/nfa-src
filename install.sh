@@ -4467,8 +4467,14 @@ refuse_mount_points() {
     for folder in "$1" "$1"/{monitor-results,lldp-results,alert-states,uninstall-kept-data}; do
         [[ ! -L "$folder" ]] && mountpoint -q -- "$folder" || continue
         echo "[!] A disk is mounted on $folder, and an update cannot move that folder; update was not" >&2
-        echo "    started. Mount the disk somewhere else, for example on /srv/nfa, and put a link here:" >&2
-        echo "    rmdir $folder && ln -s /srv/nfa $folder" >&2
+        echo "    started. Mount the disk somewhere else, for example on /srv/disk, and put a link here:" >&2
+        if [[ "$folder" == "$1" ]]; then
+            # The installer follows this link and must not end at a mount point again.
+            printf '    rmdir %q && ln -s /srv/disk/nfa %q\n' "$folder" "$folder" >&2
+            echo "    Everything on the disk, hidden files too, moves into that folder /srv/disk/nfa before." >&2
+        else
+            printf '    rmdir %q && ln -s /srv/disk %q\n' "$folder" "$folder" >&2
+        fi
         return 1
     done
 }

@@ -1298,9 +1298,11 @@ def follow_job(state_dir, kind, log_path):
 
     A job writes its last line and then frees its place. A page that asked
     between the two, the log read before the one and the place looked at after
-    the other, called a job that had just ended well interrupted.
+    the other, called a job that had just ended well interrupted. A third look
+    is for a very short job that follows at once.
     """
-    for _ in range(2):
+    pid_recorded = False
+    for _ in range(3):
         content = ''
         try:
             r = subprocess.run(['sudo', '-u', nfa_user, 'cat', log_path],
@@ -1313,6 +1315,8 @@ def follow_job(state_dir, kind, log_path):
         status = background_job_status(state_dir, kind, raw_done, log_job_id)
         if status['done'] or status['running']:
             break
+        # The look that finds a killed job also clears its PID away.
+        pid_recorded = status['pid_recorded'] = status['pid_recorded'] or pid_recorded
     return display, exit_code, ok, log_job_id, status
 
 def active_setup_job_names():

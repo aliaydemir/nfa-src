@@ -22,11 +22,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'html'))
+import setup_safety  # noqa: E402
+
 SOURCE = (ROOT / 'html/setup-api.sh').read_text(encoding='utf-8').split(
     "python3 << 'PYTHON'\n", 1)[1].rsplit('\nPYTHON', 1)[0]
 JOB = 'a' * 32
@@ -115,7 +119,7 @@ class RunJobTests(unittest.TestCase):
         names = {name: value for node in ast.parse(SOURCE).body for name, value in [(getattr(node, 'name', ''), node)]}
         gone, done = '__NFA_JOB__:%s\ncollected\n' % JOB, '__NFA_JOB__:%s\ncollected\n__NFA_DONE__:0\n' % JOB
         idle = dict(running=False, pid_recorded=False, job_id=JOB, stale_reservation=False)
-        for logs, ended, reads in (([gone, done], True, 2), ([gone, gone], False, 2), ([done], True, 1)):
+        for logs, ended, reads in (([gone, done], True, 2), ([gone] * 3, False, 3), ([done], True, 1)):
             with self.subTest(logs=len(logs), ended=ended):
                 read = mock.Mock(side_effect=[subprocess.CompletedProcess([], 0, log, '') for log in logs])
                 scope = dict(re=re, nfa_user='nfa', subprocess=mock.Mock(run=read),
@@ -125,6 +129,33 @@ class RunJobTests(unittest.TestCase):
                 display, exit_code, _ok, job, status = scope['follow_job']('/state', 'run', '/log')
                 self.assertEqual((display, status['done'], job, read.call_count), ('collected', ended, JOB, reads))
                 self.assertEqual(exit_code, 0 if ended else None)
+
+    def test_a_job_killed_before_its_first_line_is_told_from_one_that_starts(self):
+        """The look that finds it clears its place and its PID away. The page
+        then had neither a log nor a PID, said "Running" and asked for ever."""
+        names = {name: value for node in ast.parse(SOURCE).body for name, value in [(getattr(node, 'name', ''), node)]}
+        dead = subprocess.Popen(['true'])
+        dead.wait()
+        self.start()
+        self.log.write_text('__NFA_JOB__:%s\n' % JOB)
+        (self.state / 'run.last-job').write_text(JOB + '\n')
+        (self.state / 'run.pid').write_text('%s %d 1\n' % (JOB, dead.pid))
+
+        def release(*_job):
+            shutil.rmtree(self.state / 'run.active', ignore_errors=True)
+            (self.state / 'run.pid').unlink(missing_ok=True)
+        scope = dict(
+            os=os, re=re, time=time, nfa_user='nfa', release_background_job=release,
+            subprocess=mock.Mock(run=lambda command, **options: subprocess.run(command[3:], **options)),
+            _read_service_file=lambda path: Path(path).read_text() if Path(path).is_file() else None,
+            load_setup_safety=lambda: setup_safety)
+        exec(compile(ast.Module(body=[names[name] for name in (
+            'parse_completion_log', 'background_job_status', 'follow_job')], type_ignores=[]),
+            'setup-follow', 'exec'), scope)
+        display, _exit_code, _ok, _job, status = scope['follow_job'](str(self.state), 'run', str(self.log))
+        self.assertEqual((display, status['done'], status['running'], status['pid_recorded']),
+                         ('', False, False, True))
+        self.assertFalse((self.state / 'run.active').exists())
 
 
 if __name__ == '__main__':

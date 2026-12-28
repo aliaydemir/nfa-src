@@ -428,7 +428,7 @@
                 </div>
                 <div class="summary-card card-warning" onclick="window.location.href='/monitor-results/hardware-analysis.html'">
                     <div class="card-value status-warning" id="hardware-warnings">--</div>
-                    <div class="card-label">Warnings</div>
+                    <div class="card-label">Warning</div>
                 </div>
                 <div class="summary-card card-critical" onclick="window.location.href='/monitor-results/hardware-analysis.html'">
                     <div class="card-value status-critical" id="hardware-critical">--</div>
@@ -458,15 +458,15 @@
                 </div>
                 <div class="summary-card card-warning" onclick="window.location.href='/monitor-results/log-analysis.html'">
                     <div class="card-value status-warning" id="log-warnings">--</div>
-                    <div class="card-label">Warnings</div>
+                    <div class="card-label">Warning</div>
                 </div>
                 <div class="summary-card card-warning" onclick="window.location.href='/monitor-results/log-analysis.html'">
                     <div class="card-value status-warning" id="log-errors">--</div>
-                    <div class="card-label">Errors</div>
+                    <div class="card-label">Error</div>
                 </div>
                 <div class="summary-card card-good" onclick="window.location.href='/monitor-results/log-analysis.html'">
                     <div class="card-value status-good" id="log-info">--</div>
-                    <div class="card-label">Info Messages</div>
+                    <div class="card-label">Info</div>
                 </div>
             </div>
             </div>
@@ -518,7 +518,7 @@
             <div class="summary-grid">
                 <div class="summary-card card-total" onclick="window.location.href='lldp.html'">
                     <div class="card-value" id="lldp-total">--</div>
-                    <div class="card-label">Total Connections</div>
+                    <div class="card-label">Total Ports</div>
                 </div>
                 <div class="summary-card card-excellent" onclick="window.location.href='lldp.html'">
                     <div class="card-value status-excellent" id="lldp-success">--</div>
@@ -530,11 +530,11 @@
                 </div>
                 <div class="summary-card card-warning" onclick="window.location.href='lldp.html'">
                     <div class="card-value status-warning" id="lldp-warning">--</div>
-                    <div class="card-label">Warning Links</div>
+                    <div class="card-label">Warning Ports</div>
                 </div>
                 <div class="summary-card card-info" onclick="window.location.href='lldp.html'">
                     <div class="card-value status-info" id="lldp-no-info">--</div>
-                    <div class="card-label">No Info Links</div>
+                    <div class="card-label">No Information</div>
                 </div>
             </div>
             </div>
@@ -556,11 +556,11 @@
                 </div>
                 <div class="summary-card card-critical" onclick="window.location.href='monitor-results/config-drift-analysis.html'">
                     <div class="card-value status-critical" id="cd-changed-24h">0</div>
-                    <div class="card-label">Changed (24h)</div>
+                    <div class="card-label">Devices Changed (24h)</div>
                 </div>
                 <div class="summary-card card-warning" onclick="window.location.href='monitor-results/config-drift-analysis.html'">
                     <div class="card-value status-warning" id="cd-changed-7d">0</div>
-                    <div class="card-label">Changed (7d)</div>
+                    <div class="card-label">Devices Changed (7d)</div>
                 </div>
                 <div class="summary-card card-info" onclick="window.location.href='monitor-results/config-drift-analysis.html'">
                     <div class="card-value status-info" id="cd-missing">0</div>
@@ -582,7 +582,7 @@
             <div class="summary-grid">
                 <div class="summary-card card-total" onclick="window.location.href='monitor-results/routes-analysis.html'">
                     <div class="card-value" id="routes-total">0</div>
-                    <div class="card-label">Routes (Fabric)</div>
+                    <div class="card-label">Routes (Fabric-wide)</div>
                 </div>
                 <div class="summary-card card-info" onclick="window.location.href='monitor-results/routes-analysis.html'">
                     <div class="card-value status-info" id="routes-vrfs">0</div>
@@ -646,7 +646,7 @@
             <div class="summary-grid">
                 <div class="summary-card card-info" onclick="window.location.href='monitor-results/bgp-analysis.html#evpn'">
                     <div class="card-value status-info" id="evpn-total-vnis">0</div>
-                    <div class="card-label">Total VNIs</div>
+                    <div class="card-label">Unique VNIs</div>
                 </div>
                 <div class="summary-card" style="border-left-color: #9c27b0;" onclick="window.location.href='monitor-results/bgp-analysis.html#evpn'">
                     <div class="card-value" style="color: #ce93d8;" id="evpn-l2-vnis">0</div>
@@ -682,7 +682,7 @@
             <div class="summary-grid">
                 <a class="summary-card card-total" href="/monitor-results/evpn-mh-analysis.html">
                     <div class="card-value" id="evpn-mh-total">--</div>
-                    <div class="card-label">Total Ethernet Segments</div>
+                    <div class="card-label">Local Ethernet Segments</div>
                 </a>
                 <a class="summary-card card-excellent" href="/monitor-results/evpn-mh-analysis.html">
                     <div class="card-value status-excellent" id="evpn-mh-healthy">--</div>
@@ -848,7 +848,7 @@
                 </div>
                 <div class="summary-card" style="border-left-color:#9e9e9e;" onclick="window.location.href='monitor-results/ber-analysis.html'">
                     <div class="card-value" style="color:#9e9e9e;" id="ber-unknown">0</div>
-                    <div class="card-label">Unknown</div>
+                    <div class="card-label">Not Graded</div>
                 </div>
             </div>
             </div>
@@ -866,32 +866,32 @@
             <div class="summary-grid">
                 <a class="summary-card card-total" href="/monitor-results/pfc-ecn-analysis.html?filter=all">
                     <div class="card-value" id="pfc-total">--</div>
-                    <div class="card-label">Monitored Ports</div>
+                    <div class="card-label">Ports Checked</div>
                     <div class="card-caption" id="pfc-coverage-caption">--/-- devices reporting</div>
                 </a>
                 <a class="summary-card card-info" href="/monitor-results/pfc-ecn-analysis.html">
                     <div class="card-value status-info" id="pfc-ready">--/--</div>
-                    <div class="card-label">Data Ready</div>
+                    <div class="card-label">Counters Available</div>
                     <div class="card-caption" id="pfc-ready-caption">Usable interval samples</div>
                 </a>
                 <a class="summary-card card-info" href="/monitor-results/pfc-ecn-analysis.html?filter=ecn">
                     <div class="card-value status-info" id="pfc-ecn">--</div>
-                    <div class="card-label">ECN Active</div>
+                    <div class="card-label">Ports Marking ECN</div>
                     <div class="card-caption pfc-signal-caption" id="pfc-ecn-caption" data-default-caption="Ports · latest interval">Ports · latest interval</div>
                 </a>
                 <a class="summary-card card-info" href="/monitor-results/pfc-ecn-analysis.html?filter=rx">
                     <div class="card-value status-info" id="pfc-rx">--</div>
-                    <div class="card-label">PFC RX Active</div>
+                    <div class="card-label">Paused by Peer (PFC RX)</div>
                     <div class="card-caption pfc-signal-caption" id="pfc-rx-caption" data-default-caption="Peer paused us · latest interval">Peer paused us · latest interval</div>
                 </a>
                 <a class="summary-card card-info" href="/monitor-results/pfc-ecn-analysis.html?filter=tx">
                     <div class="card-value status-info" id="pfc-tx">--</div>
-                    <div class="card-label">PFC TX Active</div>
+                    <div class="card-label">Asked Peer to Pause (PFC TX)</div>
                     <div class="card-caption pfc-signal-caption" id="pfc-tx-caption" data-default-caption="We paused peer · latest interval">We paused peer · latest interval</div>
                 </a>
                 <a class="summary-card card-info" href="/monitor-results/pfc-ecn-analysis.html?filter=loss">
                     <div class="card-value status-info" id="pfc-discards">--</div>
-                    <div class="card-label">Discarding Ports</div>
+                    <div class="card-label">Ports with Discards</div>
                     <div class="card-caption pfc-signal-caption" id="pfc-discards-caption" data-default-caption="Direct drop evidence · latest interval">Direct drop evidence · latest interval</div>
                 </a>
             </div>
@@ -2797,10 +2797,10 @@
             const criticalBreakdown = {
                 'Assets Failed': assetsData.failed || 0,
                 'Assets Warnings': assetsData.warning || 0,
-                'Assets No Info': assetsData.noInfo || 0,
+                'Assets No Information': assetsData.noInfo || 0,
                 'LLDP Failed Ports': lldpData.failed || 0,
                 'LLDP Warning Ports': lldpData.warning || 0,
-                'LLDP No Info': lldpData.noInfo || 0,
+                'LLDP No Information': lldpData.noInfo || 0,
                 'BGP Critical': bgpData.critical || 0,
                 'BGP Warning': bgpData.warning || 0,
                 'EVPN-MH Critical': evpnMhData.critical || 0,
@@ -2815,7 +2815,7 @@
                 'BER Critical': berData.critical || 0,
                 'BER Warning': berData.warning || 0,
                 'PFC Data Not Ready': pfcData.notReady || 0,
-                'PFC Discarding Ports': pfcData.discardActivePorts || 0,
+                'PFC Ports with Discards': pfcData.discardActivePorts || 0,
                 'Link Flap Critical': flapData.critical || 0,
                 'Link Flap Warning': flapData.warning || 0,
                 'Hardware Critical': hardwareData.critical || 0,
@@ -2846,7 +2846,7 @@
             const CRITICAL_SOURCES = new Set([
                 'Assets Failed', 'LLDP Failed Ports', 'BGP Critical',
                 'EVPN-MH Critical',
-                'Optical Critical', 'BER Critical', 'PFC Discarding Ports',
+                'Optical Critical', 'BER Critical', 'PFC Ports with Discards',
                 'Link Flap Critical',
                 'Hardware Critical', 'Log Critical', 'Active IP Duplicates',
                 'Confirmed MAC Conflicts',

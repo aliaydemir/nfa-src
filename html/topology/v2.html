@@ -841,7 +841,10 @@
                     + (state === 'nolldp' ? '. A server, host or firewall that says nothing over LLDP is no problem' : '');
             });
             const cables = Object.values(S.counts).reduce((sum, n) => sum + n, 0);
-            $('status').textContent = S.nodeEls.size + ' devices · ' + cables + ' links' + (S.inferred ? ' · rows from cabling' : '');
+            const ends = [...S.nodeEls.keys()].filter((name) => S.nodes.get(name).endpoint).length, switches = S.nodeEls.size - ends;
+            $('status').textContent = [
+                switches + (switches === 1 ? ' switch' : ' switches'), ends ? ends + (ends === 1 ? ' endpoint' : ' endpoints') : '',
+                cables + (cables === 1 ? ' link' : ' links'), S.inferred ? 'rows from cabling' : ''].filter(Boolean).join(' · ');
         };
         // The numbers on the two buttons are those of the whole map, whatever
         // the filters show.

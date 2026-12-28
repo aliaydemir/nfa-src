@@ -67,13 +67,13 @@ class StartDashboardPfcEcnTests(unittest.TestCase):
     def test_issue_semantics_do_not_grade_ecn_or_pfc_activity(self):
         breakdown = self.source.split("const criticalBreakdown = {", 1)[1].split("};", 1)[0]
         self.assertIn("'PFC Data Not Ready'", breakdown)
-        self.assertIn("'PFC Discarding Ports'", breakdown)
-        self.assertNotIn("ECN Active", breakdown)
-        self.assertNotIn("PFC RX Active", breakdown)
-        self.assertNotIn("PFC TX Active", breakdown)
+        self.assertIn("'PFC Ports with Discards'", breakdown)
+        self.assertNotIn("ECN", breakdown)
+        self.assertNotIn("PFC RX", breakdown)
+        self.assertNotIn("PFC TX", breakdown)
 
         critical_sources = self.source.split("const CRITICAL_SOURCES = new Set([", 1)[1].split("]);", 1)[0]
-        self.assertIn("'PFC Discarding Ports'", critical_sources)
+        self.assertIn("'PFC Ports with Discards'", critical_sources)
         self.assertNotIn("'PFC Data Not Ready'", critical_sources)
         self.assertNotIn("addHealthDomain(pfcData", self.source)
         self.assertIn("berData, pfcData, flapData", self.source)

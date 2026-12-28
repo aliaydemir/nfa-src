@@ -1162,9 +1162,9 @@ sudo docker exec -u nfa -w /home/nfa/ansible nfa \
 ```
 
 Ansible searches `$ANSIBLE_DIR/collections` automatically in NFA-triggered
-playbook runs. For an offline deployment, populate that directory before
-copying/importing the project instead of contacting Galaxy from the switch or
-isolated server. Projects needing additional controller-side Python packages
+playbook runs. These run as `nfa`, with the SSH key in `/home/nfa/.ssh`. For an
+offline deployment, populate the collections before copying/importing the project
+instead of contacting Galaxy from the switch or isolated server. Projects needing additional controller-side Python packages
 beyond the shipped baseline should build a reviewed derivative image.
 
 The copied project survives recreation only when the container has the

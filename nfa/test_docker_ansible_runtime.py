@@ -8,7 +8,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCKERFILE = (ROOT / "docker" / "Dockerfile").read_text(encoding="utf-8")
-ANSIBLE_API = (ROOT / "html" / "ansible-api.sh").read_text(encoding="utf-8")
+RUN_PLAYBOOK = (ROOT / "nfa" / "run-playbook.sh").read_text(encoding="utf-8")
 DOCKER_DOC = (ROOT / "DOCKER.md").read_text(encoding="utf-8")
 
 
@@ -38,27 +38,17 @@ class DockerAnsibleControllerTests(unittest.TestCase):
 
 
 class ProjectOwnedCollectionTests(unittest.TestCase):
-    def test_ansible_api_searches_the_persistent_project_collection_path(self):
-        self.assertIn(
-            'export ANSIBLE_COLLECTIONS_PATH="$_ansible_collection_root/collections:',
-            ANSIBLE_API,
-        )
-        self.assertIn(
-            '_ansible_collection_root="${ANSIBLE_DIR:-$EDITOR_ROOT}"',
-            ANSIBLE_API,
-        )
-
-    def test_project_path_precedes_ephemeral_and_system_paths(self):
+    def test_project_path_precedes_the_one_of_the_account_and_the_system(self):
         assignment = next(
             line.strip()
-            for line in ANSIBLE_API.splitlines()
+            for line in RUN_PLAYBOOK.splitlines()
             if line.strip().startswith("export ANSIBLE_COLLECTIONS_PATH=")
         )
-        project = assignment.index("$_ansible_collection_root/collections")
-        ephemeral = assignment.index("$ANSIBLE_HOME/collections")
-        system = assignment.index("/usr/share/ansible/collections")
-        self.assertLess(project, ephemeral)
-        self.assertLess(ephemeral, system)
+        self.assertEqual(
+            assignment,
+            'export ANSIBLE_COLLECTIONS_PATH="$project/collections:${theirs:-${ANSIBLE_COLLECTIONS_PATH:-'
+            '$HOME/.ansible/collections:/usr/share/ansible/collections}}"',
+        )
 
     def test_documentation_uses_project_requirements_and_persistent_target(self):
         for expected in (

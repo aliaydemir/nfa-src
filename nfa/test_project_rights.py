@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import shlex
 import shutil
 import subprocess
 import sys
@@ -182,6 +183,7 @@ class ConnectedInSetupTests(unittest.TestCase):
         (self.home / "other").mkdir()
         self.addCleanup(temporary.cleanup)
         self.addCleanup(subprocess.run, ["chmod", "-R", "u+rwx", str(self.root)])
+        self.web_server = "www-data"
         self.helper = self.root / "open-project.sh"
         self.write_helper('chmod -R u+w "$1"')
         tools = self.root / "bin"
@@ -197,10 +199,13 @@ class ConnectedInSetupTests(unittest.TestCase):
         self.helper.chmod(0o755)
 
     def ask(self, action, **post):
-        block = SETUP[SETUP.index("# The web pages save, generate and deploy in the Ansible project as this account.\n"):
+        block = SETUP[SETUP.index("# The web pages save in the Ansible project as this account.\n"):
                       SETUP.index("# ─── Action: read dashboard instance name ───")]
+        own = "path, pwd.getpwuid(os.getuid()).pw_name, *PROJECT_FOLDERS"
+        self.assertEqual(block.count(own), 1)
+        block = block.replace(own, "path, %r, *PROJECT_FOLDERS" % self.web_server)     # one account plays both here
         saved = {"ANSIBLE_DIR": str(self.project), "EDITOR_ROOT": str(self.project)}
-        names = dict(os=os, sys=sys, json=json, pwd=pwd, subprocess=subprocess, action=action, post_data=post,
+        names = dict(os=os, sys=sys, json=json, pwd=pwd, shlex=shlex, subprocess=subprocess, action=action, post_data=post,
                      nfa_user="nfa-service", nfa_dir=str(self.root), read_conf=lambda: saved,
                      write_conf=lambda values: saved.update(values) or True, WRITE_CONF_DIVERGED_ERROR="")
         output, before = io.StringIO(), dict(os.environ)
@@ -237,10 +242,42 @@ class ConnectedInSetupTests(unittest.TestCase):
         answer, called = self.ask("set-ansible", ansible_dir=str(self.project))
         self.assertEqual((len(called), answer["success"], answer["ready"]), (1, True, False))
         self.assertIn("cannot write to this directory", answer["warnings"][0])
-        self.assertIn(str(self.helper), answer["warnings"][0])
+        self.assertEqual(len(answer["warnings"]), 2)
+        for warning, account in zip(answer["warnings"], ("www-data", "nfa-service")):
+            self.assertTrue(warning.endswith(
+                "sudo -u %s bash -s %s %s < %s" % (ME, self.project, account, self.helper)), warning)
         answer, _ = self.ask("get-ansible")
         self.assertFalse(answer["ready"])
         self.assertTrue(answer["warnings"][0].startswith("The web service cannot write"), answer)
+
+    def test_a_project_closed_to_the_account_of_the_playbooks_is_not_called_ready(self):
+        # A colleague has opened it for the web server: the pages save, and no
+        # playbook could run
+        sudo = self.root / "bin/sudo"
+        stub = sudo.read_text()
+        for rights, says in ((0o555, "cannot write to this directory"),
+                             (0, "cannot enter this directory or a folder above it")):
+            # As the account of NFA finds it
+            sudo.write_text(stub.replace("shift 5; ", "shift 5; chmod %o %s; " % (rights, self.project)).replace(
+                "exec bash", "bash") + "code=$?; chmod 755 %s; exit $code\n" % self.project)
+            for action in ("set-ansible", "get-ansible"):
+                with self.subTest(action=action, says=says):
+                    answer, called = self.ask(action, ansible_dir=str(self.project))
+                    self.assertEqual((called, answer["ready"], len(answer["warnings"])), ([], False, 1), answer)
+                    self.assertIn("he account nfa-service %s: Generate, Diff and Deploy cannot run" % says,
+                                  answer["warnings"][0])
+
+    def test_what_the_web_server_owns_is_not_closed_to_the_playbooks(self):
+        # A first deploy of an earlier version left backups/ private. It is
+        # handed over before the next run: no reason to ask for a command
+        backups = self.project / "backups"
+        backups.mkdir()
+        sudo = self.root / "bin/sudo"
+        sudo.write_text(sudo.read_text().replace("shift 5; ", "shift 5; chmod 0 %s; " % backups).replace(
+            "exec bash", "bash") + "code=$?; chmod 700 %s; exit $code\n" % backups)
+        self.web_server = ME
+        answer, called = self.ask("set-ansible", ansible_dir=str(self.project))
+        self.assertEqual((called, answer["ready"], answer["warnings"]), ([], True, []))
 
     def test_a_folder_of_deploys_that_is_closed_is_opened_as_well(self):
         backups = self.project / "backups"
@@ -335,13 +372,41 @@ class InstallerTests(unittest.TestCase):
         (nfa / "open-project.sh").write_text("#!/bin/bash\n")
         (nfa / "open-project.sh").chmod(0o755)
         start = INSTALL.index('    "$NFA_INSTALL_DIR/open-project.sh" "$ANSIBLE_DIR" www-data || true\n')
-        block = INSTALL[start:INSTALL.index("    fi\n", start) + 7]
+        block = self.closed_in_project() + INSTALL[start:INSTALL.index("    fi\n", start) + 7]
         folder = project / "inventory/host_vars"
         self.addCleanup(folder.chmod, 0o755)
         for rights, says in ((0o755, "  www-data can write in the project\n"),
                              (0o555, "  [!] www-data cannot write in %s: the Fabric pages cannot save there\n" % folder)):
             folder.chmod(rights)
             self.assertEqual(self.run_block(block, ANSIBLE_DIR=str(project), NFA_INSTALL_DIR=str(nfa)), says)
+
+    @staticmethod
+    def closed_in_project():
+        start = INSTALL.index("closed_in_project() {\n")
+        return INSTALL[start:INSTALL.index("\n}\n", start) + 3]
+
+    @unittest.skipIf(os.getuid() == 0, "root can write everywhere")
+    def test_the_installer_says_when_the_playbooks_cannot_work_in_the_project(self):
+        # They run as the account of NFA. /etc/ansible was open to www-data only.
+        project = self.root / "project"
+        (project / "inventory").mkdir(parents=True)
+        self.addCleanup(project.chmod, 0o755)
+        start = INSTALL.index("# Setup connects a project of somebody else, too\n")
+        block = self.closed_in_project() + INSTALL[start:INSTALL.index("\nfi\n", start) + 4]
+        said = dict(ADMIN_UPDATE="false", NFA_USER="noc", NFA_INSTALL_DIR="/home/noc/nfa")
+        self.assertEqual(self.run_block(block, ANSIBLE_DIR=str(project), **said), "")
+        self.assertEqual(self.run_block(block, ANSIBLE_DIR="NoNe", **said), "")
+        project.chmod(0o555)
+        self.assertEqual(self.run_block(block, ANSIBLE_DIR=str(project), **said), (
+            "  [!] noc cannot write in {0}: Generate, Diff and Deploy run as this account. This opens it:\n"
+            "      sudo -u {1} bash -s {0} noc < /home/noc/nfa/open-project.sh\n").format(project, ME))
+
+    def test_what_the_pages_made_goes_to_the_account_of_the_playbooks_first(self):
+        # open-project.sh can open what its account owns, nothing else
+        steps = [INSTALL.index(line) for line in (
+            '    sudo chown -hR --from=www-data "$NFA_USER" "$ANSIBLE_DIR" 2>/dev/null || true\n',
+            '    "$NFA_INSTALL_DIR/open-project.sh" "$ANSIBLE_DIR" www-data || true\n')]
+        self.assertLess(*steps)
 
     def test_a_project_the_installer_may_not_change_does_not_end_an_update(self):
         # Setup connects /etc/ansible, too: every update of NFA failed from then on

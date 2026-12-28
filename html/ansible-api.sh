@@ -36,21 +36,11 @@ fi
 # Normalize: if EDITOR_ROOT is NoNe but ANSIBLE_DIR is set, use ANSIBLE_DIR
 [[ "$EDITOR_ROOT" == "NoNe" || -z "$EDITOR_ROOT" ]] && EDITOR_ROOT="$ANSIBLE_DIR"
 
-# Setup ansible environment for www-data user
+# State of the web account, which has no home it can write in
 export ANSIBLE_HOME="/tmp/ansible-www"
 export HOME="$ANSIBLE_HOME"
-export ANSIBLE_LOCAL_TEMP="/tmp/ansible-tmp"
-export ANSIBLE_CACHE_PLUGIN_CONNECTION="/tmp/ansible-cache"
-# Project-owned collections survive Docker recreation with the mounted
-# ANSIBLE_DIR and let each automation repository declare its own versions
-# instead of coupling the NFA core image to a live Galaxy service.
-_ansible_collection_root="${ANSIBLE_DIR:-$EDITOR_ROOT}"
-if [[ -n "$_ansible_collection_root" && "$_ansible_collection_root" != "NoNe" ]]; then
-    export ANSIBLE_COLLECTIONS_PATH="$_ansible_collection_root/collections:${ANSIBLE_COLLECTIONS_PATH:-$ANSIBLE_HOME/collections:/usr/share/ansible/collections}"
-fi
-unset _ansible_collection_root
-mkdir -p "$ANSIBLE_HOME" "$ANSIBLE_LOCAL_TEMP" "$ANSIBLE_CACHE_PLUGIN_CONNECTION" 2>/dev/null || true
-chmod 775 "$ANSIBLE_HOME" "$ANSIBLE_LOCAL_TEMP" "$ANSIBLE_CACHE_PLUGIN_CONNECTION" 2>/dev/null || true
+mkdir -p "$ANSIBLE_HOME" 2>/dev/null || true
+chmod 775 "$ANSIBLE_HOME" 2>/dev/null || true
 
 # Share Fabric API's inventory lock for edits, git and Ansible jobs. Using
 # separate locks lets the two editors overwrite each other or change inputs
@@ -575,6 +565,29 @@ with open(os.environ["FULL_PATH"], "rb") as fh:
     fi
 }
 
+# Playbooks run as the account of NFA, as the nightly scan does: it has the key
+# that Setup distributes, and the project works in its shell.
+RUN_PLAYBOOK=(sudo -n -H -u "${NFA_USER:-nfa}" /usr/bin/bash "$NFA_DIR/run-playbook.sh" "$ANSIBLE_DIR")
+
+# Before each of them: what the pages saved, a pull brought or, up to 0.1.82, a
+# playbook made belongs to the web server. Nobody but its owner can give a file
+# the mode that a playbook asks for.
+hand_over_project() {
+    local me
+    me=$(id -un)
+    if [ "$me" = root ]; then       # the container: to the owner of the project
+        find "$ANSIBLE_DIR" -user 0 -exec chown -h --reference="$ANSIBLE_DIR" {} + 2>/dev/null
+    else
+        # The pages go on writing as a member of the group. Runs stay private,
+        # and so does a file that the group may not even read.
+        find "$ANSIBLE_DIR/backups" -mindepth 1 -maxdepth 1 -type d -user "$me" -exec chmod g-rwx {} + 2>/dev/null
+        find "$ANSIBLE_DIR" -path "$ANSIBLE_DIR/backups/*" -prune -o -user "$me" \( -type d -o -type f -perm -040 \) \
+            -exec chmod g+rwX {} + 2>/dev/null
+        sudo -n chown -hR --from="$me" "${NFA_USER:-nfa}" "$ANSIBLE_DIR" 2>/dev/null
+    fi
+    return 0
+}
+
 # Start a detached ansible-playbook job (shared by deploy/diff/generate).
 # Assumes the single-runner lock is already held on fd 9: the setsid child
 # inherits that fd, so the lock stays held until the job exits. Emits the
@@ -609,6 +622,7 @@ start_ansible_job() {
         fi
     fi
 
+    hand_over_project
     # Detach: setsid + closed stdio so the job outlives this CGI request, the
     # nginx timeout and the browser tab. fd 9 (the lock) is intentionally left
     # open for the child so the single-runner lock is held until it exits.
@@ -624,66 +638,14 @@ start_ansible_job() {
             read -ra fields <<< "${proc_stat##*) }"
             started=${fields[19]:-}
         fi
-        echo "$$ $started" > "$5" 2>/dev/null || exit 1
-        cd "$1" || { echo "ERROR: cannot access ansible directory: $1" >> "$2"; echo 1 > "$3.tmp"; mv -f "$3.tmp" "$3"; exit 1; }
-        deploy_started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-        if [ -n "$4" ]; then
-            ANSIBLE_FORCE_COLOR=true ansible-playbook "$6" -l "$4" >> "$2" 2>&1
-        else
-            ANSIBLE_FORCE_COLOR=true ansible-playbook "$6" >> "$2" 2>&1
-        fi
+        echo "$$ $started" > "$3" 2>/dev/null || exit 1
+        "${@:4}" >> "$1" 2>&1
         rc=$?
-        if [ "$rc" -eq 0 ] && [ -n "$7" ]; then
-            # The deploy playbook exits 0 when it skips an unreachable switch,
-            # so the bounce is limited to the switches whose deploy result of
-            # this run is "applied"; a skipped switch still runs the old config.
-            python3 "$8/migration_bounce.py" --applied-only "$7" "$1" "$deploy_started" >> "$2" 2>&1
-            selected=$?
-            if [ "$selected" -eq 0 ] || [ "$selected" -eq 10 ]; then
-                echo "=== PORT BOUNCE: remote recovery enabled ===" >> "$2"
-                ANSIBLE_FORCE_COLOR=true ansible-playbook "$7" -l "$4" >> "$2" 2>&1
-                rc=$?
-                if [ "$rc" -ne 0 ]; then
-                    # An unreachable poll may leave a remote async task running.
-                    # Keep the operation lock until its bounded recovery expires.
-                    echo "Port bounce failed or could not be confirmed; waiting 240s for remote recovery before releasing the lock." >> "$2"
-                    sleep 240
-                fi
-            fi
-            if [ "$selected" -ne 0 ]; then
-                # 12 (the run recorded no deploy result at all) and 1 (helper
-                # error) printed their own line: no switch is known to be undeployed.
-                if [ "$selected" -eq 10 ] || [ "$selected" -eq 11 ]; then
-                    echo "Deploy incomplete: the switches listed as NOT DEPLOYED above did not get the new config and their ports were not bounced. Run Deploy again once they are reachable." >> "$2"
-                fi
-                # A bounce failure keeps its own exit code
-                [ "$rc" -ne 0 ] || rc=3
-            fi
-        elif [ -n "$7" ]; then
-            # A failed deploy runs no bounce, but a switch of an earlier batch
-            # may already run the new config: name every port left unbounced.
-            echo "Port bounce NOT run: the deploy ended with exit code $rc." >> "$2"
-            python3 "$8/migration_bounce.py" --not-bounced "$7" "$1" "$deploy_started" >> "$2" 2>&1
-            echo "Run Deploy again with the port bounce once the failure is fixed." >> "$2"
-        fi
-        # The playbook keeps a run directory private to the account it ran as,
-        # here the web server. The collector is another account of its group: it
-        # reads the results for the Timeline and for the pending devices. The
-        # saved configurations beside them stay private.
-        # The folder of the runs may be new as well, and as private: the shell of
-        # that account could then neither read it nor deploy. In the container the
-        # web server is root, whose files go to the owner of the project.
-        if [ "$(id -u)" -eq 0 ]; then
-            find . -user 0 -exec chown -h --reference=. {} + 2>/dev/null
-        elif [ -O backups ]; then
-            chmod g+rwx backups 2>/dev/null
-        fi
-        find backups -mindepth 1 -maxdepth 1 -type d -user "$(id -u)" -mtime -3 -exec chmod g+rx {} + 2>/dev/null
-        find backups -mindepth 2 -maxdepth 2 -type f -name "*-result.json" -user "$(id -u)" -mtime -3 -exec chmod g+r {} + 2>/dev/null
-        echo "$rc" > "$3.tmp"
-        mv -f "$3.tmp" "$3"
+        echo "$rc" > "$2.tmp"
+        mv -f "$2.tmp" "$2"
         exit "$rc"
-    ' _ "$ANSIBLE_DIR" "$log_file" "$rc_file" "$limit" "$pid_file" "$playbook" "$bounce_file" "$NFA_DIR" </dev/null >/dev/null 2>&1 &
+    ' _ "$log_file" "$rc_file" "$pid_file" \
+        "${RUN_PLAYBOOK[@]}" "$playbook" "$limit" "$bounce_plan" <"${bounce_file:-/dev/null}" >/dev/null 2>&1 &
 
     json_response "{\"success\": true, \"started\": true, \"job_id\": \"$job_id\"}"
 }
@@ -722,7 +684,8 @@ run_diff() {
 
     # Run diff playbook (include localhost for summary play)
     local output
-    output=$(ANSIBLE_FORCE_COLOR=true ansible-playbook playbooks/diff_switch_configs.yaml -l "$host,localhost" 2>&1)
+    hand_over_project
+    output=$("${RUN_PLAYBOOK[@]}" playbooks/diff_switch_configs.yaml "$host,localhost" 2>&1 </dev/null)
     local exit_code=$?
 
     # Escape output for JSON
@@ -935,10 +898,12 @@ run_generate() {
     if [ -n "$host" ] && [ "$host" != "all" ]; then
         # Sanitize host name (include localhost for summary play)
         host=$(echo "$host" | tr -cd '[:alnum:]-_,.')
-        output=$(ANSIBLE_FORCE_COLOR=true ansible-playbook playbooks/generate_switch_nvue_yaml_configs.yaml -l "$host,localhost" 2>&1)
+        host="$host,localhost"
     else
-        output=$(ANSIBLE_FORCE_COLOR=true ansible-playbook playbooks/generate_switch_nvue_yaml_configs.yaml 2>&1)
+        host=""
     fi
+    hand_over_project
+    output=$("${RUN_PLAYBOOK[@]}" playbooks/generate_switch_nvue_yaml_configs.yaml "$host" 2>&1 </dev/null)
     local exit_code=$?
 
     # Escape output for JSON

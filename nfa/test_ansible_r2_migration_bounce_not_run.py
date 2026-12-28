@@ -156,7 +156,7 @@ class ReadmeTests(unittest.TestCase):
                       'that it cannot tell which switches were deployed and lists the ports without calling the '
                       'switches unreachable.', text)
         self.assertIn('NOT BOUNCED: {host} - ', (ROOT / 'nfa/migration_bounce.py').read_text())
-        self.assertIn('--not-bounced "$7" "$1" "$deploy_started"', (ROOT / 'html/ansible-api.sh').read_text())
+        self.assertIn('--not-bounced "$plan" "$project" "$deploy_started"', (ROOT / 'nfa/run-playbook.sh').read_text())
 
 
 if __name__ == '__main__':

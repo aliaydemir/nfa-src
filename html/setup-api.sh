@@ -1692,17 +1692,41 @@ if action == 'run-log':
                       'log': display}))
     sys.exit(0)
 
-# The web pages save, generate and deploy in the Ansible project as this account.
+# The web pages save in the Ansible project as this account.
+PROJECT_FOLDERS = ('.', 'inventory', 'inventory/host_vars', 'inventory/group_vars/all', 'backups')
+
+
 def can_write_project(path):
-    inner = [os.path.join(path, *names) for names in (
-        (), ('inventory',), ('inventory', 'host_vars'), ('inventory', 'group_vars', 'all'), ('backups',))]
+    inner = [os.path.join(path, name) for name in PROJECT_FOLDERS]
     return os.path.isdir(path) and all(
         os.access(folder, os.R_OK | os.W_OK | os.X_OK) for folder in inner if os.path.isdir(folder))
 
 
-NO_WRITE_ACCESS = ('the web service cannot write to this directory: the pages show the project, but cannot save, '
-                   'generate or deploy. Give it the right as the owner of the directory: '
-                   '%s/open-project.sh DIRECTORY www-data' % nfa_dir)
+def closed_project(path):
+    """What keeps the pages and the playbooks out of the project, with the command that changes it."""
+    try:
+        owner = pwd.getpwuid(os.stat(path).st_uid).pw_name
+    except KeyError:
+        owner = 'root'
+
+    def cannot_write(who, what, account):
+        # Only its owner can open it, who may not be able to read the home of NFA
+        command = f'sudo -u {owner} bash -s {shlex.quote(path)} {account} < {nfa_dir}/open-project.sh'
+        if os.path.exists('/usr/local/share/nfa/image-level'):     # the container has no ACLs
+            command = f'chown -R {account}:www-data {shlex.quote(path)} (as root in the container)'
+        return f'{who} cannot write to this directory: {what}. This opens it: {command}'
+    closed = [] if can_write_project(path) else [cannot_write('the web service', 'the pages cannot save', 'www-data')]
+    # Playbooks run as the account NFA runs as
+    who, what = f'the account {nfa_user}', 'Generate, Diff and Deploy cannot run'
+    # What this service owns goes to that account before each run
+    found = as_nfa_user('cd -- "$1" || { echo closed; exit; }; web=$2; shift 2; for d; do '
+                        '[[ ! -d $d || ( -r $d && -w $d && -x $d ) || $(stat -c %U "$d") == "$web" ]] || exit; done; echo open',
+                        path, pwd.getpwuid(os.getuid()).pw_name, *PROJECT_FOLDERS).strip()
+    if found == 'closed':
+        closed.append(f'{who} cannot enter this directory or a folder above it: {what}')
+    elif found != 'open':
+        closed.append(cannot_write(who, what, nfa_user))
+    return closed
 
 
 def as_nfa_user(script, *arguments):
@@ -1735,8 +1759,8 @@ if action == 'get-ansible':
             warnings.append('inventory/ exists but inventory.ini or hosts was not found')
         if not os.access(path, os.R_OK | os.X_OK):
             warnings.append('The web service cannot read/traverse this directory; adjust group ACLs manually')
-        elif not can_write_project(path):
-            warnings.append(NO_WRITE_ACCESS[0].upper() + NO_WRITE_ACCESS[1:])
+        else:
+            warnings.extend(text[0].upper() + text[1:] for text in closed_project(path))
         if editor_raw not in (raw, '', 'NoNe'):
             warnings.append('EDITOR_ROOT differs from ANSIBLE_DIR; save this step to synchronize them')
         if not os.path.isdir(os.path.join(path, 'playbooks')):
@@ -1744,7 +1768,7 @@ if action == 'get-ansible':
     # Listed by its owner: the web service may enter that home, not read it
     candidates = sorted(as_nfa_user(
         'for d in "$HOME"/*; do [[ ! -d $d/inventory || ! -d $d/playbooks ]] || printf "%s\\n" "$d"; done').splitlines())
-    ready = disabled or (exists and bool(inventory_file) and not any('web service cannot' in w for w in warnings))
+    ready = disabled or (exists and bool(inventory_file) and not any(' cannot ' in w for w in warnings))
     print(json.dumps({'success': True, 'disabled': disabled, 'path': path,
                       'editor_root': '' if editor_raw == 'NoNe' else editor_raw,
                       'exists': exists, 'ready': ready, 'warnings': warnings,
@@ -1792,9 +1816,10 @@ if action == 'set-ansible':
             if not os.access(new_val, os.R_OK | os.X_OK):
                 warnings.append('Saved, but the web service cannot read/traverse this directory; grant an appropriate group ACL')
                 ready = False
-            elif not can_write_project(new_val):
-                warnings.append('Saved, but ' + NO_WRITE_ACCESS)
-                ready = False
+            else:
+                closed = closed_project(new_val)
+                warnings.extend('Saved, but ' + text for text in closed)
+                ready = ready and not closed
             if not os.path.isdir(os.path.join(new_val, 'playbooks')):
                 warnings.append('playbooks/ is missing; playbook actions will remain unavailable')
         print(json.dumps({'success': True, 'disabled': new_val == 'NoNe',

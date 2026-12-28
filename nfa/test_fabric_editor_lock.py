@@ -4,6 +4,7 @@ import grp
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -21,6 +22,10 @@ FABRIC_LOCK = FABRIC[FABRIC.index('FABRIC_LOCK_DIR='):FABRIC.index('# Output JSO
 ANSIBLE_LOCK = ANSIBLE[ANSIBLE.index('FABRIC_LOCK_DIR='):ANSIBLE.index('# Fix git directory permissions')]
 ANSIBLE_LOCK += shell_function(ANSIBLE, 'json_response')
 ANSIBLE_LOCK += shell_function(ANSIBLE, 'acquire_deploy_lock')
+ANSIBLE_LOCK += re.search(r'(?m)^RUN_PLAYBOOK=.*\n', ANSIBLE)[0]
+ANSIBLE_LOCK += shell_function(ANSIBLE, 'hand_over_project')
+# Like the real one it passes no descriptor on: not the lock either
+SUDO = '#!/bin/bash\n[[ "$1 $2 $3 $4" == "-n -H -u nfa" ]] || exit 9\nshift 4\nexec "$@" 9>&-\n'
 
 
 @unittest.skipUnless(shutil.which('flock'), 'flock is required for runtime locking')
@@ -177,6 +182,8 @@ print('ifup failed', flush=True)
 sys.exit(2)
 ''')
         executable.chmod(0o755)
+        (tools / 'sudo').write_text(SUDO)
+        (tools / 'sudo').chmod(0o755)
         # No remote task exists in this fake, so skip the recovery wait.
         (tools / 'sleep').write_text('#!/bin/bash\nexit 0\n')
         (tools / 'sleep').chmod(0o755)
@@ -221,6 +228,8 @@ sys.exit(2)
             '    if time.monotonic() >= deadline: raise SystemExit(1)\n'
             '    time.sleep(0.02)\n')
         playbook.chmod(0o755)
+        (tools / 'sudo').write_text(SUDO)
+        (tools / 'sudo').chmod(0o755)
         environment = dict(self.environment,
             PATH=str(tools) + os.pathsep + os.environ.get('PATH', ''),
             LOCK_PROBE_READY=str(ready), LOCK_PROBE_RELEASE=str(release))

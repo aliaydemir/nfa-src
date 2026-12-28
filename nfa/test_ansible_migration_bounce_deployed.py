@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -21,6 +22,8 @@ ANSIBLE = (ROOT / 'html/ansible-api.sh').read_text()
 ANSIBLE_LOCK = ANSIBLE[ANSIBLE.index('FABRIC_LOCK_DIR='):ANSIBLE.index('# Fix git directory permissions')]
 ANSIBLE_LOCK += shell_function(ANSIBLE, 'json_response')
 ANSIBLE_LOCK += shell_function(ANSIBLE, 'acquire_deploy_lock')
+ANSIBLE_LOCK += re.search(r'(?m)^RUN_PLAYBOOK=.*\n', ANSIBLE)[0]
+ANSIBLE_LOCK += shell_function(ANSIBLE, 'hand_over_project')
 SINCE = '2026-11-30T10:00:00Z'
 NO_RESULT = 'no deploy result recorded for this run (unreachable or skipped)'
 UNKNOWN = ('Cannot tell which switches were deployed; no port was bounced: this run recorded no deploy result '
@@ -237,6 +240,8 @@ class BounceAfterDeployTests(unittest.TestCase):
         tools.mkdir()
         (tools / 'ansible-playbook').write_text(f'#!{sys.executable}\n' + FAKE_PLAYBOOK)
         (tools / 'ansible-playbook').chmod(0o755)
+        (tools / 'sudo').write_text('#!/bin/bash\n[[ "$1 $2 $3 $4" == "-n -H -u nfa" ]] || exit 9\nshift 4\nexec "$@"\n')
+        (tools / 'sudo').chmod(0o755)
         # No remote task exists in this fake, so skip the recovery wait.
         (tools / 'sleep').write_text('#!/bin/bash\nexit 0\n')
         (tools / 'sleep').chmod(0o755)
@@ -318,22 +323,17 @@ class BounceAfterDeployTests(unittest.TestCase):
         self.assertFalse(self.seen.exists())
         self.assertNotIn('NOT DEPLOYED', log)
 
-    def test_the_collector_can_read_the_results_and_nothing_else(self):
-        # The job runs as the web server, the Timeline is built by the NFA
-        # account, which is in its group.
-        for code in ('0', '4'):
-            with self.subTest(deploy_rc=code):
-                shutil.rmtree(self.root / 'repo/backups/run-1', ignore_errors=True)
-                self.assertEqual(self.deploy('leaf1', plan='', FAILED='leaf2', DEPLOY_RC=code)[0], code)
-                run = self.root / 'repo/backups/run-1'
-                modes = {path.name: oct(path.stat().st_mode & 0o777) for path in (run, *run.iterdir())}
-                self.assertEqual(modes, {'run-1': '0o750', 'leaf1-result.json': '0o640',
-                                         'leaf2-result.json': '0o640', 'leaf1.yaml': '0o600',
-                                         'leaf2.yaml': '0o600'})
+    def test_a_run_stays_as_private_as_the_playbook_made_it(self):
+        # The job runs as the account that builds the Timeline: nobody else
+        # has to read what a switch ran before.
+        self.assertEqual(self.deploy('leaf1', plan='', FAILED='leaf2')[0], '0')
+        run = self.root / 'repo/backups/run-1'
+        self.assertEqual({oct(path.stat().st_mode & 0o777) for path in run.iterdir()}, {'0o600'})
+        self.assertEqual(oct(run.stat().st_mode & 0o777), '0o700')
 
-    def test_a_folder_of_runs_made_by_the_job_is_open_to_the_nfa_account(self):
-        # As private as the first run in it, the Timeline could not read the
-        # results, and a deploy in the shell could not add its own.
+    def test_a_folder_of_runs_made_by_the_job_is_open_to_the_web_server(self):
+        # As private as the first run in it, the next bounce could not be
+        # planned: that looks which runs there were before.
         shutil.rmtree(self.root / 'repo/backups')
         self.assertEqual(self.deploy('leaf1', plan='')[0], '0')
         self.assertEqual(oct((self.root / 'repo/backups').stat().st_mode & 0o777), '0o770')
@@ -358,7 +358,7 @@ class ReadmeTests(unittest.TestCase):
         self.assertIn('on a `NOT DEPLOYED` line of the job log, its ports are not bounced and the job ends with '
                       'exit code 3', self.text)
         self.assertIn('NOT DEPLOYED: {host} - ', (ROOT / 'nfa/migration_bounce.py').read_text())
-        self.assertIn('[ "$rc" -ne 0 ] || rc=3', ANSIBLE)
+        self.assertIn('[ "$rc" -ne 0 ] || rc=3', (ROOT / 'nfa/run-playbook.sh').read_text())
 
     def test_the_result_file_the_bounce_depends_on_is_documented(self):
         self.assertIn('`backups/<run>/<host>-result.json` with `host`, `playbook: deploy`, `status: applied` '

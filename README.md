@@ -4414,32 +4414,41 @@ $ANSIBLE_DIR/
 
 ### The account that runs the playbooks
 
-The pages save in the project, and start Generate, Diff and Deploy, as the
-account of the web server: `www-data` on a native installation, `root` in the
-container. The installer and **Setup → Integrate Ansible** give `www-data` the
-right to write there. Runs in `backups/` and private keys stay private.
-
-That account has neither the SSH key of your own account nor the one Setup
-distributes. A project that logs in to the switches with such a key works in
-your shell, while the page calls every switch unreachable and the log says
-`Permission denied (publickey)`. Give the project a login of its own:
-
-- a password: `ansible_user` and `ansible_password` in the inventory
-  (`sshpass` is installed)
-- in the container NFA's key:
-  `ansible_ssh_private_key_file=/home/nfa/.ssh/id_ed25519` in the inventory
-- on a native installation a key for `www-data`, on every switch:
+Generate, Diff and Deploy run as the account that installed NFA, `nfa` in the
+container: from a page as well as in the nightly scan. They use its SSH key, the
+one that Setup distributes to the switches, its `~/.ansible` and the host keys
+it knows. What works in a shell of that account works on the page:
 
 ```bash
-sudo install -d -o www-data -g www-data -m 700 /var/www/.ssh
-sudo -u www-data ssh-keygen -q -t ed25519 -N '' -f /var/www/.ssh/id_ed25519
-sudo cat /var/www/.ssh/id_ed25519.pub | ssh cumulus@SWITCH 'cat >> ~/.ssh/authorized_keys'
+cd ~/my_ansible_project
+ansible-playbook playbooks/diff_switch_configs.yaml -l SWITCH
 ```
 
-It knows no host keys either: set `host_key_checking = False` in the project's
-`ansible.cfg`, or answer `sudo -u www-data ssh cumulus@SWITCH` once for each
-switch. The nightly `fabric-scan-cron.sh` runs as the account of NFA, with its
-key.
+`Permission denied (publickey)` in the job log means that the project logs in
+with another name than NFA does. Give the key to that login as well
+(`ssh-copy-id LOGIN@SWITCH`, as the account of NFA), or set `ansible_password`
+in the inventory; `sshpass` is installed. For `Host key verification failed`
+answer `ssh LOGIN@SWITCH` once, or set `host_key_checking = False` in the
+project's `ansible.cfg`.
+
+Up to 0.1.82 the pages started the playbooks as the web server. A key, a vault
+password or a `known_hosts` that you gave to `www-data` for them, or to `root`
+in the container, is no longer used: the account of NFA needs its own. An
+`ANSIBLE_...` variable belongs into `/etc/environment`; in the container `-e`
+puts it there.
+
+The pages themselves save in the project as the web server (`www-data`). What
+they saved goes to the account of NFA before each run, and the group keeps the
+right to write. The installer and **Setup → Integrate Ansible** give `www-data`
+the rights it needs; runs in `backups/` and private keys stay private. A project
+of somebody else has to be opened to both accounts. In a shell of the account of
+NFA, here `nfa`:
+
+```bash
+sudo setfacl -m u:www-data:x,u:nfa:x /home/OWNER    # when that home is closed
+sudo -u OWNER bash -s DIRECTORY www-data < ~/nfa/open-project.sh
+sudo -u OWNER bash -s DIRECTORY nfa < ~/nfa/open-project.sh
+```
 
 ### Playbook output NFA reads
 

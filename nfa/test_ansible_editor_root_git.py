@@ -59,12 +59,13 @@ class AnsibleEditorCgiCase(unittest.TestCase):
             "#!/usr/bin/env bash\nrequire_admin() { NFA_AUTH_USER=admin; NFA_AUTH_ROLE=admin; }\n",
             encoding="utf-8",
         )
-        # Nothing here may run for real: sudo always fails and ansible-playbook
-        # only records how it was called.
+        # Nothing here may run for real: sudo starts playbooks and nothing else,
+        # and ansible-playbook only records how it was called.
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         self.playbook_log = self.root / "playbook-calls.log"
-        (bin_dir / "sudo").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        (bin_dir / "sudo").write_text('#!/bin/bash\n[[ "$6" == */run-playbook.sh ]] || exit 1\nshift 4\nexec "$@"\n',
+                                      encoding="utf-8")
         (bin_dir / "ansible-playbook").write_text(
             f'#!/bin/sh\necho "$*" >> "{self.playbook_log}"\nexit 0\n', encoding="utf-8")
         for stub in bin_dir.iterdir():

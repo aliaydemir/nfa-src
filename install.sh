@@ -6858,6 +6858,16 @@ if [[ "$ADMIN_UPDATE" != "true" && "${EDITOR_ROOT:-}" != "NoNe" && -n "${EDITOR_
     fi
 fi
 
+# The folder of the project in which an account cannot work, if there is one.
+# The folders are those of setup-api.sh. What the web server owns goes to the
+# account of NFA before each run.
+closed_in_project() {
+    sudo -u "$1" bash -c '[[ -d $1 ]] || { echo "$1"; exit; }
+        for d in "$1" "$1"/{inventory,inventory/host_vars,inventory/group_vars/all,backups}; do
+            [[ ! -d $d || ( -r $d && -w $d && -x $d ) || $(stat -c %U "$d") == www-data ]] || { echo "$d"; exit; }
+        done' _ "$ANSIBLE_DIR" || echo "$ANSIBLE_DIR"
+}
+
 # Configure Ansible directory permissions (if not NoNe and exists)
 if [[ "$ADMIN_UPDATE" == "true" ]]; then
     echo "  Keeping existing Ansible permissions and hooks"
@@ -6866,12 +6876,14 @@ elif [[ "$_ansible_rights" == "false" ]]; then
 elif [[ "$ANSIBLE_DIR" != "NoNe" ]] && [[ -n "$ANSIBLE_DIR" ]] && [[ -d "$ANSIBLE_DIR" ]]; then
     echo "  Configuring web access permissions..."
     sudo usermod -a -G "$NFA_USER" www-data 2>/dev/null || true
+    # Up to 0.1.82 the pages ran the playbooks as www-data. The account that runs
+    # them now can neither open what they made nor give it the mode they ask for.
+    # The runs stay private: a folder of them that www-data could enter, but not
+    # read, would end every commit on the page.
+    sudo find "$ANSIBLE_DIR/backups" -mindepth 1 -maxdepth 1 -type d -user www-data -exec chmod g-rwx {} + 2>/dev/null || true
+    sudo chown -hR --from=www-data "$NFA_USER" "$ANSIBLE_DIR" 2>/dev/null || true
     "$NFA_INSTALL_DIR/open-project.sh" "$ANSIBLE_DIR" www-data || true
-    # The folders of can_write_project in setup-api.sh
-    _closed_dir=$(sudo -u www-data bash -c '[[ -d $1 ]] || { echo "$1"; exit; }
-        for d in "$1" "$1"/{inventory,inventory/host_vars,inventory/group_vars/all,backups}; do
-            [[ ! -d $d || ( -r $d && -w $d && -x $d ) ]] || { echo "$d"; exit; }
-        done' _ "$ANSIBLE_DIR" || echo "$ANSIBLE_DIR")
+    _closed_dir=$(closed_in_project www-data)
     if [[ -z "$_closed_dir" ]]; then
         echo "  www-data can write in the project"
     else
@@ -6923,6 +6935,14 @@ elif [[ "$ANSIBLE_DIR" != "NoNe" ]] && [[ -n "$ANSIBLE_DIR" ]] && [[ -d "$ANSIBL
 elif [[ "$ANSIBLE_DIR" != "NoNe" ]] && [[ -n "$ANSIBLE_DIR" ]]; then
     echo "  [!] Warning: Ansible directory '$ANSIBLE_DIR' does not exist"
     echo "  It will be created when needed or you can create it manually"
+fi
+# Setup connects a project of somebody else, too
+if [[ "$ADMIN_UPDATE" != "true" && -d "$ANSIBLE_DIR" ]]; then
+    _closed_dir=$(closed_in_project "$NFA_USER")
+    if [[ -n "$_closed_dir" ]]; then
+        echo "  [!] $NFA_USER cannot write in $_closed_dir: Generate, Diff and Deploy run as this account. This opens it:"
+        echo "      sudo -u $(stat -c %U "$ANSIBLE_DIR") bash -s $(printf %q "$ANSIBLE_DIR") $NFA_USER < $NFA_INSTALL_DIR/open-project.sh"
+    fi
 fi
 
 if [[ "$ADMIN_UPDATE" != "true" ]]; then

@@ -984,7 +984,28 @@ say) signed each other out with every login, and the other one answered
 Behind a reverse proxy that terminates TLS the container receives plain HTTP
 and does not set the flag; forwarded headers are not read. Add the flag on
 the proxy, with nginx 1.19.3 or later:
-`proxy_cookie_flags ~^nfa_session secure;`.
+`proxy_cookie_flags ~^nfa_session secure;`. With the defaults of a proxy the
+Console does not connect either (it needs the WebSocket at `/console-ws`), and
+nginx refuses uploads over 1 MB and gives up on an answer after a minute. All
+of it together:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_cookie_flags ~^nfa_session secure;
+    client_max_body_size 2g;          # an OS image
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_read_timeout 300s;
+}
+location /console-ws {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 1d;
+}
+```
 
 Legacy LLDPq 4.2.x images serve HTTP only. NFA 0.1.0 supports the HTTPS port setting.
 

@@ -217,6 +217,20 @@ class ProxyDirectiveTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=30, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_nginx_accepts_the_example(self):
+        (example,) = re.findall(r'```nginx\n(location / \{.*?)```', read('DOCKER.md'), re.S)
+        self.assertIn('location /console-ws {', example)
+        with tempfile.TemporaryDirectory() as temporary:
+            conf = Path(temporary).resolve() / 'nginx.conf'
+            conf.write_text(f'pid "{temporary}/nginx.pid";\nerror_log "{temporary}/error.log";\n'
+                            'events {}\nhttp {\n    access_log off;\n' + ''.join(
+                                f'    {name}_temp_path "{temporary}/{name}-temp";\n'
+                                for name in ('client_body', 'proxy', 'fastcgi', 'uwsgi', 'scgi')) +
+                            f'server {{\nlisten 127.0.0.1:{free_port()};\n{example}}}\n}}\n', encoding='utf-8')
+            result = subprocess.run(['nginx', '-t', '-c', str(conf), '-p', temporary],
+                                    capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     @unittest.skipUnless(os.environ.get('NFA_RUN_SOCKET_TESTS') == '1',
                          'opt-in local nginx socket integration')
     def test_proxied_login_cookie_gets_the_secure_flag(self):

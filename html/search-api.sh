@@ -2950,8 +2950,9 @@ try:
 
     # ─── Route leak detection ───
     # A specific route alone is not proof of a VRF leak: a firewall route is
-    # also commonly specific/BGP. Only explicit collector metadata or a
-    # dedicated protocol value may suppress the inter-VRF gateway.
+    # also commonly specific/BGP. Only explicit collector metadata, a dedicated
+    # protocol value or a next hop in the other VRF may suppress the inter-VRF
+    # gateway.
     def route_has_explicit_leak_evidence(route, from_vrf):
         if not isinstance(route, dict):
             return False
@@ -2967,6 +2968,22 @@ try:
             return True
         protocol = str(route.get('protocol', '')).strip().lower()
         return protocol in {'vrf-leak', 'route-leak', 'leaked'}
+
+    def leaked_route(leaf):
+        """The route to the destination when this switch has it from the destination's VRF.
+
+        The kernel keeps the next hop of a leaked route where it was: on an
+        interface of that VRF or, for a connected network, on the VRF itself.
+        """
+        route, length = find_best_route(dest_ip, all_data[leaf].get('routes', {}), src_vrf)
+        if length <= 0 or not route_is_usable(route):
+            return None
+        theirs = {dst_vrf} | {row['interface'] for row in all_data[leaf].get('arp', [])
+                              if row.get('interface') and (row.get('vrf') or 'default') == dst_vrf}
+        if route_has_explicit_leak_evidence(route, dst_vrf) or all(
+                member.get('interface') in theirs for member in route.get('ecmp_nexthops') or [route]):
+            return route
+        return None
 
     source_leaves = attachments.get((source_ip, src_vrf)) or [source_leaf]
     dest_leaves = (attachments.get((dest_ip, dst_vrf)) or [dest_leaf]) if dest_is_local else []
@@ -3005,6 +3022,14 @@ try:
             'A switch that the source host is attached to has no usable route to the destination.')
         source_leaf = source_leaves[0]
 
+    def leak_info(route):
+        return {
+            "from_vrf": dst_vrf,
+            "to_vrf": src_vrf,
+            "prefix": route.get('prefix', ''),
+            "protocol": route.get('protocol', '')
+        }
+
     route_leak_info = None  # Track leak for UI display
     src_data = all_data.get(source_leaf, {})
     source_route, source_route_len = find_best_route(
@@ -3034,14 +3059,13 @@ try:
             emit_trace_error(f"No local route to {dest_ip} on {dest_leaf} in VRF {dst_vrf}.")
 
     if src_vrf != dst_vrf and source_leaf and dest_is_local:
-        if source_route_len > 0 and route_has_explicit_leak_evidence(source_route, dst_vrf):
-            route_leak_info = {
-                "from_vrf": dst_vrf,
-                "to_vrf": src_vrf,
-                "prefix": source_route.get('prefix', ''),
-                "protocol": source_route.get('protocol', '')
-            }
-            dst_vrf = src_vrf
+        if all(leaked_route(leaf) for leaf in source_leaves):
+            route_leak_info = leak_info(source_route)
+            if all(route_is_usable(find_best_route(dest_ip, all_data[leaf]['routes'], dst_vrf)[0])
+                   for leaf in source_leaves):
+                src_vrf = dst_vrf  # the packet goes on in the VRF of its next hop
+            else:
+                dst_vrf = src_vrf
 
     has_inter_vrf = (src_vrf != dst_vrf)
 
@@ -3172,7 +3196,7 @@ try:
                             'The source host is also attached to a switch with a longer path or none.',
                             devices=omitted)
             path[1:2] = [attached_hop(leaves, **{
-                "vrf": src_vrf,
+                "vrf": vrf,
                 "prefix": source_route.get('prefix', ''),
                 "nexthop": source_route.get('nexthop', ''),
                 "protocol": source_route.get('protocol', ''),
@@ -3474,6 +3498,11 @@ try:
             # The exit of a small source VRF is an entry only when the
             # receiving VRF shows none of its own.
             candidates = sorted(set(source_borders) | set(destination_borders) or set(source_exits))
+            leaks = [leaked_route(border) for border in borders]
+            if all(leaks):
+                # The borders pass it on between the VRFs themselves.
+                trace_state['route_leak'] = leak_info(leaks[0])
+                candidates = borders
             for candidate in candidates:
                 route, length = find_best_route(dest_ip, all_data[candidate].get('routes', {}), dst_vrf)
                 if length > 0 and route_is_usable(route):
@@ -3510,8 +3539,9 @@ try:
                 show_source(source_borders, label="Source & Border Leaf")
 
             ext_indent = max(h.get('indent', 0) for h in path) + 1
-            path.append({"device": "External Gateway", "role": "external",
-                         "indent": ext_indent, "src_vrf": src_vrf, "dst_vrf": dst_vrf})
+            if not all(leaks):
+                path.append({"device": "External Gateway", "role": "external",
+                             "indent": ext_indent, "src_vrf": src_vrf, "dst_vrf": dst_vrf})
 
             # Border → fabric layers → Dest (symmetric descent)
             border_indent = ext_indent - 1
@@ -3522,7 +3552,8 @@ try:
                                 'No ingress border can forward toward the destination in the receiving VRF.')
                     emit_trace_error(f"No verified ingress path to {dest_ip} in VRF {dst_vrf}.",
                                      egress_resolved=False)
-                path.append(make_border_hop(entries, dst_vrf, border_indent))
+                if not all(leaks):
+                    path.append(make_border_hop(entries, dst_vrf, border_indent))
                 for idx, layer in enumerate(b2d):
                     devices = sorted(set(map_to_fabric_name(d) for d in layer["devices"]))
                     layer_indent = max(2, border_indent - idx - 1)
@@ -3606,6 +3637,7 @@ try:
         return path
     
     path = build_path()
+    route_leak_info = route_leak_info or trace_state.get('route_leak')
     
     # ─── Post-process: enrich ECMP/transit hops with link health ───
     
@@ -3673,6 +3705,8 @@ try:
     enrich_link_health(path)
     
     vrf_display = f"{src_vrf} -> {dst_vrf}" if has_external else vrf
+    if route_leak_info:
+        vrf_display = f"{route_leak_info['to_vrf']} -> {route_leak_info['from_vrf']}"
     if dest_is_external:
         vrf_display = f"{src_vrf} -> external"
 
@@ -4013,6 +4047,11 @@ try:
             break
         
         current_device = next_device
+        # A leaked route keeps its next hop in the VRF it comes from: go on there.
+        beyond = {arp.get('vrf') or 'default' for arp in device_data.get('arp', [])
+                  if arp.get('interface') and arp['interface'] == best_route.get('interface')}
+        if len(beyond) == 1:
+            vrf = beyond.pop()
     
     if path:
         result = {
@@ -4020,7 +4059,7 @@ try:
             "matched_prefix": matched_prefix,
             "source": source_device,
             "destination": dest_ip,
-            "vrf": vrf
+            "vrf": path[0]["vrf"]
         }
     else:
         result = {

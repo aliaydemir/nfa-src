@@ -440,6 +440,7 @@ trace the network path between any two IPs across the fabric. uses cached fabric
 - **source/dest IP input** with separate VRF selectors and auto-detect
 - **swap button** to reverse source ↔ destination
 - **3 scenarios**: intra-VRF, inter-VRF (border leaf + external gateway), external destination
+- **route leaks**: a route whose next hop lies in the destination's VRF is followed inside the fabric, on the source leaf or on the borders, without the external gateway; the header names the leak
 - **same-device detection**: local switching when source and dest are on the same leaf
 - **dual-attached hosts**: a host on two switches (EVPN multihoming or MLAG, the same MAC address on both) is one hop that lists both switches
 - **ECMP link health**: shows up/down link counts on spine/core layers from LLDP data
@@ -455,6 +456,8 @@ trace the network path between any two IPs across the fabric. uses cached fabric
 | **same-pod intra-VRF** | Leaf → Spine (ECMP) → Leaf |
 | **cross-pod intra-VRF** | Leaf → Spine → Core → Spine → Leaf |
 | **inter-VRF** | Source → Spines → Border Leaf → External GW → Border Leaf → Spines → Dest |
+| **inter-VRF, leaked on the source leaf** | Source → Spines → Dest |
+| **inter-VRF, leaked on the borders** | Source → Spines → Border Leaf → Spines → Dest |
 | **external dest** (8.8.8.8) | Source → Spines → Border Leaf → External Network → Dest |
 | **same device** | Source Host → Leaf (local switching) → Dest Host |
 

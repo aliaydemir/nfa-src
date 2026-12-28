@@ -2774,6 +2774,51 @@ def _append_opposite_key_retirements(
         )
 
 
+def _set_retired_keys_aside(entries, *, ssh_dir, user):
+    """Keep the pair that this restore retires as id_rsa.before-restore.
+
+    On a native server the account of NFA is often that of a person, whose key
+    may open other doors. SSH does not try it under that name. Nothing is
+    replaced: a pair set aside earlier stays, and the next one gets a number.
+    """
+    retired = {
+        entry["name"].endswith(".pub"): entry for entry in entries
+        if entry["kind"] == "key-remove" and entry["snapshot"]["present"]
+    }
+    if not retired:
+        return []
+    base = os.path.join(ssh_dir, next(iter(retired.values()))["name"].removesuffix(".pub"))
+    for number in range(1, 100):
+        kept = f"{base}.before-restore" + (f"-{number}" if number > 1 else "")
+        there = {public: _snapshot_file(kept + ".pub" * public, reader=user) for public in (False, True)}
+        if not any(copy["present"] for copy in there.values()):
+            break
+        if all(there[public].get("content") == entry["snapshot"]["content"] for public, entry in retired.items()):
+            return []       # this very pair, set aside by an earlier restore
+    else:
+        raise BackupImportError(f"Too many key pairs beside {base}")
+    made = []
+    try:
+        for public, entry in retired.items():
+            path = kept + ".pub" * public
+            made.append(path)
+            _install_bytes_as_collector(
+                entry["snapshot"]["content"], path,
+                *_canonical_service_metadata(entry["kind"], entry["name"], user), user=user)
+    except Exception:
+        _drop_copies(made, user)
+        raise
+    return made
+
+
+def _drop_copies(paths, user):
+    for path in paths:
+        try:
+            _as_collector(user, ["rm", "-f", "--", path])
+        except BackupImportError as exc:
+            print(f"backup-import copy left behind: {path}: {exc}", file=sys.stderr)
+
+
 def restore_bundle(
     encoded_data,
     *,
@@ -2960,9 +3005,11 @@ def restore_bundle(
         )
 
     # Stage and verify every service-owned file before the first activation.
+    set_aside = []
     try:
         if has_keys:
             _as_collector(nfa_user, ["mkdir", "-p", ssh_dir])
+            set_aside = _set_retired_keys_aside(entries, ssh_dir=ssh_dir, user=nfa_user)
         for entry in entries:
             if entry["kind"] == "key-remove":
                 continue
@@ -2976,6 +3023,7 @@ def restore_bundle(
             )
     except Exception as stage_error:
         _cleanup_stages(entries, nfa_user)
+        _drop_copies(set_aside, nfa_user)
         try:
             recovered = recovery_dir is not None and _recover_retained_authority(
                 nfa_dir=nfa_dir, web_root=web_root, user=nfa_user,
@@ -3030,6 +3078,7 @@ def restore_bundle(
             )
     except Exception as commit_error:
         _cleanup_stages(entries, nfa_user)
+        _drop_copies(set_aside, nfa_user)
         rollback_errors = []
         if root_activation_started:
             try:
@@ -3067,6 +3116,7 @@ def restore_bundle(
             if entry["kind"] in ("key-private", "key-public")
         ),
         "prefs": sorted(pref_values),
+        "set_aside": sorted(os.path.basename(path) for path in set_aside),
         # Credentials blanked because the restored AI endpoint is not the one
         # they were entered for.
         "cleared_keys": cleared_keys,

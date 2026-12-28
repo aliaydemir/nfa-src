@@ -97,10 +97,11 @@ class RestoreKeepsSshKeysTests(unittest.TestCase):
             base64.b64encode(buffer.getvalue()).decode(), nfa_user=USER, nfa_dir=str(self.root / "nfa"),
             web_root=str(self.root / "web"), pref_keys=(), validate_cron=lambda value: True, acquire_lock=lambda: None)
 
-    def assert_new_key_is_in(self):
+    def assert_new_key_is_in(self, *aside):
         self.assertEqual((self.ssh / "id_ed25519").read_bytes(), self.new_key[0])
-        self.assertEqual([line.split()[:2] for line in self.files() if len(line.split()[0]) == 3],
-                         [["700", "."], ["600", "id_ed25519"], ["644", "id_ed25519.pub"]])
+        self.assertEqual(sorted(line.split()[:2] for line in self.files() if len(line.split()[0]) == 3),
+                         sorted([["700", "."], ["600", "id_ed25519"], ["644", "id_ed25519.pub"]]
+                                + [["644" if name.endswith(".pub") else "600", name] for name in aside]))
         self.assertIn("New", (self.root / "web/display-aliases.json").read_text())
 
     def test_the_first_key_of_a_new_server(self):
@@ -113,9 +114,38 @@ class RestoreKeepsSshKeysTests(unittest.TestCase):
                 self.ssh.mkdir(mode=0o700, exist_ok=True)
                 for old in ("id_ed25519", "id_ed25519.pub"):
                     subprocess.run(["rm", "-f", str(self.ssh / old)], check=True, timeout=10)
-                make_key(self.ssh, name, kind)
-                self.assertTrue(self.restore()["success"])
-                self.assert_new_key_is_in()
+                old = make_key(self.ssh, name, kind)
+                answer = self.restore()
+                self.assertTrue(answer["success"])
+                # The account of NFA is often that of a person: the other key may open other doors.
+                aside = ["id_rsa.before-restore", "id_rsa.before-restore.pub"] if kind == "rsa" else []
+                self.assertEqual(answer["set_aside"], aside)
+                self.assert_new_key_is_in(*aside)
+                self.assertEqual([(self.ssh / copy).read_bytes() for copy in aside], list(old) if aside else [])
+
+    def test_a_pair_set_aside_is_never_replaced(self):
+        self.ssh.mkdir(mode=0o700)
+        first = make_key(self.ssh, "id_rsa", "rsa")
+        names = ["id_rsa.before-restore", "id_rsa.before-restore.pub"]
+        self.assertEqual(self.restore()["set_aside"], names)
+        # The same pair again: it is there already.
+        for name, content in zip(("id_rsa", "id_rsa.pub"), first):
+            (self.ssh / name).write_bytes(content)
+        self.assertEqual(self.restore()["set_aside"], [])
+        self.assert_new_key_is_in(*names)
+        # Another pair gets a name of its own.
+        second = make_key(self.ssh, "id_rsa", "rsa")
+        more = ["id_rsa.before-restore-2", "id_rsa.before-restore-2.pub"]
+        self.assertEqual(self.restore()["set_aside"], more)
+        self.assert_new_key_is_in(*more, *names)
+        self.assertEqual([(self.ssh / name).read_bytes() for name in names + more], [*first, *second])
+
+    def test_a_private_key_without_its_public_half_is_kept_too(self):
+        self.ssh.mkdir(mode=0o700)
+        old = make_key(self.ssh, "id_rsa", "rsa")
+        (self.ssh / "id_rsa.pub").unlink()
+        self.assertEqual(self.restore()["set_aside"], ["id_rsa.before-restore"])
+        self.assertEqual((self.ssh / "id_rsa.before-restore").read_bytes(), old[0])
 
     def test_a_restore_that_fails_gives_every_key_back(self):
         self.ssh.mkdir(mode=0o700)

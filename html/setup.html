@@ -3303,6 +3303,8 @@ async function backupImport(){
             if((d.keys||[]).length) parts.push('SSH key');
             if((d.prefs||[]).length) parts.push('settings ('+d.prefs.length+')');
             var cleared=(d.cleared_keys||[]).length ? ' The backup points Ask-AI at another endpoint, so the API key saved on this server was cleared: enter the key for that endpoint in AI settings.' : '';
+            var aside=(d.set_aside||[]).filter(function(name){ return !/\.pub$/.test(name); });
+            if(aside.length) cleared+=' The other SSH key of the NFA account is kept as ~/.ssh/'+aside[0]+'.';
             // Inventory designs are stored as versions; listing them publishes the ones now in use.
             var designs=(d.inventory||[]).length ? ' Inventory: '+d.inventory.join('; ')+'.' : '';
             if(designs) fetch('/inventory-api.sh?action=list').catch(function(){});

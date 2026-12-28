@@ -343,6 +343,36 @@ class Deployment:
                 # entrypoint retries this job and its marker is confirmed.
                 raise Refused(f'Could not confirm update in the job log: {error}') from error
 
+    def renew_job(self, state):
+        """Have Setup wait for the end of this job once its web server is back.
+
+        The restart ended the process of the job, and Setup calls a job without
+        one interrupted when its place is two minutes old. The download alone
+        can take longer, and 'started' writes the end after the first answer.
+        """
+        path, job = state.get('log'), state.get('job')
+        if not isinstance(path, str) or not os.path.isabs(path):
+            return
+        nofollow = getattr(os, 'O_NOFOLLOW', 0) | os.O_NONBLOCK
+        try:
+            place = os.open(os.path.splitext(path)[0] + '.active',
+                            os.O_RDONLY | os.O_DIRECTORY | nofollow)
+        except OSError:
+            return  # The job has ended and freed its place.
+        try:
+            def inside(name, flags):
+                return os.open(name, flags | nofollow, dir_fd=place)
+            with open('job_id', encoding='ascii', opener=inside) as handle:
+                if handle.read(64).strip() != job:
+                    return
+            with open('created', 'r+', encoding='ascii', opener=inside) as handle:
+                handle.truncate(0)
+                handle.write('%d\n' % time.time())
+        except (OSError, ValueError) as error:
+            say(f'⚠ Could not renew the update job in Setup ({error}).')
+        finally:
+            os.close(place)
+
     # ── what is left alone ──
     def left_alone(self, relative, *paths):
         # A standalone Assets job publishes device identities together with
@@ -867,6 +897,7 @@ def boot(deployment):
         state = dict(state, state='started', at=int(time.time()))
         deployment.write_state(state)
         deployment.log(state, f'--- NFA {release} is in place; starting it ---')
+        deployment.renew_job(state)
         return REEXEC
     if phase == 'started':
         give_up(deployment, state,

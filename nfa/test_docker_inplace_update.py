@@ -18,11 +18,13 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -543,6 +545,28 @@ class BootTest(Container):
         self.assertEqual(self.tool('started').returncode, 0)
         self.assertEqual(listing(self.root), after)
         self.assertEqual(self.log.read_text(), log)
+
+    def test_setup_waits_for_the_end_of_a_job_that_took_long(self):
+        """Setup calls a job without a process interrupted when its place is
+        two minutes old. The web server was back for two seconds before the
+        end was written: a page that asked then showed a failed update."""
+        place = self.base / 'update.active'
+        waiting = (self.state / 'state.json').read_text()
+        for job, link, renewed in ((JOB, False, True), ('b' * 32, False, False), (JOB, True, False)):
+            # Not the place of another job, nor through a link of the service account.
+            with self.subTest(job=job[0], link=link):
+                folder = self.base / 'elsewhere' if link else place
+                folder.mkdir()
+                (folder / 'job_id').write_text(job + '\n')
+                (folder / 'created').write_text('1700000000\n')
+                if link:
+                    place.symlink_to(folder)
+                (self.state / 'state.json').write_text(waiting)
+                self.assertEqual(self.boot().returncode, 10)
+                age = time.time() - int((folder / 'created').read_text())
+                self.assertEqual(age < 60, renewed)
+                if not link:
+                    shutil.rmtree(place)
 
     def test_a_release_that_does_not_start_is_taken_out_by_the_next_start(self):
         self.assertEqual(self.boot().returncode, 10)

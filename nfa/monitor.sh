@@ -3180,19 +3180,38 @@ EOF
                 > "$_nfa_snapshot_dir/fdb" 2>/dev/null
             _nfa_fdb_status=$?
         fi
+        # A switch without BGP has its daemon switched off, and vtysh fails
+        # there. That is an answer, too: no neighbors. A daemon that should run
+        # and does not is still an error.
+        _nfa_bgp_off=false
+        if _nfa_scope_selected bgp && ! pgrep -x bgpd >/dev/null 2>&1 &&
+           _nfa_run_bounded sudo grep -q "^bgpd=no" /etc/frr/daemons 2>/dev/null; then
+            _nfa_bgp_off=true
+        fi
+        _nfa_ask_bgp() {
+            if [ "$_nfa_bgp_off" = true ]; then
+                echo "$1"
+                return
+            fi
+            shift
+            "$@"
+        }
         if _nfa_scope_selected bgp; then
-            _nfa_run_bounded sudo vtysh -c "show bgp vrf all sum" \
+            _nfa_ask_bgp "% BGP process not configured: bgpd is switched off" \
+                _nfa_run_bounded sudo vtysh -c "show bgp vrf all sum" \
                 > "$_nfa_snapshot_dir/bgp-summary" 2>/dev/null
             _nfa_bgp_status=$?
             # Session-flap detection source: monotonic connectionsDropped
             # counters and per-peer uptime, sampled in the same generation
             # as the text summary above.
-            _nfa_run_bounded sudo vtysh -c "show bgp vrf all summary json" \
+            _nfa_ask_bgp "{}" \
+                _nfa_run_bounded sudo vtysh -c "show bgp vrf all summary json" \
                 > "$_nfa_snapshot_dir/bgp-summary-json" 2>/dev/null
             _nfa_bgp_json_status=$?
             # The timers a session runs with, the configured ones and the
             # reason of the last reset are only in the neighbor detail.
-            _nfa_run_bounded sudo vtysh -c "show bgp vrf all neighbors json" \
+            _nfa_ask_bgp "{}" \
+                _nfa_run_bounded sudo vtysh -c "show bgp vrf all neighbors json" \
                 > "$_nfa_snapshot_dir/bgp-neighbors" 2>/dev/null
             _nfa_bgp_neighbors_status=$?
         fi
@@ -3465,7 +3484,8 @@ EOF
             _evpn_tmp=""
         }
         if [ -n "$_evpn_tmp" ]; then
-            if _nfa_run_bounded sudo vtysh -c "show bgp l2vpn evpn" \
+            if _nfa_ask_bgp "" \
+                    _nfa_run_bounded sudo vtysh -c "show bgp l2vpn evpn" \
                     > "$_evpn_tmp" 2>/dev/null; then
                 # The header legend ("EVPN type-2 prefix: [2]:[EthTag]:...")
                 # carries the same markers as a route line.

@@ -193,7 +193,7 @@ def bgp_output_is_valid(analyzer, bgp_data):
     if declared_count is not None:
         return parsed_count == declared_count
     if re.search(
-        r'no\s+(?:bgp\s+)?neighbors|bgp\s+(?:instance|process).*not configured',
+        r'no\s+(?:bgp\s+)?neighbors|bgp\s+(?:instance|process).*not (?:configured|found)',
         bgp_data,
         re.IGNORECASE,
     ):

@@ -81,7 +81,7 @@ class ConfigurationReasonTests(unittest.TestCase):
                  "config_collection_incomplete_summary \"$0\"", folder],
                 capture_output=True, text=True, timeout=30)
         self.assertEqual(answer.stdout, "Not collected from 2 of 4 device(s): leaf-02, leaf-03. "
-                                        "Their last good files were kept. leaf-03: Permission denied\n", answer.stderr)
+                                        "leaf-03: Permission denied. Their last good files were kept.\n", answer.stderr)
         self.assertIn('configs were preserved.$(first_failure_reason "$STAGING_DIR")" >&2', SOURCE)
 
     def test_ssh_may_name_its_reason(self):

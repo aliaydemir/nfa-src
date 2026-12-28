@@ -153,7 +153,7 @@ acquire_config_collection_lock() {
         echo "flock is required for safe configuration collection" >&2
         return 1
     fi
-    exec 8>"$lock_file" || return 1
+    { exec 8>"$lock_file"; } 2>/dev/null || exec 8<"$lock_file" || return 1   # root's file can be read
     if ! flock -n 8; then
         echo "Configuration collection is already running; this invocation was skipped." >&2
         return 75
@@ -590,7 +590,7 @@ archive_retired_project_sink() {
 # Names the devices a run did not collect completely, for the log and for the
 # page that asked for the run. Prints nothing when every device is complete.
 config_collection_incomplete_summary() {
-    local staging_root="$1" hostname names more=""
+    local staging_root="$1" hostname names reason more=""
     local -a incomplete=()
     while IFS= read -r hostname; do
         [[ -n "$hostname" ]] || continue
@@ -604,9 +604,10 @@ config_collection_incomplete_summary() {
         more=" and $(( ${#incomplete[@]} - 5 )) more"
     fi
     names=$(printf '%s, ' "${incomplete[@]:0:5}")
-    printf 'Not collected from %s of %s device(s): %s%s. Their last good files were kept.%s\n' \
-        "${#incomplete[@]}" "${#CONFIG_HOSTNAMES_SEEN[@]}" "${names%, }" "$more" \
-        "$(first_failure_reason "$staging_root")"
+    # The page cuts a long line at its end.
+    reason=$(first_failure_reason "$staging_root")
+    printf 'Not collected from %s of %s device(s): %s%s.%s Their last good files were kept.\n' \
+        "${#incomplete[@]}" "${#CONFIG_HOSTNAMES_SEEN[@]}" "${names%, }" "$more" "${reason:+${reason%.}.}"
 }
 
 # " leaf-01: why", for the first switch that failed with a reason. The page

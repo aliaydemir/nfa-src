@@ -15,6 +15,7 @@ Based on Cumulus Linux NVUE Format Reference documentation.
 
 import yaml
 import argparse
+import copy
 import sys
 import re
 import ipaddress
@@ -22,6 +23,9 @@ from pathlib import Path
 from dataclasses import dataclass, field
 from typing import List, Optional, Dict, Any, Tuple
 from enum import Enum
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from process_fabric_check_data import expand_interface_spec  # noqa: E402
 
 
 # Default paths (relative to script location)
@@ -231,7 +235,7 @@ class NVUEValidator:
             else:
                 for key, value in data.items():
                     child_path = f"{path}.{key}"
-                    self._check_empty_values(value, child_path, key)
+                    self._check_empty_values(value, child_path, str(key))  # a VLAN is a number
         elif isinstance(data, list):
             for idx, item in enumerate(data):
                 child_path = f"{path}[{idx}]"
@@ -900,8 +904,9 @@ class NVUEValidator:
             self.add_error(path, "vlan section must be a dict")
             return
         
-        for vlan_key, vlan_value in config.items():
-            vlan_path = f"{path}.{vlan_key}"
+        # One key can hold several: "10,20,30-32"
+        for vlan_keys, vlan_key in ((keys, key) for keys in config for key in str(keys).split(',')):
+            vlan_path = f"{path}.{vlan_keys}"
             
             # 'all' is valid
             if vlan_key == 'all':
@@ -1344,6 +1349,8 @@ class NVUEValidator:
             vni_config = config['vni']
             if isinstance(vni_config, dict):
                 for vni_id in vni_config.keys():
+                    if vni_id == 'auto':  # vlan-vni-offset + VLAN ID
+                        continue
                     try:
                         vni = int(vni_id)
                         if vni < VNI_MIN or vni > VNI_MAX:
@@ -3233,6 +3240,56 @@ def save_report_to_file(report: TopologyReport, results: List[ValidationResult],
 # MAIN FUNCTIONS
 # ============================================================================
 
+def names_in_key(key: Any) -> List[Any]:
+    """The names a key stands for. NVUE takes several in one, and writes them so
+    itself: "swp1-4,49", "swp5s0-3", "vlan10,20", "10,20,30-32"."""
+    if not isinstance(key, str) or not re.search(r'\d[-,]\w', key):
+        return [key]
+    return [int(name) if name.isdigit() else name for name in expand_interface_spec(key)]
+
+
+def merge_settings(first: Any, second: Any) -> Any:
+    if not isinstance(first, dict) or not isinstance(second, dict):
+        return copy.deepcopy(first if second is None else second)
+    merged = dict(first)
+    for key, value in second.items():
+        merged[key] = merge_settings(merged.get(key), value)
+    return merged
+
+
+def expand_names(content: Any) -> Any:
+    """Give each interface, VLAN, bond member, BGP neighbor and DHCP relay port an entry of its own."""
+    def expand(parent: Any, key: str):
+        if not isinstance(parent, dict) or not isinstance(parent.get(key), dict):
+            return {}
+        entries: Dict[Any, Any] = {}
+        for names, value in parent[key].items():
+            for name in names_in_key(names):
+                entries[name] = merge_settings(entries.get(name), value)
+        parent[key] = entries
+        return entries
+
+    def inside(parent: Any, *keys: str) -> Any:
+        for key in keys:
+            parent = parent.get(key) if isinstance(parent, dict) else None
+        return parent
+
+    for item in content if isinstance(content, list) else []:
+        data = inside(item, 'set')
+        for interface in expand(data, 'interface').values():
+            expand(inside(interface, 'bond'), 'member')
+        domains = inside(data, 'bridge', 'domain')
+        for domain in domains.values() if isinstance(domains, dict) else []:
+            expand(domain, 'vlan')
+        vrfs = inside(data, 'vrf')
+        for vrf in vrfs.values() if isinstance(vrfs, dict) else []:
+            expand(inside(vrf, 'router', 'bgp'), 'neighbor')
+        relays = inside(data, 'service', 'dhcp-relay')
+        for relay in relays.values() if isinstance(relays, dict) else []:
+            expand(relay, 'downstream-interface')
+    return content
+
+
 def validate_file(input_file: Path) -> ValidationResult:
     """Validate a single YAML file."""
     try:
@@ -3257,7 +3314,7 @@ def validate_file(input_file: Path) -> ValidationResult:
     
     validator = NVUEValidator()
     try:
-        return validator.validate(yaml_content, str(input_file))
+        return validator.validate(expand_names(yaml_content), str(input_file))
     except Exception as e:
         # Malformed-but-parseable YAML must not abort the whole run:
         # report it as a per-file error and let other files validate.
@@ -3422,7 +3479,7 @@ Topology analysis checks for IP conflicts, MAC conflicts, VLAN-VNI consistency, 
                     with open(yaml_file, 'r') as f:
                         yaml_content = yaml.safe_load(f)
                     device_name = yaml_file.stem
-                    topology_analyzer.add_device(device_name, yaml_content)
+                    topology_analyzer.add_device(device_name, expand_names(yaml_content))
                 except Exception:
                     pass
             

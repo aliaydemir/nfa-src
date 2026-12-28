@@ -3220,7 +3220,7 @@ try:
             omitted = sorted(set(source_leaves) - set(leaves))
             if omitted:
                 add_warning('source_attachment_omitted',
-                            'The source host is also attached to a switch with a longer path or none.',
+                            f"The source host is also attached to {', '.join(omitted)}, with a longer path or none.",
                             devices=omitted)
             path[1:2] = [attached_hop(leaves, **{
                 "vrf": vrf,
@@ -3228,6 +3228,15 @@ try:
                 "nexthop": source_route.get('nexthop', ''),
                 "protocol": source_route.get('protocol', ''),
                 "role": "source", "indent": 1, **fields})]
+
+        def destination_hop(leaves, vrf):
+            omitted = sorted(set(dest_leaves) - set(leaves))
+            if omitted:
+                add_warning('destination_attachment_omitted',
+                            f"The destination host is also attached to {', '.join(omitted)}, with a longer path or none.",
+                            devices=omitted)
+            return attached_hop(leaves, vrf=vrf, prefix="local", protocol="connected",
+                                role="destination", indent=1)
 
         # Same device, same VRF — traffic stays local, no network traversal
         shared = [leaf for leaf in starts if leaf in dest_leaves]
@@ -3623,8 +3632,7 @@ try:
                     path.append(make_layer_hop(devices, dst_vrf, layer_indent, layer["label"], layer.get("tier", 1)))
 
             # Dest leaf + endpoint
-            dest_hop = attached_hop(ends, vrf=dst_vrf, prefix="local", protocol="connected",
-                                    role="destination", indent=1)
+            dest_hop = destination_hop(ends, dst_vrf)
             # Mark if dest leaf is also a border leaf
             if destination_is_border:
                 dest_hop["label"] = "Destination & Border Leaf"
@@ -3692,9 +3700,7 @@ try:
             add_descending(path, desc, src_vrf)
             
             # Dest leaf + endpoint
-            path.append(attached_hop({end for _, end, _ in shown}, vrf=src_vrf,
-                                     prefix="local", protocol="connected",
-                                     role="destination", indent=1))
+            path.append(destination_hop({end for _, end, _ in shown}, src_vrf))
             path.append({"device": dest_ip, "role": "endpoint_dst", "indent": 0})
         
         for start in first_hops:

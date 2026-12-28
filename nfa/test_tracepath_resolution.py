@@ -1722,30 +1722,49 @@ class TracepathResolutionTests(unittest.TestCase):
             self.assertIn("External Gateway", hop_devices(result))
             self.assertEqual([(w["code"], w["devices"]) for w in result["warnings"]], [("route_leak_partial", ["border-01"])])
 
-    def test_a_path_back_starts_at_the_border_that_was_reached(self):
-        """One border in each pod: the nearer one has both halves of the path."""
+    def two_pods(self, fabric):
+        """leaf-01, leaf-03 and border-01 hang on spine-01, leaf-02 and border-02 on spine-02."""
         pods = [("leaf-01", "swp51", "spine-01", "swp1"), ("leaf-03", "swp51", "spine-01", "swp3"),
                 ("leaf-02", "swp51", "spine-02", "swp2"), ("leaf-01", "swp1", "srv-01", "eth0"),
                 ("leaf-02", "swp1", "srv-02", "eth0"), ("leaf-03", "swp1", "srv-03", "eth0"),
                 ("spine-01", "swp31", "sspine-01", "swp1"), ("spine-01", "swp32", "sspine-02", "swp1"),
                 ("spine-02", "swp31", "sspine-01", "swp2"), ("spine-02", "swp32", "sspine-02", "swp2"),
                 ("border-01", "swp5", "spine-01", "swp21"), ("border-02", "swp5", "spine-02", "swp22")]
+        (Path(fabric.env["WEB_ROOT"]) / "lldp_results.ini").write_text(lldp_text(pods))
+        for owner, pod, port in (("leaf-01", 1, "swp1"), ("leaf-03", 1, "swp3"), ("border-01", 1, "swp21"),
+                                 ("leaf-02", 2, "swp2"), ("border-02", 2, "swp22")):
+            for name in LEAVES + ("border-01", "border-02"):
+                if name != owner:
+                    fabric.set_exits(name, owner, "swp51" if name in LEAVES else "swp5")
+            for number in (1, 2):
+                fabric.set_exits(f"spine-0{number}", owner, *([port] if pod == number else ["swp31", "swp32"]))
+                fabric.set_exits(f"sspine-0{number}", owner, f"swp{pod}")
+
+    def test_a_path_back_starts_at_the_border_that_was_reached(self):
+        """One border in each pod: the nearer one has both halves of the path."""
         with Fabric() as f:
-            (Path(f.env["WEB_ROOT"]) / "lldp_results.ini").write_text(lldp_text(pods))
-            for owner, pod, port in (("leaf-01", 1, "swp1"), ("leaf-03", 1, "swp3"), ("border-01", 1, "swp21"),
-                                     ("leaf-02", 2, "swp2"), ("border-02", 2, "swp22")):
-                for name in LEAVES + ("border-01", "border-02"):
-                    if name != owner:
-                        f.set_exits(name, owner, "swp51" if name in LEAVES else "swp5")
-                for number in (1, 2):
-                    f.set_exits(f"spine-0{number}", owner, *([port] if pod == number else ["swp31", "swp32"]))
-                    f.set_exits(f"sspine-0{number}", owner, f"swp{pod}")
+            self.two_pods(f)
             f.move_leaf_02_to_blue("border-01", "border-02")
             for name in ("border-01", "border-02"):
                 f.change(name, red=self.BLUE, blue=self.BLUE)
             result = f.trace("10.1.1.10", "10.1.2.10", "red", "blue")
             self.assertEqual(hop_devices(result), ["10.1.1.10", "leaf-01", "spine-01", "border-01", "spine-01",
                                                    ["sspine-01", "sspine-02"], "spine-02", "leaf-02", "10.1.2.10"])
+
+    def test_the_farther_switch_of_a_host_is_named(self):
+        """A host on two switches: the path shows the nearer one, traffic uses both."""
+        with Fabric() as f:
+            self.two_pods(f)
+            node, other = f.read("leaf-02"), f.read("leaf-03")
+            other["arp"].append(dict(node["arp"][0]))
+            other["routes"]["red"].append(dict(node["routes"]["red"][0]))
+            f.write("leaf-03", other)
+            f.change("leaf-01", red=dict(ecmp("10.0.0.2", "10.0.0.3"), prefix="10.1.2.0/24"))
+            there = f.trace("10.1.1.10", "10.1.2.10", "red")
+            back = f.trace("10.1.2.10", "10.1.1.10", "red")
+            self.assertEqual((hop_devices(there)[-2], hop_devices(back)[1]), ("leaf-03", "leaf-03"))
+            self.assertEqual([[(w["code"], w["devices"]) for w in result["warnings"]] for result in (there, back)],
+                             [[("destination_attachment_omitted", ["leaf-02"])], [("source_attachment_omitted", ["leaf-02"])]])
 
     def test_a_leaked_route_keeps_its_own_next_hop(self):
         """Only the /24 is leaked, over leaf-03. The longer route of blue to leaf-02 does not count in red."""

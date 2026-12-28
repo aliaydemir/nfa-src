@@ -2117,7 +2117,7 @@ async function pollRunLog(epoch = runPollEpoch) {
                 }
                 return;
             }
-            if (!d.running && (d.log || d.pid_recorded)) {
+            if (!d.running && (d.log || d.pid_recorded || runJobId)) {
                 runActive = false;
                 document.getElementById('run-btn').disabled = false;
                 setStatus('run-status', 'NFA run was interrupted before an exit status was recorded \u2014 review the log above.', 'err');
@@ -2680,6 +2680,11 @@ async function naPollLog() {
         naSetBusy(false);
         setStatus('na-status', d.ok ? 'NetAgent is installed \u2713' : 'The install failed (exit ' + d.exit_code + '); the log above says where.', d.ok ? 'ok' : 'err');
         loadNetAgent();
+        return;
+    }
+    if (d.success && d.job_id && !d.running) {
+        naSetBusy(false);
+        setStatus('na-status', 'The install was interrupted before an exit status was recorded \u2014 review the log above.', 'err');
         return;
     }
     naPollTimer = setTimeout(naPollLog, 2000);

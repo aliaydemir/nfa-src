@@ -96,6 +96,23 @@ test('Run NFA that collected, or failed, reports what it did before', async () =
         ['Last run failed (exit 1).', 'err', ['run', false]]);
 });
 
+test('a run that was killed before its first line frees the button in every page that follows it', async () => {
+    // The first page that asks clears the PID away; a second one has the job alone to go by.
+    for (const pid_recorded of [true, false]) {
+        const page = setupPage({ run: { success: true, job_id: job }, 'run-log': { ...finished('', null), done: false, pid_recorded } });
+        await page.context.runNFA();
+        await flush();
+        assert.match(page.status.at(-1).message, /^NFA run was interrupted/);
+        assert.equal(page.element('run-btn').disabled, false);
+    }
+    const starting = setupPage({ run: { success: true, job_id: job },
+        'run-log': { ...finished('', null), done: false, running: true } });
+    await starting.context.runNFA();
+    await flush();
+    assert.doesNotMatch(starting.status.at(-1).message, /interrupted/);
+    assert.equal(starting.element('run-btn').disabled, true);
+});
+
 const leftOut = 'devices.yaml was left out of the bundle: it has no devices.';
 
 test('Backup export shows what the export left out of the bundle', async () => {

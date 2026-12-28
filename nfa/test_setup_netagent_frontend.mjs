@@ -181,6 +181,23 @@ test('a failed install says so with its exit status and frees the buttons', asyn
     assert.equal(h.element('na-install-btn').disabled, false);
 });
 
+test('an install that the restart of the server ended is not waited for', async () => {
+    const h = harness({ replies: [
+        { success: true, job_id: 'a'.repeat(32) },
+        { success: true, done: false, running: true, job_id: 'a'.repeat(32), log: 'unpacking' },
+        { success: true, done: false, running: false, job_id: 'a'.repeat(32), log: 'unpacking' },
+    ] });
+    h.element('na-file').files = [{ name: 'netagent.tar.gz', size: 100 }];
+    await h.context.installNetAgent();
+    await flush();
+    assert.equal(h.element('na-install-btn').disabled, true);
+    await h.timers.shift()();
+    await flush();
+    assert.match(h.status().message, /^The install was interrupted/);
+    assert.equal(h.element('na-install-btn').disabled, false);
+    assert.equal(h.timers.length, 0);
+});
+
 test('nothing is started without a file, after a refused upload or a refused start', async () => {
     const none = harness();
     await none.context.installNetAgent();

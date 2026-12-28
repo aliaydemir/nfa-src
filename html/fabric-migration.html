@@ -2384,7 +2384,7 @@
         try {
             await planTablesLoad;
             const liveByDev = {};
-            // 3 at a time: fcgiwrap runs 4 workers by default, one stays free for the
+            // 3 at a time: fcgiwrap runs 12 workers by default, most stay free for the
             // rest of the UI and the login check of the report directories.
             await fetchPool(devs, 3, async dev => {
                 try {

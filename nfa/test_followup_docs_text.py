@@ -43,7 +43,7 @@ SITE = read('etc/nginx/sites-available/nfa')
 HTTPS = flat(section(DOCKER_DOC, '\n## HTTPS\n', '\n## DHCP/ONIE provisioning\n'))
 LOGIN_PATHS = flat(section(README, '\n### login-protected paths:\n',
                            '\n### login attempt limit:\n'))
-NUMBER_WORDS = {3: 'three', 4: 'four'}
+NUMBER_WORDS = {3: 'three', 4: 'four', 12: 'twelve'}
 # The nginx release that introduced proxy_cookie_flags.
 PROXY_COOKIE_FLAGS_SINCE = (1, 19, 3)
 
@@ -321,7 +321,9 @@ class CgiWorkerPoolGuideTests(unittest.TestCase):
         self.assertIn("fetch('/fabric-api.sh?action=run-device-command'", verify)
         migration = int(re.search(r'await fetchPool\(devs, (\d+), ', verify).group(1))
         self.assertEqual(commands, migration)
-        self.assertEqual(workers - commands, 1)
+        # Several people can wait for hanging switches at once, and the site goes on.
+        users = workers // commands
+        self.assertEqual(users, 4)
         at_a_time, default = NUMBER_WORDS[commands], NUMBER_WORDS[workers]
 
         # The gate sets no timeout of its own, nor does the server or the file:
@@ -339,10 +341,9 @@ class CgiWorkerPoolGuideTests(unittest.TestCase):
                       'fcgiwrap worker is busy the request waits, and it answers 500 when no '
                       'worker has answered the check within 60 seconds.', LOGIN_PATHS)
         self.assertIn(f'The **Commands** page and the Verify step of **Fabric Migration** run '
-                      f'{at_a_time} device commands at a time, so they leave one of the '
-                      f'{default} default workers free; with fewer workers (Docker: '
-                      f'`NFA_FCGI_WORKERS` set to 1-{workers - 1}) they can still occupy the '
-                      f'whole pool.', LOGIN_PATHS)
+                      f'{at_a_time} device commands at a time, so {NUMBER_WORDS[users]} people can '
+                      f'use them at once before they occupy the {default} default workers; with '
+                      f'one to {at_a_time} workers (Docker: `NFA_FCGI_WORKERS`) one is enough.', LOGIN_PATHS)
         self.assertIn(f'Runs use a bounded {at_a_time}-device client pool',
                       flat(section(README, '\n## [02i]', '\n## [02j]')))
         self.assertNotIn('four-device', README)
@@ -351,9 +352,8 @@ class CgiWorkerPoolGuideTests(unittest.TestCase):
                              '\n### On a Cumulus switch\n'))
         self.assertIn(f'The web API uses {default} CGI workers by default.', linux)
         self.assertIn(f'The **Commands** page and the Verify step of **Fabric Migration** run '
-                      f'{at_a_time} device commands at a time, which leaves one of the '
-                      f'{default} default workers to the rest of the UI. With 1 to '
-                      f'{workers - 1} workers they can occupy the whole pool', linux)
+                      f'{at_a_time} device commands at a time. With 1 to {commands} workers '
+                      f'one user of them can occupy the whole pool', linux)
         self.assertIn('gets HTTP 500 when no worker has answered it within 60 seconds (see '
                       '[login-protected paths](README.md#login-protected-paths))', linux)
 

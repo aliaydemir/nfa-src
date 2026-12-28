@@ -18,7 +18,7 @@ SOURCE = (ROOT / 'docker/docker-entrypoint.sh').read_text()
 
 class CgiPoolTests(unittest.TestCase):
     def test_worker_count_is_bounded_before_starting_services(self):
-        start = SOURCE.index('NFA_FCGI_WORKERS="${NFA_FCGI_WORKERS:-4}"')
+        start = SOURCE.index('NFA_FCGI_WORKERS="${NFA_FCGI_WORKERS:-12}"')
         block = SOURCE[start:SOURCE.index('FCGIWRAP_SOCKET=', start)]
         for value, good in [('1', True), ('4', True), ('32', True), ('0', False),
                             ('01', False), ('-1', False), ('33', False), ('999999999999999', False),
@@ -31,7 +31,7 @@ class CgiPoolTests(unittest.TestCase):
 
     def test_native_socket_service_uses_same_default_pool(self):
         dropin = ROOT / 'etc/systemd/system/fcgiwrap.service.d/nfa-workers.conf'
-        self.assertIn('ExecStart=\nExecStart=/usr/sbin/fcgiwrap -f -c 4', dropin.read_text())
+        self.assertIn('ExecStart=\nExecStart=/usr/sbin/fcgiwrap -f -c 12', dropin.read_text())
         install = (ROOT / 'install.sh').read_text()
         self.assertIn('snapshot_managed_tree "$NFA_SRC_DIR/etc" /etc etc false', install)
         self.assertIn('restore_managed_tree /etc etc', install)

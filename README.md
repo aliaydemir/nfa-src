@@ -2922,7 +2922,7 @@ packages `python3-yaml` (PyYAML), `python3-ruamel.yaml`, and
 `python3-requests`; the installer deliberately uses distro packages rather
 than `pip --user`.
 
-Native installation configures four CGI workers through
+Native installation configures twelve CGI workers through
 `/etc/systemd/system/fcgiwrap.service.d/nfa-workers.conf`, so a slow request
 does not occupy the sole web API worker. Uninstall removes this NFA-specific
 override. Fabric edits and Ansible jobs share a lock and return a busy response
@@ -3550,9 +3550,9 @@ or a typed address works. The session check for these paths runs through
 fcgiwrap; while that service is down they answer 500. While every fcgiwrap
 worker is busy the request waits, and it answers 500 when no worker has
 answered the check within 60 seconds. The **Commands** page and the Verify
-step of **Fabric Migration** run three device commands at a time, so they
-leave one of the four default workers free; with fewer workers (Docker:
-`NFA_FCGI_WORKERS` set to 1-3) they can still occupy the whole pool.
+step of **Fabric Migration** run three device commands at a time, so four
+people can use them at once before they occupy the twelve default workers;
+with one to three workers (Docker: `NFA_FCGI_WORKERS`) one is enough.
 
 A login that arrives over TLS gets the session cookie with the `Secure` flag,
 and the client then sends it to `https://` addresses only; a login over plain

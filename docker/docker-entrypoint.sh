@@ -2455,7 +2455,7 @@ echo "  ✓ cron"
 # replacement process is alive and has created a real Unix socket.
 # Bound CGI concurrency independently of device SSH parallelism. A live table
 # query must not occupy the only worker used by auth, status and admin pages.
-NFA_FCGI_WORKERS="${NFA_FCGI_WORKERS:-4}"
+NFA_FCGI_WORKERS="${NFA_FCGI_WORKERS:-12}"
 case "$NFA_FCGI_WORKERS" in
     ''|*[!0-9]*|0|0*)
         echo "ERROR: NFA_FCGI_WORKERS must be an integer from 1 to 32" >&2

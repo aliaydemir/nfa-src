@@ -524,7 +524,7 @@ class LoginThrottleTests(SiteFile):
         )
         self.assertIn("limit_req_status 429", statements)
         # Rejected in nginx, before fcgiwrap: nothing may sleep in one of the
-        # four shared CGI workers instead.
+        # shared CGI workers instead.
         self.assertNotRegex(self.auth_api, r"(?m)^\s*sleep\b")
 
     def test_throttled_login_answers_json_the_login_page_displays(self):

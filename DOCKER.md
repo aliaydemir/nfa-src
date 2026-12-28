@@ -219,17 +219,16 @@ sudo docker exec -it -u nfa nfa bash
 
 Open `http://<docker-host>:8080` from a workstation on the management network.
 
-The web API uses four CGI workers by default. Set `-e NFA_FCGI_WORKERS=8`
-on `docker run`, or add `NFA_FCGI_WORKERS: "8"` to the Compose service's
+The web API uses twelve CGI workers by default. Set `-e NFA_FCGI_WORKERS=20`
+on `docker run`, or add `NFA_FCGI_WORKERS: "20"` to the Compose service's
 `environment`, to change the pool size (1–32). The watchdog restores the pool
 if its master or workers exit. This setting is separate from device collection
 parallelism; increasing it allows more requests and can increase memory use.
 The **Commands** page and the Verify step of **Fabric Migration** run three
-device commands at a time, which leaves one of the four default workers to the
-rest of the UI. With 1 to 3 workers they can occupy the whole pool; a request
-for `/configs/`, `/hstr/` or `/monitor-results/` then waits for its login
-check, and gets HTTP 500 when no worker has answered it within 60 seconds (see
-[login-protected paths](README.md#login-protected-paths)).
+device commands at a time. With 1 to 3 workers one user of them can occupy the
+whole pool; a request for `/configs/`, `/hstr/` or `/monitor-results/` then
+waits for its login check, and gets HTTP 500 when no worker has answered it
+within 60 seconds (see [login-protected paths](README.md#login-protected-paths)).
 
 Management networks frequently permit SSH to the host but block HTTP, so the
 page never loads even though the container is healthy. Forward the port through

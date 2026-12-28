@@ -6,7 +6,8 @@ saved, with "ready" on the page. An account whose group is "domain users" got no
 page that could save, not even from the installer. A backups/ folder that a
 deploy in the shell had made private stopped every deploy of the page. And the
 installer replaced the project's own git hooks, those of Git LFS for one, and
-opened private keys, which ssh does not use any more then.
+opened private keys, which ssh does not use any more then. A project that Setup
+accepts and the installer does not, such as /etc/ansible, ended every update.
 """
 
 import contextlib
@@ -341,6 +342,26 @@ class InstallerTests(unittest.TestCase):
                              (0o555, "  [!] www-data cannot write in %s: the Fabric pages cannot save there\n" % folder)):
             folder.chmod(rights)
             self.assertEqual(self.run_block(block, ANSIBLE_DIR=str(project), NFA_INSTALL_DIR=str(nfa)), says)
+
+    def test_a_project_the_installer_may_not_change_does_not_end_an_update(self):
+        # Setup connects /etc/ansible, too: every update of NFA failed from then on
+        guards = "".join(INSTALL[INSTALL.index("\n%s() {\n" % name):INSTALL.index("\n}\n", INSTALL.index("\n%s() {\n" % name)) + 3]
+                         for name in ("canonical_path", "guard_managed_path", "guard_recursive_target"))
+        start = INSTALL.index("_ansible_rights=true\n")
+        block = guards + INSTALL[start:INSTALL.index("# Configure Ansible directory permissions", start)]
+        block += '\necho "$ANSIBLE_DIR|$EDITOR_ROOT|$_ansible_rights"'
+
+        def end(mode, folder):
+            result = subprocess.run(["bash", "-euc", block], text=True, capture_output=True, timeout=20,
+                                    env={"PATH": os.environ["PATH"], "HOME": "/home/noc", "ADMIN_UPDATE": "false",
+                                         "INSTALL_MODE": mode, "ANSIBLE_DIR": folder, "EDITOR_ROOT": folder})
+            return result.returncode, (result.stdout.splitlines() or [""])[-1]
+        for folder in ("/etc/ansible", "/home/colleague/ansible", "/home/noc"):
+            with self.subTest(folder=folder):
+                self.assertEqual(end("update", folder), (0, "%s|%s|false" % (folder, folder)))
+                self.assertEqual(end("fresh", folder), (1, ""))
+        for mode in ("update", "fresh"):
+            self.assertEqual(end(mode, "/home/noc/ansible"), (0, "/home/noc/ansible|/home/noc/ansible|true"))
 
 
 if __name__ == "__main__":

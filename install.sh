@@ -6758,18 +6758,34 @@ fi
 # ANSIBLE_DIR is later used by recursive chmod/chown and git operations.  Treat
 # a configured or interactively supplied value with the same root-deny policy
 # as the install and web roots.
+# Setup connects a project anywhere: one that NFA may not change recursively
+# (/etc/ansible, the home of a colleague) must not end every update from then on.
+_ansible_rights=true
 if [[ "$ADMIN_UPDATE" != "true" && "$ANSIBLE_DIR" != "NoNe" && -n "$ANSIBLE_DIR" ]]; then
-    ANSIBLE_DIR=$(guard_managed_path "Ansible project" "$ANSIBLE_DIR" 2) || exit 1
-    ANSIBLE_DIR=$(guard_recursive_target "Ansible project" "$ANSIBLE_DIR" false) || exit 1
+    if _checked_path=$(guard_managed_path "Ansible project" "$ANSIBLE_DIR" 2) && \
+       _checked_path=$(guard_recursive_target "Ansible project" "$_checked_path" false); then
+        ANSIBLE_DIR="$_checked_path"
+    elif [[ "$INSTALL_MODE" == "update" ]]; then
+        echo "  The project stays connected; its rights and git hooks are left as they are"
+        _ansible_rights=false
+    else
+        exit 1
+    fi
 fi
 if [[ "$ADMIN_UPDATE" != "true" && "${EDITOR_ROOT:-}" != "NoNe" && -n "${EDITOR_ROOT:-}" ]]; then
-    EDITOR_ROOT=$(guard_managed_path "editor root" "$EDITOR_ROOT" 2) || exit 1
-    EDITOR_ROOT=$(guard_recursive_target "editor root" "$EDITOR_ROOT" false) || exit 1
+    if _checked_path=$(guard_managed_path "editor root" "$EDITOR_ROOT" 2) && \
+       _checked_path=$(guard_recursive_target "editor root" "$_checked_path" false); then
+        EDITOR_ROOT="$_checked_path"
+    elif [[ "$INSTALL_MODE" != "update" ]]; then
+        exit 1
+    fi
 fi
 
 # Configure Ansible directory permissions (if not NoNe and exists)
 if [[ "$ADMIN_UPDATE" == "true" ]]; then
     echo "  Keeping existing Ansible permissions and hooks"
+elif [[ "$_ansible_rights" == "false" ]]; then
+    :
 elif [[ "$ANSIBLE_DIR" != "NoNe" ]] && [[ -n "$ANSIBLE_DIR" ]] && [[ -d "$ANSIBLE_DIR" ]]; then
     echo "  Configuring web access permissions..."
     sudo usermod -a -G "$NFA_USER" www-data 2>/dev/null || true

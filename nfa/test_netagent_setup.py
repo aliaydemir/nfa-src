@@ -663,6 +663,20 @@ class BackendTests(unittest.TestCase):
             scope["netagent_in_container"] = lambda: True
             self.assertEqual(scope["netagent_foreign_unit"](), "")
 
+    def test_the_version_is_read_with_and_without_the_checksum_behind_it(self):
+        # NetAgent adds "sha256 ..." to its answer, and the page said "version unknown"
+        for answer, version in (("netagent 1.3.0", "1.3.0"), ("netagent 1.4.21 sha256 76a5fdf14a6dce03", "1.4.21"),
+                                ("netagent <b>1</b>", ""), ("Traceback", ""), ("", "")):
+            with self.subTest(answer=answer):
+                result = subprocess.CompletedProcess([], 0, "  Warning: rich is missing\n%s\n" % answer, "")
+                scope = self.functions(
+                    "netagent_state", NETAGENT_UNIT="/nonexistent/netagent.service", subprocess=subprocess,
+                    netagent_directory=lambda: "/home/noc/netagent", netagent_port=lambda: 8787,
+                    netagent_foreign_unit=lambda: "", netagent_in_container=lambda: False,
+                    _as_service=lambda command, timeout: result)
+                state = scope["netagent_state"]()
+                self.assertEqual((state["installed"], state["version"]), (True, version))
+
     def test_a_service_a_package_installed_is_not_this_pages_either(self):
         with tempfile.TemporaryDirectory() as scratch:
             etc, usr = os.path.join(scratch, "etc"), os.path.join(scratch, "usr")

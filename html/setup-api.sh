@@ -2695,8 +2695,10 @@ def netagent_state():
                 ['/usr/bin/bash', '-c', '[ -e "$1/.git" ]', '--', directory], timeout=10
             ).returncode == 0
             line = (probe.stdout or '').strip().splitlines()[-1:] or ['']
-            if re.fullmatch(r'netagent [A-Za-z0-9._+-]{1,40}', line[0]):
-                state['version'] = line[0].split(' ', 1)[1]
+            # "netagent 1.4.21 sha256 76a5...": newer ones add what they are made of
+            version = re.match(r'netagent ([A-Za-z0-9._+-]{1,40})(?!\S)', line[0])
+            if version:
+                state['version'] = version.group(1)
     except Exception:
         pass
     if netagent_in_container():

@@ -703,7 +703,7 @@ class LogAnalyzer:
 
     def _devices_by_total_logs(self):
         return sorted(self.log_counts.items(),
-                      key=lambda x: sum(x[1].values()), reverse=True)
+                      key=lambda x: (-sum(x[1].values()), x[0]))
 
     def generate_html_report(self):
         """Generate HTML report for log analysis"""

@@ -1929,6 +1929,7 @@ class BERAnalyzer:
         .ber-table {{ width: 100%; border-collapse: collapse; font-size: 13px; table-layout: fixed; }}
         .ber-table th, .ber-table td {{ border: 1px solid #404040; padding: 10px 12px; text-align: left; word-wrap: break-word; }}
         .ber-table th {{ background: #333; color: #76b900; font-weight: 600; font-size: 12px; }}
+        #ber-table th:nth-child(5) {{ width: 115px; }}
         .ber-table tbody tr {{ background: #252526; }}
         .ber-table tbody tr:hover {{ background: #2d2d2d; }}
         .sortable {{ cursor: pointer; user-select: none; padding-right: 20px; }}
@@ -2210,7 +2211,9 @@ class BERAnalyzer:
                 BERGrade.EXCELLENT.value: 3,
             }.get(port_info.get('status'), 4)
         
-        sorted_ports = sorted(all_ports, key=get_ber_priority)
+        # Among equals by device and port, swp2 before swp10
+        sorted_ports = sorted(all_ports, key=lambda port_info: (get_ber_priority(port_info), [
+            int(part) if part.isdigit() else part for part in re.split(r'([0-9]+)', port_info['port'])]))
 
         # Quiet rows (no warning/critical evidence) are deferred into an inert
         # payload the page hydrates in chunks; detail-panel evidence is no

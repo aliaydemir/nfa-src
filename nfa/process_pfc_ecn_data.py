@@ -1108,7 +1108,8 @@ def render_report(
     unmatched_priorities: Optional[Iterable[str]] = None,
     virtual_devices: Optional[Iterable[str]] = None,
 ) -> str:
-    records = sorted(records, key=lambda row: (row["hostname"], row["interface"]))
+    records = sorted(records, key=lambda row: (row["hostname"], [  # swp2 before swp10
+        int(part) if part.isdigit() else part for part in re.split(r"([0-9]+)", str(row["interface"]))]))
     metrics = summarize_records(
         records, expected_hosts, current_hosts, collection_unavailable
     )
@@ -1374,7 +1375,7 @@ body{{font-family:'Segoe UI',Tahoma,Geneva,Verdana,sans-serif;background:#1e1e1e
 .metric{{font-size:22px;font-weight:bold;color:#d4d4d4}}.card-info .metric{{color:#4fc3f7}}.card-good .metric{{color:#8bc34a}}.card-warning .metric{{color:#ff9800}}.card-critical .metric{{color:#f44336}}.metric-label{{font-size:12px;color:#aaa;margin-top:4px}}.metric-caption{{font-size:10px;color:#777;margin-top:3px}}
 .toolbar{{display:flex;gap:10px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid #404040}}.toolbar input,.toolbar select{{height:34px;background:#3c3c3c;color:#d4d4d4;border:1px solid #555;border-radius:4px;padding:0 10px;font-size:13px}}.toolbar input{{min-width:260px;flex:1}}
 .filter-info{{margin:10px 16px;padding:8px 12px;background:rgba(118,185,0,.1);border:1px solid rgba(118,185,0,.3);border-radius:5px;color:#9ccc65;font-size:12px}}.filter-info[hidden]{{display:none}}.filter-info button{{margin-left:8px;padding:3px 9px;background:#76b900;color:#000;border:0;border-radius:4px;cursor:pointer;font-size:11px}}
-.table-wrap{{overflow:auto}}table{{border-collapse:collapse;width:100%;min-width:1200px;font-size:13px}}#ports{{table-layout:fixed}}#ports th:nth-child(1){{width:15%}}#ports th:nth-child(2){{width:7%}}#ports th:nth-child(3){{width:10%}}th,td{{border:1px solid #404040;padding:9px 10px;text-align:left;word-wrap:break-word}}th{{background:#333;color:#76b900;font-weight:600;font-size:12px;position:sticky;top:0;z-index:1}}tbody tr{{background:#252526}}tbody tr:hover{{background:#2d2d2d}}td:nth-child(n+4){{text-align:right}}td small{{display:block;color:#888;margin-top:2px}}code{{color:#9cdcfe}}
+.table-wrap{{overflow:auto}}table{{border-collapse:collapse;width:100%;min-width:1100px;font-size:13px}}#ports{{table-layout:fixed}}#ports th:nth-child(1){{width:15%}}#ports th:nth-child(2){{width:7%}}#ports th:nth-child(3){{width:10%}}#ports th:last-child{{width:9%}}th,td{{border:1px solid #404040;padding:9px 10px;text-align:left;word-wrap:break-word}}th{{background:#333;color:#76b900;font-weight:600;font-size:12px;position:sticky;top:0;z-index:1}}tbody tr{{background:#252526}}tbody tr:hover{{background:#2d2d2d}}td:nth-child(n+4){{text-align:right}}td small{{display:block;color:#888;margin-top:2px}}code{{color:#9cdcfe}}
 .sortable{{cursor:pointer;user-select:none;padding-right:16px}}.sortable:hover{{background:#3c3c3c}}.sort-arrow{{font-size:10px;color:#666;margin-left:3px;opacity:.65}}.sortable.asc .sort-arrow,.sortable.desc .sort-arrow{{color:#76b900;opacity:1}}
 .badge{{display:inline-block;padding:3px 10px;border-radius:4px;font-size:11px;font-weight:600;text-transform:uppercase}}.badge.ok{{background:rgba(118,185,0,.2);color:#76b900}}.badge.info{{background:rgba(79,195,247,.2);color:#4fc3f7}}.badge.warn{{background:rgba(255,152,0,.2);color:#ffb74d}}.badge.danger{{background:rgba(244,67,54,.2);color:#ff6b6b}}.badge.muted{{background:rgba(158,158,158,.2);color:#aaa}}
 tr.port-row{{cursor:pointer}}tr.empty-row td{{text-align:center;color:#888;padding:18px;white-space:normal}}

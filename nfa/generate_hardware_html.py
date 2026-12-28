@@ -1161,7 +1161,7 @@ def generate_hardware_html(collection_unavailable=False):
     current_device_files = []
     if os.path.exists(hardware_data_dir):
         current_device_files = [
-            filename for filename in os.listdir(hardware_data_dir)
+            filename for filename in sorted(os.listdir(hardware_data_dir))
             if filename.endswith('_hardware.txt')
             and is_current_collection(
                 os.path.join(hardware_data_dir, filename),

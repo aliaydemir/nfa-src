@@ -164,8 +164,8 @@ async function createVlan(replies, { gateway = '10.33.0.1/24', leak = true, targ
 }
 
 test('create: a device that refuses the VLAN is named with the reason', async () => {
-    const p = await createVlan({ 'assign-vlans': { success: false, error: 'X' } }, { leak: false });
-    assert.deepEqual(p.posts('assign-vlans'), [{ device: 'edge-1', vlans: ['VLAN_330'] }]);
+    const p = await createVlan({ 'assign-vlans': { success: false, results: [{ device: 'edge-1', success: false, error: 'X' }] } }, { leak: false });
+    assert.deepEqual(p.posts('assign-vlans'), [{ devices: ['edge-1'], vlans: ['VLAN_330'] }]);
     assert.ok(p.alerts.at(-1).startsWith('VLAN created successfully!\nFailed to assign on: edge-1 (X)'), p.alerts.at(-1));
 });
 
@@ -174,13 +174,19 @@ test('create: the button counts the switches, and leaving the page is asked abou
     // whoever opened another page meanwhile ended it half way
     const seen = [];
     let p;
-    const assign = call => { seen.push([call.body.device, p.element('btn-create').textContent, p.run('typeof onbeforeunload')]); };
+    const assign = call => {
+        const names = call.body.devices;
+        seen.push([names.length, p.element('btn-create').textContent, p.run('typeof onbeforeunload')]);
+        if (names[0] === 'edge-51') return { success: false, error: 'Another deploy is running' };   // as a whole
+        return { success: false, results: names.map(device => device === 'edge-7' ? { device, success: false, error: 'no VRF' } : { device, success: true }) };
+    };
     p = open({ 'assign-vlans': assign });
-    assert.deepEqual({ ...await p.run(
-        'assignToDevices(["edge-1", "edge-2", "edge-3"], "VLAN_330", document.getElementById("btn-create"))').then(
-        result => ({ count: result.assignedCount, failed: result.failedDevices.length })) }, { count: 3, failed: 0 });
-    assert.deepEqual(seen, [['edge-1', 'Assigning 1 of 3...', 'function'], ['edge-2', 'Assigning 2 of 3...', 'function'],
-        ['edge-3', 'Assigning 3 of 3...', 'function']]);
+    const names = Array.from({ length: 120 }, (_, i) => `edge-${i + 1}`);
+    const result = await p.run(`assignToDevices(${JSON.stringify(names)}, "VLAN_330", document.getElementById("btn-create"))`);
+    assert.deepEqual(seen, [[50, 'Assigning 1 to 50 of 120...', 'function'], [50, 'Assigning 51 to 100 of 120...', 'function'],
+        [20, 'Assigning 101 to 120 of 120...', 'function']]);
+    assert.deepEqual([result.assignedCount, result.failedDevices.length, ...result.failedDevices.slice(0, 2)],
+        [69, 51, 'edge-7 (no VRF)', 'edge-51 (Another deploy is running)']);
     assert.equal(p.run('onbeforeunload'), null);
 });
 

@@ -6446,104 +6446,148 @@ import sys
 
 # Parse POST data
 data = json.loads(os.environ.get('POST_DATA') or '{}')
-
-device = data.get('device', '')
 vlans = data.get('vlans', [])
-
-if not device:
-    print(json.dumps({'success': False, 'error': 'Device name is required'}))
-    sys.exit(0)
-
-if not re.match(r'^[A-Za-z0-9_.-]+$', str(device)):
-    print(json.dumps({'success': False, 'error': 'Invalid device name'}))
-    sys.exit(0)
-
-if not vlans:
-    print(json.dumps({'success': False, 'error': 'No VLANs selected'}))
-    sys.exit(0)
-
-# Path to host_vars
 ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 inventory_base = os.path.join(ansible_dir, 'inventory')
-host_vars_file = os.path.join(inventory_base, 'host_vars', device + '.yaml')
+_vlan_profiles_file = os.path.join(inventory_base, 'group_vars', 'all', 'vlan_profiles.yaml')
 
-if not os.path.exists(host_vars_file):
-    # Also try without .yaml
-    host_vars_file = os.path.join(inventory_base, 'host_vars', device + '.yml')
+# What the group files say is read once for all devices of a request
+_kept = {}
+def _once(_what, _read):
+    if _what not in _kept:
+        _kept[_what] = _read()
+    return _kept[_what]
 
-# Load host_vars or create empty config
-host_config = {}
-if os.path.exists(host_vars_file):
-    with open(host_vars_file, 'r') as f:
-        host_config = yaml.load(f) or {}
-else:
-    # Create new file with .yaml extension
+def _profiles_as_written():
+    with open(_vlan_profiles_file, 'r') as f:
+        return (yaml.load(f) or {}).get('vlan_profiles') or {}
+
+def _assign(device):
+    if not device:
+        return {'success': False, 'error': 'Device name is required'}
+
+    if not re.match(r'^[A-Za-z0-9_.-]+$', str(device)):
+        return {'success': False, 'error': 'Invalid device name'}
+
+    if not vlans:
+        return {'success': False, 'error': 'No VLANs selected'}
+
+    # Path to host_vars
     host_vars_file = os.path.join(inventory_base, 'host_vars', device + '.yaml')
 
-# A profile this device cannot render is refused with the reason; nothing is
-# written unless every requested profile fits
-if not isinstance(vlans, list) or any(not isinstance(v, str) or not v for v in vlans):
-    print(json.dumps({'success': False, 'error': 'vlans must be a list of VLAN profile names'}))
-    sys.exit(0)
-_vlan_profiles_file = os.path.join(inventory_base, 'group_vars', 'all', 'vlan_profiles.yaml')
-_vlan_profiles = {}
-if os.path.exists(_vlan_profiles_file):
-    _vlan_profiles = _vc_load_ro(_vlan_profiles_file, yaml).get('vlan_profiles') or {}
-    _templates = host_config.get('vlan_templates') if hasattr(host_config, 'get') else None
+    if not os.path.exists(host_vars_file):
+        # Also try without .yaml
+        host_vars_file = os.path.join(inventory_base, 'host_vars', device + '.yml')
 
-    def _same_for_both_loaders(_name):
-        # Not so for a name or a VRF such as NO or 010, which is another type
-        # for PyYAML, and for a profile with nothing in it
-        _profile = _vlan_profiles.get(_name) if isinstance(_name, str) else None
-        _defs = _profile.get('vlans') if hasattr(_profile, 'get') else None
-        return hasattr(_defs, 'values') and all(
-            isinstance(_def.get('vrf', ''), str) for _def in _defs.values() if hasattr(_def, 'get'))
+    # Load host_vars or create empty config
+    host_config = {}
+    if os.path.exists(host_vars_file):
+        with open(host_vars_file, 'r') as f:
+            host_config = yaml.load(f) or {}
+    else:
+        # Create new file with .yaml extension
+        host_vars_file = os.path.join(inventory_base, 'host_vars', device + '.yaml')
 
-    if not all(_same_for_both_loaders(v) for v in vlans + (list(_templates) if isinstance(_templates, list) else [])):
-        with open(_vlan_profiles_file, 'r') as f:
-            _vlan_profiles = (yaml.load(f) or {}).get('vlan_profiles') or {}
-_problems = _vc_assign_problems(device, host_config, vlans, _vlan_profiles,
-                                _vc_group_keys(ansible_dir, yaml, ('vrfs', 'vrr_ip', 'mlag', 'evpn_mh')))
-if _problems:
-    print(json.dumps({'success': False, 'error': '; '.join(_problems)}))
-    sys.exit(0)
+    # A profile this device cannot render is refused with the reason; nothing is
+    # written unless every requested profile fits
+    if not isinstance(vlans, list) or any(not isinstance(v, str) or not v for v in vlans):
+        return {'success': False, 'error': 'vlans must be a list of VLAN profile names'}
+    _vlan_profiles = {}
+    if os.path.exists(_vlan_profiles_file):
+        _vlan_profiles = _once('read', lambda: _vc_load_ro(_vlan_profiles_file, yaml).get('vlan_profiles') or {})
+        _templates = host_config.get('vlan_templates') if hasattr(host_config, 'get') else None
 
-# Add VLANs to vlan_templates. A key without a value (every entry commented
-# out) is no templates for the role and the empty list here.
-if host_config.get('vlan_templates') is None:
-    host_config['vlan_templates'] = []
+        def _same_for_both_loaders(_name):
+            # Not so for a name or a VRF such as NO or 010, which is another type
+            # for PyYAML, and for a profile with nothing in it
+            _profile = _vlan_profiles.get(_name) if isinstance(_name, str) else None
+            _defs = _profile.get('vlans') if hasattr(_profile, 'get') else None
+            return hasattr(_defs, 'values') and all(
+                isinstance(_def.get('vrf', ''), str) for _def in _defs.values() if hasattr(_def, 'get'))
 
-# Add new VLANs (avoid duplicates). A stored list is extended as a copy and
-# written back through _yaml_set, which keeps the comment lines that follow
-# the list behind it.
-_templates = host_config['vlan_templates']
-if isinstance(_templates, list):
-    _templates = list(_templates)
-added = []
-for vlan in vlans:
-    if vlan not in _templates:
-        _templates.append(_nfa_yaml11_ref(yaml, 'vlan_profiles', vlan))
-        added.append(vlan)
-if added:
-    _yaml_set(host_config, 'vlan_templates', _templates)
+        if not all(_same_for_both_loaders(v) for v in vlans + (list(_templates) if isinstance(_templates, list) else [])):
+            _vlan_profiles = _once('read for writing', _profiles_as_written)
+    _problems = _vc_assign_problems(device, host_config, vlans, _vlan_profiles,
+                                    _once('group keys', lambda: _vc_group_keys(ansible_dir, yaml, ('vrfs', 'vrr_ip', 'mlag', 'evpn_mh'))))
+    if _problems:
+        return {'success': False, 'error': '; '.join(_problems)}
 
-# Save host_vars
-_tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_vars_file), suffix='.tmp')
-_nfa_mode_floor(_tmp_fd, host_vars_file)
-try:
-    with os.fdopen(_tmp_fd, 'w') as _tmp_f:
-        yaml.dump(host_config, _tmp_f)
-    shutil.move(_tmp_path, host_vars_file)
-except:
-    if os.path.exists(_tmp_path): os.unlink(_tmp_path)
-    raise
+    # Add VLANs to vlan_templates. A key without a value (every entry commented
+    # out) is no templates for the role and the empty list here.
+    if host_config.get('vlan_templates') is None:
+        host_config['vlan_templates'] = []
 
-print(json.dumps({
-    'success': True,
-    'device': device,
-    'added_vlans': added,
-    'total_vlans': len(host_config['vlan_templates'])
-}))
+    # Add new VLANs (avoid duplicates). A stored list is extended as a copy and
+    # written back through _yaml_set, which keeps the comment lines that follow
+    # the list behind it.
+    _templates = host_config['vlan_templates']
+    if isinstance(_templates, list):
+        _templates = list(_templates)
+    added = []
+    for vlan in vlans:
+        if vlan not in _templates:
+            _templates.append(_nfa_yaml11_ref(yaml, 'vlan_profiles', vlan))
+            added.append(vlan)
+    if added:
+        _yaml_set(host_config, 'vlan_templates', _templates)
+
+    # Save host_vars
+    _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_vars_file), suffix='.tmp')
+    _nfa_mode_floor(_tmp_fd, host_vars_file)
+    try:
+        with os.fdopen(_tmp_fd, 'w') as _tmp_f:
+            yaml.dump(host_config, _tmp_f)
+        shutil.move(_tmp_path, host_vars_file)
+    except:
+        if os.path.exists(_tmp_path): os.unlink(_tmp_path)
+        raise
+
+    return {
+        'success': True,
+        'device': device,
+        'added_vlans': added,
+        'total_vlans': len(host_config['vlan_templates'])
+    }
+
+def _assign_one(device):
+    try:
+        return dict(_assign(device), device=device)
+    except Exception as _e:
+        return {'success': False, 'device': device, 'error': f'{type(_e).__name__}: {_e}'}
+
+# One device, or many: the VLAN report gives a new profile to hundreds of
+# switches. Each host file stays a write of its own, and a device that
+# refuses it does not keep it from the others.
+_devices = data.get('devices')
+if _devices is None:
+    print(json.dumps(_assign(data.get('device', ''))))
+elif not isinstance(_devices, list) or not _devices or not all(isinstance(_d, str) for _d in _devices):
+    print(json.dumps({'success': False, 'error': 'devices must be a list of device names'}))
+else:
+    # The time goes into reading and writing the host files: a few of them at
+    # once. The first one reads what the others of this request share.
+    _devices = list(dict.fromkeys(_devices))
+    _done = {_devices[0]: _assign_one(_devices[0])}
+    import multiprocessing
+    _fork = multiprocessing.get_context('fork')
+    _count = min(4, os.cpu_count() or 1, len(_devices) - 1)
+    _workers = []
+    for _i in range(_count):
+        _end, _send = _fork.Pipe(duplex=False)
+        _workers.append((_end, _fork.Process(
+            target=lambda _part, _to: _to.send([_assign_one(_d) for _d in _part]),
+            args=(_devices[1 + _i::_count], _send))))
+        _workers[-1][1].start()
+        _send.close()
+    for _end, _worker in _workers:
+        try:
+            _done.update((_r['device'], _r) for _r in _end.recv())
+        except EOFError:
+            pass    # it was ended: its devices have no answer
+        _worker.join()
+    _results = [_done.get(_d) or {'success': False, 'device': _d, 'error': 'was interrupted, try again'}
+                for _d in _devices]
+    print(json.dumps({'success': all(_r['success'] for _r in _results), 'results': _results}))
 PYTHON
 }
 

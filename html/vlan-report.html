@@ -1927,22 +1927,25 @@
             }
         }
 
-        // One request for each switch: with hundreds of them that takes minutes,
-        // and whoever leaves the page ends it half way.
+        // Fifty switches in a request: with hundreds of them that takes a
+        // minute, and whoever leaves the page ends it half way.
         async function assignToDevices(devices, profileName, button) {
             const failedDevices = [];
             onbeforeunload = (event) => event.preventDefault();
-            for (const [index, device] of devices.entries()) {
-                button.textContent = `Assigning ${index + 1} of ${devices.length}...`;
+            for (let start = 0; start < devices.length; start += 50) {
+                const some = devices.slice(start, start + 50);
+                button.textContent = `Assigning ${start + 1} to ${start + some.length} of ${devices.length}...`;
+                const failed = (device, error) => failedDevices.push(device + (error ? ' (' + error + ')' : ''));
                 try {
                     const response = await fetch('/fabric-api.sh?action=assign-vlans', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ device: device, vlans: [profileName] })
+                        body: JSON.stringify({ devices: some, vlans: [profileName] })
                     });
                     const result = await response.json();
-                    if (!result.success) failedDevices.push(device + (result.error ? ' (' + result.error + ')' : ''));
-                } catch (e) { failedDevices.push(device); }
+                    if (Array.isArray(result.results)) result.results.filter(one => !one.success).forEach(one => failed(one.device, one.error));
+                    else if (!result.success) some.forEach(device => failed(device, result.error));
+                } catch (e) { some.forEach(device => failed(device)); }
             }
             onbeforeunload = null;
             return { assignedCount: devices.length - failedDevices.length, failedDevices };

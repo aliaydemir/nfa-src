@@ -7,6 +7,7 @@ device's role). create-vlan and bulk-create-vlans refuse an L2VNI or an SVI
 subnet another VLAN already uses. get-vrfs lists the VRFs devices define.
 """
 
+import shutil
 import sys
 import tempfile
 import textwrap
@@ -316,6 +317,28 @@ class AssignVlansTest(VlanInventoryTest):
     def test_already_assigned_profile_is_a_quiet_success(self):
         self.assertEqual(self.assign("rack", ["VLAN_RACK_602"]), {
             "success": True, "device": "rack", "added_vlans": [], "total_vlans": 1})
+
+    def test_many_devices_get_what_each_gets_alone(self):
+        # The VLAN report asked for one device after the other: six minutes
+        # for 460 switches.
+        devices = ["solo", "rack", "pair-a", "mh-b", "fresh", "mh-other", "no/such", "solo"]
+        with tempfile.TemporaryDirectory() as tmp:
+            alone = Path(tmp) / "alone"
+            shutil.copytree(self.ansible_dir, alone)
+            single = {device: run_action(ASSIGN_VLANS_BODY, {"device": device, "vlans": ["VLAN_L2"]}, alone)
+                      for device in dict.fromkeys(devices)}
+            answer = run_action(ASSIGN_VLANS_BODY, {"devices": devices, "vlans": ["VLAN_L2"]}, self.ansible_dir)
+            self.assertEqual([one["device"] for one in answer["results"]], list(single))
+            self.assertEqual(answer["results"], [dict(one, device=device) for device, one in single.items()])
+            self.assertIs(answer["success"], False)    # rack has that VLAN already
+            self.assertEqual({path.name: path.read_bytes() for path in self.host_vars.iterdir()},
+                             {path.name: path.read_bytes() for path in (alone / "inventory/host_vars").iterdir()})
+        self.assertIs(run_action(ASSIGN_VLANS_BODY, {"devices": ["solo", "pair-a"], "vlans": ["VLAN_L2"]},
+                                 self.ansible_dir)["success"], True)
+        for wrong in ([], "solo", ["solo", 7]):
+            with self.subTest(devices=wrong):
+                self.assertEqual(run_action(ASSIGN_VLANS_BODY, {"devices": wrong, "vlans": ["VLAN_L2"]}, self.ansible_dir),
+                                 {"success": False, "error": "devices must be a list of device names"})
 
     def test_new_device_gets_a_yaml_host_file(self):
         result = self.assign("fresh", ["VLAN_L2"])

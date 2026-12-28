@@ -261,6 +261,7 @@ class BmcFabricIntegrationTests(unittest.TestCase):
         self.env.update(FABRIC_SCAN_MIN_INTERVAL_SECONDS="300", NFA_FABRIC_SCAN_FORCE="0")
         stamp = self.root / "monitor-results/.fabric-scan-last-success"
         stamp.write_text(str(int(time.time()) - 10))
+        os.utime(self.root / "devices.yaml", (time.time() - 60,) * 2)  # saved before that scan
         self.assertTrue(self.scan()[0]["bmc"]["macs"])
         stamp.write_text(str(int(time.time()) + 86400))
         self.assertFalse(self.scan()[0]["bmc"]["macs"])

@@ -70,6 +70,8 @@ LAST_SUCCESS_FILE="${FABRIC_SCAN_LAST_SUCCESS_FILE:-monitor-results/.fabric-scan
 # full-fabric collection holding the global pipeline lock. Skip quietly while
 # the last successful scan is still fresh; the explicit web "scan now"
 # trigger bypasses the gate the same way it bypasses SKIP_FABRIC_SCAN.
+# A device list saved since then has not been scanned yet, however fresh the
+# tables of the list before it are.
 if [[ "$FABRIC_SCAN_MIN_INTERVAL_SECONDS" -gt 0 && \
       "${NFA_FABRIC_SCAN_FORCE:-0}" != "1" ]]; then
     last_scan_success=0
@@ -80,8 +82,10 @@ if [[ "$FABRIC_SCAN_MIN_INTERVAL_SECONDS" -gt 0 && \
         ''|*[!0-9]*) last_scan_success=0 ;;
     esac
     scan_now=$(date +%s)
+    devices_saved=$(date -r "$DEVICES_FILE" +%s 2>/dev/null || echo 0)
     if (( last_scan_success > 0 && last_scan_success <= scan_now &&
-          scan_now - last_scan_success < FABRIC_SCAN_MIN_INTERVAL_SECONDS )); then
+          scan_now - last_scan_success < FABRIC_SCAN_MIN_INTERVAL_SECONDS &&
+          (devices_saved <= last_scan_success || devices_saved > scan_now) )); then
         exit 0
     fi
 fi

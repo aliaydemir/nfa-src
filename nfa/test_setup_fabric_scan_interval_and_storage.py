@@ -75,7 +75,7 @@ class IntervalSettingTests(unittest.TestCase):
 
 
 class ScanObeysTheIntervalTests(unittest.TestCase):
-    def run_scan(self, interval, age):
+    def run_scan(self, interval, age, list_age=None):
         root = Path(tempfile.mkdtemp(prefix="nfa-scan-interval."))
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         (root / "nfa").mkdir()
@@ -85,13 +85,17 @@ class ScanObeysTheIntervalTests(unittest.TestCase):
         helper.chmod(helper.stat().st_mode | stat.S_IXUSR)
         last = root / "last-success"
         last.write_text("%d\n" % (time.time() - age), encoding="utf-8")
+        devices = root / "devices.yaml"
+        if list_age is not None:
+            devices.write_text("devices: {}\n", encoding="utf-8")
+            os.utime(devices, (time.time() - list_age,) * 2)
         self.lock = root / "pipeline.lock"
         env = {key: value for key, value in os.environ.items()
                if key not in ("NFA_FABRIC_SCAN_FORCE", "NFA_MONITOR_LOCK_HELD", "NFA_CRON", KEY)}
         env.update(NFA_CONFIG_HELPER=str(helper), NFA_MONITOR_LOCK_FILE=str(self.lock),
                    FABRIC_SCAN_LOCK_FILE=str(root / "scan.lock"),
                    FABRIC_SCAN_LAST_SUCCESS_FILE=str(last),
-                   FABRIC_SCAN_DEVICES_FILE=str(root / "no-devices.yaml"), TMPDIR=str(root))
+                   FABRIC_SCAN_DEVICES_FILE=str(devices), TMPDIR=str(root))
         return subprocess.run(["bash", str(FABRIC_SCAN)], env=env, capture_output=True, text=True,
                               timeout=60)
 
@@ -102,6 +106,14 @@ class ScanObeysTheIntervalTests(unittest.TestCase):
         self.assertFalse(self.lock.exists())
         self.run_scan(interval=900, age=1000)
         self.assertTrue(self.lock.exists())  # went on to its locks
+
+    @unittest.skipUnless(shutil.which("flock"), "fabric-scan.sh needs flock")
+    def test_a_device_list_saved_after_the_scan_is_scanned_at_once(self):
+        for list_age, scans in ((2000, False), (500, True), (-500, False)):
+            # The last one was saved while the clock of the server was ahead.
+            with self.subTest(list_age=list_age):
+                self.run_scan(interval=1800, age=1000, list_age=list_age)
+                self.assertEqual(self.lock.exists(), scans)
 
 
 class ContainerStorageWarningTests(unittest.TestCase):

@@ -99,7 +99,7 @@ class StageSkipStaticContractTests(unittest.TestCase):
         self.assertIn("NFA_FABRIC_SCAN_FORCE", scan)
         self.assertIn("fabric scan disabled by configuration", scan)
         api = SEARCH_API.read_text(encoding="utf-8")
-        self.assertIn("env NFA_FABRIC_SCAN_FORCE=1", api)
+        self.assertIn("NFA_FABRIC_SCAN_FORCE=1 exec nohup bash", api)
 
 
 class StageSkipFunctionalTests(unittest.TestCase):

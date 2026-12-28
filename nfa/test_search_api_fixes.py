@@ -565,7 +565,7 @@ class SearchApiFixesTests(unittest.TestCase):
         for cmdline in (
             "bash /opt/nfa/fabric-scan.sh",
             "bash ./fabric-scan.sh",
-            "sudo -u nfa nohup env NFA_FABRIC_SCAN_FORCE=1 bash /opt/nfa/fabric-scan.sh",
+            "sudo -n -u nfa /usr/bin/bash -c NFA_FABRIC_SCAN_FORCE=1 exec nohup bash \"$1\" nfa /opt/nfa/fabric-scan.sh",
         ):
             self.assertIsNotNone(re.search(pattern, cmdline), cmdline)
         for cmdline in (

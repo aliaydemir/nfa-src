@@ -1153,7 +1153,9 @@ run_fabric_scan() {
         echo '{"success": false, "error": "NFA directory is unavailable"}'
         return
     fi
-    sudo -u "$NFA_USER" nohup env NFA_FABRIC_SCAN_FORCE=1 bash "$scan_script" > /tmp/fabric-scan.log 2>&1 &
+    # Through bash: natively sudo allows the web server neither nohup nor env.
+    sudo -n -u "$NFA_USER" /usr/bin/bash -c 'NFA_FABRIC_SCAN_FORCE=1 exec nohup bash "$1"' nfa "$scan_script" \
+        > /tmp/fabric-scan.log 2>&1 &
     local scan_pid=$!
 
     # Watch the launcher briefly: alive after the probe window means the scan

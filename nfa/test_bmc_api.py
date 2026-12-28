@@ -23,6 +23,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import backup_import
+import bmc_config
 
 REPO = Path(__file__).resolve().parent.parent
 ROW = {"switch": "oob-01", "port": "swp1", "expected_mac": "02-AA-BB-CC-DD-01",
@@ -196,6 +197,27 @@ class BMCBackupTest(unittest.TestCase):
                         fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
             with open(str(target) + ".lock", "r+") as contender:
                 fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_both_locks_are_taken_where_the_group_may_only_read_the_file(self):
+        """Root makes the file during an installation. Under a home that hands
+        down an access list for another account the web server may read it,
+        whatever its mode says, and neither a backup nor the BMC page worked."""
+        real = os.open
+
+        def only_reading(path, flags, *rest, **options):
+            if str(path).endswith(".lock") and flags & os.O_RDWR:
+                raise PermissionError(13, "Permission denied", path)
+            return real(path, flags, *rest, **options)
+
+        with tempfile.TemporaryDirectory() as root:
+            target = Path(root) / "bmc.yaml"
+            target.write_text("version: 1\nmappings: []\n")
+            Path(str(target) + ".lock").touch()
+            for name, lock in (("backup", lambda: backup_import.bmc_configuration_lock(root)),
+                               ("page", lambda: bmc_config.config_lock(target))):
+                with self.subTest(lock=name), mock.patch("os.open", side_effect=only_reading), lock(), \
+                        open(str(target) + ".lock") as contender, self.assertRaises(BlockingIOError):
+                    fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_backup_lock_resolves_missing_docker_target_and_floors_group_mode(self):
         with tempfile.TemporaryDirectory() as root:

@@ -230,8 +230,14 @@ def config_lock(bmc_path):
     target = _write_target(bmc_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        descriptor = os.open(str(target) + ".lock", os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o660)
-        with os.fdopen(descriptor, "r+") as handle:
+        flags = getattr(os, "O_NOFOLLOW", 0)
+        try:
+            descriptor = os.open(str(target) + ".lock", os.O_CREAT | os.O_RDWR | flags, 0o660)
+        except PermissionError:
+            # An access list that the home hands down can keep the group from
+            # writing a file made by root. For a lock, reading is enough.
+            descriptor = os.open(str(target) + ".lock", os.O_RDONLY | flags)
+        with os.fdopen(descriptor, "r") as handle:
             metadata = os.fstat(handle.fileno())
             if not stat.S_ISREG(metadata.st_mode):
                 raise BMCConfigError("BMC configuration lock must be a regular file")

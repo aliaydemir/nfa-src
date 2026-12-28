@@ -90,9 +90,14 @@ def bmc_configuration_lock(nfa_dir):
         raise BackupImportError("BMC configuration link is outside its managed config location")
     if target.exists() and not target.is_file():
         raise BackupImportError("BMC configuration must be a regular file")
-    descriptor = os.open(str(target) + ".lock", os.O_RDWR | os.O_CREAT
-                         | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), 0o660)
-    with os.fdopen(descriptor, "r+") as handle:
+    flags = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        descriptor = os.open(str(target) + ".lock", os.O_RDWR | os.O_CREAT | flags, 0o660)
+    except PermissionError:
+        # An access list that the home hands down can keep the group from
+        # writing a file made by root. For a lock, reading is enough.
+        descriptor = os.open(str(target) + ".lock", os.O_RDONLY | flags)
+    with os.fdopen(descriptor, "r") as handle:
         metadata = os.fstat(handle.fileno())
         if not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & stat.S_IWOTH:
             raise BackupImportError("BMC configuration lock has unsafe type or permissions")

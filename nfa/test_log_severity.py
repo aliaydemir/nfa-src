@@ -78,6 +78,23 @@ class SyslogPriorityFieldTests(unittest.TestCase):
             "info",
         )
 
+    def test_a_debug_line_of_nvued_is_no_finding_by_the_words_in_it(self):
+        # What `nv config diff` leaves, the nightly Fabric Scan runs it on every switch
+        head = "Dec 28 03:33:39 leaf-01 nvued[3441]:"
+        for level, text, severity in (
+            ("  DEBUG", "JobsThread nos.funits.cue_switchd_v1.lifecycle lifecycle.py:120 "
+                        "{'configured': True, 'state': 'disabled', 'timeout': 600}", "info"),
+            ("  DEBUG", "JobsThread audit safe_sh.py:262 <Finished: 'mv a.log b.log'> error=None", "info"),
+            (" WARNING", "JobsThread cue_config_v1 apply took long", "warning"),
+            ("  ERROR", "JobsThread cue_platform_v1.native decode-syseeprom failed", "error"),
+            ("   INFO", "JobsThread cue_config_v1.apply_config Applying 99: apply_fail", "info"),
+            ("   INFO", "JobsThread cue_config_v1.apply_config commit failed", "error"),
+        ):
+            with self.subTest(level=level, text=text):
+                self.assertEqual(self.analyzer.categorize_log_line(f"{head} {level}: {text}", "NVUE_CONFIG_LOGS"), severity)
+        # Another program that says "debug" is still read by its words
+        self.assertEqual(self.analyzer.categorize_log_line("ptmd[7]: DEBUG: neighbor timeout on swp1"), "warning")
+
     def test_known_critical_patterns_still_classify(self):
         line = "kernel: Out of memory: Killed process 900 (switchd)"
         self.assertEqual(self.analyzer.categorize_log_line(line), "critical")

@@ -259,6 +259,12 @@ class LogAnalyzer:
         if section == self.WARNING_SECTION:
             return 'warning'
         
+        # nvued writes its own level, and a DEBUG line prints whole settings:
+        # "{'state': 'disabled', 'timeout': 600}". The `nv config diff` of the
+        # nightly Fabric Scan was a warning on every switch by that word.
+        if re.search(r'\bnvued\[\d+\]:\s+debug:', line_lower):
+            return self._apply_section_floor('info', section)
+
         # rsyslog explains a closed forwarding connection in a long sentence
         # ("... shuts down or aborts a connection ..."). It is about the remote
         # log server, not a fabric link or peer, and journald files it as err.

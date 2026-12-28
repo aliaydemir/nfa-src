@@ -805,7 +805,7 @@ network, [HTTPS](#https), or a TLS reverse proxy:
    hostnames/management IPs manually (see the
    [devices.yaml format](README.md#devicesyaml-format)).
 3. Open **Assets → SSH Setup**.
-4. Enter the device password twice to confirm it.
+4. Select the devices and enter their password.
 5. Click **Run Setup** to generate and distribute SSH keys.
 6. Retry failed devices with the appropriate password.
 7. Change both default web passwords immediately from **User Management**.

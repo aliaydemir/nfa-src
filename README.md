@@ -2197,7 +2197,9 @@ The editor supports structured rows, bulk paste
 presentation only; collected source data and topology validation remain
 unchanged.
 
-The same alias editor remains available from the LLDP page. Saving either editor reloads the server-normalized mapping and notifies other open NFA tabs.
+The same alias editor remains available from the LLDP page. Its bulk paste
+takes the label first, as a P2P table lists them (`P2P-name<TAB>real-name`).
+Saving either editor reloads the server-normalized mapping and notifies other open NFA tabs.
 
 ### Notifications (step 7)
 
@@ -3013,8 +3015,8 @@ safely removes only completed update backups.
 
 1. Login as admin → go to **Assets** page
 2. Click the orange **SSH Setup** button
-3. Enter device password (twice to confirm)
-4. Click **Run Setup** — generates SSH key (if missing) + distributes to all devices + configures sudo
+3. Select the devices (none is selected when the window opens) and enter their password
+4. Click **Run Setup** — generates SSH key (if missing) + distributes to the selected devices + configures sudo
 5. Results shown per device. Failed devices can be retried with a different password.
 
 NFA uses the key of the account it was installed with, `~/.ssh/id_ed25519` or

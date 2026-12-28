@@ -58,7 +58,7 @@ class PlaybookOutputGuideTests(unittest.TestCase):
 
     def test_callback_settings_that_keep_the_summary_on_its_own_lines(self):
         text = flat(section())
-        self.assertIn("set `stdout_callback = debug` or `callback_result_format = yaml` in the project's `ansible.cfg`", text)
+        self.assertIn("set `callback_result_format = yaml` in the project's `ansible.cfg`", text)
 
     def test_what_the_nightly_scan_needs(self):
         text = flat(section())

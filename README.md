@@ -4334,6 +4334,9 @@ $ANSIBLE_DIR/
 │   ├── diff_switch_configs.yaml                # compare running vs intended config
 │   ├── deploy_switch_configs.yaml              # push config to devices
 │   └── generate_switch_nvue_yaml_configs.yaml  # generate host_vars from templates
+├── files/
+│   └── generated_config_folder/   # Generate leaves <device>.yaml (NVUE) here, Validate reads it
+├── backups/     # made by the deploy playbook: <run>/<host>-result.json, see below
 ├── roles/       # optional (variable extraction for editor autocomplete)
 └── templates/   # optional (Jinja2 template scanning)
 ```
@@ -4352,14 +4355,44 @@ $ANSIBLE_DIR/
 | Generate (create host_vars from templates) | `playbooks/generate_switch_nvue_yaml_configs.yaml` | Playbook name is hardcoded |
 | VLAN/VRF/BGP reports | `group_vars/all/*.yaml` + `host_vars/` | Read-only analysis |
 
+### The account that runs the playbooks
+
+The pages save in the project, and start Generate, Diff and Deploy, as the
+account of the web server: `www-data` on a native installation, `root` in the
+container. The installer and **Setup → Integrate Ansible** give `www-data` the
+right to write there. Runs in `backups/` and private keys stay private.
+
+That account has neither the SSH key of your own account nor the one Setup
+distributes. A project that logs in to the switches with such a key works in
+your shell, while the page calls every switch unreachable and the log says
+`Permission denied (publickey)`. Give the project a login of its own:
+
+- a password: `ansible_user` and `ansible_password` in the inventory
+  (`sshpass` is installed)
+- in the container NFA's key:
+  `ansible_ssh_private_key_file=/home/nfa/.ssh/id_ed25519` in the inventory
+- on a native installation a key for `www-data`, on every switch:
+
+```bash
+sudo install -d -o www-data -g www-data -m 700 /var/www/.ssh
+sudo -u www-data ssh-keygen -q -t ed25519 -N '' -f /var/www/.ssh/id_ed25519
+sudo cat /var/www/.ssh/id_ed25519.pub | ssh cumulus@SWITCH 'cat >> ~/.ssh/authorized_keys'
+```
+
+It knows no host keys either: set `host_key_checking = False` in the project's
+`ansible.cfg`, or answer `sudo -u www-data ssh cumulus@SWITCH` once for each
+switch. The nightly `fabric-scan-cron.sh` runs as the account of NFA, with its
+key.
+
 ### Playbook output NFA reads
 
 Fabric Deploy does not infer per-device results from the PLAY RECAP alone: a
 host that was skipped as unreachable, or whose batch never started, also ends
 with `failed=0 unreachable=0`. The page reads the summary the playbooks print.
 The summary must appear in the job log on lines of its own, not JSON-escaped
-inside one line: set `stdout_callback = debug` or
-`callback_result_format = yaml` in the project's `ansible.cfg`. A box title is
+inside one line: set `callback_result_format = yaml` in the project's
+`ansible.cfg`. `stdout_callback = debug` does it as well where the collection
+`ansible.posix` is installed; the container does not bring it. A box title is
 a line of the form `║ <TITLE>: ║`.
 
 - `playbooks/deploy_switch_configs.yaml` prints `║ DEPLOY SUMMARY: ║`, then
@@ -4377,6 +4410,14 @@ a line of the form `║ <TITLE>: ║`.
   number of devices the page asked for, the page reports the others as not
   targeted by the diff playbook (not checked) and names the devices that have
   no PLAY RECAP line.
+
+- `playbooks/deploy_switch_configs.yaml` also leaves a
+  `backups/<run>/<host>-result.json` for each host it reaches, with `host`,
+  `playbook: deploy`, `status` (`applied`, any other value is a failure),
+  `finished_utc` (UTC, `YYYY-MM-DDTHH:MM:SSZ`) and `changed`: only a result
+  with `changed: true` becomes "Config deployed" on the Timeline. `msg` is the
+  text shown there, `nvue_rolled_back: true` a failure. The port bounce of
+  Fabric Migration needs these files, too.
 
 Two older forms are read as well: a diff `TOTAL` that counts only the compared
 hosts (`No changes` plus `With changes`) with the unchecked ones listed on top,
@@ -4455,9 +4496,16 @@ The profile YAML files must use specific top-level keys and structures:
 **`sw_port_profiles.yaml`** — top-level key: `sw_port_profiles`
 ```yaml
 sw_port_profiles:
-  SERVER_1G:
-    speed: 1000
-    mtu: 9216
+  SERVER_A:
+    description: "Servers of tenant A"
+    sw_port_mode: access
+    access_vlan: 100
+    stp_bpduguard: true
+    stp_portadminedge: true
+  HYPERVISOR:
+    sw_port_mode: trunk
+    trunk_untagged: 1
+    trunk_allowed_vlan_list: [100, 101]   # or trunk_allowed_vlan_all: true
     ...
 ```
 
@@ -4465,18 +4513,27 @@ sw_port_profiles:
 ```yaml
 vlan_profiles:
   TENANT_A:
+    vrr:
+      state: true
     vlans:
       100:
-        name: "Production"
-        vrf: "VRF_A"
+        description: "Production"
+        vrf: VRF_A
+        l2vni: 100100
+        vrr_vip: 10.1.0.1/24
+        even_ip: 10.1.0.2/24
+        odd_ip: 10.1.0.3/24
         ...
+vxlan_int:
+  VRF_A: 4001                    # VLAN of the L3VNI interface
 ```
 
 **`bgp_profiles.yaml`** — top-level key: `bgp_profiles`
 ```yaml
 bgp_profiles:
   TENANT_A:
-    enable_evpn: true
+    l2vpn_evpn_af:
+      enable_evpn: true
     peer_groups:
       External:                    # name "External" is auto-detected (no tag needed)
         description: "External-Connections"
@@ -4496,6 +4553,33 @@ bgp_profiles:
           - VRF_SHARED
   VxLAN_UNDERLAY_LEAF:             # profiles with "UNDERLAY" in the name are filtered out
     ...
+```
+
+**`host_vars/<device>.yaml`** — one device, the names refer to the profiles above
+```yaml
+lo_ip: 10.255.0.11/32
+bgp_asn: 65101
+vrr_ip: odd                      # this switch takes odd_ip of a VLAN, its pair even_ip
+vtep:
+  state: true                    # offered on the Fabric Exit page
+vlan_templates: [TENANT_A]
+vrfs:
+  VRF_A:
+    l3vni: 104001
+    bgp:
+      bgp_profile: TENANT_A
+interfaces:
+  swp1:
+    description: "server-01"
+    sw_port_profile: SERVER_A
+bonds:
+  bond4:
+    bond_members: [swp4]
+    sw_port_profile: HYPERVISOR
+    evpn_mh_id: 4
+evpn_mh:
+  sysmac: 44:38:39:BE:EF:AA
+  df_preference: 50000
 ```
 
 Key conventions used by NFA:

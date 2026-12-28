@@ -43,8 +43,8 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 // The page with VRF blue on the devices in has. answer(call) replies to every
 // assign-vrfs and unassign-vrf request; a success is applied to what the
 // next reload of the report shows.
-function open(answer, has = ['leaf-1', 'leaf-9']) {
-    const elements = new Map(), calls = [], alerts = [], state = { loads: 0, has: [...has] };
+function open(answer, has = ['leaf-1', 'leaf-9'], devices = ['leaf-1', 'leaf-4', 'leaf-5', 'leaf-6', 'leaf-9']) {
+    const elements = new Map(), calls = [], alerts = [], state = { loads: 0, has: [...has], requests: [] };
     const element = id => {
         assert.ok(PAGE_IDS.has(id), `the page has no element #${id}`);
         if (!elements.has(id)) elements.set(id, new Element());
@@ -75,11 +75,23 @@ function open(answer, has = ['leaf-1', 'leaf-9']) {
             const call = { action: new URL(url, 'http://nfa.test').searchParams.get('action'),
                 body: options.body ? JSON.parse(options.body) : null };
             if (call.action === 'list-devices') {
-                return { json: async () => ({ success: true, devices: { leaf: ['leaf-1', 'leaf-4', 'leaf-5', 'leaf-6', 'leaf-9'] } }) };
+                return { json: async () => ({ success: true, devices: { leaf: devices } }) };
+            }
+            if (call.action === 'assign-vrfs') {
+                // Many devices in one request, an answer for each: here every
+                // device is a call of its own.
+                const { devices, ...rest } = call.body, results = [];
+                state.requests.push(devices.length);
+                for (const device of devices) {
+                    calls.push({ ...call, body: { device, ...rest } });
+                    const reply = await answer(calls.at(-1));
+                    if (reply.success && reply.added?.length) state.has.push(device);
+                    results.push({ ...reply, device });
+                }
+                return { json: async () => ({ success: results.every(r => r.success), results }) };
             }
             calls.push(call);
             const reply = await answer(call);
-            if (reply.success && call.action === 'assign-vrfs' && reply.added?.length) state.has.push(call.body.device);
             if (reply.success && call.action === 'unassign-vrf') state.has = state.has.filter(d => d !== call.body.device);
             return { json: async () => reply };
         },
@@ -467,4 +479,19 @@ test('a close while the chosen device is being sent leaves the removals undone w
         + '\n\nNot assigned, no device to copy from was chosen: leaf-6'
         + '\nNot removed, the removals were to follow that choice: leaf-9']);
     assert.equal(p.run('assignSourceChoice'), null);
+});
+
+test('hundreds of devices go in requests of fifty, and the button says how far it is', async () => {
+    // One request for each switch read all host files again: 15 minutes for 460
+    const all = Array.from({ length: 121 }, (_, i) => `leaf-${i + 1}`), seen = [];
+    const p = open(call => {
+        if (seen.at(-1) !== p.button.textContent) seen.push(p.button.textContent);
+        return call.body.device === 'leaf-77' ? { success: false, error: 'no lo_ip' } : added;
+    }, ['leaf-1'], all);
+    await p.openDialog('blue', ...all);
+    await p.apply();
+    assert.deepEqual(p.state.requests, [50, 50, 20]);
+    assert.deepEqual(seen, ['Adding 1 to 50 of 120...', 'Adding 51 to 100 of 120...', 'Adding 101 to 120 of 120...']);
+    assert.equal(p.state.has.length, 120);
+    assert.match(p.alerts.at(-1), /Add leaf-77: no lo_ip/);
 });

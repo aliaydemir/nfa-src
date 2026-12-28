@@ -712,6 +712,48 @@ class RefusedSourceTest(AssignSourceTestBase):
         self.assertEqual(result, {"success": False, "error": "Unknown device: nope"})
 
 
+class ManyDevicesTest(AssignSourceTestBase):
+    """The VRF report gives a VRF to hundreds of switches."""
+
+    def test_each_device_gets_what_it_gets_alone(self):
+        self.blue()
+        self.host("leaf-a.yaml", LEAF_A + "vxlan_int:\n  red: 3130\n")
+        self.host("leaf-b.yaml", LEAF_B)
+        self.host("new-1.yaml", DST)
+        self.host("new-2.yml", DST.replace("65009", "65010"))
+        self.host("legacy.yaml", "bgp:\n  asn: 65020\nvrfs:\n  default: {}\nvxlan_int:\n  default: 3000\n")
+        self.host("border-1.yaml", BORDER_1)
+        devices = ["dst", "leaf-a", "new-1", "new-2", "legacy", "border-1", "nobody", "dst"]
+        for request in ({"vrfs": ["red"]}, {"vrfs": ["blue", "red"]}, {"vrfs": ["none"]}, {"vrfs": ["red"], "sources": []},
+                        {"vrfs": ["blue"], "sources": {"blue": "leaf-1"}, "source_variants": {"blue": BLUE_OPTIONS[1]["variant"]}}):
+            with self.subTest(**request), tempfile.TemporaryDirectory() as tmp:
+                files = lambda root: {path.name: path.read_text() for path in (root / "inventory/host_vars").iterdir()}
+                together, single, wanted = Path(tmp) / "together", {}, files(self.ansible_dir)
+                shutil.copytree(self.ansible_dir, together)
+                for name in dict.fromkeys(devices):
+                    alone = Path(tmp) / name
+                    shutil.copytree(self.ansible_dir, alone)
+                    single[name] = run_action(ASSIGN_VRFS_BODY, {"device": name, **request}, alone)
+                    wanted.update({file: text for file, text in files(alone).items() if file.startswith(name + ".")})
+                answer = run_action(ASSIGN_VRFS_BODY, {"devices": devices, **request}, together)
+                self.assertEqual(answer["results"], [dict(one, device=name) for name, one in single.items()])
+                self.assertIs(answer["success"], all(one["success"] for one in single.values()))
+                self.assertEqual(files(together), wanted)
+
+    def test_the_other_definitions_are_read_once(self):
+        self.host("leaf-a.yaml", LEAF_A)
+        for number in range(1, 5):
+            self.host(f"new-{number}.yaml", DST)
+        # Marks each reading of a host file for its definitions, in every process
+        body = ASSIGN_VRFS_BODY.replace("def _assign(device):", "_read_plain = _read_inventory_yaml\n"
+            "def _read_inventory_yaml(*_a):\n    open(os.environ['ANSIBLE_DIR'] + '/reads', 'a').write('x')\n    return _read_plain(*_a)\n\n"
+            "def _assign(device):")
+        self.assertNotEqual(body, ASSIGN_VRFS_BODY)
+        answer = run_action(body, {"devices": [f"new-{n}" for n in range(1, 5)], "vrfs": ["red"]}, self.ansible_dir)
+        self.assertIs(answer["success"], True, answer)
+        self.assertEqual(len((self.ansible_dir / "reads").read_text()), 6)    # dst, leaf-a and the four
+
+
 class IgnoredSourceTest(AssignSourceTestBase):
     def test_source_for_a_vrf_the_device_has_is_ignored(self):
         self.blue()

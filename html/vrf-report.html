@@ -1578,7 +1578,7 @@
             const btn = document.querySelector('#assign-vrf-modal .btn-create');
             btn.disabled = true;
             btn.textContent = 'Applying...';
-            // One request for each switch: whoever leaves the page now ends it half way
+            // A request for every fifty switches: whoever leaves the page now ends it half way
             onbeforeunload = (event) => event.preventDefault();
             
             // A pass that follows a choice adds to the results of the pass before it
@@ -1597,10 +1597,11 @@
             let question = null;
             
             // Add VRF to new devices
-            for (const [index, device] of toAdd.entries()) {
-                btn.textContent = `Adding ${index + 1} of ${toAdd.length}...`;
+            for (let start = 0; start < toAdd.length; start += 50) {
+                const some = toAdd.slice(start, start + 50);
+                btn.textContent = `Adding ${start + 1} to ${start + some.length} of ${toAdd.length}...`;
                 try {
-                    const request = { device: device, vrfs: [vrfName] };
+                    const request = { devices: some, vrfs: [vrfName] };
                     if (source) {
                         request.sources = { [vrfName]: source.device };
                         // The backend refuses a definition that was edited
@@ -1612,20 +1613,23 @@
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify(request)
                     });
-                    const result = await resp.json();
-                    const options = !result.success && result.needs_source ? result.needs_source[vrfName] : null;
-                    if (Array.isArray(options) && options.length > 0) {
-                        waiting.push(device);
-                        question = question || {
-                            options,
-                            notOffered: result.not_offered && Array.isArray(result.not_offered[vrfName]) ? result.not_offered[vrfName] : [],
-                            reason: source ? result.error : '',
-                        };
-                    } else if (!result.success) errors.push(`Add ${device}: ${result.error}`);
-                    else if (Array.isArray(result.added) && !result.added.includes(vrfName)) alreadyThere.push(device);
-                    else addedCount++;
+                    const answer = await resp.json();
+                    // Without results the request was refused as a whole
+                    for (const result of answer.results || some.map(device => ({ ...answer, device }))) {
+                        const options = !result.success && result.needs_source ? result.needs_source[vrfName] : null;
+                        if (Array.isArray(options) && options.length > 0) {
+                            waiting.push(result.device);
+                            question = question || {
+                                options,
+                                notOffered: result.not_offered && Array.isArray(result.not_offered[vrfName]) ? result.not_offered[vrfName] : [],
+                                reason: source ? result.error : '',
+                            };
+                        } else if (!result.success) errors.push(`Add ${result.device}: ${result.error}`);
+                        else if (Array.isArray(result.added) && !result.added.includes(vrfName)) alreadyThere.push(result.device);
+                        else addedCount++;
+                    }
                 } catch (e) {
-                    errors.push(`Add ${device}: ${e.message}`);
+                    some.forEach(device => errors.push(`Add ${device}: ${e.message}`));
                 }
             }
             

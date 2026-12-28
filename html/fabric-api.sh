@@ -363,6 +363,46 @@ def _yaml_del(_map, _key):
         pass
     del _map[_key]
 
+def _v_each_device(_data, _assign):
+    # The answer of an action that takes a "device" or a list of "devices": a
+    # page gives a VLAN or a VRF to hundreds of switches. Each host file stays
+    # a write of its own, and a device that refuses does not keep it from the
+    # others. The time goes into reading and writing these files, so a few are
+    # done at once; what the first one has read is there for all of them.
+    import multiprocessing as _vmp
+    import os as _vos
+    _devices = _data.get("devices")
+    if _devices is None:
+        return _assign(_data.get("device", ""))
+    if not isinstance(_devices, list) or not _devices or not all(isinstance(_d, str) for _d in _devices):
+        return {"success": False, "error": "devices must be a list of device names"}
+    def _one(_device):
+        try:
+            return dict(_assign(_device), device=_device)
+        except Exception as _e:
+            return {"success": False, "device": _device, "error": "{}: {}".format(type(_e).__name__, _e)}
+    _devices = list(dict.fromkeys(_devices))
+    _done = {_devices[0]: _one(_devices[0])}
+    _fork = _vmp.get_context("fork")
+    _count = min(4, _vos.cpu_count() or 1, len(_devices) - 1)
+    _workers = []
+    for _i in range(_count):
+        _end, _send = _fork.Pipe(duplex=False)
+        _workers.append((_end, _fork.Process(
+            target=lambda _part, _to: _to.send([_one(_d) for _d in _part]),
+            args=(_devices[1 + _i::_count], _send))))
+        _workers[-1][1].start()
+        _send.close()
+    for _end, _worker in _workers:
+        try:
+            _done.update((_r["device"], _r) for _r in _end.recv())
+        except EOFError:
+            pass    # it was ended: its devices have no answer
+        _worker.join()
+    _results = [_done.get(_d) or {"success": False, "device": _d, "error": "was interrupted, try again"}
+                for _d in _devices]
+    return {"success": all(_r["success"] for _r in _results), "results": _results}
+
 def _v_unknown_devices(_names):
     # Refuse device names not present in the Ansible inventory or host_vars
     # (a typo would silently create an orphan host_vars file no host uses).
@@ -3286,77 +3326,64 @@ try:
 except:
     data = {}
 
-device = data.get('device')
 vrf_names = data.get('vrfs', [])
-
-if not device or not vrf_names:
-    print(json.dumps({'success': False, 'error': 'Device and VRF names are required'}))
-    sys.exit(0)
-
-if not re.match(r'^[A-Za-z0-9_.-]+$', str(device)):
-    print(json.dumps({'success': False, 'error': 'Invalid device name'}))
-    sys.exit(0)
-
-_unknown = _v_unknown_devices([device])
-if _unknown:
-    print(json.dumps({'success': False, 'error': f'Unknown device: {_unknown[0]}'}))
-    sys.exit(0)
 
 # Optional: the device each VRF is copied from, and the variant id that
 # device was offered with (a definition edited since then is not copied)
 _sources = data.get('sources', {})
-if not isinstance(_sources, dict) or not all(
-        isinstance(_s, str) and re.fullmatch('[A-Za-z0-9_.-]+', _s) for _s in _sources.values()):
-    print(json.dumps({'success': False, 'error': 'sources must map a VRF name to the name of the device to copy it from'}))
-    sys.exit(0)
+_sources_named = isinstance(_sources, dict) and all(
+    isinstance(_s, str) and re.fullmatch('[A-Za-z0-9_.-]+', _s) for _s in _sources.values())
 _source_variants = data.get('source_variants')
 if not isinstance(_source_variants, dict):
     _source_variants = {}
 
 ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 host_vars_dir = os.path.join(ansible_dir, 'inventory', 'host_vars')
-host_file = os.path.join(host_vars_dir, f'{device}.yaml')
 
-# Try .yml if .yaml doesn't exist
-if not os.path.exists(host_file):
-    alt_file = os.path.join(host_vars_dir, f'{device}.yml')
-    if os.path.exists(alt_file):
-        host_file = alt_file
-
-# Load existing host_vars
-host_data = {}
-if os.path.exists(host_file):
-    with open(host_file, 'r') as f:
-        host_data = yaml.load(f) or {}
-
-# Initialize vrfs if not exists
-if 'vrfs' not in host_data:
-    host_data['vrfs'] = {}
+class _Refused(Exception):
+    pass
 
 # Find VRF configs from other devices
 # (host_vars may use either extension; .yaml wins when both exist)
 # Every definition is kept, in host name order, so the choice of what to
 # copy does not depend on the order the directory lists its files in.
+# They are read once for all devices of a request.
 all_vrf_configs = {}
 _src_files = {}
 _src_l3vni_vlan = {}
 _harvest_errors = {}
-_seen_hosts = set()
-for hf in sorted(glob.glob(os.path.join(host_vars_dir, '*.yaml'))) + sorted(glob.glob(os.path.join(host_vars_dir, '*.yml'))):
-    _stem = os.path.splitext(os.path.basename(hf))[0]
-    if _stem in _seen_hosts:
-        continue
-    _seen_hosts.add(_stem)
-    _src_files[_stem] = hf
-    try:
-        hd = _read_inventory_yaml(yaml, hf, *vrf_names)
-        _src_map = hd.get('vxlan_int')
-        for vrf_name, vrf_config in (hd.get('vrfs') or {}).items():
-            all_vrf_configs.setdefault(vrf_name, []).append((_stem, vrf_config, set(hd.keys())))
-            if hasattr(_src_map, 'get') and _src_map.get(vrf_name) is not None:
-                _src_l3vni_vlan[(_stem, vrf_name)] = _src_map.get(vrf_name)
-    except Exception as e:
-        _harvest_errors[os.path.basename(hf)] = str(e)
+_source_data = {}
+
+def _read_definitions():
+    if _src_files:
+        return
+    _seen_hosts = set()
+    for hf in sorted(glob.glob(os.path.join(host_vars_dir, '*.yaml'))) + sorted(glob.glob(os.path.join(host_vars_dir, '*.yml'))):
+        _stem = os.path.splitext(os.path.basename(hf))[0]
+        if _stem in _seen_hosts:
+            continue
+        _seen_hosts.add(_stem)
+        _src_files[_stem] = hf
+        try:
+            hd = _read_inventory_yaml(yaml, hf, *vrf_names)
+            _src_map = hd.get('vxlan_int')
+            for vrf_name, vrf_config in (hd.get('vrfs') or {}).items():
+                all_vrf_configs.setdefault(vrf_name, []).append((_stem, vrf_config, set(hd.keys())))
+                if hasattr(_src_map, 'get') and _src_map.get(vrf_name) is not None:
+                    _src_l3vni_vlan[(_stem, vrf_name)] = _src_map.get(vrf_name)
+        except Exception as e:
+            _harvest_errors[os.path.basename(hf)] = str(e)
+
+_group_vxlan = []
+
+def _group_mappings():
+    # (the vxlan_int mappings of the group files, why they cannot be read)
+    if not _group_vxlan:
+        try:
+            _group_vxlan.append((_load_group_vxlan_int(os.path.join(ansible_dir, 'inventory')), None))
+        except Exception as e:
+            _group_vxlan.append((None, str(e)))
+    return _group_vxlan[0]
 
 def _vrf_strings(_node):
     # Every string scalar below a mapping or list node
@@ -3376,7 +3403,7 @@ def _vrf_literals(_val):
             if _i is not None and not isinstance(_i, (dict, list))
             and not (isinstance(_i, str) and '{{' in _i)]
 
-def _vrf_copy_blockers(_cfg, _src_vars, _dst_vars):
+def _vrf_copy_blockers(_cfg, _src_vars, _dst_vars, device):
     # Why a VRF stanza of another device cannot be reused on this one:
     # literal addresses and identifiers, neighbors and static routes belong
     # to the source device, and so does a variable that only the source's
@@ -3514,253 +3541,280 @@ def _vrf_source_options(_vrf, _usable_defs):
     } for _n, _h in _hosts.items()]
     return sorted(_options, key=lambda _o: (-len(_o['devices']), _o['device']))
 
-# Pick the definition to copy for each requested VRF, or refuse the whole
-# request before anything is written
-_dst_vars = set(host_data.keys())
-_vrf_source = {}
-_vrf_source_host = {}
-_refused = []
-# The refusals a choice of the source device answers: no choice was made, or
-# the chosen device is not what it was when it was offered
-_refused_unchosen = []
-_refused_rechoose = []
-_needs_source = {}
-_not_offered = {}
-for vrf_name in vrf_names:
-    if vrf_name in host_data['vrfs']:
-        continue
-    if vrf_name not in all_vrf_configs:
-        # The real VRF definition may live in a host_vars file the harvest
-        # loop could not parse
-        if _harvest_errors:
-            print(json.dumps({
+def _assign(device):
+    if not device or not vrf_names:
+        return {'success': False, 'error': 'Device and VRF names are required'}
+
+    if not re.match(r'^[A-Za-z0-9_.-]+$', str(device)):
+        return {'success': False, 'error': 'Invalid device name'}
+
+    _unknown = _v_unknown_devices([device])
+    if _unknown:
+        return {'success': False, 'error': f'Unknown device: {_unknown[0]}'}
+
+    if not _sources_named:
+        return {'success': False, 'error': 'sources must map a VRF name to the name of the device to copy it from'}
+
+    host_file = os.path.join(host_vars_dir, f'{device}.yaml')
+
+    # Try .yml if .yaml doesn't exist
+    if not os.path.exists(host_file):
+        alt_file = os.path.join(host_vars_dir, f'{device}.yml')
+        if os.path.exists(alt_file):
+            host_file = alt_file
+
+    # Load existing host_vars
+    host_data = {}
+    if os.path.exists(host_file):
+        with open(host_file, 'r') as f:
+            host_data = yaml.load(f) or {}
+
+    # Initialize vrfs if not exists
+    if 'vrfs' not in host_data:
+        host_data['vrfs'] = {}
+
+    _read_definitions()
+
+    # Pick the definition to copy for each requested VRF, or refuse the whole
+    # request before anything is written
+    _dst_vars = set(host_data.keys())
+    _vrf_source = {}
+    _vrf_source_host = {}
+    _refused = []
+    # The refusals a choice of the source device answers: no choice was made, or
+    # the chosen device is not what it was when it was offered
+    _refused_unchosen = []
+    _refused_rechoose = []
+    _needs_source = {}
+    _not_offered = {}
+    for vrf_name in vrf_names:
+        if vrf_name in host_data['vrfs']:
+            continue
+        if vrf_name not in all_vrf_configs:
+            # The real VRF definition may live in a host_vars file the harvest
+            # loop could not parse
+            if _harvest_errors:
+                return {
+                    'success': False,
+                    'error': f'VRF {vrf_name} not found, but some host_vars could not be parsed: ' + ', '.join(_harvest_errors),
+                    'parse_errors': _harvest_errors
+                }
+            # No device defines it (a page that still lists a deleted VRF sends
+            # this): an invented stanza would render as an empty VRF on the switch
+            return {
                 'success': False,
-                'error': f'VRF {vrf_name} not found, but some host_vars could not be parsed: ' + ', '.join(_harvest_errors),
-                'parse_errors': _harvest_errors
-            }))
-            sys.exit(0)
-        # No device defines it (a page that still lists a deleted VRF sends
-        # this): an invented stanza would render as an empty VRF on the switch
-        print(json.dumps({
-            'success': False,
-            'error': f'VRF "{vrf_name}" is not defined on any device (it may have been deleted). Reload the page and try again.'
-        }))
-        sys.exit(0)
-    _usable, _blocked = [], []
-    for _src, _cfg, _src_vars in all_vrf_configs[vrf_name]:
-        _b = _vrf_copy_blockers(_cfg, _src_vars, _dst_vars)
-        if _b:
-            _blocked.append((_src, _b))
-        else:
-            _usable.append((_src, _cfg))
-    if not _usable:
-        _refused.append(f'VRF {vrf_name} holds device-specific values on every device that has it ({_blocked[0][0]}: ' + '; '.join(_blocked[0][1]) + ')')
-        continue
-    _variants = {}
-    for _src, _cfg in _usable:
-        _variants.setdefault(_vrf_asn_neutral(_cfg), []).append(_src)
-    # A definition that is not a mapping (a valueless 'name:', a list) is a
-    # definition of its own, but there is nothing in it this action can copy:
-    # it is never offered and cannot be named as the source
-    _offer = [(_src, _cfg) for _src, _cfg in _usable if isinstance(_cfg, dict)]
-    _chosen = _sources.get(vrf_name)
-    _ask = False
-    if _chosen is None:
-        if len(_variants) == 1:
-            # One stanza is copied unasked, as before there was a choice,
-            # with the L3VNI VLAN of the first device that has it: devices
-            # that differ in that VLAN alone are no reason to ask
-            _vrf_source[vrf_name] = _usable[0][1]
-            _vrf_source_host[vrf_name] = _usable[0][0]
-            continue
-        _groups = sorted(sorted(_v) for _v in _variants.values())
-        _refused.append(f'VRF {vrf_name} is defined differently on ' + ' and '.join(
-            _v[0] + (f' (+{len(_v) - 1} more)' if len(_v) > 1 else '') for _v in _groups))
-        if _offer:
-            _refused_unchosen.append(_refused[-1])
-            _ask = True
-    elif _chosen in dict(_blocked):
-        # Never copied, also not on request: the values belong to that device
-        _refused.append(f'VRF {vrf_name} on {_chosen} holds device-specific values (' + '; '.join(dict(_blocked)[_chosen]) + f') and cannot be copied to {device}')
-    elif _chosen not in dict(_usable):
-        _refused.append(f'VRF {vrf_name}: {_chosen} does not define it (the inventory may have changed). Choose the device again.')
-        _refused_rechoose.append(_refused[-1])
-        _ask = True
-    elif _chosen not in dict(_offer):
-        _refused.append(f'VRF {vrf_name} on {_chosen} is not a mapping and cannot be copied to {device}')
-    elif _source_variants.get(vrf_name) not in (None, _vrf_variant_id(_vrf_variant_key(vrf_name, _chosen, dict(_usable)[_chosen]))):
-        _refused.append(f'VRF {vrf_name} on {_chosen} was changed after the choice was offered. Choose the device again.')
-        _refused_rechoose.append(_refused[-1])
-        _ask = True
-    else:
-        # The stanza of the chosen device itself, not that of the first
-        # device with an equal definition: its L3VNI VLAN follows it
-        _vrf_source[vrf_name] = dict(_usable)[_chosen]
-        _vrf_source_host[vrf_name] = _chosen
-    if _ask and len(_variants) > 1 and _offer:
-        _needs_source[vrf_name] = _vrf_source_options(vrf_name, _offer)
-        _unread = [(_src, ['the definition is not a mapping']) for _src, _cfg in _usable if not isinstance(_cfg, dict)]
-        if _blocked or _unread:
-            _not_offered[vrf_name] = [{'device': _src, 'reasons': _b} for _src, _b in sorted(_blocked + _unread)]
-if _refused:
-    # A page that cannot ask shows only this text, so it says what to do
-    _error = f'Nothing was assigned to {device}.'
-    if _refused_unchosen:
-        _error += ' ' + '; '.join(_t + ': choose the device to copy it from' for _t in _refused_unchosen) + ' (reload this page if it does not ask).'
-    if _refused_rechoose:
-        _error += ' ' + ' '.join(_refused_rechoose)
-    _refused_values = [_t for _t in _refused if _t not in _refused_unchosen and _t not in _refused_rechoose]
-    if _refused_values:
-        _error += ' ' + '; '.join(_refused_values) + f'. Add the VRF to {os.path.basename(host_file)} in Fabric Editor with the values of this device.'
-    _answer = {'success': False, 'error': _error, 'refused': _refused}
-    if _needs_source:
-        _answer['needs_source'] = _needs_source
-        if _not_offered:
-            _answer['not_offered'] = _not_offered
-    print(json.dumps(_answer))
-    sys.exit(0)
-
-# Get this device's own BGP ASN. Some projects store it as a top-level 'bgp_asn'
-# key and references it inside vrfs as the portable '{{ bgp_asn }}' string,
-# so read that key first (with a legacy nested bgp.asn fallback).
-device_asn = host_data.get('bgp_asn')
-if device_asn is None:
-    bgp_config = host_data.get('bgp', {})
-    if isinstance(bgp_config, dict):
-        device_asn = bgp_config.get('asn')
-
-def _normalize_copied_asn(container, key):
-    # Keep the portable '{{ bgp_asn }}' reference verbatim (it resolves to this
-    # device's own bgp_asn); substitute a concrete ASN for a copied literal;
-    # drop it only when this device has no ASN so the template's
-    # 'asn is defined' gate stays false instead of inheriting the source's ASN.
-    cur = container.get(key)
-    # Only the exact reference is portable: another variable such as
-    # '{{ bgp_asn_tenant6 }}' belongs to the source device's host_vars
-    if isinstance(cur, str) and re.fullmatch(r'\{\{\s*bgp_asn\s*\}\}', cur.strip()):
-        # The reference resolves only where the bgp_asn variable exists: a
-        # device that has just the legacy bgp.asn key gets that ASN written
-        if host_data.get('bgp_asn') is None:
-            if device_asn is None:
-                del container[key]
+                'error': f'VRF "{vrf_name}" is not defined on any device (it may have been deleted). Reload the page and try again.'
+            }
+        _usable, _blocked = [], []
+        for _src, _cfg, _src_vars in all_vrf_configs[vrf_name]:
+            _b = _vrf_copy_blockers(_cfg, _src_vars, _dst_vars, device)
+            if _b:
+                _blocked.append((_src, _b))
             else:
-                container[key] = device_asn
-    elif device_asn is not None:
-        container[key] = device_asn
-    else:
-        del container[key]
+                _usable.append((_src, _cfg))
+        if not _usable:
+            _refused.append(f'VRF {vrf_name} holds device-specific values on every device that has it ({_blocked[0][0]}: ' + '; '.join(_blocked[0][1]) + ')')
+            continue
+        _variants = {}
+        for _src, _cfg in _usable:
+            _variants.setdefault(_vrf_asn_neutral(_cfg), []).append(_src)
+        # A definition that is not a mapping (a valueless 'name:', a list) is a
+        # definition of its own, but there is nothing in it this action can copy:
+        # it is never offered and cannot be named as the source
+        _offer = [(_src, _cfg) for _src, _cfg in _usable if isinstance(_cfg, dict)]
+        _chosen = _sources.get(vrf_name)
+        _ask = False
+        if _chosen is None:
+            if len(_variants) == 1:
+                # One stanza is copied unasked, as before there was a choice,
+                # with the L3VNI VLAN of the first device that has it: devices
+                # that differ in that VLAN alone are no reason to ask
+                _vrf_source[vrf_name] = _usable[0][1]
+                _vrf_source_host[vrf_name] = _usable[0][0]
+                continue
+            _groups = sorted(sorted(_v) for _v in _variants.values())
+            _refused.append(f'VRF {vrf_name} is defined differently on ' + ' and '.join(
+                _v[0] + (f' (+{len(_v) - 1} more)' if len(_v) > 1 else '') for _v in _groups))
+            if _offer:
+                _refused_unchosen.append(_refused[-1])
+                _ask = True
+        elif _chosen in dict(_blocked):
+            # Never copied, also not on request: the values belong to that device
+            _refused.append(f'VRF {vrf_name} on {_chosen} holds device-specific values (' + '; '.join(dict(_blocked)[_chosen]) + f') and cannot be copied to {device}')
+        elif _chosen not in dict(_usable):
+            _refused.append(f'VRF {vrf_name}: {_chosen} does not define it (the inventory may have changed). Choose the device again.')
+            _refused_rechoose.append(_refused[-1])
+            _ask = True
+        elif _chosen not in dict(_offer):
+            _refused.append(f'VRF {vrf_name} on {_chosen} is not a mapping and cannot be copied to {device}')
+        elif _source_variants.get(vrf_name) not in (None, _vrf_variant_id(_vrf_variant_key(vrf_name, _chosen, dict(_usable)[_chosen]))):
+            _refused.append(f'VRF {vrf_name} on {_chosen} was changed after the choice was offered. Choose the device again.')
+            _refused_rechoose.append(_refused[-1])
+            _ask = True
+        else:
+            # The stanza of the chosen device itself, not that of the first
+            # device with an equal definition: its L3VNI VLAN follows it
+            _vrf_source[vrf_name] = dict(_usable)[_chosen]
+            _vrf_source_host[vrf_name] = _chosen
+        if _ask and len(_variants) > 1 and _offer:
+            _needs_source[vrf_name] = _vrf_source_options(vrf_name, _offer)
+            _unread = [(_src, ['the definition is not a mapping']) for _src, _cfg in _usable if not isinstance(_cfg, dict)]
+            if _blocked or _unread:
+                _not_offered[vrf_name] = [{'device': _src, 'reasons': _b} for _src, _b in sorted(_blocked + _unread)]
+    if _refused:
+        # A page that cannot ask shows only this text, so it says what to do
+        _error = f'Nothing was assigned to {device}.'
+        if _refused_unchosen:
+            _error += ' ' + '; '.join(_t + ': choose the device to copy it from' for _t in _refused_unchosen) + ' (reload this page if it does not ask).'
+        if _refused_rechoose:
+            _error += ' ' + ' '.join(_refused_rechoose)
+        _refused_values = [_t for _t in _refused if _t not in _refused_unchosen and _t not in _refused_rechoose]
+        if _refused_values:
+            _error += ' ' + '; '.join(_refused_values) + f'. Add the VRF to {os.path.basename(host_file)} in Fabric Editor with the values of this device.'
+        _answer = {'success': False, 'error': _error, 'refused': _refused}
+        if _needs_source:
+            _answer['needs_source'] = _needs_source
+            if _not_offered:
+                _answer['not_offered'] = _not_offered
+        return _answer
 
-_source_data = {}
+    # Get this device's own BGP ASN. Some projects store it as a top-level 'bgp_asn'
+    # key and references it inside vrfs as the portable '{{ bgp_asn }}' string,
+    # so read that key first (with a legacy nested bgp.asn fallback).
+    device_asn = host_data.get('bgp_asn')
+    if device_asn is None:
+        bgp_config = host_data.get('bgp', {})
+        if isinstance(bgp_config, dict):
+            device_asn = bgp_config.get('asn')
 
-def _source_stanza(_vrf):
-    # The stanza as its file has it, with its quotes and comments: the
-    # definitions above were read as plain values
-    _src = _vrf_source_host[_vrf]
-    if _src not in _source_data:
-        try:
-            with open(_src_files[_src], 'r') as f:
-                _source_data[_src] = yaml.load(f)['vrfs']
-        except Exception:
-            # A repeated key: Ansible reads this file, the loader does not
-            _source_data[_src] = {}
-    if _vrf not in _source_data[_src] and 'ANSIBLE_VAULT;' in json.dumps(_vrf_source[_vrf], default=str):
-        # As a plain value it has lost its tag, and Ansible would not decrypt it
-        print(json.dumps({'success': False, 'error': f'Nothing was assigned to {device}. VRF {_vrf} on {_src} holds a vault value, '
-                          f'and {os.path.basename(_src_files[_src])} repeats a key. Remove the repeated key first.'}))
-        sys.exit(0)
-    return _source_data[_src].get(_vrf, _vrf_source[_vrf])
+    def _normalize_copied_asn(container, key):
+        # Keep the portable '{{ bgp_asn }}' reference verbatim (it resolves to this
+        # device's own bgp_asn); substitute a concrete ASN for a copied literal;
+        # drop it only when this device has no ASN so the template's
+        # 'asn is defined' gate stays false instead of inheriting the source's ASN.
+        cur = container.get(key)
+        # Only the exact reference is portable: another variable such as
+        # '{{ bgp_asn_tenant6 }}' belongs to the source device's host_vars
+        if isinstance(cur, str) and re.fullmatch(r'\{\{\s*bgp_asn\s*\}\}', cur.strip()):
+            # The reference resolves only where the bgp_asn variable exists: a
+            # device that has just the legacy bgp.asn key gets that ASN written
+            if host_data.get('bgp_asn') is None:
+                if device_asn is None:
+                    del container[key]
+                else:
+                    container[key] = device_asn
+        elif device_asn is not None:
+            container[key] = device_asn
+        else:
+            del container[key]
 
-# Add VRFs
-added = []
-for vrf_name in vrf_names:
-    if vrf_name not in host_data['vrfs']:
-        if vrf_name in _vrf_source:
-            vrf_config = copy.deepcopy(_source_stanza(vrf_name))
-            # Don't copy the source device's ASN; use this device's own or omit
-            if 'bgp_asn' in vrf_config:
-                _normalize_copied_asn(vrf_config, 'bgp_asn')
-            vrf_bgp = vrf_config.get('bgp')
-            if isinstance(vrf_bgp, dict) and 'asn' in vrf_bgp:
-                _normalize_copied_asn(vrf_bgp, 'asn')
-            # Only the stanza is copied: the comment lines that follow it in
-            # the source file introduce what comes next there. _yaml_set
-            # keeps the lines that follow the vrfs of this device behind them.
+    def _source_stanza(_vrf):
+        # The stanza as its file has it, with its quotes and comments: the
+        # definitions above were read as plain values
+        _src = _vrf_source_host[_vrf]
+        if _src not in _source_data:
             try:
-                _yaml_tail_take({vrf_name: vrf_config}, vrf_name)
+                with open(_src_files[_src], 'r') as f:
+                    _source_data[_src] = yaml.load(f)['vrfs']
             except Exception:
-                pass
-            _yaml_set(host_data['vrfs'], vrf_name, vrf_config)
-            added.append(vrf_name)
+                # A repeated key: Ansible reads this file, the loader does not
+                _source_data[_src] = {}
+        if _vrf not in _source_data[_src] and 'ANSIBLE_VAULT;' in json.dumps(_vrf_source[_vrf], default=str):
+            # As a plain value it has lost its tag, and Ansible would not decrypt it
+            raise _Refused(f'Nothing was assigned to {device}. VRF {_vrf} on {_src} holds a vault value, '
+                           f'and {os.path.basename(_src_files[_src])} repeats a key. Remove the repeated key first.')
+        return _source_data[_src].get(_vrf, _vrf_source[_vrf])
 
-# The role renders the L3VNI VLAN of a VRF only from the top-level vxlan_int
-# mapping, so the VLAN the source device renders (its own mapping entry, else
-# the vxlan_int key of the copied stanza) is recorded there, as Create VRF
-# does. All stanzas are in place first: a mapping that is new on this device
-# hides the group one, and carries over the entries of every VRF it has.
-try:
-    _group_vxlan_int = _load_group_vxlan_int(os.path.join(ansible_dir, 'inventory'))
-    _group_vxlan_error = None
-except Exception as e:
-    _group_vxlan_int = None
-    _group_vxlan_error = str(e)
-_vlan_error = None
-# What helps when the VLAN cannot be recorded: there is no VLAN field to
-# leave empty here, as there is in Create VRF
-_or_else = ', then assign the VRF again'
-for vrf_name in added:
-    _src_host = _vrf_source_host[vrf_name]
-    _l3_vlan = _src_l3vni_vlan.get((_src_host, vrf_name))
-    if _l3_vlan is None:
-        _l3_vlan = host_data['vrfs'][vrf_name].get('vxlan_int')
-    if _l3_vlan in (None, ''):
-        continue
-    _vlan = _v_int_range(_l3_vlan, 1, 4094)
-    if _vlan is None:
-        _vlan_error = f'vxlan_int {_l3_vlan} on {_src_host} is not a VLAN id (1-4094). Correct it there first'
-    elif _group_vxlan_int is None:
-        _vlan_error = f'the vxlan_int mappings in group_vars could not be read ({_group_vxlan_error}). Fix that file first'
-    else:
-        # The VLAN of this VRF is given, whatever the group mappings say
-        _vlan_error = _pin_l3vni_vlan(
-            host_data, (_group_vxlan_int[0], _group_vxlan_int[1] - {str(vrf_name)}), vrf_name, _vlan, _or_else)
-    if _vlan_error:
-        break
-if not _vlan_error and _group_vxlan_int is not None:
-    # A VRF without a VLAN of its own renders the group entry everywhere
-    # else. A mapping on this device hides that entry, so it is copied in.
-    # An entry the device already has for the VRF stays as it is.
+    # Add VRFs
+    added = []
+    for vrf_name in vrf_names:
+        if vrf_name not in host_data['vrfs']:
+            if vrf_name in _vrf_source:
+                try:
+                    vrf_config = copy.deepcopy(_source_stanza(vrf_name))
+                except _Refused as e:
+                    return {'success': False, 'error': str(e)}
+                # Don't copy the source device's ASN; use this device's own or omit
+                if 'bgp_asn' in vrf_config:
+                    _normalize_copied_asn(vrf_config, 'bgp_asn')
+                vrf_bgp = vrf_config.get('bgp')
+                if isinstance(vrf_bgp, dict) and 'asn' in vrf_bgp:
+                    _normalize_copied_asn(vrf_bgp, 'asn')
+                # Only the stanza is copied: the comment lines that follow it in
+                # the source file introduce what comes next there. _yaml_set
+                # keeps the lines that follow the vrfs of this device behind them.
+                try:
+                    _yaml_tail_take({vrf_name: vrf_config}, vrf_name)
+                except Exception:
+                    pass
+                _yaml_set(host_data['vrfs'], vrf_name, vrf_config)
+                added.append(vrf_name)
+
+    # The role renders the L3VNI VLAN of a VRF only from the top-level vxlan_int
+    # mapping, so the VLAN the source device renders (its own mapping entry, else
+    # the vxlan_int key of the copied stanza) is recorded there, as Create VRF
+    # does. All stanzas are in place first: a mapping that is new on this device
+    # hides the group one, and carries over the entries of every VRF it has.
+    _group_vxlan_int, _group_vxlan_error = _group_mappings()
+    _vlan_error = None
+    # What helps when the VLAN cannot be recorded: there is no VLAN field to
+    # leave empty here, as there is in Create VRF
+    _or_else = ', then assign the VRF again'
     for vrf_name in added:
-        _host_map = host_data.get('vxlan_int')
-        if 'vxlan_int' not in host_data or _group_vxlan_int[0].get(str(vrf_name)) is None:
+        _src_host = _vrf_source_host[vrf_name]
+        _l3_vlan = _src_l3vni_vlan.get((_src_host, vrf_name))
+        if _l3_vlan is None:
+            _l3_vlan = host_data['vrfs'][vrf_name].get('vxlan_int')
+        if _l3_vlan in (None, ''):
             continue
-        if hasattr(_host_map, 'keys') and str(vrf_name) in [str(_k) for _k in _host_map.keys()]:
-            continue
-        _vlan_error = _pin_l3vni_vlan(host_data, _group_vxlan_int, vrf_name, None, _or_else)
+        _vlan = _v_int_range(_l3_vlan, 1, 4094)
+        if _vlan is None:
+            _vlan_error = f'vxlan_int {_l3_vlan} on {_src_host} is not a VLAN id (1-4094). Correct it there first'
+        elif _group_vxlan_int is None:
+            _vlan_error = f'the vxlan_int mappings in group_vars could not be read ({_group_vxlan_error}). Fix that file first'
+        else:
+            # The VLAN of this VRF is given, whatever the group mappings say
+            _vlan_error = _pin_l3vni_vlan(
+                host_data, (_group_vxlan_int[0], _group_vxlan_int[1] - {str(vrf_name)}), vrf_name, _vlan, _or_else)
         if _vlan_error:
             break
-if _vlan_error:
-    print(json.dumps({
-        'success': False,
-        'error': f'Nothing was assigned to {device}. VRF {vrf_name} cannot get its L3VNI VLAN on this device: {_vlan_error}'
-    }))
-    sys.exit(0)
+    if not _vlan_error and _group_vxlan_int is not None:
+        # A VRF without a VLAN of its own renders the group entry everywhere
+        # else. A mapping on this device hides that entry, so it is copied in.
+        # An entry the device already has for the VRF stays as it is.
+        for vrf_name in added:
+            _host_map = host_data.get('vxlan_int')
+            if 'vxlan_int' not in host_data or _group_vxlan_int[0].get(str(vrf_name)) is None:
+                continue
+            if hasattr(_host_map, 'keys') and str(vrf_name) in [str(_k) for _k in _host_map.keys()]:
+                continue
+            _vlan_error = _pin_l3vni_vlan(host_data, _group_vxlan_int, vrf_name, None, _or_else)
+            if _vlan_error:
+                break
+    if _vlan_error:
+        return {
+            'success': False,
+            'error': f'Nothing was assigned to {device}. VRF {vrf_name} cannot get its L3VNI VLAN on this device: {_vlan_error}'
+        }
 
-# Write back
-_tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
-_nfa_mode_floor(_tmp_fd, host_file)
-try:
-    with os.fdopen(_tmp_fd, 'w') as _tmp_f:
-        yaml.dump(host_data, _tmp_f)
-    shutil.move(_tmp_path, host_file)
-except:
-    if os.path.exists(_tmp_path): os.unlink(_tmp_path)
-    raise
+    # Write back
+    _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
+    _nfa_mode_floor(_tmp_fd, host_file)
+    try:
+        with os.fdopen(_tmp_fd, 'w') as _tmp_f:
+            yaml.dump(host_data, _tmp_f)
+        shutil.move(_tmp_path, host_file)
+    except:
+        if os.path.exists(_tmp_path): os.unlink(_tmp_path)
+        raise
 
-_answer = {'success': True, 'added': added}
-if 'sources' in data:
-    # Only a caller that knows about the choice is told where each VRF came from
-    _answer['copied_from'] = {_name: _vrf_source_host[_name] for _name in added}
-print(json.dumps(_answer))
+    _answer = {'success': True, 'added': added}
+    if 'sources' in data:
+        # Only a caller that knows about the choice is told where each VRF came from
+        _answer['copied_from'] = {_name: _vrf_source_host[_name] for _name in added}
+    return _answer
+
+print(json.dumps(_v_each_device(data, _assign)))
 PYTHON
 }
 
@@ -6549,45 +6603,7 @@ def _assign(device):
         'total_vlans': len(host_config['vlan_templates'])
     }
 
-def _assign_one(device):
-    try:
-        return dict(_assign(device), device=device)
-    except Exception as _e:
-        return {'success': False, 'device': device, 'error': f'{type(_e).__name__}: {_e}'}
-
-# One device, or many: the VLAN report gives a new profile to hundreds of
-# switches. Each host file stays a write of its own, and a device that
-# refuses it does not keep it from the others.
-_devices = data.get('devices')
-if _devices is None:
-    print(json.dumps(_assign(data.get('device', ''))))
-elif not isinstance(_devices, list) or not _devices or not all(isinstance(_d, str) for _d in _devices):
-    print(json.dumps({'success': False, 'error': 'devices must be a list of device names'}))
-else:
-    # The time goes into reading and writing the host files: a few of them at
-    # once. The first one reads what the others of this request share.
-    _devices = list(dict.fromkeys(_devices))
-    _done = {_devices[0]: _assign_one(_devices[0])}
-    import multiprocessing
-    _fork = multiprocessing.get_context('fork')
-    _count = min(4, os.cpu_count() or 1, len(_devices) - 1)
-    _workers = []
-    for _i in range(_count):
-        _end, _send = _fork.Pipe(duplex=False)
-        _workers.append((_end, _fork.Process(
-            target=lambda _part, _to: _to.send([_assign_one(_d) for _d in _part]),
-            args=(_devices[1 + _i::_count], _send))))
-        _workers[-1][1].start()
-        _send.close()
-    for _end, _worker in _workers:
-        try:
-            _done.update((_r['device'], _r) for _r in _end.recv())
-        except EOFError:
-            pass    # it was ended: its devices have no answer
-        _worker.join()
-    _results = [_done.get(_d) or {'success': False, 'device': _d, 'error': 'was interrupted, try again'}
-                for _d in _devices]
-    print(json.dumps({'success': all(_r['success'] for _r in _results), 'results': _results}))
+print(json.dumps(_v_each_device(data, _assign)))
 PYTHON
 }
 

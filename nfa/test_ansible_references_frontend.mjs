@@ -44,6 +44,14 @@ function harness(file, respond, checked = []) {
         fetch: async (url, options = {}) => {
             const call = { action: new URL(url, 'http://nfa.test').searchParams.get('action'),
                 body: options.body ? JSON.parse(options.body) : null };
+            if (call.body?.devices) {    // one request for many devices, an answer for each
+                const { devices, ...rest } = call.body;
+                const results = devices.map(device => {
+                    calls.push({ ...call, body: { device, ...rest } });
+                    return { ...respond(calls.at(-1)), device };
+                });
+                return { ok: true, status: 200, json: async () => ({ success: results.every(r => r.success), results }) };
+            }
             calls.push(call);
             return { ok: true, status: 200, json: async () => respond(call) };
         },

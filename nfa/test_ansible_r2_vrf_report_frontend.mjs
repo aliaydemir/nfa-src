@@ -38,6 +38,14 @@ function load(replies) {
         },
         fetch: async (url, request) => {
             const body = request ? JSON.parse(request.body) : null;
+            if (body?.devices) {    // one request for many devices, an answer for each
+                const { devices, ...rest } = body;
+                const results = devices.map(device => {
+                    posts.push({ url, body: { device, ...rest } });
+                    return { ...replies(url, { device, ...rest }), device };
+                });
+                return { json: async () => ({ success: results.every(r => r.success), results }) };
+            }
             if (request) posts.push({ url, body });
             return { json: async () => replies(url, body) };
         },

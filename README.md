@@ -62,7 +62,7 @@ issue. NFA 0.1.0 includes that fix. To check a switch that ran LLDPq, run
 
 ## Requirements (non-Docker install)
 
-- **Ubuntu Server** 22.04+ (tested on 22.04, 24.04) — Python 3.9+ required
+- **Ubuntu Server** 22.04+ (tested on 22.04, 24.04 and 26.04) — Python 3.9+ required
 - **NVIDIA Cumulus Linux 5.x switches** reachable through their management IPs
 - SSH key authentication to all switches (Setup can distribute the key)
 - passwordless sudo for the NFA service account and the switch login account

@@ -278,6 +278,12 @@ class BmcFabricIntegrationTests(unittest.TestCase):
         self.assertEqual([row["hostname"] for row in self.scan()[1]["devices"]], ["oob1"])
         ssh.write_text(answer)
         self.assertEqual([row["hostname"] for row in self.scan()[1]["devices"]], ["oob1", "oob2"])
+        # A list from a clock that was ahead does not count as saved meanwhile.
+        os.utime(devices, (time.time() + 86400,) * 2)
+        self.env.update(NFA_FABRIC_SCAN_FORCE="1")
+        started = int(time.time())
+        self.scan()
+        self.assertGreaterEqual(int((self.root / "monitor-results/.fabric-scan-last-success").read_text()), started)
 
     def test_real_scan_keeps_fresh_bmc_when_routes_fail_then_marks_transport_unknown(self):
         first, summary = self.scan()

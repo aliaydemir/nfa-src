@@ -995,7 +995,8 @@ fi
 # counts as a completion. A device list saved while it ran was not read by it:
 # such a scan counts from before its start, so the list is newer for the gate.
 scan_counts_from=$(date +%s)
-if (( $(date -r "$DEVICES_FILE" +%s 2>/dev/null || echo 0) >= scan_started )); then
+devices_saved=$(date -r "$DEVICES_FILE" +%s 2>/dev/null || echo 0)
+if (( devices_saved >= scan_started && devices_saved <= scan_counts_from )); then
     scan_counts_from=$((scan_started - 1))
 fi
 echo "$scan_counts_from" > "$LAST_SUCCESS_FILE" 2>/dev/null || true

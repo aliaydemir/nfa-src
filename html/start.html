@@ -949,9 +949,24 @@
         let dashboardRefreshRequestedGeneration = null;
         let dashboardRefreshInFlight = false;
         let dashboardQueuedRefreshGeneration = null;
+        // The last manifest the server gave, and how far its clock was ahead of this one.
+        let dashboardLastAnswer = null;
 
         function noCacheUrl(path) {
             return path + (path.includes('?') ? '&' : '?') + '_=' + Date.now();
+        }
+
+        // Two tiny files. A server that is gone can leave a request without an
+        // answer for minutes, and this page would not notice until then.
+        async function fetchPipelineFile(name) {
+            const request = new AbortController();
+            const timeout = setTimeout(() => request.abort(), 15000);
+            try {
+                return await fetch(noCacheUrl('monitor-results/' + name),
+                    { cache: 'no-store', signal: request.signal });
+            } finally {
+                clearTimeout(timeout);
+            }
         }
 
         function parsePipelineMarker(text) {
@@ -1071,7 +1086,7 @@
             let marker = null;
             let markerReadSuccessful = false;
             try {
-                const response = await fetch(noCacheUrl('monitor-results/.nfa-stale'), { cache: 'no-store' });
+                const response = await fetchPipelineFile('.nfa-stale');
                 if (response.status === 404) {
                     markerReadSuccessful = true;
                 } else if (response.ok) {
@@ -1096,7 +1111,7 @@
             let manifestReadSuccessful = false;
             let serverNowMs = null;
             try {
-                const response = await fetch(noCacheUrl('monitor-results/.nfa-current.json'), { cache: 'no-store' });
+                const response = await fetchPipelineFile('.nfa-current.json');
                 // Reference the server clock, not the viewer's, for the freshness check.
                 const serverDate = Date.parse(response.headers.get('Date') || '');
                 if (Number.isFinite(serverDate)) serverNowMs = serverDate;
@@ -1118,7 +1133,25 @@
                 generation: validation?.generation || null,
                 metadataReliable: markerState.reliable && manifestReadSuccessful
             };
+            if (dashboardPipelineState.metadataReliable) {
+                dashboardLastAnswer = { manifest, clockAhead: serverNowMs === null ? 0 : serverNowMs - Date.now() };
+            }
             return dashboardPipelineState;
+        }
+
+        // While the server does not answer the cards may stay for as long as
+        // their report would count as current if it did.
+        function dashboardMayStay() {
+            return Boolean(dashboardRenderedGeneration && dashboardLastAnswer && validateDashboardManifest(
+                dashboardLastAnswer.manifest, Date.now() + dashboardLastAnswer.clockAhead));
+        }
+
+        // Without this, a page that is left open turned to N/A on every card,
+        // as if the fabric were gone and not the server.
+        function renderNoAnswer() {
+            const shown = document.getElementById('last-updated-time');
+            shown.textContent = shown.textContent.split(' — ')[0] + ' — NFA does not answer' +
+                (dashboardMayStay() ? '; showing previous report' : ', so the cards show N/A');
         }
 
         // Show the report generation time, not the viewer's current clock.
@@ -2460,6 +2493,7 @@
         async function updateNetworkStats() {
             try {
                 let pipelineState = await readDashboardPipelineState();
+                if (!pipelineState.metadataReliable && dashboardMayStay()) return null;
                 // Fetch data directly from raw data files
                 const [assetsData, lldpData, bgpData, evpnData, evpnMhData,
                     opticalData, berData, pfcData, flapData, hardwareData,
@@ -3053,7 +3087,10 @@
         }
 
         function applyDashboardPipelineMetadata(state, allowRefresh) {
-            if (!state.metadataReliable) return state;
+            if (!state.metadataReliable) {
+                renderNoAnswer();
+                return state;
+            }
 
             const wasInitialized = dashboardStatusInitialized;
             const previousGeneration = dashboardObservedGeneration;

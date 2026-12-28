@@ -1654,6 +1654,8 @@ page was opened. What follows it says what is happening:
 | `latest collection failed; showing previous report` | the last run did not publish; see [troubleshooting](#13-troubleshooting) |
 | `publish blocked: server disk full (...)` | the web filesystem had no room for a new report |
 | `last completed collection, 47 min old; not current, so the cards show N/A` | no collection finished within the freshness window (see [cron jobs](#04-cron-jobs-auto-setup)) |
+| `NFA does not answer; showing previous report` | the page does not reach the NFA server; it asks again every few seconds |
+| `NFA does not answer, so the cards show N/A` | the same for longer than the freshness window: this says nothing about the switches |
 
 Before the first collection of a new install the time is `N/A`.
 

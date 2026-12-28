@@ -97,7 +97,9 @@ class AnsibleQuestionTests(unittest.TestCase):
 class SecondTryTests(unittest.TestCase):
     def test_telemetry_is_not_copied_into_itself(self):
         # A first installation that was cut off left the folder there.
-        copy = next(line for line in INSTALL.splitlines() if line.startswith("sudo cp ") and " telemetry " in line)
+        copy = INSTALL[INSTALL.index("copy_telemetry() {\n"):]
+        copy = copy[:copy.index("\nsudo chown")]
+        self.assertIn("copy_telemetry -rT telemetry ", copy)
         with tempfile.TemporaryDirectory() as folder:
             script = f'sudo() {{ "$@"; }}\nNFA_INSTALL_DIR={folder}\n{copy}\n{copy}'
             result = subprocess.run(["bash", "-ec", script], cwd=ROOT, capture_output=True, text=True, timeout=10)

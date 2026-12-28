@@ -116,6 +116,17 @@ class UpdateKeepsOwnFilesTests(unittest.TestCase):
             subprocess.run(["rm", "-r", str(self.new)], check=True)
             self.write(self.new, {"monitor.sh": "new", "commands": SHIPPED, "sw-base/cmd": "new", "telemetry/docker-compose.yaml": "new"})
 
+    def test_a_folder_that_docker_made_in_the_place_of_a_file(self):
+        # A container of the user's own mounts it and started during the update.
+        self.write(self.old, {"telemetry/certs/ca.pem": "mine", "telemetry/certs/README": "mine"})
+        for admin in (False, True):
+            with self.subTest(admin=admin):
+                (self.new / "telemetry/certs/ca.pem").mkdir(parents=True)
+                result = self.take_over(admin=admin)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((self.new / "telemetry/certs/ca.pem").read_text(), "mine")
+            subprocess.run(["rm", "-r", str(self.new / "telemetry/certs")], check=True)
+
     def test_the_list_of_send_cmd_is_the_user_s(self):
         (self.old / "commands").write_text("uptime\n")
         result = self.take_over()

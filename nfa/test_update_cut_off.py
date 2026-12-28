@@ -166,6 +166,22 @@ class UpdateCutOffTests(unittest.TestCase):
         self.assertEqual((status, log), (141, ROLLED_BACK))
         self.assertIn("step 3", said)
 
+    def test_docker_makes_the_folder_again_during_the_rollback(self):
+        # A container of the telemetry stack starts all the time.
+        script = r"""
+            export NFA_INSTALL_LIB_ONLY=true
+            source "$INSTALL_SH"
+            NFA_TEST_NO_SUDO=true NFA_INSTALL_DIR=$PWD/nfa UPDATE_ROLLBACK_DIR=$PWD/previous
+            mkdir -p previous/install/telemetry/config nfa; echo mine > previous/install/devices.yaml
+            touch previous/install/telemetry/config/otel-config.yaml
+            for i in $(seq 400); do echo > nfa/$i; done
+            while :; do mkdir -p nfa/telemetry/config/otel-config.yaml || true; done 2> /dev/null &
+            status=0; put_installation_back || status=$?; kill $!; echo $status
+            cd nfa; find . -type f; find . -name 'otel*' -type d"""
+        result = subprocess.run(["bash", "-c", script, "install.sh"], cwd=self.root, env=self.environment,
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual(sorted(result.stdout.split()), ["./devices.yaml", "./telemetry/config/otel-config.yaml", "0"], result.stderr)
+
     def test_after_the_update_all_is_as_usual_again(self):
         end = INSTALL[INSTALL.index("    if ! nfa_install_exit_handler 0 return; then\n"):]
         end = end[:end.index("\nfi\n")]

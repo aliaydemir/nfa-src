@@ -44,7 +44,7 @@ class CollectorStartsTests(unittest.TestCase):
         (self.preserved / "telemetry-config").mkdir(parents=True)
         self.installed.mkdir()
 
-    def copy(self, own=None, mode="update"):
+    def copy(self, own=None, mode="update", before=""):
         """The telemetry part of the installer; "own" is the file the user had."""
         if own is not None:
             (self.preserved / "telemetry-config/otel-config.yaml").write_text(own)
@@ -54,6 +54,7 @@ class CollectorStartsTests(unittest.TestCase):
             chown() {{ :; }}
             INSTALL_MODE={mode}; NFA_USER=noc; NFA_INSTALL_DIR={self.installed}; NFA_SRC_DIR=/the/source
             _preserved_dir={self.preserved if mode == "update" else ""}
+            {before}
             {block}"""
         result = subprocess.run(["bash", "-ec", script], cwd=ROOT, capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -101,6 +102,24 @@ class CollectorStartsTests(unittest.TestCase):
                 self.assertTrue((self.installed / "telemetry/start.sh").is_file())
                 self.assertFalse((self.installed / "telemetry/telemetry").exists())
             shutil.rmtree(self.installed / "telemetry")
+
+    def test_a_folder_that_docker_makes_while_the_files_are_copied(self):
+        # The second one is mounted by a container the user has added.
+        (self.preserved / "telemetry-config/rules-of-mine.yaml").write_text("groups: []\n")
+        config = self.installed / "telemetry/config"
+        docker = f"""
+            cp() {{
+                case "$1" in -rT) name=otel-config.yaml ;; *) name=rules-of-mine.yaml ;; esac
+                [ -e {self.root}/$name ] || mkdir -p {self.root}/$name {config}/$name
+                command cp "$@"
+            }}"""
+        text, said = self.copy(shipped_up_to_0_1_81(), before=docker)
+        self.assertEqual((text, (config / "rules-of-mine.yaml").read_text()), (CONFIG, "groups: []\n"))
+        self.assertEqual(said.count("cannot overwrite directory"), 2)
+
+    def test_a_copy_that_cannot_succeed_ends_the_update(self):
+        with self.assertRaisesRegex(AssertionError, "No space left"):
+            self.copy(before='cp() { echo "No space left on device" >&2; return 1; }')
 
     def test_a_first_installation_over_an_old_folder_keeps_files_of_the_user(self):
         (self.installed / "telemetry").mkdir()

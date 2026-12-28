@@ -3554,6 +3554,8 @@ keep_own_files() {
         find . -mindepth 1 \( -path ./.git -o -path "./.assets*" -o -path "./.nfa-*" -o -name __pycache__ \) -prune -o \
             \( ! -type d -o -empty \) -printf "%P\0" |
         while IFS= read -r -d "" name; do
+            # Docker made a folder in the place of this file, for a container that mounts it.
+            [[ ! -d "$new/$name" || -d "$name" ]] || rmdir -- "$new/$name" 2>/dev/null || true
             case "$name" in
                 # The list of send-cmd as it was shipped. "send-cmd -e" edits it.
                 # It is there already, the only one: cp 9.7 fails to replace it behind a file in a folder.
@@ -4454,6 +4456,29 @@ show_nfa_recovery_diagnostics() {
         -u nfa-recovery.service -u nfa-recovery.path -n 40 >&2 || true
 }
 
+# When a container of the telemetry stack starts while the folder is away,
+# Docker makes it again. Two renames leave less time for that than rm and mv.
+put_installation_back() {
+    local copy="$UPDATE_ROLLBACK_DIR/install"
+    root_run python3 -c '
+import os, shutil, sys
+here, copy = sys.argv[1:]
+for attempt in range(50):
+    try:
+        if os.path.lexists(here):
+            try:
+                os.rename(here, f"{copy}.interrupted{attempt}")
+            except OSError:     # cannot be renamed on the layered disk of a container
+                shutil.rmtree(here)
+        os.rename(copy, here)
+        break
+    except OSError as error:
+        problem = error
+else:
+    sys.exit(f"[!] {problem}")' "$NFA_INSTALL_DIR" "$copy" ||
+        { root_run rm -rf -- "$NFA_INSTALL_DIR" && root_run mv -T -- "$copy" "$NFA_INSTALL_DIR"; }
+}
+
 prepare_update_rollback() {
     local parent
     parent=$(dirname "$NFA_INSTALL_DIR")
@@ -4575,10 +4600,9 @@ rollback_failed_update() {
         # Keep the partial current tree in place when the previous install
         # copy itself is unexpectedly unavailable.
         :
+    elif [[ "$rollback_install_available" == "true" ]]; then
+        put_installation_back || rollback_restore_failed=true
     elif ! root_run rm -rf "$NFA_INSTALL_DIR" 2>/dev/null; then
-        rollback_restore_failed=true
-    elif [[ "$rollback_install_available" == "true" ]] && \
-         ! root_run mv "$UPDATE_ROLLBACK_DIR/install" "$NFA_INSTALL_DIR" 2>/dev/null; then
         rollback_restore_failed=true
     fi
     root_run systemctl stop nfa-recovery.path nfa-recovery.service \
@@ -6449,9 +6473,17 @@ release_update_config_lock
 
 echo "  - Copying telemetry stack to $NFA_INSTALL_DIR/telemetry"
 # When a container of the stack starts while its folder is away, Docker makes
-# a folder in the place of every file it mounts.
-sudo find "$NFA_INSTALL_DIR/telemetry" -depth -type d -empty -delete 2>/dev/null || true
-sudo cp -rT telemetry "$NFA_INSTALL_DIR/telemetry"    # -T: also into a folder that is there
+# a folder in the place of every file it mounts. One that ends and starts all
+# the time can come between these two commands, too.
+copy_telemetry() {
+    local try
+    for try in 1 2 3 last; do
+        sudo find "$NFA_INSTALL_DIR/telemetry" -depth -type d -empty -delete 2>/dev/null || true
+        if sudo cp "$@"; then return 0; fi
+    done
+    return 1
+}
+copy_telemetry -rT telemetry "$NFA_INSTALL_DIR/telemetry"    # -T: also into a folder that is there
 sudo chown -R "$NFA_USER:www-data" "$NFA_INSTALL_DIR/telemetry"
 sudo chmod 755 "$NFA_INSTALL_DIR/telemetry/start.sh"
 sudo chmod 644 "$NFA_INSTALL_DIR/telemetry/config/"*.yaml 2>/dev/null || true
@@ -6468,7 +6500,7 @@ if [[ -n "$_preserved_dir" ]] && [[ -d "$_preserved_dir/telemetry-config" ]]; th
         echo "        not start with its option resource_to_telemetry_conversion. Take the processor \"transform\"" >&2
         echo "        from $NFA_SRC_DIR/telemetry/config/otel-config.yaml instead." >&2
     fi
-    sudo cp -a "$_preserved_dir/telemetry-config/." \
+    copy_telemetry -a "$_preserved_dir/telemetry-config/." \
         "$NFA_INSTALL_DIR/telemetry/config/"
     echo "    • telemetry config preserved"
 fi

@@ -4746,6 +4746,9 @@ EOF
         CRITICAL_LOGS=""
         if _nfa_run_bounded systemctl is-active --quiet systemd-journald 2>/dev/null; then
             _nfa_log_read_newest 50 "" "" "" sudo journalctl --since="2 hours ago" --priority=0..3 --grep="ERROR|CRIT|ALERT|EMERG|FAIL|kernel|oom|segfault" --no-pager --reverse --lines="$_nfa_log_read"
+            # journalctl --grep says so and exits 1 when nothing matched: a
+            # switch without an error in two hours was a failed source.
+            if [ "$_nfa_log_kept" = "-- No entries --" ]; then _nfa_log_kept="" _source_status=0; fi
             CRITICAL_LOGS=$_nfa_log_kept
         elif [ -f "/var/log/syslog" ]; then
             _source_output=$(_nfa_run_bounded sudo cat /var/log/syslog 2>/dev/null)
@@ -4765,7 +4768,7 @@ EOF
         fi
         if [ -n "$CRITICAL_LOGS" ]; then
             echo "$CRITICAL_LOGS"
-        else
+        elif [ "$_source_status" -eq 0 ]; then
             echo "No system critical logs"
         fi
 

@@ -319,6 +319,7 @@ class StatusTests(unittest.TestCase):
     SECTIONS = {"FRR": "No recent FRR routing issues", "SWITCHD": "No recent switchd issues",
                 "NVUE": "No recent NVUE config issues", "MSTPD": "No recent STP issues",
                 "CLAGD": "No recent MLAG issues", "JOURNAL_WARNING": "No warning journal logs",
+                "SYSTEM_CRITICAL": "No system critical logs",
                 "NETWORK_INTERFACE": "No interface state changes"}
 
     def test_a_quiet_switch_is_a_clean_read(self):
@@ -328,7 +329,7 @@ class StatusTests(unittest.TestCase):
                 self.assertIn("__NFA_LOG_SOURCE_STATUS__:%s:OK" % name, lines)
                 self.assertIn(nothing, lines)
         for name in ("FRR_ROUTING_LOGS", "SWITCHD_LOGS", "NVUE_CONFIG_LOGS", "MSTPD_STP_LOGS",
-                     "CLAGD_MLAG_LOGS", "JOURNALCTL_WARNING_LOGS", "NETWORK_INTERFACE_LOGS"):
+                     "CLAGD_MLAG_LOGS", "JOURNALCTL_WARNING_LOGS", "NETWORK_INTERFACE_LOGS", "SYSTEM_CRITICAL_LOGS"):
             with self.subTest(section=name):
                 self.assertFalse([line for line in section(lines, name) if "No entries" in line])
 

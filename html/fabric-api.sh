@@ -11883,6 +11883,7 @@ try:
     ssh_command = [
         'sudo', '-u', nfa_user,
         'ssh', '-o', 'StrictHostKeyChecking=no', '-o', 'ConnectTimeout=30', '-o', 'BatchMode=yes',
+        '-o', 'LogLevel=ERROR',  # no login banner in front of the reason
         f'{ssh_user}@{device_ip}',
         f'cat -- {shlex.quote(file_path)}'
     ]
@@ -12061,7 +12062,7 @@ try:
         ssh_base = [
             'sudo', '-u', nfa_user,
             'ssh', '-o', 'StrictHostKeyChecking=no',
-            '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes',
+            '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes', '-o', 'LogLevel=ERROR',
             f'{ssh_user}@{device_ip}',
         ]
         running = subprocess.run(
@@ -13402,6 +13403,7 @@ remote_cmd = (
 ssh_command = [
     'sudo', '-u', nfa_user,
     'ssh', '-o', 'StrictHostKeyChecking=no', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes',
+    '-o', 'LogLevel=ERROR',
     f'{ssh_user}@{device_ip}',
     remote_cmd
 ]
@@ -13612,6 +13614,7 @@ remote_cmd = (
 ssh_command = [
     'sudo', '-u', nfa_user,
     'ssh', '-o', 'StrictHostKeyChecking=no', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes',
+    '-o', 'LogLevel=ERROR',
     f'{ssh_user}@{device_ip}',
     remote_cmd
 ]
@@ -13837,6 +13840,7 @@ remote_cmd = (
 ssh_command = [
     'sudo', '-u', nfa_user,
     'ssh', '-o', 'StrictHostKeyChecking=no', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes',
+    '-o', 'LogLevel=ERROR',
     f'{ssh_user}@{device_ip}',
     remote_cmd
 ]
@@ -13987,6 +13991,7 @@ remote_status = (
 ssh_command = [
     'sudo', '-u', nfa_user,
     'ssh', '-o', 'StrictHostKeyChecking=no', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes',
+    '-o', 'LogLevel=ERROR',
     f'{ssh_user}@{device_ip}',
     remote_status
 ]

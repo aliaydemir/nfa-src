@@ -49,7 +49,7 @@ class ReportNotMadeYetTests(unittest.TestCase):
     def test_it_says_what_to_do(self):
         self.assertIn("No scan yet. Add devices under Assets → Edit Devices; the reports appear after the first scan.", PAGE)
         # It stands in for a file that is protected: nothing of the installation is on it.
-        self.assertNotRegex(PAGE, r'(?:src|href)=')
+        self.assertEqual(re.findall(r'(?:src|href)=("[^"]*"|[^\s>]*)', PAGE), ['"/css/theme.js"'])
 
 
 if __name__ == "__main__":

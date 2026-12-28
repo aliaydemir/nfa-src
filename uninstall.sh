@@ -3062,6 +3062,7 @@ WEB_TARGETS=(
     "$WEB_ROOT/setup.html" "$WEB_ROOT/commands.html" "$WEB_ROOT/console.html"
     "$WEB_ROOT/assets.html" "$WEB_ROOT/device.html" "$WEB_ROOT/configs.html"
     "$WEB_ROOT/lldp.html" "$WEB_ROOT/lldp-problem.html" "$WEB_ROOT/archive.html"
+    "$WEB_ROOT/no-report.html"
     "$WEB_ROOT/cable.html" "$WEB_ROOT/matrix.html" "$WEB_ROOT/wiring-report.js"
     "$WEB_ROOT/cabling-matrix.js" "$WEB_ROOT/cabling-matrix.css" "$WEB_ROOT/cabling-quality.js"
     "$WEB_ROOT/dev-conf.html" "$WEB_ROOT/edit-config.sh" "$WEB_ROOT/edit-devices.sh"

@@ -499,8 +499,10 @@ class ConfigDriftAnalyzer:
         if not event_html:
             event_html.append(
                 "<tr><td colspan='6' class='empty'>No drift events recorded"
-                " &mdash; no configuration has changed since the baseline"
-                " was established.</td></tr>")
+                " &mdash; %s</td></tr>" % (
+                    "no configuration has changed since the baseline was established."
+                    if counts["devices_with_config"] else
+                    "no configuration has been collected yet."))
 
         device_html = []
         for row in self.device_rows:

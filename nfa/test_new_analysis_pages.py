@@ -135,6 +135,16 @@ class ConfigDriftAnalyzerTests(unittest.TestCase):
             self._run(tmp, 2_000_000_000)
             self.assertRegex(page.read_text(), header + r' &middot; configs: <nfa-time at="1999970000">')
 
+    def test_nothing_has_changed_only_where_something_was_collected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            page = Path(tmp) / "monitor-results/config-drift-analysis.html"
+            self._run(tmp, 1000)
+            self.assertIn("no configuration has been collected yet.</td>", page.read_text())
+            (Path(tmp) / "configs").mkdir()
+            (Path(tmp) / "configs/Leaf1.txt").write_text("nv set system\n")
+            self._run(tmp, 1010)
+            self.assertIn("no configuration has changed since the baseline was established.</td>", page.read_text())
+
     def _analyzer(self, tmp, now):
         analyzer = config_drift.ConfigDriftAnalyzer(
             os.path.join(tmp, "monitor-results"),
